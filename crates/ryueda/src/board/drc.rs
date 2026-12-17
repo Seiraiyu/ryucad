@@ -872,39 +872,44 @@ pub fn mask_clearance(
     let board = c.built.board.as_str();
     let rule = preset.mask_trace_clearance_nm;
     let opts = BodyOptions::default();
-    let mut out = Vec::new();
     let n = s.n();
+    let pads: HashMap<(&str, &str), &super::shapes::PadInfo> = s
+        .pads
+        .iter()
+        .map(|p| ((p.occurrence.as_str(), p.pad.as_str()), p))
+        .collect();
+    let mut out = Vec::new();
     // The mask's two sides over the outer copper layers.
     for (side, layer) in [(0usize, 0usize), (1, n - 1)] {
-        let masks: Vec<(usize, Body)> = s
-            .pads
-            .iter()
-            .enumerate()
-            .filter_map(|(i, p)| Some((i, Body::of_shape(p.mask[side].as_ref()?, &opts))))
-            .collect();
-        if masks.is_empty() {
+        let index = &c.pads.masks[side];
+        if index.is_empty() {
             continue;
         }
-        let index = ryu_copper::index::Index::from_bodies(
-            1,
-            masks.iter().map(|(i, b)| (*i, 0, b.clone())).collect(),
-            opts,
-        );
-        let found: Vec<Finding> = s
-            .tracks
+        // The tracks and vias judged, by key: every one on the layer, or
+        // in a dirty scope the dirty ones and those near a dirty pad's
+        // opening (ryueda 21.C), found by the copper's own bodies.
+        let things = copper_by(c, s, layer, scope, |near| {
+            let mut ks = Vec::new();
+            for p in s.pads.iter().filter(|p| p.mask[side].is_some() && scope.reference(&p.reference)) {
+                if let Some(m) = index.body(&(p.occurrence.clone(), p.pad.clone())) {
+                    ks.extend(near(m, rule));
+                }
+            }
+            ks
+        });
+        let found: Vec<Finding> = things
             .par_iter()
-            .filter(|t| t.layer.index(n) == Some(layer))
-            .flat_map_iter(|t| {
-                let tk = Key::Track(t.id.to_string());
+            .flat_map_iter(|(k, (what, id, me, shape))| {
                 let mut f = Vec::new();
-                if covered(c, &tk) {
+                if covered(c, k) {
                     return f;
                 }
-                let body = Body::of_shape(&t.shape, &opts);
-                for n in index.near_body(0, &body, rule) {
-                    let pd = &s.pads[n.key];
-                    if !scope.reference(&c.built.reference(&tk)) && !scope.reference(&pd.reference)
-                    {
+                let body = Body::of_shape(shape, &opts);
+                for hit in index.near_body(0, &body, rule) {
+                    let Some(pd) = pads.get(&(hit.key.0.as_str(), hit.key.1.as_str())) else {
+                        continue;
+                    };
+                    if !scope.reference(me) && !scope.reference(&pd.reference) {
                         continue;
                     }
                     scope.judging();
@@ -913,10 +918,12 @@ pub fn mask_clearance(
                         pad: pd.pad.clone(),
                         layer: layer as u8,
                     };
-                    if same_island(c, &tk, &pk) {
+                    if same_island(c, k, &pk) {
                         continue;
                     }
-                    let mbody = &masks.iter().find(|(i, _)| *i == n.key).unwrap().1;
+                    let Some(mbody) = index.body(&hit.key) else {
+                        continue;
+                    };
                     let v = measure::closer(&body, mbody, rule);
                     if v == Verdict::No {
                         continue;
@@ -926,10 +933,10 @@ pub fn mask_clearance(
                         Code::DrcMaskClearance,
                         Severity::Error,
                         board,
-                        vec![c.built.reference(&tk), pd.reference.clone()],
+                        vec![me.clone(), pd.reference.clone()],
                         format!(
-                            "track {} is under {rule} nm from {}'s mask opening",
-                            t.id, pd.reference
+                            "{what} {id} is under {rule} nm from {}'s mask opening",
+                            pd.reference
                         ),
                         json!({
                             "layer": c.built.layer_name(layer),
@@ -943,63 +950,87 @@ pub fn mask_clearance(
             })
             .collect();
         out.extend(found);
-        // Vias, as tracks are (#1475): an untented via by another island's
-        // opening takes its solder.
-        let vias: Vec<Finding> = s
-            .vias
-            .par_iter()
-            .filter(|v| (v.from..=v.to).contains(&layer))
-            .flat_map_iter(|v| {
-                let vk = Key::Via(v.id.to_string(), layer as u8);
-                let vref = format!("{board}:via/{}", v.id);
-                let mut f = Vec::new();
-                if covered(c, &vk) {
-                    return f;
-                }
-                let body = Body::of_shape(&v.shape, &opts);
-                for n in index.near_body(0, &body, rule) {
-                    let pd = &s.pads[n.key];
-                    if !scope.reference(&vref) && !scope.reference(&pd.reference) {
-                        continue;
-                    }
-                    scope.judging();
-                    let pk = Key::Pad {
-                        occ: pd.occurrence.clone(),
-                        pad: pd.pad.clone(),
-                        layer: layer as u8,
-                    };
-                    if same_island(c, &vk, &pk) {
-                        continue;
-                    }
-                    let mbody = &masks.iter().find(|(i, _)| *i == n.key).unwrap().1;
-                    let verdict = measure::closer(&body, mbody, rule);
-                    if verdict == Verdict::No {
-                        continue;
-                    }
-                    let d = measure::distance(&body, mbody);
-                    f.push(finding(
-                        Code::DrcMaskClearance,
-                        Severity::Error,
-                        board,
-                        vec![vref.clone(), pd.reference.clone()],
-                        format!(
-                            "via {} is under {rule} nm from {}'s mask opening",
-                            v.id, pd.reference
-                        ),
-                        json!({
-                            "layer": c.built.layer_name(layer),
-                            "distance_nm": d.map(|d| d.nm),
-                            "uncertain": verdict == Verdict::Uncertain,
-                            "rule_nm": rule,
-                        }),
-                    ));
-                }
-                f
-            })
-            .collect();
-        out.extend(vias);
     }
     out
+}
+
+/// A track or via judged against pads: `("track" | "via", its ID, its
+/// reference, its shape)`, by its layout key on one layer.
+type Judged<'a> = BTreeMap<Key, (&'static str, String, String, &'a ryu_board::shape::Shape)>;
+
+/// The tracks and vias on `layer` a pad rule judges: every one, or in a
+/// dirty scope those the dirty keys name and those `near_pads` finds near
+/// dirty pads (it is given the copper's near query on the layer).
+fn copper_by<'a>(
+    c: &Connectivity,
+    s: &'a BoardShapes,
+    layer: usize,
+    scope: Scope,
+    near_pads: impl Fn(&dyn Fn(&Body, Nm) -> Vec<Key>) -> Vec<Key>,
+) -> Judged<'a> {
+    let board = c.built.board.as_str();
+    let n = s.n();
+    let track = |t: &'a super::shapes::TrackInfo| {
+        (
+            Key::Track(t.id.to_string()),
+            (
+                "track",
+                t.id.to_string(),
+                format!("{board}:track/{}", t.id),
+                &t.shape,
+            ),
+        )
+    };
+    let via = |v: &'a super::shapes::ViaInfo| {
+        (
+            Key::Via(v.id.to_string(), layer as u8),
+            (
+                "via",
+                v.id.to_string(),
+                format!("{board}:via/{}", v.id),
+                &v.shape,
+            ),
+        )
+    };
+    let on_track = |t: &&super::shapes::TrackInfo| t.layer.index(n) == Some(layer);
+    let on_via = |v: &&super::shapes::ViaInfo| (v.from..=v.to).contains(&layer);
+    match scope {
+        Scope::All => s
+            .tracks
+            .iter()
+            .filter(on_track)
+            .map(track)
+            .chain(s.vias.iter().filter(on_via).map(via))
+            .collect(),
+        Scope::Dirty(d) => {
+            let near = |b: &Body, r: Nm| -> Vec<Key> {
+                c.copper
+                    .bodies()
+                    .near_body(layer, b, r)
+                    .into_iter()
+                    .map(|x| x.key)
+                    .collect()
+            };
+            let mut ks: BTreeSet<Key> = d
+                .keys
+                .iter()
+                .filter(|k| matches!(k, Key::Track(_) | Key::Via(..)))
+                .cloned()
+                .collect();
+            ks.extend(near_pads(&near));
+            let tracks: HashMap<&str, &super::shapes::TrackInfo> =
+                s.tracks.iter().map(|t| (t.id.as_str(), t)).collect();
+            let vias: HashMap<&str, &super::shapes::ViaInfo> =
+                s.vias.iter().map(|v| (v.id.as_str(), v)).collect();
+            ks.into_iter()
+                .filter_map(|k| match &k {
+                    Key::Track(id) => tracks.get(id.as_str()).copied().filter(on_track).map(track),
+                    Key::Via(id, _) => vias.get(id.as_str()).copied().filter(on_via).map(via),
+                    _ => None,
+                })
+                .collect()
+        }
+    }
 }
 
 /// Vias in a surface pad of their own net, on a preset that doesn't fill
@@ -1017,28 +1048,40 @@ pub fn via_in_pad(
     let board = c.built.board.as_str();
     let opts = BodyOptions::default();
     let n = s.n();
+    let pads: HashMap<(&str, &str), &super::shapes::PadInfo> = s
+        .pads
+        .iter()
+        .map(|p| ((p.occurrence.as_str(), p.pad.as_str()), p))
+        .collect();
+    let vias: HashMap<&str, &super::shapes::ViaInfo> =
+        s.vias.iter().map(|v| (v.id.as_str(), v)).collect();
     let mut out = Vec::new();
-    for (top, layer) in [(true, 0usize), (false, n - 1)] {
-        let pads: Vec<(usize, Body)> = s
-            .pads
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| !p.inner && p.top != p.bottom && p.top == top)
-            .map(|(i, p)| (i, Body::of_shape(&p.copper, &opts)))
-            .collect();
-        if pads.is_empty() {
+    for (side, layer) in [(0usize, 0usize), (1, n - 1)] {
+        let index = &c.pads.surface[side];
+        if index.is_empty() {
             continue;
         }
-        let index = ryu_copper::index::Index::from_bodies(
-            1,
-            pads.iter().map(|(i, b)| (*i, 0, b.clone())).collect(),
-            opts,
-        );
-        for v in s.vias.iter().filter(|v| (v.from..=v.to).contains(&layer)) {
-            let vref = format!("{board}:via/{}", v.id);
-            let body = Body::of_shape(&v.shape, &opts);
+        let things = copper_by(c, s, layer, scope, |near| {
+            let mut ks = Vec::new();
+            for p in s.pads.iter().filter(|p| scope.reference(&p.reference)) {
+                if let Some(b) = index.body(&(p.occurrence.clone(), p.pad.clone())) {
+                    ks.extend(near(b, 0));
+                }
+            }
+            ks
+        });
+        for (_, (what, id, vref, shape)) in things {
+            if what != "via" {
+                continue;
+            }
+            let Some(v) = vias.get(id.as_str()) else {
+                continue;
+            };
+            let body = Body::of_shape(shape, &opts);
             for hit in index.near_body(0, &body, 0) {
-                let pd = &s.pads[hit.key];
+                let Some(pd) = pads.get(&(hit.key.0.as_str(), hit.key.1.as_str())) else {
+                    continue;
+                };
                 if pd.net.as_deref() != Some(v.net.as_str()) {
                     continue;
                 }
@@ -1046,7 +1089,9 @@ pub fn via_in_pad(
                     continue;
                 }
                 scope.judging();
-                let pb = &pads.iter().find(|(i, _)| *i == hit.key).unwrap().1;
+                let Some(pb) = index.body(&hit.key) else {
+                    continue;
+                };
                 let verdict = measure::closer(&body, pb, 1);
                 if verdict == Verdict::No {
                     continue;
@@ -2566,6 +2611,18 @@ mod tests {
         let mut fills = preset::JLC_2L.clone();
         fills.via_in_pad = true;
         assert!(via_in_pad(&c, &s, &fills, Scope::All).is_empty());
+        // Judged from the kept pad bodies in a dirty scope (ryueda 21.C):
+        // found when the pad or the via is dirty, never otherwise.
+        for dirty in [&["b:r1/1"][..], &["b:via/v1"]] {
+            let d = dirty_named(&c, dirty);
+            let g = via_in_pad(&c, &s, &preset::JLC_2L, Scope::Dirty(&d));
+            assert_eq!(g, f, "{dirty:?}");
+        }
+        for dirty in [&[][..], &["b:via/v2"]] {
+            let d = dirty_named(&c, dirty);
+            let g = via_in_pad(&c, &s, &preset::JLC_2L, Scope::Dirty(&d));
+            assert!(g.is_empty(), "{dirty:?}: {g:?}");
+        }
     }
 
     /// #1475: a via near another island's mask opening is judged as a

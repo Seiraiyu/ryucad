@@ -36,6 +36,7 @@ pub mod occ;
 pub mod opening;
 pub mod outline;
 pub mod pad;
+pub mod kept;
 pub mod paircmd;
 pub mod pairs;
 pub mod pi;

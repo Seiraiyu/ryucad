@@ -2,6 +2,7 @@
 //! layout, compared with the design's own netlist (one point per pad), and
 //! for each open net the connections an agent draws next.
 
+use super::kept::{Courtyards, PadBodies};
 use super::layout::{self, Built, Key};
 use super::pour::PourInfo;
 use super::shapes::{BoardShapes, Obj, ObjShapes, Pieces};
@@ -40,6 +41,11 @@ pub struct Connectivity {
     /// Every island, kept across edits (ryueda 21.C, #1127): what the
     /// check's rules read instead of building `Copper::islands` again.
     pub view: IslandView<Key>,
+    /// The pads' mask openings and surface copper as bodies, kept across
+    /// edits (ryueda 21.C).
+    pub pads: PadBodies,
+    /// The courtyards as bodies, kept across edits (ryueda 21.C).
+    pub courtyards: Courtyards,
 }
 
 /// An unrouted connection: the nearest pair of pieces between two islands
@@ -79,6 +85,8 @@ pub fn connect(board: &str, s: &BoardShapes) -> Connectivity {
         report,
         compare,
         view,
+        pads: PadBodies::new(&s.pads),
+        courtyards: Courtyards::new(&s.courtyards),
     }
 }
 
@@ -137,6 +145,9 @@ impl Connectivity {
         let mut holes: Diff<Hole> = BTreeMap::new();
         let mut pads_gone: Vec<(String, String)> = Vec::new();
         let mut pads_new: Vec<((String, String), String)> = Vec::new();
+        let mut pad_infos: Vec<&super::shapes::PadInfo> = Vec::new();
+        let mut yards_gone: Vec<&str> = Vec::new();
+        let mut yards_new: Vec<&super::shapes::CourtyardInfo> = Vec::new();
         let rebuilt = match delta {
             Some(d) => {
                 let (mut before, mut after) = (Part::default(), Part::default());
@@ -154,6 +165,7 @@ impl Connectivity {
                 for o in objs {
                     if let Some((_, p)) = d.was.by.get(o) {
                         before.of_piece(n, p);
+                        yards_gone.extend(p.courtyards.iter().map(|x| x.occurrence.as_str()));
                         pads_gone.extend(
                             p.pads
                                 .iter()
@@ -162,6 +174,8 @@ impl Connectivity {
                     }
                     if let Some((_, p)) = d.now.by.get(o) {
                         after.of_piece(n, p);
+                        pad_infos.extend(&p.pads);
+                        yards_new.extend(&p.courtyards);
                         pads_new.extend(p.pads.iter().map(|pd| {
                             (
                                 (pd.occurrence.clone(), pd.pad.clone()),
@@ -285,8 +299,14 @@ impl Connectivity {
         // The layout carried over: rebuilt whole, or edited by key.
         let stage = crate::profile::stage("apply.layout");
         let old_points = match rebuilt {
-            Some(built) => std::mem::replace(&mut self.built, built).layout.points,
+            Some(built) => {
+                self.pads = PadBodies::new(&s.pads);
+                self.courtyards = Courtyards::new(&s.courtyards);
+                std::mem::replace(&mut self.built, built).layout.points
+            }
             None => {
+                self.pads.edit(&pads_gone, pad_infos);
+                self.courtyards.edit(yards_gone, yards_new);
                 let l = &mut self.built.layout;
                 for (k, (_, b)) in &items {
                     match b {
