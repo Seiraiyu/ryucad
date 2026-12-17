@@ -2909,12 +2909,13 @@ fn dispatch(
             classes,
             layer,
             via_in_pad,
+            id,
             expected_revision,
         } => crate::board::fanoutcmd::fanout(
             session,
             &board,
             &serde_json::json!({"parts": parts, "nets": nets, "classes": classes,
-                                "layer": layer, "via_in_pad": via_in_pad}),
+                                "layer": layer, "via_in_pad": via_in_pad, "id": id}),
             expected_revision.as_deref(),
         ),
         Request::BoardUnroute {
@@ -3042,8 +3043,12 @@ fn dispatch(
         Request::BoardRatsnest {
             board,
             net,
+            nets,
             reference,
-        } => crate::board::cmd::ratsnest(session, &board, net.as_deref(), reference.as_deref()),
+        } => {
+            let all: Vec<String> = net.into_iter().chain(nets).collect();
+            crate::board::cmd::ratsnest(session, &board, &all, reference.as_deref())
+        }
         Request::BoardLength { board, net, class } => {
             crate::board::lengthcmd::length(session, &board, net.as_deref(), class.as_deref())
         }
