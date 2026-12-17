@@ -928,14 +928,15 @@ fn pours_round_trip() {
 
 /// Seeded sequences of edits (tracks added, moved and removed; parts
 /// moved and turned; vias added and removed; a pour added and edited; a
-/// component added to the design unplaced and removed; undone by putting
-/// files back) carry one `Live` that, after every step, says what a check
+/// component added to the design unplaced and removed; a net renamed;
+/// undone by putting files back) carry one `Live` that, after every step, says what a check
 /// built from the files says, fills included (design 924's invariant).
 #[test]
 #[cfg_attr(debug_assertions, ignore = "release only: seeded edit sequences")]
 fn live_equals_a_rebuild_after_every_edit() {
     use ryueda::board::live::{Live, Update, said};
     let mut how = std::collections::BTreeMap::new();
+    let mut renames_named = 0;
     let id = ryueda::id::Id::parse("main", "board").unwrap();
     for seed in 0..16u64 {
         let spec = board_gen::seeded_multilayer(seed);
@@ -967,6 +968,7 @@ fn live_equals_a_rebuild_after_every_edit() {
         let mut live = Live::build(&p, &p.boards[&id]).unwrap();
         let mut carried = p.clone();
         let mut history = vec![files.clone()];
+        let mut last = said(live.check());
         let mut r = seed;
         for step in 0..12u32 {
             // A dry write (ryueda 8.A) every third step: an edit judged
@@ -993,10 +995,18 @@ fn live_equals_a_rebuild_after_every_edit() {
             let before = files.clone();
             // Kinds 8 and 9 are what a shove, a drag and a via move write
             // (ryueda 8.B).
-            match board_gen::next(&mut r) % 11 {
+            // Kind 11 renames a net (ryueda 18.B): the carried pieces
+            // must not keep the old names in the findings.
+            let mut renamed = false;
+            match board_gen::next(&mut r) % 12 {
                 10 if history.len() > 1 => {
                     history.pop();
                     files = history.last().unwrap().clone();
+                }
+                11 => {
+                    board_gen::edit(&mut files, &spec, 11, &mut r);
+                    history.push(files.clone());
+                    renamed = true;
                 }
                 k => {
                     board_gen::edit(&mut files, &spec, k.min(9), &mut r);
@@ -1016,9 +1026,19 @@ fn live_equals_a_rebuild_after_every_edit() {
             *how.entry(format!("{:?}", live.update(&p, b).unwrap()))
                 .or_insert(0) += 1;
             let fresh = ryueda::board::drc::check(&p, b).unwrap();
-            assert_eq!(said(live.check()), said(&fresh), "seed {seed} step {step}");
+            let now = said(&fresh);
+            assert_eq!(said(live.check()), now, "seed {seed} step {step}");
+            // A rename moves no copper, so what the check says moves
+            // only when a finding names the renamed net.
+            if renamed && now != last {
+                renames_named += 1;
+            }
+            last = now;
         }
     }
+    // Some rename must reach a finding's message, or the step proves
+    // nothing about the names carried.
+    assert!(renames_named > 0, "no renamed net named by a finding");
     // The property is of the edit path: most steps must take it.
     let edited = how
         .get(&format!("{:?}", Update::Edited))
@@ -1172,6 +1192,70 @@ fn a_design_only_edit_is_judged_as_a_rebuild() {
     live.update(&p3, b).unwrap();
     assert_eq!(unplaced(live.check()), before);
     assert_eq!(said(live.check()), said(&drc::check(&p3, b).unwrap()));
+}
+
+/// A net renamed in the design (ryueda 18.B) changes no board file and no
+/// piece, but findings name nets: the kept state names the net by its new
+/// name, as a rebuild does, on every seeded board where a finding names
+/// one. A track is removed first so each board has `net_open` findings.
+#[test]
+fn a_renamed_net_is_named_as_a_rebuild_names_it() {
+    use ryueda::board::live::{Live, said};
+    let id = ryueda::id::Id::parse("main", "board").unwrap();
+    let mut renamed = 0;
+    for seed in 0..4u64 {
+        let spec = board_gen::seeded(seed);
+        let d = tempfile::tempdir().unwrap();
+        board_gen::write(d.path(), &spec);
+        let mut files = board_gen::files(d.path());
+        let load = |f: &std::collections::BTreeMap<String, Vec<u8>>| {
+            ryueda::project::Project::load_from(
+                d.path(),
+                f,
+                &Default::default(),
+                &ryueda::pin::NoPins,
+            )
+            .unwrap()
+        };
+        let mut r = seed;
+        board_gen::edit(&mut files, &spec, 2, &mut r);
+        let p = load(&files);
+        let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+        // The net a finding names, and the file that names it.
+        let Some(name) = live.check().findings.iter().find_map(|f| {
+            f.details
+                .get("net_name")
+                .and_then(|n| n.as_str())
+                .map(str::to_owned)
+        }) else {
+            continue;
+        };
+        let leaf = name.rsplit('/').next().unwrap().to_owned();
+        let Some(file) = files
+            .iter()
+            .find(|(k, v)| {
+                k.contains("/nets/")
+                    && serde_json::from_slice::<serde_json::Value>(v).unwrap()["name"] == *leaf
+            })
+            .map(|(k, _)| k.clone())
+        else {
+            continue;
+        };
+        let mut v: serde_json::Value = serde_json::from_slice(&files[&file]).unwrap();
+        v["name"] = serde_json::json!(format!("{leaf}_RENAMED"));
+        files.insert(file, ryueda::canonical::to_string(&v).into_bytes());
+        let p2 = load(&files);
+        let b = &p2.boards[&id];
+        live.update(&p2, b).unwrap();
+        let fresh = drc::check(&p2, b).unwrap();
+        assert!(
+            said(&fresh).contains("_RENAMED"),
+            "seed {seed}: the rebuild names the new name"
+        );
+        assert_eq!(said(live.check()), said(&fresh), "seed {seed}");
+        renamed += 1;
+    }
+    assert!(renamed > 0, "no seeded board's finding named a net");
 }
 
 /// Routes add no DRC error (ryueda 8.A): on 16 seeded boards of two and
