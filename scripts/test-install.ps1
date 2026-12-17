@@ -226,6 +226,36 @@ class OlderRyucad {
     Test-Case 'a ryucad without skills still installs' ($r.Ok -and $r.Out -match '"ryucad":"0\.1\.0"') $r
     Test-Case 'and says it ships none' ($r.Out -match 'ryucad 0\.1\.0 ships no agent skills' -and -not (Test-Path (Join-Path $r.Home '.claude'))) $r
 
+    # A ryucad whose `skills` goes wrong in a way no ryucad means to: a line
+    # on stderr (an error record under 'Stop' in Windows PowerShell 5.1)
+    # and an answer that isn't JSON, with a zero exit.
+    $src = Join-Path $work 'broken-ryucad.cs'
+    $stub = Join-Path $work 'broken-ryucad.exe'
+    Set-Content -Path $src -Value @'
+class BrokenRyucad {
+    static int Main(string[] args) {
+        if (args.Length > 0 && args[0] == "skills") {
+            System.Console.Error.WriteLine("ryucad: something went wrong");
+            System.Console.WriteLine("not json");
+            return 0;
+        }
+        if (args.Length > 0 && args[0] == "version") {
+            System.Console.WriteLine("{\"ok\":true,\"result\":{\"ryucad\":\"0.1.0\"},\"warnings\":[]}");
+            return 0;
+        }
+        System.Console.WriteLine("{\"ok\":true,\"result\":{},\"warnings\":[]}");
+        return 0;
+    }
+}
+'@
+    & $csc /nologo "/out:$stub" $src | Out-Null
+    Test-Case 'csc.exe builds the broken stand-in' (Test-Path $stub) @{ Out = "csc: $csc" }
+    $broken = Join-Path $work 'broken'
+    Build-FakeRelease $broken $stub
+    $r = Invoke-Installer 'broken' $broken @{ RYUCAD_NO_MODIFY_PATH = ''; RYUCAD_NO_APP = '1' }
+    Test-Case 'a skills step that fails still installs' ($r.Ok -and $r.Out -match '"ryucad":"0\.1\.0"') $r
+    Test-Case 'and warns to run ryucad skills install' ($r.Out -match 'warning: couldn''t install the agent skills; run: ryucad skills install' -and $r.Out -notmatch 'installed the ryucad skills') $r
+
     $r = Invoke-Installer 'arm' $good @{ PROCESSOR_ARCHITECTURE = 'ARM64' }
     Test-Case 'unsupported platform fails' ((-not $r.Ok) -and $r.Out -match 'no ryucad build for Windows ARM64') $r
     # A first install blocked: no binary and no PATH entry are left.
