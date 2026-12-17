@@ -180,3 +180,42 @@ pub(crate) fn cheek(sec: &[Segment], up: bool, t: f64, end: f64) -> Option<Vec<S
     }
     Some(out)
 }
+
+/// `pts` offset `t` to its left (`on_left`) or right, each corner
+/// mitred: where the neighbouring offset lines meet (ryucad 45.B).
+/// `None` where a corner folds back.
+pub(crate) fn mitred(pts: &[Point2], t: f64, on_left: bool) -> Option<Vec<Point2>> {
+    let n = pts.len().checked_sub(1)?;
+    let s = if on_left { t } else { -t };
+    let normal = |k: usize| left(unit(pts[k + 1] - pts[k]));
+    let mut out = Vec::with_capacity(n + 1);
+    out.push(pts[0] + normal(0) * s);
+    for j in 1..n {
+        let (a, b) = (normal(j - 1), normal(j));
+        let c = 1.0 + a.x * b.x + a.y * b.y;
+        if c <= 1e-9 {
+            return None;
+        }
+        out.push(pts[j] + (a + b) * (s / c));
+    }
+    out.push(pts[n] + normal(n - 1) * s);
+    Some(out)
+}
+
+/// The closed section along `pts` with sharp corners (ryucad 45.B): the
+/// drawn polyline and its mitred offset `t` to the left (`on_left`) or
+/// right, keyed as [`bent`] keys them (no arcs).
+pub(crate) fn sharp(pts: &[Point2], t: f64, on_left: bool) -> Option<Vec<Segment>> {
+    let n = pts.len().checked_sub(1)?;
+    let moved = mitred(pts, t, on_left)?;
+    let mut out = Vec::new();
+    for k in 0..n {
+        out.push(line(100 + k as u128, pts[k], pts[k + 1])?);
+    }
+    out.push(line(1, pts[n], moved[n])?);
+    for k in (0..n).rev() {
+        out.push(line(200 + k as u128, moved[k + 1], moved[k])?);
+    }
+    out.push(line(2, moved[0], pts[0])?);
+    Some(out)
+}

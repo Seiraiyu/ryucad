@@ -1195,3 +1195,40 @@ fn a_square_ends_cut_is_a_box_reaching_its_half_width_past_the_path() {
         )));
     }
 }
+
+#[test]
+fn a_sharp_section_is_its_line_and_its_mitred_offset() {
+    let p = |x: f64, y: f64| Point2::new(x * 1e-3, y * 1e-3);
+    // A flat bead's drawn line: leads, 45 deg walls, floor (mm).
+    let pts = [
+        p(-7.5, 0.0),
+        p(-5.0, 0.0),
+        p(-3.5, 1.5),
+        p(3.5, 1.5),
+        p(5.0, 0.0),
+        p(7.5, 0.0),
+    ];
+    let off = super::section::mitred(&pts, 0.001, false).unwrap();
+    // Right of the walk is below: the leads 1 mm under, the floor 1 mm
+    // under, each corner on its bisector, `t tan(22.5°)` along the lead.
+    assert!((off[0].y + 0.001).abs() < 1e-15 && (off[3].y - 0.0005).abs() < 1e-15);
+    let k = crate::math::tan(core::f64::consts::FRAC_PI_8) * 0.001;
+    assert!((off[1].x - (-0.005 + k)).abs() < 1e-15, "{:?}", off[1]);
+    let sec = super::section::sharp(&pts, 0.001, false).unwrap();
+    // Five drawn lines, two caps, five offset lines: no arcs.
+    assert_eq!(sec.len(), 12);
+    assert!(
+        sec.iter()
+            .all(|g| matches!(g.curve, crate::geom::Curve2::Line2(_)))
+    );
+    assert!(
+        crate::sweep::ValidProfile::new(crate::sweep::Profile {
+            frame: Frame::WORLD,
+            loops: vec![crate::sweep::Loop {
+                key: crate::sweep::LoopKey(1),
+                segments: sec,
+            }],
+        })
+        .is_ok()
+    );
+}
