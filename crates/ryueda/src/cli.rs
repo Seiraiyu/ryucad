@@ -50,6 +50,10 @@ struct Cli {
     /// export`, which refuses a board with DRC errors.
     #[arg(long, global = true)]
     allow_errors: bool,
+    /// Print the command's request (`{"method", "params"}`) instead of
+    /// sending it (ryueda 15.B; hidden until a skill teaches it).
+    #[arg(long = "print-request", global = true, hide = true)]
+    print_request: bool,
     /// For any write: mark it with an assumption (ryueda 19.A), a value
     /// nobody has confirmed, saying what it assumes; with --confirm, what
     /// would confirm it. The write and its mark are one change, undone
@@ -8264,6 +8268,9 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
                 _ => (false, false, false),
             };
             req.set_preview(cli.dry_run || d, cli.brief || b, cli.allow_errors || a)?;
+            if cli.print_request {
+                return Ok(json!({"method": req.method(), "params": req.params()}));
+            }
             if let Request::RequestCancel { name, .. } = &mut req.req {
                 *name = participant(cli);
             }

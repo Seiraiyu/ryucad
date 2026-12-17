@@ -1567,6 +1567,19 @@ fn ctrl_c_cancels_a_batch_and_writes_nothing() {
     assert_eq!(ryueda_files(&p.daemon.join("board")), before);
 }
 
+/// ryueda 15.B: the hidden `--print-request` prints a command's request
+/// and writes nothing (the batch golden builds its ops with it).
+#[test]
+fn print_request_prints_and_writes_nothing() {
+    let p = Pair::breakout();
+    let before = ryueda_files(&p.direct.join("board"));
+    let v = p.ok(&["net", "add", "breakout", "X", "--print-request"]);
+    assert_eq!(v["method"], json!("net.add"), "{v}");
+    assert_eq!(v["params"]["block"], json!("breakout"), "{v}");
+    assert_eq!(v["params"]["name"], json!("X"), "{v}");
+    assert_eq!(ryueda_files(&p.direct.join("board")), before);
+}
+
 /// ryueda 15.B: every path the CLI makes absolute is one a batch or a
 /// stdio line gets made absolute too (client::PATH_PARAMS).
 #[test]
