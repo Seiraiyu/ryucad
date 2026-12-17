@@ -653,6 +653,22 @@ mod tests {
         assert_eq!(lines_of(&p, &occs, 10)[0].quantity, lines[0].quantity * 10);
     }
 
+    /// #1474: a tagged part is on its line's `dnp` column and not counted.
+    #[test]
+    fn a_part_tagged_dnp_is_on_its_lines_dnp_column_and_not_counted() {
+        let (dir, _) = project(&[]);
+        let p = crate::netlist::tests::tag(dir.path(), "r1", "dnp");
+        let design = p.conn.designs.keys().next().unwrap().clone();
+        let n = crate::netlist::flatten(&p, &design).unwrap();
+        let occs: Vec<&crate::netlist::Occurrence> = n.occurrences.iter().collect();
+        let lines = lines_of(&p, &occs, 1);
+        let line = lines
+            .iter()
+            .find(|l| l.columns["dnp"].split(',').any(|d| d == "R1"))
+            .unwrap_or_else(|| panic!("R1 in a dnp column: {lines:?}"));
+        assert!(!line.columns["refdes"].split(',').any(|d| d == "R1"));
+    }
+
     #[test]
     fn designators_sort_by_letters_then_number() {
         let mut v = vec!["R10", "C1", "R2", "R1", "U1A", "R", "U1"];

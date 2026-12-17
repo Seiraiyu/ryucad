@@ -491,6 +491,47 @@ mod tests {
         assert_eq!(said(live.check()), before);
     }
 
+    /// #1475: a via in its own surface pad stays a finding after an edit
+    /// elsewhere, as a rebuild says (its code is a scoped rule's).
+    #[test]
+    fn a_via_in_pad_is_kept_by_an_edit_elsewhere() {
+        let (_d, p, id) = placed();
+        let base = crate::board::drc::check(&p, &p.boards[&id]).unwrap();
+        let pad = base
+            .shapes
+            .pads
+            .iter()
+            .find(|x| x.net.is_some() && x.top != x.bottom)
+            .unwrap();
+        let via = format!(
+            r#"{{"format":1,"kind":"ryueda.via","net":"{}","at":[{},{}],"drill_nm":300000,"diameter_nm":600000}}"#,
+            pad.net.as_deref().unwrap(),
+            pad.at.x,
+            pad.at.y
+        );
+        let (_d1, p1, _) = placed_with(&[("boards/b/vias/v1.json".into(), via.clone())]);
+        let mut live = Live::build(&p1, &p1.boards[&id]).unwrap();
+        assert!(
+            live.check()
+                .findings
+                .iter()
+                .any(|f| f.code == crate::error::Code::DrcViaInPad),
+            "{:?}",
+            live.check().findings
+        );
+        let net = crate::board::shapes::tests::a_net(&p);
+        let track = format!(
+            r#"{{"format":1,"kind":"ryueda.track","layer":"top","net":"{net}","points":[[1000000,1000000],[1500000,1000000]],"width_nm":250000}}"#
+        );
+        let (_d2, p2, _) = placed_with(&[
+            ("boards/b/vias/v1.json".into(), via),
+            ("boards/b/tracks/t1.json".into(), track),
+        ]);
+        assert_eq!(live.update(&p2, &p2.boards[&id]).unwrap(), Update::Edited);
+        let fresh = crate::board::drc::check(&p2, &p2.boards[&id]).unwrap();
+        assert_eq!(said(live.check()), said(&fresh));
+    }
+
     #[test]
     fn an_edit_judges_only_what_it_dirtied_and_says_what_a_rebuild_says() {
         let (_d, p, id) = placed();

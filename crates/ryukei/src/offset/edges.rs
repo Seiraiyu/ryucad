@@ -124,6 +124,16 @@ pub(crate) fn edge(plan: &Plan, e: EdgeId, meter: &crate::work::Meter) -> Result
             } else {
                 Sense::Reversed
             };
+            if !plan.inverted.contains(&e)
+                && let Some((f, s)) = band(plan, e, fins, d, sense)
+            {
+                return Ok(EdgeGeo::Open {
+                    rails,
+                    fill: f,
+                    sense: s,
+                    spindle: None,
+                });
+            }
             if let Some(f) = fill(plan, e, fins, d) {
                 return Ok(EdgeGeo::Open {
                     rails,
@@ -318,15 +328,91 @@ fn fill(plan: &Plan, e: EdgeId, fins: [FinId; 2], d: f64) -> Option<Surface> {
             let spine = Curve::Nurbs(Arc::new(spine));
             let face = plan.face_of(fins[0]);
             let anchor = plan.surface[&face].clone();
+            // An inverted fill is dropped untested (design 1448), so past
+            // its edge's curvature it may fold.
+            let folds = plan.inverted.contains(&e);
             let pipe = if anchor.frame().is_some() {
-                Pipe::new(spine, r, anchor)
+                Pipe::new(spine.clone(), r, anchor.clone()).or_else(|err| {
+                    if folds {
+                        Pipe::new_folding(spine.clone(), r, anchor.clone())
+                    } else {
+                        Err(err)
+                    }
+                })
             } else {
                 let pc = body.fins[fins[0]].pcurve?;
-                Pipe::on_rail(spine, r, anchor, body.curves2[pc.curve].clone(), pc.map)
+                let c = body.curves2[pc.curve].clone();
+                Pipe::on_rail(spine.clone(), r, anchor.clone(), c.clone(), pc.map).or_else(|err| {
+                    if folds {
+                        Pipe::on_rail_folding(spine.clone(), r, anchor.clone(), c, pc.map)
+                    } else {
+                        Err(err)
+                    }
+                })
             };
-            Some(Surface::Pipe(Arc::new(pipe.ok()?)))
+            let pipe = match pipe {
+                Ok(p) => p,
+                // A forward fill whose whole turn folds: over its band.
+                Err(_) if !folds => banded(plan, e, fins, d, &spine, r, &anchor)?,
+                Err(_) => return None,
+            };
+            Some(Surface::Pipe(Arc::new(pipe)))
         }
     }
+}
+
+/// A forward fill about a spline edge whose whole turn folds: the pipe
+/// certified over the band of `θ` its rails span, which is then its
+/// domain (design 1448). The rails' angles are read at 65 parameters of
+/// the edge, the band grown by a twentieth of its width and a
+/// thousandth of a radian each way; a rail that leaves the band
+/// anywhere else fails its pcurve's fit, which refuses the offset.
+fn banded(
+    plan: &Plan,
+    e: EdgeId,
+    fins: [FinId; 2],
+    d: f64,
+    spine: &Curve,
+    r: f64,
+    anchor: &Surface,
+) -> Option<Pipe> {
+    let body = plan.body;
+    let raw = if anchor.frame().is_some() {
+        Pipe::new_folding(spine.clone(), r, anchor.clone())
+    } else {
+        let pc = body.fins[fins[0]].pcurve?;
+        Pipe::on_rail_folding(
+            spine.clone(),
+            r,
+            anchor.clone(),
+            body.curves2[pc.curve].clone(),
+            pc.map,
+        )
+    }
+    .ok()?;
+    let [t0, t1] = body.edges[e].interval;
+    // The anchor is fin 0's face offset, so `e₁` points at fin 0's rail:
+    // its angle stays near 0 and needs no unwrapping, and the band starts
+    // from 0. Fin 1's angle is unwrapped along the edge.
+    let (mut lo, mut hi, mut prev) = (0.0f64, 0.0f64, 0.0f64);
+    for i in 0..=64 {
+        let t = t0 + (t1 - t0) * f64::from(i) / 64.0;
+        let e1 = raw.normal(t, 0.0)?.get();
+        let e2 = raw.normal(t, core::f64::consts::FRAC_PI_2)?.get();
+        for (k, &fin) in fins.iter().enumerate() {
+            let w = plan.normal(fin, t) * d.signum();
+            let mut th = crate::math::atan2(w.dot(e2), w.dot(e1));
+            debug_assert!(k == 1 || th.abs() < 1e-3, "fin 0's rail at θ = {th}, not 0");
+            if k == 1 {
+                th += core::f64::consts::TAU * ((prev - th) / core::f64::consts::TAU).round();
+                prev = th;
+            }
+            lo = lo.min(th);
+            hi = hi.max(th);
+        }
+    }
+    let m = 0.05 * (hi - lo) + 1e-3;
+    raw.banded([lo - m, hi + m]).ok()
 }
 
 /// An inverted fill about a circle edge of radius `R <= |d|`: the ball
@@ -474,6 +560,94 @@ fn spindle(
             outer,
         },
     ))
+}
+
+/// A forward fill about a circle no larger than the distance: the band
+/// of the spindle torus between its rails, the section's arc from one
+/// rail to the other turned about the circle's axis (a
+/// [`crate::geom::Revolution`], as a spindle's halves are), where that
+/// arc stays off the axis by `100 × LINEAR_RESOLUTION` (ρ = R + r cos φ
+/// over the arc, at its ends and wherever it passes φ = π). `None` for any
+/// other edge, a circle larger than the distance (a torus, as before), or
+/// where the arc comes nearer the axis: the fill is then refused, as
+/// before.
+fn band(
+    plan: &Plan,
+    e: EdgeId,
+    fins: [FinId; 2],
+    d: f64,
+    sense: Sense,
+) -> Option<(Surface, Sense)> {
+    use crate::geom::Revolution;
+    use core::f64::consts::{PI, TAU};
+    let body = plan.body;
+    let edge = &body.edges[e];
+    let Curve::Circle(c) = &body.curves[edge.curve] else {
+        return None;
+    };
+    let (f, big_r, r) = (c.frame(), c.radius(), d.abs());
+    if r < big_r {
+        return None;
+    }
+    let [t0, t1] = edge.interval;
+    let tm = (t0 + t1) / 2.0;
+    let curve = &body.curves[edge.curve];
+    let rad = (curve.point(tm) - f.origin()) / big_r;
+    let z = f.z().get();
+    let local = |q: Point3| {
+        let v = q - f.origin();
+        (v.dot(rad), v.dot(z))
+    };
+    let e_pt = curve.point(tm);
+    let pa = e_pt + plan.normal(fins[0], tm) * d;
+    let pb = e_pt + plan.normal(fins[1], tm) * d;
+    let angle = |(x, y): (f64, f64)| crate::math::atan2(y, x - big_r);
+    let (fa, fb) = (angle(local(pa)), angle(local(pb)));
+    // The shorter way from the first rail to the second.
+    let to = fa + (fb - fa + PI).rem_euclid(TAU) - PI;
+    // ρ = R + r cos φ is least at an end, or at φ = π where the arc
+    // passes it.
+    let (lo_phi, hi_phi) = (fa.min(to), fa.max(to));
+    let passes_pi = (lo_phi..=hi_phi).contains(&PI) || (lo_phi..=hi_phi).contains(&-PI);
+    let least = if passes_pi {
+        big_r - r
+    } else {
+        big_r + r * crate::math::cos(fa).min(crate::math::cos(to))
+    };
+    if least <= 100.0 * LINEAR_RESOLUTION {
+        return None;
+    }
+    let mid = 0.5 * (fa + to);
+    let x = f.x().get();
+    // The section circle in the frame's xz half-plane, its seam opposite
+    // the arc's middle.
+    let dir = -(x * crate::math::cos(mid) + z * crate::math::sin(mid));
+    let frame = crate::geom::Frame::new(f.origin() + x * big_r, -f.y().get(), dir).ok()?;
+    let (n, _) = Circle::new(frame, r).ok()?.to_nurbs().ok()?;
+    let at = |phi: f64| {
+        f.origin() + x * (big_r + r * crate::math::cos(phi)) + z * (r * crate::math::sin(phi))
+    };
+    let (s0, s1) = (n.project(at(fa)).param, n.project(at(to)).param);
+    let part = n.part([s0.min(s1), s0.max(s1)]).ok()?;
+    let surface = Surface::Revolution(Arc::new(
+        Revolution::new(*f, Curve::Nurbs(Arc::new(part))).ok()?,
+    ));
+    // The sense whose normal points as the torus fill's would: away from
+    // the edge for `Forward`.
+    let p = e_pt + (rad * crate::math::cos(mid) + z * crate::math::sin(mid)) * r;
+    let q = surface.project(p);
+    let normal = surface.normal(q.param.0, q.param.1)?.get();
+    let want = if sense == Sense::Forward {
+        p - e_pt
+    } else {
+        e_pt - p
+    };
+    let s = if normal.dot(want) > 0.0 {
+        Sense::Forward
+    } else {
+        Sense::Reversed
+    };
+    Some((surface, s))
 }
 
 /// Where a closing edge's faces' offsets meet. Both analytic: the branch

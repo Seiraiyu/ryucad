@@ -54,6 +54,7 @@ pub mod routeworld;
 pub mod rulecmd;
 pub mod rules;
 pub mod scene;
+pub mod select;
 pub mod shapes;
 pub mod sitecmd;
 pub mod stackup;

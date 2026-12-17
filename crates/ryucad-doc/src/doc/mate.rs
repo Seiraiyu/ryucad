@@ -102,13 +102,7 @@ impl Offset {
         match self.turns.as_slice() {
             [] => {}
             [t] if t.about == OriginAxis::Z => v["rotate"] = json!(t.angle.text()),
-            ts => {
-                v["rotate"] = json!(
-                    ts.iter()
-                        .map(|t| json!({"about": t.about.as_str(), "angle": t.angle.text()}))
-                        .collect::<Vec<_>>()
-                );
-            }
+            ts => v["rotate"] = turns_json(ts),
         }
         if self.flip {
             v["flip"] = json!(true);
@@ -141,31 +135,7 @@ impl Offset {
         let here = format!("{at}/rotate");
         let turns = match o.take_opt("rotate") {
             None => Vec::new(),
-            Some(Value::Array(list)) => {
-                if list.is_empty() {
-                    return Err(invalid(
-                        &here,
-                        "a list of turns holds at least one {about, angle}",
-                    ));
-                }
-                let mut out = Vec::with_capacity(list.len());
-                for (i, t) in list.iter().enumerate() {
-                    let w = format!("{here}/{i}");
-                    let mut t = Obj::new(t, &w)?;
-                    let about = t.take("about")?;
-                    let about = about.as_str().and_then(OriginAxis::parse).ok_or_else(|| {
-                        invalid(
-                            &format!("{w}/about"),
-                            "a turn is about x, y or z, the frame's own axes",
-                        )
-                    })?;
-                    let angle = Quantity::from_json_as(&t.take("angle")?, Field::Angle, &lookup)
-                        .map_err(|e| e.with("pointer", format!("{w}/angle")))?;
-                    t.finish()?;
-                    out.push(Turn { about, angle });
-                }
-                out
-            }
+            Some(Value::Array(list)) => read_turns(&list, &here, env)?,
             Some(r) => vec![Turn {
                 about: OriginAxis::Z,
                 angle: Quantity::from_json_as(&r, Field::Angle, &lookup)
@@ -184,6 +154,46 @@ impl Offset {
             flip,
         })
     }
+}
+
+/// A list of turns `[{about, angle}, …]` at `here`: at least one, each
+/// about x, y or z (the frame's own, moving, axes), its angle an
+/// expression. A connector's offset and a coordinate system's `offset`
+/// read them alike (ryucad 43.A, 46.C).
+pub fn read_turns(list: &[Value], here: &str, env: &Env) -> Result<Vec<Turn>> {
+    let lookup = |n: &str| env.get(n);
+    if list.is_empty() {
+        return Err(invalid(
+            here,
+            "a list of turns holds at least one {about, angle}",
+        ));
+    }
+    let mut out = Vec::with_capacity(list.len());
+    for (i, t) in list.iter().enumerate() {
+        let w = format!("{here}/{i}");
+        let mut t = Obj::new(t, &w)?;
+        let about = t.take("about")?;
+        let about = about.as_str().and_then(OriginAxis::parse).ok_or_else(|| {
+            invalid(
+                &format!("{w}/about"),
+                "a turn is about x, y or z, the frame's own axes",
+            )
+        })?;
+        let angle = Quantity::from_json_as(&t.take("angle")?, Field::Angle, &lookup)
+            .map_err(|e| e.with("pointer", format!("{w}/angle")))?;
+        t.finish()?;
+        out.push(Turn { about, angle });
+    }
+    Ok(out)
+}
+
+/// Turns as a file lists them: `[{about, angle}, …]`.
+pub fn turns_json(ts: &[Turn]) -> Value {
+    json!(
+        ts.iter()
+            .map(|t| json!({"about": t.about.as_str(), "angle": t.angle.text()}))
+            .collect::<Vec<_>>()
+    )
 }
 
 pub use super::id::{parse_step, step_text};

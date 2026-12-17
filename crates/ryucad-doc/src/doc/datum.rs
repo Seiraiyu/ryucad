@@ -1,4 +1,5 @@
-//! Datum features: planes, axes and points built from the model, which
+//! Datum features: planes, axes, points and coordinate systems built from
+//! the model, which
 //! found no solid, act on none, and are referred to by feature ID alone
 //! (`{"feature": "d1"}`). Each says how it is built in `by`, and takes
 //! that construction's fields: references to geometry
@@ -14,12 +15,16 @@ use serde_json::{Value, json};
 /// Datums are new in feature format 7.
 pub const FORMAT: u64 = 7;
 
-/// A datum plane, axis or point.
+/// Coordinate systems are new in feature format 33 (ryucad 46.C).
+pub const SYSTEM_FORMAT: u64 = 33;
+
+/// A datum plane, axis, point or coordinate system.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Datum {
     Plane(DatumPlane),
     Axis(DatumAxis),
     Point(DatumPoint),
+    System(DatumSystem),
 }
 
 /// A datum plane: how it is built, and what a sketch on it sees.
@@ -131,6 +136,53 @@ pub enum PointBy {
     Midpoint { points: [GeomRef; 2] },
 }
 
+/// A coordinate system: an origin and three right-handed unit axes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DatumSystem {
+    pub by: SystemBy,
+}
+
+/// Where an `offset` coordinate system starts.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SystemFrom {
+    /// The part's own axes at its origin.
+    World,
+    /// Another coordinate system, `{feature}`.
+    System(GeomRef),
+}
+
+/// How a coordinate system is built.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SystemBy {
+    /// At a point, its z along an axis (or a plane's normal), its x an
+    /// axis projected onto the plane normal to z.
+    Axes {
+        origin: GeomRef,
+        z: GeomRef,
+        x: GeomRef,
+    },
+    /// A plane's own frame (its origin and x as a sketch on it sees
+    /// them), moved to a point projected onto it.
+    Plane {
+        plane: GeomRef,
+        origin: Option<GeomRef>,
+    },
+    /// x from `origin` towards `on_x`, y towards `in_xy`'s side.
+    Points {
+        origin: GeomRef,
+        on_x: GeomRef,
+        in_xy: GeomRef,
+    },
+    /// `from` moved by `translate` along its axes, then turned by each of
+    /// `rotate` in order about its own (moving) axes, as a connector's
+    /// offset turns.
+    Offset {
+        from: SystemFrom,
+        translate: Option<[Quantity; 3]>,
+        rotate: Vec<super::mate::Turn>,
+    },
+}
+
 /// Each construction's name and the fields it takes, by kind: what
 /// `feature.edit` keeps when `by` changes.
 pub const PLANE_BY: [(&str, &[&str]); 7] = [
@@ -159,8 +211,15 @@ pub const POINT_BY: [(&str, &[&str]); 6] = [
     ("midpoint", &["points"]),
 ];
 
+pub const SYSTEM_BY: [(&str, &[&str]); 4] = [
+    ("axes", &["origin", "z", "x"]),
+    ("plane", &["plane", "origin"]),
+    ("points", &["origin", "on_x", "in_xy"]),
+    ("offset", &["from", "translate", "rotate"]),
+];
+
 /// The feature types of datums.
-pub const TYPES: [&str; 3] = ["plane", "axis", "point"];
+pub const TYPES: [&str; 4] = ["plane", "axis", "point", "coordinate_system"];
 
 /// The constructions of a datum type, with their fields.
 pub fn constructions(ty: &str) -> &'static [(&'static str, &'static [&'static str])] {
@@ -168,6 +227,7 @@ pub fn constructions(ty: &str) -> &'static [(&'static str, &'static [&'static st
         "plane" => &PLANE_BY,
         "axis" => &AXIS_BY,
         "point" => &POINT_BY,
+        "coordinate_system" => &SYSTEM_BY,
         _ => &[],
     }
 }
@@ -247,12 +307,13 @@ impl End {
 }
 
 impl Datum {
-    /// The feature type: `plane`, `axis` or `point`.
+    /// The feature type: `plane`, `axis`, `point` or `coordinate_system`.
     pub fn type_name(&self) -> &'static str {
         match self {
             Datum::Plane(_) => "plane",
             Datum::Axis(_) => "axis",
             Datum::Point(_) => "point",
+            Datum::System(_) => "coordinate_system",
         }
     }
 
@@ -281,6 +342,12 @@ impl Datum {
                 PointBy::Intersection { .. } => "intersection",
                 PointBy::Projection { .. } => "projection",
                 PointBy::Midpoint { .. } => "midpoint",
+            },
+            Datum::System(s) => match s.by {
+                SystemBy::Axes { .. } => "axes",
+                SystemBy::Plane { .. } => "plane",
+                SystemBy::Points { .. } => "points",
+                SystemBy::Offset { .. } => "offset",
             },
         }
     }
@@ -362,6 +429,44 @@ impl Datum {
                 }
                 PointBy::Midpoint { points } => v["points"] = refs(points),
             },
+            Datum::System(s) => match &s.by {
+                SystemBy::Axes { origin, z, x } => {
+                    v["origin"] = origin.to_json();
+                    v["z"] = z.to_json();
+                    v["x"] = x.to_json();
+                }
+                SystemBy::Plane { plane, origin } => {
+                    v["plane"] = plane.to_json();
+                    if let Some(o) = origin {
+                        v["origin"] = o.to_json();
+                    }
+                }
+                SystemBy::Points {
+                    origin,
+                    on_x,
+                    in_xy,
+                } => {
+                    v["origin"] = origin.to_json();
+                    v["on_x"] = on_x.to_json();
+                    v["in_xy"] = in_xy.to_json();
+                }
+                SystemBy::Offset {
+                    from,
+                    translate,
+                    rotate,
+                } => {
+                    v["from"] = match from {
+                        SystemFrom::World => json!("world"),
+                        SystemFrom::System(g) => g.to_json(),
+                    };
+                    if let Some(t) = translate {
+                        v["translate"] = json!(t.iter().map(Quantity::text).collect::<Vec<_>>());
+                    }
+                    if !rotate.is_empty() {
+                        v["rotate"] = super::mate::turns_json(rotate);
+                    }
+                }
+            },
         }
         v
     }
@@ -432,6 +537,68 @@ impl Datum {
                     by,
                     flip: flag(o, "flip")?,
                 })
+            }
+            "coordinate_system" => {
+                let by = match by.as_str() {
+                    "axes" => SystemBy::Axes {
+                        origin: get(o, "origin")?,
+                        z: get(o, "z")?,
+                        x: get(o, "x")?,
+                    },
+                    "plane" => SystemBy::Plane {
+                        plane: get(o, "plane")?,
+                        origin: geometry::opt(o, "origin")?,
+                    },
+                    "points" => SystemBy::Points {
+                        origin: get(o, "origin")?,
+                        on_x: get(o, "on_x")?,
+                        in_xy: get(o, "in_xy")?,
+                    },
+                    _ => {
+                        let from = match o.take("from")? {
+                            Value::String(s) if s == "world" => SystemFrom::World,
+                            v @ Value::Object(_) => match GeomRef::from_json(&v, "/from")? {
+                                g @ GeomRef::Feature(_) => SystemFrom::System(g),
+                                _ => return Err(not_a_system()),
+                            },
+                            _ => return Err(not_a_system()),
+                        };
+                        let translate = match o.take_opt("translate") {
+                            None => None,
+                            Some(t) => {
+                                let a = t.as_array().filter(|a| a.len() == 3).ok_or_else(|| {
+                                    invalid(
+                                        "/translate",
+                                        "a coordinate system's translate is three lengths",
+                                    )
+                                })?;
+                                let q = |i: usize| {
+                                    Quantity::from_json_in(&a[i], default, &|n| env.get(n))
+                                        .map_err(|e| e.with("pointer", format!("/translate/{i}")))
+                                };
+                                Some([q(0)?, q(1)?, q(2)?])
+                            }
+                        };
+                        let rotate = match o.take_opt("rotate") {
+                            None => Vec::new(),
+                            Some(Value::Array(list)) => {
+                                super::mate::read_turns(&list, "/rotate", env)?
+                            }
+                            Some(_) => {
+                                return Err(invalid(
+                                    "/rotate",
+                                    "a coordinate system's rotate is a list of {about, angle}",
+                                ));
+                            }
+                        };
+                        SystemBy::Offset {
+                            from,
+                            translate,
+                            rotate,
+                        }
+                    }
+                };
+                Datum::System(DatumSystem { by })
             }
             _ => {
                 let by = match by.as_str() {
@@ -568,6 +735,31 @@ impl Datum {
                 }
                 PointBy::Midpoint { points } => out.extend(many("points", points)),
             },
+            Datum::System(s) => match &s.by {
+                SystemBy::Axes { origin, z, x } => {
+                    out.extend([one("origin", origin), one("z", z), one("x", x)]);
+                }
+                SystemBy::Plane { plane, origin } => {
+                    out.push(one("plane", plane));
+                    out.extend(origin.iter().map(|g| one("origin", g)));
+                }
+                SystemBy::Points {
+                    origin,
+                    on_x,
+                    in_xy,
+                } => {
+                    out.extend([
+                        one("origin", origin),
+                        one("on_x", on_x),
+                        one("in_xy", in_xy),
+                    ]);
+                }
+                SystemBy::Offset { from, .. } => {
+                    if let SystemFrom::System(g) = from {
+                        out.push(one("from", g));
+                    }
+                }
+            },
         }
         out
     }
@@ -593,6 +785,26 @@ impl Datum {
                 },
                 _ => Vec::new(),
             },
+            Datum::System(s) => match &s.by {
+                SystemBy::Offset {
+                    translate, rotate, ..
+                } => {
+                    let mut out: Vec<(String, &Quantity)> = translate
+                        .iter()
+                        .flatten()
+                        .enumerate()
+                        .map(|(i, q)| (format!("translate.{i}"), q))
+                        .collect();
+                    out.extend(
+                        rotate
+                            .iter()
+                            .enumerate()
+                            .map(|(i, t)| (format!("rotate.{i}.angle"), &t.angle)),
+                    );
+                    out
+                }
+                _ => Vec::new(),
+            },
         }
     }
 
@@ -601,13 +813,21 @@ impl Datum {
         match self {
             Datum::Plane(p) => p.flip,
             Datum::Axis(a) => a.flip,
-            Datum::Point(_) => false,
+            Datum::Point(_) | Datum::System(_) => false,
         }
     }
 }
 
+fn not_a_system() -> Error {
+    invalid(
+        "/from",
+        "an offset coordinate system is from \"world\" or another coordinate system, {\"feature\": <id>}",
+    )
+}
+
 /// The expression strings of a datum's JSON beyond those every feature's
-/// share by name (`distance`, `angle`): a fraction and coordinates.
+/// share by name (`distance`, `angle`): a fraction, coordinates, and a
+/// coordinate system's translate and turns' angles.
 pub(crate) fn expression_strings<'a>(k: &str, v: &'a mut Value) -> Vec<&'a mut String> {
     match (k, v) {
         ("fraction", Value::String(s)) => vec![s],
@@ -615,6 +835,20 @@ pub(crate) fn expression_strings<'a>(k: &str, v: &'a mut Value) -> Vec<&'a mut S
             .iter_mut()
             .filter_map(|x| match x {
                 Value::String(s) => Some(s),
+                _ => None,
+            })
+            .collect(),
+        ("translate", Value::Array(a)) => a
+            .iter_mut()
+            .filter_map(|x| match x {
+                Value::String(s) => Some(s),
+                _ => None,
+            })
+            .collect(),
+        ("rotate", Value::Array(a)) => a
+            .iter_mut()
+            .filter_map(|t| match t.get_mut("angle") {
+                Some(Value::String(s)) => Some(s),
                 _ => None,
             })
             .collect(),
@@ -812,5 +1046,137 @@ mod tests {
         ))
         .unwrap_err();
         assert_eq!(e.code, Code::InvalidParam);
+    }
+
+    fn system(fields: Value) -> Value {
+        let mut v = fields;
+        v["format"] = json!(SYSTEM_FORMAT);
+        v["kind"] = json!("ryucad.feature");
+        v["type"] = json!("coordinate_system");
+        v
+    }
+
+    #[test]
+    fn every_coordinate_system_round_trips() {
+        let face = json!({"feature": "b", "name": NAME});
+        let mut p = std::collections::BTreeMap::new();
+        p.insert("w".to_owned(), crate::expr::Expr::parse("3 mm").unwrap());
+        let env = Env::new(&p);
+        for fields in [
+            json!({"by": "axes", "origin": {"feature": "q1"}, "z": face, "x": "x"}),
+            json!({"by": "plane", "plane": face}),
+            json!({"by": "plane", "plane": {"feature": "d1"}, "origin": "origin"}),
+            json!({"by": "points", "origin": "origin", "on_x": {"feature": "s", "entity": "p1"},
+                   "in_xy": {"feature": "q1"}}),
+            json!({"by": "offset", "from": "world"}),
+            json!({"by": "offset", "from": {"feature": "cs1"},
+                   "translate": ["1 mm", "w", "0 mm"],
+                   "rotate": [{"about": "z", "angle": "90 deg"}, {"about": "x", "angle": "15 deg"}]}),
+        ] {
+            let v = system(fields);
+            let f = Feature::from_json(&v, Unit::Mm, &env).unwrap_or_else(|e| panic!("{v}: {e}"));
+            assert_eq!(f.type_name(), "coordinate_system");
+            assert_eq!(f.to_json(), v, "{v}");
+        }
+        // What it names, and what it reads.
+        let v = system(json!({"by": "points", "origin": "origin",
+                              "on_x": {"feature": "s", "entity": "p1"}, "in_xy": {"feature": "q1"}}));
+        let f = read(v).unwrap();
+        let Feature::Datum(d) = &f else { panic!() };
+        let roles: Vec<String> = d.geometry().into_iter().map(|(r, _)| r).collect();
+        assert_eq!(roles, ["origin", "on_x", "in_xy"]);
+        let v = system(json!({"by": "offset", "from": {"feature": "cs1"},
+                              "translate": ["1 mm", "2 mm", "3 mm"],
+                              "rotate": [{"about": "y", "angle": "30 deg"}]}));
+        let f = read(v).unwrap();
+        let Feature::Datum(d) = &f else { panic!() };
+        let roles: Vec<String> = d.geometry().into_iter().map(|(r, _)| r).collect();
+        assert_eq!(roles, ["from"]);
+        let qs: Vec<String> = d.quantities().into_iter().map(|(k, _)| k).collect();
+        assert_eq!(
+            qs,
+            [
+                "translate.0",
+                "translate.1",
+                "translate.2",
+                "rotate.0.angle"
+            ]
+        );
+        // From the world it reads nothing.
+        let f = read(system(json!({"by": "offset", "from": "world"}))).unwrap();
+        let Feature::Datum(d) = &f else { panic!() };
+        assert!(d.geometry().is_empty());
+    }
+
+    #[test]
+    fn coordinate_systems_that_wont_read() {
+        let face = json!({"feature": "b", "name": NAME});
+        for (fields, pointer) in [
+            (json!({"by": "sideways"}), "/by"),
+            (json!({"by": "axes", "origin": "origin", "z": "z"}), "/x"),
+            (
+                json!({"by": "points", "origin": "origin", "on_x": face}),
+                "/in_xy",
+            ),
+            (json!({"by": "offset", "from": "xy"}), "/from"),
+            (json!({"by": "offset", "from": face}), "/from"),
+            (
+                json!({"by": "offset", "from": "world", "translate": ["1 mm", "2 mm"]}),
+                "/translate",
+            ),
+            (
+                json!({"by": "offset", "from": "world", "rotate": []}),
+                "/rotate",
+            ),
+            (
+                json!({"by": "offset", "from": "world", "rotate": [{"about": "w", "angle": 1}]}),
+                "/rotate/0/about",
+            ),
+            (
+                json!({"by": "axes", "origin": "origin", "z": "z", "x": "x", "flip": true}),
+                "/flip",
+            ),
+        ] {
+            let e = read(system(fields.clone())).unwrap_err();
+            assert_eq!(e.details["pointer"], pointer, "{fields}: {e}");
+        }
+    }
+
+    #[test]
+    fn a_coordinate_system_is_format_33_and_its_parameters_rename() {
+        let v = system(json!({"by": "offset", "from": "world",
+                              "translate": ["w", "0 mm", "2 * w"],
+                              "rotate": [{"about": "z", "angle": "turn"}]}));
+        assert_eq!(crate::doc::files::feature_format(&v), SYSTEM_FORMAT);
+        let mut p = std::collections::BTreeMap::new();
+        p.insert("w".to_owned(), crate::expr::Expr::parse("3 mm").unwrap());
+        p.insert(
+            "turn".to_owned(),
+            crate::expr::Expr::parse("30 deg").unwrap(),
+        );
+        let f = Feature::from_json(&v, Unit::Mm, &Env::new(&p)).unwrap();
+        assert_eq!(f.format(), SYSTEM_FORMAT);
+        const { assert!(SYSTEM_FORMAT <= crate::doc::files::FEATURE_FORMAT) };
+        let names = crate::doc::files::feature_names(&v);
+        assert!(names.contains("w") && names.contains("turn"), "{names:?}");
+        let mut renamed = v.clone();
+        assert!(crate::doc::files::rename_in_feature(
+            &mut renamed,
+            "turn",
+            "spin"
+        ));
+        assert_eq!(renamed["rotate"][0]["angle"], "spin");
+        assert!(crate::doc::files::rename_in_feature(
+            &mut renamed,
+            "w",
+            "wall"
+        ));
+        assert_eq!(renamed["translate"], json!(["wall", "0 mm", "2 * wall"]));
+        // A plane, axis or point keeps format 7.
+        let plane = file(
+            "plane",
+            json!({"by": "offset", "from": "xy", "distance": "1 mm"}),
+        );
+        assert_eq!(crate::doc::files::feature_format(&plane), 7);
     }
 }

@@ -954,7 +954,7 @@ fn buck_board(golden: &mut Golden, at: &Path) {
         scene_copper.as_object_mut().unwrap().remove("token");
         let drc = strip(ryueda(&board, threads, &["board", "drc", id]));
         assert_eq!(
-            assert_off_centre(&drc, id, BUCK_OFF_CENTRE),
+            unwaived(&assert_off_centre(&drc, id, BUCK_OFF_CENTRE)),
             serde_json::json!([]),
             "{drc}"
         );
@@ -1116,8 +1116,15 @@ fn buck_queries(golden: &mut Golden, at: &Path) {
             threads,
             &["board", "swap", id, "C4", "--of", "c_4_7uf"],
         ));
+        let query = serde_json::json!({
+            "vias_gnd_in1": strip(ryueda(&board, threads, &["query", "kind=via net=rail:gnd layer=in1", "--board", id])),
+            "within_u1": strip(ryueda(&board, threads, &["query", "within=0.25mm:(kind=pad part=U1) !part=U1", "--board", id])),
+            "parts_c": strip(ryueda(&board, threads, &["query", "kind=part part=C#", "--board", id])),
+            "sheet_parts": strip(ryueda(&board, threads, &["query", "kind=part", "--block", "buck"])),
+            "parsed": strip(ryueda(&board, threads, &["query", "kind=track (net=rail:gnd | class=power) !tag=dnp", "--json"])),
+        });
         let got = serde_json::json!({"near": near, "overlaps": overlaps, "describe": describe,
-                                     "unroute": unroute, "swap": swap});
+                                     "unroute": unroute, "swap": swap, "query": query});
         match &first {
             None => first = Some(got),
             Some(one) => assert_eq!(&got, one, "one thread and eight"),
@@ -1129,6 +1136,11 @@ fn buck_queries(golden: &mut Golden, at: &Path) {
     golden.json("board.describe.buck", &v["describe"]);
     golden.json("board.unroute", &v["unroute"]);
     golden.json("board.swap", &v["swap"]);
+    golden.json("query.buck.vias_gnd_in1", &v["query"]["vias_gnd_in1"]);
+    golden.json("query.buck.within_u1", &v["query"]["within_u1"]);
+    golden.json("query.buck.parts_c", &v["query"]["parts_c"]);
+    golden.json("query.buck.sheet_parts", &v["query"]["sheet_parts"]);
+    golden.json("query.parsed", &v["query"]["parsed"]);
 }
 
 /// ryueda 17.B on the buck: buck_en's connection, opened, searched (a dry
@@ -1330,7 +1342,7 @@ fn enclosure_board(golden: &mut Golden, at: &Path) {
     }
     let (show, drc, ipc, mcad) = first.unwrap();
     assert_eq!(
-        assert_off_centre(&drc, id, BUCK_OFF_CENTRE),
+        unwaived(&assert_off_centre(&drc, id, BUCK_OFF_CENTRE)),
         serde_json::json!([]),
         "{drc}"
     );
@@ -1521,7 +1533,7 @@ fn rp2040_board(golden: &mut Golden, at: &Path) {
         }
         let drc = strip(ryueda(&board, threads, &["board", "drc", id]));
         assert_eq!(
-            assert_off_centre(&drc, id, RP2040_OFF_CENTRE),
+            unwaived(&assert_off_centre(&drc, id, RP2040_OFF_CENTRE)),
             serde_json::json!([]),
             "{drc}"
         );
@@ -2137,8 +2149,20 @@ fn routes(golden: &mut Golden, at: &Path) {
             "28,5", "--id", "s1",
         ]);
         run(&[
-            "board", "track", "add", "main", "--net", &n2, "--layer", "top", "--path", "1,4.68",
-            "29,4.68", "--id", "s2",
+            "board",
+            "track",
+            "add",
+            "main",
+            "--net",
+            &n2,
+            "--layer",
+            "top",
+            "--path",
+            "1,4.68",
+            "29,4.68",
+            "--id",
+            "s2",
+            "--allow-errors",
         ]);
         let shoved = |v: &Value| json!({"tracks": v["tracks"], "track": v["track"], "via": v["via"], "shoved": v["shoved"], "length_nm": v["length_nm"]});
         let shove = run(&[
@@ -2554,6 +2578,9 @@ fn the_impedance_judges_cache_changes_no_verdict() {
             "usb_dp",
             "--at",
             &format!("{},{}", mm(end.x), mm(end.y)),
+            // Wherever it lands DRC may judge it too (#1565); the
+            // impedance verdict is what's compared.
+            "--allow-errors",
         ],
         &[],
     );
@@ -5223,6 +5250,22 @@ fn review(threads: usize) -> BTreeMap<String, String> {
         );
     }
     out
+}
+
+/// The DRC findings no waiver covers. The reference boards waive only
+/// their exposed pads' thermal vias (#1475), and those must be all.
+fn unwaived(findings: &serde_json::Value) -> serde_json::Value {
+    let all = findings.as_array().expect("findings");
+    for f in all.iter().filter(|f| !f["waived"].is_null()) {
+        assert_eq!(f["code"], "drc_via_in_pad", "{f}");
+        assert_eq!(f["waived"]["reason"], "thermal vias in EP, intended", "{f}");
+    }
+    serde_json::Value::Array(
+        all.iter()
+            .filter(|f| f["waived"].is_null())
+            .cloned()
+            .collect(),
+    )
 }
 
 /// The off-centre tracks (ryueda 22.B's `drc_connect_off_centre`) of
