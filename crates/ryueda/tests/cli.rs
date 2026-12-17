@@ -12182,30 +12182,65 @@ fn scoped_rules_and_spacing_from_the_cli() {
     assert!(only.get("altium").is_none(), "{only}");
     // A scoped rule, explained, edited and removed.
     let v = p.ok(&[
-        "board", "rules", "add", id, "u2", "--scope", r#"{"part":"U2"}"#, "--priority", "10",
+        "board",
+        "rules",
+        "add",
+        id,
+        "u2",
+        "--scope",
+        r#"{"part":"U2"}"#,
+        "--priority",
+        "10",
         "clearance=0.12mm",
     ]);
-    assert_eq!(v["file"]["scoped"]["u2"]["set"]["clearance_nm"], 120_000, "{v}");
+    assert_eq!(
+        v["file"]["scoped"]["u2"]["set"]["clearance_nm"], 120_000,
+        "{v}"
+    );
     let e = p.ok(&["board", "rules", "explain", id, "U2/1"]);
     assert_eq!(e["items"][0]["clearance_nm"]["source"], "rule:u2", "{e}");
     p.fails(
         &[
-            "board", "rules", "add", id, "x", "--scope", r#"{"class":"ghost"}"#, "--priority",
-            "1", "clearance=0.2mm",
+            "board",
+            "rules",
+            "add",
+            id,
+            "x",
+            "--scope",
+            r#"{"class":"ghost"}"#,
+            "--priority",
+            "1",
+            "clearance=0.2mm",
         ],
         "board_class_not_found",
         1,
     );
     p.fails(
         &[
-            "board", "rules", "add", id, "y", "--scope", "{not json", "--priority", "2",
+            "board",
+            "rules",
+            "add",
+            id,
+            "y",
+            "--scope",
+            "{not json",
+            "--priority",
+            "2",
             "clearance=0.2mm",
         ],
         "invalid_param",
         1,
     );
     p.ok(&[
-        "board", "rules", "edit", id, "u2", "--priority", "11", "--unset", "clearance",
+        "board",
+        "rules",
+        "edit",
+        id,
+        "u2",
+        "--priority",
+        "11",
+        "--unset",
+        "clearance",
         "track_width=0.2mm",
     ]);
     p.ok(&["board", "rules", "remove", id, "u2"]);
@@ -12903,7 +12938,8 @@ fn keepouts_block_only_what_they_keep() {
     let len = |pts: &[(i64, i64)]| -> f64 {
         pts.windows(2)
             .map(|w| {
-                (((w[1].0 - w[0].0) as f64).powi(2) + ((w[1].1 - w[0].1) as f64).powi(2)).sqrt()
+                let (dx, dy) = ((w[1].0 - w[0].0) as f64, (w[1].1 - w[0].1) as f64);
+                (dx * dx + dy * dy).sqrt()
             })
             .sum()
     };

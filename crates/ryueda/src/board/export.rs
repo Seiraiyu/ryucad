@@ -467,10 +467,7 @@ mod tests {
             Some(json!([{"via": "b:via/ep", "pad": "b:u1/9", "fill": "filled_capped"}]))
         );
         // Where the rules forbid it, it is DRC's, not the manifest's.
-        assert_eq!(
-            vias_in_pad(&c, &s, &Rules::plain(&preset::JLC_2L)),
-            None
-        );
+        assert_eq!(vias_in_pad(&c, &s, &Rules::plain(&preset::JLC_2L)), None);
     }
 
     #[test]

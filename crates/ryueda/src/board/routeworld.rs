@@ -520,7 +520,12 @@ impl Clearances<RouteKey> for RouteWorld<'_> {
             Placing::Track => crate::query::Kind::Track,
             Placing::Via => crate::query::Kind::Via,
         });
-        me.layer = self.check.conn.built.layer_name(layer).strip_prefix("copper.");
+        me.layer = self
+            .check
+            .conn
+            .built
+            .layer_name(layer)
+            .strip_prefix("copper.");
         let them = crate::board::drc::subject_of(&self.check.conn, rules, k, layer);
         rules.pair_need(&me, &them).value
     }
@@ -556,7 +561,11 @@ impl Clearances<RouteKey> for RouteWorld<'_> {
                 let mut me = rules.subject_net(them.net);
                 me.kind = Some(crate::query::Kind::Via);
                 me.layer = them.layer;
-                Some(rules.same_net_need(&me, &them).map_or(gap, |r| r.value.max(gap)))
+                Some(
+                    rules
+                        .same_net_need(&me, &them)
+                        .map_or(gap, |r| r.value.max(gap)),
+                )
             }
             // Its own net's other copper, where a same-net spacing asks.
             RouteKey::Copper(k @ (Key::Via(..) | Key::Pad { .. } | Key::Track(_)))

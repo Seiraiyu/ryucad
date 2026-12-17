@@ -1177,7 +1177,7 @@ pub fn via_in_pad(c: &Connectivity, s: &BoardShapes, rules: &Rules, scope: Scope
                 }
                 let inside = disc_in_pad(&v.shape, &pd.copper);
                 let lname = c.built.layer_name(layer);
-                let (allowed, source) = rules.via_in_pad_of(&pad_subject(rules, pd, &lname));
+                let (allowed, source) = rules.via_in_pad_of(&pad_subject(rules, pd, lname));
                 use super::rules::ViaInPad as V;
                 if matches!((allowed, inside), (V::Allowed, _) | (V::Filled, true)) {
                     continue;
@@ -1272,7 +1272,7 @@ pub fn via_in_pad_recorded(
                 {
                     continue;
                 }
-                let fill = match rules.via_in_pad_of(&pad_subject(rules, pd, &lname)).0 {
+                let fill = match rules.via_in_pad_of(&pad_subject(rules, pd, lname)).0 {
                     V::Filled => "filled_capped",
                     V::Allowed => "none",
                     V::Forbidden => continue,
@@ -2860,19 +2860,26 @@ mod tests {
         // via across its edge; both on gnd.
         s.smd("u1", "9", (5 * MM, 5 * MM), (2 * MM, 2 * MM), Some("gnd"))
             .via("ep", "gnd", (5 * MM, 5 * MM), 300 * UM, 600 * UM)
-            .smd("c1", "1", (15 * MM, 5 * MM), (800 * UM, 900 * UM), Some("gnd"))
-            .via("edge", "gnd", (15 * MM + 400 * UM, 5 * MM), 300 * UM, 600 * UM);
+            .smd(
+                "c1",
+                "1",
+                (15 * MM, 5 * MM),
+                (800 * UM, 900 * UM),
+                Some("gnd"),
+            )
+            .via(
+                "edge",
+                "gnd",
+                (15 * MM + 400 * UM, 5 * MM),
+                300 * UM,
+                600 * UM,
+            );
         let c = connect::connect("b", &s);
         // jlc-2l forbids both.
         let found = via_in_pad(&c, &s, &Rules::plain(&preset::JLC_2L), Scope::All);
         let mut placed: Vec<(&str, &str)> = found
             .iter()
-            .map(|f| {
-                (
-                    f.refs[1].as_str(),
-                    f.details["placement"].as_str().unwrap(),
-                )
-            })
+            .map(|f| (f.refs[1].as_str(), f.details["placement"].as_str().unwrap()))
             .collect();
         placed.sort();
         assert_eq!(
@@ -2891,11 +2898,7 @@ mod tests {
         let rec = via_in_pad_recorded(&c, &s, &Rules::plain(&preset::JLC_4L));
         assert_eq!(
             rec,
-            [(
-                "b:via/ep".to_owned(),
-                "b:u1/9".to_owned(),
-                "filled_capped"
-            )]
+            [("b:via/ep".to_owned(), "b:u1/9".to_owned(), "filled_capped")]
         );
     }
 

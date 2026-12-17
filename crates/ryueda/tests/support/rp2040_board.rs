@@ -5183,7 +5183,15 @@ pub fn script() -> Vec<Vec<String>> {
         // ryueda 16.A: from 9.1,17.5 (0.025 mm from C13/1, under the 0.10 mm
         // smd_pad/via same-net spacing) to `board find-site`'s nearest site.
         &[
-            "board", "via", "move", "pico", "vsys1", "--to", "9.55,17.3", "--mode", "strict",
+            "board",
+            "via",
+            "move",
+            "pico",
+            "vsys1",
+            "--to",
+            "9.55,17.3",
+            "--mode",
+            "strict",
         ],
         // #1475: the via off D2/2, its pads' own net (drc_via_in_pad); ryueda
         // 16.A: from 43.5,15.35 (0.025 mm from D2/2, under the same-net
@@ -5218,16 +5226,48 @@ pub fn script() -> Vec<Vec<String>> {
         // own net, under the 0.10 mm smd_pad/via same-net spacing; each
         // moves 0.025 mm off its pad.
         &[
-            "board", "via", "move", "pico", "v3c14", "--to", "17.625,13.6", "--mode", "strict",
+            "board",
+            "via",
+            "move",
+            "pico",
+            "v3c14",
+            "--to",
+            "17.625,13.6",
+            "--mode",
+            "strict",
         ],
         &[
-            "board", "via", "move", "pico", "gc14", "--to", "14.375,13.6", "--mode", "strict",
+            "board",
+            "via",
+            "move",
+            "pico",
+            "gc14",
+            "--to",
+            "14.375,13.6",
+            "--mode",
+            "strict",
         ],
         &[
-            "board", "via", "move", "pico", "vbus6", "--to", "49.025,9.7", "--mode", "strict",
+            "board",
+            "via",
+            "move",
+            "pico",
+            "vbus6",
+            "--to",
+            "49.025,9.7",
+            "--mode",
+            "strict",
         ],
         &[
-            "board", "via", "move", "pico", "ven1", "--to", "11.275,15.9", "--mode", "strict",
+            "board",
+            "via",
+            "move",
+            "pico",
+            "ven1",
+            "--to",
+            "11.275,15.9",
+            "--mode",
+            "strict",
         ],
         // U3/57's thermal vias lie wholly in the exposed pad, which jlc-4l
         // fills and caps (ryueda 16.A's `via_in_pad` rule, `filled`): no

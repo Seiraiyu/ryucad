@@ -142,7 +142,9 @@ pub fn via_blocker_except<K: Clone>(
                         None => return false,
                     }
                 } else {
-                    clearances.need_placing(net, crate::world::Placing::Via, i, layer).max(floor.unwrap_or(0))
+                    clearances
+                        .need_placing(net, crate::world::Placing::Via, i, layer)
+                        .max(floor.unwrap_or(0))
                 };
                 measure::closer(&disc, &i.body, need) != Verdict::No
             })
