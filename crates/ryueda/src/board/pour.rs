@@ -586,13 +586,26 @@ fn fill_one(
     blocked.extend(grown);
     drop(others_stage);
     let holes_stage = crate::profile::stage("pour.holes");
+    // The pads and vias of the pour's net, each once (ryueda 21.B,
+    // #1112): whether the net owns a hole is a lookup, not a scan of
+    // every pad and via for every hole.
+    let net_pads: std::collections::HashSet<(&str, &str)> = s
+        .pads
+        .iter()
+        .filter(|x| x.net.as_deref() == Some(net))
+        .map(|x| (x.occurrence.as_str(), x.pad.as_str()))
+        .collect();
+    let net_vias: std::collections::HashSet<&Id> = s
+        .vias
+        .iter()
+        .filter(|x| x.net == net)
+        .map(|x| &x.id)
+        .collect();
     for h in s.holes.iter().filter(|h| h.span.0 <= l && l <= h.span.1) {
         let owned = h.plated
             && match &h.of {
-                HoleOf::Pad { occ, pad } => s.pads.iter().any(|x| {
-                    &x.occurrence == occ && &x.pad == pad && x.net.as_deref() == Some(net)
-                }),
-                HoleOf::Via(vid) => s.vias.iter().any(|x| &x.id == vid && x.net == net),
+                HoleOf::Pad { occ, pad } => net_pads.contains(&(occ.as_str(), pad.as_str())),
+                HoleOf::Via(vid) => net_vias.contains(vid),
                 HoleOf::Hole(_) => false,
             };
         if owned {
