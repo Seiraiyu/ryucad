@@ -677,10 +677,12 @@ impl Offset {
     /// doesn't touch the row, `H` in the tangent frame at its middle,
     /// with the pole: the cell's jets are then the pole's.
     fn centred_pole(&self, cell: Cell) -> Option<(Over, &pole::Pole)> {
-        let p = self
-            .poles
-            .iter()
-            .find(|p| p.holds(cell) && !p.touches(cell))?;
+        // Only cells that touch no row come here (`certify` reads those
+        // by the pole they touch).
+        let p = self.pole_over(cell)?;
+        if p.touches(cell) {
+            return None;
+        }
         let (u, v) = (
             (cell[0][0] + cell[0][1]) / 2.0,
             (cell[1][0] + cell[1][1]) / 2.0,
@@ -755,9 +757,33 @@ impl Offset {
         out
     }
 
+    /// The pole a point is read through: of those whose span holds it,
+    /// the one whose row is nearest. Where one span reaches from a row to
+    /// the other (a profile of one piece between two poles), each pole's
+    /// `H` has `H_s = 0` on the other's row, so the nearest is the one
+    /// that's defined there (review of #1739).
+    fn pole_at(&self, u: f64, v: f64) -> Option<&pole::Pole> {
+        self.poles
+            .iter()
+            .filter(|p| p.holds_point(u, v))
+            .min_by(|a, b| a.t_at(u, v).total_cmp(&b.t_at(u, v)))
+    }
+
+    /// The pole a cell is read through: of those whose span holds it, one
+    /// it touches, else the one whose row is nearest, so that no pole is
+    /// read at the other's row inside the cell. A cell that touches both
+    /// rows can't be enclosed by either, and is halved.
+    fn pole_over(&self, c: Cell) -> Option<&pole::Pole> {
+        self.poles.iter().filter(|p| p.holds(c)).min_by(|a, b| {
+            b.touches(c)
+                .cmp(&a.touches(c))
+                .then(a.t_over(c).lo().total_cmp(&b.t_over(c).lo()))
+        })
+    }
+
     /// The point's jets at `(u, v)`.
     pub(crate) fn jets_at(&self, u: f64, v: f64) -> JVec<f64> {
-        if let Some(p) = self.poles.iter().find(|p| p.holds_point(u, v)) {
+        if let Some(p) = self.pole_at(u, v) {
             let (u, v) = p.clamped(u, v);
             let [s, r] = p.local([[u, u], [v, v]]).map(|x| x[0]);
             let h = Sheet::of(&p.h)
@@ -800,7 +826,7 @@ impl Offset {
     /// The point's jets over a box, from the base's third-order
     /// enclosures there, the point cut to the base's grown by `|d|`.
     fn jets_over(&self, c: Cell) -> Option<JVec<Interval>> {
-        if let Some(p) = self.poles.iter().find(|p| p.holds(c)) {
+        if let Some(p) = self.pole_over(c) {
             let q = self.pole_jets_over(p, c)?;
             return Some(within_reach(
                 q,
@@ -874,7 +900,7 @@ impl Offset {
     /// The base's normal, which is the offset's (see [`Offset::new`]),
     /// turned over where the offset is [`Offset::turned`].
     pub(crate) fn normal(&self, u: f64, v: f64) -> Option<UnitVector3> {
-        let n = match self.poles.iter().find(|p| p.holds_point(u, v)) {
+        let n = match self.pole_at(u, v) {
             Some(p) => p.normal(u, v)?,
             None => self.base.normal(u, v)?,
         };

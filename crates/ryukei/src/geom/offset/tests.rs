@@ -1,7 +1,7 @@
 use super::*;
 use crate::geom::sheet::Sheet;
 use crate::geom::{
-    Circle, Curve, Cylinder, Extrusion, Frame, KnotVector, NurbsSurface, Revolution, Sphere,
+    Circle, Curve, Cylinder, Extrusion, Frame, KnotVector, NurbsSurface, Point3, Revolution, Sphere,
 };
 use crate::math;
 use core::f64::consts::{PI, TAU};
@@ -675,4 +675,50 @@ fn the_tube_at_its_bar() {
     println!("the tube at -0.75: {tries} centred tries, {certified} certified");
     assert!(o.turned());
     assert!(tries <= 4 * 2300, "{tries}");
+}
+
+/// An egg revolved from one cubic Bézier piece that leaves the axis
+/// square at both ends (review of #1739): both poles' spans are the whole
+/// profile, so each pole's `H` reaches the other's row, where `H_s = 0`.
+/// Each row is read through its own pole.
+pub(crate) fn one_piece_egg() -> Surface {
+    let knots = KnotVector::clamped(3, &[0.0, 1.0], &[4, 4]).unwrap();
+    let pts = vec![
+        Point3::new(0.0, 0.0, -1.0),
+        Point3::new(1.2, 0.0, -1.0),
+        Point3::new(0.8, 0.0, 1.3),
+        Point3::new(0.0, 0.0, 1.3),
+    ];
+    let c = crate::geom::NurbsCurve::new(knots, pts, None).unwrap();
+    Surface::Revolution(Arc::new(
+        Revolution::new(Frame::WORLD, Curve::Nurbs(Arc::new(c))).unwrap(),
+    ))
+}
+
+#[test]
+fn a_one_piece_egg_offsets_at_both_poles() {
+    let s = one_piece_egg();
+    assert_eq!(super::pole::poles(&s).len(), 2);
+    for d in [0.1, -0.2] {
+        let o = Offset::new(s.clone(), d, s.domain()).unwrap_or_else(|e| panic!("{d}: {e:?}"));
+        assert_eq!(o.turn(), Turn::Regular);
+        let [_, rv] = s.domain();
+        for v in [rv[0], rv[0] + 1e-9, 0.5, rv[1] - 1e-9, rv[1]] {
+            for u in [0.0, 1.0, 4.0] {
+                let n = s.normal(u, v).unwrap().get();
+                let want = s.point(u, v) + n * d;
+                assert!((o.point(u, v) - want).length() < 1e-9, "{d} {u} {v}");
+                let m = o.normal(u, v).unwrap().get();
+                assert!((m - n).length() < 1e-9, "{d} {u} {v}");
+            }
+        }
+        // Enclosures over boxes at either row hold the points in them.
+        for b in [[[0.5, 0.7], [0.0, 0.05]], [[0.5, 0.7], [0.95, 1.0]]] {
+            let q = o.jet_box(b).unwrap();
+            let p = o.point(0.6, (b[1][0] + b[1][1]) / 2.0);
+            for (k, x) in [p.x, p.y, p.z].into_iter().enumerate() {
+                assert!(q[k].v.contains(x), "{d} {b:?}");
+            }
+        }
+    }
 }

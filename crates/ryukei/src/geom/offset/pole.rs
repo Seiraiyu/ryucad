@@ -473,6 +473,13 @@ fn m_way([m11, m12, m22]: [Interval; 3]) -> Over {
 
 /// The centred form (design 1448) from the base's enclosures over a cell
 /// and its derivatives at the cell's middle.
+///
+/// The middle's derivatives `at` are f64 (`Sheet::jets3_at`), taken as
+/// point intervals, so `M`'s middle value isn't an enclosure of the
+/// evaluation's rounding there. That rounding is relative, about `1e-15`
+/// of the derivatives, and the tolerance rule covering it is [`m_way`]'s
+/// margins (`1e-9` relative), ample at the factors the second pass reaches
+/// (`≥ 0.05`). The same holds for [`centred_pole`] (review of #1739).
 pub(crate) fn centred(
     boxed: &[IVec3; 10],
     at: &[[f64; 3]; 10],

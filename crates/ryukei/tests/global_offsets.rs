@@ -606,3 +606,73 @@ fn a_torus_shell_grown_past_its_cavity() {
         5e-4,
     );
 }
+
+/// The egg of `geom::offset::tests::one_piece_egg`: one cubic Bézier
+/// piece from pole to pole, leaving the axis square at both ends.
+fn one_piece_egg() -> (Body, ryukei::geom::Curve) {
+    use ryukei::geom::{Curve, Frame, KnotVector, NurbsCurve, Point3, Revolution, Surface};
+    use ryukei::topo::Sense;
+    use std::sync::Arc;
+    let knots = KnotVector::clamped(3, &[0.0, 1.0], &[4, 4]).unwrap();
+    let pts = vec![
+        Point3::new(0.0, 0.0, -1.0),
+        Point3::new(1.2, 0.0, -1.0),
+        Point3::new(0.8, 0.0, 1.3),
+        Point3::new(0.0, 0.0, 1.3),
+    ];
+    let c = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, pts, None).unwrap()));
+    let egg = Surface::Revolution(Arc::new(Revolution::new(Frame::WORLD, c.clone()).unwrap()));
+    // A sphere's one face, moved onto the egg with the sense that keeps
+    // it outward.
+    let (mut b, _) = primitive::sphere(K, 1.0, &Rigid::IDENTITY).unwrap();
+    let f = b.faces().next().unwrap();
+    let p = egg.point(0.3, 0.5);
+    let n = egg.normal(0.3, 0.5).unwrap().get();
+    let out = n.dot(Vector3::new(p.x, p.y, 0.0)) > 0.0;
+    let sense = match (b.face(f).unwrap().sense, out) {
+        (Sense::Forward, true) | (Sense::Reversed, false) => Sense::Forward,
+        _ => Sense::Reversed,
+    };
+    let id = b.add_surface(egg);
+    ryukei::euler::set_surface(&mut b, f, id, sense).unwrap();
+    ryukei::pcurve::fill(&mut b).unwrap();
+    (b, c)
+}
+
+/// The volume the egg's profile offset by `d` turns out (Pappus,
+/// `∫ π ρ² dz` along it), by the trapezoidal rule.
+fn turned_volume(c: &ryukei::geom::Curve, d: f64) -> f64 {
+    let n = 20_000;
+    let at = |i: u32| {
+        let e = c.eval(f64::from(i) / f64::from(n));
+        let len = (e.d1.x * e.d1.x + e.d1.z * e.d1.z).sqrt();
+        // Outward: down at the bottom pole, where the profile starts.
+        (e.point.x + d * e.d1.z / len, e.point.z - d * e.d1.x / len)
+    };
+    let mut v = 0.0;
+    let mut a = at(0);
+    for i in 1..=n {
+        let b = at(i);
+        v += PI * (a.0 * a.0 + b.0 * b.0) / 2.0 * (b.1 - a.1);
+        a = b;
+    }
+    v
+}
+
+/// Review of #1739: an offset through a revolution's poles, where one
+/// piece of profile reaches from one pole to the other, builds, checks
+/// clean and meshes, grown and shrunk, to the volume its offset profile
+/// turns out.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn a_one_piece_egg_offset_through_both_poles() {
+    let (b, c) = one_piece_egg();
+    near(volume(&b, 1e-3), turned_volume(&c, 0.0), 1e-3);
+    for d in [0.1, -0.2] {
+        let (o, _) = offset_body(OFF, &b, &by(d)).unwrap_or_else(|e| panic!("{d}: {e:?}"));
+        near(volume(&o, 1e-3), turned_volume(&c, d), 1e-3);
+    }
+}
