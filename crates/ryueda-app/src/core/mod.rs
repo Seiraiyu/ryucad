@@ -27,4 +27,5 @@ pub mod prefs;
 pub mod product;
 pub mod rules;
 pub mod scene;
+pub mod stackup;
 pub mod window;
