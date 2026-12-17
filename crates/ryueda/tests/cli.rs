@@ -7393,6 +7393,85 @@ fn a_jumper_between_two_nets_is_a_short_inside_the_part() {
     );
 }
 
+/// The plan's Task 9 (ryueda 22.C): a jumpered pad with no pin of its
+/// own takes its group's net, and copper reaching it reaches the rest of
+/// the group, with no `net_open`. The breakout's R_0402 gains pad 3, no
+/// symbol pin, jumpered to pad 2; R2/2 is routed to R1/3 only, so R1/2
+/// meets the route through the jumper alone.
+#[test]
+fn jumpered_pads_need_no_copper_between_them() {
+    let p = Pair::projects();
+    for (path, text) in breakout::footprints() {
+        let text = if path.ends_with("/r_0402.json") {
+            let mut v: Value = serde_json::from_str(&text).unwrap();
+            let mut pad = v["pads"]["p2"].clone();
+            pad["number"] = json!("3");
+            pad["at"] = json!([0, -1_200_000]);
+            pad["size"] = json!([400_000, 400_000]);
+            v["pads"]["p3"] = pad;
+            v["jumpers"] = json!([["2", "3"]]);
+            v["format"] = json!(4);
+            serde_json::to_string_pretty(&v).unwrap()
+        } else {
+            text
+        };
+        p.write(&format!("board/{path}"), &text);
+    }
+    for args in breakout::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    p.ok(&["board", "place", "main", "R2", "--at", "16,10"]);
+    let pads = p.ok(&["board", "show", "main", "--pads"])["pads"].clone();
+    let net_of = |r: &str| {
+        pads.as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["reference"] == r)
+            .unwrap_or_else(|| panic!("{r}: {pads}"))["net"]
+            .clone()
+    };
+    let v33 = net_of("main:R1/2");
+    assert!(v33.is_string(), "{pads}");
+    assert_eq!(net_of("main:R1/3"), v33, "{pads}");
+    assert_eq!(net_of("main:R2/2"), v33, "{pads}");
+    p.ok(&[
+        "board",
+        "route",
+        "main",
+        "--net",
+        v33.as_str().unwrap(),
+        "--from",
+        "R2/2",
+        "--to",
+        "R1/3",
+        "--layer",
+        "top",
+    ]);
+    let (_, drc) = p.both_in("board", &["board", "drc", "main"]);
+    let report = if drc["error"].is_null() {
+        drc.clone()
+    } else {
+        drc["error"]["details"]["report"].clone()
+    };
+    let findings = report["findings"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{drc}"));
+    let on_v33: Vec<&Value> = findings
+        .iter()
+        .filter(|f| {
+            let refs = f["refs"].to_string();
+            (f["code"] == "net_open" || f["code"] == "net_short")
+                && (refs.contains("R1/2") || refs.contains("R1/3") || refs.contains("R2/2"))
+        })
+        .collect();
+    assert_eq!(on_v33, Vec::<&Value>::new(), "{report}");
+}
+
 #[test]
 fn boards_render_to_png_and_svg() {
     let p = Pair::breakout();
@@ -13707,6 +13786,119 @@ fn a_kicad_design_import_stores_its_spice_files_and_binds_them() {
         })
         .collect();
     assert!(dropped.is_empty(), "{dropped:?}");
+    let name = a["name"].as_str().unwrap();
+    assert_eq!(p.ok(&["import", "check", name])["ok"], true);
+    assert_eq!(p.ok(&["import", "update", name])["changed"], json!([]));
+}
+
+/// The KiCad demo with its R made a diode bound to
+/// `${KIPRJMOD}/models/diodes.lib` (ryueda 22.C), that file holding
+/// `diodes`.
+fn with_kicad_sim_demo(diodes: &str) -> Pair {
+    let p = with_kicad_demo();
+    let sch = fs::read_to_string(p.direct.join("src/ryu_demo.kicad_sch")).unwrap();
+    let sch = sch.replacen(
+        r#"(property "Description" "Resistor" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))"#,
+        r#"(property "Description" "Resistor" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))
+		(property "Sim.Device" "D" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))
+		(property "Sim.Library" "${KIPRJMOD}/models/diodes.lib" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))
+		(property "Sim.Name" "D1N4148" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))"#,
+        1,
+    );
+    p.write("src/ryu_demo.kicad_sch", &sch);
+    p.write("src/models/diodes.lib", diodes);
+    p
+}
+
+/// The library components an import answer wrote, read.
+fn written_components(p: &Pair, a: &Value) -> Vec<Value> {
+    a["written"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|w| w.as_str())
+        .filter(|w| w.starts_with("library/components/"))
+        .map(|w| {
+            serde_json::from_str(&fs::read_to_string(p.direct.join("board").join(w)).unwrap())
+                .unwrap()
+        })
+        .collect()
+}
+
+/// #1690's review: a file the bound model includes keeps its name, as the
+/// library import keeps it. Where the project's library holds that name
+/// with other bytes, the binding is dropped with `name_taken` and nothing
+/// of it is written: renamed, the `.include` would name the project's
+/// other file.
+#[test]
+fn a_kicad_design_imports_colliding_include_drops_the_binding() {
+    let p = with_kicad_sim_demo(".include common.lib\n.model D1N4148 D(Is=2.52n N=1.752)\n");
+    p.write(
+        "src/models/common.lib",
+        "* the import's\n.model DY D(Is=2n)\n",
+    );
+    let held = "* the project's own\n.model DX D(Is=1n)\n";
+    p.write("board/library/spice/common.lib", held);
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let spice: Vec<&str> = a["written"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|w| w.as_str())
+        .filter(|w| w.starts_with("library/spice/"))
+        .collect();
+    assert_eq!(spice, Vec::<&str>::new(), "{a}");
+    assert_eq!(
+        fs::read_to_string(p.direct.join("board/library/spice/common.lib")).unwrap(),
+        held
+    );
+    let bound: Vec<Value> = written_components(&p, &a)
+        .into_iter()
+        .filter(|c| !c["sim"].is_null())
+        .collect();
+    assert_eq!(bound, Vec::<Value>::new());
+    let taken: Vec<&Value> = a["notes"]["list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| {
+            n["code"] == "import_sim_model_dropped" && n["details"]["reason"] == "name_taken"
+        })
+        .collect();
+    // Each of the demo's R values bound the model; each is dropped.
+    assert!(!taken.is_empty(), "{a}");
+    for n in &taken {
+        assert!(n["message"].as_str().unwrap().contains("common.lib"), "{n}");
+    }
+    let name = a["name"].as_str().unwrap();
+    assert_eq!(p.ok(&["import", "check", name])["ok"], true);
+    assert_eq!(p.ok(&["import", "update", name])["changed"], json!([]));
+}
+
+/// The model's own file, where the project's library holds its name with
+/// other bytes, is stored as the next `-n` and bound by that name; an
+/// update finds it there and changes nothing.
+#[test]
+fn a_kicad_design_imports_colliding_model_file_is_renamed_once() {
+    let p = with_kicad_sim_demo(".model D1N4148 D(Is=2.52n N=1.752)\n");
+    p.write("board/library/spice/diodes.lib", "* the project's own\n");
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let written: Vec<&str> = a["written"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|w| w.as_str())
+        .collect();
+    assert!(
+        written.contains(&"library/spice/diodes-2.lib"),
+        "{written:?}"
+    );
+    assert!(
+        written_components(&p, &a)
+            .iter()
+            .any(|c| c["sim"]["model"]["file"] == "diodes-2.lib"),
+        "{a}"
+    );
     let name = a["name"].as_str().unwrap();
     assert_eq!(p.ok(&["import", "check", name])["ok"], true);
     assert_eq!(p.ok(&["import", "update", name])["changed"], json!([]));

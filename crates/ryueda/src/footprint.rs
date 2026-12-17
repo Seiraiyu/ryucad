@@ -963,12 +963,12 @@ impl Footprint {
         out
     }
 
-    /// The pad numbers, each once, in order.
     /// The jumper group pad number `n` is in.
     pub fn jumper_of(&self, n: &str) -> Option<usize> {
         self.jumpers.iter().position(|g| g.iter().any(|x| x == n))
     }
 
+    /// The pad numbers, each once, in order.
     pub fn numbers(&self) -> std::collections::BTreeSet<&str> {
         self.pads
             .values()
@@ -1006,7 +1006,6 @@ pub(crate) mod tests {
         doc::from_value(v, "library/footprints/r_0402_1005metric.json", KIND, FORMAT).unwrap()
     }
 
-    /// r0402 with its first pad a plated through pad.
     #[test]
     fn jumpers_are_format_4_and_name_pads_the_footprint_has() {
         let mut f = through();
@@ -1030,6 +1029,7 @@ pub(crate) mod tests {
         assert_eq!(e.error.details["pointer"], "/jumpers/0/0");
     }
 
+    /// r0402 with its first pad a plated through pad.
     fn through() -> Footprint {
         let mut f = r0402();
         let p = f.pads.values_mut().next().unwrap();

@@ -938,23 +938,77 @@ fn plan_library(lib: &Library, m: &Import, out: &mut Planned) -> Result<()> {
     out.models.0.sort();
     // SPICE files (ryueda 22.C): each kept by its name, or, where the
     // project's library holds that name with other bytes, the next `-n`
-    // free, every binding naming it renamed.
+    // free, every binding naming it renamed. A file another one includes
+    // keeps its name, as the library import keeps it (the `.include` names
+    // it): where that name is taken, every binding reaching it is dropped
+    // with `name_taken`, and only what the bindings kept reach is written.
+    let spice = &m.library.spice;
+    let includes: BTreeMap<&str, Vec<String>> = spice
+        .iter()
+        .map(|(name, bytes)| {
+            let d = ryu_spice::deck::read(bytes);
+            let inc = d
+                .includes
+                .into_iter()
+                .map(|i| i.path)
+                .filter(|n| spice.contains_key(n))
+                .collect();
+            (name.as_str(), inc)
+        })
+        .collect();
+    let differs = |name: &str, bytes: &[u8]| {
+        lib.spice
+            .get(name)
+            .is_some_and(|f| f.blake3 != blake3::hash(bytes).to_hex().as_str())
+    };
+    // A model file and every file it includes, transitively.
+    let reach = |root: &str| -> BTreeSet<String> {
+        let mut seen = BTreeSet::from([root.to_owned()]);
+        let mut todo = vec![root.to_owned()];
+        while let Some(f) = todo.pop() {
+            for n in includes.get(f.as_str()).into_iter().flatten() {
+                if seen.insert(n.clone()) {
+                    todo.push(n.clone());
+                }
+            }
+        }
+        seen
+    };
+    let mut dropped: BTreeMap<String, String> = BTreeMap::new();
+    let mut needed: BTreeSet<String> = BTreeSet::new();
+    for (key, spec) in &m.library.components {
+        let Some(model) = spec.fields.sim.as_ref().and_then(|s| s.model.as_ref()) else {
+            continue;
+        };
+        if !spice.contains_key(&model.file) {
+            continue;
+        }
+        let files = reach(&model.file);
+        let taken = files
+            .iter()
+            .filter(|n| **n != model.file && differs(n, &spice[n.as_str()]))
+            .min();
+        match taken {
+            Some(n) => {
+                dropped.insert(key.clone(), n.clone());
+            }
+            None => needed.extend(files),
+        }
+    }
     let spice_dir = join(&join(&lib.base, library::DIR), library::SPICE);
     let mut renamed: BTreeMap<String, String> = BTreeMap::new();
-    for (name, bytes) in &m.library.spice {
-        let blake3 = blake3::hash(bytes).to_hex().to_string();
-        let held = lib.spice.get(name);
-        let file = match held {
-            Some(f) if f.blake3 != blake3 => {
-                let (stem, ext) = name.rsplit_once('.').unwrap_or((name, "lib"));
-                (2u64..)
-                    .map(|n| format!("{stem}-{n}.{ext}"))
-                    .find(|n| !lib.spice.contains_key(n) && !m.library.spice.contains_key(n))
-                    .expect("a free name")
-            }
-            _ => name.clone(),
+    for name in &needed {
+        let bytes = &spice[name];
+        let file = if differs(name, bytes) {
+            let (stem, ext) = name.rsplit_once('.').unwrap_or((name, "lib"));
+            (2u64..)
+                .map(|n| format!("{stem}-{n}.{ext}"))
+                .find(|n| !lib.spice.contains_key(n) && !spice.contains_key(n))
+                .expect("a free name")
+        } else {
+            name.clone()
         };
-        if held.is_none_or(|f| f.blake3 != blake3) {
+        if !lib.spice.contains_key(name) || file != *name {
             out.blobs.push((join(&spice_dir, &file), bytes.clone()));
         }
         if file != *name {
@@ -971,6 +1025,21 @@ fn plan_library(lib: &Library, m: &Import, out: &mut Planned) -> Result<()> {
             )
         })?;
         let mut c = spec.fields.clone();
+        if let Some(taken) = dropped.get(key) {
+            c.sim = None;
+            out.notes.push(
+                Note::warning(
+                    Code::ImportSimModelDropped,
+                    "library",
+                    key,
+                    &format!(
+                        "its simulation model isn't imported: {taken} is taken by another file in library/spice/"
+                    ),
+                )
+                .with("field", "Sim.Library")
+                .with("reason", "name_taken"),
+            );
+        }
         if let Some(model) = c.sim.as_mut().and_then(|s| s.model.as_mut())
             && let Some(to) = renamed.get(&model.file)
         {
