@@ -1901,6 +1901,98 @@ fn rail_delete_reassign_onto_a_net() {
     assert!(e["message"].as_str().unwrap().contains("sensor"), "{e}");
 }
 
+/// ryueda 15.B, #1592: the rail migration three ways. Each is one entry
+/// and one undo, and leaves the board routed with no new DRC error.
+#[test]
+fn the_rail_migration_is_one_change_three_ways() {
+    let routed = || {
+        let p = Pair::breakout();
+        for args in breakout_board::script() {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            p.ok(&args);
+        }
+        p
+    };
+    let b = breakout_board::BOARD;
+    let errors = |p: &Pair| {
+        let (_, d) = p.run_in(&p.daemon, "board", &["board", "drc", b]);
+        let r = if d["ok"] == true {
+            d["result"].clone()
+        } else {
+            d["error"]["details"]["report"].clone()
+        };
+        r["errors"].clone()
+    };
+    let check = |p: &Pair,
+                 before: &std::collections::BTreeMap<String, Vec<u8>>,
+                 method: &str,
+                 drc: &Value| {
+        let run = |args: &[&str]| p.run_in(&p.daemon, "board", args);
+        let (_, h) = run(&["history"]);
+        let entries = h["result"]["entries"].as_array().unwrap();
+        let last = entries.last().unwrap();
+        assert_eq!(last["method"], json!(method), "{h}");
+        let s = p.ok(&["board", "status", b]);
+        assert_eq!(s["nets"]["open"], 0, "{method}: {s}");
+        assert_eq!(&errors(p), drc, "{method}: no new DRC error");
+        assert_eq!(run(&["undo"]).0, 0);
+        assert_eq!(
+            &ryueda_files(&p.daemon.join("board")),
+            before,
+            "{method}: one undo"
+        );
+    };
+    // One rekey.
+    let p = routed();
+    let drc = errors(&p);
+    let before = ryueda_files(&p.daemon.join("board"));
+    p.ok(&["rail", "edit", "3V3", "--id", "v33"]);
+    check(&p, &before, "rail.edit", &drc);
+    // One reassign (the new rail added first, a change of its own).
+    let p = routed();
+    p.ok(&["rail", "add", "3V3B", "--id", "v3b"]);
+    let before = ryueda_files(&p.daemon.join("board"));
+    p.ok(&["rail", "delete", "3V3", "--reassign", "rail:3V3B"]);
+    check(&p, &before, "rail.delete", &drc);
+    // One batch: the new rail, every pin moved, every track, via and pour
+    // re-netted, the old rail deleted.
+    let p = routed();
+    let before = ryueda_files(&p.daemon.join("board"));
+    let mut ops = vec![json!({"method": "rail.add", "params": {"name": "3V3B", "id": "v3b"}})];
+    for (pin, to) in breakout::connections() {
+        if to == "rail:3V3" {
+            ops.push(json!({"method": "connect", "params": {"pin": pin, "net": "rail:3V3B"}}));
+        }
+    }
+    for (path, bytes) in &before {
+        let Some(rest) = path.strip_prefix(&format!("boards/{b}/")) else {
+            continue;
+        };
+        let Some((kind, file)) = rest.split_once('/') else {
+            continue;
+        };
+        let v: Value = serde_json::from_slice(bytes).unwrap();
+        if v["net"] != "rail:v3v3" {
+            continue;
+        }
+        let id = file.trim_end_matches(".json");
+        let (method, key) = match kind {
+            "tracks" => ("board.track.edit", "track"),
+            "vias" => ("board.via.edit", "via"),
+            "pours" => ("board.pour.edit", "pour"),
+            _ => continue,
+        };
+        ops.push(json!({"method": method, "params": {"board": b, key: id, "net": "rail:v3b"}}));
+    }
+    ops.push(json!({"method": "rail.delete", "params": {"rail": "3V3"}}));
+    p.write("board/migrate.json", &json!({"ops": ops}).to_string());
+    let v = p.ok(&["batch", "migrate.json"]);
+    assert!(v["ops"].as_array().unwrap().len() > 10, "{v}");
+    std::fs::remove_file(p.daemon.join("board/migrate.json")).unwrap();
+    std::fs::remove_file(p.direct.join("board/migrate.json")).unwrap();
+    check(&p, &before, "batch", &drc);
+}
+
 /// ryueda 15.B: every path the CLI makes absolute is one a batch or a
 /// stdio line gets made absolute too (client::PATH_PARAMS).
 #[test]
