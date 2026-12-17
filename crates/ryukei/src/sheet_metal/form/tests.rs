@@ -1196,81 +1196,19 @@ fn a_square_ends_cut_is_a_box_reaching_its_half_width_past_the_path() {
     }
 }
 
-#[test]
-fn a_sharp_section_is_its_line_and_its_mitred_offset() {
-    let p = |x: f64, y: f64| Point2::new(x * 1e-3, y * 1e-3);
-    // A flat bead's drawn line: leads, 45 deg walls, floor (mm).
-    let pts = [
-        p(-7.5, 0.0),
-        p(-5.0, 0.0),
-        p(-3.5, 1.5),
-        p(3.5, 1.5),
-        p(5.0, 0.0),
-        p(7.5, 0.0),
-    ];
-    let off = super::section::mitred(&pts, 0.001, false).unwrap();
-    // Right of the walk is below: the leads 1 mm under, the floor 1 mm
-    // under, each corner on its bisector, `t tan(22.5°)` along the lead.
-    assert!((off[0].y + 0.001).abs() < 1e-15 && (off[3].y - 0.0005).abs() < 1e-15);
-    let k = crate::math::tan(core::f64::consts::FRAC_PI_8) * 0.001;
-    assert!((off[1].x - (-0.005 + k)).abs() < 1e-15, "{:?}", off[1]);
-    let sec = super::section::sharp(&pts, 0.001, false).unwrap();
-    // Five drawn lines, two caps, five offset lines: no arcs.
-    assert_eq!(sec.len(), 12);
-    assert!(
-        sec.iter()
-            .all(|g| matches!(g.curve, crate::geom::Curve2::Line2(_)))
-    );
-    assert!(
-        crate::sweep::ValidProfile::new(crate::sweep::Profile {
-            frame: Frame::WORLD,
-            loops: vec![crate::sweep::Loop {
-                key: crate::sweep::LoopKey(1),
-                segments: sec,
-            }],
-        })
-        .is_ok()
-    );
-}
-
-/// The sharp ramp end alone (ryucad 45.B), on a straight 30 mm flat bead
-/// up and down, at 35 deg: one sound planar body from the path's end to
-/// its reach.
-#[test]
-fn a_sharp_ramp_end_is_planes_from_the_end_to_its_reach() {
-    use super::super::BeadEnd::Open;
-    use super::super::BeadProfile::Flat;
-    let run = 0.0015 / crate::math::tan(35f64.to_radians());
-    for up in [true, false] {
-        let s = open_bead_at(up, Flat, [Open, Open]);
-        let e = super::tools::sharp_ramp_for_test(&s, T, run).unwrap();
-        assert!(crate::check::check(&e).is_empty(), "{up}");
-        assert!(e.faces().all(|f| matches!(
-            e.surface(e.face(f).unwrap().surface),
-            Some(crate::geom::Surface::Plane(_))
-        )));
-        let xs: Vec<f64> = e.vertices().map(|v| e.vertex(v).unwrap().point.x).collect();
-        let lo = xs.iter().copied().fold(f64::INFINITY, f64::min);
-        let hi = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        let reach = super::tools::ramp_kink(0.0015, run, T, up) + run + (0.0005 + T) + T;
-        assert!((lo - 0.03).abs() < 1e-12, "{up} {lo}");
-        assert!((hi - 0.03 - reach).abs() < 1e-12, "{up} {hi}");
-    }
-}
-
 /// Ramp ends on a straight flat bead, up and down, at 35 and 45 deg: one
 /// sound body reaching the kink, the run and the lead past the end, the
 /// other (open) end where it was.
+/// A ramp end's bends are drawn, not blended (ryucad 45.B, #1711): the
+/// same ramp builds whatever the form's name, standing up or down, at
+/// either end or both, steep or shallow; it reaches its kink, run and
+/// lead past the path's end, and its middle lies on the line from the
+/// floor at the kink down to the sheet.
 #[test]
-fn a_ramp_ended_flat_bead_is_built_sharp_and_blended() {
+fn a_ramp_ended_flat_bead_builds_for_any_name_up_or_down_steep_or_shallow() {
     use super::super::BeadEnd::{Open, Ramp};
     use super::super::BeadProfile::Flat;
-    let vol = |b: &Body| {
-        crate::measure::mass(b, 1.0, &crate::measure::MassOptions::default())
-            .unwrap()
-            .volume
-            .value()
-    };
+    use crate::intersect::{Inclusion, point_in_body};
     let xs = |b: &Body| {
         b.vertices()
             .map(|v| b.vertex(v).unwrap().point.x)
@@ -1278,28 +1216,45 @@ fn a_ramp_ended_flat_bead_is_built_sharp_and_blended() {
                 [lo.min(x), hi.max(x)]
             })
     };
-    for deg in [35.0_f64, 45.0] {
-        let run = 0.0015 / crate::math::tan(deg.to_radians());
+    let depth = 0.0015;
+    for deg in [45.0_f64, 15.0] {
+        let run = depth / crate::math::tan(deg.to_radians());
+        let r = Ramp { run };
         for up in [true, false] {
-            let s = open_bead_at(up, Flat, [Open, Ramp { run }]);
-            let (piece, cut, _) = super::tools::tools(OpKey(3), OpKey(4), &s, T)
-                .unwrap_or_else(|e| panic!("{deg} {up}: {e:?}"));
-            assert!(crate::check::check(&piece).is_empty(), "{deg} {up}");
-            assert!(crate::check::check(&cut).is_empty(), "{deg} {up}");
-            let reach = super::tools::ramp_kink(0.0015, run, T, up) + run + (0.0005 + T) + T;
-            let [lo, hi] = xs(&piece);
-            assert!(lo.abs() < 1e-12, "{deg} {up} {lo}");
-            assert!((hi - (0.03 + reach)).abs() < 1e-9, "{deg} {up} {hi}");
-            let o = open_bead_at(up, Flat, [Open, Open]);
-            let (open, _, _) = super::tools::tools(OpKey(3), OpKey(4), &o, T).unwrap();
-            assert!(vol(&piece) > vol(&open), "{deg} {up}");
+            for ends in [[Open, r], [r, Open], [r, r]] {
+                // 2 and 6 failed when the ramp was blended (#1711).
+                for key in [2u128, 6] {
+                    let mut s = open_bead_at(up, Flat, ends);
+                    s.key = Name::from_u128(key);
+                    let what = format!("{deg} {up} {ends:?} {key}");
+                    let (piece, cut, _) = super::tools::tools(OpKey(3), OpKey(4), &s, T)
+                        .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    assert!(crate::check::check(&piece).is_empty(), "{what}");
+                    assert!(crate::check::check(&cut).is_empty(), "{what}");
+                    let kink = super::tools::ramp_kink(depth, run, T, up);
+                    let reach = kink + run + (0.0005 + T) + T;
+                    let [lo, hi] = xs(&piece);
+                    let lo_want = if ends[0] == Open { 0.0 } else { -reach };
+                    assert!((lo - lo_want).abs() < 1e-9, "{what} {lo}");
+                    let hi_want = 0.03 + if ends[1] == Open { 0.0 } else { reach };
+                    assert!((hi - hi_want).abs() < 1e-9, "{what} {hi}");
+                    // The drawn surface halfway down a ramp, on the axis.
+                    let sd = if up { depth } else { -depth };
+                    let x = if ends[1] == Open {
+                        -(kink + 0.5 * run)
+                    } else {
+                        0.03 + kink + 0.5 * run
+                    };
+                    let at = |dz: f64| {
+                        let p = Point3::new(x, 0.04, T + 0.5 * sd + dz);
+                        point_in_body(&piece, p).unwrap()
+                    };
+                    assert_eq!(at(0.1 * T), Inclusion::Outside, "{what}");
+                    assert_eq!(at(-0.5 * T), Inclusion::Inside, "{what}");
+                }
+            }
         }
     }
-    // Ramps at both ends of a bead standing up (down: Task 12).
-    let run = 0.0015 / crate::math::tan(35f64.to_radians());
-    let s = open_bead_at(true, Flat, [Ramp { run }, Ramp { run }]);
-    let (piece, _, _) = super::tools::tools(OpKey(3), OpKey(4), &s, T).unwrap();
-    assert!(crate::check::check(&piece).is_empty());
 }
 
 #[test]

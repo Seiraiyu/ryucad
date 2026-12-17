@@ -708,16 +708,122 @@ fn flat_drawn(width: f64, depth: f64, h: f64, sign: f64, from_axis: bool) -> Vec
     v
 }
 
-/// The region under the polyline `pts` (run by increasing first
-/// coordinate) down to `bottom`, counterclockwise.
-fn under(pts: &[Point2], bottom: f64) -> Vec<Segment> {
-    let (f, l) = (pts[0], pts[pts.len() - 1]);
-    let mut ring = vec![Point2::new(f.x, bottom), Point2::new(l.x, bottom)];
-    ring.extend(pts.iter().rev().copied());
-    let n = ring.len();
-    (0..n)
-        .filter_map(|k| super::section::line(600 + k as u128, ring[k], ring[(k + 1) % n]))
-        .collect()
+/// The region under a chain running right to left (ryucad 45.B): the
+/// chain, down from its left end to `bottom`, along to below its right
+/// end, and up: counterclockwise.
+fn under_chain(chain: Vec<Segment>, bottom: f64) -> Option<Vec<Segment>> {
+    let (r, _) = chain::ends(chain.first()?);
+    let (_, l) = chain::ends(chain.last()?);
+    let mut ring = chain;
+    ring.push(super::section::line(601, l, Point2::new(l.x, bottom))?);
+    ring.push(super::section::line(
+        602,
+        Point2::new(l.x, bottom),
+        Point2::new(r.x, bottom),
+    )?);
+    ring.push(super::section::line(603, Point2::new(r.x, bottom), r)?);
+    Some(ring)
+}
+
+/// The drawn (top) and offset (bottom) sides of `pts`' bent section, the
+/// material below, each right to left (ryucad 45.B): the drawn side from
+/// the section of `pts` reversed with the material on its left, so both
+/// sides' bends are those of `bent(pts, t, r, false)`.
+fn bent_sides(pts: &[Point2], t: f64, r: f64) -> Option<(Vec<Segment>, Vec<Segment>)> {
+    let rev: Vec<Point2> = pts.iter().rev().copied().collect();
+    let top: Vec<Segment> = super::section::bent(&rev, t, r, true)?
+        .into_iter()
+        .take_while(|g| g.key.0 != 1)
+        .collect();
+    let bottom: Vec<Segment> = super::section::bent(pts, t, r, false)?
+        .into_iter()
+        .skip_while(|g| g.key.0 != 1)
+        .skip(1)
+        .take_while(|g| g.key.0 != 2)
+        .collect();
+    Some((top, bottom))
+}
+
+/// A ramp end at `p`, `out` the path's outward tangent there (ryucad
+/// 45.B), its bends drawn rather than blended: the bead's bent section
+/// across `T` and the ramp's bent line along `R` (the floor, its bend at
+/// the kink, the ramp, its bend into the sheet, the sheet), each the
+/// region under its drawn side less the region under its offset side,
+/// met (a bead standing up) or joined (down), cut to `x ∈ [-back,
+/// reach]`, `|y| <= h`. Keyed `part(key, base + 1..=9)`.
+#[allow(clippy::too_many_arguments)]
+fn ramp_piece(
+    key: OpKey,
+    base: u128,
+    p: Point3,
+    out: Vector3,
+    z: Vector3,
+    drawn: &[Point2],
+    run: f64,
+    back: f64,
+    reach: f64,
+    t: f64,
+    r: f64,
+    up: bool,
+) -> Result<Body, Error> {
+    let u = z.cross(out);
+    let n = drawn.len();
+    let h = drawn[n - 1].x;
+    let sd = drawn[n / 2].y;
+    let big = 4.0 * (reach + back + h + sd.abs());
+    let k = |j: u128| part(key, base + j);
+    let xk = ramp_kink(sd.abs(), run, t, up);
+    let across_at = |y: f64| {
+        let mut v = drawn.to_vec();
+        v[0].x = -y;
+        v[n - 1].x = y;
+        v
+    };
+    let along_at = |x0: f64, x1: f64| {
+        vec![
+            Point2::new(x0, sd),
+            Point2::new(xk, sd),
+            Point2::new(xk + run, 0.0),
+            Point2::new(x1, 0.0),
+        ]
+    };
+    let prism = |j, frame: Frame, ring: Vec<Segment>, dir: Vector3, a: f64, b: f64| {
+        Ok::<Body, Error>(crate::sweep::extrude(k(j), &profile(frame, ring)?, dir, a, b)?.0)
+    };
+    let sides = |pts: &[Point2]| bent_sides(pts, t, r).ok_or(Error::Degenerate);
+    let (ta, ba) = sides(&across_at(2.0 * h))?;
+    let (tr, br) = sides(&along_at(-2.0 * (back + reach), 3.0 * reach))?;
+    let below = |c: Vec<Segment>, bottom: f64| under_chain(c, bottom).ok_or(Error::Degenerate);
+    let fa = Frame::new(p, out, u)?;
+    let fr = Frame::new(p, u * -1.0, out)?;
+    let (l, w) = (back + reach, 3.0 * h);
+    let a1 = prism(1, fa, below(ta, -big)?, out, -2.0 * l, 2.0 * l)?;
+    let a2 = prism(2, fr, below(tr, -big)?, u, -w, w)?;
+    let b1 = prism(4, fa, below(ba, -2.0 * big)?, out, -3.0 * l, 3.0 * l)?;
+    let b2 = prism(5, fr, below(br, -2.0 * big)?, u, -2.0 * w, 2.0 * w)?;
+    let op = if up {
+        BooleanOp::Intersect
+    } else {
+        BooleanOp::Unite
+    };
+    let tool = |b| {
+        [Tool {
+            key: ToolKey(1),
+            body: b,
+            place: Rigid::IDENTITY,
+        }]
+    };
+    let a = boolean(k(3), op, &a1, &tool(&a2))?.0;
+    let b = boolean(k(6), op, &b1, &tool(&b2))?.0;
+    let m = boolean(k(7), BooleanOp::Subtract, &a, &tool(&b))?.0;
+    let (bx, _) = crate::sweep::extrude(
+        k(8),
+        &profile(fa, rect(-h, h, -big, big))?,
+        out,
+        -back,
+        reach,
+    )?;
+    Ok(boolean(k(9), BooleanOp::Intersect, &m, &tool(&bx))?.0)
 }
 
 /// Where a ramp's drawn kink lies past the path's end (ryucad 45.B): a
@@ -732,106 +838,6 @@ pub(crate) fn ramp_kink(depth: f64, run: f64, t: f64, up: bool) -> f64 {
     }
 }
 
-/// A sharp ramp end at `p`, `out` the path's outward tangent there
-/// (ryucad 45.B): between the drawn surface `D` (the drawn line across
-/// `T`, `min`'d up or `max`'d down with the ramp's line along `R`, and
-/// the sheet) and its mitred offset `O`, `t` behind: `{z <= D} - {z <=
-/// O}`, each `T`'s prism across and `R`'s prism along, met (a bead
-/// standing up) or joined (down), cut to `x ∈ [0, reach]`, `|y| <= h`.
-/// Keyed `part(key, base + 1..=9)`.
-#[allow(clippy::too_many_arguments)]
-fn ramp_end(
-    key: OpKey,
-    base: u128,
-    p: Point3,
-    out: Vector3,
-    z: Vector3,
-    drawn: &[Point2],
-    run: f64,
-    reach: f64,
-    t: f64,
-    up: bool,
-) -> Result<Body, Error> {
-    let u = z.cross(out);
-    let n = drawn.len();
-    let h = drawn[n - 1].x;
-    let sd = drawn[n / 2].y;
-    let big = 4.0 * (reach + h + sd.abs());
-    let k = |j: u128| part(key, base + j);
-    let xk = ramp_kink(sd.abs(), run, t, up);
-    // The drawn line across, its leads run on to `±y`.
-    let across_at = |y: f64| {
-        let mut v = drawn.to_vec();
-        v[0].x = -y;
-        v[n - 1].x = y;
-        v
-    };
-    // The ramp's drawn line along: the floor's height at the kink, the
-    // sheet from `xk + run`.
-    let along_at = |x0: f64, x1: f64| {
-        vec![
-            Point2::new(x0, sd * (1.0 - (x0 - xk) / run)),
-            Point2::new(xk + run, 0.0),
-            Point2::new(x1, 0.0),
-        ]
-    };
-    let prism_across = |j, pts: &[Point2], bottom, x0, x1| -> Result<Body, Error> {
-        Ok(crate::sweep::extrude(
-            k(j),
-            &profile(Frame::new(p, out, u)?, under(pts, bottom))?,
-            out,
-            x0,
-            x1,
-        )?
-        .0)
-    };
-    let prism_along = |j, pts: &[Point2], bottom, y0, y1| -> Result<Body, Error> {
-        Ok(crate::sweep::extrude(
-            k(j),
-            &profile(Frame::new(p, u * -1.0, out)?, under(pts, bottom))?,
-            u,
-            y0,
-            y1,
-        )?
-        .0)
-    };
-    let op = if up {
-        BooleanOp::Intersect
-    } else {
-        BooleanOp::Unite
-    };
-    let tool = |b| {
-        [Tool {
-            key: ToolKey(1),
-            body: b,
-            place: Rigid::IDENTITY,
-        }]
-    };
-    let l = reach;
-    let a1 = prism_across(1, &across_at(2.0 * h), -big, -l, 2.0 * l)?;
-    let a2 = prism_along(2, &along_at(-2.0 * l, 3.0 * l), -big, -3.0 * h, 3.0 * h)?;
-    let a = boolean(k(3), op, &a1, &tool(&a2))?.0;
-    let off = |pts: Vec<Point2>| super::section::mitred(&pts, t, false).ok_or(Error::Degenerate);
-    let b1 = prism_across(4, &off(across_at(4.0 * h))?, -2.0 * big, -3.0 * l, 4.0 * l)?;
-    let b2 = prism_along(
-        5,
-        &off(along_at(-4.0 * l, 5.0 * l))?,
-        -2.0 * big,
-        -5.0 * h,
-        5.0 * h,
-    )?;
-    let b = boolean(k(6), op, &b1, &tool(&b2))?.0;
-    let m = boolean(k(7), BooleanOp::Subtract, &a, &tool(&b))?.0;
-    let (bx, _) = crate::sweep::extrude(
-        k(8),
-        &profile(Frame::new(p, out, u)?, rect(-h, h, -big, big))?,
-        out,
-        0.0,
-        reach,
-    )?;
-    Ok(boolean(k(9), BooleanOp::Intersect, &m, &tool(&bx))?.0)
-}
-
 /// How far a bead's end reaches past its path's end (ryucad 45.B): the
 /// half width `h` at a round or square end, the kink, run and lead at a
 /// ramp, nothing at an open one.
@@ -844,93 +850,6 @@ pub(crate) fn bead_end_reach(s: &FormSpec, t: f64, end: BeadEnd, h: f64) -> f64 
         BeadEnd::Round | BeadEnd::Square => h,
         BeadEnd::Ramp { run } => ramp_kink(depth, run, t, s.up) + run + (s.radius + t) + t,
     }
-}
-
-/// The bend edges of a sharp bead (ryucad 45.B): every edge between two
-/// faces that aren't vertical (square to the sheet: section ends, the
-/// leads' sides), running level (a line square to `z` or a circle about
-/// it), and bent: a concave one rounded at `r`, a convex one at `r + t`,
-/// so both sides of a bend share an axis. The creases (wall to ramp)
-/// aren't level and stay sharp.
-fn bend_edges(body: &Body, z: Vector3, r: f64, t: f64) -> Vec<crate::blend::EdgeBlend> {
-    use crate::blend::convex::{Bend, bend};
-    use crate::geom::{Curve, Surface};
-    let level = |v: Vector3| v.dot(z).abs() <= 1e-9;
-    let square = |v: Vector3| (1.0 - v.dot(z).abs()) <= 1e-9;
-    let vertical = |f: crate::topo::FaceId| {
-        let face = body.face(f).expect("a face");
-        match body.surface(face.surface) {
-            Some(Surface::Plane(pl)) => level(pl.frame().z().get()),
-            Some(s @ Surface::Cylinder(_)) => s.frame().is_some_and(|f| square(f.z().get())),
-            _ => false,
-        }
-    };
-    let mut out = Vec::new();
-    for e in body.edges() {
-        let edge = body.edge(e).expect("an edge");
-        let flat = match body.curve(edge.curve) {
-            Some(Curve::Line(l)) => level(l.dir().get()),
-            Some(Curve::Circle(c)) => square(c.frame().z().get()),
-            _ => false,
-        };
-        if !flat {
-            continue;
-        }
-        let faces: Vec<_> = body
-            .edge_fins(e)
-            .map(|f| {
-                body.loop_(body.fin(f).expect("a fin").loop_)
-                    .expect("a loop")
-                    .face
-            })
-            .collect();
-        if faces.len() != 2 || faces.iter().any(|&f| vertical(f)) {
-            continue;
-        }
-        let radius = match bend(body, e) {
-            Ok(Bend::Concave) => r,
-            Ok(Bend::Convex) => r + t,
-            _ => continue,
-        };
-        out.push(crate::blend::EdgeBlend {
-            edge: edge.name,
-            kind: crate::blend::BlendKind::Fillet { radius },
-        });
-    }
-    out
-}
-
-/// A ramp bead's blend refused (ryucad 45.B): the form's ramp, named.
-fn ramp_refusal(e: Error, s: &FormSpec) -> Error {
-    match e {
-        Error::InvalidBlend(_) => bad(FormSize::Ramp, s),
-        e => e,
-    }
-}
-
-/// The sharp ramp end at a bead's path's end, `run` long, for tests.
-#[cfg(test)]
-pub(crate) fn sharp_ramp_for_test(s: &FormSpec, t: f64, run: f64) -> Result<Body, Error> {
-    let FormShape::Bead { width, depth, .. } = s.shape else {
-        unreachable!("a bead");
-    };
-    let sign = if s.up { 1.0 } else { -1.0 };
-    let (_, _, h) = bead_sections(s, t, sign)?;
-    let drawn = flat_drawn(width, depth, h, sign, false);
-    let (_, [_, (p1, t1)]) = path_of(s)?;
-    let reach = ramp_kink(depth, run, t, s.up) + run + (s.radius + t) + t;
-    ramp_end(
-        OpKey(7),
-        30,
-        p1,
-        t1,
-        s.frame.z().get(),
-        &drawn,
-        run,
-        reach,
-        t,
-        s.up,
-    )
 }
 
 /// A bead's full section across its path and its half section from the
@@ -1044,10 +963,10 @@ fn bead(
     let body = if ramps == [None, None] {
         capped(piece, &path, ends, z, full, half_sec, close(false))?
     } else {
-        // Built sharp and blended (ryucad 45.B): the sharp section swept
-        // along the path, each ramp end's sharp piece united to it face
-        // to face, every bend edge rounded by one blend; the other ends
-        // closed on the blended body.
+        // Each ramp end a piece of bent prisms (ryucad 45.B), united face
+        // to face to the section swept along the path stopped short of
+        // it, the other ends closed as ever. Not blended: a blend of the
+        // sharp ramp built or failed by the form's name (#1711).
         if kind != super::super::BeadProfile::Flat {
             return Err(bad(FormSize::Ramp, s));
         }
@@ -1061,14 +980,44 @@ fn bead(
             }
         }
         let drawn = flat_drawn(width, depth, half, sign, false);
-        let sharp =
-            super::section::sharp(&drawn, t, false).ok_or_else(|| bad(FormSize::Width, s))?;
-        let (p0, t0) = ends[0];
-        let (swept, _) = along(
+        // The sweep stops `back` short of each ramp end, the ramp's piece
+        // carrying the floor's bend from there (its whole tangent behind
+        // the kink, and a sheet's thickness).
+        let back =
+            |run: f64| (s.radius + t) * crate::math::tan(0.5 * crate::math::atan2(depth, run)) + t;
+        let mut trimmed = s.clone();
+        let last = trimmed.chain.len() - 1;
+        for (k, run) in ramps.iter().enumerate() {
+            if let Some(run) = *run {
+                let g = &mut trimmed.chain[if k == 0 { 0 } else { last }];
+                let straight = matches!(g.curve, crate::geom::Curve2::Line2(_));
+                if !straight || g.t1 - g.t0 <= back(run) + SHORTEST {
+                    return Err(bad(FormSize::Length, s));
+                }
+                if k == 0 {
+                    g.t0 += back(run);
+                } else {
+                    g.t1 -= back(run);
+                }
+            }
+        }
+        let (short, short_ends) = path_of(&trimmed)?;
+        let all = close(false);
+        let rest = [0, 1].map(|k| {
+            if ramps[k].is_some() {
+                Close::Open
+            } else {
+                all[k]
+            }
+        });
+        let body = capped(
             piece,
-            &across(p0, z.cross(t0), z, sharp)?,
-            &path,
-            &AlongOptions::default(),
+            &short,
+            short_ends,
+            z,
+            full.clone(),
+            half_sec.clone(),
+            rest,
         )?;
         let mut pieces = Vec::new();
         for (k, run) in ramps.iter().enumerate() {
@@ -1076,7 +1025,20 @@ fn bead(
                 let (p, tv) = ends[k];
                 let out = if k == 0 { tv * -1.0 } else { tv };
                 let base = 30 + 10 * k as u128;
-                let e = ramp_end(piece, base, p, out, z, &drawn, run, ramp_reach(run), t, up)?;
+                let e = ramp_piece(
+                    piece,
+                    base,
+                    p,
+                    out,
+                    z,
+                    &drawn,
+                    run,
+                    back(run),
+                    ramp_reach(run),
+                    t,
+                    s.radius,
+                    up,
+                )?;
                 pieces.push((base, e));
             }
         }
@@ -1088,20 +1050,7 @@ fn bead(
                 place: Rigid::IDENTITY,
             })
             .collect();
-        let sharp_body = boolean(part(piece, 50), BooleanOp::Unite, &swept, &tools)?.0;
-        let edges = bend_edges(&sharp_body, z, s.radius, t);
-        let blended = crate::blend::blend(part(piece, 51), &sharp_body, &edges)
-            .map_err(|e| ramp_refusal(e, s))?
-            .0;
-        let all = close(false);
-        let rest = [0, 1].map(|k| {
-            if ramps[k].is_some() {
-                Close::Open
-            } else {
-                all[k]
-            }
-        });
-        closed_ends(piece, blended, ends, z, full, half_sec, rest)?
+        boolean(part(piece, 50), BooleanOp::Unite, &body, &tools)?.0
     };
     // An open end's cut runs `2t` on past its wall, so the plate's wall
     // is cut back round the bead's mouth with no face left in the
