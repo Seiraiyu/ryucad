@@ -12354,6 +12354,124 @@ fn the_catalogue_is_synced_searched_and_shown_from_the_cli() {
     assert!(!String::from_utf8_lossy(&out.stdout).contains("--from"));
 }
 
+/// ryucad 46.E's acceptance (design 1404): sync, search, place three by
+/// part number, the BOM priced; the cache deleted, the project rebuilds
+/// and checks the same and its BOM is unchanged.
+#[test]
+fn the_catalogue_acceptance_runs_offline() {
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    p.write(
+        "components.json",
+        r#"{"format":1,"kind":"ryucad.components","series":{
+            "EDLA":{"family":"socket_head_screw","sizes":{"M3":{"head_diameter":"5.5 mm","head_height":"3 mm","socket_across_flats":"2.5 mm","socket_depth":"1.3 mm"}}},
+            "TPAA":{"family":"slot_t_nut","sizes":{"N-6-M3":{"width":"10 mm","length":"10 mm","height":"4 mm","shoulder_width":"6 mm","shoulder_height":"1.5 mm"}}},
+            "HGYG":{"family":"rubber_mount","sizes":{"2015-M6":{"bore_depth":"6 mm"}}}}}"#,
+    );
+    // A component part's properties give the project an ID: one for
+    // both, so the two ways answer alike.
+    p.write(
+        "ryucad.json",
+        "{\n  \"default_unit\": \"mm\",\n  \"format\": 2,\n  \"kind\": \"ryucad.project\",\n  \"project\": \"0123456789abcdef0123456789abcdef\"\n}\n",
+    );
+    p.ok(&["part", "create", "frame", "--assembly"]);
+    let base = jlcmc_site();
+    p.ok(&[
+        "components",
+        "sync",
+        "--from",
+        &base,
+        "--series",
+        "EDLA",
+        "--series",
+        "TPAA",
+        "--series",
+        "HGYG",
+    ]);
+    let (_, found) = p.both_from(
+        "",
+        &[
+            "components",
+            "search",
+            "--family",
+            "rubber_mount",
+            "--diameter",
+            "20mm",
+        ],
+    );
+    assert_eq!(
+        found["result"]["hits"][0]["mpn"], "HGYG-Z-2015-M6-L18",
+        "{found}"
+    );
+    for (mpn, x) in [
+        ("EDLA-S1-M3-L8", "0"),
+        ("TPAA-N-6-M3", "20mm"),
+        ("HGYG-Z-2015-M6-L18", "40mm"),
+    ] {
+        p.ok(&[
+            "components",
+            "place",
+            mpn,
+            "--into",
+            "frame",
+            "--origin",
+            &format!("{x},0,0"),
+        ]);
+    }
+    let priced = p.ok(&["bom", "frame", "--flat", "--prices"]);
+    let mpns: Vec<&str> = priced["flat"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["mpn"].as_str())
+        .collect();
+    assert_eq!(mpns.len(), 3, "{priced}");
+    assert!(
+        priced["flat"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["mpn"].is_string())
+            .all(|r| r["supplier"] == "JLCMC")
+    );
+    assert_eq!(priced["prices"]["total"], json!({"USD": "0.3341"}));
+    let before = p.ok(&["bom", "frame", "--flat"]);
+    p.ok(&["rebuild"]);
+    // The cache gone (both machines'): the project needs none of it.
+    for root in [&p.direct, &p.daemon] {
+        let _ = fs::remove_dir_all(root.with_extension("cache").join("components"));
+    }
+    p.ok(&["rebuild"]);
+    let (code, checked) = p.both_from("", &["check"]);
+    assert_eq!(code, 0, "{checked}");
+    assert_eq!(p.ok(&["bom", "frame", "--flat"]), before);
+    let unpriced = p.ok(&["bom", "frame", "--flat", "--prices"]);
+    assert_eq!(unpriced["prices"]["missing"], 3);
+}
+
+/// ryucad 46.E against the live site: one series synced into a cache of
+/// its own, searched and shown. Ignored unless RYUCAD_COMPONENTS_LIVE=1:
+/// it reaches jlcmc.com (two sitemaps and one page, a second apart).
+#[test]
+#[ignore]
+fn the_catalogue_reads_jlcmc_live() {
+    if std::env::var("RYUCAD_COMPONENTS_LIVE").as_deref() != Ok("1") {
+        eprintln!("RYUCAD_COMPONENTS_LIVE=1 to run it");
+        return;
+    }
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    let (code, v) = p.run_in(&p.direct, "", &["components", "sync", "--series", "HGYG"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(
+        v["result"]["synced"][0]["models"].as_u64().unwrap() >= 2,
+        "{v}"
+    );
+    let (_, v) = p.run_in(&p.direct, "", &["components", "show", "HGYG-Z-2015-M6-L18"]);
+    assert_eq!(v["result"]["family"], "rubber_mount", "{v}");
+    assert!(v["result"]["price"]["breaks"][0]["unit"].is_string(), "{v}");
+}
+
 #[test]
 fn components_are_placed_from_the_cli() {
     let p = Pair::new();

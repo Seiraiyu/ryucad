@@ -284,8 +284,12 @@ pub fn resolve(table: Option<&Components>, ask: &Ask) -> Result<Resolved> {
     let thread = ask
         .thread
         .clone()
-        .or_else(|| entry.and_then(|(_, z, e)| e.thread_of(z)))
-        .or_else(|| decoded.as_ref().and_then(|(_, d)| d.thread.clone()));
+        // A size's own thread, then the part number's, and only then
+        // the size's name (`M3`): a decoded size such as `N-6-M3` is no
+        // thread.
+        .or_else(|| at_size.and_then(|z| z.thread.clone()))
+        .or_else(|| decoded.as_ref().and_then(|(_, d)| d.thread.clone()))
+        .or_else(|| entry.and_then(|(_, z, e)| e.thread_of(z)));
     if crate::doc::component::Component::takes_thread(fam, ends_parsed) && thread.is_none() {
         missing.push("thread".into());
     }
@@ -624,6 +628,18 @@ mod tests {
                 .unwrap()
                 .len(),
             e.details["missing"].as_array().unwrap().len()
+        );
+        // Its thread is the number's M3, never the size's name.
+        let t =
+            crate::doc::components::from_json(&json!({"format": 1, "kind": "ryucad.components",
+            "series": {"TPAA": {"family": "slot_t_nut", "sizes": {"N-6-M3": {
+                "width": "10 mm", "length": "10 mm", "height": "4 mm",
+                "shoulder_width": "6 mm", "shoulder_height": "1.5 mm"}}}}}))
+            .unwrap();
+        let r = resolve(Some(&t), &ask("TPAA-N-6-M3")).unwrap();
+        assert_eq!(
+            r.fields["thread"],
+            json!({"standard": "iso_metric", "size": "M3"})
         );
     }
 
