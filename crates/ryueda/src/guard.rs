@@ -24,6 +24,12 @@ pub const SKIPS: &[&str] = &[
     "redo",
     "board.rules.set",
     "board.rules.unset",
+    // ryueda 16.A's scoped rules and severities: their point is the
+    // judgement (Q1920).
+    "board.rules.add",
+    "board.rules.edit",
+    "board.rules.remove",
+    "board.rules.severity",
     "board.waive",
     "board.waive_import",
     "preset.create",

@@ -20774,3 +20774,76 @@ fn init_writes_agents_md_when_absent() {
     );
     assert!(!dir.path().join("CLAUDE.md").exists());
 }
+
+/// Writes whose point is the judgement skip the guard (Q1920): a scoped
+/// rule raising a clearance over copper already there, and a severity
+/// making a warning an error, are written, with what they find in their
+/// answer's DRC delta (ryueda 16.A's review).
+#[test]
+fn rule_writes_that_find_errors_are_kept() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let added = |v: &Value| -> Vec<String> {
+        let mut out = Vec::new();
+        for d in [&v["drc"], &v["checks"]["boards"][0]["drc"]] {
+            for f in d["added"].as_array().into_iter().flatten() {
+                out.push(f["code"].as_str().unwrap_or("").to_owned());
+            }
+        }
+        out
+    };
+    let v = p.ok(&[
+        "board",
+        "rules",
+        "add",
+        id,
+        "wide",
+        "--scope",
+        r#"{"everything":true}"#,
+        "--priority",
+        "1",
+        "clearance=3mm",
+    ]);
+    assert!(added(&v).iter().any(|c| c == "drc_clearance"), "{v}");
+    p.ok(&["board", "rules", "remove", id, "wide"]);
+    // A warning the board has, made an error.
+    let drc = p.run_in(&p.direct, "board", &["board", "drc", id]).1;
+    let report = if drc["ok"] == true {
+        drc["result"].clone()
+    } else {
+        drc["error"]["details"]["report"].clone()
+    };
+    let warning = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["severity"] == "warning")
+        .map(|f| f["code"].as_str().unwrap().to_owned())
+        .expect("a warning on the breakout");
+    let v = p.ok(&[
+        "board",
+        "rules",
+        "severity",
+        id,
+        &format!("{warning}=error"),
+    ]);
+    assert_eq!(v["file"]["severity"][&warning], "error", "{v}");
+    let e = p.run_in(&p.direct, "board", &["board", "drc", id]).1;
+    let report = if e["ok"] == true {
+        e["result"].clone()
+    } else {
+        e["error"]["details"]["report"].clone()
+    };
+    assert!(
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == warning.as_str() && f["severity"] == "error"),
+        "{report}"
+    );
+}
