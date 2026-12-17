@@ -465,10 +465,12 @@ pub fn frames(block: &Block, layout: &mut Layout) {
 }
 
 fn frames_once(block: &Block, layout: &mut Layout) {
+    fn add(b: &mut Option<Rect>, x: Rect) {
+        *b = Some(b.map_or(x, |y| y.union(x)));
+    }
     let mut out: BTreeMap<String, Rect> = BTreeMap::new();
     for (id, r) in &layout.regions {
         let mut b: Option<Rect> = None;
-        let mut add = |x: Rect| b = Some(b.map_or(x, |y| y.union(x)));
         for k in &r.parts {
             let Some(p) = block.part(k) else { continue };
             let Some(x) = layout.placed.get(k).filter(|x| x.sheet == r.sheet) else {
@@ -476,20 +478,26 @@ fn frames_once(block: &Block, layout: &mut Layout) {
             };
             let part = &block.parts[p];
             let shape = crate::shape::Shape::of(part, Place::new(x.at, x.rotation, x.mirror));
-            add(shape.extent);
+            add(&mut b, shape.extent);
             if let Some(fields) = layout.text.get(k) {
                 for (field, line) in part.fields() {
                     if let Some(at) = fields.get(field) {
-                        add(line.boxed(*at));
+                        add(&mut b, line.boxed(*at));
                     }
                 }
             }
         }
+        // The box of its parts and their text, before labels: what a label
+        // on a wire must stand by to be the region's (plan 18.B).
+        let core = b;
         for (key, list) in &layout.labels {
             for l in list.iter().filter(|l| l.sheet == r.sheet) {
-                let part = l.on.rsplit_once('/').map_or(l.on.as_str(), |(p, _)| p);
-                if r.parts.iter().any(|k| k == part) {
-                    add(crate::label::boxed(block, key, l));
+                let mine = match l.part() {
+                    Some(part) => r.parts.iter().any(|k| k == part),
+                    None => core.is_some_and(|c| c.grow(FRAME).contains(&Rect::new(l.at, l.at))),
+                };
+                if mine {
+                    add(&mut b, crate::label::boxed(block, key, l));
                 }
             }
         }
@@ -508,26 +516,32 @@ fn frames_once(block: &Block, layout: &mut Layout) {
                 }
                 mine = true;
                 let (_, on_spine) = crate::bus::entry(e.at, e.side, stub);
-                add(Rect::new(e.at, on_spine));
+                add(&mut b, Rect::new(e.at, on_spine));
                 if let Some(n) = block.net(&e.net) {
                     let name = block.nets[n].name.as_str();
                     if let Some((at, anchor, _)) =
                         crate::label::drawn(crate::layout::LabelKind::Net, name, e.at, e.side).text
                     {
-                        add(crate::font::text_box(name, crate::font::SIZE, at, anchor));
+                        add(
+                            &mut b,
+                            crate::font::text_box(name, crate::font::SIZE, at, anchor),
+                        );
                     }
                 }
             }
             if mine && let Some(c) = &bus.connector {
-                add(crate::label::label_box(
-                    crate::layout::LabelKind::OffSheet,
-                    &c.text,
-                    c.at,
-                    c.side,
-                ));
+                add(
+                    &mut b,
+                    crate::label::label_box(
+                        crate::layout::LabelKind::OffSheet,
+                        &c.text,
+                        c.at,
+                        c.side,
+                    ),
+                );
                 for run in &bus.trunk {
                     if let Some(x) = Rect::of(run.iter().copied()) {
-                        add(x);
+                        add(&mut b, x);
                     }
                 }
             }
@@ -542,7 +556,7 @@ fn frames_once(block: &Block, layout: &mut Layout) {
                 && n.sheet == r.sheet
                 && let Some(text) = block.note_text(nid)
             {
-                add(crate::paint::note_box(text, n.at));
+                add(&mut b, crate::paint::note_box(text, n.at));
             }
         }
         let Some(mut f) = b else { continue };
@@ -724,5 +738,35 @@ mod tests {
         );
         let e = crate::engine::lay_out(&both).unwrap_err();
         assert_eq!(e.code, "instruction_conflict");
+    }
+
+    /// A region's frame holds the labels on wires by its parts (plan
+    /// 18.B).
+    #[test]
+    fn a_regions_frame_holds_the_labels_on_its_wires() {
+        use crate::layout::{Instruction, NetStyle};
+        let mut b = crate::testing::regions_block();
+        b.instructions.insert(
+            "i1".into(),
+            Instruction::Net {
+                net: "rail:gnd".into(),
+                style: NetStyle::Grouped,
+            },
+        );
+        let l = crate::engine::lay_out(&b).unwrap().layout;
+        let mut seen = 0;
+        for x in l.labels.values().flatten().filter(|x| x.on_wire()) {
+            let held = l.regions.values().filter(|r| r.sheet == x.sheet).any(|r| {
+                r.frame_on_sheet()
+                    .contains(&crate::label::boxed(&b, "rail:gnd", x))
+            });
+            let near = l
+                .regions
+                .values()
+                .any(|r| r.frame_on_sheet().contains(&Rect::new(x.at, x.at)));
+            assert!(held || !near, "{x:?}");
+            seen += 1;
+        }
+        assert!(seen > 0);
     }
 }

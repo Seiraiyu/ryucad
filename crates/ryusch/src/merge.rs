@@ -42,7 +42,13 @@ impl Key {
         match self.section {
             "placed" | "text" => format!("part {}", self.key),
             "labels" => {
-                let on = self.key.split_once('|').map_or("", |(_, on)| on);
+                let (net, on) = self.key.split_once('|').unwrap_or((self.key.as_str(), ""));
+                // A label on a wire goes with its net's wires on its sheet
+                // (plan 18.B).
+                if let Some(rest) = on.strip_prefix(crate::layout::WIRE) {
+                    let sheet = rest.split_once('@').map_or(rest, |(s, _)| s);
+                    return format!("routes {net}|{sheet}");
+                }
                 let part = on.rsplit_once('/').map_or(on, |(p, _)| p);
                 format!("part {part}")
             }
@@ -1115,5 +1121,38 @@ mod tests {
         let m = merge(&block, &base, &ours, &theirs2);
         assert_eq!(m.conflicts.len(), 1);
         assert!(m.conflicts[0].ours.contains(&key), "{:?}", m.conflicts[0]);
+    }
+
+    /// A label on a wire is keyed `<net>|wire:<sheet>@<x>,<y>` and goes
+    /// with its net's wires on that sheet: one side asking for a label
+    /// the other side didn't touch merges cleanly (plan 18.B).
+    #[test]
+    fn a_label_on_a_wire_merges_with_its_nets_wires() {
+        use crate::layout::{Instruction, NetStyle};
+        let base_block = crate::testing::seeded(3, 3);
+        let base = crate::engine::lay_out(&base_block).unwrap().layout;
+        let mut ours_block = base_block.clone();
+        ours_block.instructions.insert(
+            "i1".into(),
+            Instruction::Net {
+                net: "rail:gnd".into(),
+                style: NetStyle::Grouped,
+            },
+        );
+        ours_block.previous = Some(base.clone());
+        let ours = crate::engine::lay_out(&ours_block).unwrap().layout;
+        let on = &ours.labels["rail:gnd"]
+            .iter()
+            .find(|l| l.on_wire())
+            .unwrap()
+            .on;
+        let k = Key {
+            section: "labels",
+            key: format!("rail:gnd|{on}"),
+        };
+        assert!(k.item().starts_with("routes rail:gnd|"), "{}", k.item());
+        let m = merge(&ours_block, &base, &ours, &base);
+        assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+        assert_eq!(m.layout, ours);
     }
 }

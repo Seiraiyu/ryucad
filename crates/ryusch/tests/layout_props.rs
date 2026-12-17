@@ -105,9 +105,9 @@ fn unchanged(b: &Block, before: &Layout, after: &Layout, a: &Allowed, what: &str
             continue;
         }
         if is_rail(b, k) {
-            let keep = |l: &&ryusch::layout::Label| {
-                let part = l.on.rsplit_once('/').map_or("", |(p, _)| p);
-                !a.parts.contains(part)
+            let keep = |l: &&ryusch::layout::Label| match l.part() {
+                Some(part) => !a.parts.contains(part),
+                None => !a.nets.contains(k),
             };
             let x: Vec<_> = before
                 .labels
