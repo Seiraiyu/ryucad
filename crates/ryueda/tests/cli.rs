@@ -14149,6 +14149,52 @@ fn ops_merge_a_field_key_by_key() {
     assert!(msg.contains("at, rotation, size, hidden"), "{e}");
 }
 
+/// #1175 and #1488: a designator placed on a pad is refused by the guard
+/// with its fixes; the first fix's command, run, is clean.
+#[test]
+fn a_designator_on_a_pad_is_refused_with_fixes_that_land_clean() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R2", "--at", "20,10"]);
+    let e = p.fails(
+        &["board", "place", "main", "R2", "--ref-at", "-0.5,0"],
+        "route_blocked",
+        1,
+    );
+    let f = e["details"]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["code"] == "silk_over_pad")
+        .unwrap_or_else(|| panic!("{e}"))
+        .clone();
+    let cmd = f["details"]["fixes"][0]["command"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let args: Vec<&str> = cmd.split_whitespace().skip(1).collect();
+    assert_eq!(args[0..4], ["board", "place", "main", "R2"], "{cmd}");
+    p.ok(&args);
+    // The rest of the breakout is unplaced: DRC fails, its report says.
+    let (_, v) = p.both_in("board", &["board", "drc", "main"]);
+    let d = &v["error"]["details"]["report"];
+    assert!(
+        !d["findings"].as_array().unwrap().iter().any(|x| {
+            x["refs"].as_array().unwrap().iter().any(|r| r == "main:R2")
+                && [
+                    "silk_over_pad",
+                    "silk_overlap",
+                    "designator_unreadable",
+                    "designator_under_part",
+                ]
+                .contains(&x["code"].as_str().unwrap())
+        }),
+        "{d}"
+    );
+}
+
 /// Placement by constraint from the CLI (ryueda 7.C): a part put near a
 /// pin by the legaliser, the constraint kept and judged; a part moved off
 /// it is a finding; re-placing keeps the constraint and the group; the

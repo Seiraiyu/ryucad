@@ -2589,6 +2589,71 @@ pub fn silk_edges(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -> 
         .collect()
 }
 
+/// Each finding about a designator gains `fixes`: up to three sites from
+/// `refsite`, as commands in the part's frame (ryueda 16.B, #1488), or
+/// `fixes_none: "no_room"`. After 7.E's merge, so live and rebuilt checks
+/// agree; never in `raw`.
+fn attach_fixes(findings: &mut [Finding], s: &BoardShapes, board: &str, rules: &Rules) {
+    let by: BTreeMap<&str, &super::shapes::DesignatorInfo> = s
+        .designators
+        .iter()
+        .map(|d| (d.owner.as_str(), d))
+        .collect();
+    findings.par_iter_mut().for_each(|f| {
+        // A small designator is fixed by its size, not its place.
+        if !DESIGNATOR_CODES.contains(&f.code) || f.code == Code::SilkTextSmall {
+            return;
+        }
+        let about = match f.code {
+            Code::SilkOverPad | Code::SilkOverVia if f.details["designator"] != true => None,
+            Code::SilkOverlap => {
+                let ds = &f.details["designators"];
+                // The second designator moves, as #1095's message said.
+                [1, 0]
+                    .into_iter()
+                    .find(|&i| ds[i] == true)
+                    .map(|i| f.refs[i].as_str())
+            }
+            _ => f.refs.first().map(String::as_str),
+        };
+        let Some(d) = about.and_then(|o| by.get(o)) else {
+            return;
+        };
+        let label = d.owner.split_once(':').map_or(d.owner.as_str(), |x| x.1);
+        let mm = |nm: i64| crate::textconv::mm(nm).trim_end_matches(" mm").to_owned();
+        // Degrees, exact: `12.5` for 12,500 millidegrees.
+        let deg = |m: i64| {
+            if m % 1000 == 0 {
+                (m / 1000).to_string()
+            } else {
+                format!("{}.{:03}", m / 1000, m % 1000)
+                    .trim_end_matches('0')
+                    .to_owned()
+            }
+        };
+        let fixes: Vec<Value> = super::refsite::sites(s, board, rules, d, 3)
+            .into_iter()
+            .map(|x| {
+                json!({
+                    "command": format!(
+                        "ryueda board place {board} {label} --ref-at {},{} --ref-rotation {}",
+                        mm(x.ref_at[0]),
+                        mm(x.ref_at[1]),
+                        deg(x.rotation_mdeg)
+                    ),
+                    "ref_at": x.ref_at,
+                    "ref_rotation_mdeg": x.rotation_mdeg,
+                    "board_at": x.board_at,
+                })
+            })
+            .collect();
+        if fixes.is_empty() {
+            f.details["fixes_none"] = json!("no_room");
+        }
+        f.details["fixes"] = json!(fixes);
+    });
+}
+
 /// A board checked: its shapes, its copper connected and compared, its
 /// findings sorted, and whether a placement's pads were left out.
 pub struct BoardCheck {
@@ -3125,6 +3190,7 @@ pub fn check_with(
     let off = super::rules::apply_severity(&mut findings, &rules.file.severity);
     let unused = super::rules::apply_waivers(&mut findings, &rules.file.waivers, &board);
     findings.extend(unused);
+    attach_fixes(&mut findings, &shapes, &board, &rules);
     sort(&mut findings);
     let mut notes = Vec::new();
     let old = rules.file.severity.contains_key("silk_ref_overlap")
@@ -4280,6 +4346,63 @@ mod tests {
         assert!(
             !f.iter().any(|x| x.code == Code::DesignatorUnreadable),
             "{f:#?}"
+        );
+    }
+
+    #[test]
+    fn designator_findings_carry_fixes_that_land_clean() {
+        let (_d, mut p, id) = crate::board::shapes::tests::placed();
+        // The first part's designator moved onto its first pad. The fixture
+        // places it unturned at (5, 10) mm, so the pad's centre less that is
+        // its place in the part's frame.
+        let c0 = crate::board::drc::check(&p, &p.boards[&id]).unwrap();
+        let first = c0.shapes.designators.first().map(|d| d.occurrence.clone());
+        let pad = c0
+            .shapes
+            .pads
+            .iter()
+            .find(|x| Some(&x.occurrence) == first.as_ref() || first.is_none())
+            .and_then(|x| x.copper.bounds())
+            .unwrap();
+        let centre = [
+            (pad.min.x + pad.max.x) / 2 - 5_000_000,
+            (pad.min.y + pad.max.y) / 2 - 10_000_000,
+        ];
+        crate::board::shapes::tests::with_ref_at(&mut p, 0, centre);
+        let c = crate::board::drc::check(&p, &p.boards[&id]).unwrap();
+        let f = c
+            .findings
+            .iter()
+            .find(|x| x.code == Code::SilkOverPad)
+            .expect("on its pad");
+        let fixes = f.details["fixes"].as_array().unwrap();
+        assert!(!fixes.is_empty() && fixes.len() <= 3, "{f:#?}");
+        let owner = f.refs[0].clone();
+        let first = &fixes[0];
+        assert!(
+            first["command"].as_str().unwrap().contains("--ref-at"),
+            "{first}"
+        );
+        // Applied, the first fix leaves no finding about the designator.
+        let at = [
+            first["ref_at"][0].as_i64().unwrap(),
+            first["ref_at"][1].as_i64().unwrap(),
+        ];
+        crate::board::shapes::tests::with_ref_at(&mut p, 0, at);
+        crate::board::shapes::tests::with_ref_rotation(
+            &mut p,
+            0,
+            first["ref_rotation_mdeg"].as_i64().unwrap(),
+        );
+        let c = crate::board::drc::check(&p, &p.boards[&id]).unwrap();
+        // The fixture's other parts stand at 90° steps: only this one's
+        // designator is judged here.
+        assert!(
+            !c.findings
+                .iter()
+                .any(|x| DESIGNATOR_CODES.contains(&x.code) && x.refs.contains(&owner)),
+            "{owner}: {:#?}",
+            c.findings
         );
     }
 

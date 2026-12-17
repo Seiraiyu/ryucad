@@ -3080,6 +3080,24 @@ pub(crate) mod tests {
         );
     }
 
+    /// The `i`th placement of board `b` given its designator at `at` in
+    /// the part's frame (ryueda 16.B).
+    pub(crate) fn with_ref_at(p: &mut Project, i: usize, at: [i64; 2]) {
+        with_ref(p, i, |r| r.at = Some(at));
+    }
+
+    pub(crate) fn with_ref_rotation(p: &mut Project, i: usize, rot: i64) {
+        with_ref(p, i, |r| r.rotation_mdeg = Some(rot));
+    }
+
+    fn with_ref(p: &mut Project, i: usize, f: impl Fn(&mut crate::board::file::FieldPlace)) {
+        let id = crate::id::Id::parse("b", "board").unwrap();
+        let b = p.boards.get_mut(&id).unwrap();
+        let pl = b.placements.values_mut().nth(i).unwrap();
+        let pl = pl.item.as_mut().unwrap();
+        f(pl.fields.reference.get_or_insert_with(Default::default));
+    }
+
     /// Every footprint in `p` given the edge graphic `g` (ryueda 9.A).
     pub(crate) fn with_edge(p: &mut Project, g: serde_json::Value) {
         let mut g = g;
