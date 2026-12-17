@@ -9890,7 +9890,13 @@ fn a_slow_frame_leaves_a_line_naming_its_phases() {
     }
     let p = Project::new().with_part();
     let mut h = window(&p);
-    frames(&mut h, loaded);
+    // The part's meshes, not every answer (the branch list's comes last):
+    // the next frame is the one that first draws them, so its viewport is
+    // a phase of a millisecond or more even on a fast adapter.
+    frames(&mut h, |a| match &a.screen {
+        ryucad_app::ui::app::Screen::Opened(o) => o.ws.model.meshes.len() == 2,
+        _ => false,
+    });
     // Every frame is slow past nothing: the next one writes its line.
     ryucad_app::ui::exits::set_slow_frame(Duration::ZERO);
     h.step();
