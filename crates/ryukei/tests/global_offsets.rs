@@ -578,3 +578,31 @@ fn spline_domes_offset_either_way() {
     assert_eq!(check(&o), []);
     assert_eq!(check_intersections(&o), []);
 }
+
+/// Design 1448's bar case: a spline torus shell (major 3, minor 1, its
+/// cavity's minor 0.7) grown by 0.75: the cavity's face passes its core
+/// circle with a factor of `−0.07` (turned) and is dropped, and what is
+/// left is the solid torus of minor 1.75 (Pappus). Grown by 0.65 the
+/// cavity is 7 % short of its core circle (regular).
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn a_torus_shell_grown_past_its_cavity() {
+    use ryukei_testkit::domes::{pappus, torus_shell};
+    let shell = torus_shell(K, 3.0, 1.0, 0.7, true).unwrap();
+    let (o, _) = offset_body(OFF, &shell, &by(0.75)).unwrap();
+    assert_eq!(o.faces().count(), 1);
+    // A centimetre's chord: the cavity's offset at 0.65, a tube 0.05 about
+    // a circle of 3, bounds its derivatives loosely so near its focal
+    // surface that a millimetre's asks for 52 million triangles; this
+    // one is within 1.3e-4 of the volume.
+    near(volume(&o, 1e-2), pappus(3.0, 1.75), 5e-4);
+    let (o, _) = offset_body(OFF, &shell, &by(0.65)).unwrap();
+    near(
+        volume(&o, 1e-2),
+        pappus(3.0, 1.65) - pappus(3.0, 0.05),
+        5e-4,
+    );
+}

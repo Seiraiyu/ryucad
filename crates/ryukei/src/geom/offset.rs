@@ -108,6 +108,31 @@ pub(crate) enum Turn {
     Turned,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The second pass's centred tries and the cells they certified, on
+    /// this thread since [`reset_centred_counts`].
+    static CENTRED: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+#[cfg(test)]
+fn count_centred(certified: bool) {
+    CENTRED.with(|c| {
+        let (t, k) = c.get();
+        c.set((t + 1, k + usize::from(certified)));
+    });
+}
+
+#[cfg(test)]
+fn reset_centred_counts() {
+    CENTRED.with(|c| c.set((0, 0)));
+}
+
+#[cfg(test)]
+fn centred_counts() -> (usize, usize) {
+    CENTRED.with(|c| c.get())
+}
+
 /// The base's smooth poles on rows the box `domain` reaches.
 fn poles_within(base: &Surface, domain: Cell) -> Arc<[pole::Pole]> {
     pole::poles(base)
@@ -499,13 +524,18 @@ impl Offset {
                         .map(|d| turn_over(&d, self.distance, pass));
                     match plain {
                         Some(Over::Is(t)) => Some(Over::Is(t)),
-                        _ if pass == Pass::Centred => match self.centred_pole(cell) {
-                            Some((o, p)) => {
-                                by = Some(p);
-                                Some(o)
-                            }
-                            None => self.centred(cell).or(plain),
-                        },
+                        _ if pass == Pass::Centred => {
+                            let o = match self.centred_pole(cell) {
+                                Some((o, p)) => {
+                                    by = Some(p);
+                                    Some(o)
+                                }
+                                None => self.centred(cell),
+                            };
+                            #[cfg(test)]
+                            count_centred(o.is_some());
+                            o.or(plain)
+                        }
                         _ => plain,
                     }
                 }

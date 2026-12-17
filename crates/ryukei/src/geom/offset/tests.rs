@@ -660,3 +660,19 @@ fn a_sphere_near_its_centre() {
         );
     }
 }
+
+/// The bar case's cost (design 1448 asks the plan to record it): the
+/// whole tube at `−0.75` through the second pass. Printed, and bounded
+/// loosely so a regression shows.
+#[test]
+fn the_tube_at_its_bar() {
+    let c = Surface::Cylinder(Cylinder::new(tilted(), 0.7).unwrap());
+    let (n, _) = c.to_nurbs([[0.0, TAU], [-0.5, 0.5]]).unwrap();
+    let n = Surface::Nurbs(Arc::new(n));
+    super::reset_centred_counts();
+    let o = Offset::inverted_new(n.clone(), -0.75, n.domain()).unwrap();
+    let (tries, certified) = super::centred_counts();
+    println!("the tube at -0.75: {tries} centred tries, {certified} certified");
+    assert!(o.turned());
+    assert!(tries <= 4 * 2300, "{tries}");
+}
