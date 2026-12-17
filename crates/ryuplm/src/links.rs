@@ -87,7 +87,8 @@ pub fn judge(cat: &Catalogue) -> Vec<Error> {
 /// Links followed on disk, all warnings: `item_link_unresolved` for a
 /// project no folder searched holds or a part it hasn't, and
 /// `item_number_mismatch` for a representation whose `number` property
-/// isn't its item's. A link that can't be followed never fails anything
+/// isn't its item's, and `aml_component_missing` for a ryucad component
+/// part whose part number no AML entry names (ryucad 46.D). A link that can't be followed never fails anything
 /// (design 734): a catalogue cloned without its CAD repos still checks.
 pub fn resolve(cat: &Catalogue, index: &Index) -> Vec<Fault> {
     let mut out = Vec::new();
@@ -146,6 +147,21 @@ pub fn resolve(cat: &Catalogue, index: &Index) -> Vec<Fault> {
                         ),
                     )
                     .with("number", &n),
+                ));
+            }
+            if let Some((maker, mpn)) = reps::component_of(&src, &l.product, &l.part)
+                && !item.aml.iter().any(|e| e["mpn"] == mpn.as_str())
+            {
+                out.push(warn(
+                    Error::new(
+                        Code::AmlComponentMissing,
+                        format!(
+                            "item {id} links {} component {} ({maker} {mpn}), which no AML entry names: ryuplm item link again, or aml add",
+                            l.product, l.part
+                        ),
+                    )
+                    .with("manufacturer", &maker)
+                    .with("mpn", &mpn),
                 ));
             }
         }
@@ -506,6 +522,60 @@ mod tests {
         crate::reps::tests::cad_project(&root.join("mech"), &pid(3), &["plate"], &[]);
         let v = ask(&root, link_to("plate")).unwrap();
         assert!(v.get("aml_component").is_none(), "{v}");
+    }
+
+    #[test]
+    fn a_linked_component_missing_from_the_aml_is_warned() {
+        use crate::proto::Request;
+        use crate::server::tests::ask;
+        let (_d, root) = with_components();
+        ask(&root, link_to("screw")).unwrap();
+        let check = || {
+            ask(
+                &root,
+                Request::Check {
+                    within: vec![],
+                    against: None,
+                    as_of: None,
+                },
+            )
+            .unwrap()
+        };
+        // Filled by the link: nothing to say.
+        let v = check();
+        assert!(
+            !v["faults"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["code"] == "aml_component_missing"),
+            "{v}"
+        );
+        // The AML emptied by hand.
+        let path = root.join(crate::ids::item_path(
+            &crate::id::Id::parse(
+                ask(&root, link_to("screw")).unwrap()["item"]["id"]
+                    .as_str()
+                    .unwrap(),
+                "item",
+            )
+            .unwrap(),
+        ));
+        let mut it: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        it.as_object_mut().unwrap().remove("aml");
+        std::fs::write(&path, crate::canonical::to_string(&it)).unwrap();
+        let v = check();
+        let f = v["faults"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["code"] == "aml_component_missing")
+            .unwrap_or_else(|| panic!("{v}"))
+            .clone();
+        assert_eq!(f["severity"], "warning", "{f}");
+        assert_eq!(f["details"]["mpn"], "EDLA-S1-M3-L8");
+        assert_eq!(f["details"]["manufacturer"], "JLCMC");
     }
 
     #[test]
