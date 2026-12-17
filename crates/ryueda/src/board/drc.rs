@@ -204,7 +204,7 @@ fn node_ref(c: &Connectivity, n: &ryu_copper::connect::Node<Key>) -> String {
 /// pads on no copper, and contacts the bounds leave open. `incomplete`
 /// when a placement's pads were left out.
 pub fn copper(c: &Connectivity, incomplete: bool) -> Vec<Finding> {
-    copper_in(c, incomplete, &connect::Measured::default())
+    copper_in(c, incomplete, &c.measured)
 }
 
 /// [`copper`], its opens' trees and padless copper's sharing `measured`

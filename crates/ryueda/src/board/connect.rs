@@ -41,6 +41,8 @@ pub struct Connectivity {
     /// Every island, kept across edits (ryueda 21.C, #1127): what the
     /// check's rules read instead of building `Copper::islands` again.
     pub view: IslandView<Key>,
+    /// The open nets' measures, kept across edits (ryueda 21.C).
+    pub measured: Measured,
     /// The pads' mask openings and surface copper as bodies, kept across
     /// edits (ryueda 21.C).
     pub pads: PadBodies,
@@ -85,6 +87,7 @@ pub fn connect(board: &str, s: &BoardShapes) -> Connectivity {
         report,
         compare,
         view,
+        measured: Measured::default(),
         pads: PadBodies::new(&s.pads),
         courtyards: Courtyards::new(&s.courtyards),
     }
@@ -405,6 +408,7 @@ impl Connectivity {
         drop(stage);
         let stage = crate::profile::stage("apply.view");
         let redone = self.view.apply(&self.copper, &changed);
+        self.measured.forget(&redone);
         drop(stage);
         let _stage = crate::profile::stage("apply.compare");
         self.report =
@@ -459,13 +463,26 @@ type Bodies = Arc<Vec<((Key, u32), Body)>>;
 /// measures them (the lesser index first), so a shared measure is the one
 /// a fresh tree would take. Islands are numbered as they are first asked
 /// for, so a tree's rounds look pairs up by number, one lock a round.
+///
+/// Kept on [`Connectivity`] across edits (ryueda 21.C, #1127): an edit
+/// forgets the islands it changed ([`Measured::forget`]), and every other
+/// island's bodies and pairs are its very bodies and pairs again.
 #[derive(Default)]
 pub struct Measured {
     store: Mutex<Store>,
     measured: AtomicUsize,
 }
 
-#[derive(Default)]
+impl Clone for Measured {
+    fn clone(&self) -> Measured {
+        Measured {
+            store: Mutex::new(self.store.lock().unwrap().clone()),
+            measured: AtomicUsize::new(self.measured.load(Ordering::Relaxed)),
+        }
+    }
+}
+
+#[derive(Clone, Default)]
 struct Store {
     slots: HashMap<IslandId<Key>, usize>,
     bodies: Vec<Bodies>,
@@ -474,6 +491,23 @@ struct Store {
 }
 
 impl Measured {
+    /// Forgets islands an edit redid ([`IslandView::apply`]'s): their
+    /// slots and every pair holding one. Their bodies stay unreachable
+    /// until the store is cleared, when it holds four times the slots it
+    /// uses.
+    pub fn forget(&self, ids: &BTreeSet<IslandId<Key>>) {
+        let mut s = self.store.lock().unwrap();
+        let gone: std::collections::HashSet<usize> =
+            ids.iter().filter_map(|id| s.slots.remove(id)).collect();
+        if !gone.is_empty() {
+            s.pairs
+                .retain(|(a, b), _| !gone.contains(a) && !gone.contains(b));
+        }
+        if s.bodies.len() > 1024 && s.bodies.len() > 4 * s.slots.len() {
+            *s = Store::default();
+        }
+    }
+
     /// How many pairs of islands were measured, not taken from before.
     pub fn pairs_measured(&self) -> usize {
         self.measured.load(Ordering::Relaxed)
