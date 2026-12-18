@@ -24,6 +24,12 @@ use std::sync::{Arc, OnceLock};
 /// so the refusal is too (ryufield 1.B, Task 10).
 pub const BUDGET: u64 = 100_000_000;
 
+/// The most nodes a field's tree may hold with every reuse expanded: a
+/// reuse copies its field's tree, so reuses that reuse each other could
+/// otherwise double it at each step. Far above any lattice written by
+/// hand; the tape the compile makes of it is deduplicated anyway.
+pub const MAX_NODES: u64 = 100_000;
+
 /// A field feature's result: its tree with every reused field in place,
 /// and, when it founds a body, the field compiled over its box.
 #[derive(Debug)]
@@ -39,6 +45,10 @@ pub struct FieldBuilt {
     /// `field_offset_of_boolean`, one for each offset or shell of a
     /// boolean.
     pub warnings: Vec<Value>,
+    /// Its tree's nodes and depth with every reuse expanded (a lone node
+    /// is 1 node, depth 0): what a reuse of it adds.
+    pub nodes: u64,
+    pub depth: usize,
 }
 
 /// A field body: the compiled field, and what sampling it gave, once
@@ -100,7 +110,17 @@ pub struct Sampled {
 /// Builds field feature `id` of `part` from the results before it.
 pub fn build(part: &Part, id: &Id, f: &FieldFeature, before: &dyn Results) -> Result<FieldBuilt> {
     let mut warnings = Vec::new();
-    let node = to_node(part, id, &f.node, "/node", before, &mut warnings)?;
+    let mut nodes = 0;
+    let node = to_node(
+        part,
+        id,
+        &f.node,
+        ("/node", 0),
+        before,
+        &mut warnings,
+        &mut nodes,
+    )?;
+    let depth = depth_of(&node);
     let body = match &f.resolution {
         None => None,
         Some(r) => {
@@ -123,6 +143,9 @@ pub fn build(part: &Part, id: &Id, f: &FieldFeature, before: &dyn Results) -> Re
             h.update(&b.resolution.to_bits().to_le_bytes());
         }
         None => {
+            // Checked as Field::new checks a founder's, so no tree reaches
+            // the compile unchecked.
+            node.check().map_err(|e| error(id, e))?;
             h.update(&ryufield::tape::Tape::compile(&node).bytes());
         }
     }
@@ -132,27 +155,70 @@ pub fn build(part: &Part, id: &Id, f: &FieldFeature, before: &dyn Results) -> Re
         body,
         hash: h.finalize().to_hex()[..32].to_owned(),
         warnings,
+        nodes,
+        depth,
     })
+}
+
+/// How deep `n` is below itself: a leaf is 0.
+fn depth_of(n: &Node) -> usize {
+    let below = |n: &Node| 1 + depth_of(n);
+    match n {
+        Node::Tpms { .. }
+        | Node::Box { .. }
+        | Node::Ball { .. }
+        | Node::Cylinder { .. }
+        | Node::HalfSpace { .. } => 0,
+        Node::Sheet { of, .. }
+        | Node::Solid { of, .. }
+        | Node::Offset { of, .. }
+        | Node::Shell { of, .. } => below(of),
+        Node::Union(of) | Node::Intersect(of) => of.iter().map(below).max().unwrap_or(0),
+        Node::Subtract { from, minus } => below(from).max(below(minus)),
+        Node::Blend { of, .. } => below(&of[0]).max(below(&of[1])),
+    }
+}
+
+/// `field_too_large` for the tree of feature `id`, at pointer `at`.
+fn too_large(id: &Id, at: &str, what: String) -> Error {
+    Error::new(
+        Code::FieldTooLarge,
+        format!("{id}: its tree at {at} {what}: reuse fewer fields, or reuse them less deeply"),
+    )
+    .with("feature", id)
+    .with("pointer", at)
 }
 
 /// `doc`'s tree as ryufield's, at JSON pointer `at` of feature `id`, each
 /// `field` node replaced by its feature's tree.
+/// `nodes` counts the expanded tree so far, refused past [`MAX_NODES`];
+/// `depth` is this node's, refused past ryufield's `MAX_NODE_DEPTH` with
+/// its reuses expanded.
 fn to_node(
     part: &Part,
     id: &Id,
     doc: &FieldNode,
-    at: &str,
+    (at, depth): (&str, usize),
     before: &dyn Results,
     warnings: &mut Vec<Value>,
+    nodes: &mut u64,
 ) -> Result<Node> {
-    let sub = |n: &FieldNode, k: &str, w: &mut Vec<Value>| -> Result<Box<Node>> {
+    *nodes += 1;
+    if *nodes > MAX_NODES {
+        return Err(
+            too_large(id, at, format!("holds more than {MAX_NODES} nodes"))
+                .with("max_nodes", MAX_NODES),
+        );
+    }
+    let sub = |n: &FieldNode, k: &str, w: &mut Vec<Value>, c: &mut u64| -> Result<Box<Node>> {
         Ok(Box::new(to_node(
             part,
             id,
             n,
-            &format!("{at}/{k}"),
+            (&format!("{at}/{k}"), depth + 1),
             before,
             w,
+            c,
         )?))
     };
     let place = |p: &Option<crate::doc::files::Placement>| -> Result<Rigid> {
@@ -178,11 +244,11 @@ fn to_node(
             phase: phase.as_ref().map_or([0.0; 3], m3),
         },
         FieldNode::Sheet { of, thickness } => Node::Sheet {
-            of: sub(of, "of", warnings)?,
+            of: sub(of, "of", warnings, nodes)?,
             thickness: thickness.meters(),
         },
         FieldNode::Solid { of, level } => Node::Solid {
-            of: sub(of, "of", warnings)?,
+            of: sub(of, "of", warnings, nodes)?,
             level: level.as_ref().map_or(0.0, |l| l.meters()),
         },
         FieldNode::Box { size, placement } => Node::Box {
@@ -209,7 +275,7 @@ fn to_node(
             let of = xs
                 .iter()
                 .enumerate()
-                .map(|(k, x)| sub(x, &format!("of/{k}"), warnings).map(|b| *b))
+                .map(|(k, x)| sub(x, &format!("of/{k}"), warnings, nodes).map(|b| *b))
                 .collect::<Result<Vec<_>>>()?;
             match doc {
                 FieldNode::Union(_) => Node::Union(of),
@@ -217,13 +283,13 @@ fn to_node(
             }
         }
         FieldNode::Subtract { from, minus } => Node::Subtract {
-            from: sub(from, "from", warnings)?,
-            minus: sub(minus, "minus", warnings)?,
+            from: sub(from, "from", warnings, nodes)?,
+            minus: sub(minus, "minus", warnings, nodes)?,
         },
         FieldNode::Blend { op, of, radius } => Node::Blend {
             of: [
-                sub(&of[0], "of/0", warnings)?,
-                sub(&of[1], "of/1", warnings)?,
+                sub(&of[0], "of/0", warnings, nodes)?,
+                sub(&of[1], "of/1", warnings, nodes)?,
             ],
             radius: radius.meters(),
             op: match op {
@@ -233,7 +299,7 @@ fn to_node(
             },
         },
         FieldNode::Offset { of, by } => {
-            let of = sub(of, "of", warnings)?;
+            let of = sub(of, "of", warnings, nodes)?;
             boolean_warning(id, at, "offset", &of, warnings);
             Node::Offset {
                 of,
@@ -245,7 +311,7 @@ fn to_node(
             thickness,
             side,
         } => {
-            let of = sub(of, "of", warnings)?;
+            let of = sub(of, "of", warnings, nodes)?;
             boolean_warning(id, at, "shell", &of, warnings);
             let t = thickness.meters();
             match side {
@@ -261,7 +327,36 @@ fn to_node(
         FieldNode::Field { id: used } => {
             let out = crate::graph::input(part, id, used, before)?;
             match out {
-                Output::Field(f) => f.node.clone(),
+                Output::Field(f) => {
+                    // Checked before the copy: a reuse adds its field's
+                    // whole expanded tree, less this node.
+                    if depth + f.depth > ryufield::node::MAX_NODE_DEPTH {
+                        return Err(too_large(
+                            id,
+                            at,
+                            format!(
+                                "is {} levels deep with {used} expanded, more than {}",
+                                depth + f.depth,
+                                ryufield::node::MAX_NODE_DEPTH
+                            ),
+                        )
+                        .with("names", used)
+                        .with("depth", depth + f.depth)
+                        .with("max_depth", ryufield::node::MAX_NODE_DEPTH));
+                    }
+                    if *nodes - 1 + f.nodes > MAX_NODES {
+                        return Err(too_large(
+                            id,
+                            at,
+                            format!("holds more than {MAX_NODES} nodes with {used} expanded"),
+                        )
+                        .with("names", used)
+                        .with("nodes", *nodes - 1 + f.nodes)
+                        .with("max_nodes", MAX_NODES));
+                    }
+                    *nodes += f.nodes - 1;
+                    f.node.clone()
+                }
                 _ => {
                     let ty = part
                         .features
@@ -726,6 +821,91 @@ pub(crate) mod tests {
             1,
             "{asm}"
         );
+        // So does an occurrence of the part.
+        let one = call(&mut s, "mass", json!({"of": "a/one"})).unwrap();
+        assert_eq!(one["solids"], json!(1), "{one}");
+        let skipped: Vec<&Value> = one["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|w| w["code"] == "mass_field_skipped")
+            .collect();
+        assert_eq!(skipped.len(), 1, "{one}");
+        assert_eq!(skipped[0]["solid"], json!("infill"), "{one}");
+    }
+
+    #[test]
+    fn reuse_deeper_than_the_cap_is_refused_at_the_reuse() {
+        // Each field 60 solids over the one before: the second is 120
+        // deep once expanded, past MAX_NODE_DEPTH. Refused cleanly (the
+        // body-less path once overflowed the tape compile's stack).
+        let (_d, mut s) = crate::testing::fresh();
+        call(&mut s, "part.create", json!({"part": "p"})).unwrap();
+        let tower = |inner: Value| (0..60).fold(inner, |n, _| json!({"node": "solid", "of": n}));
+        let ball = json!({"node": "ball", "radius": "1 mm"});
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "field", "id": "f0", "node": tower(ball)}),
+        )
+        .unwrap();
+        let e = call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "field", "id": "f1",
+                   "node": tower(json!({"node": "field", "id": "f0"}))}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::FieldTooLarge, "{e}");
+        assert_eq!(
+            e.details["pointer"],
+            json!(format!("/node{}", "/of".repeat(60)))
+        );
+        assert_eq!(
+            e.details["max_depth"],
+            json!(ryufield::node::MAX_NODE_DEPTH)
+        );
+    }
+
+    #[test]
+    fn reuse_that_doubles_is_refused_past_the_node_cap_in_bounded_time() {
+        // union [prev, prev] doubles the expanded tree each step: refused
+        // once past MAX_NODES, quickly, before it is copied.
+        let (_d, mut s) = crate::testing::fresh();
+        call(&mut s, "part.create", json!({"part": "p"})).unwrap();
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "field", "id": "f0",
+                   "node": {"node": "ball", "radius": "1 mm"}}),
+        )
+        .unwrap();
+        let t = std::time::Instant::now();
+        let mut refused = None;
+        for i in 1..40 {
+            let prev = json!({"node": "field", "id": format!("f{}", i - 1)});
+            let r = call(
+                &mut s,
+                "feature.add",
+                json!({"part": "p", "type": "field", "id": format!("f{i}"),
+                       "node": {"node": "union", "of": [prev, prev]}}),
+            );
+            if let Err(e) = r {
+                refused = Some((i, e));
+                break;
+            }
+        }
+        let (i, e) = refused.expect("refused before 40 doublings");
+        assert_eq!(e.code, Code::FieldTooLarge, "{e}");
+        assert_eq!(e.details["max_nodes"], json!(MAX_NODES), "{e}");
+        assert_eq!(e.details["pointer"], json!("/node/of/1"), "{e}");
+        // Field i is 2^(i+1) - 1 nodes once expanded: refused at the first
+        // past the cap, its first reuse still fitting.
+        assert!(
+            (1u64 << (i + 1)) - 1 > MAX_NODES && (1u64 << i) <= MAX_NODES,
+            "{i}"
+        );
+        assert!(t.elapsed().as_secs_f64() < 20.0, "{:?}", t.elapsed());
     }
 
     #[test]

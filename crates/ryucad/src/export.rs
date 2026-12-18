@@ -957,6 +957,29 @@ fn dxf(
         )
         .with("param", "part"));
     }
+    // A field body has no flat (ryufield 1.B): refused as every format
+    // refuses one, unless the solid asked for is another.
+    let fields: Vec<Id> = crate::field::founders(p).into_iter().collect();
+    let other = ask
+        .solid
+        .as_deref()
+        .is_some_and(|sd| !fields.iter().any(|f| f.as_str() == sd));
+    if !fields.is_empty() && !other {
+        let list: Vec<Value> = fields
+            .iter()
+            .map(|f| json!({"part": part, "rev": "working", "feature": f}))
+            .collect();
+        return Err(Error::new(
+            Code::ExportFieldUnsupported,
+            format!(
+                "{part} can't be exported as dxf: it holds field bodies ({}), which have no flat: name a sheet metal solid with --solid",
+                fields.iter().map(|f| format!("{part}/{f}")).collect::<Vec<_>>().join(", ")
+            ),
+        )
+        .with("part", &part)
+        .with("format", "dxf")
+        .with("fields", list));
+    }
     let flat_options = crate::sheet_metal::flat::Options {
         fixed: ask.fixed.clone(),
         bends: ask.bends.clone(),
@@ -2474,7 +2497,7 @@ pub(crate) mod tests {
     fn a_part_with_a_field_body_is_refused_by_every_format() {
         // Interim (ryufield 1.B): 1.C writes field bodies to STL and 3MF.
         let (_dir, mut s) = crate::field::tests::gyroid_part();
-        for format in ["step", "usda", "usdz", "stl", "3mf"] {
+        for format in ["step", "usda", "usdz", "stl", "3mf", "dxf"] {
             let e = answered(&mut s, json!({"part": "p", "format": format})).unwrap_err();
             assert_eq!(e.code, Code::ExportFieldUnsupported, "{format}: {e}");
             assert_eq!(e.details["fields"][0]["feature"], json!("infill"));

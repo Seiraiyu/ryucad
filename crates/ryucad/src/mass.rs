@@ -155,6 +155,19 @@ pub fn run(
             )
             .with("of", of));
         }
+        // An occurrence's parts' field bodies are left out, as an
+        // assembly's are.
+        if l[0].kind == "occurrence" {
+            let r = crate::entity::EntityRef::parse(of)?.in_assembly();
+            let model = s.model(&r.part, &crate::doc::assembly::Rev::Working)?;
+            let placed: Vec<(Id, crate::doc::assembly::Rev)> = model
+                .occurrences
+                .iter()
+                .filter(|o| o.path.starts_with(&r.path))
+                .map(|o| (o.part.clone(), o.rev.clone()))
+                .collect();
+            skipped = field_skips(s, placed)?;
+        }
         (l[0].kind, l)
     } else {
         let id = crate::part::part_id(of)?;
@@ -192,22 +205,12 @@ pub fn run(
                 }
             }
         } else {
-            let placed: std::collections::BTreeSet<(Id, crate::doc::assembly::Rev)> = model
+            let placed: Vec<(Id, crate::doc::assembly::Rev)> = model
                 .occurrences
                 .iter()
                 .map(|o| (o.part.clone(), o.rev.clone()))
                 .collect();
-            for (part, rev) in placed {
-                let (p, ..) = s.node(&part, &rev)?;
-                for fid in crate::field::founders(&p) {
-                    skipped.push(json!({
-                        "code": "mass_field_skipped",
-                        "part": part,
-                        "solid": fid,
-                        "message": format!("{part}/{fid} is a field body: assemblies weigh solids only, for now"),
-                    }));
-                }
-            }
+            skipped = field_skips(s, placed)?;
         }
         if l.is_empty() && fields.is_empty() {
             return Err(Error::new(Code::NotFound, format!("{of} shows no solid")).with("of", of));
@@ -363,6 +366,28 @@ pub fn run(
     }
     v["unit"] = json!(unit.as_str());
     Ok(v)
+}
+
+/// `mass_field_skipped`, once for each field body of each part at its
+/// revision in `placed` (ryufield 1.B): assemblies weigh solids only.
+fn field_skips(
+    s: &mut Session,
+    placed: impl IntoIterator<Item = (Id, crate::doc::assembly::Rev)>,
+) -> Result<Vec<Value>> {
+    let placed: std::collections::BTreeSet<_> = placed.into_iter().collect();
+    let mut out = Vec::new();
+    for (part, rev) in placed {
+        let (p, ..) = s.node(&part, &rev)?;
+        for fid in crate::field::founders(&p) {
+            out.push(json!({
+                "code": "mass_field_skipped",
+                "part": part,
+                "solid": fid,
+                "message": format!("{part}/{fid} is a field body: assemblies weigh solids only, for now"),
+            }));
+        }
+    }
+    Ok(out)
 }
 
 fn add(a: Measured, b: Measured) -> Measured {
