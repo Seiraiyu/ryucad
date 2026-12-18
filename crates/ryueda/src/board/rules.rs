@@ -259,6 +259,62 @@ pub struct RuleSet {
     /// The rotations a designator may read at (ryueda 16.B, format 3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub designator_orientation: Option<Orientation>,
+    /// How a pour meets a pad or via (ryueda 16.C, format 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect: Option<ConnectRule>,
+    /// Other nets' pads and vias through a whole pour clear it by this
+    /// (ryueda 16.C, format 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plane_clearance_nm: Option<i64>,
+    /// A pour narrower than this somewhere is `pour_neck` (ryueda 16.C).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plane_neck_min_nm: Option<i64>,
+    /// What a track crossing a split on its reference layer is (ryueda
+    /// 16.C).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_path: Option<ReturnPath>,
+    /// How near a stitching capacitor must be to a split crossing (ryueda
+    /// 16.C).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_stitch_max_nm: Option<i64>,
+}
+
+/// How a pour meets a pad or via (ryueda 16.C): each field resolves on
+/// its own ([`Rules::connect_of`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectRule {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<super::pour::Connect>,
+    /// How many spokes at most, and wanted: 2, 3 or 4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spokes: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spoke_nm: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gap_nm: Option<i64>,
+    /// The spokes' turn off the pad's axes, whole degrees: 0 or 45.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub angle: Option<u16>,
+}
+
+/// What a track crossing a split on its reference layer is (ryueda 16.C).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReturnPath {
+    Error,
+    Warning,
+    Off,
+}
+
+impl ReturnPath {
+    pub fn name(self) -> &'static str {
+        match self {
+            ReturnPath::Error => "error",
+            ReturnPath::Warning => "warning",
+            ReturnPath::Off => "off",
+        }
+    }
 }
 
 /// A designator's least height and stroke (ryueda 16.B).
@@ -591,6 +647,7 @@ fn judge_set(s: &RuleSet, p: &Preset, at: &str, class: bool, out: &mut Vec<Fault
     }
     judge_openings(s, at, out);
     judge_silk(s, at, out);
+    judge_planes(s, at, out);
     if s.via_in_pad == Some(ViaInPad::Filled)
         && p.via_in_pad != super::preset::ViaInPadOffer::FilledCapped
     {
@@ -778,6 +835,15 @@ pub fn has_openings(f: &RulesFile) -> bool {
         .any(|s| s.mask.is_some() || s.paste.is_some() || s.via_mask.is_some())
 }
 
+/// Whether a rules file says anything of pour connections or plane
+/// clearance (ryueda 16.C): only then does the fill resolve by subject.
+pub fn has_planes(f: &RulesFile) -> bool {
+    std::iter::once(&f.defaults)
+        .chain(f.classes.values())
+        .chain(f.scoped.values().map(|r| &r.set))
+        .any(|s| s.connect.is_some() || s.plane_clearance_nm.is_some())
+}
+
 pub fn has_fanout(v: &serde_json::Value) -> bool {
     let set = |s: &serde_json::Value| {
         s.get("fanout").is_some()
@@ -823,6 +889,47 @@ fn judge_silk(s: &RuleSet, at: &str, out: &mut Vec<Fault>) {
     if let Some(t) = s.silk_text {
         non_negative(format!("{at}/silk_text/height_min_nm"), t.height_min_nm);
         non_negative(format!("{at}/silk_text/stroke_min_nm"), t.stroke_min_nm);
+    }
+}
+
+/// A rule set's connection and plane fields (ryueda 16.C): spokes 2 to 4,
+/// angles 0° or 45°, no negative lengths.
+fn judge_planes(s: &RuleSet, at: &str, out: &mut Vec<Fault>) {
+    let mut fault = |field: String, why: String| {
+        out.push(Fault::error(Code::InvalidDocument, why).with("pointer", field));
+    };
+    let mut lengths = vec![
+        ("plane_clearance_nm".to_owned(), s.plane_clearance_nm),
+        ("plane_neck_min_nm".to_owned(), s.plane_neck_min_nm),
+        ("return_stitch_max_nm".to_owned(), s.return_stitch_max_nm),
+    ];
+    if let Some(c) = s.connect {
+        if let Some(n) = c.spokes
+            && !(2..=4).contains(&n)
+        {
+            fault(
+                format!("{at}/connect/spokes"),
+                format!("a connection has 2, 3 or 4 spokes, not {n}"),
+            );
+        }
+        if let Some(a) = c.angle
+            && a != 0
+            && a != 45
+        {
+            fault(
+                format!("{at}/connect/angle"),
+                format!("spokes turn 0 or 45 degrees, not {a}"),
+            );
+        }
+        lengths.push(("connect/spoke_nm".to_owned(), c.spoke_nm));
+        lengths.push(("connect/gap_nm".to_owned(), c.gap_nm));
+    }
+    for (k, v) in lengths {
+        if let Some(v) = v
+            && v < 0
+        {
+            fault(format!("{at}/{k}"), format!("{v} nm is negative"));
+        }
     }
 }
 
@@ -2583,6 +2690,61 @@ mod tests {
                 "/defaults/silk_text/stroke_min_nm"
             ]
         );
+    }
+
+    /// ryueda 16.C: the planes' fields read and write, each scopable, and
+    /// their faults are at their pointers.
+    #[test]
+    fn plane_fields_round_trip() {
+        use super::*;
+        use crate::board::pour::Connect;
+        use crate::board::preset;
+        let text = r#"{"defaults":{"connect":{"style":"thermal","spokes":4,"spoke_nm":250000,"gap_nm":300000,"angle":45},"plane_clearance_nm":400000,"plane_neck_min_nm":500000,"return_path":"error","return_stitch_max_nm":2000000},"scoped":{"vias":{"priority":2,"scope":{"kind":"via"},"set":{"connect":{"style":"solid"}}}}}"#;
+        let f: RulesFile = serde_json::from_str(text).unwrap();
+        let c = f.defaults.connect.unwrap();
+        assert_eq!(
+            (c.style, c.spokes, c.spoke_nm, c.gap_nm, c.angle),
+            (
+                Some(Connect::Thermal),
+                Some(4),
+                Some(250_000),
+                Some(300_000),
+                Some(45)
+            )
+        );
+        assert_eq!(f.defaults.plane_clearance_nm, Some(400_000));
+        assert_eq!(f.defaults.plane_neck_min_nm, Some(500_000));
+        assert_eq!(f.defaults.return_path, Some(ReturnPath::Error));
+        assert_eq!(f.defaults.return_stitch_max_nm, Some(2_000_000));
+        assert_eq!(
+            f.scoped["vias"].set.connect.unwrap().style,
+            Some(Connect::Solid)
+        );
+        assert!(has_planes(&f));
+        assert!(!has_planes(&RulesFile::default()));
+        let none: RulesFile =
+            serde_json::from_str(r#"{"defaults":{"connect":{"style":"none"}}}"#).unwrap();
+        assert_eq!(none.defaults.connect.unwrap().style, Some(Connect::None));
+        // What was read writes back alike.
+        let back: RulesFile = serde_json::from_str(&serde_json::to_string(&f).unwrap()).unwrap();
+        assert_eq!(back, f);
+        // Faults at their pointers: spokes 2..=4, angle 0 or 45, no negatives.
+        let bad: RulesFile = serde_json::from_str(
+            r#"{"defaults":{"connect":{"spokes":5,"angle":30,"gap_nm":-1},"plane_neck_min_nm":-2}}"#,
+        )
+        .unwrap();
+        let ptrs: Vec<String> = judge(&bad, &preset::JLC_2L, &BTreeSet::new(), 2)
+            .iter()
+            .map(|f| f.error.details["pointer"].as_str().unwrap().to_owned())
+            .collect();
+        for p in [
+            "/defaults/connect/spokes",
+            "/defaults/connect/angle",
+            "/defaults/connect/gap_nm",
+            "/defaults/plane_neck_min_nm",
+        ] {
+            assert!(ptrs.iter().any(|x| x == p), "{p}: {ptrs:?}");
+        }
     }
 
     #[test]
