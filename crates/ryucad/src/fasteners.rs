@@ -140,10 +140,101 @@ fn hole_member(o: &Occurrence, p: &Part, r: &Row) -> Option<Member> {
 
 /// A screw or stud of a component occurrence, in the assembly's frame.
 #[derive(Clone, Debug)]
-pub struct Screw;
+pub struct Screw {
+    pub occurrence: Vec<Id>,
+    pub part: Id,
+    pub family: String,
+    pub mpn: Option<String>,
+    /// Where it seats: a screw's origin, a stud's thread mouth.
+    pub seat: Point3,
+    /// Unit, from the seat along the shank.
+    pub axis: Vector3,
+    /// From the seat to the tip.
+    pub length: f64,
+    pub thread: Option<ThreadOf>,
+    pub head_diameter: Option<f64>,
+    pub head_angle: Option<f64>,
+}
 
-fn threads_of(_o: &Occurrence, _p: &Part, _holes: &Holes) -> (Vec<Member>, Vec<Screw>) {
-    (Vec::new(), Vec::new())
+/// From `mouth` to `end` as a unit direction and a length, none when they
+/// meet.
+fn span(mouth: Point3, end: Point3) -> Option<(Vector3, f64)> {
+    let v = end - mouth;
+    let l = v.length();
+    (l > LINEAR_RESOLUTION).then(|| (v * (1.0 / l), l))
+}
+
+/// Occurrence `o`'s internal threads as members, and its screws: a
+/// screw family's from its origin and length, any other external
+/// component thread (a stud) from its own mouth and end.
+fn threads_of(o: &Occurrence, p: &Part, holes: &Holes) -> (Vec<Member>, Vec<Screw>) {
+    let (mut members, mut screws) = (Vec::new(), Vec::new());
+    let component = crate::components::component_of(p);
+    for t in &holes.threads {
+        let Some((axis, depth)) = span(t.mouth, t.end) else {
+            continue;
+        };
+        let of = ThreadOf {
+            designation: t.designation.clone(),
+            major: t.major,
+            pitch: t.pitch,
+            start: 0.0,
+            end: depth,
+        };
+        if t.internal {
+            members.push(Member {
+                occurrence: o.path.clone(),
+                part: o.part.clone(),
+                reference: t.feature.clone().unwrap_or_else(|| t.hole.clone()),
+                kind: Kind::Thread,
+                mouth: o.pose.apply_point(t.mouth),
+                axis: o.pose.apply_vector(axis),
+                depth,
+                drill: t.minor.map_or(t.major - t.pitch, |m| m[0]),
+                thread: Some(of),
+                form: Form::Plain,
+                fastener: None,
+            });
+            continue;
+        }
+        let Some((_, c)) = component else {
+            continue;
+        };
+        let fam = c.family();
+        let mpn = c.supplier.as_ref().map(|s| s.mpn.clone());
+        let screw = if fam.fastener.is_some() {
+            let Some(length) = c.si("length") else {
+                continue;
+            };
+            Screw {
+                occurrence: o.path.clone(),
+                part: o.part.clone(),
+                family: fam.name.to_owned(),
+                mpn,
+                seat: o.pose.apply_point(Point3::new(0.0, 0.0, 0.0)),
+                axis: o.pose.apply_vector(Vector3::new(0.0, 0.0, -1.0)),
+                length,
+                thread: Some(of),
+                head_diameter: c.si("head_diameter"),
+                head_angle: c.si("head_angle"),
+            }
+        } else {
+            Screw {
+                occurrence: o.path.clone(),
+                part: o.part.clone(),
+                family: fam.name.to_owned(),
+                mpn,
+                seat: o.pose.apply_point(t.mouth),
+                axis: o.pose.apply_vector(axis),
+                length: depth,
+                thread: Some(of),
+                head_diameter: None,
+                head_angle: None,
+            }
+        };
+        screws.push(screw);
+    }
+    (members, screws)
 }
 
 /// A part's files and holes at a revision, read once per part placed.
@@ -282,5 +373,54 @@ pub(crate) mod tests {
         let t = base.thread.as_ref().unwrap();
         assert_eq!(t.designation, "M3x0.5-6H");
         assert!((t.end - 0.006).abs() < 1e-9 && (base.depth - 0.008).abs() < 1e-9, "{t:?} {}", base.depth);
+    }
+
+    /// Component `id`: an ISO 4762 M3 × `length` mm socket head screw.
+    pub(crate) fn screw(s: &mut Session, id: &str, length: f64) {
+        call(s, "part.create", json!({"part": id})).unwrap();
+        call(
+            s,
+            "feature.add",
+            json!({"part": id, "type": "component", "id": "component",
+                   "family": "socket_head_screw", "thread": "iso_metric:M3",
+                   "dimensions": {"length": format!("{length} mm"), "head_diameter": "5.5 mm",
+                                  "head_height": "3 mm", "socket_across_flats": "2.5 mm",
+                                  "socket_depth": "1.3 mm"}}),
+        )
+        .unwrap();
+    }
+
+    /// Component `nut`: an M3 press-in nut.
+    pub(crate) fn nut(s: &mut Session) {
+        call(s, "part.create", json!({"part": "nut"})).unwrap();
+        call(
+            s,
+            "feature.add",
+            json!({"part": "nut", "type": "component", "id": "component",
+                   "family": "press_in_nut", "thread": "iso_metric:M3",
+                   "dimensions": {"body_diameter": "6.4 mm", "body_height": "1.5 mm",
+                                  "shank_diameter": "4.2 mm", "shank_height": "1 mm"}}),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn screws_seat_at_their_origin_and_nuts_are_thread_members() {
+        let (_dir, mut s) = stacked();
+        screw(&mut s, "screw", 8.0);
+        place(&mut s, "s", "screw", [10.0, 10.0, 12.0], false);
+        nut(&mut s);
+        place(&mut s, "n", "nut", [30.0, 0.0, 0.0], false);
+        let (members, screws) = gather(&mut s, &frame(), &Rev::Working).unwrap();
+        assert_eq!(screws.len(), 1, "{screws:?}");
+        let sc = &screws[0];
+        assert!((sc.seat - Point3::new(0.010, 0.010, 0.012)).length() < 1e-12);
+        assert!((sc.axis - Vector3::new(0.0, 0.0, -1.0)).length() < 1e-12);
+        assert!((sc.length - 0.008).abs() < 1e-12);
+        assert!(sc.thread.as_ref().unwrap().designation.starts_with("M3"));
+        assert_eq!(sc.head_diameter, Some(0.0055));
+        let nut: Vec<_> = members.iter().filter(|m| m.kind == Kind::Thread).collect();
+        assert_eq!(nut.len(), 1, "{members:?}");
+        assert_eq!(nut[0].occurrence[0].as_str(), "n");
     }
 }
