@@ -30,7 +30,7 @@ fn every_seeded_tree_meshes_closed_within_its_bound() {
             (mv - v.value).abs() <= v.bound * (1.0 + 1e-9) + 1e-18,
             "seed {seed}: mesh {mv} against {v:?}"
         );
-        let s = m.simplify(&f, 1e-5, &w).unwrap();
+        let s = m.simplify(&f, &c, 1e-5, &w).unwrap();
         s.check()
             .unwrap_or_else(|e| panic!("seed {seed} simplified: {e:?}"));
         built += 1;

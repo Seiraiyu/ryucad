@@ -475,8 +475,9 @@ mod tests {
         let m = f.mesh(&c, &Work::unlimited()).unwrap();
         assert_eq!(m.uncertain, 0);
         let lo = f.origin();
-        for a in 0..3 {
-            let cells = (node.bounds().unwrap().min[a] - lo[a]) / 2.5e-4;
+        let min = node.bounds().unwrap().min;
+        for (a, l) in lo.iter().enumerate() {
+            let cells = (min[a] - l) / 2.5e-4;
             assert!((cells - cells.round()).abs() > 0.1, "{a}: {cells}");
         }
         assert!((GRID_OFFSET - (2.0 + (3.0 - ryukei::math::sqrt(5.0)) / 2.0)).abs() < 1e-15);

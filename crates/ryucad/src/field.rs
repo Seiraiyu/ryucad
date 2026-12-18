@@ -127,7 +127,7 @@ impl FieldBody {
         let work = crate::work::work(job);
         let simple = s
             .raw
-            .simplify(&self.field, chord, &work)
+            .simplify(&self.field, &s.classified, chord, &work)
             .map_err(|e| error(id, e))?;
         let normals = self.field.normals(&simple, &s.classified);
         let m = Arc::new(simple.to_body_mesh(&normals));

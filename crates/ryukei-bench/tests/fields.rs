@@ -62,7 +62,7 @@ fn the_references_read_every_field_mesh() {
             "{name}: {} beyond {bound:?}",
             raw.volume()
         );
-        let small = raw.simplify(&f, res / 10.0, &w).unwrap();
+        let small = raw.simplify(&f, &c, res / 10.0, &w).unwrap();
         for (kind, m) in [("raw", &raw), ("simplified", &small)] {
             // Millimetres: the mesh's volume in mm³.
             let want = m.volume() * 1e9;
