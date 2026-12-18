@@ -1112,19 +1112,24 @@ pub fn findings(s: &BoardShapes, board: &str) -> Vec<super::drc::Finding> {
             ));
         }
         for t in &f.thermals {
-            let (pad, spokes) = (&t.pad, t.kept);
-            if spokes < 2 {
+            if t.kept < t.wanted {
+                let (pad, kept, wanted, source) = (&t.pad, t.kept, t.wanted, &t.source);
                 out.push(super::drc::finding(
                     Code::PourThermalStarved,
                     Severity::Warning,
                     board,
                     vec![me.clone(), pad.clone()],
                     format!(
-                        "{pad} meets {me} by {spokes} thermal spoke(s), and at least 2 are wanted: \
-                         clear the copper or keepout blocking the pad's other sides, or connect \
-                         the pour solid (board pour edit … --connect solid)"
+                        "{pad} meets {me} by {kept} thermal spoke(s), and at least {wanted} are \
+                         wanted{}: clear the copper or keepout blocking the pad's other sides, or \
+                         connect the pour solid (board pour edit … --connect solid)",
+                        if source == "ryueda" {
+                            String::new()
+                        } else {
+                            format!(" ({source})")
+                        }
                     ),
-                    json!({"spokes": spokes, "wanted": 2}),
+                    json!({"spokes": kept, "wanted": wanted, "rule": source}),
                 ));
             }
         }
@@ -1478,6 +1483,42 @@ mod tests {
             seen += 1;
         }
         assert!(seen >= 3, "{seen}");
+    }
+
+    /// ryueda 16.C: a connection that states four spokes and keeps three
+    /// is starved; one that states nothing wants two, as before.
+    #[test]
+    fn starved_by_the_resolved_count() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("r1", "1", (5 * MM, 5 * MM), (MM, 600 * UM), Some("gnd"))
+            // Another net's track across the pad's +x spoke.
+            .track(
+                "t",
+                "sig",
+                CopperLayer::Top,
+                200 * UM,
+                &[(6 * MM, 3 * MM), (6 * MM, 7 * MM)],
+            );
+        s.id = "b".into();
+        let pours = vec![(Id::parse("p1", "pour").unwrap(), plane("gnd"))];
+        s.pours = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
+        let starved = |s: &BoardShapes| -> Vec<serde_json::Value> {
+            findings(s, "b")
+                .into_iter()
+                .filter(|f| f.code == Code::PourThermalStarved)
+                .map(|f| f.details.clone())
+                .collect()
+        };
+        assert_eq!(s.pours[0].thermals[0].kept, 3);
+        assert!(starved(&s).is_empty());
+        let file: super::super::rules::RulesFile =
+            serde_json::from_str(r#"{"defaults":{"connect":{"spokes":4}}}"#).unwrap();
+        let said = Rules::from_parts(std::sync::Arc::new(JLC_2L), Some(file), Default::default());
+        s.pours = fill_all(&pours, &s, &said, &JLC_2L, &[]);
+        assert_eq!(
+            starved(&s),
+            [serde_json::json!({"spokes": 3, "wanted": 4, "rule": "board"})]
+        );
     }
 
     #[test]
