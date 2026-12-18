@@ -60,6 +60,8 @@ pub struct Built {
     pub layers: Vec<String>,
     /// Each net's flattened name by its local ID (ryueda 18.B).
     pub net_names: std::sync::Arc<BTreeMap<String, String>>,
+    /// The whole pours' IDs: planes to rule scopes (ryueda 16.C).
+    pub planes: std::collections::BTreeSet<String>,
 }
 
 impl Built {
@@ -328,6 +330,12 @@ pub fn build(board: &str, s: &BoardShapes) -> Built {
         pads,
         layers: names,
         net_names: s.net_names.clone(),
+        planes: s
+            .pours
+            .iter()
+            .filter(|f| f.whole)
+            .map(|f| f.id.as_str().to_owned())
+            .collect(),
     }
 }
 

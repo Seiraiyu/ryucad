@@ -2074,7 +2074,10 @@ pub const SPACING_KINDS: [&str; 6] = ["graphic", "pour", "smd_pad", "th_pad", "t
 /// A pair of kinds' key, the lesser first (`smd_pad/via`), when both
 /// are spacing kinds.
 pub fn kinds_key(a: Option<crate::query::Kind>, b: Option<crate::query::Kind>) -> Option<String> {
-    let (a, b) = (a?.as_str(), b?.as_str());
+    use crate::query::Kind;
+    // ryueda 16.C: a plane is a pour to the matrix.
+    let pour = |k: Kind| if k == Kind::Plane { Kind::Pour } else { k };
+    let (a, b) = (pour(a?).as_str(), pour(b?).as_str());
     if !SPACING_KINDS.contains(&a) || !SPACING_KINDS.contains(&b) {
         return None;
     }
@@ -2689,6 +2692,21 @@ mod tests {
                 "/defaults/silk_to_via_nm",
                 "/defaults/silk_text/stroke_min_nm"
             ]
+        );
+    }
+
+    /// ryueda 16.C: a plane's matrix key is a pour's.
+    #[test]
+    fn a_planes_matrix_key_is_a_pours() {
+        use super::kinds_key;
+        use crate::query::Kind;
+        assert_eq!(
+            kinds_key(Some(Kind::Plane), Some(Kind::Via)).as_deref(),
+            Some("pour/via")
+        );
+        assert_eq!(
+            kinds_key(Some(Kind::Plane), Some(Kind::Plane)).as_deref(),
+            Some("pour/pour")
         );
     }
 

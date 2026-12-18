@@ -234,6 +234,8 @@ pub fn floors(p: &Pour, preset: &super::preset::Preset) -> Vec<Fault> {
 pub struct PourInfo {
     pub id: Id,
     pub net: String,
+    /// Whether it is a whole pour: a plane to rule scopes (ryueda 16.C).
+    pub whole: bool,
     /// Its copper layer, by index.
     pub layer: usize,
     pub rules: PourRules,
@@ -701,6 +703,7 @@ fn fill_one(
     PourInfo {
         id: id.clone(),
         net: p.net.clone(),
+        whole: p.whole,
         layer: l,
         rules: r,
         regions,

@@ -750,6 +750,7 @@ pub(crate) fn subject_of<'a>(
                 Kind::SmdPad
             }
         }
+        Key::Pour { id, .. } if c.built.planes.contains(id) => Kind::Plane,
         Key::Pour { .. } => Kind::Pour,
         Key::Graphic { .. } => Kind::Graphic,
         Key::PadDrill { .. } | Key::ViaDrill(_) | Key::Hole(_) => Kind::Hole,
@@ -5576,6 +5577,7 @@ mod tests {
         let pour = || PourInfo {
             id: crate::id::Id::parse("p1", "pour").unwrap(),
             net: "gnd".into(),
+            whole: true,
             layer: 1,
             rules: Rules::plain(P).pour(&Pour::whole("gnd", CopperLayer::Inner(1))),
             polygons: Default::default(),
