@@ -7,6 +7,7 @@ use super::{Joint, Joints, Options, ScrewIn, occurrence};
 use crate::doc::id::Id;
 use crate::error::Result;
 use crate::session::Session;
+use ryukei::tol::LINEAR_RESOLUTION;
 use serde_json::{Value, json};
 
 /// Every code, in the order findings come out within a joint.
@@ -144,8 +145,59 @@ fn misaligned(_asm: &Id, _j: &Joint, _s: Option<&ScrewIn>) -> Vec<Finding> {
     Vec::new()
 }
 
-fn reach(_asm: &Id, _j: &Joint, _s: &ScrewIn) -> Vec<Finding> {
-    Vec::new()
+fn reach(asm: &Id, j: &Joint, s: &ScrewIn) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let (Some(l), Some(seat), Some(end)) = (j.lengths.as_ref(), j.seat, j.grip_end) else {
+        return out;
+    };
+    let id = j.id.as_str();
+    let at = occurrence(asm, &s.screw.occurrence);
+    let len = s.tip - seat;
+    if l.plus_nut {
+        out.push(finding(
+            "fastener_short",
+            Some(id),
+            format!(
+                "{at} has nothing to thread into in {id}: add a nut past its far side, or tap the far hole"
+            ),
+            json!({"assembly": asm, "joint": id, "fastener": at, "reason": "no_thread",
+                   "length_mm": len * 1e3, "engaged_mm": 0.0, "needed_mm": l.engagement * 1e3,
+                   "lengths": l.to_json()}),
+        ));
+    } else {
+        let engaged = s.tip - end;
+        if engaged < l.engagement - LINEAR_RESOLUTION {
+            out.push(finding(
+                "fastener_short",
+                Some(id),
+                format!(
+                    "{at} engages {:.2} mm of thread in {id}, short of the {:.2} mm the rule asks",
+                    engaged.max(0.0) * 1e3,
+                    l.engagement * 1e3
+                ),
+                json!({"assembly": asm, "joint": id, "fastener": at, "reason": "engagement",
+                       "length_mm": len * 1e3, "engaged_mm": engaged.max(0.0) * 1e3,
+                       "needed_mm": l.engagement * 1e3, "lengths": l.to_json()}),
+            ));
+        }
+    }
+    if !j.uncertain
+        && let Some(max) = l.max
+        && len > max + LINEAR_RESOLUTION
+    {
+        out.push(finding(
+            "fastener_long",
+            Some(id),
+            format!(
+                "{at} reaches {:.2} mm past its seat in {id}, past the {:.2} mm free before it meets the thread's end or material",
+                len * 1e3,
+                max * 1e3
+            ),
+            json!({"assembly": asm, "joint": id, "fastener": at, "length_mm": len * 1e3,
+                   "max_mm": max * 1e3, "lengths": l.to_json()}),
+        ));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -172,5 +224,42 @@ mod tests {
         assert_eq!(f.details["joint"], "frame/t/top/h/a");
         assert!(f.details["lengths"]["min_mm"].is_number(), "{f:?}");
         assert_eq!(f.severity(), "warning");
+    }
+
+    /// `stacked`'s joint with an M3 screw of `length` mm seated on the
+    /// counterbore's floor.
+    pub(crate) fn screwed(length: f64) -> (tempfile::TempDir, Session) {
+        let (dir, mut s) = stacked();
+        let cb = depth(&mut s);
+        screw(&mut s, "screw", length);
+        place(&mut s, "s", "screw", [10.0, 10.0, 15.0 - cb], false);
+        (dir, s)
+    }
+
+    /// `top`'s counterbore's depth, mm.
+    pub(crate) fn depth(s: &mut Session) -> f64 {
+        let holes = crate::holes::list(s, &Id::parse("top", "part").unwrap(), None).unwrap();
+        holes.rows[0].sizes.counterbore.as_ref().unwrap().1.si * 1e3
+    }
+
+    #[test]
+    fn a_screw_too_short_or_too_long_says_by_how_much() {
+        // Grip 5 − cb, 3 mm to engage, 6 mm of thread: 4 mm is short, 30 long.
+        let (_a, mut s) = screwed(4.0);
+        let f = run(&mut s, &frame(), None, Options::default()).unwrap();
+        assert_eq!(f.iter().map(|f| f.code).collect::<Vec<_>>(), ["fastener_short"], "{f:?}");
+        assert_eq!(f[0].details["reason"], "engagement");
+        assert!((f[0].details["needed_mm"].as_f64().unwrap() - 3.0).abs() < 1e-9);
+        let (_b, mut s) = screwed(30.0);
+        let f = run(&mut s, &frame(), None, Options::default()).unwrap();
+        assert_eq!(f.iter().map(|f| f.code).collect::<Vec<_>>(), ["fastener_long"], "{f:?}");
+        // One that fits: nothing.
+        let (_c, mut s) = stacked();
+        let j = crate::fasteners::joints(&mut s, &frame(), None, Options::default()).unwrap();
+        let l = j.joints[0].lengths.clone().unwrap();
+        let fits = ((l.min * 1e3).ceil() * 1e3).round() / 1e6;
+        assert!(fits <= l.max.unwrap(), "{l:?}");
+        let (_d, mut s) = screwed(fits * 1e3);
+        assert_eq!(run(&mut s, &frame(), None, Options::default()).unwrap(), []);
     }
 }
