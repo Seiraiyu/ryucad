@@ -79,7 +79,8 @@ impl FeatureKind for Fields {
             return Ok(());
         };
         let p = cx.proposed(f);
-        crate::field::build(&p, cx.id, x, cx.results).map(|_| ())
+        let solids = crate::solid::Solids::of(&p);
+        crate::field::build(&p, &solids, cx.id, x, cx.results).map(|_| ())
     }
 
     fn rebuild(&self, cx: &super::RebuildCx<'_>, f: &Feature) -> super::Outcome {
@@ -87,14 +88,27 @@ impl FeatureKind for Fields {
             unreachable!("a field")
         };
         (
-            crate::field::build(cx.part, cx.id, x, cx.before)
+            crate::field::build(cx.part, cx.solids, cx.id, x, cx.before)
                 .map(|b| crate::rebuild::Output::Field(std::sync::Arc::new(b))),
             None,
         )
     }
 
-    fn reads<'f>(&self, _f: &'f Feature) -> Vec<crate::kind::Read<'f>> {
-        // Its reused fields are features, not bodies.
-        Vec::new()
+    /// The solids its distance nodes measure to (its reused fields are
+    /// features, not bodies).
+    fn reads<'f>(&self, f: &'f Feature) -> Vec<crate::kind::Read<'f>> {
+        let Feature::Field(x) = f else {
+            return Vec::new();
+        };
+        x.bodies()
+            .into_iter()
+            .map(|(b, signed)| crate::kind::Read {
+                role: "body",
+                body: b,
+                want: signed.then_some(crate::kind::Want::Solid),
+                changes: false,
+                hint: Some(crate::kind::DISTANCE),
+            })
+            .collect()
     }
 }

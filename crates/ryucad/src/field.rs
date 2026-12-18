@@ -8,7 +8,7 @@
 //! where a solid goes is `wrong_body_kind` with `got: field`
 //! ([`crate::rebuild::not_a_solid`]).
 
-use crate::doc::field::{BlendOp, Cell, FieldFeature, FieldNode, Side, TpmsKind};
+use crate::doc::field::{BlendOp, Cell, FieldFeature, FieldNode, Measured, Side, TpmsKind};
 use crate::doc::id::Id;
 use crate::doc::project::Part;
 use crate::error::{Code, Error, Result};
@@ -49,6 +49,9 @@ pub struct FieldBuilt {
     /// is 1 node, depth 0): what a reuse of it adds.
     pub nodes: u64,
     pub depth: usize,
+    /// The largest error bound of its distance nodes' meshes (ryufield
+    /// 1.C): 0 with none.
+    pub distance_error: f64,
 }
 
 /// A field body: the compiled field, and what sampling it gave, once
@@ -108,11 +111,18 @@ pub struct Sampled {
 }
 
 /// Builds field feature `id` of `part` from the results before it.
-pub fn build(part: &Part, id: &Id, f: &FieldFeature, before: &dyn Results) -> Result<FieldBuilt> {
+pub fn build(
+    part: &Part,
+    solids: &crate::solid::Solids,
+    id: &Id,
+    f: &FieldFeature,
+    before: &dyn Results,
+) -> Result<FieldBuilt> {
     let mut warnings = Vec::new();
     let mut nodes = 0;
     let node = to_node(
         part,
+        solids,
         id,
         &f.node,
         ("/node", 0),
@@ -149,7 +159,9 @@ pub fn build(part: &Part, id: &Id, f: &FieldFeature, before: &dyn Results) -> Re
             h.update(&ryufield::tape::Tape::compile(&node).bytes());
         }
     }
+    let distance_error = distance_error(&node);
     Ok(FieldBuilt {
+        distance_error,
         node,
         uses: f.uses().into_iter().cloned().collect(),
         body,
@@ -195,8 +207,10 @@ fn too_large(id: &Id, at: &str, what: String) -> Error {
 /// `nodes` counts the expanded tree so far, refused past [`MAX_NODES`];
 /// `depth` is this node's, refused past ryufield's `MAX_NODE_DEPTH` with
 /// its reuses expanded.
+#[allow(clippy::too_many_arguments)]
 fn to_node(
     part: &Part,
+    solids: &crate::solid::Solids,
     id: &Id,
     doc: &FieldNode,
     (at, depth): (&str, usize),
@@ -214,6 +228,7 @@ fn to_node(
     let sub = |n: &FieldNode, k: &str, w: &mut Vec<Value>, c: &mut u64| -> Result<Box<Node>> {
         Ok(Box::new(to_node(
             part,
+            solids,
             id,
             n,
             (&format!("{at}/{k}"), depth + 1),
@@ -272,6 +287,44 @@ fn to_node(
         FieldNode::HalfSpace { placement } => Node::HalfSpace {
             place: place(&Some(placement.clone()))?,
         },
+        FieldNode::Distance { to, signed, chord } => {
+            let chord = chord
+                .as_ref()
+                .map_or(crate::doc::field::DISTANCE_CHORD, |c| c.meters());
+            let source = match to {
+                Measured::Body(b) => {
+                    let need = crate::rebuild::Need {
+                        role: "body",
+                        want: signed.then_some(crate::kind::Want::Solid),
+                        changes: false,
+                        hint: Some(crate::kind::DISTANCE),
+                    };
+                    let built = crate::rebuild::body_as(part, solids, id, b, need, before)
+                        .map_err(|e| e.with("pointer", format!("{at}/body")))?;
+                    source_of(built, None, chord, *signed, id, at)?
+                }
+                Measured::Faces(refs) => {
+                    let roles: Vec<(String, &crate::doc::reference::Reference)> = refs
+                        .iter()
+                        .enumerate()
+                        .map(|(k, r)| (format!("{at}/faces/{k}"), r))
+                        .collect();
+                    let (_, built, names) = crate::surface::resolve_faces(
+                        part,
+                        id,
+                        "field",
+                        crate::reference::Follow::All,
+                        &roles,
+                        before,
+                    )?;
+                    source_of(built, Some(&names), chord, false, id, at)?
+                }
+            };
+            Node::Distance {
+                source,
+                signed: *signed,
+            }
+        }
         FieldNode::Union(xs) | FieldNode::Intersect(xs) => {
             let of = xs
                 .iter()
@@ -377,6 +430,121 @@ fn to_node(
     })
 }
 
+/// Distance sources by key (the body's hash, the chord and the faces),
+/// most recently used last: a field rebuilt after an edit to its own
+/// tree measures to meshes already made (ryufield 1.C).
+type SourceSlot = Arc<ryufield::distance::Source>;
+static SOURCES: std::sync::Mutex<Vec<([u8; 32], SourceSlot)>> = std::sync::Mutex::new(Vec::new());
+
+/// How many sources are kept.
+const SOURCES_KEPT: usize = 64;
+
+/// `built`'s mesh at `chord`, every face or the faces `names`, as a
+/// distance source: closed for a body with no laminar edge whose mesh
+/// left no face out, which a signed distance needs.
+fn source_of(
+    built: &crate::rebuild::Built,
+    names: Option<&[ryukei::name::Name]>,
+    chord: f64,
+    signed: bool,
+    id: &Id,
+    at: &str,
+) -> Result<SourceSlot> {
+    let mut h = blake3::Hasher::new();
+    h.update(b"ryucad.field.distance\0");
+    h.update(built.hash.as_bytes());
+    h.update(&chord.to_bits().to_le_bytes());
+    match names {
+        None => {
+            h.update(b"body");
+        }
+        Some(n) => {
+            let mut n = n.to_vec();
+            n.sort();
+            n.dedup();
+            for x in n {
+                h.update(&x.to_u128().to_le_bytes());
+            }
+        }
+    }
+    let key = *h.finalize().as_bytes();
+    {
+        let mut kept = SOURCES.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(k) = kept.iter().position(|(x, _)| *x == key) {
+            let hit = kept.remove(k);
+            let s = Arc::clone(&hit.1);
+            kept.push(hit);
+            return Ok(s);
+        }
+    }
+    let params = ryukei::mesh::MeshParams::new(chord, 15f64.to_radians());
+    let m = ryukei::mesh::tessellate(&built.body, &params).map_err(|e| {
+        Error::new(
+            Code::InvalidParam,
+            format!(
+                "{id}: the body its distance at {at} reads can't be meshed at chord {chord} m: {e}"
+            ),
+        )
+        .with("feature", id)
+        .with("pointer", at)
+        .with("reason", "not_meshed")
+    })?;
+    let welded: Vec<[u32; 3]> = m.welded_triangles().collect();
+    let mut tris = Vec::new();
+    for fm in &m.faces {
+        let name = built.body.face(fm.face).expect("a meshed face").name;
+        if names.is_none_or(|n| n.contains(&name)) {
+            for t in fm.triangles.clone() {
+                tris.push(welded[t as usize].map(|i| m.positions[i as usize]));
+            }
+        }
+    }
+    let laminar = built.body.edges().any(|e| built.body.is_laminar(e));
+    let closed = names.is_none() && !laminar && m.faults.is_empty();
+    if signed && !closed {
+        return Err(Error::new(
+            Code::InvalidParam,
+            format!(
+                "{id}: the distance at {at} is signed, but its body's mesh isn't closed: measure to it \"side\": \"unsigned\""
+            ),
+        )
+        .with("feature", id)
+        .with("pointer", at)
+        .with("reason", "not_closed"));
+    }
+    let error = chord + crate::mass::reference::largest_tolerance(&built.body);
+    let source = ryufield::distance::Source::new(tris, closed, error, key)
+        .map_err(|e| self::error(id, e).with("pointer", at))?;
+    let source = Arc::new(source);
+    let mut kept = SOURCES.lock().unwrap_or_else(|p| p.into_inner());
+    kept.retain(|(x, _)| *x != key);
+    kept.push((key, Arc::clone(&source)));
+    while kept.len() > SOURCES_KEPT {
+        kept.remove(0);
+    }
+    Ok(source)
+}
+
+#[cfg(test)]
+fn sources_kept() -> usize {
+    SOURCES.lock().unwrap_or_else(|p| p.into_inner()).len()
+}
+
+/// The largest error bound of `n`'s distance nodes: 0 with none.
+fn distance_error(n: &Node) -> f64 {
+    match n {
+        Node::Distance { source, .. } => source.error(),
+        Node::Sheet { of, .. }
+        | Node::Solid { of, .. }
+        | Node::Offset { of, .. }
+        | Node::Shell { of, .. } => distance_error(of),
+        Node::Union(of) | Node::Intersect(of) => of.iter().map(distance_error).fold(0.0, f64::max),
+        Node::Subtract { from, minus } => distance_error(from).max(distance_error(minus)),
+        Node::Blend { of, .. } => distance_error(&of[0]).max(distance_error(&of[1])),
+        _ => 0.0,
+    }
+}
+
 /// `field_offset_of_boolean` when `of`, the field an offset or shell at
 /// `at` grows, is a boolean: its distance drifts where the operands meet.
 fn boolean_warning(id: &Id, at: &str, what: &str, of: &Node, warnings: &mut Vec<Value>) {
@@ -450,6 +618,9 @@ impl FieldBuilt {
         if let Some(b) = &self.body {
             v["box"] = json!({"min": b.bounds.min, "max": b.bounds.max});
             v["resolution"] = json!(b.resolution);
+        }
+        if self.distance_error > 0.0 {
+            v["distance_error"] = json!(self.distance_error);
         }
         v
     }
@@ -609,6 +780,141 @@ pub(crate) mod tests {
              "of": {"node": "tpms", "kind": "gyroid", "cell": "8 mm"}},
             {"node": "box", "size": ["16 mm", "16 mm", "8 mm"]},
         ]})
+    }
+
+    /// A 30 x 20 x 10 mm block `bracket` and a field `infill` filling it
+    /// 1 mm in, at 0.5 mm.
+    pub(crate) fn bracket_part() -> (tempfile::TempDir, crate::session::Session) {
+        let (dir, mut s) = fresh();
+        call(&mut s, "part.create", json!({"part": "p"})).unwrap();
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "box", "id": "bracket",
+            "params": {"x": "30 mm", "y": "20 mm", "z": "10 mm"}}),
+        )
+        .unwrap();
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "field", "id": "infill",
+            "resolution": "0.5 mm", "node": bracket_infill("8 mm")}),
+        )
+        .unwrap();
+        (dir, s)
+    }
+
+    fn bracket_infill(cell: &str) -> Value {
+        json!({"node": "intersect", "of": [
+            {"node": "sheet", "thickness": "1 mm",
+             "of": {"node": "tpms", "kind": "gyroid", "cell": cell}},
+            {"node": "offset", "by": "-1 mm",
+             "of": {"node": "distance", "body": "bracket", "chord": "0.05 mm"}}]})
+    }
+
+    fn field_row(r: &Value) -> Value {
+        r["parts"][0]["solids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["kind"] == json!("field"))
+            .unwrap()
+            .clone()
+    }
+
+    #[test]
+    fn a_distance_fills_its_body_and_reports_its_error() {
+        let (_dir, mut s) = bracket_part();
+        let r = call(&mut s, "rebuild", json!({"part": "p"})).unwrap();
+        let f = field_row(&r);
+        assert!(
+            f["field"]["distance_error"].as_f64().unwrap() >= 5e-5,
+            "{f}"
+        );
+        let m = call(&mut s, "mass", json!({"of": "p/infill"})).unwrap();
+        let v = m["volume"]["m3"].as_f64().unwrap();
+        // Inside the block's 28 x 18 x 8 mm core.
+        assert!(v > 0.0 && v < 28e-3 * 18e-3 * 8e-3, "{m}");
+    }
+
+    #[test]
+    fn a_distances_source_is_kept_and_its_body_followed() {
+        let (_dir, mut s) = bracket_part();
+        call(&mut s, "rebuild", json!({"part": "p"})).unwrap();
+        let kept = super::sources_kept();
+        // An edit to the cell meshes nothing new (other tests share the
+        // cache, so it may only have grown by their sources, never this
+        // one's twice).
+        call(
+            &mut s,
+            "feature.edit",
+            json!({"part": "p", "id": "infill",
+            "node": bracket_infill("6 mm")}),
+        )
+        .unwrap();
+        let before = call(&mut s, "rebuild", json!({"part": "p"})).unwrap();
+        assert!(super::sources_kept() <= kept.max(1) + 8);
+        // An edit to the block changes the field's hash.
+        call(
+            &mut s,
+            "feature.edit",
+            json!({"part": "p", "id": "bracket",
+            "params": {"x": "32 mm"}}),
+        )
+        .unwrap();
+        let after = call(&mut s, "rebuild", json!({"part": "p"})).unwrap();
+        assert_ne!(field_row(&before)["hash"], field_row(&after)["hash"]);
+    }
+
+    #[test]
+    fn a_distance_to_a_field_body_is_the_wrong_kind() {
+        let (_dir, mut s) = bracket_part();
+        let e = call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p",
+            "type": "field", "id": "again", "resolution": "0.5 mm",
+            "node": {"node": "distance", "body": "infill"}}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::WrongBodyKind, "{e}");
+        assert_eq!(e.details["got"], json!("field"), "{e}");
+    }
+
+    #[test]
+    fn a_distance_to_faces_is_unsigned_and_one_bodys() {
+        let (_dir, mut s) = bracket_part();
+        let shown = call(&mut s, "inspect", json!({"part": "p"})).unwrap();
+        let faces: Vec<Value> = shown["bodies"][0]["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| json!({"feature": "bracket", "name": f["name"]}))
+            .collect();
+        assert_eq!(faces.len(), 6);
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "field", "id": "skin",
+            "resolution": "0.5 mm",
+            "node": {"node": "offset", "by": "1 mm",
+                "of": {"node": "distance", "side": "unsigned", "faces": faces}}}),
+        )
+        .unwrap();
+        let m = call(&mut s, "mass", json!({"of": "p/skin"})).unwrap();
+        // The block's surface grown 1 mm both ways (Steiner): the block
+        // grown by a 1 mm ball, 8,392.7 mm^3, less its 28 x 18 x 8 core.
+        let v = m["volume"]["m3"].as_f64().unwrap();
+        assert!(v > 4.0e-6 && v < 4.7e-6, "{m}");
+        // Faces have no inside.
+        let e = call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "field", "id": "no",
+            "node": {"node": "distance", "faces": [faces[0]]}}),
+        )
+        .unwrap_err();
+        assert_eq!(e.details["reason"], json!("faces_unsigned"), "{e}");
     }
 
     pub(crate) fn gyroid_part() -> (tempfile::TempDir, crate::session::Session) {
@@ -914,7 +1220,14 @@ pub(crate) mod tests {
         let p = crate::solid::tests::part(vec![]);
         let before: BTreeMap<Id, Result<Output>> = BTreeMap::new();
         let f = doc(json!({"node": block(), "body": {"resolution": "0.5 mm"}}));
-        let b = build(&p, &fid("infill"), &f, &before).unwrap();
+        let b = build(
+            &p,
+            &crate::solid::Solids::of(&p),
+            &fid("infill"),
+            &f,
+            &before,
+        )
+        .unwrap();
         let body = b.body.as_ref().unwrap();
         // A cancelled job samples nothing and keeps nothing.
         let flag = Arc::new(std::sync::atomic::AtomicBool::new(true));
@@ -933,7 +1246,14 @@ pub(crate) mod tests {
         let p = crate::solid::tests::part(vec![]);
         let before: BTreeMap<Id, Result<Output>> = BTreeMap::new();
         let f = doc(json!({"node": block(), "body": {"resolution": "0.5 mm"}}));
-        let b = build(&p, &fid("infill"), &f, &before).unwrap();
+        let b = build(
+            &p,
+            &crate::solid::Solids::of(&p),
+            &fid("infill"),
+            &f,
+            &before,
+        )
+        .unwrap();
         let body = b.body.as_ref().unwrap();
         assert_eq!(body.resolution, 5e-4);
         // The box's half sizes, the sheet clipped to it.
@@ -949,11 +1269,26 @@ pub(crate) mod tests {
         );
         assert_eq!(b.hash.len(), 32);
         // The same tree, the same hash; another resolution, another.
-        let again = build(&p, &fid("infill"), &f, &before).unwrap();
+        let again = build(
+            &p,
+            &crate::solid::Solids::of(&p),
+            &fid("infill"),
+            &f,
+            &before,
+        )
+        .unwrap();
         assert_eq!(again.hash, b.hash);
         let finer = doc(json!({"node": block(), "body": {"resolution": "0.25 mm"}}));
         assert_ne!(
-            build(&p, &fid("infill"), &finer, &before).unwrap().hash,
+            build(
+                &p,
+                &crate::solid::Solids::of(&p),
+                &fid("infill"),
+                &finer,
+                &before
+            )
+            .unwrap()
+            .hash,
             b.hash
         );
     }
@@ -965,6 +1300,7 @@ pub(crate) mod tests {
         let bare = json!({"node": "tpms", "kind": "gyroid", "cell": "8 mm"});
         let e = build(
             &p,
+            &crate::solid::Solids::of(&p),
             &fid("g"),
             &doc(json!({"node": bare, "body": {"resolution": "1 mm"}})),
             &before,
@@ -973,7 +1309,14 @@ pub(crate) mod tests {
         assert_eq!(e.code, Code::FieldUnbounded);
         assert_eq!(e.details["pointer"], json!("/node"));
         // As a field to reuse, it founds nothing and builds.
-        let b = build(&p, &fid("g"), &doc(json!({"node": bare})), &before).unwrap();
+        let b = build(
+            &p,
+            &crate::solid::Solids::of(&p),
+            &fid("g"),
+            &doc(json!({"node": bare})),
+            &before,
+        )
+        .unwrap();
         assert!(b.body.is_none());
     }
 
@@ -984,14 +1327,14 @@ pub(crate) mod tests {
         let ball = json!({"node": "ball", "radius": "5 mm"});
         let f = doc(json!({"node": {"node": "offset", "by": "1 mm",
                                     "of": {"node": "union", "of": [ball, ball]}}}));
-        let b = build(&p, &fid("o"), &f, &before).unwrap();
+        let b = build(&p, &crate::solid::Solids::of(&p), &fid("o"), &f, &before).unwrap();
         assert_eq!(b.warnings[0]["code"], json!("field_offset_of_boolean"));
         assert_eq!(b.warnings[0]["pointer"], json!("/node"));
         let f = doc(
             json!({"node": {"node": "shell", "thickness": "1 mm", "side": "outside", "of": ball},
                            "body": {"resolution": "0.5 mm"}}),
         );
-        let b = build(&p, &fid("s"), &f, &before).unwrap();
+        let b = build(&p, &crate::solid::Solids::of(&p), &fid("s"), &f, &before).unwrap();
         // The wall is outside the ball: its box reaches 6 mm.
         assert!((b.body.unwrap().bounds.max[0] - 6e-3).abs() < 1e-9);
     }
@@ -1012,7 +1355,16 @@ pub(crate) mod tests {
         let p = crate::solid::tests::part(vec![]);
         let before: BTreeMap<Id, Result<Output>> = BTreeMap::new();
         let f = doc(json!({"node": block(), "body": {"resolution": "0.5 mm"}}));
-        let o = Output::Field(Arc::new(build(&p, &fid("infill"), &f, &before).unwrap()));
+        let o = Output::Field(Arc::new(
+            build(
+                &p,
+                &crate::solid::Solids::of(&p),
+                &fid("infill"),
+                &f,
+                &before,
+            )
+            .unwrap(),
+        ));
         assert!(o.solids().is_empty());
         assert!(o.body().is_none());
         assert!(o.solid(&fid("infill")).is_none());
