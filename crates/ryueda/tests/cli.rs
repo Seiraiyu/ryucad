@@ -2852,6 +2852,7 @@ fn every_protocol_method_has_a_command() {
         ("board.create", &["board", "create"]),
         ("preset.list", &["preset", "list"]),
         ("preset.show", &["preset", "show"]),
+        ("preset.stackups", &["preset", "stackups"]),
         ("preset.create", &["preset", "create"]),
         ("preset.edit", &["preset", "edit"]),
         ("preset.delete", &["preset", "delete"]),
@@ -2896,6 +2897,7 @@ fn every_protocol_method_has_a_command() {
         ("board.unroute", &["board", "unroute"]),
         ("board.fanout", &["board", "fanout"]),
         ("board.swap", &["board", "swap"]),
+        ("board.stackup", &["board", "stackup"]),
         ("board.impedance", &["board", "impedance"]),
         ("board.length", &["board", "length"]),
         ("board.ratsnest", &["board", "ratsnest"]),
@@ -22024,4 +22026,167 @@ fn rule_writes_that_find_errors_are_kept() {
             .any(|f| f["code"] == warning.as_str() && f["severity"] == "error"),
         "{report}"
     );
+}
+
+/// The codes a write's DRC delta added, from its `checks.boards[0].drc`
+/// (ryueda 15.A).
+fn added_codes(v: &Value) -> Vec<String> {
+    v["checks"]["boards"][0]["drc"]["added"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|f| f["code"].as_str().unwrap_or("").to_owned())
+        .collect()
+}
+
+/// The buck's stackup as a table (ryueda 19.D), alike in process and
+/// through the daemon:
+/// - jlc-4l's own build, matched to its published template;
+/// - a proposed stackup with a plane layer and declared spans, answered
+///   with its warnings and written nowhere;
+/// - the proposal written, in board format 6;
+/// - the template set on the board by ID, and an ID jlc-4l doesn't offer
+///   refused.
+///
+/// Then the Rules tile's reads: the preset's floors and each class's
+/// members.
+#[test]
+fn the_bucks_stackup_as_a_table() {
+    let p = Pair::buck_board();
+    let st = p.ok(&["preset", "stackups", "jlc-4l"]);
+    assert_eq!(st["stackups"][0]["id"], json!("jlc04161h-7628"), "{st:#}");
+    assert_eq!(
+        p.ok(&["preset", "stackups", "jlc-2l"])["stackups"],
+        json!([])
+    );
+    let id = buck_board::BOARD;
+    let rev = p.ok(&["info"])["revision"].clone();
+    let t = p.ok(&["board", "stackup", id]);
+    assert_eq!(
+        (&t["copper"], &t["own"]),
+        (&json!(4), &json!(false)),
+        "{t:#}"
+    );
+    assert_eq!(t["template"], json!("jlc04161h-7628"));
+    assert_eq!(t["layers"][0]["weight_oz"], json!("1.01"));
+    assert_eq!(t["layers"][0]["role"], json!("signal"));
+    assert_eq!(t["spans"], json!({"declared": false, "through_only": true}));
+    assert_eq!(t["warnings"], json!([]));
+    let proposed = r#"{"layers":[{"kind":"copper","thickness_nm":"35um"},{"kind":"dielectric","thickness_nm":"0.2104mm","er_ppm":4400000,"form":"prepreg"},{"kind":"copper","thickness_nm":"15.2um","role":"plane","nets":["GND"]},{"kind":"dielectric","thickness_nm":"1.065mm","er_ppm":4600000,"form":"core"},{"kind":"copper","thickness_nm":"15.2um"},{"kind":"dielectric","thickness_nm":"0.2104mm","er_ppm":4400000,"form":"prepreg"},{"kind":"copper","thickness_nm":"35um"}],"spans":[{"id":"th","from":"top","to":"bottom","kind":"through"}],"finish":"enig","mask_colour":"black","thickness_tolerance_ppm":100000}"#;
+    let q = p.ok(&["board", "stackup", id, "--stackup", proposed]);
+    assert_eq!(q["proposed"], json!(true));
+    assert_eq!(q["layers"][2]["role"], json!("plane"));
+    let codes: Vec<&str> = q["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| w["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(codes, ["stackup_plane_empty"], "{:#}", q["warnings"]);
+    assert_eq!(
+        p.ok(&["info"])["revision"],
+        rev,
+        "a proposal writes nothing"
+    );
+    let e = p.ok(&["board", "edit", id, "--stackup", proposed]);
+    assert_eq!(added_codes(&e), ["stackup_plane_empty"], "{e:#}");
+    let file: Value = serde_json::from_str(
+        &fs::read_to_string(p.direct.join(format!("board/boards/{id}/board.json"))).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(file["format"], json!(6));
+    let back = p.ok(&["board", "stackup", id]);
+    assert_eq!(
+        (&back["finish"], &back["spans"]["declared"]),
+        (&json!("enig"), &json!(true))
+    );
+    let bad = p.fails(
+        &["board", "edit", id, "--stackup", "template:nope"],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(
+        bad["details"]["templates"],
+        json!(["jlc04161h-7628", "jlc04161h-2116"]),
+        "{bad:#}"
+    );
+    p.ok(&["board", "edit", id, "--stackup", "template:jlc04161h-7628"]);
+    assert_eq!(
+        p.ok(&["board", "stackup", id])["template"],
+        json!("jlc04161h-7628")
+    );
+    // The Rules tile's reads.
+    let r = p.ok(&["board", "rules", "show", id]);
+    assert_eq!(
+        r["floors"]["clearance_nm"],
+        json!(90_000),
+        "{:#}",
+        r["floors"]
+    );
+    let c = p.ok(&["class", "list", "--members"]);
+    assert_eq!(
+        c["classes"][0]["members"],
+        json!(["buck/ph", "rail/gnd", "rail/v3v3", "rail/v5v"]),
+        "{c:#}"
+    );
+    assert!(
+        p.ok(&["class", "list"])["classes"][0]
+            .get("members")
+            .is_none()
+    );
+}
+
+/// The RP2040's stackup answers its 90 Ω pairs' solve on each signal
+/// layer, and a plane In1 drops that layer from them (ryueda 19.D). The
+/// board's script takes about 400 s in a debug build, past nextest's 300.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test cli the_rp2040s_stackup"
+)]
+fn the_rp2040s_stackup_solves_its_pairs() {
+    let p = Pair::rp2040();
+    for args in rp2040_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = rp2040_board::BOARD;
+    let t = p.ok(&["board", "stackup", id]);
+    let pairs: Vec<&Value> = t["impedance"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|z| z["pair"] == true)
+        .collect();
+    assert_eq!(pairs.len(), 1, "{:#}", t["impedance"]);
+    assert_eq!(pairs[0]["target_mohm"], json!(90_000));
+    let layers: Vec<&str> = pairs[0]["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["layer"].as_str().unwrap())
+        .collect();
+    assert_eq!(layers, ["top", "in1", "in2", "bottom"]);
+    let mut s = json!({"layers": t["layers"]});
+    for l in s["layers"].as_array_mut().unwrap() {
+        l.as_object_mut()
+            .unwrap()
+            .retain(|k, _| !["layer", "weight_oz", "role", "nets"].contains(&k.as_str()));
+    }
+    s["layers"][2]["role"] = json!("plane");
+    s["layers"][2]["nets"] = json!(["rail:gnd"]);
+    let q = p.ok(&["board", "stackup", id, "--stackup", &s.to_string()]);
+    let pair = q["impedance"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|z| z["pair"] == true)
+        .unwrap();
+    let layers: Vec<&str> = pair["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["layer"].as_str().unwrap())
+        .collect();
+    assert_eq!(layers, ["top", "in2", "bottom"]);
 }

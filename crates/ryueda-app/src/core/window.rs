@@ -44,6 +44,12 @@ pub fn req(method: &str, params: Value) -> Request {
     Request::from_rpc(method, Some(params)).expect("a request this build knows")
 }
 
+/// A request with its preview (ryueda 15.A): `dry_run` and the rest read
+/// from the params' top level, as the daemon reads them.
+pub fn call(method: &str, params: Value) -> Call {
+    Call::from_rpc(method, Some(params)).expect("a request this build knows")
+}
+
 /// A camera as `view.set` takes it.
 pub fn to_nm(c: &Camera) -> Value {
     json!({
@@ -259,6 +265,26 @@ enum Why {
     Comments,
     /// A comment's write: its failure toasts; posted, the draft goes.
     Comment(&'static str),
+    /// The Rules tile's reads (ryueda 19.D).
+    BoardRules,
+    RuleKinds,
+    Classes,
+    /// A dry run of the Rules tile's edits, for the edits it was asked with.
+    RulesPreview(BTreeMap<String, String>),
+    /// A rule, class, ERC or lint write: its failure toasts under the title.
+    RulesWrite(&'static str),
+    /// `board.rules.explain` for the Rules tile's Why?.
+    Explain,
+    /// `preset.show` of the board's preset, for the Rules tile.
+    PresetShow,
+    /// A dry run of `lint.configure` from the Rules tile.
+    LintPreview,
+    /// The Stackup tile's reads and writes (ryueda 19.D).
+    Stackup,
+    StackupApply,
+    PresetPreview,
+    PresetApply,
+    Presets,
     Quiet,
 }
 
@@ -387,6 +413,27 @@ pub struct Window {
     /// A comment was chosen or made: the app opens the Comments tile
     /// ([`Window::take_open_comments`]).
     open_comments: bool,
+    /// The Rules tile's model (ryueda 19.D).
+    pub rules: crate::core::rules::Rules,
+    /// The Rules tile was asked for: the app opens it
+    /// ([`Window::take_open_rules`]).
+    open_rules: bool,
+    /// When the Rules tile's edits are dry-run: 300 ms after the last.
+    rules_due: Option<Instant>,
+    /// When the Lint page's weights are dry-run, and with what.
+    lint_due: Option<(Instant, Value)>,
+    /// The Stackup tile's model (ryueda 19.D).
+    pub stackup: crate::core::stackup::Stackup,
+    /// The Stackup tile was asked for ([`Window::take_open_stackup`]).
+    open_stackup: bool,
+    /// When the Stackup tile's proposal is asked: 300 ms after the last
+    /// edit.
+    stackup_due: Option<Instant>,
+    /// `preset.list`'s names, for Change preset.
+    pub presets: Vec<String>,
+    /// The project's default unit (`project.info`), what a length typed
+    /// without one is read in.
+    pub unit: ryueda::units::Unit,
     /// What a headless test's detached link was sent.
     #[cfg(test)]
     test: Option<tests::Line>,
@@ -545,6 +592,15 @@ impl Window {
             board_active: false,
             comments: Default::default(),
             open_comments: false,
+            rules: Default::default(),
+            open_rules: false,
+            rules_due: None,
+            lint_due: None,
+            stackup: Default::default(),
+            open_stackup: false,
+            stackup_due: None,
+            presets: Vec::new(),
+            unit: ryueda::units::Unit::Mm,
             #[cfg(test)]
             test: None,
         }
@@ -556,6 +612,13 @@ impl Window {
 
     fn send(&mut self, r: Request, why: Why) -> u64 {
         let t = self.link.send(Call::from(r));
+        self.pending.insert(t, why);
+        t
+    }
+
+    /// Sends a request with its preview (a dry run).
+    fn send_call(&mut self, c: Call, why: Why) -> u64 {
+        let t = self.link.send(c);
         self.pending.insert(t, why);
         t
     }
@@ -695,6 +758,174 @@ impl Window {
     /// opens the Comments tile.
     pub fn take_open_comments(&mut self) -> bool {
         std::mem::take(&mut self.open_comments)
+    }
+
+    /// Opens the Rules tile and reads what it shows (ryueda 19.D): the
+    /// board's rules (the shown board's, else the first), the kinds and
+    /// the classes with their members.
+    pub fn open_rules(&mut self) {
+        self.open_rules = true;
+        self.send(req("board.rules.kinds", json!({})), Why::RuleKinds);
+        self.ask_rules();
+    }
+
+    /// Opens the Rules tile at the rule that judged `f` (ryueda 19.D):
+    /// 16.A's `details.rule` is `{id?, kind, source}` or a source string
+    /// (`rule:u1`, `class:power`, `board`, `preset:jlc-4l`).
+    pub fn show_rule_of(&mut self, f: &crate::core::board::Finding) {
+        use crate::core::rules::Node;
+        let Some(r) = &f.rule else { return };
+        let source = r["source"].as_str().or(r.as_str()).unwrap_or_default();
+        let node = match (r["id"].as_str(), source.split_once(':')) {
+            (Some(id), _) => Node::Scoped(id.to_owned()),
+            (None, Some(("rule", id))) => Node::Scoped(id.to_owned()),
+            (None, Some(("class", id))) => Node::Class(id.to_owned()),
+            (None, Some(("preset", _))) => Node::Preset,
+            _ => Node::Board,
+        };
+        self.open_rules();
+        self.rules.choose(node);
+    }
+
+    /// `board.rules.explain` of the two selected board items: each rule
+    /// between them, its value and its source.
+    pub fn explain_selection(&mut self) {
+        let Some(b) = self.board.as_ref().map(|b| b.id.clone()) else {
+            return;
+        };
+        let refs: Vec<String> = self
+            .selection
+            .iter()
+            .filter_map(|r| r.strip_prefix(&format!("{b}:")).map(str::to_owned))
+            .collect();
+        if refs.len() == 2 {
+            self.open_rules();
+            self.send(
+                req("board.rules.explain", json!({"board": b, "refs": refs})),
+                Why::Explain,
+            );
+        }
+    }
+
+    /// The preset page's "Change the board's preset…": the Stackup tile
+    /// opens at Change preset, the board's preset chosen.
+    pub fn open_stackup_at_preset(&mut self) {
+        self.open_stackup();
+        let now = self
+            .rules
+            .show
+            .as_ref()
+            .and_then(|s| s["rules"]["preset"].as_str());
+        self.stackup.preset_to = Some(now.unwrap_or_default().to_owned());
+    }
+
+    /// Opens the Stackup tile and reads the board's stackup and the
+    /// presets (ryueda 19.D).
+    pub fn open_stackup(&mut self) {
+        self.open_stackup = true;
+        self.ask_stackup();
+        self.send(req("preset.list", json!({})), Why::Presets);
+    }
+
+    /// Whether the Stackup tile was asked for since the last call.
+    pub fn take_open_stackup(&mut self) -> bool {
+        std::mem::take(&mut self.open_stackup)
+    }
+
+    fn ask_stackup(&mut self) {
+        let board = self
+            .board
+            .as_ref()
+            .map(|b| b.id.clone())
+            .or_else(|| self.nav.boards.first().map(|b| b.0.clone()));
+        let Some(b) = board else { return };
+        match self.stackup.ask(&b) {
+            Ok(p) => {
+                self.send(req("board.stackup", p), Why::Stackup);
+            }
+            Err(why) => self
+                .toasts
+                .note(&format!("Stackup: {why}"), true, Instant::now()),
+        }
+    }
+
+    /// A Stackup tile edit: the proposal is asked 300 ms after typing
+    /// stops, for its impedance and warnings.
+    pub fn stackup_edited(&mut self, now: Instant) {
+        self.stackup_due = Some(now + Duration::from_millis(300));
+    }
+
+    /// `board.edit --stackup`: the proposal written.
+    pub fn apply_stackup(&mut self) {
+        match self.stackup.apply(false) {
+            Ok(p) => {
+                self.send_call(call("board.edit", p), Why::StackupApply);
+            }
+            Err(why) => self
+                .toasts
+                .note(&format!("Stackup: {why}"), true, Instant::now()),
+        }
+    }
+
+    /// "Change preset…": its dry run first, then Apply sends it.
+    pub fn preview_preset(&mut self) {
+        if let Some(p) = self.stackup.change_preset(true) {
+            self.send_call(call("board.edit", p), Why::PresetPreview);
+        }
+    }
+
+    pub fn apply_preset(&mut self) {
+        if let Some(p) = self.stackup.change_preset(false) {
+            self.send_call(call("board.edit", p), Why::PresetApply);
+        }
+    }
+
+    /// Whether the Rules tile was asked for since the last call.
+    pub fn take_open_rules(&mut self) -> bool {
+        std::mem::take(&mut self.open_rules)
+    }
+
+    fn ask_rules(&mut self) {
+        let board = self
+            .board
+            .as_ref()
+            .map(|b| b.id.clone())
+            .or_else(|| self.nav.boards.first().map(|b| b.0.clone()));
+        if let Some(b) = board {
+            self.send(
+                req("board.rules.show", json!({"board": b})),
+                Why::BoardRules,
+            );
+        }
+        self.send(req("class.list", json!({"members": true})), Why::Classes);
+    }
+
+    /// A Rules tile edit: its dry run goes 300 ms after typing stops.
+    pub fn rules_edited(&mut self, now: Instant) {
+        self.rules.preview = None;
+        self.rules_due = Some(now + Duration::from_millis(300));
+    }
+
+    /// Sends the Rules tile's edits for real; the answer reads the rules
+    /// again and clears the edits.
+    pub fn apply_rules(&mut self) {
+        for (method, p) in self.rules.writes(false) {
+            self.send_call(call(method, p), Why::RulesWrite("Rules"));
+        }
+    }
+
+    /// A Lint page edit: `lint.configure` with `params` is dry-run 300 ms
+    /// after typing stops, its `before` and `after` score shown.
+    pub fn lint_edited(&mut self, params: Value, now: Instant) {
+        self.rules.lint_preview = None;
+        self.lint_due = Some((now + Duration::from_millis(300), params));
+    }
+
+    /// One of the Rules tile's other writes (`net.edit`, `rail.edit`,
+    /// `class.add`, `erc.configure`, `lint.configure`, `board.rules.add`…),
+    /// with the project's or the board's revision expected by the caller.
+    pub fn rules_write(&mut self, method: &str, params: Value, title: &'static str) {
+        self.send_call(call(method, params), Why::RulesWrite(title));
     }
 
     /// Reads the merge's status again, aside.
@@ -1904,6 +2135,16 @@ impl Window {
                         self.scene_error = Some(e);
                     }
                     Why::Write(title) | Why::Comment(title) => self.toasts.error(title, &e, 0, now),
+                    Why::BoardRules => self.rules.error = Some(e),
+                    Why::RulesPreview(_) => self.rules.preview = None,
+                    Why::LintPreview => self.rules.lint_preview = None,
+                    Why::Stackup => self.stackup.error = Some(e),
+                    Why::StackupApply => self.toasts.error("Stackup", &e, 0, now),
+                    Why::PresetPreview | Why::PresetApply => {
+                        self.toasts.error("Change preset", &e, 0, now)
+                    }
+                    Why::RulesWrite(title) => self.toasts.error(title, &e, 0, now),
+                    Why::Explain => self.toasts.error("Why?", &e, 0, now),
                     Why::Find(t) => self.find.answered(&t, Err(e)),
                     Why::FindSelect => self.toasts.error("Find", &e, 0, now),
                     Why::Act => self.chain_refused(&e),
@@ -2039,8 +2280,14 @@ impl Window {
                 self.nav.block(&v);
                 self.ask_blocks();
             }
-            Why::Rules => self.findings.rules(&v),
-            Why::Erc => self.findings.erc(&v),
+            Why::Rules => {
+                self.findings.rules(&v);
+                self.rules.lint = Some(v);
+            }
+            Why::Erc => {
+                self.findings.erc(&v);
+                self.rules.read_erc(&v);
+            }
             Why::Check => {
                 self.findings.check(&v);
                 self.checked = Some(true);
@@ -2052,6 +2299,46 @@ impl Window {
             }
             Why::Activity => self.activity = lists::activity(&v),
             Why::Comments => self.comments.read(&v),
+            Why::BoardRules => {
+                self.rules.read(&v);
+                if let Some(name) = v["rules"]["preset"].as_str() {
+                    self.send(req("preset.show", json!({"name": name})), Why::PresetShow);
+                }
+            }
+            Why::PresetShow => self.rules.preset = Some(v),
+            Why::LintPreview => self.rules.lint_preview = Some(v),
+            Why::Stackup => self.stackup.read(&v),
+            Why::StackupApply | Why::PresetApply => {
+                self.stackup.editing = None;
+                self.stackup.template = None;
+                self.stackup.preset_to = None;
+                self.stackup.preset_preview = None;
+                self.ask_stackup();
+                if self.rules.show.is_some() {
+                    self.ask_rules();
+                }
+            }
+            Why::PresetPreview => self.stackup.preset_preview = Some(v),
+            Why::Presets => {
+                self.presets = v["presets"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|p| p["name"].as_str().or(p.as_str()).map(str::to_owned))
+                    .collect();
+            }
+            Why::RuleKinds => self.rules.read_kinds(&v),
+            Why::Classes => self.rules.read_classes(&v),
+            Why::RulesPreview(asked) => self.rules.previewed(asked, &v),
+            Why::RulesWrite(_) => {
+                self.rules.edits.clear();
+                self.rules.preview = None;
+                self.rules.lint_preview = None;
+                self.rules.fields.clear();
+                self.ask_rules();
+                self.send(req("lint.get", json!({})), Why::Rules);
+            }
+            Why::Explain => self.rules.explained = Some(v),
             Why::Comment(title) => {
                 // Posted: the draft goes and the new comment is chosen.
                 if title == "Comment" {
@@ -2138,6 +2425,9 @@ impl Window {
             }
             Why::MergeStatus => self.merge_now(Merge::answered(self.merge.as_ref(), Ok(v))),
             Why::ProjectInfo => {
+                if let Ok(u) = serde_json::from_value(v["default_unit"].clone()) {
+                    self.unit = u;
+                }
                 self.revisions = Revisions::read(&v);
                 self.revisions_read();
             }
@@ -2231,6 +2521,13 @@ impl Window {
                     .any(|k| k.as_str().is_some_and(|k| k.starts_with("board/")))
                 {
                     self.send(req("board.list", json!({})), Why::Boards);
+                }
+                // The Rules and Stackup tiles follow what moved (ryueda 19.D).
+                if self.rules.show.is_some() {
+                    self.ask_rules();
+                }
+                if self.stackup.answer.is_some() {
+                    self.ask_stackup();
                 }
             }
             "participant.changed" => {
@@ -2438,6 +2735,30 @@ impl Window {
                 self.send(req("view.set", p), Why::Quiet);
             }
         }
+        if self.rules_due.is_some_and(|t| now >= t) {
+            self.rules_due = None;
+            let asked = self.rules.edits.clone();
+            for (method, p) in self.rules.writes(true) {
+                self.send_call(call(method, p), Why::RulesPreview(asked.clone()));
+            }
+        }
+        if self.stackup_due.is_some_and(|t| now >= t) {
+            self.stackup_due = None;
+            self.ask_stackup();
+        }
+        if self.lint_due.as_ref().is_some_and(|(t, _)| now >= *t)
+            && let Some((_, mut p)) = self.lint_due.take()
+        {
+            p["dry_run"] = json!(true);
+            self.send_call(call("lint.configure", p), Why::LintPreview);
+        }
+        let rules = self
+            .rules_due
+            .into_iter()
+            .chain(self.lint_due.as_ref().map(|(t, _)| *t))
+            .chain(self.stackup_due)
+            .min()
+            .map(|t| t.saturating_duration_since(now));
         let flash = self.flash.due().then_some(Duration::from_millis(33));
         let compare = self.blink.of.as_ref().map(|_| COMPARE_EVERY);
         let unloaded = self.unloaded.then_some(COMPARE_EVERY);
@@ -2447,6 +2768,7 @@ impl Window {
             flash,
             compare,
             unloaded,
+            rules,
         ]
         .into_iter()
         .flatten()
@@ -2707,6 +3029,13 @@ pub(crate) mod tests {
             self.board_moved(from_nm((centre, zoom)));
         }
 
+        /// Ticks at `d` from now and says what that sent.
+        pub fn tick_after_for_test(&mut self, d: Duration) -> Vec<Asked> {
+            self.sent_for_test();
+            self.tick(Instant::now() + d);
+            self.sent_for_test()
+        }
+
         /// Ticks as a frame would, well after the last, and says what
         /// that sent.
         pub fn tick_for_test(&mut self) -> Vec<Asked> {
@@ -2944,9 +3273,192 @@ pub(crate) mod tests {
                 json!({"board": "b", "planes": "binary", "rev": "HEAD"}),
             ),
             ("diff", json!({"from": "HEAD", "boards": true})),
+            // ryueda 19.D: the Rules tile's reads, dry runs and writes.
+            ("board.rules.kinds", json!({})),
+            ("board.rules.show", json!({"board": "b"})),
+            ("class.list", json!({"members": true})),
+            (
+                "board.rules.set",
+                json!({"board": "b", "set": ["clearance=0.1mm"], "expected_revision": "r", "dry_run": true}),
+            ),
+            (
+                "board.rules.unset",
+                json!({"board": "b", "class": "power", "keys": ["clearance"], "expected_revision": "r"}),
+            ),
+            (
+                "board.rules.explain",
+                json!({"board": "b", "refs": ["track/t1", "track/t2"]}),
+            ),
+            ("preset.list", json!({})),
+            ("preset.show", json!({"name": "jlc-4l"})),
+            ("board.stackup", json!({"board": "b"})),
+            (
+                "board.stackup",
+                json!({"board": "b", "stackup": "template:jlc04161h-7628"}),
+            ),
+            (
+                "board.edit",
+                json!({"board": "b", "preset": "jlc-4l", "expected_revision": "r", "dry_run": true}),
+            ),
+            (
+                "lint.configure",
+                json!({"weights": {"x": 1.0}, "expected_revision": "r", "dry_run": true}),
+            ),
         ] {
-            assert!(Request::from_rpc(m, Some(p.clone())).is_ok(), "{m} {p}");
+            assert!(Call::from_rpc(m, Some(p.clone())).is_ok(), "{m} {p}");
         }
+    }
+
+    #[test]
+    fn a_findings_rule_opens_its_page_and_two_items_explain() {
+        let mut w = Window::for_test();
+        let f = crate::core::board::Finding {
+            id: "f1".into(),
+            code: "drc_clearance".into(),
+            severity: "error".into(),
+            message: "too close".into(),
+            refs: vec!["b1:track/t1".into(), "b1:track/t2".into()],
+            at: None,
+            waived: false,
+            rule: Some(json!({"id": "u1", "kind": "clearance", "source": "rule:u1"})),
+        };
+        w.show_rule_of(&f);
+        assert_eq!(
+            w.rules.chosen,
+            Some(crate::core::rules::Node::Scoped("u1".into()))
+        );
+        assert!(w.take_open_rules());
+        let g = crate::core::board::Finding {
+            rule: Some(json!("class:power")),
+            ..f.clone()
+        };
+        w.show_rule_of(&g);
+        assert_eq!(
+            w.rules.chosen,
+            Some(crate::core::rules::Node::Class("power".into()))
+        );
+        w.show_board("b1");
+        w.selection = vec!["b1:track/t1".into(), "b1:track/t2".into()];
+        w.sent_for_test();
+        w.explain_selection();
+        let ex = w
+            .sent_for_test()
+            .into_iter()
+            .find(|a| a.method == "board.rules.explain")
+            .unwrap();
+        assert_eq!(ex.params["refs"], json!(["track/t1", "track/t2"]));
+    }
+
+    #[test]
+    fn the_stackup_tile_proposes_applies_and_changes_preset() {
+        let mut w = Window::for_test();
+        w.answer_for_test(
+            "board.list",
+            json!({"boards": [{"id": "b1", "name": "buck"}]}),
+        );
+        w.sent_for_test();
+        w.open_stackup();
+        let asked = w.sent_for_test();
+        assert!(
+            asked
+                .iter()
+                .any(|a| a.method == "board.stackup" && a.params == json!({"board": "b1"}))
+        );
+        assert!(asked.iter().any(|a| a.method == "preset.list"));
+        assert!(w.take_open_stackup());
+        w.answer_for_test(
+            "board.stackup",
+            json!({"board": "board/b1", "revision": "r1", "layers": [
+            {"kind": "copper", "layer": "top", "thickness_nm": 35000},
+            {"kind": "dielectric", "thickness_nm": 1530000},
+            {"kind": "copper", "layer": "bottom", "thickness_nm": 35000}], "warnings": []}),
+        );
+        w.stackup.take_template("jlc04161h-7628");
+        w.stackup_edited(Instant::now());
+        let asked = w.tick_after_for_test(Duration::from_millis(400));
+        let p = asked.iter().find(|a| a.method == "board.stackup").unwrap();
+        assert_eq!(p.params["stackup"], json!("template:jlc04161h-7628"));
+        w.apply_stackup();
+        let e = w
+            .sent_for_test()
+            .into_iter()
+            .find(|a| a.method == "board.edit")
+            .unwrap();
+        assert_eq!(e.params["expected_revision"], json!("r1"));
+        w.stackup.preset_to = Some("jlc-4l".into());
+        w.preview_preset();
+        let e = w
+            .sent_for_test()
+            .into_iter()
+            .find(|a| a.method == "board.edit")
+            .unwrap();
+        assert_eq!(
+            e.params,
+            json!({"board": "b1", "preset": "jlc-4l", "expected_revision": "r1", "dry_run": true})
+        );
+        w.answer_for_test(
+            "board.edit",
+            json!({"drc": {"added": []}, "warnings": [{"code": "preset_layers_mismatch"}]}),
+        );
+        assert_eq!(
+            w.stackup.preset_preview.as_ref().unwrap()["warnings"][0]["code"],
+            json!("preset_layers_mismatch")
+        );
+    }
+
+    #[test]
+    fn the_rules_tile_asks_previews_and_applies() {
+        let mut w = Window::for_test();
+        w.answer_for_test(
+            "board.list",
+            json!({"boards": [{"id": "b1", "name": "buck"}]}),
+        );
+        w.sent_for_test();
+        w.open_rules();
+        let asked: Vec<String> = w.sent_for_test().into_iter().map(|a| a.method).collect();
+        assert!(asked.contains(&"board.rules.kinds".to_owned()), "{asked:?}");
+        assert!(asked.contains(&"board.rules.show".to_owned()), "{asked:?}");
+        assert!(asked.contains(&"class.list".to_owned()), "{asked:?}");
+        assert!(w.take_open_rules());
+        w.answer_for_test(
+            "board.rules.show",
+            json!({"board": "board/b1", "revision": "r1", "file": {"defaults": {}}, "rules": {"preset": "jlc-4l", "board": {}}, "floors": {"clearance_nm": 90000}}),
+        );
+        w.rules.choose(crate::core::rules::Node::Board);
+        w.rules.edits.insert("clearance".into(), "0.1mm".into());
+        w.rules_edited(Instant::now());
+        // Nothing yet: the dry run waits for typing to stop.
+        assert!(
+            w.sent_for_test()
+                .iter()
+                .all(|a| a.method != "board.rules.set")
+        );
+        let asked = w.tick_after_for_test(Duration::from_millis(400));
+        let set = asked
+            .iter()
+            .find(|a| a.method == "board.rules.set")
+            .expect("a dry run");
+        assert_eq!(set.params["dry_run"], json!(true));
+        assert_eq!(set.params["expected_revision"], json!("r1"));
+        w.answer_for_test(
+            "board.rules.set",
+            json!({"drc": {"added": [], "removed": ["f1"]}}),
+        );
+        assert_eq!(
+            w.rules.preview.as_ref().unwrap().1["removed"],
+            json!(["f1"])
+        );
+        w.apply_rules();
+        let set = w
+            .sent_for_test()
+            .into_iter()
+            .find(|a| a.method == "board.rules.set")
+            .unwrap();
+        assert!(set.params.get("dry_run").is_none());
+        // A refusal toasts and keeps the edit.
+        w.refuse_for_test("board.rules.set", Error::new(Code::Conflict, "moved"));
+        assert_eq!(w.rules.edits["clearance"], "0.1mm");
+        assert!(!w.toasts.shown().is_empty());
     }
 
     #[test]

@@ -9,5 +9,7 @@ pub mod comments;
 pub mod filter;
 pub mod find;
 pub mod platform;
+pub mod rules;
 pub mod smoke;
+pub mod stackup;
 pub mod tiles;

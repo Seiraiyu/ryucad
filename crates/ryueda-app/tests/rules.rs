@@ -1,0 +1,237 @@
+//! The Rules and Stackup tiles against real daemons (ryueda 19.D): a
+//! rule edited with its dry run shown, applied and undone; a class
+//! member added; a stackup template taken; and Change preset on a
+//! four-layer jlc-2l board to jlc-4l through 3p2's board edit --preset
+//! (#1487's reproduction, at the app level).
+
+mod common;
+
+use common::buck_board::BOARD;
+use common::{agent, breakout, buck_board, daemon, gpu, one_at_a_time};
+use eframe::egui;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use ryueda_app::core::rules::Node;
+use ryueda_app::ui::app::App;
+use serde_json::{Value, json};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+fn window(root: &Path) -> Harness<'static, App> {
+    let root = root.to_owned();
+    Harness::builder()
+        .with_size(egui::vec2(1400.0, 900.0))
+        .wgpu()
+        .build_eframe(move |cc| App::open(&cc.egui_ctx, &root, daemon()))
+}
+
+/// Steps frames until `done` holds, 60 s at most, saying where it was
+/// going when it times out.
+fn frames_to(h: &mut Harness<'static, App>, what: &str, done: impl Fn(&App) -> bool) {
+    let end = Instant::now() + Duration::from_secs(60);
+    while !done(h.state()) {
+        assert!(
+            Instant::now() < end,
+            "the window never got {what}: toasts {:?}",
+            texts(h.state())
+        );
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn texts(a: &App) -> Vec<String> {
+    a.opened()
+        .map(|w| w.toasts.shown().iter().map(|t| t.text.clone()).collect())
+        .unwrap_or_default()
+}
+
+/// The buck's board opened and drawn.
+fn opened(root: &Path) -> Harness<'static, App> {
+    let mut h = window(root);
+    frames_to(&mut h, "the navigator", |a| {
+        a.opened()
+            .is_some_and(|w| w.nav.boards_of("supply").next().is_some())
+    });
+    h.step();
+    h.get_by_label("Board: buck").click();
+    frames_to(&mut h, "the board", |a| {
+        a.opened()
+            .and_then(|w| w.board.as_ref())
+            .is_some_and(|b| b.scene.is_some() && b.camera.is_some())
+    });
+    for _ in 0..4 {
+        h.step();
+    }
+    h
+}
+
+fn written(a: &App) -> Option<i64> {
+    a.opened()
+        .and_then(|w| w.rules.page(&Node::Board).first().and_then(|r| r.written))
+}
+
+#[test]
+fn a_rule_is_edited_previewed_applied_and_undone() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("rules-edit");
+    let mut h = opened(&root);
+    h.state_mut().opened_mut().unwrap().open_rules();
+    frames_to(&mut h, "the rules", |a| {
+        a.opened()
+            .is_some_and(|w| w.rules.show.is_some() && !w.rules.labels.is_empty())
+    });
+    h.step();
+    h.get_by_label("Board defaults").click();
+    h.step();
+    // The field starts from what the board writes: emptied, then typed.
+    h.state_mut()
+        .opened_mut()
+        .unwrap()
+        .rules
+        .edits
+        .insert("clearance".into(), String::new());
+    h.step();
+    let field = h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Clearance between nets");
+    field.click();
+    field.type_text("0.3mm");
+    frames_to(&mut h, "a preview", |a| {
+        a.opened().is_some_and(|w| w.rules.preview.is_some())
+    });
+    h.get_by_label("Apply").click();
+    frames_to(&mut h, "the rule written", |a| written(a) == Some(300_000));
+    let shown = agent(&root, "board.rules.show", json!({"board": BOARD}));
+    assert_eq!(shown["file"]["defaults"]["clearance_nm"], json!(300_000));
+    // The window wrote it, so the window undoes it: undo is a
+    // participant's own (the agent's would answer nothing_to_undo).
+    h.state_mut().opened_mut().unwrap().undo();
+    frames_to(&mut h, "the rule undone", |a| written(a) != Some(300_000));
+}
+
+#[test]
+fn a_class_member_is_added() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("rules-class");
+    // Every routed net of the buck is narrower than Power's 1 mm, so the
+    // guard refuses putting one in Power: the member added is a new
+    // net with no tracks.
+    agent(
+        &root,
+        "net.add",
+        json!({"block": "buck", "name": "SENSE", "id": "sense"}),
+    );
+    let mut h = opened(&root);
+    h.state_mut().opened_mut().unwrap().open_rules();
+    frames_to(&mut h, "the classes", |a| {
+        a.opened().is_some_and(|w| !w.rules.classes.is_empty())
+    });
+    h.step();
+    h.get_by_label("Class Power").click();
+    h.step();
+    let add = h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Add member");
+    add.click();
+    add.type_text("buck/sense");
+    h.step();
+    h.get_by_label("Add").click();
+    frames_to(&mut h, "buck/fb in Power", |a| {
+        a.opened().is_some_and(|w| {
+            w.rules
+                .class_of("buck/sense")
+                .is_some_and(|c| c.id == "power")
+        })
+    });
+}
+
+#[test]
+fn a_stackup_template_is_taken() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("stackup-template");
+    agent(
+        &root,
+        "board.edit",
+        json!({"board": BOARD, "layers": 4, "allow_errors": true}),
+    );
+    let t = agent(&root, "board.stackup", json!({"board": BOARD}));
+    assert_eq!(t["template"], Value::Null, "even layers aren't JLC's build");
+    let mut h = opened(&root);
+    h.state_mut().opened_mut().unwrap().open_stackup();
+    frames_to(&mut h, "the stackup", |a| {
+        a.opened().is_some_and(|w| w.stackup.answer.is_some())
+    });
+    h.state_mut()
+        .opened_mut()
+        .unwrap()
+        .stackup
+        .take_template("jlc04161h-7628");
+    h.step();
+    h.get_by_label("Apply").click();
+    frames_to(&mut h, "the build taken", |_| {
+        agent(&root, "board.stackup", json!({"board": BOARD}))["template"]
+            == json!("jlc04161h-7628")
+    });
+}
+
+/// #1487 at the app level: a four-layer board on jlc-2l moved to jlc-4l
+/// through Change preset, its dry run's delta shown first.
+#[test]
+fn change_preset_moves_a_four_layer_jlc_2l_board_to_jlc_4l() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = breakout("stackup-preset");
+    // The app's breakout is its design alone: a board for it, on the
+    // project's default preset, jlc-2l.
+    let b = agent(
+        &root,
+        "board.create",
+        json!({"name": "breakout", "design": "board", "rect": ["20", "15"]}),
+    )["reference"]
+        .as_str()
+        .unwrap()
+        .trim_start_matches("board/")
+        .to_owned();
+    agent(
+        &root,
+        "board.edit",
+        json!({"board": b, "layers": 4, "allow_errors": true}),
+    );
+    assert_eq!(
+        agent(&root, "board.stackup", json!({"board": b}))["preset"],
+        json!("jlc-2l")
+    );
+    let mut h = window(&root);
+    frames_to(&mut h, "the boards", |a| {
+        a.opened().is_some_and(|w| !w.nav.boards.is_empty())
+    });
+    h.state_mut().opened_mut().unwrap().open_stackup();
+    frames_to(&mut h, "the stackup", |a| {
+        a.opened().is_some_and(|w| w.stackup.answer.is_some())
+    });
+    h.step();
+    h.get_by_label("Change preset…").click();
+    h.step();
+    {
+        let w = h.state_mut().opened_mut().unwrap();
+        w.stackup.preset_to = Some("jlc-4l".into());
+        w.preview_preset();
+    }
+    frames_to(&mut h, "the dry run", |a| {
+        a.opened()
+            .is_some_and(|w| w.stackup.preset_preview.is_some())
+    });
+    h.step();
+    h.get_by_label("Apply preset").click();
+    frames_to(&mut h, "jlc-4l", |_| {
+        agent(&root, "board.stackup", json!({"board": b}))["preset"] == json!("jlc-4l")
+    });
+}

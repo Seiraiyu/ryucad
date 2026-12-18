@@ -2288,7 +2288,12 @@ enum ClassCmd {
         #[command(flatten)]
         expect: Expect,
     },
-    List,
+    /// The classes; with --members, each class's nets
+    /// (`<block>/<net>`) and rails (`rail/<id>`).
+    List {
+        #[arg(long)]
+        members: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -2297,6 +2302,9 @@ enum PresetCmd {
     List,
     /// A preset's document.
     Show { name: String },
+    /// The fab's published builds a preset offers, each with its layers and
+    /// where it was read: `board edit --stackup template:<ID>` takes one.
+    Stackups { name: String },
     /// A project preset copied from another: presets/<NAME>.json.
     Create {
         name: String,
@@ -2501,15 +2509,19 @@ enum BoardCmd {
         /// filling its board thickness; 2 drops the board's own stackup.
         #[arg(long, value_name = "N", conflicts_with = "stackup")]
         layers: Option<u32>,
-        /// The stackup as JSON: {layers: [{kind: copper, thickness_nm} | {kind:
-        /// dielectric, thickness_nm, material?, er_ppm?, loss_ppm?,
-        /// er_at_hz?}], roughness_nm?}, top to bottom; integers are
-        /// nanometres, strings lengths. loss_ppm is the loss tangent in
-        /// millionths, er_at_hz the frequency εr and it were measured at
-        /// (then the Djordjevic-Sarkar model), roughness_nm the copper's RMS
-        /// roughness: what channels lose (board si run).
+        /// The stackup as JSON: {layers: [{kind: copper, thickness_nm, role?:
+        /// signal|plane|mixed, nets?} | {kind: dielectric, thickness_nm,
+        /// form?: core|prepreg, material?, er_ppm?, loss_ppm?, er_at_hz?}],
+        /// roughness_nm?, spans?: [{id, from, to, kind:
+        /// through|blind|buried|micro, drill_nm?, diameter_nm?}], finish?,
+        /// mask_colour?, silk_colour?, thickness_tolerance_ppm?}, top to
+        /// bottom; integers are nanometres, strings lengths. loss_ppm is the
+        /// loss tangent in millionths, er_at_hz the frequency εr and it were
+        /// measured at (then the Djordjevic-Sarkar model), roughness_nm the
+        /// copper's RMS roughness: what channels lose (board si run).
+        /// template:<ID> takes a build the preset offers (preset stackups).
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "JSON")]
+        #[arg(long, value_name = "JSON|template:ID")]
         stackup: Option<String>,
         /// The board's preset (jlc-2l, jlc-4l or the project's own): its
         /// rules, capabilities and default stackup apply from now on; a
@@ -3008,6 +3020,20 @@ enum BoardCmd {
         net: Option<String>,
         #[arg(long)]
         class: Option<String>,
+    },
+    /// The board's stackup as a table (ryueda 19.D): each copper layer's
+    /// weight, role and plane nets, each dielectric's form, εr and loss,
+    /// the total against the preset's thickness, the via spans, the finish
+    /// and colours, the fab's build it matches and those it offers, each
+    /// impedance class's solved widths per signal layer, and the
+    /// stackup's warnings. With --stackup JSON|template:ID, the same for
+    /// that stackup in the board's place, written nowhere.
+    Stackup {
+        board: String,
+        /// A stackup to show in the board's place, or template:ID for one
+        /// of the preset's builds. @FILE reads it from FILE, - from stdin.
+        #[arg(long, value_name = "JSON|template:ID")]
+        stackup: Option<String>,
     },
     /// A net's impedance, layer by layer, or the calculator (ryueda 8.C).
     ///
@@ -7037,7 +7063,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             class: class.clone(),
             expected_revision: expect.expect.clone(),
         },
-        Command::Class(ClassCmd::List) => Request::ClassList {},
+        Command::Class(ClassCmd::List { members }) => Request::ClassList { members: *members },
         Command::Design(DesignCmd::Create {
             name,
             root,
@@ -7067,6 +7093,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         Command::Design(DesignCmd::List) => Request::DesignList {},
         Command::Preset(PresetCmd::List) => Request::PresetList {},
         Command::Preset(PresetCmd::Show { name }) => Request::PresetShow { name: name.clone() },
+        Command::Preset(PresetCmd::Stackups { name }) => Request::PresetStackups { name: name.clone() },
         Command::Preset(PresetCmd::Create { name, from, expect }) => Request::PresetCreate {
             name: name.clone(),
             from: from.clone(),
@@ -7129,7 +7156,10 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             layers: *layers,
             stackup: stackup
                 .as_deref()
-                .map(|s| json_arg("--stackup", s))
+                .map(|s| match s.strip_prefix("template:") {
+                    Some(_) => Ok(serde_json::Value::String(s.to_owned())),
+                    None => json_arg("--stackup", s),
+                })
                 .transpose()?,
             expected_revision: expect.expect.clone(),
         },
@@ -7487,6 +7517,14 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             board: board.clone(),
             net: net.clone(),
             class: class.clone(),
+        },
+        Command::Board(BoardCmd::Stackup { board, stackup }) => Request::BoardStackup {
+            board: board.clone(),
+            stackup: match stackup {
+                Some(t) if t.starts_with("template:") => Some(serde_json::Value::String(t.clone())),
+                Some(t) => Some(json_arg("--stackup", t)?),
+                None => None,
+            },
         },
         Command::Board(BoardCmd::Impedance { board, net, layer, calc, width, gap }) => Request::BoardImpedance {
             board: board.clone(),

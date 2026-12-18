@@ -19,6 +19,10 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
+/// The part of its split a Rules or Stackup tile's group is given when
+/// opened (ryueda 19.D): 480 points of a 1200-point window.
+const WIDE_TILE: f32 = 0.4;
+
 pub enum Screen {
     Opened(Box<Window>),
     /// The project couldn't be opened: why.
@@ -166,6 +170,8 @@ impl App {
             "edit.set_width" => w.asking = Some(crate::core::act::Asking::Width("0.25mm".into())),
             "edit.set_class" => w.asking = Some(crate::core::act::Asking::Class(String::new())),
             "view.comments" => w.open_comments(),
+            "view.rules" => w.open_rules(),
+            "view.stackup" => w.open_stackup(),
             _ => {}
         }
     }
@@ -489,6 +495,28 @@ impl App {
         }
     }
 
+    /// The Rules and Stackup tiles open when asked for (ryueda 19.D),
+    /// their group widened to [`WIDE_TILE`] of the window: beside the
+    /// default layout's Properties they'd have about 220 points, and
+    /// their pages sit right of a side column.
+    fn follow_rules_and_stackup(&mut self) {
+        for (id, asked) in [
+            (
+                "rules",
+                self.opened_mut().is_some_and(|w| w.take_open_rules()),
+            ),
+            (
+                "stackup",
+                self.opened_mut().is_some_and(|w| w.take_open_stackup()),
+            ),
+        ] {
+            if asked {
+                shell::open(&SPEC, &mut self.tree, id);
+                shell::widen(&mut self.tree, id, WIDE_TILE);
+            }
+        }
+    }
+
     /// One frame: what eframe's `ui` and the tests' harness call. `gpu`
     /// is the window's wgpu state, which the Board tile draws with
     /// (`None` with none: `--smoke`).
@@ -519,6 +547,7 @@ impl App {
         self.follow_merge();
         self.follow_board();
         self.follow_comments();
+        self.follow_rules_and_stackup();
         let title = self.title();
         if self.titled.as_ref() != Some(&title) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
