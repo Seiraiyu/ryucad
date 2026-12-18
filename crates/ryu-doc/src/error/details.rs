@@ -1135,7 +1135,12 @@ details! {
         key(
             "pours",
             Arr,
-            "The pours it lies over, by ID, in the order the track meets them: two or more.",
+            "The pours it lies over, by ID, in the order the track meets them: the first of each net, two or more.",
+        ),
+        key(
+            "nets",
+            Arr,
+            "The nets the reference changes between, one per pour in `pours`.",
         ),
         key(
             "at",

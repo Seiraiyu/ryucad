@@ -361,8 +361,8 @@ pub struct Split {
     pub net: String,
     pub layer: usize,
     pub reference: usize,
-    /// The pours its samples lie over, in the order it meets them, each
-    /// once: two or more.
+    /// The pours its samples lie over, in the order it meets them, the
+    /// first of each net: two or more, of as many nets.
     pub pours: Vec<String>,
     /// The pours' nets, in the same order.
     pub nets: Vec<String>,
@@ -399,6 +399,9 @@ pub fn split(s: &BoardShapes) -> Vec<Split> {
             let Some(layer) = pieces.get(&r) else {
                 continue;
             };
+            // The pours whose net the reference changes to, one per net:
+            // a split is a change of net, not of pour (review of 16.C), so
+            // two pours of one net abutting are continuous copper.
             let mut seen: Vec<usize> = Vec::new();
             let mut at = None;
             let mut last = None;
@@ -426,7 +429,8 @@ pub fn split(s: &BoardShapes) -> Vec<Split> {
                     }
                     let over = votes.iter().find(|(_, (yes, unsure))| *yes || *unsure >= 2);
                     if let Some((k, _)) = over {
-                        if !seen.contains(k) {
+                        let net = &s.pours[*k].net;
+                        if !seen.iter().any(|j| &s.pours[*j].net == net) {
                             if seen.len() == 1 && at.is_none() {
                                 at = last;
                             }
@@ -492,13 +496,13 @@ pub fn stitched(s: &BoardShapes, a: &str, b: &str, at: Point, reach: i64) -> boo
 /// the crossing.
 pub fn splits(s: &BoardShapes, board: &str, rules: &Rules) -> Vec<Finding> {
     let n = s.n();
-    let reach = rules.return_stitch_max();
     let mut out = Vec::new();
     for x in split(s) {
+        let reach = rules.return_stitch_max_of(&x.net);
         let Some((sev, source)) = rules.return_path_of(&x.net) else {
             continue;
         };
-        if x.nets[0] != x.nets[1] && stitched(s, &x.nets[0], &x.nets[1], x.at, reach) {
+        if stitched(s, &x.nets[0], &x.nets[1], x.at, reach) {
             continue;
         }
         let name = |l: usize| super::file::CopperLayer::at(l, n).short();
@@ -523,6 +527,7 @@ pub fn splits(s: &BoardShapes, board: &str, rules: &Rules) -> Vec<Finding> {
                 "layer": name(x.layer),
                 "reference": name(x.reference),
                 "pours": x.pours,
+                "nets": x.nets,
                 "at": [x.at.x, x.at.y],
                 "rule": source,
                 "rule_kind": "return_path",

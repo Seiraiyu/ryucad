@@ -1051,8 +1051,6 @@ fn unscopable(s: &RuleSet) -> (Vec<&'static str>, RuleSet) {
     (v, rest)
 }
 
-/// The fields of a pair rule's set beyond what two items need of each
-/// other (`clearance_nm`; 16.A's `clearance_by` and `same_net` join it).
 /// What a pair rule (`scope2`) may hold: clearances, and a connection
 /// and a plane's clearance, judged item against pour (ryueda 16.C).
 const PAIRWISE: [&str; 5] = [
@@ -1063,6 +1061,8 @@ const PAIRWISE: [&str; 5] = [
     "plane_clearance_nm",
 ];
 
+/// The fields of a pair rule's set beyond [`PAIRWISE`]: what a pair
+/// rule can't hold.
 fn not_pairwise(s: &RuleSet) -> Vec<String> {
     let full = serde_json::to_value(s).expect("serialises");
     full.as_object()
@@ -2222,10 +2222,14 @@ impl Rules {
         }
     }
 
-    /// How far from a split's crossing a stitching capacitor answers it
-    /// (ryueda 16.C, Q2102): the board's, else 2 mm.
-    pub fn return_stitch_max(&self) -> i64 {
-        self.file.defaults.return_stitch_max_nm.unwrap_or(2_000_000)
+    /// How far from a split's crossing a stitching capacitor answers it,
+    /// for a track of `net` (ryueda 16.C, Q2102): the level that sets it,
+    /// as for `return_path` (scoped rule, class, board), else 2 mm.
+    pub fn return_stitch_max_of(&self, net: &str) -> i64 {
+        let mut s = self.subject_net(Some(net));
+        s.kind = Some(crate::query::Kind::Track);
+        self.level_of(&s, |x| x.return_stitch_max_nm)
+            .map_or(2_000_000, |x| x.0)
     }
 
     /// Whether any level sets a least neck (ryueda 16.C).
@@ -2404,7 +2408,6 @@ impl Rules {
             .is_some_and(|(v, _)| v)
     }
 
-    /// How a via is covered, and what said so; `tented` from ryueda.
     /// How `item` (a pad or via of the pour's net, on its layer) meets the
     /// pour `this`, whose subject is `pour` (ryueda 16.C), field by field:
     /// the item's own (`zone`; `thermal`, its gap and spoke), a pair rule
@@ -2503,16 +2506,31 @@ impl Rules {
         // today), else a scoped rule's, the class's or board's `connect`,
         // then 7.D's chain ([`Rules::pour`]), floored as it floors them.
         let r = self.pour(this);
+        // The class's `connect`, then its `pour.thermal_*`, then the
+        // board's two in the same order (the plan's levels 4 and 5).
+        let levels = |get: &dyn Fn(&ConnectRule) -> Option<i64>,
+                      thermal: &dyn Fn(&PourRule) -> Option<i64>|
+         -> Option<(i64, String)> {
+            let of = |s: &RuleSet| {
+                s.connect
+                    .as_ref()
+                    .and_then(get)
+                    .or_else(|| s.pour.as_ref().and_then(thermal))
+            };
+            self.class_set(item.net)
+                .and_then(|(id, s)| of(s).map(|v| (v, format!("class:{id}"))))
+                .or_else(|| of(&self.file.defaults).map(|v| (v, "board".to_owned())))
+        };
         let (gap_nm, spoke_nm) = match thermal {
             Some(t) => t,
             None => {
                 let gap = scoped(self, item, pour, |c| c.gap_nm)
                     .or_else(|| this.thermal.map(|t| (t.gap_nm, "pour".to_owned())))
-                    .or_else(|| below(&|c| c.gap_nm))
+                    .or_else(|| levels(&|c| c.gap_nm, &|p| p.thermal_gap_nm))
                     .map_or(r.gap.value, |x| x.0.max(r.clearance.value));
                 let spoke = scoped(self, item, pour, |c| c.spoke_nm)
                     .or_else(|| this.thermal.map(|t| (t.spoke_nm, "pour".to_owned())))
-                    .or_else(|| below(&|c| c.spoke_nm))
+                    .or_else(|| levels(&|c| c.spoke_nm, &|p| p.thermal_spoke_nm))
                     .map_or(r.spoke.value, |x| x.0.max(r.min_width.value));
                 (gap, spoke)
             }
@@ -2529,6 +2547,7 @@ impl Rules {
         }
     }
 
+    /// How a via is covered, and what said so; `tented` from ryueda.
     pub fn via_mask_of(&self, via: &crate::query::Subject) -> (ViaMask, String) {
         self.level_of(via, |s| s.via_mask)
             .unwrap_or((ViaMask::Tented, "ryueda".to_owned()))
@@ -2960,6 +2979,54 @@ mod tests {
     /// ryueda 16.C: a connection resolves field by field: the pad's own,
     /// a pair rule, the item's rule, the pour's file, the class, the board,
     /// ryueda.
+    /// Review of ryueda 16.C: a class's `pour.thermal_*` outranks the
+    /// board's `connect` gap and spoke (the class level before the
+    /// board's, each `connect` then `pour`).
+    #[test]
+    fn a_classs_thermal_outranks_the_boards_connect() {
+        use super::*;
+        use crate::board::pour::Pour;
+        use crate::board::preset;
+        use crate::query::Kind;
+        use std::sync::Arc;
+        let text = r#"{"defaults":{"connect":{"gap_nm":200000,"spoke_nm":250000}},"classes":{"power":{"pour":{"thermal_gap_nm":500000,"thermal_spoke_nm":400000}}}}"#;
+        let file: RulesFile = serde_json::from_str(text).unwrap();
+        let rules = Rules::from_parts(
+            Arc::new(preset::JLC_2L.clone()),
+            Some(file),
+            [(
+                "p".to_owned(),
+                crate::id::Id::parse("power", "class").unwrap(),
+            )]
+            .into(),
+        );
+        let pour = Pour::whole("p", crate::board::file::CopperLayer::Bottom);
+        let subject = |net: &'static str, kind: Kind| {
+            let mut s = rules.subject_net(Some(net));
+            s.kind = Some(kind);
+            s.layer = Some("bottom");
+            s
+        };
+        let c = rules.connect_of(
+            &subject("p", Kind::SmdPad),
+            &subject("p", Kind::Plane),
+            &pour,
+            None,
+            None,
+        );
+        assert_eq!((c.gap_nm, c.spoke_nm), (500_000, 400_000));
+        // A net of no class: the board's `connect`.
+        let pour = Pour::whole("q", crate::board::file::CopperLayer::Bottom);
+        let c = rules.connect_of(
+            &subject("q", Kind::SmdPad),
+            &subject("q", Kind::Plane),
+            &pour,
+            None,
+            None,
+        );
+        assert_eq!((c.gap_nm, c.spoke_nm), (200_000, 250_000));
+    }
+
     #[test]
     fn a_connection_resolves_field_by_field() {
         use super::*;
@@ -3605,9 +3672,8 @@ mod tests {
     use crate::board::preset::JLC_2L;
     use std::collections::BTreeSet;
 
-    /// ryueda 16.C: a split's severity: the net's scoped rule, its class,
-    /// the board; with nothing said, an error on a net with an impedance
-    /// target and a warning otherwise.
+    /// ryueda 16.C: a pair rule holds a connection and a plane's
+    /// clearance besides clearances, and nothing else.
     #[test]
     fn a_pair_rule_may_hold_a_connection_and_a_planes_clearance() {
         let set = RuleSet {
@@ -3620,6 +3686,9 @@ mod tests {
         assert_eq!(not_pairwise(&set), vec!["track_width_nm".to_owned()]);
     }
 
+    /// ryueda 16.C: a split's severity: the net's scoped rule, its class,
+    /// the board; with nothing said, an error on a net with an impedance
+    /// target and a warning otherwise.
     #[test]
     fn return_path_severity_resolves() {
         use crate::fault::Severity;
@@ -3653,7 +3722,23 @@ mod tests {
             r.return_path_of("x"),
             Some((Severity::Error, "board".into()))
         );
-        assert_eq!(r.return_stitch_max(), 2_000_000);
+        assert_eq!(r.return_stitch_max_of("sig"), 2_000_000);
+        // The stitch distance by the same levels (review of 16.C): the
+        // track's scoped rule, its class, the board, else 2 mm.
+        let file: RulesFile = serde_json::from_str(
+            r#"{"classes":{"slow":{"return_stitch_max_nm":3000000}},
+                "defaults":{"return_stitch_max_nm":1000000},
+                "scoped":{"clk":{"priority":1,"scope":{"net":"sig"},"set":{"return_stitch_max_nm":500000}}}}"#,
+        )
+        .unwrap();
+        let r = Rules::from_parts(
+            std::sync::Arc::new(crate::board::preset::JLC_4L.clone()),
+            Some(file),
+            BTreeMap::from([("led".to_owned(), Id::parse("slow", "class").unwrap())]),
+        );
+        assert_eq!(r.return_stitch_max_of("led"), 3_000_000);
+        assert_eq!(r.return_stitch_max_of("sig"), 500_000);
+        assert_eq!(r.return_stitch_max_of("x"), 1_000_000);
     }
 
     fn controlled() -> Rules {

@@ -1636,6 +1636,7 @@ mod tests {
         let got = splits(&s, &rules());
         assert_eq!(got.len(), 1, "{got:?}");
         assert_eq!(got[0]["pours"], serde_json::json!(["pa", "pb"]));
+        assert_eq!(got[0]["nets"], serde_json::json!(["gnd", "vin"]));
         // C9 from gnd to vin, about 1.5 mm from the crossing at x = 9 mm.
         let mut stitched = s.clone();
         stitched
@@ -1677,6 +1678,36 @@ mod tests {
             serde_json::from_str(r#"{"defaults":{"return_stitch_max_nm":1000000}}"#).unwrap();
         let near = Rules::from_parts(std::sync::Arc::new(JLC_2L), Some(file), Default::default());
         assert_eq!(splits(&stitched, &near).len(), 1);
+    }
+
+    /// Review of ryueda 16.C: a split is a change of the reference's net,
+    /// not of its pour. Two pours of one net under a track are continuous
+    /// copper, and raise nothing.
+    #[test]
+    fn two_pours_of_one_net_are_no_split() {
+        use crate::board::file::CopperLayer;
+        let mut s = board(20 * MM, 10 * MM);
+        s.through("r2", "1", (3 * MM, 5 * MM), MM, 300 * UM, Some("gnd"))
+            .through("r3", "1", (17 * MM, 5 * MM), MM, 300 * UM, Some("gnd"))
+            .track(
+                "t",
+                "sig",
+                CopperLayer::Top,
+                200 * UM,
+                &[(2 * MM, 8 * MM), (17 * MM, 8 * MM)],
+            );
+        s.id = "b".into();
+        let bottom = |net: &str, x0: i64| Pour {
+            layer: CopperLayer::Bottom,
+            ..boxed(net, x0, 0)
+        };
+        let pours = vec![
+            (Id::parse("pa", "pour").unwrap(), bottom("gnd", MM)),
+            (Id::parse("pb", "pour").unwrap(), bottom("gnd", 10 * MM)),
+        ];
+        s.pours = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
+        let got = super::super::controlled::splits(&s, "b", &rules());
+        assert!(got.is_empty(), "{got:?}");
     }
 
     /// ryueda 16.C: a connection that states four spokes and keeps three
