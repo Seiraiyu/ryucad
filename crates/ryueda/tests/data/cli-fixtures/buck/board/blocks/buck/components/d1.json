@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "kind": "ryueda.component",
+  "of": {
+    "id": "schottky_ss34"
+  },
+  "pins": {
+    "1": "ph",
+    "2": {
+      "rail": "gnd"
+    }
+  },
+  "refdes": "D1"
+}

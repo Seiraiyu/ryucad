@@ -1,0 +1,34 @@
+{
+  "format": 1,
+  "kind": "ryueda.component",
+  "of": {
+    "id": "bme280"
+  },
+  "pins": {
+    "1": {
+      "rail": "gnd"
+    },
+    "2": {
+      "rail": "v3v3"
+    },
+    "3": {
+      "port": "sda"
+    },
+    "4": {
+      "port": "scl"
+    },
+    "5": {
+      "rail": "gnd"
+    },
+    "6": {
+      "rail": "v3v3"
+    },
+    "7": {
+      "rail": "gnd"
+    },
+    "8": {
+      "rail": "v3v3"
+    }
+  },
+  "refdes": "U1"
+}

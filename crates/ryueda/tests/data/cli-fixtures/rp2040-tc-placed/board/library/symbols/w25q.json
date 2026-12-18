@@ -1,0 +1,110 @@
+{
+  "format": 1,
+  "graphics": {
+    "g1": {
+      "end": [
+        7620000,
+        -15240000
+      ],
+      "fill": "body",
+      "start": [
+        -7620000,
+        15240000
+      ],
+      "type": "rect"
+    }
+  },
+  "kind": "ryueda.symbol",
+  "name": "W25Q",
+  "pins": {
+    "1": {
+      "at": [
+        -10160000,
+        5080000
+      ],
+      "length_nm": 2540000,
+      "name": "~{CS}",
+      "shape": "line",
+      "side": "left",
+      "type": "input"
+    },
+    "2": {
+      "at": [
+        -10160000,
+        -2540000
+      ],
+      "length_nm": 2540000,
+      "name": "DO(IO1)",
+      "shape": "line",
+      "side": "left",
+      "type": "bidirectional"
+    },
+    "3": {
+      "at": [
+        -10160000,
+        -5080000
+      ],
+      "length_nm": 2540000,
+      "name": "IO2",
+      "shape": "line",
+      "side": "left",
+      "type": "bidirectional"
+    },
+    "4": {
+      "at": [
+        0,
+        -17780000
+      ],
+      "length_nm": 2540000,
+      "name": "GND",
+      "shape": "line",
+      "side": "down",
+      "type": "power_in"
+    },
+    "5": {
+      "at": [
+        -10160000,
+        0
+      ],
+      "length_nm": 2540000,
+      "name": "DI(IO0)",
+      "shape": "line",
+      "side": "left",
+      "type": "bidirectional"
+    },
+    "6": {
+      "at": [
+        -10160000,
+        2540000
+      ],
+      "length_nm": 2540000,
+      "name": "CLK",
+      "shape": "line",
+      "side": "left",
+      "type": "input"
+    },
+    "7": {
+      "at": [
+        -10160000,
+        -7620000
+      ],
+      "length_nm": 2540000,
+      "name": "IO3",
+      "shape": "line",
+      "side": "left",
+      "type": "bidirectional"
+    },
+    "8": {
+      "at": [
+        0,
+        17780000
+      ],
+      "length_nm": 2540000,
+      "name": "VCC",
+      "shape": "line",
+      "side": "up",
+      "type": "power_in"
+    }
+  },
+  "units": 1
+}

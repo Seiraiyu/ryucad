@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "kind": "ryueda.component",
+  "of": {
+    "id": "ap2112k"
+  },
+  "pins": {
+    "1": {
+      "rail": "vin"
+    },
+    "2": {
+      "rail": "gnd"
+    },
+    "3": {
+      "rail": "vin"
+    },
+    "4": "nc",
+    "5": {
+      "rail": "v3v3"
+    }
+  },
+  "refdes": "U2"
+}

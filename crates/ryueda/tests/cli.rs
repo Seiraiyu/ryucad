@@ -3086,6 +3086,180 @@ impl Pair {
     }
 }
 
+/// The committed projects the slow scenarios start from (ryucad 51.C,
+/// design 1504's R3e), under `tests/data/cli-fixtures/<name>`: each one
+/// a setup replayed both ways and written down, so a scenario copies it
+/// in milliseconds instead of replaying hundreds of commands (the
+/// RP2040's placement took two minutes of every test that began there).
+/// Both ways must answer alike, and the in-process way reads nothing but
+/// the files, so the files are all a setup leaves that a scenario sees.
+/// `the_fixtures_are_their_setups_replayed_*` replay each again, from its
+/// parent fixture or from nothing, and fail naming the first file that
+/// differs; `UPDATE_FIXTURES=1` writes them again (review the diff).
+fn fixtures_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/cli-fixtures")
+}
+
+/// What `init` writes for agents, which only the in-process folder gets
+/// (as [`Pair::projects`]): never part of a fixture.
+const AGENT_FILES: [&str; 4] = [
+    "board/AGENTS.md",
+    "board/CLAUDE.md",
+    "passives/AGENTS.md",
+    "passives/CLAUDE.md",
+];
+
+/// A folder's files as a fixture holds them: [`ryueda_files`] without
+/// [`AGENT_FILES`]; none when `root` doesn't exist (a fixture not yet
+/// written).
+fn fixture_files(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    if !root.exists() {
+        return Default::default();
+    }
+    let mut files = ryueda_files(root);
+    files.retain(|k, _| !AGENT_FILES.contains(&k.as_str()));
+    files
+}
+
+/// The first path whose bytes differ between `a` and `b`, or that only
+/// one holds.
+fn first_difference(
+    a: &std::collections::BTreeMap<String, Vec<u8>>,
+    b: &std::collections::BTreeMap<String, Vec<u8>>,
+) -> Option<String> {
+    a.keys()
+        .chain(b.keys())
+        .find(|k| a.get(*k) != b.get(*k))
+        .cloned()
+}
+
+impl Pair {
+    /// The committed fixture `name` in both folders, after the same
+    /// `init`s [`Pair::projects`] makes, and no daemon started yet.
+    fn fixture(name: &str) -> Pair {
+        let files = fixture_files(&fixtures_dir().join(name));
+        assert!(
+            !files.is_empty(),
+            "no fixture {name}: UPDATE_FIXTURES=1 cargo test -p ryueda --test cli the_fixtures"
+        );
+        let p = Pair::new();
+        assert_eq!(p.run_in(&p.direct, "board", &["init"]).0, 0);
+        assert_eq!(p.run_in(&p.direct, "passives", &["init", "--library"]).0, 0);
+        for (rel, bytes) in &files {
+            for top in [&p.direct, &p.daemon] {
+                let at = top.join(rel);
+                fs::create_dir_all(at.parent().unwrap()).unwrap();
+                fs::write(at, bytes).unwrap();
+            }
+        }
+        p
+    }
+
+    /// Each of `commands`, both ways.
+    fn replay(&self, commands: Vec<Vec<String>>) {
+        for args in commands {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            self.ok(&args);
+        }
+    }
+}
+
+/// `files` with each project's ID left out of its `ryueda.json`: `init`
+/// draws it at random, so no two replays share it; nothing else holds it.
+fn ids_left_out(
+    mut files: std::collections::BTreeMap<String, Vec<u8>>,
+) -> std::collections::BTreeMap<String, Vec<u8>> {
+    for k in ["board/ryueda.json", "passives/ryueda.json"] {
+        if let Some(b) = files.get_mut(k) {
+            let mut v: Value = serde_json::from_slice(b).unwrap();
+            v.as_object_mut().unwrap().remove("project");
+            *b = serde_json::to_vec(&v).unwrap();
+        }
+    }
+    files
+}
+
+/// Fixture `name` is `built`, the setup it records replayed: both folders
+/// hold the same files, and they are the committed ones byte for byte
+/// but for the projects' IDs (with `UPDATE_FIXTURES=1`, they become the
+/// committed ones).
+fn fixture_is(name: &str, built: Pair) {
+    let direct = fixture_files(&built.direct);
+    let daemon = fixture_files(&built.daemon);
+    if let Some(f) = first_difference(&direct, &daemon) {
+        panic!("{name}: {f} differs in process and through the daemon");
+    }
+    let dir = fixtures_dir().join(name);
+    if std::env::var("UPDATE_FIXTURES").is_ok_and(|v| v == "1") {
+        let _ = fs::remove_dir_all(&dir);
+        for (rel, bytes) in &direct {
+            let at = dir.join(rel);
+            fs::create_dir_all(at.parent().unwrap()).unwrap();
+            fs::write(at, bytes).unwrap();
+        }
+        return;
+    }
+    if let Some(f) = first_difference(&ids_left_out(direct), &ids_left_out(fixture_files(&dir))) {
+        panic!(
+            "fixture {name}: {f} isn't what its setup writes now; \
+             UPDATE_FIXTURES=1 cargo test -p ryueda --test cli the_fixtures, \
+             and review the diff"
+        );
+    }
+}
+
+#[test]
+fn the_fixtures_are_their_setups_replayed_breakout() {
+    fixture_is("breakout", Pair::breakout_replayed());
+}
+
+#[test]
+fn the_fixtures_are_their_setups_replayed_buck() {
+    fixture_is("buck", Pair::buck_replayed());
+}
+
+#[test]
+fn the_fixtures_are_their_setups_replayed_buck_board() {
+    let p = Pair::fixture("buck");
+    p.replay(buck_board::script());
+    fixture_is("buck-board", p);
+}
+
+#[test]
+fn the_fixtures_are_their_setups_replayed_rp2040() {
+    fixture_is("rp2040", Pair::rp2040_replayed());
+}
+
+#[test]
+fn the_fixtures_are_their_setups_replayed_rp2040_placed() {
+    let p = Pair::fixture("rp2040");
+    p.replay(rp2040_board::placed());
+    fixture_is("rp2040-placed", p);
+}
+
+#[test]
+fn the_fixtures_are_their_setups_replayed_rp2040_tc() {
+    let p = Pair::fixture("rp2040");
+    let (path, text) = rp2040_parts::tag_connect_footprint();
+    p.write(&format!("board/{path}"), &text);
+    p.replay(rp2040_parts::tag_connect());
+    fixture_is("rp2040-tc", p);
+}
+
+#[test]
+fn the_fixtures_are_their_setups_replayed_rp2040_tc_placed() {
+    let p = Pair::fixture("rp2040-tc");
+    p.replay(rp2040_board::placed());
+    fixture_is("rp2040-tc-placed", p);
+}
+
+#[test]
+fn the_fixtures_are_their_setups_replayed_rp2040_round() {
+    let p = Pair::fixture("rp2040-tc-placed");
+    p.replay(rp2040_parts::tag_connect_placed());
+    fixture_is("rp2040-round", p);
+}
+
 /// A daemon's session watches its project (ryucad 34.B): `daemon status`
 /// says so; a project reading a library from a folder checks every file
 /// while it does, and so does a daemon told not to watch.
@@ -5634,6 +5808,11 @@ fn changed(
 impl Pair {
     /// The sensor breakout, entered by its script in both projects.
     fn breakout() -> Pair {
+        Pair::breakout_replayed()
+    }
+
+    /// [`Pair::breakout`] replayed by its script: its fixture's setup.
+    fn breakout_replayed() -> Pair {
         let p = Pair::projects();
         for (path, text) in breakout::footprints() {
             p.write(&format!("board/{path}"), &text);
@@ -5663,6 +5842,11 @@ impl Pair {
     /// (`support/rp2040_parts.rs`): footprints, the USB pairs at 90 Ω and
     /// the qspi class.
     fn rp2040() -> Pair {
+        Pair::rp2040_replayed()
+    }
+
+    /// [`Pair::rp2040`] replayed by its scripts: its fixture's setup.
+    fn rp2040_replayed() -> Pair {
         let p = Pair::projects();
         for (path, text) in rp2040_parts::footprints() {
             p.write(&format!("board/{path}"), &text);
@@ -5677,6 +5861,11 @@ impl Pair {
     /// The buck (`support/buck.rs`) made ready for a board
     /// (`support/buck_parts.rs`): footprints and the power class.
     fn buck() -> Pair {
+        Pair::buck_replayed()
+    }
+
+    /// [`Pair::buck`] replayed by its scripts: its fixture's setup.
+    fn buck_replayed() -> Pair {
         let p = Pair::projects();
         for (path, text) in buck_parts::footprints() {
             p.write(&format!("board/{path}"), &text);

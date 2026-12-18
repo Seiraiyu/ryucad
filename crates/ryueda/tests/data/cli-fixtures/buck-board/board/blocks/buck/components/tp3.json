@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "kind": "ryueda.component",
+  "of": {
+    "id": "tp_gnd"
+  },
+  "pins": {
+    "1": {
+      "rail": "gnd"
+    }
+  },
+  "refdes": "TP3"
+}

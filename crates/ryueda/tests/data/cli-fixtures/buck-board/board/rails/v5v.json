@@ -1,0 +1,7 @@
+{
+  "class": "power",
+  "format": 1,
+  "kind": "ryueda.rail",
+  "name": "+5V",
+  "voltage": "5 V"
+}
