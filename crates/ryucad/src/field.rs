@@ -390,6 +390,51 @@ pub fn bodies<'a>(
         .collect()
 }
 
+/// Field body `id` of `part` as a display mesh: its mesh at its
+/// resolution, as one face-less mesh, with an empty B-rep body
+/// (`kind: field` in `mesh.get`, one face by the body's name), and `field_unresolved` when the mesher
+/// left cells it couldn't certify.
+pub fn meshed(
+    part: &Id,
+    id: &Id,
+    b: &FieldBuilt,
+    job: &ryu_session::job::Job,
+) -> Result<crate::mesh::Meshed> {
+    let body = b
+        .body
+        .as_ref()
+        .ok_or_else(|| Error::new(Code::Internal, format!("{id} founds no field body")))?;
+    let s = body.sampled(id, job)?;
+    let warning = (s.uncertain > 0).then(|| {
+        json!({
+            "code": "field_unresolved",
+            "part": part,
+            "feature": id,
+            "cells": s.uncertain,
+            "message": format!(
+                "{part}/{id}: {} cells are finer than its resolution and are meshed as best the samples allow",
+                s.uncertain
+            ),
+        })
+    });
+    Ok(crate::mesh::Meshed {
+        body: ryukei::topo::Body::new(),
+        hash: b.hash.clone(),
+        mesh: Arc::new(crate::mesh::DisplayMesh {
+            params: ryukei::mesh::MeshParams::new(
+                body.resolution.max(10.0 * ryukei::tol::LINEAR_RESOLUTION),
+                core::f64::consts::PI / 12.0,
+            ),
+            mesh: Ok(Arc::clone(&s.mesh)),
+        }),
+        warning,
+        shape: None,
+        field: Some(ryukei::name::Name::from_u128(
+            crate::rebuild::op_key(part, id).0,
+        )),
+    })
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use crate::error::Code;
@@ -431,6 +476,51 @@ pub(crate) mod tests {
 
     fn fid(s: &str) -> Id {
         Id::parse(s, "feature").unwrap()
+    }
+
+    #[test]
+    fn mesh_get_answers_a_field_bodys_mesh() {
+        let (_d, mut s) = gyroid_part();
+        let v = call(&mut s, "mesh.get", json!({"part": "p"})).unwrap();
+        let b = &v["bodies"][0];
+        assert_eq!(b["feature"], json!("infill"), "{v}");
+        assert!(b["triangles"].as_array().unwrap().len() > 100);
+    }
+
+    #[test]
+    fn a_field_mesh_is_one_face_named_by_its_body() {
+        let (_d, mut s) = gyroid_part();
+        let v = call(
+            &mut s,
+            "mesh.get",
+            json!({"part": "p", "features": ["infill"]}),
+        )
+        .unwrap();
+        let b = &v["bodies"][0];
+        assert_eq!(b["kind"], json!("field"), "{v}");
+        let name = ryukei::name::Name::from_u128(
+            crate::rebuild::op_key(&Id::parse("p", "part").unwrap(), &fid("infill")).0,
+        );
+        assert_eq!(
+            b["faces"],
+            json!([{"name": name.to_string(),
+                    "corners": [0, b["corners"].as_array().unwrap().len()],
+                    "triangles": [0, b["triangles"].as_array().unwrap().len()]}])
+        );
+        assert_eq!(b["edges"], json!([]));
+        // The binary encoding says the same one face.
+        let m = crate::scene::meshes_of(
+            &mut s,
+            &Id::parse("p", "part").unwrap(),
+            None,
+            crate::mesh::Quality::Fine,
+        )
+        .unwrap();
+        let bytes = crate::mesh::encode(&m);
+        let w = crate::mesh::decode(&bytes).unwrap();
+        let faces = &w[0].mesh.as_ref().unwrap().faces;
+        assert_eq!(faces.len(), 1);
+        assert_eq!(crate::mesh::name_hex(&faces[0].name), name.to_string());
     }
 
     #[test]

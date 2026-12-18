@@ -44,11 +44,13 @@ pub fn meshes_of(
 ) -> Result<Vec<(Id, Result<mesh::Meshed>)>> {
     let p = session.project().part(part)?;
     let solids = Solids::of(p);
+    // Field bodies are meshed beside the solids (ryufield 1.B).
+    let founders = crate::field::founders(p);
     for f in only.into_iter().flatten() {
         // An inserted solid's key names no feature of its own: its
         // insert's family holds it (design 521).
         let sketch = !f.is_path() && feature(p, f)?.sketch().is_some();
-        if !sketch && !solids.is_solid(f) {
+        if !sketch && !solids.is_solid(f) && !founders.contains(f) {
             return Err(rebuild::not_a_solid(p, &solids, f, "feature", f));
         }
     }
@@ -73,6 +75,12 @@ pub fn meshes_of(
             (s.solid.clone(), r)
         })
         .collect();
+    let fields: Vec<(Id, Result<std::sync::Arc<crate::field::FieldBuilt>>)> =
+        crate::field::bodies(&founders, &result)
+            .into_iter()
+            .filter(|(id, _)| only.is_none_or(|o| o.contains(*id)))
+            .map(|(id, b)| (id.clone(), b.cloned().map_err(Clone::clone)))
+            .collect();
     let ok: Vec<(&Feature, &crate::rebuild::Built)> = built
         .iter()
         .filter_map(|(_, b)| {
@@ -86,6 +94,13 @@ pub fn meshes_of(
         .meshes_mut()
         .get_all_for(&ok, quality, budget, &job)?
         .into_iter();
+    let fields: Vec<(Id, Result<mesh::Meshed>)> = fields
+        .into_iter()
+        .map(|(id, b)| {
+            let m = b.and_then(|b| crate::field::meshed(part, &id, &b, &job));
+            (id, m)
+        })
+        .collect();
     Ok(built
         .into_iter()
         .map(|(id, b)| {
@@ -94,6 +109,7 @@ pub fn meshes_of(
                 let warning = mesh::unmeshed_warning(part, &id, &b, &mesh);
                 let shape = mesh::shape_of(&b);
                 mesh::Meshed {
+                    field: None,
                     body: b.body,
                     hash: b.hash,
                     mesh,
@@ -103,6 +119,7 @@ pub fn meshes_of(
             });
             (id, r)
         })
+        .chain(fields)
         .collect())
 }
 
@@ -148,6 +165,7 @@ pub fn mesh_before(
     let warning = mesh::unmeshed_warning(part, solid, &b, &mesh);
     let shape = mesh::shape_of(&b);
     Ok(mesh::Meshed {
+        field: None,
         body: b.body,
         hash: b.hash,
         mesh,
@@ -552,6 +570,7 @@ fn occurrences_at(session: &mut Session, rev: &str, part: &Id) -> Result<Occurre
                 continue;
             }
             let m = mesh::Meshed {
+                field: None,
                 body: sol.built.body.clone(),
                 hash: sol.built.hash.clone(),
                 mesh: m,
@@ -943,6 +962,7 @@ pub(crate) fn render_scene(
                 let made = occurrence_meshes(session, &solids, mesh::Quality::Normal)?;
                 for (s, m) in solids.iter().zip(made) {
                     let m = mesh::Meshed {
+                        field: None,
                         body: s.built.body.clone(),
                         hash: s.built.hash.clone(),
                         mesh: m,
@@ -1380,6 +1400,7 @@ pub(crate) fn flat_meshed(f: &crate::sheet_metal::flat::FlatOf) -> mesh::Meshed 
         })
         .clone();
     mesh::Meshed {
+        field: None,
         body: f.body.body.clone(),
         hash: f.body.hash.clone(),
         mesh,
