@@ -757,7 +757,7 @@
           "findings": {
             "drawing_view_uncertain": 4
           },
-          "pdf": "e99fd8a75642ea0e9d986e38454ce9cb644b8d752e14cb9dfa21fd3928971939",
+          "pdf": "c74a430a94dcebb9644e0706d7251a22867cd69f9cf78710f98210ef7669e4fe",
           "scores": {
             "s1": 100
           },
@@ -767,7 +767,7 @@
               "pieces": {
                 "hidden": 0,
                 "uncertain": 37,
-                "visible": 518
+                "visible": 517
               },
               "scale": "1:2",
               "type": "base"
@@ -786,8 +786,8 @@
               "failed": null,
               "pieces": {
                 "hidden": 0,
-                "uncertain": 51,
-                "visible": 464
+                "uncertain": 49,
+                "visible": 462
               },
               "scale": "1:2",
               "type": "projected"
@@ -907,7 +907,7 @@
                 "faces": 140,
                 "vertices": 249
               },
-              "hash": "4cf6c3fa58cd9e34fecfa39cd8a81055",
+              "hash": "67c5e6e3f0383fa54fe917669b5610ae",
               "shown": "pad-8"
             }
           }
@@ -1105,7 +1105,7 @@
                 "faces": 57,
                 "vertices": 112
               },
-              "hash": "7f97d6b436d79cd133a8fd82c78c6345",
+              "hash": "707a392e9ca0dddb6a0d2c21fc4332c5",
               "shown": "hole-18"
             }
           }
