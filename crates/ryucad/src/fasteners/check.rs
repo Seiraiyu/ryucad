@@ -3,7 +3,7 @@
 //! --fasteners`). Each finding is `{code, severity, joint, message,
 //! details, fixes}`; fixes come with 50.B's `fasteners.place`.
 
-use super::{Joint, Joints, Options, ScrewIn, occurrence};
+use super::{Form, Joint, Joints, Options, Role, ScrewIn, occurrence};
 use crate::doc::id::Id;
 use crate::error::Result;
 use crate::session::Session;
@@ -137,8 +137,89 @@ fn of_joint(asm: &Id, j: &Joint) -> Vec<Finding> {
     out
 }
 
-fn size(_asm: &Id, _j: &Joint, _s: &ScrewIn) -> Vec<Finding> {
-    Vec::new()
+fn size(asm: &Id, j: &Joint, s: &ScrewIn) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let id = j.id.as_str();
+    let at = occurrence(asm, &s.screw.occurrence);
+    let Some(st) = s.screw.thread.as_ref() else {
+        return out;
+    };
+    let mismatch = |reason: &str, member: Option<String>, msg: String, screw: Value, hole: Value| {
+        finding(
+            "fastener_size_mismatch",
+            Some(id),
+            msg,
+            json!({"assembly": asm, "joint": id, "fastener": at, "reason": reason,
+                   "member": member, "screw": screw, "hole": hole}),
+        )
+    };
+    if let Some(jt) = j.thread.as_ref().filter(|t| t.from == "thread")
+        && ((st.major - jt.major).abs() > 1e-6 || (st.pitch - jt.pitch).abs() > 1e-9)
+    {
+        out.push(mismatch(
+            "thread",
+            None,
+            format!(
+                "{at} is {}, but {id}'s thread is {}",
+                st.designation, jt.designation
+            ),
+            json!(st.designation),
+            json!(jt.designation),
+        ));
+    }
+    for m in &j.members {
+        let clearance = matches!(m.role, Role::Head | Role::Pass) && m.member.thread.is_none();
+        if clearance && st.major > m.member.drill + LINEAR_RESOLUTION {
+            let r = format!(
+                "{}/{}",
+                occurrence(asm, &m.member.occurrence),
+                m.member.reference
+            );
+            out.push(mismatch(
+                "clearance",
+                Some(r.clone()),
+                format!(
+                    "{at}'s {:.2} mm shank doesn't pass {r}'s {:.2} mm drill",
+                    st.major * 1e3,
+                    m.member.drill * 1e3
+                ),
+                json!({"major_mm": st.major * 1e3}),
+                json!({"drill_mm": m.member.drill * 1e3}),
+            ));
+        }
+    }
+    let head = &j.members[0];
+    if head.role == Role::Head
+        && let Some(d) = s.screw.head_diameter
+    {
+        let r = format!(
+            "{}/{}",
+            occurrence(asm, &head.member.occurrence),
+            head.member.reference
+        );
+        let (wrong, hole) = match head.member.form {
+            Form::Counterbore(cd, depth) => (
+                d > cd + LINEAR_RESOLUTION,
+                json!({"counterbore_mm": cd * 1e3, "depth_mm": depth * 1e3}),
+            ),
+            Form::Countersink(cd, angle) => (
+                d > cd + LINEAR_RESOLUTION
+                    || s.screw.head_angle.is_some_and(|a| (a - angle).abs() > 1e-9),
+                json!({"countersink_mm": cd * 1e3, "angle_rad": angle}),
+            ),
+            _ => (false, Value::Null),
+        };
+        if wrong {
+            out.push(mismatch(
+                "head",
+                Some(r.clone()),
+                format!("{at}'s head doesn't fit {r}'s mouth"),
+                json!({"head_diameter_mm": d * 1e3, "head_angle_rad": s.screw.head_angle}),
+                hole,
+            ));
+        }
+    }
+    out
 }
 
 fn misaligned(_asm: &Id, _j: &Joint, _s: Option<&ScrewIn>) -> Vec<Finding> {
@@ -204,6 +285,8 @@ fn reach(asm: &Id, j: &Joint, s: &ScrewIn) -> Vec<Finding> {
 mod tests {
     use super::*;
     use crate::fasteners::tests::{frame, place, screw, stacked};
+    use crate::testing::call;
+    use serde_json::json;
 
     fn codes(s: &mut Session) -> Vec<&'static str> {
         run(s, &frame(), None, Options::default())
@@ -261,5 +344,29 @@ mod tests {
         assert!(fits <= l.max.unwrap(), "{l:?}");
         let (_d, mut s) = screwed(fits * 1e3);
         assert_eq!(run(&mut s, &frame(), None, Options::default()).unwrap(), []);
+    }
+
+    #[test]
+    fn a_screw_of_another_size_or_a_head_too_wide_is_a_mismatch() {
+        let (_dir, mut s) = stacked();
+        let cb = depth(&mut s);
+        call(&mut s, "part.create", json!({"part": "m4"})).unwrap();
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "m4", "type": "component", "id": "component",
+                   "family": "socket_head_screw", "thread": "iso_metric:M4",
+                   "dimensions": {"length": "6 mm", "head_diameter": "7 mm", "head_height": "4 mm",
+                                  "socket_across_flats": "3 mm", "socket_depth": "2 mm"}}),
+        )
+        .unwrap();
+        place(&mut s, "s", "m4", [10.0, 10.0, 15.0 - cb], false);
+        let f = run(&mut s, &frame(), None, Options::default()).unwrap();
+        let reasons: Vec<_> = f
+            .iter()
+            .filter(|f| f.code == "fastener_size_mismatch")
+            .map(|f| f.details["reason"].as_str().unwrap())
+            .collect();
+        assert_eq!(reasons, ["thread", "clearance", "head"], "{f:?}");
     }
 }
