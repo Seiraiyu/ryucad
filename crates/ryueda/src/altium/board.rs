@@ -1826,6 +1826,8 @@ fn pours(
                         .filter(|v| *v > 0),
                     connect: Connect::Thermal,
                     thermal: None,
+                    spokes: None,
+                    spoke_angle: None,
                     islands: if p
                         .get("REMOVEDEAD")
                         .is_none_or(|v| v.eq_ignore_ascii_case("TRUE"))
@@ -2311,6 +2313,8 @@ fn free_pour(
         min_width_nm: None,
         connect: Connect::Solid,
         thermal: None,
+        spokes: None,
+        spoke_angle: None,
         islands: Islands::Keep,
     }
 }

@@ -1183,6 +1183,8 @@ fn zone(
                     min_width_nm: z.min_thickness,
                     connect,
                     thermal,
+                    spokes: None,
+                    spoke_angle: None,
                     islands: if z.island_removal == Some(1) {
                         Islands::Keep
                     } else {

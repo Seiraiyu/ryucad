@@ -3847,13 +3847,21 @@ enum PourCmd {
         /// No neck narrower than this is left (a length).
         #[arg(long)]
         min_width: Option<String>,
-        /// How it meets its net's pads: thermal (the default) or solid.
+        /// How it meets its net's pads and vias: thermal (the default),
+        /// solid or none.
         #[arg(long)]
         connect: Option<String>,
         #[arg(long)]
         thermal_gap: Option<String>,
         #[arg(long)]
         thermal_spoke: Option<String>,
+        /// The spokes each pad keeps at most and wants: 2, 3 or 4 (ryueda
+        /// 16.C).
+        #[arg(long)]
+        spokes: Option<String>,
+        /// The spokes' turn off the pads' axes: 0 or 45 (degrees).
+        #[arg(long)]
+        spoke_angle: Option<String>,
         /// What it does with copper its net doesn't reach: remove (the
         /// default) or keep.
         #[arg(long)]
@@ -3904,13 +3912,21 @@ enum PourCmd {
         /// No neck narrower than this is left (a length).
         #[arg(long)]
         min_width: Option<String>,
-        /// How it meets its net's pads: thermal (the default) or solid.
+        /// How it meets its net's pads and vias: thermal (the default),
+        /// solid or none.
         #[arg(long)]
         connect: Option<String>,
         #[arg(long)]
         thermal_gap: Option<String>,
         #[arg(long)]
         thermal_spoke: Option<String>,
+        /// The spokes each pad keeps at most and wants: 2, 3 or 4 (ryueda
+        /// 16.C).
+        #[arg(long)]
+        spokes: Option<String>,
+        /// The spokes' turn off the pads' axes: 0 or 45 (degrees).
+        #[arg(long)]
+        spoke_angle: Option<String>,
         /// What it does with copper its net doesn't reach: remove (the
         /// default) or keep.
         #[arg(long)]
@@ -7887,6 +7903,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             connect,
             thermal_gap,
             thermal_spoke,
+            spokes,
+            spoke_angle,
             islands,
             id,
             ops,
@@ -7904,6 +7922,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             connect: connect.clone(),
             thermal_gap: thermal_gap.clone(),
             thermal_spoke: thermal_spoke.clone(),
+            spokes: spokes.clone(),
+            spoke_angle: spoke_angle.clone(),
             islands: islands.clone(),
             id: id.clone(),
             ops: ops.as_deref().map(|o| json_arg("--ops", o)).transpose()?,
@@ -7924,6 +7944,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             connect,
             thermal_gap,
             thermal_spoke,
+            spokes,
+            spoke_angle,
             islands,
             expect,
         })) => Request::BoardPourEdit {
@@ -7941,6 +7963,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             connect: connect.clone(),
             thermal_gap: thermal_gap.clone(),
             thermal_spoke: thermal_spoke.clone(),
+            spokes: spokes.clone(),
+            spoke_angle: spoke_angle.clone(),
             islands: islands.clone(),
             expected_revision: expect.expect.clone(),
         },

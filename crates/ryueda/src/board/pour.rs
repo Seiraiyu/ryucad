@@ -87,6 +87,13 @@ pub struct Pour {
     pub connect: Connect,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thermal: Option<ThermalRule>,
+    /// ryueda 16.C: the spokes this pour's connections keep at most and
+    /// want (2, 3 or 4); absent, as the rules say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spokes: Option<u8>,
+    /// Their turn off the pads' axes, whole degrees: 0 or 45 (ryueda 16.C).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spoke_angle: Option<u16>,
     #[serde(default, skip_serializing_if = "Islands::is_remove")]
     pub islands: Islands,
 }
@@ -105,6 +112,8 @@ impl Pour {
             min_width_nm: None,
             connect: Connect::Thermal,
             thermal: None,
+            spokes: None,
+            spoke_angle: None,
             islands: Islands::Remove,
         }
     }
@@ -175,6 +184,20 @@ pub fn judge(p: &Pour, n: usize) -> Vec<Fault> {
         if v.is_some_and(|v| v <= 0) {
             out.push(invalid("a pour's lengths are positive", ptr));
         }
+    }
+    if let Some(k) = p.spokes
+        && !(2..=4).contains(&k)
+    {
+        out.push(invalid("a pour's spokes are 2, 3 or 4", "/spokes"));
+    }
+    if let Some(a) = p.spoke_angle
+        && a != 0
+        && a != 45
+    {
+        out.push(invalid(
+            "a pour's spokes turn 0 or 45 degrees",
+            "/spoke_angle",
+        ));
     }
     out
 }
@@ -509,6 +532,11 @@ fn fill_one(
             Some(_) => Connect::Thermal,
             None => p.connect,
         };
+        // ryueda 16.C: a pour's `none` leaves its pads as a pad's own does.
+        if connect == Connect::None {
+            obstacles.push(grow(GrowRef::Shape(pc, reach(r.gap.value))));
+            continue;
+        }
         if connect == Connect::Thermal {
             let (gap, spoke) = pd.thermal.unwrap_or((r.gap.value, r.spoke.value));
             obstacles.push(grow(GrowRef::Shape(pc, reach(gap))));

@@ -1953,6 +1953,10 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         thermal_spoke: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        spokes: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spoke_angle: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         islands: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
@@ -1991,6 +1995,10 @@ pub enum Request {
         thermal_gap: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         thermal_spoke: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spokes: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spoke_angle: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         islands: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

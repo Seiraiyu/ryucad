@@ -12837,6 +12837,69 @@ fn the_usb_c_footprint_keeps_its_own_hole_clearance() {
     assert!(bad.is_empty(), "{bad:?}");
 }
 
+/// ryueda 16.C: a pour states its spokes, their angle, and `connect none`;
+/// out-of-range values are refused as parameters.
+#[test]
+fn a_pour_states_its_spokes_angle_and_none() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    p.ok(&[
+        "board",
+        "pour",
+        "add",
+        id,
+        "--net",
+        "rail:gnd",
+        "--layer",
+        "bottom",
+        "--whole",
+        "--spokes",
+        "2",
+        "--spoke-angle",
+        "45",
+        "--id",
+        "g",
+        "--allow-errors",
+    ]);
+    let file = || -> Value {
+        serde_json::from_str(
+            &fs::read_to_string(p.direct.join(format!("board/boards/{id}/pours/g.json"))).unwrap(),
+        )
+        .unwrap()
+    };
+    let f = file();
+    assert_eq!(
+        (&f["spokes"], &f["spoke_angle"]),
+        (&json!(2), &json!(45)),
+        "{f}"
+    );
+    p.ok(&[
+        "board",
+        "pour",
+        "edit",
+        id,
+        "g",
+        "--connect",
+        "none",
+        "--allow-errors",
+    ]);
+    assert_eq!(file()["connect"], "none");
+    p.fails(
+        &["board", "pour", "edit", id, "g", "--spokes", "5"],
+        "invalid_param",
+        1,
+    );
+    p.fails(
+        &["board", "pour", "edit", id, "g", "--spoke-angle", "30"],
+        "invalid_param",
+        1,
+    );
+}
+
 /// A pour keeps the hole clearance from a footprint's unplated holes on
 /// every copper layer (ryueda 8.D, round 1's finding 4: the in1 plane
 /// filled over the USB-C receptacle's two locating pegs).
