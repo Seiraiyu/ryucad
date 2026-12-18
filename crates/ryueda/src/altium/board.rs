@@ -1819,11 +1819,19 @@ fn pours(
                     whole: false,
                     priority,
                     clearance_nm: None,
-                    min_width_nm: p
-                        .get("MINPRIMLENGTH")
-                        .and_then(pcb::length)
+                    // Its least primitive, or its neck threshold where
+                    // it removes necks (gbpp, #1549): the larger.
+                    min_width_nm: ["MINPRIMLENGTH", "NECKWIDTHTHRESHOLD"]
+                        .iter()
+                        .filter(|k| {
+                            **k == "MINPRIMLENGTH"
+                                || p.get("REMOVENECKS")
+                                    .is_some_and(|v| v.eq_ignore_ascii_case("TRUE"))
+                        })
+                        .filter_map(|k| p.get(k).and_then(pcb::length))
                         .map(|v| units::nm(v, r))
-                        .filter(|v| *v > 0),
+                        .filter(|v| *v > 0)
+                        .max(),
                     connect: Connect::Thermal,
                     thermal: None,
                     spokes: None,
