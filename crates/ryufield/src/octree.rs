@@ -72,6 +72,13 @@ pub struct Classified {
 /// triangle up to eight leaves wide finds a short tape.
 pub const TAPE_LEVELS: u32 = 4;
 
+/// How many cells the grid is grown beyond its tree's box on every side:
+/// two for clearance, and the golden section's smaller part `(3 - sqrt 5)/2`
+/// so no corner falls on a plane a whole number (or a short fraction) of
+/// cells from the box, where a distance is zero within rounding and its
+/// sign uncertain (ryufield 1.C).
+pub const GRID_OFFSET: f64 = 2.381_966_011_250_105;
+
 /// A cell's coordinates in its level's grid as one key (21 bits each, as
 /// `MAX_DEPTH` allows).
 fn cell_key(c: [u32; 3]) -> u64 {
@@ -95,7 +102,7 @@ impl Field {
             return Err(FieldError::InvalidResolution { resolution });
         }
         node.check()?;
-        let b = node.bounds()?.grown(2.0 * resolution);
+        let b = node.bounds()?.grown(GRID_OFFSET * resolution);
         let b = if b.is_empty() {
             // Nothing inside: a box of one cell, clipped to nothing.
             crate::node::Aabb {
@@ -453,6 +460,26 @@ mod tests {
         assert!(Arc::ptr_eq(f.tape_for(&c, mid, mid), &c.tapes[k]));
         let far = [1.0; 3];
         assert!(Arc::ptr_eq(f.tape_for(&c, far, far), f.tape()));
+    }
+
+    #[test]
+    fn a_face_at_a_whole_number_of_cells_falls_on_no_corner() {
+        // A 6 x 4 x 2 mm box at 0.25 mm: each face a whole number of cells
+        // from the next.
+        let node = Node::Box {
+            place: Rigid::IDENTITY,
+            size: [6e-3, 4e-3, 2e-3],
+        };
+        let f = Field::new(&node, 2.5e-4).unwrap();
+        let c = f.classify(&Work::unlimited()).unwrap();
+        let m = f.mesh(&c, &Work::unlimited()).unwrap();
+        assert_eq!(m.uncertain, 0);
+        let lo = f.origin();
+        for a in 0..3 {
+            let cells = (node.bounds().unwrap().min[a] - lo[a]) / 2.5e-4;
+            assert!((cells - cells.round()).abs() > 0.1, "{a}: {cells}");
+        }
+        assert!((GRID_OFFSET - (2.0 + (3.0 - ryukei::math::sqrt(5.0)) / 2.0)).abs() < 1e-15);
     }
 
     #[test]
