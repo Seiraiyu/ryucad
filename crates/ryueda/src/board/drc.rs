@@ -2247,15 +2247,129 @@ fn is_pour(k: &Key) -> bool {
     matches!(k, Key::Pour { .. })
 }
 
+/// A gap a pour piece's entry holds: its two ends' keys, and the order
+/// the copper gives such gaps in.
+pub(crate) trait PourGap: Clone {
+    /// Its ends: clearance's two pieces' keys, hole clearance's hole and
+    /// piece.
+    fn ends(&self) -> [&Key; 2];
+    /// Whether it has a pour piece at an end it is held for.
+    fn of_pour(&self) -> bool;
+    /// The copper's order: closest first, then by ends.
+    fn order(&self, other: &Self) -> std::cmp::Ordering;
+}
+
+impl PourGap for ryu_copper::connect::Gap<Key> {
+    fn ends(&self) -> [&Key; 2] {
+        [&self.a.0, &self.b.0]
+    }
+    fn of_pour(&self) -> bool {
+        is_pour(&self.a.0) || is_pour(&self.b.0)
+    }
+    fn order(&self, y: &Self) -> std::cmp::Ordering {
+        (self.distance.nm, &self.a, &self.b).cmp(&(y.distance.nm, &y.a, &y.b))
+    }
+}
+
+impl PourGap for ryu_copper::connect::HoleGap<Key> {
+    fn ends(&self) -> [&Key; 2] {
+        [&self.hole, &self.piece.0]
+    }
+    fn of_pour(&self) -> bool {
+        is_pour(&self.piece.0)
+    }
+    fn order(&self, y: &Self) -> std::cmp::Ordering {
+        (self.distance.nm, &self.hole, &self.piece).cmp(&(y.distance.nm, &y.hole, &y.piece))
+    }
+}
+
+/// One layer's and distance's pour gaps, indexed by each end's key, so an
+/// edit drops the gaps of the keys it measured and finds those of the
+/// pieces it didn't, without walking the rest (plan 1478 addendum 7).
+#[derive(Clone, Debug)]
+pub(crate) struct Held<G> {
+    gaps: BTreeMap<u64, G>,
+    by_key: BTreeMap<Key, BTreeSet<u64>>,
+    next: u64,
+}
+
+impl<G: PourGap> Held<G> {
+    fn of(gaps: impl IntoIterator<Item = G>) -> Held<G> {
+        let mut h = Held {
+            gaps: BTreeMap::new(),
+            by_key: BTreeMap::new(),
+            next: 0,
+        };
+        for g in gaps {
+            h.insert(g);
+        }
+        h
+    }
+
+    fn insert(&mut self, g: G) {
+        let id = self.next;
+        self.next += 1;
+        for k in g.ends() {
+            self.by_key.entry(k.clone()).or_default().insert(id);
+        }
+        self.gaps.insert(id, g);
+    }
+
+    /// Drops every gap with an end at `k`.
+    fn drop_key(&mut self, k: &Key) {
+        let Some(ids) = self.by_key.remove(k) else {
+            return;
+        };
+        for id in ids {
+            let Some(g) = self.gaps.remove(&id) else {
+                continue;
+            };
+            for o in g.ends() {
+                if o != k
+                    && let Some(set) = self.by_key.get_mut(o)
+                {
+                    set.remove(&id);
+                    if set.is_empty() {
+                        self.by_key.remove(o);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The gaps with an end at `k`.
+    fn of_key<'a>(&'a self, k: &Key) -> impl Iterator<Item = (u64, &'a G)> + 'a {
+        self.by_key
+            .get(k)
+            .into_iter()
+            .flatten()
+            .filter_map(|id| self.gaps.get(id).map(|g| (*id, g)))
+    }
+
+    /// Every gap, in the copper's order.
+    #[cfg(test)]
+    fn sorted(&self) -> Vec<G> {
+        let mut v: Vec<G> = self.gaps.values().cloned().collect();
+        v.sort_by(|x, y| x.order(y));
+        v
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.gaps.len()
+    }
+}
+
 /// The gaps with an end in a pour's piece, as a check measured them, by
 /// layer and asked distance (plan 1478 addendum 7): clearance's with a
 /// pour piece at either end, hole clearance's whose piece is a pour's.
 /// An entry is held only when it is every such gap, so the next edit can
-/// take the gaps of the pieces it didn't change from it.
+/// take the gaps of the pieces it didn't change from it. Entries are
+/// shared until an edit changes them.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PourGaps {
-    clear: BTreeMap<(usize, Nm), Arc<Vec<ryu_copper::connect::Gap<Key>>>>,
-    holes: BTreeMap<(usize, Nm), Arc<Vec<ryu_copper::connect::HoleGap<Key>>>>,
+    clear: BTreeMap<(usize, Nm), Arc<Held<ryu_copper::connect::Gap<Key>>>>,
+    holes: BTreeMap<(usize, Nm), Arc<Held<ryu_copper::connect::HoleGap<Key>>>>,
     /// How many gaps this check took from the last (its tests read it).
     pub(crate) reused: usize,
 }
@@ -2266,12 +2380,12 @@ impl PourGaps {
     #[cfg(test)]
     pub(crate) fn differs_from(&self, whole: &PourGaps) -> Option<String> {
         for (k, v) in &self.clear {
-            if whole.clear.get(k) != Some(v) {
+            if whole.clear.get(k).map(|w| w.sorted()) != Some(v.sorted()) {
                 return Some(format!("clearance's gaps at {k:?}"));
             }
         }
         for (k, v) in &self.holes {
-            if whole.holes.get(k) != Some(v) {
+            if whole.holes.get(k).map(|w| w.sorted()) != Some(v.sorted()) {
                 return Some(format!("hole clearance's gaps at {k:?}"));
             }
         }
@@ -2283,17 +2397,61 @@ impl PourGaps {
     pub(crate) fn entries(&self) -> usize {
         self.clear.len() + self.holes.len()
     }
+
+    /// How many gaps are held, in every entry.
+    #[cfg(test)]
+    pub(crate) fn gaps(&self) -> usize {
+        self.clear.values().map(|h| h.len()).sum::<usize>()
+            + self.holes.values().map(|h| h.len()).sum::<usize>()
+    }
+
+    /// Every entry's layer, distance and gap count.
+    #[cfg(test)]
+    pub(crate) fn summary(&self) -> String {
+        let c = self
+            .clear
+            .iter()
+            .map(|(k, h)| format!("clear {k:?} {}", h.len()));
+        let h = self
+            .holes
+            .iter()
+            .map(|(k, h)| format!("holes {k:?} {}", h.len()));
+        c.chain(h).collect::<Vec<_>>().join(", ")
+    }
+
+    /// How many entries hold no gap.
+    #[cfg(test)]
+    pub(crate) fn empty(&self) -> usize {
+        self.clear.values().filter(|h| h.len() == 0).count()
+            + self.holes.values().filter(|h| h.len() == 0).count()
+    }
+
+    /// How many of this check's entries are `last`'s, shared untouched:
+    /// what an edit didn't walk.
+    #[cfg(test)]
+    pub(crate) fn shared_with(&self, last: &PourGaps) -> usize {
+        self.clear
+            .iter()
+            .filter(|(k, v)| last.clear.get(*k).is_some_and(|l| Arc::ptr_eq(l, v)))
+            .count()
+            + self
+                .holes
+                .iter()
+                .filter(|(k, v)| last.holes.get(*k).is_some_and(|l| Arc::ptr_eq(l, v)))
+                .count()
+    }
 }
 
-/// The pour gaps a check reads and makes: the last check's, the keys a
-/// dirty scope measures, and this check's, filled as the rules run.
-struct PourCache<'a> {
-    last: Option<&'a PourGaps>,
+/// The pour gaps a check reads and makes: the last check's, moved in, the
+/// keys a dirty scope measures, and this check's, filled as the rules
+/// run.
+struct PourCache {
+    last: std::sync::Mutex<PourGaps>,
     measured: Option<BTreeSet<Key>>,
     made: std::sync::Mutex<PourGaps>,
 }
 
-impl PourCache<'_> {
+impl PourCache {
     /// The keys a dirty scope measures (plan 1478 addendum 7): every
     /// dirty key but a pour's piece the edit didn't change (dirty only
     /// because its pour's reference is, Task 18's widening), and every
@@ -2312,9 +2470,49 @@ impl PourCache<'_> {
         )
     }
 
-    /// Clearance's gaps on a layer below a distance, as
-    /// [`connect::Connectivity`]'s copper gives them for the scope: the
-    /// last check's pour gaps taken where neither end was measured.
+    /// A dirty scope's gaps from `fresh` (measured on `m`) and the last
+    /// check's entry `old`, which becomes this check's: the gaps of the
+    /// dirty pour pieces left unmeasured are taken from it, the measured
+    /// keys' dropped from it and the fresh ones put in. Gives the gaps
+    /// with an end in the dirty keys, in the copper's order, and how many
+    /// were taken.
+    fn edit<G: PourGap>(
+        d: &Dirty,
+        m: &BTreeSet<Key>,
+        fresh: Vec<G>,
+        old: &mut Arc<Held<G>>,
+    ) -> (Vec<G>, usize) {
+        let dirty = |g: &G| g.ends().iter().any(|k| d.keys.contains(*k));
+        let unmeasured = |g: &G| g.ends().iter().all(|k| !m.contains(*k));
+        let mut taken: BTreeMap<u64, G> = BTreeMap::new();
+        for p in d.keys.iter().filter(|k| !m.contains(*k)) {
+            for (id, g) in old.of_key(p) {
+                if unmeasured(g) {
+                    taken.entry(id).or_insert_with(|| g.clone());
+                }
+            }
+        }
+        let touched = m.iter().any(|k| old.by_key.contains_key(k));
+        let mine: Vec<&G> = fresh.iter().filter(|g| g.of_pour()).collect();
+        if touched || !mine.is_empty() {
+            let h = Arc::make_mut(old);
+            for k in m {
+                h.drop_key(k);
+            }
+            for g in mine {
+                h.insert(g.clone());
+            }
+        }
+        let n = taken.len();
+        let mut gaps: Vec<G> = fresh.into_iter().filter(|g| dirty(g)).collect();
+        gaps.extend(taken.into_values());
+        gaps.sort_by(|x, y| x.order(y));
+        (gaps, n)
+    }
+
+    /// Clearance's gaps on a layer below a distance, as the copper gives
+    /// them for the scope: the last check's pour gaps taken where neither
+    /// end was measured.
     fn clear(
         &self,
         c: &Connectivity,
@@ -2322,50 +2520,36 @@ impl PourCache<'_> {
         below: Nm,
         scope: Scope,
     ) -> Vec<ryu_copper::connect::Gap<Key>> {
-        type G = ryu_copper::connect::Gap<Key>;
-        let order = |x: &G, y: &G| (x.distance.nm, &x.a, &x.b).cmp(&(y.distance.nm, &y.a, &y.b));
-        let pour_end = |g: &G| is_pour(&g.a.0) || is_pour(&g.b.0);
+        let key = (layer, below);
         match scope {
             Scope::All => {
                 let g = c.copper.clearance(layer, below);
-                let held: Vec<G> = g.iter().filter(|x| pour_end(x)).cloned().collect();
+                let held = Held::of(g.iter().filter(|x| x.of_pour()).cloned());
                 self.made
                     .lock()
                     .expect("pour gaps")
                     .clear
-                    .insert((layer, below), Arc::new(held));
+                    .insert(key, Arc::new(held));
                 g
             }
             Scope::Dirty(d) => {
-                let (Some(m), Some(old)) = (
-                    self.measured.as_ref(),
-                    self.last.and_then(|l| l.clear.get(&(layer, below))),
-                ) else {
+                let old = self.last.lock().expect("pour gaps").clear.remove(&key);
+                let (Some(m), Some(mut old)) = (self.measured.as_ref(), old) else {
                     return c.copper.clearance_of(layer, below, &d.keys);
                 };
                 let fresh = c.copper.clearance_of(layer, below, m);
-                let unmeasured = |g: &G| !m.contains(&g.a.0) && !m.contains(&g.b.0);
-                let dirty = |g: &G| d.keys.contains(&g.a.0) || d.keys.contains(&g.b.0);
-                let mut held: Vec<G> = fresh
-                    .iter()
-                    .filter(|x| pour_end(x))
-                    .chain(old.iter().filter(|x| unmeasured(x)))
-                    .cloned()
-                    .collect();
-                held.sort_by(order);
-                let reused: Vec<G> = old
-                    .iter()
-                    .filter(|x| unmeasured(x) && dirty(x))
-                    .cloned()
-                    .collect();
-                let mut gaps: Vec<G> = fresh.into_iter().filter(|x| dirty(x)).collect();
-                {
-                    let mut made = self.made.lock().expect("pour gaps");
-                    made.reused += reused.len();
-                    made.clear.insert((layer, below), Arc::new(held));
-                }
-                gaps.extend(reused);
-                gaps.sort_by(order);
+                let (gaps, n) = PourCache::edit(d, m, fresh, &mut old);
+                let mut made = self.made.lock().expect("pour gaps");
+                made.reused += n;
+                made.clear.insert(key, old);
+                // The lib's tests hold every edit to the copper's own
+                // answer for the scope.
+                #[cfg(test)]
+                assert_eq!(
+                    gaps,
+                    c.copper.clearance_of(layer, below, &d.keys),
+                    "clear at {key:?}"
+                );
                 gaps
             }
         }
@@ -2380,52 +2564,36 @@ impl PourCache<'_> {
         below: Nm,
         scope: Scope,
     ) -> Vec<ryu_copper::connect::HoleGap<Key>> {
-        type G = ryu_copper::connect::HoleGap<Key>;
-        let order = |x: &G, y: &G| {
-            (x.distance.nm, &x.hole, &x.piece).cmp(&(y.distance.nm, &y.hole, &y.piece))
-        };
-        let pour_end = |g: &G| is_pour(&g.piece.0);
+        let key = (layer, below);
         match scope {
             Scope::All => {
                 let g = c.copper.hole_clearance(layer, below);
-                let held: Vec<G> = g.iter().filter(|x| pour_end(x)).cloned().collect();
+                let held = Held::of(g.iter().filter(|x| x.of_pour()).cloned());
                 self.made
                     .lock()
                     .expect("pour gaps")
                     .holes
-                    .insert((layer, below), Arc::new(held));
+                    .insert(key, Arc::new(held));
                 g
             }
             Scope::Dirty(d) => {
-                let (Some(m), Some(old)) = (
-                    self.measured.as_ref(),
-                    self.last.and_then(|l| l.holes.get(&(layer, below))),
-                ) else {
+                let old = self.last.lock().expect("pour gaps").holes.remove(&key);
+                let (Some(m), Some(mut old)) = (self.measured.as_ref(), old) else {
                     return c.copper.hole_clearance_of(layer, below, &d.keys);
                 };
                 let fresh = c.copper.hole_clearance_of(layer, below, m);
-                let unmeasured = |g: &G| !m.contains(&g.hole) && !m.contains(&g.piece.0);
-                let dirty = |g: &G| d.keys.contains(&g.hole) || d.keys.contains(&g.piece.0);
-                let mut held: Vec<G> = fresh
-                    .iter()
-                    .filter(|x| pour_end(x))
-                    .chain(old.iter().filter(|x| unmeasured(x)))
-                    .cloned()
-                    .collect();
-                held.sort_by(order);
-                let reused: Vec<G> = old
-                    .iter()
-                    .filter(|x| unmeasured(x) && dirty(x))
-                    .cloned()
-                    .collect();
-                let mut gaps: Vec<G> = fresh.into_iter().filter(|x| dirty(x)).collect();
-                {
-                    let mut made = self.made.lock().expect("pour gaps");
-                    made.reused += reused.len();
-                    made.holes.insert((layer, below), Arc::new(held));
-                }
-                gaps.extend(reused);
-                gaps.sort_by(order);
+                let (gaps, n) = PourCache::edit(d, m, fresh, &mut old);
+                let mut made = self.made.lock().expect("pour gaps");
+                made.reused += n;
+                made.holes.insert(key, old);
+                // The lib's tests hold every edit to the copper's own
+                // answer for the scope.
+                #[cfg(test)]
+                assert_eq!(
+                    gaps,
+                    c.copper.hole_clearance_of(layer, below, &d.keys),
+                    "holes at {key:?}"
+                );
                 gaps
             }
         }
@@ -2959,7 +3127,7 @@ struct Ctx<'a> {
     impedance: Option<BTreeSet<String>>,
     /// The pour gaps clearance and hole clearance read and make (plan
     /// 1478 addendum 7).
-    pours: PourCache<'a>,
+    pours: PourCache,
 }
 
 type Rule = fn(&Ctx) -> Vec<Finding>;
@@ -3127,7 +3295,7 @@ pub(crate) fn check_edit(
         stackup,
         impedance: dirty_set.map(|d| super::controlled::dirty_nets(&shapes, &rules, &board, d)),
         pours: PourCache {
-            last: last_gaps.as_ref(),
+            last: std::sync::Mutex::new(last_gaps.unwrap_or_default()),
             measured: dirty_set.and_then(PourCache::measured),
             made: Default::default(),
         },

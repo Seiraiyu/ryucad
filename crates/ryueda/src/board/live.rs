@@ -837,6 +837,172 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(debug_assertions, ignore = "a rebuild a step; run in release")]
+    fn edits_after_a_large_cached_state_walk_only_what_they_change() {
+        use crate::board::file::CopperLayer;
+        use crate::board::shapes::tests::placed_on;
+        let (_d0, p0, id) = placed_on(4, &[]);
+        let a = crate::board::shapes::tests::a_net(&p0);
+        let base = drc::check(&p0, &p0.boards[&id]).unwrap();
+        let b = base
+            .shapes
+            .pads
+            .iter()
+            .filter_map(|p| p.net.clone())
+            .find(|n| *n != a)
+            .expect("two nets");
+        let pour = |net: &str, layer| {
+            let mut p = crate::board::pour::Pour::whole(net, layer);
+            p.clearance_nm = Some(60_000);
+            crate::doc::to_string(&p, crate::board::file::POUR_KIND, 1)
+        };
+        let mut files: std::collections::BTreeMap<String, String> = [
+            (
+                "boards/b/pours/p1.json".to_owned(),
+                pour(&a, CopperLayer::Top),
+            ),
+            (
+                "boards/b/pours/p2.json".to_owned(),
+                pour(&b, CopperLayer::Inner(1)),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        // 84 vias of either net through both pours, clear of the parts:
+        // a held state many times what one edit changes.
+        for i in 0..84i64 {
+            let (x, y, net) = (
+                3_000_000 + (i % 12) * 4_000_000,
+                20_000_000 + (i / 12) * 4_000_000,
+                [&a, &b][(i % 2) as usize],
+            );
+            files.insert(
+                format!("boards/b/vias/g{i}.json"),
+                format!(
+                    r#"{{"format":1,"kind":"ryueda.via","net":"{net}","at":[{x},{y}],"drill_nm":300000,"diameter_nm":600000}}"#
+                ),
+            );
+        }
+        let list: Vec<(String, String)> = files.clone().into_iter().collect();
+        let (_d1, p1, _) = placed_on(4, &list);
+        let mut live = Live::build(&p1, &p1.boards[&id]).unwrap();
+        let held = live.check().gaps.gaps();
+        assert!(held > 100, "{held} gaps held");
+        let mut reused = 0;
+        for step in 0..8i64 {
+            // A short track on the top layer between the parts and the
+            // grid: nothing on the inner layer changes.
+            let (x, net) = (3_000_000 + step * 5_000_000, [&a, &b][(step % 2) as usize]);
+            files.insert(
+                format!("boards/b/tracks/t{}.json", step % 3),
+                format!(
+                    r#"{{"format":1,"kind":"ryueda.track","layer":"top","net":"{net}","points":[[{x},16000000],[{},16000000]],"width_nm":150000}}"#,
+                    x + 2_000_000
+                ),
+            );
+            let last = live.check().gaps.clone();
+            let list: Vec<(String, String)> = files.clone().into_iter().collect();
+            let (_d, p, _) = placed_on(4, &list);
+            let bf = &p.boards[&id];
+            assert!(
+                live.update(&p, bf).unwrap() == Update::Edited,
+                "step {step}"
+            );
+            let fresh = drc::check(&p, bf).unwrap();
+            assert_eq!(said(live.check()), said(&fresh), "step {step}");
+            let now = &live.check().gaps;
+            if let Some(what) = now.differs_from(&fresh.gaps) {
+                panic!("step {step}: {what} aren't a rebuild's");
+            }
+            assert_eq!(now.entries(), fresh.gaps.entries(), "step {step}");
+            // The inner layer's entries are the last check's, unwalked.
+            assert!(
+                now.shared_with(&last) > 0,
+                "step {step}: every entry walked"
+            );
+            reused += now.reused;
+        }
+        assert!(reused > 8 * 20, "{reused} gaps reused over 8 edits");
+    }
+
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "a rebuild a step; run in release")]
+    fn a_pours_first_gaps_are_held() {
+        use crate::board::file::CopperLayer;
+        use crate::board::shapes::tests::placed_on;
+        let (_d0, p0, id) = placed_on(4, &[]);
+        let a = crate::board::shapes::tests::a_net(&p0);
+        let base = drc::check(&p0, &p0.boards[&id]).unwrap();
+        let b = base
+            .shapes
+            .pads
+            .iter()
+            .filter_map(|p| p.net.clone())
+            .find(|n| *n != a)
+            .expect("two nets");
+        let pour = |net: &str, layer| {
+            let mut p = crate::board::pour::Pour::whole(net, layer);
+            p.clearance_nm = Some(60_000);
+            crate::doc::to_string(&p, crate::board::file::POUR_KIND, 1)
+        };
+        let mut files: std::collections::BTreeMap<String, String> = [
+            (
+                "boards/b/pours/p1.json".to_owned(),
+                pour(&a, CopperLayer::Top),
+            ),
+            (
+                "boards/b/pours/p2.json".to_owned(),
+                pour(&b, CopperLayer::Inner(1)),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let list: Vec<(String, String)> = files.clone().into_iter().collect();
+        let (_d1, p1, _) = placed_on(4, &list);
+        let mut live = Live::build(&p1, &p1.boards[&id]).unwrap();
+        let empty = live.check().gaps.empty();
+        let before = live.check().gaps.summary();
+        assert!(empty > 0, "every entry holds a gap already: {before}");
+        // The inner pour has nothing of its net to join until a via of
+        // its net comes: its fill, and the top pour's cut about the via,
+        // give entries their first gaps. A track then edits beside them.
+        let edits = [
+            (
+                "boards/b/vias/v1.json",
+                format!(
+                    r#"{{"format":1,"kind":"ryueda.via","net":"{b}","at":[25000000,30000000],"drill_nm":300000,"diameter_nm":600000}}"#
+                ),
+            ),
+            (
+                "boards/b/tracks/t1.json",
+                format!(
+                    r#"{{"format":1,"kind":"ryueda.track","layer":"top","net":"{a}","points":[[5000000,40000000],[9000000,40000000]],"width_nm":150000}}"#
+                ),
+            ),
+        ];
+        for (step, (path, text)) in edits.into_iter().enumerate() {
+            files.insert(path.to_owned(), text);
+            let list: Vec<(String, String)> = files.clone().into_iter().collect();
+            let (_d, p, _) = placed_on(4, &list);
+            let bf = &p.boards[&id];
+            assert!(
+                live.update(&p, bf).unwrap() == Update::Edited,
+                "step {step}"
+            );
+            let fresh = drc::check(&p, bf).unwrap();
+            assert_eq!(said(live.check()), said(&fresh), "step {step}");
+            if let Some(what) = live.check().gaps.differs_from(&fresh.gaps) {
+                panic!("step {step}: {what} aren't a rebuild's");
+            }
+        }
+        assert!(
+            live.check().gaps.empty() < empty,
+            "no entry got its first gap: {before}; now {}",
+            live.check().gaps.summary()
+        );
+    }
+
+    #[test]
     fn a_via_in_pad_is_kept_by_an_edit_elsewhere() {
         let (_d, p, id) = placed();
         let base = crate::board::drc::check(&p, &p.boards[&id]).unwrap();
