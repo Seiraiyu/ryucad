@@ -1,13 +1,15 @@
 name: CI
 
-# The fast checks every pull request must pass, in under 10 minutes on
-# every platform: fmt, clippy, a build, the unit tests and the golden
-# hashes everywhere, and every test that isn't ignored on Linux x64, split
-# over parallel jobs. The rest (debug builds of every test on every
-# platform, the release suites, CPU levels, the devcontainer, the
-# installers) is full.yml's, run only before a release. Pushes
-# to main run these checks too, which keeps the caches pull requests start
-# from warm.
+# The checks every pull request must pass: fmt, clippy, the unit tests
+# and the golden hashes on every platform, every test that isn't ignored
+# on Linux x64, the doctests, and the Python client. Linux x64 and
+# Windows build once each (build-linux-x64, build-windows) and pack the
+# build with `cargo nextest archive`; their test jobs run slices of the
+# archive and build nothing (ryucad 51.A, design 1504). arm and macOS
+# build and run in one job each. The rest (debug builds of every test on
+# every platform, the release suites, CPU levels, the devcontainer, the
+# installers) is full.yml's. Pushes to main run these checks too, and
+# only main saves the caches pull requests start from.
 on:
   push:
     branches: [main]
@@ -318,91 +320,40 @@ jobs:
           if-no-files-found: error
 
   test:
-    # Linux x64 runs every test that isn't ignored: the window tests (one
-    # at a time, .config/nextest.toml) in a job of their own, the rest in
-    # partitions beside it, the doctests in another. The other platforms
-    # run the unit tests and the golden hashes, Windows in partitions too.
-    # Windows' workspace build alone takes 25-38 minutes (rust-cache holds
-    # only the dependencies), so its jobs get an hour; the rest 45 minutes
-    # (#1420). Linux x64's partitions reached 41-44 minutes in Dec 2026, so
-    # they now get an hour too (#1753).
-    name: ${{ matrix.name }}
+    # arm and macOS build and run in one job each: nothing there is
+    # built twice, so an archive would only add a transfer. Their unit
+    # tests and golden hashes, as before.
+    name: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: ubuntu-24.04-arm
-            os: ubuntu-24.04-arm
-            tests: --workspace --lib --bins --test determinism
-            save: true
-          - name: macos-latest
-            os: macos-latest
-            tests: --workspace --lib --bins --test determinism
-            save: true
+        os: [ubuntu-24.04-arm, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ (matrix.os == 'windows-latest' || matrix.os == 'macos-latest' || matrix.prebuilt == 1) && 60 || 45 }}
+    # macOS builds the workspace in 38 min on its three cores (report
+    # 1499), so it gets an hour; arm takes about 22.
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 60 || 45 }}
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
-          # Runners of two image versions hash their environment apart
-          # and miss each other's caches; the toolchain is pinned by
-          # rust-toolchain.toml, which the key covers anyway.
           add-rust-environment-hash-key: false
-          # Without the environment hash the lock isn't in the key either,
-          # so each lock gets its own: an exact hit never saves, and a new
-          # lock restores the newest older cache by prefix (report 1499).
-          # Windows' linker isn't in the key, and dependencies built with
-          # another would be rebuilt every run and never saved again.
           key: ${{ hashFiles('**/Cargo.lock') }}-${{ runner.os == 'Windows' && 'rust-lld' || '' }}
-          # One cache per platform, which Linux x64's jobs share and its
-          # first saves; only main saves.
           shared-key: test
-          save-if: ${{ github.ref == 'refs/heads/main' && matrix.save == true }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
-          # Pinned, so a build job and its test jobs never meet two
-          # archive formats in one run; moved forward by hand.
           tool: nextest@0.9.154
-      - if: matrix.os == 'ubuntu-latest'
-        name: a software graphics adapter (lavapipe) for the apps' tests
-        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
       # The ci profile (Cargo.toml): optimized a little, no debug info.
-      - run: ${{ matrix.guard }} cargo nextest run --cargo-profile ci --profile ci ${{ matrix.tests }}
-        env:
-          # Linux has lavapipe, so the app's drawing tests must run there.
-          RYUCAD_REQUIRE_GPU: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
-          # The partitions with python3: a missing one fails the agent
-          # skills' examples (ryucad 49.A) instead of skipping them.
-          RYUCAD_REQUIRE_PYTHON: ${{ matrix.require_python == 1 && '1' || '' }}
-          # The workspace's tests build ryucad's binary, so the app's tests
-          # needn't build it again (tests/common/mod.rs).
-          RYUCAD_TEST_PREBUILT: ${{ matrix.prebuilt }}
-          # The workspace's tests (and the ryueda window job) build ryueda,
-          # so the app's tests needn't (crates/ryueda-app/tests/common).
-          RYUEDA_TEST_PREBUILT: ${{ (matrix.prebuilt == 1 || matrix.ryueda == 1) && '1' || '' }}
-          # Likewise ryuplm, for ryuplm-app's (crates/ryuplm-app/tests/common).
-          RYUPLM_REQUIRE_GPU: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
-          RYUPLM_TEST_PREBUILT: ${{ (matrix.prebuilt == 1 || matrix.ryuplm == 1) && '1' || '' }}
+      - run: cargo nextest run --cargo-profile ci --profile ci --workspace --lib --bins --test determinism
       - if: success() || failure()
         name: the tests this job ran
         uses: actions/upload-artifact@v4
         with:
-          name: junit-${{ matrix.os }}-${{ strategy.job-index }}
+          name: junit-${{ matrix.os }}-0
           path: target/nextest/ci/junit.xml
           retention-days: 7
           if-no-files-found: error
-      - if: failure()
-        name: the viewport as drawn, if it no longer matches its snapshot
-        uses: actions/upload-artifact@v4
-        with:
-          name: viewport-${{ strategy.job-index }}
-          path: |
-            crates/ryucad-app/tests/snapshots/*.new.png
-            crates/ryueda-app/tests/snapshots/*.new.png
-            crates/ryuplm-app/tests/snapshots/*.new.png
-          if-no-files-found: ignore
 
   doc:
     name: doctests
