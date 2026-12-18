@@ -116,7 +116,11 @@ pub fn listed(loc: &str) -> Option<(String, Listed)> {
 
 /// A price as the page writes it, as decimal text: `.0105` is `0.0105`.
 /// Rust prints an f64 as the shortest text that reads back as it, so this
-/// is the site's own digits.
+/// is the site's own digits, less any trailing zero (`1.50` is `1.5`): the
+/// page's prices are numbers, not text, and serde_json reads a number as
+/// an f64 before this sees it. Keeping the literal text would need its
+/// `arbitrary_precision`, which would change every number the workspace
+/// reads; the digits are the same either way, and deterministic.
 fn price(v: &Value) -> Option<String> {
     let n = v.as_f64().filter(|p| *p > 0.0)?;
     Some(format!("{n}"))
@@ -399,23 +403,25 @@ pub fn decode(mpn: &str) -> Option<super::Decoded> {
                 .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
     };
     let mut dimensions = Map::new();
-    let (size, ends) = match (series, &p[1..]) {
+    // The thread is the size's own slot's, never another M-token's (a
+    // product code may be one).
+    let (size, ends, d) = match (series, &p[1..]) {
         ("EDLA" | "EDLG" | "EDLJ", [code, m, l]) if code_ok(code) => {
             let d = metric(m)?;
             dimensions.insert("length".into(), mm(decimal(l.strip_prefix('L')?)?));
-            (format!("M{d}"), None)
+            (format!("M{d}"), None, d)
         }
         ("TPAA", [code, groove, m]) if code_ok(code) => {
             let d = metric(m)?;
             decimal(groove)?;
-            (format!("{code}-{groove}-M{d}"), None)
+            (format!("{code}-{groove}-M{d}"), None, d)
         }
         ("EMJM", [code, m, plate]) if code_ok(code) => {
             let d = metric(m)?;
             decimal(plate)?;
-            (format!("M{d}-{plate}"), None)
+            (format!("M{d}-{plate}"), None, d)
         }
-        ("HGYG", [code, spec, _, l]) if code_ok(code) => {
+        ("HGYG", [code, spec, m, l]) if code_ok(code) => {
             if spec.len() != 4 || !spec.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
             }
@@ -427,14 +433,12 @@ pub fn decode(mpn: &str) -> Option<super::Decoded> {
             dimensions.insert("diameter".into(), mm(&n(dia)));
             dimensions.insert("height".into(), mm(&n(h)));
             dimensions.insert("stud_length".into(), mm(decimal(l.strip_prefix('L')?)?));
-            (format!("{spec}-M{}", metric(p[3])?), Some(["stud", "bore"]))
+            let d = metric(m)?;
+            (format!("{spec}-M{d}"), Some(["stud", "bore"]), d)
         }
         _ => return None,
     };
-    let thread = p
-        .iter()
-        .find_map(|t| metric(t))
-        .map(|d| format!("iso_metric:M{d}"));
+    let thread = Some(format!("iso_metric:M{d}"));
     Some(super::Decoded {
         series: series.to_owned(),
         size,
@@ -663,6 +667,13 @@ mod tests {
         assert_eq!(d.dimensions["stud_length"], "18 mm");
         assert_eq!(d.ends, Some(["stud", "bore"]));
         assert_eq!(d.thread.as_deref(), Some("iso_metric:M6"));
+        // A product code shaped like a thread is no thread: the size's
+        // slot gives it.
+        let d = decode("EDLA-M1-M3-L8").unwrap();
+        assert_eq!(
+            (d.size.as_str(), d.thread.as_deref()),
+            ("M3", Some("iso_metric:M3"))
+        );
         // What doesn't read is no decode: never a guess.
         for not in [
             "EDLA-S1-M3",

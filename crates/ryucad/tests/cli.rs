@@ -12181,7 +12181,6 @@ fn init_writes_agents_md_and_keeps_what_is_there() {
     assert!(!s.direct.join("CLAUDE.md").exists());
 }
 
-/// ryucad 46.D: bought parts placed, updated and listed from the CLI.
 /// The committed JLCMC fixture pages, served at a local address for the
 /// length of the test (ryucad 46.E).
 fn jlcmc_site() -> String {
@@ -12472,6 +12471,7 @@ fn the_catalogue_reads_jlcmc_live() {
     assert!(v["result"]["price"]["breaks"][0]["unit"].is_string(), "{v}");
 }
 
+/// ryucad 46.D: bought parts placed, updated and listed from the CLI.
 #[test]
 fn components_are_placed_from_the_cli() {
     let p = Pair::new();

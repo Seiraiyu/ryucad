@@ -29,17 +29,34 @@ pub(crate) fn place(session: &mut crate::session::Session, p: Place) -> Result<V
     let t = table(session)?;
     let r = resolve(t.as_ref(), &p.ask)?;
     let mut r = r;
+    // A cache that can't be read places the part all the same, without
+    // when it was fetched or its page, and says so.
+    let mut warnings = Vec::new();
     if let (Some(src), Some(code)) = (
         r.fields["catalogue"]["source"].as_str(),
         r.fields["catalogue"]["series"].as_str(),
-    ) && let Ok(root) = session.components_root()
-        && let Ok(Some(s)) = crate::components::cache::read_series(&root, src, code)
-    {
+    ) {
         let (src, code) = (src.to_owned(), code.to_owned());
-        r.fields["catalogue"] = json!({"source": src, "series": code,
-                                       "fetched_at": ryueda_parts::time::rfc3339(s.fetched_at)});
-        if r.fields["supplier"].is_object() {
-            r.fields["supplier"]["url"] = json!(s.url);
+        match session
+            .components_root()
+            .and_then(|root| crate::components::cache::read_series(&root, &src, &code))
+        {
+            Ok(Some(s)) => {
+                r.fields["catalogue"] = json!({"source": src, "series": code,
+                    "fetched_at": ryueda_parts::time::rfc3339(s.fetched_at)});
+                if r.fields["supplier"].is_object() {
+                    r.fields["supplier"]["url"] = json!(s.url);
+                }
+            }
+            Ok(None) => {}
+            Err(e) => warnings.push(json!({
+                "code": e.code,
+                "message": format!(
+                    "{src}'s {code} cache wasn't read, so the part is placed without when it was fetched or its page: {}",
+                    e.message
+                ),
+                "details": e.details,
+            })),
         }
     }
     let pid = match (&p.part, &r.mpn) {
@@ -80,9 +97,15 @@ pub(crate) fn place(session: &mut crate::session::Session, p: Place) -> Result<V
         _ => {}
     }
     let created = existing.is_none();
+    let warned = |mut v: Value| {
+        if !warnings.is_empty() {
+            v["warnings"] = json!(warnings);
+        }
+        v
+    };
     if p.dry_run {
-        return Ok(json!({"part": pid, "created": created, "into": asm,
-                         "feature": r.fields, "sources": r.sources}));
+        return Ok(warned(json!({"part": pid, "created": created, "into": asm,
+                                "feature": r.fields, "sources": r.sources})));
     }
     // All or nothing: a place whose instance is refused (a stale
     // revision, a taken ID, a bad placement) leaves the files as they were.
@@ -91,7 +114,7 @@ pub(crate) fn place(session: &mut crate::session::Session, p: Place) -> Result<V
     if placed.is_err() && !session.captures() {
         put_back(session, &before)?;
     }
-    placed
+    placed.map(warned)
 }
 
 /// The files as `before` holds them again: what a failed place wrote is
@@ -223,9 +246,21 @@ pub(crate) fn update(
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         asked.extend(given.clone());
+        // A series with no entry in the table was the part number's,
+        // read by the catalogue's decoders when placed: it is read the
+        // same way again, from the part number with no family.
+        let decoded_mpn = c.supplier.as_ref().map(|x| x.mpn.clone()).filter(|m| {
+            t.as_ref().and_then(|t| t.series.get(&s.name)).is_none()
+                && crate::components::decode(m)
+                    .is_some_and(|(_, d)| d.series == s.name && d.size == s.size)
+        });
         let ask = Ask {
-            source: format!("{}:{}", s.name, s.size),
-            family: Some(c.family.clone()),
+            family: if decoded_mpn.is_some() {
+                None
+            } else {
+                Some(c.family.clone())
+            },
+            source: decoded_mpn.unwrap_or_else(|| format!("{}:{}", s.name, s.size)),
             dimensions: asked,
             ends: current["ends"].as_array().map(|a| {
                 a.iter()

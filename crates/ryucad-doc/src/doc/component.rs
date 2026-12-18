@@ -656,7 +656,6 @@ mod tests {
         w["dimensions"]["length"] = json!("0 mm");
         assert!(read(&w).is_err());
     }
-    /// The fuzz corpus's 46.D seeds read (nightly isn't needed to know).
     #[test]
     fn a_component_from_the_catalogue_says_so_at_format_35() {
         let mut v = screw();
@@ -679,6 +678,7 @@ mod tests {
         assert_eq!(read(&screw()).unwrap().format(), 34);
     }
 
+    /// The fuzz corpus's 46.D seeds read (nightly isn't needed to know).
     #[test]
     fn the_fuzz_seeds_read() {
         let root =

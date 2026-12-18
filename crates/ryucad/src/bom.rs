@@ -202,9 +202,15 @@ fn price_total(rows: &[bom::Flat], p: &Prices) -> Value {
         };
         match p.price(&s, &m, f.total) {
             Ok(x) => {
-                priced += 1;
                 let t = total.entry(x.currency).or_insert(Dec::ZERO);
-                *t = plus(*t, x.extended).unwrap_or(*t);
+                // A line its total can't take is missing, never dropped.
+                match plus(*t, x.extended) {
+                    Some(sum) => {
+                        *t = sum;
+                        priced += 1;
+                    }
+                    None => missing += 1,
+                }
             }
             Err(_) => missing += 1,
         }

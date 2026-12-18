@@ -17,6 +17,12 @@ use std::collections::HashMap;
 pub const MAX_NODES: usize = 4_000_000;
 /// The deepest nesting read.
 pub const MAX_DEPTH: usize = 200;
+/// The most bytes a page's state may expand to, as compact JSON (about).
+/// A value the state shares (a parameter named many times) is counted
+/// each time it is named, since reading clones it each time; the size is
+/// reckoned before anything is built, so a page that would blow past it
+/// costs nothing.
+pub const MAX_BYTES: u64 = 256 << 20;
 
 const START: &str = "window.__NUXT__=";
 
@@ -387,6 +393,52 @@ impl Arena {
         .ok_or_else(|| "an assignment through a value that isn't there".to_owned())
     }
 
+    /// The bytes node `at` expands to, as compact JSON (about), each
+    /// node's reckoned once.
+    fn size(&self, at: usize, depth: usize, memo: &mut [Option<u64>]) -> Result<u64, String> {
+        if depth > MAX_DEPTH {
+            return Err("the state nests too deep (or refers to itself)".into());
+        }
+        if let Some(n) = memo[at] {
+            return Ok(n);
+        }
+        let n = match &self.nodes[at] {
+            Node::Lit(Value::String(t)) => t.len() as u64 + 2,
+            Node::Lit(_) => 8,
+            Node::Arr(items) => {
+                let mut n = 2 + items.len() as u64;
+                for i in items {
+                    n = n.saturating_add(self.size(*i, depth + 1, memo)?);
+                }
+                n
+            }
+            Node::Obj(fields) => {
+                let mut n = 2u64;
+                for (k, i) in fields {
+                    n = n
+                        .saturating_add(k.len() as u64 + 4)
+                        .saturating_add(self.size(*i, depth + 1, memo)?);
+                }
+                n
+            }
+        };
+        memo[at] = Some(n);
+        Ok(n)
+    }
+
+    /// Node `at` as JSON, once its size is within `max_bytes`.
+    fn built(&self, at: usize, max_bytes: u64) -> Result<Value, String> {
+        let mut memo = vec![None; self.nodes.len()];
+        let n = self.size(at, 0, &mut memo)?;
+        if n > max_bytes {
+            return Err(format!(
+                "the state is too large: it expands to about {n} bytes, past {max_bytes}"
+            ));
+        }
+        let mut budget = MAX_NODES;
+        self.value(at, 0, &mut budget)
+    }
+
     fn value(&self, at: usize, depth: usize, budget: &mut usize) -> Result<Value, String> {
         if depth > MAX_DEPTH {
             return Err("the state nests too deep (or refers to itself)".into());
@@ -417,6 +469,10 @@ impl Arena {
 /// The page's `window.__NUXT__` as JSON; why not, when it isn't one this
 /// reads.
 pub fn read(html: &str) -> Result<Value, String> {
+    read_within(html, MAX_BYTES)
+}
+
+fn read_within(html: &str, max_bytes: u64) -> Result<Value, String> {
     let at = html
         .find(START)
         .ok_or("the page holds no window.__NUXT__")?
@@ -429,11 +485,10 @@ pub fn read(html: &str) -> Result<Value, String> {
         nodes: Vec::new(),
         env: HashMap::new(),
     };
-    let mut budget = MAX_NODES;
     if p.peek() == Some(b'{') {
         let e = p.expr(0)?;
         let root = arena.eval(&e)?;
-        return arena.value(root, 0, &mut budget);
+        return arena.built(root, max_bytes);
     }
     p.eat("(")?;
     p.eat("function")?;
@@ -503,7 +558,7 @@ pub fn read(html: &str) -> Result<Value, String> {
         arena.assign(name, path, v)?;
     }
     let root = arena.eval(&ret)?;
-    arena.value(root, 0, &mut budget)
+    arena.built(root, max_bytes)
 }
 
 #[cfg(test)]
@@ -557,6 +612,51 @@ mod tests {
     fn a_state_that_refers_to_itself_is_refused() {
         let html = "window.__NUXT__=(function(a){a[0]=a;return a}(Array(1)));";
         assert!(read(html).unwrap_err().contains("deep"));
+    }
+
+    #[test]
+    fn a_state_that_shares_its_values_past_the_byte_budget_is_refused() {
+        // A 2 KB string doubled through 30 levels: under 4 KB of page, a
+        // couple of terabytes expanded, and far under the node budget.
+        let mut html = String::from("window.__NUXT__=(function(a");
+        for i in 0..30 {
+            html.push_str(&format!(",b{i}"));
+        }
+        html.push_str("){");
+        for i in 0..30 {
+            let below = if i == 0 {
+                "a".to_owned()
+            } else {
+                format!("b{}", i - 1)
+            };
+            html.push_str(&format!("b{i}[0]={below};b{i}[1]={below};"));
+        }
+        html.push_str("return {x:b29}}(\"");
+        html.push_str(&"x".repeat(2048));
+        html.push('"');
+        for _ in 0..30 {
+            html.push_str(",Array(2)");
+        }
+        html.push_str("));");
+        assert!(html.len() < 4096);
+        let e = read(&html).unwrap_err();
+        assert!(e.contains("too large") && e.contains("bytes"), "{e}");
+        // A string shared a hundred times counts a hundred times.
+        let html = format!(
+            "window.__NUXT__=(function(a){{return [{}]}}(\"{}\"));",
+            vec!["a"; 100].join(","),
+            "y".repeat(1000)
+        );
+        let e = read_within(&html, 50_000).unwrap_err();
+        assert!(e.contains("too large"), "{e}");
+        assert_eq!(
+            read_within(&html, 200_000)
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            100
+        );
     }
 
     #[test]

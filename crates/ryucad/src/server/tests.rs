@@ -6108,6 +6108,24 @@ fn a_decoded_part_number_is_placed_and_records_its_catalogue() {
         "{f}"
     );
     assert_eq!(f["ends"], json!(["stud", "bore"]));
+    assert!(v.get("warnings").is_none(), "{v}");
+    // A cache that can't be read still places, and says so.
+    std::fs::write(cache.path().join("components/jlcmc/HGYG.json"), "{not json").unwrap();
+    let v = call(
+        &mut s,
+        "components.place",
+        json!({"source": "HGYG-Z-2015-M6-L18", "into": "frame", "dry_run": true}),
+    )
+    .unwrap();
+    assert_eq!(v["warnings"][0]["code"], "invalid_json", "{v}");
+    assert!(
+        v["warnings"][0]["details"]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("HGYG.json"),
+        "{v}"
+    );
+    assert!(v["feature"]["catalogue"].get("fetched_at").is_none());
 }
 
 /// ryucad 46.E: bom --prices prices component lines from the machine's
@@ -6243,6 +6261,52 @@ fn bom_prices_come_from_the_cache_exactly() {
         .unwrap()["csv"],
         plain["csv"]
     );
+}
+
+/// ryucad 46.E: a part placed from its decoded part number alone, with
+/// no components.json entry, updates by reading the part number again.
+#[test]
+fn a_decoded_part_with_no_table_entry_updates() {
+    let (_dir, mut s) = crate::testing::fresh();
+    let cache = tempfile::tempdir().unwrap();
+    s.set_components_root(cache.path().join("components"));
+    call(
+        &mut s,
+        "part.create",
+        json!({"part": "frame", "kind": "assembly"}),
+    )
+    .unwrap();
+    call(
+        &mut s,
+        "components.place",
+        json!({"source": "HGYG-Z-2015-M6-L18", "into": "frame",
+        "dimensions": {"bore_depth": "6 mm"}}),
+    )
+    .unwrap();
+    let v = call(
+        &mut s,
+        "components.update",
+        json!({"part": "hgyg-z-2015-m6-l18", "dimensions": {"bore_depth": "7 mm"}}),
+    )
+    .unwrap();
+    assert_eq!(v["changed"], json!(["bore_depth"]), "{v}");
+    let f = call(
+        &mut s,
+        "feature.show",
+        json!({"part": "hgyg-z-2015-m6-l18", "id": "component"}),
+    )
+    .unwrap();
+    assert_eq!(f["dimensions"]["bore_depth"], "7 mm");
+    assert_eq!(f["dimensions"]["diameter"], "20 mm");
+    assert_eq!(f["series"], json!({"name": "HGYG", "size": "2015-M6"}));
+    // Giving nothing changes nothing.
+    let v = call(
+        &mut s,
+        "components.update",
+        json!({"part": "hgyg-z-2015-m6-l18", "dry_run": true}),
+    )
+    .unwrap();
+    assert_eq!(v["changed"], json!([]), "{v}");
 }
 
 /// ryucad 46.D: components.update and components.families.
