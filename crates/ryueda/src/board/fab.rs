@@ -59,6 +59,16 @@ pub(crate) fn copper(board: &str, s: &BoardShapes, l: usize) -> Vec<Item> {
         let Some(shape) = pd.copper_on(l, n) else {
             continue;
         };
+        // A plated hole's ring (#1383): a washer of no part.
+        if pd.hole.is_some() {
+            out.push(Item {
+                shape: shape.clone(),
+                function: Some("WasherPad".into()),
+                net: pd.net.clone(),
+                ..Item::default()
+            });
+            continue;
+        }
         let local = pd.reference.strip_prefix(&prefix).unwrap_or(&pd.reference);
         let refdes = local
             .rsplit_once('/')
@@ -314,7 +324,8 @@ pub fn drills(s: &BoardShapes) -> Vec<(String, Drills)> {
             (HoleOf::Via(_), _) => "Plated,PTH,ViaDrill".to_owned(),
             (HoleOf::Pad { .. }, true) => "Plated,PTH,ComponentDrill".to_owned(),
             (HoleOf::Pad { .. }, false) => "NonPlated,NPTH,ComponentDrill".to_owned(),
-            (HoleOf::Hole(_), _) => "NonPlated,NPTH,MechanicalDrill".to_owned(),
+            (HoleOf::Hole(_), true) => "Plated,PTH,MechanicalDrill".to_owned(),
+            (HoleOf::Hole(_), false) => "NonPlated,NPTH,MechanicalDrill".to_owned(),
         };
         let hole = Hole {
             drill,

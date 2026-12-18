@@ -107,6 +107,9 @@ pub fn format_of(kind: &str, v: &serde_json::Value) -> u64 {
                     .is_some_and(|c| c.values().any(|x| x.get("pi").is_some()))
         }
         crate::board::BOARD_KIND => v.get("stackup").is_some(),
+        crate::board::HOLE_KIND if v.get("plated").is_some() || v.get("unused").is_some() => {
+            return 3;
+        }
         crate::board::HOLE_KIND => v.get("mcad").is_some(),
         crate::board::file::KEEPOUT_KIND => ["mcad", "max_height_nm", "side"]
             .iter()

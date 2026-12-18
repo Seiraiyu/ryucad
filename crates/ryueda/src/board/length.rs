@@ -481,6 +481,7 @@ pub(crate) mod tests {
             thermal: None,
             layers: Vec::new(),
             unused: Default::default(),
+            hole: None,
         }
     }
 

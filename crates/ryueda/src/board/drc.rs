@@ -1469,7 +1469,8 @@ fn ring_finding(
 }
 
 /// Vias' rings, exactly from their numbers, against the via rule;
-/// through pads' from the hole to the pad's outline, against the PTH rule.
+/// through pads' and plated holes' (#1383) from the hole to the pad's
+/// outline, against the PTH rule.
 pub fn rings(c: &Connectivity, s: &BoardShapes, preset: &Preset, scope: Scope) -> Vec<Finding> {
     let board = c.built.board.as_str();
     let min = preset.annular_ring_min_nm;
@@ -1506,10 +1507,13 @@ pub fn rings(c: &Connectivity, s: &BoardShapes, preset: &Preset, scope: Scope) -
         .par_iter()
         .filter(|h| h.plated)
         .filter_map(|h| {
-            let super::shapes::HoleOf::Pad { occ, pad } = &h.of else {
-                return None;
+            // A plated hole of no part is its ring's pad (#1383).
+            let (occ, pad) = match &h.of {
+                super::shapes::HoleOf::Pad { occ, pad } => (occ.as_str(), pad.as_str()),
+                super::shapes::HoleOf::Hole(_) => (h.owner.as_str(), ""),
+                super::shapes::HoleOf::Via(_) => return None,
             };
-            let pd = pads.get(&(occ.as_str(), pad.as_str()))?;
+            let pd = pads.get(&(occ, pad))?;
             if !scope.reference(&pd.reference) {
                 return None;
             }
@@ -1565,12 +1569,59 @@ pub fn rings(c: &Connectivity, s: &BoardShapes, preset: &Preset, scope: Scope) -
     out
 }
 
+/// Holes joined by overlap, as sets (#1358): a union-find over hole
+/// indices, path-halving, the lesser index the root, so the same holes
+/// make the same sets whatever order their overlaps are found in.
+#[derive(Clone)]
+struct Clusters(Vec<u32>);
+
+impl Clusters {
+    fn new(n: usize) -> Clusters {
+        Clusters((0..n as u32).collect())
+    }
+
+    fn find(&mut self, mut i: usize) -> usize {
+        while self.0[i] as usize != i {
+            let up = self.0[self.0[i] as usize];
+            self.0[i] = up;
+            i = up as usize;
+        }
+        i
+    }
+
+    fn union(&mut self, a: usize, b: usize) {
+        let (a, b) = (self.find(a), self.find(b));
+        if a != b {
+            let (lo, hi) = (a.min(b), a.max(b));
+            self.0[hi] = lo as u32;
+        }
+    }
+
+    /// `other`'s sets joined into these.
+    fn merge(mut self, mut other: Clusters) -> Clusters {
+        for i in 0..self.0.len() {
+            let r = other.find(i);
+            if r != i {
+                self.union(i, r);
+            }
+        }
+        self
+    }
+}
+
 /// Two holes' walls closer than the rule: the via rule when both are
-/// vias', the general one otherwise.
+/// vias', the general one otherwise, one finding a pair. Holes that
+/// overlap (walls under a nanometre apart) are joined into clusters
+/// first (#1358), a union-find over each hole's neighbours in the index:
+/// a cluster of three or more is one finding naming every hole in it,
+/// and holes of one cluster aren't judged again as pairs, so thousands of
+/// overlapping holes make one finding, never a list of their million
+/// pairs. Two that overlap alone are the pair's finding, as before.
 pub fn hole_spacing(s: &BoardShapes, board: &str, preset: &Preset, scope: Scope) -> Vec<Finding> {
     let wide = preset.hole_spacing_nm.max(preset.via_hole_spacing_nm);
     let is_via = |h: &super::shapes::HoleInfo| matches!(h.of, super::shapes::HoleOf::Via(_));
     let opts = BodyOptions::default();
+    let n = s.holes.len();
     let index = ryu_copper::index::Index::from_bodies(
         1,
         s.holes
@@ -1580,39 +1631,117 @@ pub fn hole_spacing(s: &BoardShapes, board: &str, preset: &Preset, scope: Scope)
             .collect(),
         opts,
     );
-    index
-        .pairs(0, wide)
+    let pair = |a: &super::shapes::HoleInfo,
+                b: &super::shapes::HoleInfo,
+                rule: Nm,
+                d: Option<Nm>,
+                uncertain: bool| {
+        finding(
+            Code::DrcHoleSpacing,
+            Severity::Error,
+            board,
+            vec![a.owner.clone(), b.owner.clone()],
+            format!(
+                "{} and {}'s holes are under {rule} nm apart",
+                a.owner, b.owner
+            ),
+            json!({"distance_nm": d, "uncertain": uncertain, "rule_nm": rule}),
+        )
+    };
+    // First the overlaps, joined: each hole against its neighbours of
+    // greater index.
+    let mut sets = (0..n)
         .into_par_iter()
-        .filter_map(|p| {
-            let (a, b) = (&s.holes[p.a], &s.holes[p.b]);
-            if !scope.reference(&a.owner) && !scope.reference(&b.owner) {
-                return None;
-            }
-            scope.judging();
+        .fold(
+            || Clusters::new(n),
+            |mut sets, i| {
+                let ba = s.holes[i].shape.body();
+                for near in index.near(&i, 1) {
+                    let j = near.key;
+                    if j > i && measure::closer(&ba, &s.holes[j].shape.body(), 1) == Verdict::Yes {
+                        sets.union(i, j);
+                    }
+                }
+                sets
+            },
+        )
+        .reduce(|| Clusters::new(n), Clusters::merge);
+    let root: Vec<usize> = (0..n).map(|i| sets.find(i)).collect();
+    // Then the rule, between holes of different clusters only: a cluster's
+    // own holes are its finding.
+    let mut out: Vec<Finding> = (0..n)
+        .into_par_iter()
+        .flat_map_iter(|i| {
+            let a = &s.holes[i];
+            let ba = a.shape.body();
+            index
+                .near(&i, wide)
+                .into_iter()
+                .filter(|near| near.key > i && root[near.key] != root[i])
+                .filter_map(|near| {
+                    let b = &s.holes[near.key];
+                    if !scope.reference(&a.owner) && !scope.reference(&b.owner) {
+                        return None;
+                    }
+                    scope.judging();
+                    let rule = if is_via(a) && is_via(b) {
+                        preset.via_hole_spacing_nm
+                    } else {
+                        preset.hole_spacing_nm
+                    };
+                    let bb = b.shape.body();
+                    let v = measure::closer(&ba, &bb, rule);
+                    if v == Verdict::No {
+                        return None;
+                    }
+                    let d = measure::distance(&ba, &bb).map(|d| d.nm);
+                    Some(pair(a, b, rule, d, v == Verdict::Uncertain))
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let mut members: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (i, r) in root.iter().enumerate() {
+        members.entry(*r).or_default().push(i);
+    }
+    for list in members.into_values().filter(|l| l.len() > 1) {
+        let holes: Vec<&super::shapes::HoleInfo> = list.iter().map(|&i| &s.holes[i]).collect();
+        if !holes.iter().any(|h| scope.reference(&h.owner)) {
+            continue;
+        }
+        scope.judging();
+        if let [a, b] = holes[..] {
             let rule = if is_via(a) && is_via(b) {
                 preset.via_hole_spacing_nm
             } else {
                 preset.hole_spacing_nm
             };
-            let (ba, bb) = (a.shape.body(), b.shape.body());
-            let v = measure::closer(&ba, &bb, rule);
-            if v == Verdict::No {
-                return None;
-            }
-            let d = measure::distance(&ba, &bb).map(|d| d.nm);
-            Some(finding(
-                Code::DrcHoleSpacing,
-                Severity::Error,
-                board,
-                vec![a.owner.clone(), b.owner.clone()],
+            let d = measure::distance(&a.shape.body(), &b.shape.body()).map(|d| d.nm);
+            out.push(pair(a, b, rule, d, false));
+            continue;
+        }
+        let mut refs: Vec<String> = holes.iter().map(|h| h.owner.clone()).collect();
+        refs.sort();
+        let shown: Vec<&str> = refs.iter().take(3).map(String::as_str).collect();
+        out.push(finding(
+            Code::DrcHoleSpacing,
+            Severity::Error,
+            board,
+            refs.clone(),
+            if refs.len() > shown.len() {
                 format!(
-                    "{} and {}'s holes are under {rule} nm apart",
-                    a.owner, b.owner
-                ),
-                json!({"distance_nm": d, "uncertain": v == Verdict::Uncertain, "rule_nm": rule}),
-            ))
-        })
-        .collect()
+                    "{} holes overlap: {} and {} more",
+                    refs.len(),
+                    shown.join(", "),
+                    refs.len() - shown.len()
+                )
+            } else {
+                format!("{} holes overlap: {}", refs.len(), shown.join(", "))
+            },
+            json!({"overlapping": refs.len(), "distance_nm": 0, "rule_nm": preset.hole_spacing_nm}),
+        ));
+    }
+    out
 }
 
 /// Copper and holes closer to the outline or a cutout than the rule, or
@@ -1976,6 +2105,72 @@ pub struct BoardCheck {
     pub(crate) raw: Vec<Finding>,
     /// Codes the board's severities turned off (ryueda 16.A).
     pub off: Vec<String>,
+    /// The findings past [`CAP`] of a code, left out of `findings` and
+    /// counted here by code (#1358).
+    pub truncated: BTreeMap<String, Truncated>,
+}
+
+/// The most findings of one code a check lists (#1358): no input makes a
+/// report, or a write's delta, unbounded.
+pub const CAP: usize = 1_000;
+
+/// A code's findings past [`CAP`]: how many, and how many of them are
+/// errors (not waived), warnings (waived or not, as the listed ones are
+/// counted) and waived, which the check's totals still count.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Truncated {
+    pub count: usize,
+    pub errors: usize,
+    pub warnings: usize,
+    pub waived: usize,
+}
+
+/// `findings`, sorted, cut to [`CAP`] of each code; what was cut, by code.
+/// A code's unwaived findings are kept before its waived ones, each in
+/// sorted order, so no waived finding hides one still to fix: a board
+/// with thousands of waived gaps still lists its new error. What is kept
+/// stays in sorted order.
+pub fn cap(findings: &mut Vec<Finding>) -> BTreeMap<String, Truncated> {
+    let codes: Vec<String> = findings
+        .iter()
+        .map(|f| json!(f.code).as_str().unwrap_or_default().to_owned())
+        .collect();
+    let mut by_code: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (i, c) in codes.iter().enumerate() {
+        by_code.entry(c.as_str()).or_default().push(i);
+    }
+    let mut keep = vec![true; findings.len()];
+    let mut out: BTreeMap<String, Truncated> = BTreeMap::new();
+    for (code, mut at) in by_code {
+        if at.len() <= CAP {
+            continue;
+        }
+        // Stable: unwaived first, each part in its sorted order.
+        at.sort_by_key(|&i| findings[i].waived.is_some());
+        for &i in &at[CAP..] {
+            keep[i] = false;
+            let f = &findings[i];
+            let t = out.entry(code.to_owned()).or_default();
+            t.count += 1;
+            // As the listed ones are counted: an error unless waived,
+            // a warning waived or not, and the waived of either.
+            if f.is_error() {
+                t.errors += 1;
+            }
+            if f.severity == Severity::Warning {
+                t.warnings += 1;
+            }
+            if f.waived.is_some() {
+                t.waived += 1;
+            }
+        }
+    }
+    let mut i = 0;
+    findings.retain(|_| {
+        i += 1;
+        keep[i - 1]
+    });
+    out
 }
 
 /// The codes the scoped rules make (ryueda 7.E): an edit keeps a check's
@@ -1991,7 +2186,6 @@ const SCOPED: &[Code] = &[
     Code::DrcMaskClearance,
     Code::DrcSameNetSpacing,
     Code::DrcViaInPad,
-    Code::DrcHoleSpacing,
     Code::DrcHoleClearance,
     Code::DrcCourtyardOpen,
     Code::DrcCourtyardOverlap,
@@ -2001,20 +2195,25 @@ const SCOPED: &[Code] = &[
 ];
 
 impl BoardCheck {
+    /// Its errors, those past the cap too (#1358).
     pub fn errors(&self) -> usize {
         self.findings.iter().filter(|f| f.is_error()).count()
+            + self.truncated.values().map(|t| t.errors).sum::<usize>()
     }
 
+    /// Its warnings, those past the cap too (#1358).
     pub fn warnings(&self) -> usize {
         self.findings
             .iter()
             .filter(|f| f.severity == Severity::Warning)
             .count()
+            + self.truncated.values().map(|t| t.warnings).sum::<usize>()
     }
 
-    /// Errors a waiver holds.
+    /// Its waived findings, those past the cap too (#1358).
     pub fn waived(&self) -> usize {
         self.findings.iter().filter(|f| f.waived.is_some()).count()
+            + self.truncated.values().map(|t| t.waived).sum::<usize>()
     }
 }
 
@@ -2366,7 +2565,10 @@ const RULES: [Rule; 25] = [
     |c| drills(c.shapes, c.board, c.preset, c.scope),
     |c| via_spans(c.shapes, c.board, c.preset, c.scope),
     |c| rings(c.conn, c.shapes, c.preset, c.scope),
-    |c| hole_spacing(c.shapes, c.board, c.preset, c.scope),
+    // Judged whole (#1358): a cluster of overlapping holes is one finding,
+    // so a hole bridging, leaving or joining one changes findings that
+    // name only holes an edit never touched.
+    |c| hole_spacing(c.shapes, c.board, c.preset, Scope::All),
     |c| hole_clearance(c.conn, c.shapes, c.rules, c.scope),
     |c| edges(c.conn, c.shapes, c.rules, c.scope),
     |c| courtyards(c.shapes, c.board, c.rules, c.scope),
@@ -2482,6 +2684,7 @@ pub fn check_with(
     let unused = super::rules::apply_waivers(&mut findings, &rules.file.waivers, &board);
     findings.extend(unused);
     sort(&mut findings);
+    let truncated = cap(&mut findings);
     Ok(BoardCheck {
         shapes: shapes.clone(),
         conn,
@@ -2491,6 +2694,7 @@ pub fn check_with(
         incomplete,
         raw,
         off,
+        truncated,
     })
 }
 
@@ -4742,5 +4946,197 @@ mod tests {
         );
         let ids: BTreeSet<&str> = f.iter().map(|x| x.id.as_str()).collect();
         assert_eq!(ids.len(), f.len());
+    }
+
+    /// #1358: #1357's fuzz input made 2,028 holes of 3.5 mm on a 0.2 mm
+    /// pitch, about a million overlapping pairs; they are one finding.
+    #[test]
+    fn thousands_of_overlapping_holes_are_one_finding() {
+        let mut s = board(40 * MM, 30 * MM);
+        for i in 0..2_028_i64 {
+            s.hole(
+                &format!("h{i}"),
+                (5 * MM + (i % 52) * 200 * UM, 5 * MM + (i / 52) * 200 * UM),
+                3_500 * UM,
+            );
+        }
+        let f = hole_spacing(&s, "b", P, super::Scope::All);
+        assert_eq!(codes(&f), [Code::DrcHoleSpacing]);
+        assert_eq!(f[0].refs.len(), 2_028);
+        assert_eq!(f[0].details["overlapping"], 2_028);
+        assert!(
+            f[0].message.starts_with("2028 holes overlap: b:hole/h0, "),
+            "{}",
+            f[0].message
+        );
+        assert!(f[0].message.ends_with(" and 2025 more"), "{}", f[0].message);
+    }
+
+    /// Two clusters and a pair under the rule: a finding each, the
+    /// overlapping pair's as before (#1358).
+    #[test]
+    fn overlapping_holes_cluster_and_a_near_pair_stays_a_pair() {
+        let mut s = board(40 * MM, 30 * MM);
+        s.hole("a1", (5 * MM, 5 * MM), MM)
+            .hole("a2", (5 * MM + 500 * UM, 5 * MM), MM)
+            .hole("a3", (5 * MM + MM, 5 * MM), MM)
+            .hole("b1", (20 * MM, 5 * MM), MM)
+            .hole("b2", (20 * MM + 500 * UM, 5 * MM), MM)
+            .hole("c1", (30 * MM, 5 * MM), MM)
+            .hole("c2", (30 * MM + MM + P.hole_spacing_nm - 1, 5 * MM), MM);
+        let mut f = hole_spacing(&s, "b", P, super::Scope::All);
+        sort(&mut f);
+        let refs: Vec<&[String]> = f.iter().map(|x| x.refs.as_slice()).collect();
+        assert_eq!(
+            refs,
+            [
+                &["b:hole/a1", "b:hole/a2", "b:hole/a3"][..],
+                &["b:hole/b1", "b:hole/b2"][..],
+                &["b:hole/c1", "b:hole/c2"][..],
+            ]
+        );
+        assert_eq!(
+            f[0].message,
+            "3 holes overlap: b:hole/a1, b:hole/a2, b:hole/a3"
+        );
+        assert_eq!(f[1].details["distance_nm"], 0);
+        assert_eq!(f[2].details["distance_nm"], json!(P.hole_spacing_nm - 1));
+    }
+
+    /// #1358's backstop: a code's findings past the cap are counted, not
+    /// listed, and still count as errors.
+    #[test]
+    fn findings_past_the_cap_are_counted_by_code() {
+        let one = |code, i: usize| {
+            finding(
+                code,
+                Severity::Error,
+                "b",
+                vec![format!("b:x/{i:05}")],
+                "x".into(),
+                Value::Null,
+            )
+        };
+        let mut f: Vec<Finding> = (0..CAP + 7).map(|i| one(Code::DrcHoleSpacing, i)).collect();
+        f.extend((0..3).map(|i| one(Code::DrcDrill, i)));
+        sort(&mut f);
+        let cut = cap(&mut f);
+        assert_eq!(f.len(), CAP + 3);
+        assert_eq!(
+            cut.get("drc_hole_spacing"),
+            Some(&Truncated {
+                count: 7,
+                errors: 7,
+                warnings: 0,
+                waived: 0
+            })
+        );
+        assert!(!cut.contains_key("drc_drill"));
+        assert_eq!(f.last().unwrap().refs, ["b:x/00999"]);
+    }
+
+    /// #1358: the cap never hides an error behind waived findings: a
+    /// code's unwaived findings are listed first, the waived ones past the
+    /// cap counted, and what is listed stays in sorted order.
+    #[test]
+    fn the_cap_lists_unwaived_findings_before_waived_ones() {
+        let one = |i: usize| {
+            let mut f = finding(
+                Code::DrcClearance,
+                Severity::Error,
+                "b",
+                vec![format!("b:x/{i:05}")],
+                "x".into(),
+                Value::Null,
+            );
+            // The first thousand and ten waived, the last five not.
+            if i < CAP + 10 {
+                f.waived = Some(json!({"reason": "seeded"}));
+            }
+            f
+        };
+        let mut f: Vec<Finding> = (0..CAP + 15).map(one).collect();
+        sort(&mut f);
+        let cut = cap(&mut f);
+        assert_eq!(f.len(), CAP);
+        assert_eq!(f.iter().filter(|f| f.is_error()).count(), 5);
+        assert_eq!(
+            cut.get("drc_clearance"),
+            Some(&Truncated {
+                count: 15,
+                errors: 0,
+                warnings: 0,
+                waived: 15
+            })
+        );
+        assert!(f.windows(2).all(|w| w[0].refs < w[1].refs));
+        assert_eq!(f.last().unwrap().refs, [format!("b:x/{:05}", CAP + 14)]);
+
+        // Waived warnings past the cap are warnings as listed ones are,
+        // and waived.
+        let mut w: Vec<Finding> = (0..CAP + 2)
+            .map(|i| {
+                let mut f = finding(
+                    Code::DrcDrill,
+                    Severity::Warning,
+                    "b",
+                    vec![format!("b:w/{i:05}")],
+                    "w".into(),
+                    Value::Null,
+                );
+                f.waived = Some(json!({"reason": "seeded"}));
+                f
+            })
+            .collect();
+        sort(&mut w);
+        assert_eq!(
+            cap(&mut w).get("drc_drill"),
+            Some(&Truncated {
+                count: 2,
+                errors: 0,
+                warnings: 2,
+                waived: 2
+            })
+        );
+    }
+
+    /// #1383: a plated hole's ring is judged as a through pad's, its
+    /// netless copper joined to a net is a short, and its drill is plated.
+    #[test]
+    fn a_plated_holes_ring_is_judged_as_a_pads() {
+        // A 3.2 mm drill in a 3.3 mm ring: 50 µm, under the PTH rule.
+        let mut s = board(20 * MM, 10 * MM);
+        s.plated_hole("m1", (10 * MM, 5 * MM), 3_200 * UM, 3_300 * UM, None);
+        let f = rings(&connect::connect("b", &s), &s, P, super::Scope::All);
+        assert_eq!(codes(&f), [Code::DrcAnnularRing]);
+        assert_eq!(f[0].refs, ["b:hole/m1"]);
+        let mut s = board(20 * MM, 10 * MM);
+        s.plated_hole("m1", (10 * MM, 5 * MM), 3_200 * UM, 6 * MM, None);
+        assert!(rings(&connect::connect("b", &s), &s, P, super::Scope::All).is_empty());
+        assert!(drills(&s, "b", P, super::Scope::All).is_empty());
+        // Of no net, a track of a's across it: a short naming it.
+        s.smd("r1", "1", (2 * MM, 5 * MM), (600 * UM, 600 * UM), Some("a"))
+            .track(
+                "t",
+                "a",
+                CopperLayer::Top,
+                200 * UM,
+                &[(2 * MM, 5 * MM), (10 * MM, 5 * MM)],
+            );
+        let f = copper(&connect::connect("b", &s), false);
+        assert_eq!(codes(&f), [Code::NetShort], "{f:?}");
+        assert!(f[0].refs.contains(&"b:hole/m1".to_owned()), "{f:?}");
+        // On a's net, the same copper is a's.
+        let mut s = board(20 * MM, 10 * MM);
+        s.plated_hole("m1", (10 * MM, 5 * MM), 3_200 * UM, 6 * MM, Some("a"))
+            .smd("r1", "1", (2 * MM, 5 * MM), (600 * UM, 600 * UM), Some("a"))
+            .track(
+                "t",
+                "a",
+                CopperLayer::Top,
+                200 * UM,
+                &[(2 * MM, 5 * MM), (10 * MM, 5 * MM)],
+            );
+        assert!(copper(&connect::connect("b", &s), false).is_empty());
     }
 }
