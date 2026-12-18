@@ -147,12 +147,12 @@ fn order(a: &Finding, b: &Finding) -> std::cmp::Ordering {
 
 /// Two sorted runs as one, as a stable sort of `a` then `b` orders them:
 /// on a tie, `a`'s first.
-fn merge_sorted(a: Vec<Finding>, b: Vec<Finding>) -> Vec<Finding> {
+fn merge_sorted<T: std::borrow::Borrow<Finding>>(a: Vec<T>, b: Vec<T>) -> Vec<T> {
     let mut out = Vec::with_capacity(a.len() + b.len());
     let (mut a, mut b) = (a.into_iter().peekable(), b.into_iter().peekable());
     loop {
         let take_a = match (a.peek(), b.peek()) {
-            (Some(x), Some(y)) => order(x, y) != std::cmp::Ordering::Greater,
+            (Some(x), Some(y)) => order(x.borrow(), y.borrow()) != std::cmp::Ordering::Greater,
             (Some(_), None) => true,
             (None, Some(_)) => false,
             (None, None) => break,
@@ -1912,7 +1912,8 @@ pub struct BoardCheck {
     pub incomplete: bool,
     /// The rules' findings before duplicates fold and waivers apply,
     /// sorted: what an edit keeps of them (ryueda 7.E).
-    pub(crate) raw: Vec<Finding>,
+    /// Held by pointer, so an edit keeps them without copying (21.C).
+    pub(crate) raw: Vec<Arc<Finding>>,
 }
 
 /// The codes the scoped rules make (ryueda 7.E): an edit keeps a check's
@@ -2430,7 +2431,7 @@ pub fn check_with(
     b: &BoardFiles,
     shapes: Arc<BoardShapes>,
     conn: Arc<Connectivity>,
-    prev: Option<(&[Finding], &Dirty)>,
+    prev: Option<(&[Arc<Finding>], &Dirty)>,
     held: Option<(Arc<Preset>, Rules)>,
 ) -> Result<BoardCheck> {
     let file = b.board.item.as_ref().map_err(Clone::clone)?;
@@ -2509,12 +2510,13 @@ pub fn check_with(
         .collect();
     let merge = crate::profile::stage("check.merge");
     sort(&mut raw);
+    let mut raw: Vec<Arc<Finding>> = raw.into_iter().map(Arc::new).collect();
     if let Some((old, d)) = prev {
         // The scoped rules' findings that name nothing dirty stand. The
         // old ones are sorted already, so the two runs merge (ryueda
         // 21.C), as sorting them together would order them.
         let scope = Scope::Dirty(d);
-        let kept: Vec<Finding> = old
+        let kept: Vec<Arc<Finding>> = old
             .iter()
             .filter(|f| {
                 (SCOPED.contains(&f.code) && !scope.any(&f.refs) && kept_off_centre(f, scope))
@@ -2532,7 +2534,7 @@ pub fn check_with(
             .collect();
         raw = merge_sorted(raw, kept);
     }
-    let mut findings = unique(raw.clone());
+    let mut findings = unique(raw.iter().map(|f| (**f).clone()).collect());
     let mut unused = super::rules::apply_waivers(&mut findings, &rules.file.waivers, &board);
     sort(&mut unused);
     let findings = merge_sorted(findings, unused);

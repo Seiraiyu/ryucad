@@ -601,9 +601,28 @@ mod tests {
             ("boards/b/vias/v1.json".into(), via),
             ("boards/b/tracks/t1.json".into(), track),
         ]);
+        let before: Vec<Arc<crate::board::drc::Finding>> = live
+            .check()
+            .raw
+            .iter()
+            .filter(|f| f.code == crate::error::Code::DrcViaInPad)
+            .cloned()
+            .collect();
+        assert!(!before.is_empty());
         assert_eq!(live.update(&p2, &p2.boards[&id]).unwrap(), Update::Edited);
         let fresh = crate::board::drc::check(&p2, &p2.boards[&id]).unwrap();
         assert_eq!(said(live.check()), said(&fresh));
+        // Kept, not copied: the very findings the last check held (21.C).
+        let after: Vec<&Arc<crate::board::drc::Finding>> = live
+            .check()
+            .raw
+            .iter()
+            .filter(|f| f.code == crate::error::Code::DrcViaInPad)
+            .collect();
+        assert_eq!(after.len(), before.len());
+        for (a, b) in after.iter().zip(&before) {
+            assert!(Arc::ptr_eq(a, b), "{a:?} was made again");
+        }
     }
 
     #[test]
