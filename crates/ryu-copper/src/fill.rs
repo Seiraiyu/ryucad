@@ -226,6 +226,72 @@ fn spoke_kept(s: &Polygons, opened: &Rings, blocked: &[(&Polygons, Option<Rect>)
             .all(|(o, _)| poly::intersection(s, o).is_empty())
 }
 
+/// A place a fill narrows below a width (ryueda 16.C's `pour_neck`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Neck {
+    /// A point of the narrow piece.
+    pub at: Point,
+    /// Its width, to 1 µm below: the widest opening that keeps any of it.
+    pub width: Nm,
+}
+
+/// The necks of `fill` narrower than `width`: the pieces the opening by
+/// `width` removes that touch two or more of the pieces it keeps, so that
+/// current crossing them passes through less than `width` of copper.
+/// Corners the opening rounds touch one kept piece and aren't necks.
+/// Ordered by point, so the answer is the same everywhere.
+pub fn necks(fill: &Polygons, width: Nm) -> Vec<Neck> {
+    let o = opts();
+    let opened = poly::open(fill, width / 2, &o);
+    let lost = poly::difference(fill, &opened);
+    let touch = opened.bound + lost.bound + 2;
+    let kept: Vec<Polygons> = opened
+        .polygons
+        .iter()
+        .map(|p| Polygons {
+            polygons: vec![p.clone()],
+            bound: opened.bound,
+        })
+        .collect();
+    let mut out = Vec::new();
+    for p in &lost.polygons {
+        let piece = Polygons {
+            polygons: vec![p.clone()],
+            bound: lost.bound,
+        };
+        let near = poly::grow(&piece, touch, &o);
+        let Some(nb) = near.bounds() else { continue };
+        let touches = kept
+            .iter()
+            .filter(|k| k.bounds().is_some_and(|kb| tree::meets(&kb, &nb)))
+            .filter(|k| !poly::intersection(&near, k).is_empty())
+            .count();
+        if touches < 2 {
+            continue;
+        }
+        // The widest opening that keeps any of it, to 1 µm.
+        let (mut lo, mut hi) = (0, width);
+        while hi - lo > 1_000 {
+            let mid = lo + (hi - lo) / 2;
+            if poly::open(&piece, mid / 2, &o).is_empty() {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        let b = p.bounds();
+        let c = Point::new(b.min.x / 2 + b.max.x / 2, b.min.y / 2 + b.max.y / 2);
+        let at = if piece.contains(c) == Verdict::Yes {
+            c
+        } else {
+            p.outer[0]
+        };
+        out.push(Neck { at, width: lo });
+    }
+    out.sort_by_key(|n| (n.at.x, n.at.y, n.width));
+    out
+}
+
 /// The fill.
 pub fn fill(ask: &Ask) -> Fill {
     let obstacles: Vec<&Polygons> = ask.obstacles.iter().map(|o| &**o).collect();
@@ -1069,6 +1135,27 @@ pub(crate) mod tests {
         // At 0°, spoke 0 runs along +x past the half width and gap.
         let s0 = spokes(&pad(4, 0), MM / 10)[0].bounds().unwrap();
         assert!(s0.max.x > MM / 2 + MM / 4, "{s0:?}");
+    }
+
+    /// ryueda 16.C: two plates joined by a 0.3 mm bridge have one neck at
+    /// the bridge, 0.3 mm wide; under 0.2 mm least there is none, and a
+    /// plain plate has none.
+    #[test]
+    fn a_bridge_is_a_neck() {
+        let plate = union_all(&[
+            rect(-5 * MM, -2 * MM, -MM / 2, 2 * MM),
+            rect(MM / 2, -2 * MM, 5 * MM, 2 * MM),
+            rect(-MM / 2 - 1, -150_000, MM / 2 + 1, 150_000),
+        ]);
+        let n = necks(&plate, MM / 2);
+        assert_eq!(n.len(), 1, "{n:?}");
+        assert!(
+            n[0].at.x.abs() <= MM / 2 && n[0].at.y.abs() <= 150_000,
+            "{n:?}"
+        );
+        assert!((n[0].width - 300_000).abs() <= 2_000, "{n:?}");
+        assert!(necks(&plate, MM / 5).is_empty());
+        assert!(necks(&rect(0, 0, 4 * MM, 4 * MM), MM).is_empty());
     }
 
     #[test]
