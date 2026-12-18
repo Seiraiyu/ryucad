@@ -265,7 +265,7 @@ impl Live {
             Some((conn, raw, held, given, changed)) => {
                 drop(stage);
                 let stage = crate::profile::stage("live.dirty");
-                let dirty = dirty_of(
+                let mut dirty = dirty_of(
                     &board,
                     &conn.built,
                     &self.pieces,
@@ -274,6 +274,9 @@ impl Live {
                     &s,
                     changed,
                 );
+                // The scoped rules find the dirty objects in the pieces
+                // where the shapes are theirs (ryueda 21.C, #1127).
+                dirty.pieces = (!flashing(&s)).then(|| pieces.clone());
                 // An edit that dirties most of the board is judged whole:
                 // no slower, and the edit path stays for small edits.
                 let most = 2 * dirty.objs.len() > pieces.by.len().max(1);
@@ -588,6 +591,95 @@ mod tests {
 
     /// #1475: a via in its own surface pad stays a finding after an edit
     /// elsewhere, as a rebuild says (its code is a scoped rule's).
+    /// Seeded edits of tracks and vias on every layer, some on pads and
+    /// some leaving a layer empty: after each, the live check equals a
+    /// fresh one, the scoped rules found the dirty objects in the pieces,
+    /// and the layout's kept layer counts equal a count of its items
+    /// (ryueda 21.C, #1127).
+    #[test]
+    fn seeded_edits_check_as_a_rebuild_from_the_pieces() {
+        use crate::board::shapes::tests::placed_on;
+        let (_d0, p0, id) = placed_on(4, &[]);
+        let base = drc::check(&p0, &p0.boards[&id]).unwrap();
+        let pads: Vec<(i64, i64, String)> = base
+            .shapes
+            .pads
+            .iter()
+            .filter_map(|p| Some((p.at.x, p.at.y, p.net.clone()?)))
+            .collect();
+        assert!(!pads.is_empty());
+        let net = crate::board::shapes::tests::a_net(&p0);
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move |m: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % m as u64) as usize
+        };
+        let mut files: std::collections::BTreeMap<String, String> = Default::default();
+        let mut live = Live::build(&p0, &p0.boards[&id]).unwrap();
+        let (mut found, mut edited) = (0, 0);
+        for step in 0..48 {
+            let on_pad = next(2) == 0;
+            let (x, y, n) = if on_pad {
+                let p = &pads[next(pads.len())];
+                (p.0, p.1, p.2.clone())
+            } else {
+                (
+                    1_000_000 + next(40) as i64 * 500_000,
+                    1_000_000 + next(40) as i64 * 500_000,
+                    net.clone(),
+                )
+            };
+            match next(6) {
+                0 | 1 => {
+                    let layer = ["top", "in1", "in2", "bottom"][next(4)];
+                    files.insert(
+                        format!("boards/b/tracks/t{}.json", next(6)),
+                        format!(
+                            r#"{{"format":1,"kind":"ryueda.track","layer":"{layer}","net":"{n}","points":[[{x},{y}],[{},{y}]],"width_nm":{}}}"#,
+                            x + 400_000,
+                            [80_000, 250_000][next(2)]
+                        ),
+                    );
+                }
+                2 | 3 => {
+                    files.insert(
+                        format!("boards/b/vias/v{}.json", next(4)),
+                        format!(
+                            r#"{{"format":1,"kind":"ryueda.via","net":"{n}","at":[{x},{y}],"drill_nm":{},"diameter_nm":600000}}"#,
+                            [150_000, 300_000][next(2)]
+                        ),
+                    );
+                }
+                _ => {
+                    if !files.is_empty() {
+                        let k = files.keys().nth(next(files.len())).cloned().unwrap();
+                        files.remove(&k);
+                    }
+                }
+            }
+            let list: Vec<(String, String)> = files.clone().into_iter().collect();
+            let (_d, p, _) = placed_on(4, &list);
+            let b = &p.boards[&id];
+            edited += usize::from(live.update(&p, b).unwrap() == Update::Edited);
+            let fresh = drc::check(&p, b).unwrap();
+            assert_eq!(said(live.check()), said(&fresh), "step {step}");
+            let c = live.check();
+            assert_eq!(
+                c.conn.built.used,
+                crate::board::layout::used_of(&c.conn.built.layout),
+                "step {step}"
+            );
+            if let Some(d) = &live.dirty {
+                found += usize::from(
+                    drc::Find::new(&c.conn.built, &c.shapes, drc::Scope::Dirty(d)).in_pieces(),
+                );
+            }
+        }
+        assert!(edited > 24 && found > 24, "edited {edited}, found {found}");
+    }
+
     #[test]
     fn a_via_in_pad_is_kept_by_an_edit_elsewhere() {
         let (_d, p, id) = placed();

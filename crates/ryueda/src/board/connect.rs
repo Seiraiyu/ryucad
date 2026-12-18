@@ -332,11 +332,21 @@ impl Connectivity {
                     self.built.unindex_key(k);
                 }
                 let l = &mut self.built.layout;
+                let used = &mut self.built.used;
+                let nl = l.layers.len();
                 for (k, (_, b)) in &items {
-                    match b {
-                        Some(it) => l.items.insert(k.clone(), it.clone()),
+                    let was = match b {
+                        Some(it) => {
+                            if let Some(i) = layout::uses(it, nl) {
+                                used[i] += 1;
+                            }
+                            l.items.insert(k.clone(), it.clone())
+                        }
                         None => l.items.remove(k),
                     };
+                    if let Some(i) = was.as_ref().and_then(|it| layout::uses(it, nl)) {
+                        used[i] -= 1;
+                    }
                 }
                 for (k, (_, b)) in &holes {
                     match b {

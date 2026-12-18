@@ -730,9 +730,11 @@ fn copper_at(c: &Connectivity, items: &[Key], pour_first: bool) -> Option<ryu_bo
 /// Each island's nets, its pads' and what its items claim, looked up as
 /// a rule asks (ryueda 21.C, #1127): the compare's points by net and the
 /// view's claims, never a map of every island.
+type IslandMemo = HashMap<IslandId<Key>, Option<std::rc::Rc<BTreeSet<String>>>>;
+
 struct IslandNets<'a> {
     c: &'a Connectivity,
-    memo: std::cell::RefCell<HashMap<IslandId<Key>, Option<std::rc::Rc<BTreeSet<String>>>>>,
+    memo: std::cell::RefCell<IslandMemo>,
 }
 
 impl<'a> IslandNets<'a> {
@@ -922,11 +924,7 @@ pub fn mask_clearance(
     let rule = preset.mask_trace_clearance_nm;
     let opts = BodyOptions::default();
     let n = s.n();
-    let pads: HashMap<(&str, &str), &super::shapes::PadInfo> = s
-        .pads
-        .iter()
-        .map(|p| ((p.occurrence.as_str(), p.pad.as_str()), p))
-        .collect();
+    let find = Find::new(&c.built, s, scope);
     let mut out = Vec::new();
     // The mask's two sides over the outer copper layers.
     for (side, layer) in [(0usize, 0usize), (1, n - 1)] {
@@ -937,11 +935,11 @@ pub fn mask_clearance(
         // The tracks and vias judged, by key: every one on the layer, or
         // in a dirty scope the dirty ones and those near a dirty pad's
         // opening (ryueda 21.C), found by the copper's own bodies.
-        let things = copper_by(c, s, layer, scope, |near| {
+        let things = copper_by(c, &find, n, layer, scope, |near| {
             let mut ks = Vec::new();
-            for p in s
-                .pads
-                .iter()
+            for p in find
+                .pads()
+                .into_iter()
                 .filter(|p| p.mask[side].is_some() && scope.reference(&p.reference))
             {
                 if let Some(m) = index.body(&(p.occurrence.clone(), p.pad.clone())) {
@@ -959,7 +957,7 @@ pub fn mask_clearance(
                 }
                 let body = Body::of_shape(shape, &opts);
                 for hit in index.near_body(0, &body, rule) {
-                    let Some(pd) = pads.get(&(hit.key.0.as_str(), hit.key.1.as_str())) else {
+                    let Some(pd) = find.pad(&hit.key.0, &hit.key.1) else {
                         continue;
                     };
                     if !scope.reference(me) && !scope.reference(&pd.reference) {
@@ -1016,13 +1014,13 @@ type Judged<'a> = BTreeMap<Key, (&'static str, String, String, &'a ryu_board::sh
 /// dirty pads (it is given the copper's near query on the layer).
 fn copper_by<'a>(
     c: &Connectivity,
-    s: &'a BoardShapes,
+    find: &Find<'a>,
+    n: usize,
     layer: usize,
     scope: Scope,
     near_pads: impl Fn(&dyn Fn(&Body, Nm) -> Vec<Key>) -> Vec<Key>,
 ) -> Judged<'a> {
     let board = c.built.board.as_str();
-    let n = s.n();
     let track = |t: &'a super::shapes::TrackInfo| {
         (
             Key::Track(t.id.to_string()),
@@ -1048,12 +1046,12 @@ fn copper_by<'a>(
     let on_track = |t: &&super::shapes::TrackInfo| t.layer.index(n) == Some(layer);
     let on_via = |v: &&super::shapes::ViaInfo| (v.from..=v.to).contains(&layer);
     match scope {
-        Scope::All => s
-            .tracks
-            .iter()
+        Scope::All => find
+            .tracks()
+            .into_iter()
             .filter(on_track)
             .map(track)
-            .chain(s.vias.iter().filter(on_via).map(via))
+            .chain(find.vias().into_iter().filter(on_via).map(via))
             .collect(),
         Scope::Dirty(d) => {
             let near = |b: &Body, r: Nm| -> Vec<Key> {
@@ -1071,14 +1069,10 @@ fn copper_by<'a>(
                 .cloned()
                 .collect();
             ks.extend(near_pads(&near));
-            let tracks: HashMap<&str, &super::shapes::TrackInfo> =
-                s.tracks.iter().map(|t| (t.id.as_str(), t)).collect();
-            let vias: HashMap<&str, &super::shapes::ViaInfo> =
-                s.vias.iter().map(|v| (v.id.as_str(), v)).collect();
             ks.into_iter()
                 .filter_map(|k| match &k {
-                    Key::Track(id) => tracks.get(id.as_str()).copied().filter(on_track).map(track),
-                    Key::Via(id, _) => vias.get(id.as_str()).copied().filter(on_via).map(via),
+                    Key::Track(id) => find.track(id).filter(on_track).map(track),
+                    Key::Via(id, _) => find.via(id).filter(on_via).map(via),
                     _ => None,
                 })
                 .collect()
@@ -1101,22 +1095,20 @@ pub fn via_in_pad(
     let board = c.built.board.as_str();
     let opts = BodyOptions::default();
     let n = s.n();
-    let pads: HashMap<(&str, &str), &super::shapes::PadInfo> = s
-        .pads
-        .iter()
-        .map(|p| ((p.occurrence.as_str(), p.pad.as_str()), p))
-        .collect();
-    let vias: HashMap<&str, &super::shapes::ViaInfo> =
-        s.vias.iter().map(|v| (v.id.as_str(), v)).collect();
+    let find = Find::new(&c.built, s, scope);
     let mut out = Vec::new();
     for (side, layer) in [(0usize, 0usize), (1, n - 1)] {
         let index = &c.pads.surface[side];
         if index.is_empty() {
             continue;
         }
-        let things = copper_by(c, s, layer, scope, |near| {
+        let things = copper_by(c, &find, n, layer, scope, |near| {
             let mut ks = Vec::new();
-            for p in s.pads.iter().filter(|p| scope.reference(&p.reference)) {
+            for p in find
+                .pads()
+                .into_iter()
+                .filter(|p| scope.reference(&p.reference))
+            {
                 if let Some(b) = index.body(&(p.occurrence.clone(), p.pad.clone())) {
                     ks.extend(near(b, 0));
                 }
@@ -1127,12 +1119,12 @@ pub fn via_in_pad(
             if what != "via" {
                 continue;
             }
-            let Some(v) = vias.get(id.as_str()) else {
+            let Some(v) = find.via(&id) else {
                 continue;
             };
             let body = Body::of_shape(shape, &opts);
             for hit in index.near_body(0, &body, 0) {
-                let Some(pd) = pads.get(&(hit.key.0.as_str(), hit.key.1.as_str())) else {
+                let Some(pd) = find.pad(&hit.key.0, &hit.key.1) else {
                     continue;
                 };
                 if pd.net.as_deref() != Some(v.net.as_str()) {
@@ -1174,8 +1166,13 @@ const FLAT: Nm = 10;
 
 /// Tracks narrower than the rule.
 pub fn widths(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -> Vec<Finding> {
-    s.tracks
-        .iter()
+    widths_in(&Find::whole(s), board, rules, scope)
+}
+
+/// [`widths`] of the tracks `find` gives (ryueda 21.C).
+fn widths_in(find: &Find, board: &str, rules: &Rules, scope: Scope) -> Vec<Finding> {
+    find.tracks()
+        .into_iter()
         .filter(|t| scope.reference(&format!("{board}:track/{}", t.id)))
         .filter_map(|t| {
             scope.judging();
@@ -1210,8 +1207,13 @@ fn drill_of(h: &HoleShape) -> Nm {
 
 /// Drills outside the range, and vias under the least diameter.
 pub fn drills(s: &BoardShapes, board: &str, preset: &Preset, scope: Scope) -> Vec<Finding> {
+    drills_in(&Find::whole(s), board, preset, scope)
+}
+
+/// [`drills`] of the holes and vias `find` gives (ryueda 21.C).
+fn drills_in(find: &Find, board: &str, preset: &Preset, scope: Scope) -> Vec<Finding> {
     let mut out = Vec::new();
-    for h in &s.holes {
+    for h in find.holes() {
         if matches!(h.of, super::shapes::HoleOf::Via(_)) || !scope.reference(&h.owner) {
             continue;
         }
@@ -1236,9 +1238,9 @@ pub fn drills(s: &BoardShapes, board: &str, preset: &Preset, scope: Scope) -> Ve
         }
     }
     // A via's drill and diameter: one finding saying what is wrong.
-    for v in s
-        .vias
-        .iter()
+    for v in find
+        .vias()
+        .into_iter()
         .filter(|v| scope.reference(&format!("{board}:via/{}", v.id)))
     {
         scope.judging();
@@ -1349,10 +1351,11 @@ pub fn rings(c: &Connectivity, s: &BoardShapes, preset: &Preset, scope: Scope) -
     let min = preset.annular_ring_min_nm;
     let via_min = preset.via_annular_ring_min_nm;
     let opts = BodyOptions::default();
+    let find = Find::new(&c.built, s, scope);
     let mut out = Vec::new();
-    for v in s
-        .vias
-        .iter()
+    for v in find
+        .vias()
+        .into_iter()
         .filter(|v| scope.reference(&format!("{board}:via/{}", v.id)))
     {
         scope.judging();
@@ -1370,20 +1373,15 @@ pub fn rings(c: &Connectivity, s: &BoardShapes, preset: &Preset, scope: Scope) -
             ));
         }
     }
-    let pads: BTreeMap<(&str, &str), &super::shapes::PadInfo> = s
-        .pads
-        .iter()
-        .map(|p| ((p.occurrence.as_str(), p.pad.as_str()), p))
-        .collect();
-    let found: Vec<Finding> = s
-        .holes
-        .par_iter()
+    let found: Vec<Finding> = find
+        .holes()
+        .into_par_iter()
         .filter(|h| h.plated)
         .filter_map(|h| {
             let super::shapes::HoleOf::Pad { occ, pad } = &h.of else {
                 return None;
             };
-            let pd = pads.get(&(occ.as_str(), pad.as_str()))?;
+            let pd = find.pad(occ, pad)?;
             if !scope.reference(&pd.reference) {
                 return None;
             }
@@ -1744,6 +1742,10 @@ pub struct Dirty {
     pub marks: Vec<ryu_board::geom::Rect>,
     /// How many objects or pairs the scoped rules judged in it.
     pub judged: std::sync::atomic::AtomicUsize,
+    /// The board's pieces, when its shapes are theirs concatenated (no
+    /// unused copper left out): the scoped rules find the dirty objects
+    /// in them, not by testing every object (ryueda 21.C, #1127).
+    pub(crate) pieces: Option<super::shapes::Pieces>,
 }
 
 impl Clone for Dirty {
@@ -1756,6 +1758,194 @@ impl Clone for Dirty {
             judged: std::sync::atomic::AtomicUsize::new(
                 self.judged.load(std::sync::atomic::Ordering::Relaxed),
             ),
+            pieces: self.pieces.clone(),
+        }
+    }
+}
+
+/// Where a scoped rule finds the tracks, vias, pads and holes it judges
+/// and looks up (ryueda 21.C, #1127). In a dirty scope with the board's
+/// pieces, those of the pieces the dirty references name, in the shapes'
+/// order, and each looked up in its own piece: no rule tests or maps
+/// every object of the board. Else every object, by maps made once.
+/// A rule keeps its own `Scope` test, so either way it judges the same
+/// objects in the same order.
+pub(crate) struct Find<'a> {
+    s: &'a BoardShapes,
+    pieces: Option<(&'a super::shapes::Pieces, Vec<&'a super::shapes::ObjShapes>)>,
+    pads: std::sync::OnceLock<HashMap<(&'a str, &'a str), &'a super::shapes::PadInfo>>,
+    tracks: std::sync::OnceLock<HashMap<&'a str, &'a super::shapes::TrackInfo>>,
+    vias: std::sync::OnceLock<HashMap<&'a str, &'a super::shapes::ViaInfo>>,
+}
+
+impl<'a> Find<'a> {
+    /// Every object of the board, by maps.
+    pub(crate) fn whole(s: &'a BoardShapes) -> Find<'a> {
+        Find {
+            s,
+            pieces: None,
+            pads: Default::default(),
+            tracks: Default::default(),
+            vias: Default::default(),
+        }
+    }
+
+    pub(crate) fn new(c: &super::layout::Built, s: &'a BoardShapes, scope: Scope<'a>) -> Find<'a> {
+        let pieces = match scope {
+            Scope::Dirty(d) => d
+                .pieces
+                .as_ref()
+                .and_then(|ps| Some((ps, Self::named(c, d, ps)?))),
+            Scope::All => None,
+        };
+        Find {
+            s,
+            pieces,
+            pads: Default::default(),
+            tracks: Default::default(),
+            vias: Default::default(),
+        }
+    }
+
+    /// The pieces holding every object a dirty reference names, in the
+    /// pieces' order (the shapes'): the dirty objects', each board
+    /// object's its reference names, and each placement's whose layout
+    /// keys a reference names. `None` when a reference names neither a
+    /// board object nor a layout key: then every object is tested.
+    fn named(
+        c: &super::layout::Built,
+        d: &Dirty,
+        ps: &'a super::shapes::Pieces,
+    ) -> Option<Vec<&'a super::shapes::ObjShapes>> {
+        use super::shapes::Obj;
+        let board = c.board.as_str();
+        let mut objs: BTreeSet<Obj> = d.objs.clone();
+        for r in &d.refs {
+            let mut found = false;
+            if let Some(rest) = r.strip_prefix(board).and_then(|x| x.strip_prefix(':')) {
+                let parse = |what: &str| crate::id::Id::parse(rest.split_once('/')?.1, what).ok();
+                let obj = match rest.split_once('/').map(|(k, _)| k) {
+                    Some("track") => parse("track").map(Obj::Track),
+                    Some("via") => parse("via").map(Obj::Via),
+                    Some("hole") => parse("hole").map(Obj::Hole),
+                    Some("keepout") => parse("keepout").map(Obj::Keepout),
+                    Some("drawing") => parse("drawing").map(Obj::Drawing),
+                    _ => None,
+                };
+                if let Some(o) = obj {
+                    objs.insert(o);
+                    found = true;
+                }
+            }
+            for k in c.keys_named(r) {
+                found = true;
+                let occ = match k {
+                    Key::Pad { occ, .. } | Key::PadDrill { occ, .. } | Key::Graphic { occ, .. } => {
+                        occ
+                    }
+                    _ => continue,
+                };
+                objs.insert(Obj::Placement(occ.clone()));
+            }
+            if !found {
+                return None;
+            }
+        }
+        Some(
+            objs.iter()
+                .filter_map(|o| ps.by.get(o).map(|(_, x)| &**x))
+                .collect(),
+        )
+    }
+
+    /// Whether it reads the pieces, not every object.
+    #[cfg(test)]
+    pub(crate) fn in_pieces(&self) -> bool {
+        self.pieces.is_some()
+    }
+
+    /// Every object of one kind a rule may judge: the named pieces', or
+    /// the board's.
+    fn all<T>(
+        &self,
+        whole: &'a [T],
+        of: impl Fn(&'a super::shapes::ObjShapes) -> &'a [T],
+    ) -> Vec<&'a T> {
+        match &self.pieces {
+            Some((_, named)) => named.iter().flat_map(|x| of(x).iter()).collect(),
+            None => whole.iter().collect(),
+        }
+    }
+
+    pub(crate) fn tracks(&self) -> Vec<&'a super::shapes::TrackInfo> {
+        self.all(&self.s.tracks, |x| &x.tracks)
+    }
+
+    pub(crate) fn vias(&self) -> Vec<&'a super::shapes::ViaInfo> {
+        self.all(&self.s.vias, |x| &x.vias)
+    }
+
+    pub(crate) fn pads(&self) -> Vec<&'a super::shapes::PadInfo> {
+        self.all(&self.s.pads, |x| &x.pads)
+    }
+
+    pub(crate) fn holes(&self) -> Vec<&'a super::shapes::HoleInfo> {
+        self.all(&self.s.holes, |x| &x.holes)
+    }
+
+    /// The piece of one object, when the pieces are read.
+    fn piece(&self, o: super::shapes::Obj) -> Option<Option<&'a super::shapes::ObjShapes>> {
+        let (ps, _) = self.pieces.as_ref()?;
+        Some(ps.by.get(&o).map(|(_, x)| &**x))
+    }
+
+    /// The pad `occ`'s `pad`, as a map of every pad finds it (the last).
+    pub(crate) fn pad(&self, occ: &str, pad: &str) -> Option<&'a super::shapes::PadInfo> {
+        match self.piece(super::shapes::Obj::Placement(occ.to_owned())) {
+            Some(x) => x?
+                .pads
+                .iter()
+                .rev()
+                .find(|p| p.occurrence == occ && p.pad == pad),
+            None => self
+                .pads
+                .get_or_init(|| {
+                    self.s
+                        .pads
+                        .iter()
+                        .map(|p| ((p.occurrence.as_str(), p.pad.as_str()), p))
+                        .collect()
+                })
+                .get(&(occ, pad))
+                .copied(),
+        }
+    }
+
+    pub(crate) fn track(&self, id: &str) -> Option<&'a super::shapes::TrackInfo> {
+        match crate::id::Id::parse(id, "track")
+            .ok()
+            .and_then(|i| self.piece(super::shapes::Obj::Track(i)))
+        {
+            Some(x) => x?.tracks.iter().rev().find(|t| t.id.as_str() == id),
+            None => self
+                .tracks
+                .get_or_init(|| self.s.tracks.iter().map(|t| (t.id.as_str(), t)).collect())
+                .get(id)
+                .copied(),
+        }
+    }
+
+    pub(crate) fn via(&self, id: &str) -> Option<&'a super::shapes::ViaInfo> {
+        match crate::id::Id::parse(id, "via")
+            .ok()
+            .and_then(|i| self.piece(super::shapes::Obj::Via(i)))
+        {
+            Some(x) => x?.vias.iter().rev().find(|v| v.id.as_str() == id),
+            None => self
+                .vias
+                .get_or_init(|| self.s.vias.iter().map(|v| (v.id.as_str(), v)).collect())
+                .get(id)
+                .copied(),
         }
     }
 }
@@ -2209,21 +2399,13 @@ pub fn connect_off_centre(
     scope: Scope,
 ) -> Vec<Finding> {
     let n = s.n();
-    let vias: HashMap<&str, &super::shapes::ViaInfo> =
-        s.vias.iter().map(|v| (v.id.as_str(), v)).collect();
-    let pads: HashMap<(&str, &str), &super::shapes::PadInfo> = s
-        .pads
-        .iter()
-        .map(|p| ((p.occurrence.as_str(), p.pad.as_str()), p))
-        .collect();
-    let tracks: HashMap<&str, &super::shapes::TrackInfo> =
-        s.tracks.iter().map(|t| (t.id.as_str(), t)).collect();
+    let find = Find::new(&c.built, s, scope);
     // The tracks judged (ryueda 21.C): in a dirty scope, the dirty ones
     // and those touching a dirty via or pad, each pair judged when the
     // track or the via or pad is dirty. The merge keeps a finding only
     // when neither is (`kept_off_centre`), so each pair is judged once.
     let judged: Vec<&super::shapes::TrackInfo> = match scope {
-        Scope::All => s.tracks.iter().collect(),
+        Scope::All => find.tracks(),
         Scope::Dirty(d) => {
             let mut ids: BTreeSet<&str> = BTreeSet::new();
             for k in &d.keys {
@@ -2235,7 +2417,7 @@ pub fn connect_off_centre(
                         for i in 0..c.copper.pieces(k) {
                             for node in c.copper.contacts(&Node::Piece(k.clone(), i)) {
                                 if let Node::Piece(Key::Track(id), _) = node
-                                    && let Some(t) = tracks.get(id.as_str())
+                                    && let Some(t) = find.track(&id)
                                 {
                                     ids.insert(t.id.as_str());
                                 }
@@ -2245,9 +2427,7 @@ pub fn connect_off_centre(
                     _ => {}
                 }
             }
-            ids.into_iter()
-                .filter_map(|id| tracks.get(id).copied())
-                .collect()
+            ids.into_iter().filter_map(|id| find.track(id)).collect()
         }
     };
     let mut out = Vec::new();
@@ -2266,7 +2446,7 @@ pub fn connect_off_centre(
                 };
                 let (to, layer, at) = match &k {
                     Key::Via(v, l) => {
-                        let Some(v) = vias.get(v.as_str()) else {
+                        let Some(v) = find.via(v) else {
                             continue;
                         };
                         if v.net != t.net {
@@ -2275,7 +2455,7 @@ pub fn connect_off_centre(
                         (format!("{board}:via/{}", v.id), usize::from(*l), v.at)
                     }
                     Key::Pad { occ, pad, layer } => {
-                        let Some(p) = pads.get(&(occ.as_str(), pad.as_str())) else {
+                        let Some(p) = find.pad(occ, pad) else {
                             continue;
                         };
                         if p.net.as_deref() != Some(t.net.as_str()) {
@@ -2326,13 +2506,17 @@ pub fn connect_off_centre(
 
 /// Blind and buried vias where the preset makes only through vias.
 pub fn via_spans(s: &BoardShapes, board: &str, preset: &Preset, scope: Scope) -> Vec<Finding> {
+    via_spans_in(&Find::whole(s), s.n(), board, preset, scope)
+}
+
+/// [`via_spans`] of the vias `find` gives (ryueda 21.C).
+fn via_spans_in(find: &Find, n: usize, board: &str, preset: &Preset, scope: Scope) -> Vec<Finding> {
     if preset.blind_vias {
         return Vec::new();
     }
-    let n = s.n();
     let name = |l: usize| super::file::CopperLayer::at(l, n).short();
-    s.vias
-        .iter()
+    find.vias()
+        .into_iter()
         .filter(|v| scope.reference(&format!("{board}:via/{}", v.id)))
         .filter(|v| {
             scope.judging();
@@ -2383,9 +2567,18 @@ const RULES: [Rule; 24] = [
     |c| clearance(c.conn, c.rules, c.scope),
     |c| mask_clearance(c.conn, c.shapes, c.preset, c.scope),
     |c| via_in_pad(c.conn, c.shapes, c.preset, c.scope),
-    |c| widths(c.shapes, c.board, c.rules, c.scope),
-    |c| drills(c.shapes, c.board, c.preset, c.scope),
-    |c| via_spans(c.shapes, c.board, c.preset, c.scope),
+    |c| {
+        let f = Find::new(&c.conn.built, c.shapes, c.scope);
+        widths_in(&f, c.board, c.rules, c.scope)
+    },
+    |c| {
+        let f = Find::new(&c.conn.built, c.shapes, c.scope);
+        drills_in(&f, c.board, c.preset, c.scope)
+    },
+    |c| {
+        let f = Find::new(&c.conn.built, c.shapes, c.scope);
+        via_spans_in(&f, c.shapes.n(), c.board, c.preset, c.scope)
+    },
     |c| rings(c.conn, c.shapes, c.preset, c.scope),
     |c| hole_spacing(c.conn, c.shapes, c.board, c.preset, c.scope),
     |c| hole_clearance(c.conn, c.shapes, c.rules, c.scope),
@@ -2423,14 +2616,17 @@ pub fn empty_layers(conn: &Connectivity, board: &str, incomplete: bool) -> Vec<F
     }
     let layout = &conn.built.layout;
     let n = layout.layers.len();
-    let mut used = vec![false; n];
-    for item in layout.items.values() {
-        if item.layer < n && !item.shape.parts.is_empty() {
-            used[item.layer] = true;
-        }
-    }
+    // The counts kept with the items (ryueda 21.C), counted again only
+    // for a layout that doesn't hold them.
+    let counted;
+    let used = if conn.built.used.len() == n {
+        &conn.built.used
+    } else {
+        counted = super::layout::used_of(layout);
+        &counted
+    };
     (0..n)
-        .filter(|l| !used[*l])
+        .filter(|l| used[*l] == 0)
         .map(|l| {
             let name = super::file::CopperLayer::at(l, n).short();
             let me = format!("{board}:layer/{name}");

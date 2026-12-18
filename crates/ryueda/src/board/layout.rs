@@ -63,6 +63,28 @@ pub struct Built {
     /// keys a dirty scope's references name, found without printing every
     /// key's reference (ryueda 21.C).
     pub by_ref: std::collections::HashMap<String, std::collections::BTreeSet<Key>>,
+    /// How many items with copper each layer holds, edited with the
+    /// items (ryueda 21.C, #1127): `board_layer_empty` reads it, not
+    /// every item.
+    pub(crate) used: Vec<usize>,
+}
+
+/// Whether `it` puts copper on a layer of `n`: what [`Built::used`]
+/// counts.
+pub(crate) fn uses(it: &Item, n: usize) -> Option<usize> {
+    (it.layer < n && !it.shape.parts.is_empty()).then_some(it.layer)
+}
+
+/// Each layer's items with copper, counted.
+pub(crate) fn used_of(l: &Layout<Key>) -> Vec<usize> {
+    let n = l.layers.len();
+    let mut used = vec![0; n];
+    for it in l.items.values() {
+        if let Some(i) = uses(it, n) {
+            used[i] += 1;
+        }
+    }
+    used
 }
 
 impl Built {
@@ -431,7 +453,9 @@ pub fn build(board: &str, s: &BoardShapes) -> Built {
         pads,
         layers: names,
         by_ref: Default::default(),
+        used: Vec::new(),
     };
+    b.used = used_of(&b.layout);
     let keys: Vec<Key> = b
         .layout
         .items
