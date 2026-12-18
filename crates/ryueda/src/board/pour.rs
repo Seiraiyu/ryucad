@@ -8,8 +8,8 @@ use super::rules::{PourRules, Rules};
 use super::shapes::{BoardShapes, HoleOf};
 use crate::error::Code;
 use crate::fault::Fault;
-use crate::footprint::ZoneConnect;
 use crate::id::Id;
+use crate::query::Kind;
 use rayon::prelude::*;
 use ryu_board::geom::{Point, Rect, Region};
 use ryu_board::model::Polarity;
@@ -36,6 +36,54 @@ impl Connect {
     fn is_thermal(&self) -> bool {
         *self == Connect::Thermal
     }
+}
+
+/// A pad or via a fill reaches by spokes (ryueda 16.C: what it wants
+/// too).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Thermal {
+    /// Its reference: `<board>:<refdes>/<pad>` or `<board>:via/<id>`.
+    pub pad: String,
+    pub kept: u8,
+    pub wanted: u8,
+    /// Where `wanted` came from ([`super::rules::ConnectOf::spokes_source`]).
+    pub source: String,
+}
+
+/// A pour's subject to the rules (ryueda 16.C): its net, `plane` when
+/// whole, its layer by position.
+pub(crate) fn pour_subject<'a>(
+    rules: &'a Rules,
+    p: &'a Pour,
+    layer: &'a str,
+) -> crate::query::Subject<'a> {
+    let mut s = rules.subject_net(Some(p.net.as_str()));
+    s.kind = Some(if p.whole {
+        crate::query::Kind::Plane
+    } else {
+        crate::query::Kind::Pour
+    });
+    s.layer = Some(layer);
+    s
+}
+
+/// A pad's or via's subject on a layer, as DRC's `subject_of` makes it
+/// (ryueda 16.C).
+pub(crate) fn item_subject<'a>(
+    rules: &'a Rules,
+    net: Option<&'a str>,
+    kind: crate::query::Kind,
+    layer: &'a str,
+    occ: Option<&str>,
+) -> crate::query::Subject<'a> {
+    let mut s = rules.subject_net(net);
+    s.kind = Some(kind);
+    s.layer = Some(layer);
+    if let Some(p) = occ.and_then(|o| rules.parts.get(o)) {
+        s.part = p.refdes.as_deref();
+        s.footprint = p.footprint.as_deref();
+    }
+    s
 }
 
 /// What a pour does with copper its net doesn't reach.
@@ -247,8 +295,9 @@ pub struct PourInfo {
     pub islands_removed: usize,
     /// Regions (by index) whose contact with the net's copper was uncertain.
     pub uncertain: Vec<usize>,
-    /// Each thermal pad's reference and its kept spokes.
-    pub thermals: Vec<(String, u8)>,
+    /// Each thermal pad's or via's reference, its kept spokes and those
+    /// wanted (ryueda 16.C).
+    pub thermals: Vec<Thermal>,
     /// The fill by tile (ryueda 7.E): the next fill reuses the tiles
     /// whose inputs held.
     pub tiled: fill::Tiled,
@@ -501,6 +550,13 @@ fn fill_one(
     let mut names = Vec::new();
     let mut own = Vec::new();
     let body_opts = BodyOptions::default();
+    // The pour's and its items' layer, by position (`top`, `in1`, …).
+    let lname_owned = super::stackup::names(n)
+        .get(l)
+        .map(|x| x.trim_start_matches("copper.").to_owned())
+        .unwrap_or_default();
+    let lname = lname_owned.as_str();
+    let me = pour_subject(rules, p, lname);
     // Another net's copper grown by the pair's clearance: an obstacle,
     // and in the spokes' way.
     let other = |shape: &Shape, their: Option<&str>| -> std::sync::Arc<Polygons> {
@@ -522,25 +578,20 @@ fn fill_one(
             continue;
         }
         own.push(Body::of_shape(pc, &body_opts));
-        let through = pd.top && pd.bottom;
-        let connect = match pd.connect {
-            Some(ZoneConnect::Solid) => Connect::Solid,
-            Some(ZoneConnect::ThermalThrough) if !through => Connect::Solid,
-            Some(ZoneConnect::None) => {
-                let gap = pd.thermal.map_or(r.gap.value, |t| t.0);
-                obstacles.push(grow(GrowRef::Shape(pc, reach(gap))));
-                continue;
-            }
-            Some(_) => Connect::Thermal,
-            None => p.connect,
+        // ryueda 16.C: the rules decide each connection, field by field.
+        let kind = if pd.top && pd.bottom {
+            Kind::ThPad
+        } else {
+            Kind::SmdPad
         };
-        // ryueda 16.C: a pour's `none` leaves its pads as a pad's own does.
-        if connect == Connect::None {
-            obstacles.push(grow(GrowRef::Shape(pc, reach(r.gap.value))));
+        let item = item_subject(rules, Some(net), kind, lname, Some(pd.occurrence.as_str()));
+        let c = rules.connect_of(&item, &me, p, pd.connect, pd.thermal);
+        let (gap, spoke) = (c.gap_nm, c.spoke_nm);
+        if c.style == Connect::None {
+            obstacles.push(grow(GrowRef::Shape(pc, reach(gap))));
             continue;
         }
-        if connect == Connect::Thermal {
-            let (gap, spoke) = pd.thermal.unwrap_or((r.gap.value, r.spoke.value));
+        if c.style == Connect::Thermal {
             obstacles.push(grow(GrowRef::Shape(pc, reach(gap))));
             // Only a pad the area reaches within its spokes' length has
             // thermals: another's are no starved connection.
@@ -557,10 +608,10 @@ fn fill_one(
                 half: [pd.size[0] / 2, pd.size[1] / 2],
                 gap,
                 spoke,
-                spokes: 4,
-                angle_mdeg: 0,
+                spokes: c.spokes,
+                angle_mdeg: i64::from(c.angle) * 1_000,
             });
-            names.push(pd.reference.clone());
+            names.push((pd.reference.clone(), c.wanted, c.spokes_source));
         }
     }
     for t in s.tracks.iter().filter(|t| t.layer.index(n) == Some(l)) {
@@ -574,10 +625,42 @@ fn fill_one(
         let Some(vc) = v.copper_on(l, n) else {
             continue;
         };
-        if v.net == net {
-            own.push(Body::of_shape(vc, &body_opts));
-        } else {
+        if v.net != net {
             others.push((vc, Some(&v.net)));
+            continue;
+        }
+        own.push(Body::of_shape(vc, &body_opts));
+        // ryueda 16.C: a via is solid unless the rules say otherwise.
+        let item = item_subject(rules, Some(net), Kind::Via, lname, None);
+        let c = rules.connect_of(&item, &me, p, None, None);
+        match c.style {
+            Connect::Solid => {}
+            Connect::None => obstacles.push(grow(GrowRef::Shape(vc, reach(c.gap_nm)))),
+            Connect::Thermal => {
+                obstacles.push(grow(GrowRef::Shape(vc, reach(c.gap_nm))));
+                let spokes_reach = grow(GrowRef::Shape(
+                    vc,
+                    reach(c.gap_nm) + c.spoke_nm.max(r.min_width.value),
+                ));
+                if poly::intersection(&spokes_reach, &area).is_empty() {
+                    continue;
+                }
+                let d = v.diameter_on_board(l);
+                thermals.push(ThermalPad {
+                    at: v.at,
+                    rotation_mdeg: 0,
+                    half: [d / 2, d / 2],
+                    gap: c.gap_nm,
+                    spoke: c.spoke_nm,
+                    spokes: c.spokes,
+                    angle_mdeg: i64::from(c.angle) * 1_000,
+                });
+                names.push((
+                    format!("{}:via/{}", s.id, v.id.as_str()),
+                    c.wanted,
+                    c.spokes_source,
+                ));
+            }
         }
     }
     // Footprints' copper graphics (#1381) claim no net: another's copper.
@@ -712,7 +795,16 @@ fn fill_one(
         places,
         islands_removed: t.islands_removed,
         uncertain,
-        thermals: names.into_iter().zip(t.spokes.iter().copied()).collect(),
+        thermals: names
+            .into_iter()
+            .zip(t.spokes.iter().copied())
+            .map(|((pad, wanted, source), kept)| Thermal {
+                pad,
+                kept,
+                wanted,
+                source,
+            })
+            .collect(),
         polygons: t.polygons(),
         tiled: t,
         grown: std::sync::Arc::new(made.into_inner().unwrap()),
@@ -1019,8 +1111,9 @@ pub fn findings(s: &BoardShapes, board: &str) -> Vec<super::drc::Finding> {
                 json!({"net": f.net, "islands_removed": f.islands_removed}),
             ));
         }
-        for (pad, spokes) in &f.thermals {
-            if *spokes < 2 {
+        for t in &f.thermals {
+            let (pad, spokes) = (&t.pad, t.kept);
+            if spokes < 2 {
                 out.push(super::drc::finding(
                     Code::PourThermalStarved,
                     Severity::Warning,
@@ -1304,6 +1397,89 @@ mod tests {
         );
     }
 
+    /// ryueda 16.C: the rules decide each connection: with nothing said
+    /// a pad is thermal and a via solid; a scoped rule makes vias thermal
+    /// at two spokes and the board's makes pads solid; a pour's `none`
+    /// leaves its pads cleared by the gap.
+    #[test]
+    fn the_fill_connects_as_the_rules_say() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("r1", "1", (5 * MM, 5 * MM), (MM, 600 * UM), Some("gnd"))
+            .via("v1", "gnd", (12 * MM, 5 * MM), 300 * UM, 600 * UM);
+        s.id = "b".into();
+        let pours = vec![(Id::parse("p1", "pour").unwrap(), plane("gnd"))];
+        let of = |f: &PourInfo| -> Vec<(String, u8, u8)> {
+            f.thermals
+                .iter()
+                .map(|t| (t.pad.clone(), t.kept, t.wanted))
+                .collect()
+        };
+        let f = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
+        assert_eq!(of(&f[0]), [("b:r1/1".to_owned(), 4, 2)]);
+        let file: super::super::rules::RulesFile = serde_json::from_str(
+            r#"{"defaults":{"connect":{"style":"solid"}},"scoped":{"v":{"priority":1,"scope":{"kind":"via"},"set":{"connect":{"style":"thermal","spokes":2}}}}}"#,
+        )
+        .unwrap();
+        let said = Rules::from_parts(std::sync::Arc::new(JLC_2L), Some(file), Default::default());
+        let f = fill_all(&pours, &s, &said, &JLC_2L, &[]);
+        assert_eq!(of(&f[0]), [("b:via/v1".to_owned(), 2, 2)]);
+        // The pour's `none`: no thermals, and the pad cleared by the gap.
+        let mut none = plane("gnd");
+        none.connect = Connect::None;
+        let pours = vec![(Id::parse("p1", "pour").unwrap(), none)];
+        let f = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
+        assert!(f[0].thermals.is_empty());
+        let pad = Body::of_shape(&s.pads[0].copper, &BodyOptions::default());
+        assert_eq!(measure::touches(&f[0].polygons.body(), &pad), Verdict::No);
+    }
+
+    /// ryueda 16.C: the fill's subjects are DRC's, so a rule the fill
+    /// obeys is the rule DRC judges by.
+    #[test]
+    fn the_fills_subjects_are_drcs() {
+        use crate::board::layout::Key;
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("r1", "1", (5 * MM, 5 * MM), (MM, 600 * UM), Some("gnd"))
+            .via("v1", "gnd", (12 * MM, 5 * MM), 300 * UM, 600 * UM);
+        s.id = "b".into();
+        let pours = vec![(Id::parse("p1", "pour").unwrap(), plane("gnd"))];
+        let r = rules();
+        s.pours = fill_all(&pours, &s, &r, &JLC_2L, &[]);
+        let c = crate::board::connect::connect("b", &s);
+        fn rule_part(x: crate::query::Subject<'_>) -> String {
+            format!(
+                "{:?}",
+                (
+                    x.net,
+                    x.class,
+                    x.diff_pair,
+                    x.kind,
+                    x.layer,
+                    x.part,
+                    x.footprint
+                )
+            )
+        }
+        let mut seen = 0;
+        for (k, it) in &c.built.layout.items {
+            if it.layer != 0 {
+                continue;
+            }
+            let drc = rule_part(crate::board::drc::subject_of(&c, &r, k, 0));
+            let ours = match k {
+                Key::Pad { occ, .. } => {
+                    item_subject(&r, Some("gnd"), Kind::SmdPad, "top", Some(occ.as_str()))
+                }
+                Key::Via(..) => item_subject(&r, Some("gnd"), Kind::Via, "top", None),
+                Key::Pour { .. } => pour_subject(&r, &pours[0].1, "top"),
+                _ => continue,
+            };
+            assert_eq!(drc, rule_part(ours), "{k:?}");
+            seen += 1;
+        }
+        assert!(seen >= 3, "{seen}");
+    }
+
     #[test]
     fn a_plane_avoids_other_nets_and_reaches_its_own() {
         let mut s = board(20 * MM, 10 * MM);
@@ -1320,7 +1496,13 @@ mod tests {
         // Exactly the clearance away from the other net's pad, at least.
         assert_eq!(measure::closer(&fill, &sig, 100 * UM), Verdict::No);
         // Its own pad by four spokes, and touching it.
-        assert_eq!(p.thermals, vec![("b:r1/1".to_owned(), 4)]);
+        assert_eq!(
+            p.thermals
+                .iter()
+                .map(|t| (t.pad.as_str(), t.kept, t.wanted))
+                .collect::<Vec<_>>(),
+            [("b:r1/1", 4, 2)]
+        );
         let gnd = Body::of_shape(&s.pads[0].copper, &opts);
         assert_ne!(measure::touches(&fill, &gnd), Verdict::No);
         // Inside the edge clearance.
