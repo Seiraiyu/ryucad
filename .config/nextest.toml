@@ -18,3 +18,9 @@ fail-fast = false
 # killed and fails by name, so a hung test can't eat the job (the slowest
 # take under two minutes on a runner).
 slow-timeout = { period = "60s", terminate-after = 5 }
+
+[profile.ci.junit]
+# Every test a job ran, by binary and name (ryucad 51.A): written to
+# target/nextest/ci/junit.xml and uploaded, so two runs' lists can be
+# compared (scripts/ci-test-list.py).
+path = "junit.xml"
