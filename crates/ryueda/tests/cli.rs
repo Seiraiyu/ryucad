@@ -21573,8 +21573,13 @@ fn the_bucks_stackup_as_a_table() {
 }
 
 /// The RP2040's stackup answers its 90 Ω pairs' solve on each signal
-/// layer, and a plane In1 drops that layer from them (ryueda 19.D).
+/// layer, and a plane In1 drops that layer from them (ryueda 19.D). The
+/// board's script takes about 400 s in a debug build, past nextest's 300.
 #[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test cli the_rp2040s_stackup"
+)]
 fn the_rp2040s_stackup_solves_its_pairs() {
     let p = Pair::rp2040();
     for args in rp2040_board::script() {

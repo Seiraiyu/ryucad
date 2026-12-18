@@ -154,54 +154,54 @@ fn page(ui: &mut egui::Ui, w: &mut Window) {
                 ui.strong(h);
             }
             ui.end_row();
+            // One grid row a layer: no `push_id` round a row (its child
+            // ui would be one cell), so its combo boxes are salted by row.
             for (i, l) in layers.iter_mut().enumerate() {
-                ui.push_id(i, |ui| {
-                    ui.label(l.name.clone().unwrap_or_else(|| {
-                        if l.copper {
-                            "copper".into()
-                        } else {
-                            "dielectric".into()
-                        }
-                    }));
-                    edited |= named_field(ui, &mut l.thickness, "Thickness", 70.0);
-                    ui.weak(if l.copper {
-                        weight(&l.thickness)
-                    } else {
-                        String::new()
-                    });
+                ui.label(l.name.clone().unwrap_or_else(|| {
                     if l.copper {
-                        egui::ComboBox::from_id_salt("role")
-                            .selected_text(l.role.clone())
-                            .show_ui(ui, |ui| {
-                                for r in ["signal", "plane", "mixed"] {
-                                    edited |=
-                                        ui.selectable_value(&mut l.role, r.to_owned(), r).changed();
-                                }
-                            });
-                        edited |= named_field(ui, &mut l.nets, "Plane nets", 120.0);
-                        ui.label("");
-                        ui.label("");
+                        "copper".into()
                     } else {
-                        egui::ComboBox::from_id_salt("form")
-                            .selected_text(if l.form.is_empty() { "—" } else { &l.form })
-                            .show_ui(ui, |ui| {
-                                for f in ["", "core", "prepreg"] {
-                                    edited |= ui
-                                        .selectable_value(
-                                            &mut l.form,
-                                            f.to_owned(),
-                                            if f.is_empty() { "—" } else { f },
-                                        )
-                                        .changed();
-                                }
-                            });
-                        edited |= named_field(ui, &mut l.material, "Material", 120.0);
-                        edited |= named_field(ui, &mut l.er, "εr", 50.0);
-                        edited |= named_field(ui, &mut l.loss, "Loss tangent", 50.0);
+                        "dielectric".into()
                     }
-                    ui.label("");
-                    ui.end_row();
+                }));
+                edited |= named_field(ui, &mut l.thickness, "Thickness", 70.0);
+                ui.weak(if l.copper {
+                    weight(&l.thickness)
+                } else {
+                    String::new()
                 });
+                if l.copper {
+                    egui::ComboBox::from_id_salt(("role", i))
+                        .selected_text(l.role.clone())
+                        .show_ui(ui, |ui| {
+                            for r in ["signal", "plane", "mixed"] {
+                                edited |=
+                                    ui.selectable_value(&mut l.role, r.to_owned(), r).changed();
+                            }
+                        });
+                    edited |= named_field(ui, &mut l.nets, "Plane nets", 120.0);
+                    ui.label("");
+                    ui.label("");
+                } else {
+                    egui::ComboBox::from_id_salt(("form", i))
+                        .selected_text(if l.form.is_empty() { "—" } else { &l.form })
+                        .show_ui(ui, |ui| {
+                            for f in ["", "core", "prepreg"] {
+                                edited |= ui
+                                    .selectable_value(
+                                        &mut l.form,
+                                        f.to_owned(),
+                                        if f.is_empty() { "—" } else { f },
+                                    )
+                                    .changed();
+                            }
+                        });
+                    edited |= named_field(ui, &mut l.material, "Material", 120.0);
+                    edited |= named_field(ui, &mut l.er, "εr", 50.0);
+                    edited |= named_field(ui, &mut l.loss, "Loss tangent", 50.0);
+                }
+                ui.label("");
+                ui.end_row();
             }
         });
     if edited && w.stackup.template.is_none() {

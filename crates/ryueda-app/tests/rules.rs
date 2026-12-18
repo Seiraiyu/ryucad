@@ -105,7 +105,9 @@ fn a_rule_is_edited_previewed_applied_and_undone() {
     frames_to(&mut h, "the rule written", |a| written(a) == Some(300_000));
     let shown = agent(&root, "board.rules.show", json!({"board": BOARD}));
     assert_eq!(shown["file"]["defaults"]["clearance_nm"], json!(300_000));
-    agent(&root, "undo", json!({}));
+    // The window wrote it, so the window undoes it: undo is a
+    // participant's own (the agent's would answer nothing_to_undo).
+    h.state_mut().opened_mut().unwrap().undo();
     frames_to(&mut h, "the rule undone", |a| written(a) != Some(300_000));
 }
 
