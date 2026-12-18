@@ -181,6 +181,7 @@ pub(crate) fn part_report(
     let revision = part.revision.clone();
     let assembly = part_kind(part) == PartKind::Assembly;
     let solids = Solids::of(part);
+    let field_founders = crate::field::founders(part);
     // A feature that doesn't load may still say what it is: a conflict
     // record's type where the merge left it alone.
     let types: BTreeMap<Id, Value> = part
@@ -615,6 +616,20 @@ pub(crate) fn part_report(
             v
         })
         .collect();
+    // Field bodies after the solids, by founder, as `kind: field`.
+    let mut shown = shown;
+    for (fid, b) in crate::field::bodies(&field_founders, r) {
+        let mut v = json!({"solid": fid, "kind": "field", "ok": b.is_ok(), "features": [fid]});
+        match b {
+            Ok(b) => {
+                v["shown"] = json!(fid);
+                v["hash"] = json!(b.hash);
+                v["field"] = b.report();
+            }
+            Err(e) => v["error"] = json!(e),
+        }
+        shown.push(v);
+    }
     let mut v = json!({"part": id, "revision": revision, "hash": r.hash,
                        "failed": r.failed(), "features": features, "solids": shown});
     let mut all = None;

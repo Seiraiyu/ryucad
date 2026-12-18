@@ -488,4 +488,29 @@ pub(crate) mod tests {
         )
         .unwrap();
     }
+
+    #[test]
+    fn a_gyroid_block_rebuilds_as_a_field_body() {
+        let (_d, mut s) = gyroid_part();
+        let r = call(&mut s, "rebuild", json!({"part": "p"})).unwrap();
+        let text = r.to_string();
+        assert!(text.contains("\"kind\":\"field\""), "{text}");
+    }
+
+    #[test]
+    fn the_report_lists_a_field_body_after_the_solids() {
+        let (_d, mut s) = gyroid_part();
+        call(&mut s, "feature.add", json!({"part": "p", "type": "box", "id": "b",
+                                            "params": {"x": 1, "y": 1, "z": 1}}))
+            .unwrap();
+        let r = call(&mut s, "rebuild", json!({"part": "p"})).unwrap();
+        let solids = r["parts"][0]["solids"].as_array().cloned()
+            .or_else(|| r["solids"].as_array().cloned())
+            .unwrap();
+        assert_eq!(solids.len(), 2, "{r}");
+        assert_eq!(solids[0]["solid"], json!("b"));
+        assert_eq!(solids[1]["solid"], json!("infill"));
+        assert_eq!(solids[1]["kind"], json!("field"));
+        assert_eq!(solids[1]["field"]["resolution"], json!(5e-4));
+    }
 }
