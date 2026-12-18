@@ -76,13 +76,15 @@ impl FieldBody {
             let c = self.field.classify(&work).map_err(|e| error(id, e))?;
             let volume = self.field.volume(&c);
             let m = self.field.mesh(&c, &work).map_err(|e| error(id, e))?;
-            let normals = self.field.normals(&m);
             Ok(Arc::new(Sampled {
                 volume,
-                mesh: Arc::new(m.to_body_mesh(&normals)),
                 uncertain: m.uncertain,
                 vertex_error: m.vertex_error,
                 spent: c.spent,
+                classified: c,
+                raw: m,
+                display: OnceLock::new(),
+                exports: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             }))
         })();
         // A cancel is the request's, not the body's: nothing is kept.
@@ -93,6 +95,48 @@ impl FieldBody {
         }
         self.sampled.get_or_init(|| r).clone()
     }
+
+    /// Its raw mesh as ryukei's, with normals from the field: what
+    /// `mesh.get`, render, measure and mass read, made on first ask.
+    pub fn display(&self, id: &Id, job: &ryu_session::job::Job) -> Result<Arc<BodyMesh>> {
+        let s = self.sampled(id, job)?;
+        Ok(Arc::clone(s.display.get_or_init(|| {
+            let normals = self.field.normals(&s.raw);
+            Arc::new(s.raw.to_body_mesh(&normals))
+        })))
+    }
+
+    /// Its mesh simplified to `chord` (an export's, ryufield 1.C), with
+    /// normals from the field, kept per chord.
+    pub fn exported(
+        &self,
+        id: &Id,
+        chord: f64,
+        job: &ryu_session::job::Job,
+    ) -> Result<Arc<BodyMesh>> {
+        let s = self.sampled(id, job)?;
+        let key = chord.to_bits();
+        if let Some(m) = s
+            .exports
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&key)
+        {
+            return Ok(Arc::clone(m));
+        }
+        let work = crate::work::work(job);
+        let simple = s
+            .raw
+            .simplify(&self.field, chord, &work)
+            .map_err(|e| error(id, e))?;
+        let normals = self.field.normals(&simple);
+        let m = Arc::new(simple.to_body_mesh(&normals));
+        s.exports
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(key, Arc::clone(&m));
+        Ok(m)
+    }
 }
 
 /// What sampling a field body gives: its volume with its certified
@@ -101,7 +145,14 @@ impl FieldBody {
 #[derive(Debug)]
 pub struct Sampled {
     pub volume: Volume,
-    pub mesh: Arc<BodyMesh>,
+    /// The octree, whose tapes the simplifier and normals read.
+    pub classified: ryufield::Classified,
+    /// The mesher's raw mesh at the body's resolution.
+    pub raw: ryufield::FieldMesh,
+    /// [`FieldBody::display`]'s mesh, once asked.
+    display: OnceLock<Arc<BodyMesh>>,
+    /// [`FieldBody::exported`]'s meshes, by the chord's bits.
+    exports: std::sync::Mutex<std::collections::BTreeMap<u64, Arc<BodyMesh>>>,
     /// Leaf cells whose sign the mesher couldn't certify.
     pub uncertain: u64,
     /// The largest certified distance of a vertex from the surface.
@@ -709,9 +760,10 @@ pub fn mass(
         .as_ref()
         .ok_or_else(|| Error::new(Code::Internal, format!("{id} founds no field body")))?;
     let s = body.sampled(id, job)?;
-    let v: Vec<[f64; 3]> = s.mesh.positions.iter().map(|p| [p.x, p.y, p.z]).collect();
+    let mesh = body.display(id, job)?;
+    let v: Vec<[f64; 3]> = mesh.positions.iter().map(|p| [p.x, p.y, p.z]).collect();
     let chord = body.resolution * 3f64.sqrt();
-    let mut m = crate::mass::reference::of_triangles(&v, &s.mesh.triangles, density, chord, 0.0);
+    let mut m = crate::mass::reference::of_triangles(&v, &mesh.triangles, density, chord, 0.0);
     m.volume = Measured::Bounded {
         value: s.volume.value,
         bound: s.volume.bound,
@@ -758,7 +810,7 @@ pub fn meshed(
                 body.resolution.max(10.0 * ryukei::tol::LINEAR_RESOLUTION),
                 core::f64::consts::PI / 12.0,
             ),
-            mesh: Ok(Arc::clone(&s.mesh)),
+            mesh: Ok(body.display(id, job)?),
         }),
         warning,
         shape: None,
@@ -1238,7 +1290,7 @@ pub(crate) mod tests {
         let a = body.sampled(&fid("infill"), &job).unwrap();
         let again = body.sampled(&fid("infill"), &job).unwrap();
         assert!(Arc::ptr_eq(&a, &again));
-        assert!(a.volume.value > 0.0 && a.spent > 0 && !a.mesh.triangles.is_empty());
+        assert!(a.volume.value > 0.0 && a.spent > 0 && !a.raw.triangles.is_empty());
     }
 
     #[test]
