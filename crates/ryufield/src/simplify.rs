@@ -104,8 +104,11 @@ pub const BLOCK: u32 = 32;
 /// bits, x 1, y 2, z 4.
 const SHIFTS: [u32; 8] = [0, 7, 1, 6, 2, 5, 3, 4];
 
-/// Cycles of the eight shifts at most.
-const MAX_CYCLES: usize = 3;
+/// Cycles of the eight shifts at most. One: on the gate's bracket the
+/// first cycle takes 3.15 M vertices to 238 k and a second removed 43 more
+/// for 2.5 s of its 16 (four threads, davids-m4), so later cycles are
+/// kept for a cap raised later, not run.
+const MAX_CYCLES: usize = 1;
 
 impl FieldMesh {
     /// The mesh with edges collapsed while the chord holds (see the
