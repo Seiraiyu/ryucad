@@ -101,15 +101,34 @@ pub fn script() -> Vec<Vec<String>> {
         // 16.B: the designators the round left under parts or on their own
         // pads, each moved to the first of DRC's fixes.
         &[
-            "board", "place", "buck", "C3", "--ref-at", "-2.900001,2.837501", "--ref-rotation",
+            "board",
+            "place",
+            "buck",
+            "C3",
+            "--ref-at",
+            "-2.900001,2.837501",
+            "--ref-rotation",
             "90",
         ],
         &[
-            "board", "place", "buck", "C9", "--ref-at", "2.975001,-2.512501", "--ref-rotation",
+            "board",
+            "place",
+            "buck",
+            "C9",
+            "--ref-at",
+            "2.975001,-2.512501",
+            "--ref-rotation",
             "90",
         ],
         &[
-            "board", "place", "buck", "J5", "--ref-at", "1.775,-1.27", "--ref-rotation", "270",
+            "board",
+            "place",
+            "buck",
+            "J5",
+            "--ref-at",
+            "1.775,-1.27",
+            "--ref-rotation",
+            "270",
         ],
     ];
     commands
