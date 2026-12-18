@@ -2302,6 +2302,10 @@ pub enum Request {
         /// With `holes`: a thread's least engagement, times its diameter.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         min_engagement: Option<f64>,
+        /// Also run the fastener checks (`hole_unfastened`, `fastener_*`,
+        /// ryucad 50.A) on each assembly checked: only when asked.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        fasteners: bool,
     },
     /// What changed between two revisions (`HEAD` and the working files by
     /// default): files as ryucad reads them, and with `model` the bodies.

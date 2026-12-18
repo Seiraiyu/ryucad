@@ -793,6 +793,7 @@ pub(crate) fn dispatch(
             holes,
             edge_factor,
             min_engagement,
+            fasteners,
         } => holes
             .then(|| crate::hole::check::Options::new(edge_factor, min_engagement))
             .transpose()
@@ -804,6 +805,7 @@ pub(crate) fn dispatch(
                     results,
                     interference,
                     holes,
+                    fasteners.then(crate::fasteners::Options::default),
                 )
             }),
         Request::Diff {

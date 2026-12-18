@@ -380,6 +380,10 @@ enum Command {
         /// With --holes: a thread's least engagement, times its diameter.
         #[arg(long, requires = "holes", value_name = "K")]
         min_engagement: Option<f64>,
+        /// Also run the fastener checks (unfastened joints, unholed screws, screws too
+        /// short, too long, the wrong size or out of line) on each assembly: only when asked.
+        #[arg(long)]
+        fasteners: bool,
     },
     /// An assembly's bill of materials, from its files alone: indented (each
     /// assembly's children with how many it places), or flat (every part
@@ -6854,6 +6858,7 @@ fn request(cmd: &Command) -> Option<Request> {
             holes,
             edge_factor,
             min_engagement,
+            fasteners,
         } => Request::Check {
             part: part.clone(),
             against: against.clone(),
@@ -6862,6 +6867,7 @@ fn request(cmd: &Command) -> Option<Request> {
             holes: *holes,
             edge_factor: *edge_factor,
             min_engagement: *min_engagement,
+            fasteners: *fasteners,
         },
         Command::Diff {
             from,
