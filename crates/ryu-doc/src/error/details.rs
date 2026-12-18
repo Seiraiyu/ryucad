@@ -353,6 +353,7 @@ details! {
         key("reason", Str, "Why, as a word agents branch on (`shadows_builtin`)."),
         key("known", Arr, "The names accepted."),
         key("eco", Str, "The ECO whose file is at fault."),
+        key("design", Str, "The design whose file is at fault."),
     ],
     ReferenceWrongKind => [
         key("feature", Str, "The feature whose reference it is."),
@@ -2166,6 +2167,15 @@ mod tests {
             ]
         );
         assert!(problems(Code::LabelNotFound, &json!({"label": null})).is_empty());
+    }
+
+    /// An unreadable design file's error names the design it is (ryueda's
+    /// `netlist::design_root`, 21.B): the eda fuzz target's crash in
+    /// fuzz.yml run 50252032024 (#1499), fixed in ryueda 16.B.
+    #[test]
+    fn an_unreadable_designs_error_may_name_it() {
+        let d = json!({"design": "d", "entity": "designs/d.json"});
+        assert!(problems(Code::InvalidDocument, &d).is_empty());
     }
 
     #[test]

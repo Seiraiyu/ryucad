@@ -12,6 +12,7 @@ invalid_document exit 1 "Invalid document"
   reason str Why, as a word agents branch on (`shadows_builtin`).
   known arr The names accepted.
   eco str The ECO whose file is at fault.
+  design str The design whose file is at fault.
 
 invalid_param exit 1 "Invalid param"
   param str The parameter at fault, by its name in the request or the file.
