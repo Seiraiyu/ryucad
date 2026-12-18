@@ -1760,6 +1760,21 @@ details! {
         key("keys", Arr, "The keys a query takes, when the key was unknown."),
         key("kinds", Arr, "The kinds `kind` takes, when the kind was unknown."),
     ],
+    FieldUnbounded => [
+        key("feature", Str, "The field feature; `pointer` is the node with no bound."),
+    ],
+    FieldTooLarge => [
+        key("feature", Str, "The field feature."),
+        key("depth", Num, "The octree levels its box needs, when that is why."),
+        key("max_depth", Num, "The most ryufield takes."),
+        key("spent", Num, "The cells judged before the level that would pass the budget."),
+        key("budget", Num, "The cells a field body's sampling may judge."),
+    ],
+    ExportFieldUnsupported => [
+        key("part", Str, "The part exported."),
+        key("format", Str, "The format asked for."),
+        key("fields", Arr, "Each field body, with its part and feature."),
+    ],
 }
 
 /// Words written their own way in titles.

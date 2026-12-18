@@ -628,6 +628,9 @@ class Code(str, Enum):
     COMMENT_OUTDATED = "comment_outdated"
     ASSUMPTION_OPEN = "assumption_open"
     QUERY_INVALID = "query_invalid"
+    FIELD_UNBOUNDED = "field_unbounded"
+    FIELD_TOO_LARGE = "field_too_large"
+    EXPORT_FIELD_UNSUPPORTED = "export_field_unsupported"
 
 
 #: Each code's exit class.
@@ -1249,4 +1252,7 @@ EXIT: dict[Code, int] = {
     Code.COMMENT_OUTDATED: 1,
     Code.ASSUMPTION_OPEN: 1,
     Code.QUERY_INVALID: 1,
+    Code.FIELD_UNBOUNDED: 1,
+    Code.FIELD_TOO_LARGE: 1,
+    Code.EXPORT_FIELD_UNSUPPORTED: 1,
 }
