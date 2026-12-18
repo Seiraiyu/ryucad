@@ -20122,7 +20122,7 @@ fn watchers_hear_of_comments() {
         "--count",
         "3",
         "--timeout",
-        "20",
+        "60",
     ]);
     let child = watch
         .stdin(std::process::Stdio::null())
@@ -20131,16 +20131,30 @@ fn watchers_hear_of_comments() {
         .spawn()
         .unwrap();
     let waiting = std::thread::spawn(move || child.wait_with_output().unwrap());
-    let attached = || {
-        let (_, v) = p.run_in(&p.daemon, "board", &["participants"]);
-        v["result"]["participants"]
-            .as_array()
-            .is_some_and(|l| l.len() > 1)
+    // Wait until the watcher's `comments` subscription is registered, not
+    // only its participant (#1225, #1678): `daemon status` says what each
+    // participant watches, and a comment made before then is no news to
+    // it. The deadline fails only a hang, and says which wait it was.
+    let subscribed = || {
+        let (_, v) = p.run_in(&p.daemon, "board", &["daemon", "status"]);
+        v["result"]["participants"].as_array().is_some_and(|l| {
+            l.iter().any(|x| {
+                x["watching"]
+                    .as_array()
+                    .is_some_and(|t| t.iter().any(|t| t == "comments"))
+            })
+        })
     };
-    for _ in 0..200 {
-        if attached() {
-            break;
-        }
+    let since = std::time::Instant::now();
+    while !subscribed() {
+        assert!(
+            !waiting.is_finished(),
+            "the watch ended before it subscribed"
+        );
+        assert!(
+            since.elapsed() < std::time::Duration::from_secs(60),
+            "the watcher never subscribed to comments"
+        );
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
     // Nothing says when the watcher has subscribed, so comments are made

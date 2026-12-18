@@ -15,6 +15,7 @@ fn the_skills_keep_the_format() {
         [
             "ryucad-assemblies",
             "ryucad-deliver",
+            "ryucad-fields",
             "ryucad-parts",
             "ryucad-python",
             "ryucad-start"
@@ -93,7 +94,9 @@ fn every_pitfall_names_its_issue() {
 #[test]
 fn the_recipes_have_blocks_that_run() {
     for (path, text) in FILES.iter().filter(|(p, _)| {
-        p.starts_with("ryucad-parts/references/") || *p == "ryucad-python/SKILL.md"
+        p.starts_with("ryucad-parts/references/")
+            || p.starts_with("ryucad-fields/references/")
+            || *p == "ryucad-python/SKILL.md"
     }) {
         assert!(
             testing::blocks(text)
@@ -101,6 +104,21 @@ fn the_recipes_have_blocks_that_run() {
                 .any(|b| b.attrs.contains_key("run")),
             "{path} has no run= block"
         );
+    }
+}
+
+#[test]
+fn the_fields_skill_names_every_node() {
+    let text = FILES
+        .iter()
+        .find(|(p, _)| *p == "ryucad-fields/references/nodes.md")
+        .unwrap()
+        .1;
+    for n in ryucad::doc::field::NODES {
+        assert!(text.contains(&format!("`{n}`")), "nodes.md lacks {n}");
+        for f in ryucad::doc::field::node_fields(n) {
+            assert!(text.contains(&format!("`{f}`")), "nodes.md lacks {n}'s {f}");
+        }
     }
 }
 
