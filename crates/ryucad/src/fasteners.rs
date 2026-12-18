@@ -395,10 +395,10 @@ pub(crate) fn gather(
     let mut parts: BTreeMap<(Id, String), Placed> = BTreeMap::new();
     for o in &model.occurrences {
         let k = (o.part.clone(), format!("{:?}", o.rev));
-        if !parts.contains_key(&k) {
+        if let std::collections::btree_map::Entry::Vacant(e) = parts.entry(k) {
             let part = part_at(session, &o.part, &o.rev)?;
             let holes = crate::holes::at(session, &o.part, &o.rev)?;
-            parts.insert(k, Placed { part, holes });
+            e.insert(Placed { part, holes });
         }
     }
     let (mut members, mut screws) = (Vec::new(), Vec::new());
