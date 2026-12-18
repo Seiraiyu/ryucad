@@ -67,6 +67,8 @@ pub struct Built {
     /// items (ryueda 21.C, #1127): `board_layer_empty` reads it, not
     /// every item.
     pub(crate) used: Vec<usize>,
+    /// Each net's flattened name by its local ID (ryueda 18.B).
+    pub net_names: std::sync::Arc<BTreeMap<String, String>>,
 }
 
 /// Whether `it` puts copper on a layer of `n`: what [`Built::used`]
@@ -166,6 +168,11 @@ impl Built {
             Key::Pour { id, .. } => format!("{b}:pour/{id}"),
             Key::Graphic { label, graphic, .. } => format!("{b}:{label}#graphic/{graphic}"),
         }
+    }
+
+    /// A net's name, by its local ID (the ID itself where it has none).
+    pub fn net_name<'a>(&'a self, id: &'a str) -> &'a str {
+        self.net_names.get(id).map_or(id, String::as_str)
     }
 
     pub fn layer_name(&self, l: usize) -> &str {
@@ -454,6 +461,7 @@ pub fn build(board: &str, s: &BoardShapes) -> Built {
         layers: names,
         by_ref: Default::default(),
         used: Vec::new(),
+        net_names: s.net_names.clone(),
     };
     b.used = used_of(&b.layout);
     let keys: Vec<Key> = b

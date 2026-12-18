@@ -84,6 +84,157 @@ fn seeded_boards_are_clean_and_each_fault_is_exactly_its_finding() {
     }
 }
 
+/// Spacing faults give exactly their findings (ryueda 16.A): a via 60 µm
+/// from its own pad is one `drc_same_net_spacing` (and, since 16.B, one
+/// `drc_mask_clearance`), and one on its pad's
+/// centre one `drc_via_in_pad` (jlc-2l), on one thread and eight, with and without inert scoped rules; the clean board under
+/// those rules is still clean.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: seeded boards checked")]
+fn spacing_faults_give_exactly_their_findings() {
+    let on = |spec: &Spec, threads: usize| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| check(spec))
+    };
+    for seed in 0..16u64 {
+        for scoped in [false, true] {
+            let spec = Spec {
+                scoped,
+                ..board_gen::seeded(seed)
+            };
+            if scoped {
+                let clean = check(&spec);
+                assert!(clean.is_empty(), "seed {seed} scoped: {clean:?}");
+            }
+            let Some(n) = (0..spec.count() - 1).find(|&n| spec.by_vias(n)) else {
+                continue;
+            };
+            // ryueda 16.B (#1567's note): a same-net via 60 µm off its pad
+            // is also under the mask rule from the pad's opening.
+            for (fault, code, all) in [
+                (
+                    Fault::ViaAtPad(n),
+                    Code::DrcSameNetSpacing,
+                    &[Code::DrcMaskClearance, Code::DrcSameNetSpacing][..],
+                ),
+                (
+                    Fault::ViaInPad(n),
+                    Code::DrcViaInPad,
+                    &[Code::DrcViaInPad][..],
+                ),
+            ] {
+                let spec = Spec {
+                    fault: Some(fault),
+                    ..spec.clone()
+                };
+                for threads in [1, 8] {
+                    let f = on(&spec, threads);
+                    assert_eq!(
+                        codes(&f),
+                        all,
+                        "seed {seed}, scoped {scoped}, {threads} threads: {f:?}"
+                    );
+                    let e = f.iter().find(|x| x.code == code).unwrap();
+                    if code == Code::DrcViaInPad {
+                        // The default via (600 µm) is wider than the
+                        // generated pad (560 µm): on its centre it is across.
+                        assert_eq!(e.details["placement"], "across", "{f:?}");
+                    } else {
+                        assert_eq!(e.details["distance_nm"], 60_000, "{f:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// ryueda 16.B: mask, paste and designator faults on seeded boards each
+/// give exactly their code, on one thread and eight.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: seeded boards checked")]
+fn opening_and_designator_faults_give_exactly_their_findings() {
+    for seed in 0..16u64 {
+        let base = board_gen::seeded(seed);
+        let Some(n) = (0..base.count()).find(|&n| !base.bottom(n)) else {
+            continue;
+        };
+        let cases: Vec<(Spec, Code)> = vec![
+            (
+                Spec {
+                    fault: Some(Fault::RefOnPad(n)),
+                    ..base.clone()
+                },
+                Code::SilkOverPad,
+            ),
+            (
+                Spec {
+                    fault: Some(Fault::RefTurned(n)),
+                    ..base.clone()
+                },
+                Code::DesignatorUnreadable,
+            ),
+            (
+                Spec {
+                    rules: Some(
+                        serde_json::json!({"defaults": {"mask": {"expansion_nm": -10000}}}),
+                    ),
+                    ..base.clone()
+                },
+                Code::DrcMaskOnPad,
+            ),
+            (
+                Spec {
+                    rules: Some(serde_json::json!({"defaults": {"paste": {"margin_nm": 50000}}})),
+                    ..base.clone()
+                },
+                Code::DrcPasteOffPad,
+            ),
+        ];
+        for (spec, code) in cases {
+            for threads in [1, 8] {
+                let f = rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .build()
+                    .unwrap()
+                    .install(|| check(&spec));
+                // A designator on pad 1 spans pad 2 too: one code, perhaps twice.
+                let mut c = codes(&f);
+                c.dedup();
+                assert_eq!(c, [code], "seed {seed}, {threads} threads: {f:?}");
+            }
+        }
+    }
+}
+
+/// ryueda 16.B's departure: designators shown [`board_gen::ABOVE`] their
+/// parts, 1.175 mm, lie under no part and on no pad on any seeded board;
+/// at 1.5 mm the text touched the row above's courtyard
+/// (designator_under_part). Side by side they may overlap (`silk_overlap`,
+/// a warning): the rows' pitch, not their height, sets that.
+#[test]
+fn designators_above_their_parts_lie_under_no_part_and_on_no_pad() {
+    for seed in 0..16u64 {
+        let spec = Spec {
+            designators: true,
+            ..board_gen::seeded(seed)
+        };
+        let f = check(&spec);
+        let bad: Vec<&drc::Finding> = f
+            .iter()
+            .filter(|x| {
+                matches!(
+                    x.code,
+                    Code::DesignatorUnderPart | Code::SilkOverPad | Code::SilkTextSmall
+                )
+            })
+            .collect();
+        assert!(bad.is_empty(), "seed {seed}: {bad:?}");
+    }
+}
+
 fn spec_same_row(s: &Spec, n: usize) -> bool {
     n / s.cols == (n + 1) / s.cols
 }
@@ -928,17 +1079,30 @@ fn pours_round_trip() {
 
 /// Seeded sequences of edits (tracks added, moved and removed; parts
 /// moved and turned; vias added and removed; a pour added and edited; a
-/// component added to the design unplaced and removed; undone by putting
-/// files back) carry one `Live` that, after every step, says what a check
+/// component added to the design unplaced and removed; a net renamed;
+/// undone by putting files back) carry one `Live` that, after every step, says what a check
 /// built from the files says, fills included (design 924's invariant).
 #[test]
 #[cfg_attr(debug_assertions, ignore = "release only: seeded edit sequences")]
 fn live_equals_a_rebuild_after_every_edit() {
     use ryueda::board::live::{Live, Update, said};
     let mut how = std::collections::BTreeMap::new();
+    let mut renames_named = 0;
     let id = ryueda::id::Id::parse("main", "board").unwrap();
     for seed in 0..16u64 {
-        let spec = board_gen::seeded_multilayer(seed);
+        // Half the seeds under inert scoped rules (ryueda 16.A), so live
+        // edits are judged through scoped resolution and the matrix.
+        // Every third seed shows designators under rules with openings and
+        // silk (ryueda 16.B), so part moves carry them, with fixes.
+        let spec = board_gen::Spec {
+            scoped: seed % 2 == 1,
+            designators: seed % 3 == 0,
+            rules: (seed % 3 == 0).then(|| {
+                serde_json::json!({"defaults": {
+                "mask": {"expansion_nm": 20000}, "via_mask": "untented", "silk_to_silk_nm": 100000}})
+            }),
+            ..board_gen::seeded_multilayer(seed)
+        };
         let d = tempfile::tempdir().unwrap();
         board_gen::write(d.path(), &spec);
         let mut files = board_gen::files(d.path());
@@ -967,6 +1131,7 @@ fn live_equals_a_rebuild_after_every_edit() {
         let mut live = Live::build(&p, &p.boards[&id]).unwrap();
         let mut carried = p.clone();
         let mut history = vec![files.clone()];
+        let mut last = said(live.check());
         let mut r = seed;
         for step in 0..12u32 {
             // A dry write (ryueda 8.A) every third step: an edit judged
@@ -992,19 +1157,23 @@ fn live_equals_a_rebuild_after_every_edit() {
             }
             let before = files.clone();
             // Kinds 8 and 9 are what a shove, a drag and a via move write
-            // (ryueda 8.B); 10 and 11 move a pour's islands and open a net
+            // (ryueda 8.B); 12 and 13 move a pour's islands and open a net
             // (ryueda 21.C: the kept view, compare and measures).
-            match board_gen::next(&mut r) % 13 {
+            // Kind 11 renames a net (ryueda 18.B): the carried pieces
+            // must not keep the old names in the findings.
+            let mut renamed = false;
+            match board_gen::next(&mut r) % 14 {
                 10 if history.len() > 1 => {
                     history.pop();
                     files = history.last().unwrap().clone();
                 }
+                11 => {
+                    board_gen::edit(&mut files, &spec, 11, &mut r);
+                    history.push(files.clone());
+                    renamed = true;
+                }
                 k => {
-                    let kind = match k {
-                        11 => 10,
-                        12 => 11,
-                        k => k.min(9),
-                    };
+                    let kind = if k >= 12 { k } else { k.min(9) };
                     board_gen::edit(&mut files, &spec, kind, &mut r);
                     history.push(files.clone());
                 }
@@ -1022,9 +1191,42 @@ fn live_equals_a_rebuild_after_every_edit() {
             *how.entry(format!("{:?}", live.update(&p, b).unwrap()))
                 .or_insert(0) += 1;
             let fresh = ryueda::board::drc::check(&p, b).unwrap();
-            assert_eq!(said(live.check()), said(&fresh), "seed {seed} step {step}");
+            let now = said(&fresh);
+            assert_eq!(said(live.check()), now, "seed {seed} step {step}");
+            // A rename moves no copper, so what the check says moves
+            // only when a finding names the renamed net.
+            if renamed && now != last {
+                renames_named += 1;
+            }
+            last = now;
+            // ryueda 15.B: every fourth step, a via's or track's net
+            // changed alone (the claim-only path), on a stream of its own
+            // so the sequences above are as they were.
+            if step % 4 == 3 {
+                let before = files.clone();
+                let mut rn = r ^ 0x6e65_7473;
+                board_gen::edit(&mut files, &spec, 10, &mut rn);
+                history.push(files.clone());
+                let p = carry(&carried, &before, &files, &Default::default());
+                carried = p.clone();
+                let b = &p.boards[&id];
+                live.update(&p, b).unwrap();
+                let fresh = ryueda::board::drc::check(&p, b).unwrap();
+                let now = said(&fresh);
+                assert_eq!(
+                    said(live.check()),
+                    now,
+                    "seed {seed} step {step}: a net changed"
+                );
+                // The next rename is judged against what the check says
+                // now, not before this re-net.
+                last = now;
+            }
         }
     }
+    // Some rename must reach a finding's message, or the step proves
+    // nothing about the names carried.
+    assert!(renames_named > 0, "no renamed net named by a finding");
     // The property is of the edit path: most steps must take it.
     let edited = how
         .get(&format!("{:?}", Update::Edited))
@@ -1178,6 +1380,70 @@ fn a_design_only_edit_is_judged_as_a_rebuild() {
     live.update(&p3, b).unwrap();
     assert_eq!(unplaced(live.check()), before);
     assert_eq!(said(live.check()), said(&drc::check(&p3, b).unwrap()));
+}
+
+/// A net renamed in the design (ryueda 18.B) changes no board file and no
+/// piece, but findings name nets: the kept state names the net by its new
+/// name, as a rebuild does, on every seeded board where a finding names
+/// one. A track is removed first so each board has `net_open` findings.
+#[test]
+fn a_renamed_net_is_named_as_a_rebuild_names_it() {
+    use ryueda::board::live::{Live, said};
+    let id = ryueda::id::Id::parse("main", "board").unwrap();
+    let mut renamed = 0;
+    for seed in 0..4u64 {
+        let spec = board_gen::seeded(seed);
+        let d = tempfile::tempdir().unwrap();
+        board_gen::write(d.path(), &spec);
+        let mut files = board_gen::files(d.path());
+        let load = |f: &std::collections::BTreeMap<String, Vec<u8>>| {
+            ryueda::project::Project::load_from(
+                d.path(),
+                f,
+                &Default::default(),
+                &ryueda::pin::NoPins,
+            )
+            .unwrap()
+        };
+        let mut r = seed;
+        board_gen::edit(&mut files, &spec, 2, &mut r);
+        let p = load(&files);
+        let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+        // The net a finding names, and the file that names it.
+        let Some(name) = live.check().findings.iter().find_map(|f| {
+            f.details
+                .get("net_name")
+                .and_then(|n| n.as_str())
+                .map(str::to_owned)
+        }) else {
+            continue;
+        };
+        let leaf = name.rsplit('/').next().unwrap().to_owned();
+        let Some(file) = files
+            .iter()
+            .find(|(k, v)| {
+                k.contains("/nets/")
+                    && serde_json::from_slice::<serde_json::Value>(v).unwrap()["name"] == *leaf
+            })
+            .map(|(k, _)| k.clone())
+        else {
+            continue;
+        };
+        let mut v: serde_json::Value = serde_json::from_slice(&files[&file]).unwrap();
+        v["name"] = serde_json::json!(format!("{leaf}_RENAMED"));
+        files.insert(file, ryueda::canonical::to_string(&v).into_bytes());
+        let p2 = load(&files);
+        let b = &p2.boards[&id];
+        live.update(&p2, b).unwrap();
+        let fresh = drc::check(&p2, b).unwrap();
+        assert!(
+            said(&fresh).contains("_RENAMED"),
+            "seed {seed}: the rebuild names the new name"
+        );
+        assert_eq!(said(live.check()), said(&fresh), "seed {seed}");
+        renamed += 1;
+    }
+    assert!(renamed > 0, "no seeded board's finding named a net");
 }
 
 /// Routes add no DRC error (ryueda 8.A): on 16 seeded boards of two and

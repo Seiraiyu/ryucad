@@ -844,6 +844,111 @@ impl Project {
             .collect()
     }
 
+    /// Part `p`: a 100 x 60 x 2 mm plate `plate` (radius 1 mm), sketch
+    /// `t` on its top with fixed points p1 (20, 40), p5 (40, 40), p2
+    /// (70, 40), and line `l1` from p3 (15, 15) to p4 (85, 15); a dimple
+    /// `d` (8 mm, 2.5 deep) at p1 and p5, a louvre `l` (20 x 6 x 3,
+    /// lanced left) at p2, and a bead `b` (6 wide, 2 deep, square ends,
+    /// so quick to build: #1541) along l1 (#1510).
+    pub fn with_formed_plate(self) -> Project {
+        self.ok(&["part", "create", "p"]);
+        self.ok(&[
+            "feature", "add", "p", "sketch", "--id", "s", "--plane", "xy",
+        ]);
+        let mut ops = Vec::new();
+        for (i, at) in [[0, 0], [100, 0], [100, 60], [0, 60]]
+            .into_iter()
+            .enumerate()
+        {
+            ops.push(json!({"op": "add", "id": format!("q{}", i + 1), "type": "point", "at": at}));
+            ops.push(json!({"op": "add", "type": "fix", "a": format!("q{}", i + 1)}));
+        }
+        for i in 1..=4 {
+            ops.push(json!({"op": "add", "id": format!("e{i}"), "type": "line",
+                            "start": format!("q{i}"), "end": format!("q{}", i % 4 + 1)}));
+        }
+        self.ok(&["sketch", "edit", "p", "s", &ops_text(&ops)]);
+        self.ok(&[
+            "feature",
+            "add",
+            "p",
+            "base_flange",
+            "--id",
+            "plate",
+            "--sketch",
+            "s",
+            "--thickness",
+            "2mm",
+            "--radius",
+            "1mm",
+            "--k-factor",
+            "0.44",
+        ]);
+        self.ok(&[
+            "feature", "add", "p", "sketch", "--id", "t", "--origin", "0,0,2mm",
+        ]);
+        let mut ops = Vec::new();
+        for (id, at) in [
+            ("p1", [20, 40]),
+            ("p5", [40, 40]),
+            ("p2", [70, 40]),
+            ("p3", [15, 15]),
+            ("p4", [85, 15]),
+        ] {
+            ops.push(json!({"op": "add", "id": id, "type": "point", "at": at}));
+            ops.push(json!({"op": "add", "type": "fix", "a": id}));
+        }
+        ops.push(json!({"op": "add", "id": "l1", "type": "line", "start": "p3", "end": "p4"}));
+        self.ok(&["sketch", "edit", "p", "t", &ops_text(&ops)]);
+        self.ok(&[
+            "feature",
+            "add",
+            "p",
+            "form",
+            "--id",
+            "d",
+            "--sketch",
+            "t",
+            "--shape",
+            "dimple",
+            "--point",
+            "p1",
+            "--point",
+            "p5",
+            "--diameter",
+            "8mm",
+            "--depth",
+            "2.5mm",
+        ]);
+        self.ok(&[
+            "feature",
+            "add",
+            "p",
+            "form",
+            "--id",
+            "l",
+            "--sketch",
+            "t",
+            "--shape",
+            "louvre",
+            "--point",
+            "p2",
+            "--length",
+            "20mm",
+            "--width",
+            "6mm",
+            "--height",
+            "3mm",
+            "--open-side",
+            "left",
+        ]);
+        self.ok(&[
+            "feature", "add", "p", "form", "--id", "b", "--sketch", "t", "--shape", "bead",
+            "--path", "l1", "--width", "6mm", "--depth", "2mm", "--ends", "square",
+        ]);
+        self
+    }
+
     /// A sheet metal part `p`: a 60 x 40 mm plate 1.5 mm thick (base
     /// flange `plate`, K-factor 0.44), a 20 mm flange `f` down its right
     /// top edge, and an unfold `u` of it, which the tip shows flat.

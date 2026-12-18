@@ -393,8 +393,26 @@ impl Connectivity {
         drop(stage);
         // The copper edited as `Copper::apply_layout` does: items and
         // holes gone or changed out, then holes and items in.
+        // An item whose net alone changed (a via's or track's `edit --net`,
+        // a rekey) only has its claim set (ryueda 15.B): connectivity is
+        // geometry alone, so nothing resolves again and nothing is marked.
+        // Before, a via's re-net re-resolved every cluster its hole joined.
         let stage = crate::profile::stage("apply.copper");
         self.copper.mark_changes();
+        // The items whose claim alone was set: their islands' claims are
+        // read again by the kept view (ryueda 21.C), though the copper
+        // marks nothing.
+        let mut claimed: BTreeSet<Key> = BTreeSet::new();
+        items.retain(|k, (a, b)| match (a, b) {
+            (Some(a), Some(b)) if a.layer == b.layer && a.shape == b.shape => {
+                let set = self.copper.set_claim(k, b.net.clone());
+                if set {
+                    claimed.insert(k.clone());
+                }
+                !set
+            }
+            _ => true,
+        });
         for (k, (a, _)) in &items {
             if a.is_some() {
                 self.copper.remove_item(k);
@@ -462,7 +480,13 @@ impl Connectivity {
         self.landed = landed;
         drop(stage);
         let stage = crate::profile::stage("apply.view");
-        let redone = self.view.apply(&self.copper, &changed);
+        let redone = if claimed.is_empty() {
+            self.view.apply(&self.copper, &changed)
+        } else {
+            let mut redo = changed.clone();
+            redo.extend(claimed);
+            self.view.apply(&self.copper, &redo)
+        };
         self.measured.forget(&redone);
         drop(stage);
         let _stage = crate::profile::stage("apply.compare");

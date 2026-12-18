@@ -21,6 +21,22 @@ impl Workspace {
         );
     }
 
+    /// Reads `branch.list` for the status line (#671), unless a reading
+    /// is on its way. It runs when the window opens, and when the model
+    /// or project changes: `project.changed` only says when the parts,
+    /// the unit or the parameters do, and a switch made in a terminal
+    /// changes files.
+    pub fn load_branch_list(&mut self) {
+        if self.branches.branch_list_waiting {
+            return;
+        }
+        self.branches.branch_list_waiting = true;
+        self.send(
+            Request::BranchList {},
+            Route::Branches(branches::Asked::BranchList),
+        );
+    }
+
     /// Reads the worktrees again after this project changed, once the tab
     /// has read them: this worktree's state moved, so its previews are
     /// made again.
@@ -181,14 +197,21 @@ impl Branches {
                     Err(e) => self.error = Some(e),
                 }
             }
-            (Asked::BranchList, a) => match a {
-                Ok(a) => {
-                    self.branch_list = Some(a.result);
-                    self.branch_error = None;
+            (Asked::BranchList, a) => {
+                self.branch_list_waiting = false;
+                match a {
+                    Ok(a) => {
+                        self.branch_list = Some(a.result);
+                        self.branch_error = None;
+                    }
+                    // Said in the tab: outside a repository, there are
+                    // none, and the status line names no branch.
+                    Err(e) => {
+                        self.branch_list = None;
+                        self.branch_error = Some(e);
+                    }
                 }
-                // Said in the tab: outside a repository, there are none.
-                Err(e) => self.branch_error = Some(e),
-            },
+            }
             (Asked::Switch, a) => {
                 match a {
                     Ok(_) => self.checkout = None,
@@ -216,6 +239,7 @@ impl Branches {
 impl Branches {
     pub(super) fn on_lost(&mut self) {
         self.branches_waiting = false;
+        self.branch_list_waiting = false;
         self.previewing = None;
     }
 }

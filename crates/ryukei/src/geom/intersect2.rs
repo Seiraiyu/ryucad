@@ -417,6 +417,29 @@ pub(crate) fn crossings_in(
     tol: f64,
     m: &Meter,
 ) -> Option<Vec<Meet2>> {
+    crossings_with(a, b, tol, m, false)
+}
+
+/// [`crossings_in`] for a view's events (plan 29.C): a segment and a
+/// circle or an ellipse are met in closed form ([`line_conic`]) where it
+/// can place them, the subdivision deciding the rest. Only views take it:
+/// booleans' pcurves keep the subdivision's bits.
+pub(crate) fn view_crossings_in(
+    a: (&Curve2, [f64; 2]),
+    b: (&Curve2, [f64; 2]),
+    tol: f64,
+    m: &Meter,
+) -> Option<Vec<Meet2>> {
+    crossings_with(a, b, tol, m, true)
+}
+
+fn crossings_with(
+    a: (&Curve2, [f64; 2]),
+    b: (&Curve2, [f64; 2]),
+    tol: f64,
+    m: &Meter,
+    view: bool,
+) -> Option<Vec<Meet2>> {
     m.poll().ok()?;
     // A spline that is a straight segment (a line read or converted as a
     // NURBS) is met as the line it runs along, its parameter mapped.
@@ -426,7 +449,7 @@ pub(crate) fn crossings_in(
         let ((ca, ma), (cb, mb)) = (la.unwrap_or_else(|| id(a.0)), lb.unwrap_or_else(|| id(b.0)));
         let fwd = |m: [f64; 2], r: [f64; 2]| r.map(|t| m[0] + m[1] * t);
         let back = |m: [f64; 2], t: f64| (t - m[0]) / m[1];
-        let found = crossings_in((&ca, fwd(ma, a.1)), (&cb, fwd(mb, b.1)), tol, m)?;
+        let found = crossings_with((&ca, fwd(ma, a.1)), (&cb, fwd(mb, b.1)), tol, m, view)?;
         return Some(
             found
                 .into_iter()
@@ -457,6 +480,9 @@ pub(crate) fn crossings_in(
         return Some(vec![Meet2::Overlap { ta: r, tb: r }]);
     }
     if let Some(found) = closed_misses(a, b, tol) {
+        return Some(found);
+    }
+    if view && let Some(found) = line_conic_either(a, b, tol) {
         return Some(found);
     }
     match subdivided(a, b, tol, m) {
@@ -706,6 +732,187 @@ impl Conic {
         }
         (lo, q0.hi().max(q1.hi()))
     }
+}
+
+/// [`line_conic`] with the segment either way round; `None` for any
+/// other pair.
+fn line_conic_either(
+    a: (&Curve2, [f64; 2]),
+    b: (&Curve2, [f64; 2]),
+    tol: f64,
+) -> Option<Vec<Meet2>> {
+    match (a.0, b.0) {
+        (Curve2::Line2(l), _) => line_conic((l, a.1), b, tol),
+        (_, Curve2::Line2(l)) => line_conic((l, b.1), a, tol).map(|v| {
+            v.into_iter()
+                .map(|m| match m {
+                    Meet2::Point { ta, tb, at } => Meet2::Point { ta: tb, tb: ta, at },
+                    Meet2::Overlap { ta, tb } => Meet2::Overlap { ta: tb, tb: ta },
+                })
+                .collect()
+        }),
+        _ => None,
+    }
+}
+
+/// Where a segment meets a circle or an ellipse, in closed form (plan
+/// 29.C), as the subdivision finds it: crossings where the line's
+/// quadratic along the carrier, `Q = α t² + 2 β t + γ`, has two simple
+/// roots, and a touch where its discriminant isn't signed (a tangent).
+///
+/// - The segment's signed gap (its line's distance from the centre less
+///   the conic's support along the line's normal) past `tol` and the
+///   frame's slack: a miss.
+/// - The discriminant certified positive and its roots farther apart than
+///   `OVERLAP × tol`: each root placed on both ranges.
+/// - Certified negative, within reach: `None`. The subdivision finds
+///   nothing beside a conic's span but a touch where a segment ends on it
+///   (the race's views), so the band is its.
+/// - Neither, with the gap within `tol` at its closest: one touch at the
+///   vertex `−β / α`, cut to the segment where it lies within the margin
+///   of an end (the point there is within `tol` too, by the conic's
+///   curvature).
+///
+/// `None` (the subdivision decides) for a root within the margin of an
+/// end of either range, a segment of no length, a touch at an end of both
+/// (a vertex they share, which the view's joint settles), and anything
+/// else.
+fn line_conic(
+    (l, lr): (&super::Line2, [f64; 2]),
+    (c, cr): (&Curve2, [f64; 2]),
+    tol: f64,
+) -> Option<Vec<Meet2>> {
+    let k = Conic::of(c)?;
+    if !(lr[0].is_finite() && lr[1].is_finite() && cr[0].is_finite() && cr[1].is_finite()) {
+        return None;
+    }
+    let i = Interval::point;
+    let o = l.origin().to_vector();
+    let d = l.dir();
+    let (ox, oy) = (i(o.x) - i(k.c.x), i(o.y) - i(k.c.y));
+    let x0 = ox * i(k.x.x) + oy * i(k.x.y);
+    let y0 = ox * i(k.y.x) + oy * i(k.y.y);
+    let dx = i(d.x) * i(k.x.x) + i(d.y) * i(k.x.y);
+    let dy = i(d.x) * i(k.y.x) + i(d.y) * i(k.y.y);
+    let (a2, b2) = (i(k.ax).square(), i(k.ay).square());
+    let alpha = b2 * dx.square() + a2 * dy.square();
+    let beta = b2 * x0 * dx + a2 * y0 * dy;
+    let gamma = b2 * x0.square() + a2 * y0.square() - a2 * b2;
+    if alpha.lo() <= 0.0 {
+        return None;
+    }
+    let disc = beta.square() - alpha * gamma;
+    // The signed gap: negative where the line crosses.
+    let (nx, ny) = (-dy, dx);
+    let h = (a2 * nx.square() + b2 * ny.square()).sqrt()?;
+    let s0 = x0 * nx + y0 * ny;
+    let dist = if s0.lo() >= 0.0 {
+        s0
+    } else if s0.hi() <= 0.0 {
+        -s0
+    } else {
+        Interval::new(0.0, (-s0.lo()).max(s0.hi()))?
+    };
+    let gap = dist - h;
+    let reach = tol + k.slack(o);
+    if gap.lo() > reach {
+        return Some(Vec::new());
+    }
+    let (t0, t1) = (lr[0].min(lr[1]), lr[0].max(lr[1]));
+    let (c0, c1) = (cr[0].min(cr[1]), cr[0].max(cr[1]));
+    let tau = core::f64::consts::TAU;
+    let whole = c1 - c0 >= tau;
+    // A place's margin about each end, in length along the segment and in
+    // the conic's parameter.
+    let near = OVERLAP * tol + k.slack(o + d * t0).max(k.slack(o + d * t1));
+    let margin = near / k.small();
+    // The conic's parameter of `p`, in `[c0, c0 + 2π)`.
+    let angle = |p: Vector2| -> f64 {
+        let q = p - k.c;
+        let (x, y) = (q.dot(k.x) / k.ax, q.dot(k.y) / k.ay);
+        let mut th = crate::math::atan2(y, x);
+        while th < c0 {
+            th += tau;
+        }
+        while th >= c0 + tau {
+            th -= tau;
+        }
+        th
+    };
+    let mid = |x: Interval| (x.lo() + x.hi()) / 2.0;
+    // Two simple roots, certified and farther apart than `OVERLAP × tol`:
+    // two crossings, however shallow (the subdivision certifies each).
+    let roots = if disc.lo() > 0.0 {
+        let r = disc.sqrt()?;
+        let lo = (-beta - r).checked_div(alpha)?;
+        let hi = (-beta + r).checked_div(alpha)?;
+        (hi.lo() - lo.hi() > OVERLAP * tol).then_some((lo, hi))
+    } else {
+        None
+    };
+    let mut out = Vec::new();
+    if roots.is_none() && disc.hi() < 0.0 {
+        // The line misses the carrier, but within reach: the subdivision's
+        // (it finds nothing beside a conic's span, but a touch where the
+        // segment ends on it).
+        return None;
+    }
+    if let Some((lo, hi)) = roots {
+        for t in [mid(lo), mid(hi)] {
+            if t < t0 - near || t > t1 + near {
+                continue;
+            }
+            if t - t0 < near || t1 - t < near {
+                return None;
+            }
+            let p = o + d * t;
+            let th = angle(p);
+            if whole || (th <= c1 && th - c0 > margin && c1 - th > margin) {
+                out.push(Meet2::Point {
+                    ta: t,
+                    tb: th,
+                    at: p,
+                });
+            } else if !(th > c1 && (th - c1).min(c0 + tau - th) > margin) {
+                // Within the margin of an end of the arc.
+                return None;
+            }
+        }
+    } else if gap.hi() + k.big() / (k.small() * k.small()) * near * near <= tol {
+        if t1 - t0 <= 2.0 * near {
+            return None;
+        }
+        let v = mid((-beta).checked_div(alpha)?);
+        if v < t0 - near || v > t1 + near {
+            return Some(Vec::new());
+        }
+        let at_end = v < t0 + near || v > t1 - near;
+        let t = v.clamp(t0, t1);
+        let p = o + d * t;
+        let mut th = angle(p);
+        if !whole {
+            if at_end && (th - c0 <= margin || th >= c1 - margin) {
+                return None;
+            }
+            if th > c1 {
+                if th - c1 <= margin {
+                    th = c1;
+                } else if c0 + tau - th <= margin {
+                    th = c0;
+                } else {
+                    return Some(Vec::new());
+                }
+            }
+        }
+        out.push(Meet2::Point {
+            ta: t,
+            tb: th,
+            at: p,
+        });
+    } else {
+        return None;
+    }
+    Some(out)
 }
 
 /// A segment certified farther than `tol` from a conic's whole carrier:
@@ -1902,5 +2109,263 @@ mod tests {
             on_carrier((&s, [0.0, 1.0]), (&c.0, c.1), LINEAR_RESOLUTION),
             None
         );
+    }
+    fn ellipse((x, y): (f64, f64), a: f64, b: f64, t0: f64, t1: f64) -> (Curve2, [f64; 2]) {
+        use crate::geom::Ellipse2;
+        let f = Frame2::new(Point2::new(x, y), Vector2::new(1.0, 0.0), true).unwrap();
+        (Curve2::Ellipse2(Ellipse2::new(f, a, b).unwrap()), [t0, t1])
+    }
+
+    /// `line_conic_either` on a pair, at `LINEAR_RESOLUTION`.
+    fn closed(a: &(Curve2, [f64; 2]), b: &(Curve2, [f64; 2])) -> Option<Vec<Meet2>> {
+        line_conic_either((&a.0, a.1), (&b.0, b.1), LINEAR_RESOLUTION)
+    }
+
+    /// Plan 29.C: a segment across a circle crosses it twice, a segment
+    /// tangent to it (or within `tol` of tangent) touches it once at the
+    /// foot, and one a micron off misses it, each in closed form and as
+    /// the subdivision finds them.
+    #[test]
+    fn segments_meet_conics_in_closed_form() {
+        let tol = LINEAR_RESOLUTION;
+        let c = circle((0.0, 0.0), 1.0, 0.0, TAU);
+        let near = |p: Vector2, x: f64, y: f64| (p - Vector2::new(x, y)).length() <= OVERLAP * tol;
+        // Across: two crossings at x = ±√0.75.
+        let found = closed(&line((-2.0, 0.5), (2.0, 0.5)), &c).unwrap();
+        let p = points(&found);
+        assert_eq!(p.len(), 2, "{found:?}");
+        let h = 0.75f64.sqrt();
+        assert!(near(p[0], -h, 0.5) && near(p[1], h, 0.5), "{p:?}");
+        // Tangent: one touch at (0, 1).
+        let found = closed(&line((-2.0, 1.0), (2.0, 1.0)), &c).unwrap();
+        let p = points(&found);
+        assert_eq!(p.len(), 1, "{found:?}");
+        assert!(near(p[0], 0.0, 1.0), "{p:?}");
+        let Meet2::Point { tb, .. } = found[0] else {
+            unreachable!()
+        };
+        assert!((tb - core::f64::consts::FRAC_PI_2).abs() <= 1e-6, "{tb}");
+        // Half a `tol` outside: left to the subdivision; half a `tol`
+        // inside: two crossings, 2e-4 apart.
+        assert_eq!(
+            closed(&line((-2.0, 1.0 + 0.5 * tol), (2.0, 1.0 + 0.5 * tol)), &c),
+            None
+        );
+        let p =
+            points(&closed(&line((-2.0, 1.0 - 0.5 * tol), (2.0, 1.0 - 0.5 * tol)), &c).unwrap());
+        assert_eq!(p.len(), 2, "{p:?}");
+        // A micron off: no meeting.
+        assert_eq!(
+            closed(&line((-2.0, 1.0 + 1e-6), (2.0, 1.0 + 1e-6)), &c),
+            Some(vec![])
+        );
+        // An ellipse touched at the end of its minor axis.
+        let e = ellipse((0.0, 0.0), 2.0, 1.0, 0.0, TAU);
+        let p = points(&closed(&line((-3.0, 1.0), (3.0, 1.0)), &e).unwrap());
+        assert!(p.len() == 1 && near(p[0], 0.0, 1.0), "{p:?}");
+        // Each as the subdivision finds them: the same count, points within
+        // `OVERLAP × tol`.
+        for (a, b) in [
+            (line((-2.0, 0.5), (2.0, 0.5)), c.clone()),
+            (line((-2.0, 1.0), (2.0, 1.0)), c.clone()),
+            (line((-3.0, 1.0), (3.0, 1.0)), e.clone()),
+            (line((-2.0, 1.0 + 1e-6), (2.0, 1.0 + 1e-6)), c.clone()),
+            (
+                line((-2.0, 1.0 - 0.5 * tol), (2.0, 1.0 - 0.5 * tol)),
+                c.clone(),
+            ),
+        ] {
+            let ours = points(&closed(&a, &b).unwrap());
+            let theirs = points(&meet(a, b));
+            assert_eq!(ours.len(), theirs.len(), "{ours:?} {theirs:?}");
+            for p in &ours {
+                assert!(
+                    theirs.iter().any(|q| (*p - *q).length() <= OVERLAP * tol),
+                    "{ours:?} {theirs:?}"
+                );
+            }
+        }
+    }
+
+    /// A segment that ends at its tangent point on a whole circle touches
+    /// it there (the plate's bores: a silhouette ending on its rim), the
+    /// touch on the segment's end. Either way round, the parameters swap.
+    #[test]
+    fn a_segment_ending_at_its_tangent_point_touches() {
+        let c = circle((0.0, 0.0), 1.0, 0.0, TAU);
+        let s = line((0.0, 1.0), (2.0, 1.0));
+        let found = closed(&s, &c).unwrap();
+        let [Meet2::Point { ta, tb, .. }] = found[..] else {
+            panic!("{found:?}")
+        };
+        assert_eq!(ta, 0.0);
+        assert!((tb - core::f64::consts::FRAC_PI_2).abs() <= 1e-6, "{tb}");
+        let found = closed(&c, &s).unwrap();
+        let [Meet2::Point { ta, tb, .. }] = found[..] else {
+            panic!("{found:?}")
+        };
+        assert_eq!(tb, 0.0);
+        assert!((ta - core::f64::consts::FRAC_PI_2).abs() <= 1e-6, "{ta}");
+    }
+
+    /// What the closed form leaves to the subdivision (`None`): a crossing
+    /// at a segment's end, a touch at an end of both (a vertex they
+    /// share), and a segment of no length. An arc's range drops a crossing
+    /// past it.
+    #[test]
+    fn the_closed_form_leaves_ends_to_the_subdivision() {
+        use core::f64::consts::{FRAC_PI_2, PI};
+        let whole = circle((0.0, 0.0), 1.0, 0.0, TAU);
+        // A crossing on the segment's start.
+        assert_eq!(closed(&line((1.0, 0.0), (3.0, 0.0)), &whole), None);
+        // A touch at the segment's start and the arc's.
+        let arc = circle((0.0, 0.0), 1.0, FRAC_PI_2, PI);
+        assert_eq!(closed(&line((0.0, 1.0), (2.0, 1.0)), &arc), None);
+        // No length.
+        let (l, _) = line((0.0, 1.0), (2.0, 1.0));
+        assert_eq!(closed(&(l, [0.0, 0.0]), &whole), None);
+        // The lower half arc: `y = 0.5` crosses only the upper half.
+        let lower = circle((0.0, 0.0), 1.0, PI, TAU);
+        assert_eq!(closed(&line((-2.0, 0.5), (2.0, 0.5)), &lower), Some(vec![]));
+        // Not a conic, or two conics: not this closed form's.
+        assert_eq!(
+            closed(&line((0.0, 0.0), (1.0, 1.0)), &line((0.0, 1.0), (1.0, 0.0))),
+            None
+        );
+        assert_eq!(closed(&whole, &circle((0.5, 0.0), 1.0, 0.0, TAU)), None);
+    }
+    /// The closed form is a view's only (plan 29.C): `crossings_in` still
+    /// gives the subdivision's answer bit for bit, so booleans' pcurves
+    /// keep theirs; `view_crossings_in` gives the closed form's.
+    #[test]
+    fn only_views_take_the_closed_form() {
+        // unmetered: a unit test
+        let m = Meter::free();
+        let (a, b) = (
+            line((-2.0, 0.5), (2.0, 0.5)),
+            circle((0.0, 0.0), 1.0, 0.0, TAU),
+        );
+        let pair = ((&a.0, a.1), (&b.0, b.1));
+        let tol = LINEAR_RESOLUTION;
+        assert_eq!(
+            crossings_in(pair.0, pair.1, tol, &m),
+            subdivided(pair.0, pair.1, tol, &m)
+        );
+        assert_eq!(view_crossings_in(pair.0, pair.1, tol, &m), closed(&a, &b));
+        // Where the closed form leaves it, the view's answer is the
+        // subdivision's.
+        let s = line((1.0, 0.0), (3.0, 0.0));
+        assert_eq!(
+            view_crossings_in((&s.0, s.1), (&b.0, b.1), tol, &m),
+            crossings_in((&s.0, s.1), (&b.0, b.1), tol, &m)
+        );
+    }
+    /// Plan 29.C: seeded segments across, tangent to and near seeded
+    /// conics. Wherever the closed form answers, the subdivision answers
+    /// the same: the same number of points, each within `OVERLAP × tol`
+    /// of one of its, both curves' parameters within `1e-6`. The one
+    /// exception is the race's (planning found it on a race body): a
+    /// segment ending at its tangent point on a whole conic, where the
+    /// closed form gives the touch and the subdivision may not.
+    #[test]
+    fn the_closed_form_is_the_subdivisions() {
+        use crate::geom::Ellipse2;
+        let tol = LINEAR_RESOLUTION;
+        // unmetered: a unit test
+        let m = Meter::free();
+        let mut seed = 0x29c0u64;
+        let mut r = || {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let (mut answered, mut touches, mut excused, mut all) = (0, 0, 0, 0);
+        for n in 0..4000 {
+            let f = Frame2::new(
+                Point2::new(r() * 4.0 - 2.0, r() * 4.0 - 2.0),
+                Vector2::new(r() - 0.5, r() - 0.5),
+                true,
+            )
+            .unwrap();
+            let a = 0.1 + r();
+            let b = if n % 3 == 0 { a } else { a * (0.2 + 0.8 * r()) };
+            let conic = Curve2::Ellipse2(Ellipse2::new(f, a, b).unwrap());
+            let t0 = r() * 6.0;
+            let range = if n % 2 == 0 {
+                [t0, t0 + TAU]
+            } else {
+                [t0, t0 + 0.3 + r() * 5.5]
+            };
+            // A point on the carrier, its tangent, and an offset along the
+            // normal: 0, within `tol`, a few `tol`, or across.
+            let th = r() * TAU;
+            let p = conic.point(th);
+            let tan = conic.tangent(th).unwrap();
+            let nrm = Vector2::new(-tan.y, tan.x);
+            let off = match n % 4 {
+                0 => 0.0,
+                1 => (r() - 0.5) * 1.8 * tol,
+                2 => (r() - 0.5) * 8.0 * tol,
+                _ => (r() - 0.5) * b,
+            };
+            let q = p + nrm * off;
+            // The segment along the tangent, from somewhere before the foot
+            // to somewhere after it, or ending at it.
+            let (s0, s1) = match n % 5 {
+                0 => (0.0, 0.5 + r()),
+                1 => (-(0.5 + r()), 0.0),
+                _ => (-(0.1 + r()), 0.1 + r()),
+            };
+            let seg = Curve2::Line2(Line2::through(q + tan * s0, q + tan * s1).unwrap());
+            let lr = [0.0, s1 - s0];
+            all += 1;
+            let pair = ((&seg, lr), (&conic, range));
+            let Some(ours) = line_conic_either(pair.0, pair.1, tol) else {
+                continue;
+            };
+            answered += 1;
+            touches += usize::from(ours.len() == 1);
+            let theirs = subdivided(pair.0, pair.1, tol, &m).unwrap_or_default();
+            let alike = |x: &Meet2, y: &Meet2| match (x, y) {
+                (
+                    Meet2::Point { ta, tb, at },
+                    Meet2::Point {
+                        ta: sa,
+                        tb: sb,
+                        at: sat,
+                    },
+                ) => {
+                    (*at - *sat).length() <= OVERLAP * tol
+                        && (ta - sa).abs() <= 1e-6
+                        && ((tb - sb).abs() <= 1e-6 || ((tb - sb).abs() - TAU).abs() <= 1e-6)
+                }
+                _ => false,
+            };
+            let same = ours.len() == theirs.len()
+                && ours.iter().all(|x| theirs.iter().any(|y| alike(x, y)));
+            if same {
+                continue;
+            }
+            // The excused case: one touch on a segment's end, a whole conic,
+            // and nothing from the subdivision.
+            let at_end = |t: f64| t == lr[0] || t == lr[1];
+            match ours[..] {
+                [Meet2::Point { ta, .. }]
+                    if at_end(ta) && range[1] - range[0] >= TAU && theirs.is_empty() =>
+                {
+                    excused += 1;
+                }
+                _ => panic!(
+                    "pair {n} (off {:.3} tol): closed {ours:?}, subdivided {theirs:?}",
+                    off / tol
+                ),
+            }
+        }
+        eprintln!(
+            "{answered} of {all} answered in closed form, {touches} touches, {excused} excused"
+        );
+        assert!(answered * 2 > all, "{answered} of {all}");
+        assert!(excused * 20 <= answered, "{excused} of {answered}");
     }
 }

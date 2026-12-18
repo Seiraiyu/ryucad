@@ -339,6 +339,100 @@ fn breakout_at(board: &Path) {
     }
 }
 
+/// Every project file under `root` and its bytes.
+fn ryueda_files(root: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+                continue;
+            }
+            let rel = p
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            out.insert(rel, std::fs::read(&p).unwrap());
+        }
+    }
+    out
+}
+
+/// ryueda 15.B: the breakout built by one batch holds the same files as
+/// built request by request, on one thread and eight; the batch's files
+/// are a golden key.
+fn batch(golden: &mut Golden, at: &Path) {
+    let script = breakout::script();
+    let scratch = at.join("scratch").join("board");
+    std::fs::create_dir_all(&scratch).unwrap();
+    ryueda(&scratch, 1, &["init", "--no-agents-md"]);
+    // Each CLI line as its request, without running it.
+    let ops: Vec<Value> = script
+        .iter()
+        .map(|args| {
+            let mut a: Vec<&str> = args.iter().map(String::as_str).collect();
+            a.push("--print-request");
+            let v = ryueda(&scratch, 1, &a);
+            serde_json::json!({"method": v["method"], "params": v["params"]})
+        })
+        .collect();
+    for threads in [1, 8] {
+        let one = at.join(format!("one-{threads}")).join("board");
+        let all = at.join(format!("all-{threads}")).join("board");
+        std::fs::create_dir_all(&one).unwrap();
+        ryueda(&one, threads, &["init", "--no-agents-md"]);
+        for (path, text) in breakout::footprints() {
+            let p = one.join(path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        // One project ID, which `init` draws at random.
+        copy_dir(&one, &all);
+        for args in &script {
+            let a: Vec<&str> = args.iter().map(String::as_str).collect();
+            ryueda(&one, threads, &a);
+        }
+        let file = at.join(format!("ops-{threads}.json"));
+        std::fs::write(
+            &file,
+            serde_json::to_vec(&serde_json::json!({"ops": ops})).unwrap(),
+        )
+        .unwrap();
+        ryueda(&all, threads, &["batch", file.to_str().unwrap()]);
+        // The activity logs differ (one entry against many): the project's
+        // files are what must match.
+        let files = |d: &Path| {
+            let mut f = ryueda_files(d);
+            f.retain(|k, _| !k.starts_with(".ryueda"));
+            f
+        };
+        let (a, b) = (files(&one), files(&all));
+        assert_eq!(
+            a.keys().collect::<Vec<_>>(),
+            b.keys().collect::<Vec<_>>(),
+            "{threads} threads"
+        );
+        let differ: Vec<&String> = a.keys().filter(|k| a[*k] != b[*k]).collect();
+        assert!(
+            differ.is_empty(),
+            "the batch built other bytes ({threads} threads): {differ:?}"
+        );
+        let mut h = blake3::Hasher::new();
+        // The manifest holds the random project ID.
+        for (p, bytes) in b.iter().filter(|(p, _)| *p != "ryueda.json") {
+            h.update(p.as_bytes());
+            h.update(bytes);
+        }
+        golden.json(
+            &format!("batch.breakout.{threads}"),
+            &Value::String(h.finalize().to_hex()[..32].to_owned()),
+        );
+    }
+}
+
 /// A DRC answer's findings other than `drc_connect_off_centre`, and that
 /// warning's `(track, to)` pairs (ryueda 22.B, question 1962): ryueda's own
 /// boards run tracks through pads and vias off their centres, which
@@ -374,38 +468,20 @@ fn assert_off_centre(drc: &Value, id: &str, want: &[(&str, &str)]) -> Value {
     rest
 }
 
-/// The breakout's DRC as agent round 5.D left it: no error, and the two
-/// designators that cross its outline, C1's and J1's, which ryueda 2.C's
-/// `silk_off_board` reports (#1280; the fixture is the round's).
+/// The breakout's DRC as agent round 5.D left it: no error and, since
+/// 16.B moved C1's designator inside the outline and hid J1's, nothing
+/// beyond its off-centre connections (#1280's two `silk_off_board`s
+/// gone; the fixture is the round's, repaired by command).
 fn assert_breakout_silk_only(drc: &Value, off: &[(&str, &str)]) {
     let id = breakout_board::BOARD;
     assert_eq!(drc["errors"], 0, "{drc}");
     let rest = assert_off_centre(drc, id, off);
-    let got: Vec<(&Value, &Value)> = rest
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|f| (&f["code"], &f["refs"][0]))
-        .collect();
-    assert_eq!(
-        got,
-        [
-            (
-                &serde_json::json!("silk_off_board"),
-                &serde_json::json!(format!("{id}:C1"))
-            ),
-            (
-                &serde_json::json!("silk_off_board"),
-                &serde_json::json!(format!("{id}:J1"))
-            )
-        ],
-        "{drc}"
-    );
+    assert_eq!(rest, serde_json::json!([]), "{drc}");
 }
 
 /// Boards (5.A to 5.D): the breakout as agent round 5.D laid it out
-/// (`support/breakout_board.rs`): its pads, renders, DRC (C1's and J1's
-/// designators across the outline, #1280), copper
+/// (`support/breakout_board.rs`): its pads, renders, DRC (clean but for
+/// its off-centre connections since 16.B), copper
 /// and fabrication package, alike on one thread and eight.
 fn boards(golden: &mut Golden, at: &Path) {
     type Got = (
@@ -1116,7 +1192,16 @@ fn buck_queries(golden: &mut Golden, at: &Path) {
         let swap = strip(ryueda(
             &board,
             threads,
-            &["board", "swap", id, "C4", "--of", "c_4_7uf"],
+            // 15.A: swapped to a footprint whose courtyard touches R22's (drc_courtyard_overlap)
+            &[
+                "board",
+                "swap",
+                id,
+                "C4",
+                "--of",
+                "c_4_7uf",
+                "--allow-errors",
+            ],
         ));
         let query = serde_json::json!({
             "vias_gnd_in1": strip(ryueda(&board, threads, &["query", "kind=via net=rail:gnd layer=in1", "--board", id])),
@@ -1827,6 +1912,87 @@ fn rules(golden: &mut Golden, at: &Path) {
         .insert("board.rules.export.manifest.json".into(), manifest);
 }
 
+/// ryueda 16.B: the breakout under opening, via and silk rules, one
+/// designator put on its own pad so its finding carries fixes: the DRC
+/// answer and the export's manifest (its plugged vias listed), alike on
+/// one thread and eight.
+fn silk(golden: &mut Golden, at: &Path) {
+    let id = breakout_board::BOARD;
+    let mut first: Option<(Value, String)> = None;
+    for threads in [1, 8] {
+        let board = at.join(format!("t{threads}")).join("board");
+        std::fs::create_dir_all(&board).unwrap();
+        ryueda(&board, 1, &["init", "--no-agents-md"]);
+        breakout_at(&board);
+        for args in breakout_board::script() {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            ryueda(&board, threads, &args);
+        }
+        ryueda(
+            &board,
+            threads,
+            &[
+                "board",
+                "rules",
+                "set",
+                id,
+                "mask.expansion=0.02mm",
+                "via_mask=plugged",
+                "silk_to_silk=0.1mm",
+                "designator_orientation=two",
+            ],
+        );
+        ryueda(
+            &board,
+            threads,
+            &[
+                "board",
+                "place",
+                id,
+                "R1",
+                "--ref-at",
+                "-0.5,0",
+                "--allow-errors",
+            ],
+        );
+        let out = ryueda_out(&board, threads, &["board", "drc", id], &[]);
+        let mut drc = match out["ok"].as_bool() {
+            Some(true) => out["result"].clone(),
+            _ => out["error"]["details"]["report"].clone(),
+        };
+        if let Some(o) = drc.as_object_mut() {
+            o.remove("revision");
+        }
+        assert!(
+            drc["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["details"]["fixes"]
+                    .as_array()
+                    .is_some_and(|x| !x.is_empty())),
+            "a finding with fixes: {drc}"
+        );
+        ryueda(
+            &board,
+            threads,
+            &["board", "export", id, "--out", "fab", "--allow-errors"],
+        );
+        let manifest = export_hash(
+            "manifest.json",
+            &std::fs::read(board.join("fab").join("manifest.json")).unwrap(),
+        );
+        let got = (drc, manifest);
+        match &first {
+            None => first = Some(got),
+            Some(one) => assert_eq!(&got, one, "one thread and eight"),
+        }
+    }
+    let (drc, manifest) = first.unwrap();
+    golden.json("board.silk.drc", &drc);
+    golden.got.insert("board.mask.manifest".into(), manifest);
+}
+
 /// Placement, keepouts and drawings (ryueda 7.C): the round's board with
 /// R2 placed by the legaliser near R1/2 (grouped, its designator moved),
 /// a keepout in a corner, text on the bottom silk and a fab line: the
@@ -1852,12 +2018,26 @@ fn placed(golden: &mut Golden, at: &Path) {
             }
             v
         };
+        // 16.B: at 0,1.2 R2's designator lay on its own pad
+        // (silk_over_pad); DRC's first fix is 0,1.9225 turned 90.
         let legalised = strip(ryueda(
             &board,
             threads,
             &[
-                "board", "place", id, "R2", "--near", "R1/2", "--within", "3mm", "--group", "pull",
-                "--ref-at", "0,1.2",
+                "board",
+                "place",
+                id,
+                "R2",
+                "--near",
+                "R1/2",
+                "--within",
+                "3mm",
+                "--group",
+                "pull",
+                "--ref-at",
+                "0,1.9225",
+                "--ref-rotation",
+                "90",
             ],
         ));
         ryueda(
@@ -3286,6 +3466,8 @@ fn the_boards_are_bit_exact() {
     four_layers(&mut golden, &dir.path().join("four"));
     notch_board(&mut golden, &dir.path().join("notch"));
     rules(&mut golden, &dir.path().join("rules"));
+    silk(&mut golden, &dir.path().join("silk"));
+    batch(&mut golden, &dir.path().join("batch"));
     placed(&mut golden, &dir.path().join("place"));
     pours(&mut golden, &dir.path().join("pours"));
     routes(&mut golden, &dir.path().join("routes"));
@@ -3355,8 +3537,10 @@ fn bottom_probe(golden: &mut Golden, at: &Path) {
             "board", "create", "--design", "probe", "--rect", "40,30", "probe", "--id", "probe",
         ],
     );
-    // Pin 1's pad is at (-1.14, 0.95) mm in the footprint; its dot 0.9 mm
-    // further out. A bottom part is mirrored about its own y axis first.
+    // Pin 1's pad is at (-1.14, 0.95) mm in the footprint; its dot 1.1 mm
+    // further out (16.B: at 0.9 mm it was 70 µm from the pad's opening,
+    // under the 150 µm silk rule). A bottom part is mirrored about its own
+    // y axis first.
     let turn = |(x, y): (f64, f64), deg: i64| match deg {
         0 => (x, y),
         90 => (-y, x),
@@ -3377,7 +3561,7 @@ fn bottom_probe(golden: &mut Golden, at: &Path) {
                 op["side"] = json!("bottom");
             }
             places.push(op);
-            let (dx, dy) = turn((-2.04 * mirror, 0.95), angle);
+            let (dx, dy) = turn((-2.24 * mirror, 0.95), angle);
             drawings.push(json!({"layer": layer, "type": "circle",
                 "center": [format!("{}mm", x + dx), format!("{}mm", y + dy)],
                 "radius_nm": 250_000, "width_nm": 100_000, "fill": true}));

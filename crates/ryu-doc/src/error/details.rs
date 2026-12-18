@@ -121,6 +121,16 @@ pub const COMMON: &[Key] = &[
         Arr,
         "The faults found; a write refused for the faults it would leave has them under the first one's code.",
     ),
+    key(
+        "net_name",
+        Kind::Str,
+        "The flattened name of the net `net` names by its ID (ryueda 18.B).",
+    ),
+    key(
+        "net_names",
+        Arr,
+        "The flattened names of the nets `nets` names by ID, in its order (ryueda 18.B).",
+    ),
 ];
 
 use Kind::{Any, Arr, Bool, Num, Obj, Str};
@@ -157,6 +167,9 @@ details! {
     ],
     InvalidParam => [
         key("param", Str, "The parameter at fault, by its name in the request or the file."),
+        key("family", Str, "A component's family."),
+        key("series", Str, "A component series in components.json."),
+        key("datasheet", Str, "A component series' catalogue PDF, where the numbers it needs are."),
         alias("parameter", "param"),
         alias("field", "param"),
         key("value", Any, "The value given."),
@@ -165,6 +178,7 @@ details! {
         alias("expected", "wanted"),
         key("known", Arr, "The names accepted."),
         alias("accepts", "known"),
+        key("blocks", Arr, "The other blocks that use it (`rail delete --reassign` onto a net, ryueda 15.B)."),
         key("feature", Str, "The feature at fault."),
         key("part", Str, "The part at fault."),
         key("solid", Str, "The solid at fault."),
@@ -350,7 +364,9 @@ details! {
         key("entity", Str, "The entity at fault."),
         key("reason", Str, "Why, as a word agents branch on (`shadows_builtin`)."),
         key("known", Arr, "The names accepted."),
+        key("line", Num, "The line at fault, from 1 (a batch file's JSON lines, ryueda 15.B)."),
         key("eco", Str, "The ECO whose file is at fault."),
+        key("design", Str, "The design whose file is at fault."),
     ],
     ReferenceWrongKind => [
         key("feature", Str, "The feature whose reference it is."),
@@ -514,6 +530,49 @@ details! {
         key("part", Str, "The representation's part."),
         key("number", Str, "The number the representation says."),
     ],
+    ComponentUnsourced => [
+        key("part", Str, "The component part."),
+        key("feature", Str, "Its component feature."),
+    ],
+    ComponentSeriesUnsupported => [
+        key("mpn", Str, "The part number given."),
+        key("known", Arr, "The families a component can be."),
+        key("series", Str, "The series the part number's first part names."),
+        key("decoded", Arr, "The series whose part numbers ryucad reads."),
+    ],
+    ComponentsSourceUnreachable => [
+        key("source", Str, "The catalogue (`jlcmc`)."),
+        key("url", Str, "The address that didn't answer."),
+        key("status", Num, "The HTTP status it answered with, where it answered."),
+    ],
+    ComponentsSourceRefused => [
+        key("source", Str, "The catalogue (`jlcmc`)."),
+        key("series", Str, "The series whose page didn't read."),
+        key("url", Str, "The page."),
+        key("reason", Str, "`not_found`, `no_state` or `shape`."),
+    ],
+    ComponentsCacheStale => [
+        key("source", Str, "The catalogue (`jlcmc`)."),
+        key("reason", Str, "`missing` (never synced here) or `stale`."),
+        key("series", Arr, "The series concerned."),
+        key("age_days", Num, "How many days old the oldest is."),
+        key("command", Str, "The sync to run."),
+    ],
+    FastenerPartChanged => [
+        key("part", Str, "The part holding the hole."),
+        key("feature", Str, "The hole."),
+        key("fastener_part", Str, "The component part its fastener names."),
+        key("pinned", Any, "The head the hole pinned."),
+        key("now", Any, "The head the part has now, or null when it is gone."),
+    ],
+    AmlComponentMissing => [
+        key("item", Str, "The item whose AML lacks it."),
+        key("product", Str, "The product the link is to."),
+        key("project", Str, "The project ID the link names."),
+        key("part", Str, "The component part the link names."),
+        key("manufacturer", Str, "The component's supplier."),
+        key("mpn", Str, "The component's part number."),
+    ],
     BomUnlinked => [
         key("item", Str, "The item whose BOM it is."),
         key("unlinked", Arr, "The representation's lines no item links."),
@@ -546,6 +605,15 @@ details! {
         key("at", Arr, "The via's or pad's centre, its connect point, in nanometres."),
         key("off_nm", Num, "The distance from the centre to the track's nearest vertex, in nanometres."),
     ],
+    DrcSameNetSpacing => [
+        key("layer", Str, "The copper layer of the closest gap."),
+        key("distance_nm", Num, "The copper distance, in nanometres."),
+        key("rule_nm", Num, "The same-net spacing the pair's kinds need, in nanometres."),
+        key("kinds", Str, "The pair's kinds, the lesser first (`smd_pad/via`)."),
+        key("rule", Str, "Where the spacing came from: `rule:<id>`, `class:<id>`, `board` or `preset:<name>`."),
+        key("rule_kind", Str, "The rule's catalogue key: `same_net`."),
+        key("uncertain", Bool, "Whether a bound kept the verdict from being exact."),
+    ],
     DrcHoleClearance => [
         key("layer", Str, "The copper layer the gap was measured on."),
         key("layers", Arr, "The copper layers the item is on."),
@@ -559,6 +627,36 @@ details! {
     DrcViaInPad => [
         key("layer", Str, "The outer copper layer the via meets the pad on."),
         key("uncertain", Bool, "Whether the verdict is uncertain."),
+        key("placement", Str, "`in` (the via's disc wholly within the pad's copper) or `across` (touching or straddling its edge)."),
+        key("allowed", Str, "What the rules let a via do in that pad: `forbidden`, `filled` or `allowed`."),
+        key("rule", Str, "Where that came from: `rule:<id>`, `class:<id>`, `board` or `preset:<name>`."),
+        key("rule_kind", Str, "`via_in_pad`."),
+        key("fix", Str, "How to clear it."),
+    ],
+    DrcMaskSliver => [
+        key("layer", Str, "The mask layer (`mask.top`, `mask.bottom`)."),
+        key("width_nm", Num, "The mask web between the openings, in nanometres."),
+        key("rule_nm", Num, "The least web the rule asks, in nanometres."),
+        key("rule", Str, "Where that came from: `rule:<id>`, `class:<id>`, `board` or `preset:<name>`."),
+        key("rule_kind", Str, "`mask_sliver_min`."),
+        key("at", Arr, "The web's narrowest point's two ends, in nanometres."),
+        key("uncertain", Bool, "Whether the verdict is uncertain."),
+    ],
+    DrcMaskOnPad => [
+        key("layer", Str, "The mask layer."),
+        key("change_nm", Num, "The opening's change from the pad on each side (negative: smaller), in nanometres."),
+        key("rule", Str, "Where the change came from: `pad`, `footprint`, `rule:<id>`, `class:<id>`, `board` or `preset:<name>`."),
+        key("rule_kind", Str, "`mask.expansion`."),
+    ],
+    DrcPasteForbidden => [
+        key("layer", Str, "The paste layer."),
+        key("fix", Str, "How to clear it."),
+    ],
+    DrcPasteOffPad => [
+        key("layer", Str, "The paste layer."),
+        key("change_nm", Num, "The paste opening's change from the pad on each side, in nanometres."),
+        key("rule", Str, "Where the change came from, as `drc_mask_on_pad`'s."),
+        key("rule_kind", Str, "`paste.margin`."),
     ],
     ImportConflict => [
         key("item", Str, "The item whose field changed on both sides."),
@@ -675,6 +773,70 @@ details! {
             "Whether it lies wholly outside the outline, rather than across it.",
         ),
         key("uncertain", Bool, "Whether the verdict is uncertain."),
+        key("rule_nm", Num, "The silk to edge clearance asked, in nanometres (ryueda 16.B)."),
+        key("rule", Str, "Where that came from."),
+        key("rule_kind", Str, "`silk_to_edge`."),
+        key("fixes", Arr, "Up to three `board place … --ref-at … --ref-rotation …` commands that land the designator clean, in the part's frame (#1488), each with `ref_at`, `ref_rotation_mdeg` and `board_at`."),
+        key("fixes_none", Str, "Why there are no fixes: `no_room` (no site within 3 mm clears the silk rules)."),
+    ],
+    SilkOverPad => [
+        key("layer", Str, "The silk layer."),
+        key("distance_nm", Num, "The silk's distance from the opening, 0 where it touches or overlaps, in nanometres."),
+        key("rule_nm", Num, "The silk to mask clearance asked, in nanometres."),
+        key("rule", Str, "Where that came from."),
+        key("rule_kind", Str, "`silk_to_mask`."),
+        key("designator", Bool, "Whether the silk is the part's designator."),
+        key("uncertain", Bool, "Whether the verdict is uncertain."),
+        key("fixes", Arr, "Up to three `board place … --ref-at … --ref-rotation …` commands that land the designator clean, in the part's frame (#1488), each with `ref_at`, `ref_rotation_mdeg` and `board_at`."),
+        key("fixes_none", Str, "Why there are no fixes: `no_room` (no site within 3 mm clears the silk rules)."),
+    ],
+    SilkOverVia => [
+        key("layer", Str, "The silk layer."),
+        key("distance_nm", Num, "The silk's distance from the via's disc, 0 where it touches, in nanometres."),
+        key("rule_nm", Num, "The silk to via clearance asked, in nanometres."),
+        key("rule", Str, "Where that came from."),
+        key("rule_kind", Str, "`silk_to_via`."),
+        key("designator", Bool, "Whether the silk is the part's designator."),
+        key("uncertain", Bool, "Whether the verdict is uncertain."),
+        key("fixes", Arr, "Up to three `board place … --ref-at … --ref-rotation …` commands that land the designator clean, in the part's frame (#1488), each with `ref_at`, `ref_rotation_mdeg` and `board_at`."),
+        key("fixes_none", Str, "Why there are no fixes: `no_room` (no site within 3 mm clears the silk rules)."),
+    ],
+    SilkOverlap => [
+        key("layer", Str, "The silk layer."),
+        key("distance_nm", Num, "The two silks' distance, 0 where they touch, in nanometres."),
+        key("rule_nm", Num, "The silk to silk clearance asked, in nanometres."),
+        key("rule", Str, "Where that came from."),
+        key("rule_kind", Str, "`silk_to_silk`."),
+        key("designators", Arr, "Whether each of the two (in `refs` order) is a designator."),
+        key("uncertain", Bool, "Whether the verdict is uncertain."),
+        key("fixes", Arr, "Up to three `board place … --ref-at … --ref-rotation …` commands that land the designator clean, in the part's frame (#1488), each with `ref_at`, `ref_rotation_mdeg` and `board_at`."),
+        key("fixes_none", Str, "Why there are no fixes: `no_room` (no site within 3 mm clears the silk rules)."),
+    ],
+    SilkTextSmall => [
+        key("layer", Str, "The silk layer."),
+        key("height_nm", Num, "The designator's height, in nanometres."),
+        key("stroke_nm", Num, "Its stroke, in nanometres."),
+        key("height_min_nm", Any, "The least height asked, in nanometres; null when none is."),
+        key("stroke_min_nm", Any, "The least stroke asked, in nanometres; null when none is."),
+        key("rule", Any, "Where the rule it misses came from."),
+        key("rule_kind", Str, "`silk_text`."),
+    ],
+    DesignatorUnreadable => [
+        key("layer", Str, "The silk layer."),
+        key("reading_mdeg", Num, "The designator's angle as read from its side, millidegrees."),
+        key("field_mdeg", Num, "Its field's rotation in the part's frame, millidegrees."),
+        key("orientation", Str, "What the rule allows: `two` or `four`."),
+        key("rule", Str, "Where that came from."),
+        key("rule_kind", Str, "`designator_orientation`."),
+        key("fixes", Arr, "Up to three `board place … --ref-at … --ref-rotation …` commands that land the designator clean, in the part's frame (#1488), each with `ref_at`, `ref_rotation_mdeg` and `board_at`."),
+        key("fixes_none", Str, "Why there are no fixes: `no_room` (no site within 3 mm clears the silk rules)."),
+    ],
+    DesignatorUnderPart => [
+        key("layer", Str, "The silk layer."),
+        key("under", Str, "The part whose courtyard covers it, as `<board>:<designator>`."),
+        key("uncertain", Bool, "Whether the verdict is uncertain."),
+        key("fixes", Arr, "Up to three `board place … --ref-at … --ref-rotation …` commands that land the designator clean, in the part's frame (#1488), each with `ref_at`, `ref_rotation_mdeg` and `board_at`."),
+        key("fixes_none", Str, "Why there are no fixes: `no_room` (no site within 3 mm clears the silk rules)."),
     ],
     BoardContourInvalid => [],
     BoardEdgeCutOutside => [
@@ -814,6 +976,16 @@ details! {
         key("side", Str, "The side it points to now, back across its body."),
         key("wanted", Str, "The side that points it away from its body."),
     ],
+    NetAmbiguous => [
+        key("reference", Str, "The net as written."),
+        key("nets", Arr, "Each net it names: `{id, name}`, by ID."),
+        key("design", Str, "The design whose nets were searched, for a design's net."),
+        key("block", Str, "The block whose nets were searched, for a block's net."),
+    ],
+    SchLabelCrowded => [
+        key("distance_nm", Num, "How far apart the two labels stand."),
+        key("threshold_nm", Num, "The reach under which two labels of one wire crowd it."),
+    ],
     SymActiveLow => [
         key("symbol", Str, "The symbol, by its library reference."),
         key("pins", Arr, "The pin whose name is written another way, by number."),
@@ -830,10 +1002,12 @@ details! {
     ],
     RouteBlocked => [
         key("by", Str, "What blocked the route, by its board reference."),
+        key("board", Str, "The board a write is refused on, when the request guard refused it (ryueda 15.A)."),
         key("findings", Arr, "DRC's findings against the would-be route, when DRC refused it."),
         key("chain", Arr, "The shoves that led to the blocker, from the first item pushed, by board reference."),
         key("at", Arr, "Where the route can't be made, [x, y] nm."),
         key("fix", Str, "What would let the route through."),
+        key("searched", Obj, "When the search ran and found nothing: how far, `{tried, expanded, windows, pitch_nm}`."),
     ],
     RouteAmbiguous => [
         key("by", Str, "The obstacle, by its board reference."),
@@ -1676,6 +1850,21 @@ details! {
         key("keys", Arr, "The keys a query takes, when the key was unknown."),
         key("kinds", Arr, "The kinds `kind` takes, when the kind was unknown."),
     ],
+    FieldUnbounded => [
+        key("feature", Str, "The field feature; `pointer` is the node with no bound."),
+    ],
+    FieldTooLarge => [
+        key("feature", Str, "The field feature."),
+        key("depth", Num, "The octree levels its box needs, when that is why."),
+        key("max_depth", Num, "The most ryufield takes."),
+        key("spent", Num, "The cells judged before the level that would pass the budget."),
+        key("budget", Num, "The cells a field body's sampling may judge."),
+    ],
+    ExportFieldUnsupported => [
+        key("part", Str, "The part exported."),
+        key("format", Str, "The format asked for."),
+        key("fields", Arr, "Each field body, with its part and feature."),
+    ],
 }
 
 /// Words written their own way in titles.
@@ -2038,6 +2227,15 @@ mod tests {
         assert!(problems(Code::LabelNotFound, &json!({"label": null})).is_empty());
     }
 
+    /// An unreadable design file's error names the design it is (ryueda's
+    /// `netlist::design_root`, 21.B): the eda fuzz target's crash in
+    /// fuzz.yml run 50252032024 (#1499), fixed in ryueda 16.B.
+    #[test]
+    fn an_unreadable_designs_error_may_name_it() {
+        let d = json!({"design": "d", "entity": "designs/d.json"});
+        assert!(problems(Code::InvalidDocument, &d).is_empty());
+    }
+
     #[test]
     fn undeclared_codes_and_absent_details_have_no_problems() {
         assert!(problems(Code::Conflict, &json!({"anything": 1})).is_empty());
@@ -2190,7 +2388,18 @@ mod tests {
             Code::DrcViaSpan,
             Code::DrcConnectOffCentre,
             Code::DrcHoleClearance,
+            Code::DrcSameNetSpacing,
             Code::SilkRefOverlap,
+            Code::DrcMaskSliver,
+            Code::DrcMaskOnPad,
+            Code::DrcPasteForbidden,
+            Code::DrcPasteOffPad,
+            Code::SilkOverPad,
+            Code::SilkOverVia,
+            Code::SilkOverlap,
+            Code::SilkTextSmall,
+            Code::DesignatorUnreadable,
+            Code::DesignatorUnderPart,
             Code::ImportConflict,
             Code::ImportMissing,
             Code::ImportMappingInvalid,

@@ -1215,6 +1215,43 @@ mod tests {
     }
 
     #[test]
+    fn a_drawing_of_a_part_with_a_field_body_says_it_isnt_shown() {
+        let (_d, mut s) = crate::field::tests::gyroid_part();
+        let call = crate::testing::call;
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "box", "id": "b", "params": {"x": 40, "y": 30, "z": 20}}),
+        )
+        .unwrap();
+        call(
+            &mut s,
+            "drawing.create",
+            json!({"part": "p", "drawing": "d"}),
+        )
+        .unwrap();
+        let v = call(
+            &mut s,
+            "drawing.edit",
+            json!({"part": "p", "drawing": "d", "ops": [{"op": "add", "kind": "view",
+                "value": {"type": "base", "sheet": "s1", "orient": "top", "at": ["120 mm", "150 mm"]}}]}),
+        )
+        .unwrap();
+        let f: Vec<&Value> = v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["code"] == "drawing_field_not_shown")
+            .collect();
+        assert_eq!(f.len(), 1, "{v}");
+        assert_eq!(
+            (&f[0]["part"], &f[0]["solid"]),
+            (&json!("p"), &json!("infill"))
+        );
+        assert_eq!(f[0]["severity"], json!("warning"));
+    }
+
+    #[test]
     fn a_file_with_places_that_doesnt_read_is_an_error_not_the_file_without_them() {
         let e =
             placed_file(&json!({"kind": "ryucad.drawing", "format": 1, "name": 3})).unwrap_err();

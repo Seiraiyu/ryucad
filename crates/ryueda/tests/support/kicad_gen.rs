@@ -5,6 +5,9 @@
 //! `VIN` at the root) and its last on global `GND`; and a two-layer board
 //! with a 0402 footprint per occurrence and a track for every link of every
 //! chain. Our own files, in KiCad's format; the same bytes every time.
+//! Its designators are hidden (16.B): at this pitch KiCad's 1 mm text lies
+//! on its neighbours' pads, about 40k silk findings a bar would time
+//! instead of an import.
 
 #![allow(dead_code)]
 
@@ -170,7 +173,7 @@ fn board(sheets: usize, parts: usize) -> String {
             let (n1, n2) = (net_name(k, i, parts), net_name(k, i + 1, parts));
             let _ = writeln!(
                 s,
-                "  (footprint \"Resistor_SMD:R_0402_1005Metric\" (layer \"F.Cu\") (uuid \"{u}\") (at {x} {y})\n    (property \"Reference\" \"{r}\" (at 0 -1.17 0) (layer \"F.SilkS\") (uuid \"{ru}\") (effects (font (size 1 1) (thickness 0.15))))\n    (property \"Value\" \"10k\" (at 0 1.17 0) (layer \"F.Fab\") (uuid \"{vu}\") (effects (font (size 1 1) (thickness 0.15))))\n    (path \"/{sk}/{sym}\") (sheetname \"/S{k}/\") (sheetfile \"cell.kicad_sch\") (attr smd)\n    (fp_rect (start -0.93 -0.47) (end 0.93 0.47) (stroke (width 0.05) (type solid)) (layer \"F.CrtYd\") (uuid \"{cu}\"))\n    (pad \"1\" smd roundrect (at -0.48 0) (size 0.56 0.62) (layers \"F.Cu\" \"F.Mask\" \"F.Paste\") (roundrect_rratio 0.25) (net {a} \"{n1}\") (uuid \"{pa}\"))\n    (pad \"2\" smd roundrect (at 0.48 0) (size 0.56 0.62) (layers \"F.Cu\" \"F.Mask\" \"F.Paste\") (roundrect_rratio 0.25) (net {b} \"{n2}\") (uuid \"{pb}\")))",
+                "  (footprint \"Resistor_SMD:R_0402_1005Metric\" (layer \"F.Cu\") (uuid \"{u}\") (at {x} {y})\n    (property \"Reference\" \"{r}\" (at 0 -1.17 0) (layer \"F.SilkS\") (hide yes) (uuid \"{ru}\") (effects (font (size 1 1) (thickness 0.15))))\n    (property \"Value\" \"10k\" (at 0 1.17 0) (layer \"F.Fab\") (uuid \"{vu}\") (effects (font (size 1 1) (thickness 0.15))))\n    (path \"/{sk}/{sym}\") (sheetname \"/S{k}/\") (sheetfile \"cell.kicad_sch\") (attr smd)\n    (fp_rect (start -0.93 -0.47) (end 0.93 0.47) (stroke (width 0.05) (type solid)) (layer \"F.CrtYd\") (uuid \"{cu}\"))\n    (pad \"1\" smd roundrect (at -0.48 0) (size 0.56 0.62) (layers \"F.Cu\" \"F.Mask\" \"F.Paste\") (roundrect_rratio 0.25) (net {a} \"{n1}\") (uuid \"{pa}\"))\n    (pad \"2\" smd roundrect (at 0.48 0) (size 0.56 0.62) (layers \"F.Cu\" \"F.Mask\" \"F.Paste\") (roundrect_rratio 0.25) (net {b} \"{n2}\") (uuid \"{pb}\")))",
                 u = uuid(10, k * parts + i),
                 r = refdes(k, i),
                 ru = uuid(11, k * parts + i),

@@ -1445,9 +1445,14 @@ fn candidates(
                             rim: k,
                             end,
                         });
+                        // An end is known to its vertex's or its crossing
+                        // edge's tolerance, not the faces' widest: a 30 µm
+                        // vertex elsewhere on a face joined three rim ends
+                        // 12 µm apart at a spline's corner into one vertex
+                        // two fans of pieces met at (#585).
                         points.push((
                             curve.point(r.range[end]),
-                            x.tolerance.get().max(tol_a.max(tol_b)),
+                            x.tolerance.get().max(r.ends[end]),
                         ));
                     }
                 }

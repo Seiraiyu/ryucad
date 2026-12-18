@@ -24,13 +24,7 @@ impl ryu_session::activity::Project for Undone<'_> {
     /// libraries, a block's files before its `block.json`, and a board's
     /// `board.json` before its placements.
     fn is_index(&self, p: &str) -> bool {
-        p == project::MANIFEST
-            || p.ends_with(&format!("/{}", project::MANIFEST))
-            || (p.starts_with("blocks/") && p.ends_with(&format!("/{}", crate::conn::BLOCK_FILE)))
-            || matches!(
-                p.split('/').collect::<Vec<_>>().as_slice(),
-                [crate::board::BOARDS, _, crate::board::BOARD_FILE]
-            )
+        is_index(p)
     }
 
     fn remove(&self, path: &Path) -> Result<()> {
@@ -40,6 +34,19 @@ impl ryu_session::activity::Project for Undone<'_> {
     fn reload(&mut self) -> Result<()> {
         self.0.reload()
     }
+}
+
+/// Whether the file at `p` lists others (a manifest, a block's file, a
+/// board's), so undo writes it back after them and `write::keep` puts it
+/// after them (ryueda 15.B).
+pub fn is_index(p: &str) -> bool {
+    p == project::MANIFEST
+        || p.ends_with(&format!("/{}", project::MANIFEST))
+        || (p.starts_with("blocks/") && p.ends_with(&format!("/{}", crate::conn::BLOCK_FILE)))
+        || matches!(
+            p.split('/').collect::<Vec<_>>().as_slice(),
+            [crate::board::BOARDS, _, crate::board::BOARD_FILE]
+        )
 }
 
 /// Deletes the file at `path`, and the folders under `root` that leaves
@@ -72,6 +79,47 @@ pub fn undo(
     let seq = ryu_session::activity::undo(live, &mut Undone(session), who, entry, redo)?;
     Ok(json!({
         "entry": live.log.get(seq).expect("just made").to_json(),
+        "revisions": crate::server::revisions(session.project()),
+    }))
+}
+
+/// `undo --dry-run` (or redo's, ryueda 15.A): the files undo would put
+/// back, previewed as a write is, so the answer's `checks` says their
+/// effect. Not judged: putting back an earlier state is never refused
+/// for the faults it restores.
+pub fn undo_dry(
+    live: &Live<Eda>,
+    session: &mut Session,
+    who: &str,
+    entry: Option<u64>,
+    redo: bool,
+) -> Result<Value> {
+    let (target, files) =
+        ryu_session::activity::undo_plan(live, &mut Undone(session), who, entry, redo)?;
+    let mut gone = crate::write::Writes::default();
+    let mut blobs = Vec::new();
+    for f in &files {
+        match &f.before {
+            Some(b) => blobs.push((f.path.clone(), b.clone())),
+            None => gone.delete(f.path.clone()),
+        }
+    }
+    let after = crate::write::proposed_with(session, &gone, &blobs)?;
+    let written: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
+    let bytes = files
+        .iter()
+        .map(|f| (f.path.clone(), f.before.clone()))
+        .collect();
+    session.preview(after, &written, bytes);
+    Ok(json!({
+        "entry": target,
+        "files": files
+            .iter()
+            .map(|f| json!({
+                "path": f.path,
+                "change": if f.before.is_some() { "written" } else { "deleted" },
+            }))
+            .collect::<Vec<_>>(),
         "revisions": crate::server::revisions(session.project()),
     }))
 }

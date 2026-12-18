@@ -461,6 +461,31 @@ pub struct FeatureFields {
     /// `"STANDARD:SIZE"`, or `""`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fastener: Option<Value>,
+    /// A hole's fastener from a component part (ryucad 46.D): its family's
+    /// standard, its thread's size and its head, pinned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fastener_part: Option<String>,
+    /// A component's family (`socket_head_screw`, …).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub family: Option<String>,
+    /// A component's dimensions by name, laid over its own; `null` takes
+    /// one out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dimensions: Option<Map<String, Value>>,
+    /// A component's supplier, `{name, mpn, url?}`; `""` takes it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supplier: Option<Value>,
+    /// The `components.json` entry a component's numbers came from,
+    /// `{name, size}`; `""` takes it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series: Option<Value>,
+    /// The catalogue a component was placed from, `{source, series,
+    /// fetched_at?}`; `""` takes it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalogue: Option<Value>,
+    /// A component's note: where its numbers came from; `""` takes it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     /// A clearance hole's fit: close, normal or loose.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fastener_fit: Option<String>,
@@ -900,6 +925,14 @@ pub struct FeatureFields {
     /// The unfold a refold folds back by.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unfold: Option<String>,
+    /// A field feature's tree: a node object (`{"node": "tpms", ...}`),
+    /// replacing the whole tree (ryufield 1.B).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<Value>,
+    /// A field feature's body's resolution ("0.2 mm"): it founds a field
+    /// body; `""` takes the body away, leaving a field others reuse.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<String>,
 }
 
 impl FeatureFields {
@@ -1247,6 +1280,10 @@ pub enum Request {
         /// `json` (the default) or `csv`, which adds the CSV as `csv`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         format: Option<String>,
+        /// Price component lines from this machine's catalogue cache
+        /// (ryucad 46.E); never fetches.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        prices: bool,
     },
     /// What changed in a BOM between two revisions (`HEAD` and `working`
     /// by default).
@@ -1561,6 +1598,90 @@ pub enum Request {
     /// What the hole standards hold: `threads`, `fasteners` or `drills`,
     /// optionally one standard (or drill series) and size, each value
     /// with its source.
+    /// A bought part placed in an assembly in one call (ryucad 46.D): its
+    /// component part made the first time (from components.json and what
+    /// is given), then an instance of it. One undo.
+    #[serde(rename = "components.place")]
+    ComponentsPlace {
+        /// A part number, or `SERIES:SIZE`.
+        source: String,
+        into: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        part: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        series: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        family: Option<String>,
+        #[serde(default, skip_serializing_if = "Map::is_empty")]
+        dimensions: Map<String, Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ends: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        supplier: Option<String>,
+        /// The instance's ID.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        placement: Option<PlacementArg>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+    },
+    /// A component part's dimensions read again from components.json (its
+    /// series and size), what is given winning (ryucad 46.D).
+    #[serde(rename = "components.update")]
+    ComponentsUpdate {
+        part: String,
+        #[serde(default, skip_serializing_if = "Map::is_empty")]
+        dimensions: Map<String, Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+    },
+    /// The component families: each one's dimensions, which are angles,
+    /// and its thread.
+    #[serde(rename = "components.families")]
+    ComponentsFamilies {},
+    /// A catalogue synced into the machine's cache (ryucad 46.E): its
+    /// index, then the series asked for (by default those ryucad decodes),
+    /// one request at a time. It never writes the project.
+    #[serde(rename = "components.sync")]
+    ComponentsSync {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        series: Vec<String>,
+        /// Another address with the site's paths (a mirror; tests).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+    },
+    /// The catalogue sources, and what this machine's cache holds of each.
+    #[serde(rename = "components.sources")]
+    ComponentsSources {},
+    /// Models in this machine's catalogue cache: by supplier, family,
+    /// series and conditions (`thread=M3`, `length>=8mm`, a page's own
+    /// parameter by name). It never fetches.
+    #[serde(rename = "components.search")]
+    ComponentsSearch {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        supplier: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        family: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        series: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        conditions: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u64>,
+    },
+    /// One model: the cache's numbers and price, what its part number
+    /// says, and what components.json must still give to place it.
+    #[serde(rename = "components.show")]
+    ComponentsShow { mpn: String },
     #[serde(rename = "standards.list")]
     StandardsList {
         table: String,
@@ -3174,6 +3295,8 @@ impl Request {
                 | Request::PdmNewId { .. }
                 | Request::PdmConfigure { .. }
                 | Request::PropsSet { .. }
+                | Request::ComponentsPlace { dry_run: false, .. }
+                | Request::ComponentsUpdate { dry_run: false, .. }
                 | Request::BomRenumber { .. }
                 | Request::MaterialsSet { .. }
                 | Request::MaterialsDelete { .. }

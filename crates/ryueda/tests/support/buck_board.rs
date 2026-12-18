@@ -3,11 +3,19 @@
 //! `scripts/board-round/fixture.py` took them from its call log (undone
 //! writes left out, every ID the round was answered pinned with `--id`).
 //! Replayed after `buck::script()` and `buck_parts::script()`, the board
-//! is four layers on `jlc-4l` with a ground plane and pours, DRC clean
-//! but for U1's five thermal vias in its exposed pad (drc_via_in_pad,
-//! #1475: written with --allow-errors and waived, appended by hand), and
-//! exports. Change it by running a round again, not
+//! is four layers on `jlc-4l` with a ground plane and pours, DRC clean,
+//! and exports. U1's five thermal vias in its exposed pad were
+//! drc_via_in_pad (#1475: written with --allow-errors and waived, appended
+//! by hand) until ryueda 16.A, whose `filled` default on jlc-4l lets vias
+//! wholly in a pad in; the waivers went, and the manifest lists the vias. Change it by running a round again, not
 //! by hand.
+//! Ryueda 16.B (silk rules): where a designator then sat on a pad, a via,
+//! another's silk, the outline or under a part, the board's last writes
+//! move it to the first fix `board drc` gave (one at a time, checked
+//! again after each), or hide it where DRC found no room; writes it
+//! refused before those moves take `--allow-errors`.
+//! Its designators are 1 mm, jlc-4l's least height (`silk_text_small`):
+//! the round wrote 0.8 mm.
 
 #![allow(dead_code)]
 
@@ -40,12 +48,14 @@ pub fn script() -> Vec<Vec<String>> {
             "track_width=1mm",
             "clearance=0.2mm",
         ],
+        // 16.B: a designator sits on a pad until the moves at the end (silk_over_pad)
         &[
             "board",
             "place",
             "buck",
             "--ops",
             "[{\"ref\": \"U1\", \"at\": [\"14mm\", \"9mm\"], \"rotation\": \"0\"}, {\"ref\": \"C7\", \"at\": [\"14mm\", \"12.3mm\"], \"rotation\": \"0\", \"constraints\": [{\"near\": \"U1/1\", \"within\": \"3mm\"}]}, {\"ref\": \"D1\", \"at\": [\"15.5mm\", \"14.4mm\"], \"rotation\": \"180\"}, {\"ref\": \"L1\", \"at\": [\"22.6mm\", \"11.3mm\"], \"rotation\": \"0\"}, {\"ref\": \"C3\", \"at\": [\"9.4mm\", \"11.6mm\"], \"rotation\": \"270\"}, {\"ref\": \"C2\", \"at\": [\"7.4mm\", \"11.6mm\"], \"rotation\": \"90\"}, {\"ref\": \"C1\", \"at\": [\"5.3mm\", \"11.6mm\"], \"rotation\": \"90\"}, {\"ref\": \"C4\", \"at\": [\"8.3mm\", \"6.5mm\"], \"rotation\": \"0\"}, {\"ref\": \"R22\", \"at\": [\"8.3mm\", \"8.0mm\"], \"rotation\": \"0\"}, {\"ref\": \"J5\", \"at\": [\"2mm\", \"9mm\"], \"rotation\": \"0\"}, {\"ref\": \"C6\", \"at\": [\"19.4mm\", \"7.3mm\"], \"rotation\": \"0\"}, {\"ref\": \"C5\", \"at\": [\"22.4mm\", \"7.3mm\"], \"rotation\": \"0\"}, {\"ref\": \"R9\", \"at\": [\"16.6mm\", \"4.8mm\"], \"rotation\": \"90\", \"constraints\": [{\"near\": \"U1/5\", \"within\": \"3.5mm\"}]}, {\"ref\": \"R8\", \"at\": [\"19.4mm\", \"4.8mm\"], \"rotation\": \"0\", \"constraints\": [{\"near\": \"U1/5\", \"within\": \"4mm\"}]}, {\"ref\": \"R7\", \"at\": [\"22.4mm\", \"4.8mm\"], \"rotation\": \"0\"}, {\"ref\": \"R1\", \"at\": [\"25.0mm\", \"7.0mm\"], \"rotation\": \"90\"}, {\"ref\": \"C8\", \"at\": [\"27.6mm\", \"11.0mm\"], \"rotation\": \"270\"}, {\"ref\": \"C9\", \"at\": [\"30.0mm\", \"11.0mm\"], \"rotation\": \"270\"}, {\"ref\": \"J4\", \"at\": [\"30.4mm\", \"5.0mm\"], \"rotation\": \"0\", \"constraints\": [{\"edge\": \"right\", \"within\": \"1mm\"}]}, {\"ref\": \"TP3\", \"at\": [\"2.5mm\", \"2.5mm\"], \"rotation\": \"0\"}]",
+            "--allow-errors",
         ],
         &[
             "board",
@@ -123,64 +133,147 @@ pub fn script() -> Vec<Vec<String>> {
             "--ref-rotation",
             "0",
         ],
+        // 16.B: a designator sits on a pad until the moves at the end (silk_over_pad)
         &[
             "board",
             "place",
             "buck",
             "--ops",
-            "[{\"ref\": \"C1\", \"fields\": {\"reference\": {\"at\": [\"3.2mm\", \"0.0mm\"], \"rotation\": \"270\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C2\", \"fields\": {\"reference\": {\"at\": [\"3.2mm\", \"0.0mm\"], \"rotation\": \"270\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C3\", \"fields\": {\"reference\": {\"at\": [\"-3.2mm\", \"-0.0mm\"], \"rotation\": \"90\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"R22\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"1.1mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C4\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-1.2mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"U1\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-3.1mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C7\", \"fields\": {\"reference\": {\"at\": [\"-2.2mm\", \"0.2mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"D1\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-0.0mm\"], \"rotation\": \"180\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"R8\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-1.1mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"R7\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-1.1mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"R9\", \"fields\": {\"reference\": {\"at\": [\"-0.0mm\", \"1.4mm\"], \"rotation\": \"270\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C6\", \"fields\": {\"reference\": {\"at\": [\"0.5mm\", \"-1.2mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C5\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-1.2mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"R1\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-1.4mm\"], \"rotation\": \"270\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C8\", \"fields\": {\"reference\": {\"at\": [\"-4.1mm\", \"-0.0mm\"], \"rotation\": \"90\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C9\", \"fields\": {\"reference\": {\"at\": [\"-4.1mm\", \"-0.0mm\"], \"rotation\": \"90\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"J4\", \"fields\": {\"reference\": {\"at\": [\"-2.0mm\", \"-1.3mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"TP3\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"1.5mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"J5\", \"fields\": {\"reference\": {\"at\": [\"0.2mm\", \"2.3mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"L1\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"3.3mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}]",
+            "[{\"ref\": \"C1\", \"fields\": {\"reference\": {\"at\": [\"3.2mm\", \"0.0mm\"], \"rotation\": \"270\", \"size\": [\"1mm\", \"1mm\"]}}}, {\"ref\": \"C2\", \"fields\": {\"reference\": {\"at\": [\"3.2mm\", \"0.0mm\"], \"rotation\": \"270\", \"size\": [\"1mm\", \"1mm\"]}}}, {\"ref\": \"C3\", \"fields\": {\"reference\": {\"at\": [\"-3.2mm\", \"-0.0mm\"], \"rotation\": \"90\", \"size\": [\"1mm\", \"1mm\"]}}}, {\"ref\": \"R22\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"1.1mm\"], \"rotation\": \"0\", \"size\": [\"1mm\", \"1mm\"]}}}, {\"ref\": \"C4\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-1.2mm\"], \"rotation\": \"0\", \"size\": [\"1mm\", \"1mm\"]}}}, {\"ref\": \"U1\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-3.1mm\"], \"rotation\": \"0\", \"size\": [\"1mm\", \"1mm\"]}}}, {\"ref\": \"C7\", \"fields\": {\"reference\": {\"at\": [\"-2.2mm\", \"0.2mm\"], \"rotation\": \"0\", \"size\": [\"1mm\", \"1mm\"]}}}, {\"ref\": \"D1\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-0.0mm\"], \"rotation\": \"180\", \"size\": [\"1mm\", \"1mm\"]}}}, {\"ref\": \"R8\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-1.1mm\"], \"rotation\": \"0\", \"size\": [\"1mm\", \"1mm\"]}}}, {\"ref\": \"R7\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-1.1mm\"], \"rotation\": \"0\", \"size\": [\"1mm\", \"1mm\"]}}}, {\"ref\": \"R9\", \"fields\": {\"reference\": {\"at\": [\"-0.0mm\", \"1.4mm\"], \"rotation\": \"270\", \"size\": [\"1mm\", \"1mm\"]}}}, {\"ref\": \"C6\", \"fields\": {\"reference\": {\"at\": [\"0.5mm\", \"-1.2mm\"], \"rotation\": \"0\", \"size\": [\"1mm\", \"1mm\"]}}}, {\"ref\": \"C5\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-1.2mm\"], \"rotation\": \"0\", \"size\": [\"1mm\", \"1mm\"]}}}, {\"ref\": \"R1\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-1.4mm\"], \"rotation\": \"270\", \"size\": [\"1mm\", \"1mm\"]}}}, {\"ref\": \"C8\", \"fields\": {\"reference\": {\"at\": [\"-4.1mm\", \"-0.0mm\"], \"rotation\": \"90\", \"size\": [\"1mm\", \"1mm\"]}}}, {\"ref\": \"C9\", \"fields\": {\"reference\": {\"at\": [\"-4.1mm\", \"-0.0mm\"], \"rotation\": \"90\", \"size\": [\"1mm\", \"1mm\"]}}}, {\"ref\": \"J4\", \"fields\": {\"reference\": {\"at\": [\"-2.0mm\", \"-1.3mm\"], \"rotation\": \"0\", \"size\": [\"1mm\", \"1mm\"]}}}, {\"ref\": \"TP3\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"1.5mm\"], \"rotation\": \"0\", \"size\": [\"1mm\", \"1mm\"]}}}, {\"ref\": \"J5\", \"fields\": {\"reference\": {\"at\": [\"0.2mm\", \"2.3mm\"], \"rotation\": \"0\", \"size\": [\"1mm\", \"1mm\"]}}}, {\"ref\": \"L1\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"3.3mm\"], \"rotation\": \"0\", \"size\": [\"1mm\", \"1mm\"]}}}]",
+            "--allow-errors",
         ],
         &[
             "board",
             "place",
             "buck",
             "--ops",
-            "[{\"ref\": \"C1\", \"fields\": {\"reference\": {\"at\": [\"3.2mm\", \"0.5mm\"], \"rotation\": \"270\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C2\", \"fields\": {\"reference\": {\"at\": [\"3.2mm\", \"0.0mm\"], \"rotation\": \"270\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C3\", \"fields\": {\"reference\": {\"at\": [\"-3.2mm\", \"0.6mm\"], \"rotation\": \"90\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"R22\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"1.1mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C4\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-1.2mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"U1\", \"fields\": {\"reference\": {\"at\": [\"-0.4mm\", \"-3.0mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C7\", \"fields\": {\"reference\": {\"at\": [\"-2.2mm\", \"0.2mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"D1\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-0.0mm\"], \"rotation\": \"180\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"R8\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-1.1mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"R7\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-1.1mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"R9\", \"fields\": {\"reference\": {\"at\": [\"-0.2mm\", \"1.7mm\"], \"rotation\": \"270\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C6\", \"fields\": {\"reference\": {\"at\": [\"0.5mm\", \"-1.2mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C5\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-1.2mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"R1\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-1.4mm\"], \"rotation\": \"270\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C8\", \"fields\": {\"reference\": {\"at\": [\"-4.1mm\", \"-0.0mm\"], \"rotation\": \"90\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C9\", \"fields\": {\"reference\": {\"at\": [\"-4.1mm\", \"-0.0mm\"], \"rotation\": \"90\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"J4\", \"fields\": {\"reference\": {\"at\": [\"-2.0mm\", \"-1.3mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"TP3\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"1.5mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"J5\", \"fields\": {\"reference\": {\"at\": [\"0.2mm\", \"2.3mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"L1\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"3.3mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}]",
+            "[{\"ref\": \"C1\", \"fields\": {\"reference\": {\"at\": [\"3.2mm\", \"0.5mm\"], \"rotation\": \"270\", \"size\": [\"1mm\", \"1mm\"]}}}, {\"ref\": \"C2\", \"fields\": {\"reference\": {\"at\": [\"3.2mm\", \"0.0mm\"], \"rotation\": \"270\", \"size\": [\"1mm\", \"1mm\"]}}}, {\"ref\": \"C3\", \"fields\": {\"reference\": {\"at\": [\"-3.2mm\", \"0.6mm\"], \"rotation\": \"90\", \"size\": [\"1mm\", \"1mm\"]}}}, {\"ref\": \"R22\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"1.1mm\"], \"rotation\": \"0\", \"size\": [\"1mm\", \"1mm\"]}}}, {\"ref\": \"C4\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-1.2mm\"], \"rotation\": \"0\", \"size\": [\"1mm\", \"1mm\"]}}}, {\"ref\": \"U1\", \"fields\": {\"reference\": {\"at\": [\"-0.4mm\", \"-3.0mm\"], \"rotation\": \"0\", \"size\": [\"1mm\", \"1mm\"]}}}, {\"ref\": \"C7\", \"fields\": {\"reference\": {\"at\": [\"-2.2mm\", \"0.2mm\"], \"rotation\": \"0\", \"size\": [\"1mm\", \"1mm\"]}}}, {\"ref\": \"D1\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-0.0mm\"], \"rotation\": \"180\", \"size\": [\"1mm\", \"1mm\"]}}}, {\"ref\": \"R8\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-1.1mm\"], \"rotation\": \"0\", \"size\": [\"1mm\", \"1mm\"]}}}, {\"ref\": \"R7\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-1.1mm\"], \"rotation\": \"0\", \"size\": [\"1mm\", \"1mm\"]}}}, {\"ref\": \"R9\", \"fields\": {\"reference\": {\"at\": [\"-0.2mm\", \"1.7mm\"], \"rotation\": \"270\", \"size\": [\"1mm\", \"1mm\"]}}}, {\"ref\": \"C6\", \"fields\": {\"reference\": {\"at\": [\"0.5mm\", \"-1.2mm\"], \"rotation\": \"0\", \"size\": [\"1mm\", \"1mm\"]}}}, {\"ref\": \"C5\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-1.2mm\"], \"rotation\": \"0\", \"size\": [\"1mm\", \"1mm\"]}}}, {\"ref\": \"R1\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-1.4mm\"], \"rotation\": \"270\", \"size\": [\"1mm\", \"1mm\"]}}}, {\"ref\": \"C8\", \"fields\": {\"reference\": {\"at\": [\"-4.1mm\", \"-0.0mm\"], \"rotation\": \"90\", \"size\": [\"1mm\", \"1mm\"]}}}, {\"ref\": \"C9\", \"fields\": {\"reference\": {\"at\": [\"-4.1mm\", \"-0.0mm\"], \"rotation\": \"90\", \"size\": [\"1mm\", \"1mm\"]}}}, {\"ref\": \"J4\", \"fields\": {\"reference\": {\"at\": [\"-2.0mm\", \"-1.3mm\"], \"rotation\": \"0\", \"size\": [\"1mm\", \"1mm\"]}}}, {\"ref\": \"TP3\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"1.5mm\"], \"rotation\": \"0\", \"size\": [\"1mm\", \"1mm\"]}}}, {\"ref\": \"J5\", \"fields\": {\"reference\": {\"at\": [\"0.2mm\", \"2.3mm\"], \"rotation\": \"0\", \"size\": [\"1mm\", \"1mm\"]}}}, {\"ref\": \"L1\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"3.3mm\"], \"rotation\": \"0\", \"size\": [\"1mm\", \"1mm\"]}}}]",
         ],
-        // U1/9's thermal vias (#1475): drc_via_in_pad, intended.
+        // U1/9's thermal vias lie wholly in the exposed pad, which jlc-4l
+        // fills and caps (ryueda 16.A's `via_in_pad` rule, `filled`): no
+        // finding, nothing to waive; the export's manifest lists them.
+        // 16.B: each designator DRC found on a pad, a via, another's silk,
+        // the outline or under a part, moved by the first of its fixes
+        // (`board drc`'s `details.fixes[0]`), one at a time.
         &[
             "board",
-            "waive",
+            "place",
             "buck",
-            "c5c95c6f501cd400",
-            "--reason",
-            "thermal vias in EP, intended",
+            "C6",
+            "--ref-at",
+            "5.337501,-3.900001",
+            "--ref-rotation",
+            "0",
         ],
-        // U1/9's thermal vias (#1475): drc_via_in_pad, intended.
         &[
             "board",
-            "waive",
+            "place",
             "buck",
-            "8ea9843f2fc059a7",
-            "--reason",
-            "thermal vias in EP, intended",
+            "C5",
+            "--ref-at",
+            "3.837501,-2.400001",
+            "--ref-rotation",
+            "0",
         ],
-        // U1/9's thermal vias (#1475): drc_via_in_pad, intended.
         &[
             "board",
-            "waive",
+            "place",
             "buck",
-            "8fe28489f6825b5f",
-            "--reason",
-            "thermal vias in EP, intended",
+            "C4",
+            "--ref-at",
+            "0,-1.400001",
+            "--ref-rotation",
+            "0",
         ],
-        // U1/9's thermal vias (#1475): drc_via_in_pad, intended.
         &[
             "board",
-            "waive",
+            "place",
             "buck",
-            "dd133fcbbd265331",
-            "--reason",
-            "thermal vias in EP, intended",
+            "C7",
+            "--ref-at",
+            "2.8375,0",
+            "--ref-rotation",
+            "0",
         ],
-        // U1/9's thermal vias (#1475): drc_via_in_pad, intended.
         &[
             "board",
-            "waive",
+            "place",
             "buck",
-            "3bce68b6787e5506",
-            "--reason",
-            "thermal vias in EP, intended",
+            "R1",
+            "--ref-at",
+            "0,-1.9625",
+            "--ref-rotation",
+            "270",
+        ],
+        &[
+            "board",
+            "place",
+            "buck",
+            "R22",
+            "--ref-at",
+            "2.900001,-3.525",
+            "--ref-rotation",
+            "90",
+        ],
+        &[
+            "board",
+            "place",
+            "buck",
+            "R7",
+            "--ref-at",
+            "0,-2.0875",
+            "--ref-rotation",
+            "90",
+        ],
+        &[
+            "board",
+            "place",
+            "buck",
+            "R8",
+            "--ref-at",
+            "0,-1.400001",
+            "--ref-rotation",
+            "0",
+        ],
+        &[
+            "board",
+            "place",
+            "buck",
+            "R9",
+            "--ref-at",
+            "0,2.0875",
+            "--ref-rotation",
+            "270",
+        ],
+        &[
+            "board",
+            "place",
+            "buck",
+            "C3",
+            "--ref-at",
+            "4.400001,-4.337501",
+            "--ref-rotation",
+            "90",
+        ],
+        &[
+            "board",
+            "place",
+            "buck",
+            "D1",
+            "--ref-at",
+            "5.2375,0",
+            "--ref-rotation",
+            "180",
+        ],
+        &[
+            "board",
+            "place",
+            "buck",
+            "C9",
+            "--ref-at",
+            "2.975001,0",
+            "--ref-rotation",
+            "90",
         ],
     ];
     commands
@@ -195,7 +288,16 @@ pub fn script() -> Vec<Vec<String>> {
 /// an agent's command; [`pour_net_edit`] is the one edit no command makes.
 pub fn edits() -> Vec<Vec<String>> {
     let commands: &[&[&str]] = &[
-        &["board", "place", BOARD, "TP3", "--at", "4.5,2.5"],
+        // 15.A: via 2gpn6wvatz in TP3/1 until TP3 moves on (drc_via_in_pad)
+        &[
+            "board",
+            "place",
+            BOARD,
+            "TP3",
+            "--at",
+            "4.5,2.5",
+            "--allow-errors",
+        ],
         &[
             "board",
             "track",
@@ -313,6 +415,18 @@ pub fn pi_faults() -> Vec<Vec<String>> {
             "neck",
         ],
         &["board", "rules", "set", BOARD, "pi.drop_max=0.3%"],
+        // 16.B: C1 moves under TP3's designator, which first takes DRC's
+        // fix for it there (silk_over_pad).
+        &[
+            "board",
+            "place",
+            BOARD,
+            "TP3",
+            "--ref-at",
+            "0,-1.675001",
+            "--ref-rotation",
+            "0",
+        ],
         &[
             "board",
             "place",

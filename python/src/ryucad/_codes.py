@@ -157,6 +157,7 @@ class Code(str, Enum):
     BLOCK_CYCLE = "block_cycle"
     PORT_NOT_FOUND = "port_not_found"
     NET_NOT_FOUND = "net_not_found"
+    NET_AMBIGUOUS = "net_ambiguous"
     NET_NAME_DUPLICATE = "net_name_duplicate"
     NET_HAS_PINS = "net_has_pins"
     PIN_CONFLICT = "pin_conflict"
@@ -268,6 +269,7 @@ class Code(str, Enum):
     SCH_BENDS = "sch_bends"
     SCH_LONG_WIRE = "sch_long_wire"
     SCH_LABEL_WHERE_WIRE = "sch_label_where_wire"
+    SCH_LABEL_CROWDED = "sch_label_crowded"
     SCH_WIRE_WHERE_LABEL = "sch_wire_where_label"
     SCH_DENSITY = "sch_density"
     SCH_FLOW_REVERSED = "sch_flow_reversed"
@@ -451,7 +453,12 @@ class Code(str, Enum):
     BOARD_PLACEMENT_ORPHAN = "board_placement_orphan"
     DRC_CLEARANCE = "drc_clearance"
     DRC_MASK_CLEARANCE = "drc_mask_clearance"
+    DRC_SAME_NET_SPACING = "drc_same_net_spacing"
     DRC_VIA_IN_PAD = "drc_via_in_pad"
+    DRC_MASK_SLIVER = "drc_mask_sliver"
+    DRC_MASK_ON_PAD = "drc_mask_on_pad"
+    DRC_PASTE_FORBIDDEN = "drc_paste_forbidden"
+    DRC_PASTE_OFF_PAD = "drc_paste_off_pad"
     DRC_TRACK_WIDTH = "drc_track_width"
     DRC_DRILL = "drc_drill"
     DRC_ANNULAR_RING = "drc_annular_ring"
@@ -486,6 +493,12 @@ class Code(str, Enum):
     ROUTE_CROSSES = "route_crosses"
     BOARD_LAYER_EMPTY = "board_layer_empty"
     SILK_OFF_BOARD = "silk_off_board"
+    SILK_OVER_PAD = "silk_over_pad"
+    SILK_OVER_VIA = "silk_over_via"
+    SILK_OVERLAP = "silk_overlap"
+    SILK_TEXT_SMALL = "silk_text_small"
+    DESIGNATOR_UNREADABLE = "designator_unreadable"
+    DESIGNATOR_UNDER_PART = "designator_under_part"
     PAIR_CROSSED = "pair_crossed"
     PAIR_NOT_FOUND = "pair_not_found"
     TUNE_NO_ROOM = "tune_no_room"
@@ -512,6 +525,13 @@ class Code(str, Enum):
     ITEM_LINK_DUPLICATE = "item_link_duplicate"
     ITEM_LINK_UNRESOLVED = "item_link_unresolved"
     ITEM_NUMBER_MISMATCH = "item_number_mismatch"
+    COMPONENT_UNSOURCED = "component_unsourced"
+    COMPONENT_SERIES_UNSUPPORTED = "component_series_unsupported"
+    FASTENER_PART_CHANGED = "fastener_part_changed"
+    AML_COMPONENT_MISSING = "aml_component_missing"
+    COMPONENTS_SOURCE_UNREACHABLE = "components_source_unreachable"
+    COMPONENTS_SOURCE_REFUSED = "components_source_refused"
+    COMPONENTS_CACHE_STALE = "components_cache_stale"
     BOM_UNLINKED = "bom_unlinked"
     BOM_LINE_TWICE = "bom_line_twice"
     BOM_CYCLE = "bom_cycle"
@@ -618,6 +638,9 @@ class Code(str, Enum):
     COMMENT_OUTDATED = "comment_outdated"
     ASSUMPTION_OPEN = "assumption_open"
     QUERY_INVALID = "query_invalid"
+    FIELD_UNBOUNDED = "field_unbounded"
+    FIELD_TOO_LARGE = "field_too_large"
+    EXPORT_FIELD_UNSUPPORTED = "export_field_unsupported"
 
 
 #: Each code's exit class.
@@ -768,6 +791,7 @@ EXIT: dict[Code, int] = {
     Code.BLOCK_CYCLE: 1,
     Code.PORT_NOT_FOUND: 1,
     Code.NET_NOT_FOUND: 1,
+    Code.NET_AMBIGUOUS: 1,
     Code.NET_NAME_DUPLICATE: 1,
     Code.NET_HAS_PINS: 1,
     Code.PIN_CONFLICT: 1,
@@ -879,6 +903,7 @@ EXIT: dict[Code, int] = {
     Code.SCH_BENDS: 1,
     Code.SCH_LONG_WIRE: 1,
     Code.SCH_LABEL_WHERE_WIRE: 1,
+    Code.SCH_LABEL_CROWDED: 1,
     Code.SCH_WIRE_WHERE_LABEL: 1,
     Code.SCH_DENSITY: 1,
     Code.SCH_FLOW_REVERSED: 1,
@@ -1062,7 +1087,12 @@ EXIT: dict[Code, int] = {
     Code.BOARD_PLACEMENT_ORPHAN: 1,
     Code.DRC_CLEARANCE: 1,
     Code.DRC_MASK_CLEARANCE: 1,
+    Code.DRC_SAME_NET_SPACING: 1,
     Code.DRC_VIA_IN_PAD: 1,
+    Code.DRC_MASK_SLIVER: 1,
+    Code.DRC_MASK_ON_PAD: 1,
+    Code.DRC_PASTE_FORBIDDEN: 1,
+    Code.DRC_PASTE_OFF_PAD: 1,
     Code.DRC_TRACK_WIDTH: 1,
     Code.DRC_DRILL: 1,
     Code.DRC_ANNULAR_RING: 1,
@@ -1097,6 +1127,12 @@ EXIT: dict[Code, int] = {
     Code.ROUTE_CROSSES: 1,
     Code.BOARD_LAYER_EMPTY: 1,
     Code.SILK_OFF_BOARD: 1,
+    Code.SILK_OVER_PAD: 1,
+    Code.SILK_OVER_VIA: 1,
+    Code.SILK_OVERLAP: 1,
+    Code.SILK_TEXT_SMALL: 1,
+    Code.DESIGNATOR_UNREADABLE: 1,
+    Code.DESIGNATOR_UNDER_PART: 1,
     Code.PAIR_CROSSED: 1,
     Code.PAIR_NOT_FOUND: 1,
     Code.TUNE_NO_ROOM: 1,
@@ -1123,6 +1159,13 @@ EXIT: dict[Code, int] = {
     Code.ITEM_LINK_DUPLICATE: 1,
     Code.ITEM_LINK_UNRESOLVED: 1,
     Code.ITEM_NUMBER_MISMATCH: 1,
+    Code.COMPONENT_UNSOURCED: 1,
+    Code.COMPONENT_SERIES_UNSUPPORTED: 1,
+    Code.FASTENER_PART_CHANGED: 1,
+    Code.AML_COMPONENT_MISSING: 1,
+    Code.COMPONENTS_SOURCE_UNREACHABLE: 4,
+    Code.COMPONENTS_SOURCE_REFUSED: 1,
+    Code.COMPONENTS_CACHE_STALE: 1,
     Code.BOM_UNLINKED: 1,
     Code.BOM_LINE_TWICE: 1,
     Code.BOM_CYCLE: 1,
@@ -1229,4 +1272,7 @@ EXIT: dict[Code, int] = {
     Code.COMMENT_OUTDATED: 1,
     Code.ASSUMPTION_OPEN: 1,
     Code.QUERY_INVALID: 1,
+    Code.FIELD_UNBOUNDED: 1,
+    Code.FIELD_TOO_LARGE: 1,
+    Code.EXPORT_FIELD_UNSUPPORTED: 1,
 }

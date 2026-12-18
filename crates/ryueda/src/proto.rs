@@ -9,7 +9,8 @@ use serde_json::{Value, json};
 pub use ryu_session::rpc::Answer;
 
 /// The protocol version. A CLI and a daemon talk only when theirs match.
-pub const PROTOCOL_VERSION: u32 = 1;
+/// 2: `batch` (ryueda 15.B).
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// What `ryueda version` reports. Its `ryueda` key is how a client tells
 /// a ryueda daemon from another product's.
@@ -67,6 +68,16 @@ impl VersionInfo {
             .iter()
             .all(|k| v.get(k) == me.get(k))
     }
+}
+
+/// One op of a `batch` (ryueda 15.B): a request by its JSON-RPC method
+/// and params, as a line of `session --stdio` would send it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BatchOp {
+    pub method: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params: Option<Value>,
 }
 
 /// One conflict settled by `merge.resolve`.
@@ -486,12 +497,6 @@ pub enum Request {
     /// A testbench of a design (`sims/<id>.json`), filled by ops.
     #[serde(rename = "sim.create")]
     SimCreate {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         name: String,
         /// By ID or name; the only design when absent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -511,12 +516,6 @@ pub enum Request {
     /// name.
     #[serde(rename = "sim.edit")]
     SimEdit {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         sim: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
@@ -527,12 +526,6 @@ pub enum Request {
     },
     #[serde(rename = "sim.delete")]
     SimDelete {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         sim: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
@@ -880,12 +873,19 @@ pub enum Request {
         name: Option<String>,
         #[serde(default, flatten)]
         intent: crate::topcmd::IntentArgs,
+        /// A new ID, renamed everywhere (ryueda 15.B).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
     #[serde(rename = "rail.delete")]
     RailDelete {
         rail: String,
+        /// Where everything on the rail goes first (ryueda 15.B): a rail
+        /// or `<block>/<net>`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reassign: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -954,12 +954,6 @@ pub enum Request {
     /// A project preset copied from another (`presets/<name>.json`).
     #[serde(rename = "preset.create")]
     PresetCreate {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         name: String,
         from: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -968,12 +962,6 @@ pub enum Request {
     /// `key=value` pairs set on a project preset.
     #[serde(rename = "preset.edit")]
     PresetEdit {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         name: String,
         set: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -981,12 +969,6 @@ pub enum Request {
     },
     #[serde(rename = "preset.delete")]
     PresetDelete {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         name: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
@@ -995,12 +977,6 @@ pub enum Request {
     /// another is named.
     #[serde(rename = "board.create")]
     BoardCreate {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         name: String,
         /// The design, by ID or name.
         design: String,
@@ -1031,10 +1007,6 @@ pub enum Request {
     /// `check`, whether it already is (`envelope_unapplied`).
     #[serde(rename = "board.envelope.apply")]
     BoardEnvelopeApply {
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         board: String,
         /// The envelope's file.
         file: String,
@@ -1046,22 +1018,12 @@ pub enum Request {
     /// Take an envelope's marks off a board, keeping its shapes (ryueda 9.C).
     #[serde(rename = "board.envelope.detach")]
     BoardEnvelopeDetach {
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         board: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
     #[serde(rename = "board.edit")]
     BoardEdit {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         board: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
@@ -1085,12 +1047,6 @@ pub enum Request {
     },
     #[serde(rename = "board.delete")]
     BoardDelete {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         board: String,
         /// The board's revision.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1100,12 +1056,6 @@ pub enum Request {
     /// several, all or nothing.
     #[serde(rename = "board.place")]
     BoardPlace {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         board: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         r#ref: Option<String>,
@@ -1160,12 +1110,6 @@ pub enum Request {
     },
     #[serde(rename = "board.unplace")]
     BoardUnplace {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         board: String,
         r#ref: String,
         /// The board's revision.
@@ -1280,12 +1224,6 @@ pub enum Request {
         ask: Value,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
     },
     /// A differential pair routed as one coupled path (ryueda 8.C): `ask`
     /// is `{net, from, to, layer?, steps?, corners?, radius?, posture?,
@@ -1296,12 +1234,6 @@ pub enum Request {
         ask: Value,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
     },
     /// A segment of a track replaced by meanders to a target length
     /// (ryueda 8.C): `ask` is `{net, track?, segment?, target? | match?,
@@ -1312,12 +1244,6 @@ pub enum Request {
         ask: Value,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
     },
     /// A track's segment dragged across itself, with shove (ryueda 8.B):
     /// `ask` is `{track, segment?, by? | to?, mode?}`.
@@ -1327,12 +1253,6 @@ pub enum Request {
         ask: Value,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
     },
     /// A via moved, its tracks following, with shove (ryueda 8.B): `ask`
     /// is `{via, to, mode?}`.
@@ -1342,25 +1262,9 @@ pub enum Request {
         ask: Value,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
     },
     #[serde(rename = "board.track.add")]
     BoardTrackAdd {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
-        /// Write even when the write adds DRC errors (#1565); refused
-        /// with `route_blocked` otherwise.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        allow_errors: bool,
         board: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         net: Option<String>,
@@ -1380,16 +1284,6 @@ pub enum Request {
     },
     #[serde(rename = "board.track.edit")]
     BoardTrackEdit {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
-        /// Write even when the write adds DRC errors (#1565); refused
-        /// with `route_blocked` otherwise.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        allow_errors: bool,
         board: String,
         track: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1411,12 +1305,6 @@ pub enum Request {
     /// 17.A, #1546).
     #[serde(rename = "board.swap")]
     BoardSwap {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         board: String,
         reference: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1430,12 +1318,6 @@ pub enum Request {
     /// (ryueda 17.A).
     #[serde(rename = "board.unroute")]
     BoardUnroute {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         board: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         what: Vec<String>,
@@ -1450,12 +1332,6 @@ pub enum Request {
     /// rest answered under `left`.
     #[serde(rename = "board.fanout")]
     BoardFanout {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         board: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         parts: Vec<String>,
@@ -1474,12 +1350,6 @@ pub enum Request {
     },
     #[serde(rename = "board.track.delete")]
     BoardTrackDelete {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         board: String,
         tracks: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1488,16 +1358,6 @@ pub enum Request {
     /// Vias: one (`net`, `at`, `drill`, `diameter`, `id`) or `ops`.
     #[serde(rename = "board.via.add")]
     BoardViaAdd {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
-        /// Write even when the write adds DRC errors (#1565); refused
-        /// with `route_blocked` otherwise.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        allow_errors: bool,
         board: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         net: Option<String>,
@@ -1531,14 +1391,11 @@ pub enum Request {
     /// per-layer diameters and unused rule (ryueda 22.B).
     #[serde(rename = "board.via.edit")]
     BoardViaEdit {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         board: String,
         via: String,
+        /// Another net to move it to (ryueda 15.B).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        net: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         lock: Option<bool>,
         /// `LAYER=SIZE`; an empty SIZE takes a layer's diameter out.
@@ -1551,12 +1408,6 @@ pub enum Request {
     },
     #[serde(rename = "board.via.delete")]
     BoardViaDelete {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         board: String,
         vias: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1565,16 +1416,6 @@ pub enum Request {
     /// Unplated holes: one (`at`, `drill`, `id`) or `ops`.
     #[serde(rename = "board.hole.add")]
     BoardHoleAdd {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
-        /// Write even when the write adds DRC errors (#1565); refused
-        /// with `route_blocked` otherwise.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        allow_errors: bool,
         board: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at: Option<Value>,
@@ -1589,12 +1430,6 @@ pub enum Request {
     },
     #[serde(rename = "board.hole.delete")]
     BoardHoleDelete {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         board: String,
         holes: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1622,12 +1457,6 @@ pub enum Request {
     /// `key=value` rules set on the board's defaults, or on a class.
     #[serde(rename = "board.rules.set")]
     BoardRulesSet {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         board: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         class: Option<String>,
@@ -1637,12 +1466,6 @@ pub enum Request {
     },
     #[serde(rename = "board.rules.unset")]
     BoardRulesUnset {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         board: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         class: Option<String>,
@@ -1652,15 +1475,65 @@ pub enum Request {
     },
     #[serde(rename = "board.rules.explain")]
     BoardRulesExplain { board: String, refs: Vec<String> },
+    /// The rule catalogue (ryueda 16.A).
+    #[serde(rename = "board.rules.kinds")]
+    BoardRulesKinds {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        only: Option<String>,
+    },
+    /// A scoped rule (ryueda 16.A).
+    #[serde(rename = "board.rules.add")]
+    BoardRulesAdd {
+        board: String,
+        id: String,
+        scope: serde_json::Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope2: Option<serde_json::Value>,
+        priority: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        set: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    #[serde(rename = "board.rules.edit")]
+    BoardRulesEdit {
+        board: String,
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope2: Option<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_scope2: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        priority: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        set: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unset: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    #[serde(rename = "board.rules.remove")]
+    BoardRulesRemove {
+        board: String,
+        ids: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    #[serde(rename = "board.rules.severity")]
+    BoardRulesSeverity {
+        board: String,
+        set: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
     /// Text on a non-copper layer, centred on `at`, mirrored on a bottom layer.
     #[serde(rename = "board.text.add")]
     BoardTextAdd {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         board: String,
         layer: String,
         at: [String; 2],
@@ -1681,12 +1554,6 @@ pub enum Request {
     /// Drawings: `ops` is a list of `{layer, type, …}` as a footprint's graphics.
     #[serde(rename = "board.drawing.add")]
     BoardDrawingAdd {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         board: String,
         ops: Value,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1695,12 +1562,6 @@ pub enum Request {
     /// A drawing's keys changed: `ops` an object of them.
     #[serde(rename = "board.drawing.edit")]
     BoardDrawingEdit {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         board: String,
         drawing: String,
         ops: Value,
@@ -1709,12 +1570,6 @@ pub enum Request {
     },
     #[serde(rename = "board.drawing.delete")]
     BoardDrawingDelete {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         board: String,
         drawings: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1741,12 +1596,6 @@ pub enum Request {
     /// net and pair without one.
     #[serde(rename = "board.si.channel.add")]
     BoardSiChannelAdd {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         board: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         net: Option<String>,
@@ -1782,12 +1631,6 @@ pub enum Request {
     /// A channel's fields replaced: each given one.
     #[serde(rename = "board.si.channel.edit")]
     BoardSiChannelEdit {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         board: String,
         channel: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1818,12 +1661,6 @@ pub enum Request {
     },
     #[serde(rename = "board.si.channel.delete")]
     BoardSiChannelDelete {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         board: String,
         channels: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1869,12 +1706,6 @@ pub enum Request {
     /// project's revision noted (and the board's when named).
     #[serde(rename = "review.record.add")]
     ReviewRecordAdd {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         design: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1887,12 +1718,6 @@ pub enum Request {
     /// A finding recorded in a review, open.
     #[serde(rename = "review.record.finding")]
     ReviewRecordFinding {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         review: String,
         code: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1908,12 +1733,6 @@ pub enum Request {
     /// gives its reason).
     #[serde(rename = "review.record.close")]
     ReviewRecordClose {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         review: String,
         finding: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1935,12 +1754,6 @@ pub enum Request {
     /// one write it suggests, checked as a dry run.
     #[serde(rename = "comment.add")]
     CommentAdd {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         /// `comment` (the default), `request` or `assumption`.
         #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
         kind: Option<crate::comment::Type>,
@@ -1980,37 +1793,14 @@ pub enum Request {
     CommentShow { comment: String },
     /// A reply in a comment's thread.
     #[serde(rename = "comment.reply")]
-    CommentReply {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
-        comment: String,
-        text: String,
-    },
+    CommentReply { comment: String, text: String },
     /// An open comment taken on by the caller.
     #[serde(rename = "comment.claim")]
-    CommentClaim {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
-        comment: String,
-    },
+    CommentClaim { comment: String },
     /// A comment settled: what settled it (a note, the activity entry or
     /// commit of the change), and an assumption's verdict and evidence.
     #[serde(rename = "comment.resolve")]
     CommentResolve {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         comment: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
@@ -2025,36 +1815,13 @@ pub enum Request {
     },
     /// A comment rejected, saying why.
     #[serde(rename = "comment.reject")]
-    CommentReject {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
-        comment: String,
-        note: String,
-    },
+    CommentReject { comment: String, note: String },
     /// A settled or claimed comment open again.
     #[serde(rename = "comment.reopen")]
-    CommentReopen {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
-        comment: String,
-    },
+    CommentReopen { comment: String },
     /// Its author's open, unclaimed comment changed.
     #[serde(rename = "comment.edit")]
     CommentEdit {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         comment: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text: Option<String>,
@@ -2065,15 +1832,7 @@ pub enum Request {
     },
     /// Its author's open, unclaimed comment deleted.
     #[serde(rename = "comment.delete")]
-    CommentDelete {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
-        comment: String,
-    },
+    CommentDelete { comment: String },
     /// A request's suggested write made, guarded by the revisions it was
     /// suggested at, and the request resolved, in one change.
     #[serde(rename = "comment.apply")]
@@ -2110,12 +1869,6 @@ pub enum Request {
     /// A keepout: an area on copper layers keeping kinds of item out.
     #[serde(rename = "board.keepout.add")]
     BoardKeepoutAdd {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         board: String,
         /// `{start, edges}` as an outline is written.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2146,12 +1899,6 @@ pub enum Request {
     /// A keepout's contour, layers or kinds replaced.
     #[serde(rename = "board.keepout.edit")]
     BoardKeepoutEdit {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         board: String,
         keepout: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2173,12 +1920,6 @@ pub enum Request {
     },
     #[serde(rename = "board.keepout.delete")]
     BoardKeepoutDelete {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         board: String,
         keepouts: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2188,12 +1929,6 @@ pub enum Request {
     /// or the whole board on one layer; or, with `ops`, several.
     #[serde(rename = "board.pour.add")]
     BoardPourAdd {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         board: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         net: Option<String>,
@@ -2229,14 +1964,11 @@ pub enum Request {
     /// A pour's fields given replaced.
     #[serde(rename = "board.pour.edit")]
     BoardPourEdit {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         board: String,
         pour: String,
+        /// Another net to move it to (ryueda 15.B).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        net: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         layer: Option<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -2266,12 +1998,6 @@ pub enum Request {
     },
     #[serde(rename = "board.pour.delete")]
     BoardPourDelete {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         board: String,
         pours: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2284,12 +2010,6 @@ pub enum Request {
     /// about `about` (the members' box's centre when absent).
     #[serde(rename = "board.group.move")]
     BoardGroupMove {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         board: String,
         group: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2304,12 +2024,6 @@ pub enum Request {
     /// A group's members turned over about its box's vertical centre line.
     #[serde(rename = "board.group.flip")]
     BoardGroupFlip {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         board: String,
         group: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2395,12 +2109,6 @@ pub enum Request {
     /// A finding waived with a reason, or (`remove`) its waiver removed.
     #[serde(rename = "board.waive")]
     BoardWaive {
-        /// Judge and check the write without writing it (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings (ryueda 8.A).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         board: String,
         finding: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2414,12 +2122,6 @@ pub enum Request {
     /// worse, waived (ryueda 22.C, #1552).
     #[serde(rename = "board.waive_import")]
     BoardWaiveImport {
-        /// Judge and check the write without writing it.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        dry_run: bool,
-        /// Answer with counts and the first findings.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        brief: bool,
         board: String,
         import: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2434,7 +2136,7 @@ pub enum Request {
     /// Excellon drills, the BOM and pick and place (and both in the
     /// preset's assembly form) and `manifest.json`, each file's `text` in
     /// the answer. `drc_failed` while the board has a DRC error, unless
-    /// `allow_errors`.
+    /// the call's `allow_errors` (its [`Preview`]).
     /// A board's mechanical description, its PCBA document (ryueda 9.B):
     /// the document's text and the model files it names, or with `check`
     /// (a document's absolute path) whether that file is what would be
@@ -2450,8 +2152,6 @@ pub enum Request {
     #[serde(rename = "board.export")]
     BoardExport {
         board: String,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        allow_errors: bool,
         /// `gerber`, `ipc2581`, or both; `gerber` alone when empty
         /// (ryueda 9.A).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2589,6 +2289,9 @@ pub enum Request {
         pair_with: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         polarity: Option<crate::conn::Polarity>,
+        /// A new ID, renamed everywhere (ryueda 15.B).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -3145,6 +2848,18 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         before: Option<u64>,
     },
+    /// Many writes as one change (ryueda 15.B): each op a request by
+    /// method and params, run in order in one dry session, judged once on
+    /// the end state, written once, one activity entry and one undo.
+    /// `expect` is `batch::revision` of the project the batch was written
+    /// against. `dry_run`, `brief` and `allow_errors` are the batch's
+    /// preview (`Call`).
+    #[serde(rename = "batch")]
+    Batch {
+        ops: Vec<BatchOp>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect: Option<String>,
+    },
     #[serde(rename = "undo")]
     Undo {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3375,173 +3090,6 @@ impl Request {
     }
 
     /// Whether the request writes the project's files.
-    /// A board write's `dry_run` and `brief` (ryueda 8.A); `board drc`'s
-    /// `brief`; both false for every other request.
-    pub fn preview(&self) -> (bool, bool) {
-        match self {
-            Request::BoardCreate { dry_run, brief, .. }
-            | Request::BoardDelete { dry_run, brief, .. }
-            | Request::BoardDrawingAdd { dry_run, brief, .. }
-            | Request::BoardDrawingDelete { dry_run, brief, .. }
-            | Request::BoardDrawingEdit { dry_run, brief, .. }
-            | Request::BoardEdit { dry_run, brief, .. }
-            | Request::BoardEnvelopeApply { dry_run, brief, .. }
-            | Request::BoardEnvelopeDetach { dry_run, brief, .. }
-            | Request::BoardGroupFlip { dry_run, brief, .. }
-            | Request::BoardGroupMove { dry_run, brief, .. }
-            | Request::BoardHoleAdd { dry_run, brief, .. }
-            | Request::BoardHoleDelete { dry_run, brief, .. }
-            | Request::BoardKeepoutAdd { dry_run, brief, .. }
-            | Request::BoardKeepoutDelete { dry_run, brief, .. }
-            | Request::BoardKeepoutEdit { dry_run, brief, .. }
-            | Request::BoardPlace { dry_run, brief, .. }
-            | Request::BoardPourAdd { dry_run, brief, .. }
-            | Request::BoardPourDelete { dry_run, brief, .. }
-            | Request::BoardPourEdit { dry_run, brief, .. }
-            | Request::BoardRulesSet { dry_run, brief, .. }
-            | Request::BoardRulesUnset { dry_run, brief, .. }
-            | Request::BoardTextAdd { dry_run, brief, .. }
-            | Request::BoardTrackAdd { dry_run, brief, .. }
-            | Request::BoardRoute { dry_run, brief, .. }
-            | Request::BoardPair { dry_run, brief, .. }
-            | Request::BoardTune { dry_run, brief, .. }
-            | Request::BoardTrackDrag { dry_run, brief, .. }
-            | Request::BoardViaMove { dry_run, brief, .. }
-            | Request::BoardTrackDelete { dry_run, brief, .. }
-            | Request::BoardUnroute { dry_run, brief, .. }
-            | Request::BoardFanout { dry_run, brief, .. }
-            | Request::BoardSwap { dry_run, brief, .. }
-            | Request::BoardTrackEdit { dry_run, brief, .. }
-            | Request::BoardUnplace { dry_run, brief, .. }
-            | Request::BoardViaAdd { dry_run, brief, .. }
-            | Request::BoardViaDelete { dry_run, brief, .. }
-            | Request::BoardViaEdit { dry_run, brief, .. }
-            | Request::BoardWaive { dry_run, brief, .. }
-            | Request::BoardWaiveImport { dry_run, brief, .. }
-            | Request::PresetCreate { dry_run, brief, .. }
-            | Request::PresetDelete { dry_run, brief, .. }
-            | Request::PresetEdit { dry_run, brief, .. }
-            | Request::SimCreate { dry_run, brief, .. }
-            | Request::SimEdit { dry_run, brief, .. }
-            | Request::ReviewRecordAdd { dry_run, brief, .. }
-            | Request::ReviewRecordFinding { dry_run, brief, .. }
-            | Request::ReviewRecordClose { dry_run, brief, .. }
-            | Request::CommentAdd { dry_run, brief, .. }
-            | Request::CommentReply { dry_run, brief, .. }
-            | Request::CommentClaim { dry_run, brief, .. }
-            | Request::CommentResolve { dry_run, brief, .. }
-            | Request::CommentReject { dry_run, brief, .. }
-            | Request::CommentReopen { dry_run, brief, .. }
-            | Request::CommentEdit { dry_run, brief, .. }
-            | Request::CommentDelete { dry_run, brief, .. }
-            | Request::SimDelete { dry_run, brief, .. }
-            | Request::BoardSiChannelAdd { dry_run, brief, .. }
-            | Request::BoardSiChannelEdit { dry_run, brief, .. }
-            | Request::BoardSiChannelDelete { dry_run, brief, .. } => (*dry_run, *brief),
-            Request::BoardDrc { brief, .. } | Request::SimRun { brief, .. } => (false, *brief),
-            _ => (false, false),
-        }
-    }
-
-    /// Sets [`Request::preview`]'s flags from the command line's global
-    /// `--dry-run` and `--brief`; refused on a request that has none.
-    pub fn set_preview(&mut self, dry: bool, short: bool) -> crate::error::Result<()> {
-        if !dry && !short {
-            return Ok(());
-        }
-        match self {
-            Request::BoardCreate { dry_run, brief, .. }
-            | Request::BoardDelete { dry_run, brief, .. }
-            | Request::BoardDrawingAdd { dry_run, brief, .. }
-            | Request::BoardDrawingDelete { dry_run, brief, .. }
-            | Request::BoardDrawingEdit { dry_run, brief, .. }
-            | Request::BoardEdit { dry_run, brief, .. }
-            | Request::BoardEnvelopeApply { dry_run, brief, .. }
-            | Request::BoardEnvelopeDetach { dry_run, brief, .. }
-            | Request::BoardGroupFlip { dry_run, brief, .. }
-            | Request::BoardGroupMove { dry_run, brief, .. }
-            | Request::BoardHoleAdd { dry_run, brief, .. }
-            | Request::BoardHoleDelete { dry_run, brief, .. }
-            | Request::BoardKeepoutAdd { dry_run, brief, .. }
-            | Request::BoardKeepoutDelete { dry_run, brief, .. }
-            | Request::BoardKeepoutEdit { dry_run, brief, .. }
-            | Request::BoardPlace { dry_run, brief, .. }
-            | Request::BoardPourAdd { dry_run, brief, .. }
-            | Request::BoardPourDelete { dry_run, brief, .. }
-            | Request::BoardPourEdit { dry_run, brief, .. }
-            | Request::BoardRulesSet { dry_run, brief, .. }
-            | Request::BoardRulesUnset { dry_run, brief, .. }
-            | Request::BoardTextAdd { dry_run, brief, .. }
-            | Request::BoardTrackAdd { dry_run, brief, .. }
-            | Request::BoardRoute { dry_run, brief, .. }
-            | Request::BoardPair { dry_run, brief, .. }
-            | Request::BoardTune { dry_run, brief, .. }
-            | Request::BoardTrackDrag { dry_run, brief, .. }
-            | Request::BoardViaMove { dry_run, brief, .. }
-            | Request::BoardTrackDelete { dry_run, brief, .. }
-            | Request::BoardUnroute { dry_run, brief, .. }
-            | Request::BoardFanout { dry_run, brief, .. }
-            | Request::BoardSwap { dry_run, brief, .. }
-            | Request::BoardTrackEdit { dry_run, brief, .. }
-            | Request::BoardUnplace { dry_run, brief, .. }
-            | Request::BoardViaAdd { dry_run, brief, .. }
-            | Request::BoardViaDelete { dry_run, brief, .. }
-            | Request::BoardViaEdit { dry_run, brief, .. }
-            | Request::BoardWaive { dry_run, brief, .. }
-            | Request::BoardWaiveImport { dry_run, brief, .. }
-            | Request::PresetCreate { dry_run, brief, .. }
-            | Request::PresetDelete { dry_run, brief, .. }
-            | Request::PresetEdit { dry_run, brief, .. }
-            | Request::SimCreate { dry_run, brief, .. }
-            | Request::SimEdit { dry_run, brief, .. }
-            | Request::ReviewRecordAdd { dry_run, brief, .. }
-            | Request::ReviewRecordFinding { dry_run, brief, .. }
-            | Request::ReviewRecordClose { dry_run, brief, .. }
-            | Request::CommentAdd { dry_run, brief, .. }
-            | Request::CommentReply { dry_run, brief, .. }
-            | Request::CommentClaim { dry_run, brief, .. }
-            | Request::CommentResolve { dry_run, brief, .. }
-            | Request::CommentReject { dry_run, brief, .. }
-            | Request::CommentReopen { dry_run, brief, .. }
-            | Request::CommentEdit { dry_run, brief, .. }
-            | Request::CommentDelete { dry_run, brief, .. }
-            | Request::SimDelete { dry_run, brief, .. }
-            | Request::BoardSiChannelAdd { dry_run, brief, .. }
-            | Request::BoardSiChannelEdit { dry_run, brief, .. }
-            | Request::BoardSiChannelDelete { dry_run, brief, .. } => {
-                *dry_run = dry;
-                *brief = short;
-                Ok(())
-            }
-            // Requests with a --dry-run of their own: the global flag is
-            // the same clap argument, so theirs is set already.
-            Request::LibUpdate { .. }
-            | Request::LibcompCreate { .. }
-            | Request::ReleasePropose { .. }
-            | Request::ImportKicad { .. }
-            | Request::ImportAltium { .. }
-            | Request::ImportDesign { .. }
-            | Request::ImportUpdate { .. }
-            | Request::LintConfigure { .. }
-            | Request::Layout { .. }
-            | Request::LayoutPlace { .. }
-            | Request::Annotate { .. }
-                if !short =>
-            {
-                Ok(())
-            }
-            Request::BoardDrc { brief, .. } | Request::SimRun { brief, .. } if !dry => {
-                *brief = short;
-                Ok(())
-            }
-            _ => Err(crate::error::Error::new(
-                crate::error::Code::InvalidParam,
-                "--dry-run and --brief are for board, testbench, review record and comment writes (and --brief for board drc and sim run)",
-            )
-            .with("flag", if dry { "--dry-run" } else { "--brief" })),
-        }
-    }
-
     pub fn mutates(&self) -> bool {
         matches!(
             self,
@@ -3608,6 +3156,10 @@ impl Request {
                 | Request::BoardCreate { .. }
                 | Request::BoardRulesSet { .. }
                 | Request::BoardRulesUnset { .. }
+                | Request::BoardRulesAdd { .. }
+                | Request::BoardRulesEdit { .. }
+                | Request::BoardRulesRemove { .. }
+                | Request::BoardRulesSeverity { .. }
                 | Request::BoardWaive { .. }
                 | Request::BoardWaiveImport { .. }
                 | Request::BoardGroupMove { .. }
@@ -3677,9 +3229,336 @@ impl Request {
                 | Request::ReleaseObsolete { .. }
                 | Request::Layout { .. }
                 | Request::LayoutPlace { .. }
+                | Request::Batch { .. }
                 | Request::Undo { .. }
                 | Request::Redo { .. }
         )
+    }
+    /// [`Request::mutates`] whatever its own `dry_run` says: whether the
+    /// request is a write (ryueda 15.A's preview). The requests with a dry
+    /// run of their own say they write nothing when theirs is set.
+    pub fn mutates_ignoring_dry(&self) -> bool {
+        if self.mutates() {
+            return true;
+        }
+        // A request with a dry run of its own, read again without it.
+        let mut p = self.params();
+        match p.as_object_mut().and_then(|o| o.remove("dry_run")) {
+            Some(Value::Bool(true)) => Request::from_rpc(&self.method(), Some(p))
+                .map(|r| r.mutates())
+                .unwrap_or(false),
+            _ => false,
+        }
+    }
+}
+
+/// What any request may carry beside its own params (ryueda 15.A): a dry
+/// run, a brief answer, and leave to write errors. Read from and written
+/// to the params' top level, so the wire is what it was for the 47
+/// requests that carried `dry_run` and `brief` themselves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Preview {
+    pub dry_run: bool,
+    pub brief: bool,
+    pub allow_errors: bool,
+}
+
+/// A request and its [`Preview`]: what the daemon parses and the CLI
+/// sends.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Call {
+    pub req: Request,
+    pub preview: Preview,
+}
+
+/// Every write's method (ryueda 15.B): what [`Request::mutates`] lists,
+/// by method. `batch::batchable` reads it, since a method alone can't be
+/// asked; `writes_are_the_requests_that_mutate` keeps the two the same.
+pub const WRITES: &[&str] = &[
+    "batch",
+    "lib.add",
+    "lib.pin",
+    "lib.update",
+    "doctor.repair",
+    "merge.resolve",
+    "project.edit",
+    "symbol.create",
+    "symbol.edit",
+    "symbol.delete",
+    "footprint.create",
+    "footprint.edit",
+    "footprint.delete",
+    "libcomp.create",
+    "libcomp.edit",
+    "libcomp.sim.set",
+    "libcomp.sim.clear",
+    "libcomp.si.set",
+    "libcomp.si.clear",
+    "libcomp.delete",
+    "import.kicad",
+    "import.altium",
+    "import.forget",
+    "import.design",
+    "import.update",
+    "rail.add",
+    "rail.edit",
+    "tag",
+    "annotate",
+    "annotate.lock",
+    "annotate.unlock",
+    "style.set",
+    "style.unset",
+    "style.rule",
+    "style.palette",
+    "rail.delete",
+    "class.add",
+    "class.edit",
+    "class.delete",
+    "design.create",
+    "design.edit",
+    "design.delete",
+    "preset.create",
+    "preset.edit",
+    "preset.delete",
+    "sim.create",
+    "sim.edit",
+    "sim.delete",
+    "review.record.add",
+    "review.record.finding",
+    "review.record.close",
+    "comment.add",
+    "comment.reply",
+    "comment.claim",
+    "comment.resolve",
+    "comment.reject",
+    "comment.reopen",
+    "comment.edit",
+    "comment.delete",
+    "comment.apply",
+    "assuming",
+    "board.create",
+    "board.rules.set",
+    "board.rules.unset",
+    "board.rules.add",
+    "board.rules.edit",
+    "board.rules.remove",
+    "board.rules.severity",
+    "board.waive",
+    "board.waive_import",
+    "board.group.move",
+    "board.keepout.add",
+    "board.si.channel.add",
+    "board.si.channel.edit",
+    "board.si.channel.delete",
+    "board.text.add",
+    "board.drawing.add",
+    "board.drawing.edit",
+    "board.drawing.delete",
+    "board.keepout.edit",
+    "board.keepout.delete",
+    "board.pour.add",
+    "board.pour.edit",
+    "board.pour.delete",
+    "board.group.flip",
+    "board.edit",
+    "board.envelope.apply",
+    "board.envelope.detach",
+    "board.delete",
+    "board.place",
+    "board.unplace",
+    "board.route",
+    "board.pair",
+    "board.tune",
+    "board.track.drag",
+    "board.via.move",
+    "board.track.add",
+    "board.track.edit",
+    "board.track.delete",
+    "board.unroute",
+    "board.fanout",
+    "board.swap",
+    "board.via.add",
+    "board.via.edit",
+    "board.via.delete",
+    "board.hole.add",
+    "board.hole.delete",
+    "block.create",
+    "block.edit",
+    "block.delete",
+    "component.add",
+    "component.edit",
+    "component.delete",
+    "connect",
+    "disconnect",
+    "nc",
+    "net.add",
+    "net.edit",
+    "net.rename",
+    "net.join",
+    "net.delete",
+    "instance.add",
+    "instance.edit",
+    "instance.delete",
+    "erc.waive",
+    "erc.configure",
+    "lint.configure",
+    "standards.set",
+    "parts.configure",
+    "pdm.init",
+    "pdm.new_id",
+    "pdm.configure",
+    "props.set",
+    "release.propose",
+    "release.obsolete",
+    "layout",
+    "layout.place",
+    "undo",
+    "redo",
+];
+
+/// Requests whose own `dry_run` field is theirs (each runs its dry run
+/// itself): the key stays in their params.
+pub const OWN_DRY: [&str; 11] = [
+    "lib.update",
+    "libcomp.create",
+    "release.propose",
+    "import.kicad",
+    "import.altium",
+    "import.design",
+    "import.update",
+    "lint.configure",
+    "layout",
+    "layout.place",
+    "annotate",
+];
+
+/// Reads whose own `brief` field is theirs.
+const OWN_BRIEF: [&str; 2] = ["board.drc", "sim.run"];
+
+impl Call {
+    /// Reads a request and its preview from its method and params.
+    pub fn from_rpc(method: &str, params: Option<Value>) -> Result<Call> {
+        let mut params = params.unwrap_or_else(|| json!({}));
+        let mut preview = Preview::default();
+        if let Some(o) = params.as_object_mut() {
+            let mut take = |k: &str, keep: bool| -> Result<bool> {
+                let v = if keep { o.get(k).cloned() } else { o.remove(k) };
+                match v {
+                    None => Ok(false),
+                    Some(Value::Bool(b)) => Ok(b),
+                    Some(_) => Err(Error::new(
+                        Code::InvalidDocument,
+                        format!("{method}: {k} is a boolean"),
+                    )
+                    .with("method", method)
+                    .with("pointer", format!("/{k}"))),
+                }
+            };
+            preview.dry_run = take("dry_run", OWN_DRY.contains(&method))?;
+            preview.brief = take("brief", OWN_BRIEF.contains(&method))?;
+            preview.allow_errors = take("allow_errors", false)?;
+        }
+        Ok(Call {
+            req: Request::from_rpc(method, Some(params))?,
+            preview,
+        })
+    }
+
+    pub fn method(&self) -> String {
+        self.req.method()
+    }
+
+    /// The request's params with the preview's flags that are set.
+    pub fn params(&self) -> Value {
+        let mut p = self.req.params();
+        if let Some(o) = p.as_object_mut() {
+            for (k, on) in [
+                ("dry_run", self.preview.dry_run),
+                ("brief", self.preview.brief),
+                ("allow_errors", self.preview.allow_errors),
+            ] {
+                if on {
+                    o.insert(k.into(), json!(true));
+                }
+            }
+        }
+        p
+    }
+
+    /// Sets the preview from the CLI's global flags; refused on a request
+    /// they mean nothing to: `--dry-run` and `--allow-errors` on a read
+    /// (but `board export --allow-errors`), `--brief` on a read other than
+    /// `board drc` and `sim run`.
+    pub fn set_preview(&mut self, dry: bool, brief: bool, allow_errors: bool) -> Result<()> {
+        let writes = self.req.mutates_ignoring_dry();
+        let method = self.req.method();
+        let own_brief = OWN_BRIEF.contains(&method.as_str());
+        if dry && !writes {
+            return Err(Error::new(
+                Code::InvalidParam,
+                format!("{method} writes nothing: --dry-run is for writes"),
+            )
+            .with("flag", "--dry-run"));
+        }
+        if allow_errors && !writes && method != "board.export" {
+            return Err(Error::new(
+                Code::InvalidParam,
+                format!("{method} writes nothing: --allow-errors is for writes and board export"),
+            )
+            .with("flag", "--allow-errors"));
+        }
+        if brief && !writes && !own_brief {
+            return Err(Error::new(
+                Code::InvalidParam,
+                "--brief is for writes, board drc and sim run",
+            )
+            .with("flag", "--brief"));
+        }
+        // The requests with fields of their own take the flags there too:
+        // read again from their params with the flag set.
+        let own_dry = dry && OWN_DRY.contains(&method.as_str());
+        if own_dry || (brief && own_brief) {
+            let mut p = self.req.params();
+            if let Some(o) = p.as_object_mut() {
+                if own_dry {
+                    o.insert("dry_run".into(), json!(true));
+                }
+                if brief && own_brief {
+                    o.insert("brief".into(), json!(true));
+                }
+            }
+            self.req = Request::from_rpc(&method, Some(p))?;
+        }
+        self.preview = Preview {
+            dry_run: dry || self.preview.dry_run,
+            brief: brief || self.preview.brief,
+            allow_errors,
+        };
+        Ok(())
+    }
+}
+
+impl From<Request> for Call {
+    fn from(req: Request) -> Call {
+        // A request's own flags, as its params hold them.
+        let p = req.params();
+        let on = |k: &str| p.get(k) == Some(&json!(true));
+        let preview = Preview {
+            dry_run: on("dry_run"),
+            brief: on("brief"),
+            ..Preview::default()
+        };
+        Call { req, preview }
+    }
+}
+
+impl ryu_session::client::Call for Call {
+    fn method(&self) -> String {
+        Call::method(self)
+    }
+
+    fn params(&self) -> Value {
+        Call::params(self)
     }
 }
 
@@ -3695,7 +3574,145 @@ impl ryu_session::client::Call for Request {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_batch_is_a_long_write_of_protocol_two() {
+        assert_eq!(PROTOCOL_VERSION, 2);
+        let c = Call::from_rpc(
+            "batch",
+            Some(json!({
+                "ops": [{"method": "net.add", "params": {"block": "b", "name": "N"}}],
+                "expect": "abc", "dry_run": true, "allow_errors": true
+            })),
+        )
+        .unwrap();
+        assert!(c.preview.dry_run && c.preview.allow_errors);
+        match &c.req {
+            Request::Batch { ops, expect } => {
+                assert_eq!(ops.len(), 1);
+                assert_eq!(expect.as_deref(), Some("abc"));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(c.req.mutates());
+        assert!(WRITES.contains(&"batch"));
+        assert!(!crate::batch::batchable("batch"));
+        assert!(<crate::Eda as ryu_session::Serve>::LONG.contains(&"batch"));
+    }
+
+    /// Each variant `mutates()` lists, by its serde rename, is in
+    /// [`super::WRITES`], and nothing else is.
+    #[test]
+    fn writes_are_the_requests_that_mutate() {
+        let text = include_str!("proto.rs");
+        let body = text
+            .split("pub fn mutates(&self) -> bool {")
+            .nth(1)
+            .unwrap()
+            .split("pub fn mutates_ignoring_dry")
+            .next()
+            .unwrap();
+        let mut want: Vec<String> = Vec::new();
+        for s in body.split("Request::").skip(1) {
+            let v: String = s
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            let at = [" {", ",", "{"]
+                .iter()
+                .find_map(|end| text.find(&format!("\n    {v}{end}")));
+            let Some(at) = at else { continue };
+            let head = &text[..at];
+            let r = head.rfind("rename = \"").unwrap();
+            want.push(head[r + 10..].split('"').next().unwrap().to_owned());
+        }
+        want.sort();
+        want.dedup();
+        let mut got: Vec<String> = super::WRITES.iter().map(|s| (*s).to_owned()).collect();
+        got.sort();
+        assert_eq!(got, want, "WRITES must list every method mutates() does");
+    }
+
     use super::*;
+
+    /// ryueda 15.A: `OWN_DRY` names exactly the requests with a `dry_run`
+    /// field of their own, so a write main adds one to isn't missed.
+    #[test]
+    fn own_dry_names_every_request_with_its_own_dry_run() {
+        let s = include_str!("proto.rs");
+        let enum_at = s.find("pub enum Request {").unwrap();
+        let body = &s[enum_at..enum_at + s[enum_at..].find("\n}\n").unwrap()];
+        let mut rename = "";
+        let mut current = "";
+        let mut owned = std::collections::BTreeSet::new();
+        for line in body.lines() {
+            let l = line.trim();
+            if let Some(r) = l.strip_prefix("#[serde(rename = \"") {
+                rename = r.trim_end_matches("\")]");
+            } else if line.starts_with("    ") && !line.starts_with("     ") && l.ends_with('{') {
+                current = rename;
+            } else if l == "dry_run: bool," {
+                owned.insert(current.to_owned());
+            }
+        }
+        let listed: std::collections::BTreeSet<String> =
+            OWN_DRY.iter().map(|m| (*m).to_owned()).collect();
+        assert_eq!(owned, listed);
+    }
+
+    /// ryueda 15.A: dry_run, brief and allow_errors ride beside any
+    /// request's params, and a request's own params are what they were.
+    #[test]
+    fn preview_rides_beside_every_request() {
+        let c = Call::from_rpc(
+            "net.add",
+            Some(json!({"block": "b", "name": "N", "dry_run": true, "brief": true})),
+        )
+        .unwrap();
+        assert_eq!(
+            c.preview,
+            Preview {
+                dry_run: true,
+                brief: true,
+                allow_errors: false
+            }
+        );
+        assert_eq!(c.req.method(), "net.add");
+        assert_eq!(c.params()["dry_run"], json!(true));
+        assert!(c.req.params().get("dry_run").is_none());
+        let back = Call::from_rpc(&c.method(), Some(c.params())).unwrap();
+        assert_eq!(back, c);
+        // A request with a dry run of its own keeps its field.
+        let l = Call::from_rpc("lib.update", Some(json!({"dry_run": true}))).unwrap();
+        assert!(l.preview.dry_run);
+        assert!(matches!(l.req, Request::LibUpdate { dry_run: true, .. }));
+        // So do the reads with a brief of their own.
+        let d = Call::from_rpc("board.drc", Some(json!({"board": "b", "brief": true}))).unwrap();
+        assert!(matches!(d.req, Request::BoardDrc { brief: true, .. }));
+        // A flag that isn't a boolean points at itself.
+        let e = Call::from_rpc(
+            "net.add",
+            Some(json!({"block": "b", "name": "N", "dry_run": 1})),
+        )
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], json!("/dry_run"));
+        // The CLI's flags: refused on a read, and taken on any write.
+        let mut read = Call::from(Request::ProjectInfo {});
+        assert_eq!(
+            read.set_preview(true, false, false).unwrap_err().code,
+            Code::InvalidParam
+        );
+        let mut w = Call::from_rpc("net.add", Some(json!({"block": "b", "name": "N"}))).unwrap();
+        w.set_preview(true, true, true).unwrap();
+        assert_eq!(
+            w.preview,
+            Preview {
+                dry_run: true,
+                brief: true,
+                allow_errors: true
+            }
+        );
+    }
 
     #[test]
     fn libcomp_create_carries_its_making() {
@@ -3745,7 +3762,8 @@ mod tests {
                 "import.check",
                 "release.package",
                 "release.package.verify",
-                "sim.run"
+                "sim.run",
+                "batch"
             ]
         );
         let r = Request::from_rpc(
@@ -3755,7 +3773,7 @@ mod tests {
         .unwrap();
         assert!(!r.mutates());
         assert!(matches!(
-            <crate::Eda as Serve>::control(&r),
+            <crate::Eda as Serve>::control(&Call::from(r.clone())),
             ryu_session::daemon::Control::Cancel { ref token, ref name }
                 if token == "t1" && name.as_deref() == Some("agent")
         ));
@@ -3805,8 +3823,6 @@ mod tests {
                 preset: None,
                 id: Some("main".into()),
                 expected_revision: None,
-                dry_run: true,
-                brief: false,
             },
             Request::BoardShow {
                 board: "main".into(),
@@ -3826,9 +3842,6 @@ mod tests {
                 id: None,
                 ops: None,
                 expected_revision: None,
-                dry_run: false,
-                brief: true,
-                allow_errors: false,
             },
             Request::LibAdd {
                 alias: "passives".into(),

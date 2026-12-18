@@ -351,6 +351,7 @@ pub fn build(
                             flat,
                             depth: None,
                             format: Some("csv"),
+                            prices: false,
                         },
                     );
                     match csv {

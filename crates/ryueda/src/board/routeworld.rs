@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use ryu_board::geom::{Edge, Nm, Point};
 use ryu_copper::measure::{self, Body, BodyOptions, Verdict};
-use ryu_route::world::{Blocks, Clearances, Item, Movable, Obstacles};
+use ryu_route::world::{Blocks, Clearances, Item, Movable, Obstacles, Placing};
 
 use super::drc::BoardCheck;
 use super::layout::Key;
@@ -48,6 +48,8 @@ pub struct RouteWorld<'a> {
     shoving: bool,
     /// The shapes' tracks and vias by ID, built when a shove first asks.
     by_id: std::cell::OnceCell<(BTreeMap<String, usize>, BTreeMap<String, usize>)>,
+    /// The widest mask opening's change of any pad (ryueda 16.B).
+    widest_mask: Nm,
 }
 
 /// A track shape's stroke edges.
@@ -84,9 +86,29 @@ impl<'a> RouteWorld<'a> {
             copper_layers,
             shoving: false,
             by_id: std::cell::OnceCell::new(),
+            widest_mask: check
+                .shapes
+                .pads
+                .iter()
+                .flat_map(|x| x.openings.mask.iter().flatten())
+                .map(|c| c.change_nm)
+                .fold(check.preset.mask_expansion_nm, Nm::max),
         };
         w.extra = w.extras();
         w
+    }
+
+    /// A surface pad's mask opening's change on `layer`'s side (ryueda
+    /// 16.B), else the preset's.
+    fn mask_change(&self, occ: &str, pad: &str, layer: usize) -> Nm {
+        let side = usize::from(layer != 0);
+        self.check
+            .shapes
+            .pads
+            .iter()
+            .find(|x| x.occurrence == occ && x.pad == pad)
+            .and_then(|x| x.openings.mask[side].as_ref().map(|c| c.change_nm))
+            .unwrap_or(self.check.preset.mask_expansion_nm)
     }
 
     /// The same world with other nets' unlocked tracks and vias movable
@@ -472,6 +494,12 @@ impl Clearances<RouteKey> for RouteWorld<'_> {
                 .map_or(floor, |r| r.value.max(floor))
         };
         match self.kind_of(&other.key) {
+            // By subject (ryueda 16.A): the larger of a track's and a
+            // via's need, so a caller that doesn't say which still keeps
+            // both; `need_placing` says which.
+            Kind::Copper if rules.by_subject() => self
+                .need_placing(net, Placing::Track, other, layer)
+                .max(self.need_placing(net, Placing::Via, other, layer)),
             Kind::Copper => {
                 let theirs: Vec<&str> = other.net.and_then(|n| self.name(n)).into_iter().collect();
                 let ours: Vec<&str> = mine.into_iter().collect();
@@ -490,12 +518,41 @@ impl Clearances<RouteKey> for RouteWorld<'_> {
                 p.pth_hole_clearance_nm
             }),
             Kind::Npth => hole(p.npth_hole_clearance_nm),
-            Kind::Keepout => 0,
+            // Must not be touched at all: closer than 1 nm. A need of 0
+            // asked `measure::closer` for nothing (it answers No for any
+            // distance under 0), so the walkaround walked straight through
+            // a tracks keepout and only DRC refused the route.
+            Kind::Keepout => 1,
             Kind::Edge => rules.edge_clearance(mine).value,
         }
     }
 
-    fn via_floor(&self, net: u32, other: &Item<RouteKey>, _layer: usize) -> Option<Nm> {
+    fn need_placing(&self, net: u32, placing: Placing, other: &Item<RouteKey>, layer: usize) -> Nm {
+        let RouteKey::Copper(k) = &other.key else {
+            return self.need(net, other, layer);
+        };
+        // `need` calls back here only in its copper arm under scoped rules,
+        // so neither recurses.
+        if self.kind_of(&other.key) != Kind::Copper || !self.check.rules.by_subject() {
+            return self.need(net, other, layer);
+        }
+        let rules = &self.check.rules;
+        let mut me = rules.subject_net(self.name(net));
+        me.kind = Some(match placing {
+            Placing::Track => crate::query::Kind::Track,
+            Placing::Via => crate::query::Kind::Via,
+        });
+        me.layer = self
+            .check
+            .conn
+            .built
+            .layer_name(layer)
+            .strip_prefix("copper.");
+        let them = crate::board::drc::subject_of(&self.check.conn, rules, k, layer);
+        rules.pair_need(&me, &them).value
+    }
+
+    fn via_floor(&self, net: u32, other: &Item<RouteKey>, layer: usize) -> Option<Nm> {
         let p = &self.check.preset;
         match &other.key {
             // Hole to hole, measured from the via's copper, which never lies
@@ -503,11 +560,45 @@ impl Clearances<RouteKey> for RouteWorld<'_> {
             // far off (#1475's J1/1).
             RouteKey::Copper(Key::ViaDrill(_)) => Some(p.via_hole_spacing_nm),
             RouteKey::Copper(Key::PadDrill { .. } | Key::Hole(_)) => Some(p.hole_spacing_nm),
-            // A surface pad's mask opening and the gap a via keeps from it;
-            // from its own net's only where the process can't fill vias.
-            RouteKey::Copper(Key::Pad { occ, pad, .. }) if self.surface(occ, pad) => {
-                (other.net != Some(net) || !p.via_in_pad)
-                    .then_some(p.mask_expansion_nm + p.mask_trace_clearance_nm)
+            // A surface pad's mask opening and the gap a via keeps from it.
+            RouteKey::Copper(k @ Key::Pad { occ, pad, .. }) if self.surface(occ, pad) => {
+                let gap = self.mask_change(occ, pad, layer) + p.mask_trace_clearance_nm;
+                if other.net != Some(net) {
+                    return Some(gap);
+                }
+                // Its own net's pad: where the pad's via_in_pad rule
+                // (ryueda 16.A) is `allowed` a via may lie anywhere on it;
+                // otherwise the floor is the larger of 3p2's gap and the
+                // same-net spacing DRC judges. Under `filled` only a via
+                // wholly in the pad passes DRC, and a legaliser looking for
+                // the nearest free point would land one across its edge,
+                // so it keeps off the pad as under `forbidden`; a via put
+                // wholly in the pad by hand (or `fanout --via-in-pad`) is
+                // DRC's to pass.
+                let rules = &self.check.rules;
+                let them = crate::board::drc::subject_of(&self.check.conn, rules, k, layer);
+                if rules.via_in_pad_of(&them).0 == crate::board::rules::ViaInPad::Allowed {
+                    return None;
+                }
+                let mut me = rules.subject_net(them.net);
+                me.kind = Some(crate::query::Kind::Via);
+                me.layer = them.layer;
+                Some(
+                    rules
+                        .same_net_need(&me, &them)
+                        .map_or(gap, |r| r.value.max(gap)),
+                )
+            }
+            // Its own net's other copper, where a same-net spacing asks.
+            RouteKey::Copper(k @ (Key::Via(..) | Key::Pad { .. } | Key::Track(_)))
+                if other.net == Some(net) =>
+            {
+                let rules = &self.check.rules;
+                let them = crate::board::drc::subject_of(&self.check.conn, rules, k, layer);
+                let mut me = rules.subject_net(them.net);
+                me.kind = Some(crate::query::Kind::Via);
+                me.layer = them.layer;
+                rules.same_net_need(&me, &them).map(|r| r.value)
             }
             _ => None,
         }
@@ -517,9 +608,10 @@ impl Clearances<RouteKey> for RouteWorld<'_> {
         let p = &self.check.preset;
         [
             self.check.rules.widest_clearance(),
+            self.check.rules.widest_same_net(),
             p.hole_spacing_nm,
             p.via_hole_spacing_nm,
-            p.mask_expansion_nm + p.mask_trace_clearance_nm,
+            self.widest_mask + p.mask_trace_clearance_nm,
             p.via_hole_clearance_nm,
             p.pth_hole_clearance_nm,
             p.npth_hole_clearance_nm,
@@ -555,6 +647,113 @@ mod tests {
 
     fn probe(x: i64, y: i64) -> Body {
         Body::stroke(Point::new(x, y), Point::new(x, y), 0)
+    }
+
+    /// The surface pad item under a point on the top copper.
+    fn pad_item(w: &RouteWorld, x: i64, y: i64) -> Item<RouteKey> {
+        w.near(0, &probe(x, y), 0)
+            .into_iter()
+            .find(|i| matches!(&i.key, RouteKey::Copper(Key::Pad { .. })))
+            .unwrap()
+    }
+
+    /// ryueda 16.B: another net's via keeps the mask rule from the pad's
+    /// opening as the rules grow it, not the preset's.
+    #[test]
+    fn a_vias_floor_from_another_nets_pad_follows_its_opening() {
+        let (_d, p, id) = placed();
+        let check = crate::board::drc::check(&p, &p.boards[&id]).unwrap();
+        let pad = check
+            .shapes
+            .pads
+            .iter()
+            .find(|x| {
+                x.net.is_some()
+                    && !x.inner
+                    && x.top != x.bottom
+                    && x.openings.mask[0]
+                        .as_ref()
+                        .is_some_and(|c| c.source.starts_with("preset:"))
+            })
+            .expect("a surface pad opened by the preset")
+            .clone();
+        let other = check
+            .shapes
+            .pads
+            .iter()
+            .filter_map(|x| x.net.as_deref())
+            .find(|n| Some(*n) != pad.net.as_deref())
+            .expect("another net")
+            .to_owned();
+        let w = RouteWorld::new(&check);
+        let them = w.net(&other).unwrap();
+        // jlc-2l: 1:1 openings and 0.09 mm.
+        assert_eq!(
+            w.via_floor(them, &pad_item(&w, pad.at.x, pad.at.y), 0),
+            Some(90_000)
+        );
+        let part = pad
+            .reference
+            .split(':')
+            .nth(1)
+            .unwrap()
+            .split('/')
+            .next()
+            .unwrap();
+        let rules = format!(
+            r#"{{"format":3,"kind":"ryueda.board-rules","scoped":{{"grow":{{"priority":1,"scope":{{"part":"{part}"}},"set":{{"mask":{{"expansion_nm":100000}}}}}}}}}}"#
+        );
+        let (_d2, p2, _) = placed_with(&[("boards/b/rules.json".into(), rules)]);
+        let check2 = crate::board::drc::check(&p2, &p2.boards[&id]).unwrap();
+        let w2 = RouteWorld::new(&check2);
+        let them2 = w2.net(&other).unwrap();
+        assert_eq!(
+            w2.via_floor(them2, &pad_item(&w2, pad.at.x, pad.at.y), 0),
+            Some(190_000)
+        );
+    }
+
+    /// ryueda 16.A: a via's floor from a surface pad of its own net comes
+    /// from the pad's via_in_pad rule and the same-net spacing.
+    #[test]
+    fn a_vias_own_net_floor_follows_the_rules() {
+        let (_d, p, id) = placed();
+        let check = crate::board::drc::check(&p, &p.boards[&id]).unwrap();
+        let w = RouteWorld::new(&check);
+        let pad = check
+            .shapes
+            .pads
+            .iter()
+            .find(|x| x.net.is_some() && !x.inner && x.top != x.bottom)
+            .expect("a surface pad");
+        let net = w.net(pad.net.as_deref().unwrap()).unwrap();
+        let item = pad_item(&w, pad.at.x, pad.at.y);
+        // jlc-2l: the larger of 3p2.A's 0.09 mm floor and the 0.10 mm bridge.
+        assert_eq!(w.via_floor(net, &item, 0), Some(100_000));
+        // A rule letting vias into that part's pads: no floor from its own net.
+        let part = pad
+            .reference
+            .split(':')
+            .nth(1)
+            .unwrap()
+            .split('/')
+            .next()
+            .unwrap();
+        let rules = format!(
+            r#"{{"format":3,"kind":"ryueda.board-rules","scoped":{{"vip":{{"priority":1,"scope":{{"part":"{part}"}},"set":{{"via_in_pad":"allowed"}}}}}}}}"#
+        );
+        let (_d2, p2, _) = placed_with(&[("boards/b/rules.json".into(), rules)]);
+        let check2 = crate::board::drc::check(&p2, &p2.boards[&id]).unwrap();
+        let w2 = RouteWorld::new(&check2);
+        let item2 = pad_item(&w2, pad.at.x, pad.at.y);
+        assert_eq!(w2.via_floor(net, &item2, 0), None);
+        // A raised same-net spacing raises the floor.
+        let rules = r#"{"defaults":{"same_net":{"smd_pad/via":250000}},"format":3,"kind":"ryueda.board-rules"}"#;
+        let (_d3, p3, _) = placed_with(&[("boards/b/rules.json".into(), rules.into())]);
+        let check3 = crate::board::drc::check(&p3, &p3.boards[&id]).unwrap();
+        let w3 = RouteWorld::new(&check3);
+        let item3 = pad_item(&w3, pad.at.x, pad.at.y);
+        assert_eq!(w3.via_floor(net, &item3, 0), Some(250_000));
     }
 
     #[test]

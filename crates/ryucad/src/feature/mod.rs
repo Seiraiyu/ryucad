@@ -5,8 +5,10 @@
 pub(crate) mod blank;
 pub(crate) mod blend;
 pub(crate) mod boolean;
+mod component;
 pub(crate) mod delete_body;
 pub(crate) mod extrude;
+pub(crate) mod field;
 pub(crate) mod hole;
 pub(crate) mod import;
 pub(crate) mod insert;
@@ -353,7 +355,16 @@ pub(crate) fn types(ty: Option<&str>) -> Result<Value> {
                 Want::Solid => "solid",
                 Want::Sheet => "sheet",
             });
-            json!({"type": t, "fields": k.fields(t), "body": needs, "founds": b.founds.as_str()})
+            let mut row = json!({"type": t, "fields": k.fields(t), "body": needs,
+                                 "founds": b.founds.as_str()});
+            // A field's nodes and theirs (ryufield 1.B).
+            if t == "field" {
+                row["nodes"] = crate::doc::field::NODES
+                    .iter()
+                    .map(|n| json!({"node": n, "fields": crate::doc::field::node_fields(n)}))
+                    .collect();
+            }
+            row
         })
         .collect();
     Ok(json!({ "types": types }))
@@ -438,6 +449,8 @@ pub(crate) static KINDS: &[&dyn FeatureKind] = &[
     &crate::tweak::Tweaks,
     &import::Imports,
     &blank::Blanks,
+    &component::Components,
+    &field::Fields,
 ];
 
 /// The kind that owns feature type `ty`, if any does.
@@ -908,6 +921,9 @@ mod tests {
             ("resize_blend", None, Never),
             ("import", None, Always),
             ("board_blank", None, Always),
+            ("component", None, Always),
+            // A field body is no solid (ryufield 1.B).
+            ("field", None, Never),
         ];
         assert_eq!(rows.len(), doc_types().len(), "a row for every type");
         for (ty, needs, founds) in rows {

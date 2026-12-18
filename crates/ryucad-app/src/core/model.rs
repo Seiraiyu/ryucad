@@ -1043,6 +1043,9 @@ pub struct Model {
     pub flat: Option<(BodyKey, Arc<WireBody>)>,
     /// Bumped whenever anything here changes, so views know to redraw.
     pub generation: u64,
+    /// Bumped whenever only where occurrences sit changed (an explode, a
+    /// playing motion): the picker follows it, the tree doesn't (#1515).
+    pub poses: u64,
     /// The body hashes whose mesh at the display quality came since the
     /// generation last moved, in order: picking indexes faces in that
     /// mesh, so a picker takes them in place ([`crate::core::pick::Picker::refresh`])
@@ -1085,6 +1088,9 @@ pub struct Model {
     /// The faces of the bend under the pointer in the Part tile's bend
     /// table, painted in the hover colour.
     pub sheet_hover: Vec<String>,
+    /// The faces of the form place under the pointer in the Properties
+    /// tile, painted in the hover colour (#1510).
+    pub form_hover: Vec<String>,
     /// How many meshes were fetched: an unchanged body is never fetched
     /// twice.
     pub fetched: u64,
@@ -1720,7 +1726,7 @@ impl Model {
             return false;
         }
         self.exploded = moved;
-        self.generation += 1;
+        self.poses += 1;
         true
     }
 
@@ -2871,10 +2877,22 @@ mod tests {
             }],
             1.0,
         );
-        let g = m.generation;
+        let picker = crate::core::pick::Picker::of(&m, false);
+        let (g, poses) = (m.generation, m.poses);
         assert!(m.explode(Some(("frame".into(), lift.clone()))));
-        assert!(m.generation > g);
+        // Only where it sits moved: the tree and its tiles keep their rows,
+        // the picker is re-posed (#1515).
+        assert_eq!((m.generation, m.poses), (g, poses + 1));
         assert!(!m.explode(Some(("frame".into(), lift))), "no change");
+        assert_eq!(m.poses, poses + 1);
+        let mut picker = picker;
+        // Debug builds check it against a fresh picker as it goes.
+        picker.repose(&m, false);
+        assert_eq!(picker.poses, m.poses);
+        assert_eq!(
+            picker.bounds(),
+            crate::core::pick::Picker::of(&m, false).bounds()
+        );
         let after = m.pose(&key);
         assert_eq!(
             after.origin,

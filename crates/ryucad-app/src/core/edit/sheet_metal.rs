@@ -1,7 +1,9 @@
 //! Sheet metal features' forms (design 346, The app): a base flange's
 //! thickness, radius, allowance and relief (and a bent section's depth); a
 //! flange's angle, length, measure, position, radius, relief, setback and
-//! ends' values; an unfold's allowance and overrides; a refold's bends.
+//! ends' values; an unfold's allowance and overrides; a refold's bends;
+//! a form's sizes, open side or profile, direction, radius and rotation,
+//! and its places (#1510).
 //! What they name (edges, ends, bends, the fixed face) is shown, each a
 //! checkbox to take it out, never to add one, as a fillet's edges are. A
 //! value the founder gives (a flange's radius and relief, an unfold's
@@ -376,13 +378,321 @@ pub struct RefoldForm {
     pub only: Picks,
 }
 
-/// A sheet metal feature's form, by its type.
+/// The sizes each shape of form takes, in the order the panel lists
+/// them, by their keys in the file (docs/claude/ryucad-sheet-metal.md,
+/// Forms). `ramp` is a bridge's or offset's `{angle}` or `{length}`.
+pub fn form_sizes(shape: &str) -> &'static [&'static str] {
+    match shape {
+        "lanced_bridge" => &["length", "width", "height", "ramp", "kerf"],
+        "dimple" => &["diameter", "depth", "angle", "hole_diameter"],
+        "louvre" => &["length", "width", "height", "kerf"],
+        "extruded_hole" => &["diameter", "height"],
+        "bead" => &["width", "depth"],
+        "offset" => &["height", "ramp"],
+        "flanged_cutout" => &["height"],
+        _ => &[],
+    }
+}
+
+/// What a size a shape's file may leave out is then, said beside its
+/// empty field.
+pub fn unless_given(shape: &str, key: &str) -> Option<&'static str> {
+    match (shape, key) {
+        ("lanced_bridge" | "louvre", "kerf") => Some("0.1 mm unless given"),
+        ("dimple", "angle") => Some("90 deg unless given"),
+        ("dimple", "hole_diameter") => Some("no hole unless given"),
+        _ => None,
+    }
+}
+
+/// A form's panel (ryucad 42.B to 45.B; #1510). It shows its shape and
+/// target, and edits its shape's sizes, which way it presses, its radius
+/// (the founder's until changed) and a point form's rotation. Its places
+/// (points, a bead's path, an offset's or cut-out's loops) are each a
+/// checkbox to take out, never to add. A form's shape isn't edited here:
+/// another shape is another feature.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FormForm {
+    pub shape: String,
+    pub target: String,
+    pub sketch: String,
+    /// Each size by its key in the file ([`form_sizes`]) with its field;
+    /// a ramp's value under `ramp`, its form in [`FormForm::ramp`].
+    pub sizes: Vec<(String, Field)>,
+    /// A bridge's or offset's ramp: by `angle` or `length`.
+    pub ramp: Option<Choice>,
+    /// The side a louvre or bridge is lanced on (`both` for a bridge's
+    /// two, written as nothing).
+    pub open_side: Option<Choice>,
+    /// A bead's section: `round` (written as nothing) or `flat`.
+    pub profile: Option<Choice>,
+    /// `up` (written as nothing) or `down`.
+    pub direction: Choice,
+    pub radius: Field,
+    /// Whether the radius is the founder's.
+    pub inherited: bool,
+    /// A point form's turn from its sketch's `x`.
+    pub rotation: Option<Field>,
+    /// The file's list its places are in: `points`, `path` or `loops`.
+    pub places_key: String,
+    pub places: Picks,
+    /// One field per place (named `<places_key> <id>`, read as its id,
+    /// never typed in) that a refusal at `/<places_key>/<i>` lands on.
+    pub place_fields: Vec<Field>,
+    /// What the file says that the panel shows and doesn't edit (label,
+    /// value): a bead's ends and ramp, an offset's edges open along a
+    /// flange's.
+    pub shown: Vec<(String, String)>,
+}
+
+impl FormForm {
+    fn from_show(v: &Value) -> FormForm {
+        let shape = text(&v["shape"]);
+        let mut sizes = Vec::new();
+        let mut ramp = None;
+        for k in form_sizes(&shape) {
+            if *k == "ramp" {
+                let by = if v["ramp"]["length"].is_null() {
+                    "angle"
+                } else {
+                    "length"
+                };
+                ramp = Some(Choice::new("ramp by", &["angle", "length"], by.to_owned()));
+                sizes.push(("ramp".to_owned(), Field::new("ramp", text(&v["ramp"][by]))));
+            } else {
+                sizes.push(((*k).to_owned(), Field::new(k, text(&v[*k]))));
+            }
+        }
+        let open_side = match shape.as_str() {
+            "louvre" => Some(Choice::new(
+                "open side",
+                &["left", "right"],
+                text(&v["open_side"]),
+            )),
+            "lanced_bridge" => Some(Choice::new(
+                "open side",
+                &["both", "left", "right"],
+                v["open_side"].as_str().unwrap_or("both").to_owned(),
+            )),
+            _ => None,
+        };
+        let profile = (shape == "bead").then(|| {
+            Choice::new(
+                "profile",
+                &["round", "flat"],
+                v["profile"].as_str().unwrap_or("round").to_owned(),
+            )
+        });
+        let places_key = match shape.as_str() {
+            "bead" => "path",
+            "offset" | "flanged_cutout" => "loops",
+            _ => "points",
+        };
+        let ids = texts(&v[places_key]);
+        let mut shown = Vec::new();
+        if let Some([a, b]) = v["ends"].as_array().map(Vec::as_slice) {
+            shown.push(("ends".to_owned(), format!("{}, {}", text(a), text(b))));
+        }
+        if shape == "bead" {
+            for by in ["angle", "length"] {
+                if !v["ramp"][by].is_null() {
+                    shown.push((format!("ramp {by}"), text(&v["ramp"][by])));
+                }
+            }
+        }
+        let along = texts(&v["open_along"]);
+        if !along.is_empty() {
+            shown.push(("open along".to_owned(), along.join(", ")));
+        }
+        FormForm {
+            target: text(&v["target"]),
+            sketch: text(&v["sketch"]),
+            sizes,
+            ramp,
+            open_side,
+            profile,
+            direction: Choice::new(
+                "direction",
+                &["up", "down"],
+                v["direction"].as_str().unwrap_or("up").to_owned(),
+            ),
+            radius: Field::new("radius", text(&v["radius"])),
+            inherited: texts(&v["inherited"]).iter().any(|f| f == "radius"),
+            rotation: (places_key == "points")
+                .then(|| Field::new("rotation", text(&v["rotation"]))),
+            places_key: places_key.to_owned(),
+            place_fields: ids
+                .iter()
+                .map(|id| Field::new(&format!("{places_key} {id}"), id.clone()))
+                .collect(),
+            places: Picks::new(places_key, ids),
+            shown,
+            shape,
+        }
+    }
+
+    fn fields(&self) -> impl Iterator<Item = &Field> {
+        self.sizes
+            .iter()
+            .map(|(_, f)| f)
+            .chain([&self.radius])
+            .chain(&self.rotation)
+            .chain(&self.place_fields)
+    }
+
+    fn fields_mut(&mut self) -> Vec<&mut Field> {
+        let mut out: Vec<&mut Field> = self.sizes.iter_mut().map(|(_, f)| f).collect();
+        out.push(&mut self.radius);
+        out.extend(&mut self.rotation);
+        out.extend(self.place_fields.iter_mut());
+        out
+    }
+
+    fn choices(&self) -> impl Iterator<Item = &Choice> {
+        [&self.ramp, &self.open_side, &self.profile]
+            .into_iter()
+            .flatten()
+            .chain([&self.direction])
+    }
+
+    pub fn dirty(&self) -> bool {
+        self.fields().any(Field::dirty) || self.choices().any(Choice::dirty) || self.places.dirty()
+    }
+
+    fn revert_choices(&mut self) {
+        for c in [&mut self.ramp, &mut self.open_side, &mut self.profile]
+            .into_iter()
+            .flatten()
+        {
+            c.chosen.clone_from(&c.read);
+        }
+        self.direction.chosen.clone_from(&self.direction.read);
+        self.places.chosen.clone_from(&self.places.read);
+    }
+
+    /// Takes place `id` out, or puts it back, keeping the file's order
+    /// (a bead's path is a chain in order: `Picks::toggle` puts a place
+    /// back last).
+    pub fn toggle_place(&mut self, id: &str) {
+        let chosen = &self.places.chosen;
+        let kept: Vec<String> = self
+            .places
+            .options
+            .iter()
+            .filter(|o| (o.as_str() == id) != chosen.contains(o))
+            .cloned()
+            .collect();
+        self.places.chosen = kept;
+    }
+
+    /// The place whose faces `id`'s row paints: itself, or for a bead
+    /// (one place along its whole path) its path's first entity, as
+    /// `form_at` names it.
+    pub fn site(&self, id: &str) -> String {
+        match self.places_key.as_str() {
+            "path" => self.places.options.first().cloned().unwrap_or_default(),
+            _ => id.to_owned(),
+        }
+    }
+
+    fn size_mut(&mut self, key: &str) -> Option<&mut Field> {
+        self.sizes
+            .iter_mut()
+            .find(|(k, _)| k == key)
+            .map(|(_, f)| f)
+    }
+
+    /// The field a refusal's pointer names: a size (`/depth`), the
+    /// ramp's (`/ramp/angle`), the radius, the rotation, or a place by
+    /// its index in the list sent (`/points/1`).
+    pub fn at_pointer(&mut self, steps: &[&str]) -> Option<&mut Field> {
+        match steps {
+            ["ramp", ..] => self.size_mut("ramp"),
+            ["radius"] => Some(&mut self.radius),
+            ["rotation"] => self.rotation.as_mut(),
+            [list, i] if *list == self.places_key.as_str() => {
+                let id = self.places.chosen.get(i.parse::<usize>().ok()?)?.clone();
+                self.place_fields.iter_mut().find(|f| f.read == id)
+            }
+            [k] => self.size_mut(k),
+            _ => None,
+        }
+    }
+
+    /// What changed, as `feature.edit` takes it: each size typed (a
+    /// ramp as `{angle}` or `{length}`), a side or profile chosen (`""`
+    /// for both sides, or round), the direction, the radius, a rotation,
+    /// and the places kept in the file's order (a path as `l1,a1,l2`).
+    /// An emptied field is sent empty, which takes it out of the file.
+    pub fn given(&self, out: &mut FeatureFields) {
+        for (k, f) in &self.sizes {
+            if k != "ramp" && f.dirty() {
+                *slot(out, k) = Some(json!(f.text.trim()));
+            }
+        }
+        if let (Some(by), Some((_, f))) = (&self.ramp, self.sizes.iter().find(|(k, _)| k == "ramp"))
+            && (by.dirty() || f.dirty())
+        {
+            let mut r = json!({});
+            r[by.chosen.as_str()] = json!(f.text.trim());
+            out.ramp = Some(r);
+        }
+        if let Some(s) = self.open_side.as_ref().filter(|c| c.dirty()) {
+            out.open_side = Some(match s.chosen.as_str() {
+                "both" => String::new(),
+                other => other.to_owned(),
+            });
+        }
+        if let Some(p) = self.profile.as_ref().filter(|c| c.dirty()) {
+            out.profile = Some(match p.chosen.as_str() {
+                "round" => String::new(),
+                other => other.to_owned(),
+            });
+        }
+        if self.direction.dirty() {
+            out.direction = Some(self.direction.chosen.clone());
+        }
+        if self.radius.dirty() {
+            out.radius = Some(json!(self.radius.text.trim()));
+        }
+        if let Some(r) = self.rotation.as_ref().filter(|r| r.dirty()) {
+            out.rotation = Some(json!(r.text.trim()));
+        }
+        if self.places.dirty() {
+            let kept = self.places.chosen.clone();
+            match self.places_key.as_str() {
+                "path" => out.path = Some(kept.join(",")),
+                "loops" => out.loops = Some(kept),
+                _ => out.points = Some(kept),
+            }
+        }
+    }
+}
+
+/// `feature.edit`'s field for a form's size `key` ([`form_sizes`]
+/// without `ramp`).
+fn slot<'a>(out: &'a mut FeatureFields, key: &str) -> &'a mut Option<Value> {
+    match key {
+        "length" => &mut out.length,
+        "width" => &mut out.width,
+        "height" => &mut out.height,
+        "kerf" => &mut out.kerf,
+        "diameter" => &mut out.diameter,
+        "depth" => &mut out.depth,
+        "angle" => &mut out.angle,
+        "hole_diameter" => &mut out.hole_diameter,
+        _ => unreachable!("a form's size: {key}"),
+    }
+}
+
+/// A sheet metal feature's form, by its type; a form's (#1510) too.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SheetMetalForm {
     BaseFlange(Box<BaseFlangeForm>),
     Flange(Box<FlangeForm>),
     Unfold(Box<UnfoldForm>),
     Refold(Box<RefoldForm>),
+    Form(Box<FormForm>),
 }
 
 impl SheetMetalForm {
@@ -398,6 +708,7 @@ impl SheetMetalForm {
                 unfold: text(&v["unfold"]),
                 only: Picks::new("bends", texts(&v["only"])),
             })),
+            "form" => SheetMetalForm::Form(Box::new(FormForm::from_show(v))),
             _ => return None,
         })
     }
@@ -424,6 +735,7 @@ impl SheetMetalForm {
                 out.extend(u.overrides.iter().map(|o| &o.allowance.value));
             }
             SheetMetalForm::Refold(_) => {}
+            SheetMetalForm::Form(f) => out.extend(f.fields()),
         }
         out
     }
@@ -449,6 +761,7 @@ impl SheetMetalForm {
                 out.extend(u.overrides.iter_mut().map(|o| &mut o.allowance.value));
             }
             SheetMetalForm::Refold(_) => {}
+            SheetMetalForm::Form(f) => out.extend(f.fields_mut()),
         }
         out
     }
@@ -483,6 +796,7 @@ impl SheetMetalForm {
                     .allowance
                     .value,
             ),
+            (SheetMetalForm::Form(f), steps) => f.at_pointer(steps),
             _ => None,
         }
     }
@@ -512,6 +826,7 @@ impl SheetMetalForm {
                 u.keep_fixed.dirty() || u.only.dirty() || u.allowance.dirty() || u.overrides_dirty()
             }
             SheetMetalForm::Refold(r) => r.only.dirty(),
+            SheetMetalForm::Form(f) => f.dirty(),
         }
     }
 
@@ -550,6 +865,7 @@ impl SheetMetalForm {
                 }
             }
             SheetMetalForm::Refold(r) => r.only.chosen.clone_from(&r.only.read),
+            SheetMetalForm::Form(f) => f.revert_choices(),
         }
     }
 
@@ -627,6 +943,7 @@ impl SheetMetalForm {
                     out.only = Some(r.only.chosen.clone());
                 }
             }
+            SheetMetalForm::Form(f) => f.given(out),
         }
     }
 }
@@ -666,9 +983,7 @@ pub(crate) fn icon(ty: &str, _op: Option<&str>, _form: Option<&str>) -> Option<&
         "flange" => "edge-flange",
         "unfold" => "unfold",
         "refold" => "refold",
-        // A form (ryucad 42.B) shows as a flange until it has a glyph and
-        // a panel of its own (#1510).
-        "form" => "edge-flange",
+        "form" => "form",
         _ => return None,
     })
 }
@@ -676,6 +991,264 @@ pub(crate) fn icon(ty: &str, _op: Option<&str>, _form: Option<&str>) -> Option<&
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `feature.show`'s answers for each shape of form, as 44.E's daemon
+    /// gives them: quantities as written, the founder's radius resolved.
+    fn form_shows() -> Vec<Value> {
+        let base = json!({"type": "form", "revision": "r1", "target": "plate", "sketch": "t",
+                          "radius": "1 mm", "inherited": ["radius"]});
+        let with = |id: &str, extra: Value| {
+            let mut v = base.clone();
+            v["id"] = json!(id);
+            for (k, x) in extra.as_object().unwrap() {
+                v[k] = x.clone();
+            }
+            v
+        };
+        vec![
+            with(
+                "b",
+                json!({"shape": "lanced_bridge", "length": "25 mm", "width": "6 mm",
+                             "height": "5 mm", "ramp": {"angle": "45 deg"}, "points": ["p2"]}),
+            ),
+            with(
+                "d",
+                json!({"shape": "dimple", "diameter": "8 mm", "depth": "2.5 mm",
+                             "points": ["p1", "p5"], "direction": "down", "radius": "2 mm",
+                             "inherited": []}),
+            ),
+            with(
+                "l",
+                json!({"shape": "louvre", "length": "20 mm", "width": "6 mm",
+                             "height": "3 mm", "open_side": "left", "points": ["p2"],
+                             "rotation": "90 deg"}),
+            ),
+            with(
+                "h",
+                json!({"shape": "extruded_hole", "diameter": "8 mm", "height": "4 mm",
+                             "points": ["p3"]}),
+            ),
+            with(
+                "bd",
+                json!({"shape": "bead", "width": "6 mm", "depth": "2 mm",
+                              "profile": "flat", "ends": ["ramp", "open"],
+                              "ramp": {"angle": "30 deg"}, "path": ["l1", "a1", "l2"]}),
+            ),
+            with(
+                "o",
+                json!({"shape": "offset", "height": "3 mm", "ramp": {"length": "2 mm"},
+                             "loops": ["c1"], "open_along": ["s1"]}),
+            ),
+            with(
+                "c",
+                json!({"shape": "flanged_cutout", "height": "3 mm",
+                             "loops": ["c2", "c3"]}),
+            ),
+        ]
+    }
+
+    fn form_of(v: &Value) -> FormForm {
+        match SheetMetalForm::from_show("form", v) {
+            Some(SheetMetalForm::Form(f)) => *f,
+            other => panic!("a form's panel: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn every_shape_reads_its_own_sizes_and_places() {
+        let shows = form_shows();
+        let keys = |f: &FormForm| f.sizes.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>();
+        type Want = (
+            &'static str,
+            &'static [&'static str],
+            &'static str,
+            &'static [&'static str],
+        );
+        let want: [Want; 7] = [
+            (
+                "lanced_bridge",
+                &["length", "width", "height", "ramp", "kerf"],
+                "points",
+                &["p2"],
+            ),
+            (
+                "dimple",
+                &["diameter", "depth", "angle", "hole_diameter"],
+                "points",
+                &["p1", "p5"],
+            ),
+            (
+                "louvre",
+                &["length", "width", "height", "kerf"],
+                "points",
+                &["p2"],
+            ),
+            ("extruded_hole", &["diameter", "height"], "points", &["p3"]),
+            ("bead", &["width", "depth"], "path", &["l1", "a1", "l2"]),
+            ("offset", &["height", "ramp"], "loops", &["c1"]),
+            ("flanged_cutout", &["height"], "loops", &["c2", "c3"]),
+        ];
+        for (v, (shape, sizes, places, ids)) in shows.iter().zip(want) {
+            let f = form_of(v);
+            assert_eq!(f.shape, shape);
+            assert_eq!(keys(&f), sizes, "{shape}");
+            assert_eq!(f.places_key, places, "{shape}");
+            assert_eq!(f.places.read, ids, "{shape}");
+            assert_eq!(f.place_fields.len(), ids.len());
+            assert_eq!(f.rotation.is_some(), places == "points", "{shape}");
+            let sf = SheetMetalForm::Form(Box::new(f));
+            assert!(!sf.dirty(), "{shape}");
+            assert_eq!(given(&sf), json!({}), "{shape}");
+        }
+        let b = form_of(&shows[0]);
+        assert_eq!(b.ramp.as_ref().unwrap().read, "angle");
+        assert_eq!(b.sizes[3].1.read, "45 deg");
+        assert_eq!(b.sizes[4].1.read, "", "the default kerf");
+        assert_eq!(b.open_side.as_ref().unwrap().read, "both");
+        assert!(b.inherited && b.radius.read == "1 mm");
+        let d = form_of(&shows[1]);
+        assert_eq!(d.direction.read, "down");
+        assert!(!d.inherited && d.radius.read == "2 mm");
+        let l = form_of(&shows[2]);
+        assert_eq!(l.open_side.as_ref().unwrap().read, "left");
+        assert_eq!(l.rotation.as_ref().unwrap().read, "90 deg");
+        let bd = form_of(&shows[4]);
+        assert_eq!(bd.profile.as_ref().unwrap().read, "flat");
+        assert_eq!(
+            bd.shown,
+            [
+                ("ends".to_owned(), "ramp, open".to_owned()),
+                ("ramp angle".to_owned(), "30 deg".to_owned())
+            ]
+        );
+        let o = form_of(&shows[5]);
+        assert_eq!(o.ramp.as_ref().unwrap().read, "length");
+        assert_eq!(o.sizes[1].1.read, "2 mm");
+        assert_eq!(o.shown, [("open along".to_owned(), "s1".to_owned())]);
+        // A show with no shape reads an empty panel, never a panic.
+        let bare = form_of(&json!({"id": "f", "type": "form", "revision": "1"}));
+        assert!(bare.sizes.is_empty());
+        assert_eq!(unless_given("dimple", "angle"), Some("90 deg unless given"));
+        assert_eq!(unless_given("bead", "width"), None);
+    }
+
+    #[test]
+    fn a_forms_sizes_sides_direction_and_radius_are_sent_alone() {
+        let shows = form_shows();
+        let edited = |i: usize, edit: &dyn Fn(&mut FormForm)| {
+            let mut f = form_of(&shows[i]);
+            edit(&mut f);
+            given(&SheetMetalForm::Form(Box::new(f)))
+        };
+        let size = |f: &mut FormForm, k: &str, t: &str| {
+            f.sizes.iter_mut().find(|(x, _)| x == k).unwrap().1.text = t.into();
+        };
+        // A dimple's depth and hole, pressed up again.
+        assert_eq!(
+            edited(1, &|f| {
+                size(f, "depth", "3 mm");
+                size(f, "hole_diameter", "2 mm");
+                f.direction.chosen = "up".into();
+            }),
+            json!({"depth": "3 mm", "hole_diameter": "2 mm", "direction": "up"})
+        );
+        // A bridge's ramp by its run, one side lanced, a radius of its
+        // own, a kerf of its own.
+        assert_eq!(
+            edited(0, &|f| {
+                f.ramp.as_mut().unwrap().chosen = "length".into();
+                size(f, "ramp", "4 mm");
+                f.open_side.as_mut().unwrap().chosen = "right".into();
+                f.radius.text = "1.5 mm".into();
+                size(f, "kerf", "0.2 mm");
+            }),
+            json!({"ramp": {"length": "4 mm"}, "open_side": "right",
+                   "radius": "1.5 mm", "kerf": "0.2 mm"})
+        );
+        // Both sides again and round again are written as nothing.
+        let mut one_side = shows[0].clone();
+        one_side["open_side"] = json!("left");
+        let mut f = form_of(&one_side);
+        f.open_side.as_mut().unwrap().chosen = "both".into();
+        assert_eq!(
+            given(&SheetMetalForm::Form(Box::new(f))),
+            json!({"open_side": ""})
+        );
+        assert_eq!(
+            edited(4, &|f| f.profile.as_mut().unwrap().chosen = "round".into()),
+            json!({"profile": ""})
+        );
+        // A louvre's rotation cleared back to none.
+        assert_eq!(
+            edited(2, &|f| f.rotation.as_mut().unwrap().text = String::new()),
+            json!({"rotation": ""})
+        );
+    }
+
+    #[test]
+    fn places_are_taken_out_in_order_and_refusals_land_on_their_fields() {
+        use ryucad::error::{Code, Error};
+        let shows = form_shows();
+        // A bead's path keeps its order, an entity put back included.
+        let mut bead = form_of(&shows[4]);
+        bead.toggle_place("a1");
+        assert_eq!(bead.places.chosen, ["l1", "l2"]);
+        let sent = given(&SheetMetalForm::Form(Box::new(bead.clone())));
+        assert_eq!(sent, json!({"path": "l1,l2"}));
+        bead.toggle_place("a1");
+        assert_eq!(bead.places.chosen, ["l1", "a1", "l2"]);
+        assert!(!bead.dirty());
+        // A bead is one place: every entity of its path shows its faces.
+        assert_eq!(bead.site("l2"), "l1");
+        // A cut-out's loops; a dimple's points.
+        let mut cut = form_of(&shows[6]);
+        cut.toggle_place("c2");
+        assert_eq!(
+            given(&SheetMetalForm::Form(Box::new(cut))),
+            json!({"loops": ["c3"]})
+        );
+        let mut dimple = form_of(&shows[1]);
+        assert_eq!(dimple.site("p5"), "p5");
+        dimple.toggle_place("p1");
+        assert_eq!(
+            given(&SheetMetalForm::Form(Box::new(dimple.clone()))),
+            json!({"points": ["p5"]})
+        );
+        // `/points/0` is the first point sent: p5, now p1 is out.
+        let mut f = SheetMetalForm::Form(Box::new(dimple));
+        assert_eq!(f.at_pointer(&["points", "0"]).unwrap().name, "points p5");
+        assert_eq!(
+            f.at_pointer(&["hole_diameter"]).unwrap().name,
+            "hole_diameter"
+        );
+        assert_eq!(f.at_pointer(&["radius"]).unwrap().name, "radius");
+        assert_eq!(f.at_pointer(&["rotation"]).unwrap().name, "rotation");
+        assert!(f.at_pointer(&["points", "1"]).is_none(), "only one sent");
+        let mut b = SheetMetalForm::Form(Box::new(form_of(&shows[0])));
+        assert_eq!(b.at_pointer(&["ramp", "angle"]).unwrap().name, "ramp");
+        // Through the whole form, as a save's refusal comes back.
+        let mut form = crate::core::edit::Form::from_show("p", &shows[1]);
+        form.refuse(
+            Error::new(Code::InvalidParam, "p5 is off the flange").with("pointer", "/points/1"),
+        );
+        let Some(SheetMetalForm::Form(x)) = &form.sheet else {
+            panic!("a form's panel")
+        };
+        assert_eq!(
+            x.place_fields[1].error.as_deref(),
+            Some("p5 is off the flange")
+        );
+        assert!(form.error.is_none(), "placed, not at the top");
+    }
+
+    #[test]
+    fn a_form_has_its_own_icon() {
+        assert_eq!(icon("form", None, None), Some("form"));
+        assert!(
+            crate::ui::icon::Icon::all().any(|i| i.name() == "form"),
+            "the window draws it"
+        );
+    }
 
     /// `feature.show`'s answers for a plate, a flange on its edge with an
     /// end set back and relieved, an unfold of its one bend with an

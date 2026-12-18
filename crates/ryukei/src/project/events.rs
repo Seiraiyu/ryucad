@@ -5,7 +5,7 @@
 //! and flagged.
 
 use super::{Image, ImageCurve};
-use crate::geom::intersect2::{Meet2, crossings_in};
+use crate::geom::intersect2::{Meet2, view_crossings_in};
 use crate::geom::{Box2, Box3, Point3};
 use crate::intersect::broad::BoxTree;
 use crate::tol::LINEAR_RESOLUTION;
@@ -128,7 +128,7 @@ fn meet(
         range: rb,
     };
     let (sa, sb) = (ra.map(|t| ma.apply(t)), rb.map(|t| mb.apply(t)));
-    match crossings_in((ca, sa), (cb, sb), tol, m) {
+    match view_crossings_in((ca, sa), (cb, sb), tol, m) {
         Some(found) => {
             for meeting in found {
                 match meeting {

@@ -164,6 +164,11 @@ enum Command {
         standard: Option<String>,
         size: Option<String>,
     },
+    /// Bought parts as component parts (ryucad 46.D): place one in an assembly (made the
+    /// first time from components.json and what you give), update one from components.json,
+    /// list the families and their dimensions.
+    #[command(subcommand)]
+    Components(ComponentsCmd),
     /// The project's material library: densities (and colours) that mass properties read,
     /// each part's named by its PDM `material` property.
     #[command(subcommand)]
@@ -963,7 +968,8 @@ enum Command {
         compare: Option<String>,
         /// Leave out a part, an occurrence or a solid (repeatable); by
         /// default what `--of`'s window hides, else the one human's
-        /// (where `hide` goes), else the caller's.
+        /// (where `hide` goes), else the caller's, with a warning that
+        /// says so. `--hidden ''` leaves nothing out.
         #[arg(long = "hidden", value_name = "REF")]
         hidden: Vec<String>,
         /// Draw the origin's axes and planes.
@@ -2120,6 +2126,107 @@ enum DepsCmd {
     },
 }
 
+#[allow(clippy::large_enum_variant)]
+#[derive(Subcommand)]
+enum ComponentsCmd {
+    /// Place a bought part in an assembly: its part number, or SERIES:SIZE from
+    /// components.json. Made once as a component part, then placed again by its part.
+    Place {
+        /// A part number (EDLA-S1-M3-L8, read by its decoder), or SERIES:SIZE (EDLA:M3).
+        source: String,
+        /// The assembly it goes into.
+        #[arg(long)]
+        into: String,
+        /// The component part's ID (from the part number when left out).
+        #[arg(long)]
+        part: Option<String>,
+        /// Its series in components.json (a decoded part number gives it).
+        #[arg(long, requires = "size")]
+        series: Option<String>,
+        /// Its size in its series (M3, 2015-M6).
+        #[arg(long, requires = "series")]
+        size: Option<String>,
+        /// Its family, with --dimension for each dimension (ryucad components families).
+        #[arg(long)]
+        family: Option<String>,
+        /// A dimension: NAME=VALUE, length=8mm; repeat for each. Wins over components.json.
+        #[arg(long = "dimension", value_name = "NAME=VALUE", value_parser = param)]
+        dimensions: Vec<(String, String)>,
+        /// Its thread, STANDARD:SIZE: iso_metric:M3.
+        #[arg(long, value_name = "STANDARD:SIZE")]
+        thread: Option<String>,
+        /// A rubber mount's ends, BOTTOM,TOP: each stud, bore or none.
+        #[arg(long, value_name = "BOTTOM,TOP", value_delimiter = ',')]
+        ends: Vec<String>,
+        /// Who sells it (for a part number): JLCMC.
+        #[arg(long)]
+        supplier: Option<String>,
+        /// The instance's ID.
+        #[arg(long)]
+        id: Option<String>,
+        #[command(flatten)]
+        placement: PlacementArgs,
+        /// Say what it would write, and where each number came from; write nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Read a component part's dimensions again from components.json (its series and size);
+    /// --dimension wins.
+    Update {
+        part: String,
+        /// A dimension: NAME=VALUE; repeat for each.
+        #[arg(long = "dimension", value_name = "NAME=VALUE", value_parser = param)]
+        dimensions: Vec<(String, String)>,
+        /// Say what would change; write nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// The families, each with its dimensions, which are angles, and its thread.
+    Families,
+    /// Fetch a catalogue into this machine's cache: its index, then the series ryucad
+    /// decodes (EDLA, EDLG, EDLJ, TPAA, EMJM, HGYG), one page at a time with a pause.
+    /// The only command that reaches a supplier's site; never writes the project.
+    Sync {
+        /// A series to fetch, decoded or not; repeat for each. Left out: the decoded ones.
+        #[arg(long = "series", value_name = "SERIES")]
+        series: Vec<String>,
+        /// Another address with the site's paths (a mirror; tests).
+        #[arg(long, hide = true)]
+        from: Option<String>,
+    },
+    /// The catalogue sources, and what this machine's cache holds of each.
+    Sources,
+    /// Search this machine's catalogue cache (never the network): CONDITIONS are
+    /// NAME=VALUE (thread=M3, a page's own parameter) or a length NAME>=VALUE (<=, >, <).
+    Search {
+        conditions: Vec<String>,
+        /// Only this supplier's: JLCMC.
+        #[arg(long)]
+        supplier: Option<String>,
+        /// Only this family (ryucad components families).
+        #[arg(long)]
+        family: Option<String>,
+        /// Only this series; repeat for each.
+        #[arg(long = "series", value_name = "SERIES")]
+        series: Vec<String>,
+        /// The thread's size: M3 (as thread=M3).
+        #[arg(long)]
+        thread: Option<String>,
+        /// The length: 8mm (as length=8mm).
+        #[arg(long)]
+        length: Option<String>,
+        /// The diameter: 20mm (as diameter=20mm).
+        #[arg(long)]
+        diameter: Option<String>,
+        /// How many hits to answer (20 unless given; the total is always counted).
+        #[arg(long)]
+        limit: Option<u64>,
+    },
+    /// One part number from the cache: its numbers, price and datasheet, what its
+    /// number says, and the components.json entry it still needs.
+    Show { mpn: String },
+}
+
 #[derive(Subcommand)]
 enum MaterialsCmd {
     /// Every material, the parts that name it, the default and the project revision.
@@ -3224,6 +3331,10 @@ struct Ops(Vec<Value>);
 #[derive(Clone)]
 struct Groups(Value);
 
+/// A field's tree, parsed from one argument (ryufield 1.B).
+#[derive(Clone)]
+struct NodeTree(Value);
+
 #[derive(Args)]
 struct ImportArgs {
     /// The STEP file (.step or .stp), or a ryueda PCBA document (.pcba.json).
@@ -3309,6 +3420,10 @@ struct BomShow {
     /// Write the CSV to this file (implies --format csv).
     #[arg(long, value_name = "FILE")]
     out: Option<PathBuf>,
+    /// Price component lines from this machine's catalogue cache (ryucad components
+    /// sync); never fetches. Each line at its count, a total by currency.
+    #[arg(long)]
+    prices: bool,
 }
 
 #[derive(Subcommand)]
@@ -3603,6 +3718,10 @@ struct FieldArgs {
     /// "" takes it away.
     #[arg(long, value_name = "STANDARD:SIZE")]
     fastener: Option<String>,
+    /// A placed component part whose head sizes the mouth (a screw: its height counterbores,
+    /// its diameter and angle countersink); the clearance stays the table's.
+    #[arg(long, value_name = "PART", conflicts_with = "fastener")]
+    fastener_part: Option<String>,
     /// The clearance's fit: close, normal or loose.
     #[arg(long, value_name = "FIT")]
     fastener_fit: Option<String>,
@@ -4117,6 +4236,14 @@ struct FieldArgs {
     /// The unfold a refold folds back by.
     #[arg(long, value_name = "UNFOLD")]
     unfold: Option<String>,
+    /// A field's tree as JSON, or @FILE holding it: {"node": "intersect", "of": [...]}.
+    /// `ryucad feature types field` lists every node and its fields.
+    #[arg(long, value_name = "JSON", value_parser = node_tree)]
+    node: Option<NodeTree>,
+    /// A field's body's resolution (0.2mm): it founds a field body sampled that finely;
+    /// "" makes it a field other fields reuse, founding nothing.
+    #[arg(long, value_name = "LENGTH")]
+    resolution: Option<String>,
 }
 
 /// Which `--segment`s each `--propagate` follows, in order, read from the
@@ -4398,7 +4525,15 @@ impl FieldArgs {
             spec: self.spec.clone(),
             thread: self.thread.clone().map(Value::String),
             fastener: self.fastener.clone().map(Value::String),
+            fastener_part: self.fastener_part.clone(),
             fastener_fit: self.fastener_fit.clone(),
+            // A component's fields come over the wire, or from `components place` (ryucad 46.D).
+            family: None,
+            dimensions: None,
+            supplier: None,
+            series: None,
+            catalogue: None,
+            note: None,
             fit: self.fit.clone(),
             tpi: self.tpi.clone().map(Value::String),
             class: self.thread_class.clone(),
@@ -4794,6 +4929,8 @@ impl FieldArgs {
                 (!self.bends.is_empty()).then(|| Value::Array(self.bends.clone()))
             },
             unfold: self.unfold.clone(),
+            node: self.node.clone().map(|n| n.0),
+            resolution: self.resolution.clone(),
         }
     }
 }
@@ -5030,6 +5167,19 @@ fn ops(s: &str) -> core::result::Result<Ops, String> {
     serde_json::from_str(&text)
         .map(Ops)
         .map_err(|e| format!("OPS must be a JSON array of ops: {e}"))
+}
+
+/// A field's tree as a JSON object, or `@FILE` holding one.
+fn node_tree(s: &str) -> core::result::Result<NodeTree, String> {
+    let text = match s.strip_prefix('@') {
+        Some(path) => std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?,
+        None => s.to_owned(),
+    };
+    match serde_json::from_str(&text) {
+        Ok(v @ Value::Object(_)) => Ok(NodeTree(v)),
+        Ok(_) => Err("JSON must be a node object: {\"node\": \"tpms\", ...}".to_owned()),
+        Err(e) => Err(format!("JSON must be a node object: {e}")),
+    }
 }
 
 /// A JSON array of a fillet's or chamfer's groups, or `@FILE` holding
@@ -5659,6 +5809,89 @@ fn request(cmd: &Command) -> Option<Request> {
             name: name.clone(),
             part: part.clone(),
         },
+        Command::Components(c) => match c {
+            ComponentsCmd::Place {
+                source,
+                into,
+                part,
+                series,
+                size,
+                family,
+                dimensions,
+                thread,
+                ends,
+                supplier,
+                id,
+                placement,
+                dry_run,
+            } => Request::ComponentsPlace {
+                source: source.clone(),
+                into: into.clone(),
+                part: part.clone(),
+                series: series.clone(),
+                size: size.clone(),
+                family: family.clone(),
+                dimensions: dimensions
+                    .iter()
+                    .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+                    .collect(),
+                thread: thread.clone(),
+                ends: (!ends.is_empty()).then(|| ends.clone()),
+                supplier: supplier.clone(),
+                id: id.clone(),
+                placement: placement.to_arg(),
+                expected_revision: None,
+                dry_run: *dry_run,
+            },
+            ComponentsCmd::Update {
+                part,
+                dimensions,
+                dry_run,
+            } => Request::ComponentsUpdate {
+                part: part.clone(),
+                dimensions: dimensions
+                    .iter()
+                    .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+                    .collect(),
+                expected_revision: None,
+                dry_run: *dry_run,
+            },
+            ComponentsCmd::Families => Request::ComponentsFamilies {},
+            ComponentsCmd::Sync { series, from } => Request::ComponentsSync {
+                series: series.clone(),
+                from: from.clone(),
+            },
+            ComponentsCmd::Sources => Request::ComponentsSources {},
+            ComponentsCmd::Search {
+                conditions,
+                supplier,
+                family,
+                series,
+                thread,
+                length,
+                diameter,
+                limit,
+            } => {
+                let mut conditions = conditions.clone();
+                for (k, v) in [
+                    ("thread", thread),
+                    ("length", length),
+                    ("diameter", diameter),
+                ] {
+                    if let Some(v) = v {
+                        conditions.push(format!("{k}={v}"));
+                    }
+                }
+                Request::ComponentsSearch {
+                    supplier: supplier.clone(),
+                    family: family.clone(),
+                    series: series.clone(),
+                    conditions,
+                    limit: *limit,
+                }
+            }
+            ComponentsCmd::Show { mpn } => Request::ComponentsShow { mpn: mpn.clone() },
+        },
         Command::Materials(MaterialsCmd::List) => Request::MaterialsList {},
         Command::Annotations(c) => {
             use ryucad::proto::PinArg;
@@ -6277,6 +6510,7 @@ fn request(cmd: &Command) -> Option<Request> {
                 .format
                 .clone()
                 .or_else(|| show.out.as_ref().map(|_| "csv".to_owned())),
+            prices: show.prices,
         },
         Command::WhereUsed { org: true, .. } => return None,
         Command::WhereUsed {
@@ -6706,7 +6940,9 @@ fn request(cmd: &Command) -> Option<Request> {
             rev: rev.rev.clone(),
             frame: frame.clone(),
             compare: compare.clone(),
-            hidden: (!hidden.is_empty()).then(|| hidden.clone()),
+            // `--hidden ''` is an empty list: nothing left out.
+            hidden: (!hidden.is_empty())
+                .then(|| hidden.iter().filter(|h| !h.is_empty()).cloned().collect()),
             origin: *origin,
             appearance: Some(!no_appearance),
             section: (!section.is_empty() || *no_section).then(|| section.clone()),
@@ -7621,6 +7857,9 @@ fn lift(cmd: &Command, mut result: Value, warnings: &mut Vec<String>) -> Value {
             | Command::Diff { .. }
             | Command::Inspect { .. }
             | Command::Mesh { .. }
+            | Command::Components(
+                ComponentsCmd::Sources | ComponentsCmd::Search { .. } | ComponentsCmd::Show { .. }
+            )
     ) {
         return result;
     }
@@ -8229,6 +8468,7 @@ const HELP_TOPICS: &[(&str, &str)] = &[
     ("insert", "assemblies"),
     ("motion", "assemblies"),
     ("explode", "assemblies"),
+    ("components", "assemblies/components"),
     ("bom", "assemblies"),
     ("where-used", "assemblies"),
     ("interference", "assemblies/checks"),

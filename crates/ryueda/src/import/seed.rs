@@ -68,7 +68,7 @@ pub fn layout(
     loop {
         let broken: Vec<(String, &'static str, String)> = ryusch::rules::check(block, &l)
             .into_iter()
-            .filter(|v| v.rule != "connected")
+            .filter(|v| !matches!(v.rule, "connected" | "label_text"))
             .flat_map(|v| {
                 let (rule, message) = (v.rule, v.message);
                 v.refs.into_iter().map(move |r| (r, rule, message.clone()))

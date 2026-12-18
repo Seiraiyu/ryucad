@@ -477,6 +477,7 @@ pub(crate) mod tests {
             net: Some(net.into()),
             copper: std::sync::Arc::new(square(at)),
             mask: [None, None],
+            openings: Default::default(),
             connect: None,
             thermal: None,
             layers: Vec::new(),
@@ -502,6 +503,7 @@ pub(crate) mod tests {
             layers: Vec::new(),
             diameters: Vec::new(),
             unused: Default::default(),
+            mask: Default::default(),
         }
     }
 

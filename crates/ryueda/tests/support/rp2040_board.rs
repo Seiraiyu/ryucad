@@ -14,8 +14,17 @@
 //! by hand for ryueda-release 3p2.A (#1475, #1565): writes the round made
 //! that added an error a later write settled take `--allow-errors`; r144's
 //! via sits straight below U3/13; vsys1, vd22 and vxout move off their own
-//! nets' pads; and U3/57's nine thermal vias are waived (drc_via_in_pad,
-//! "thermal vias in EP, intended").
+//! nets' pads (ryueda 16.A moved gy1, vsys1, vd22 and vxout again, and
+//! v3c14, gc14, vbus6 and ven1, off their pads by its 0.10 mm same-net
+//! spacing); and U3/57's nine thermal
+//! vias were waived (drc_via_in_pad,
+//! "thermal vias in EP, intended") until ryueda 16.A, whose `filled`
+//! default on jlc-4l lets vias wholly in a pad in, so the waivers went.
+//! Ryueda 16.B (silk rules): where a designator then sat on a pad, a via,
+//! another's silk, the outline or under a part, the board's last writes
+//! move it to the first fix `board drc` gave (one at a time, checked
+//! again after each), or hide it where DRC found no room; writes it
+//! refused before those moves take `--allow-errors`.
 
 #![allow(dead_code)]
 
@@ -48,12 +57,14 @@ pub fn script() -> Vec<Vec<String>> {
             "qspi",
             "length.match=1mm",
         ],
+        // 15.A: J6's pad is too near the edge until the next step moves it (drc_edge_clearance)
         &[
             "board",
             "place",
             "pico",
             "--ops",
             "[{\"ref\":\"J3\",\"at\":[\"1.87\",\"1.6\"],\"rotation\":\"90\"},{\"ref\":\"J4\",\"at\":[\"1.87\",\"20.4\"],\"rotation\":\"90\"},{\"ref\":\"J2\",\"at\":[\"2.3\",\"11\"],\"rotation\":\"270\",\"constraints\":[{\"edge\":\"left\",\"within\":\"0.5mm\"}]},{\"ref\":\"U3\",\"at\":[\"22\",\"11\"],\"rotation\":\"90\"},{\"ref\":\"J6\",\"at\":[\"49.7\",\"11\"],\"rotation\":\"90\"}]",
+            "--allow-errors",
         ],
         &[
             "board",
@@ -65,12 +76,14 @@ pub fn script() -> Vec<Vec<String>> {
             "--rotation",
             "90",
         ],
+        // 16.B: a designator sits on a pad until the moves at the end (silk_over_pad)
         &[
             "board",
             "place",
             "pico",
             "--ops",
             "[{\"ref\":\"U1\",\"at\":[\"12.8\",\"6.8\"],\"rotation\":\"0\"},{\"ref\":\"R5\",\"at\":[\"11\",\"11.2\"],\"rotation\":\"0\"},{\"ref\":\"R6\",\"at\":[\"11\",\"12.6\"],\"rotation\":\"0\"},{\"ref\":\"R3\",\"at\":[\"7.6\",\"14.2\"],\"rotation\":\"90\"},{\"ref\":\"R4\",\"at\":[\"7.4\",\"8.3\"],\"rotation\":\"90\"},{\"ref\":\"D1\",\"at\":[\"9.0\",\"17.6\"],\"rotation\":\"0\"},{\"ref\":\"U2\",\"at\":[\"13.5\",\"16.8\"],\"rotation\":\"0\"},{\"ref\":\"Y1\",\"at\":[\"29\",\"10.6\"],\"rotation\":\"0\"},{\"ref\":\"J1\",\"at\":[\"33.5\",\"4.5\"],\"rotation\":\"90\"},{\"ref\":\"SW1\",\"at\":[\"35\",\"13.4\"],\"rotation\":\"90\"},{\"ref\":\"SW2\",\"at\":[\"40.6\",\"13.4\"],\"rotation\":\"90\"},{\"ref\":\"J5\",\"at\":[\"44.5\",\"17.4\"],\"rotation\":\"90\"},{\"ref\":\"D2\",\"at\":[\"44.6\",\"12.5\"],\"rotation\":\"90\"},{\"ref\":\"D3\",\"at\":[\"46.2\",\"12.5\"],\"rotation\":\"90\"}]",
+            "--allow-errors",
         ],
         &[
             "board", "place", "pico", "C5", "--near", "U3/1", "--within", "1.5mm", "--side",
@@ -92,70 +105,185 @@ pub fn script() -> Vec<Vec<String>> {
             "board", "place", "pico", "C9", "--near", "U3/42", "--within", "1.5mm", "--side",
             "bottom",
         ],
+        // 16.B: a designator sits on a pad until the moves at the end (silk_over_pad)
         &[
-            "board", "place", "pico", "C10", "--near", "U3/44", "--within", "1.5mm", "--side",
+            "board",
+            "place",
+            "pico",
+            "C10",
+            "--near",
+            "U3/44",
+            "--within",
+            "1.5mm",
+            "--side",
             "bottom",
+            "--allow-errors",
         ],
+        // 16.B: a designator sits on a pad until the moves at the end (silk_over_pad)
         &[
-            "board", "place", "pico", "C11", "--near", "U3/48", "--within", "1.5mm", "--side",
+            "board",
+            "place",
+            "pico",
+            "C11",
+            "--near",
+            "U3/48",
+            "--within",
+            "1.5mm",
+            "--side",
             "bottom",
+            "--allow-errors",
         ],
+        // 16.B: a designator sits on a pad until the moves at the end (silk_over_pad)
         &[
-            "board", "place", "pico", "C12", "--near", "U3/49", "--within", "1.5mm", "--side",
+            "board",
+            "place",
+            "pico",
+            "C12",
+            "--near",
+            "U3/49",
+            "--within",
+            "1.5mm",
+            "--side",
             "bottom",
+            "--allow-errors",
         ],
+        // 16.B: a designator sits on a pad until the moves at the end (silk_over_pad)
         &[
-            "board", "place", "pico", "C2", "--near", "U3/23", "--within", "1.5mm", "--side",
+            "board",
+            "place",
+            "pico",
+            "C2",
+            "--near",
+            "U3/23",
+            "--within",
+            "1.5mm",
+            "--side",
             "bottom",
+            "--allow-errors",
         ],
+        // 16.B: a designator sits on a pad until the moves at the end (silk_over_pad)
         &[
-            "board", "place", "pico", "C3", "--near", "U3/45", "--within", "1.5mm", "--side",
+            "board",
+            "place",
+            "pico",
+            "C3",
+            "--near",
+            "U3/45",
+            "--within",
+            "1.5mm",
+            "--side",
             "bottom",
+            "--allow-errors",
         ],
+        // 16.B: a designator sits on a pad until the moves at the end (silk_over_pad)
         &[
-            "board", "place", "pico", "C4", "--near", "U3/50", "--within", "1.5mm", "--side",
+            "board",
+            "place",
+            "pico",
+            "C4",
+            "--near",
+            "U3/50",
+            "--within",
+            "1.5mm",
+            "--side",
             "bottom",
+            "--allow-errors",
         ],
         &[
             "board", "place", "pico", "C1", "--near", "U1/8", "--within", "1.5mm", "--side",
             "bottom",
         ],
+        // 15.A: C16 and U2's courtyards touch until a later step moves them (drc_courtyard_overlap)
         &[
             "board",
             "place",
             "pico",
             "--ops",
             "[{\"ref\":\"C13\",\"at\":[\"9.7\",\"15.5\"],\"rotation\":\"0\",\"constraints\":[{\"near\":\"U2/1\",\"within\":\"4mm\"}]},{\"ref\":\"C16\",\"at\":[\"16.4\",\"15.6\"],\"rotation\":\"0\",\"constraints\":[{\"near\":\"U2/4\",\"within\":\"2.5mm\"}]},{\"ref\":\"C15\",\"at\":[\"17.1\",\"18.0\"],\"rotation\":\"0\",\"constraints\":[{\"near\":\"U2/5\",\"within\":\"3mm\"}]},{\"ref\":\"R10\",\"at\":[\"28.2\",\"13.4\"],\"rotation\":\"0\"},{\"ref\":\"C18\",\"at\":[\"31.4\",\"13.4\"],\"rotation\":\"90\",\"constraints\":[{\"near\":\"Y1/3\",\"within\":\"2.5mm\"}]},{\"ref\":\"C17\",\"at\":[\"28.2\",\"7.8\"],\"rotation\":\"0\",\"constraints\":[{\"near\":\"Y1/1\",\"within\":\"2.5mm\"}]},{\"ref\":\"R7\",\"at\":[\"44.6\",\"9.4\"],\"rotation\":\"90\"},{\"ref\":\"R8\",\"at\":[\"46.2\",\"9.4\"],\"rotation\":\"90\"}]",
+            "--allow-errors",
         ],
         &["board", "place", "pico", "C16", "--at", "16.7,15.6"],
+        // 16.B: a designator sits on a pad until the moves at the end (silk_over_pad)
         &[
-            "board", "place", "pico", "C14", "--near", "U2/5", "--within", "3mm", "--side",
+            "board",
+            "place",
+            "pico",
+            "C14",
+            "--near",
+            "U2/5",
+            "--within",
+            "3mm",
+            "--side",
             "bottom",
+            "--allow-errors",
         ],
+        // 16.B: a designator sits on a pad until the moves at the end (silk_over_pad)
         &[
-            "board", "place", "pico", "C19", "--near", "U3/26", "--within", "3mm", "--side",
+            "board",
+            "place",
+            "pico",
+            "C19",
+            "--near",
+            "U3/26",
+            "--within",
+            "3mm",
+            "--side",
             "bottom",
+            "--allow-errors",
         ],
+        // 16.B: a designator sits on a pad until the moves at the end (silk_over_pad)
         &[
-            "board", "place", "pico", "R9", "--near", "U3/26", "--within", "3mm", "--side",
+            "board",
+            "place",
+            "pico",
+            "R9",
+            "--near",
+            "U3/26",
+            "--within",
+            "3mm",
+            "--side",
             "bottom",
+            "--allow-errors",
         ],
         &[
             "board", "place", "pico", "R1", "--near", "U1/1", "--within", "3mm", "--side", "bottom",
         ],
+        // 16.B: a designator sits on a pad until the moves at the end (silk_over_pad)
         &[
-            "board", "place", "pico", "R2", "--near", "U1/1", "--within", "3mm", "--side", "bottom",
-        ],
-        &[
-            "board", "place", "pico", "R11", "--near", "U3/4", "--within", "3mm", "--side",
+            "board",
+            "place",
+            "pico",
+            "R2",
+            "--near",
+            "U1/1",
+            "--within",
+            "3mm",
+            "--side",
             "bottom",
+            "--allow-errors",
         ],
+        // 16.B: a designator sits on a pad until the moves at the end (silk_over_pad)
+        &[
+            "board",
+            "place",
+            "pico",
+            "R11",
+            "--near",
+            "U3/4",
+            "--within",
+            "3mm",
+            "--side",
+            "bottom",
+            "--allow-errors",
+        ],
+        // 16.B: a designator sits on a pad until the moves at the end (silk_over_pad)
         &[
             "board",
             "place",
             "pico",
             "--ops",
             "[{\"ref\":\"JP6\",\"at\":[\"14.0\",\"4.0\"],\"side\":\"bottom\"},{\"ref\":\"JP4\",\"at\":[\"6.0\",\"18.0\"],\"side\":\"bottom\"},{\"ref\":\"JP1\",\"at\":[\"11.0\",\"18.2\"],\"side\":\"bottom\"},{\"ref\":\"JP5\",\"at\":[\"44.5\",\"6.0\"],\"side\":\"bottom\"},{\"ref\":\"J7\",\"at\":[\"3.5\",\"18.0\"],\"side\":\"bottom\"},{\"ref\":\"J8\",\"at\":[\"28\",\"17.5\"],\"side\":\"bottom\"},{\"ref\":\"J9\",\"at\":[\"30\",\"17.5\"],\"side\":\"bottom\"},{\"ref\":\"J10\",\"at\":[\"40\",\"17.6\"],\"side\":\"bottom\"}]",
+            "--allow-errors",
         ],
         &[
             "board", "pour", "add", "pico", "--net", "rail:gnd", "--layer", "in1", "--whole",
@@ -182,19 +310,23 @@ pub fn script() -> Vec<Vec<String>> {
             "board", "route", "pico", "--net", "usb_dm", "--from", "J2/B7", "--to", "R6/1",
             "--layer", "top", "--width", "0.3mm", "--id", "dmb",
         ],
+        // 16.B: a designator sits on a pad until the moves at the end (silk_over_pad)
         &[
             "board",
             "place",
             "pico",
             "--ops",
             "[{\"ref\":\"J9\",\"at\":[\"3.2\",\"12.0\"],\"side\":\"bottom\"},{\"ref\":\"J8\",\"at\":[\"3.2\",\"10.0\"],\"side\":\"bottom\"},{\"ref\":\"D2\",\"at\":[\"45.0\",\"5.6\"],\"rotation\":\"0\"},{\"ref\":\"R7\",\"at\":[\"45.0\",\"3.9\"],\"rotation\":\"0\"},{\"ref\":\"D3\",\"at\":[\"48.8\",\"5.6\"],\"rotation\":\"0\"},{\"ref\":\"R8\",\"at\":[\"48.8\",\"3.9\"],\"rotation\":\"0\"},{\"ref\":\"JP5\",\"at\":[\"44.5\",\"9.0\"],\"side\":\"bottom\"}]",
+            "--allow-errors",
         ],
+        // 16.B: a designator sits on a pad until the moves at the end (silk_over_pad)
         &[
             "board",
             "place",
             "pico",
             "--ops",
             "[{\"ref\":\"R7\",\"at\":[\"45.0\",\"3.9\"],\"rotation\":\"180\"},{\"ref\":\"R8\",\"at\":[\"48.8\",\"3.9\"],\"rotation\":\"180\"}]",
+            "--allow-errors",
         ],
         &[
             "board",
@@ -219,19 +351,23 @@ pub fn script() -> Vec<Vec<String>> {
             "board", "track", "delete", "pico", "r3-0", "r3-1", "dpb-0", "dmb-0",
         ],
         &["board", "via", "delete", "pico", "r3-v0"],
+        // 16.B: a designator sits on a pad until the moves at the end (silk_over_pad)
         &[
             "board",
             "place",
             "pico",
             "--ops",
             "[{\"ref\":\"J8\",\"at\":[\"3.0\",\"4.5\"],\"side\":\"top\"},{\"ref\":\"J9\",\"at\":[\"6.0\",\"4.2\"],\"side\":\"top\"},{\"ref\":\"R4\",\"at\":[\"3.5\",\"9.25\"],\"side\":\"bottom\",\"rotation\":\"0\"},{\"ref\":\"R5\",\"at\":[\"9.6\",\"11.1\"],\"rotation\":\"0\"},{\"ref\":\"R6\",\"at\":[\"9.6\",\"12.3\"],\"rotation\":\"0\"},{\"ref\":\"D2\",\"at\":[\"44.2\",\"14.5\"],\"rotation\":\"90\"},{\"ref\":\"D3\",\"at\":[\"45.9\",\"14.5\"],\"rotation\":\"90\"},{\"ref\":\"R7\",\"at\":[\"44.2\",\"12.2\"],\"side\":\"bottom\",\"rotation\":\"90\"},{\"ref\":\"R8\",\"at\":[\"45.9\",\"12.2\"],\"side\":\"bottom\",\"rotation\":\"90\"}]",
+            "--allow-errors",
         ],
+        // 16.B: a designator sits on a pad until the moves at the end (silk_over_pad)
         &[
             "board",
             "place",
             "pico",
             "--ops",
             "[{\"ref\":\"R7\",\"rotation\":\"270\"},{\"ref\":\"R8\",\"rotation\":\"270\"}]",
+            "--allow-errors",
         ],
         &[
             "board",
@@ -422,12 +558,14 @@ pub fn script() -> Vec<Vec<String>> {
             "usb2",
         ],
         &["board", "track", "delete", "pico", "dmback-0", "dma7-0"],
+        // 16.B: a designator sits on a pad until the moves at the end (silk_over_pad)
         &[
             "board",
             "place",
             "pico",
             "--ops",
             "[{\"ref\":\"J9\",\"at\":[\"5.6\",\"5.05\"]},{\"ref\":\"J8\",\"at\":[\"5.6\",\"3.5\"]}]",
+            "--allow-errors",
         ],
         &[
             "board",
@@ -520,20 +658,24 @@ pub fn script() -> Vec<Vec<String>> {
             "--id",
             "usb3",
         ],
+        // 15.A: R10/1 and U3/27 too near until R10 is moved (drc_clearance)
         &[
             "board",
             "place",
             "pico",
             "--ops",
             "[{\"ref\":\"U3\",\"at\":[\"23.5\",\"11\"],\"rotation\":\"90\"},{\"ref\":\"U1\",\"at\":[\"13.3\",\"7.3\"],\"rotation\":\"0\"}]",
+            "--allow-errors",
         ],
         &["board", "track", "delete", "pico", "usb2-p0", "usb2-n0"],
+        // 16.B: a designator sits on a pad until the moves at the end (silk_over_pad)
         &[
             "board",
             "place",
             "pico",
             "--ops",
             "[{\"ref\":\"Y1\",\"at\":[\"30.0\",\"10.6\"]},{\"ref\":\"C17\",\"at\":[\"29.0\",\"7.8\"]},{\"ref\":\"R10\",\"at\":[\"29.6\",\"13.4\"]},{\"ref\":\"C18\",\"at\":[\"31.6\",\"13.6\"],\"rotation\":\"90\"}]",
+            "--allow-errors",
         ],
         &[
             "board",
@@ -798,12 +940,14 @@ pub fn script() -> Vec<Vec<String>> {
             "--id",
             "tv23",
         ],
+        // 16.B: a designator sits on a pad until the moves at the end (silk_over_pad)
         &[
             "board",
             "place",
             "pico",
             "--ops",
             "[{\"ref\":\"C10\",\"at\":[\"20.3\",\"13.6\"],\"rotation\":\"90\",\"side\":\"bottom\",\"constraints\":[{\"near\":\"U3/44\",\"within\":\"2.5mm\"}]},{\"ref\":\"C11\",\"at\":[\"20.3\",\"11.55\"],\"rotation\":\"90\",\"side\":\"bottom\",\"constraints\":[{\"near\":\"U3/48\",\"within\":\"2.5mm\"}]},{\"ref\":\"C4\",\"at\":[\"20.3\",\"9.5\"],\"rotation\":\"90\",\"side\":\"bottom\",\"constraints\":[{\"near\":\"U3/50\",\"within\":\"2.5mm\"}]},{\"ref\":\"C3\",\"at\":[\"21.95\",\"12.3\"],\"rotation\":\"90\",\"side\":\"bottom\",\"constraints\":[{\"near\":\"U3/45\",\"within\":\"2.5mm\"}]},{\"ref\":\"C12\",\"at\":[\"21.95\",\"10.0\"],\"rotation\":\"90\",\"side\":\"bottom\",\"constraints\":[{\"near\":\"U3/49\",\"within\":\"2.5mm\"}]},{\"ref\":\"C9\",\"at\":[\"21.6\",\"15.4\"],\"rotation\":\"0\",\"side\":\"bottom\",\"constraints\":[{\"near\":\"U3/42\",\"within\":\"2.5mm\"}]},{\"ref\":\"C8\",\"at\":[\"24.5\",\"14.3\"],\"rotation\":\"0\",\"side\":\"bottom\",\"constraints\":[{\"near\":\"U3/33\",\"within\":\"2.5mm\"}]},{\"ref\":\"C7\",\"at\":[\"26.7\",\"11.2\"],\"rotation\":\"90\",\"side\":\"bottom\",\"constraints\":[{\"near\":\"U3/22\",\"within\":\"2.5mm\"}]},{\"ref\":\"C2\",\"at\":[\"26.7\",\"13.25\"],\"rotation\":\"90\",\"side\":\"bottom\",\"constraints\":[{\"near\":\"U3/23\",\"within\":\"2.5mm\"}]},{\"ref\":\"C5\",\"at\":[\"21.3\",\"7.7\"],\"rotation\":\"0\",\"side\":\"bottom\",\"constraints\":[{\"near\":\"U3/1\",\"within\":\"2.5mm\"}]},{\"ref\":\"C6\",\"at\":[\"24.5\",\"7.7\"],\"rotation\":\"0\",\"side\":\"bottom\",\"constraints\":[{\"near\":\"U3/10\",\"within\":\"2.5mm\"}]},{\"ref\":\"C19\",\"at\":[\"28.6\",\"12.4\"],\"rotation\":\"90\",\"side\":\"bottom\",\"constraints\":[{\"near\":\"U3/26\",\"within\":\"3mm\"}]},{\"ref\":\"R9\",\"at\":[\"28.6\",\"14.6\"],\"rotation\":\"90\",\"side\":\"bottom\",\"constraints\":[{\"near\":\"U3/26\",\"within\":\"3mm\"}]},{\"ref\":\"R11\",\"at\":[\"20.6\",\"6.4\"],\"rotation\":\"0\",\"side\":\"bottom\",\"constraints\":[{\"near\":\"U3/4\",\"within\":\"3mm\"}]},{\"ref\":\"C1\",\"constraints\":[{\"near\":\"U1/8\",\"within\":\"2mm\"}]}]",
+            "--allow-errors",
         ],
         &[
             "board",
@@ -845,12 +989,14 @@ pub fn script() -> Vec<Vec<String>> {
             // A write that adds a DRC error a later one settles, or a via in a pad (#1565).
             "--allow-errors",
         ],
+        // 16.B: a designator sits on a pad until the moves at the end (silk_over_pad)
         &[
             "board",
             "place",
             "pico",
             "--ops",
             "[{\"ref\":\"C12\",\"at\":[\"20.3\",\"9.5\"],\"rotation\":\"270\",\"side\":\"bottom\"},{\"ref\":\"C4\",\"at\":[\"21.95\",\"10.0\"],\"rotation\":\"90\",\"side\":\"bottom\"},{\"ref\":\"C11\",\"at\":[\"20.3\",\"11.55\"],\"rotation\":\"270\",\"side\":\"bottom\"},{\"ref\":\"C9\",\"at\":[\"21.9\",\"14.55\"],\"rotation\":\"180\",\"side\":\"bottom\"},{\"ref\":\"C2\",\"at\":[\"26.7\",\"13.25\"],\"rotation\":\"270\",\"side\":\"bottom\"},{\"ref\":\"C5\",\"at\":[\"21.3\",\"7.7\"],\"rotation\":\"180\",\"side\":\"bottom\"}]",
+            "--allow-errors",
         ],
         &[
             "board",
@@ -1086,19 +1232,23 @@ pub fn script() -> Vec<Vec<String>> {
             "board", "route", "pico", "--net", "rail:gnd", "--from", "U3/19", "--to", "via/gd",
             "--layer", "top", "--id", "r47",
         ],
+        // 15.A: JP6 and R1's courtyards touch until a later step moves them (drc_courtyard_overlap)
         &[
             "board",
             "place",
             "pico",
             "--ops",
             "[{\"ref\":\"C1\",\"at\":[\"16.6\",\"10.4\"],\"rotation\":\"180\",\"side\":\"top\",\"constraints\":[{\"near\":\"U1/8\",\"within\":\"2mm\"}]},{\"ref\":\"R2\",\"at\":[\"20.0\",\"5.6\"],\"rotation\":\"90\",\"side\":\"top\"},{\"ref\":\"R1\",\"at\":[\"19.4\",\"5.4\"],\"rotation\":\"90\",\"side\":\"bottom\"},{\"ref\":\"JP6\",\"at\":[\"18.0\",\"3.4\"],\"side\":\"bottom\"}]",
+            "--allow-errors",
         ],
+        // 16.B: a designator sits on a pad until the moves at the end (silk_over_pad)
         &[
             "board",
             "place",
             "pico",
             "--ops",
             "[{\"ref\":\"JP6\",\"at\":[\"16.0\",\"3.3\"],\"side\":\"bottom\"},{\"ref\":\"R1\",\"at\":[\"18.9\",\"4.9\"],\"rotation\":\"90\",\"side\":\"bottom\",\"constraints\":[{\"near\":\"U3/56\",\"within\":\"4mm\"}]},{\"ref\":\"R2\",\"constraints\":[{\"near\":\"U3/56\",\"within\":\"3.5mm\"}]}]",
+            "--allow-errors",
         ],
         &[
             "board",
@@ -1287,12 +1437,14 @@ pub fn script() -> Vec<Vec<String>> {
             "--id",
             "qsd2",
         ],
+        // 16.B: a designator sits on a pad until the moves at the end (silk_over_pad)
         &[
             "board",
             "place",
             "pico",
             "--ops",
             "[{\"ref\":\"R11\",\"at\":[\"12.6\",\"3.3\"],\"rotation\":\"0\",\"side\":\"bottom\",\"constraints\":[{\"near\":\"JP6/3\",\"within\":\"3mm\"}]}]",
+            "--allow-errors",
         ],
         &[
             "board",
@@ -1697,12 +1849,14 @@ pub fn script() -> Vec<Vec<String>> {
             "--amplitude",
             "0.3mm",
         ],
+        // 15.A: D2 and R7's courtyards touch until a later step moves them (drc_courtyard_overlap)
         &[
             "board",
             "place",
             "pico",
             "--ops",
             "[{\"ref\":\"D3\",\"at\":[\"46.0\",\"14.5\"],\"rotation\":\"90\"},{\"ref\":\"D2\",\"at\":[\"44.3\",\"14.5\"],\"rotation\":\"90\"},{\"ref\":\"SW2\",\"at\":[\"40.9\",\"13.4\"],\"rotation\":\"90\"},{\"ref\":\"SW1\",\"at\":[\"35.3\",\"13.4\"],\"rotation\":\"90\"},{\"ref\":\"Y1\",\"at\":[\"30.55\",\"10.6\"]},{\"ref\":\"C17\",\"at\":[\"29.6\",\"8.2\"],\"side\":\"bottom\",\"rotation\":\"0\",\"constraints\":[{\"near\":\"Y1/1\",\"within\":\"2.5mm\"}]},{\"ref\":\"R10\",\"at\":[\"30.4\",\"12.6\"],\"side\":\"bottom\",\"rotation\":\"180\"},{\"ref\":\"C18\",\"at\":[\"32.0\",\"12.4\"],\"side\":\"bottom\",\"rotation\":\"90\",\"constraints\":[{\"near\":\"Y1/3\",\"within\":\"2.5mm\"}]},{\"ref\":\"R7\",\"at\":[\"44.3\",\"12.2\"]},{\"ref\":\"R8\",\"at\":[\"46.0\",\"12.2\"]}]",
+            "--allow-errors",
         ],
         &[
             "board",
@@ -1715,6 +1869,7 @@ pub fn script() -> Vec<Vec<String>> {
             "board", "route", "pico", "--net", "xin", "--from", "U3/20", "--to", "Y1/1", "--layer",
             "top", "--id", "r71",
         ],
+        // 16.B: a designator sits on a pad until the moves at the end (silk_over_pad)
         &[
             "board",
             "place",
@@ -1726,6 +1881,7 @@ pub fn script() -> Vec<Vec<String>> {
             "0",
             "--side",
             "bottom",
+            "--allow-errors",
         ],
         &[
             "board",
@@ -2098,12 +2254,14 @@ pub fn script() -> Vec<Vec<String>> {
         ],
         &["board", "track", "delete", "pico", "r85-0", "r87-0"],
         &["board", "via", "delete", "pico", "gr3", "gc13"],
+        // 15.A: JP1/2 and track r89-0 too near until it is rerouted (drc_clearance)
         &[
             "board",
             "place",
             "pico",
             "--ops",
             "[{\"ref\":\"D1\",\"at\":[\"4.0\",\"17.0\"],\"rotation\":\"180\",\"side\":\"top\"},{\"ref\":\"C13\",\"at\":[\"8.3\",\"16.9\"],\"rotation\":\"270\",\"side\":\"top\",\"constraints\":[{\"near\":\"U2/1\",\"within\":\"5mm\"}]},{\"ref\":\"JP4\",\"at\":[\"9.6\",\"18.6\"],\"rotation\":\"180\",\"side\":\"bottom\"},{\"ref\":\"JP1\",\"at\":[\"14.0\",\"18.6\"],\"rotation\":\"0\",\"side\":\"bottom\"},{\"ref\":\"C14\",\"at\":[\"16.0\",\"13.6\"],\"rotation\":\"0\",\"side\":\"bottom\",\"constraints\":[{\"near\":\"U2/5\",\"within\":\"5mm\"}]},{\"ref\":\"R3\",\"at\":[\"8.2\",\"13.8\"],\"rotation\":\"90\",\"side\":\"bottom\"},{\"ref\":\"J7\",\"at\":[\"2.6\",\"18.6\"],\"side\":\"bottom\"}]",
+            "--allow-errors",
         ],
         &["board", "track", "delete", "pico", "r89-0"],
         &[
@@ -2929,12 +3087,14 @@ pub fn script() -> Vec<Vec<String>> {
             "--id",
             "r152",
         ],
+        // 16.B: a designator sits on a pad until the moves at the end (silk_over_pad)
         &[
             "board",
             "place",
             "pico",
             "--ops",
             "[{\"ref\":\"D2\",\"at\":[\"44.3\",\"14.6\"],\"rotation\":\"90\"},{\"ref\":\"D3\",\"at\":[\"46.0\",\"14.6\"],\"rotation\":\"90\"},{\"ref\":\"R7\",\"at\":[\"44.3\",\"12.0\"],\"rotation\":\"90\",\"side\":\"top\"},{\"ref\":\"R8\",\"at\":[\"46.0\",\"12.0\"],\"rotation\":\"90\",\"side\":\"top\"},{\"ref\":\"JP5\",\"at\":[\"40.9\",\"15.6\"],\"rotation\":\"0\",\"side\":\"bottom\"}]",
+            "--allow-errors",
         ],
         &["board", "track", "delete", "pico", "r95-0", "r95-1"],
         &["board", "via", "delete", "pico", "r95-v0"],
@@ -2942,12 +3102,14 @@ pub fn script() -> Vec<Vec<String>> {
             "board", "track", "delete", "pico", "r56-0", "r54-0", "r57-0", "r59-0", "r58-0",
         ],
         &["board", "via", "delete", "pico", "vboot", "vss"],
+        // 15.A: C14 and R11's courtyards touch until a later step moves them (drc_courtyard_overlap)
         &[
             "board",
             "place",
             "pico",
             "--ops",
             "[{\"ref\":\"R1\",\"at\":[\"18.6\",\"6.1\"],\"rotation\":\"270\",\"side\":\"bottom\",\"constraints\":[{\"near\":\"U3/56\",\"within\":\"4mm\"}]},{\"ref\":\"JP6\",\"at\":[\"17.2\",\"11.0\"],\"rotation\":\"0\",\"side\":\"bottom\"},{\"ref\":\"R11\",\"at\":[\"17.2\",\"12.9\"],\"rotation\":\"0\",\"side\":\"bottom\",\"constraints\":[{\"near\":\"JP6/3\",\"within\":\"3mm\"}]}]",
+            "--allow-errors",
         ],
         &[
             "board",
@@ -2968,35 +3130,56 @@ pub fn script() -> Vec<Vec<String>> {
             "--side",
             "bottom",
         ],
+        // 15.A: via gy1 near Y1/2's mask opening once these tracks go, until it moves (drc_mask_clearance)
         &[
-            "board", "track", "delete", "pico", "r79-0", "r77-0", "r76-0", "r73-0", "r78-0",
-            "r80-0", "r71-0", "r74-0", "r72-0", "r75-0", "r92-0",
+            "board",
+            "track",
+            "delete",
+            "pico",
+            "r79-0",
+            "r77-0",
+            "r76-0",
+            "r73-0",
+            "r78-0",
+            "r80-0",
+            "r71-0",
+            "r74-0",
+            "r72-0",
+            "r75-0",
+            "r92-0",
+            "--allow-errors",
         ],
         &[
             "board", "via", "delete", "pico", "gc17", "gy1", "vc18", "vxin", "vxout",
         ],
+        // 15.A: C19 and R10's courtyards touch until a later step moves them (drc_courtyard_overlap)
         &[
             "board",
             "place",
             "pico",
             "--ops",
             "[{\"ref\":\"Y1\",\"at\":[\"30.8\",\"10.6\"],\"rotation\":\"0\",\"side\":\"bottom\"},{\"ref\":\"C17\",\"at\":[\"30.8\",\"8.0\"],\"rotation\":\"0\",\"side\":\"bottom\",\"constraints\":[{\"near\":\"Y1/1\",\"within\":\"3mm\"}]},{\"ref\":\"C18\",\"at\":[\"30.8\",\"13.2\"],\"rotation\":\"0\",\"side\":\"bottom\",\"constraints\":[{\"near\":\"Y1/3\",\"within\":\"3mm\"}]},{\"ref\":\"R10\",\"at\":[\"28.4\",\"12.2\"],\"rotation\":\"90\",\"side\":\"bottom\"}]",
+            "--allow-errors",
         ],
         &["board", "track", "delete", "pico", "r152-0", "r147-0"],
         &["board", "via", "delete", "pico", "vg16"],
+        // 16.B: a designator sits on a pad until the moves at the end (silk_over_pad)
         &[
             "board",
             "place",
             "pico",
             "--ops",
             "[{\"ref\":\"Y1\",\"at\":[\"31.6\",\"10.6\"],\"rotation\":\"0\",\"side\":\"bottom\"},{\"ref\":\"C17\",\"at\":[\"31.6\",\"8.0\"],\"rotation\":\"0\",\"side\":\"bottom\",\"constraints\":[{\"near\":\"Y1/1\",\"within\":\"3mm\"}]},{\"ref\":\"C18\",\"at\":[\"31.0\",\"13.2\"],\"rotation\":\"0\",\"side\":\"bottom\",\"constraints\":[{\"near\":\"Y1/3\",\"within\":\"3mm\"}]},{\"ref\":\"R10\",\"at\":[\"28.5\",\"11.3\"],\"rotation\":\"180\",\"side\":\"bottom\"},{\"ref\":\"C19\",\"at\":[\"28.8\",\"13.6\"],\"rotation\":\"0\",\"side\":\"bottom\",\"constraints\":[{\"near\":\"U3/26\",\"within\":\"3mm\"}]},{\"ref\":\"R9\",\"at\":[\"28.8\",\"14.8\"],\"rotation\":\"0\",\"side\":\"bottom\",\"constraints\":[{\"near\":\"U3/26\",\"within\":\"3.5mm\"}]}]",
+            "--allow-errors",
         ],
+        // 16.B: a designator sits on a pad until the moves at the end (silk_over_pad)
         &[
             "board",
             "place",
             "pico",
             "--ops",
             "[{\"ref\":\"C18\",\"at\":[\"31.0\",\"13.2\"],\"rotation\":\"180\",\"side\":\"bottom\"}]",
+            "--allow-errors",
         ],
         &[
             "board",
@@ -4174,6 +4357,9 @@ pub fn script() -> Vec<Vec<String>> {
             "--mode",
             "strict",
         ],
+        // By hand for ryueda 16.A: the round put gy1 at 33.75,11.75, 0.05 mm
+        // from Y1/4's copper, under the 0.10 mm smd_pad/via same-net spacing
+        // (drc_same_net_spacing), so it goes 0.1 mm further from the pad.
         &[
             "board",
             "via",
@@ -4181,7 +4367,7 @@ pub fn script() -> Vec<Vec<String>> {
             "pico",
             "gy1",
             "--to",
-            "33.75,11.75",
+            "33.85,11.75",
             "--mode",
             "strict",
         ],
@@ -4251,6 +4437,7 @@ pub fn script() -> Vec<Vec<String>> {
             "board", "route", "pico", "--net", "n_d3_1", "--from", "D3/1", "--to", "R8/2",
             "--layer", "top", "--id", "r209",
         ],
+        // 16.B: a designator sits on a pad until the moves at the end (silk_over_pad)
         &[
             "board",
             "place",
@@ -4262,6 +4449,7 @@ pub fn script() -> Vec<Vec<String>> {
             "270",
             "--side",
             "bottom",
+            "--allow-errors",
         ],
         &["board", "via", "move", "pico", "gsw1b", "--to", "36.2,15.6"],
         &[
@@ -4424,6 +4612,7 @@ pub fn script() -> Vec<Vec<String>> {
             "r222",
         ],
         &["board", "track", "delete", "pico", "r214-0"],
+        // 15.A: J10/1 near track r205-0 until the next steps reroute it (drc_clearance)
         &[
             "board",
             "place",
@@ -4433,6 +4622,7 @@ pub fn script() -> Vec<Vec<String>> {
             "38.6,15.25",
             "--side",
             "bottom",
+            "--allow-errors",
         ],
         &[
             "board",
@@ -4771,19 +4961,23 @@ pub fn script() -> Vec<Vec<String>> {
         &["board", "place", "pico", "C11", "--ref-hide"],
         &["board", "track", "delete", "pico", "r55-0", "r236-0"],
         &["board", "via", "delete", "pico", "v3r11"],
+        // 15.A: R2 and R5's courtyards touch until a later step moves them (drc_courtyard_overlap)
         &[
             "board",
             "place",
             "pico",
             "--ops",
             "[{\"ref\":\"JP6\",\"at\":[\"12.6\",\"11.0\"],\"rotation\":\"0\",\"side\":\"bottom\"},{\"ref\":\"R11\",\"at\":[\"9.95\",\"12.4\"],\"rotation\":\"90\",\"side\":\"bottom\",\"constraints\":[{\"near\":\"JP6/3\",\"within\":\"3mm\"}]},{\"ref\":\"R2\",\"at\":[\"11.5\",\"10.4\"],\"rotation\":\"0\",\"side\":\"top\",\"constraints\":[{\"near\":\"U1/1\",\"within\":\"3mm\"}]}]",
+            "--allow-errors",
         ],
+        // 16.B: a designator sits on a pad until the moves at the end (silk_over_pad)
         &[
             "board",
             "place",
             "pico",
             "--ops",
             "[{\"ref\":\"R11\",\"at\":[\"9.95\",\"12.4\"],\"rotation\":\"270\",\"side\":\"bottom\"},{\"ref\":\"R2\",\"at\":[\"11.75\",\"10.4\"],\"rotation\":\"0\",\"side\":\"top\"}]",
+            "--allow-errors",
         ],
         &[
             "board",
@@ -5169,14 +5363,53 @@ pub fn script() -> Vec<Vec<String>> {
         &["board", "place", "pico", "R11", "--ref-hide"],
         &["board", "place", "pico", "R2", "--ref-hide"],
         // After the round (see above): designators off the edges.
-        &["board", "place", "pico", "J3", "--ref-at", "1.8,0"],
-        &["board", "place", "pico", "J4", "--ref-at", "-1.8,0"],
-        &["board", "place", "pico", "J5", "--ref-at", "1.7,-1.3"],
-        // #1475: the via off C13/1 and JP4/1, its pads' own net (drc_via_in_pad).
+        // 16.B: a designator sits on a pad until the moves at the end (silk_over_pad)
         &[
-            "board", "via", "move", "pico", "vsys1", "--to", "9.1,17.5", "--mode", "strict",
+            "board",
+            "place",
+            "pico",
+            "J3",
+            "--ref-at",
+            "1.8,0",
+            "--allow-errors",
         ],
-        // #1475: the via off D2/2, its pads' own net (drc_via_in_pad).
+        // 16.B: a designator sits on a pad until the moves at the end (silk_over_pad)
+        &[
+            "board",
+            "place",
+            "pico",
+            "J4",
+            "--ref-at",
+            "-1.8,0",
+            "--allow-errors",
+        ],
+        // 16.B: a designator sits on a pad until the moves at the end (silk_over_pad)
+        &[
+            "board",
+            "place",
+            "pico",
+            "J5",
+            "--ref-at",
+            "1.7,-1.3",
+            "--allow-errors",
+        ],
+        // #1475: the via off C13/1 and JP4/1, its pads' own net (drc_via_in_pad);
+        // ryueda 16.A: from 9.1,17.5 (0.025 mm from C13/1, under the 0.10 mm
+        // smd_pad/via same-net spacing) to `board find-site`'s nearest site.
+        &[
+            "board",
+            "via",
+            "move",
+            "pico",
+            "vsys1",
+            "--to",
+            "9.55,17.3",
+            "--mode",
+            "strict",
+        ],
+        // #1475: the via off D2/2, its pads' own net (drc_via_in_pad); ryueda
+        // 16.A: from 43.5,15.35 (0.025 mm from D2/2, under the same-net
+        // spacing) to `board find-site`'s nearest site.
         &[
             "board",
             "via",
@@ -5184,11 +5417,13 @@ pub fn script() -> Vec<Vec<String>> {
             "pico",
             "vd22",
             "--to",
-            "43.5,15.35",
+            "43.0,15.15",
             "--mode",
             "strict",
         ],
-        // #1475: the via off R10/1, its pads' own net (drc_via_in_pad).
+        // #1475: the via off R10/1, its pads' own net (drc_via_in_pad); ryueda
+        // 16.A: from 28.2,10.75 (0.013 mm from R10/1 on the bottom, under the
+        // same-net spacing) to the nearest point clear of R10/1 by it.
         &[
             "board",
             "via",
@@ -5196,90 +5431,409 @@ pub fn script() -> Vec<Vec<String>> {
             "pico",
             "vxout",
             "--to",
-            "28.2,10.75",
+            "28.275,10.675",
             "--mode",
             "strict",
         ],
-        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
+        // By hand for ryueda 16.A: four vias the round's routes placed by
+        // 3p2.A's 0.09 mm floor lie 0.075 to 0.0995 mm from a pad of their
+        // own net, under the 0.10 mm smd_pad/via same-net spacing; each
+        // moves 0.025 mm off its pad.
         &[
             "board",
-            "waive",
+            "via",
+            "move",
             "pico",
-            "1360ab8bfad8ddf9",
-            "--reason",
-            "thermal vias in EP, intended",
+            "v3c14",
+            "--to",
+            "17.625,13.6",
+            "--mode",
+            "strict",
         ],
-        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
         &[
             "board",
-            "waive",
+            "via",
+            "move",
             "pico",
-            "fe07bcafdb0da666",
-            "--reason",
-            "thermal vias in EP, intended",
+            "gc14",
+            "--to",
+            "14.375,13.6",
+            "--mode",
+            "strict",
         ],
-        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
         &[
             "board",
-            "waive",
+            "via",
+            "move",
             "pico",
-            "43c3942b612ce8cc",
-            "--reason",
-            "thermal vias in EP, intended",
+            "vbus6",
+            "--to",
+            "49.025,9.7",
+            "--mode",
+            "strict",
         ],
-        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
         &[
             "board",
-            "waive",
+            "via",
+            "move",
             "pico",
-            "6680f283d16573da",
-            "--reason",
-            "thermal vias in EP, intended",
+            "ven1",
+            "--to",
+            "11.275,15.9",
+            "--mode",
+            "strict",
         ],
-        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
+        // U3/57's thermal vias lie wholly in the exposed pad, which jlc-4l
+        // fills and caps (ryueda 16.A's `via_in_pad` rule, `filled`): no
+        // finding, nothing to waive; the export's manifest lists them.
+        // 16.B: each designator DRC found on a pad, a via, another's silk,
+        // the outline or under a part, moved by the first of its fixes
+        // (`board drc`'s `details.fixes[0]`), one at a time.
         &[
             "board",
-            "waive",
+            "place",
             "pico",
-            "eb8b28808ce53052",
-            "--reason",
-            "thermal vias in EP, intended",
+            "C1",
+            "--ref-at",
+            "0,-1.235001",
+            "--ref-rotation",
+            "180",
         ],
-        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
         &[
             "board",
-            "waive",
+            "place",
             "pico",
-            "edbbfe12ea456c83",
-            "--reason",
-            "thermal vias in EP, intended",
+            "C16",
+            "--ref-at",
+            "-3.060001,-1.235001",
+            "--ref-rotation",
+            "0",
         ],
-        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
         &[
             "board",
-            "waive",
+            "place",
             "pico",
-            "57515d1ad04dc69f",
-            "--reason",
-            "thermal vias in EP, intended",
+            "C15",
+            "--ref-at",
+            "3.525001,0",
+            "--ref-rotation",
+            "0",
         ],
-        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
         &[
             "board",
-            "waive",
+            "place",
             "pico",
-            "2f3e0169a55a39ac",
-            "--reason",
-            "thermal vias in EP, intended",
+            "C17",
+            "--ref-at",
+            "3.06,0",
+            "--ref-rotation",
+            "0",
         ],
-        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
         &[
             "board",
-            "waive",
+            "place",
             "pico",
-            "f67f9b120388e6a1",
-            "--reason",
-            "thermal vias in EP, intended",
+            "Y1",
+            "--ref-at",
+            "-3.225,3.4375",
+            "--ref-rotation",
+            "90",
+        ],
+        &[
+            "board",
+            "place",
+            "pico",
+            "D1",
+            "--ref-at",
+            "0,-1.150001",
+            "--ref-rotation",
+            "180",
+        ],
+        &[
+            "board",
+            "place",
+            "pico",
+            "D3",
+            "--ref-at",
+            "3.650001,3.5875",
+            "--ref-rotation",
+            "270",
+        ],
+        &[
+            "board",
+            "place",
+            "pico",
+            "R8",
+            "--ref-at",
+            "-3.3925,0",
+            "--ref-rotation",
+            "0",
+        ],
+        &[
+            "board",
+            "place",
+            "pico",
+            "D2",
+            "--ref-at",
+            "-5.0875,0",
+            "--ref-rotation",
+            "0",
+        ],
+        &[
+            "board",
+            "place",
+            "pico",
+            "J9",
+            "--ref-at",
+            "2.112501,-1.425001",
+            "--ref-rotation",
+            "0",
+        ],
+        &[
+            "board",
+            "place",
+            "pico",
+            "U2",
+            "--ref-at",
+            "2.975001,-3.112501",
+            "--ref-rotation",
+            "90",
+        ],
+        &[
+            "board",
+            "place",
+            "pico",
+            "J6",
+            "--ref-at",
+            "-5.025001,-0.0005",
+            "--ref-rotation",
+            "270",
+        ],
+        &[
+            "board",
+            "place",
+            "pico",
+            "J8",
+            "--ref-at",
+            "-2.112501,0",
+            "--ref-rotation",
+            "0",
+        ],
+        &[
+            "board",
+            "place",
+            "pico",
+            "R3",
+            "--ref-at",
+            "-2.3925,0",
+            "--ref-rotation",
+            "0",
+        ],
+        &[
+            "board",
+            "place",
+            "pico",
+            "U1",
+            "--ref-at",
+            "0,-3.155001",
+            "--ref-rotation",
+            "0",
+        ],
+        &[
+            "board",
+            "place",
+            "pico",
+            "R5",
+            "--ref-at",
+            "2.3925,1.245001",
+            "--ref-rotation",
+            "0",
+        ],
+        &[
+            "board",
+            "place",
+            "pico",
+            "R7",
+            "--ref-at",
+            "-5.1425,0",
+            "--ref-rotation",
+            "0",
+        ],
+        &[
+            "board",
+            "place",
+            "pico",
+            "SW2",
+            "--ref-at",
+            "4.925001,4.700001",
+            "--ref-rotation",
+            "270",
+        ],
+        &[
+            "board",
+            "place",
+            "pico",
+            "C13",
+            "--ref-at",
+            "0,1.900001",
+            "--ref-rotation",
+            "180",
+        ],
+        &[
+            "board",
+            "place",
+            "pico",
+            "C5",
+            "--ref-at",
+            "-2.872501,-1.735001",
+            "--ref-rotation",
+            "180",
+        ],
+        &[
+            "board",
+            "place",
+            "pico",
+            "C7",
+            "--ref-at",
+            "4.8725,0",
+            "--ref-rotation",
+            "180",
+        ],
+        &[
+            "board",
+            "place",
+            "pico",
+            "J2",
+            "--ref-at",
+            "5.745001,1.14",
+            "--ref-rotation",
+            "90",
+        ],
+        &[
+            "board",
+            "place",
+            "pico",
+            "JP4",
+            "--ref-at",
+            "-3.45,0",
+            "--ref-rotation",
+            "180",
+        ],
+        &[
+            "board",
+            "place",
+            "pico",
+            "JP5",
+            "--ref-at",
+            "2.075001,0",
+            "--ref-rotation",
+            "90",
+        ],
+        &[
+            "board",
+            "place",
+            "pico",
+            "R4",
+            "--ref-at",
+            "0,1.245",
+            "--ref-rotation",
+            "180",
+        ],
+        &[
+            "board",
+            "place",
+            "pico",
+            "J3",
+            "--ref-at",
+            "1.775001,-24.13",
+            "--ref-rotation",
+            "270",
+        ],
+        &[
+            "board",
+            "place",
+            "pico",
+            "J4",
+            "--ref-at",
+            "-1.775001,-24.13",
+            "--ref-rotation",
+            "270",
+        ],
+        &[
+            "board",
+            "place",
+            "pico",
+            "J7",
+            "--ref-at",
+            "0,-1.425",
+            "--ref-rotation",
+            "0",
+        ],
+        &[
+            "board",
+            "place",
+            "pico",
+            "JP1",
+            "--ref-at",
+            "2.075001,-2.925",
+            "--ref-rotation",
+            "90",
+        ],
+        &[
+            "board",
+            "place",
+            "pico",
+            "C19",
+            "--ref-at",
+            "0,2.610001",
+            "--ref-rotation",
+            "90",
+        ],
+        &[
+            "board",
+            "place",
+            "pico",
+            "C6",
+            "--ref-at",
+            "3.872501,-2.735001",
+            "--ref-rotation",
+            "0",
+        ],
+        &[
+            "board",
+            "place",
+            "pico",
+            "J1",
+            "--ref-at",
+            "-1.775001,-3.81",
+            "--ref-rotation",
+            "270",
+        ],
+        &[
+            "board",
+            "place",
+            "pico",
+            "R9",
+            "--ref-at",
+            "1.705001,0",
+            "--ref-rotation",
+            "270",
+        ],
+        // 16.B: no room within 3 mm for these designators (DRC gave no fix):
+        // hidden, as a crowded board's are.
+        &[
+            "board",
+            "place",
+            "pico",
+            "--ops",
+            "[{\"ref\":\"J5\",\"fields\":{\"reference\":{\"hidden\":true}}}]",
+        ],
+        &[
+            "board",
+            "place",
+            "pico",
+            "--ops",
+            "[{\"ref\":\"R6\",\"fields\":{\"reference\":{\"hidden\":true}}}]",
         ],
     ];
     commands
@@ -5290,8 +5844,8 @@ pub fn script() -> Vec<Vec<String>> {
 
 /// The board placed, poured and ruled, with none of its copper (ryueda
 /// 17.C's fanout and 17.D's round start here): [`script`] without its
-/// routes, pairs, tunes, tracks and vias, and the waivers of its thermal
-/// vias' findings (#1475), which waive nothing without them.
+/// routes, pairs, tunes, tracks and vias (and any waiver, which would
+/// waive nothing without them).
 pub fn placed() -> Vec<Vec<String>> {
     script()
         .into_iter()

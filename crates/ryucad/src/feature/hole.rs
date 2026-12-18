@@ -9,6 +9,7 @@ use crate::doc::project::Part;
 use crate::error::{Code, Error, Result};
 use crate::expr::Env;
 use crate::geometry::geom_json;
+use crate::proto::FeatureFields;
 use crate::session::Session;
 use crate::units::Unit;
 use serde_json::{Value, json};
@@ -122,7 +123,7 @@ fn error_json(e: &Error) -> Value {
     v
 }
 
-pub(crate) const HOLE: [&str; 28] = [
+pub(crate) const HOLE: [&str; 29] = [
     "sketch",
     "points",
     "places",
@@ -141,6 +142,7 @@ pub(crate) const HOLE: [&str; 28] = [
     "spec",
     "thread",
     "fastener",
+    "fastener_part",
     "fastener_fit",
     "fit",
     "tolerance",
@@ -547,13 +549,44 @@ impl FeatureKind for Holes {
         current: Option<&Feature>,
         cx: &mut Write<'_>,
     ) -> Result<Feature> {
-        let f = hole_from(
-            current.and_then(Feature::hole),
-            &cx.given,
-            cx.part,
-            cx.unit,
-            cx.env,
-        )?;
+        let current = current.and_then(Feature::hole);
+        let f = match &cx.given.fields.fastener_part {
+            None => hole_from(current, &cx.given, cx.part, cx.unit, cx.env)?,
+            // A component part's fastener (ryucad 46.D): its head as the
+            // hole's form takes it.
+            Some(part) => {
+                if cx.given.fields.fastener.is_some() {
+                    return Err(Error::new(
+                        Code::InvalidParam,
+                        "a hole's fastener is --fastener or --fastener-part, not both",
+                    )
+                    .with("param", "fastener_part"));
+                }
+                // The form given, else the hole's own.
+                let counterbore = match cx.given.fields.form.as_deref() {
+                    Some(form) => form == "counterbore",
+                    None => matches!(
+                        current.map(|h| &h.form),
+                        Some(crate::doc::hole::HoleForm::Counterbore { .. })
+                    ),
+                };
+                let fields = FeatureFields {
+                    fastener_part: None,
+                    fastener: Some(crate::components::fastener_of(
+                        cx.session.project(),
+                        part,
+                        counterbore,
+                    )?),
+                    ..cx.given.fields.clone()
+                };
+                let given = Given {
+                    params: cx.given.params.clone(),
+                    placement: cx.given.placement.clone(),
+                    fields,
+                };
+                hole_from(current, &given, cx.part, cx.unit, cx.env)?
+            }
+        };
         refuse_underived(cx.session, cx.part, &f)?;
         cx.check_profile(&f)?;
         Ok(f)

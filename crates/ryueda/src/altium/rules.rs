@@ -9,7 +9,7 @@
 use super::pcb::{self, PcbDoc};
 use super::records::Props;
 use super::units::{self, Rounding};
-use crate::board::rules::{PairRule, PourRule, RuleSet, ViaRule};
+use crate::board::rules::{PairRule, PourRule, RuleSet, ViaInPad, ViaRule};
 use crate::error::Code;
 use crate::import::model::{Board, Design, NetRef, Note};
 use std::collections::{BTreeMap, BTreeSet};
@@ -78,7 +78,7 @@ pub fn apply(
     let drop = |p: &Props, notes: &mut Vec<Note>, reason: &str| {
         notes.push(rule_note(p, source, reason));
     };
-    const KINDS: [&str; 14] = [
+    const KINDS: [&str; 15] = [
         "Clearance",
         "Width",
         "RoutingVias",
@@ -93,6 +93,7 @@ pub fn apply(
         "SolderMaskExpansion",
         "PasteMaskExpansion",
         "MinimumAnnularRing",
+        "ViasUnderSMD",
     ];
     let two_scopes = |k: &str| {
         matches!(
@@ -309,6 +310,16 @@ pub fn apply(
                 }
                 None => drop(p, notes, "constraint"),
             },
+            // Vias under SMD pads (ryueda 16.A, the owner's ruling of
+            // 2026-12-16: a board's own rule decides): `ALLOWED=TRUE` lets
+            // them in, otherwise forbidden, at the rule's scope.
+            "ViasUnderSMD" => {
+                set.via_in_pad = Some(if p.yes("ALLOWED") {
+                    ViaInPad::Allowed
+                } else {
+                    ViaInPad::Forbidden
+                });
+            }
             "PlaneConnect" | "PlaneClearance" => {}
             _ => drop(p, notes, "scope"),
         }
@@ -849,5 +860,56 @@ mod tests {
         );
         assert_eq!(reasons.iter().filter(|r| **r == "kind").count(), 1);
         assert!(b.preset.clearance_nm <= 152_400);
+    }
+
+    #[test]
+    fn vias_under_smd_is_the_via_in_pad_rule_at_its_scope() {
+        // ryueda 16.A (work item 21385): Allowed becomes `allowed`, not
+        // allowed `forbidden`; a class's rule is the class's.
+        let doc = PcbDoc {
+            classes: vec![props("|KIND=0|NAME=PWR|M0=VCC|M1=GND")],
+            rules: vec![
+                props(
+                    "|RULEKIND=ViasUnderSMD|NAME=VU|PRIORITY=2|SCOPE1EXPRESSION=All|ALLOWED=FALSE",
+                ),
+                props(
+                    "|RULEKIND=ViasUnderSMD|NAME=VUP|PRIORITY=1|SCOPE1EXPRESSION=InNetClass('PWR')|ALLOWED=TRUE",
+                ),
+            ],
+            ..PcbDoc::default()
+        };
+        let mut d = design();
+        let mut b = board();
+        let mut notes = Vec::new();
+        apply(
+            &doc,
+            &mut d,
+            &mut b,
+            &BTreeMap::new(),
+            "b",
+            &mut notes,
+            &mut Rounding::default(),
+        );
+        assert_eq!(b.rules.via_in_pad, Some(ViaInPad::Forbidden));
+        assert_eq!(b.class_rules["PWR"].via_in_pad, Some(ViaInPad::Allowed));
+        assert!(notes.is_empty(), "{notes:?}");
+        // A disabled one is skipped, the preset's default kept.
+        let doc = PcbDoc {
+            rules: vec![props(
+                "|RULEKIND=ViasUnderSMD|NAME=VU|PRIORITY=1|ENABLED=FALSE|SCOPE1EXPRESSION=All|ALLOWED=TRUE",
+            )],
+            ..PcbDoc::default()
+        };
+        let mut b = board();
+        apply(
+            &doc,
+            &mut design(),
+            &mut b,
+            &BTreeMap::new(),
+            "b",
+            &mut Vec::new(),
+            &mut Rounding::default(),
+        );
+        assert_eq!(b.rules.via_in_pad, None);
     }
 }

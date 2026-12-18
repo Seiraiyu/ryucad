@@ -915,6 +915,153 @@ fn coordinate_systems_section(golden: &mut Golden) {
     );
 }
 
+/// Field bodies (ryufield 1.B): a gyroid block and a reused field, their
+/// rebuild hashes on one thread and four.
+fn fields_section(golden: &mut Golden) {
+    use serde_json::json;
+    let mut s = golden.section("fields");
+    let call = |s: &mut ryucad::session::Session, m: &str, p: serde_json::Value| {
+        ryucad::server::handle(s, ryucad::proto::Request::from_rpc(m, Some(p)).unwrap())
+            .unwrap_or_else(|e| panic!("{m}: {e}"))
+    };
+    let dir = tempfile::tempdir().unwrap();
+    ryucad::server::init(dir.path(), None).unwrap();
+    let mut session = ryucad::session::Session::open(dir.path()).unwrap();
+    call(&mut session, "part.create", json!({"part": "p"}));
+    let gyroid = json!({"node": "tpms", "kind": "gyroid", "cell": "8 mm"});
+    call(
+        &mut session,
+        "feature.add",
+        json!({"part": "p", "type": "field", "id": "block",
+        "resolution": "0.5 mm",
+        "node": {"node": "intersect", "of": [
+            {"node": "sheet", "thickness": "1 mm", "of": gyroid},
+            {"node": "box", "size": ["16 mm", "16 mm", "8 mm"]}]}}),
+    );
+    call(
+        &mut session,
+        "feature.add",
+        json!({"part": "p", "type": "field", "id": "g",
+        "node": gyroid}),
+    );
+    call(
+        &mut session,
+        "feature.add",
+        json!({"part": "p", "type": "field", "id": "ball",
+        "resolution": "0.5 mm",
+        "node": {"node": "intersect", "of": [
+            {"node": "solid", "of": {"node": "field", "id": "g"}},
+            {"node": "ball", "radius": "5 mm"}]}}),
+    );
+    let part = Id::parse("p", "part").unwrap();
+    let p = session.project().part(&part).unwrap().clone();
+    let mut answers = Vec::new();
+    for threads in [1, 4] {
+        let r = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| rebuild_part(&p));
+        assert_eq!(r.failed(), 0, "{:?}", r.features);
+        answers.push(
+            r.features
+                .iter()
+                .map(|(id, o)| format!("{id} {}", o.as_ref().unwrap().hash()))
+                .collect::<Vec<_>>(),
+        );
+    }
+    assert_eq!(answers[0], answers[1], "one thread and four");
+    for line in &answers[0] {
+        s.str(line);
+    }
+}
+
+/// Component parts (ryucad 46.D): one part per family at fixed
+/// dimensions, each one's body hash, on one thread and four.
+fn components_section(golden: &mut Golden) {
+    use serde_json::json;
+    let mut s = golden.section("components");
+    let call = |s: &mut ryucad::session::Session, m: &str, p: serde_json::Value| {
+        ryucad::server::handle(s, ryucad::proto::Request::from_rpc(m, Some(p)).unwrap())
+            .unwrap_or_else(|e| panic!("{m}: {e}"))
+    };
+    let dir = tempfile::tempdir().unwrap();
+    ryucad::server::init(dir.path(), None).unwrap();
+    let mut session = ryucad::session::Session::open(dir.path()).unwrap();
+    let families = [
+        (
+            "socket_head_screw",
+            json!({"length": "8 mm", "head_diameter": "5.5 mm", "head_height": "3 mm",
+                   "socket_across_flats": "2.5 mm", "socket_depth": "1.3 mm"}),
+            "M3",
+            None,
+        ),
+        (
+            "button_head_screw",
+            json!({"length": "10 mm", "head_diameter": "5.7 mm", "head_height": "1.65 mm",
+                   "socket_across_flats": "2 mm", "socket_depth": "1.04 mm"}),
+            "M3",
+            None,
+        ),
+        (
+            "countersunk_screw",
+            json!({"length": "12 mm", "head_diameter": "6.72 mm", "head_angle": "90 deg",
+                   "socket_across_flats": "2 mm", "socket_depth": "1.1 mm"}),
+            "M3",
+            None,
+        ),
+        (
+            "slot_t_nut",
+            json!({"width": "10 mm", "length": "12 mm", "height": "6 mm",
+                   "shoulder_width": "6 mm", "shoulder_height": "2 mm"}),
+            "M4",
+            None,
+        ),
+        (
+            "press_in_nut",
+            json!({"body_diameter": "6.4 mm", "body_height": "1.5 mm",
+                   "shank_diameter": "4.2 mm", "shank_height": "1 mm"}),
+            "M3",
+            None,
+        ),
+        (
+            "rubber_mount",
+            json!({"diameter": "20 mm", "height": "15 mm", "stud_length": "6 mm",
+                   "bore_depth": "6 mm"}),
+            "M5",
+            Some(json!(["stud", "bore"])),
+        ),
+    ];
+    for (family, dims, size, ends) in &families {
+        let part = family.replace('_', "-");
+        call(&mut session, "part.create", json!({"part": part}));
+        let mut f = json!({"part": part, "type": "component", "id": "component",
+                           "family": family, "dimensions": dims,
+                           "thread": {"standard": "iso_metric", "size": size}});
+        if let Some(e) = ends {
+            f["ends"] = e.clone();
+        }
+        call(&mut session, "feature.add", f);
+    }
+    for (family, ..) in &families {
+        let part = Id::parse(&family.replace('_', "-"), "part").unwrap();
+        let p = session.project().part(&part).unwrap().clone();
+        let mut answers = Vec::new();
+        for threads in [1, 4] {
+            let r = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| rebuild_part(&p));
+            assert_eq!(r.failed(), 0, "{family}: {:?}", r.features);
+            let (_, o) = r.features.last().unwrap();
+            answers.push(o.as_ref().unwrap().hash().to_string());
+        }
+        assert_eq!(answers[0], answers[1], "{family}: one thread and four");
+        s.str(&format!("{family} {}", answers[0]));
+    }
+}
+
 /// Paths and helices (plan 13.B): a filleted box's rim from one edge
 /// propagated, a path of sketch curves across two sketches, helices right
 /// and left, tapered and from a start point, a path along one, and datums
@@ -8338,6 +8485,8 @@ sections! {
     deps_structure => deps_structure_section(&mut golden),
     datums => datums_section(&mut golden),
     coordinate_systems => coordinate_systems_section(&mut golden),
+    components => components_section(&mut golden),
+    fields => fields_section(&mut golden),
     paths => paths_section(&mut golden),
     sweeps_along => sweeps_along_section(&mut golden),
     lofts => lofts_section(&mut golden),

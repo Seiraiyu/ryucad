@@ -14,12 +14,14 @@ pub mod colours;
 pub mod daemon;
 pub mod endpoint;
 pub mod fresh;
+pub mod interrupt;
 pub mod job;
 pub mod live;
 pub mod notify;
 pub mod prefs;
 pub mod publish;
 pub mod rpc;
+pub mod stdio;
 pub mod timings;
 
 use serde::Serialize;

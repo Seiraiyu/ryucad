@@ -335,12 +335,12 @@ pub fn build(
 }
 
 /// A cosmetic thread's numbers, in metres.
-struct Numbers {
-    designation: String,
-    major: f64,
-    minor: Option<[f64; 2]>,
-    pitch: f64,
-    lead: f64,
+pub(crate) struct Numbers {
+    pub(crate) designation: String,
+    pub(crate) major: f64,
+    pub(crate) minor: Option<[f64; 2]>,
+    pub(crate) pitch: f64,
+    pub(crate) lead: f64,
     /// The face's diameter the class takes (an external thread's major
     /// limits, an internal one's minor limits and tap drill), for
     /// `thread_size_mismatch`; none where nothing built in gives it.
@@ -351,7 +351,7 @@ struct Numbers {
 /// faces'), else the project's entry. A unified external class (1A, 2A,
 /// 3A) isn't built in, as H28/2B prints no external limits: the
 /// project's table gives it, as it gives a house standard's.
-fn numbers(
+pub(crate) fn numbers(
     part: &crate::doc::project::Part,
     owner: &Id,
     t: &crate::doc::hole::Thread,
@@ -481,7 +481,7 @@ fn numbers(
 /// The class a thread takes on that side when none is written: ISO
 /// metric's 6g or 6H, unified's 2A or 2B (2A from a project's table);
 /// pipe threads none.
-fn default_class(standard: &str, external: bool) -> Option<String> {
+pub(crate) fn default_class(standard: &str, external: bool) -> Option<String> {
     use ryu_standards::thread::Standard;
     match Standard::parse(standard)? {
         Standard::IsoMetric => Some(if external { "6g" } else { "6H" }.into()),

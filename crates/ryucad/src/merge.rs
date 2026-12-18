@@ -91,6 +91,7 @@ pub fn newest(kind: &str) -> Option<u64> {
         FEATURE_KIND => Some(FEATURE_FORMAT),
         crate::doc::materials::KIND => Some(crate::doc::materials::FORMAT),
         crate::doc::hole_standards::KIND => Some(crate::doc::hole_standards::FORMAT),
+        crate::doc::components::KIND => Some(crate::doc::components::FORMAT),
         crate::doc::views::KIND => Some(crate::doc::views::FORMAT),
         crate::doc::appearance::KIND => Some(crate::doc::appearance::FORMAT),
         crate::doc::lock::KIND => Some(crate::doc::lock::FORMAT),
@@ -270,6 +271,11 @@ fn feature(walk: &mut Walk, base: Option<&Value>, ours: &Value, theirs: &Value) 
         // meaning (ryucad 46.C).
         Some(b) if same_type && ty(b).0 == Some(json!("coordinate_system")) => {
             atomic(walk, b, ours, theirs, &["rotate"])
+        }
+        // A field's tree merges node by node, each node's tag one value
+        // (ryufield 1.B).
+        Some(b) if same_type && ty(b).0 == Some(json!("field")) => {
+            field_feature(walk, b, ours, theirs)
         }
         Some(b) if same_type => walk
             .value("", Some(b), Some(ours), Some(theirs))
@@ -532,6 +538,75 @@ fn atomic(walk: &mut Walk, base: &Value, ours: &Value, theirs: &Value, keys: &[&
         }
     }
     Value::Object(out)
+}
+
+/// A field feature: its tree merged node by node, each node's tag one
+/// value (ryufield 1.B).
+fn field_feature(walk: &mut Walk, base: &Value, ours: &Value, theirs: &Value) -> Value {
+    let obj = |v: &Value| v.as_object().cloned().unwrap_or_default();
+    let (b, o, t) = (obj(base), obj(ours), obj(theirs));
+    let mut out = walk.object("", &b, &o, &t, &["node"]);
+    if let Some(n) = field_node(walk, "/node", b.get("node"), o.get("node"), t.get("node")) {
+        out.insert("node".into(), n);
+    }
+    Value::Object(out)
+}
+
+/// One node of a field's tree. When the three tags agree its fields merge
+/// key by key and its children recurse (an `of` list element by element
+/// when the three lengths agree); otherwise the node is one value, and a
+/// change on both sides conflicts at its pointer.
+fn field_node(
+    walk: &mut Walk,
+    at: &str,
+    b: Option<&Value>,
+    o: Option<&Value>,
+    t: Option<&Value>,
+) -> Option<Value> {
+    let tag = |v: Option<&Value>| v.and_then(|v| v.get("node")).cloned();
+    let same = tag(b).is_some() && tag(b) == tag(o) && tag(b) == tag(t);
+    if !same {
+        return if o == t || t == b {
+            o.cloned()
+        } else if o == b {
+            t.cloned()
+        } else {
+            walk.conflict(at, Kind::Value, b, o, t)
+        };
+    }
+    let obj = |v: Option<&Value>| v.and_then(Value::as_object).cloned().unwrap_or_default();
+    let (bo, oo, to) = (obj(b), obj(o), obj(t));
+    let mut out = Map::new();
+    let keys: BTreeSet<&String> = bo.keys().chain(oo.keys()).chain(to.keys()).collect();
+    for k in keys {
+        let p = format!("{at}/{k}");
+        let (kb, ko, kt) = (bo.get(k), oo.get(k), to.get(k));
+        let v = match (k.as_str(), kb, ko, kt) {
+            (
+                "of" | "from" | "minus",
+                Some(Value::Object(_)),
+                Some(Value::Object(_)),
+                Some(Value::Object(_)),
+            ) => field_node(walk, &p, kb, ko, kt),
+            ("of", Some(Value::Array(x)), Some(Value::Array(y)), Some(Value::Array(z)))
+                if x.len() == y.len() && x.len() == z.len() =>
+            {
+                let items: Vec<Value> = (0..x.len())
+                    .filter_map(|i| {
+                        field_node(walk, &format!("{p}/{i}"), x.get(i), y.get(i), z.get(i))
+                    })
+                    .collect();
+                Some(Value::Array(items))
+            }
+            _ if ko == kt || kt == kb => ko.cloned(),
+            _ if ko == kb => kt.cloned(),
+            _ => walk.conflict(&p, Kind::Value, kb, ko, kt),
+        };
+        if let Some(v) = v {
+            out.insert(k.clone(), v);
+        }
+    }
+    Some(Value::Object(out))
 }
 
 fn sweep(walk: &mut Walk, base: &Value, ours: &Value, theirs: &Value) -> Value {
@@ -998,6 +1073,7 @@ pub fn driven(path: &str) -> bool {
             | "ryupdm.json"
             | "materials.json"
             | "hole_standards.json"
+            | "components.json"
             | "parameters.json"
             | crate::doc::lock::LOCK
     ) || (path.ends_with(".json") && (path.starts_with("parts/") || path.starts_with("releases/")))
@@ -2141,6 +2217,36 @@ mod tests {
     }
 
     #[test]
+    fn a_field_nodes_kind_is_one_value() {
+        let f = |inner: Value| {
+            json!({"format": 36, "kind": "ryucad.feature", "type": "field",
+                   "node": {"node": "intersect", "of": [inner,
+                            {"node": "box", "size": ["1 mm", "1 mm", "1 mm"]}]}})
+        };
+        let ball = json!({"node": "ball", "radius": "1 mm"});
+        let base = f(json!({"node": "sheet", "thickness": "1 mm", "of": ball}));
+        // Ours thickens the sheet, theirs makes it a solid: one conflict at
+        // the node, never inside it.
+        let ours = f(json!({"node": "sheet", "thickness": "2 mm", "of": ball}));
+        let theirs = f(json!({"node": "solid", "of": ball}));
+        let m = merge(Some(&base), &ours, &theirs);
+        assert_eq!(m.conflicts.keys().collect::<Vec<_>>(), ["/node/of/0"]);
+        assert_eq!(m.value, ours);
+        // Different fields of the same nodes merge.
+        let theirs = f(json!({"node": "sheet", "thickness": "1 mm",
+                              "of": {"node": "ball", "radius": "3 mm"}}));
+        let m = merge(Some(&base), &ours, &theirs);
+        assert!(m.is_clean(), "{:?}", m.conflicts);
+        assert_eq!(m.value["node"]["of"][0]["thickness"], json!("2 mm"));
+        assert_eq!(m.value["node"]["of"][0]["of"]["radius"], json!("3 mm"));
+        // A changed tag on one side only wins whole.
+        let theirs = f(json!({"node": "solid", "of": ball}));
+        let m = merge(Some(&base), &base, &theirs);
+        assert!(m.is_clean(), "{:?}", m.conflicts);
+        assert_eq!(m.value, theirs);
+    }
+
+    #[test]
     fn values_changed_differently_conflict_with_ours_in_place() {
         let base = feature_json("10 mm", [1, 0, 0]);
         let ours = feature_json("12 mm", [1, 0, 0]);
@@ -3062,6 +3168,23 @@ mod tests {
             bytes(&canonical(&base), &canonical(&newer), &canonical(&theirs)).1,
             Outcome::Text(_)
         ));
+    }
+
+    #[test]
+    fn components_merge_by_series_size_and_field() {
+        let base = json!({"format": 1, "kind": "ryucad.components",
+            "series": {"EDLA": {"family": "socket_head_screw",
+                "sizes": {"M3": {"head_diameter": "5.5 mm"}}}}});
+        let mut ours = base.clone();
+        ours["series"]["EDLA"]["sizes"]["M3"]["head_height"] = json!("3 mm");
+        let mut theirs = base.clone();
+        theirs["series"]["EDLA"]["sizes"]["M4"] = json!({"head_diameter": "7 mm"});
+        let (out, o) = bytes(&canonical(&base), &canonical(&ours), &canonical(&theirs));
+        assert_eq!(o, Outcome::Clean);
+        let mut both = ours.clone();
+        both["series"]["EDLA"]["sizes"]["M4"] = json!({"head_diameter": "7 mm"});
+        assert_eq!(out, canonical(&both));
+        assert!(driven("components.json"));
     }
 
     #[test]

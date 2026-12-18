@@ -47,7 +47,28 @@ pub enum Fault {
     /// Connection `n`'s top-layer legs moved a nanometre towards the row
     /// above, still on their pads (ryueda 7.B: a waiver's limit exceeded).
     Nudge(usize),
+    /// Connection `n`'s first via (by the bottom) moved to 60 µm from its
+    /// pad's copper (ryueda 16.A: drc_same_net_spacing).
+    ViaAtPad(usize),
+    /// Connection `n`'s first via moved onto its pad's centre (ryueda
+    /// 16.A: drc_via_in_pad on jlc-2l).
+    ViaInPad(usize),
+    /// Part `n`'s designator shown on its pad 1, reading at 0° (ryueda
+    /// 16.B: silk_over_pad).
+    RefOnPad(usize),
+    /// Part `n`'s designator shown [`ABOVE`] it, reading at 180°
+    /// (ryueda 16.B: designator_unreadable).
+    RefTurned(usize),
 }
+
+/// The generated parts' pads' width along a row (`generated::write`'s
+/// footprint: 560 × 620 µm).
+pub const PAD_W: i64 = 560 * UM;
+
+/// Where a shown designator stands above its part (ryueda 16.B): 1.175 mm,
+/// the first site DRC's fixes give. At 1.5 mm a 1 mm designator touches
+/// the row above's courtyard on a 2.5 mm pitch.
+pub const ABOVE: i64 = 1_175_000;
 
 #[derive(Clone, Debug)]
 pub struct Spec {
@@ -81,6 +102,17 @@ pub struct Spec {
     /// 7.E): `in2` and `in1` planes (needing four layers), a `bottom`
     /// plane and a `top` pour round the first row.
     pub planes: bool,
+    /// Scoped rules at the preset's floors (ryueda 16.A), merged into
+    /// `rules`: inert, so a clean board stays clean, while every lookup
+    /// goes through scoped resolution and a pair through the matrix.
+    pub scoped: bool,
+    /// 64 scoped rules (ryueda 16.A's bar): 16 by part, 16 by layer and
+    /// kind, 16 by net and 16 pair rules by kind, each at or over the
+    /// preset's floors and under the board's gaps, so it stays clean.
+    pub scoped_many: bool,
+    /// Every part shows its designator [`ABOVE`] itself, reading at
+    /// 0° (ryueda 16.B); otherwise the generated footprint shows none.
+    pub designators: bool,
 }
 
 impl Spec {
@@ -104,6 +136,9 @@ impl Spec {
             planes: false,
             constraints: Vec::new(),
             drawings: Vec::new(),
+            scoped: false,
+            scoped_many: false,
+            designators: false,
         }
     }
 
@@ -183,6 +218,26 @@ impl Spec {
         if !mine.is_empty() {
             v["constraints"] = json!(mine);
         }
+        // ryueda 16.B: designators shown where asked. A field's rotation
+        // reads at `theta` from its side (see shapes::reading).
+        let reading = |theta: i64| {
+            let part = v["rotation_mdeg"].as_i64().unwrap_or(0);
+            let bottom = v["side"] == "bottom";
+            (if bottom { theta + part } else { theta - part }).rem_euclid(360_000)
+        };
+        let field = match self.fault {
+            Some(Fault::RefOnPad(f)) if f == n => {
+                Some(json!({"at": [-PAD, 0], "rotation_mdeg": reading(0)}))
+            }
+            Some(Fault::RefTurned(f)) if f == n => {
+                Some(json!({"at": [0, ABOVE], "rotation_mdeg": reading(180_000)}))
+            }
+            _ if self.designators => Some(json!({"at": [0, ABOVE], "rotation_mdeg": reading(0)})),
+            _ => None,
+        };
+        if let Some(r) = field {
+            v["fields"] = json!({"reference": r});
+        }
         v
     }
 
@@ -240,6 +295,43 @@ fn put(dir: &Path, rel: &str, kind: &str, mut v: Value) {
     std::fs::write(path, ryueda::canonical::to_string(&v)).unwrap();
 }
 
+/// The board's rules: `rules`, with [`Spec::scoped`]'s merged in.
+fn rules_of(s: &Spec) -> Option<Value> {
+    if s.scoped_many {
+        let p = ryueda::board::preset::JLC_2L;
+        let floor = p.clearance_nm;
+        let mut r = s.rules.clone().unwrap_or_else(|| json!({}));
+        for k in 0..16i64 {
+            let c = floor + k * UM;
+            r["scoped"][format!("part{k}")] = json!({"priority": k,
+                "scope": {"part": format!("R{}", k + 1)}, "set": {"clearance_nm": c}});
+            r["scoped"][format!("layer{k}")] = json!({"priority": 16 + k,
+                "scope": {"all": [{"layer": ["top"]}, {"kind": "track"}]},
+                "set": {"track_width_nm": p.track_width_min_nm + k * UM}});
+            r["scoped"][format!("net{k}")] = json!({"priority": 32 + k,
+                "scope": {"net": format!("c{k}/n*")}, "set": {"clearance_nm": c}});
+            r["scoped"][format!("pair{k}")] = json!({"priority": 48 + k,
+                "scope": {"kind": "via"}, "scope2": {"kind": "smd_pad"},
+                "set": {"clearance_by": {"smd_pad/via": c}}});
+        }
+        return Some(r);
+    }
+    if !s.scoped {
+        return s.rules.clone();
+    }
+    let p = ryueda::board::preset::JLC_2L;
+    let floor = p.clearance_nm;
+    let mut r = s.rules.clone().unwrap_or_else(|| json!({}));
+    r["scoped"] = json!({
+        "parts": {"priority": 1, "scope": {"part": "R*"}, "set": {"clearance_nm": floor}},
+        "tracks": {"priority": 2, "scope": {"all": [{"kind": "track"}, {"layer": ["top", "bottom"]}]},
+                   "set": {"clearance_nm": floor, "track_width_nm": p.track_width_min_nm}},
+        "vias": {"priority": 3, "scope": {"kind": "via"}, "scope2": {"kind": "smd_pad"},
+                 "set": {"clearance_by": {"smd_pad/via": floor}}}
+    });
+    Some(r)
+}
+
 /// `a` to `b` in `k` collinear pieces.
 fn split(a: (i64, i64), b: (i64, i64), k: usize) -> Vec<((i64, i64), (i64, i64))> {
     let k = k.max(1) as i64;
@@ -295,13 +387,8 @@ pub fn write(dir: &Path, s: &Spec) {
             d.clone(),
         );
     }
-    if let Some(r) = &s.rules {
-        put(
-            dir,
-            "boards/main/rules.json",
-            "ryueda.board-rules",
-            r.clone(),
-        );
+    if let Some(r) = rules_of(s) {
+        put(dir, "boards/main/rules.json", "ryueda.board-rules", r);
     }
     for n in 0..s.count() {
         put(
@@ -350,7 +437,14 @@ pub fn write(dir: &Path, s: &Spec) {
             );
         } else if s.by_vias(n) || s.inner(n) {
             let dir_x = if b.0 > a.0 { 1 } else { -1 };
-            let va = (a.0 + dir_x * VIA_OFFSET, a.1);
+            let va = match s.fault {
+                // Its legs follow it, so its net stays whole.
+                Some(Fault::ViaAtPad(f)) if f == n => {
+                    (a.0 + dir_x * (PAD_W / 2 + 60 * UM + s.via.1 / 2), a.1)
+                }
+                Some(Fault::ViaInPad(f)) if f == n => a,
+                _ => (a.0 + dir_x * VIA_OFFSET, a.1),
+            };
             let vb = (s.pad(n + 1, 1).0 - dir_x * VIA_OFFSET, a.1);
             let blind =
                 matches!(s.fault, Some(Fault::InnerBlind(f) | Fault::InnerMove(f)) if f == n);
@@ -397,6 +491,9 @@ pub fn write(dir: &Path, s: &Spec) {
                 );
             }
         }
+        // A via on its pad's centre (ViaInPad) meets the pad without a
+        // leg: a track of one point isn't a track.
+        legs.retain(|(_, x, y)| x != y);
         let mut j = 0;
         for (layer, x, y) in legs {
             for (p, q) in split(x, y, s.pieces) {
@@ -474,6 +571,9 @@ pub fn seeded(seed: u64) -> Spec {
         planes: false,
         constraints: Vec::new(),
         drawings: Vec::new(),
+        scoped: false,
+        scoped_many: false,
+        designators: false,
     }
 }
 
@@ -561,11 +661,15 @@ fn under(files: &BTreeMap<String, Vec<u8>>, folder: &str) -> Vec<String> {
 /// extra component on `n1`, added unplaced or removed again; or what a
 /// shove writes (ryueda 8.B): a track's middle pushed 0.2 mm across, its
 /// ends kept (8), or a via moved 0.3 mm with the tracks ending on it
-/// following (9); or what reaches the kept islands and open nets (ryueda
-/// 21.C): a track of a pour's net shifted whole by up to 2 mm, joining
-/// or leaving the pour's islands (10), or a track cut short at its
-/// middle, opening its net until an undo closes it (11). Nothing to edit
-/// leaves the files as they are.
+/// following (9); or a via's or track's net changed to another the board's
+/// copper names, its shape kept (10; ryueda 15.B). Kind 11, drawn only
+/// when asked for by name, renames a net of the design (ryueda 18.B): a
+/// design edit the board's files never see, whose findings name nets. Or
+/// what reaches the kept islands and open nets (ryueda 21.C): a track of a
+/// pour's net shifted whole by up to 2 mm, joining or leaving the pour's
+/// islands (12), or a track cut short at its middle, opening its net
+/// until an undo closes it (13). Nothing to edit leaves the files as they
+/// are.
 pub fn edit(files: &mut BTreeMap<String, Vec<u8>>, s: &Spec, kind: u64, r: &mut u64) {
     let pick = |v: &[String], r: &mut u64| -> Option<String> {
         (!v.is_empty()).then(|| v[(next(r) % v.len() as u64) as usize].clone())
@@ -704,7 +808,20 @@ pub fn edit(files: &mut BTreeMap<String, Vec<u8>>, s: &Spec, kind: u64, r: &mut 
                 }
             }
         }
-        10 => {
+        11 => {
+            let nets: Vec<String> = files
+                .keys()
+                .filter(|k| k.starts_with("blocks/") && k.contains("/nets/"))
+                .cloned()
+                .collect();
+            let Some(n) = pick(&nets, r) else { return };
+            let mut v = json_of(files, &n);
+            v["name"] = json!(format!("RENAMED{}", next(r) % 1000));
+            v.as_object_mut().unwrap().remove("format");
+            v.as_object_mut().unwrap().remove("kind");
+            put_in(files, &n, "ryueda.net", v);
+        }
+        12 => {
             let net = under(files, "pours")
                 .first()
                 .map(|p| json_of(files, p)["net"].clone());
@@ -724,7 +841,7 @@ pub fn edit(files: &mut BTreeMap<String, Vec<u8>>, s: &Spec, kind: u64, r: &mut 
             v.as_object_mut().unwrap().remove("kind");
             put_in(files, &t, "ryueda.track", v);
         }
-        11 => {
+        13 => {
             let Some(t) = pick(&tracks, r) else { return };
             let mut v = json_of(files, &t);
             let Some(pts) = v["points"].as_array().cloned() else {
@@ -764,6 +881,33 @@ pub fn edit(files: &mut BTreeMap<String, Vec<u8>>, s: &Spec, kind: u64, r: &mut 
                 "ryueda.component",
                 json!({"of": {"id": "r"}, "refdes": format!("R{}", 900 + n), "pins": {"1": "n1", "2": "n1"}}),
             );
+        }
+        10 => {
+            let mut nets: Vec<String> = tracks
+                .iter()
+                .chain(&under(files, "vias"))
+                .filter_map(|t| json_of(files, t)["net"].as_str().map(str::to_owned))
+                .collect();
+            nets.sort();
+            nets.dedup();
+            let vias = under(files, "vias");
+            let item = if vias.is_empty() || next(r).is_multiple_of(3) {
+                pick(&tracks, r)
+            } else {
+                pick(&vias, r)
+            };
+            let Some(item) = item else { return };
+            let mut v = json_of(files, &item);
+            let others: Vec<String> = nets
+                .into_iter()
+                .filter(|n| Some(n.as_str()) != v["net"].as_str())
+                .collect();
+            let Some(net) = pick(&others, r) else { return };
+            v["net"] = json!(net);
+            let kind = v["kind"].as_str().unwrap().to_owned();
+            v.as_object_mut().unwrap().remove("format");
+            v.as_object_mut().unwrap().remove("kind");
+            put_in(files, &item, &kind, v);
         }
         _ => {
             let pours = under(files, "pours");

@@ -8,6 +8,8 @@ pub mod assembly;
 pub mod blank;
 pub mod blend;
 pub mod body;
+pub mod component;
+pub mod components;
 pub mod datum;
 pub mod deps;
 pub mod drawing;
@@ -16,6 +18,7 @@ pub mod drawing_lint;
 pub mod drawing_template;
 pub mod edit;
 pub mod explode;
+pub mod field;
 pub mod files;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]

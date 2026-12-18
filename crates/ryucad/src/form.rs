@@ -46,11 +46,11 @@ impl FeatureKind for Forms {
         from_given(current, &cx.given.fields, cx.unit, cx.env)
     }
 
-    fn report(&self, _part: &Part, _unit: crate::units::Unit, f: &Feature) -> Value {
+    fn report(&self, part: &Part, _unit: crate::units::Unit, f: &Feature) -> Value {
         let Feature::Form(x) = f else {
             unreachable!("a form")
         };
-        x.fields()
+        report(part, x)
     }
 
     fn rechecks(&self, old: &Feature, new: &Feature) -> bool {
@@ -68,6 +68,22 @@ impl FeatureKind for Forms {
         use crate::kind as k;
         k::targets(f, "targets", Some(k::Want::Solid), Some(k::SHEET_METAL))
     }
+}
+
+/// A form as output reports it (`feature.show`, and `feature.add`'s and
+/// `edit`'s `feature`): its file's fields, and its radius resolved, the
+/// founder's listed in `inherited` (#1510), as a flange's report does.
+pub(crate) fn report(part: &Part, x: &Form) -> Value {
+    let mut v = x.fields();
+    let mut inherited = Vec::new();
+    if x.radius.is_none()
+        && let Some(b) = crate::sheet_metal::founder(part, &x.target)
+    {
+        v["radius"] = json!(b.radius.text());
+        inherited.push("radius");
+    }
+    v["inherited"] = json!(inherited);
+    v
 }
 
 /// What the CLI sends a form in other fields: `--length` as an extent of

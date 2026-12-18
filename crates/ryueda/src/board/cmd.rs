@@ -317,7 +317,7 @@ pub fn edit(
     }
     let mut w = Writes::default();
     w.put(board_path(&id), &file, BOARD_KIND);
-    let before = super::drc::now(session, &id);
+    let before = super::drc::before(session, &id);
     commit(session, &format!("board {id}"), w)?;
     let mut v = answer(session.project(), &id);
     v["drc"] = super::drc::delta(session, &id, before);
@@ -359,34 +359,16 @@ pub fn delete(session: &mut Session, board: &str, expected: Option<&str>) -> Res
     let b = find(p, board)?;
     check_revision(&format!("board {}", b.id), &b.revision, expected)?;
     let id = b.id.clone();
+    // Every file of the board, whatever its kind (ryueda 15.A: SI
+    // channels and other later kinds were left behind, so the delete was
+    // refused for a board folder with no board.json).
+    let dir = format!("{}/", board_dir(&id));
     let mut w = Writes::default();
-    for occ in b.placements.keys() {
-        w.delete(placement_path(&id, occ));
+    for path in session.snapshot().keys() {
+        if path.starts_with(&dir) {
+            w.delete(path.clone());
+        }
     }
-    for t in b.tracks.keys() {
-        w.delete(route_path(&id, TRACKS, t));
-    }
-    for v in b.vias.keys() {
-        w.delete(route_path(&id, VIAS, v));
-    }
-    for h in b.holes.keys() {
-        w.delete(route_path(&id, HOLES, h));
-    }
-    // Every other file the board's folder holds (#1411): what's left
-    // would be a folder of keepouts with no board.json, a fault.
-    for k in b.keepouts.keys() {
-        w.delete(route_path(&id, KEEPOUTS, k));
-    }
-    for d in b.drawings.keys() {
-        w.delete(route_path(&id, DRAWINGS, d));
-    }
-    for p in b.pours.keys() {
-        w.delete(route_path(&id, POURS, p));
-    }
-    if b.rules.is_some() {
-        w.delete(crate::source::join(&board_dir(&id), RULES_FILE));
-    }
-    w.delete(board_path(&id));
     commit(session, &format!("board {id}"), w)?;
     Ok(json!({"deleted": format!("board/{id}")}))
 }
@@ -451,12 +433,21 @@ pub fn drc_of(
         .findings
         .iter()
         .chain(extra)
-        .filter(|f| wanted.is_empty() || wanted.contains(&f.code))
+        // ryueda 16.B: `--code silk_ref_overlap` lists `silk_overlap`'s.
+        .filter(|f| {
+            wanted.is_empty()
+                || wanted.contains(&f.code)
+                || super::rules::alias_of(f.code).is_some_and(|a| wanted.contains(&a))
+        })
         .collect();
     let errors = findings.iter().filter(|f| f.is_error()).count();
     let mut owned: Vec<super::drc::Finding> = findings.iter().map(|f| (*f).clone()).collect();
     // ryueda 22.C (#1552): what each import's source carried, marked.
     let carried = crate::import::carried::mark(p, id, &mut owned);
+    // ryueda 16.B: designator findings' fixes, where details are shown.
+    if !brief {
+        super::drc::with_fixes(c, id.as_str(), &mut owned);
+    }
     // #1363: `by_code` in every report, brief or not, failed or not; the
     // same counts as `counts`.
     let by_code = counts(&owned);
@@ -479,6 +470,14 @@ pub fn drc_of(
     let waived = owned.iter().filter(|f| f.waived.is_some()).count();
     if waived > 0 {
         v["waived"] = json!(waived);
+    }
+    // ryueda 16.A: codes the board's severities turned off, when any.
+    if !c.off.is_empty() {
+        v["off"] = json!(c.off);
+    }
+    // ryueda 16.B: notes on the rules (an old code's name), when any.
+    if !c.notes.is_empty() {
+        v["notes"] = json!(c.notes);
     }
     // ryueda 7.A's rules, shown for boards with a stackup of their own:
     // added to `rules` they would move every stage 5 answer.
@@ -522,6 +521,15 @@ pub fn measure(
     layer: Option<&str>,
 ) -> Result<Value> {
     let id = find(session.project(), board)?.id.clone();
+    let (a, b) = {
+        let p = session.project();
+        let design = board_of(&p.boards[&id])?.design.clone();
+        (
+            super::route::net_ref(p, &design, id.as_str(), a)?,
+            super::route::net_ref(p, &design, id.as_str(), b)?,
+        )
+    };
+    let (a, b) = (a.as_str(), b.as_str());
     let c = session.board_check(&id)?;
     let mut v = super::measure::measure(&c.conn, &c.shapes, &c.rules, a, b, layer)?;
     v["revision"] = json!(session.project().boards[&id].revision);
@@ -549,11 +557,15 @@ pub fn near(
     } else {
         From::Ref(at.as_str().unwrap_or_default().to_owned())
     };
+    let nets = {
+        let p = session.project();
+        super::route::nets_named(p, &board_of(&p.boards[&id])?.design, nets)?
+    };
     let c = session.board_check(&id)?;
     let f = Filter {
         kinds: kinds.iter().cloned().collect(),
         layers: layers.iter().cloned().collect(),
-        nets: nets.iter().cloned().collect(),
+        nets: nets.into_iter().collect(),
     };
     let got = super::near::within(&c.conn, &c.shapes, &from, d, &f)?;
     let total = got.len();
@@ -608,6 +620,11 @@ pub fn describe(
     nets: &[String],
 ) -> Result<Value> {
     let id = find(session.project(), board)?.id.clone();
+    let nets = {
+        let p = session.project();
+        super::route::nets_named(p, &board_of(&p.boards[&id])?.design, nets)?
+    };
+    let nets = nets.as_slice();
     let c = session.board_check(&id)?;
     let mut parts = super::describe::parts(&c.conn, &c.shapes, refs);
     let links = connections(&c);
@@ -871,18 +888,34 @@ fn constraint_of(v: &Value, unit: Unit) -> Result<Constraint> {
     }
 }
 
-/// A field's place from a request: `{at?, rotation?, hidden?, size?}`.
-fn field_of(v: &Value, unit: Unit) -> Result<FieldPlace> {
-    Ok(FieldPlace {
-        at: given(v, "at").map(|x| coord::point(x, unit)).transpose()?,
-        rotation_mdeg: given(v, "rotation")
-            .map(|x| rotation(Some(x)))
-            .transpose()?,
-        hidden: v.get("hidden").and_then(Value::as_bool),
-        size_nm: given(v, "size")
-            .map(|x| coord::point(x, unit))
-            .transpose()?,
-    })
+/// A field's place from a request, merged key by key over `was` (ryueda
+/// 16.B, #1175): `{at?, rotation?, hidden?, size?}`, and nothing else.
+fn field_of(v: &Value, was: Option<&FieldPlace>, unit: Unit) -> Result<FieldPlace> {
+    const KNOWN: [&str; 4] = ["at", "rotation", "size", "hidden"];
+    if let Some(k) = v
+        .as_object()
+        .and_then(|o| o.keys().find(|k| !KNOWN.contains(&k.as_str())))
+    {
+        return Err(Error::new(
+            Code::InvalidParam,
+            format!("a field takes at, rotation, size, hidden; not {k}"),
+        )
+        .with("param", "fields"));
+    }
+    let mut out = was.cloned().unwrap_or_default();
+    if let Some(x) = given(v, "at") {
+        out.at = Some(coord::point(x, unit)?);
+    }
+    if let Some(x) = given(v, "rotation") {
+        out.rotation_mdeg = Some(rotation(Some(x))?);
+    }
+    if let Some(h) = v.get("hidden").and_then(Value::as_bool) {
+        out.hidden = Some(h);
+    }
+    if let Some(x) = given(v, "size") {
+        out.size_nm = Some(coord::point(x, unit)?);
+    }
+    Ok(out)
 }
 
 /// What a constraint asks, for a message: `near U3/56`, `the left edge`.
@@ -1044,10 +1077,10 @@ pub fn place(
         }
         if let Some(f) = given(a, "fields") {
             if let Some(v) = given(f, "reference") {
-                pl.fields.reference = Some(field_of(v, unit)?);
+                pl.fields.reference = Some(field_of(v, pl.fields.reference.as_ref(), unit)?);
             }
             if let Some(v) = given(f, "value") {
-                pl.fields.value = Some(field_of(v, unit)?);
+                pl.fields.value = Some(field_of(v, pl.fields.value.as_ref(), unit)?);
             }
         }
         {
@@ -1162,7 +1195,7 @@ pub fn place(
     // The legaliser's check is let go before the write: the board's kept
     // state edits its copper in place only when nothing else holds it.
     drop(check);
-    let before = super::drc::now(session, &id);
+    let before = super::drc::before(session, &id);
     commit(session, &format!("board {id} place"), w)?;
     let b = &session.project().boards[&id];
     let mut v = json!({"board": format!("board/{id}"), "revision": b.revision, "placed": placed});
@@ -1201,7 +1234,7 @@ pub fn unplace(
     }
     let mut w = Writes::default();
     w.delete(placement_path(&id, &occurrence));
-    let before = super::drc::now(session, &id);
+    let before = super::drc::before(session, &id);
     commit(session, &format!("board {id} unplace"), w)?;
     let b = &session.project().boards[&id];
     let mut v =

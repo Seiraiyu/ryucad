@@ -83,6 +83,37 @@ pub fn format_of(kind: &str, v: &serde_json::Value) -> u64 {
         }
         crate::board::BOARD_KIND if v.get("mcad").is_some() => return 3,
         crate::board::RULES_KIND if crate::board::rules::has_fanout(v) => return 3,
+        crate::board::RULES_KIND
+            if ["scoped", "severity"].iter().any(|k| v.get(*k).is_some())
+                || std::iter::once(&v["defaults"])
+                    .chain(
+                        v["classes"]
+                            .as_object()
+                            .into_iter()
+                            .flat_map(|c| c.values()),
+                    )
+                    .any(|s| {
+                        [
+                            "clearance_by",
+                            "same_net",
+                            "via_in_pad",
+                            "mask",
+                            "via_mask",
+                            "paste",
+                            "mask_sliver_min_nm",
+                            "silk_to_mask_nm",
+                            "silk_to_via_nm",
+                            "silk_to_silk_nm",
+                            "silk_to_edge_nm",
+                            "silk_text",
+                            "designator_orientation",
+                        ]
+                        .iter()
+                        .any(|k| s.get(*k).is_some())
+                    }) =>
+        {
+            return 3;
+        }
         crate::board::RULES_KIND => {
             v["defaults"].get("pi").is_some()
                 || v["classes"]

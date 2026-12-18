@@ -161,9 +161,17 @@ pub struct Item<K> {
 /// The caller's rules.
 pub trait Clearances<K> {
     /// What copper of `net` on `layer` must keep from `other`: the pair's
-    /// clearance, a hole's clearance, the edge clearance; 0 for an item
-    /// that must not be touched at all (a keepout).
+    /// clearance, a hole's clearance, the edge clearance; 1 for an item
+    /// that must not be touched at all (a keepout: closer than 1 nm, since
+    /// `measure::closer` finds nothing closer than 0).
     fn need(&self, net: u32, other: &Item<K>, layer: usize) -> Nm;
+    /// What `placing` of `net` must keep from `other`, of another net
+    /// (ryueda 16.A: a via may need more of an SMD pad than a track does,
+    /// by the caller's matrix). By default, `need`.
+    fn need_placing(&self, net: u32, placing: Placing, other: &Item<K>, layer: usize) -> Nm {
+        let _ = placing;
+        self.need(net, other, layer)
+    }
     /// The largest `need` any item can ask: how far a query must reach.
     fn reach(&self) -> Nm;
 

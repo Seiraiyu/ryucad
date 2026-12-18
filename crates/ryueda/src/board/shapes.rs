@@ -42,6 +42,8 @@ pub struct PadInfo {
     pub copper: Arc<Shape>,
     /// Its solder mask openings on the top and bottom, placed.
     pub mask: [Option<Arc<Shape>>; 2],
+    /// What its openings changed by, and what said so (ryueda 16.B).
+    pub openings: PadOpenings,
     /// The footprint pad's own pour connection, when it sets one.
     pub connect: Option<crate::footprint::ZoneConnect>,
     /// The footprint pad's own thermal: (gap, spoke).
@@ -53,6 +55,16 @@ pub struct PadInfo {
     /// `<occurrence>#<group>` for a pad in its footprint's jumper group
     /// (ryueda 22.C): joined inside the part.
     pub joined: Option<String>,
+}
+
+/// A pad's openings as built (ryueda 16.B): each side's change and source
+/// (board sides: 0 top, 1 bottom), `None` where it has none.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PadOpenings {
+    pub mask: [Option<super::opening::Change>; 2],
+    pub paste: [Option<super::opening::Change>; 2],
+    /// Its footprint says it must never take paste.
+    pub paste_forbidden: bool,
 }
 
 /// A drilled hole and what owns it.
@@ -98,6 +110,34 @@ pub struct DesignatorInfo {
     pub layer: String,
     /// Its strokes, placed.
     pub shape: Shape,
+    /// The occurrence it belongs to (`s1/u1`).
+    pub occurrence: String,
+    /// Its angle as read from its own side, millidegrees in [0, 360°).
+    pub reading_mdeg: i64,
+    /// Its field's rotation in the part's frame (`--ref-rotation`).
+    pub field_mdeg: i64,
+    /// Its character width and height, and stroke.
+    pub width_nm: i64,
+    pub height_nm: i64,
+    pub stroke_nm: i64,
+    /// On the bottom side.
+    pub bottom: bool,
+    /// Its part's place: where `--ref-at` is measured from (#1488's
+    /// frame), so a site can be drawn again from the part's frame.
+    pub part_at: [i64; 2],
+    pub part_mdeg: i64,
+}
+
+/// A designator's angle as read from its own side (ryueda 16.B): `Place`
+/// mirrors before it turns, and the bottom is read from below, so a
+/// bottom part's turn counts against its field's.
+pub fn reading(field_mdeg: i64, part_mdeg: i64, bottom: bool) -> i64 {
+    let t = if bottom {
+        field_mdeg - part_mdeg
+    } else {
+        field_mdeg + part_mdeg
+    };
+    t.rem_euclid(360_000)
 }
 
 /// A keepout as placed: the board's own, or a part's.
@@ -196,6 +236,17 @@ pub struct ViaInfo {
     /// Its diameter per layer of its span, by index from `from`.
     pub diameters: Vec<i64>,
     pub unused: crate::footprint::Unused,
+    /// How it is covered (ryueda 16.B); `tented` without rules.
+    pub mask: super::rules::ViaMask,
+}
+
+impl ViaInfo {
+    /// Its diameter on board copper layer `l` (its own where it has one).
+    pub fn diameter_on_board(&self, l: usize) -> i64 {
+        l.checked_sub(self.from)
+            .and_then(|k| self.diameters.get(k).copied())
+            .unwrap_or(self.diameter_nm)
+    }
 }
 
 /// A track's copper: its edges (a polyline's, repeated points skipped, or
@@ -347,6 +398,9 @@ pub struct BoardShapes {
     /// The board's id, as references start (`<id>:outline`); empty in
     /// shapes made by hand.
     pub id: String,
+    /// Each net's flattened name by its local ID, for messages (ryueda
+    /// 18.B); read fresh with every build, in no hash.
+    pub net_names: std::sync::Arc<BTreeMap<String, String>>,
 }
 
 impl BoardShapes {
@@ -668,6 +722,9 @@ pub struct Pieces {
     files: PMap<String, [u8; 32]>,
     /// The design they were built against.
     design: Option<crate::project::DesignToken>,
+    /// Each net's flattened name by its local ID (ryueda 18.B): read with
+    /// the occurrences, never hashed (names draw nothing).
+    pub net_names: std::sync::Arc<BTreeMap<String, String>>,
 }
 
 fn unsupported(o: &Occ, why: &str) -> Fault {
@@ -678,23 +735,7 @@ fn unsupported(o: &Occ, why: &str) -> Fault {
     .with("occurrence", &o.reference)
 }
 
-/// A placed part's designator as `board place` would draw it with
-/// `fields` (ryueda 17.B's site finder), if it shows one on silk.
-pub(crate) fn designator(
-    board: &str,
-    o: &Occ,
-    f: &Footprint,
-    place: Place,
-    preset: &preset::Preset,
-    n: usize,
-    fields: &super::file::PartFields,
-) -> Option<DesignatorInfo> {
-    one(board, o, f, place, preset, n, fields)
-        .designators
-        .into_iter()
-        .next()
-}
-
+#[allow(clippy::too_many_arguments)]
 fn one(
     board: &str,
     o: &Occ,
@@ -703,6 +744,7 @@ fn one(
     preset: &preset::Preset,
     n: usize,
     fields: &super::file::PartFields,
+    open: Option<&super::rules::Rules>,
 ) -> One {
     let mut out = One::default();
     let edges = super::cut::edge_graphics(f);
@@ -774,20 +816,80 @@ fn one(
             put(&mut out, name, s.clone());
             layers[l] = Some(s.placed(&place, Polarity::Positive));
         }
+        let at = place.point(Point::new(p.at[0], p.at[1]));
+        // A jumpered pad (ryueda 22.C) takes its group's net: its own pin's,
+        // else the first a pad of the group has by number, so a pin on
+        // such pads is one pin.
+        let jumper = p.number.as_deref().and_then(|n| f.jumper_of(n));
+        let net = p
+            .number
+            .as_ref()
+            .and_then(|n| o.nets.get(n))
+            .cloned()
+            .or_else(|| {
+                let g = &f.jumpers[jumper?];
+                let mut nums: Vec<&String> = f
+                    .pads
+                    .values()
+                    .filter_map(|q| q.number.as_ref())
+                    .filter(|n| g.contains(n))
+                    .collect();
+                nums.sort();
+                nums.into_iter().find_map(|n| o.nets.get(n).cloned())
+            });
         let mut mask: [Option<Shape>; 2] = [None, None];
+        let mut openings = PadOpenings {
+            paste_forbidden: p.paste == Some(crate::footprint::PasteUse::Forbidden),
+            ..Default::default()
+        };
+        let kind = if pad::hole(p).is_some() {
+            crate::query::Kind::ThPad
+        } else {
+            crate::query::Kind::SmdPad
+        };
         for (i, side) in ["top", "bottom"].into_iter().enumerate() {
             // `i` is the footprint's side; the mask's index the board's.
             let on_board = if flipped { 1 - i } else { i };
+            // ryueda 16.B: what the rules say of this pad on this side,
+            // when the board's rules say anything of openings.
+            let subject = open.map(|r| {
+                let mut s = r.subject_net(net.as_deref());
+                s.kind = Some(kind);
+                s.layer = Some(["top", "bottom"][on_board]);
+                s.side = Some(if on_board == 0 {
+                    crate::query::Side::Top
+                } else {
+                    crate::query::Side::Bottom
+                });
+                s.part = o.refdes.as_deref();
+                s.footprint = o.footprint_ref.as_deref();
+                s
+            });
+            let ruled = open.zip(subject.as_ref());
             if p.layers.iter().any(|l| l == &format!("mask.{side}"))
-                && let Ok(m) = opening::mask(f, p, preset)
+                && !ruled.is_some_and(|(r, s)| r.mask_none_of(s))
             {
-                mask[on_board] = Some(m.placed(&place, Polarity::Positive));
-                put(&mut out, &sided(&format!("mask.{side}"), flipped), m);
+                let by = ruled.and_then(|(r, s)| r.mask_expansion_of(s));
+                let ch = opening::mask_change(f, p, preset, by.as_ref());
+                if let Ok(m) = opening::changed(p, ch.change_nm) {
+                    mask[on_board] = Some(m.placed(&place, Polarity::Positive));
+                    put(&mut out, &sided(&format!("mask.{side}"), flipped), m);
+                    openings.mask[on_board] = Some(ch);
+                }
             }
             if p.layers.iter().any(|l| l == &format!("paste.{side}"))
-                && let Ok(m) = opening::paste(f, p, preset)
+                && p.paste != Some(crate::footprint::PasteUse::None)
+                && !ruled.is_some_and(|(r, s)| r.paste_none_of(s))
             {
-                put(&mut out, &sided(&format!("paste.{side}"), flipped), m);
+                let (m, k) = match ruled {
+                    Some((r, s)) => (r.paste_margin_of(s), r.paste_ratio_of(s)),
+                    None => (None, None),
+                };
+                let ch = opening::paste_change(f, p, preset, m.as_ref(), k.as_ref());
+                if let Ok(m) = opening::changed(p, ch.change_nm) {
+                    put(&mut out, &sided(&format!("paste.{side}"), flipped), m);
+                    openings.paste[on_board] = Some(ch);
+                }
             }
         }
         if let Some((h, plated)) = pad::hole(p) {
@@ -813,27 +915,6 @@ fn one(
                 span: (0, n - 1),
             });
         }
-        let at = place.point(Point::new(p.at[0], p.at[1]));
-        // A jumpered pad (ryueda 22.C) takes its group's net: its own pin's,
-        // else the first a pad of the group has by number, so a pin on
-        // such pads is one pin.
-        let jumper = p.number.as_deref().and_then(|n| f.jumper_of(n));
-        let net = p
-            .number
-            .as_ref()
-            .and_then(|n| o.nets.get(n))
-            .cloned()
-            .or_else(|| {
-                let g = &f.jumpers[jumper?];
-                let mut nums: Vec<&String> = f
-                    .pads
-                    .values()
-                    .filter_map(|q| q.number.as_ref())
-                    .filter(|n| g.contains(n))
-                    .collect();
-                nums.sort();
-                nums.into_iter().find_map(|n| o.nets.get(n).cloned())
-            });
         out.pads.push(PadInfo {
             reference: format!("{owner}/{}", names[&id.to_string()]),
             occurrence: o.reference.clone(),
@@ -862,6 +943,7 @@ fn one(
             joined: jumper.map(|g| format!("{}#{g}", o.reference)),
             copper: Arc::new(placed),
             mask: mask.map(|m| m.map(Arc::new)),
+            openings,
             connect: p.margins.zone_connect,
             thermal: p.thermal.as_ref().map(|t| (t.gap_nm, t.spoke_nm)),
             layers: layers.into_iter().map(|l| l.map(Arc::new)).collect(),
@@ -945,9 +1027,18 @@ fn one(
             if designator && layer.starts_with("silk.") && !s.parts.is_empty() {
                 out.designators.push(DesignatorInfo {
                     owner: owner.clone(),
+                    occurrence: o.reference.clone(),
                     refdes: refdes.clone(),
                     layer: layer.clone(),
                     shape: s.placed(&place, Polarity::Positive),
+                    reading_mdeg: reading(fl.rotation_mdeg, i64::from(place.rot.get()), flipped),
+                    field_mdeg: fl.rotation_mdeg,
+                    width_nm: fl.size_nm[0],
+                    height_nm: fl.size_nm[1],
+                    stroke_nm: fl.thickness_nm,
+                    bottom: flipped,
+                    part_at: [place.at.x, place.at.y],
+                    part_mdeg: i64::from(place.rot.get()),
                 });
             }
             put(&mut out, &layer, s);
@@ -995,7 +1086,7 @@ pub(crate) fn part(
     n: usize,
     fields: &super::file::PartFields,
 ) -> (Vec<PadInfo>, Option<CourtyardInfo>) {
-    let one = one(board, o, f, place, preset, n, fields);
+    let one = one(board, o, f, place, preset, n, fields, None);
     (one.pads, one.courtyards.into_iter().next())
 }
 
@@ -1030,6 +1121,7 @@ pub fn footprint_alone(f: &Footprint) -> BoardShapes {
         preset::DEFAULT,
         2,
         &super::file::PartFields::default(),
+        None,
     );
     let mut out = BoardShapes {
         copper_layers: 2,
@@ -1168,7 +1260,25 @@ fn footprint_hash(o: &Occ) -> [u8; 32] {
 
 /// A placed occurrence's hash: its placement file, its footprint and
 /// what the design says of it.
-fn placement_hash(base: &[u8; 32], o: &Occ, file: &[u8; 32], fp: &[u8; 32]) -> [u8; 32] {
+fn placement_hash(
+    base: &[u8; 32],
+    o: &Occ,
+    file: &[u8; 32],
+    fp: &[u8; 32],
+    open: Option<&super::rules::Rules>,
+) -> [u8; 32] {
+    // ryueda 16.B: its pads' openings resolve on their nets' classes and
+    // pairs, so those are in its hash: a net moved to another class never
+    // reuses a piece with stale openings.
+    let nets = open.map_or_else(String::new, |r| {
+        o.nets
+            .values()
+            .map(|n| {
+                let s = r.subject_net(Some(n));
+                format!("{n}\u{1}{:?}\u{1}{:?}\u{2}", s.class, s.diff_pair)
+            })
+            .collect()
+    });
     hash_of(&[
         b"placement",
         base,
@@ -1177,7 +1287,43 @@ fn placement_hash(base: &[u8; 32], o: &Occ, file: &[u8; 32], fp: &[u8; 32]) -> [
         o.reference.as_bytes(),
         format!("{:?}{:?}{:?}{}", o.refdes, o.value, o.nets, o.dnp).as_bytes(),
         o.footprint_ref.as_deref().unwrap_or_default().as_bytes(),
+        nets.as_bytes(),
     ])
+}
+
+/// The openings fields of a rules file, as text (ryueda 16.B): what a
+/// piece's openings were built from; empty without any.
+fn openings_json(f: Option<&super::rules::RulesFile>) -> String {
+    let Some(f) = f.filter(|f| super::rules::has_openings(f)) else {
+        return String::new();
+    };
+    let pick = |s: &super::rules::RuleSet| serde_json::json!([s.mask, s.paste, s.via_mask]);
+    serde_json::json!({
+        "defaults": pick(&f.defaults),
+        "classes": f
+            .classes
+            .iter()
+            .map(|(k, s)| (k.to_string(), pick(s)))
+            .collect::<BTreeMap<_, _>>(),
+        "scoped": f
+            .scoped
+            .iter()
+            .map(|(k, r)| (k.to_string(), serde_json::json!([r.priority, r.scope, pick(&r.set)])))
+            .collect::<BTreeMap<_, _>>(),
+    })
+    .to_string()
+}
+
+/// The rules a board's openings are built through (ryueda 16.B): only
+/// when its rules file says anything of openings, so other boards build
+/// exactly as before.
+fn opening_rules(
+    f: Option<&super::rules::RulesFile>,
+    preset: &std::sync::Arc<preset::Preset>,
+    netlist: &crate::netlist::Netlist,
+) -> Option<super::rules::Rules> {
+    f.filter(|f| super::rules::has_openings(f))
+        .map(|f| super::rules::Rules::new(preset.clone(), Some(f), netlist))
 }
 
 /// What a placed occurrence adds.
@@ -1188,9 +1334,10 @@ fn placement_piece(
     fields: &super::file::PartFields,
     preset: &preset::Preset,
     n: usize,
+    open: Option<&super::rules::Rules>,
 ) -> One {
     match (&o.footprint, &o.footprint_error) {
-        (Some(f), _) => one(board, o, f, place, preset, n, fields),
+        (Some(f), _) => one(board, o, f, place, preset, n, fields, open),
         (None, e) => One {
             notices: vec![unsupported(
                 o,
@@ -1210,6 +1357,7 @@ fn placement_piece(
 /// file's hash and its faults, and its piece, `prev`'s when the hash
 /// held. `None` when it adds nothing: a file with an error, a route off
 /// the stackup, a shape that can't be drawn.
+#[allow(clippy::too_many_arguments)]
 fn file_entry(
     board: &str,
     n: usize,
@@ -1218,6 +1366,7 @@ fn file_entry(
     k: &Obj,
     file: &[u8; 32],
     prev: Option<&Pieces>,
+    open: Option<&super::rules::Rules>,
 ) -> Option<([u8; 32], std::sync::Arc<ObjShapes>)> {
     let hash = |kind: &[u8], f: &[Fault]| hash_of(&[kind, base, file, faults_of(f).as_bytes()]);
     let kept = |h: &[u8; 32]| -> Option<std::sync::Arc<ObjShapes>> {
@@ -1264,7 +1413,21 @@ fn file_entry(
                 return None;
             };
             let (from, to) = via.span(n)?;
-            let h = hash(b"via", &v.faults);
+            // ryueda 16.B: its tenting, by the rules (tented without any).
+            let mask = open.map_or(super::rules::ViaMask::Tented, |r| {
+                let mut s = r.subject_net(Some(&via.net));
+                s.kind = Some(crate::query::Kind::Via);
+                r.via_mask_of(&s).0
+            });
+            // Its tenting is in its hash, so a class change never reuses a
+            // stale piece.
+            let h = hash_of(&[
+                b"via",
+                base,
+                file,
+                faults_of(&v.faults).as_bytes(),
+                mask.name().as_bytes(),
+            ]);
             if let Some(piece) = kept(&h) {
                 return Some((h, piece));
             }
@@ -1281,6 +1444,19 @@ fn file_entry(
                     piece
                         .layers
                         .push((layer.clone(), format!("{board}:via/{vid}"), s.clone()));
+                }
+            }
+            if mask == super::rules::ViaMask::Untented {
+                let grow = open.map_or(0, |r| r.preset.mask_expansion_nm);
+                // Its outer sides only: a blind via's other end is inside.
+                for (side, l) in [("mask.top", 0usize), ("mask.bottom", n - 1)] {
+                    if (from..=to).contains(&l) {
+                        piece.layers.push((
+                            side.to_owned(),
+                            format!("{board}:via/{vid}"),
+                            disc(at, via.diameter_on(l, n) + 2 * grow).into(),
+                        ));
+                    }
                 }
             }
             piece.holes.push(HoleInfo {
@@ -1306,6 +1482,7 @@ fn file_entry(
                 layers,
                 diameters,
                 unused: via.unused,
+                mask,
             });
             made(h, piece)
         }
@@ -1406,19 +1583,23 @@ pub fn pieces(p: &Project, b: &BoardFiles, prev: Option<&Pieces>) -> Result<Piec
     let (file, preset, n) = base_of(p, b)?;
     let board = b.id.to_string();
     let json = |v: &dyn erased::Json| v.json();
+    let file_rules = b.rules.as_ref().and_then(|l| l.item.as_ref().ok());
     let base = hash_of(&[
         b"base",
         json(file).as_bytes(),
         json(&*preset).as_bytes(),
         n.to_string().as_bytes(),
         board.as_bytes(),
+        openings_json(file_rules).as_bytes(),
     ]);
     let prev = prev.filter(|p| p.base == base);
     if let Some(pr) = prev.filter(|x| x.design.as_ref().is_some_and(|d| d.holds(p))) {
         return carried(p, b, pr, &board, &preset, n);
     }
     let _st = crate::profile::stage("pieces.all");
-    let (_, occs) = occ::occurrences(p, &file.design)?;
+    let (nl, occs) = occ::occurrences(p, &file.design)?;
+    let open = opening_rules(file_rules, &preset, &nl);
+    let net_names = std::sync::Arc::new(crate::netref::Index::of(&nl).names());
     let mut key = String::new();
     let placed: Vec<(&Occ, Place, &super::file::PartFields)> = occs
         .iter()
@@ -1443,7 +1624,7 @@ pub fn pieces(p: &Project, b: &BoardFiles, prev: Option<&Pieces>) -> Result<Piec
                 super::file::PLACEMENTS,
                 &super::file::placement_name(&o.reference),
             );
-            placement_hash(&base, o, &at, &fp)
+            placement_hash(&base, o, &at, &fp, open.as_ref())
         })
         .collect();
     let kept = |k: &Obj, h: &[u8; 32]| -> Option<std::sync::Arc<ObjShapes>> {
@@ -1454,8 +1635,17 @@ pub fn pieces(p: &Project, b: &BoardFiles, prev: Option<&Pieces>) -> Result<Piec
         .par_iter()
         .zip(&hashed)
         .map(|((o, place, fields), h)| {
-            kept(&Obj::Placement(o.reference.clone()), h)
-                .unwrap_or_else(|| Arc::new(placement_piece(&board, o, *place, fields, &preset, n)))
+            kept(&Obj::Placement(o.reference.clone()), h).unwrap_or_else(|| {
+                Arc::new(placement_piece(
+                    &board,
+                    o,
+                    *place,
+                    fields,
+                    &preset,
+                    n,
+                    open.as_ref(),
+                ))
+            })
         })
         .collect();
     let mut by: BTreeMap<Obj, ([u8; 32], std::sync::Arc<ObjShapes>)> = BTreeMap::new();
@@ -1494,7 +1684,7 @@ pub fn pieces(p: &Project, b: &BoardFiles, prev: Option<&Pieces>) -> Result<Piec
             Obj::Placement(_) => unreachable!("files only"),
         };
         let at = file_of(b, &mut key, folder, stem);
-        if let Some(e) = file_entry(&board, n, &base, b, &k, &at, prev) {
+        if let Some(e) = file_entry(&board, n, &base, b, &k, &at, prev, open.as_ref()) {
             by.insert(k, e);
         }
     }
@@ -1503,6 +1693,7 @@ pub fn pieces(p: &Project, b: &BoardFiles, prev: Option<&Pieces>) -> Result<Piec
         by: by.into(),
         files: b.hashes.clone(),
         design: Some(crate::project::DesignToken::of(p)),
+        net_names,
     })
 }
 
@@ -1522,9 +1713,25 @@ fn carried(
     out.files = b.hashes.clone();
     let changed = pr.files.changed(&b.hashes);
     let mut occs = None;
+    let mut open: Option<Option<super::rules::Rules>> = None;
     for rel in changed {
         let Some(k) = obj_of(&rel) else { continue };
         let file = b.hashes.get(rel.as_str()).copied().unwrap_or_default();
+        // ryueda 16.B: the rules openings are built through, read once and
+        // only when a placement or a via changed and the rules say anything
+        // of openings.
+        if matches!(k, Obj::Placement(_) | Obj::Via(_)) && open.is_none() {
+            let file_rules = b.rules.as_ref().and_then(|l| l.item.as_ref().ok());
+            open = Some(match file_rules.filter(|f| super::rules::has_openings(f)) {
+                Some(f) => {
+                    let design = &b.board.item.as_ref().map_err(Clone::clone)?.design;
+                    let (netlist, _) = occ::occurrences(p, design)?;
+                    opening_rules(Some(f), &std::sync::Arc::new(preset.clone()), &netlist)
+                }
+                None => None,
+            });
+        }
+        let open = open.as_ref().and_then(Option::as_ref);
         let entry = match &k {
             Obj::Placement(r) => {
                 if occs.is_none() {
@@ -1539,7 +1746,7 @@ fn carried(
                 let pl = b.placements.get(r).and_then(|l| l.item.as_ref().ok());
                 match (o, pl) {
                     (Some(o), Some(pl)) => {
-                        let h = placement_hash(&pr.base, o, &file, &footprint_hash(o));
+                        let h = placement_hash(&pr.base, o, &file, &footprint_hash(o), open);
                         let piece = match pr.by.get(&k) {
                             Some((g, piece)) if *g == h => piece.clone(),
                             _ => Arc::new(placement_piece(
@@ -1549,6 +1756,7 @@ fn carried(
                                 &pl.fields,
                                 preset,
                                 n,
+                                open,
                             )),
                         };
                         Some((h, piece))
@@ -1556,7 +1764,7 @@ fn carried(
                     _ => None,
                 }
             }
-            _ => file_entry(board, n, &pr.base, b, &k, &file, Some(pr)),
+            _ => file_entry(board, n, &pr.base, b, &k, &file, Some(pr), open),
         };
         match entry {
             Some(e) => {
@@ -1691,6 +1899,7 @@ pub fn assemble(
         copper_layers: n,
         name: file.name.clone(),
         id: board,
+        net_names: ps.net_names.clone(),
         ..BoardShapes::default()
     };
     let mut notices = Vec::new();
@@ -2069,6 +2278,7 @@ pub fn assemble_edit(
         copper_layers: n,
         name: file.name.clone(),
         id: b.id.to_string(),
+        net_names: now.net_names.clone(),
         ..BoardShapes::default()
     };
     // The outline's notices follow the pieces': off with the tail.
@@ -2188,6 +2398,36 @@ pub fn pads_json(s: &BoardShapes) -> Value {
 pub(crate) mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn a_designator_knows_how_it_reads_from_its_side() {
+        assert_eq!(reading(0, 0, false), 0);
+        assert_eq!(reading(90_000, 90_000, false), 180_000);
+        // A bottom part is read from below: its turn counts the other way.
+        assert_eq!(reading(0, 90_000, true), 270_000);
+        assert_eq!(reading(90_000, 90_000, true), 0);
+        assert_eq!(reading(-90_000, 0, false), 270_000);
+        // The fixture's second part stands at 90°: its designator, unturned
+        // in the footprint, reads bottom to top.
+        let (_d, p, id) = placed();
+        let s = crate::board::drc::check(&p, &p.boards[&id]).unwrap().shapes;
+        let d = s
+            .designators
+            .iter()
+            .find(|d| d.part_mdeg == 90_000)
+            .unwrap_or_else(|| {
+                panic!(
+                    "{:?}",
+                    s.designators
+                        .iter()
+                        .map(|d| (&d.occurrence, d.part_mdeg))
+                        .collect::<Vec<_>>()
+                )
+            });
+        assert_eq!(d.reading_mdeg, 90_000);
+        assert!(!d.bottom);
+        assert!(d.height_nm > 0 && d.stroke_nm > 0);
+    }
 
     #[test]
     fn flashed_keeps_copper_where_its_net_meets_it_and_ends_when_asked() {
@@ -2311,6 +2551,36 @@ pub(crate) mod tests {
         let mut p = p;
         p.boards = boards;
         (dir, p, crate::id::Id::parse("b", "board").unwrap())
+    }
+
+    /// [`placed`]'s board written into its project on disk, and a session
+    /// open on it (ryueda 16.A's command tests).
+    pub(crate) fn placed_session() -> (tempfile::TempDir, crate::session::Session, crate::id::Id) {
+        let (dir, p, id) = placed();
+        let root = dir.path().join("board");
+        let b = &p.boards[&id];
+        let mut files: Vec<(String, Vec<u8>)> = vec![(
+            "boards/b/board.json".into(),
+            crate::doc::to_string(b.board.item.as_ref().unwrap(), super::super::BOARD_KIND, 1)
+                .into_bytes(),
+        )];
+        for (occ, pl) in &b.placements {
+            files.push((
+                format!(
+                    "boards/b/placements/{}.json",
+                    super::super::file::placement_name(occ)
+                ),
+                crate::doc::to_string(pl.item.as_ref().unwrap(), super::super::PLACEMENT_KIND, 1)
+                    .into_bytes(),
+            ));
+        }
+        for (rel, bytes) in files {
+            let path = root.join(&rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+        let s = crate::session::Session::open(&root).unwrap();
+        (dir, s, id)
     }
 
     /// [`placed_with`]'s board written into the project's folder, and the
@@ -3342,6 +3612,147 @@ pub(crate) mod tests {
         assert_eq!(region(&e).holes.len(), 1, "one hole, their union");
     }
 
+    #[test]
+    fn an_untented_via_opens_the_mask_on_both_sides_and_others_dont() {
+        let (_d0, p0, _) = placed();
+        let net = a_net(&p0);
+        let via = (
+            "boards/b/vias/v1.json".to_owned(),
+            format!(
+                r#"{{"at":[30000000,30000000],"diameter_nm":600000,"drill_nm":300000,"format":1,"kind":"ryueda.via","net":"{net}"}}"#
+            ),
+        );
+        let with = |mask: &str| {
+            placed_with(&[
+                via.clone(),
+                (
+                    "boards/b/rules.json".into(),
+                    format!(
+                        r#"{{"defaults":{{"via_mask":"{mask}"}},"format":3,"kind":"ryueda.board-rules"}}"#
+                    ),
+                ),
+            ])
+        };
+        let (_d1, p1, id) = with("untented");
+        let s = build(&p1, &p1.boards[&id]).unwrap();
+        assert_eq!(s.vias[0].mask, crate::board::rules::ViaMask::Untented);
+        for side in ["mask.top", "mask.bottom"] {
+            let (_, sh) = s.layers[side]
+                .iter()
+                .find(|(o, _)| o == "b:via/v1")
+                .unwrap_or_else(|| panic!("an opening on {side}"));
+            let b = sh.bounds().unwrap();
+            assert_eq!(b.max.x - b.min.x, 600_000, "jlc-2l opens 1:1");
+        }
+        let (_d2, p2, _) = with("plugged");
+        let s = build(&p2, &p2.boards[&id]).unwrap();
+        assert_eq!(s.vias[0].mask, crate::board::rules::ViaMask::Plugged);
+        assert!(
+            s.layers
+                .get("mask.top")
+                .into_iter()
+                .flatten()
+                .all(|(o, _)| o != "b:via/v1")
+        );
+    }
+
+    /// ryueda 16.B: a scoped mask rule grows one part's openings,
+    /// `mask.none` takes the others' away and shrinks their paste, and a
+    /// board without opening rules builds as before.
+    #[test]
+    fn openings_follow_the_rules_and_only_when_there_are_some() {
+        let (_d0, p0, id) = placed();
+        let before = build(&p0, &p0.boards[&id]).unwrap();
+        // A pad whose opening is the preset's (no margin of its own).
+        let first = before
+            .pads
+            .iter()
+            .find(|x| {
+                x.openings.mask[0]
+                    .as_ref()
+                    .is_some_and(|c| c.source.starts_with("preset:"))
+            })
+            .expect("a pad opened by the preset")
+            .clone();
+        let part = first
+            .reference
+            .split(':')
+            .nth(1)
+            .unwrap()
+            .split('/')
+            .next()
+            .unwrap()
+            .to_owned();
+        let rules = format!(
+            r#"{{"format":3,"kind":"ryueda.board-rules","scoped":{{"grow":{{"priority":2,"scope":{{"part":"{part}"}},"set":{{"mask":{{"expansion_nm":50000}}}}}},"bare":{{"priority":1,"scope":{{"not":{{"part":"{part}"}}}},"set":{{"mask":{{"none":true}},"paste":{{"margin_nm":-20000}}}}}}}}}}"#
+        );
+        let (_d1, p1, _) = placed_with(&[("boards/b/rules.json".into(), rules)]);
+        let after = build(&p1, &p1.boards[&id]).unwrap();
+        let w = |sh: &Shape| {
+            let b = sh.bounds().unwrap();
+            b.max.x - b.min.x
+        };
+        let grown = after
+            .pads
+            .iter()
+            .find(|x| x.reference == first.reference)
+            .unwrap();
+        // 50 µm a side wider, from its rule.
+        assert_eq!(
+            w(grown.mask[0].as_ref().unwrap()),
+            w(first.mask[0].as_ref().unwrap()) + 100_000
+        );
+        assert_eq!(grown.openings.mask[0].as_ref().unwrap().source, "rule:grow");
+        // Every other part's pads: no mask opening; paste 20 µm a side
+        // smaller where the rule set it.
+        let others: Vec<&PadInfo> = after
+            .pads
+            .iter()
+            .filter(|x| !x.reference.contains(&format!(":{part}/")))
+            .collect();
+        assert!(!others.is_empty());
+        for x in others {
+            assert!(
+                x.mask[0].is_none() && x.mask[1].is_none(),
+                "{}",
+                x.reference
+            );
+            for c in x.openings.paste.iter().flatten() {
+                if c.source.starts_with("rule:") {
+                    assert_eq!((c.change_nm, c.source.as_str()), (-20_000, "rule:bare"));
+                }
+            }
+        }
+        // Without opening rules, every shape is as before.
+        let (_d2, p2, _) = placed_with(&[(
+            "boards/b/rules.json".into(),
+            r#"{"defaults":{"clearance_nm":120000},"format":1,"kind":"ryueda.board-rules"}"#.into(),
+        )]);
+        let plain = build(&p2, &p2.boards[&id]).unwrap();
+        assert_eq!(
+            format!("{:?}", plain.layers),
+            format!("{:?}", before.layers)
+        );
+    }
+
+    /// The `i`th placement of board `b` given its designator at `at` in
+    /// the part's frame (ryueda 16.B).
+    pub(crate) fn with_ref_at(p: &mut Project, i: usize, at: [i64; 2]) {
+        with_ref(p, i, |r| r.at = Some(at));
+    }
+
+    pub(crate) fn with_ref_rotation(p: &mut Project, i: usize, rot: i64) {
+        with_ref(p, i, |r| r.rotation_mdeg = Some(rot));
+    }
+
+    fn with_ref(p: &mut Project, i: usize, f: impl Fn(&mut crate::board::file::FieldPlace)) {
+        let id = crate::id::Id::parse("b", "board").unwrap();
+        let b = p.boards.get_mut(&id).unwrap();
+        let pl = b.placements.values_mut().nth(i).unwrap();
+        let pl = pl.item.as_mut().unwrap();
+        f(pl.fields.reference.get_or_insert_with(Default::default));
+    }
+
     /// Every footprint in `p` given the edge graphic `g` (ryueda 9.A).
     pub(crate) fn with_edge(p: &mut Project, g: serde_json::Value) {
         let mut g = g;
@@ -3537,6 +3948,7 @@ pub(crate) mod tests {
                 preset::DEFAULT,
                 2,
                 &super::super::file::PartFields::default(),
+                None,
             );
             let pad = one.pads.iter().find(|p| p.pad == "1").unwrap();
             let reduced = i64::from(Mdeg::new(r).get());

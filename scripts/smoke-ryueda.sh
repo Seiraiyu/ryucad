@@ -66,6 +66,12 @@ run() {
     esac
 }
 
+# snap: every project file and its checksum, to see that a dry run
+# writes nothing (ryueda 15.A).
+snap() {
+    find . -type f ! -path './kicad/*' -exec cksum {} + | sort
+}
+
 # has TEXT WHAT: the last output must hold TEXT.
 has() {
     case "$out" in
@@ -110,6 +116,11 @@ run component add top --of ryu_test_r --id r2 --value 10k
 run component add top --of ryu_test_r --id r3
 run connect top/r1/1 rail:VIN
 run net add top OUT --id out
+# Any write runs dry (ryueda 15.A): answered, and nothing written.
+before=$(snap)
+run net add top SPARE --id spare --dry-run
+has '"dry_run":true' "the net add ran dry"
+[ "$(snap)" = "$before" ] || { echo "FAIL a dry run wrote files" && exit 1; }
 run connect top/r1/2 OUT
 run connect top/r2/1 OUT
 run connect top/r2/2 rail:GND
@@ -121,6 +132,32 @@ has '"R3"' "the netlist places R3"
 run erc
 has '"errors":0,"findings":[],"warnings":0}' "ERC finds nothing"
 run check
+# ryueda 15.B: a batch is one write and one undo; a stdio session answers
+# a line a request (its write undone in it, so the undo below is the
+# design's).
+before=$(snap)
+printf '%s\n' \
+    '{"method":"net.add","params":{"block":"top","name":"SMOKE1","id":"smoke1"}}' \
+    '{"method":"net.add","params":{"block":"top","name":"SMOKE2","id":"smoke2"}}' >"$work/ops.jsonl"
+run batch "$work/ops.jsonl"
+has '"written":' "the batch wrote"
+[ "$(snap)" != "$before" ] || { echo "FAIL the batch wrote nothing" && exit 1; }
+run undo
+[ "$(snap)" = "$before" ] || { echo "FAIL one undo left the batch half done" && exit 1; }
+printf '%s\n' \
+    '{"jsonrpc":"2.0","id":1,"method":"net.add","params":{"block":"top","name":"S","id":"s"}}' \
+    '{"jsonrpc":"2.0","id":2,"method":"undo"}' \
+    '{"jsonrpc":"2.0","id":3,"method":"netlist"}' |
+    "$exe" session --stdio >"$work/session.out" || {
+    echo "FAIL ryueda session --stdio: $(cat "$work/session.out")"
+    exit 1
+}
+[ "$(grep -c '"result"' "$work/session.out")" -eq 3 ] || {
+    echo "FAIL the stdio session's answers: $(cat "$work/session.out")"
+    exit 1
+}
+echo "ok   ryueda session --stdio"
+[ "$(snap)" = "$before" ] || { echo "FAIL the session left a net" && exit 1; }
 # PDM (design 629): a library project in a repository of its own, its
 # imported resistor numbered, proposed for release and listed.
 mkdir -p "$work/pdm/lib"
@@ -144,6 +181,11 @@ run daemon stop
 cd "$work/project"
 run bom
 has '"columns":["number","name","description","part","revision","quantity","uom","make_buy","refdes"' "the design's BOM has ryupdm's and ryueda's columns"
+# Undo runs dry too (ryueda 15.A): the files it would put back, none.
+before=$(snap)
+run undo --dry-run
+has '"dry_run":true' "the undo ran dry"
+[ "$(snap)" = "$before" ] || { echo "FAIL a dry undo wrote files" && exit 1; }
 run undo
 [ ! -f designs/d.json ] || { echo "FAIL undo left the design" && exit 1; }
 run redo

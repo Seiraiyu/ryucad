@@ -171,3 +171,31 @@ fn a_branch_is_checked_out_from_the_window_and_refused_while_dirty() {
     assert_eq!(last["kind"], "switch");
     assert_eq!(last["participant"]["kind"], "human");
 }
+
+#[test]
+fn the_status_lines_branch_is_read_at_open_and_follows_a_switch_in_a_terminal() {
+    let p = Project::new().with_part().committed();
+    p.git(&["switch", "-q", "-c", "arm"]);
+    p.ok(&["feature", "edit", "p", "base", "--param", "x=15"]);
+    p.git(&["commit", "-q", "-am", "longer"]);
+    p.git(&["switch", "-q", "main"]);
+    let mut ws = common::open_editing(&p.root, ryucad(), "Dana", Arc::new(|| {})).unwrap();
+    // Read with the window, not with the Branches tab.
+    assert!(ws.wait_until(WAIT, |ws| {
+        ws.branches.status_text().as_deref() == Some("main")
+    }));
+    assert!(ws.branches.list.is_none(), "no worktrees read");
+    // An agent switches in a terminal: only model.changed comes, and the
+    // line follows.
+    p.git(&["switch", "-q", "arm"]);
+    assert!(ws.wait_until(WAIT, |ws| {
+        ws.branches.status_text().as_deref() == Some("arm")
+    }));
+    // A detached head says where it is.
+    p.git(&["switch", "-q", "--detach", "main"]);
+    assert!(ws.wait_until(WAIT, |ws| {
+        ws.branches
+            .status_text()
+            .is_some_and(|t| t.starts_with("detached at "))
+    }));
+}

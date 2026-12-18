@@ -301,8 +301,38 @@ fn the_owners_altium_projects_import() {
     let name = r["name"].as_str().unwrap();
     let c = ryueda(&root, &["import", "check", name]);
     assert_eq!(c["result"]["ok"], true, "{c}");
+    // ryueda 16.B (the coxswain's ruling, Task 25): the board's own silk
+    // and mask faults, which the source carried, are `check`'s only
+    // errors. Its designators sit on pads (the fiducials', R1's, R2's,
+    // C1's, C2's and J1's), and a track runs 82 µm from its own net's
+    // R1/2 opening; its own Altium rule (SilkToSolderMaskClearance,
+    // 10 mil, which the import doesn't carry yet) finds them too. Named by
+    // code and count, so a new finding breaks this.
     let k = ryueda(&root, &["check"]);
-    assert_eq!(k["ok"], true, "{k}");
+    assert_eq!(k["error"]["code"], "check_failed", "{k}");
+    let boards = k["error"]["details"]["report"]["boards"]
+        .as_array()
+        .unwrap();
+    let mut errors = std::collections::BTreeMap::<String, usize>::new();
+    for f in boards
+        .iter()
+        .flat_map(|b| b["findings"].as_array().unwrap())
+        .filter(|f| f["severity"] == "error")
+    {
+        assert_eq!(f["from_source"], true, "{f}");
+        *errors
+            .entry(f["code"].as_str().unwrap().to_owned())
+            .or_default() += 1;
+    }
+    assert_eq!(
+        errors,
+        [
+            ("drc_mask_clearance".to_owned(), 1),
+            ("silk_over_pad".to_owned(), 12)
+        ]
+        .into(),
+        "{k}"
+    );
 }
 
 /// The owner's minimal-clean against ryudfm's reading of Altium's own

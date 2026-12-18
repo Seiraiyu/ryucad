@@ -61,6 +61,27 @@ pub fn number_of(src: &dyn Source, product: &str, part: &Id) -> Option<String> {
     props.values.get("number")?.as_str().map(str::to_owned)
 }
 
+/// A ryucad component part's supplier and part number: its `component`
+/// feature's `supplier` (ryucad 46.D), read from its file. `None` for any
+/// other part.
+pub fn component_of(src: &dyn Source, product: &str, part: &Id) -> Option<(String, String)> {
+    if product != "ryucad" {
+        return None;
+    }
+    let bytes = src
+        .read(&format!("parts/{part}/features/component.json"))
+        .ok()??;
+    let v: Value = serde_json::from_slice(&bytes).ok()?;
+    if v.get("type")?.as_str()? != "component" {
+        return None;
+    }
+    let s = v.get("supplier")?;
+    Some((
+        s.get("name")?.as_str()?.to_owned(),
+        s.get("mpn")?.as_str()?.to_owned(),
+    ))
+}
+
 /// The representation projects found under some folders, by product and
 /// project ID.
 #[derive(Clone, Debug, Default)]
