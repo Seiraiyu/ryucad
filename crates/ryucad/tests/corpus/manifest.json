@@ -570,6 +570,7 @@
                 "feature": "infill",
                 "part": "bracket",
                 "resolution": 0.0002,
+                "rev": "working",
                 "triangles": 479022,
                 "unresolved": 0
               }

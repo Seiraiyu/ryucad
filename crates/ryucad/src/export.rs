@@ -1182,20 +1182,27 @@ fn meshed_with(
         .with("faults", faults));
     }
     // Field bodies (ryufield 1.C): each sampled once and simplified to the
-    // export's chord, kept per chord on its sample.
-    let mut field_meshes: BTreeMap<(String, String), Arc<ryukei::mesh::BodyMesh>> = BTreeMap::new();
+    // export's chord, kept per chord on its sample. Keyed by the build's
+    // hash, as solids are: one part at two revisions (or another
+    // project's part of the same ID) founds the same feature ID with
+    // other trees. Each product's field is reported with its revision.
+    let mut field_meshes: BTreeMap<String, Arc<ryukei::mesh::BodyMesh>> = BTreeMap::new();
     let mut field_reports = Vec::new();
     for p in &scene.products {
         for f in &p.fields {
-            let key = (f.part.to_string(), f.feature.to_string());
-            if field_meshes.contains_key(&key) {
-                continue;
-            }
             let body = f.built.body.as_ref().expect("a field body founds one");
             let sampled = body.sampled(&f.feature, &job)?;
-            let mesh = body.exported(&f.feature, opts.params.chord, &job)?;
+            let mesh = match field_meshes.get(&f.built.hash) {
+                Some(m) => Arc::clone(m),
+                None => {
+                    let m = body.exported(&f.feature, opts.params.chord, &job)?;
+                    field_meshes.insert(f.built.hash.clone(), Arc::clone(&m));
+                    m
+                }
+            };
             field_reports.push(json!({
                 "part": f.part,
+                "rev": p.rev.to_json(),
                 "feature": f.feature,
                 "resolution": body.resolution,
                 "chord": opts.params.chord,
@@ -1203,7 +1210,6 @@ fn meshed_with(
                 "unresolved": sampled.uncertain + sampled.raw.hidden.len() as u64,
             }));
             warnings.extend(overlapping(p, f, body, &meshes));
-            field_meshes.insert(key, mesh);
         }
     }
     let products = scene
@@ -1223,7 +1229,7 @@ fn meshed_with(
                 })
                 .chain(p.fields.iter().map(|f| ryuformats::Solid {
                     name: f.feature.to_string(),
-                    mesh: Arc::clone(&field_meshes[&(f.part.to_string(), f.feature.to_string())]),
+                    mesh: Arc::clone(&field_meshes[f.built.hash.as_str()]),
                     surface: false,
                 }))
                 .collect(),
@@ -2649,6 +2655,59 @@ pub(crate) mod tests {
         .unwrap();
         assert_eq!(again["fields"], a["fields"]);
         assert_eq!(again_bytes.len(), bytes.len());
+    }
+
+    #[test]
+    fn a_part_at_two_revisions_exports_each_ones_field_body() {
+        // Review of 1.C: field meshes were keyed by (part, feature), so a
+        // part placed at release A and as it works, each founding
+        // `infill`, wrote A's mesh twice. Keyed by the build, each
+        // revision gets its own.
+        use crate::git::tests::git;
+        let (dir, mut s) = project();
+        let r = dir.path();
+        let infill = |cell: &str| {
+            json!({"node": "intersect", "of": [
+                {"node": "sheet", "thickness": "1 mm",
+                 "of": {"node": "tpms", "kind": "gyroid", "cell": cell}},
+                {"node": "box", "size": ["6 mm", "6 mm", "6 mm"]}]})
+        };
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "bolt", "type": "field", "id": "infill",
+                   "resolution": "0.5 mm", "node": infill("4 mm")}),
+        )
+        .unwrap();
+        git(r, &["init", "-q", "-b", "main"]);
+        call(
+            &mut s,
+            "props.set",
+            json!({"part": "bolt", "properties": {"number": "100"}}),
+        )
+        .unwrap();
+        call(&mut s, "release.propose", json!({"part": "bolt"})).unwrap();
+        git(r, &["add", "."]);
+        git(r, &["commit", "-q", "-m", "bolt A"]);
+        call(
+            &mut s,
+            "feature.edit",
+            json!({"part": "bolt", "id": "infill", "node": infill("3 mm")}),
+        )
+        .unwrap();
+        place_in(r, "frame", "a", "bolt", json!({"label": "A"}), [0.0; 3]);
+        place_in(r, "frame", "w", "bolt", json!("working"), [0.02, 0.0, 0.0]);
+        s.refresh().unwrap();
+        let (v, _) = exported(
+            &mut s,
+            json!({"part": "frame", "format": "stl", "chord": "0.1 mm"}),
+        )
+        .unwrap();
+        let fields = v["fields"].as_array().unwrap();
+        assert_eq!(fields.len(), 2, "{v}");
+        let revs: Vec<&Value> = fields.iter().map(|f| &f["rev"]).collect();
+        assert_eq!(revs, [&json!({"label": "A"}), &json!("working")], "{v}");
+        assert_ne!(fields[0]["triangles"], fields[1]["triangles"], "{v}");
     }
 
     /// The answer to an export with `params`, and the file's bytes.
