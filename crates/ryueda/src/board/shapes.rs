@@ -1256,7 +1256,25 @@ fn footprint_hash(o: &Occ) -> [u8; 32] {
 
 /// A placed occurrence's hash: its placement file, its footprint and
 /// what the design says of it.
-fn placement_hash(base: &[u8; 32], o: &Occ, file: &[u8; 32], fp: &[u8; 32]) -> [u8; 32] {
+fn placement_hash(
+    base: &[u8; 32],
+    o: &Occ,
+    file: &[u8; 32],
+    fp: &[u8; 32],
+    open: Option<&super::rules::Rules>,
+) -> [u8; 32] {
+    // ryueda 16.B: its pads' openings resolve on their nets' classes and
+    // pairs, so those are in its hash: a net moved to another class never
+    // reuses a piece with stale openings.
+    let nets = open.map_or_else(String::new, |r| {
+        o.nets
+            .values()
+            .map(|n| {
+                let s = r.subject_net(Some(n));
+                format!("{n}\u{1}{:?}\u{1}{:?}\u{2}", s.class, s.diff_pair)
+            })
+            .collect()
+    });
     hash_of(&[
         b"placement",
         base,
@@ -1265,6 +1283,7 @@ fn placement_hash(base: &[u8; 32], o: &Occ, file: &[u8; 32], fp: &[u8; 32]) -> [
         o.reference.as_bytes(),
         format!("{:?}{:?}{:?}{}", o.refdes, o.value, o.nets, o.dnp).as_bytes(),
         o.footprint_ref.as_deref().unwrap_or_default().as_bytes(),
+        nets.as_bytes(),
     ])
 }
 
@@ -1596,7 +1615,7 @@ pub fn pieces(p: &Project, b: &BoardFiles, prev: Option<&Pieces>) -> Result<Piec
                 super::file::PLACEMENTS,
                 &super::file::placement_name(&o.reference),
             );
-            placement_hash(&base, o, &at, &fp)
+            placement_hash(&base, o, &at, &fp, open.as_ref())
         })
         .collect();
     let kept = |k: &Obj, h: &[u8; 32]| -> Option<std::sync::Arc<ObjShapes>> {
@@ -1718,7 +1737,7 @@ fn carried(
                 let pl = b.placements.get(r).and_then(|l| l.item.as_ref().ok());
                 match (o, pl) {
                     (Some(o), Some(pl)) => {
-                        let h = placement_hash(&pr.base, o, &file, &footprint_hash(o));
+                        let h = placement_hash(&pr.base, o, &file, &footprint_hash(o), open);
                         let piece = match pr.by.get(&k) {
                             Some((g, piece)) if *g == h => piece.clone(),
                             _ => std::sync::Arc::new(placement_piece(

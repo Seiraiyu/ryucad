@@ -278,7 +278,10 @@ pub enum Orientation {
     /// Left to right or bottom to top: (−90°, 90°].
     #[default]
     Two,
-    /// Those, and exactly 180° and 270°.
+    /// Those, and exactly 180° and 270° (design 1360: `four` admits the
+    /// two upside-down quarter turns). Any other angle in (90°, 270°),
+    /// 135° say, still fails: it reads upside down without being one of
+    /// the four a fabricator's silk is drawn at.
     Four,
     Any,
 }
@@ -2547,6 +2550,22 @@ mod tests {
             Rules::plain(&preset::JLC_2L).orientation_of(&part("R1")),
             (Orientation::Two, "ryueda".to_owned())
         );
+        // `four` is the readable half and the two upside-down quarter turns
+        // exactly (design 1360); 135° is neither.
+        for (theta, two, four) in [
+            (0, true, true),
+            (45_000, true, true),
+            (90_000, true, true),
+            (135_000, false, false),
+            (180_000, false, true),
+            (225_000, false, false),
+            (270_000, false, true),
+            (-90_000, false, true),
+            (315_000, true, true),
+        ] {
+            assert_eq!(Orientation::Two.reads(theta), two, "{theta}");
+            assert_eq!(Orientation::Four.reads(theta), four, "{theta}");
+        }
         assert_eq!(rules.widest_silk(), 200_000);
         // Negative distances are faults at their pointers.
         let bad: RulesFile = serde_json::from_str(

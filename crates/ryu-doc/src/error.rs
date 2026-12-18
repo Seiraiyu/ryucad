@@ -1453,8 +1453,10 @@ pub enum Code {
     /// that crosses the board's outline or lies outside it
     /// (`details.layer`, `details.outside`).
     SilkOffBoard,
-    /// ryueda DRC finding (an error): silk over, or closer than the rule
-    /// to, a solder mask opening; the fabricator clips it (ryueda 16.B).
+    /// ryueda DRC finding: silk over, or closer than the rule to, a solder
+    /// mask opening; the fabricator clips it (ryueda 16.B). An error,
+    /// except a footprint's own art by that footprint's own openings,
+    /// which is a warning (`details.own_art`).
     SilkOverPad,
     /// ryueda DRC finding (a warning): silk over a tented via (ryueda 16.B).
     SilkOverVia,

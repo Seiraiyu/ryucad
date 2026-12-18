@@ -15124,6 +15124,103 @@ fn pours_from_the_cli() {
     p.ok(&["board", "pour", "delete", id, "gnd"]);
 }
 
+/// A pad's mask and paste openings resolve on its net's class and pair
+/// (ryueda 16.B), so the daemon's kept state is rebuilt when a net moves
+/// class: after `rail edit --class`, its DRC answers what a process
+/// building the board fresh does, and the wide openings are seen. (The
+/// daemon's rules key holds every net's class; the pieces' hash holds it
+/// too, for the pair case below, which the key doesn't.)
+#[test]
+fn a_class_change_rebuilds_the_kept_openings() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    p.ok(&["class", "add", "Wide", "--id", "wide"]);
+    p.ok(&[
+        "board",
+        "rules",
+        "add",
+        id,
+        "wide",
+        "--scope",
+        r#"{"class":"wide"}"#,
+        "--priority",
+        "5",
+        "mask.expansion=0.4mm",
+    ]);
+    let drc = ["board", "drc", id];
+    let before = p.both_in("board", &drc);
+    // Into the class, in both folders: the wide openings find errors
+    // (drc_mask_clearance), which the write is let through with.
+    let (code, v) = p.both_in(
+        "board",
+        &["rail", "edit", "gnd", "--class", "wide", "--allow-errors"],
+    );
+    assert_eq!(code, 0, "{v}");
+    let kept = p.run_in(&p.daemon, "board", &drc);
+    let mut fresh = p.command_in(&p.daemon, "board", &drc);
+    fresh.env("RYUEDA_NO_DAEMON", "1");
+    let fresh = parse(fresh.output().unwrap(), &p.daemon);
+    assert_eq!(kept, fresh, "the daemon's openings after a class change");
+    assert_ne!(kept, before, "gnd's pads' openings grew 0.4 mm");
+    assert!(
+        kept.1["error"]["details"]["report"]["by_code"]["drc_mask_clearance"].as_u64() > Some(0),
+        "{kept:?}"
+    );
+}
+
+/// The same for a pair (the review of 16.B): pair membership is no part
+/// of the daemon's rules key, so only the pieces' own hash sees BOOT
+/// paired with PH, where a rule scoped to pairs widens their openings.
+#[test]
+fn a_pair_change_rebuilds_the_kept_openings() {
+    let p = Pair::buck();
+    for args in buck_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = buck_board::BOARD;
+    p.ok(&[
+        "board",
+        "rules",
+        "add",
+        id,
+        "paired",
+        "--scope",
+        r#"{"diff_pair":"*"}"#,
+        "--priority",
+        "5",
+        "mask.expansion=0.4mm",
+    ]);
+    let drc = ["board", "drc", id];
+    let before = p.both_in("board", &drc);
+    let (code, v) = p.both_in(
+        "board",
+        &[
+            "net",
+            "edit",
+            "buck/boot",
+            "--pair-with",
+            "ph",
+            "--polarity",
+            "p",
+            // The wide openings find errors; before the fix the daemon's
+            // guard, judging stale openings, let this through without.
+            "--allow-errors",
+        ],
+    );
+    assert_eq!(code, 0, "{v}");
+    let kept = p.run_in(&p.daemon, "board", &drc);
+    let mut fresh = p.command_in(&p.daemon, "board", &drc);
+    fresh.env("RYUEDA_NO_DAEMON", "1");
+    let fresh = parse(fresh.output().unwrap(), &p.daemon);
+    assert_eq!(kept, fresh, "the daemon's openings after a pair change");
+    assert_ne!(kept, before, "BOOT's and PH's openings grew 0.4 mm");
+}
+
 /// The daemon's kept board state (ryueda 7.E) answers what a process
 /// reading the files does: after writes (`both_in` compares the two),
 /// after an undo, and after an edit from outside the session.
@@ -20901,6 +20998,41 @@ fn an_import_records_the_findings_its_source_carried() {
     let a = q.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
     let rec = record_of(&q, a["name"].as_str().unwrap());
     assert_eq!(demo_carried(&rec), DEMO_CARRIED, "{rec}");
+}
+
+/// The KiCad demo with 16.B's three silk warnings drawn out of it at the
+/// source: R12's and TP1's designators hidden, TP1's own silk line gone.
+fn with_kicad_demo_clean() -> Pair {
+    let p = with_kicad_demo();
+    let path = "src/ryu_demo.kicad_pcb";
+    let mut pcb = fs::read_to_string(p.direct.join(path)).unwrap();
+    for r in ["R12", "TP1"] {
+        let at = pcb
+            .find(&format!("(property \"Reference\" \"{r}\""))
+            .unwrap_or_else(|| panic!("{r}"));
+        let end = at + pcb[at..].find("(thickness 0.15)))").unwrap() + "(thickness 0.15))".len();
+        pcb.insert_str(end, " (hide yes)");
+    }
+    let line = "(fp_line (start -0.15 -0.38) (end 0.15 -0.38) (stroke (width 0.12) (type solid)) (layer \"F.SilkS\") (uuid \"9db3eacd-90cf-5bb6-8728-5d123b6b8a91\"))";
+    assert_eq!(pcb.matches(line).count(), 1, "TP1's silk line");
+    pcb = pcb.replace(line, "");
+    p.write(path, &pcb);
+    p
+}
+
+/// A board of a clean source records an empty list, and `import check`
+/// carries nothing and finds nothing new (the coverage the demo gave
+/// before 16.B found its silk).
+#[test]
+fn a_clean_sources_import_carries_nothing() {
+    let p = with_kicad_demo_clean();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let name = a["name"].as_str().unwrap().to_owned();
+    let rec = record_of(&p, &name);
+    assert_eq!(rec["findings"], json!([]), "{rec}");
+    let c = report_of(&p, &["import", "check", &name]);
+    assert_eq!(c["findings"]["carried"], json!([]), "{c}");
+    assert_eq!(c["findings"]["new"], json!([]), "{c}");
 }
 
 /// What the KiCad demo as drawn carries since 16.B: silk warnings only.
