@@ -91,11 +91,12 @@ fn the_infill_brackets_bars() {
         first * 1e3,
         times[2] * 1e3
     );
-    assert!(
-        times[2] < 0.050 * loose,
-        "rebuild median {:.1} ms",
-        times[2] * 1e3
-    );
+    // Every bar is measured before any is judged, so one missed bar
+    // doesn't hide the others' numbers.
+    let mut missed = Vec::new();
+    if times[2] >= 0.050 * loose {
+        missed.push(format!("rebuild median {:.1} ms", times[2] * 1e3));
+    }
 
     // Classify at 0.2 mm.
     let infill = ryucad::doc::id::Id::parse("infill", "feature").unwrap();
@@ -114,7 +115,9 @@ fn the_infill_brackets_bars() {
         .unwrap();
     let classify = t.elapsed().as_secs_f64();
     eprintln!("classify: {classify:.2} s, {} leaves", c.leaves.len());
-    assert!(classify < 2.0 * loose, "classify {classify:.2} s");
+    if classify >= 2.0 * loose {
+        missed.push(format!("classify {classify:.2} s"));
+    }
     let raw = pool
         .install(|| body.field.mesh(&c, &ryukei::work::Work::unlimited()))
         .unwrap();
@@ -149,9 +152,15 @@ fn the_infill_brackets_bars() {
         peak as f64 / GIB as f64,
         a["fields"]
     );
-    assert!(cold < 20.0 * loose, "3MF cold {cold:.1} s");
-    assert!(warm < 2.0 * loose, "3MF warm {warm:.2} s");
-    assert!(peak < 2 * GIB, "peak {:.2} GiB", peak as f64 / GIB as f64);
+    if cold >= 20.0 * loose {
+        missed.push(format!("3MF cold {cold:.1} s"));
+    }
+    if warm >= 2.0 * loose {
+        missed.push(format!("3MF warm {warm:.2} s"));
+    }
+    if peak >= 2 * GIB {
+        missed.push(format!("peak {:.2} GiB", peak as f64 / GIB as f64));
+    }
     assert_eq!(a["fields"][0]["unresolved"], json!(0));
 
     // The same bytes on one thread.
@@ -165,4 +174,5 @@ fn the_infill_brackets_bars() {
         std::fs::read(&one).unwrap() == four,
         "the 3MF on one thread and four"
     );
+    assert!(missed.is_empty(), "bars missed: {missed:?}");
 }
