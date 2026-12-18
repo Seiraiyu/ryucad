@@ -2391,6 +2391,16 @@ pub fn designator_faults(
         .iter()
         .map(|c| (c, Body::of_shape(&c.shape, &opts)))
         .collect();
+    // Courtyards by side, so a designator meets only those near it.
+    let index = ryu_copper::index::Index::from_bodies(
+        2,
+        courts
+            .iter()
+            .enumerate()
+            .map(|(i, (c, b))| (i, usize::from(c.bottom), b.clone()))
+            .collect(),
+        opts.clone(),
+    );
     let labels = rules.labels();
     s.designators
         .par_iter()
@@ -2459,7 +2469,12 @@ pub fn designator_faults(
                 ));
             }
             let body = Body::of_shape(&d.shape, &opts);
-            for (c, cb) in &courts {
+            let near = d
+                .shape
+                .bounds()
+                .map(|b| index.in_box(usize::from(d.bottom), &b))
+                .unwrap_or_default();
+            for (c, cb) in near.into_iter().map(|i| &courts[i]) {
                 if c.owner == d.owner || c.bottom != d.bottom {
                     continue;
                 }
@@ -2589,6 +2604,26 @@ pub fn silk_edges(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -> 
         .collect()
 }
 
+/// Which designator a finding is about, for its fixes (ryueda 16.B).
+fn fix_about(f: &Finding) -> Option<&str> {
+    // A small designator is fixed by its size, not its place.
+    if !DESIGNATOR_CODES.contains(&f.code) || f.code == Code::SilkTextSmall {
+        return None;
+    }
+    match f.code {
+        Code::SilkOverPad | Code::SilkOverVia if f.details["designator"] != true => None,
+        Code::SilkOverlap => {
+            let ds = &f.details["designators"];
+            [1, 0]
+                .into_iter()
+                .find(|&i| ds[i] == true)
+                .and_then(|i| f.refs.get(i))
+                .map(String::as_str)
+        }
+        _ => f.refs.first().map(String::as_str),
+    }
+}
+
 /// Each finding about a designator gains `fixes`: up to three sites from
 /// `refsite`, as commands in the part's frame (ryueda 16.B, #1488), or
 /// `fixes_none: "no_room"`. After 7.E's merge, so live and rebuilt checks
@@ -2599,59 +2634,66 @@ fn attach_fixes(findings: &mut [Finding], s: &BoardShapes, board: &str, rules: &
         .iter()
         .map(|d| (d.owner.as_str(), d))
         .collect();
-    findings.par_iter_mut().for_each(|f| {
-        // A small designator is fixed by its size, not its place.
-        if !DESIGNATOR_CODES.contains(&f.code) || f.code == Code::SilkTextSmall {
-            return;
+    if !findings
+        .iter()
+        .any(|f| DESIGNATOR_CODES.contains(&f.code) && f.code != Code::SilkTextSmall)
+    {
+        return;
+    }
+    // Built once: every finding's sites are judged in it.
+    let world = super::refsite::World::new(s, board, rules);
+    // Which designator each finding is about: the second of an overlap's
+    // designators moves, as #1095's message said.
+    let owners: BTreeSet<String> = findings
+        .iter()
+        .filter_map(fix_about)
+        .map(str::to_owned)
+        .collect();
+    let mm = |nm: i64| crate::textconv::mm(nm).trim_end_matches(" mm").to_owned();
+    // Degrees, exact: `12.5` for 12,500 millidegrees.
+    let deg = |m: i64| {
+        if m % 1000 == 0 {
+            (m / 1000).to_string()
+        } else {
+            format!("{}.{:03}", m / 1000, m % 1000)
+                .trim_end_matches('0')
+                .to_owned()
         }
-        let about = match f.code {
-            Code::SilkOverPad | Code::SilkOverVia if f.details["designator"] != true => None,
-            Code::SilkOverlap => {
-                let ds = &f.details["designators"];
-                // The second designator moves, as #1095's message said.
-                [1, 0]
-                    .into_iter()
-                    .find(|&i| ds[i] == true)
-                    .map(|i| f.refs[i].as_str())
-            }
-            _ => f.refs.first().map(String::as_str),
-        };
-        let Some(d) = about.and_then(|o| by.get(o)) else {
-            return;
-        };
-        let label = d.owner.split_once(':').map_or(d.owner.as_str(), |x| x.1);
-        let mm = |nm: i64| crate::textconv::mm(nm).trim_end_matches(" mm").to_owned();
-        // Degrees, exact: `12.5` for 12,500 millidegrees.
-        let deg = |m: i64| {
-            if m % 1000 == 0 {
-                (m / 1000).to_string()
-            } else {
-                format!("{}.{:03}", m / 1000, m % 1000)
-                    .trim_end_matches('0')
-                    .to_owned()
-            }
-        };
-        let fixes: Vec<Value> = super::refsite::sites(s, board, rules, d, 3)
-            .into_iter()
-            .map(|x| {
-                json!({
-                    "command": format!(
-                        "ryueda board place {board} {label} --ref-at {},{} --ref-rotation {}",
-                        mm(x.ref_at[0]),
-                        mm(x.ref_at[1]),
-                        deg(x.rotation_mdeg)
-                    ),
-                    "ref_at": x.ref_at,
-                    "ref_rotation_mdeg": x.rotation_mdeg,
-                    "board_at": x.board_at,
+    };
+    // Each designator's sites once, however many findings name it.
+    let fixes: BTreeMap<String, Value> = owners
+        .into_par_iter()
+        .filter_map(|o| {
+            let d = by.get(o.as_str())?;
+            let label = d.owner.split_once(':').map_or(d.owner.as_str(), |x| x.1);
+            let v: Vec<Value> = super::refsite::sites_in(&world, s, rules, d, 3)
+                .into_iter()
+                .map(|x| {
+                    json!({
+                        "command": format!(
+                            "ryueda board place {board} {label} --ref-at {},{} --ref-rotation {}",
+                            mm(x.ref_at[0]),
+                            mm(x.ref_at[1]),
+                            deg(x.rotation_mdeg)
+                        ),
+                        "ref_at": x.ref_at,
+                        "ref_rotation_mdeg": x.rotation_mdeg,
+                        "board_at": x.board_at,
+                    })
                 })
-            })
-            .collect();
-        if fixes.is_empty() {
+                .collect();
+            Some((o, json!(v)))
+        })
+        .collect();
+    for f in findings.iter_mut() {
+        let Some(v) = fix_about(f).and_then(|o| fixes.get(o)).cloned() else {
+            continue;
+        };
+        if v.as_array().is_some_and(Vec::is_empty) {
             f.details["fixes_none"] = json!("no_room");
         }
-        f.details["fixes"] = json!(fixes);
-    });
+        f.details["fixes"] = v;
+    }
 }
 
 /// A board checked: its shapes, its copper connected and compared, its
