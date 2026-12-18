@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The newest format read: 2 holds `pi` (ryueda 12.E), 3 `fanout`
-/// (ryueda 17.C), each written only by files that have it
+/// (ryueda 17.C) and `scoped`, `severity`, `clearance_by`, `same_net` and
+/// `via_in_pad` (ryueda 16.A), each written only by files that have it
 /// (`conn::format_of`).
 pub const FORMAT: u64 = 3;
 
@@ -221,7 +222,36 @@ pub struct RuleSet {
     /// `board fanout`'s (ryueda 17.C, format 3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fanout: Option<FanoutRule>,
+    /// Clearance by kinds (`smd_pad/via`; ryueda 16.A, format 3).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub clearance_by: BTreeMap<String, i64>,
+    /// Same-net spacing by kinds (ryueda 16.A, format 3).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub same_net: BTreeMap<String, i64>,
+    /// Whether a via may sit in a surface pad (ryueda 16.A, format 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_in_pad: Option<ViaInPad>,
 }
+
+/// What a via may do in a surface pad (ryueda 16.A).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViaInPad {
+    Forbidden,
+    Filled,
+    Allowed,
+}
+
+/// The same-net keys (ryueda 16.A): what a via, a track or another part's
+/// pad must keep from one of its own net.
+pub const SAME_NET_KEYS: [&str; 6] = [
+    "smd_pad/smd_pad",
+    "smd_pad/track",
+    "smd_pad/via",
+    "th_pad/via",
+    "track/via",
+    "via/via",
+];
 
 impl RuleSet {
     pub fn is_empty(&self) -> bool {
@@ -253,6 +283,31 @@ pub struct Waiver {
     pub limit: Option<i64>,
 }
 
+/// A scoped rule (ryueda 16.A): a rule set that applies where its query
+/// does; the highest priority wins, field by field. With `scope2` it is
+/// a pair rule: it sets what two items, one matching each, need of each
+/// other.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Scoped {
+    pub priority: i64,
+    pub scope: crate::query::Query,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope2: Option<crate::query::Query>,
+    pub set: RuleSet,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+/// What a severity override makes of a code's findings (ryueda 16.A).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    Error,
+    Warning,
+    Off,
+}
+
 /// `rules.json`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -261,6 +316,12 @@ pub struct RulesFile {
     pub defaults: RuleSet,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub classes: BTreeMap<Id, RuleSet>,
+    /// Scoped rules by ID (ryueda 16.A).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub scoped: BTreeMap<Id, Scoped>,
+    /// Severity overrides per DRC code by name (ryueda 16.A).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub severity: BTreeMap<String, Level>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub waivers: BTreeMap<String, Waiver>,
 }
@@ -353,6 +414,61 @@ fn judge_set(s: &RuleSet, p: &Preset, at: &str, class: bool, out: &mut Vec<Fault
         pf("min_width_nm", r.min_width_nm, p.track_width_min_nm);
         pf("thermal_gap_nm", r.thermal_gap_nm, p.clearance_nm);
         pf("thermal_spoke_nm", r.thermal_spoke_nm, p.track_width_min_nm);
+    }
+    for (k, v) in &s.clearance_by {
+        let ptr = format!("{at}/clearance_by/{k}");
+        match k.split_once('/') {
+            Some((a, b)) if SPACING_KINDS.contains(&a) && SPACING_KINDS.contains(&b) && a <= b => {
+                if *v < p.clearance_nm {
+                    out.push(below(ptr, "a clearance", *v, p.clearance_nm, name));
+                }
+            }
+            Some((a, b)) if SPACING_KINDS.contains(&a) && SPACING_KINDS.contains(&b) => out.push(
+                Fault::error(
+                    Code::InvalidDocument,
+                    format!("write {b}/{a}: kinds in order"),
+                )
+                .with("pointer", ptr),
+            ),
+            _ => out.push(
+                Fault::error(
+                    Code::InvalidDocument,
+                    format!("{k} isn't two kinds of {}", SPACING_KINDS.join(", ")),
+                )
+                .with("pointer", ptr),
+            ),
+        }
+    }
+    for (k, v) in &s.same_net {
+        let ptr = format!("{at}/same_net/{k}");
+        if !SAME_NET_KEYS.contains(&k.as_str()) {
+            out.push(
+                Fault::error(
+                    Code::InvalidDocument,
+                    format!("{k} isn't one of {}", SAME_NET_KEYS.join(", ")),
+                )
+                .with("pointer", ptr),
+            );
+        } else if *v <= 0 {
+            out.push(
+                Fault::error(
+                    Code::InvalidDocument,
+                    "a same-net spacing is positive".to_owned(),
+                )
+                .with("pointer", ptr),
+            );
+        }
+    }
+    if s.via_in_pad == Some(ViaInPad::Filled)
+        && p.via_in_pad != super::preset::ViaInPadOffer::FilledCapped
+    {
+        out.push(
+            Fault::error(
+                Code::RuleBelowPreset,
+                format!("preset {name} fills no vias in pads: forbid them, or allow them open"),
+            )
+            .with("pointer", format!("{at}/via_in_pad")),
+        );
     }
     judge_8c(s, p, at, class, out);
     if class {
@@ -546,7 +662,7 @@ pub fn layer_name_ok(l: &str) -> bool {
 
 /// What is wrong with a rules file against its board's preset and its
 /// design's classes; each fault without its `path` (the caller adds it).
-pub fn judge(r: &RulesFile, preset: &Preset, classes: &BTreeSet<Id>) -> Vec<Fault> {
+pub fn judge(r: &RulesFile, preset: &Preset, classes: &BTreeSet<Id>, copper: usize) -> Vec<Fault> {
     let mut out = Vec::new();
     judge_set(&r.defaults, preset, "/defaults", false, &mut out);
     for (id, s) in &r.classes {
@@ -590,7 +706,149 @@ pub fn judge(r: &RulesFile, preset: &Preset, classes: &BTreeSet<Id>) -> Vec<Faul
             );
         }
     }
+    judge_scoped(r, preset, classes, copper, &mut out);
     out
+}
+
+/// Codes whose severity a board can't change (ryueda 16.A): a short, an
+/// open and a missing footprint are the circuit, not a preference.
+pub const NOT_SEVERABLE: [Code; 4] = [
+    Code::NetShort,
+    Code::NetOpen,
+    Code::BoardFootprintUnsupported,
+    Code::NetClaimMismatch,
+];
+
+/// The fields a scoped set can't hold yet (16.A), and the set without them.
+fn unscopable(s: &RuleSet) -> (Vec<&'static str>, RuleSet) {
+    let mut v = Vec::new();
+    let mut rest = s.clone();
+    if rest.length.take().is_some() {
+        v.push("length");
+    }
+    if !std::mem::take(&mut rest.layers).is_empty() {
+        v.push("layers");
+    }
+    if rest.pi.take().is_some() {
+        v.push("pi");
+    }
+    if rest.fanout.take().is_some() {
+        v.push("fanout");
+    }
+    if rest.pour.take().is_some() {
+        v.push("pour");
+    }
+    if rest.courtyard_clearance_nm.take().is_some() {
+        v.push("courtyard_clearance_nm");
+    }
+    if rest.placement_grid_nm.take().is_some() {
+        v.push("placement_grid_nm");
+    }
+    (v, rest)
+}
+
+/// The fields of a pair rule's set beyond what two items need of each
+/// other (`clearance_nm`; 16.A's `clearance_by` and `same_net` join it).
+fn not_pairwise(s: &RuleSet) -> Vec<String> {
+    let full = serde_json::to_value(s).expect("serialises");
+    full.as_object()
+        .into_iter()
+        .flat_map(|o| o.keys())
+        .filter(|k| !["clearance_nm", "clearance_by", "same_net"].contains(&k.as_str()))
+        .cloned()
+        .collect()
+}
+
+/// The faults of the scoped rules and the severities (ryueda 16.A).
+fn judge_scoped(
+    r: &RulesFile,
+    p: &Preset,
+    classes: &BTreeSet<Id>,
+    copper: usize,
+    out: &mut Vec<Fault>,
+) {
+    use crate::query::Query;
+    let invalid = |pointer: String, msg: String| {
+        Fault::error(Code::InvalidDocument, msg).with("pointer", pointer)
+    };
+    let mut seen: BTreeMap<i64, &Id> = BTreeMap::new();
+    for (id, s) in &r.scoped {
+        let at = format!("/scoped/{id}");
+        if s.priority < 0 {
+            out.push(invalid(
+                format!("{at}/priority"),
+                "a priority is 0 or more".into(),
+            ));
+        } else if let Some(other) = seen.insert(s.priority, id) {
+            out.push(invalid(
+                format!("{at}/priority"),
+                format!(
+                    "rule {id} has rule {other}'s priority {}: priorities are unique",
+                    s.priority
+                ),
+            ));
+        }
+        for (name, q) in [("scope", Some(&s.scope)), ("scope2", s.scope2.as_ref())] {
+            let Some(q) = q else { continue };
+            q.walk(&format!("{at}/{name}"), &mut |ptr, t| {
+                if let Some(m) = t.own_fault() {
+                    out.push(invalid(ptr.to_owned(), m));
+                }
+                match t {
+                    Query::Class(c) if !classes.iter().any(|x| x.as_str() == c) => out.push(
+                        Fault::error(
+                            Code::BoardClassNotFound,
+                            format!("the design has no net class {c}"),
+                        )
+                        .with("pointer", ptr)
+                        .with("class", c),
+                    ),
+                    Query::Layer(ls) => {
+                        for l in ls.iter().filter(|l| layer_name_ok(l)) {
+                            if super::file::CopperLayer::parse_short(l, copper).is_none() {
+                                out.push(
+                                    Fault::error(
+                                        Code::BoardLayerNotFound,
+                                        format!("the board has no layer {l}"),
+                                    )
+                                    .with("pointer", ptr)
+                                    .with("layer", l),
+                                );
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            });
+        }
+        let (bad, rest) = unscopable(&s.set);
+        for f in bad {
+            out.push(invalid(
+                format!("{at}/set/{f}"),
+                format!("{f} can't be scoped yet: set it on a class or the defaults"),
+            ));
+        }
+        if s.scope2.is_some() {
+            for f in not_pairwise(&rest) {
+                out.push(invalid(
+                    format!("{at}/set/{f}"),
+                    format!("a pair rule (scope2) holds clearance_nm, clearance_by and same_net, not {f}"),
+                ));
+            }
+        }
+        judge_set(&rest, p, &format!("{at}/set"), true, out);
+    }
+    for name in r.severity.keys() {
+        let at = format!("/severity/{name}");
+        match serde_json::from_value::<Code>(serde_json::json!(name)) {
+            Err(_) => out.push(invalid(at, format!("{name} isn't a code"))),
+            Ok(c) if NOT_SEVERABLE.contains(&c) => out.push(invalid(
+                at,
+                format!("{name}'s severity can't change: fix it"),
+            )),
+            Ok(_) => {}
+        }
+    }
 }
 
 /// A resolved value and the layer that set it: `class:<id>`, `board`,
@@ -697,6 +955,18 @@ pub struct Rules {
     pub lines: Vec<Result<ryu_board::impedance::Geometry, super::stackup::NoData>>,
     /// Each controlled net's solve on each layer.
     pub solved: BTreeMap<(String, usize), Solved>,
+    /// Each placed part's designator and footprint, by occurrence (the
+    /// string `layout::Key::Pad.occ` and `PadInfo.occurrence` hold).
+    pub parts: BTreeMap<String, PartFacts>,
+    /// The scoped rules, highest priority first (ryueda 16.A).
+    pub order: Vec<(Id, Scoped)>,
+}
+
+/// What a rule's query can ask of a part (ryueda 16.A).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PartFacts {
+    pub refdes: Option<String>,
+    pub footprint: Option<String>,
 }
 
 /// The placement grid when the rules give none: 0.1 mm.
@@ -713,9 +983,20 @@ impl Rules {
         file: Option<RulesFile>,
         class_of: BTreeMap<String, Id>,
     ) -> Rules {
+        let file = file.unwrap_or_default();
+        // Highest priority first; ties (a fault of the file) by ID, so they
+        // still resolve the same way every time.
+        let mut order: Vec<(Id, Scoped)> = file
+            .scoped
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        order.sort_by(|a, b| b.1.priority.cmp(&a.1.priority).then(a.0.cmp(&b.0)));
         Rules {
             preset,
-            file: file.unwrap_or_default(),
+            file,
+            order,
+            parts: BTreeMap::new(),
             class_of,
             pair_of: BTreeMap::new(),
             target_of: BTreeMap::new(),
@@ -1084,9 +1365,71 @@ impl Rules {
         fallback: i64,
         floor: i64,
     ) -> Resolved {
+        self.pick_for(&self.subject_net(net), get, fallback, floor)
+    }
+
+    /// The parts' facts, from the board's occurrences (ryueda 16.A).
+    pub fn with_parts(mut self, occs: &[super::occ::Occ]) -> Rules {
+        self.parts = occs
+            .iter()
+            .map(|o| {
+                (
+                    o.reference.clone(),
+                    PartFacts {
+                        refdes: o.refdes.clone(),
+                        footprint: o.footprint_ref.clone(),
+                    },
+                )
+            })
+            .collect();
+        self
+    }
+
+    /// What a net-only lookup knows: the net, its class and its pair.
+    pub fn subject_net<'a>(&'a self, net: Option<&'a str>) -> crate::query::Subject<'a> {
+        crate::query::Subject {
+            net,
+            class: net.and_then(|n| self.class_of.get(n)).map(|c| c.as_str()),
+            diff_pair: net
+                .and_then(|n| self.pair_of.get(n))
+                .map(|(q, _)| q.as_str()),
+            ..Default::default()
+        }
+    }
+
+    /// The highest-priority single-scope rule matching `s` that sets the
+    /// field, with its source (ryueda 16.A).
+    fn scoped_single<T>(
+        &self,
+        s: &crate::query::Subject,
+        get: &impl Fn(&RuleSet) -> Option<T>,
+    ) -> Option<(T, String)> {
+        self.order
+            .iter()
+            .filter(|(_, r)| r.scope2.is_none() && r.scope.matches(s))
+            .find_map(|(id, r)| get(&r.set).map(|v| (v, format!("rule:{id}"))))
+    }
+
+    /// Whether any scoped rule sets a field.
+    pub fn scoped_sets(&self, get: impl Fn(&RuleSet) -> bool) -> bool {
+        self.order.iter().any(|(_, r)| get(&r.set))
+    }
+
+    /// A scoped rule's value, else the class's, else the board's, else
+    /// `fallback` from the preset; never under `floor` (ryueda 16.A).
+    fn pick_for(
+        &self,
+        s: &crate::query::Subject,
+        get: impl Fn(&RuleSet) -> Option<i64>,
+        fallback: i64,
+        floor: i64,
+    ) -> Resolved {
         let found = self
-            .class_set(net)
-            .and_then(|(id, s)| get(s).map(|v| (v, format!("class:{id}"))))
+            .scoped_single(s, &get)
+            .or_else(|| {
+                self.class_set(s.net)
+                    .and_then(|(id, set)| get(set).map(|v| (v, format!("class:{id}"))))
+            })
             .or_else(|| get(&self.file.defaults).map(|v| (v, "board".to_owned())));
         match found {
             Some((v, source)) if v >= floor => Resolved { value: v, source },
@@ -1096,6 +1439,32 @@ impl Rules {
                 source: format!("preset:{}", self.preset.name),
             },
         }
+    }
+
+    /// The clearance of an item a subject describes (ryueda 16.A).
+    pub fn clearance_for(&self, s: &crate::query::Subject) -> Resolved {
+        let p = &self.preset;
+        self.pick_for(s, |x| x.clearance_nm, p.clearance_nm, p.clearance_nm)
+    }
+
+    pub fn track_width_min_for(&self, s: &crate::query::Subject) -> Resolved {
+        let p = &self.preset;
+        self.pick_for(
+            s,
+            |x| x.track_width_nm,
+            p.track_width_min_nm,
+            p.track_width_min_nm,
+        )
+    }
+
+    pub fn edge_clearance_for(&self, s: &crate::query::Subject) -> Resolved {
+        let p = &self.preset;
+        self.pick_for(
+            s,
+            |x| x.edge_clearance_nm,
+            p.edge_clearance_nm,
+            p.edge_clearance_nm,
+        )
     }
 
     pub fn clearance(&self, net: Option<&str>) -> Resolved {
@@ -1128,8 +1497,11 @@ impl Rules {
     /// The size a via of `net` takes when drawn with none.
     pub fn via_default(&self, net: Option<&str>) -> (ViaRule, String) {
         let found = self
-            .class_set(net)
-            .and_then(|(id, s)| s.via.map(|v| (v, format!("class:{id}"))))
+            .scoped_single(&self.subject_net(net), &|s: &RuleSet| s.via)
+            .or_else(|| {
+                self.class_set(net)
+                    .and_then(|(id, s)| s.via.map(|v| (v, format!("class:{id}"))))
+            })
             .or_else(|| self.file.defaults.via.map(|v| (v, "board".to_owned())));
         found.unwrap_or_else(|| {
             (
@@ -1205,7 +1577,12 @@ impl Rules {
     pub fn widest_clearance(&self) -> i64 {
         std::iter::once(&self.file.defaults)
             .chain(self.file.classes.values())
-            .filter_map(|s| s.clearance_nm)
+            .chain(self.order.iter().map(|(_, r)| &r.set))
+            .flat_map(|s| {
+                s.clearance_nm
+                    .into_iter()
+                    .chain(s.clearance_by.values().copied())
+            })
             .chain(std::iter::once(self.preset.clearance_nm))
             .max()
             .unwrap_or(self.preset.clearance_nm)
@@ -1217,24 +1594,28 @@ impl Rules {
     pub fn has_clearance_rules(&self) -> bool {
         std::iter::once(&self.file.defaults)
             .chain(self.file.classes.values())
+            .chain(self.order.iter().map(|(_, r)| &r.set))
             .any(|s| s.clearance_nm.is_some())
     }
 
     pub fn has_width_rules(&self) -> bool {
         std::iter::once(&self.file.defaults)
             .chain(self.file.classes.values())
+            .chain(self.order.iter().map(|(_, r)| &r.set))
             .any(|s| s.track_width_nm.is_some())
     }
 
     pub fn has_hole_rules(&self) -> bool {
         std::iter::once(&self.file.defaults)
             .chain(self.file.classes.values())
+            .chain(self.order.iter().map(|(_, r)| &r.set))
             .any(|s| s.hole_clearance_nm.is_some())
     }
 
     pub fn has_edge_rules(&self) -> bool {
         std::iter::once(&self.file.defaults)
             .chain(self.file.classes.values())
+            .chain(self.order.iter().map(|(_, r)| &r.set))
             .any(|s| s.edge_clearance_nm.is_some())
     }
 
@@ -1312,6 +1693,15 @@ impl Rules {
             "classes": classes,
             "nets": self.class_of,
         });
+        // 16.A's scoped rules, highest first, only when there are any.
+        if !self.order.is_empty() {
+            v["scoped"] = serde_json::json!(
+                self.order
+                    .iter()
+                    .map(|(id, r)| serde_json::json!({"id": id, "priority": r.priority, "pair": r.scope2.is_some()}))
+                    .collect::<Vec<_>>()
+            );
+        }
         // 8.C's, only when there are any, so no earlier answer moves.
         if !self.pair_of.is_empty() {
             v["pairs"] = serde_json::json!(
@@ -1340,15 +1730,202 @@ impl Rules {
     }
 }
 
+/// The spacing kinds (ryueda 16.A), as `clearance_by` and `same_net`
+/// name them.
+pub const SPACING_KINDS: [&str; 6] = ["graphic", "pour", "smd_pad", "th_pad", "track", "via"];
+
+/// A pair of kinds' key, the lesser first (`smd_pad/via`), when both
+/// are spacing kinds.
+pub fn kinds_key(a: Option<crate::query::Kind>, b: Option<crate::query::Kind>) -> Option<String> {
+    let (a, b) = (a?.as_str(), b?.as_str());
+    if !SPACING_KINDS.contains(&a) || !SPACING_KINDS.contains(&b) {
+        return None;
+    }
+    Some(if a <= b {
+        format!("{a}/{b}")
+    } else {
+        format!("{b}/{a}")
+    })
+}
+
+impl Rules {
+    /// Whether DRC judges pairs by subject: scoped rules or a matrix
+    /// (ryueda 16.A); without them, as before.
+    pub fn by_subject(&self) -> bool {
+        !self.order.is_empty()
+            || std::iter::once(&self.file.defaults)
+                .chain(self.file.classes.values())
+                .any(|s| !s.clearance_by.is_empty())
+    }
+
+    /// The highest-priority pair rule matching `a` and `b` either way
+    /// round that sets the field.
+    fn scoped_pair<T>(
+        &self,
+        a: &crate::query::Subject,
+        b: &crate::query::Subject,
+        get: &impl Fn(&RuleSet) -> Option<T>,
+    ) -> Option<(T, String)> {
+        self.order.iter().find_map(|(id, r)| {
+            let s2 = r.scope2.as_ref()?;
+            let hit =
+                (r.scope.matches(a) && s2.matches(b)) || (r.scope.matches(b) && s2.matches(a));
+            hit.then(|| get(&r.set))
+                .flatten()
+                .map(|v| (v, format!("rule:{id}")))
+        })
+    }
+
+    /// What two different nets' items need of each other (ryueda 16.A):
+    /// a pair rule's value exactly (its matrix entry for the pair's kinds
+    /// first, else its clearance), never under the preset; else the
+    /// larger of each side's clearance and matrix entry.
+    pub fn pair_need(&self, a: &crate::query::Subject, b: &crate::query::Subject) -> Resolved {
+        let floor = self.preset.clearance_nm;
+        let key = kinds_key(a.kind, b.kind);
+        let by = |s: &RuleSet| key.as_ref().and_then(|k| s.clearance_by.get(k).copied());
+        if let Some((v, source)) = self.scoped_pair(a, b, &|s| by(s).or(s.clearance_nm)) {
+            return Resolved {
+                value: v.max(floor),
+                source,
+            };
+        }
+        let side = |s: &crate::query::Subject| -> Resolved {
+            let c = self.clearance_for(s);
+            match self.pick_for(s, by, 0, 0) {
+                m if !m.source.starts_with("preset:") && m.value > c.value => m,
+                _ => c,
+            }
+        };
+        let (x, y) = (side(a), side(b));
+        if y.value > x.value { y } else { x }
+    }
+
+    /// What two items of one net need of each other (ryueda 16.A): a pair
+    /// rule's, else the larger of each side's, else ryueda's default for a
+    /// via and an SMD pad (the preset's mask expansion and bridge); `None`
+    /// where nothing asks.
+    pub fn same_net_need(
+        &self,
+        a: &crate::query::Subject,
+        b: &crate::query::Subject,
+    ) -> Option<Resolved> {
+        let key = kinds_key(a.kind, b.kind).filter(|k| SAME_NET_KEYS.contains(&k.as_str()))?;
+        let get = |s: &RuleSet| s.same_net.get(&key).copied();
+        if let Some((v, source)) = self.scoped_pair(a, b, &get) {
+            return Some(Resolved { value: v, source });
+        }
+        let side = |s: &crate::query::Subject| {
+            let r = self.pick_for(s, get, 0, 0);
+            (!r.source.starts_with("preset:")).then_some(r)
+        };
+        match (side(a), side(b)) {
+            (Some(x), Some(y)) => Some(if y.value > x.value { y } else { x }),
+            (Some(x), None) | (None, Some(x)) => Some(x),
+            (None, None) if key == "smd_pad/via" => Some(Resolved {
+                value: self.preset.mask_expansion_nm.max(0) + self.preset.mask_bridge_nm,
+                source: format!("preset:{}", self.preset.name),
+            })
+            .filter(|r| r.value > 0),
+            (None, None) => None,
+        }
+    }
+
+    /// Whether a via may sit in the SMD pad `pad`, and what said so
+    /// (ryueda 16.A): a scoped rule, the class, the board, else the
+    /// preset's offering.
+    pub fn via_in_pad_of(&self, pad: &crate::query::Subject) -> (ViaInPad, String) {
+        let get = |s: &RuleSet| s.via_in_pad;
+        if let Some(x) = self.scoped_single(pad, &get) {
+            return x;
+        }
+        if let Some((id, s)) = self.class_set(pad.net)
+            && let Some(v) = s.via_in_pad
+        {
+            return (v, format!("class:{id}"));
+        }
+        if let Some(v) = self.file.defaults.via_in_pad {
+            return (v, "board".into());
+        }
+        use super::preset::ViaInPadOffer as O;
+        (
+            match self.preset.via_in_pad {
+                O::None => ViaInPad::Forbidden,
+                O::FilledCapped => ViaInPad::Filled,
+                O::Plain => ViaInPad::Allowed,
+            },
+            format!("preset:{}", self.preset.name),
+        )
+    }
+
+    /// Whether any set holds a same-net spacing that doesn't start at a
+    /// via (`smd_pad/smd_pad`, `smd_pad/track`): then DRC asks every pair.
+    pub fn same_net_beyond_vias(&self) -> bool {
+        std::iter::once(&self.file.defaults)
+            .chain(self.file.classes.values())
+            .chain(self.order.iter().map(|(_, r)| &r.set))
+            .any(|s| s.same_net.keys().any(|k| !k.contains("via")))
+    }
+
+    /// The widest same-net spacing any pair can need.
+    pub fn widest_same_net(&self) -> i64 {
+        std::iter::once(&self.file.defaults)
+            .chain(self.file.classes.values())
+            .chain(self.order.iter().map(|(_, r)| &r.set))
+            .flat_map(|s| s.same_net.values().copied())
+            .chain(std::iter::once(
+                self.preset.mask_expansion_nm.max(0) + self.preset.mask_bridge_nm,
+            ))
+            .max()
+            .unwrap_or(0)
+    }
+}
+
+/// A board's severity overrides applied (ryueda 16.A): a code made an
+/// error or a warning, or dropped; the dropped codes, sorted.
+pub fn apply_severity(
+    f: &mut Vec<super::drc::Finding>,
+    sev: &BTreeMap<String, Level>,
+) -> Vec<String> {
+    if sev.is_empty() {
+        return Vec::new();
+    }
+    let mut off = BTreeSet::new();
+    f.retain_mut(|x| {
+        let name = serde_json::json!(x.code)
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        match sev.get(&name) {
+            Some(Level::Off) => {
+                off.insert(name);
+                false
+            }
+            Some(Level::Error) => {
+                x.severity = crate::fault::Severity::Error;
+                true
+            }
+            Some(Level::Warning) => {
+                x.severity = crate::fault::Severity::Warning;
+                true
+            }
+            None => true,
+        }
+    });
+    off.into_iter().collect()
+}
+
 /// A board's rules from the project: its preset, its `rules.json` (when
 /// it reads) and its design's classes.
 pub fn of(p: &crate::project::Project, b: &super::load::BoardFiles) -> crate::error::Result<Rules> {
     let file = b.board.item.as_ref().map_err(Clone::clone)?;
     let preset = super::preset::resolve(p, &file.preset)
         .unwrap_or_else(|| std::sync::Arc::new(super::preset::DEFAULT.clone()));
-    let n = crate::netlist::flatten(p, &file.design)?;
+    let (n, occs) = super::occ::occurrences(p, &file.design)?;
     let rules = b.rules.as_ref().and_then(|l| l.item.as_ref().ok());
-    Ok(Rules::new(preset, rules, &n).with_stackup(&super::stackup::of(file)))
+    Ok(Rules::new(preset, rules, &n)
+        .with_stackup(&super::stackup::of(file))
+        .with_parts(&occs))
 }
 
 /// Codes a waiver can't waive: a short is a different circuit from the
@@ -1362,6 +1939,7 @@ pub fn measurement(code: Code, details: &serde_json::Value) -> Option<(i64, bool
     match code {
         Code::DrcClearance
         | Code::DrcMaskClearance
+        | Code::DrcSameNetSpacing
         | Code::DrcHoleClearance
         | Code::DrcEdgeClearance
         | Code::DrcHoleSpacing => Some((get("distance_nm")?, false)),
@@ -1542,6 +2120,320 @@ impl Rules {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_new_codes_waive_by_their_measurement() {
+        use super::*;
+        use serde_json::json;
+        assert_eq!(
+            measurement(Code::DrcSameNetSpacing, &json!({"distance_nm": 60000})),
+            Some((60_000, false))
+        );
+        // drc_via_in_pad (3p2.A's, 16.A's) has none: its waiver holds while
+        // the finding exists.
+    }
+
+    #[test]
+    fn spacing_keys_are_judged() {
+        use super::*;
+        use serde_json::json;
+        let p = &crate::board::preset::JLC_2L;
+        let f: RulesFile = serde_json::from_value(json!({"defaults": {
+            "clearance_by": {"via/smd_pad": 200000, "smd_pad/via": 50000, "hole/via": 300000},
+            "same_net": {"pour/via": 100000, "smd_pad/via": -1},
+            "via_in_pad": "filled"
+        }}))
+        .unwrap();
+        let faults = judge(&f, p, &BTreeSet::new(), 2);
+        let at: BTreeSet<String> = faults
+            .iter()
+            .map(|x| x.error.details["pointer"].as_str().unwrap().to_owned())
+            .collect();
+        for want in [
+            "/defaults/clearance_by/via/smd_pad", // not in order: smd_pad/via
+            "/defaults/clearance_by/smd_pad/via", // under the preset's clearance
+            "/defaults/clearance_by/hole/via",    // not a spacing kind
+            "/defaults/same_net/pour/via",        // not a same-net key
+            "/defaults/same_net/smd_pad/via",     // negative
+            "/defaults/via_in_pad",               // jlc-2l fills none
+        ] {
+            assert!(at.contains(want), "{want} in {at:?}");
+        }
+    }
+
+    #[test]
+    fn same_net_and_via_in_pad_resolve_with_preset_defaults() {
+        use super::*;
+        use crate::query::{Kind, Subject};
+        use serde_json::json;
+        let f: RulesFile = serde_json::from_value(json!({
+            "scoped": {"ep": {"priority": 1, "scope": {"part": "U1"}, "set": {"via_in_pad": "filled"}}}
+        }))
+        .unwrap();
+        let r = Rules::from_parts(
+            std::sync::Arc::new(crate::board::preset::JLC_4L),
+            Some(f),
+            BTreeMap::new(),
+        );
+        let via = Subject {
+            kind: Some(Kind::Via),
+            layer: Some("top"),
+            ..r.subject_net(Some("gnd"))
+        };
+        let pad = Subject {
+            kind: Some(Kind::SmdPad),
+            layer: Some("top"),
+            part: Some("C1"),
+            ..r.subject_net(Some("gnd"))
+        };
+        assert_eq!(
+            r.same_net_need(&via, &pad),
+            Some(Resolved {
+                value: 100_000,
+                source: "preset:jlc-4l".into()
+            })
+        );
+        let track = Subject {
+            kind: Some(Kind::Track),
+            ..via
+        };
+        assert_eq!(r.same_net_need(&track, &pad), None, "no default");
+        assert_eq!(
+            r.via_in_pad_of(&pad),
+            (ViaInPad::Filled, "preset:jlc-4l".to_owned())
+        );
+        let r2 = Rules::plain(&crate::board::preset::JLC_2L);
+        assert_eq!(
+            r2.via_in_pad_of(&r2.subject_net(Some("gnd"))).0,
+            ViaInPad::Forbidden
+        );
+        let ep = Subject {
+            part: Some("U1"),
+            ..pad
+        };
+        assert_eq!(
+            r.via_in_pad_of(&ep),
+            (ViaInPad::Filled, "rule:ep".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_pair_rule_sets_a_pair_exactly_and_sides_only_raise() {
+        use crate::query::{Kind, Subject};
+        use serde_json::json;
+        let f: RulesFile = serde_json::from_value(json!({
+            "defaults": {"clearance_nm": 150000},
+            "scoped": {
+                "bga": {"priority": 9, "scope": {"part": "U1"}, "scope2": {"everything": true}, "set": {"clearance_nm": 100000}},
+                "vp": {"priority": 3, "scope": {"kind": "via"}, "set": {"clearance_by": {"smd_pad/via": 250000}}},
+                "pc": {"priority": 2, "scope": {"class": "power"}, "scope2": {"class": "signal"}, "set": {"clearance_nm": 500000}}
+            }
+        }))
+        .unwrap();
+        let r = Rules::from_parts(
+            std::sync::Arc::new(crate::board::preset::JLC_2L),
+            Some(f),
+            [
+                ("vcc".to_owned(), Id::parse("power", "class").unwrap()),
+                ("sda".to_owned(), Id::parse("signal", "class").unwrap()),
+            ]
+            .into(),
+        );
+        let pad_u1 = Subject {
+            kind: Some(Kind::SmdPad),
+            part: Some("U1"),
+            layer: Some("top"),
+            ..r.subject_net(Some("sda"))
+        };
+        let track = Subject {
+            kind: Some(Kind::Track),
+            layer: Some("top"),
+            ..r.subject_net(Some("gnd"))
+        };
+        // The pair rule lowers U1's pairs under the board's 150 µm.
+        assert_eq!(
+            r.pair_need(&pad_u1, &track),
+            Resolved {
+                value: 100_000,
+                source: "rule:bga".into()
+            }
+        );
+        assert_eq!(
+            r.pair_need(&track, &pad_u1).source,
+            "rule:bga",
+            "either way round"
+        );
+        // A via beside another part's SMD pad: its side's matrix entry raises.
+        let pad_r1 = Subject {
+            part: Some("R1"),
+            ..pad_u1
+        };
+        let via = Subject {
+            kind: Some(Kind::Via),
+            layer: Some("top"),
+            ..r.subject_net(Some("gnd"))
+        };
+        assert_eq!(
+            r.pair_need(&via, &pad_r1),
+            Resolved {
+                value: 250_000,
+                source: "rule:vp".into()
+            }
+        );
+        // A track by that pad: the board's.
+        assert_eq!(r.pair_need(&track, &pad_r1).value, 150_000);
+        // Class to class.
+        let vcc = Subject {
+            kind: Some(Kind::Track),
+            layer: Some("top"),
+            ..r.subject_net(Some("vcc"))
+        };
+        let sda = Subject {
+            kind: Some(Kind::Track),
+            layer: Some("top"),
+            ..r.subject_net(Some("sda"))
+        };
+        assert_eq!(r.pair_need(&vcc, &sda).value, 500_000);
+        // A pair rule never goes under the preset's floor.
+        assert!(r.pair_need(&pad_u1, &track).value >= crate::board::preset::JLC_2L.clearance_nm);
+    }
+
+    #[test]
+    fn a_scoped_rule_wins_field_by_field_over_classes_and_defaults() {
+        use crate::query::{Kind, Subject};
+        use serde_json::json;
+        let f: RulesFile = serde_json::from_value(json!({
+            "defaults": {"clearance_nm": 150000, "track_width_nm": 200000},
+            "classes": {"power": {"clearance_nm": 300000}},
+            "scoped": {
+                "low": {"priority": 1, "scope": {"net": "vcc"}, "set": {"clearance_nm": 120000}},
+                "high": {"priority": 9, "scope": {"all": [{"net": "vcc"}, {"layer": ["top"]}]}, "set": {"clearance_nm": 400000}},
+                "vias": {"priority": 5, "scope": {"kind": "via"}, "set": {"track_width_nm": 0}}
+            }
+        }))
+        .unwrap();
+        let r = Rules::from_parts(
+            std::sync::Arc::new(crate::board::preset::JLC_2L),
+            Some(f),
+            [("vcc".to_owned(), Id::parse("power", "class").unwrap())].into(),
+        );
+        // A net-only lookup can't see the layer: `high` is unknown, `low` holds.
+        assert_eq!(
+            r.clearance(Some("vcc")),
+            Resolved {
+                value: 120_000,
+                source: "rule:low".into()
+            }
+        );
+        let top = Subject {
+            kind: Some(Kind::Track),
+            layer: Some("top"),
+            ..r.subject_net(Some("vcc"))
+        };
+        assert_eq!(
+            r.clearance_for(&top),
+            Resolved {
+                value: 400_000,
+                source: "rule:high".into()
+            }
+        );
+        let bottom = Subject {
+            layer: Some("bottom"),
+            ..top
+        };
+        assert_eq!(r.clearance_for(&bottom).source, "rule:low");
+        // A field no scoped rule sets falls through to the board.
+        assert_eq!(
+            r.track_width_min(Some("vcc")),
+            Resolved {
+                value: 200_000,
+                source: "board".into()
+            }
+        );
+        // Without scoped rules, nothing changes: the class's.
+        let gnd = r.clearance(Some("gnd"));
+        assert_eq!(
+            gnd,
+            Resolved {
+                value: 150_000,
+                source: "board".into()
+            }
+        );
+    }
+
+    #[test]
+    fn scoped_rules_and_severities_are_judged() {
+        use serde_json::json;
+        let p = &crate::board::preset::JLC_2L;
+        let classes: BTreeSet<Id> = [Id::parse("power", "class").unwrap()].into();
+        let f: RulesFile = serde_json::from_value(json!({
+            "scoped": {
+                "a": {"priority": 1, "scope": {"class": "ghost"}, "set": {"clearance_nm": 200000}},
+                "b": {"priority": 1, "scope": {"layer": ["in3"]}, "set": {"clearance_nm": 50000}},
+                "c": {"priority": 2, "scope": {"everything": true}, "set": {"length": {"max_nm": 1}}},
+                "d": {"priority": 3, "scope": {"kind": "via"}, "scope2": {"kind": "smd_pad"}, "set": {"track_width_nm": 200000}},
+                "e": {"priority": 4, "scope": {"net": ""}, "set": {"clearance_nm": 200000}}
+            },
+            "severity": {"net_short": "warning", "no_such_code": "off", "drc_keepout": "warning"}
+        }))
+        .unwrap();
+        let faults = judge(&f, p, &classes, 2);
+        let at: Vec<(String, String)> = faults
+            .iter()
+            .map(|x| {
+                (
+                    json!(x.error.code).as_str().unwrap().to_owned(),
+                    x.error.details["pointer"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        for want in [
+            ("board_class_not_found", "/scoped/a/scope"),
+            ("board_layer_not_found", "/scoped/b/scope"),
+            ("rule_below_preset", "/scoped/b/set/clearance_nm"),
+            ("invalid_document", "/scoped/b/priority"),
+            ("invalid_document", "/scoped/c/set/length"),
+            ("invalid_document", "/scoped/d/set/track_width_nm"),
+            ("invalid_document", "/scoped/e/scope"),
+            ("invalid_document", "/severity/net_short"),
+            ("invalid_document", "/severity/no_such_code"),
+        ] {
+            assert!(
+                at.contains(&(want.0.into(), want.1.into())),
+                "{want:?} in {at:?}"
+            );
+        }
+        assert_eq!(at.len(), 9, "{at:?}");
+    }
+
+    #[test]
+    fn scoped_rules_and_severities_are_format_3_and_round_trip() {
+        let text = r#"{"format":3,"kind":"ryueda.board-rules","scoped":{"fine":{"priority":10,"scope":{"part":"U1"},"set":{"clearance_nm":90000}},"vp":{"label":"via to pad","priority":5,"scope":{"kind":"via"},"scope2":{"kind":"smd_pad"},"set":{"clearance_nm":200000}}},"severity":{"silk_ref_overlap":"off","drc_keepout":"warning"}}"#;
+        let f: RulesFile =
+            crate::doc::read(text.as_bytes(), "r.json", crate::board::RULES_KIND, FORMAT).unwrap();
+        assert_eq!(f.scoped.len(), 2);
+        assert_eq!(
+            f.scoped[&Id::parse("vp", "rule").unwrap()].scope2,
+            Some(serde_json::from_str(r#"{"kind":"smd_pad"}"#).unwrap())
+        );
+        assert_eq!(f.severity["silk_ref_overlap"], Level::Off);
+        let back = crate::doc::to_string(&f, crate::board::RULES_KIND, 3);
+        // Canonical: the same value, and reading it again gives the file.
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&back).unwrap(),
+            serde_json::from_str::<serde_json::Value>(text).unwrap()
+        );
+        let again: RulesFile =
+            crate::doc::read(back.as_bytes(), "r.json", crate::board::RULES_KIND, FORMAT).unwrap();
+        assert_eq!(again, f);
+        let v = serde_json::to_value(&f).unwrap();
+        assert_eq!(crate::conn::format_of(crate::board::RULES_KIND, &v), 3);
+        let only_sev = serde_json::json!({"severity": {"drc_keepout": "warning"}});
+        assert_eq!(
+            crate::conn::format_of(crate::board::RULES_KIND, &only_sev),
+            3
+        );
+    }
+
     use super::*;
     use crate::board::preset::JLC_2L;
     use std::collections::BTreeSet;
@@ -1695,7 +2587,7 @@ mod tests {
             stub_max_nm: Some(0),
             ..FanoutRule::default()
         });
-        let f = judge(&file, &JLC_2L, &BTreeSet::new());
+        let f = judge(&file, &JLC_2L, &BTreeSet::new(), 2);
         assert_eq!(f.len(), 1, "{f:?}");
         assert_eq!(
             f[0].error.details["pointer"],
@@ -1864,9 +2756,9 @@ mod tests {
         assert_eq!(back, f);
         let usb: BTreeSet<Id> = [Id::parse("usb", "t").unwrap()].into();
         assert!(
-            judge(&f, &JLC_4L, &usb).is_empty(),
+            judge(&f, &JLC_4L, &usb, 4).is_empty(),
             "{:?}",
-            judge(&f, &JLC_4L, &usb)
+            judge(&f, &JLC_4L, &usb, 4)
         );
         let bad: RulesFile = serde_json::from_value(serde_json::json!({
             "defaults": {"length": {"max_nm": 1}, "layers": {"top": {"track_width_nm": 200000}}},
@@ -1879,7 +2771,7 @@ mod tests {
             }}
         }))
         .unwrap();
-        let mut pointers: Vec<String> = judge(&bad, &JLC_4L, &usb)
+        let mut pointers: Vec<String> = judge(&bad, &JLC_4L, &usb, 4)
             .iter()
             .map(|f| f.error.details["pointer"].as_str().unwrap().to_owned())
             .collect();
@@ -1941,7 +2833,7 @@ mod tests {
                 ..RuleSet::default()
             },
         );
-        let f = judge(&r, &JLC_2L, &classes());
+        let f = judge(&r, &JLC_2L, &classes(), 2);
         let got: Vec<(String, String)> = f
             .iter()
             .map(|x| {
@@ -1981,7 +2873,7 @@ mod tests {
             },
             ..RulesFile::default()
         };
-        assert!(judge(&ok, &JLC_2L, &classes()).is_empty());
+        assert!(judge(&ok, &JLC_2L, &classes(), 2).is_empty());
     }
     fn rules(file: Option<RulesFile>) -> Rules {
         let class_of: BTreeMap<String, Id> =
@@ -2286,7 +3178,7 @@ mod tests {
             waivers: w,
             ..RulesFile::default()
         };
-        let faults = judge(&file, &JLC_2L, &classes());
+        let faults = judge(&file, &JLC_2L, &classes(), 2);
         assert!(
             faults
                 .iter()

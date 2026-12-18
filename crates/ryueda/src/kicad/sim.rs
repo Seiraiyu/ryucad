@@ -52,6 +52,9 @@ pub const REASONS: &[&str] = &[
     "kind_mismatch",
     "extension",
     "name_taken",
+    // Altium's SIM models, kept in model files no pinned project lists
+    // (ryueda 22.C, question altium-sim).
+    "no_model_file",
 ];
 
 #[derive(Clone, Debug, PartialEq)]

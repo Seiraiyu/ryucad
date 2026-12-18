@@ -31,12 +31,14 @@ pub fn script() -> Vec<Vec<String>> {
             "--outline",
             "{\"start\":[\"0\",\"0\"],\"edges\":[{\"type\":\"line\",\"to\":[\"16.5\",\"0\"]},{\"type\":\"line\",\"to\":[\"16.5\",\"11\"]},{\"type\":\"line\",\"to\":[\"0\",\"11\"]},{\"type\":\"line\",\"to\":[\"0\",\"0\"]}]}",
         ],
+        // 15.A: C2 and R2's courtyards touch until a later step moves them (drc_courtyard_overlap)
         &[
             "board",
             "place",
             "q7smdsgi6u",
             "--ops",
             "[{\"ref\":\"J1\",\"at\":[\"1.6\",\"5.5\"],\"rotation\":180},{\"ref\":\"U2\",\"at\":[\"7\",\"2\"]},{\"ref\":\"C2\",\"at\":[\"5\",\"4.3\"],\"rotation\":180},{\"ref\":\"C3\",\"at\":[\"9.7\",\"2.47\"],\"rotation\":270},{\"ref\":\"R2\",\"at\":[\"7\",\"4.4\"],\"rotation\":270},{\"ref\":\"U1\",\"at\":[\"12\",\"7.5\"]},{\"ref\":\"R1\",\"at\":[\"9\",\"7.825\"]},{\"ref\":\"C1\",\"at\":[\"14.98\",\"9.4\"]}]",
+            "--allow-errors",
         ],
         &[
             "board",
@@ -45,12 +47,14 @@ pub fn script() -> Vec<Vec<String>> {
             "--ops",
             "[{\"ref\":\"J1\",\"at\":[\"1.6\",\"5.5\"],\"rotation\":\"180\"}]",
         ],
+        // 15.A: R2 and U2's courtyards touch until a later step moves them (drc_courtyard_overlap)
         &[
             "board",
             "place",
             "q7smdsgi6u",
             "--ops",
             "[{\"ref\":\"C2\",\"at\":[\"5\",\"4.3\"],\"rotation\":\"180\"},{\"ref\":\"C3\",\"at\":[\"9.7\",\"2.47\"],\"rotation\":\"270\"},{\"ref\":\"R2\",\"at\":[\"7\",\"4.4\"],\"rotation\":\"270\"}]",
+            "--allow-errors",
         ],
         &[
             "board",
@@ -118,3 +122,9 @@ pub fn script() -> Vec<Vec<String>> {
         .map(|c| c.iter().map(|s| (*s).to_owned()).collect())
         .collect()
 }
+
+/// One of the round's vias, an SMD pad of its net beside it, and
+/// a point on that pad as `X,Y` mm text, 0.09 mm off its centre so its
+/// track to the pad keeps two points (ryueda 16.A): `g_c3` by
+/// C3's GND pad.
+pub const VIA_BESIDE_PAD: (&str, &str, &str) = ("g_c3", "C3/2", "9.7,1.9");

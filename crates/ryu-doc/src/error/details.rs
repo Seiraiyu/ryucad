@@ -157,6 +157,8 @@ details! {
     ],
     InvalidParam => [
         key("param", Str, "The parameter at fault, by its name in the request or the file."),
+        key("family", Str, "A component's family."),
+        key("series", Str, "A component series in components.json."),
         alias("parameter", "param"),
         alias("field", "param"),
         key("value", Any, "The value given."),
@@ -514,6 +516,29 @@ details! {
         key("part", Str, "The representation's part."),
         key("number", Str, "The number the representation says."),
     ],
+    ComponentUnsourced => [
+        key("part", Str, "The component part."),
+        key("feature", Str, "Its component feature."),
+    ],
+    ComponentSeriesUnsupported => [
+        key("mpn", Str, "The part number given."),
+        key("known", Arr, "The families a component can be."),
+    ],
+    FastenerPartChanged => [
+        key("part", Str, "The part holding the hole."),
+        key("feature", Str, "The hole."),
+        key("fastener_part", Str, "The component part its fastener names."),
+        key("pinned", Any, "The head the hole pinned."),
+        key("now", Any, "The head the part has now, or null when it is gone."),
+    ],
+    AmlComponentMissing => [
+        key("item", Str, "The item whose AML lacks it."),
+        key("product", Str, "The product the link is to."),
+        key("project", Str, "The project ID the link names."),
+        key("part", Str, "The component part the link names."),
+        key("manufacturer", Str, "The component's supplier."),
+        key("mpn", Str, "The component's part number."),
+    ],
     BomUnlinked => [
         key("item", Str, "The item whose BOM it is."),
         key("unlinked", Arr, "The representation's lines no item links."),
@@ -551,6 +576,15 @@ details! {
         key("at", Arr, "The via's or pad's centre, its connect point, in nanometres."),
         key("off_nm", Num, "The distance from the centre to the track's nearest vertex, in nanometres."),
     ],
+    DrcSameNetSpacing => [
+        key("layer", Str, "The copper layer of the closest gap."),
+        key("distance_nm", Num, "The copper distance, in nanometres."),
+        key("rule_nm", Num, "The same-net spacing the pair's kinds need, in nanometres."),
+        key("kinds", Str, "The pair's kinds, the lesser first (`smd_pad/via`)."),
+        key("rule", Str, "Where the spacing came from: `rule:<id>`, `class:<id>`, `board` or `preset:<name>`."),
+        key("rule_kind", Str, "The rule's catalogue key: `same_net`."),
+        key("uncertain", Bool, "Whether a bound kept the verdict from being exact."),
+    ],
     DrcHoleClearance => [
         key("layer", Str, "The copper layer the gap was measured on."),
         key("layers", Arr, "The copper layers the item is on."),
@@ -564,6 +598,11 @@ details! {
     DrcViaInPad => [
         key("layer", Str, "The outer copper layer the via meets the pad on."),
         key("uncertain", Bool, "Whether the verdict is uncertain."),
+        key("placement", Str, "`in` (the via's disc wholly within the pad's copper) or `across` (touching or straddling its edge)."),
+        key("allowed", Str, "What the rules let a via do in that pad: `forbidden`, `filled` or `allowed`."),
+        key("rule", Str, "Where that came from: `rule:<id>`, `class:<id>`, `board` or `preset:<name>`."),
+        key("rule_kind", Str, "`via_in_pad`."),
+        key("fix", Str, "How to clear it."),
     ],
     ImportConflict => [
         key("item", Str, "The item whose field changed on both sides."),
@@ -835,10 +874,12 @@ details! {
     ],
     RouteBlocked => [
         key("by", Str, "What blocked the route, by its board reference."),
+        key("board", Str, "The board a write is refused on, when the request guard refused it (ryueda 15.A)."),
         key("findings", Arr, "DRC's findings against the would-be route, when DRC refused it."),
         key("chain", Arr, "The shoves that led to the blocker, from the first item pushed, by board reference."),
         key("at", Arr, "Where the route can't be made, [x, y] nm."),
         key("fix", Str, "What would let the route through."),
+        key("searched", Obj, "When the search ran and found nothing: how far, `{tried, expanded, windows, pitch_nm}`."),
     ],
     RouteAmbiguous => [
         key("by", Str, "The obstacle, by its board reference."),
@@ -1242,6 +1283,9 @@ details! {
         key("source", Str, "The source file, as the import names it."),
         key("item", Str, "The source item left out."),
         key("reason", Str, "Why, as a word agents branch on."),
+        key("member", Num, "`bus_member_out_of_range`: the member's index (ryueda 22.C)."),
+        key("size", Num, "`bus_member_out_of_range`: how many members the array has."),
+        key("port", Str, "`bus_member_out_of_range`: the array port's name."),
     ],
     ImportRuleDropped => [
         key("source", Str, "The source file, as the import names it."),
@@ -1327,7 +1371,9 @@ details! {
         key("source", Str, "The source file, as the import names it."),
         key("item", Str, "The source item the model or field belongs to."),
         key("field", Str, "The field or model dropped (`Sim.Device`)."),
-        key("reason", Str, "Why, as a word agents branch on: `no_binding` (a design import), `sim_model` (Altium), or a KiCad library import's `spice6`, `no_device`, `kicad_builtin`, `unreadable`, `waveform`, `pin_map`, `no_library`, `unsupported`, `not_defined`, `kind_mismatch`, `extension`, `name_taken`."),
+        key("reason", Str, "Why, as a word agents branch on: `no_model_file` (Altium's, kept in a model file the project doesn't list), or a KiCad import's `spice6`, `no_device`, `kicad_builtin`, `unreadable`, `waveform`, `pin_map`, `no_library`, `unsupported`, `not_defined`, `kind_mismatch`, `extension`, `name_taken`."),
+        key("model", Str, "An Altium design import's: the models' names, `, `-joined (ryueda 22.C)."),
+        key("models", Arr, "An Altium library import's: each component with its models' names (ryueda 22.C)."),
     ],
     // Simulation models (ryueda 12.A, design 1144). `path` and `pointer`
     // (common keys) name the component's file and the binding's field.
@@ -2190,6 +2236,7 @@ mod tests {
             Code::DrcViaSpan,
             Code::DrcConnectOffCentre,
             Code::DrcHoleClearance,
+            Code::DrcSameNetSpacing,
             Code::SilkRefOverlap,
             Code::ImportConflict,
             Code::ImportMissing,

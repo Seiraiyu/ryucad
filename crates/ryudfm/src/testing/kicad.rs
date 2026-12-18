@@ -166,6 +166,7 @@ pub fn compare_islands_with_d356(cb: &crate::copper::CopperBoard, d356: &str) ->
             continue;
         };
         points.push(NetPoint {
+            joined: None,
             net,
             at: s.components[c].pins[p].at,
             side: match s.components[c].side {

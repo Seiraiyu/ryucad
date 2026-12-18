@@ -869,7 +869,7 @@ fn by_member(a: Option<&Value>, b: Option<&Value>) -> (Map<String, Value>, Vec<V
 fn libraries(from: &Side, to: &Side) -> Vec<(String, String)> {
     let mut out: BTreeMap<String, String> = BTreeMap::new();
     for s in [from, to] {
-        for (alias, l) in &s.project.libraries {
+        for (alias, l) in s.project.libraries.iter() {
             if let Ok(l) = l {
                 out.entry(alias.clone()).or_insert_with(|| l.base.clone());
             }

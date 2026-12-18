@@ -7,8 +7,8 @@ use crate::id::{Id, ProjectId};
 use crate::library::ObjKind;
 use crate::notify::Topic;
 use crate::project::{self, Alias, MANIFEST, Manifest, Project, ProjectKind, SELF};
-use crate::proto::{Answer, Request, VersionInfo};
-use crate::session::{Session, path_of};
+use crate::proto::{Answer, Call, Request, VersionInfo};
+use crate::session::Session;
 use crate::source::write_atomic;
 use crate::units::Unit;
 use crate::{Eda, activity, libcmd, partcmd, topcmd};
@@ -170,6 +170,20 @@ pub fn handle_job(
     req: Request,
     job: &ryu_session::job::Job,
 ) -> Result<Answer> {
+    handle_call(slot, live, me, root, Call::from(req), job)
+}
+
+/// [`handle_job`] with the request's preview (ryueda 15.A): its dry run,
+/// brief answer and leave to write errors.
+pub fn handle_call(
+    slot: &mut Option<Session>,
+    live: Option<&mut Live<Eda>>,
+    me: Option<&str>,
+    root: &Path,
+    call: Call,
+    job: &ryu_session::job::Job,
+) -> Result<Answer> {
+    let Call { req, preview } = call;
     let schema = versioned(&req);
     // A merge that left a record in the manifest leaves no project to
     // open: its status and resolutions are read from the files alone.
@@ -189,11 +203,11 @@ pub fn handle_job(
     let mut live = live;
     let watch = live.is_some();
     let r = guarded(slot, root, watch, |s| {
-        answer(s, live.as_deref_mut(), me, req, job)
+        answer(s, live.as_deref_mut(), me, Call { req, preview }, job)
     });
     let r = match (r, merge, sessionless) {
         (Err(e), Some(req), _) if manifest_record(&e) => {
-            crate::validate::unloaded(root, req).map(Answer::json)
+            crate::validate::unloaded(root, req, preview.dry_run).map(Answer::json)
         }
         (Err(e), _, Some(req)) if manifest_record(&e) && live.is_some() => {
             live_only(live, req).map(Answer::json)
@@ -289,6 +303,13 @@ fn guarded<T>(
     }
 }
 
+/// Writes a real request makes directly, not staged dry first (ryueda
+/// 15.A): their answer reads the disk after the write (doctor's report
+/// is of the files on disk). Their files still go through
+/// `write::commit`, judged as every write's; a dry run of them is still
+/// one.
+const DIRECT: [&str; 1] = ["doctor.repair"];
+
 /// Answers one request against `session`, after bringing it up to date
 /// with the files. `live` is the daemon's live session (`None` in
 /// process) and `me` the participant asking.
@@ -296,9 +317,10 @@ pub fn answer(
     session: &mut Session,
     mut live: Option<&mut Live<Eda>>,
     me: Option<&str>,
-    req: Request,
+    call: Call,
     job: &ryu_session::job::Job,
 ) -> Result<Answer> {
+    let Call { req, preview } = call;
     // A write starts from the disk as it is, events late or not (#1373).
     if live.is_some() && req.mutates() {
         ryu_session::fresh::next_check_writes();
@@ -342,12 +364,16 @@ pub fn answer(
     }
     // A daemon keeps what its writes change, for the log and for undo;
     // undo and redo log themselves.
-    let (method, params) = (req.method(), req.params());
+    let (method, mut params) = (req.method(), req.params());
+    // Whether --allow-errors let an error through (ryueda 15.A): the
+    // activity entry's params then say so.
+    let mut allowed = false;
     // A dry run (ryueda 8.A) writes nothing, so it logs nothing and is
     // never undone: it is judged and answered like the write, then the
     // session is put back as it was before the answer is published.
-    let (dry, brief) = req.preview();
+    let (dry, brief) = (preview.dry_run, preview.brief);
     let writes = req.mutates() && !dry;
+    let mutating = req.mutates_ignoring_dry();
     let logs_itself = matches!(req, Request::Undo { .. } | Request::Redo { .. });
     let files_before = match (&live, writes && !logs_itself) {
         (Some(_), true) => {
@@ -379,12 +405,41 @@ pub fn answer(
         },
         None => {
             let _s = crate::profile::stage("dispatch");
-            if dry {
+            // Every write is judged as a dry run first (ryueda 15.A), then
+            // kept (`write::keep`, 8.A's certificate: nothing is judged
+            // twice) or, for --dry-run, put back. Undo and redo put files
+            // back themselves.
+            let staged = dry || (mutating && !logs_itself && !DIRECT.contains(&method.as_str()));
+            if staged {
                 session.begin_dry();
             }
             session.brief = brief;
+            session.allow_errors = preview.allow_errors;
             let r = working(session, live.as_deref_mut(), me, req, job);
+            let mut boards = Vec::new();
+            let r = r.map(|mut a| {
+                // A dry undo previews its files as a write does (Task 9).
+                if staged && (dry || !logs_itself) {
+                    boards = crate::checks::boards(session);
+                    let mut checks =
+                        json!({"boards": boards.iter().map(|b| &b.json).collect::<Vec<_>>()});
+                    // ERC only on a dry run: a real write keeps its bar.
+                    if dry {
+                        let erc = crate::checks::erc(session);
+                        checks["erc"] = json!(if brief {
+                            crate::checks::erc_brief(erc)
+                        } else {
+                            erc
+                        });
+                    }
+                    if let Some(o) = a.result.as_object_mut() {
+                        o.insert("checks".into(), checks);
+                    }
+                }
+                a
+            });
             session.brief = false;
+            session.allow_errors = false;
             if dry {
                 session.end_dry();
                 r.map(|mut a| {
@@ -393,6 +448,37 @@ pub fn answer(
                     }
                     a
                 })
+            } else if staged {
+                // The request guard (ryueda 15.A): a write that adds a DRC
+                // error is refused, nothing kept, unless --allow-errors;
+                // with it, the answer lists what was let through.
+                let found = if crate::guard::judges(&method) {
+                    crate::guard::violations(&boards)
+                } else {
+                    Vec::new()
+                };
+                let r = r.and_then(|mut a| {
+                    if found.is_empty() {
+                        Ok(a)
+                    } else if preview.allow_errors {
+                        let let_through: Vec<&crate::board::drc::Finding> =
+                            found.iter().map(|(_, f)| *f).collect();
+                        if let Some(o) = a.result.as_object_mut() {
+                            o.insert("allowed".into(), json!(let_through));
+                        }
+                        allowed = true;
+                        Ok(a)
+                    } else {
+                        Err(crate::guard::refusal(&method, &found))
+                    }
+                });
+                match r {
+                    Ok(a) => crate::write::keep(session).map(|()| a),
+                    Err(e) => {
+                        session.end_dry();
+                        Err(e)
+                    }
+                }
             } else {
                 r
             }
@@ -430,6 +516,9 @@ pub fn answer(
             .collect();
         if !files.is_empty() {
             let who = l.caller(me);
+            if allowed && let Some(o) = params.as_object_mut() {
+                o.insert("allow_errors".into(), json!(true));
+            }
             ryu_session::activity::record(l, EntryKind::Change, &who, &method, params, None, files);
         }
     }
@@ -862,8 +951,6 @@ fn working(
             view,
             suggest,
             id,
-            dry_run: _,
-            brief: _,
         } => {
             let by = caller_by(live.as_deref_mut(), me);
             let suggest = match suggest {
@@ -932,7 +1019,7 @@ fn working(
                 .with("comment", cid.as_str())
                 .with("revisions", json!(moved)));
             }
-            let inner = Request::from_rpc(&s.method, Some(s.params.clone()))?;
+            let inner = Call::from_rpc(&s.method, Some(s.params.clone()))?.req;
             let note = format!("applied its suggestion ({})", s.method);
             let settle = || crate::comment::Settle {
                 note: Some(&note),
@@ -1049,7 +1136,7 @@ fn inner_request(v: &Value) -> Result<Request> {
                 .with("param", "method"),
         );
     }
-    Request::from_rpc(method, Some(v["params"].clone()))
+    Ok(Call::from_rpc(method, Some(v["params"].clone()))?.req)
 }
 
 /// A request's suggested write as a comment keeps it: checked as a dry
@@ -1079,14 +1166,17 @@ fn suggestion(
         revisions.insert(format!("board:{}", f.id), f.revision.clone());
     }
     let (method, params) = (inner.method(), inner.params());
-    // Judged as the write would be, without writing it; inside a dry run
-    // already, it isn't judged twice.
+    // Judged as the write would be, without writing it. The request's own
+    // staging (ryueda 15.A) has written nothing yet, so it is set aside
+    // for this dry run; inside a dry run that has, it isn't judged twice.
+    let suspended = session.suspend_empty_dry();
     let delta = if session.is_dry() {
         None
     } else {
         session.begin_dry();
         let r = working(session, live, me, inner, job);
         session.end_dry();
+        session.resume_dry(suspended);
         Some(r?.result)
     };
     Ok(crate::comment::Suggest {
@@ -1315,7 +1405,7 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
             }
             let b = crate::board::cmd::find(p, &board)?;
             let c = crate::board::drc::check(p, b)?;
-            crate::board::cmd::drc_of(b, &c, &codes, brief, &[]).map(Answer::json)
+            crate::board::cmd::drc_of(p, b, &c, &codes, brief, &[]).map(Answer::json)
         }
         Request::BoardRender {
             board,
@@ -1447,9 +1537,17 @@ fn doctor_repair(session: &mut Session, ids: &[String]) -> Result<Value> {
     let root = session.root().to_path_buf();
     let plan = crate::doctor::planned_with(&root, session.project(), ids, &*session.pins)?;
     let mut changes = Vec::new();
+    // The files go through the one write path, as one change (ryueda
+    // 15.A), so a repair can be dry; Git's config isn't a project file.
+    let mut gone = crate::write::Writes::default();
+    let mut blobs: Vec<(String, std::sync::Arc<[u8]>)> = Vec::new();
     for r in &plan {
         for c in &r.changes {
             if c.path == crate::doctor::GIT_INSTALL {
+                if session.is_dry() {
+                    changes.push(json!({"change": "git_install", "dry_run": true}));
+                    continue;
+                }
                 let g = crate::drivers::install(&root, true)?;
                 let mut change = json!({"change": "git_install"});
                 // #920: a binary inside a checkout of the clone installs nothing.
@@ -1460,20 +1558,19 @@ fn doctor_repair(session: &mut Session, ids: &[String]) -> Result<Value> {
                 changes.push(change);
                 continue;
             }
-            let at = path_of(&root, &c.path);
             match &c.content {
                 Some(bytes) => {
-                    write_atomic(&at, bytes)?;
+                    blobs.push((c.path.clone(), std::sync::Arc::from(&bytes[..])));
                     changes.push(json!({"path": c.path, "change": "written"}));
                 }
                 None => {
-                    crate::source::remove_file(&at)?;
+                    gone.delete(c.path.clone());
                     changes.push(json!({"path": c.path, "change": "deleted"}));
                 }
             }
         }
     }
-    session.reload()?;
+    crate::write::commit_with(session, "doctor repair", gone, blobs)?;
     Ok(json!({
         "applied": ids,
         "changes": changes,
@@ -1951,11 +2048,8 @@ fn dispatch(
         } => {
             let cats = session.catalogues()?;
             match make {
-                None if dry_run => Err(Error::new(
-                    Code::InvalidParam,
-                    "--dry-run is for a part made with --from",
-                )
-                .with("flag", "--dry-run")),
+                // Without --from, a dry run is every write's (ryueda 15.A):
+                // the request's staging writes nothing.
                 None => libcmd::libcomp_create(
                     session,
                     &name,
@@ -2083,8 +2177,6 @@ fn dispatch(
             board,
             id,
             expected_revision,
-            dry_run: _,
-            brief: _,
         } => {
             let by = caller_name(live, me);
             check_revision(
@@ -2108,8 +2200,6 @@ fn dispatch(
             message,
             id,
             expected_revision,
-            dry_run: _,
-            brief: _,
         } => {
             check_revision(
                 "the project",
@@ -2134,8 +2224,6 @@ fn dispatch(
             waive,
             reason,
             expected_revision,
-            dry_run: _,
-            brief: _,
         } => {
             check_revision(
                 "the project",
@@ -2244,8 +2332,6 @@ fn dispatch(
             files,
         } => crate::si::cmd::run(session, &board, channel.as_deref(), files),
         Request::BoardSiChannelAdd {
-            dry_run: _,
-            brief: _,
             board,
             net,
             pair,
@@ -2280,8 +2366,6 @@ fn dispatch(
             expected_revision.as_deref(),
         ),
         Request::BoardSiChannelEdit {
-            dry_run: _,
-            brief: _,
             board,
             channel,
             net,
@@ -2314,8 +2398,6 @@ fn dispatch(
             expected_revision.as_deref(),
         ),
         Request::BoardSiChannelDelete {
-            dry_run: _,
-            brief: _,
             board,
             channels,
             expected_revision,
@@ -2334,8 +2416,6 @@ fn dispatch(
             crate::sim::run::netlist(session.project(), session.root(), &sim)
         }
         Request::SimCreate {
-            dry_run: _,
-            brief: _,
             name,
             design,
             ground,
@@ -2356,8 +2436,6 @@ fn dispatch(
             expected_revision.as_deref(),
         ),
         Request::SimEdit {
-            dry_run: _,
-            brief: _,
             sim,
             name,
             ops,
@@ -2370,8 +2448,6 @@ fn dispatch(
             expected_revision.as_deref(),
         ),
         Request::SimDelete {
-            dry_run: _,
-            brief: _,
             sim,
             expected_revision,
         } => crate::sim::benchcmd::delete(session, &sim, expected_revision.as_deref()),
@@ -2654,28 +2730,20 @@ fn dispatch(
         Request::PresetList {} => Ok(crate::board::presetcmd::list(session.project())),
         Request::PresetShow { name } => crate::board::presetcmd::show(session.project(), &name),
         Request::PresetCreate {
-            dry_run: _,
-            brief: _,
             name,
             from,
             expected_revision,
         } => crate::board::presetcmd::create(session, &name, &from, expected_revision.as_deref()),
         Request::PresetEdit {
-            dry_run: _,
-            brief: _,
             name,
             set,
             expected_revision,
         } => crate::board::presetcmd::edit(session, &name, &set, expected_revision.as_deref()),
         Request::PresetDelete {
-            dry_run: _,
-            brief: _,
             name,
             expected_revision,
         } => crate::board::presetcmd::delete(session, &name, expected_revision.as_deref()),
         Request::BoardCreate {
-            dry_run: _,
-            brief: _,
             name,
             design,
             rect,
@@ -2716,8 +2784,6 @@ fn dispatch(
             ..
         } => crate::board::envelope::detach(session, &board, expected_revision.as_deref()),
         Request::BoardEdit {
-            dry_run: _,
-            brief: _,
             board,
             name,
             outline,
@@ -2738,14 +2804,10 @@ fn dispatch(
             expected_revision.as_deref(),
         ),
         Request::BoardDelete {
-            dry_run: _,
-            brief: _,
             board,
             expected_revision,
         } => crate::board::cmd::delete(session, &board, expected_revision.as_deref()),
         Request::BoardPlace {
-            dry_run: _,
-            brief: _,
             board,
             r#ref,
             at,
@@ -2780,8 +2842,6 @@ fn dispatch(
             crate::board::cmd::place(session, &board, asks, expected_revision.as_deref())
         }
         Request::BoardUnplace {
-            dry_run: _,
-            brief: _,
             board,
             r#ref,
             expected_revision,
@@ -2817,9 +2877,6 @@ fn dispatch(
             ..
         } => crate::board::routecmd::via_move(session, &board, &ask, expected_revision.as_deref()),
         Request::BoardTrackAdd {
-            dry_run: _,
-            brief: _,
-            allow_errors,
             board,
             net,
             layer,
@@ -2835,13 +2892,9 @@ fn dispatch(
                 &board,
                 crate::board::route::asks(ops, one)?,
                 expected_revision.as_deref(),
-                allow_errors,
             )
         }
         Request::BoardTrackEdit {
-            dry_run: _,
-            brief: _,
-            allow_errors,
             board,
             track,
             net,
@@ -2860,11 +2913,8 @@ fn dispatch(
             path.as_ref(),
             lock,
             expected_revision.as_deref(),
-            allow_errors,
         ),
         Request::BoardSwap {
-            dry_run: _,
-            brief: _,
             board,
             reference,
             of,
@@ -2879,25 +2929,22 @@ fn dispatch(
             expected_revision.as_deref(),
         ),
         Request::BoardFanout {
-            dry_run: _,
-            brief: _,
             board,
             parts,
             nets,
             classes,
             layer,
             via_in_pad,
+            id,
             expected_revision,
         } => crate::board::fanoutcmd::fanout(
             session,
             &board,
             &serde_json::json!({"parts": parts, "nets": nets, "classes": classes,
-                                "layer": layer, "via_in_pad": via_in_pad}),
+                                "layer": layer, "via_in_pad": via_in_pad, "id": id}),
             expected_revision.as_deref(),
         ),
         Request::BoardUnroute {
-            dry_run: _,
-            brief: _,
             board,
             what,
             nets,
@@ -2910,8 +2957,6 @@ fn dispatch(
             expected_revision.as_deref(),
         ),
         Request::BoardTrackDelete {
-            dry_run: _,
-            brief: _,
             board,
             tracks,
             expected_revision,
@@ -2922,9 +2967,6 @@ fn dispatch(
             expected_revision.as_deref(),
         ),
         Request::BoardViaAdd {
-            dry_run: _,
-            brief: _,
-            allow_errors,
             board,
             net,
             at,
@@ -2944,12 +2986,9 @@ fn dispatch(
                 &board,
                 crate::board::route::asks(ops, one)?,
                 expected_revision.as_deref(),
-                allow_errors,
             )
         }
         Request::BoardViaEdit {
-            dry_run: _,
-            brief: _,
             board,
             via,
             lock,
@@ -2966,16 +3005,11 @@ fn dispatch(
             expected_revision.as_deref(),
         ),
         Request::BoardViaDelete {
-            dry_run: _,
-            brief: _,
             board,
             vias,
             expected_revision,
         } => crate::board::route::via_delete(session, &board, &vias, expected_revision.as_deref()),
         Request::BoardHoleAdd {
-            dry_run: _,
-            brief: _,
-            allow_errors,
             board,
             at,
             drill,
@@ -2989,12 +3023,9 @@ fn dispatch(
                 &board,
                 crate::board::route::asks(ops, one)?,
                 expected_revision.as_deref(),
-                allow_errors,
             )
         }
         Request::BoardHoleDelete {
-            dry_run: _,
-            brief: _,
             board,
             holes,
             expected_revision,
@@ -3007,8 +3038,6 @@ fn dispatch(
         Request::BoardStatus { board } => crate::board::cmd::status(session, &board),
         Request::BoardRulesShow { board } => crate::board::rulecmd::show(session.project(), &board),
         Request::BoardRulesSet {
-            dry_run: _,
-            brief: _,
             board,
             class,
             set,
@@ -3022,8 +3051,6 @@ fn dispatch(
             expected_revision.as_deref(),
         ),
         Request::BoardRulesUnset {
-            dry_run: _,
-            brief: _,
             board,
             class,
             keys,
@@ -3036,14 +3063,73 @@ fn dispatch(
             true,
             expected_revision.as_deref(),
         ),
+        Request::BoardRulesAdd {
+            board,
+            id,
+            scope,
+            scope2,
+            priority,
+            label,
+            set,
+            expected_revision,
+        } => crate::board::rulecmd::add(
+            session,
+            &board,
+            &id,
+            &scope,
+            scope2.as_ref(),
+            priority,
+            label.as_deref(),
+            &set,
+            expected_revision.as_deref(),
+        ),
+        Request::BoardRulesEdit {
+            board,
+            id,
+            scope,
+            scope2,
+            no_scope2,
+            priority,
+            label,
+            set,
+            unset,
+            expected_revision,
+        } => crate::board::rulecmd::edit(
+            session,
+            &board,
+            &id,
+            scope.as_ref(),
+            scope2.as_ref(),
+            no_scope2,
+            priority,
+            label.as_deref(),
+            &set,
+            &unset,
+            expected_revision.as_deref(),
+        ),
+        Request::BoardRulesRemove {
+            board,
+            ids,
+            expected_revision,
+        } => crate::board::rulecmd::remove(session, &board, &ids, expected_revision.as_deref()),
+        Request::BoardRulesSeverity {
+            board,
+            set,
+            expected_revision,
+        } => crate::board::rulecmd::severity(session, &board, &set, expected_revision.as_deref()),
+        Request::BoardRulesKinds { only } => Ok(crate::board::kinds::json(only.as_deref())),
         Request::BoardRulesExplain { board, refs } => {
             crate::board::rulecmd::explain(session, &board, &refs)
         }
         Request::BoardRatsnest {
             board,
             net,
+            nets,
             reference,
-        } => crate::board::cmd::ratsnest(session, &board, net.as_deref(), reference.as_deref()),
+        } => {
+            let all: Vec<String> = net.into_iter().chain(nets).collect();
+            crate::board::cmd::ratsnest(session, &board, &all, reference.as_deref())
+        }
         Request::BoardLength { board, net, class } => {
             crate::board::lengthcmd::length(session, &board, net.as_deref(), class.as_deref())
         }
@@ -3071,8 +3157,6 @@ fn dispatch(
             crate::board::cmd::overlaps(session, &board, &kind, layer.as_deref())
         }
         Request::BoardTextAdd {
-            dry_run: _,
-            brief: _,
             board,
             layer,
             at,
@@ -3105,7 +3189,6 @@ fn dispatch(
             standard,
             id,
             expected_revision,
-            ..
         } => crate::board::document::cmd::create(
             session,
             &board,
@@ -3131,7 +3214,6 @@ fn dispatch(
             document,
             ops,
             expected_revision,
-            ..
         } => {
             let ops = crate::board::route::asks(Some(ops), Value::Null)?;
             crate::board::document::cmd::edit(
@@ -3146,7 +3228,6 @@ fn dispatch(
             board,
             document,
             expected_revision,
-            ..
         } => crate::board::document::cmd::layout_cmd(
             session,
             &board,
@@ -3158,7 +3239,6 @@ fn dispatch(
             board,
             documents,
             expected_revision,
-            ..
         } => crate::board::document::cmd::delete(
             session,
             &board,
@@ -3170,7 +3250,6 @@ fn dispatch(
             document,
             to,
             expected_revision,
-            ..
         } => crate::board::document::cmd::rename(
             session,
             &board,
@@ -3179,8 +3258,6 @@ fn dispatch(
             expected_revision.as_deref(),
         ),
         Request::BoardDrawingAdd {
-            dry_run: _,
-            brief: _,
             board,
             ops,
             expected_revision,
@@ -3191,8 +3268,6 @@ fn dispatch(
             expected_revision.as_deref(),
         ),
         Request::BoardDrawingEdit {
-            dry_run: _,
-            brief: _,
             board,
             drawing,
             ops,
@@ -3205,8 +3280,6 @@ fn dispatch(
             expected_revision.as_deref(),
         ),
         Request::BoardDrawingDelete {
-            dry_run: _,
-            brief: _,
             board,
             drawings,
             expected_revision,
@@ -3214,8 +3287,6 @@ fn dispatch(
             crate::board::drawcmd::delete(session, &board, &drawings, expected_revision.as_deref())
         }
         Request::BoardKeepoutAdd {
-            dry_run: _,
-            brief: _,
             board,
             contour,
             rect,
@@ -3237,8 +3308,6 @@ fn dispatch(
             )
         }
         Request::BoardKeepoutEdit {
-            dry_run: _,
-            brief: _,
             board,
             keepout,
             contour,
@@ -3254,8 +3323,6 @@ fn dispatch(
             crate::board::keepcmd::edit(session, &board, &keepout, &a, expected_revision.as_deref())
         }
         Request::BoardKeepoutDelete {
-            dry_run: _,
-            brief: _,
             board,
             keepouts,
             expected_revision,
@@ -3263,8 +3330,6 @@ fn dispatch(
             crate::board::keepcmd::delete(session, &board, &keepouts, expected_revision.as_deref())
         }
         Request::BoardPourAdd {
-            dry_run: _,
-            brief: _,
             board,
             net,
             layer,
@@ -3293,8 +3358,6 @@ fn dispatch(
             )
         }
         Request::BoardPourEdit {
-            dry_run: _,
-            brief: _,
             board,
             pour,
             layer,
@@ -3317,16 +3380,12 @@ fn dispatch(
             crate::board::pourcmd::edit(session, &board, &pour, &a, expected_revision.as_deref())
         }
         Request::BoardPourDelete {
-            dry_run: _,
-            brief: _,
             board,
             pours,
             expected_revision,
         } => crate::board::pourcmd::delete(session, &board, &pours, expected_revision.as_deref()),
         Request::BoardGroupList { board } => crate::board::group::list(session.project(), &board),
         Request::BoardGroupMove {
-            dry_run: _,
-            brief: _,
             board,
             group,
             by,
@@ -3360,8 +3419,6 @@ fn dispatch(
             )
         }
         Request::BoardGroupFlip {
-            dry_run: _,
-            brief: _,
             board,
             group,
             expected_revision,
@@ -3374,8 +3431,6 @@ fn dispatch(
             expected_revision.as_deref(),
         ),
         Request::BoardWaive {
-            dry_run: _,
-            brief: _,
             board,
             finding,
             reason,
@@ -3393,6 +3448,22 @@ fn dispatch(
                 expected_revision.as_deref(),
             )
         }
+        Request::BoardWaiveImport {
+            board,
+            import,
+            codes,
+            expected_revision,
+        } => {
+            let by = caller_name(live, me);
+            crate::board::rulecmd::waive_import(
+                session,
+                &board,
+                &import,
+                &codes,
+                &by,
+                expected_revision.as_deref(),
+            )
+        }
         Request::BoardMcad { board, vias, check } => crate::board::mcad::run(
             session,
             &board,
@@ -3402,19 +3473,21 @@ fn dispatch(
         ),
         Request::BoardExport {
             board,
-            allow_errors,
             formats,
             time_stamp,
-        } => crate::board::export::package(
-            session,
-            &board,
-            &crate::board::export::Ask {
-                allow_errors,
-                formats: &formats,
-                time_stamp: time_stamp.as_deref(),
-            },
-            env!("CARGO_PKG_VERSION"),
-        ),
+        } => {
+            let export_allows = session.allow_errors;
+            crate::board::export::package(
+                session,
+                &board,
+                &crate::board::export::Ask {
+                    allow_errors: export_allows,
+                    formats: &formats,
+                    time_stamp: time_stamp.as_deref(),
+                },
+                env!("CARGO_PKG_VERSION"),
+            )
+        }
         Request::BoardList { .. } => Ok(crate::board::cmd::list(session.project())),
         Request::BoardShow {
             board,
@@ -3874,12 +3947,20 @@ fn dispatch(
         Request::Undo { entry } => {
             let live = live.ok_or_else(|| live::no_live_session("undo"))?;
             let who = live.caller(me);
-            activity::undo(live, session, &who, entry, false)
+            if session.is_dry() {
+                activity::undo_dry(live, session, &who, entry, false)
+            } else {
+                activity::undo(live, session, &who, entry, false)
+            }
         }
         Request::Redo { entry } => {
             let live = live.ok_or_else(|| live::no_live_session("redo"))?;
             let who = live.caller(me);
-            activity::undo(live, session, &who, entry, true)
+            if session.is_dry() {
+                activity::undo_dry(live, session, &who, entry, true)
+            } else {
+                activity::undo(live, session, &who, entry, true)
+            }
         }
         req @ (Request::SessionHello { .. } | Request::ParticipantList {}) => live_only(live, req),
         Request::HistoryLog { limit } => {
@@ -4511,8 +4592,9 @@ fn lib_add(
     project::resolve(session.root(), &m)
         .remove(&id)
         .expect("just added")?;
-    write_atomic(&path_of(session.root(), MANIFEST), m.to_text())?;
-    session.reload()?;
+    let mut w = crate::write::Writes::default();
+    w.0.push((MANIFEST.to_owned(), Some(m.to_text())));
+    crate::write::commit(session, &format!("lib add {alias}"), w)?;
     let p = session.project();
     Ok(json!({
         "library": library_json(p, alias),

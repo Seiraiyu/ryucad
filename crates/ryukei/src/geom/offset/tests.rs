@@ -1,7 +1,7 @@
 use super::*;
 use crate::geom::sheet::Sheet;
 use crate::geom::{
-    Circle, Curve, Cylinder, Extrusion, Frame, KnotVector, NurbsSurface, Revolution, Sphere,
+    Circle, Curve, Cylinder, Extrusion, Frame, KnotVector, NurbsSurface, Point3, Revolution, Sphere,
 };
 use crate::math;
 use core::f64::consts::{PI, TAU};
@@ -225,6 +225,29 @@ fn projection_finds_points_on_it_and_off_it() {
     }
 }
 
+/// Design 1448: a NURBS sphere offset over its whole domain, poles and
+/// all, regular either way short of its centre and inverted past it, in
+/// two frames; a cone's apex still refuses.
+#[test]
+fn spheres_offset_through_their_poles() {
+    use super::pole::tests::{nurbs_cone, nurbs_sphere, tilted};
+    for f in [Frame::WORLD, tilted()] {
+        let n = nurbs_sphere(f);
+        for d in [0.1, 0.5, -0.4] {
+            let o = Offset::new(n.clone(), d, n.domain()).unwrap_or_else(|e| panic!("{d}: {e:?}"));
+            assert_eq!(o.turn(), Turn::Regular);
+        }
+        let o = Offset::inverted_new(n.clone(), -2.0, n.domain()).unwrap();
+        assert_eq!(o.turn(), Turn::Inverted);
+    }
+    // The cone of pole.rs' a_cones_apex_is_no_smooth_pole.
+    let n = nurbs_cone();
+    assert_eq!(
+        Offset::new(n.clone(), 0.1, n.domain()),
+        Err(Error::Degenerate)
+    );
+}
+
 #[test]
 fn folds_and_poles_are_refused() {
     // The tube's radius is 0.7: inward past it folds.
@@ -244,14 +267,7 @@ fn folds_and_poles_are_refused() {
         Err(Error::Degenerate)
     );
     assert!(Offset::new(rev, 0.45 * inward, [[0.0, TAU], [0.0, TAU]]).is_ok());
-    // A spline sphere's poles have no certified normal.
     let sphere = Surface::Sphere(Sphere::new(Frame::WORLD, 1.0).unwrap());
-    let (n, _) = sphere.to_nurbs([[0.0; 2]; 2]).unwrap();
-    let n = Surface::Nurbs(Arc::new(n));
-    assert_eq!(n.offset(0.1), Some(Err(Error::Degenerate)));
-    let band = n.domain();
-    let band = [band[0], [band[1][0] + 0.3, band[1][1] - 0.3]];
-    assert!(Offset::new(n, 0.1, band).is_ok());
     // Analytic surfaces offset to their own kinds; NaN and empty boxes.
     assert_eq!(
         Offset::new(sphere, 0.1, [[0.0, 1.0], [0.0, 1.0]]),
@@ -371,15 +387,15 @@ fn turn_over_reads_the_three_ways() {
     let cell = [[0.4, 0.41], [0.1, 0.11]];
     let o = Offset::new(tube(), 0.1, [[0.0, 1.0], [-0.5, 0.5]]).unwrap();
     let d = o.local_box(cell).unwrap();
-    assert_eq!(turn_over(&d, 0.3), Over::Is(Turn::Regular));
-    assert_eq!(turn_over(&d, -0.75), Over::Is(Turn::Turned));
+    assert_eq!(turn_over(&d, 0.3, Pass::Plain), Over::Is(Turn::Regular));
+    assert_eq!(turn_over(&d, -0.75, Pass::Plain), Over::Is(Turn::Turned));
     let (b, band) = ball();
     let o = Offset::new(b, 0.1, band).unwrap();
     let d = o.local_box([[1.0, 1.0001], [0.0, 0.0001]]).unwrap();
-    assert_eq!(turn_over(&d, 0.1), Over::Is(Turn::Regular));
-    assert_eq!(turn_over(&d, -0.5), Over::Is(Turn::Regular));
-    assert_eq!(turn_over(&d, -1.4), Over::Is(Turn::Inverted));
-    assert_eq!(turn_over(&d, -2.0), Over::Is(Turn::Inverted));
+    assert_eq!(turn_over(&d, 0.1, Pass::Plain), Over::Is(Turn::Regular));
+    assert_eq!(turn_over(&d, -0.5, Pass::Plain), Over::Is(Turn::Regular));
+    assert_eq!(turn_over(&d, -1.4, Pass::Plain), Over::Is(Turn::Inverted));
+    assert_eq!(turn_over(&d, -2.0, Pass::Plain), Over::Is(Turn::Inverted));
 }
 
 /// Offsets past their focal surfaces, each with its way: the tube and
@@ -573,4 +589,136 @@ fn derivative_bounds_halve_where_the_turn_is_loose() {
         halved > once,
         "{once} bounded at once, {halved} halved, of {all}"
     );
+}
+
+/// On an offset through its poles, points, normals and derivative
+/// enclosures within a pole's span come from `H`: defined on the row,
+/// and equal to the sphere's own offset.
+#[test]
+fn an_offset_sphere_evaluates_at_its_poles() {
+    use super::pole::tests::{nurbs_sphere, tilted};
+    let f = tilted();
+    let n = nurbs_sphere(f);
+    let o = Offset::new(n.clone(), 0.1, n.domain()).unwrap();
+    let [_, rv] = n.domain();
+    for v in [rv[0], rv[0] + 1e-9, rv[0] + 0.3, 0.0, rv[1]] {
+        for u in [0.0, 1.0, 4.0] {
+            let p = o.point(u, v);
+            assert!(((p - f.origin()).length() - 1.1).abs() < 1e-12, "{u} {v}");
+            let m = o.normal(u, v).unwrap().get();
+            assert!(
+                (m - (p - f.origin()) * (1.0 / 1.1)).length() < 1e-9,
+                "{u} {v}"
+            );
+        }
+    }
+    // Enclosures over a box at the pole hold the points in it.
+    let b = [[0.5, 0.7], [rv[0], rv[0] + 0.05]];
+    let q = o.jet_box(b).unwrap();
+    let p = o.point(0.6, rv[0] + 0.01);
+    for (k, x) in [p.x, p.y, p.z].into_iter().enumerate() {
+        assert!(q[k].v.contains(x));
+    }
+}
+
+/// A NURBS tube, a whole turn (`Cylinder::to_nurbs` over the whole
+/// domain): 7 % short of its axis (factor 0.07) and 7 % past it (`−0.07`),
+/// which 17.A's certificate can't settle over the whole domain. The
+/// second pass's centred form settles both.
+#[test]
+fn a_whole_tube_near_its_axis() {
+    let c = Surface::Cylinder(Cylinder::new(tilted(), 0.7).unwrap());
+    let (n, _) = c.to_nurbs([[0.0, TAU], [-0.5, 0.5]]).unwrap();
+    let n = Surface::Nurbs(Arc::new(n));
+    let o = Offset::new(n.clone(), -0.65, n.domain()).unwrap();
+    assert_eq!(o.turn(), Turn::Regular);
+    for d in [-0.72, -0.75, -0.8, -1.0] {
+        let o =
+            Offset::inverted_new(n.clone(), d, n.domain()).unwrap_or_else(|e| panic!("{d}: {e:?}"));
+        assert_eq!(o.turn(), Turn::Turned, "{d}");
+    }
+}
+
+/// A NURBS sphere 10 % short of its centre: beside the pole the
+/// base's own forms vanish with `S_u`, and only the pole's terms settle
+/// the cells there.
+#[test]
+fn a_sphere_near_its_centre() {
+    use super::pole::tests::{nurbs_sphere, tilted};
+    for f in [Frame::WORLD, tilted()] {
+        let n = nurbs_sphere(f);
+        for d in [-0.8, -0.9] {
+            let o = Offset::new(n.clone(), d, n.domain()).unwrap_or_else(|e| panic!("{d}: {e:?}"));
+            assert_eq!(o.turn(), Turn::Regular);
+        }
+        let o = Offset::inverted_new(n.clone(), -1.4, n.domain()).unwrap();
+        assert_eq!(o.turn(), Turn::Inverted);
+        // Within a twentieth of the centre it still refuses (a limit).
+        assert_eq!(
+            Offset::new(n.clone(), -0.95, n.domain()),
+            Err(Error::Degenerate)
+        );
+    }
+}
+
+/// The bar case's cost (design 1448 asks the plan to record it): the
+/// whole tube at `−0.75` through the second pass. Printed, and bounded
+/// loosely so a regression shows.
+#[test]
+fn the_tube_at_its_bar() {
+    let c = Surface::Cylinder(Cylinder::new(tilted(), 0.7).unwrap());
+    let (n, _) = c.to_nurbs([[0.0, TAU], [-0.5, 0.5]]).unwrap();
+    let n = Surface::Nurbs(Arc::new(n));
+    super::reset_centred_counts();
+    let o = Offset::inverted_new(n.clone(), -0.75, n.domain()).unwrap();
+    let (tries, certified) = super::centred_counts();
+    println!("the tube at -0.75: {tries} centred tries, {certified} certified");
+    assert!(o.turned());
+    assert!(tries <= 4 * 2300, "{tries}");
+}
+
+/// An egg revolved from one cubic Bézier piece that leaves the axis
+/// square at both ends (review of #1739): both poles' spans are the whole
+/// profile, so each pole's `H` reaches the other's row, where `H_s = 0`.
+/// Each row is read through its own pole.
+pub(crate) fn one_piece_egg() -> Surface {
+    let knots = KnotVector::clamped(3, &[0.0, 1.0], &[4, 4]).unwrap();
+    let pts = vec![
+        Point3::new(0.0, 0.0, -1.0),
+        Point3::new(1.2, 0.0, -1.0),
+        Point3::new(0.8, 0.0, 1.3),
+        Point3::new(0.0, 0.0, 1.3),
+    ];
+    let c = crate::geom::NurbsCurve::new(knots, pts, None).unwrap();
+    Surface::Revolution(Arc::new(
+        Revolution::new(Frame::WORLD, Curve::Nurbs(Arc::new(c))).unwrap(),
+    ))
+}
+
+#[test]
+fn a_one_piece_egg_offsets_at_both_poles() {
+    let s = one_piece_egg();
+    assert_eq!(super::pole::poles(&s).len(), 2);
+    for d in [0.1, -0.2] {
+        let o = Offset::new(s.clone(), d, s.domain()).unwrap_or_else(|e| panic!("{d}: {e:?}"));
+        assert_eq!(o.turn(), Turn::Regular);
+        let [_, rv] = s.domain();
+        for v in [rv[0], rv[0] + 1e-9, 0.5, rv[1] - 1e-9, rv[1]] {
+            for u in [0.0, 1.0, 4.0] {
+                let n = s.normal(u, v).unwrap().get();
+                let want = s.point(u, v) + n * d;
+                assert!((o.point(u, v) - want).length() < 1e-9, "{d} {u} {v}");
+                let m = o.normal(u, v).unwrap().get();
+                assert!((m - n).length() < 1e-9, "{d} {u} {v}");
+            }
+        }
+        // Enclosures over boxes at either row hold the points in them.
+        for b in [[[0.5, 0.7], [0.0, 0.05]], [[0.5, 0.7], [0.95, 1.0]]] {
+            let q = o.jet_box(b).unwrap();
+            let p = o.point(0.6, (b[1][0] + b[1][1]) / 2.0);
+            for (k, x) in [p.x, p.y, p.z].into_iter().enumerate() {
+                assert!(q[k].v.contains(x), "{d} {b:?}");
+            }
+        }
+    }
 }

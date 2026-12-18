@@ -1116,3 +1116,34 @@ fn a_tolerant_cone_on_a_torus_whose_faces_crossed() {
     )));
     assert!(!matches!(out, TolerantRun::NoCase), "{out:?}");
 }
+
+/// The `offset` target's first find on bodies with poles (plan 29.B,
+/// `crash-2e3008ba531902e829853d44bad809bf9739308b`): a spline dome of
+/// radius 0.5 shrunk by 0.45 is empty, but tracing its rim on the offset
+/// ran off to `v = −7e83`, past the pole's row, where the base has no
+/// normal, and `Offset::jets_at` panicked. A point past a pole's row is
+/// read on the row.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only")]
+fn a_dome_shrunk_nearly_to_its_centre_is_empty() {
+    let data = bytes(
+        "f4f45c1f3df5f4e606de259b623328caf77e5489f40fef4acae18b081705341388bff8356b59597af014",
+    );
+    let (&first, rest) = data.split_first().unwrap();
+    assert!(first >= 0xf0);
+    let case = offset_case_past(rest).unwrap();
+    let Op::Offset(spec) = &case.op else {
+        panic!("an offset")
+    };
+    let r = offset_body_with(
+        OpKey(0x0f5),
+        &case.body,
+        spec,
+        &ryukei::work::Work::unlimited(),
+    );
+    assert!(
+        matches!(r, Err(Error::InvalidOffset(ryukei::OffsetError::Empty))),
+        "{:?}",
+        r.map(|_| ())
+    );
+}

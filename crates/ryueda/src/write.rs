@@ -86,19 +86,37 @@ pub fn proposed_with(
     writes: &Writes,
     blobs: &[(String, Arc<[u8]>)],
 ) -> Result<Project> {
-    let mut files = session.snapshot();
+    // The changes over the session's files, the last of a path winning:
+    // read through, never copied (ryueda 21.B, #1126).
+    let mut over: BTreeMap<String, Option<Arc<[u8]>>> = BTreeMap::new();
+    // A dry run's earlier writes first (ryueda 15.A: every request is
+    // staged dry, so `comment apply`'s close follows its rule's write in
+    // one dry run, and must build on it).
+    for (path, bytes) in session.dry_writes() {
+        over.insert(path.clone(), bytes.clone());
+    }
     for (path, bytes) in blobs {
-        files.insert(path.clone(), bytes.clone());
+        over.insert(path.clone(), Some(bytes.clone()));
     }
     for (path, text) in &writes.0 {
-        match text {
-            Some(t) => {
-                files.insert(path.clone(), Arc::from(t.as_bytes()));
-            }
-            None => {
-                files.remove(path);
-            }
-        }
+        over.insert(path.clone(), text.as_ref().map(|t| Arc::from(t.as_bytes())));
+    }
+    let files = session.files();
+    let src = crate::source::Overlay {
+        base: &files,
+        over: &over,
+    };
+    // Carried from the session's project, which is what `src` holds
+    // without this write's own paths: the files', or a dry run's previewed
+    // project, whose writes are laid under `over` above (ryueda 15.A, where
+    // every request is a dry run until kept).
+    let written: Vec<&str> = blobs
+        .iter()
+        .map(|(p, _)| p.as_str())
+        .chain(writes.0.iter().map(|(p, _)| p.as_str()))
+        .collect();
+    if let Some(p) = session.project().with_board_writes(&src, &written)? {
+        return Ok(p);
     }
     // A write of the manifest (a library added or pinned) resolves the
     // aliases it names.
@@ -109,7 +127,7 @@ pub fn proposed_with(
         .and_then(|(_, t)| crate::project::Manifest::read(t.as_deref()?.as_bytes()).ok());
     let manifest = written.as_ref().unwrap_or(&session.project().manifest);
     let aliases = resolve(session.root(), manifest);
-    Project::load_from(session.root(), &files, &aliases, &*session.pins)
+    Project::load_from(session.root(), &src, &aliases, &*session.pins)
 }
 
 /// Puts `writes` on disk if they add no error to the project, and takes
@@ -124,8 +142,26 @@ pub fn commit(session: &mut Session, what: &str, writes: Writes) -> Result<()> {
 pub fn commit_with(
     session: &mut Session,
     what: &str,
+    writes: Writes,
+    blobs: Vec<(String, Arc<[u8]>)>,
+) -> Result<()> {
+    commit_judged(session, what, writes, blobs, true)
+}
+
+/// [`commit`] of a write its caller has judged already (a library
+/// object, by its own checks, ryueda 7.F): what it does to other files
+/// (a symbol's new pin reported against the components using it) is
+/// reported there, never refused. Dry, kept and logged as any write.
+pub fn commit_own(session: &mut Session, what: &str, writes: Writes) -> Result<()> {
+    commit_judged(session, what, writes, Vec::new(), false)
+}
+
+fn commit_judged(
+    session: &mut Session,
+    what: &str,
     mut writes: Writes,
     mut blobs: Vec<(String, Arc<[u8]>)>,
+    judge: bool,
 ) -> Result<()> {
     blobs.sort_by(|a, b| a.0.cmp(&b.0));
     let t = std::time::Instant::now();
@@ -149,23 +185,34 @@ pub fn commit_with(
         after = proposed_with(session, &writes, &blobs)?;
     }
     let judging = crate::profile::stage("faults");
-    let added = added_errors(&session.project().faults(), &after.faults());
-    drop(judging);
-    if !added.is_empty() {
-        return Err(refused(what, &added));
+    if judge {
+        let added = after.added_errors_since(session.project());
+        if !added.is_empty() {
+            return Err(refused(what, &added));
+        }
     }
+    drop(judging);
     session.phase("write.prepare", t.elapsed());
     // A dry run (ryueda 8.A): judged as a real write, then taken as the
     // session's project without touching disk; the server restores it.
+    // Model files ride along as bytes (ryueda 15.A).
     if session.is_dry() {
-        if !blobs.is_empty() {
-            return Err(Error::new(
-                Code::InvalidParam,
-                "a dry run of a write with model files is its request's own --dry-run",
-            ));
-        }
-        let written: Vec<String> = writes.paths().into_iter().map(str::to_owned).collect();
-        session.preview(after, &written, writes.0);
+        let written: Vec<String> = blobs
+            .iter()
+            .map(|(p, _)| p.clone())
+            .chain(writes.paths().into_iter().map(str::to_owned))
+            .collect();
+        let bytes: Vec<(String, Option<Arc<[u8]>>)> = blobs
+            .into_iter()
+            .map(|(p, b)| (p, Some(b)))
+            .chain(
+                writes
+                    .0
+                    .into_iter()
+                    .map(|(p, t)| (p, t.map(|t| Arc::from(t.into_bytes().into_boxed_slice())))),
+            )
+            .collect();
+        session.preview(after, &written, bytes);
         return Ok(());
     }
     let t = std::time::Instant::now();
@@ -229,7 +276,7 @@ pub fn keep(session: &mut Session) -> Result<()> {
     for (path, text) in writes {
         let at = path_of(&root, &path);
         match text {
-            Some(t) => write_atomic(&at, t)?,
+            Some(b) => write_atomic(&at, &b[..])?,
             None if at.exists() => crate::activity::remove_file(&root, &at)?,
             None => {}
         }
@@ -477,6 +524,60 @@ pub fn has_dependents(what: &str, dependents: &[String]) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A dry write of model files (bytes) is judged and previewed, and
+    /// kept only by `keep` (ryueda 15.A): no refusal, nothing on disk.
+    #[test]
+    fn a_dry_run_carries_model_files() {
+        let (dir, mut s) = crate::libcmd::part_data_tests::session_with_capacitor();
+        let path = "library/models/blob.step".to_owned();
+        let bytes: Arc<[u8]> = Arc::from(&b"ISO-10303-21;\nEND-ISO-10303-21;\n"[..]);
+        s.begin_dry();
+        commit_with(
+            &mut s,
+            "blob",
+            Writes::default(),
+            vec![(path.clone(), bytes.clone())],
+        )
+        .unwrap();
+        assert!(!dir.path().join("board").join(&path).exists());
+        keep(&mut s).unwrap();
+        assert_eq!(
+            std::fs::read(dir.path().join("board").join(&path)).unwrap(),
+            &*bytes
+        );
+    }
+
+    /// A write to a board's files is judged and taken on the project
+    /// carried from the session's (ryueda 21.B): the design shared, the
+    /// project what a read of the folder gives; a track naming a net its
+    /// design lacks is refused with that fault, as before.
+    #[test]
+    fn a_board_write_is_carried_and_judged() {
+        let (_d, p, _) = crate::board::shapes::tests::placed_on_disk(&[]);
+        let mut s = Session::open(&p.root).unwrap();
+        let before = s.project().clone();
+        let track = |net: &str| {
+            format!(
+                r#"{{"format":1,"kind":"ryueda.track","layer":"top","net":"{net}","points":[[1000000,1000000],[2000000,1000000]],"width_nm":250000}}"#
+            )
+        };
+        let net = crate::board::shapes::tests::a_net(&p);
+        let mut w = Writes::default();
+        w.0.push(("boards/b/tracks/t9.json".into(), Some(track(&net))));
+        commit(&mut s, "a track", w).unwrap();
+        assert!(s.project().shares_design(&before));
+        let fresh = Project::load(&p.root).unwrap();
+        assert_eq!(format!("{:#?}", s.project()), format!("{fresh:#?}"));
+        let mut w = Writes::default();
+        w.0.push((
+            "boards/b/tracks/t10.json".into(),
+            Some(track("no-such-net")),
+        ));
+        let e = commit(&mut s, "a bad track", w).unwrap_err();
+        assert_eq!(e.code, Code::BoardNetNotFound, "{e:?}");
+        assert!(!p.root.join("boards/b/tracks/t10.json").exists());
+    }
 
     #[test]
     fn blobs_are_judged_with_the_writes_and_written_first() {

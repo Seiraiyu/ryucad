@@ -150,6 +150,64 @@ fn own_via_holes(
         .collect()
 }
 
+/// The vias of other nets whose holes in layer `r`'s copper reach a
+/// controlled track's region (ryueda 17.D's round, finding 6): what made
+/// its void, by reference, so a certificate can refuse the write that
+/// added one. A via of a net poured on `r` cuts no hole there and isn't
+/// named. Its reach is as far as a fill cuts, as [`own_via_holes`] has it.
+fn voiding_vias(
+    s: &BoardShapes,
+    rules: &Rules,
+    net: &str,
+    r: usize,
+    board: &str,
+    regions: &[Polygons],
+) -> Vec<String> {
+    let bounds: Vec<Rect> = regions.iter().filter_map(Polygons::bounds).collect();
+    if bounds.is_empty() {
+        return Vec::new();
+    }
+    let n = s.n();
+    let inner = r != 0 && r + 1 != n;
+    let poured: Vec<&super::pour::PourInfo> = s.pours.iter().filter(|p| p.layer == r).collect();
+    let mut out: Vec<String> = s
+        .vias
+        .iter()
+        .filter(|v| v.net != net && v.from <= r && r <= v.to)
+        .filter(|v| !poured.iter().any(|p| p.net == v.net))
+        .filter(|v| {
+            let mut copper = rules.clearance(Some(v.net.as_str())).value;
+            let mut hole = rules
+                .hole_clearance(Some(v.net.as_str()))
+                .map_or(0, |x| x.value);
+            for p in &poured {
+                copper = copper.max(p.rules.clearance.value);
+                hole = hole.max(
+                    rules
+                        .hole_clearance(Some(p.net.as_str()))
+                        .map_or(0, |x| x.value),
+                );
+            }
+            hole = hole.max(
+                rules
+                    .preset
+                    .hole_clearance(super::preset::HoleKind::Via, inner),
+            );
+            let reach = super::pour::reach((v.diameter_nm / 2 + copper).max(v.drill_nm / 2 + hole))
+                + ryu_copper::fill::BOUND;
+            let x = Rect::new(
+                Point::new(v.at.x - reach, v.at.y - reach),
+                Point::new(v.at.x + reach, v.at.y + reach),
+            );
+            bounds.iter().any(|b| meets(&x, b))
+        })
+        .map(|v| format!("{board}:via/{}", v.id))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// A segment judged: its model, its impedance in milliohms, and whether
 /// its geometry is in the model's range.
 pub type Judged = (z::Model, i64, bool);
@@ -478,6 +536,7 @@ fn judge_with(s: &BoardShapes, board: &str, rules: &Rules, near: &Near) -> Vec<F
                 }
                 if v != Verdict::Yes {
                     let rname = super::file::CopperLayer::at(r, n).short();
+                    let by = voiding_vias(s, rules, net, r, board, &grown(t, h));
                     out.push(finding(
                         Code::DrcReferenceVoid,
                         Severity::Error,
@@ -488,7 +547,7 @@ fn judge_with(s: &BoardShapes, board: &str, rules: &Rules, near: &Near) -> Vec<F
                             t.id, h as i64
                         ),
                         json!({"net": net, "layer": lname, "reference": rname,
-                               "uncertain": v == Verdict::Uncertain}),
+                               "uncertain": v == Verdict::Uncertain, "by": by}),
                     ));
                 }
             }
@@ -732,6 +791,46 @@ pub(crate) mod tests {
         assert!(f.is_empty(), "{f:?}");
         let f = judge_with(700_000);
         assert!(f.iter().any(|x| x.code == Code::DrcReferenceVoid), "{f:?}");
+    }
+
+    /// ryueda 17.D's round (finding 6): a void names the vias of other
+    /// nets whose holes in the plane made it, in `details.by`, so a write
+    /// that added one of them (a fanout's via, a route's) is refused by its
+    /// certificate; a via far off is not named.
+    #[test]
+    fn a_void_names_the_vias_that_made_it() {
+        let via = |id: &str, at: Point| super::super::shapes::ViaInfo {
+            id: crate::id::Id::parse(id, "via").unwrap(),
+            from: 0,
+            to: 3,
+            net: "other".into(),
+            at,
+            drill_nm: 300_000,
+            diameter_nm: 600_000,
+            shape: super::super::shapes::disc(at, 600_000),
+            locked: false,
+            layers: vec![Some(super::super::shapes::disc(at, 600_000)); 4],
+            diameters: vec![600_000; 4],
+            unused: Default::default(),
+        };
+        let near = Point::new(2_500_000, 500_000);
+        let s = BoardShapes {
+            tracks: vec![track("t", "sig", 0, &[[0, 0], [5_000_000, 0]], 359_000)],
+            vias: vec![via("v2", near), via("v9", Point::new(6_500_000, 5_000_000))],
+            copper_layers: 4,
+            ..Default::default()
+        };
+        let f = judge(
+            &s,
+            &layout(vec![plane_with_hole(near, 700_000)]),
+            "b",
+            &controlled(),
+        );
+        let void = f
+            .iter()
+            .find(|x| x.code == Code::DrcReferenceVoid)
+            .expect("a void");
+        assert_eq!(void.details["by"], json!(["b:via/v2"]), "{void:?}");
     }
 
     #[test]

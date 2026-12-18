@@ -24,6 +24,12 @@ The design is document 1436 in the Coxswain planning project `ryucad-ryukei` (#1
   - `init` writes AGENTS.md and `CLAUDE.md` (`@AGENTS.md`) when absent; `--no-agents-md` leaves both out.
 - **Help.** `with_guides` ends every command's help with `Guide: ryucad docs <topic>`. The topic comes from `HELP_TOPICS`, by top-level command, else `start`. The top level's help ends with the agent paragraph. `every_command_names_its_guide` holds it.
 - **Doctor.** Skills of another version in the default folder are an envelope warning, `skills_stale: …`, not a doctor issue: `healthy` judges the project, not the user's folder. The CLI tests give each run its own `CLAUDE_CONFIG_DIR`.
+- **Installers (49.B).** `install.sh` and `install.ps1` run `ryucad skills install` once the binary is in place and old daemons are stopped. In `install.ps1` that comes after the antivirus check's first run, so a blocked install never wrote skills. They say where the skills went and which.
+  - `RYUCAD_NO_SKILLS=1` leaves them out, and so does `RYUCAD_NO_MODIFY_PATH=1`, since `~/.claude` is the user's.
+  - No outcome fails the install. A skipped foreign folder is a warning. A pinned older binary (exit 2, `unrecognized subcommand 'skills'`) is named as shipping none.
+  - The folder is the binary's choice (`CLAUDE_CONFIG_DIR`), never the script's.
+  - `test-install.sh` and `.ps1` hold seven cases each. The `.ps1` one compiles its older stand-in with .NET Framework's `csc.exe`.
+  - Release archives carry `share/skills/`, written by the built binary in `release.yml`'s stage step and checked by its smoke step. `crates/ryueda/tests/release.rs` (`ryucads_release_carries_the_skills`) checks the wiring, and `smoke.sh` runs `docs`, `docs holes` and `skills install --dir`.
 - **Drift.**
   - `cli.rs`'s `skills_parse_against_the_cli` parses every line of every `sh` block.
   - `tests/skills.rs` checks the format (`skills::check`), that every `` `ryucad docs X` `` resolves, that the codes in `errors.md` tables and in `expect-error=` are in `Code::ALL`, one `(#NNNN)` per pitfall, and a `run=` block in every parts reference and the Python skill.
@@ -31,4 +37,5 @@ The design is document 1436 in the Coxswain planning project `ryucad-ryukei` (#1
   - The ```` ```python run= ```` blocks run against `python/src`; `RYUCAD_REQUIRE_PYTHON` makes a missing python3 fail.
   - The ```` ```json op=<method> ```` blocks go through `Request::from_rpc`.
   - The recipes name real stable names. When the kernel's naming moves, `skills_run` says where.
-- **Pitfalls.** `ryucad-start/references/pitfalls.md` has one line each: `- **what** (#NNNN): what happens; what to do.` The PR that fixes the issue removes its line.
+- **Pitfalls.** `ryucad-start/references/pitfalls.md` has one line each: `- **what** (#NNNN): what happens; what to do.` Each issue carries the `agent-pitfall` label, and whoever files an issue an agent will trip over adds it. `sh scripts/skills-pitfalls.sh crates/ryucad/skills` (shared with ryueda) names entries whose issue is closed or unlabelled, and open labelled issues with no entry; the release cut runs it before the tag. The PR that fixes the issue removes its line.
+- **The agent round (49.B).** A fresh agent with only a release-shaped install built the bake-off's housing and a part of its own: through a local mirror (`RYUCAD_DOWNLOAD_BASE`), the client's wheel (`PIP_FIND_LINKS`) and a shim logging every call. It took 33 calls, no refusals, the client and one full `part.ensure` per batch. Its report is in the planning project. Run one again when the skills change shape.

@@ -1,5 +1,6 @@
 //! The pinned KiCad corpus, release only (its own job in full.yml):
-//! KiCad 9.0.9's symbol, footprint and 3D model libraries, fetched by
+//! KiCad 9.0.9's and 10.0.9's symbol, footprint and 3D model libraries,
+//! fetched by
 //! `scripts/fetch-kicad.sh` into `target/kicad` (or
 //! `$RYUEDA_KICAD_CORPUS`) and never committed. Every item imports or is
 //! a typed refusal, and no fewer import than `tests/kicad/pinned.txt`
@@ -16,17 +17,98 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+/// The pinned versions, each `kicad-{symbols,footprints,packages3D}-<v>`.
+const VERSIONS: &[&str] = &["9.0.9", "10.0.9"];
+
+/// Fields the pinned libraries use that ryueda reads nothing from, each
+/// with why. An `import_ignored` field not here fails the test: map it,
+/// or add it here with its reason.
+const IGNORED: &[(&str, &str)] = &[
+    (
+        "dimension",
+        "a dimension drawn on a footprint: a drawing, no copper or connection",
+    ),
+    (
+        "fp_text_box",
+        "a footprint's text box: drawn text, which footprints don't hold",
+    ),
+    (
+        "text_box",
+        "a symbol's text box: drawn text, which symbols don't hold",
+    ),
+    ("group", "KiCad's editor grouping of a footprint's items"),
+    (
+        "model.hide",
+        "a model KiCad's 3D view hides; ryueda places it as given",
+    ),
+    (
+        "net_tie_pad_groups",
+        "a net tie's bridged pads: stage 16.E's solder jumpers read it (design 1380); \
+         whichever of 16.E and 22.C lands second takes this line out",
+    ),
+    ("pad.drill", "a drill on a surface pad, which has no hole"),
+    (
+        "point",
+        "KiCad 10's reference point on a fab or user layer: a drawing aid",
+    ),
+    ("private_layers", "layers private to the footprint editor"),
+    (
+        "property.Datasheet",
+        "a footprint's datasheet link: the library component holds one",
+    ),
+    ("property.Field4", "a free footprint property: metadata"),
+    (
+        "property.KLC_7.3_PAD1",
+        "a KiCad library convention note: metadata",
+    ),
+    (
+        "property.KiLib_Generator",
+        "the name of the script that made the footprint: metadata",
+    ),
+    (
+        "symbol.body_styles",
+        "KiCad 10's named body styles: ryueda keeps the first, as De Morgan's",
+    ),
+    (
+        "symbol.in_bom",
+        "a library symbol kept out of the BOM: a design's component says that",
+    ),
+    (
+        "symbol.in_pos_files",
+        "a library symbol kept out of position files: a placement says that",
+    ),
+    (
+        "symbol.on_board",
+        "a library symbol kept off the board: a design's component says that",
+    ),
+    (
+        "unit_name",
+        "KiCad 10's names for a symbol's units: ryueda numbers units",
+    ),
+    (
+        "zone",
+        "a copper zone drawn in a footprint: left out, as stage 0 decided",
+    ),
+    (
+        "zone.keepout.footprints",
+        "a keepout's rule against footprints: ryueda's keepouts rule copper",
+    ),
+];
+
 /// The corpus folder, or `None` when it hasn't been fetched.
 fn corpus() -> Option<PathBuf> {
     let dir = std::env::var_os("RYUEDA_KICAD_CORPUS")
         .map(PathBuf::from)
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/kicad"));
-    if dir.join("kicad-symbols-9.0.9").is_dir() {
+    if VERSIONS
+        .iter()
+        .all(|v| dir.join(format!("kicad-symbols-{v}")).is_dir())
+    {
         return Some(dir);
     }
     assert!(
         !std::env::var("RYUEDA_REQUIRE_KICAD").is_ok_and(|v| v == "1"),
-        "no KiCad corpus in {}: run scripts/fetch-kicad.sh",
+        "no KiCad corpus (every version of pinned.txt) in {}: run scripts/fetch-kicad.sh",
         dir.display()
     );
     println!(
@@ -36,11 +118,12 @@ fn corpus() -> Option<PathBuf> {
     None
 }
 
-/// `imports <what> <at least>` from pinned.txt.
-fn floors() -> BTreeMap<String, usize> {
+/// `imports <version> <what> <at least>` from pinned.txt, for `version`.
+fn floors(version: &str) -> BTreeMap<String, usize> {
     include_str!("kicad/pinned.txt")
         .lines()
         .filter_map(|l| l.strip_prefix("imports "))
+        .filter_map(|l| l.strip_prefix(version)?.strip_prefix(' '))
         .filter_map(|l| l.split_once(' '))
         .map(|(k, n)| (k.to_owned(), n.trim().parse().unwrap()))
         .collect()
@@ -97,6 +180,21 @@ fn count(r: &Value, into: &mut BTreeMap<String, usize>) {
     }
 }
 
+/// Every field an answer's `import_ignored` notices name, and every
+/// `import_version_newer` file.
+fn unread(r: &Value, ignored: &mut BTreeMap<String, usize>, newer: &mut Vec<String>) {
+    for n in r["notices"].as_array().unwrap() {
+        if n["code"] == serde_json::json!(Code::ImportIgnored) {
+            for f in n["details"]["fields"].as_array().unwrap() {
+                *ignored.entry(f.as_str().unwrap().to_owned()).or_default() += 1;
+            }
+        }
+        if n["code"] == serde_json::json!(Code::ImportVersionNewer) {
+            newer.push(n["message"].as_str().unwrap().to_owned());
+        }
+    }
+}
+
 #[test]
 #[cfg_attr(
     debug_assertions,
@@ -104,12 +202,27 @@ fn count(r: &Value, into: &mut BTreeMap<String, usize>) {
 )]
 fn the_pinned_kicad_libraries_import_or_are_refused_by_type() {
     let Some(dir) = corpus() else { return };
+    let mut unlisted = Vec::new();
+    for v in VERSIONS {
+        unlisted.extend(one_version(&dir, v));
+    }
+    assert!(
+        unlisted.is_empty(),
+        "import_ignored fields with no IGNORED line (map them or list them with a reason): {unlisted:?}"
+    );
+}
+
+/// One version's libraries imported, its floors held; the fields it
+/// ignores that `IGNORED` doesn't list, each `<version> <field>`.
+fn one_version(dir: &Path, v: &str) -> Vec<String> {
     let (symbols, footprints, models) = (
-        dir.join("kicad-symbols-9.0.9"),
-        dir.join("kicad-footprints-9.0.9"),
-        dir.join("kicad-packages3D-9.0.9"),
+        dir.join(format!("kicad-symbols-{v}")),
+        dir.join(format!("kicad-footprints-{v}")),
+        dir.join(format!("kicad-packages3D-{v}")),
     );
     let mut got = BTreeMap::new();
+    let mut ignored: BTreeMap<String, usize> = BTreeMap::new();
+    let mut newer: Vec<String> = Vec::new();
 
     // Each footprint library with its models, in a project of its own so
     // the disk holds one library's models at a time.
@@ -123,6 +236,7 @@ fn the_pinned_kicad_libraries_import_or_are_refused_by_type() {
         };
         let r = import(&mut s, &opts, None).unwrap_or_else(|e| panic!("{}: {e}", pretty.display()));
         count(&r, &mut got);
+        unread(&r, &mut ignored, &mut newer);
     }
     let fp_time = start.elapsed();
 
@@ -130,13 +244,19 @@ fn the_pinned_kicad_libraries_import_or_are_refused_by_type() {
     let start = Instant::now();
     let (_dir, mut s) = project();
     let opts = Options {
-        paths: sorted(&symbols, "kicad_sym"),
+        // KiCad 10's libraries are `.kicad_symdir` folders.
+        paths: [
+            sorted(&symbols, "kicad_sym"),
+            sorted(&symbols, "kicad_symdir"),
+        ]
+        .concat(),
         footprints: vec![footprints.clone()],
-        // KiCad's ${KICAD9_SYMBOL_DIR}/Simulation_SPICE.sp (ryueda 12.A).
+        // KiCad's ${KICAD<N>_SYMBOL_DIR}/Simulation_SPICE.sp (ryueda 12.A).
         spice: vec![symbols.clone()],
         ..Options::default()
     };
     let r = import(&mut s, &opts, None).unwrap();
+    unread(&r, &mut ignored, &mut newer);
     let sym_time = start.elapsed();
     let mut sym = BTreeMap::new();
     count(&r, &mut sym);
@@ -195,12 +315,25 @@ fn the_pinned_kicad_libraries_import_or_are_refused_by_type() {
         .filter(|n| n["code"] == serde_json::json!(Code::ImportPowerSkipped))
         .map(|n| n["details"]["symbols"].as_array().unwrap().len())
         .sum::<usize>();
-    println!("KiCad 9.0.9: {got:?}; {power} power symbols skipped");
+    println!("KiCad {v}: {got:?}; {power} power symbols skipped");
     println!("footprint libraries with models in {fp_time:?}, symbol libraries in {sym_time:?}");
-    for (k, floor) in floors() {
+    for (k, floor) in floors(v) {
         let n = got.get(&k).copied().unwrap_or(0);
-        assert!(n >= floor, "{k}: {n} imported, pinned.txt records {floor}");
+        assert!(
+            n >= floor,
+            "KiCad {v} {k}: {n} imported, pinned.txt records {floor}"
+        );
     }
+    println!("KiCad {v}: fields read nothing from: {ignored:?}");
+    assert!(
+        newer.is_empty(),
+        "KiCad {v} files newer than ryueda reads: {newer:?}"
+    );
+    ignored
+        .keys()
+        .filter(|k| !IGNORED.iter().any(|(f, _)| f == k))
+        .map(|k| format!("{v} {k}"))
+        .collect()
 }
 
 /// KiCad's own USB-C receptacle (ryueda 7.F's review), from the pinned

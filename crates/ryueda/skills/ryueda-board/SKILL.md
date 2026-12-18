@@ -49,7 +49,7 @@ ryueda board render main --out bottom.png --layer copper.bottom
 
 Open the PNGs. `--layer` draws only the layers you name (`copper.top`, `silk.top`, `mask.top`, …), and `--net out` highlights one net.
 
-**`board track add`, `track edit`, `via add` and `hole add` refuse a write that adds a DRC error** naming what they wrote, or a short, as `board route` does: `route_blocked` with the findings, and nothing written. `--allow-errors` writes anyway and lists them in `drc.added`; use it only for an error a later write settles.
+**Every board write refuses one that adds a DRC error**, placements, pours, keepouts and footprint edits included, as `board route` does: `route_blocked` with the `findings`, and nothing written. Unrouted nets and unplaced parts don't count. `--allow-errors` writes anyway and lists them in `allowed`; use it only for an error a later write settles, such as a part placed where a neighbour still is until you move it.
 
 ## Finding things on the board
 

@@ -504,16 +504,17 @@ fn revert(project: &dyn Project, files: &[FileChange]) -> Result<Vec<FileChange>
         .collect())
 }
 
-/// Undoes (or with `redo`, redoes) an entry: `entry`, or the caller's
-/// latest that can be. Records the result as a new entry and returns its
-/// sequence number.
-pub fn undo<P: Product>(
-    live: &mut Live<P>,
+/// What `undo` (or `redo`) would do: the entry it takes back and each
+/// file it would put back, checked as `undo` checks (the product's
+/// `may_revert`, then every file still as the entry left it), writing
+/// nothing (ryueda 15.A's dry runs).
+pub fn undo_plan<P: Product>(
+    live: &Live<P>,
     project: &mut dyn Project,
     who: &str,
     entry: Option<u64>,
     redo: bool,
-) -> Result<u64> {
+) -> Result<(u64, Vec<FileChange>)> {
     let what = if redo { "redo" } else { "undo" };
     let undoable = |e: &Entry| {
         e.undone_by.is_none()
@@ -556,6 +557,34 @@ pub fn undo<P: Product>(
     };
     let files = live.log.get(target).expect("found above").files.clone();
     project.may_revert(&files)?;
+    let current = project.current()?;
+    let moved: Vec<&str> = files
+        .iter()
+        .filter(|f| current.get(&f.path) != f.after.as_ref())
+        .map(|f| f.path.as_str())
+        .collect();
+    if !moved.is_empty() {
+        return Err(Error::new(
+            Code::UndoConflict,
+            format!("{} file(s) changed since; nothing was undone", moved.len()),
+        )
+        .with("files", moved));
+    }
+    Ok((target, files))
+}
+
+/// Undoes (or with `redo`, redoes) an entry: `entry`, or the caller's
+/// latest that can be. Records the result as a new entry and returns its
+/// sequence number.
+pub fn undo<P: Product>(
+    live: &mut Live<P>,
+    project: &mut dyn Project,
+    who: &str,
+    entry: Option<u64>,
+    redo: bool,
+) -> Result<u64> {
+    let what = if redo { "redo" } else { "undo" };
+    let (target, files) = undo_plan(live, project, who, entry, redo)?;
     let changes = revert(project, &files)?;
     project.reload()?;
     let kind = if redo {

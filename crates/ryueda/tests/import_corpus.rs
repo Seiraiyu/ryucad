@@ -2771,10 +2771,11 @@ fn the_gate_rounds_replay() {
             continue;
         };
         assert!(
-            !script
-                .iter()
-                .any(|a| a.len() > 1 && a[0] == "board" && a[1] == "waive"),
-            "{name}: the round waived a finding"
+            !script.iter().any(|a| a.len() > 1
+                && a[0] == "board"
+                && a[1] == "waive"
+                && !a.iter().any(|x| x == "--from-import")),
+            "{name}: the round waived a finding of its own making"
         );
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("p");
@@ -2811,6 +2812,17 @@ fn the_gate_rounds_replay() {
         let (code, drc) = ryueda(&root, &["board", "drc", &board, "--brief"]);
         assert_eq!(code, 0, "{name}: {drc}");
         assert_eq!(drc["result"]["errors"], 0, "{name}: {drc}");
+        // Every waiver the round wrote is the import's (ryueda 22.C,
+        // question 1928): its finding is one the source carried.
+        let full = ok(&root, &["board", "drc", &board]);
+        for f in full["findings"].as_array().unwrap() {
+            if !f["waived"].is_null() {
+                assert_eq!(
+                    f["from_source"], true,
+                    "{name}: a waived finding the source didn't carry: {f}"
+                );
+            }
+        }
         let fab = tmp.path().join("fab");
         let export = ok(
             &root,

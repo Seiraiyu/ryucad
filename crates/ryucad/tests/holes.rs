@@ -903,3 +903,114 @@ fn a_shared_wall_names_both_holes() {
         assert!(m.get("holes").is_none(), "{m}");
     }
 }
+
+/// ryucad 46.D: a hole whose mouth a component part's head sizes, its
+/// head pinned in the hole's file.
+#[test]
+fn a_hole_takes_its_head_from_a_component_part() {
+    let (_dir, mut s) = plate(&[[10.0, 10.0], [25.0, 15.0]]);
+    let screw = |s: &mut Session, part: &str, family: &str, dims: Value| {
+        must(s, "part.create", json!({"part": part}));
+        must(
+            s,
+            "feature.add",
+            json!({"part": part, "type": "component", "id": "component", "family": family,
+                   "dimensions": dims, "thread": {"standard": "iso_metric", "size": "M3"},
+                   "supplier": {"name": "JLCMC", "mpn": part.to_uppercase()}}),
+        );
+    };
+    screw(
+        &mut s,
+        "shcs",
+        "socket_head_screw",
+        json!({"length": "8 mm", "head_diameter": "5.5 mm", "head_height": "3 mm",
+               "socket_across_flats": "2.5 mm", "socket_depth": "1.3 mm"}),
+    );
+    screw(
+        &mut s,
+        "csk",
+        "countersunk_screw",
+        json!({"length": "8 mm", "head_diameter": "6.2 mm", "head_angle": "90 deg",
+               "socket_across_flats": "2 mm", "socket_depth": "1.1 mm"}),
+    );
+    let v = must(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "hole", "sketch": "s", "id": "c", "points": ["p1"],
+               "form": "counterbore", "counterbore": {}, "fastener_part": "shcs", "depth": "through_all"}),
+    );
+    let f = &v["feature"];
+    assert_eq!(f["fastener"]["standard"], "iso4762", "{v}");
+    assert_eq!(f["fastener"]["size"], "M3");
+    assert_eq!(f["fastener"]["part"]["head"]["height"], "3 mm");
+    let depth = &f["sizes"]["counterbore"]["depth"];
+    assert_eq!(depth["source"], "component", "{v}");
+    assert_eq!(depth["note"], "head of component part shcs");
+    assert_ne!(f["sizes"]["drill"]["source"], "component");
+    // A head given by an expression is pinned as its value: the hole's
+    // part hasn't the screw's parameters.
+    must(&mut s, "part.create", json!({"part": "param-screw"}));
+    must(
+        &mut s,
+        "param.set",
+        json!({"part": "param-screw", "parameters": {"hh": "2.5 mm"}}),
+    );
+    must(
+        &mut s,
+        "feature.add",
+        json!({"part": "param-screw", "type": "component", "id": "component",
+               "family": "socket_head_screw", "thread": {"standard": "iso_metric", "size": "M3"},
+               "dimensions": {"length": "8 mm", "head_diameter": "5.5 mm", "head_height": "hh + 0.5 mm",
+                              "socket_across_flats": "2.5 mm", "socket_depth": "1.3 mm"}}),
+    );
+    let v = must(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "hole", "sketch": "s", "id": "e", "points": ["p2"],
+               "form": "counterbore", "counterbore": {}, "fastener_part": "param-screw",
+               "depth": "through_all", "dry_run": true}),
+    );
+    assert_eq!(
+        v["feature"]["fastener"]["part"]["head"]["height"], "3 mm",
+        "{v}"
+    );
+    // A countersink takes the head's diameter and angle.
+    let v = must(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "hole", "sketch": "s", "id": "k", "points": ["p2"],
+               "form": "countersink", "countersink": {}, "fastener_part": "csk", "depth": "through_all"}),
+    );
+    let sink = &v["feature"]["sizes"]["countersink"];
+    assert_eq!(sink["diameter"]["value"], "6.2 mm", "{v}");
+    assert_eq!(sink["diameter"]["source"], "component");
+    // Both ways at once: refused.
+    let e = call(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "hole", "sketch": "s", "points": ["p2"],
+               "form": "counterbore", "counterbore": {}, "fastener_part": "shcs",
+               "fastener": "iso4762:M3", "depth": "through_all"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.details["param"], "fastener_part");
+    // A part that is no screw: refused, named.
+    must(&mut s, "part.create", json!({"part": "foot"}));
+    let e = call(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "hole", "sketch": "s", "points": ["p2"],
+               "form": "counterbore", "counterbore": {}, "fastener_part": "foot", "depth": "through_all"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.details["reason"], "not_a_fastener_part");
+    // A countersunk screw has no head height to counterbore by.
+    let e = call(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "hole", "sketch": "s", "points": ["p2"],
+               "form": "counterbore", "counterbore": {}, "fastener_part": "csk", "depth": "through_all"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.details["reason"], "not_a_fastener_part");
+}

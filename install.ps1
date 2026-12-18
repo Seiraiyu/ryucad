@@ -6,12 +6,15 @@
 #   RYUCAD_VERSION          tag to install (default: the latest release)
 #   RYUCAD_HOME             install root (default: ~\.ryucad); the binary goes in bin\
 #   RYUCAD_NO_MODIFY_PATH   set to 1 to leave the user PATH alone, and Git's
-#                           global config and the "Open in ryucad" entries
-#                           with it (#1331)
+#                           global config, the "Open in ryucad" entries and
+#                           the agent skills with it (#1331)
 #   RYUCAD_NO_GIT_CONFIG    set to 1 to leave Git's global config alone (no
 #                           `ryucad git install --global`: try-outs, CI caches)
 #   RYUCAD_NO_APP           set to 1 to install the ryucad command only, not the
 #                           desktop app
+#   RYUCAD_NO_SKILLS        set to 1 to leave the agent skills out; by default
+#                           `ryucad skills install` puts them in ~\.claude\skills
+#                           ($env:CLAUDE_CONFIG_DIR\skills when that is set)
 #   GH_TOKEN, GITHUB_TOKEN  a token for a private repository (else `gh auth token`)
 #   RYUCAD_DOWNLOAD_BASE    a directory laid out as <base>\latest and
 #                           <base>\download\<tag>\<asset>; used by tests
@@ -219,6 +222,36 @@ function Install-Ryucad {
                 Write-Host "ryucad-install: registered $exe with Git (global diff.ryucad.textconv, merge.ryucad.driver)"
             } else {
                 Write-Host 'ryucad-install: warning: couldn''t register ryucad with Git; run: ryucad git install --global'
+            }
+        }
+
+        # Agent skills (ryucad 49, design 1436): the guides agents load,
+        # written by the binary itself, which knows the folder, marks its
+        # own and replaces only those; `ryucad docs` prints the same text.
+        # After the first run above, so a blocked install never wrote them.
+        # Never a failed install: the binary works without them.
+        if ($env:RYUCAD_NO_SKILLS -eq '1' -or $env:RYUCAD_NO_MODIFY_PATH -eq '1') {
+            Write-Host "ryucad-install: agent skills left out (RYUCAD_NO_SKILLS=1 or RYUCAD_NO_MODIFY_PATH=1); install them later with: $exe skills install"
+        } else {
+            # Guarded like the daemon stop above: under 'Stop', Windows
+            # PowerShell 5.1 can throw on a native command's stderr, and
+            # ConvertFrom-Json throws on what isn't JSON. Either is a warning.
+            try {
+                $skills = & $exe skills install 2> $null | Out-String
+                if ($LASTEXITCODE -eq 0) {
+                    $answer = ($skills | ConvertFrom-Json).result
+                    if (-not $answer.dir) { throw 'no skills answer' }
+                    Write-Host "ryucad-install: installed the ryucad skills in $($answer.dir) ($(@($answer.installed) -join ', ')); ryucad docs prints them too"
+                    if (@($answer.skipped).Count -gt 0) {
+                        Write-Host 'ryucad-install: warning: some ryucad skills were not installed: a folder of the same name isn''t ryucad''s (it has no .ryucad-skill); move it aside, then run: ryucad skills install'
+                    }
+                } elseif ($skills -match 'unrecognized subcommand') {
+                    Write-Host "ryucad-install: ryucad $version ships no agent skills; a newer ryucad installs them"
+                } else {
+                    Write-Host 'ryucad-install: warning: couldn''t install the agent skills; run: ryucad skills install'
+                }
+            } catch {
+                Write-Host 'ryucad-install: warning: couldn''t install the agent skills; run: ryucad skills install'
             }
         }
 

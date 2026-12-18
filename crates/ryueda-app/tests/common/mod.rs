@@ -19,7 +19,7 @@ pub mod draw;
 #[path = "../../../ryueda/tests/support/rp2040.rs"]
 pub mod rp2040;
 
-use ryueda::proto::Request;
+use ryueda::proto::{Call, Request};
 use ryueda_app::core::link::Daemon;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -46,6 +46,11 @@ pub fn shared() -> &'static Path {
             std::env::set_var("RYUEDA_CACHE_DIR", dir.join("cache"));
             std::env::set_var("RYUEDA_IDLE_TIMEOUT", "120");
             std::env::set_var("RYUEDA_ID_SEED", "app");
+            // One fixed clock for the daemon (#1714): comments are numbered
+            // by when they were made (UTC seconds), then by ID, so three
+            // added within one second and three spanning a second's turn
+            // were numbered and listed in different orders.
+            std::env::set_var("RYUEDA_NOW", "1793964810");
         }
         // The folder is a repository of its own (#920): `ryueda init`
         // sets up the repository a project is made in, and this folder is
@@ -322,7 +327,9 @@ pub fn agent(root: &Path, method: &str, params: Value) -> Value {
         participant: None,
     };
     conn.call(&hello).unwrap().unwrap();
-    let req = Request::from_rpc(method, Some(params)).unwrap();
+    // A `Call`, so preview flags (`allow_errors`, `dry_run`, `brief`) ride
+    // beside the request's own params (ryueda 15.A).
+    let req = Call::from_rpc(method, Some(params)).unwrap();
     conn.call(&req).unwrap().unwrap()
 }
 

@@ -321,6 +321,7 @@ fn connect_layout() -> Layout<u32> {
             _ => Some(PointSide::Bottom),
         };
         l.points.push(NetPoint {
+            joined: None,
             net: format!("N{}", k % 7),
             at: *at,
             side,

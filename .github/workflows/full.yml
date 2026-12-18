@@ -367,10 +367,11 @@ jobs:
         run: cargo bench --workspace --no-run
 
   kicad-corpus:
-    # KiCad 9.0.9's whole symbol, footprint and 3D model libraries (0.7 GB
-    # fetched, 3.4 GB unpacked; never committed), imported by ryueda in
-    # release: every item imports or is a typed refusal, and no fewer
-    # import than crates/ryueda/tests/kicad/pinned.txt records.
+    # KiCad 9.0.9's and 10.0.9's whole symbol, footprint and 3D model
+    # libraries (0.7 GB fetched and 3.6 GB unpacked each; never committed),
+    # imported by ryueda in release: every item imports or is a typed
+    # refusal, and no fewer import than crates/ryueda/tests/kicad/pinned.txt
+    # records.
     name: KiCad corpus
     runs-on: ubuntu-latest
     steps:
@@ -387,6 +388,7 @@ jobs:
           path: target/kicad/*.tar.gz
           key: kicad-${{ hashFiles('crates/ryueda/tests/kicad/pinned.txt') }}
       - run: sh scripts/fetch-kicad.sh
+      - run: df -h / && du -sh target/kicad/*
       - run: cargo test -p ryueda --release --test kicad_corpus -- --nocapture
         env:
           RYUEDA_REQUIRE_KICAD: '1'

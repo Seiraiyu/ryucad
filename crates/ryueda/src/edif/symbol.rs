@@ -170,6 +170,32 @@ fn port(p: &Sexpr) -> Result<Port> {
     })
 }
 
+/// A `port`'s ports: itself, or an array port's members (ryueda 22.C,
+/// #1535), each a pin named and numbered by its member's text, with the
+/// array's type and direction.
+fn ports_of(p: &Sexpr) -> Result<Vec<Port>> {
+    let one = port(p)?;
+    let Some(members) = p
+        .items()
+        .first()
+        .map(super::tree::array_members)
+        .transpose()?
+        .flatten()
+    else {
+        return Ok(vec![one]);
+    };
+    Ok(members
+        .into_iter()
+        .map(|m| Port {
+            id: m.id,
+            number: m.text.clone(),
+            name: m.text.clone(),
+            text: m.text,
+            ..one.clone()
+        })
+        .collect())
+}
+
 /// Every library's cells, by (library id, cell id); the design's
 /// library's cells among them.
 pub fn cells(edif: &Sexpr) -> Result<BTreeMap<(String, String), Cell<'_>>> {
@@ -195,7 +221,7 @@ pub fn cells(edif: &Sexpr) -> Result<BTreeMap<(String, String), Cell<'_>>> {
             let mut designator = None;
             if let Some(i) = iface {
                 for p in children(i, "port") {
-                    ports.push(port(p)?);
+                    ports.extend(ports_of(p)?);
                 }
                 designator = first(i, "designator")
                     .and_then(first_string)
@@ -436,6 +462,31 @@ mod tests {
         )
         .unwrap();
         parse_with(&text, Dialect::Edif).unwrap()
+    }
+
+    #[test]
+    fn an_array_port_is_a_pin_per_member() {
+        // RESISTOR given a two-member array port (ryueda 22.C, #1535).
+        let text = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/data/edif/capture-small.edf"),
+        )
+        .unwrap()
+        .replacen(
+            "(interface\n          (port &2",
+            "(interface\n          (port (array (rename D \"D[0:1]\") 2) (direction INPUT))\n          (port &2",
+            1,
+        );
+        let e = parse_with(&text, Dialect::Edif).unwrap();
+        let cells = cells(&e).unwrap();
+        let r = &cells[&("MYLIB".to_owned(), "RESISTOR".to_owned())];
+        let ids: Vec<&str> = r.ports.iter().map(|p| p.id.as_str()).collect();
+        assert!(ids.contains(&"D[0]") && ids.contains(&"D[1]"), "{ids:?}");
+        let s = symbol(r).unwrap();
+        assert_eq!(
+            s.pins.keys().collect::<Vec<_>>(),
+            ["1", "2", "D[0]", "D[1]"]
+        );
     }
 
     #[test]

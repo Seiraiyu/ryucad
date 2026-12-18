@@ -96,6 +96,11 @@ pub(crate) fn target(c: &Connectivity, s: &BoardShapes, r: &str) -> Result<Targe
     if let Some(ct) = s.courtyards.iter().find(|ct| ct.owner == f) {
         return Ok(Target::Plane(Body::of_shape(&ct.shape, &opts)));
     }
+    // An unplated pad by the name the router gives it (`J11/@p5`, a
+    // TC2030's leg: ryueda 17.D's round), which has no copper.
+    if let Some(h) = s.holes.iter().find(|h| h.owner == f) {
+        return Ok(Target::Plane(h.shape.body()));
+    }
     Err(not_found())
 }
 

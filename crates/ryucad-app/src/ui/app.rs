@@ -597,7 +597,16 @@ impl Opened {
             .inner;
         let action = action.or(tools);
         let action = action.or_else(|| commands::keys(self, &ctx, popup_open));
-        egui::Panel::bottom("status").show(ui, |ui| panels::status(ui, &mut self.ws, &self.view));
+        let switch = egui::Panel::bottom("status")
+            .show(ui, |ui| panels::status(ui, &mut self.ws, &self.view))
+            .inner;
+        // The status line's branch, clicked: the others, as File > Switch
+        // branch… lists them (#671).
+        let action = if switch {
+            action.or_else(|| commands::run(self, &ctx, "project.switch_branch", None))
+        } else {
+            action
+        };
         let p = self.view.palette(ctx.theme() == egui::Theme::Dark);
         if self.ws.lost {
             egui::Panel::top("disconnected")

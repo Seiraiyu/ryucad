@@ -36,9 +36,33 @@ pub fn offset_case(data: &[u8]) -> Option<OffsetCase> {
     case_with(data, &GRID)
 }
 
+/// Distances past a body's radius, as shares of it, for the bodies with
+/// poles (design 1448, plan 29.B): near its centre and past it.
+const POLE_PAST: [f64; 6] = [-0.9, -0.5, -0.2, 0.2, 0.6, 1.2];
+
 /// [`offset_case`] at distances past most bodies' curvature, where faces
 /// pass their focal surfaces whole or in part.
 pub fn offset_case_past(data: &[u8]) -> Option<OffsetCase> {
+    // Design 1448 (plan 29.B): spline domes, spheres and rimmed
+    // cylinders, where the first byte's bit 2 is set.
+    if data.first().is_some_and(|&b| b & 0b100 != 0) {
+        let mut b = Bytes::new(&data[1..]);
+        let r = [0.1, 0.2, 0.3, 0.5][b.pick(4)];
+        let key = OpKey(0x29b0);
+        let body = match b.pick(3) {
+            0 => crate::domes::dome(key, r, true)?,
+            1 => crate::domes::sphere(key, r, true)?,
+            _ => crate::domes::rimmed_cylinder(key, r, 2.0 * r, r * 0.2, true)?,
+        };
+        let distance = r * POLE_PAST[b.pick(POLE_PAST.len())];
+        return Some(OffsetCase {
+            body,
+            op: Op::Offset(OffsetSpec {
+                distance,
+                faces: Vec::new(),
+            }),
+        });
+    }
     let mut case = case_with(data, &PAST)?;
     // Design 1448: past their curvature, bodies whose edges are splines
     // too (their fills fold or are banded), where the first byte's bit 1

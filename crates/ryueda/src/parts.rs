@@ -227,7 +227,7 @@ pub fn record(alias: &str, id: &crate::id::Id, c: &LibComp) -> Record {
 /// of the libraries and components that didn't.
 fn library_records(p: &Project) -> (Vec<Record>, Vec<Fault>) {
     let (mut out, mut faults) = (Vec::new(), Vec::new());
-    for (alias, lib) in &p.libraries {
+    for (alias, lib) in p.libraries.iter() {
         let lib = match lib {
             Ok(l) => l,
             Err(e) => {

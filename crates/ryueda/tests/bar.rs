@@ -1444,6 +1444,139 @@ fn a_generated_board_checks_and_answers_a_write_within_its_bars() {
     ryueda(&["daemon", "stop"]);
 }
 
+/// Design 1360's bar (ryueda 16.A): `Spec::bar()`'s board with 64 scoped
+/// rules (by part, by layer and kind, by net, and pair rules by kind),
+/// inert, checked cold within 1.2 times the same board without them (the
+/// best of three each), and a track write's delta through a warm daemon
+/// within 5 ms of the plain board's (the worst of five each with
+/// `RYUEDA_BARS=1`, else the median).
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn scoped_rules_cost_little() {
+    let id = ryueda::id::Id::parse("main", "board").unwrap();
+    let board_of = |scoped: bool| {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("board");
+        std::fs::create_dir_all(&board).unwrap();
+        let spec = board_gen::Spec {
+            scoped_many: scoped,
+            ..board_gen::Spec::bar()
+        };
+        board_gen::write(&board, &spec);
+        board_gen::age(&board);
+        git(&board, &["init", "-q"]);
+        dir
+    };
+    let cold = |dir: &Path| {
+        let board = dir.join("board");
+        (0..3)
+            .map(|_| {
+                let t = Instant::now();
+                let p = ryueda::project::Project::load(&board).unwrap();
+                let c = ryueda::board::drc::check(&p, &p.boards[&id]).unwrap();
+                assert!(
+                    c.errors() == 0,
+                    "{:?}",
+                    &c.findings[..c.findings.len().min(5)]
+                );
+                t.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+    let writes = |dir: &Path| {
+        let board = dir.join("board");
+        let run = dir.join("run");
+        let ryueda = warm(&board, &run, dir);
+        ryueda(&["board", "drc", "main"]);
+        let net = ryueda(&["board", "show", "main", "--pads"])["pads"][0]["net"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let mut each = Vec::new();
+        for i in 0..5 {
+            let y = format!("{}", 1 + i);
+            let t = Instant::now();
+            let v = ryueda(&[
+                "board",
+                "track",
+                "add",
+                "main",
+                "--net",
+                &net,
+                "--layer",
+                "bottom",
+                "--path",
+                &format!("1,{y}"),
+                &format!("2,{y}"),
+                "--id",
+                &format!("x{i}"),
+            ]);
+            each.push(t.elapsed());
+            assert_eq!(v["drc"]["errors"], i + 1, "{v}");
+        }
+        ryueda(&["daemon", "stop"]);
+        each
+    };
+    let (plain, scoped) = (board_of(false), board_of(true));
+    let (pc, sc) = (cold(plain.path()), cold(scoped.path()));
+    println!("Spec::bar() checked cold: {pc:?} plain, {sc:?} with 64 scoped rules");
+    let (pw, sw) = (writes(plain.path()), writes(scoped.path()));
+    let strict = strict();
+    let (pj, sj) = (judged(&pw, strict), judged(&sw, strict));
+    println!("a track write with its delta: {pj:?} plain, {sj:?} scoped (rounds {pw:?}, {sw:?})");
+    // A ratio: both sides run on the same machine, so it isn't loosened
+    // ten times off a quiet one, only given 10 ms of noise.
+    assert!(
+        sc.as_secs_f64() <= pc.as_secs_f64() * 1.2 + 0.010,
+        "{sc:?} against {pc:?}"
+    );
+    let slack = if strict {
+        Duration::from_millis(5)
+    } else {
+        Duration::from_millis(50)
+    };
+    assert!(sj <= pj + slack, "{sj:?} against {pj:?}");
+}
+
+/// Each stage's times in a `RYUEDA_PROFILE` file (`ryueda profile <stage>
+/// <ms>` lines), in order.
+fn stages(path: &Path) -> BTreeMap<String, Vec<Duration>> {
+    let mut out: BTreeMap<String, Vec<Duration>> = BTreeMap::new();
+    for line in std::fs::read_to_string(path).unwrap_or_default().lines() {
+        let w: Vec<&str> = line.split_whitespace().collect();
+        if let ["ryueda", "profile", name, ms] = w.as_slice()
+            && let Ok(ms) = ms.parse::<f64>()
+        {
+            out.entry((*name).to_owned())
+                .or_default()
+                .push(Duration::from_secs_f64(ms / 1e3));
+        }
+    }
+    out
+}
+
+#[test]
+fn stages_are_read_from_a_profile() {
+    let d = tempfile::tempdir().unwrap();
+    let f = d.path().join("p.txt");
+    std::fs::write(
+        &f,
+        "ryueda profile proposed 1.500\nryueda profile live.pieces 2.000\nnoise\nryueda profile proposed 0.250\n",
+    )
+    .unwrap();
+    let st = stages(&f);
+    assert_eq!(
+        st["proposed"],
+        [Duration::from_micros(1_500), Duration::from_micros(250)]
+    );
+    assert_eq!(st["live.pieces"], [Duration::from_millis(2)]);
+    assert!(stages(&d.path().join("none")).is_empty());
+}
+
 /// Design 924's continuous-DRC bars (ryueda 7.E) on `Spec::scale()`:
 /// 5,000 parts, 4 layers, two inner planes and two outer pours. From
 /// nothing, loaded and checked (fills included) in 3 s; through a warm
@@ -1501,9 +1634,18 @@ fn a_scale_board_is_checked_and_edited_within_its_bars() {
         f[0].regions.len()
     );
     recorded(plane, Duration::from_millis(500), "#1112, #1200");
-    // Through a warm daemon.
+    // Through a warm daemon, its stages timed (ryueda 21.B's budgets).
     let run = dir.path().join("run");
-    let ryueda = warm(&board, &run, dir.path());
+    let profile = dir.path().join("profile.txt");
+    let ryueda = warm_with(
+        &board,
+        &run,
+        dir.path(),
+        vec![(
+            "RYUEDA_PROFILE".to_owned(),
+            profile.to_string_lossy().into_owned(),
+        )],
+    );
     ryueda(&["board", "drc", "main"]);
     let pads = ryueda(&["board", "show", "main", "--pads"])["pads"].clone();
     let pad = |occ: &str, n: &str| {
@@ -1521,6 +1663,8 @@ fn a_scale_board_is_checked_and_edited_within_its_bars() {
     let mm = |v: i64| format!("{}", v as f64 / 1e6);
     let mut worst = Duration::ZERO;
     let mut each = Vec::new();
+    // Only the track writes' stages.
+    std::fs::write(&profile, "").unwrap();
     for i in 0..5 {
         let dy = (i + 1) * 100_000;
         let t = Instant::now();
@@ -1553,6 +1697,32 @@ fn a_scale_board_is_checked_and_edited_within_its_bars() {
         &each,
         Duration::from_millis(150),
         "#1126 to #1130, #1112, #1200",
+    );
+    // Design 1374's budgets for 21.B on the same five writes: the project
+    // carried in 5 ms, the pieces in 10 ms, and the design flattened by
+    // none of them (#1126, #1128).
+    let st = stages(&profile);
+    let worst_of = |name: &str| {
+        let v = st.get(name).cloned().unwrap_or_default();
+        assert!(v.len() >= 5, "{name}: {v:?}");
+        v.into_iter().max().unwrap()
+    };
+    let (proposed, pieces) = (worst_of("proposed"), worst_of("live.pieces"));
+    println!(
+        "scale board: a track write's stages: proposed worst {proposed:?}, live.pieces worst {pieces:?}"
+    );
+    assert!(
+        !st.contains_key("netlist.flatten"),
+        "a board write flattened the design: {:?}",
+        st.get("netlist.flatten")
+    );
+    assert!(
+        proposed < bar(Duration::from_millis(5)),
+        "proposed {proposed:?}"
+    );
+    assert!(
+        pieces < bar(Duration::from_millis(10)),
+        "live.pieces {pieces:?}"
     );
     // Part 4, on the in1 plane's net, moved a little.
     let occ4 = spec.occurrence(4);
@@ -2718,7 +2888,19 @@ fn the_bucks_queries_and_swap_are_within_their_bars() {
     };
     let near = time(&["board", "near", id, "C4/2", "--within", "1mm"], false);
     let describe = time(&["board", "describe", id], false);
-    let swap = time(&["board", "swap", id, "C4", "--of", "c_4_7uf"], true);
+    // 15.A: swapped to a footprint whose courtyard touches R22's (drc_courtyard_overlap)
+    let swap = time(
+        &[
+            "board",
+            "swap",
+            id,
+            "C4",
+            "--of",
+            "c_4_7uf",
+            "--allow-errors",
+        ],
+        true,
+    );
     println!("buck near {near:?}, describe {describe:?}, swap {swap:?}, worst of five");
     assert!(near < bar(Duration::from_millis(20)), "{near:?}");
     assert!(describe < bar(Duration::from_millis(150)), "{describe:?}");

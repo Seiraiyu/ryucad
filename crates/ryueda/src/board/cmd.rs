@@ -359,37 +359,16 @@ pub fn delete(session: &mut Session, board: &str, expected: Option<&str>) -> Res
     let b = find(p, board)?;
     check_revision(&format!("board {}", b.id), &b.revision, expected)?;
     let id = b.id.clone();
+    // Every file of the board, whatever its kind (ryueda 15.A: SI
+    // channels and other later kinds were left behind, so the delete was
+    // refused for a board folder with no board.json).
+    let dir = format!("{}/", board_dir(&id));
     let mut w = Writes::default();
-    for occ in b.placements.keys() {
-        w.delete(placement_path(&id, occ));
+    for path in session.snapshot().keys() {
+        if path.starts_with(&dir) {
+            w.delete(path.clone());
+        }
     }
-    for t in b.tracks.keys() {
-        w.delete(route_path(&id, TRACKS, t));
-    }
-    for v in b.vias.keys() {
-        w.delete(route_path(&id, VIAS, v));
-    }
-    for h in b.holes.keys() {
-        w.delete(route_path(&id, HOLES, h));
-    }
-    // Every other file the board's folder holds (#1411): what's left
-    // would be a folder of keepouts with no board.json, a fault.
-    for k in b.keepouts.keys() {
-        w.delete(route_path(&id, KEEPOUTS, k));
-    }
-    for d in b.drawings.keys() {
-        w.delete(route_path(&id, DRAWINGS, d));
-    }
-    for p in b.pours.keys() {
-        w.delete(route_path(&id, POURS, p));
-    }
-    for d in b.documents.keys() {
-        w.delete(route_path(&id, crate::board::document::DOCUMENTS, d));
-    }
-    if b.rules.is_some() {
-        w.delete(crate::source::join(&board_dir(&id), RULES_FILE));
-    }
-    w.delete(board_path(&id));
     commit(session, &format!("board {id}"), w)?;
     Ok(json!({"deleted": format!("board/{id}")}))
 }
@@ -420,6 +399,7 @@ pub fn drc(session: &mut Session, board: &str, codes: &[String], si: bool) -> Re
         Vec::new()
     };
     drc_of(
+        session.project(),
         &session.project().boards[&id],
         &c,
         codes,
@@ -432,6 +412,7 @@ pub fn drc(session: &mut Session, board: &str, codes: &[String], si: bool) -> Re
 /// project), from its check `c`; counts and the first five when `brief`
 /// (ryueda 8.A, #1170).
 pub fn drc_of(
+    p: &crate::project::Project,
     b: &BoardFiles,
     c: &super::drc::BoardCheck,
     codes: &[String],
@@ -455,7 +436,9 @@ pub fn drc_of(
         .filter(|f| wanted.is_empty() || wanted.contains(&f.code))
         .collect();
     let errors = findings.iter().filter(|f| f.is_error()).count();
-    let owned: Vec<super::drc::Finding> = findings.iter().map(|f| (*f).clone()).collect();
+    let mut owned: Vec<super::drc::Finding> = findings.iter().map(|f| (*f).clone()).collect();
+    // ryueda 22.C (#1552): what each import's source carried, marked.
+    let carried = crate::import::carried::mark(p, id, &mut owned);
     // #1363: `by_code` in every report, brief or not, failed or not; the
     // same counts as `counts`.
     let by_code = counts(&owned);
@@ -479,6 +462,10 @@ pub fn drc_of(
     if waived > 0 {
         v["waived"] = json!(waived);
     }
+    // ryueda 16.A: codes the board's severities turned off, when any.
+    if !c.off.is_empty() {
+        v["off"] = json!(c.off);
+    }
     // ryueda 7.A's rules, shown for boards with a stackup of their own:
     // added to `rules` they would move every stage 5 answer.
     if board_of(b).is_ok_and(|f| f.stackup.is_some()) {
@@ -495,6 +482,11 @@ pub fn drc_of(
         v = super::drc::brief(&v);
         v["counts"] = counts;
         v["incomplete"] = incomplete;
+    }
+    // Each import's carried findings counted, only where a record holds
+    // some of this board's.
+    if !carried.is_empty() {
+        v["from_source"] = json!(carried);
     }
     if errors > 0 {
         return Err(Error::new(
@@ -643,7 +635,7 @@ pub fn describe(
 pub fn ratsnest(
     session: &mut Session,
     board: &str,
-    net: Option<&str>,
+    asked: &[String],
     reference: Option<&str>,
 ) -> Result<Value> {
     let id = find(session.project(), board)?.id.clone();
@@ -651,14 +643,14 @@ pub fn ratsnest(
     let p = session.project();
     let b = &p.boards[&id];
     let file = board_of(b)?;
-    let net = match net {
-        Some(n) => Some(super::route::net_of(
-            &super::route::nets(p, &file.design)?,
-            &file.design,
-            n,
-        )?),
-        None => None,
-    };
+    // The nets asked, any of them (repeatable since ryueda 17.D's round).
+    let mut wanted: Vec<String> = Vec::new();
+    if !asked.is_empty() {
+        let all = super::route::nets(p, &file.design)?;
+        for n in asked {
+            wanted.push(super::route::net_of(&all, &file.design, n)?);
+        }
+    }
     let (_, occs) = occ::occurrences(p, &file.design)?;
     // A part by its label (`R1`) or its occurrence path (`c0/r1`): its
     // pads' references are by label either way.
@@ -678,8 +670,7 @@ pub fn ratsnest(
     let out: Vec<Value> = connections(&c)
         .into_iter()
         .filter(|v| {
-            net.as_ref()
-                .is_none_or(|n| v["net"].as_str() == Some(n.as_str()))
+            wanted.is_empty() || wanted.iter().any(|n| v["net"].as_str() == Some(n.as_str()))
         })
         .filter(|v| {
             prefix.as_ref().is_none_or(|pre| {
@@ -987,9 +978,11 @@ pub fn place(
         if let Some(r) = given(a, "rotation") {
             pl.rotation_mdeg = rotation(Some(r))?;
         }
-        // A move (`at`) is to the top unless it says otherwise, as stage 5
-        // placed parts; a request without `at` keeps the part's side.
-        if given(a, "side").is_some() || given(a, "at").is_some() {
+        // A part placed for the first time is on the top unless it says
+        // otherwise, as stage 5 placed parts; a placed part keeps its side
+        // when moved (ryueda 17.D's round: a move without `side` put the
+        // bottom C10 on the top).
+        if given(a, "side").is_some() || (had.is_none() && given(a, "at").is_some()) {
             pl.side = side_of(a.get("side").and_then(Value::as_str))?;
         }
         // Constraints: any given replace the list.

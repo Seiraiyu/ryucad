@@ -407,6 +407,164 @@ pub fn footprints() -> Vec<(String, String)> {
         .collect()
 }
 
+/// Connector:Tag-Connect_TC2030-IDC-FP_2x03_P1.27mm_Vertical, the legged
+/// TC2030 (ryueda 17.D's round, design 1358): contact pads 1-6, 787 µm
+/// circles on the top copper and mask (KiCad's `connect` pads: no paste),
+/// 1270 µm apart in two rows 1270 µm apart; four 2375 µm leg holes and
+/// three 991 µm alignment holes, unplated. KiCad's sizes are 0.7874,
+/// 2.3749 and 0.9906 mm, rounded to the micrometre as every pad here is.
+/// In KiCad's order, y negated.
+pub fn tc2030() -> Vec<P> {
+    let leg = K::Npth { drill: 2_375 };
+    let pin = K::Npth { drill: 991 };
+    let c = K::SmdRound;
+    vec![
+        ("", leg, -2_540, 2_540, 2_375, 2_375),
+        ("", pin, -2_540, 0, 991, 991),
+        ("", leg, -2_540, -2_540, 2_375, 2_375),
+        ("", leg, 635, 2_540, 2_375, 2_375),
+        ("", leg, 635, -2_540, 2_375, 2_375),
+        ("", pin, 2_540, 1_016, 991, 991),
+        ("", pin, 2_540, -1_016, 991, 991),
+        ("1", c, -1_270, -635, 787, 787),
+        ("2", c, -1_270, 635, 787, 787),
+        ("3", c, 0, -635, 787, 787),
+        ("4", c, 0, 635, 787, 787),
+        ("5", c, 1_270, -635, 787, 787),
+        ("6", c, 1_270, 635, 787, 787),
+    ]
+}
+
+/// The TC2030's file, by path within the project: [`tc2030`]'s pads, the
+/// courtyard and reference as every footprint here has them, and KiCad's
+/// keepout over the contact pads' centres (no vias, no pours, on the top
+/// copper). Not in [`footprints`], so the RP2040 of 8.D keeps its files.
+pub fn tag_connect_footprint() -> (String, String) {
+    let um = 1_000;
+    let name = "Tag-Connect_TC2030-IDC-FP_2x03_P1.27mm_Vertical";
+    let mut v: serde_json::Value = serde_json::from_str(&footprint(name, &tc2030())).unwrap();
+    v["keepouts"] = json!({"k1": {
+        "polygon": [[1_270 * um, 635 * um], [-1_270 * um, 635 * um],
+                    [-1_270 * um, -635 * um], [1_270 * um, -635 * um]],
+        "keeps": ["vias", "pours"],
+        "layers": ["copper.top"],
+    }});
+    (
+        "library/footprints/tc2030_idc_fp.json".to_owned(),
+        ryueda::canonical::to_string(&v),
+    )
+}
+
+/// J11, the TC2030 Tag-Connect (ryueda 17.D's round), after
+/// `rp2040::script()` and [`script`]: a six-pin connector symbol, its
+/// library component on [`tag_connect_footprint`], and J11 in block
+/// `mitayi`, wired as Tag-Connect's Cortex pinout (TC2030-CTX: VCC,
+/// SWDIO, nRESET, SWCLK, GND, SWO), the RP2040's reset being RUN and SWO
+/// having no pin, so pin 6 is not connected.
+pub fn tag_connect() -> Vec<Vec<String>> {
+    let symbol = super::draw::connector(6);
+    let mut out = vec![
+        args(&[
+            "symbol",
+            "create",
+            "Conn_01x06",
+            "--id",
+            "conn6",
+            "--units",
+            "1",
+            "--ops",
+            &symbol,
+        ]),
+        args(&[
+            "libcomp",
+            "create",
+            "conn6 TC2030",
+            "--id",
+            "conn6_tc2030",
+            "--symbol",
+            "conn6",
+            "--prefix",
+            "J",
+            "--value",
+            "TC2030",
+        ]),
+        args(&[
+            "libcomp",
+            "edit",
+            "conn6_tc2030",
+            "--footprint",
+            "tc2030_idc_fp",
+        ]),
+        args(&[
+            "component",
+            "add",
+            "mitayi",
+            "--of",
+            "conn6_tc2030",
+            "--id",
+            "j11",
+            "--refdes",
+            "J11",
+        ]),
+    ];
+    for (pin, net) in [
+        ("1", "rail:+3V3"),
+        ("2", "SWDIO"),
+        ("3", "RUN"),
+        ("4", "SWCLK"),
+        ("5", "rail:GND"),
+    ] {
+        out.push(args(&["connect", &format!("mitayi/j11/{pin}"), net]));
+    }
+    out.push(args(&["nc", "mitayi/j11/6"]));
+    out
+}
+
+/// Where J11 sits for 17.D's round, after `rp2040_board::placed()`, and
+/// the parts moved to make room for it (plan 17.D, Task 3, the
+/// coxswain's option 1): J11 on the bottom at (16, 8.5) mm, 180°, its
+/// legs and alignment holes, through every layer, 0.6 to 1.3 mm from U3's
+/// QSPI pins 51-56 and U1's pins 5-7. 8.D's board has no legal place for
+/// it: U1's right-hand pads and U3's left-hand ones are about 2 mm apart,
+/// and J11's holes span 7.5 mm; scans of 612 places round the QSPI path
+/// and 990 over the board's middle found none. So U1 (the flash) goes to
+/// the bottom at (7, 5), 180°, the nearest legal place a whole-board scan
+/// found for it, C1 and R2 (held `near U1/8` and `near U1/1`) over those
+/// pins on the top, and six small parts round J11 move to the nearest
+/// legal place to where they stood. Every move checked by DRC: the board then
+/// has nothing but open nets.
+pub fn tag_connect_placed() -> Vec<Vec<String>> {
+    let place = |r: &str, side: &str, at: &str, rot: &str| {
+        args(&[
+            "board",
+            "place",
+            "pico",
+            r,
+            "--side",
+            side,
+            "--at",
+            at,
+            "--rotation",
+            rot,
+            // 15.A: a move between two legal boards (U1 away from C1 and
+            // R2 until they follow it) adds errors the later moves settle.
+            "--allow-errors",
+        ])
+    };
+    vec![
+        place("U1", "bottom", "7,5", "180"),
+        place("R1", "bottom", "19.9,5.6", "270"),
+        place("R2", "top", "3.41,3.3", "0"),
+        place("C1", "top", "10.59,3.3", "0"),
+        place("C5", "bottom", "22.2,8.2", "180"),
+        place("C4", "bottom", "21.6,10", "90"),
+        place("C11", "bottom", "19.1,13.5", "270"),
+        place("JP6", "bottom", "9.9,10.2", "0"),
+        place("R4", "bottom", "8.6,8.5", "180"),
+        place("J11", "bottom", "16,8.5", "180"),
+    ]
+}
+
 /// Each library component's footprint: `(libcomp, footprint)`.
 const ASSIGNED: &[(&str, &str)] = &[
     ("c_0_1uf", "c_0402"),

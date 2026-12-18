@@ -452,6 +452,7 @@ class Code(str, Enum):
     BOARD_PLACEMENT_ORPHAN = "board_placement_orphan"
     DRC_CLEARANCE = "drc_clearance"
     DRC_MASK_CLEARANCE = "drc_mask_clearance"
+    DRC_SAME_NET_SPACING = "drc_same_net_spacing"
     DRC_VIA_IN_PAD = "drc_via_in_pad"
     DRC_TRACK_WIDTH = "drc_track_width"
     DRC_DRILL = "drc_drill"
@@ -513,6 +514,10 @@ class Code(str, Enum):
     ITEM_LINK_DUPLICATE = "item_link_duplicate"
     ITEM_LINK_UNRESOLVED = "item_link_unresolved"
     ITEM_NUMBER_MISMATCH = "item_number_mismatch"
+    COMPONENT_UNSOURCED = "component_unsourced"
+    COMPONENT_SERIES_UNSUPPORTED = "component_series_unsupported"
+    FASTENER_PART_CHANGED = "fastener_part_changed"
+    AML_COMPONENT_MISSING = "aml_component_missing"
     BOM_UNLINKED = "bom_unlinked"
     BOM_LINE_TWICE = "bom_line_twice"
     BOM_CYCLE = "bom_cycle"
@@ -1064,6 +1069,7 @@ EXIT: dict[Code, int] = {
     Code.BOARD_PLACEMENT_ORPHAN: 1,
     Code.DRC_CLEARANCE: 1,
     Code.DRC_MASK_CLEARANCE: 1,
+    Code.DRC_SAME_NET_SPACING: 1,
     Code.DRC_VIA_IN_PAD: 1,
     Code.DRC_TRACK_WIDTH: 1,
     Code.DRC_DRILL: 1,
@@ -1125,6 +1131,10 @@ EXIT: dict[Code, int] = {
     Code.ITEM_LINK_DUPLICATE: 1,
     Code.ITEM_LINK_UNRESOLVED: 1,
     Code.ITEM_NUMBER_MISMATCH: 1,
+    Code.COMPONENT_UNSOURCED: 1,
+    Code.COMPONENT_SERIES_UNSUPPORTED: 1,
+    Code.FASTENER_PART_CHANGED: 1,
+    Code.AML_COMPONENT_MISSING: 1,
     Code.BOM_UNLINKED: 1,
     Code.BOM_LINE_TWICE: 1,
     Code.BOM_CYCLE: 1,

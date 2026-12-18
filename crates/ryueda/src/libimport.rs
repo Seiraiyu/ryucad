@@ -12,7 +12,7 @@ use crate::library::{self, Library, ObjKind};
 use crate::name;
 use crate::project::{Project, ref_text, resolve};
 use crate::session::{Session, path_of};
-use crate::source::{join, write_atomic};
+use crate::source::join;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -142,6 +142,9 @@ pub struct Plan {
     pub model_files: BTreeMap<String, (String, Arc<[u8]>)>,
     pub models_added: Vec<String>,
     pub models_reused: usize,
+    /// Each model found, where and through which variable (ryueda 22.C):
+    /// `{model, from, variable, path}`, in the order found.
+    pub models_found: Vec<Value>,
     /// SPICE files for `library/spice/` (KiCad's `Sim.Library`, ryueda
     /// 12.A); `None` for an importer that reads none, whose answer then
     /// has no `spice`.
@@ -181,6 +184,7 @@ pub fn finish(session: &mut Session, plan: Plan, dry_run: bool, gate: &Gate) -> 
         model_files,
         mut models_added,
         models_reused,
+        mut models_found,
         spice,
         mut notices,
         refused,
@@ -262,10 +266,14 @@ pub fn finish(session: &mut Session, plan: Plan, dry_run: bool, gate: &Gate) -> 
 
     let written: Vec<&str> = writes.iter().map(|(p, _)| p.as_str()).collect();
     if !dry_run {
-        for (path, bytes) in &writes {
-            write_atomic(&path_of(session.root(), path), bytes)?;
-        }
-        session.reload()?;
+        // Through the one write path (ryueda 15.A): judged, logged, and
+        // dry when the request is.
+        crate::write::commit_with(
+            session,
+            &format!("import into {alias}"),
+            crate::write::Writes::default(),
+            writes.clone(),
+        )?;
     }
     // A dry run's is the library's as it is: nothing moved.
     let revision = session.project().library(&alias)?.revision.clone();
@@ -298,6 +306,10 @@ pub fn finish(session: &mut Session, plan: Plan, dry_run: bool, gate: &Gate) -> 
     });
     if let Some(s) = spice {
         out["spice"] = json!({"added": s.added, "reused": s.reused});
+    }
+    if !models_found.is_empty() {
+        models_found.sort_by(|a, b| a["model"].to_string().cmp(&b["model"].to_string()));
+        out["models"]["found"] = json!(models_found);
     }
     Ok(out)
 }

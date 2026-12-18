@@ -1,5 +1,6 @@
 #!/bin/sh
-# Drives a built ryucad binary through a short agent session: every
+# Drives a built ryucad binary through a short agent session: its skills
+# printed and installed, every
 # primitive, a rebuild, a PCBA from ryueda imported, inspection, the live
 # session (participants, camera, status, watch), settings, a mesh, a
 # render, undo, doctor and history, and the daemon started and stopped. Given the desktop app too, it checks that
@@ -41,6 +42,39 @@ run() {
     esac
 }
 
+# Agent skills (ryucad 49): docs prints them with no project, and skills
+# install writes them marked and stamped.
+guide=$("$exe" docs) || {
+    echo "FAIL ryucad docs: $guide"
+    exit 1
+}
+case "$guide" in
+    *ryucad-start*) echo "ok   ryucad docs" ;;
+    *)
+        echo "FAIL ryucad docs lists no ryucad-start: $guide"
+        exit 1
+        ;;
+esac
+holes=$("$exe" docs holes) || {
+    echo "FAIL ryucad docs holes: $holes"
+    exit 1
+}
+case "$holes" in
+    "# Holes"*) echo "ok   ryucad docs holes" ;;
+    *)
+        echo "FAIL ryucad docs holes isn't the holes recipes: $holes"
+        exit 1
+        ;;
+esac
+run skills install --dir "$work/skills"
+[ -f "$work/skills/ryucad-start/.ryucad-skill" ] || {
+    echo "FAIL skills install wrote no ryucad-start marker"
+    exit 1
+}
+grep -q '^  ryucad-version: "' "$work/skills/ryucad-start/SKILL.md" || {
+    echo "FAIL the installed ryucad-start/SKILL.md isn't stamped"
+    exit 1
+}
 run init --unit mm
 run part create smoke
 run feature add smoke box --param x=10 --param y=20 --param z=30

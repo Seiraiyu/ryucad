@@ -51,6 +51,10 @@ pub struct Library {
     pub footprints: BTreeMap<String, LibFootprint>,
     /// By the group key [`crate::kicad`]'s grouping makes.
     pub components: BTreeMap<String, LibCompSpec>,
+    /// SPICE files the library components' bindings name, by file name
+    /// (a design import's `Sim.Library` files, ryueda 22.C): the writer
+    /// stores them in `library/spice/`.
+    pub spice: BTreeMap<String, std::sync::Arc<[u8]>>,
 }
 
 /// A footprint and the bytes of the models it places, in the order of

@@ -7,12 +7,15 @@
 #   RYUCAD_VERSION          tag to install (default: the latest release)
 #   RYUCAD_HOME             install root (default: ~/.ryucad); the binary goes in bin/
 #   RYUCAD_NO_MODIFY_PATH   set to 1 to leave shell profiles alone, and Git's
-#                           global config and the desktop's registration of
-#                           the app with them (#1331)
+#                           global config, the desktop's registration of the
+#                           app and the agent skills with them (#1331)
 #   RYUCAD_NO_GIT_CONFIG    set to 1 to leave Git's global config alone (no
 #                           `ryucad git install --global`: try-outs, CI caches)
 #   RYUCAD_NO_APP           set to 1 to install the ryucad command only, not the
 #                           desktop app (servers, CI)
+#   RYUCAD_NO_SKILLS        set to 1 to leave the agent skills out; by default
+#                           `ryucad skills install` puts them in ~/.claude/skills
+#                           ($CLAUDE_CONFIG_DIR/skills when that is set)
 #   GH_TOKEN, GITHUB_TOKEN  a token for a private repository (else `gh auth token`)
 #   RYUCAD_DOWNLOAD_BASE    a mirror laid out as <base>/latest and
 #                           <base>/download/<tag>/<asset>; used by tests
@@ -236,6 +239,28 @@ main() {
         else
             say "warning: couldn't register ryucad with Git; run: ryucad git install --global"
         fi
+    fi
+
+    # Agent skills (ryucad 49, design 1436): the guides agents load,
+    # written by the binary itself, which knows the folder, marks its own
+    # and replaces only those; `ryucad docs` prints the same text. Never
+    # a failed install: the binary works without them.
+    if [ "${RYUCAD_NO_SKILLS:-0}" = 1 ] || [ "${RYUCAD_NO_MODIFY_PATH:-0}" = 1 ]; then
+        say "agent skills left out (RYUCAD_NO_SKILLS=1 or RYUCAD_NO_MODIFY_PATH=1); install them later with: $bin/ryucad skills install"
+    elif skills=$("$bin/ryucad" skills install 2>/dev/null) &&
+        case "$skills" in *'"ok":true'*) true ;; *) false ;; esac; then
+        where=$(printf '%s' "$skills" | sed -n 's/.*"dir":"\([^"]*\)".*/\1/p')
+        names=$(printf '%s' "$skills" | sed -n 's/.*"installed":\[\([^]]*\)\].*/\1/p' | sed 's/"//g; s/,/, /g')
+        say "installed the ryucad skills in ${where:-$HOME/.claude/skills} ($names); ryucad docs prints them too"
+        case "$skills" in
+            *'"skipped":[]'*) ;;
+            *) say "warning: some ryucad skills were not installed: a folder of the same name isn't ryucad's (it has no .ryucad-skill); move it aside, then run: ryucad skills install" ;;
+        esac
+    else
+        case "$skills" in
+            *"unrecognized subcommand"*) say "ryucad $version ships no agent skills; a newer ryucad installs them" ;;
+            *) say "warning: couldn't install the agent skills; run: ryucad skills install" ;;
+        esac
     fi
 
     # The desktop app, unless only the command is wanted.

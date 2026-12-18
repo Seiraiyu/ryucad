@@ -305,6 +305,9 @@ pub(crate) struct RenderAsk {
     pub(crate) compare: Option<String>,
     /// What to leave out: occurrences and solids, at the leaves.
     pub(crate) hidden: std::collections::BTreeSet<String>,
+    /// The participant whose window `hidden` came from (id, name), when
+    /// the request gave none: a render says what that left out (#1457).
+    pub(crate) hidden_from: Option<(String, String)>,
     /// Draw the origin's axes and planes.
     pub(crate) origin: bool,
     /// Draw each face in its appearance, else the fixed theme.
@@ -356,6 +359,7 @@ impl RenderAsk {
             frame: Vec::new(),
             compare: None,
             hidden,
+            hidden_from: None,
             origin: false,
             appearance: false,
             sections,
@@ -573,6 +577,48 @@ fn render_parts(session: &Session, part: Option<&str>) -> Result<Vec<Id>> {
     })
 }
 
+/// The most hidden references `render_window_hides` names.
+const HIDES_NAMED: usize = 20;
+
+/// `render_window_hides` (#1457): what of `parts` the window of
+/// participant `id` (`name`) hides, when a render took its hidden set
+/// from that window rather than the request. `None` when it hides
+/// nothing these parts draw.
+pub(crate) fn window_hides(
+    hidden: &std::collections::BTreeSet<String>,
+    parts: &[Id],
+    id: &str,
+    name: &str,
+) -> Option<Value> {
+    let prefixes: Vec<String> = parts.iter().map(|p| format!("{p}/")).collect();
+    let refs: Vec<&str> = hidden
+        .iter()
+        .filter(|r| prefixes.iter().any(|p| r.starts_with(p.as_str())))
+        .map(String::as_str)
+        .collect();
+    if refs.is_empty() {
+        return None;
+    }
+    let named = &refs[..refs.len().min(HIDES_NAMED)];
+    let more = refs.len() - named.len();
+    let mut list = named.join(", ");
+    if more > 0 {
+        list.push_str(&format!(" and {more} more"));
+    }
+    let mut w = json!({
+        "code": "render_window_hides",
+        "participant": id,
+        "refs": named,
+        "message": format!(
+            "left out what {name}'s window hides: {list}; render with --hidden '' to draw everything"
+        ),
+    });
+    if more > 0 {
+        w["more"] = json!(more);
+    }
+    Some(w)
+}
+
 /// `render_too_large` for a render of `part` whose geometry passed
 /// `budget` after `drawn` of its `total` occurrences (#400).
 fn render_past_budget(part: &Id, drawn: usize, total: usize, bytes: usize, budget: usize) -> Error {
@@ -612,6 +658,7 @@ pub(crate) fn render_for_package(session: &mut Session, part: &Id, commit: &str)
         frame: Vec::new(),
         compare: None,
         hidden: Default::default(),
+        hidden_from: None,
         origin: false,
         appearance: true,
         sections: Vec::new(),
@@ -749,6 +796,11 @@ pub(crate) fn render_scene(
     // The explode drawn, by its assembly: where it moves each occurrence,
     // and the lines it leaves.
     let mut warnings: Vec<Value> = Vec::new();
+    // What a window's hides left out, said: the request asked for none
+    // of it (#1457).
+    if let Some((id, name)) = &ask.hidden_from {
+        warnings.extend(window_hides(&ask.hidden, &parts, id, name));
+    }
     let exploded: Option<Exploded> = match &ask.explode {
         None => None,
         // A window's explode of an assembly not drawn draws nothing.

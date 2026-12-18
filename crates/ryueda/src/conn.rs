@@ -70,6 +70,7 @@ pub fn format_of(kind: &str, v: &serde_json::Value) -> u64 {
                 || v["refdes"].as_str().is_some_and(refdes_placeholder)
         }
         NET_KIND | RAIL_KIND => v.get("tags").is_some(),
+        crate::import::record::KIND if v.get("findings").is_some() => return 3,
         crate::import::record::KIND => v["options"].get("scope").is_some(),
         crate::board::BOARD_KIND if v["mcad"].get("thickness_nm").is_some() => return 5,
         crate::board::BOARD_KIND
@@ -82,6 +83,23 @@ pub fn format_of(kind: &str, v: &serde_json::Value) -> u64 {
         }
         crate::board::BOARD_KIND if v.get("mcad").is_some() => return 3,
         crate::board::RULES_KIND if crate::board::rules::has_fanout(v) => return 3,
+        crate::board::RULES_KIND
+            if ["scoped", "severity"].iter().any(|k| v.get(*k).is_some())
+                || std::iter::once(&v["defaults"])
+                    .chain(
+                        v["classes"]
+                            .as_object()
+                            .into_iter()
+                            .flat_map(|c| c.values()),
+                    )
+                    .any(|s| {
+                        ["clearance_by", "same_net", "via_in_pad"]
+                            .iter()
+                            .any(|k| s.get(*k).is_some())
+                    }) =>
+        {
+            return 3;
+        }
         crate::board::RULES_KIND => {
             v["defaults"].get("pi").is_some()
                 || v["classes"]

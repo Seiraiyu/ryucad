@@ -8,8 +8,8 @@ use super::sexpr::{self, Sexpr, unreadable};
 use super::{Notes, yes};
 use crate::error::{Code, Error, Result};
 
-/// The newest schematic format read as KiCad 9 writes it.
-pub const SCHEMATIC_VERSION: u64 = 20250114;
+/// The newest schematic format read, as KiCad 10.0.9 writes it.
+pub const SCHEMATIC_VERSION: u64 = 20260306;
 /// KiCad 8's first schematic format: from it on, a power symbol's net is
 /// its value; before, its hidden pin's name.
 pub const POWER_BY_VALUE: u64 = 20231120;

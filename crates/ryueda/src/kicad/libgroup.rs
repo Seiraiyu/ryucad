@@ -22,8 +22,8 @@ pub fn item_key(lib_id: &str) -> String {
 }
 
 /// An instance's properties over its symbol's, KiCad's simulation
-/// fields taken out (and named).
-fn merged(it: &Item, info: &CompInfo) -> (Vec<(String, String)>, Vec<String>) {
+/// fields among them (ryueda 22.C binds them as the library import does).
+fn merged(it: &Item, info: &CompInfo) -> Vec<(String, String)> {
     let mut props = it.properties.clone();
     for (k, v) in &info.properties {
         match props.iter_mut().find(|(x, _)| x == k) {
@@ -31,13 +31,7 @@ fn merged(it: &Item, info: &CompInfo) -> (Vec<(String, String)>, Vec<String>) {
             None => props.push((k.clone(), v.clone())),
         }
     }
-    let sim: Vec<String> = props
-        .iter()
-        .filter(|(k, _)| k.starts_with("Sim.") || k.starts_with("Spice_"))
-        .map(|(k, _)| k.clone())
-        .collect();
-    props.retain(|(k, _)| !(k.starts_with("Sim.") || k.starts_with("Spice_")));
-    (props, sim)
+    props
 }
 
 /// What stage 0 makes of properties: value, maker, part number, offers
@@ -59,6 +53,8 @@ fn prop<'a>(props: &'a [(String, String)], name: &str) -> &'a str {
 pub fn group(
     built: &mut Built,
     symbols: &BTreeMap<String, BTreeMap<String, Item>>,
+    project: &std::path::Path,
+    vars: &crate::kicad::vars::Vars,
     notes: &mut Vec<Note>,
 ) -> Library {
     let mut lib = Library::default();
@@ -97,15 +93,15 @@ pub fn group(
         props: Vec<(String, String)>,
         sym: String,
         footprint: Option<String>,
+        exclude: bool,
     }
     let mut groups: BTreeMap<String, Vec<Part>> = BTreeMap::new();
-    let mut sim_noted: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (ck, info) in &built.comps {
         let it = &symbols[&info.file][&info.lib_name];
         let Some(sym) = sym_key.get(&(info.file.clone(), info.lib_name.clone())) else {
             continue;
         };
-        let (props, sim) = merged(it, info);
+        let props = merged(it, info);
         let c = fields_of(&props);
         let footprint = match prop(&props, "Footprint") {
             "" => None,
@@ -116,7 +112,15 @@ pub fn group(
             .iter()
             .map(|o| format!("{}={}", o.supplier, o.sku))
             .collect();
-        let full = format!(
+        // Parts that simulate differently are different parts; one without
+        // simulation fields keeps the key it always had.
+        let sim: Vec<String> = props
+            .iter()
+            .filter(|(k, _)| crate::kicad::sim::consumed(k))
+            .map(|(k, v)| format!("{k}={v}"))
+            .chain(it.exclude_from_sim.then(|| "exclude_from_sim".to_owned()))
+            .collect();
+        let mut full = format!(
             "{sym}\u{0}{}\u{0}{}\u{0}{}\u{0}{}\u{0}{}",
             footprint.clone().unwrap_or_default(),
             c.value,
@@ -125,17 +129,23 @@ pub fn group(
             offers.join(",")
         );
         if !sim.is_empty() {
-            sim_noted.entry(full.clone()).or_insert(sim);
+            full.push('\u{0}');
+            full.push_str(&sim.join("\u{1}"));
         }
         groups.entry(full).or_default().push(Part {
             ck: ck.clone(),
             props,
             sym: sym.clone(),
             footprint,
+            exclude: it.exclude_from_sim,
         });
     }
     let mut taken: BTreeMap<String, usize> = BTreeMap::new();
-    for (full, parts) in groups {
+    // SPICE files the bindings name, each kept once (ryueda 22.C).
+    let mut store = crate::kicad::spice::SpiceStore::empty();
+    // `bind_from_file` looks beside its file: the project's folder.
+    let beside = project.join("project.kicad_sch");
+    for (_full, parts) in groups {
         let first = &parts[0];
         let value = prop(&first.props, "Value");
         let base = if value.is_empty() {
@@ -146,19 +156,44 @@ pub fn group(
         let n = taken.entry(base.clone()).or_default();
         *n += 1;
         let key = if *n == 1 { base } else { format!("{base} {n}") };
-        let fields = fields_of(&first.props);
-        if let Some(sim) = sim_noted.get(&full) {
-            for field in sim {
-                notes.push(
-                    Note::warning(
-                        Code::ImportSimModelDropped,
-                        "library",
-                        &key,
-                        "a simulation field: the design import doesn't bind simulation models yet; `ryueda import kicad --spice DIR` on the symbol library does",
-                    )
-                    .with("field", field)
-                    .with("reason", "no_binding"),
-                );
+        let mut fields = fields_of(&first.props);
+        let symbol_pins: Vec<String> = lib
+            .symbols
+            .get(&first.sym)
+            .map(|s| s.pins.keys().cloned().collect())
+            .unwrap_or_default();
+        match crate::kicad::sim::plan(&first.props, first.exclude, &symbol_pins) {
+            crate::kicad::sim::Plan::Nothing => {}
+            crate::kicad::sim::Plan::Bind(s) => fields.sim = Some(s),
+            crate::kicad::sim::Plan::Drop { field, reason, why } => notes.push(
+                Note::warning(
+                    Code::ImportSimModelDropped,
+                    "library",
+                    &key,
+                    &format!("its simulation model isn't imported: {why}"),
+                )
+                .with("field", field)
+                .with("reason", reason),
+            ),
+            crate::kicad::sim::Plan::File(f) => {
+                let mut faults = Vec::new();
+                match crate::kicad::spice::bind_from_file(
+                    &f,
+                    &beside,
+                    &key,
+                    vars,
+                    &mut store,
+                    &mut faults,
+                ) {
+                    Ok(Some(s)) => fields.sim = Some(s),
+                    Ok(None) => {}
+                    Err(e) => faults.push(
+                        crate::fault::Fault::warning(Code::ImportUnresolved, e.message.clone())
+                            .with("kind", "spice")
+                            .with("item", &key),
+                    ),
+                }
+                notes.extend(faults.into_iter().map(Note));
             }
         }
         lib.components.insert(
@@ -185,6 +220,10 @@ pub fn group(
             }
         }
     }
+    lib.spice = store
+        .written
+        .into_values()
+        .collect::<BTreeMap<String, std::sync::Arc<[u8]>>>();
     lib
 }
 
@@ -217,7 +256,13 @@ mod tests {
         let f = files(&[("demo.kicad_sch", root)]);
         let mut built = crate::kicad::hier::build(&f).unwrap();
         let mut notes = Vec::new();
-        let lib = group(&mut built, &f.symbols, &mut notes);
+        let lib = group(
+            &mut built,
+            &f.symbols,
+            std::path::Path::new("."),
+            &crate::kicad::vars::Vars::default(),
+            &mut notes,
+        );
         let keys: Vec<&str> = lib.components.keys().map(String::as_str).collect();
         assert_eq!(keys, ["Device R 10k", "Device R 1k"]);
         assert_eq!(lib.components["Device R 10k"].fields.mpn, "RC0402FR-0710KL");
@@ -232,11 +277,78 @@ mod tests {
             };
             assert_eq!(c.of, want);
         }
+        // R1 and R2's `Sim.Device R` binds the built-in resistor (ryueda
+        // 22.C, #1495); nothing is dropped.
         let sim: Vec<_> = notes
             .iter()
             .filter(|n| n.0.error.code == Code::ImportSimModelDropped)
             .collect();
-        assert_eq!(sim.len(), 1);
-        assert_eq!(sim[0].0.error.details["field"], "Sim.Device");
+        assert!(sim.is_empty(), "{sim:?}");
+        let bound = lib.components["Device R 10k"].fields.sim.as_ref();
+        assert!(bound.is_some_and(|s| s.builtin.is_some()), "{bound:?}");
+        assert!(lib.components["Device R 1k"].fields.sim.is_none());
+        assert!(
+            !lib.components["Device R 10k"]
+                .fields
+                .parameters
+                .keys()
+                .any(|k| k.starts_with("Sim."))
+        );
+    }
+
+    #[test]
+    fn a_design_imports_sim_fields_bind_as_the_library_import_does() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("models")).unwrap();
+        std::fs::write(
+            dir.path().join("models/diodes.lib"),
+            ".model D1N4148 D(Is=2.52n N=1.752)\n",
+        )
+        .unwrap();
+        let sim = |r: &str, uuid: &str, x: f64, fields: &str| {
+            res(r, uuid, x, 50.0, &[("/r", r)]).replacen(
+                "(instances",
+                &format!("{fields} (instances"),
+                1,
+            )
+        };
+        // D1 from the project's own file; X1 a waveform source ryueda
+        // can't map.
+        let d1 = sim(
+            "D1",
+            "u1",
+            10.0,
+            r#"(property "Sim.Device" "D" (at 0 0 0)) (property "Sim.Library" "${KIPRJMOD}/models/diodes.lib" (at 0 0 0)) (property "Sim.Name" "D1N4148" (at 0 0 0))"#,
+        )
+        .replace("\"10k\"", "\"1N4148\"");
+        let v1 = sim(
+            "V1",
+            "u2",
+            30.0,
+            r#"(property "Sim.Device" "V" (at 0 0 0)) (property "Sim.Type" "SIN" (at 0 0 0))"#,
+        )
+        .replace("\"10k\"", "\"SIN\"");
+        let root = format!(r#"(kicad_sch (version 20250114) (uuid "r") {LIB} {d1} {v1})"#);
+        let f = files(&[("demo.kicad_sch", root)]);
+        let mut built = crate::kicad::hier::build(&f).unwrap();
+        let mut notes = Vec::new();
+        let vars = crate::kicad::vars::Vars {
+            project: Some(dir.path().to_path_buf()),
+            ..Default::default()
+        };
+        let lib = group(&mut built, &f.symbols, dir.path(), &vars, &mut notes);
+        let d = lib.components["Device R 1N4148"]
+            .fields
+            .sim
+            .as_ref()
+            .unwrap();
+        assert_eq!(d.model.as_ref().unwrap().file, "diodes.lib");
+        assert_eq!(lib.spice.keys().collect::<Vec<_>>(), ["diodes.lib"]);
+        let reasons: Vec<&str> = notes
+            .iter()
+            .filter(|n| n.0.error.code == Code::ImportSimModelDropped)
+            .map(|n| n.0.error.details["reason"].as_str().unwrap())
+            .collect();
+        assert_eq!(reasons, ["waveform"], "{notes:?}");
     }
 }

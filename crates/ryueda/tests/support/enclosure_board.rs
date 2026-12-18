@@ -54,12 +54,14 @@ pub fn script() -> Vec<Vec<String>> {
             "--to",
             "8.6mm,2.5mm",
         ],
+        // 15.A: J5/1 near track yimbvohl26 until it is rerouted (drc_clearance)
         &[
             "board",
             "place",
             "buck",
             "--ops",
             "[{\"ref\":\"J5\",\"at\":[\"2mm\",\"7.5mm\"],\"rotation\":\"90\",\"fields\":{\"reference\":{\"at\":[\"1.5mm\",\"-1.27mm\"],\"rotation\":\"270\"}}},{\"ref\":\"TP3\",\"fields\":{\"reference\":{\"at\":[\"0mm\",\"-1.5mm\"]}}}]",
+            "--allow-errors",
         ],
         &[
             "board",

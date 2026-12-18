@@ -112,8 +112,13 @@ fn names_of(file: &PathBuf) -> Result<Names> {
         return Ok(names.clone());
     }
     drop(kept);
-    let text = std::fs::read_to_string(file).map_err(|e| Error::io(file, &e))?;
-    let names: Names = std::sync::Arc::new(names_in(&text));
+    // A KiCad 10 `.kicad_symdir` is its files' names together.
+    let mut all = Vec::new();
+    for f in crate::kicad::symbol::files_of(file)? {
+        let text = std::fs::read_to_string(&f).map_err(|e| Error::io(&f, &e))?;
+        all.extend(names_in(&text));
+    }
+    let names: Names = std::sync::Arc::new(all);
     kept = NAMES.lock().unwrap_or_else(|p| p.into_inner());
     kept.insert(file.clone(), (stamp.0, stamp.1, names.clone()));
     Ok(names)
@@ -149,9 +154,8 @@ pub fn find(libs: &crate::kicadlib::Libraries, mpn: &str) -> Result<Option<Found
         Default::default();
     for (_, library, name, how, file) in candidates {
         if !parsed.contains_key(&file) {
-            let text = std::fs::read_to_string(&file).map_err(|e| Error::io(&file, &e))?;
             // A library that doesn't read gives no pins (its import says why).
-            let Ok(l) = crate::kicad::symbol::read(&text) else {
+            let Ok(l) = crate::kicad::symbol::read_path(&file) else {
                 continue;
             };
             parsed.insert(file.clone(), l);
@@ -230,6 +234,32 @@ mod tests {
         // One line, as another writer may: parsed.
         let flat: String = text.lines().map(str::trim).collect::<Vec<_>>().join(" ");
         assert_eq!(names_in(&flat), ["TPS7A20xxPDBV", "LMV358"]);
+    }
+
+    #[test]
+    fn a_kicad_10_symbol_folder_is_searched_as_one_library() {
+        // KiCad 10 installs `<lib>.kicad_symdir` folders, one file a symbol.
+        let d = tempfile::tempdir().unwrap();
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/kicad");
+        let symbols = d.path().join("symbols");
+        std::fs::create_dir_all(symbols.join("Ryu_Dir.kicad_symdir")).unwrap();
+        for f in ["R.kicad_sym", "R_10k.kicad_sym"] {
+            std::fs::copy(
+                src.join("symbols/Ryu_Dir.kicad_symdir").join(f),
+                symbols.join("Ryu_Dir.kicad_symdir").join(f),
+            )
+            .unwrap();
+        }
+        std::fs::create_dir_all(d.path().join("footprints")).unwrap();
+        let l = crate::kicadlib::Libraries::find(&|_: &str| None, &[d.path().to_path_buf()], None)
+            .unwrap();
+        assert_eq!(l.symbol_files(), [symbols.join("Ryu_Dir.kicad_symdir")]);
+        let found = find(&l, "R_10k").unwrap().unwrap();
+        assert_eq!(
+            (found.name.as_str(), found.library.as_str(), found.how),
+            ("R_10k", "Ryu_Dir", How::Exact)
+        );
+        assert_eq!(found.pins.len(), 2);
     }
 
     #[test]

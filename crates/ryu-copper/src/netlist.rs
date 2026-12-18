@@ -140,11 +140,46 @@ pub fn compare_placed<K: Ord + Hash + Clone + Send + Sync>(
             uncertain,
         });
     }
+    // Islands joined inside parts (points sharing a `joined` key and a
+    // net, ryueda 22.C): one for opens, the least island standing for them.
+    let mut parent: BTreeMap<IslandId<K>, IslandId<K>> = BTreeMap::new();
+    let mut first_of: BTreeMap<&str, (IslandId<K>, &str)> = BTreeMap::new();
+    let mut group_nets: BTreeMap<&str, BTreeMap<&str, Vec<K>>> = BTreeMap::new();
+    for (p, at) in points.iter().zip(placed.iter()) {
+        let (Some(j), Placement::On(id)) = (p.joined.as_deref(), at) else {
+            continue;
+        };
+        group_nets
+            .entry(j)
+            .or_default()
+            .entry(p.net.as_str())
+            .or_default()
+            .push(p.key.clone());
+        match first_of.get(j) {
+            None => {
+                first_of.insert(j, (id.clone(), p.net.as_str()));
+            }
+            Some((other, net)) if *net == p.net.as_str() => {
+                let (a, b) = (root(&mut parent, other), root(&mut parent, id));
+                if a != b {
+                    let (lo, hi) = if a < b { (a, b) } else { (b, a) };
+                    parent.insert(hi, lo);
+                }
+            }
+            Some(_) => {}
+        }
+    }
     for (net, on) in &nets {
-        if on.len() >= 2 {
+        let mut sets: BTreeMap<IslandId<K>, Vec<K>> = BTreeMap::new();
+        for (id, keys) in on {
+            sets.entry(root(&mut parent, id))
+                .or_default()
+                .extend(keys.iter().cloned());
+        }
+        if sets.len() >= 2 {
             r.opens.push(Open {
                 net: net.to_string(),
-                islands: on.iter().map(|(id, k)| (id.clone(), sorted(k))).collect(),
+                islands: sets.into_iter().map(|(id, k)| (id, sorted(&k))).collect(),
             });
         }
     }
@@ -178,7 +213,33 @@ pub fn compare_placed<K: Ord + Hash + Clone + Send + Sync>(
             }
         }
     }
+    // Two nets on one jumper group: a short inside the part.
+    for (j, by) in &group_nets {
+        if by.len() >= 2 {
+            r.shorts.push(Short {
+                island: first_of[j].0.clone(),
+                nets: by.iter().map(|(n, k)| (n.to_string(), sorted(k))).collect(),
+                contacts: Vec::new(),
+                holes: Vec::new(),
+            });
+        }
+    }
     r.off_copper.sort_by(|a, b| a.key.cmp(&b.key));
+    r
+}
+
+/// The island standing for `x`'s joined set, the path to it shortened.
+fn root<K: Ord + Clone>(
+    parent: &mut BTreeMap<IslandId<K>, IslandId<K>>,
+    x: &IslandId<K>,
+) -> IslandId<K> {
+    let mut r = x.clone();
+    while let Some(n) = parent.get(&r).filter(|n| **n != r).cloned() {
+        r = n;
+    }
+    if r != *x {
+        parent.insert(x.clone(), r.clone());
+    }
     r
 }
 
@@ -236,7 +297,47 @@ mod tests {
             at,
             side: Some(PointSide::Top),
             key,
+            joined: None,
         }
+    }
+
+    /// Two traces 5 mm apart, one point on each, of nets `a` and `b`.
+    fn two_apart(a: &str, b: &str) -> (Layout<&'static str>, Copper<&'static str>) {
+        let mut l = board(1);
+        l.items
+            .insert("x", trace(0, p(0, 0), p(1_000_000, 0), 100_000, None));
+        l.items.insert(
+            "y",
+            trace(0, p(0, 5_000_000), p(1_000_000, 5_000_000), 100_000, None),
+        );
+        l.points = vec![point("px", a, p(0, 0)), point("py", b, p(0, 5_000_000))];
+        let c = Copper::new(&l, BodyOptions::default());
+        (l, c)
+    }
+
+    #[test]
+    fn points_joined_inside_a_part_are_one_island_for_opens() {
+        let (mut l, c) = two_apart("A", "A");
+        assert_eq!(compare(&c, &l.points).opens.len(), 1);
+        for pt in &mut l.points {
+            pt.joined = Some("U1#0".into());
+        }
+        let r = compare(&c, &l.points);
+        assert!(r.opens.is_empty(), "{:?}", r.opens);
+        assert!(r.shorts.is_empty(), "{:?}", r.shorts);
+        // Another part's group doesn't join them.
+        l.points[1].joined = Some("U2#0".into());
+        assert_eq!(compare(&c, &l.points).opens.len(), 1);
+        // Two nets on one jumper group: a short inside the part.
+        let (mut l, c) = two_apart("A", "B");
+        for pt in &mut l.points {
+            pt.joined = Some("U1#0".into());
+        }
+        let r = compare(&c, &l.points);
+        assert_eq!(r.shorts.len(), 1, "{:?}", r.shorts);
+        let nets: Vec<&str> = r.shorts[0].nets.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(nets, ["A", "B"]);
+        assert!(r.shorts[0].contacts.is_empty());
     }
 
     /// a and b touch end to end, claiming different nets; c and d too,

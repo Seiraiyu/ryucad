@@ -15,13 +15,16 @@ use std::collections::BTreeMap;
 
 pub const KIND: &str = "ryueda.footprint";
 /// The newest format read; a footprint is written in [`format_of`]'s.
-pub const FORMAT: u64 = 3;
+pub const FORMAT: u64 = 4;
 
-/// The format a footprint is written in: 3 when a pad has a stack or an
-/// unused rule (ryueda 22.B), 2 when a model is a ryucad part (ryueda
-/// 9.B), else 1, so an older ryueda reads every footprint written
-/// without them.
+/// The format a footprint is written in: 4 when it has jumpered pads
+/// (ryueda 22.C), 3 when a pad has a stack or an unused rule (ryueda
+/// 22.B), 2 when a model is a ryucad part (ryueda 9.B), else 1, so an
+/// older ryueda reads every footprint written without them.
 pub fn format_of(f: &Footprint) -> u64 {
+    if !f.jumpers.is_empty() {
+        return 4;
+    }
     if f.pads
         .values()
         .any(|p| p.stack.is_some() || !p.unused.is_keep())
@@ -66,6 +69,12 @@ pub struct Footprint {
     /// what height keepouts judge; ryucad's PCBA import measures it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height_nm: Option<i64>,
+    /// Pads joined inside the part (KiCad's jumper pad groups; ryueda
+    /// 22.C): each group by pad number, a group of one number every pad
+    /// of that number. Connectivity takes a group's pads as joined, so
+    /// the board needs no copper between them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub jumpers: Vec<Vec<String>>,
 }
 
 /// How the footprint is mounted, as a placement file reads it.
@@ -937,7 +946,26 @@ impl Footprint {
                 .with("pointer", "/graphics"),
             );
         }
+        for (g, group) in self.jumpers.iter().enumerate() {
+            for (i, n) in group.iter().enumerate() {
+                if !self.pads.values().any(|p| p.number.as_deref() == Some(n)) {
+                    out.push(
+                        Fault::error(
+                            Code::InvalidDocument,
+                            format!("jumper group {g} names pad {n:?}, which the footprint hasn't"),
+                        )
+                        .with("pointer", format!("/jumpers/{g}/{i}"))
+                        .with("reason", "jumper_pad_unknown"),
+                    );
+                }
+            }
+        }
         out
+    }
+
+    /// The jumper group pad number `n` is in.
+    pub fn jumper_of(&self, n: &str) -> Option<usize> {
+        self.jumpers.iter().position(|g| g.iter().any(|x| x == n))
     }
 
     /// The pad numbers, each once, in order.
@@ -976,6 +1004,29 @@ pub(crate) mod tests {
             "models": [{"model": {"step": {"path": "library/models/r_0402_1005metric.step", "blake3": "0".repeat(64)}}}]
         });
         doc::from_value(v, "library/footprints/r_0402_1005metric.json", KIND, FORMAT).unwrap()
+    }
+
+    #[test]
+    fn jumpers_are_format_4_and_name_pads_the_footprint_has() {
+        let mut f = through();
+        assert_eq!(format_of(&f), 1);
+        let numbers: Vec<String> = f.numbers().into_iter().map(str::to_owned).collect();
+        assert!(numbers.len() >= 2, "{numbers:?}");
+        f.jumpers = vec![numbers.clone()];
+        assert_eq!(format_of(&f), 4);
+        assert!(f.check().iter().all(|x| !x.is_error()), "{:?}", f.check());
+        assert_eq!(f.jumper_of(&numbers[0]), Some(0));
+        assert_eq!(f.jumper_of("nope"), None);
+        let text = crate::doc::to_string(&f, KIND, format_of(&f));
+        assert!(text.contains("\"jumpers\""), "{text}");
+        f.jumpers = vec![vec!["99".into()]];
+        let bad = f.check();
+        let e = bad
+            .iter()
+            .find(|x| x.is_error())
+            .expect("an unknown pad number is refused");
+        assert_eq!(e.error.code, Code::InvalidDocument);
+        assert_eq!(e.error.details["pointer"], "/jumpers/0/0");
     }
 
     /// r0402 with its first pad a plated through pad.

@@ -172,9 +172,12 @@ pub fn compare_bar(ui: &mut egui::Ui, ws: &mut Workspace, typed: &mut Option<Str
 /// draw it: at the left the window's long request with its bar and
 /// Cancel, else the latest failure's title (click for its card), else the
 /// model's state; at the right what the window waits for, the merge, the
-/// connection and the look.
-pub fn status(ui: &mut egui::Ui, ws: &mut Workspace, view: &crate::ui::view::View) {
+/// branch checked out (#671), the connection and the look. Returns
+/// whether the branch was clicked: the caller lists the others, as File >
+/// Switch branch… does.
+pub fn status(ui: &mut egui::Ui, ws: &mut Workspace, view: &crate::ui::view::View) -> bool {
     let p = crate::ui::feedback::palette(ui, view);
+    let mut switch = false;
     ui.horizontal(|ui| {
         let busy = crate::ui::feedback::progress(ui, ws, &p);
         if !busy {
@@ -207,12 +210,45 @@ pub fn status(ui: &mut egui::Ui, ws: &mut Workspace, view: &crate::ui::view::Vie
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ryu_app::status::look(ui, view.look, view.contrast);
             ryu_app::status::connection(ui, ws.lost, &ryucad::proto::VersionInfo::current().ryucad);
+            // The branch checked out here (#671), its icon before it.
+            if let Some(b) = ws.branches.status_text() {
+                let r = ui
+                    .add(egui::Label::new(b).sense(egui::Sense::click()))
+                    .on_hover_text("The branch checked out here: click to switch");
+                crate::ui::icon::show(
+                    ui,
+                    crate::ui::icon::Icon::GIT_BRANCH,
+                    14.0,
+                    ui.visuals().text_color(),
+                );
+                switch |= r.clicked();
+            }
             crate::ui::feedback::waiting(ui, ws);
             if crate::ui::platform::software() {
                 ui.weak("Software rendering");
             }
             if let Some(m) = &ws.branches.merge {
                 ui.colored_label(ui.visuals().warn_fg_color, m.summary());
+            }
+            // A motion playing, whoever started it, with a way to end it
+            // (#1515): an agent's `--play` loops until stopped. Its own
+            // scope, so Stop's id holds while the widgets before it come
+            // and go (the waiting spinner).
+            if ws.assembly.motions.playing() {
+                let scope =
+                    egui::UiBuilder::new().scope_id(egui::Id::unique("status: motion playing"));
+                ui.scope_builder(scope, |ui| {
+                    if ui
+                        .small_button("Stop")
+                        .on_hover_text("Stop playing: the motion stays shown where it is")
+                        .clicked()
+                    {
+                        ws.play_motion(false);
+                    }
+                    let name = (ws.assembly.motions.shown.as_ref())
+                        .map_or("a motion", |s| s.motion.as_str());
+                    ui.weak(format!("Playing {name}"));
+                });
             }
             if let Some(a) = ws.orbit_about() {
                 ui.weak(crate::core::nav::about_text(a));
@@ -229,6 +265,7 @@ pub fn status(ui: &mut egui::Ui, ws: &mut Workspace, view: &crate::ui::view::Vie
             }
         });
     });
+    switch
 }
 
 /// The model's state, when nothing else holds the status line's left:
