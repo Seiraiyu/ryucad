@@ -1329,6 +1329,9 @@ pub enum Code {
     /// ryueda DRC finding (an error): a track closer to another island's
     /// solder mask opening than the preset allows.
     DrcMaskClearance,
+    /// ryueda DRC finding (an error): two items of one net closer than the
+    /// same-net spacing their kinds ask, and not touching (ryueda 16.A).
+    DrcSameNetSpacing,
     /// ryueda DRC finding (an error): a via in a surface pad of its own
     /// net, on a preset that doesn't fill and cap vias in pads (#1475).
     DrcViaInPad,
@@ -2344,6 +2347,7 @@ impl Code {
         Code::BoardPlacementOrphan,
         Code::DrcClearance,
         Code::DrcMaskClearance,
+        Code::DrcSameNetSpacing,
         Code::DrcViaInPad,
         Code::DrcTrackWidth,
         Code::DrcDrill,
@@ -2868,6 +2872,7 @@ mod tests {
             (Code::BoardPlacementOrphan, "board_placement_orphan"),
             (Code::DrcClearance, "drc_clearance"),
             (Code::DrcMaskClearance, "drc_mask_clearance"),
+            (Code::DrcSameNetSpacing, "drc_same_net_spacing"),
             (Code::DrcViaInPad, "drc_via_in_pad"),
             (Code::DrcTrackWidth, "drc_track_width"),
             (Code::DrcDrill, "drc_drill"),

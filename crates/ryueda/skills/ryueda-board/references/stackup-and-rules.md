@@ -41,6 +41,29 @@ ryueda board rules unset main clearance
 - **`rules explain REF`.** Says which rules apply to a pad, track or net, and why.
 - **The fab's limits.** A rule below what the preset can make is refused. Ask the person before you choose another preset.
 
+## Scoped rules, spacing and severities
+
+A scoped rule applies wherever its query matches: a part, a net, a class, a kind of item, a layer. The highest `--priority` wins, field by field, over classes and the defaults.
+
+```sh run=divider
+ryueda board rules kinds
+ryueda board rules add main r1 --scope '{"part":"R1"}' --priority 10 clearance=0.15mm
+ryueda board rules explain main R1/1
+ryueda board rules edit main r1 --priority 11 --unset clearance track_width=0.2mm
+ryueda board rules remove main r1
+ryueda board rules set main clearance_by.smd_pad/via=0.2mm same_net.smd_pad/via=0.15mm
+ryueda board rules severity main silk_ref_overlap=warning
+ryueda board rules severity main silk_ref_overlap=default
+```
+
+- **Queries.** JSON: `{"net":"GND"}`, `{"class":"power"}`, `{"kind":"via"}` (also `track`, `smd_pad`, `th_pad`, `pad`, `pour`, `graphic`), `{"layer":["top"]}`, `{"part":"U1"}`, `{"footprint":"*0603*"}`, combined with `all`, `any` and `not`. A rule applies only where the query is known to match: a lookup that doesn't say what the item is never matches `{"not":{"kind":"via"}}`.
+- **Pair rules.** With `--scope2` a rule sets the clearance between items matching each query exactly (`clearance`, `clearance_by.*` and `same_net.*` only). Without one, a pair takes the larger of its two sides' needs, so single-scope rules only raise.
+- **`clearance_by.A/B`.** Clearance by the two items' kinds (`track`, `smd_pad`, `th_pad`, `via`, `pour`, `graphic`), the lesser first: `smd_pad/via`, never `via/smd_pad`.
+- **`same_net.A/B`.** What two items of one net keep apart when they don't touch (`drc_same_net_spacing`): `smd_pad/smd_pad`, `smd_pad/track`, `smd_pad/via`, `th_pad/via`, `track/via`, `via/via`. `smd_pad/via` defaults to the preset's mask expansion plus its solder mask bridge (0.10 mm on JLC), so a via's mask keeps a bridge from the pad's opening.
+- **`via_in_pad`.** `forbidden`, `filled` or `allowed`: whether a via may sit in an SMD pad. It defaults to what the preset's fab offers (`jlc-2l` forbidden, `jlc-4l` filled). Via-in-pad is a design choice: a rule scoped to the part says so (`board rules add main vip --scope '{"part":"U1"}' --priority 1 via_in_pad=allowed`).
+- **Severities.** `CODE=error|warning|off` per board; `default` takes it back. `net_short`, `net_open`, `net_claim_mismatch` and `board_footprint_unsupported` can't change. A finding judged by a rule names it in `details.rule` (`rule:<id>`, `class:<id>`, `board`, `preset:<name>`) and `details.rule_kind`.
+- **`rules kinds`.** Every rule kind with its unit, scopes, DRC codes and its Altium, Allegro and KiCad names; `--only altium` for one tool's rule types, each covered, planned or not applicable.
+
 ## Net classes and impedance
 
 A class groups nets that share rules: power nets wider, USB at 90 Ω.

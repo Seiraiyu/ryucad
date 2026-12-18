@@ -3,10 +3,11 @@
 //! `scripts/board-round/fixture.py` took them from its call log (undone
 //! writes left out, every ID the round was answered pinned with `--id`).
 //! Replayed after `buck::script()` and `buck_parts::script()`, the board
-//! is four layers on `jlc-4l` with a ground plane and pours, DRC clean
-//! but for U1's five thermal vias in its exposed pad (drc_via_in_pad,
-//! #1475: written with --allow-errors and waived, appended by hand), and
-//! exports. Change it by running a round again, not
+//! is four layers on `jlc-4l` with a ground plane and pours, DRC clean,
+//! and exports. U1's five thermal vias in its exposed pad were
+//! drc_via_in_pad (#1475: written with --allow-errors and waived, appended
+//! by hand) until ryueda 16.A, whose `filled` default on jlc-4l lets vias
+//! wholly in a pad in; the waivers went, and the manifest lists the vias. Change it by running a round again, not
 //! by hand.
 
 #![allow(dead_code)]
@@ -137,51 +138,9 @@ pub fn script() -> Vec<Vec<String>> {
             "--ops",
             "[{\"ref\": \"C1\", \"fields\": {\"reference\": {\"at\": [\"3.2mm\", \"0.5mm\"], \"rotation\": \"270\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C2\", \"fields\": {\"reference\": {\"at\": [\"3.2mm\", \"0.0mm\"], \"rotation\": \"270\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C3\", \"fields\": {\"reference\": {\"at\": [\"-3.2mm\", \"0.6mm\"], \"rotation\": \"90\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"R22\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"1.1mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C4\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-1.2mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"U1\", \"fields\": {\"reference\": {\"at\": [\"-0.4mm\", \"-3.0mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C7\", \"fields\": {\"reference\": {\"at\": [\"-2.2mm\", \"0.2mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"D1\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-0.0mm\"], \"rotation\": \"180\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"R8\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-1.1mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"R7\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-1.1mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"R9\", \"fields\": {\"reference\": {\"at\": [\"-0.2mm\", \"1.7mm\"], \"rotation\": \"270\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C6\", \"fields\": {\"reference\": {\"at\": [\"0.5mm\", \"-1.2mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C5\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-1.2mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"R1\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-1.4mm\"], \"rotation\": \"270\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C8\", \"fields\": {\"reference\": {\"at\": [\"-4.1mm\", \"-0.0mm\"], \"rotation\": \"90\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C9\", \"fields\": {\"reference\": {\"at\": [\"-4.1mm\", \"-0.0mm\"], \"rotation\": \"90\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"J4\", \"fields\": {\"reference\": {\"at\": [\"-2.0mm\", \"-1.3mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"TP3\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"1.5mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"J5\", \"fields\": {\"reference\": {\"at\": [\"0.2mm\", \"2.3mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"L1\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"3.3mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}]",
         ],
-        // U1/9's thermal vias (#1475): drc_via_in_pad, intended.
-        &[
-            "board",
-            "waive",
-            "buck",
-            "c5c95c6f501cd400",
-            "--reason",
-            "thermal vias in EP, intended",
-        ],
-        // U1/9's thermal vias (#1475): drc_via_in_pad, intended.
-        &[
-            "board",
-            "waive",
-            "buck",
-            "8ea9843f2fc059a7",
-            "--reason",
-            "thermal vias in EP, intended",
-        ],
-        // U1/9's thermal vias (#1475): drc_via_in_pad, intended.
-        &[
-            "board",
-            "waive",
-            "buck",
-            "8fe28489f6825b5f",
-            "--reason",
-            "thermal vias in EP, intended",
-        ],
-        // U1/9's thermal vias (#1475): drc_via_in_pad, intended.
-        &[
-            "board",
-            "waive",
-            "buck",
-            "dd133fcbbd265331",
-            "--reason",
-            "thermal vias in EP, intended",
-        ],
-        // U1/9's thermal vias (#1475): drc_via_in_pad, intended.
-        &[
-            "board",
-            "waive",
-            "buck",
-            "3bce68b6787e5506",
-            "--reason",
-            "thermal vias in EP, intended",
-        ],
+        // U1/9's thermal vias lie wholly in the exposed pad, which jlc-4l
+        // fills and caps (ryueda 16.A's `via_in_pad` rule, `filled`): no
+        // finding, nothing to waive; the export's manifest lists them.
     ];
     commands
         .iter()

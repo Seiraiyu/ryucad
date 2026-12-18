@@ -685,6 +685,44 @@ type Closest = (
     Verdict,
 );
 
+/// What a rule's query knows of a layout item on layer `l` (ryueda 16.A).
+pub(crate) fn subject_of<'a>(
+    c: &'a Connectivity,
+    rules: &'a Rules,
+    k: &'a Key,
+    l: usize,
+) -> crate::query::Subject<'a> {
+    use crate::query::Kind;
+    let net = c.copper.item(k).and_then(|it| it.net.as_deref());
+    let mut s = rules.subject_net(net);
+    s.layer = c.built.layer_name(l).strip_prefix("copper.");
+    s.kind = Some(match k {
+        Key::Track(_) => Kind::Track,
+        Key::Via(..) => Kind::Via,
+        Key::Pad { occ, pad, .. } => {
+            let drill = Key::PadDrill {
+                occ: occ.clone(),
+                pad: pad.clone(),
+            };
+            if c.copper.hole(&drill).is_some() {
+                Kind::ThPad
+            } else {
+                Kind::SmdPad
+            }
+        }
+        Key::Pour { .. } => Kind::Pour,
+        Key::Graphic { .. } => Kind::Graphic,
+        Key::PadDrill { .. } | Key::ViaDrill(_) | Key::Hole(_) => Kind::Hole,
+    });
+    if let Key::Pad { occ, .. } | Key::Graphic { occ, .. } = k
+        && let Some(p) = rules.parts.get(occ)
+    {
+        s.part = p.refdes.as_deref();
+        s.footprint = p.footprint.as_deref();
+    }
+    s
+}
+
 /// Copper of two islands closer than the rule on a layer, once per pair
 /// of items (their closest pieces); not two islands of one net alone.
 pub fn clearance(c: &Connectivity, rules: &Rules, scope: Scope) -> Vec<Finding> {
@@ -722,7 +760,17 @@ pub fn clearance(c: &Connectivity, rules: &Rules, scope: Scope) -> Vec<Finding> 
                 continue;
             }
             // The pair's own clearance: the engine was asked the widest.
-            let need = rules.pair_clearance(&nets_of(&g.islands.0), &nets_of(&g.islands.1));
+            // ryueda 16.A: two items of one net each are judged by what
+            // they are; islands carrying several nets (a short) as before.
+            let (na, nb) = (nets_of(&g.islands.0), nets_of(&g.islands.1));
+            let need = if rules.by_subject() && na.len() == 1 && nb.len() == 1 {
+                rules.pair_need(
+                    &subject_of(c, rules, &g.a.0, layer),
+                    &subject_of(c, rules, &g.b.0, layer),
+                )
+            } else {
+                rules.pair_clearance(&na, &nb)
+            };
             let verdict = if need.value == widest {
                 g.verdict
             } else {
@@ -760,8 +808,9 @@ pub fn clearance(c: &Connectivity, rules: &Rules, scope: Scope) -> Vec<Finding> 
                 "b_at": [g.distance.b.x, g.distance.b.y],
                 "rule_nm": need.value,
             });
-            if rules.has_clearance_rules() {
+            if rules.has_clearance_rules() || rules.by_subject() {
                 details["rule"] = json!(need.source);
+                details["rule_kind"] = json!("clearance");
             }
             finding(
                 Code::DrcClearance,
@@ -778,6 +827,129 @@ pub fn clearance(c: &Connectivity, rules: &Rules, scope: Scope) -> Vec<Finding> 
             )
         })
         .collect()
+}
+
+/// Items of one net closer than their kinds' same-net spacing (ryueda
+/// 16.A), not touching: touching copper of one net is joined, and a via
+/// touching an SMD pad is the via-in-pad rule's. One finding per pair,
+/// the closest layer's. By default only a via and an SMD pad have a
+/// spacing, so the query goes from each via; other keys set anywhere make
+/// it ask every pair.
+pub fn same_net(c: &Connectivity, rules: &Rules, scope: Scope) -> Vec<Finding> {
+    let board = c.built.board.as_str();
+    let reach = rules.widest_same_net();
+    if reach <= 0 {
+        return Vec::new();
+    }
+    let bodies = c.copper.bodies();
+    let only_vias = !rules.same_net_beyond_vias();
+    let mut best: BTreeMap<(String, String), (Finding, Nm)> = BTreeMap::new();
+    for layer in 0..c.built.layout.layers.len() {
+        let pairs: Vec<(Key, Key)> = if only_vias {
+            let mut v: Vec<(Key, Key)> = c
+                .copper
+                .items()
+                .filter(|(k, it)| {
+                    matches!(k, Key::Via(..)) && it.layer == layer && it.net.is_some()
+                })
+                .flat_map(|(k, _)| {
+                    let near = bodies.near(k, reach);
+                    let keep = match scope {
+                        Scope::All => true,
+                        Scope::Dirty(d) => {
+                            d.keys.contains(k) || near.iter().any(|n| d.keys.contains(&n.key))
+                        }
+                    };
+                    near.into_iter()
+                        .filter(move |_| keep)
+                        .map(move |n| (k.clone(), n.key))
+                })
+                .collect();
+            v.sort();
+            v
+        } else {
+            let ps = match scope {
+                Scope::All => bodies.pairs(layer, reach),
+                Scope::Dirty(d) => bodies.pairs_with(layer, reach, &d.keys),
+            };
+            ps.into_iter().map(|p| (p.a, p.b)).collect()
+        };
+        for (a, b) in pairs {
+            if a == b
+                || matches!(a, Key::Pour { .. } | Key::Graphic { .. })
+                || matches!(b, Key::Pour { .. } | Key::Graphic { .. })
+            {
+                continue;
+            }
+            let net = |k: &Key| c.copper.item(k).and_then(|i| i.net.clone());
+            let (Some(na), Some(nb)) = (net(&a), net(&b)) else {
+                continue;
+            };
+            if na != nb {
+                continue;
+            }
+            // One part's own pads are its footprint's, never judged here.
+            if let (Key::Pad { occ: x, .. }, Key::Pad { occ: y, .. }) = (&a, &b)
+                && x == y
+            {
+                continue;
+            }
+            let (ra, rb) = (c.built.reference(&a), c.built.reference(&b));
+            if !scope.reference(&ra) && !scope.reference(&rb) && !scope.key(&a) && !scope.key(&b) {
+                continue;
+            }
+            scope.judging();
+            let (sa, sb) = (
+                subject_of(c, rules, &a, layer),
+                subject_of(c, rules, &b, layer),
+            );
+            let Some(need) = rules.same_net_need(&sa, &sb) else {
+                continue;
+            };
+            let (Some(ba), Some(bb)) = (bodies.body(&a), bodies.body(&b)) else {
+                continue;
+            };
+            if measure::touches(ba, bb) == Verdict::Yes {
+                continue;
+            }
+            let Some(d) = measure::distance(ba, bb) else {
+                continue;
+            };
+            let verdict = under(&d, need.value);
+            if verdict == Verdict::No {
+                continue;
+            }
+            let (ra, rb) = if ra <= rb { (ra, rb) } else { (rb, ra) };
+            let kinds = super::rules::kinds_key(sa.kind, sb.kind).unwrap_or_default();
+            let f = finding(
+                Code::DrcSameNetSpacing,
+                Severity::Error,
+                board,
+                vec![ra.clone(), rb.clone()],
+                format!(
+                    "{ra} and {rb}, both on {na}, are {} nm apart on {}, under the {} nm {kinds} spacing ({})",
+                    d.nm,
+                    c.built.layer_name(layer),
+                    need.value,
+                    need.source
+                ),
+                json!({
+                    "layer": c.built.layer_name(layer),
+                    "distance_nm": d.nm,
+                    "rule_nm": need.value,
+                    "kinds": kinds,
+                    "rule": need.source,
+                    "rule_kind": "same_net",
+                    "uncertain": verdict == Verdict::Uncertain,
+                }),
+            );
+            let key = (ra, rb);
+            if best.get(&key).is_none_or(|(_, x)| d.nm < *x) {
+                best.insert(key, (f, d.nm));
+            }
+        }
+    }
+    best.into_values().map(|(f, _)| f).collect()
 }
 
 /// Whether a measured distance is under `rule`: exact distances compare
@@ -959,18 +1131,13 @@ pub fn mask_clearance(
     out
 }
 
-/// Vias in a surface pad of their own net, on a preset that doesn't fill
-/// and cap them (#1475): solder wicks down an open via at reflow, and a
-/// fabricator charges for filling. Another net's pad is `clearance`'s.
-pub fn via_in_pad(
-    c: &Connectivity,
-    s: &BoardShapes,
-    preset: &Preset,
-    scope: Scope,
-) -> Vec<Finding> {
-    if preset.via_in_pad {
-        return Vec::new();
-    }
+/// Vias touching a surface pad of their own net that the pad's
+/// `via_in_pad` rule doesn't let in (#1475, ryueda 16.A): solder wicks
+/// down an open via at reflow, and a fabricator charges for filling. A
+/// via wholly `in` the pad passes where the rule is `filled` or
+/// `allowed`; one `across` its edge only where it is `allowed`. Another
+/// net's pad is `clearance`'s.
+pub fn via_in_pad(c: &Connectivity, s: &BoardShapes, rules: &Rules, scope: Scope) -> Vec<Finding> {
     let board = c.built.board.as_str();
     let opts = BodyOptions::default();
     let n = s.n();
@@ -1008,23 +1175,114 @@ pub fn via_in_pad(
                 if verdict == Verdict::No {
                     continue;
                 }
+                let inside = disc_in_pad(&v.shape, &pd.copper);
+                let lname = c.built.layer_name(layer);
+                let (allowed, source) = rules.via_in_pad_of(&pad_subject(rules, pd, lname));
+                use super::rules::ViaInPad as V;
+                if matches!((allowed, inside), (V::Allowed, _) | (V::Filled, true)) {
+                    continue;
+                }
+                let placement = if inside { "in" } else { "across" };
+                let allowed_s = json!(allowed).as_str().unwrap_or_default().to_owned();
+                let fix = if inside {
+                    format!(
+                        "move the via off {} by the same-net spacing, or let vias in with a scoped rule: `board rules add {board} <id> --scope '{{\"part\":\"…\"}}' --priority N via_in_pad=filled` on a preset that fills them",
+                        pd.reference
+                    )
+                } else {
+                    format!(
+                        "move the via wholly off {} (or wholly into it, where vias in pads are filled)",
+                        pd.reference
+                    )
+                };
                 out.push(finding(
                     Code::DrcViaInPad,
                     Severity::Error,
                     board,
                     vec![vref.clone(), pd.reference.clone()],
                     format!(
-                        "via {} lies in {}, a surface pad of its net; preset {} doesn't fill vias in pads",
-                        v.id, pd.reference, preset.name
+                        "via {} is {placement} {}, a surface pad of its net, where vias are {allowed_s} ({source})",
+                        v.id, pd.reference
                     ),
                     json!({
-                        "layer": c.built.layer_name(layer),
+                        "layer": lname,
                         "uncertain": verdict == Verdict::Uncertain,
+                        "placement": placement,
+                        "allowed": allowed_s,
+                        "rule": source,
+                        "rule_kind": "via_in_pad",
+                        "fix": fix,
                     }),
                 ));
             }
         }
     }
+    out
+}
+
+/// Whether a via's disc lies wholly in a pad's copper (ryueda 16.A).
+fn disc_in_pad(disc: &Shape, pad: &Shape) -> bool {
+    let opts = FlattenOptions::new(FLAT);
+    let flat = |s: &Shape| poly::merge_layer(&poly::flatten_shape(s, &opts), &[]);
+    poly::covers(&flat(pad), &flat(disc)) == Verdict::Yes
+}
+
+/// A surface pad as a rule's query sees it, on the copper layer `layer`
+/// (`copper.top`, `copper.bottom`).
+fn pad_subject<'a>(
+    rules: &'a Rules,
+    pd: &'a super::shapes::PadInfo,
+    layer: &'a str,
+) -> crate::query::Subject<'a> {
+    let mut s = rules.subject_net(pd.net.as_deref());
+    s.kind = Some(crate::query::Kind::SmdPad);
+    s.layer = layer.strip_prefix("copper.");
+    if let Some(p) = rules.parts.get(&pd.occurrence) {
+        s.part = p.refdes.as_deref();
+        s.footprint = p.footprint.as_deref();
+    }
+    s
+}
+
+/// The vias the rules let wholly into surface pads, for the export's
+/// manifest: (via, pad, fill), sorted.
+pub fn via_in_pad_recorded(
+    c: &Connectivity,
+    s: &BoardShapes,
+    rules: &Rules,
+) -> Vec<(String, String, &'static str)> {
+    use super::rules::ViaInPad as V;
+    let board = c.built.board.as_str();
+    let opts = BodyOptions::default();
+    let n = s.n();
+    let mut out = Vec::new();
+    for (top, layer) in [(true, 0usize), (false, n - 1)] {
+        let lname = c.built.layer_name(layer);
+        for pd in s
+            .pads
+            .iter()
+            .filter(|p| !p.inner && p.top != p.bottom && p.top == top)
+        {
+            let pb = Body::of_shape(&pd.copper, &opts);
+            for v in s.vias.iter().filter(|v| {
+                (v.from..=v.to).contains(&layer) && Some(v.net.as_str()) == pd.net.as_deref()
+            }) {
+                if measure::closer(&Body::of_shape(&v.shape, &opts), &pb, 1) == Verdict::No
+                    || !disc_in_pad(&v.shape, &pd.copper)
+                {
+                    continue;
+                }
+                let fill = match rules.via_in_pad_of(&pad_subject(rules, pd, lname)).0 {
+                    V::Filled => "filled_capped",
+                    V::Allowed => "none",
+                    V::Forbidden => continue,
+                };
+                out.push((format!("{board}:via/{}", v.id), pd.reference.clone(), fill));
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
     out
 }
 
@@ -1038,13 +1296,22 @@ pub fn widths(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -> Vec<
         .filter(|t| scope.reference(&format!("{board}:track/{}", t.id)))
         .filter_map(|t| {
             scope.judging();
-            let rule = rules.track_width_min(Some(&t.net));
+            let n = s.n();
+            let lname = t
+                .layer
+                .index(n)
+                .map(|l| super::file::CopperLayer::at(l, n).short());
+            let mut sub = rules.subject_net(Some(&t.net));
+            sub.kind = Some(crate::query::Kind::Track);
+            sub.layer = lname.as_deref();
+            let rule = rules.track_width_min_for(&sub);
             if t.width_nm >= rule.value {
                 return None;
             }
             let mut details = json!({"width_nm": t.width_nm, "rule_nm": rule.value});
             if rules.has_width_rules() {
                 details["rule"] = json!(rule.source);
+                details["rule_kind"] = json!("track_width");
             }
             Some(finding(
                 Code::DrcTrackWidth,
@@ -1360,29 +1627,38 @@ pub fn edges(c: &Connectivity, s: &BoardShapes, rules: &Rules, scope: Scope) -> 
     }
     // Each thing with its rule: its net's edge clearance (a hole's is the
     // board's).
-    let mut things: BTreeMap<String, (Body, Nm)> = BTreeMap::new();
+    let mut things: BTreeMap<String, (Body, super::rules::Resolved)> = BTreeMap::new();
+    let by_subject = rules.by_subject();
+    // `details.rule` and `rule_kind` where a rule of this kind exists, as
+    // on clearance findings (plan 1368 Task 8).
+    let has_rules = by_subject || rules.has_edge_rules();
     for (k, it) in c.copper.items() {
         if let Some(b) = c.copper.bodies().body(k) {
-            let rule = rules.edge_clearance(it.net.as_deref()).value;
+            let rule = if by_subject {
+                rules.edge_clearance_for(&subject_of(c, rules, k, it.layer))
+            } else {
+                rules.edge_clearance(it.net.as_deref())
+            };
             things
                 .entry(c.built.reference(k))
                 .or_insert_with(|| (b.clone(), rule));
         }
     }
-    let hole_rule = rules.edge_clearance(None).value;
+    let hole_rule = rules.edge_clearance(None);
     for h in &s.holes {
         // A through pad's drill shares its pad's reference: `#hole` keeps
         // the two findings' IDs apart.
         things
             .entry(format!("{}#hole", h.owner))
-            .or_insert_with(|| (h.shape.body(), hole_rule));
+            .or_insert_with(|| (h.shape.body(), hole_rule.clone()));
     }
     things
         .par_iter()
         .filter(|(r, _)| scope.reference(r))
         .filter_map(|(r, (b, rule))| {
             scope.judging();
-            let rule = *rule;
+            let source = &rule.source;
+            let rule = rule.value;
             let v = measure::closer(b, &edge, rule);
             let outside = v == Verdict::No
                 && !b.solids.first().is_some_and(|x| measure::contains(&inside, x.probe()).is_yes());
@@ -1401,7 +1677,14 @@ pub fn edges(c: &Connectivity, s: &BoardShapes, rules: &Rules, scope: Scope) -> 
                 } else {
                     format!("{reference} is under {rule} nm from the board's edge")
                 },
-                json!({"distance_nm": d, "outside": outside, "hole": r.ends_with("#hole"), "uncertain": v == Verdict::Uncertain, "rule_nm": rule}),
+                {
+                    let mut x = json!({"distance_nm": d, "outside": outside, "hole": r.ends_with("#hole"), "uncertain": v == Verdict::Uncertain, "rule_nm": rule});
+                    if has_rules {
+                        x["rule"] = json!(source);
+                        x["rule_kind"] = json!("edge_clearance");
+                    }
+                    x
+                },
             ))
         })
         .collect()
@@ -1691,6 +1974,8 @@ pub struct BoardCheck {
     /// The rules' findings before duplicates fold and waivers apply,
     /// sorted: what an edit keeps of them (ryueda 7.E).
     pub(crate) raw: Vec<Finding>,
+    /// Codes the board's severities turned off (ryueda 16.A).
+    pub off: Vec<String>,
 }
 
 /// The codes the scoped rules make (ryueda 7.E): an edit keeps a check's
@@ -1704,6 +1989,7 @@ const SCOPED: &[Code] = &[
     Code::DrcEdgeClearance,
     Code::DrcClearance,
     Code::DrcMaskClearance,
+    Code::DrcSameNetSpacing,
     Code::DrcViaInPad,
     Code::DrcHoleSpacing,
     Code::DrcHoleClearance,
@@ -2069,12 +2355,13 @@ struct Ctx<'a> {
 
 type Rule = fn(&Ctx) -> Vec<Finding>;
 
-const RULES: [Rule; 24] = [
+const RULES: [Rule; 25] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance(c.conn, c.rules, c.scope),
     |c| mask_clearance(c.conn, c.shapes, c.preset, c.scope),
-    |c| via_in_pad(c.conn, c.shapes, c.preset, c.scope),
+    |c| same_net(c.conn, c.rules, c.scope),
+    |c| via_in_pad(c.conn, c.shapes, c.rules, c.scope),
     |c| widths(c.shapes, c.board, c.rules, c.scope),
     |c| drills(c.shapes, c.board, c.preset, c.scope),
     |c| via_spans(c.shapes, c.board, c.preset, c.scope),
@@ -2160,7 +2447,8 @@ pub fn check_with(
         b.rules.as_ref().and_then(|l| l.item.as_ref().ok()),
         &netlist,
     )
-    .with_stackup(&stackup);
+    .with_stackup(&stackup)
+    .with_parts(&occs);
     let board = b.id.to_string();
     let incomplete = shapes
         .notices
@@ -2190,6 +2478,7 @@ pub fn check_with(
     }
     sort(&mut raw);
     let mut findings = unique(raw.clone());
+    let off = super::rules::apply_severity(&mut findings, &rules.file.severity);
     let unused = super::rules::apply_waivers(&mut findings, &rules.file.waivers, &board);
     findings.extend(unused);
     sort(&mut findings);
@@ -2201,6 +2490,7 @@ pub fn check_with(
         findings,
         incomplete,
         raw,
+        off,
     })
 }
 
@@ -2361,6 +2651,200 @@ pub fn section(p: &Project) -> Vec<Value> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_part_scoped_clearance_judges_that_parts_pairs_alone() {
+        use serde_json::json;
+        // Two SMD pads of U1 and of R1, each with a track of another net
+        // 120 µm away: over the preset's 100 µm, under a U1 rule of 150 µm.
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("u1", "1", (5 * MM, 5 * MM), (600 * UM, 600 * UM), Some("a"))
+            .smd(
+                "r1",
+                "1",
+                (15 * MM, 5 * MM),
+                (600 * UM, 600 * UM),
+                Some("a"),
+            )
+            .track(
+                "tu",
+                "b",
+                CopperLayer::Top,
+                200 * UM,
+                &[(4 * MM, 5 * MM + 520 * UM), (6 * MM, 5 * MM + 520 * UM)],
+            )
+            .track(
+                "tr",
+                "b",
+                CopperLayer::Top,
+                200 * UM,
+                &[(14 * MM, 5 * MM + 520 * UM), (16 * MM, 5 * MM + 520 * UM)],
+            );
+        let conn = connect::connect("b", &s);
+        let f: super::super::rules::RulesFile = serde_json::from_value(json!({
+            "scoped": {"u1": {"priority": 1, "scope": {"part": "U1"}, "set": {"clearance_nm": 150000}}}
+        }))
+        .unwrap();
+        let mut rules = rules_with(f, &[]);
+        rules.parts.insert(
+            "u1".into(),
+            super::super::rules::PartFacts {
+                refdes: Some("U1".into()),
+                footprint: None,
+            },
+        );
+        rules.parts.insert(
+            "r1".into(),
+            super::super::rules::PartFacts {
+                refdes: Some("R1".into()),
+                footprint: None,
+            },
+        );
+        let found = clearance(&conn, &rules, Scope::All);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert!(found[0].refs.iter().any(|r| r.contains("u1")), "{found:#?}");
+        assert_eq!(found[0].details["rule"], "rule:u1");
+        assert_eq!(found[0].details["rule_kind"], "clearance");
+    }
+
+    /// `details.rule_kind` goes wherever `details.rule` does (plan 1368
+    /// Task 8): a board default sets both on width and edge findings, as
+    /// on clearance ones, though no rule is scoped; with no rule of that
+    /// kind neither is set.
+    #[test]
+    fn rule_kind_goes_wherever_rule_does() {
+        use serde_json::json;
+        let mut s = board(20 * MM, 10 * MM);
+        s.track(
+            "t1",
+            "a",
+            CopperLayer::Top,
+            150 * UM,
+            &[(2 * MM, 5 * MM), (8 * MM, 5 * MM)],
+        );
+        s.smd(
+            "r1",
+            "1",
+            (300 * UM + 100 * UM, 5 * MM),
+            (600 * UM, 600 * UM),
+            None,
+        );
+        let c = connect::connect("b", &s);
+        let f: super::super::rules::RulesFile = serde_json::from_value(json!({
+            "defaults": {"track_width_nm": 200000, "edge_clearance_nm": 300000}
+        }))
+        .unwrap();
+        let rules = rules_with(f, &[]);
+        assert!(!rules.by_subject());
+        let w = widths(&s, "b", &rules, Scope::All);
+        assert_eq!(codes(&w), [Code::DrcTrackWidth], "{w:?}");
+        assert_eq!(w[0].details["rule"], "board");
+        assert_eq!(w[0].details["rule_kind"], "track_width");
+        let e = edges(&c, &s, &rules, Scope::All);
+        assert!(!e.is_empty(), "{e:?}");
+        for x in &e {
+            assert_eq!(x.details["rule"], "board", "{x:?}");
+            assert_eq!(x.details["rule_kind"], "edge_clearance", "{x:?}");
+        }
+        // No width or edge rule: the preset's limits, neither key.
+        let plain = Rules::plain(&preset::JLC_2L);
+        let mut thin = board(20 * MM, 10 * MM);
+        thin.track(
+            "t1",
+            "a",
+            CopperLayer::Top,
+            50 * UM,
+            &[(2 * MM, 5 * MM), (8 * MM, 5 * MM)],
+        );
+        let w = widths(&thin, "b", &plain, Scope::All);
+        assert_eq!(codes(&w), [Code::DrcTrackWidth], "{w:?}");
+        assert!(w[0].details.get("rule").is_none() && w[0].details.get("rule_kind").is_none());
+        let e = edges(&c, &s, &plain, Scope::All);
+        assert!(!e.is_empty(), "{e:?}");
+        assert!(
+            e.iter()
+                .all(|x| x.details.get("rule").is_none() && x.details.get("rule_kind").is_none())
+        );
+    }
+
+    #[test]
+    fn a_layer_scoped_width_judges_that_layers_tracks_alone() {
+        use serde_json::json;
+        let mut s = board(20 * MM, 10 * MM);
+        s.track(
+            "t1",
+            "a",
+            CopperLayer::Top,
+            150 * UM,
+            &[(2 * MM, 2 * MM), (8 * MM, 2 * MM)],
+        )
+        .track(
+            "t2",
+            "a",
+            CopperLayer::Bottom,
+            150 * UM,
+            &[(2 * MM, 6 * MM), (8 * MM, 6 * MM)],
+        );
+        let f: super::super::rules::RulesFile = serde_json::from_value(json!({
+            "scoped": {"top": {"priority": 1, "scope": {"layer": ["top"]}, "set": {"track_width_nm": 200000}}}
+        }))
+        .unwrap();
+        let rules = rules_with(f, &[]);
+        let found = widths(&s, "b", &rules, Scope::All);
+        assert_eq!(
+            found.iter().map(|f| f.refs[0].as_str()).collect::<Vec<_>>(),
+            ["b:track/t1"]
+        );
+        assert_eq!(found[0].details["rule"], "rule:top");
+    }
+
+    #[test]
+    fn a_severity_turns_a_code_down_or_off() {
+        use serde_json::json;
+        let mut f = vec![
+            finding(
+                Code::DrcKeepout,
+                Severity::Error,
+                "b",
+                vec!["b:a".into()],
+                "k".into(),
+                json!({}),
+            ),
+            finding(
+                Code::SilkRefOverlap,
+                Severity::Warning,
+                "b",
+                vec!["b:x".into(), "b:y".into()],
+                "s".into(),
+                json!({}),
+            ),
+            finding(
+                Code::DrcClearance,
+                Severity::Error,
+                "b",
+                vec!["b:p".into(), "b:q".into()],
+                "c".into(),
+                json!({}),
+            ),
+        ];
+        let sev: std::collections::BTreeMap<String, super::super::rules::Level> = [
+            (
+                "drc_keepout".to_owned(),
+                super::super::rules::Level::Warning,
+            ),
+            (
+                "silk_ref_overlap".to_owned(),
+                super::super::rules::Level::Off,
+            ),
+        ]
+        .into();
+        let off = super::super::rules::apply_severity(&mut f, &sev);
+        assert_eq!(off, ["silk_ref_overlap"]);
+        assert_eq!(f.len(), 2);
+        assert_eq!(f[0].severity, Severity::Warning);
+        assert!(!f[0].is_error());
+        assert_eq!(f[1].code, Code::DrcClearance);
+    }
+
     use super::*;
 
     #[test]
@@ -2429,7 +2913,7 @@ mod tests {
             .via("v1", "a", (5 * MM, 5 * MM), 300 * UM, 600 * UM)
             .via("v2", "a", (12 * MM, 5 * MM), 300 * UM, 600 * UM);
         let c = connect::connect("b", &s);
-        let f = via_in_pad(&c, &s, &preset::JLC_2L, Scope::All);
+        let f = via_in_pad(&c, &s, &Rules::plain(&preset::JLC_2L), Scope::All);
         assert_eq!(f.len(), 1, "{f:?}");
         assert_eq!(f[0].code, Code::DrcViaInPad);
         assert_eq!(
@@ -2438,8 +2922,59 @@ mod tests {
         );
         assert!(matches!(f[0].severity, Severity::Error));
         let mut fills = preset::JLC_2L.clone();
-        fills.via_in_pad = true;
-        assert!(via_in_pad(&c, &s, &fills, Scope::All).is_empty());
+        fills.via_in_pad = preset::ViaInPadOffer::FilledCapped;
+        assert!(via_in_pad(&c, &s, &Rules::plain(&fills), Scope::All).is_empty());
+    }
+
+    /// ryueda 16.A: a via wholly in a pad and one across a pad's edge,
+    /// judged by the pad's `via_in_pad` rule; what passes is recorded.
+    #[test]
+    fn vias_in_and_across_pads_by_their_rule() {
+        let mut s = board(20 * MM, 10 * MM);
+        // A 2 mm exposed pad with a via wholly in it, and a 0603 pad with a
+        // via across its edge; both on gnd.
+        s.smd("u1", "9", (5 * MM, 5 * MM), (2 * MM, 2 * MM), Some("gnd"))
+            .via("ep", "gnd", (5 * MM, 5 * MM), 300 * UM, 600 * UM)
+            .smd(
+                "c1",
+                "1",
+                (15 * MM, 5 * MM),
+                (800 * UM, 900 * UM),
+                Some("gnd"),
+            )
+            .via(
+                "edge",
+                "gnd",
+                (15 * MM + 400 * UM, 5 * MM),
+                300 * UM,
+                600 * UM,
+            );
+        let c = connect::connect("b", &s);
+        // jlc-2l forbids both.
+        let found = via_in_pad(&c, &s, &Rules::plain(&preset::JLC_2L), Scope::All);
+        let mut placed: Vec<(&str, &str)> = found
+            .iter()
+            .map(|f| (f.refs[1].as_str(), f.details["placement"].as_str().unwrap()))
+            .collect();
+        placed.sort();
+        assert_eq!(
+            placed,
+            [("b:via/edge", "across"), ("b:via/ep", "in")],
+            "{found:#?}"
+        );
+        assert!(found.iter().all(|f| matches!(f.severity, Severity::Error)
+            && f.details["allowed"] == "forbidden"
+            && f.details["layer"] == "copper.top"));
+        // jlc-4l fills: only the straddling via.
+        let found = via_in_pad(&c, &s, &Rules::plain(&preset::JLC_4L), Scope::All);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert_eq!(found[0].details["placement"], "across");
+        // A via in the pad is recorded, not found.
+        let rec = via_in_pad_recorded(&c, &s, &Rules::plain(&preset::JLC_4L));
+        assert_eq!(
+            rec,
+            [("b:via/ep".to_owned(), "b:u1/9".to_owned(), "filled_capped")]
+        );
     }
 
     /// #1475: a via near another island's mask opening is judged as a
@@ -2954,6 +3489,144 @@ mod tests {
                 crate::board::drc::Scope::All
             )
             .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_matrix_entry_raises_only_its_kinds() {
+        use serde_json::json;
+        // A via and a track of net b, each 150 µm from an SMD pad of net a.
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("c1", "1", (5 * MM, 5 * MM), (600 * UM, 600 * UM), Some("a"))
+            .via(
+                "v1",
+                "b",
+                (5 * MM + 300 * UM + 150 * UM + 300 * UM, 5 * MM),
+                300 * UM,
+                600 * UM,
+            )
+            .smd(
+                "c2",
+                "1",
+                (15 * MM, 5 * MM),
+                (600 * UM, 600 * UM),
+                Some("a"),
+            )
+            .track(
+                "t1",
+                "b",
+                CopperLayer::Top,
+                200 * UM,
+                &[
+                    (14 * MM, 5 * MM + 300 * UM + 150 * UM + 100 * UM),
+                    (16 * MM, 5 * MM + 550 * UM),
+                ],
+            );
+        let conn = connect::connect("b", &s);
+        let f: super::super::rules::RulesFile =
+            serde_json::from_value(json!({"defaults": {"clearance_by": {"smd_pad/via": 200000}}}))
+                .unwrap();
+        let rules = rules_with(f, &[]);
+        let found = clearance(&conn, &rules, Scope::All);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert!(found[0].refs.contains(&"b:via/v1".to_owned()));
+        assert_eq!(
+            (
+                found[0].details["rule_nm"].as_i64(),
+                found[0].details["rule"].as_str()
+            ),
+            (Some(200_000), Some("board"))
+        );
+        // In the dirty scope, the same.
+        let mut d = Dirty::default();
+        d.keys.insert(Key::Via("v1".into(), 0));
+        assert_eq!(clearance(&conn, &rules, Scope::Dirty(&d)).len(), 1);
+    }
+
+    #[test]
+    fn a_via_near_its_own_pad_is_a_same_net_finding_and_touching_isnt() {
+        // jlc-2l: the default smd_pad/via need is 0.10 mm.
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd(
+            "c1",
+            "1",
+            (5 * MM, 5 * MM),
+            (600 * UM, 600 * UM),
+            Some("gnd"),
+        )
+        // 60 µm from the pad: under 0.10 mm.
+        .via(
+            "near",
+            "gnd",
+            (5 * MM + 300 * UM + 60 * UM + 300 * UM, 5 * MM),
+            300 * UM,
+            600 * UM,
+        )
+        .smd(
+            "c2",
+            "1",
+            (15 * MM, 5 * MM),
+            (600 * UM, 600 * UM),
+            Some("gnd"),
+        )
+        // 150 µm from it: clear.
+        .via(
+            "far",
+            "gnd",
+            (15 * MM + 300 * UM + 150 * UM + 300 * UM, 5 * MM),
+            300 * UM,
+            600 * UM,
+        )
+        // Touching c2's other side: joined, never judged.
+        .via(
+            "on",
+            "gnd",
+            (15 * MM - 300 * UM - 300 * UM, 5 * MM),
+            300 * UM,
+            600 * UM,
+        )
+        // Another part's pad 60 µm from c1's (same net): no default.
+        .smd(
+            "c3",
+            "1",
+            (5 * MM, 5 * MM + 300 * UM + 60 * UM + 300 * UM),
+            (600 * UM, 600 * UM),
+            Some("gnd"),
+        );
+        let conn = connect::connect("b", &s);
+        let rules = Rules::plain(&preset::JLC_2L);
+        let found = same_net(&conn, &rules, Scope::All);
+        let refs: Vec<&Vec<String>> = found.iter().map(|f| &f.refs).collect();
+        assert_eq!(
+            refs,
+            [&vec!["b:c1/1".to_owned(), "b:via/near".to_owned()]],
+            "{found:#?}"
+        );
+        let f = &found[0];
+        assert_eq!(f.code, Code::DrcSameNetSpacing);
+        assert_eq!(f.severity, Severity::Error);
+        assert_eq!(f.details["distance_nm"], 60_000);
+        assert_eq!(f.details["rule_nm"], 100_000);
+        assert_eq!(f.details["kinds"], "smd_pad/via");
+        assert_eq!(f.details["rule"], "preset:jlc-2l");
+        assert_eq!(f.details["rule_kind"], "same_net");
+        // In a dirty scope: only the pairs with a dirty end.
+        let mut d = Dirty::default();
+        d.keys.insert(Key::Via("far".into(), 0));
+        assert!(same_net(&conn, &rules, Scope::Dirty(&d)).is_empty());
+        let mut d = Dirty::default();
+        d.keys.insert(Key::Via("near".into(), 0));
+        assert_eq!(same_net(&conn, &rules, Scope::Dirty(&d)).len(), 1);
+        // A board rule of smd_pad/smd_pad judges c1 and c3 too.
+        let f: super::super::rules::RulesFile =
+            serde_json::from_value(json!({"defaults": {"same_net": {"smd_pad/smd_pad": 100000}}}))
+                .unwrap();
+        let found = same_net(&conn, &rules_with(f, &[]), Scope::All);
+        assert_eq!(found.len(), 2, "{found:#?}");
+        assert!(
+            found
+                .iter()
+                .any(|f| f.details["kinds"] == "smd_pad/smd_pad")
         );
     }
 
