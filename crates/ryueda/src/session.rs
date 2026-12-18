@@ -65,6 +65,10 @@ pub struct Session {
     /// used first, each with the key ([`Session::board_key`]) it was last
     /// carried to.
     pub(crate) lives: Vec<(crate::id::Id, String, crate::board::live::Live)>,
+    /// How many times a board's check was asked for: a test's count of
+    /// the per-op checks a batch skips (ryueda 15.B).
+    #[cfg(test)]
+    pub(crate) board_checks: usize,
     /// Each board's state before its last write, where keeping it cost
     /// nothing (a rebuild's old state, a certified route's originals), by
     /// the key it was built for (ryueda 8.B, #1189): an undo back to it
@@ -338,6 +342,8 @@ impl Session {
             pins_key,
             fetched: None,
             lives: Vec::new(),
+            #[cfg(test)]
+            board_checks: 0,
             flattened: Vec::new(),
             owners_kept: Vec::new(),
             scene_tokens: Vec::new(),
@@ -370,6 +376,10 @@ impl Session {
         &mut self,
         board: &crate::id::Id,
     ) -> Result<std::sync::Arc<crate::board::drc::BoardCheck>> {
+        #[cfg(test)]
+        {
+            self.board_checks += 1;
+        }
         let key = self.board_key(board)?;
         if let Some(i) = self.lives.iter().position(|(id, _, _)| id == board) {
             // Taken out first: an update that fails leaves no state kept.

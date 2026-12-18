@@ -328,6 +328,36 @@ mod tests {
         assert!(dir.path().join("blocks/b/nets/scl.json").is_file());
     }
 
+    /// #1751's review: a batch's `board.rules.*` and footprint edits take
+    /// their "before" through `drc::before`, so each op asks for no board
+    /// check of its own: three rules ops ask for as many as one.
+    #[test]
+    fn batched_rules_ops_skip_their_per_op_check() {
+        let checks = |n: usize| {
+            let (dir, mut s, mut live) = project();
+            for (m, p) in [
+                ("design.create", json!({"name": "Main", "root": "b", "id": "main"})),
+                ("board.create", json!({"name": "Main", "design": "main", "rect": ["30 mm", "20 mm"], "id": "main"})),
+            ] {
+                call(&mut s, &mut live, dir.path(), m, p).unwrap();
+            }
+            let ops: Vec<Value> = (0..n)
+                .map(|i| {
+                    json!({"method": "board.rules.add", "params": {
+                        "board": "main", "id": format!("r{i}"), "scope": {"net": "vin"},
+                        "priority": i + 1, "set": ["clearance=0.2mm"]
+                    }})
+                })
+                .collect();
+            let before = s.as_ref().unwrap().board_checks;
+            let v = call(&mut s, &mut live, dir.path(), "batch", json!({"ops": ops})).unwrap();
+            assert_eq!(v["ops"].as_array().unwrap().len(), n, "{v}");
+            s.as_ref().unwrap().board_checks - before
+        };
+        let (one, three) = (checks(1), checks(3));
+        assert_eq!(one, three, "each batched rules op asked for a board check of its own");
+    }
+
     #[test]
     fn the_first_refusal_stops_the_batch_and_nothing_is_written() {
         let (dir, mut s, mut live) = project();

@@ -465,7 +465,7 @@ fn query_of(v: &Value, param: &str) -> Result<crate::query::Query> {
 }
 
 fn commit_rules(session: &mut Session, id: &Id, f: &RulesFile, what: &str) -> Result<Value> {
-    let before = super::drc::now(session, id);
+    let before = super::drc::before(session, id);
     write(session, id, f, what)?;
     let mut v = show(session.project(), id.as_str())?;
     v["drc"] = super::drc::delta(session, id, before);
