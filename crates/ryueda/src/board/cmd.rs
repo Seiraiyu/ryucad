@@ -444,6 +444,10 @@ pub fn drc_of(
     let mut owned: Vec<super::drc::Finding> = findings.iter().map(|f| (*f).clone()).collect();
     // ryueda 22.C (#1552): what each import's source carried, marked.
     let carried = crate::import::carried::mark(p, id, &mut owned);
+    // ryueda 16.B: designator findings' fixes, where details are shown.
+    if !brief {
+        super::drc::with_fixes(c, id.as_str(), &mut owned);
+    }
     // #1363: `by_code` in every report, brief or not, failed or not; the
     // same counts as `counts`.
     let by_code = counts(&owned);

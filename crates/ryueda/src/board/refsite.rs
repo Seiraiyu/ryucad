@@ -6,6 +6,7 @@
 use ryu_board::geom::{Mdeg, Place, Point};
 use ryu_board::model::Polarity;
 use ryu_copper::measure::{self, Body, BodyOptions, Verdict};
+use ryu_copper::tree::grown;
 
 use super::drc::{near_rule, openings_on};
 use super::rules::{Rules, ViaMask};
@@ -289,21 +290,26 @@ pub fn sites_in(
                     continue;
                 }
                 let body = Body::of_shape(&shape, &opts);
+                let Some(bb) = body.bounds() else { continue };
+                // Clear of what it avoids first, the cheaper refusal on a
+                // dense board: the items whose boxes come within reach,
+                // judged one by one until one is too near.
+                let q = grown(&bb, reach + 2 * body.bound + 2 * opts.bound());
+                let clear = index.in_box(0, &q).into_iter().all(|k| {
+                    let (owner, what, b) = &avoid[k];
+                    // Its own silk and courtyard are its own.
+                    (matches!(what, What::Silk(_) | What::Courtyard) && *owner == d.owner)
+                        || near_rule(&body, b, need(*what)) == Verdict::No
+                });
+                if !clear {
+                    continue;
+                }
                 let inside = body
                     .solids
                     .iter()
                     .all(|x| measure::contains(outline, x.probe()).is_yes())
                     && near_rule(&body, edges, to_edge) == Verdict::No;
                 if !inside {
-                    continue;
-                }
-                let clear = index.near_body(0, &body, reach).iter().all(|near| {
-                    let (owner, what, b) = &avoid[near.key];
-                    // Its own silk and courtyard are its own.
-                    (matches!(what, What::Silk(_) | What::Courtyard) && *owner == d.owner)
-                        || near_rule(&body, b, need(*what)) == Verdict::No
-                });
-                if !clear {
                     continue;
                 }
                 let b = place.point(Point::new(at[0], at[1]));

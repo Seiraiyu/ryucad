@@ -2624,10 +2624,17 @@ fn fix_about(f: &Finding) -> Option<&str> {
     }
 }
 
-/// Each finding about a designator gains `fixes`: up to three sites from
-/// `refsite`, as commands in the part's frame (ryueda 16.B, #1488), or
-/// `fixes_none: "no_room"`. After 7.E's merge, so live and rebuilt checks
-/// agree; never in `raw`.
+/// Each of `findings` about a designator gains `fixes`: up to three sites
+/// from `refsite`, as commands in the part's frame (ryueda 16.B, #1488),
+/// or `fixes_none: "no_room"`. Found when an answer shows the findings
+/// (`board drc`, a write's delta, the guard's refusal), never in the
+/// check itself: on a dense board most designators have no room, and
+/// searching every one on every check made an import's checks seconds
+/// slower for advice no answer showed.
+pub fn with_fixes(c: &BoardCheck, board: &str, findings: &mut [Finding]) {
+    attach_fixes(findings, &c.shapes, board, &c.rules);
+}
+
 fn attach_fixes(findings: &mut [Finding], s: &BoardShapes, board: &str, rules: &Rules) {
     let by: BTreeMap<&str, &super::shapes::DesignatorInfo> = s
         .designators
@@ -3232,7 +3239,6 @@ pub fn check_with(
     let off = super::rules::apply_severity(&mut findings, &rules.file.severity);
     let unused = super::rules::apply_waivers(&mut findings, &rules.file.waivers, &board);
     findings.extend(unused);
-    attach_fixes(&mut findings, &shapes, &board, &rules);
     sort(&mut findings);
     let mut notes = Vec::new();
     let old = rules.file.severity.contains_key("silk_ref_overlap")
@@ -3283,11 +3289,15 @@ pub fn delta(
     };
     let was: BTreeSet<String> = before.iter().flatten().map(|f| f.id.clone()).collect();
     let is: BTreeSet<&str> = after.findings.iter().map(|f| f.id.as_str()).collect();
-    let added: Vec<&Finding> = after
+    let mut added: Vec<Finding> = after
         .findings
         .iter()
         .filter(|f| !was.contains(&f.id))
+        .cloned()
         .collect();
+    if !session.brief {
+        with_fixes(&after, id.as_str(), &mut added);
+    }
     let removed: Vec<&String> = was.iter().filter(|i| !is.contains(i.as_str())).collect();
     let v = json!({
         "added": added,
@@ -4412,8 +4422,11 @@ mod tests {
         ];
         crate::board::shapes::tests::with_ref_at(&mut p, 0, centre);
         let c = crate::board::drc::check(&p, &p.boards[&id]).unwrap();
-        let f = c
-            .findings
+        // The check alone carries none: an answer asks for them.
+        assert!(c.findings.iter().all(|x| x.details.get("fixes").is_none()));
+        let mut shown = c.findings.clone();
+        with_fixes(&c, id.as_str(), &mut shown);
+        let f = shown
             .iter()
             .find(|x| x.code == Code::SilkOverPad)
             .expect("on its pad");
