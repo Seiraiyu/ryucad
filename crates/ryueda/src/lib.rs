@@ -53,6 +53,7 @@ pub mod fplint;
 pub mod git;
 pub mod guard;
 pub mod import;
+pub mod input;
 pub mod ipc2581;
 pub mod kicad;
 pub mod kicadlib;
