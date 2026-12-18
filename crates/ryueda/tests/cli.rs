@@ -904,6 +904,41 @@ const WRITES: &[(&str, Dry)] = &[
         Dry::Run(&["board", "drawing", "delete", "main", "{drawing}"]),
     ),
     (
+        "board.document.create",
+        Dry::Covered(
+            "the_bucks_fabrication_document_from_the_cli",
+            &["board", "document", "create"],
+        ),
+    ),
+    (
+        "board.document.edit",
+        Dry::Covered(
+            "the_bucks_fabrication_document_from_the_cli",
+            &["board", "document", "edit"],
+        ),
+    ),
+    (
+        "board.document.layout",
+        Dry::Covered(
+            "the_bucks_fabrication_document_from_the_cli",
+            &["board", "document", "layout"],
+        ),
+    ),
+    (
+        "board.document.rename",
+        Dry::Covered(
+            "the_bucks_fabrication_document_from_the_cli",
+            &["board", "document", "rename"],
+        ),
+    ),
+    (
+        "board.document.delete",
+        Dry::Covered(
+            "the_bucks_fabrication_document_from_the_cli",
+            &["board", "document", "delete"],
+        ),
+    ),
+    (
         "board.keepout.edit",
         Dry::Run(&["board", "keepout", "edit", "main", "k1", "--keep", "vias"]),
     ),
@@ -14692,6 +14727,21 @@ fn the_bucks_fabrication_document_from_the_cli() {
         p.ok(&args);
     }
     let id = buck_board::BOARD;
+    // A dry run answers the document and writes nothing (15.A).
+    let dry = p.ok(&[
+        "board",
+        "document",
+        "create",
+        id,
+        "--type",
+        "fabrication",
+        "--dry-run",
+    ]);
+    assert_eq!(dry["dry_run"], true, "{dry}");
+    assert_eq!(
+        p.ok(&["board", "document", "list", id])["documents"],
+        json!([])
+    );
     let made = p.ok(&["board", "document", "create", id, "--type", "fabrication"]);
     assert_eq!(made["document"], "fab", "{made}");
     assert_eq!(made["reference"], format!("{id}:document/fab"));
@@ -14716,6 +14766,19 @@ fn the_bucks_fabrication_document_from_the_cli() {
     );
     // Fields filled, a dimension between two mounting holes added.
     let ops = json!([{"op": "set", "fields": {"fields": {"finish": "ENIG", "class": "2", "material": "FR-4 TG150", "mask_colour": "GREEN", "silk_colour": "WHITE"}}}]);
+    let shown = p.ok(&["board", "document", "show", id, "fab"]);
+    let dry = p.ok(&[
+        "board",
+        "document",
+        "edit",
+        id,
+        "fab",
+        "--ops",
+        &ops.to_string(),
+        "--dry-run",
+    ]);
+    assert_eq!(dry["dry_run"], true, "{dry}");
+    assert_eq!(p.ok(&["board", "document", "show", id, "fab"]), shown);
     let edited = p.ok(&[
         "board",
         "document",
@@ -14795,7 +14858,26 @@ fn the_bucks_fabrication_document_from_the_cli() {
     // The document is a project file: check is clean, diff lists it, and
     // deleting the board deletes it.
     p.ok(&["check"]);
+    let dry = p.ok(&[
+        "board",
+        "document",
+        "rename",
+        id,
+        "fab",
+        "fab-main",
+        "--dry-run",
+    ]);
+    assert_eq!(dry["dry_run"], true, "{dry}");
     p.ok(&["board", "document", "rename", id, "fab", "fab-main"]);
+    let dry = p.ok(&["board", "document", "delete", id, "fab-main", "--dry-run"]);
+    assert_eq!(dry["dry_run"], true, "{dry}");
+    assert_eq!(
+        p.ok(&["board", "document", "list", id])["documents"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
     p.ok(&["board", "document", "delete", id, "fab-main"]);
     assert_eq!(
         p.ok(&["board", "document", "list", id])["documents"],
