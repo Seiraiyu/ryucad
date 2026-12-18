@@ -336,8 +336,14 @@ mod tests {
         let checks = |n: usize| {
             let (dir, mut s, mut live) = project();
             for (m, p) in [
-                ("design.create", json!({"name": "Main", "root": "b", "id": "main"})),
-                ("board.create", json!({"name": "Main", "design": "main", "rect": ["30 mm", "20 mm"], "id": "main"})),
+                (
+                    "design.create",
+                    json!({"name": "Main", "root": "b", "id": "main"}),
+                ),
+                (
+                    "board.create",
+                    json!({"name": "Main", "design": "main", "rect": ["30 mm", "20 mm"], "id": "main"}),
+                ),
             ] {
                 call(&mut s, &mut live, dir.path(), m, p).unwrap();
             }
@@ -355,7 +361,10 @@ mod tests {
             s.as_ref().unwrap().board_checks - before
         };
         let (one, three) = (checks(1), checks(3));
-        assert_eq!(one, three, "each batched rules op asked for a board check of its own");
+        assert_eq!(
+            one, three,
+            "each batched rules op asked for a board check of its own"
+        );
     }
 
     #[test]
