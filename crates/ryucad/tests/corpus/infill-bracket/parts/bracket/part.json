@@ -1,0 +1,18 @@
+{
+  "features": [
+    "bracket",
+    "bosses",
+    "boss-2",
+    "boss-3",
+    "boss-4",
+    "infill",
+    "skin",
+    "mount",
+    "bore-1",
+    "bore-2",
+    "bore-3",
+    "bore-4"
+  ],
+  "format": 1,
+  "kind": "ryucad.part"
+}

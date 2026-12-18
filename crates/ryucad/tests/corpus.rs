@@ -32,7 +32,13 @@ fn corpus() -> PathBuf {
 }
 
 /// The committed projects, by folder.
-const PROJECTS: [&str; 4] = ["radial-engine", "gearbox", "printer-frame", "enclosure"];
+const PROJECTS: [&str; 5] = [
+    "radial-engine",
+    "gearbox",
+    "printer-frame",
+    "enclosure",
+    "infill-bracket",
+];
 
 fn call(s: &mut Session, method: &str, params: Value) -> ryucad::error::Result<Value> {
     handle(s, Request::from_rpc(method, Some(params))?)
@@ -109,6 +115,30 @@ fn summary(root: &Path) -> Value {
                 );
             }
             row["solids"] = Value::Object(solids);
+            // Field bodies (ryufield 1.C): the part's 3MF at chord 0.02 mm,
+            // its hash and each field body's triangles and unresolved count.
+            if p["solids"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|x| x["kind"] == json!("field"))
+            {
+                let out = dir
+                    .path()
+                    .join(format!("{}.3mf", p["part"].as_str().unwrap()));
+                let a = call(
+                    &mut s,
+                    "export",
+                    json!({"part": p["part"], "out": out.to_str().unwrap(), "chord": "0.02 mm"}),
+                )
+                .unwrap();
+                let bytes = std::fs::read(&out).unwrap();
+                std::fs::remove_file(&out).unwrap();
+                row["fields"] = json!({
+                    "3mf": blake3::hash(&bytes).to_hex()[..32].to_owned(),
+                    "bodies": a["fields"],
+                });
+            }
         }
         parts.insert(p["part"].as_str().unwrap().into(), row);
     }
