@@ -1333,7 +1333,12 @@ fn buck_documents(golden: &mut Golden, at: &Path) {
             threads,
             &["board", "document", "create", id, "--type", "fabrication"],
         );
-        show.as_object_mut().unwrap().remove("revision");
+        // The document alone: neither the board's revision nor the write's
+        // post-write check (its `checks`, the board's revision inside), so
+        // a fixture change elsewhere on the board doesn't move it.
+        let o = show.as_object_mut().unwrap();
+        o.remove("revision");
+        o.remove("checks");
         got.insert(
             "show".to_owned(),
             hash(ryueda::canonical::to_string(&show).as_bytes()),
