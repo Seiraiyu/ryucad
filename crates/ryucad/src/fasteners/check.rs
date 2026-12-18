@@ -222,8 +222,79 @@ fn size(asm: &Id, j: &Joint, s: &ScrewIn) -> Vec<Finding> {
     out
 }
 
-fn misaligned(_asm: &Id, _j: &Joint, _s: Option<&ScrewIn>) -> Vec<Finding> {
-    Vec::new()
+/// How far a thread member's axis may sit off its screw's.
+pub const THREAD_OFFSET: f64 = 1e-5;
+
+/// How far a screw may sit off its joint's seat and still seat.
+pub const SEATED: f64 = 1e-6;
+
+/// Each member's axis against the screw's (or, with none, the head's
+/// axis against the joint's thread size), and the screw against its seat.
+fn misaligned(asm: &Id, j: &Joint, s: Option<&ScrewIn>) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let id = j.id.as_str();
+    let (from, dir, major, at) = match s {
+        Some(s) => (
+            s.screw.seat,
+            s.screw.axis,
+            s.screw.thread.as_ref().map(|t| t.major),
+            Some(occurrence(asm, &s.screw.occurrence)),
+        ),
+        None => (j.origin, j.axis, j.thread.as_ref().map(|t| t.major), None),
+    };
+    let Some(major) = major else {
+        return out;
+    };
+    let line = super::Line {
+        from,
+        dir,
+        len: 0.0,
+        radius: 0.0,
+    };
+    for m in &j.members {
+        let mm = &m.member;
+        let end = mm.mouth + mm.axis * mm.depth;
+        let off = line.off(mm.mouth).max(line.off(end));
+        let r = format!("{}/{}", occurrence(asm, &mm.occurrence), mm.reference);
+        let (reason, room) = match m.role {
+            Role::Head | Role::Pass | Role::NutSide if mm.thread.is_none() => {
+                ("clearance", (mm.drill - major) / 2.0)
+            }
+            Role::Thread => ("thread", THREAD_OFFSET),
+            _ => continue,
+        };
+        if off > room + LINEAR_RESOLUTION {
+            out.push(finding(
+                "fastener_misaligned",
+                Some(id),
+                format!(
+                    "{id}: {} is {:.3} mm off {r}'s axis, with room for {:.3} mm",
+                    at.as_deref().unwrap_or("a screw on its axis"),
+                    off * 1e3,
+                    room.max(0.0) * 1e3
+                ),
+                json!({"assembly": asm, "joint": id, "fastener": at, "reason": reason,
+                       "member": r, "offset_mm": off * 1e3, "room_mm": room * 1e3}),
+            ));
+        }
+    }
+    if let (Some(s), Some(seat)) = (s, j.seat)
+        && (s.seat - seat).abs() > SEATED
+    {
+        let at = occurrence(asm, &s.screw.occurrence);
+        out.push(finding(
+            "fastener_misaligned",
+            Some(id),
+            format!(
+                "{at} sits {:.3} mm off its seat in {id}",
+                (s.seat - seat) * 1e3
+            ),
+            json!({"assembly": asm, "joint": id, "fastener": at, "reason": "not_seated",
+                   "member": Value::Null, "offset_mm": (s.seat - seat) * 1e3,
+                   "room_mm": SEATED * 1e3}),
+        ));
+    }
+    out
 }
 
 fn reach(asm: &Id, j: &Joint, s: &ScrewIn) -> Vec<Finding> {
@@ -368,5 +439,24 @@ mod tests {
             .map(|f| f.details["reason"].as_str().unwrap())
             .collect();
         assert_eq!(reasons, ["thread", "clearance", "head"], "{f:?}");
+    }
+
+    #[test]
+    fn a_screw_off_its_axis_or_its_seat_is_misaligned() {
+        let (_dir, mut s) = stacked();
+        let cb = depth(&mut s);
+        screw(&mut s, "screw", 5.0);
+        // 0.3 mm off: inside the bores' overlap, outside the clearance's room.
+        place(&mut s, "s", "screw", [10.3, 10.0, 15.0 - cb], false);
+        let f = run(&mut s, &frame(), None, Options::default()).unwrap();
+        let mis: Vec<_> = f.iter().filter(|f| f.code == "fastener_misaligned").collect();
+        assert!(mis.iter().any(|f| f.details["reason"] == "clearance"), "{f:?}");
+        assert!(mis.iter().any(|f| f.details["reason"] == "thread"), "{f:?}");
+        // Seated 1 mm high: not seated.
+        let (_d2, mut s) = stacked();
+        screw(&mut s, "screw", 5.0);
+        place(&mut s, "s", "screw", [10.0, 10.0, 16.0 - cb], false);
+        let f = run(&mut s, &frame(), None, Options::default()).unwrap();
+        assert!(f.iter().any(|f| f.details["reason"] == "not_seated"), "{f:?}");
     }
 }
