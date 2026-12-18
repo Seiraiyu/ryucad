@@ -1544,3 +1544,65 @@ fn a_second_flange_feature_takes_its_relief_at_every_end() {
         }
     }
 }
+
+/// #1732: an angle (an L, 20 mm by 14.5 mm, swept 454 mm) with a 90°
+/// flange on an end edge of its 20 mm leg unfolds, to two bend lines:
+/// the leg's along the length and the tab's across the leg's end. Every
+/// long edge of the leg's end face is tried. v0.12.3 refused each
+/// `Uncertain` at the tab's bend.
+#[test]
+fn an_angle_with_a_tab_on_a_legs_end_unfolds() {
+    let (_dir, mut s) = project();
+    chain(
+        &mut s,
+        "sk",
+        "zx",
+        &[[0.0, 0.0], [20.0, 0.0], [20.0, 14.5]],
+        false,
+    );
+    add(
+        &mut s,
+        json!({"type": "base_flange", "id": "body", "sketch": "sk", "thickness": "1.5 mm",
+               "radius": "1.5 mm", "allowance": {"k_factor": "0.35"}, "depth": "454 mm"}),
+    );
+    let b = body(&mut s, "body");
+    let at = |name: &Value| {
+        let v = b["vertices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| &v["name"] == name)
+            .unwrap();
+        [0, 1, 2].map(|k| v["point"][k].as_f64().unwrap() * 1e3)
+    };
+    // Line edges on the end face at y = 0 (the sweep's start), longer
+    // than the 14.5 mm leg: the 20 mm leg's end edges.
+    let ends: Vec<String> = b["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["curve"]["type"] == "line")
+        .filter(|e| {
+            let (p, q) = (at(&e["start"]), at(&e["end"]));
+            let len = (0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f64>().sqrt();
+            p[1].abs() < 1e-6 && q[1].abs() < 1e-6 && len > 15.0
+        })
+        .map(|e| format!("p/body/{}", e["name"].as_str().unwrap()))
+        .collect();
+    assert!(!ends.is_empty(), "no end edge of the 20 mm leg");
+    for edge in &ends {
+        add(
+            &mut s,
+            json!({"type": "flange", "id": "tab", "edges": [edge], "angle": "90 deg",
+                   "length": "14 mm", "position": "bend_outside"}),
+        );
+        let v = must(&mut s, "flat.get", json!({"part": "p"}));
+        let lines = v["bend_lines"].as_array().unwrap();
+        assert_eq!(lines.len(), 2, "{edge}: {v}");
+        for l in lines {
+            assert!((l["angle_deg"].as_f64().unwrap() - 90.0).abs() < 1e-9, "{edge}: {l}");
+            assert!((l["radius_mm"].as_f64().unwrap() - 1.5).abs() < 1e-9, "{edge}: {l}");
+        }
+        must(&mut s, "feature.delete", json!({"part": "p", "id": "tab"}));
+    }
+}
