@@ -1997,6 +1997,54 @@ mod tests {
     }
 
     #[test]
+    fn a_field_body_picks_whole_by_its_name() {
+        // A field body's mesh (ryufield 1.B) is one face spanning every
+        // triangle, named by the body, with no edges or vertices: a pick
+        // anywhere on it names the body.
+        let mut model = square_model();
+        let wire = {
+            let m = model.meshes[&("p".to_owned(), "f".to_owned())].clone();
+            let mut mesh = m.mesh.clone().unwrap();
+            mesh.faces[0].name = [7; 16];
+            mesh.edges.clear();
+            mesh.vertices.clear();
+            WireBody {
+                feature: "infill".into(),
+                hash: "h".into(),
+                mesh: Ok(mesh),
+            }
+        };
+        model.meshes.clear();
+        model
+            .meshes
+            .insert(("p".into(), "infill".into()), Arc::new(wire));
+        model.parts.insert(
+            "p".into(),
+            crate::core::model::Part::from_report(&serde_json::json!({"part": "p",
+                "solids": [{"solid": "infill", "ok": true, "features": ["infill"],
+                            "hash": "h", "kind": "field", "shown": true}]})),
+        );
+        let camera = view::frame(
+            [0.0; 3],
+            [1.0, 1.0, 0.0],
+            StandardView::Top,
+            view::DEFAULT_PROJECTION,
+        );
+        let pr = Projector::new(&camera, 1.0, [0.5, 0.5, 0.0], 1.0);
+        let size = [400.0, 400.0];
+        for at in [[0.7, 0.2, 0.0], [0.2, 0.7, 0.0]] {
+            let n = pr.ndc(at).unwrap();
+            let px = [(n[0] + 1.0) / 2.0 * size[0], (1.0 - n[1]) / 2.0 * size[1]];
+            let h = Picker::new(&model).pick(&pr, size, px).expect("a hit");
+            assert_eq!(h.entity, format!("p/infill/{}", "07".repeat(16)));
+            assert_eq!(
+                (h.kind, h.feature.as_str()),
+                (Target::Body(EntityKind::Face), "infill")
+            );
+        }
+    }
+
+    #[test]
     fn a_sheets_back_faces_pick_and_are_never_caps() {
         // The unit square seen from below: a solid's face is a cap there,
         // a sheet's is its face.

@@ -390,6 +390,42 @@ pub fn bodies<'a>(
         .collect()
 }
 
+/// The field body `reference` names, when it is `<part>/<feature>` of a
+/// part (not an assembly) and the feature founds one, or
+/// `<part>/<feature>/<name>` with the body's own name (what a pick in the
+/// window gives): its part, its founder and its result. `None` for
+/// anything else, left to the caller.
+pub fn of_ref(
+    session: &mut crate::session::Session,
+    reference: &str,
+) -> Result<Option<(Id, Id, Arc<FieldBuilt>)>> {
+    let mut steps = reference.splitn(3, '/');
+    let (Some(part), Some(fid)) = (steps.next(), steps.next()) else {
+        return Ok(None);
+    };
+    let name = steps.next();
+    let (Ok(pid), Ok(fid)) = (Id::parse(part, "part"), Id::parse(fid, "feature")) else {
+        return Ok(None);
+    };
+    let Ok(p) = session.project().part(&pid) else {
+        return Ok(None);
+    };
+    if !founders(p).contains(&fid) {
+        return Ok(None);
+    }
+    if let Some(n) = name
+        && n != ryukei::name::Name::from_u128(crate::rebuild::op_key(&pid, &fid).0).to_string()
+    {
+        return Ok(None);
+    }
+    let r = session.rebuilt(&pid)?;
+    match r.features.iter().find(|(f, _)| *f == fid).map(|(_, x)| x) {
+        Some(Ok(Output::Field(b))) => Ok(Some((pid, fid, Arc::clone(b)))),
+        Some(Err(e)) => Err(e.clone()),
+        _ => Ok(None),
+    }
+}
+
 /// Field body `id` of `part` as a display mesh: its mesh at its
 /// resolution, as one face-less mesh, with an empty B-rep body
 /// (`kind: field` in `mesh.get`, one face by the body's name), and `field_unresolved` when the mesher
@@ -521,6 +557,22 @@ pub(crate) mod tests {
         let faces = &w[0].mesh.as_ref().unwrap().faces;
         assert_eq!(faces.len(), 1);
         assert_eq!(crate::mesh::name_hex(&faces[0].name), name.to_string());
+    }
+
+    #[test]
+    fn a_pick_on_a_field_body_names_the_body() {
+        let (_d, mut s) = gyroid_part();
+        let name = ryukei::name::Name::from_u128(
+            crate::rebuild::op_key(&Id::parse("p", "part").unwrap(), &fid("infill")).0,
+        );
+        let whole = of_ref(&mut s, "p/infill").unwrap().unwrap();
+        let picked = of_ref(&mut s, &format!("p/infill/{name}"))
+            .unwrap()
+            .unwrap();
+        assert!(Arc::ptr_eq(&whole.2, &picked.2));
+        let other = format!("p/infill/{}", "0".repeat(32));
+        assert!(of_ref(&mut s, &other).unwrap().is_none());
+        assert!(of_ref(&mut s, "p/nothing").unwrap().is_none());
     }
 
     #[test]
