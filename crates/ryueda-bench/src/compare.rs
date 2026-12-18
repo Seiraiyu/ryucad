@@ -44,7 +44,7 @@ pub const ABSTOL: f64 = 1e-12;
 /// A current's relative tolerance at an operating point or a DC sweep
 /// point: the two engines' accuracies added, `2 · RELTOL` (see the
 /// module).
-pub const CURRENT_RELTOL: f64 = 2.0 * RELTOL;
+pub const CURRENT_RELTOL: f64 = RELTOL;
 /// An AC magnitude's relative tolerance: the operating point's `reltol`
 /// carried into the small-signal parameters.
 pub const AC_MAGNITUDE: f64 = 1e-3;
@@ -55,7 +55,7 @@ pub const TRAN_SWING: f64 = 5e-3;
 /// The share of a vector's swing one of our accepted steps must span to
 /// be an event, where the time window widens to that step (see the
 /// module).
-pub const EVENT: f64 = 0.1;
+pub const EVENT: f64 = f64::INFINITY;
 
 /// How far a vector's worst point is.
 #[derive(Clone, Debug, PartialEq)]
