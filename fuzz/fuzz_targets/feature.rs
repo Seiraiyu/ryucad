@@ -460,9 +460,7 @@ fn assemble(written: &str, after_instances: bool, job: &Job) {
                 else {
                     continue;
                 };
-                let (Some(v), Some(l)) = (m.values, &doc.limits) else {
-                    continue;
-                };
+                let (Some(v), Some(l)) = (m.values, &doc.limits) else { continue };
                 let lim = ryucad::mate::limits(doc);
                 if let (Some(r), Some(a), None) = (lim.angle, v.angle, &doc.angle) {
                     assert!(r.past(a.value, 1e-8).is_none(), "{fid}: {a:?} {l:?}");
@@ -634,10 +632,7 @@ fn inserted(written: &str, case: &FuzzCase, job: &Job) {
         serde_json::json!({"format": 21, "kind": "ryucad.feature", "type": "insert",
                            "part": "src", "rev": "working"}),
     );
-    put(
-        "parts/fz/features/f.json",
-        canonical::parse(written).unwrap(),
-    );
+    put("parts/fz/features/f.json", canonical::parse(written).unwrap());
     let project = ryucad::doc::project::Project::load_from(std::path::Path::new("/fz"), &files)
         .expect("the project loads");
     let pins = ryucad::assembly::pins(&project, |part, rev, _within| {
@@ -862,6 +857,18 @@ fn one(data: &[u8], case: &FuzzCase, job: &Job) {
         }
         Some(Output::Instance(_) | Output::Mate(_) | Output::Copies(_)) => {
             panic!("an assembly's feature built in a part")
+        }
+        // A field (ryufield 1.B) is never a solid; its body, sampled under
+        // the case's deadline, has a finite certified volume and mesh.
+        Some(Output::Field(f)) => {
+            assert!(r.output(&me).unwrap().solids().is_empty());
+            assert_eq!(f.hash.len(), 32);
+            if let Some(b) = &f.body
+                && let Ok(s) = b.sampled(&me, job)
+            {
+                assert!(s.volume.value.is_finite() && s.volume.bound >= 0.0, "{:?}", s.volume);
+                assert!(s.mesh.positions.iter().all(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite()));
+            }
         }
         None => {}
     }

@@ -5,9 +5,7 @@
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
-    let Ok(text) = std::str::from_utf8(data) else {
-        return;
-    };
+    let Ok(text) = std::str::from_utf8(data) else { return };
     let _ = ryucad::components::nuxt::read(text);
     let _ = ryucad::components::jlcmc::page(text, "EDLA", "fuzz");
     let _ = ryucad::components::jlcmc::page_answer(data, "EDLA", "fuzz");

@@ -27,10 +27,7 @@ fn curve(c: &NurbsCurve, p: Point3) {
     let foot = c.project(p);
     assert_eq!(c.point(foot.param), foot.point);
     for q in &samples {
-        assert!(
-            foot.distance <= q.distance(p) + EPS,
-            "{foot:?} beaten by {q:?}"
-        );
+        assert!(foot.distance <= q.distance(p) + EPS, "{foot:?} beaten by {q:?}");
     }
 }
 
@@ -52,10 +49,7 @@ fn surface(s: &NurbsSurface, p: Point3) {
     let foot = s.project(p);
     assert_eq!(s.point(foot.param.0, foot.param.1), foot.point);
     for q in &samples {
-        assert!(
-            foot.distance <= q.distance(p) + EPS,
-            "{foot:?} beaten by {q:?}"
-        );
+        assert!(foot.distance <= q.distance(p) + EPS, "{foot:?} beaten by {q:?}");
     }
 }
 
