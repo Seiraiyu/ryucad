@@ -19,6 +19,10 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
+/// The part of its split a Rules or Stackup tile's group is given when
+/// opened (ryueda 19.D): 480 points of a 1200-point window.
+const WIDE_TILE: f32 = 0.4;
+
 pub enum Screen {
     Opened(Box<Window>),
     /// The project couldn't be opened: why.
@@ -491,13 +495,25 @@ impl App {
         }
     }
 
-    /// The Rules and Stackup tiles open when asked for (ryueda 19.D).
+    /// The Rules and Stackup tiles open when asked for (ryueda 19.D),
+    /// their group widened to [`WIDE_TILE`] of the window: beside the
+    /// default layout's Properties they'd have about 220 points, and
+    /// their pages sit right of a side column.
     fn follow_rules_and_stackup(&mut self) {
-        if self.opened_mut().is_some_and(|w| w.take_open_rules()) {
-            shell::open(&SPEC, &mut self.tree, "rules");
-        }
-        if self.opened_mut().is_some_and(|w| w.take_open_stackup()) {
-            shell::open(&SPEC, &mut self.tree, "stackup");
+        for (id, asked) in [
+            (
+                "rules",
+                self.opened_mut().is_some_and(|w| w.take_open_rules()),
+            ),
+            (
+                "stackup",
+                self.opened_mut().is_some_and(|w| w.take_open_stackup()),
+            ),
+        ] {
+            if asked {
+                shell::open(&SPEC, &mut self.tree, id);
+                shell::widen(&mut self.tree, id, WIDE_TILE);
+            }
         }
     }
 

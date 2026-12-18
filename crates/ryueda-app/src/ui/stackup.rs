@@ -30,20 +30,38 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window) {
     }
     let greyed = w.stackup.error.is_some();
     ui.add_enabled_ui(!greyed, |ui| {
+        // Narrower than the section and the table: a shorter section
+        // above the page, so the page's fields stay inside the tile.
+        if ui.available_width() < SECTION_WIDTH + TABLE_WIDTH {
+            ui.allocate_ui(egui::vec2(ui.available_width(), 160.0), |ui| {
+                section(ui, w);
+            });
+            ui.separator();
+            egui::ScrollArea::both()
+                .id_salt("stackup-page")
+                .show(ui, |ui| page(ui, w));
+            return;
+        }
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
-                ui.set_width(160.0);
+                ui.set_width(SECTION_WIDTH);
                 section(ui, w);
             });
             ui.separator();
             ui.vertical(|ui| {
-                egui::ScrollArea::vertical()
+                egui::ScrollArea::both()
                     .id_salt("stackup-page")
                     .show(ui, |ui| page(ui, w));
             });
         });
     });
 }
+
+/// The section's column, beside the page.
+const SECTION_WIDTH: f32 = 160.0;
+
+/// About what the table's eight columns take.
+const TABLE_WIDTH: f32 = 560.0;
 
 fn colour(kind: &str, dark: bool) -> Color32 {
     match (kind, dark) {

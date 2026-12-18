@@ -234,6 +234,38 @@ pub fn open_first(spec: &Spec, tree: &mut Tree<Pane>, id: &str) {
     }
 }
 
+/// Gives the tab group holding `id` at least `fraction` of the
+/// horizontal split it sits in, taking the room from its siblings in
+/// proportion to their shares. A tile whose page needs width (ryueda
+/// 19.D's Rules and Stackup, opened beside a 280-point Properties) is
+/// widened when opened; one already that wide, or not in a horizontal
+/// split, is left as it is.
+pub fn widen(tree: &mut Tree<Pane>, id: &str, fraction: f32) {
+    let Some(pane) = find(tree, id) else { return };
+    let Some(group) = tree.tiles.parent_of(pane) else {
+        return;
+    };
+    let Some(split) = tree.tiles.parent_of(group) else {
+        return;
+    };
+    let Some(Tile::Container(Container::Linear(l))) = tree.tiles.get_mut(split) else {
+        return;
+    };
+    if l.dir != LinearDir::Horizontal || l.children.len() < 2 || !(0.0..1.0).contains(&fraction) {
+        return;
+    }
+    let others: f32 = l
+        .children
+        .iter()
+        .filter(|c| **c != group)
+        .map(|c| l.shares[*c])
+        .sum();
+    let want = others * fraction / (1.0 - fraction);
+    if l.shares[group] < want {
+        l.shares.set_share(group, want);
+    }
+}
+
 /// Closes `id` if it is open (never the spec's centre).
 pub fn close(spec: &Spec, tree: &mut Tree<Pane>, id: &str) {
     if id == spec.centre {
@@ -260,5 +292,30 @@ mod tests {
         assert!(is_open(&t, "canvas"), "the centre never closes");
         close(&TOY, &mut t, "properties");
         assert!(!is_open(&t, "properties"));
+    }
+
+    /// The share of `id`'s tab group in its split, as a fraction.
+    fn fraction_of(t: &Tree<Pane>, id: &str) -> f32 {
+        let group = t.tiles.parent_of(find(t, id).unwrap()).unwrap();
+        let split = t.tiles.parent_of(group).unwrap();
+        let Some(Tile::Container(Container::Linear(l))) = t.tiles.get(split) else {
+            panic!("not in a split");
+        };
+        let total: f32 = l.children.iter().map(|c| l.shares[*c]).sum();
+        l.shares[group] / total
+    }
+
+    #[test]
+    fn a_tile_widened_takes_its_fraction_once() {
+        let mut t = tree(&TOY, &(TOY.default)());
+        widen(&mut t, "navigator", 0.4);
+        assert!((fraction_of(&t, "navigator") - 0.4).abs() < 1e-6);
+        // Already wider: left as it is.
+        widen(&mut t, "navigator", 0.3);
+        assert!((fraction_of(&t, "navigator") - 0.4).abs() < 1e-6);
+        // Not open, or nonsense: nothing happens.
+        widen(&mut t, "properties", 0.4);
+        widen(&mut t, "canvas", 1.5);
+        assert!((fraction_of(&t, "canvas") - 0.6).abs() < 1e-6);
     }
 }

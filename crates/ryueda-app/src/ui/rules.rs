@@ -16,22 +16,42 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window) {
         ui.colored_label(ui.visuals().error_fg_color, format!("Rules: {}", e.message));
     }
     ui.add_enabled_ui(!greyed, |ui| {
+        // Narrower than the tree and a page's rows: the tree above the
+        // page, so the page's fields stay inside the tile.
+        if ui.available_width() < TREE_WIDTH + PAGE_WIDTH {
+            egui::ScrollArea::vertical()
+                .id_salt("rules-tree")
+                .max_height(ui.available_height() * 0.4)
+                .show(ui, |ui| tree(ui, w));
+            ui.separator();
+            egui::ScrollArea::both()
+                .id_salt("rules-page")
+                .show(ui, |ui| page(ui, w));
+            return;
+        }
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
-                ui.set_width(180.0);
+                ui.set_width(TREE_WIDTH);
                 egui::ScrollArea::vertical()
                     .id_salt("rules-tree")
                     .show(ui, |ui| tree(ui, w));
             });
             ui.separator();
             ui.vertical(|ui| {
-                egui::ScrollArea::vertical()
+                egui::ScrollArea::both()
                     .id_salt("rules-page")
                     .show(ui, |ui| page(ui, w));
             });
         });
     });
 }
+
+/// The tree's column, beside the page.
+const TREE_WIDTH: f32 = 180.0;
+
+/// About what a rule set's rows take: a label, the field, what it
+/// resolves to and its floor.
+const PAGE_WIDTH: f32 = 420.0;
 
 fn tree(ui: &mut egui::Ui, w: &mut Window) {
     new_rule(ui, w);
