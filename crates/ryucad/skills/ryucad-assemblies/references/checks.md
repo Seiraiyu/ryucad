@@ -18,20 +18,19 @@ ryucad interference two
 ## Fasteners
 
 ```sh run=empty
-ryucad init --unit mm
-ryucad part create a
-ryucad feature add a box --id b --param x=20 --param y=20 --param z=5
-ryucad feature add a point --id c --by coordinates --coordinates 10mm,10mm,5mm
-ryucad feature add a hole --id h --spec "CBORE ISO4762 M3 THRU" --target b --at a/c
-ryucad part create t
-ryucad feature add t box --id b --param x=20 --param y=20 --param z=10
-ryucad feature add t point --id c --by coordinates --coordinates 10mm,10mm,10mm
-ryucad feature add t hole --id h --spec "M3x0.5-6H 6 DEEP, DRILL 8 DEEP 118DEG" --target b --at t/c
-ryucad part create --assembly two
-ryucad feature add two instance --id base --of t --fixed
-ryucad feature add two instance --id lid --of a --origin 0,0,10
-ryucad fasteners two
-ryucad fasteners check two
+ryucad part create cap
+ryucad feature add cap box --id b --param x=20 --param y=20 --param z=5
+ryucad feature add cap point --id c --by coordinates --coordinates 10mm,10mm,5mm
+ryucad feature add cap hole --id h --spec "CBORE ISO4762 M3 THRU" --target b --at cap/c
+ryucad part create block
+ryucad feature add block box --id b --param x=20 --param y=20 --param z=10
+ryucad feature add block point --id c --by coordinates --coordinates 10mm,10mm,10mm
+ryucad feature add block hole --id h --spec "M3x0.5-6H 6 DEEP, DRILL 8 DEEP 118DEG" --target b --at block/c
+ryucad part create --assembly joined
+ryucad feature add joined instance --id base --of block --fixed
+ryucad feature add joined instance --id lid --of cap --origin 0,0,10
+ryucad fasteners joined
+ryucad fasteners check joined
 ```
 
 - `fasteners` lists the joints: aligned holes across parts in contact,
