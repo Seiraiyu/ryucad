@@ -2049,6 +2049,8 @@ fn a_buck_write_answers_its_delta_within_its_bar() {
                 "TP3",
                 "--at",
                 &format!("{},{}", x + 0.1, y + 2.0),
+                // 16.B: TP3's designator lands on J5/2 here (silk_over_pad).
+                "--allow-errors",
             ],
         );
         time("undo", &["undo"]);
