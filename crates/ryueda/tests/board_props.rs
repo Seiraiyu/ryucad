@@ -1197,6 +1197,29 @@ fn live_equals_a_rebuild_after_every_edit() {
                 renames_named += 1;
             }
             last = now;
+            // ryueda 15.B: every fourth step, a via's or track's net
+            // changed alone (the claim-only path), on a stream of its own
+            // so the sequences above are as they were.
+            if step % 4 == 3 {
+                let before = files.clone();
+                let mut rn = r ^ 0x6e65_7473;
+                board_gen::edit(&mut files, &spec, 10, &mut rn);
+                history.push(files.clone());
+                let p = carry(&carried, &before, &files, &Default::default());
+                carried = p.clone();
+                let b = &p.boards[&id];
+                live.update(&p, b).unwrap();
+                let fresh = ryueda::board::drc::check(&p, b).unwrap();
+                let now = said(&fresh);
+                assert_eq!(
+                    said(live.check()),
+                    now,
+                    "seed {seed} step {step}: a net changed"
+                );
+                // The next rename is judged against what the check says
+                // now, not before this re-net.
+                last = now;
+            }
         }
     }
     // Some rename must reach a finding's message, or the step proves

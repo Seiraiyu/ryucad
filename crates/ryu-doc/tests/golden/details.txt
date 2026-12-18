@@ -13,6 +13,7 @@ invalid_document exit 1 "Invalid document"
   entity str The entity at fault.
   reason str Why, as a word agents branch on (`shadows_builtin`).
   known arr The names accepted.
+  line num The line at fault, from 1 (a batch file's JSON lines, ryueda 15.B).
   eco str The ECO whose file is at fault.
   design str The design whose file is at fault.
 
@@ -29,6 +30,7 @@ invalid_param exit 1 "Invalid param"
   expected any An older spelling of `wanted`, carried beside it.
   known arr The names accepted.
   accepts arr An older spelling of `known`, carried beside it.
+  blocks arr The other blocks that use it (`rail delete --reassign` onto a net, ryueda 15.B).
   feature str The feature at fault.
   part str The part at fault.
   solid str The solid at fault.

@@ -4997,6 +4997,7 @@ name = "ryu-session"
 version = "0.0.0"
 dependencies = [
  "blake3",
+ "ctrlc",
  "inotify",
  "interprocess",
  "libc",
@@ -5169,6 +5170,7 @@ dependencies = [
  "divan",
  "getrandom 0.3.4",
  "gix",
+ "libc",
  "mimalloc",
  "miniz_oxide 0.8.9",
  "pdf-writer",

@@ -339,6 +339,100 @@ fn breakout_at(board: &Path) {
     }
 }
 
+/// Every project file under `root` and its bytes.
+fn ryueda_files(root: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+                continue;
+            }
+            let rel = p
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            out.insert(rel, std::fs::read(&p).unwrap());
+        }
+    }
+    out
+}
+
+/// ryueda 15.B: the breakout built by one batch holds the same files as
+/// built request by request, on one thread and eight; the batch's files
+/// are a golden key.
+fn batch(golden: &mut Golden, at: &Path) {
+    let script = breakout::script();
+    let scratch = at.join("scratch").join("board");
+    std::fs::create_dir_all(&scratch).unwrap();
+    ryueda(&scratch, 1, &["init", "--no-agents-md"]);
+    // Each CLI line as its request, without running it.
+    let ops: Vec<Value> = script
+        .iter()
+        .map(|args| {
+            let mut a: Vec<&str> = args.iter().map(String::as_str).collect();
+            a.push("--print-request");
+            let v = ryueda(&scratch, 1, &a);
+            serde_json::json!({"method": v["method"], "params": v["params"]})
+        })
+        .collect();
+    for threads in [1, 8] {
+        let one = at.join(format!("one-{threads}")).join("board");
+        let all = at.join(format!("all-{threads}")).join("board");
+        std::fs::create_dir_all(&one).unwrap();
+        ryueda(&one, threads, &["init", "--no-agents-md"]);
+        for (path, text) in breakout::footprints() {
+            let p = one.join(path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        // One project ID, which `init` draws at random.
+        copy_dir(&one, &all);
+        for args in &script {
+            let a: Vec<&str> = args.iter().map(String::as_str).collect();
+            ryueda(&one, threads, &a);
+        }
+        let file = at.join(format!("ops-{threads}.json"));
+        std::fs::write(
+            &file,
+            serde_json::to_vec(&serde_json::json!({"ops": ops})).unwrap(),
+        )
+        .unwrap();
+        ryueda(&all, threads, &["batch", file.to_str().unwrap()]);
+        // The activity logs differ (one entry against many): the project's
+        // files are what must match.
+        let files = |d: &Path| {
+            let mut f = ryueda_files(d);
+            f.retain(|k, _| !k.starts_with(".ryueda"));
+            f
+        };
+        let (a, b) = (files(&one), files(&all));
+        assert_eq!(
+            a.keys().collect::<Vec<_>>(),
+            b.keys().collect::<Vec<_>>(),
+            "{threads} threads"
+        );
+        let differ: Vec<&String> = a.keys().filter(|k| a[*k] != b[*k]).collect();
+        assert!(
+            differ.is_empty(),
+            "the batch built other bytes ({threads} threads): {differ:?}"
+        );
+        let mut h = blake3::Hasher::new();
+        // The manifest holds the random project ID.
+        for (p, bytes) in b.iter().filter(|(p, _)| *p != "ryueda.json") {
+            h.update(p.as_bytes());
+            h.update(bytes);
+        }
+        golden.json(
+            &format!("batch.breakout.{threads}"),
+            &Value::String(h.finalize().to_hex()[..32].to_owned()),
+        );
+    }
+}
+
 /// A DRC answer's findings other than `drc_connect_off_centre`, and that
 /// warning's `(track, to)` pairs (ryueda 22.B, question 1962): ryueda's own
 /// boards run tracks through pads and vias off their centres, which
@@ -3373,6 +3467,7 @@ fn the_boards_are_bit_exact() {
     notch_board(&mut golden, &dir.path().join("notch"));
     rules(&mut golden, &dir.path().join("rules"));
     silk(&mut golden, &dir.path().join("silk"));
+    batch(&mut golden, &dir.path().join("batch"));
     placed(&mut golden, &dir.path().join("place"));
     pours(&mut golden, &dir.path().join("pours"));
     routes(&mut golden, &dir.path().join("routes"));

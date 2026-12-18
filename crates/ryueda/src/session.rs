@@ -65,6 +65,10 @@ pub struct Session {
     /// used first, each with the key ([`Session::board_key`]) it was last
     /// carried to.
     pub(crate) lives: Vec<(crate::id::Id, String, crate::board::live::Live)>,
+    /// How many times a board's check was asked for: a test's count of
+    /// the per-op checks a batch skips (ryueda 15.B).
+    #[cfg(test)]
+    pub(crate) board_checks: usize,
     /// Each board's state before its last write, where keeping it cost
     /// nothing (a rebuild's old state, a certified route's originals), by
     /// the key it was built for (ryueda 8.B, #1189): an undo back to it
@@ -78,6 +82,9 @@ pub struct Session {
     /// Whether the request may write DRC errors (`--allow-errors`, ryueda
     /// 15.A), set and cleared beside `brief`.
     pub(crate) allow_errors: bool,
+    /// Whether a batch's ops are running (ryueda 15.B): `drc::delta`
+    /// answers nothing, the batch's end state being judged once.
+    pub(crate) batching: bool,
     /// The last [`NETLISTS`] designs flattened from the working files,
     /// most recently used first: dropped whenever the project is read
     /// again ([`Session::set_project`]).
@@ -335,6 +342,8 @@ impl Session {
             pins_key,
             fetched: None,
             lives: Vec::new(),
+            #[cfg(test)]
+            board_checks: 0,
             flattened: Vec::new(),
             owners_kept: Vec::new(),
             scene_tokens: Vec::new(),
@@ -343,6 +352,7 @@ impl Session {
             dry: None,
             brief: false,
             allow_errors: false,
+            batching: false,
             netlists: Vec::new(),
             sims: Vec::new(),
             channels: Vec::new(),
@@ -366,6 +376,10 @@ impl Session {
         &mut self,
         board: &crate::id::Id,
     ) -> Result<std::sync::Arc<crate::board::drc::BoardCheck>> {
+        #[cfg(test)]
+        {
+            self.board_checks += 1;
+        }
         let key = self.board_key(board)?;
         if let Some(i) = self.lives.iter().position(|(id, _, _)| id == board) {
             // Taken out first: an update that fails leaves no state kept.
