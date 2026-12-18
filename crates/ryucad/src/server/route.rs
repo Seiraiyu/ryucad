@@ -308,7 +308,14 @@ pub(crate) fn dispatch(
             protrusion,
             rev,
         } => crate::fasteners::Options::new(min_engagement, protrusion).and_then(|o| {
-            crate::fasteners::request(session, &part, instance.as_deref(), holes, rev.as_deref(), o)
+            crate::fasteners::request(
+                session,
+                &part,
+                instance.as_deref(),
+                holes,
+                rev.as_deref(),
+                o,
+            )
         }),
         Request::FastenersCheck {
             part,

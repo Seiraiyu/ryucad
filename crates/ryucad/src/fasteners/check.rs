@@ -83,8 +83,10 @@ pub fn request(
         .map(Finding::to_json)
         .collect();
     let checked = j.joints.iter().filter(|x| x.under(&under)).count();
-    Ok(json!({"findings": found, "checked": checked, "passed": true,
-              "options": {"min_engagement": o.min_engagement, "protrusion": o.protrusion}}))
+    Ok(
+        json!({"findings": found, "checked": checked, "passed": true,
+              "options": {"min_engagement": o.min_engagement, "protrusion": o.protrusion}}),
+    )
 }
 
 /// The findings of `j`'s joints with a member or screw under `under`.
@@ -142,7 +144,9 @@ fn of_joint(asm: &Id, j: &Joint) -> Vec<Finding> {
     }
     if j.screws.is_empty() {
         let l = j.lengths.as_ref().map_or(String::new(), |l| {
-            let max = l.max.map_or("any".to_owned(), |m| format!("{:.2}", m * 1e3));
+            let max = l
+                .max
+                .map_or("any".to_owned(), |m| format!("{:.2}", m * 1e3));
             format!(" (a screw {:.2} to {max} mm long fits)", l.min * 1e3)
         });
         out.push(finding(
@@ -170,15 +174,16 @@ fn size(asm: &Id, j: &Joint, s: &ScrewIn) -> Vec<Finding> {
     let Some(st) = s.screw.thread.as_ref() else {
         return out;
     };
-    let mismatch = |reason: &str, member: Option<String>, msg: String, screw: Value, hole: Value| {
-        finding(
-            "fastener_size_mismatch",
-            Some(id),
-            msg,
-            json!({"assembly": asm, "joint": id, "fastener": at, "reason": reason,
+    let mismatch =
+        |reason: &str, member: Option<String>, msg: String, screw: Value, hole: Value| {
+            finding(
+                "fastener_size_mismatch",
+                Some(id),
+                msg,
+                json!({"assembly": asm, "joint": id, "fastener": at, "reason": reason,
                    "member": member, "screw": screw, "hole": hole}),
-        )
-    };
+            )
+        };
     if let Some(jt) = j.thread.as_ref().filter(|t| t.from == "thread")
         && ((st.major - jt.major).abs() > 1e-6 || (st.pitch - jt.pitch).abs() > 1e-9)
     {
@@ -427,12 +432,20 @@ mod tests {
         // Grip 5 − cb, 3 mm to engage, 6 mm of thread: 4 mm is short, 30 long.
         let (_a, mut s) = screwed(4.0);
         let f = run(&mut s, &frame(), None, Options::default()).unwrap();
-        assert_eq!(f.iter().map(|f| f.code).collect::<Vec<_>>(), ["fastener_short"], "{f:?}");
+        assert_eq!(
+            f.iter().map(|f| f.code).collect::<Vec<_>>(),
+            ["fastener_short"],
+            "{f:?}"
+        );
         assert_eq!(f[0].details["reason"], "engagement");
         assert!((f[0].details["needed_mm"].as_f64().unwrap() - 3.0).abs() < 1e-9);
         let (_b, mut s) = screwed(30.0);
         let f = run(&mut s, &frame(), None, Options::default()).unwrap();
-        assert_eq!(f.iter().map(|f| f.code).collect::<Vec<_>>(), ["fastener_long"], "{f:?}");
+        assert_eq!(
+            f.iter().map(|f| f.code).collect::<Vec<_>>(),
+            ["fastener_long"],
+            "{f:?}"
+        );
         // One that fits: nothing.
         let (_c, mut s) = stacked();
         let j = crate::fasteners::joints(&mut s, &frame(), None, Options::default()).unwrap();
@@ -475,15 +488,24 @@ mod tests {
         // 0.3 mm off: inside the bores' overlap, outside the clearance's room.
         place(&mut s, "s", "screw", [10.3, 10.0, 15.0 - cb], false);
         let f = run(&mut s, &frame(), None, Options::default()).unwrap();
-        let mis: Vec<_> = f.iter().filter(|f| f.code == "fastener_misaligned").collect();
-        assert!(mis.iter().any(|f| f.details["reason"] == "clearance"), "{f:?}");
+        let mis: Vec<_> = f
+            .iter()
+            .filter(|f| f.code == "fastener_misaligned")
+            .collect();
+        assert!(
+            mis.iter().any(|f| f.details["reason"] == "clearance"),
+            "{f:?}"
+        );
         assert!(mis.iter().any(|f| f.details["reason"] == "thread"), "{f:?}");
         // Seated 1 mm high: not seated.
         let (_d2, mut s) = stacked();
         screw(&mut s, "screw", 5.0);
         place(&mut s, "s", "screw", [10.0, 10.0, 16.0 - cb], false);
         let f = run(&mut s, &frame(), None, Options::default()).unwrap();
-        assert!(f.iter().any(|f| f.details["reason"] == "not_seated"), "{f:?}");
+        assert!(
+            f.iter().any(|f| f.details["reason"] == "not_seated"),
+            "{f:?}"
+        );
     }
 
     #[test]
@@ -493,13 +515,26 @@ mod tests {
         assert_eq!(v["checked"], 1);
         assert_eq!(v["findings"][0]["code"], "hole_unfastened");
         assert_eq!(v["passed"], true, "warnings only");
-        assert_eq!(v["options"], json!({"min_engagement": 1.0, "protrusion": 2.0}));
+        assert_eq!(
+            v["options"],
+            json!({"min_engagement": 1.0, "protrusion": 2.0})
+        );
         // Under an instance no joint reaches: nothing checked.
         screw(&mut s, "screw", 8.0);
         place(&mut s, "s", "screw", [60.0, 60.0, 60.0], false);
-        let v = call(&mut s, "fasteners.check", json!({"part": "frame", "instance": "s"})).unwrap();
+        let v = call(
+            &mut s,
+            "fasteners.check",
+            json!({"part": "frame", "instance": "s"}),
+        )
+        .unwrap();
         assert_eq!(v["checked"], 0);
-        let codes: Vec<_> = v["findings"].as_array().unwrap().iter().map(|f| f["code"].clone()).collect();
+        let codes: Vec<_> = v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["code"].clone())
+            .collect();
         assert_eq!(codes, [json!("fastener_unholed")]);
     }
 }

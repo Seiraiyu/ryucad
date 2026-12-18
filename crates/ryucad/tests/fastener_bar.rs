@@ -100,8 +100,17 @@ fn a_thousand_joints_list_and_check_warm_within_their_bars() {
     ryucad::server::init(dir.path(), None).unwrap();
     let mut s = Session::open(dir.path()).unwrap();
     plate(&mut s, "base", 10.0, json!({"spec": "M6x1.0-6H THRU"}));
-    plate(&mut s, "top", 5.0, json!({"diameter": 6.4, "depth": "through_all"}));
-    must(&mut s, "part.create", json!({"part": "frame", "kind": "assembly"}));
+    plate(
+        &mut s,
+        "top",
+        5.0,
+        json!({"diameter": 6.4, "depth": "through_all"}),
+    );
+    must(
+        &mut s,
+        "part.create",
+        json!({"part": "frame", "kind": "assembly"}),
+    );
     must(
         &mut s,
         "feature.add",
@@ -133,8 +142,20 @@ fn a_thousand_joints_list_and_check_warm_within_their_bars() {
             .all(|j| j.get("uncertain").is_none())
     );
     let s = Mutex::new(s);
-    let (warm, _) = best(|| must(&mut s.lock().unwrap(), "fasteners.list", json!({"part": "frame"})));
-    let (check, v) = best(|| must(&mut s.lock().unwrap(), "fasteners.check", json!({"part": "frame"})));
+    let (warm, _) = best(|| {
+        must(
+            &mut s.lock().unwrap(),
+            "fasteners.list",
+            json!({"part": "frame"}),
+        )
+    });
+    let (check, v) = best(|| {
+        must(
+            &mut s.lock().unwrap(),
+            "fasteners.check",
+            json!({"part": "frame"}),
+        )
+    });
     println!(
         "fasteners.list warm: {warm:.4} s, fasteners.check warm: {check:.4} s ({})",
         machine()

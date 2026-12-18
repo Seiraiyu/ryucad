@@ -19,7 +19,15 @@ fn project() -> (tempfile::TempDir, Session) {
 /// Part `id`: a `x × y × z` mm box `b` with a datum point `c` at `(at, z)`
 /// and hole `h` of `spec` there; with `count` > 1, a linear pattern `row`
 /// of it along x, `pitch` mm apart.
-fn plate(s: &mut Session, id: &str, xyz: [f64; 3], at: [f64; 2], spec: &str, count: u32, pitch: f64) {
+fn plate(
+    s: &mut Session,
+    id: &str,
+    xyz: [f64; 3],
+    at: [f64; 2],
+    spec: &str,
+    count: u32,
+    pitch: f64,
+) {
     must(s, "part.create", json!({"part": id}));
     must(
         s,
@@ -60,7 +68,11 @@ fn place(s: &mut Session, id: &str, of: &str, origin: [f64; 3], fixed: bool) {
 }
 
 fn frame(s: &mut Session) {
-    must(s, "part.create", json!({"part": "frame", "kind": "assembly"}));
+    must(
+        s,
+        "part.create",
+        json!({"part": "frame", "kind": "assembly"}),
+    );
 }
 
 /// Component `id`: an ISO 4762 M3 × `length` mm socket head screw.
@@ -81,7 +93,9 @@ fn screw(s: &mut Session, id: &str, length: f64) {
 fn counterbore(s: &mut Session) -> f64 {
     let v = must(s, "holes.list", json!({"part": "top"}));
     let m = &v["holes"][0]["sizes"]["counterbore"]["depth"]["m"];
-    m.as_f64().unwrap_or_else(|| panic!("a counterbore's depth in {v}")) * 1e3
+    m.as_f64()
+        .unwrap_or_else(|| panic!("a counterbore's depth in {v}"))
+        * 1e3
 }
 
 fn joints(s: &mut Session) -> Value {
@@ -137,8 +151,24 @@ fn at_threads<T: Send>(n: usize, f: impl FnOnce() -> T + Send) -> T {
 /// 6 deep in an 8 mm drill), `count` holes 10 mm apart.
 fn stacked(s: &mut Session, count: u32) {
     let w = 20.0 + 10.0 * f64::from(count - 1);
-    plate(s, "top", [w, 20.0, 5.0], [10.0, 10.0], "CBORE ISO4762 M3 THRU", count, 10.0);
-    plate(s, "base", [w, 20.0, 10.0], [10.0, 10.0], "M3x0.5-6H 6 DEEP, DRILL 8 DEEP 118DEG", count, 10.0);
+    plate(
+        s,
+        "top",
+        [w, 20.0, 5.0],
+        [10.0, 10.0],
+        "CBORE ISO4762 M3 THRU",
+        count,
+        10.0,
+    );
+    plate(
+        s,
+        "base",
+        [w, 20.0, 10.0],
+        [10.0, 10.0],
+        "M3x0.5-6H 6 DEEP, DRILL 8 DEEP 118DEG",
+        count,
+        10.0,
+    );
     frame(s);
     place(s, "b", "base", [0.0, 0.0, 0.0], true);
 }
@@ -205,8 +235,24 @@ fn a_mated_top_plate_joins_as_one_placed_by_hand_would() {
 #[test]
 fn a_mirrored_hole_joins_like_its_source() {
     let (_dir, mut s) = project();
-    plate(&mut s, "top", [20.0, 20.0, 5.0], [5.0, 10.0], "CBORE ISO4762 M3 THRU", 1, 0.0);
-    plate(&mut s, "base", [20.0, 20.0, 10.0], [5.0, 10.0], "M3x0.5-6H 6 DEEP, DRILL 8 DEEP 118DEG", 1, 0.0);
+    plate(
+        &mut s,
+        "top",
+        [20.0, 20.0, 5.0],
+        [5.0, 10.0],
+        "CBORE ISO4762 M3 THRU",
+        1,
+        0.0,
+    );
+    plate(
+        &mut s,
+        "base",
+        [20.0, 20.0, 10.0],
+        [5.0, 10.0],
+        "M3x0.5-6H 6 DEEP, DRILL 8 DEEP 118DEG",
+        1,
+        0.0,
+    );
     for p in ["top", "base"] {
         must(
             &mut s,
@@ -223,7 +269,10 @@ fn a_mirrored_hole_joins_like_its_source() {
     let (a, b) = (&v["joints"][0], &v["joints"][1]);
     // The mirror's copy is the source's image in x = 0.
     let xs = [num(&a["origin_m"][0]), num(&b["origin_m"][0])];
-    assert!((xs[0] + xs[1]).abs() < 1e-12 && (xs[0].abs() - 0.005).abs() < 1e-12, "{v}");
+    assert!(
+        (xs[0] + xs[1]).abs() < 1e-12 && (xs[0].abs() - 0.005).abs() < 1e-12,
+        "{v}"
+    );
     for k in ["seat_mm", "grip_mm", "free_mm"] {
         close(&a[k], num(&b[k]));
     }
@@ -286,7 +335,15 @@ fn a_t_nut_in_a_slot_stops_a_long_screw_at_the_slot_floor() {
                "dimensions": {"width": "10 mm", "length": "10 mm", "height": "6 mm",
                               "shoulder_width": "6 mm", "shoulder_height": "2 mm"}}),
     );
-    plate(&mut s, "plate", [20.0, 20.0, 5.0], [10.0, 10.0], "DIA 3.4 THRU", 1, 0.0);
+    plate(
+        &mut s,
+        "plate",
+        [20.0, 20.0, 5.0],
+        [10.0, 10.0],
+        "DIA 3.4 THRU",
+        1,
+        0.0,
+    );
     frame(&mut s);
     place(&mut s, "r", "rail", [0.0, 0.0, 0.0], true);
     place(&mut s, "n", "nut", [20.0, 10.0, 10.0], false);
@@ -299,9 +356,18 @@ fn a_t_nut_in_a_slot_stops_a_long_screw_at_the_slot_floor() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|m| (m["occurrence"].as_str().unwrap(), m["kind"].as_str().unwrap(), m["role"].as_str().unwrap()))
+        .map(|m| {
+            (
+                m["occurrence"].as_str().unwrap(),
+                m["kind"].as_str().unwrap(),
+                m["role"].as_str().unwrap(),
+            )
+        })
         .collect();
-    assert_eq!(roles, [("frame/p", "hole", "head"), ("frame/n", "thread", "thread")]);
+    assert_eq!(
+        roles,
+        [("frame/p", "hole", "head"), ("frame/n", "thread", "thread")]
+    );
     close(&j["seat_mm"], 0.0);
     close(&j["grip_mm"], 5.0);
     close(&j["free_mm"], 13.0);
@@ -321,8 +387,24 @@ fn a_press_in_nut_in_a_sheet_threads_the_joint() {
     // poking out below the sheet is clean. Grip 3, then the nut's 2.5 mm
     // of thread (less than 1 × D) to engage.
     let (_dir, mut s) = project();
-    plate(&mut s, "sheet", [20.0, 20.0, 1.0], [10.0, 10.0], "DIA 4.2 THRU", 1, 0.0);
-    plate(&mut s, "lid", [20.0, 20.0, 3.0], [10.0, 10.0], "DIA 3.4 THRU", 1, 0.0);
+    plate(
+        &mut s,
+        "sheet",
+        [20.0, 20.0, 1.0],
+        [10.0, 10.0],
+        "DIA 4.2 THRU",
+        1,
+        0.0,
+    );
+    plate(
+        &mut s,
+        "lid",
+        [20.0, 20.0, 3.0],
+        [10.0, 10.0],
+        "DIA 3.4 THRU",
+        1,
+        0.0,
+    );
     must(&mut s, "part.create", json!({"part": "nut"}));
     must(
         &mut s,
@@ -343,9 +425,21 @@ fn a_press_in_nut_in_a_sheet_threads_the_joint() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|m| (m["occurrence"].as_str().unwrap(), m["role"].as_str().unwrap()))
+        .map(|m| {
+            (
+                m["occurrence"].as_str().unwrap(),
+                m["role"].as_str().unwrap(),
+            )
+        })
         .collect();
-    assert_eq!(roles, [("frame/l", "head"), ("frame/n", "thread"), ("frame/s", "beyond")]);
+    assert_eq!(
+        roles,
+        [
+            ("frame/l", "head"),
+            ("frame/n", "thread"),
+            ("frame/s", "beyond")
+        ]
+    );
     close(&j["grip_mm"], 3.0);
     close(&j["lengths"]["min_mm"], 5.5);
     assert_eq!(j["free_mm"], Value::Null, "nothing within reach: {j}");

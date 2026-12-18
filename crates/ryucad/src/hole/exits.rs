@@ -209,9 +209,18 @@ mod tests {
         let work = ryukei::work::Work::unlimited();
         let faces = Faces::of(&body);
         for (from, dir) in [
-            (Point3::new(0.005, 0.005, -0.01), Vector3::new(0.0, 0.0, 1.0)),
-            (Point3::new(-0.01, 0.0025, 0.0025), Vector3::new(1.0, 0.0, 0.0)),
-            (Point3::new(0.015, 0.005, 0.01), Vector3::new(0.0, 0.0, -1.0)),
+            (
+                Point3::new(0.005, 0.005, -0.01),
+                Vector3::new(0.0, 0.0, 1.0),
+            ),
+            (
+                Point3::new(-0.01, 0.0025, 0.0025),
+                Vector3::new(1.0, 0.0, 0.0),
+            ),
+            (
+                Point3::new(0.015, 0.005, 0.01),
+                Vector3::new(0.0, 0.0, -1.0),
+            ),
         ] {
             let want = exits(&body, from, dir, &work).unwrap();
             assert!(!want.is_empty());

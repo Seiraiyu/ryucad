@@ -12539,8 +12539,18 @@ fn fastener_joints_and_their_check_from_the_cli() {
     ] {
         p.ok(&["part", "create", id]);
         p.ok(&[
-            "feature", "add", id, "box", "--id", "b", "--param", "x=20", "--param", "y=20",
-            "--param", &format!("z={z}"),
+            "feature",
+            "add",
+            id,
+            "box",
+            "--id",
+            "b",
+            "--param",
+            "x=20",
+            "--param",
+            "y=20",
+            "--param",
+            &format!("z={z}"),
         ]);
         p.ok(&[
             "feature",
@@ -12584,7 +12594,11 @@ fn fastener_joints_and_their_check_from_the_cli() {
     let v = p.ok(&["check", "--fasteners"]);
     assert!(v.to_string().contains("hole_unfastened"), "{v}");
     p.fails(&["fasteners", "top"], "wrong_part_kind", 1);
-    p.fails(&["fasteners", "frame", "--protrusion", "0"], "invalid_param", 1);
+    p.fails(
+        &["fasteners", "frame", "--protrusion", "0"],
+        "invalid_param",
+        1,
+    );
 }
 
 #[test]

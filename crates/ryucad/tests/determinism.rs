@@ -1116,7 +1116,11 @@ fn fasteners_section(golden: &mut Golden) {
                    "dimensions": {"length": "8 mm", "head_diameter": "5.5 mm", "head_height": "3 mm",
                                   "socket_across_flats": "2.5 mm", "socket_depth": "1.3 mm"}}),
         );
-        call(&mut ses, "part.create", json!({"part": "frame", "kind": "assembly"}));
+        call(
+            &mut ses,
+            "part.create",
+            json!({"part": "frame", "kind": "assembly"}),
+        );
         call(
             &mut ses,
             "feature.add",
@@ -1136,7 +1140,11 @@ fn fasteners_section(golden: &mut Golden) {
                        "placement": {"origin": [x, 10.0, z]}}),
             );
         }
-        let list = call(&mut ses, "fasteners.list", json!({"part": "frame", "holes": true}));
+        let list = call(
+            &mut ses,
+            "fasteners.list",
+            json!({"part": "frame", "holes": true}),
+        );
         let check = call(&mut ses, "fasteners.check", json!({"part": "frame"}));
         (
             ryucad::doc::canonical::to_string(&list),

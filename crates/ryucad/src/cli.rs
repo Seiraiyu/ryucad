@@ -8961,7 +8961,14 @@ mod tests {
             assert_eq!(r.method(), "fasteners.list");
             assert_eq!(r.params()["holes"], true);
             assert_eq!(r.params()["instance"], "t");
-            let r = of(&["ryucad", "fasteners", "check", "frame", "--min-engagement", "1.5"]);
+            let r = of(&[
+                "ryucad",
+                "fasteners",
+                "check",
+                "frame",
+                "--min-engagement",
+                "1.5",
+            ]);
             assert_eq!(r.method(), "fasteners.check");
             assert_eq!(r.params()["min_engagement"], 1.5);
         });

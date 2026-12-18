@@ -988,7 +988,10 @@ pub fn joints(
     let job = session.job().clone();
     {
         use rayon::prelude::*;
-        found.joints.par_iter_mut().for_each(|j| j.reach(&obs, &job));
+        found
+            .joints
+            .par_iter_mut()
+            .for_each(|j| j.reach(&obs, &job));
     }
     // A cancel that stopped a cast mid-way left a reach undecided.
     job.check()?;
@@ -1175,7 +1178,13 @@ pub(crate) mod tests {
     /// both at (10, 10).
     pub(crate) fn stacked() -> (tempfile::TempDir, Session) {
         let (dir, mut s) = fresh();
-        plate(&mut s, "top", [20.0, 20.0, 5.0], [10.0, 10.0], "CBORE ISO4762 M3 THRU");
+        plate(
+            &mut s,
+            "top",
+            [20.0, 20.0, 5.0],
+            [10.0, 10.0],
+            "CBORE ISO4762 M3 THRU",
+        );
         plate(
             &mut s,
             "base",
@@ -1183,7 +1192,12 @@ pub(crate) mod tests {
             [10.0, 10.0],
             "M3x0.5-6H 6 DEEP, DRILL 8 DEEP 118DEG",
         );
-        call(&mut s, "part.create", json!({"part": "frame", "kind": "assembly"})).unwrap();
+        call(
+            &mut s,
+            "part.create",
+            json!({"part": "frame", "kind": "assembly"}),
+        )
+        .unwrap();
         place(&mut s, "b", "base", [0.0, 0.0, 0.0], true);
         place(&mut s, "t", "top", [0.0, 0.0, 10.0], false);
         (dir, s)
@@ -1215,7 +1229,11 @@ pub(crate) mod tests {
         let base = &members[0];
         let t = base.thread.as_ref().unwrap();
         assert_eq!(t.designation, "M3x0.5-6H");
-        assert!((t.end - 0.006).abs() < 1e-9 && (base.depth - 0.008).abs() < 1e-9, "{t:?} {}", base.depth);
+        assert!(
+            (t.end - 0.006).abs() < 1e-9 && (base.depth - 0.008).abs() < 1e-9,
+            "{t:?} {}",
+            base.depth
+        );
     }
 
     /// Component `id`: an ISO 4762 M3 × `length` mm socket head screw.
@@ -1332,7 +1350,12 @@ pub(crate) mod tests {
         let (_dir, mut s) = fresh();
         plate(&mut s, "a", [20.0, 20.0, 5.0], [10.0, 10.0], "DIA 3.4 THRU");
         plate(&mut s, "b", [20.0, 20.0, 5.0], [10.0, 10.0], "DIA 3.4 THRU");
-        call(&mut s, "part.create", json!({"part": "frame", "kind": "assembly"})).unwrap();
+        call(
+            &mut s,
+            "part.create",
+            json!({"part": "frame", "kind": "assembly"}),
+        )
+        .unwrap();
         place(&mut s, "x", "a", [0.0, 0.0, 0.0], true);
         place(&mut s, "y", "b", [0.0, 0.0, 5.0], false);
         place(&mut s, "z", "a", [50.0, 0.0, 0.0], false);
@@ -1352,7 +1375,11 @@ pub(crate) mod tests {
         let j = joints(&mut s, &frame(), None, Options::default()).unwrap();
         let joint = &j.joints[0];
         assert!((joint.seat.unwrap() - cb).abs() < 1e-12);
-        assert!((joint.grip_end.unwrap() - 0.005).abs() < 1e-9, "{:?}", joint.grip_end);
+        assert!(
+            (joint.grip_end.unwrap() - 0.005).abs() < 1e-9,
+            "{:?}",
+            joint.grip_end
+        );
         assert!((joint.grip().unwrap() - (0.005 - cb)).abs() < 1e-9);
         assert!(
             (joint.thread_end.unwrap() - 0.011).abs() < 1e-9,
@@ -1371,12 +1398,22 @@ pub(crate) mod tests {
         let j = joints(&mut s, &frame(), None, Options::default()).unwrap();
         let joint = &j.joints[0];
         let seat = joint.seat.unwrap();
-        assert!((joint.free.unwrap() - (0.011 - seat)).abs() < 1e-9, "{:?}", joint.free);
+        assert!(
+            (joint.free.unwrap() - (0.011 - seat)).abs() < 1e-9,
+            "{:?}",
+            joint.free
+        );
         assert!(!joint.uncertain);
         // Through holes both, and a block 3 mm under the base: the block stops it.
         let (_d2, mut s) = fresh();
         plate(&mut s, "a", [20.0, 20.0, 5.0], [10.0, 10.0], "DIA 3.4 THRU");
-        plate(&mut s, "b", [20.0, 20.0, 5.0], [10.0, 10.0], "M3x0.5-6H THRU");
+        plate(
+            &mut s,
+            "b",
+            [20.0, 20.0, 5.0],
+            [10.0, 10.0],
+            "M3x0.5-6H THRU",
+        );
         call(&mut s, "part.create", json!({"part": "block"})).unwrap();
         call(
             &mut s,
@@ -1385,7 +1422,12 @@ pub(crate) mod tests {
                    "params": {"x": 20, "y": 20, "z": 4}}),
         )
         .unwrap();
-        call(&mut s, "part.create", json!({"part": "frame", "kind": "assembly"})).unwrap();
+        call(
+            &mut s,
+            "part.create",
+            json!({"part": "frame", "kind": "assembly"}),
+        )
+        .unwrap();
         place(&mut s, "k", "block", [0.0, 0.0, -7.0], true);
         place(&mut s, "y", "b", [0.0, 0.0, 0.0], false);
         place(&mut s, "x", "a", [0.0, 0.0, 5.0], false);
@@ -1406,7 +1448,10 @@ pub(crate) mod tests {
         let joint = &j.joints[0];
         let l = joint.lengths.as_ref().unwrap();
         let grip = joint.grip().unwrap();
-        assert!((l.min - (grip + 0.003)).abs() < 1e-9, "1.0 × D into the thread");
+        assert!(
+            (l.min - (grip + 0.003)).abs() < 1e-9,
+            "1.0 × D into the thread"
+        );
         assert!((l.max.unwrap() - joint.free.unwrap()).abs() < 1e-12);
         assert!(!l.plus_nut);
         // 1.5 × D asks for 4.5 mm.
@@ -1435,8 +1480,12 @@ pub(crate) mod tests {
         assert!(s.store().joints.contains_key(&frame()));
         let e = call(&mut s, "fasteners.list", json!({"part": "top"})).unwrap_err();
         assert_eq!(e.code, Code::WrongPartKind);
-        let e = call(&mut s, "fasteners.list", json!({"part": "frame", "protrusion": 0}))
-            .unwrap_err();
+        let e = call(
+            &mut s,
+            "fasteners.list",
+            json!({"part": "frame", "protrusion": 0}),
+        )
+        .unwrap_err();
         assert_eq!(e.details["param"], "protrusion");
     }
 
@@ -1453,6 +1502,9 @@ pub(crate) mod tests {
         .unwrap();
         let j = joints(&mut s, &frame(), None, Options::default()).unwrap();
         let o = j.joints[0].origin;
-        assert!((o - Point3::new(0.0103, 0.010, 0.015)).length() < 1e-12, "{o:?}");
+        assert!(
+            (o - Point3::new(0.0103, 0.010, 0.015)).length() < 1e-12,
+            "{o:?}"
+        );
     }
 }
