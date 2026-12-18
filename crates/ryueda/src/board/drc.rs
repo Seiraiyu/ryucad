@@ -2610,8 +2610,21 @@ fn fix_about(f: &Finding) -> Option<&str> {
     if !DESIGNATOR_CODES.contains(&f.code) || f.code == Code::SilkTextSmall {
         return None;
     }
+    // Refs are sorted, so the designator is found by what it is, not by
+    // where it sorts: an opening's or a via's ref names a pad (`R1/1`)
+    // or a via (`via/v1`); a courtyard's owner is `under`.
     match f.code {
         Code::SilkOverPad | Code::SilkOverVia if f.details["designator"] != true => None,
+        Code::SilkOverPad | Code::SilkOverVia => f
+            .refs
+            .iter()
+            .find(|r| !r.split_once(':').map_or(r.as_str(), |x| x.1).contains('/'))
+            .map(String::as_str),
+        Code::DesignatorUnderPart => f
+            .refs
+            .iter()
+            .find(|r| f.details["under"] != r.as_str())
+            .map(String::as_str),
         Code::SilkOverlap => {
             let ds = &f.details["designators"];
             [1, 0]
@@ -4399,6 +4412,40 @@ mod tests {
             !f.iter().any(|x| x.code == Code::DesignatorUnreadable),
             "{f:#?}"
         );
+    }
+
+    #[test]
+    fn a_fix_moves_the_designator_the_finding_is_about_however_its_refs_sort() {
+        // `finding` sorts refs, so the designator can be either.
+        let under = finding(
+            Code::DesignatorUnderPart,
+            Severity::Warning,
+            "b",
+            vec!["b:R2".into(), "b:C2".into()],
+            "R2's designator lies under C2's courtyard".into(),
+            json!({"under": "b:C2"}),
+        );
+        assert_eq!(under.refs[0], "b:C2");
+        assert_eq!(fix_about(&under), Some("b:R2"));
+        let pad = finding(
+            Code::SilkOverPad,
+            Severity::Error,
+            "b",
+            vec!["b:R2".into(), "b:C2/1".into()],
+            "R2's silk".into(),
+            json!({"designator": true}),
+        );
+        assert_eq!(pad.refs[0], "b:C2/1");
+        assert_eq!(fix_about(&pad), Some("b:R2"));
+        let via = finding(
+            Code::SilkOverVia,
+            Severity::Warning,
+            "b",
+            vec!["b:R1".into(), "b:via/v1".into()],
+            "R1's silk".into(),
+            json!({"designator": true}),
+        );
+        assert_eq!(fix_about(&via), Some("b:R1"));
     }
 
     #[test]
