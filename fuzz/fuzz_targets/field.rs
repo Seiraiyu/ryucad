@@ -28,9 +28,13 @@ fuzz_target!(|data: &[u8]| {
     m.check().expect("closed, oriented and manifold");
     let v = f.volume(&c);
     assert!((m.volume() - v.value).abs() <= v.bound * (1.0 + 1e-9) + 1e-18);
-    // Simplification costs about 15 µs a triangle in release (ryufield
-    // 1.C speeds it), several times that under the fuzzer: only small
-    // meshes, so an input stays well under a second.
+    // A fuzz-throughput choice, not a limit of simplify: it costs about
+    // 15 µs a triangle in release and several times that under the
+    // fuzzer, so only meshes under 3,000 triangles are simplified here and
+    // an input stays well under a second. Simplify's speed is ryufield
+    // 1.C's (question 2060); larger meshes are simplified by the unit
+    // tests, `tests/determinism.rs` (the infill cube, 591,832 triangles)
+    // and `tests/field_props.rs`.
     if m.triangles.len() < 3_000 {
         let s = m.simplify(&f, res / 10.0, &w).expect("no cancel");
         s.check().expect("simplified, still closed");

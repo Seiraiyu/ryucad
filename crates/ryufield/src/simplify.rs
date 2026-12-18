@@ -385,6 +385,9 @@ mod tests {
         };
         let chord = 2e-5;
         let (m, s) = simplified(&ball, 5e-4, chord);
+        // Above the `field` fuzz target's cap, which simplifies only
+        // meshes under 3,000 triangles: simplify is tested at size here.
+        assert!(m.triangles.len() > 3_000, "{}", m.triangles.len());
         s.check().unwrap();
         assert!(
             s.triangles.len() * 3 < m.triangles.len(),
