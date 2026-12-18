@@ -155,7 +155,8 @@ impl Live {
             .filter(|(_, a, b)| a.map(|x| &x.0) != b.map(|x| &x.0))
             .collect();
         let held = moved.is_empty();
-        let edit = !flashing(&self.check().shapes) && !moved
+        let edit = !flashing(&self.check().shapes)
+            && !moved
                 .iter()
                 .any(|(_, _, b)| b.is_some_and(|x| flashing_piece(&x.1)));
         let mut next_spans = None;

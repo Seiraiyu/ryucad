@@ -216,7 +216,10 @@ impl<K: Ord + Clone, V: Clone> PMap<K, V> {
     /// one written from the other cost in the chunks the writes copied.
     /// The entries given may still be equal: the caller compares them.
     #[allow(clippy::type_complexity)]
-    pub fn pairs<'a>(&'a self, other: &'a PMap<K, V>) -> Vec<(&'a K, Option<&'a V>, Option<&'a V>)> {
+    pub fn pairs<'a>(
+        &'a self,
+        other: &'a PMap<K, V>,
+    ) -> Vec<(&'a K, Option<&'a V>, Option<&'a V>)> {
         self.walk(other)
             .into_iter()
             .filter_map(|w| match w {
@@ -527,7 +530,11 @@ mod tests {
                 assert!(keys.windows(2).all(|w| w[0] < w[1]), "round {round}");
                 // At most the copied chunks' keys, each chunk under
                 // 2 * CHUNK + 1 entries, with a split's neighbour.
-                assert!(keys.len() <= writes as usize * 2 * (2 * CHUNK + 1), "round {round}: {}", keys.len());
+                assert!(
+                    keys.len() <= writes as usize * 2 * (2 * CHUNK + 1),
+                    "round {round}: {}",
+                    keys.len()
+                );
             }
         }
         // A walk's shared chunks are the same chunk on both sides.
