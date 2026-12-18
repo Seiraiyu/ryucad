@@ -1,9 +1,12 @@
 //! IDs. Library objects take readable IDs made from their names
 //! (`R_0402_1005Metric` is `r_0402_1005metric`), so importing a library
-//! again finds the same objects. Design objects (blocks, components,
-//! nets, instances, ports, buses, rails, classes, designs) take random
-//! ones: 10 lowercase base32 characters, 50 bits of the OS's randomness,
-//! so two agents adding parts on two branches never pick the same ID.
+//! again finds the same objects. Nets, rails, ports and buses take
+//! readable IDs from their names too (ryueda 18.B: `GND` is `gnd`), so
+//! agents and diffs read them; two branches adding a net of one name
+//! add one file, which merges by value. Other design objects (blocks,
+//! components, instances, classes, designs) take random ones: 10
+//! lowercase base32 characters, 50 bits of the OS's randomness, so two
+//! agents adding parts on two branches never pick the same ID.
 //! `RYUEDA_ID_SEED` makes them a fixed sequence, for tests.
 
 use crate::error::{Code, Error, Result};
@@ -57,6 +60,16 @@ pub fn free(name: &str, taken: impl Fn(&str) -> bool) -> Id {
         .find(|s| !taken(s))
         .expect("some n is free");
     Id::parse(&text, "library object").expect("readable IDs are IDs")
+}
+
+/// The ID for a new design object called `name` (ryueda 18.B): its
+/// readable form ([`free`]) when the name has an ASCII letter or digit,
+/// else ([`random`]) as for an object with no name.
+pub fn design_id(name: Option<&str>, taken: impl Fn(&str) -> bool) -> Result<Id> {
+    match name {
+        Some(n) if n.chars().any(|c| c.is_ascii_alphanumeric()) => Ok(free(n, taken)),
+        _ => random(taken),
+    }
 }
 
 /// RFC 4648's base32 alphabet, lowercased: every character may start
@@ -124,6 +137,25 @@ mod tests {
         let long = readable(&"ab".repeat(40));
         assert_eq!(long.len(), 56);
         assert_eq!(readable(&format!("{}__x", "a".repeat(55))), "a".repeat(55));
+    }
+
+    #[test]
+    fn design_objects_take_ids_from_their_names() {
+        let none = |_: &str| false;
+        assert_eq!(design_id(Some("GND"), none).unwrap().as_str(), "gnd");
+        assert_eq!(design_id(Some("+3V3"), none).unwrap().as_str(), "3v3");
+        assert_eq!(design_id(Some("~{RESET}"), none).unwrap().as_str(), "reset");
+        let taken = ["gnd"];
+        assert_eq!(
+            design_id(Some("GND"), |s| taken.contains(&s))
+                .unwrap()
+                .as_str(),
+            "gnd-2"
+        );
+        // No letter or digit to read: random, as without a name.
+        let r = design_id(Some("Ω"), none).unwrap();
+        assert_eq!(r.as_str().len(), 10);
+        assert_eq!(design_id(None, none).unwrap().as_str().len(), 10);
     }
 
     #[test]

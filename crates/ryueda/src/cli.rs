@@ -445,7 +445,10 @@ enum Command {
     /// "align X... row|column", "group X...", "edge X...
     /// left|right|top|bottom", "orient X... 0|90|180|270 [mirror]", "text
     /// X... refdes|value|both left|right|above|below", "net N
-    /// wire|label|port|bus", "note REGION|SHEET TEXT", "idiom X...
+    /// wire|label|port|grouped|bus" (grouped: wired within regions,
+    /// labelled between), "label N at PIN [left|right|above|below]",
+    /// "label N in REGION|SHEET" (any number a net), "note REGION|SHEET
+    /// TEXT", "idiom X...
     /// KIND|none", "flow X... reversed", "shift X... up|down|left|right
     /// STEPS" (a move only), "release X...|ID|net:N", "region TITLE X...",
     /// "region none X...", "region REGION title TITLE" ("region rename
@@ -4421,7 +4424,7 @@ enum StandardsCmd {
 #[derive(Subcommand)]
 enum LintCmd {
     /// Set rules' weights (CODE=N) and severities (CODE=error|warning|off),
-    /// and preferred styles (resistor=us|iec, local_nets=wires|labels);
+    /// and preferred styles (resistor=us|iec, local_nets=wires|labels|grouped);
     /// `default` for a value puts it back; repeat each.
     Configure {
         #[arg(long = "weight", value_parser = pair, value_name = "CODE=N")]

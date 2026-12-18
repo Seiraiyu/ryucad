@@ -121,6 +121,16 @@ pub const COMMON: &[Key] = &[
         Arr,
         "The faults found; a write refused for the faults it would leave has them under the first one's code.",
     ),
+    key(
+        "net_name",
+        Kind::Str,
+        "The flattened name of the net `net` names by its ID (ryueda 18.B).",
+    ),
+    key(
+        "net_names",
+        Arr,
+        "The flattened names of the nets `nets` names by ID, in its order (ryueda 18.B).",
+    ),
 ];
 
 use Kind::{Any, Arr, Bool, Num, Obj, Str};
@@ -852,6 +862,16 @@ details! {
         key("at", Arr, "The pin's connection point, [x, y] nm in the symbol's frame."),
         key("side", Str, "The side it points to now, back across its body."),
         key("wanted", Str, "The side that points it away from its body."),
+    ],
+    NetAmbiguous => [
+        key("reference", Str, "The net as written."),
+        key("nets", Arr, "Each net it names: `{id, name}`, by ID."),
+        key("design", Str, "The design whose nets were searched, for a design's net."),
+        key("block", Str, "The block whose nets were searched, for a block's net."),
+    ],
+    SchLabelCrowded => [
+        key("distance_nm", Num, "How far apart the two labels stand."),
+        key("threshold_nm", Num, "The reach under which two labels of one wire crowd it."),
     ],
     SymActiveLow => [
         key("symbol", Str, "The symbol, by its library reference."),
