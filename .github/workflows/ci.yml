@@ -163,7 +163,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' && matrix.save == true }}
       - uses: taiki-e/install-action@v2
         with:
-          tool: nextest
+          # Pinned, so a build job and its test jobs never meet two
+          # archive formats in one run; moved forward by hand.
+          tool: nextest@0.9.154
       - if: matrix.os == 'ubuntu-latest'
         name: a software graphics adapter (lavapipe) for the apps' tests
         run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
@@ -193,6 +195,14 @@ jobs:
           # Likewise ryuplm, for ryuplm-app's (crates/ryuplm-app/tests/common).
           RYUPLM_REQUIRE_GPU: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
           RYUPLM_TEST_PREBUILT: ${{ (matrix.prebuilt == 1 || matrix.ryuplm == 1) && '1' || '' }}
+      - if: success() || failure()
+        name: the tests this job ran
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-${{ matrix.os }}-${{ strategy.job-index }}
+          path: target/nextest/ci/junit.xml
+          retention-days: 7
+          if-no-files-found: error
       - if: failure()
         name: the viewport as drawn, if it no longer matches its snapshot
         uses: actions/upload-artifact@v4
