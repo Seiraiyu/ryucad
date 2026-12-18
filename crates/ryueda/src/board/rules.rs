@@ -2283,6 +2283,130 @@ impl Rules {
     }
 
     /// How a via is covered, and what said so; `tented` from ryueda.
+    /// How `item` (a pad or via of the pour's net, on its layer) meets the
+    /// pour `this`, whose subject is `pour` (ryueda 16.C), field by field:
+    /// the item's own (`zone`; `thermal`, its gap and spoke), a pair rule
+    /// on the two, a rule on the item, a rule on the pour, the pour's
+    /// file, the net's class, the board, ryueda. With nothing said: a pad
+    /// thermal, a via solid, four spokes tried and two wanted, 7.D's gap
+    /// and spoke.
+    pub fn connect_of(
+        &self,
+        item: &crate::query::Subject,
+        pour: &crate::query::Subject,
+        this: &super::pour::Pour,
+        zone: Option<crate::footprint::ZoneConnect>,
+        thermal: Option<(i64, i64)>,
+    ) -> ConnectOf {
+        use super::pour::Connect;
+        use crate::footprint::ZoneConnect;
+        use crate::query::Kind;
+        let via = item.kind == Some(Kind::Via);
+        let through = item.kind == Some(Kind::ThPad);
+        // Scoped: the pair rule, then the item's, then the pour's.
+        fn scoped<T>(
+            r: &Rules,
+            item: &crate::query::Subject,
+            pour: &crate::query::Subject,
+            get: impl Fn(&ConnectRule) -> Option<T>,
+        ) -> Option<(T, String)> {
+            let g = |s: &RuleSet| s.connect.as_ref().and_then(&get);
+            r.scoped_pair(item, pour, &g)
+                .or_else(|| r.scoped_single(item, &g))
+                .or_else(|| r.scoped_single(pour, &g))
+        }
+        // The class's `connect`, then the board's.
+        let below = |get: &dyn Fn(&ConnectRule) -> Option<i64>| -> Option<(i64, String)> {
+            self.class_set(item.net)
+                .and_then(|(id, s)| {
+                    s.connect
+                        .as_ref()
+                        .and_then(get)
+                        .map(|v| (v, format!("class:{id}")))
+                })
+                .or_else(|| {
+                    self.file
+                        .defaults
+                        .connect
+                        .as_ref()
+                        .and_then(get)
+                        .map(|v| (v, "board".to_owned()))
+                })
+        };
+        let code = |c: Connect| match c {
+            Connect::Thermal => 0,
+            Connect::Solid => 1,
+            Connect::None => 2,
+        };
+        let of_code = |v: i64| match v {
+            1 => Connect::Solid,
+            2 => Connect::None,
+            _ => Connect::Thermal,
+        };
+        let own = match zone {
+            Some(ZoneConnect::Solid) => Some(Connect::Solid),
+            Some(ZoneConnect::ThermalThrough) if !through => Some(Connect::Solid),
+            Some(ZoneConnect::None) => Some(Connect::None),
+            Some(_) => Some(Connect::Thermal),
+            None => None,
+        };
+        // A pour file's `thermal` is its default and says nothing.
+        let file = (this.connect != Connect::Thermal).then_some(this.connect);
+        let (style, style_source) = own
+            .map(|c| (c, "pad".to_owned()))
+            .or_else(|| scoped(self, item, pour, |c| c.style))
+            .or_else(|| file.map(|c| (c, "pour".to_owned())))
+            .or_else(|| below(&|c| c.style.map(code)).map(|(v, s)| (of_code(v), s)))
+            .unwrap_or_else(|| {
+                let c = if via {
+                    Connect::Solid
+                } else {
+                    Connect::Thermal
+                };
+                (c, "ryueda".to_owned())
+            });
+        let stated = scoped(self, item, pour, |c| c.spokes)
+            .or_else(|| this.spokes.map(|n| (n, "pour".to_owned())))
+            .or_else(|| below(&|c| c.spokes.map(i64::from)).map(|(v, s)| (v as u8, s)));
+        let (spokes, wanted, spokes_source) = match stated {
+            Some((n, s)) => (n, n, s),
+            None => (4, 2, "ryueda".to_owned()),
+        };
+        let angle = scoped(self, item, pour, |c| c.angle)
+            .map(|x| x.0)
+            .or(this.spoke_angle)
+            .or_else(|| below(&|c| c.angle.map(i64::from)).map(|x| x.0 as u16))
+            .unwrap_or(0);
+        // Gap and spoke: the pad's own as given (as the fill takes them
+        // today), else a scoped rule's, the class's or board's `connect`,
+        // then 7.D's chain ([`Rules::pour`]), floored as it floors them.
+        let r = self.pour(this);
+        let (gap_nm, spoke_nm) = match thermal {
+            Some(t) => t,
+            None => {
+                let gap = scoped(self, item, pour, |c| c.gap_nm)
+                    .or_else(|| this.thermal.map(|t| (t.gap_nm, "pour".to_owned())))
+                    .or_else(|| below(&|c| c.gap_nm))
+                    .map_or(r.gap.value, |x| x.0.max(r.clearance.value));
+                let spoke = scoped(self, item, pour, |c| c.spoke_nm)
+                    .or_else(|| this.thermal.map(|t| (t.spoke_nm, "pour".to_owned())))
+                    .or_else(|| below(&|c| c.spoke_nm))
+                    .map_or(r.spoke.value, |x| x.0.max(r.min_width.value));
+                (gap, spoke)
+            }
+        };
+        ConnectOf {
+            style,
+            spokes,
+            wanted,
+            spoke_nm,
+            gap_nm,
+            angle,
+            style_source,
+            spokes_source,
+        }
+    }
+
     pub fn via_mask_of(&self, via: &crate::query::Subject) -> (ViaMask, String) {
         self.level_of(via, |s| s.via_mask)
             .unwrap_or((ViaMask::Tented, "ryueda".to_owned()))
@@ -2538,6 +2662,22 @@ pub fn apply_waivers(
         .collect()
 }
 
+/// A pad's or via's connection to a pour, resolved (ryueda 16.C).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConnectOf {
+    pub style: super::pour::Connect,
+    /// How many spokes the fill keeps at most.
+    pub spokes: u8,
+    /// How many it wants: `spokes` when a level states it, else 2.
+    pub wanted: u8,
+    pub spoke_nm: i64,
+    pub gap_nm: i64,
+    /// Whole degrees: 0 or 45.
+    pub angle: u16,
+    pub style_source: String,
+    pub spokes_source: String,
+}
+
 /// A pour's resolved rules.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PourRules {
@@ -2693,6 +2833,123 @@ mod tests {
                 "/defaults/silk_text/stroke_min_nm"
             ]
         );
+    }
+
+    /// ryueda 16.C: a connection resolves field by field: the pad's own,
+    /// a pair rule, the item's rule, the pour's file, the class, the board,
+    /// ryueda.
+    #[test]
+    fn a_connection_resolves_field_by_field() {
+        use super::*;
+        use crate::board::pour::{Connect, Pour};
+        use crate::board::preset;
+        use crate::footprint::ZoneConnect;
+        use crate::query::Kind;
+        use std::sync::Arc;
+        let text = r#"{"defaults":{"connect":{"spokes":3}},"classes":{"power":{"connect":{"style":"solid"}}},"scoped":{"vias":{"priority":3,"scope":{"kind":"via"},"set":{"connect":{"style":"thermal","angle":45}}},"pair":{"priority":1,"scope":{"part":"U1"},"scope2":{"kind":"plane"},"set":{"connect":{"spokes":2}}}}}"#;
+        let file: RulesFile = serde_json::from_str(text).unwrap();
+        let rules = Rules::from_parts(
+            Arc::new(preset::JLC_2L.clone()),
+            Some(file),
+            [(
+                "p".to_owned(),
+                crate::id::Id::parse("power", "class").unwrap(),
+            )]
+            .into(),
+        );
+        let pour = Pour::whole("gnd", crate::board::file::CopperLayer::Bottom);
+        fn at<'a>(
+            r: &'a Rules,
+            net: &'static str,
+            kind: Kind,
+            part: Option<&'static str>,
+        ) -> crate::query::Subject<'a> {
+            let mut s = r.subject_net(Some(net));
+            s.kind = Some(kind);
+            s.layer = Some("bottom");
+            s.part = part;
+            s
+        }
+        let plane = at(&rules, "gnd", Kind::Plane, None);
+        // A plain pad: ryueda's thermal, the board's 3 spokes, 3 wanted.
+        let c = rules.connect_of(
+            &at(&rules, "gnd", Kind::SmdPad, None),
+            &plane,
+            &pour,
+            None,
+            None,
+        );
+        assert_eq!(
+            (c.style, c.spokes, c.wanted, c.angle),
+            (Connect::Thermal, 3, 3, 0)
+        );
+        assert_eq!(c.spokes_source, "board");
+        // The pad's own zone connect wins over everything.
+        let c = rules.connect_of(
+            &at(&rules, "gnd", Kind::SmdPad, None),
+            &plane,
+            &pour,
+            Some(ZoneConnect::Solid),
+            None,
+        );
+        assert_eq!((c.style, c.style_source.as_str()), (Connect::Solid, "pad"));
+        // U1's pads on a plane: the pair rule's 2 spokes.
+        let c = rules.connect_of(
+            &at(&rules, "gnd", Kind::SmdPad, Some("U1")),
+            &plane,
+            &pour,
+            None,
+            None,
+        );
+        assert_eq!((c.spokes, c.spokes_source.as_str()), (2, "rule:pair"));
+        // A via: the scoped rule makes it thermal at 45°.
+        let c = rules.connect_of(
+            &at(&rules, "gnd", Kind::Via, None),
+            &plane,
+            &pour,
+            None,
+            None,
+        );
+        assert_eq!(
+            (c.style, c.angle, c.style_source.as_str()),
+            (Connect::Thermal, 45, "rule:vias")
+        );
+        // A power-class pad: the class's solid.
+        let c = rules.connect_of(
+            &at(&rules, "p", Kind::SmdPad, None),
+            &at(&rules, "p", Kind::Plane, None),
+            &pour,
+            None,
+            None,
+        );
+        assert_eq!(
+            (c.style, c.style_source.as_str()),
+            (Connect::Solid, "class:power")
+        );
+        // Nothing said: 4 tried, 2 wanted, 7.D's gap and spoke.
+        let bare = Rules::plain(&preset::JLC_2L);
+        let c = bare.connect_of(
+            &at(&bare, "gnd", Kind::SmdPad, None),
+            &plane,
+            &pour,
+            None,
+            None,
+        );
+        let r = bare.pour(&pour);
+        assert_eq!(
+            (c.style, c.spokes, c.wanted, c.angle),
+            (Connect::Thermal, 4, 2, 0)
+        );
+        assert_eq!((c.gap_nm, c.spoke_nm), (r.gap.value, r.spoke.value));
+        // A via with nothing said is solid, as before 16.C.
+        let c = bare.connect_of(
+            &at(&bare, "gnd", Kind::Via, None),
+            &plane,
+            &pour,
+            None,
+            None,
+        );
+        assert_eq!(c.style, Connect::Solid);
     }
 
     /// ryueda 16.C: a plane's matrix key is a pour's.
