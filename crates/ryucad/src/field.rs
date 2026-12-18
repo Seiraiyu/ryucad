@@ -168,7 +168,8 @@ fn depth_of(n: &Node) -> usize {
         | Node::Box { .. }
         | Node::Ball { .. }
         | Node::Cylinder { .. }
-        | Node::HalfSpace { .. } => 0,
+        | Node::HalfSpace { .. }
+        | Node::Distance { .. } => 0,
         Node::Sheet { of, .. }
         | Node::Solid { of, .. }
         | Node::Offset { of, .. }
