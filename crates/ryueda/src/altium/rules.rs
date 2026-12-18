@@ -344,6 +344,22 @@ pub fn apply(
             drop(p, notes, "scope");
             continue;
         };
+        // A plane's connect rule, whatever its scope: a scoped rule on
+        // planes (ryueda 16.C), no longer the plane pours' own fields.
+        if *k == "PlaneConnect" {
+            use crate::query::Query;
+            let q = match &s1 {
+                Scope::All => Query::Everything(true),
+                Scope::Net(n) => Query::Net(n.clone()),
+                Scope::Class(c) => Query::Class(c.clone()),
+                Scope::PairClass(_) => {
+                    drop(p, notes, "scope");
+                    continue;
+                }
+            };
+            compound.push((p, *k, q, None));
+            continue;
+        }
         let s2 = if two_scopes(k) {
             match scope(p.get("SCOPE2EXPRESSION").unwrap_or("All")) {
                 Some(s) => Some(s),
@@ -486,15 +502,28 @@ pub fn apply(
             "BoardOutlineClearance" if all => set.edge_clearance_nm = len(p, "GAP", r),
             "ComponentClearance" if all => set.courtyard_clearance_nm = len(p, "GAP", r),
             "PolygonConnect" => {
-                let relief = !p
+                let relief_style = !p
                     .get("CONNECTSTYLE")
                     .is_some_and(|v| v.eq_ignore_ascii_case("Direct"));
-                if relief {
+                if relief_style {
                     set.pour = Some(PourRule {
                         thermal_gap_nm: len(p, "AIRGAPWIDTH", r),
                         thermal_spoke_nm: len(p, "RELIEFCONDUCTORWIDTH", r),
                         ..set.pour.unwrap_or_default()
                     });
+                    // Its entries and angle: the rule's, stated (ryueda
+                    // 16.C), so the fill and DRC want what Altium did.
+                    let (spokes, angle) = relief(p);
+                    if spokes.is_some() || angle.is_some() {
+                        set.connect = Some(crate::board::rules::ConnectRule {
+                            spokes,
+                            angle,
+                            ..set.connect.unwrap_or_default()
+                        });
+                    }
+                    if relief_unsaid(p) {
+                        drop(p, notes, "constraint");
+                    }
                 }
             }
             "DiffPairsRouting" => {
@@ -586,6 +615,34 @@ fn slug(name: &str) -> String {
     out.trim_end_matches('-').to_owned()
 }
 
+/// A connect rule's relief entries and their angle (ryueda 16.C):
+/// `RELIEFENTRIES` (2 to 4; Altium allows 2 and 4) and
+/// `POLYGONRELIEFANGLE` (`45 Degree` or `90 Degree`, the latter on the
+/// pad's axes). A value outside them isn't taken.
+fn relief(p: &Props) -> (Option<u8>, Option<u16>) {
+    let spokes = p
+        .get("RELIEFENTRIES")
+        .and_then(|v| v.trim().parse::<u8>().ok())
+        .filter(|n| (2..=4).contains(n));
+    let angle = p.get("POLYGONRELIEFANGLE").and_then(|v| {
+        let v = v.trim().to_ascii_lowercase();
+        match v.trim_end_matches("degree").trim() {
+            "45" => Some(45),
+            "90" | "0" => Some(0),
+            _ => None,
+        }
+    });
+    (spokes, angle)
+}
+
+/// Whether a connect rule states relief entries or an angle ryueda's
+/// rules can't hold (ryueda 16.C): noted, and the rest taken.
+fn relief_unsaid(p: &Props) -> bool {
+    let (spokes, angle) = relief(p);
+    (p.get("RELIEFENTRIES").is_some() && spokes.is_none())
+        || (p.get("POLYGONRELIEFANGLE").is_some() && angle.is_none())
+}
+
 /// What a rule of `kind` sets, scoped by query (ryueda 16.C): the kinds
 /// whose fields a rule set holds per item. `None`: the kind is the
 /// board's or the preset's alone, and its scope can't narrow it.
@@ -618,13 +675,15 @@ fn scoped_set(kind: &str, p: &Props, r: &mut Rounding) -> Option<RuleSet> {
                 _ => Connect::Thermal,
             };
             let thermal = style == Connect::Thermal;
+            let (spokes, angle) = relief(p);
             set.connect = Some(ConnectRule {
                 style: Some(style),
                 gap_nm: thermal
                     .then(|| len(p, if plane { "RELIEFAIRGAP" } else { "AIRGAPWIDTH" }, r))
                     .flatten(),
                 spoke_nm: thermal.then(|| len(p, "RELIEFCONDUCTORWIDTH", r)).flatten(),
-                ..ConnectRule::default()
+                spokes: thermal.then_some(spokes).flatten(),
+                angle: thermal.then_some(angle).flatten(),
             });
         }
         "PlaneClearance" => set.plane_clearance_nm = Some(len(p, "CLEARANCE", r)?),
@@ -696,6 +755,16 @@ fn scoped(
             (a, Some(b)) if a == everything => (b, None),
             (a, b) => (a, b),
         };
+        // A plane's connect rule applies to planes alone, Altium's own
+        // split (ryueda 16.C, Decision 4).
+        let scope = match (kind, scope) {
+            ("PlaneConnect", Query::Everything(true)) => Query::Kind(crate::query::Kind::Plane),
+            ("PlaneConnect", q) => Query::All(vec![Query::Kind(crate::query::Kind::Plane), q]),
+            (_, q) => q,
+        };
+        if matches!(kind, "PolygonConnect" | "PlaneConnect") && relief_unsaid(p) {
+            notes.push(rule_note(p, source, "constraint"));
+        }
         let mut names = Vec::new();
         nets_of(&scope, &mut names);
         if let Some(q) = &scope2 {
@@ -762,9 +831,10 @@ fn rule_note(p: &Props, source: &str, reason: &str) -> Note {
     .with("reason", reason)
 }
 
-/// Each pour's connection by the `PolygonConnect` (or, for a plane,
-/// `PlaneConnect` and `PlaneClearance`) rule that applies to its net, a
-/// net's own before `All`. A pour's net is matched by its Altium names
+/// Each pour's connection by the `PolygonConnect` rule that applies to
+/// its net, a net's own before `All`, and a plane's clearance by
+/// `PlaneClearance` (a plane's `PlaneConnect` is a scoped rule on planes
+/// since ryueda 16.C). A pour's net is matched by its Altium names
 /// (`refs`: the board's nets, each to the pad or rail ryueda keys it by),
 /// so `InNet('GND')` finds GND's pour whatever keys it. A net's rule that
 /// finds no pour is said (`no_pour`).
@@ -833,6 +903,11 @@ fn pours(
                     (len(p, gap, r), len(p, "RELIEFCONDUCTORWIDTH", r))
                 {
                     pour.thermal = Some(ThermalRule { gap_nm, spoke_nm });
+                }
+                // A net's own rule's entries and angle on its pour (ryueda
+                // 16.C); `All`'s are the board's rule set's.
+                if own.is_some() {
+                    (pour.spokes, pour.spoke_angle) = relief(p);
                 }
             }
         }

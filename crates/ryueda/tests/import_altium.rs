@@ -468,3 +468,39 @@ fn compound_scopes_are_scoped_rules() {
     let shown = ryueda(&root, &["board", "rules", "show", &board]);
     assert_eq!(shown["ok"], true, "{shown}");
 }
+
+/// ryueda 16.C: Altium's relief entries and angle become the spokes and
+/// angle the rules state, and a plane's connect rule a scoped rule on
+/// planes alone.
+#[test]
+fn relief_entries_and_angle_are_imported() {
+    let (_dir, root) = project();
+    let src = tempfile::tempdir().unwrap();
+    let (p, _) = altium_project::write(src.path(), &FIXTURE);
+    let v = ryueda(&root, &["import", "design", p.to_str().unwrap()]);
+    assert_eq!(v["ok"], true, "{v}");
+    let board = std::fs::read_dir(root.join("boards"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .next()
+        .unwrap();
+    let rules: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(root.join("boards").join(&board).join("rules.json")).unwrap(),
+    )
+    .unwrap();
+    let c = &rules["defaults"]["connect"];
+    assert_eq!(
+        (&c["spokes"], &c["angle"]),
+        (&serde_json::json!(4), &serde_json::json!(45)),
+        "{rules}"
+    );
+    let plane = rules["scoped"]
+        .as_object()
+        .unwrap()
+        .values()
+        .find(|s| s["scope"] == serde_json::json!({"kind": "plane"}))
+        .expect("the plane connect rule");
+    assert_eq!(plane["set"]["connect"]["spokes"], 2, "{rules}");
+    assert_eq!(plane["set"]["connect"]["style"], "thermal", "{rules}");
+    assert_eq!(plane["set"]["connect"]["gap_nm"], 254_000, "{rules}");
+}
