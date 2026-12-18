@@ -2162,6 +2162,9 @@ pub struct BoardCheck {
     /// sorted: what an edit keeps of them (ryueda 7.E).
     /// Held by pointer, so an edit keeps them without copying (21.C).
     pub(crate) raw: Vec<Arc<Finding>>,
+    /// What the kept filter reads of each of `raw`, beside it (plan 1478
+    /// addendum 6).
+    pub(crate) index: Vec<Kept>,
     /// `findings` by pointer, in their order: an edit's check gives the
     /// last check's finding back, moved, where it holds the same one
     /// (ryueda 21.C).
@@ -2204,6 +2207,93 @@ fn kept_off_centre(f: &Finding, dirty: &DirtyRefs) -> bool {
         || !f.details["to"].as_str().is_some_and(|t| dirty.reference(t))
 }
 
+/// Whether an edit's check keeps a last check's raw finding: a scoped
+/// rule's naming nothing dirty, or controlled impedance's of a net not
+/// judged again naming nothing dirty (a deleted track's net has no track
+/// left to make it dirty) (ryueda 21.C).
+fn kept_exact(f: &Finding, dirty: &DirtyRefs, impedance: Option<&BTreeSet<String>>) -> bool {
+    (SCOPED.contains(&f.code) && !dirty.any(&f.refs) && kept_off_centre(f, dirty))
+        || (super::controlled::CODES.contains(&f.code)
+            && !dirty.any(&f.refs)
+            && impedance.is_some_and(|n| !f.details["net"].as_str().is_some_and(|x| n.contains(x))))
+}
+
+/// The last check's raw findings and their entries, given up to the next.
+pub(crate) type Raw = (Vec<Arc<Finding>>, Vec<Kept>);
+
+/// What the kept filter reads of a raw finding, held beside it (plan
+/// 1478 addendum 6): whether its code is a scoped rule's, and the hashes
+/// of every reference it can be dirty by (its references, their `#`
+/// owners, and an off-centre finding's `to` and its owner). A scoped
+/// finding none of whose hashes is a dirty reference's is kept without
+/// reading the finding; any other is judged by [`kept_exact`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Kept {
+    scoped: bool,
+    /// How many of `h` hold; [`Kept::OVER`] when the finding has more.
+    n: u8,
+    h: [u64; 3],
+}
+
+impl Kept {
+    const OVER: u8 = u8::MAX;
+
+    fn of(f: &Finding) -> Kept {
+        let mut k = Kept {
+            scoped: SCOPED.contains(&f.code),
+            n: 0,
+            h: [0; 3],
+        };
+        if !k.scoped {
+            return k;
+        }
+        let to = if f.code == Code::DrcConnectOffCentre {
+            f.details["to"].as_str()
+        } else {
+            None
+        };
+        for r in f.refs.iter().map(String::as_str).chain(to) {
+            k.push(ref_hash(r));
+            if let Some((a, _)) = r.split_once('#') {
+                k.push(ref_hash(a));
+            }
+        }
+        k
+    }
+
+    fn push(&mut self, h: u64) {
+        match self.n {
+            Kept::OVER => {}
+            n if (n as usize) < self.h.len() => {
+                self.h[n as usize] = h;
+                self.n += 1;
+            }
+            _ => self.n = Kept::OVER,
+        }
+    }
+
+    /// [`kept_exact`], reading the finding only when it must.
+    fn keeps(&self, f: &Finding, dirty: &DirtyRefs, impedance: Option<&BTreeSet<String>>) -> bool {
+        if self.scoped
+            && self.n != Kept::OVER
+            && self.h[..self.n as usize].iter().all(|h| !dirty.hashed(*h))
+        {
+            return true;
+        }
+        (self.scoped || super::controlled::CODES.contains(&f.code))
+            && kept_exact(f, dirty, impedance)
+    }
+}
+
+/// A raw finding with its entry, merged as the finding.
+struct RawOne((Arc<Finding>, Kept));
+
+impl std::borrow::Borrow<Finding> for RawOne {
+    fn borrow(&self) -> &Finding {
+        &self.0.0
+    }
+}
+
 /// [`Scope::reference`] over a dirty set, for testing every finding a
 /// check kept (ryueda 21.C, plan 1478 addendum 5): the dirty references'
 /// hashes, sorted, turn away a reference that names nothing dirty with no
@@ -2224,8 +2314,12 @@ impl<'a> DirtyRefs<'a> {
         }
     }
 
+    fn hashed(&self, h: u64) -> bool {
+        self.hashes.binary_search(&h).is_ok()
+    }
+
     fn holds(&self, r: &str) -> bool {
-        self.hashes.binary_search(&ref_hash(r)).is_ok() && self.refs.contains(r)
+        self.hashed(ref_hash(r)) && self.refs.contains(r)
     }
 
     pub(crate) fn reference(&self, r: &str) -> bool {
@@ -2746,7 +2840,26 @@ pub fn check_with(
     held: Option<(Arc<Preset>, Rules)>,
     given: Option<Given>,
 ) -> Result<BoardCheck> {
+    let prev = prev.map(|(r, d)| ((r.to_vec(), r.iter().map(|f| Kept::of(f)).collect()), d));
+    check_edit(p, b, shapes, conn, prev, held, given)
+}
+
+/// [`check_with`] given the last check's raw findings with their entries,
+/// moved (plan 1478 addendum 6): what [`super::live::Live`] calls.
+pub(crate) fn check_edit(
+    p: &Project,
+    b: &BoardFiles,
+    shapes: Arc<BoardShapes>,
+    conn: Arc<Connectivity>,
+    prev: Option<(Raw, &Dirty)>,
+    held: Option<(Arc<Preset>, Rules)>,
+    given: Option<Given>,
+) -> Result<BoardCheck> {
     let file = b.board.item.as_ref().map_err(Clone::clone)?;
+    let (prev, dirty_set) = match prev {
+        Some((r, d)) => (Some(r), Some(d)),
+        None => (None, None),
+    };
     let ctxs = crate::profile::stage("check.ctx");
     let (netlist, occs) = occ::occurrences(p, &file.design)?;
     let stackup = super::stackup::of(file);
@@ -2780,9 +2893,9 @@ pub fn check_with(
         preset: &preset,
         rules: &rules,
         incomplete,
-        scope: prev.map_or(Scope::All, |(_, d)| Scope::Dirty(d)),
+        scope: dirty_set.map_or(Scope::All, Scope::Dirty),
         stackup,
-        impedance: prev.map(|(_, d)| super::controlled::dirty_nets(&shapes, &rules, &board, d)),
+        impedance: dirty_set.map(|d| super::controlled::dirty_nets(&shapes, &rules, &board, d)),
     };
     drop(ctxs);
     // Each rule's profile stage, in `RULES`' order.
@@ -2822,30 +2935,36 @@ pub fn check_with(
         .collect();
     let merge = crate::profile::stage("check.merge");
     sort(&mut raw);
-    let mut raw: Vec<Arc<Finding>> = raw.into_iter().map(Arc::new).collect();
-    if let Some((old, d)) = prev {
-        // The scoped rules' findings that name nothing dirty stand. The
-        // old ones are sorted already, so the two runs merge (ryueda
-        // 21.C), as sorting them together would order them.
-        let dirty = DirtyRefs::new(d);
-        let kept: Vec<Arc<Finding>> = old
-            .iter()
-            .filter(|f| {
-                (SCOPED.contains(&f.code) && !dirty.any(&f.refs) && kept_off_centre(f, &dirty))
-                    // Controlled impedance's findings of the nets not
-                    // judged again, naming nothing dirty (a deleted
-                    // track's net has no track left to make it dirty)
-                    // (ryueda 21.C).
-                    || (super::controlled::CODES.contains(&f.code)
-                        && !dirty.any(&f.refs)
-                        && ctx.impedance.as_ref().is_some_and(|n| {
-                            !f.details["net"].as_str().is_some_and(|x| n.contains(x))
-                        }))
-            })
-            .cloned()
-            .collect();
-        raw = merge_sorted(raw, kept);
-    }
+    let raw: Vec<Arc<Finding>> = raw.into_iter().map(Arc::new).collect();
+    let index: Vec<Kept> = raw.iter().map(|f| Kept::of(f)).collect();
+    let (raw, index): (Vec<Arc<Finding>>, Vec<Kept>) = match (prev, dirty_set) {
+        (Some((old, old_index)), Some(d)) => {
+            // The scoped rules' findings that name nothing dirty stand,
+            // moved from the last check with what the filter reads of
+            // them (plan 1478 addendum 6). The old ones are sorted
+            // already, so the two runs merge (ryueda 21.C), as sorting
+            // them together would order them.
+            debug_assert_eq!(
+                old.len(),
+                old_index.len(),
+                "a raw finding without its entry"
+            );
+            let dirty = DirtyRefs::new(d);
+            let impedance = ctx.impedance.as_ref();
+            let kept: Vec<RawOne> = old
+                .into_iter()
+                .zip(old_index)
+                .filter(|(f, k)| k.keeps(f, &dirty, impedance))
+                .map(RawOne)
+                .collect();
+            let new: Vec<RawOne> = raw.into_iter().zip(index).map(RawOne).collect();
+            merge_sorted(new, kept)
+                .into_iter()
+                .map(|RawOne(x)| x)
+                .unzip()
+        }
+        _ => (raw, index),
+    };
     let mut out = unique_arcs(&raw);
     // Waivers judge only the findings they name: those are made again,
     // every other one stays the same finding.
@@ -2869,6 +2988,7 @@ pub fn check_with(
         findings,
         incomplete,
         raw,
+        index,
         out,
     })
 }
@@ -4951,6 +5071,68 @@ mod tests {
         assert!(!kept_off_centre(&all[0], &DirtyRefs::new(&d)));
         let d = dirty_named(&c, &["b:via/v2"]);
         assert!(kept_off_centre(&all[0], &DirtyRefs::new(&d)));
+    }
+
+    /// The kept filter by its entries (plan 1478 addendum 6) keeps what
+    /// the exact test keeps: seeded findings of scoped, controlled and
+    /// other codes, references with `#` owners, off-centre findings' `to`,
+    /// more references than an entry holds, and seeded dirty sets.
+    #[test]
+    fn kept_entries_keep_as_the_exact_test() {
+        let mut g = ryu_board::testing::Lcg::new(0x6b65_7074);
+        let codes = [
+            Code::DrcClearance,
+            Code::DrcHoleClearance,
+            Code::DrcConnectOffCentre,
+            Code::DrcImpedance,
+            Code::ImpedanceNoData,
+            Code::NetOpen,
+            Code::BoardUnplaced,
+        ];
+        let name = |g: &mut ryu_board::testing::Lcg| {
+            let kinds = ["track", "via", "U1", "hole"];
+            let mut r = format!("b:{}/{}", kinds[g.range(0, 3) as usize], g.range(0, 12));
+            if g.range(0, 3) == 0 {
+                r.push_str("#hole");
+            }
+            r
+        };
+        let (mut kept, mut gone, mut over) = (0, 0, 0);
+        for _ in 0..300 {
+            let mut d = Dirty::default();
+            for _ in 0..g.range(0, 6) {
+                let r = name(&mut g);
+                // Some dirty by their owner alone.
+                let r = match r.split_once('#') {
+                    Some((a, _)) if g.range(0, 1) == 0 => a.to_owned(),
+                    _ => r,
+                };
+                d.refs.insert(r);
+            }
+            let dirty = DirtyRefs::new(&d);
+            let nets: BTreeSet<String> = (0..g.range(0, 2)).map(|i| format!("N{i}")).collect();
+            let impedance = (g.range(0, 3) > 0).then_some(&nets);
+            for _ in 0..40 {
+                let code = codes[g.range(0, codes.len() as i64 - 1) as usize];
+                let refs = (0..g.range(1, 4)).map(|_| name(&mut g)).collect();
+                let details = json!({"to": name(&mut g), "net": format!("N{}", g.range(0, 3))});
+                let f = finding(code, Severity::Error, "b", refs, String::new(), details);
+                let k = Kept::of(&f);
+                over += usize::from(k.n == Kept::OVER);
+                let want = kept_exact(&f, &dirty, impedance);
+                assert_eq!(
+                    k.keeps(&f, &dirty, impedance),
+                    want,
+                    "{f:?} in {:?}",
+                    d.refs
+                );
+                if want { kept += 1 } else { gone += 1 }
+            }
+        }
+        assert!(
+            kept > 1000 && gone > 1000 && over > 100,
+            "{kept} {gone} {over}"
+        );
     }
 
     /// The dirty references by hash (ryueda 21.C, plan 1478 addendum 5)

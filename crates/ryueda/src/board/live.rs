@@ -68,6 +68,7 @@ impl Live {
             findings: c.findings.clone(),
             incomplete: c.incomplete,
             raw: c.raw.clone(),
+            index: c.index.clone(),
             out: c.out.clone(),
         };
         Live {
@@ -203,12 +204,12 @@ impl Live {
             let _stage = crate::profile::stage("live.recheck");
             let old = self.check().clone();
             let dirty = drc::Dirty::default();
-            let c = drc::check_with(
+            let c = drc::check_edit(
                 p,
                 b,
                 s.clone(),
                 old.conn.clone(),
-                Some((old.raw.as_slice(), &dirty)),
+                Some(((old.raw.clone(), old.index.clone()), &dirty)),
                 Some((old.preset.clone(), old.rules.clone())),
                 None,
             )?;
@@ -234,13 +235,18 @@ impl Live {
                     let _s = crate::profile::stage("live.copy");
                     (*shared).clone()
                 });
-                (conn, c.raw, (c.preset, c.rules), Some((c.out, c.findings)))
+                (
+                    conn,
+                    (c.raw, c.index),
+                    (c.preset, c.rules),
+                    Some((c.out, c.findings)),
+                )
             }
             Err(shared) => {
                 let _s = crate::profile::stage("live.copy");
                 (
                     (*shared.conn).clone(),
-                    shared.raw.clone(),
+                    (shared.raw.clone(), shared.index.clone()),
                     (shared.preset.clone(), shared.rules.clone()),
                     None,
                 )
@@ -280,10 +286,10 @@ impl Live {
                 // An edit that dirties most of the board is judged whole:
                 // no slower, and the edit path stays for small edits.
                 let most = 2 * dirty.objs.len() > pieces.by.len().max(1);
-                let prev = (!most).then_some((raw.as_slice(), &dirty));
+                let prev = (!most).then_some((raw, &dirty));
                 drop(stage);
                 let _stage = crate::profile::stage("live.check");
-                self.check = Some(Arc::new(drc::check_with(
+                self.check = Some(Arc::new(drc::check_edit(
                     p,
                     b,
                     s,
