@@ -1558,7 +1558,13 @@ mod tests {
         // top and bottom edges, leave a 2 mm gap across its middle; the plane narrows there to that less the
         // clearances, for longer than the least neck.
         s.smd("r1", "1", (10 * MM, 2 * MM), (4 * MM, 5 * MM), Some("sig"))
-            .smd("r1", "2", (10 * MM, 8500 * UM), (4 * MM, 4 * MM), Some("sig"))
+            .smd(
+                "r1",
+                "2",
+                (10 * MM, 8500 * UM),
+                (4 * MM, 4 * MM),
+                Some("sig"),
+            )
             // Its own net either side, so neither half is an island.
             .smd("r2", "1", (3 * MM, 5 * MM), (MM, MM), Some("gnd"))
             .smd("r3", "1", (17 * MM, 5 * MM), (MM, MM), Some("gnd"));
@@ -1590,6 +1596,87 @@ mod tests {
                 &serde_json::json!("top")
             )
         );
+    }
+
+    /// ryueda 16.C (Q2102): a track over two pours of different nets on
+    /// the layer below is `drc_reference_split`; a capacitor joining the
+    /// two nets within `return_stitch_max` of the crossing answers it, and
+    /// one farther off doesn't.
+    #[test]
+    fn a_stitched_split_is_answered() {
+        use crate::board::file::CopperLayer;
+        let mut s = board(20 * MM, 10 * MM);
+        s.through("r2", "1", (3 * MM, 5 * MM), MM, 300 * UM, Some("gnd"))
+            .through("r3", "1", (17 * MM, 5 * MM), MM, 300 * UM, Some("vin"))
+            // At y = 8 mm, on a seam between the fill's tiles: each piece
+            // holds its samples only uncertainly, and the pour still does.
+            .track(
+                "t",
+                "sig",
+                CopperLayer::Top,
+                200 * UM,
+                &[(2 * MM, 8 * MM), (17 * MM, 8 * MM)],
+            );
+        s.id = "b".into();
+        let bottom = |net: &str, x0: i64| Pour {
+            layer: CopperLayer::Bottom,
+            ..boxed(net, x0, 0)
+        };
+        let pours = vec![
+            (Id::parse("pa", "pour").unwrap(), bottom("gnd", MM)),
+            (Id::parse("pb", "pour").unwrap(), bottom("vin", 10 * MM)),
+        ];
+        s.pours = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
+        let splits = |s: &BoardShapes, r: &Rules| {
+            super::super::controlled::splits(s, "b", r)
+                .into_iter()
+                .map(|f| f.details)
+                .collect::<Vec<_>>()
+        };
+        let got = splits(&s, &rules());
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0]["pours"], serde_json::json!(["pa", "pb"]));
+        // C9 from gnd to vin, about 1.5 mm from the crossing at x = 9 mm.
+        let mut stitched = s.clone();
+        stitched
+            .smd(
+                "C9",
+                "1",
+                (9 * MM, 9 * MM),
+                (500 * UM, 500 * UM),
+                Some("gnd"),
+            )
+            .smd(
+                "C9",
+                "2",
+                (10 * MM, 9 * MM),
+                (500 * UM, 500 * UM),
+                Some("vin"),
+            );
+        assert!(splits(&stitched, &rules()).is_empty());
+        // Not a capacitor's designator: no answer.
+        let mut resistor = s.clone();
+        resistor
+            .smd(
+                "R9",
+                "1",
+                (9 * MM, 9 * MM),
+                (500 * UM, 500 * UM),
+                Some("gnd"),
+            )
+            .smd(
+                "R9",
+                "2",
+                (10 * MM, 9 * MM),
+                (500 * UM, 500 * UM),
+                Some("vin"),
+            );
+        assert_eq!(splits(&resistor, &rules()).len(), 1);
+        // Within 1 mm only: found again.
+        let file: super::super::rules::RulesFile =
+            serde_json::from_str(r#"{"defaults":{"return_stitch_max_nm":1000000}}"#).unwrap();
+        let near = Rules::from_parts(std::sync::Arc::new(JLC_2L), Some(file), Default::default());
+        assert_eq!(splits(&stitched, &near).len(), 1);
     }
 
     /// ryueda 16.C: a connection that states four spokes and keeps three

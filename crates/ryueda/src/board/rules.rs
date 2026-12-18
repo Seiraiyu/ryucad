@@ -2187,6 +2187,34 @@ impl Rules {
             .map(|(value, source)| Resolved { value, source })
     }
 
+    /// A split's severity for a track of `net` (ryueda 16.C): the level
+    /// that sets `return_path` (scoped rule, class, board) with its
+    /// source; else an error on a net with an impedance target and a
+    /// warning otherwise, from ryueda. `None` is off.
+    pub fn return_path_of(&self, net: &str) -> Option<(crate::fault::Severity, String)> {
+        let mut s = self.subject_net(Some(net));
+        s.kind = Some(crate::query::Kind::Track);
+        let (rp, source) = self.level_of(&s, |x| x.return_path).unwrap_or_else(|| {
+            let rp = if self.target_of.contains_key(net) {
+                ReturnPath::Error
+            } else {
+                ReturnPath::Warning
+            };
+            (rp, "ryueda".to_owned())
+        });
+        match rp {
+            ReturnPath::Error => Some((crate::fault::Severity::Error, source)),
+            ReturnPath::Warning => Some((crate::fault::Severity::Warning, source)),
+            ReturnPath::Off => None,
+        }
+    }
+
+    /// How far from a split's crossing a stitching capacitor answers it
+    /// (ryueda 16.C, Q2102): the board's, else 2 mm.
+    pub fn return_stitch_max(&self) -> i64 {
+        self.file.defaults.return_stitch_max_nm.unwrap_or(2_000_000)
+    }
+
     /// Whether any level sets a least neck (ryueda 16.C).
     pub fn has_necks(&self) -> bool {
         std::iter::once(&self.file.defaults)
@@ -3563,6 +3591,45 @@ mod tests {
     use super::*;
     use crate::board::preset::JLC_2L;
     use std::collections::BTreeSet;
+
+    /// ryueda 16.C: a split's severity: the net's scoped rule, its class,
+    /// the board; with nothing said, an error on a net with an impedance
+    /// target and a warning otherwise.
+    #[test]
+    fn return_path_severity_resolves() {
+        use crate::fault::Severity;
+        let r = controlled();
+        assert_eq!(
+            r.return_path_of("sig"),
+            Some((Severity::Error, "ryueda".into()))
+        );
+        assert_eq!(
+            r.return_path_of("led"),
+            Some((Severity::Warning, "ryueda".into()))
+        );
+        let file: RulesFile = serde_json::from_str(
+            r#"{"classes":{"slow":{"return_path":"off"}},
+                "defaults":{"return_path":"error"},
+                "scoped":{"clk":{"priority":1,"scope":{"net":"sig"},"set":{"return_path":"warning"}}}}"#,
+        )
+        .unwrap();
+        let mut r = Rules::from_parts(
+            std::sync::Arc::new(crate::board::preset::JLC_4L.clone()),
+            Some(file),
+            BTreeMap::from([("led".to_owned(), Id::parse("slow", "class").unwrap())]),
+        );
+        r.target_of.insert("sig".into(), 50_000);
+        assert_eq!(r.return_path_of("led"), None);
+        assert_eq!(
+            r.return_path_of("sig"),
+            Some((Severity::Warning, "rule:clk".into()))
+        );
+        assert_eq!(
+            r.return_path_of("x"),
+            Some((Severity::Error, "board".into()))
+        );
+        assert_eq!(r.return_stitch_max(), 2_000_000);
+    }
 
     fn controlled() -> Rules {
         let mut r = Rules::from_parts(

@@ -22165,3 +22165,88 @@ fn rule_writes_that_find_errors_are_kept() {
         "{report}"
     );
 }
+
+/// ryueda 16.C: the breakout with its bottom layer split under the top
+/// tracks round U2: two ground pours either side of x = 5.5 mm, each
+/// joined to the ground bus below them.
+fn split_breakout() -> Pair {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    for (pour, rect) in [("a", "4.4,0.3,5.3,2.6"), ("b", "5.7,0.3,9.5,2.6")] {
+        p.ok(&[
+            "board",
+            "pour",
+            "add",
+            id,
+            "--net",
+            "rail:gnd",
+            "--layer",
+            "bottom",
+            "--rect",
+            rect,
+            "--id",
+            pour,
+            "--allow-errors",
+        ]);
+    }
+    p
+}
+
+/// The `drc_reference_split` findings of the breakout's DRC.
+fn splits_of(p: &Pair) -> Vec<Value> {
+    let drc = p
+        .run_in(&p.direct, "board", &["board", "drc", breakout_board::BOARD])
+        .1;
+    let report = if drc["ok"] == true {
+        drc["result"].clone()
+    } else {
+        drc["error"]["details"]["report"].clone()
+    };
+    report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["code"] == "drc_reference_split")
+        .cloned()
+        .collect()
+}
+
+/// ryueda 16.C: a track over a split in the layer next to it is
+/// `drc_reference_split`, a warning on a net with no impedance target,
+/// naming both pours in the order it meets them; `return_path=off`
+/// silences it.
+#[test]
+fn a_track_over_a_split_is_found() {
+    let p = split_breakout();
+    let id = breakout_board::BOARD;
+    let found = splits_of(&p);
+    let tracks: Vec<&str> = found
+        .iter()
+        .map(|f| f["details"]["track"].as_str().unwrap())
+        .collect();
+    assert_eq!(tracks, ["gnd_u2", "vin_loop"], "{found:#?}");
+    for f in &found {
+        assert_eq!(f["severity"], "warning", "{f}");
+        assert_eq!(f["details"]["layer"], "top", "{f}");
+        assert_eq!(f["details"]["reference"], "bottom", "{f}");
+        assert_eq!(f["details"]["rule"], "ryueda", "{f}");
+        assert_eq!(f["details"]["rule_kind"], "return_path", "{f}");
+    }
+    // gnd_u2 runs from U2/2 west to its via, vin_loop's last edge east.
+    assert_eq!(
+        found[0]["details"]["pours"],
+        json!(["b", "a"]),
+        "{found:#?}"
+    );
+    assert_eq!(
+        found[1]["details"]["pours"],
+        json!(["a", "b"]),
+        "{found:#?}"
+    );
+    p.ok(&["board", "rules", "set", id, "return_path=off"]);
+    assert!(splits_of(&p).is_empty());
+}

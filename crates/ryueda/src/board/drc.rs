@@ -3189,7 +3189,7 @@ struct Ctx<'a> {
 
 type Rule = fn(&Ctx) -> Vec<Finding>;
 
-const RULES: [Rule; 29] = [
+const RULES: [Rule; 30] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance(c.conn, c.rules, c.scope),
@@ -3219,6 +3219,12 @@ const RULES: [Rule; 29] = [
     |c| {
         named(
             super::controlled::judge(c.shapes, &c.conn.built.layout, c.board, c.rules),
+            c.shapes,
+        )
+    },
+    |c| {
+        named(
+            super::controlled::splits(c.shapes, c.board, c.rules),
             c.shapes,
         )
     },
