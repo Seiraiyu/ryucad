@@ -2,7 +2,7 @@
 
 The design is document 1436 in the Coxswain planning project `ryucad-ryukei` (#1640, #1643). Plan 49.A built the binary's half, and 49.B the installers'. The shared module, `ryu_doc::skills`, is ryueda 15.F's (`shared-crates.md`).
 
-- **What.** `crates/ryucad/skills/` holds five skills in the Agent Skills format: `<name>/SKILL.md`, whose frontmatter holds only `name` and `description`, plus `references/*.md`. The skills are `ryucad-start`, `ryucad-parts`, `ryucad-python`, `ryucad-assemblies` and `ryucad-deliver`. Beside them is `_agents.md`, the template `init` writes. They are written for an agent using ryucad, not one building it:
+- **What.** `crates/ryucad/skills/` holds six skills in the Agent Skills format: `<name>/SKILL.md`, whose frontmatter holds only `name` and `description`, plus `references/*.md`. The skills are `ryucad-start`, `ryucad-parts`, `ryucad-python`, `ryucad-assemblies`, `ryucad-deliver` and `ryucad-fields` (ryufield 1.C). Beside them is `_agents.md`, the template `init` writes. They are written for an agent using ryucad, not one building it:
   - a SKILL.md under 150 lines that says where to look next;
   - descriptions phrased as tasks;
   - examples that run as pasted;

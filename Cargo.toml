@@ -25,6 +25,13 @@ opt-level = 3
 [profile.dev.package.blake3]
 opt-level = 3
 
+# A field's mesh is simplified vertex by vertex, each collapse checked
+# against the chord (ryufield's simplify): unoptimised, the fields golden's
+# miniature bracket takes twice as long. The bits are the same at every
+# level.
+[profile.dev.package.ryufield]
+opt-level = 3
+
 # PR CI's tests (.github/workflows/ci.yml): the dev profile, a little
 # optimized and without debug info, so the workspace builds and tests in
 # minutes rather than the hour a debug build takes. The golden hashes hold
