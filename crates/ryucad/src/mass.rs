@@ -183,7 +183,7 @@ pub fn run(
             let founders = crate::field::founders(&p);
             if !founders.is_empty() {
                 let r = s.rebuilt(&id)?;
-                for (fid, b) in crate::field::bodies(&founders, &r) {
+                for (fid, b) in crate::field::bodies(&founders, r) {
                     fields.push((
                         id.clone(),
                         fid.clone(),

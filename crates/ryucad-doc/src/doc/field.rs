@@ -246,7 +246,7 @@ fn length(v: &Value, at: &str, default: Unit, env: &Env) -> Result<Quantity> {
 /// A length greater than zero.
 fn positive(v: &Value, at: &str, what: &str, default: Unit, env: &Env) -> Result<Quantity> {
     let q = length(v, at, default, env)?;
-    if !(q.meters() > 0.0) {
+    if q.meters().is_nan() || q.meters() <= 0.0 {
         return Err(invalid(
             at,
             &format!("{what} is greater than zero, not {}", q.text()),

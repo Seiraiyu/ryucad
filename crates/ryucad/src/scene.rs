@@ -76,7 +76,7 @@ pub fn meshes_of(
         })
         .collect();
     let fields: Vec<(Id, Result<std::sync::Arc<crate::field::FieldBuilt>>)> =
-        crate::field::bodies(&founders, &result)
+        crate::field::bodies(&founders, result)
             .into_iter()
             .filter(|(id, _)| only.is_none_or(|o| o.contains(*id)))
             .map(|(id, b)| (id.clone(), b.cloned().map_err(Clone::clone)))
