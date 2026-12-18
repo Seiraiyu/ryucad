@@ -209,6 +209,32 @@ fn opening_and_designator_faults_give_exactly_their_findings() {
     }
 }
 
+/// ryueda 16.B's departure: designators shown [`board_gen::ABOVE`] their
+/// parts, 1.175 mm, lie under no part and on no pad on any seeded board;
+/// at 1.5 mm the text touched the row above's courtyard
+/// (designator_under_part). Side by side they may overlap (`silk_overlap`,
+/// a warning): the rows' pitch, not their height, sets that.
+#[test]
+fn designators_above_their_parts_lie_under_no_part_and_on_no_pad() {
+    for seed in 0..16u64 {
+        let spec = Spec {
+            designators: true,
+            ..board_gen::seeded(seed)
+        };
+        let f = check(&spec);
+        let bad: Vec<&drc::Finding> = f
+            .iter()
+            .filter(|x| {
+                matches!(
+                    x.code,
+                    Code::DesignatorUnderPart | Code::SilkOverPad | Code::SilkTextSmall
+                )
+            })
+            .collect();
+        assert!(bad.is_empty(), "seed {seed}: {bad:?}");
+    }
+}
+
 fn spec_same_row(s: &Spec, n: usize) -> bool {
     n / s.cols == (n + 1) / s.cols
 }

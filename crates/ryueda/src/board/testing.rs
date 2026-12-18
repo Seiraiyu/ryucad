@@ -112,7 +112,7 @@ impl BoardShapes {
                 mask: [
                     Some(super::opening::Change {
                         change_nm: 0,
-                        source: "preset:jlc-2l".into(),
+                        source: format!("preset:{}", super::preset::JLC_2L.name),
                     }),
                     None,
                 ],
@@ -157,11 +157,11 @@ impl BoardShapes {
                 mask: [
                     Some(super::opening::Change {
                         change_nm: 0,
-                        source: "preset:jlc-2l".into(),
+                        source: format!("preset:{}", super::preset::JLC_2L.name),
                     }),
                     Some(super::opening::Change {
                         change_nm: 0,
-                        source: "preset:jlc-2l".into(),
+                        source: format!("preset:{}", super::preset::JLC_2L.name),
                     }),
                 ],
                 ..Default::default()
@@ -242,7 +242,7 @@ impl BoardShapes {
                 mask: [
                     Some(super::opening::Change {
                         change_nm: 0,
-                        source: "preset:jlc-2l".into(),
+                        source: format!("preset:{}", super::preset::JLC_2L.name),
                     }),
                     None,
                 ],

@@ -532,8 +532,22 @@ pub fn tag_connect() -> Vec<Vec<String>> {
 /// found for it, C1 and R2 (held `near U1/8` and `near U1/1`) over those
 /// pins on the top, and six small parts round J11 move to the nearest
 /// legal place to where they stood. Every move checked by DRC: the board then
-/// has nothing but open nets.
+/// has nothing but open nets. 16.B: the designators these moves leave on
+/// pads, under parts or reading the wrong way go to the first of DRC's
+/// fixes, one at a time, each checked again.
 pub fn tag_connect_placed() -> Vec<Vec<String>> {
+    let designator = |r: &str, at: &str, rot: &str| {
+        args(&[
+            "board",
+            "place",
+            "pico",
+            r,
+            "--ref-at",
+            at,
+            "--ref-rotation",
+            rot,
+        ])
+    };
     let place = |r: &str, side: &str, at: &str, rot: &str| {
         args(&[
             "board",
@@ -562,6 +576,17 @@ pub fn tag_connect_placed() -> Vec<Vec<String>> {
         place("JP6", "bottom", "9.9,10.2", "0"),
         place("R4", "bottom", "8.6,8.5", "180"),
         place("J11", "bottom", "16,8.5", "180"),
+        designator("C1", "0,1.235001", "0"),
+        designator("C5", "0,1.235001", "180"),
+        designator("C6", "0,1.235001", "0"),
+        designator("J8", "2.112501,1.425001", "0"),
+        designator("JP6", "4.100001,0", "0"),
+        designator("R3", "1.705001,0", "270"),
+        designator("R4", "-4.1425,-2.995", "180"),
+        designator("U1", "-5.8875,0", "180"),
+        designator("J11", "-0.346,4.652001", "180"),
+        designator("R5", "0,-1.245001", "0"),
+        designator("U3", "0,-5.487501", "270"),
     ]
 }
 

@@ -6,7 +6,8 @@
 //! `buck_bodies::footprints()` and `buck_board::script()`, with `{envelope}`
 //! naming `tests/data/envelope/enclosure.envelope.json`, the board has
 //! the enclosure's outline, holes and lid keepout, DRC clean with no
-//! waiver. Change it by running a round again, not by hand.
+//! waiver. Change it by running a round again, not by hand. 16.B's silk
+//! checks moved three designators by DRC's own fixes, at the end.
 
 #![allow(dead_code)]
 
@@ -23,6 +24,8 @@ pub fn script() -> Vec<Vec<String>> {
             "buck",
             "--ops",
             "[{\"ref\":\"TP3\",\"at\":[\"6.5mm\",\"2.5mm\"]},{\"ref\":\"J5\",\"at\":[\"2mm\",\"8.4mm\"],\"fields\":{\"reference\":{\"at\":[\"2mm\",\"-1.3mm\"]}}},{\"ref\":\"J4\",\"at\":[\"30.8mm\",\"7.5mm\"]},{\"ref\":\"D1\",\"at\":[\"15.5mm\",\"17.2mm\"],\"rotation\":\"180\"}]",
+            // 16.B: C9's designator sits on J4/1 until the moves at the end (silk_over_pad)
+            "--allow-errors",
         ],
         &[
             "board",
@@ -94,6 +97,19 @@ pub fn script() -> Vec<Vec<String>> {
             "buck",
             "--ops",
             "[{\"ref\":\"C8\",\"at\":[\"27.6mm\",\"11.5mm\"]},{\"ref\":\"C9\",\"at\":[\"30mm\",\"11.5mm\"]},{\"ref\":\"J4\",\"at\":[\"30.6mm\",\"7.75mm\"]}]",
+        ],
+        // 16.B: the designators the round left under parts or on their own
+        // pads, each moved to the first of DRC's fixes.
+        &[
+            "board", "place", "buck", "C3", "--ref-at", "-2.900001,2.837501", "--ref-rotation",
+            "90",
+        ],
+        &[
+            "board", "place", "buck", "C9", "--ref-at", "2.975001,-2.512501", "--ref-rotation",
+            "90",
+        ],
+        &[
+            "board", "place", "buck", "J5", "--ref-at", "1.775,-1.27", "--ref-rotation", "270",
         ],
     ];
     commands

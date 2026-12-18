@@ -415,6 +415,18 @@ pub fn pi_faults() -> Vec<Vec<String>> {
             "neck",
         ],
         &["board", "rules", "set", BOARD, "pi.drop_max=0.3%"],
+        // 16.B: C1 moves under TP3's designator, which first takes DRC's
+        // fix for it there (silk_over_pad).
+        &[
+            "board",
+            "place",
+            BOARD,
+            "TP3",
+            "--ref-at",
+            "0,-1.675001",
+            "--ref-rotation",
+            "0",
+        ],
         &[
             "board",
             "place",
