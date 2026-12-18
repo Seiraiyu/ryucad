@@ -17,7 +17,9 @@ fuzz_target!(|data: &[u8]| {
     let mut b = Bytes::new(data);
     let res = b.within(5e-4, 2e-3);
     let tree = node(&mut b, 3);
-    let Ok(f) = Field::new(&tree, res) else { return };
+    let Ok(f) = Field::new(&tree, res) else {
+        return;
+    };
     // Twenty thousand cells at most, refused whole beyond: enough for
     // every node at a coarse resolution, small enough that an input runs
     // in milliseconds (two million at a tenth of a millimetre made a

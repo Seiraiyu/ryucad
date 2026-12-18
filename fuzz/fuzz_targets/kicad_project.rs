@@ -80,9 +80,38 @@ const PRO: &str = r#"{"board": {"design_settings": {"rules": {"min_track_width":
    "netclass_patterns": [{"netclass": "@", "pattern": "@"}]}}"#;
 
 const TOKENS: [&str; 32] = [
-    "0", "1", "-1", "0.5", "1.27", "-2.54", "1e3", "0.0000005", "90", "45", "270", "20250114",
-    "20241229", "29999999", "yes", "no", "input", "passive", "bidirectional", "F.Cu", "B.Cu",
-    "*.Cu", "In1.Cu", "In3.Cu", "Edge.Cuts", "smd", "board_only", "blind", "micro", "SDA", "sb", "",
+    "0",
+    "1",
+    "-1",
+    "0.5",
+    "1.27",
+    "-2.54",
+    "1e3",
+    "0.0000005",
+    "90",
+    "45",
+    "270",
+    "20250114",
+    "20241229",
+    "29999999",
+    "yes",
+    "no",
+    "input",
+    "passive",
+    "bidirectional",
+    "F.Cu",
+    "B.Cu",
+    "*.Cu",
+    "In1.Cu",
+    "In3.Cu",
+    "Edge.Cuts",
+    "smd",
+    "board_only",
+    "blind",
+    "micro",
+    "SDA",
+    "sb",
+    "",
 ];
 
 /// The template with each `@` replaced by a token the next byte picks, or
@@ -109,7 +138,8 @@ fuzz_target!(|data: &[u8]| {
     let Some((&mode, rest)) = data.split_first() else {
         return;
     };
-    let dir = std::env::temp_dir().join(format!("ryueda-fuzz-kicad-project-{}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("ryueda-fuzz-kicad-project-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let lib = |t: &str| t.replace("LIB", LIB);

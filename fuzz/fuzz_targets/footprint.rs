@@ -61,7 +61,17 @@ impl Bytes<'_> {
     }
 }
 
-const LAYERS: [&str; 9] = ["copper.top", "copper.bottom", "copper.all", "copper.inner", "mask.top", "paste.top", "silk.top", "courtyard.top", "nope"];
+const LAYERS: [&str; 9] = [
+    "copper.top",
+    "copper.bottom",
+    "copper.all",
+    "copper.inner",
+    "mask.top",
+    "paste.top",
+    "silk.top",
+    "courtyard.top",
+    "nope",
+];
 const SHAPES: [&str; 5] = ["rect", "circle", "oval", "roundrect", "blob"];
 const KINDS: [&str; 5] = ["smd", "through", "connector", "npth", "glued"];
 const TYPES: [&str; 6] = ["line", "rect", "circle", "polygon", "text", "arc"];
@@ -88,18 +98,37 @@ fn op(b: &mut Bytes) -> Value {
             }
             v
         }
-        1 => json!({"op": "set", "pad": id(b, "p"), "size": [b.len(), b.len()], "rotation": b.angle()}),
+        1 => {
+            json!({"op": "set", "pad": id(b, "p"), "size": [b.len(), b.len()], "rotation": b.angle()})
+        }
         2 => json!({"op": "move", "pad": id(b, "p"), "by": b.point()}),
         3 => json!({"op": "remove", "pad": id(b, "p")}),
         4 => {
             let t = b.pick(&TYPES);
             let mut v = json!({"op": "add", "graphic": id(b, "g"), "type": t, "layer": b.pick(&LAYERS), "width": b.len()});
             match t {
-                "line" | "rect" => { v["start"] = b.point(); v["end"] = b.point(); }
-                "circle" => { v["center"] = b.point(); v["radius"] = b.len(); }
-                "polygon" => v["points"] = json!((0..b.next() % 6).map(|_| b.point()).collect::<Vec<_>>()),
-                "arc" => { v["start"] = b.point(); v["mid"] = b.point(); v["end"] = b.point(); }
-                _ => { v["text"] = json!("R"); v["at"] = b.point(); v["size"] = json!([b.len(), b.len()]); v["rotation"] = b.angle(); }
+                "line" | "rect" => {
+                    v["start"] = b.point();
+                    v["end"] = b.point();
+                }
+                "circle" => {
+                    v["center"] = b.point();
+                    v["radius"] = b.len();
+                }
+                "polygon" => {
+                    v["points"] = json!((0..b.next() % 6).map(|_| b.point()).collect::<Vec<_>>())
+                }
+                "arc" => {
+                    v["start"] = b.point();
+                    v["mid"] = b.point();
+                    v["end"] = b.point();
+                }
+                _ => {
+                    v["text"] = json!("R");
+                    v["at"] = b.point();
+                    v["size"] = json!([b.len(), b.len()]);
+                    v["rotation"] = b.angle();
+                }
             }
             v
         }
@@ -109,10 +138,14 @@ fn op(b: &mut Bytes) -> Value {
             "polygon": (0..b.next() % 6).map(|_| b.point()).collect::<Vec<_>>(),
             "keeps": ["tracks"], "layers": [b.pick(&LAYERS)]}),
         8 => json!({"op": "remove", "keepout": id(b, "k")}),
-        9 => json!({"op": b.pick(&["add", "set"]), "field": b.pick(&["reference", "value", "colour"]),
-            "layer": b.pick(&LAYERS), "at": b.point(), "size": [b.len(), b.len()], "rotation": b.angle()}),
+        9 => {
+            json!({"op": b.pick(&["add", "set"]), "field": b.pick(&["reference", "value", "colour"]),
+            "layer": b.pick(&LAYERS), "at": b.point(), "size": [b.len(), b.len()], "rotation": b.angle()})
+        }
         10 => json!({"op": "remove", "field": b.pick(&["reference", "value"])}),
-        _ => json!({"op": b.pick(&["add", "explode"]), "model": Value::Null, "path": "library/models/x.step"}),
+        _ => {
+            json!({"op": b.pick(&["add", "explode"]), "model": Value::Null, "path": "library/models/x.step"})
+        }
     }
 }
 
@@ -136,12 +169,29 @@ fn symbol_op(b: &mut Bytes) -> Value {
                 v["id"] = b.id("g");
             }
             match t {
-                "rect" => { v["start"] = b.point(); v["end"] = b.point(); }
-                "circle" => { v["center"] = b.point(); v["radius"] = b.len(); }
-                "arc" => { v["start"] = b.point(); v["mid"] = b.point(); v["end"] = b.point(); }
-                "polyline" => v["points"] = json!((0..b.next() % 5).map(|_| b.point()).collect::<Vec<_>>()),
+                "rect" => {
+                    v["start"] = b.point();
+                    v["end"] = b.point();
+                }
+                "circle" => {
+                    v["center"] = b.point();
+                    v["radius"] = b.len();
+                }
+                "arc" => {
+                    v["start"] = b.point();
+                    v["mid"] = b.point();
+                    v["end"] = b.point();
+                }
+                "polyline" => {
+                    v["points"] = json!((0..b.next() % 5).map(|_| b.point()).collect::<Vec<_>>())
+                }
                 "bezier" => v["points"] = json!((0..4).map(|_| b.point()).collect::<Vec<_>>()),
-                _ => { v["text"] = json!("A"); v["at"] = b.point(); v["size"] = b.len(); v["rotation"] = b.angle(); }
+                _ => {
+                    v["text"] = json!("A");
+                    v["at"] = b.point();
+                    v["size"] = b.len();
+                    v["rotation"] = b.angle();
+                }
             }
             v
         }
@@ -156,7 +206,10 @@ fuzz_target!(|data: &[u8]| {
     let ops: Vec<Value> = (0..b.next() % 12).map(|_| op(&mut b)).collect();
     let mut f: ryueda::footprint::Footprint = serde_json::from_value(json!({"name": "F"})).unwrap();
     let no = |_: &str| -> ryueda::error::Result<String> {
-        Err(ryueda::error::Error::new(ryueda::error::Code::NotFound, "no models in the fuzzer"))
+        Err(ryueda::error::Error::new(
+            ryueda::error::Code::NotFound,
+            "no models in the fuzzer",
+        ))
     };
     match ryueda::fpedit::apply(&mut f, &ops, ryueda::units::Unit::Mm, &no) {
         Ok(_) => {
@@ -166,7 +219,9 @@ fuzz_target!(|data: &[u8]| {
             // every rotation first, whatever a file holds.
             let faulty = f.check().iter().any(|x| {
                 x.is_error()
-                    && !x.error.details["pointer"].as_str().is_some_and(|p| p.ends_with("rotation_mdeg"))
+                    && !x.error.details["pointer"]
+                        .as_str()
+                        .is_some_and(|p| p.ends_with("rotation_mdeg"))
             });
             let _ = ryueda::fplint::lint(&f);
             if !faulty {
@@ -184,7 +239,8 @@ fuzz_target!(|data: &[u8]| {
     // A symbol's ops from the bytes left: a typed refusal, or a symbol
     // that checks and writes back the same.
     let ops: Vec<Value> = (0..b.next() % 8).map(|_| symbol_op(&mut b)).collect();
-    let mut s: ryueda::symbol::Symbol = serde_json::from_value(json!({"name": "S", "units": 1})).unwrap();
+    let mut s: ryueda::symbol::Symbol =
+        serde_json::from_value(json!({"name": "S", "units": 1})).unwrap();
     match ryueda::edit::apply(&mut s, &ops, ryueda::units::Unit::Mm) {
         Ok(_) => {
             let _ = s.check();
