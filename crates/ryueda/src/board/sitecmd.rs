@@ -467,6 +467,7 @@ fn designators(
 /// part stood there and nowhere else. The findings the board has now that
 /// name the part (its present place may be bad) excuse nothing, and an
 /// error naming one of its pads or holes (`J11/@p2#hole`) is its own.
+/// Designators' findings are left out: a designator moves apart.
 fn part_errors(
     session: &mut Session,
     id: &Id,
@@ -494,7 +495,11 @@ fn part_errors(
             .filter(|r| mine(r))
             .cloned()
             .collect();
-        added_errors(&base, &after.findings, &ours)
+        // A designator is placed apart (`--ref-at`, its own find-site):
+        // where it lands decides no part's site (ryueda 16.B).
+        let mut e = added_errors(&base, &after.findings, &ours);
+        e.retain(|f| !super::drc::about_a_designator(f));
+        e
     })
 }
 

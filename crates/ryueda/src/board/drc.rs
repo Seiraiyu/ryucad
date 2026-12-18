@@ -57,6 +57,21 @@ impl Finding {
     }
 }
 
+/// The ID of a footprint's own art's `silk_over_pad` warning (ryueda
+/// 16.B): its refs and a mark, so it is never its designator's error's.
+pub fn own_art_id(code: Code, board: &str, refs: &[String]) -> String {
+    let mut r = refs.to_vec();
+    r.push("#own_art".to_owned());
+    finding_id(code, board, &r)
+}
+
+/// Whether `id` is the ID a finding of `code` and `refs` on `board` has:
+/// its plain one, or its own art's (16.B).
+pub fn is_finding_id(id: &str, code: Code, board: &str, refs: &[String]) -> bool {
+    finding_id(code, board, refs) == id
+        || (code == Code::SilkOverPad && own_art_id(code, board, refs) == id)
+}
+
 /// A finding's stable ID: 16 hex digits of BLAKE3 over its code, board
 /// and sorted references.
 pub fn finding_id(code: Code, board: &str, refs: &[String]) -> String {
@@ -2136,8 +2151,8 @@ pub fn silk_over(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -> V
     let opts = BodyOptions::default();
     let n = s.n();
     let reach = rules.widest_silk().max(1);
-    // Keyed by (over a pad, owner, target).
-    let mut out: BTreeMap<(bool, String, String), Finding> = BTreeMap::new();
+    // Keyed by (over a pad, owner, target, its own art).
+    let mut out: BTreeMap<(bool, String, String, bool), Finding> = BTreeMap::new();
     for (side, layer) in [(0usize, 0usize), (1, n - 1)] {
         let silk_layer = ["silk.top", "silk.bottom"][side];
         // Targets: openings, then tented vias reaching this side.
@@ -2184,7 +2199,7 @@ pub fn silk_over(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -> V
             opts,
         );
         let mine: Vec<&SilkItem> = items.iter().filter(|i| i.side == side).collect();
-        let found: Vec<(Code, String, String, Finding)> = mine
+        let found: Vec<(Code, String, String, bool, Finding)> = mine
             .into_par_iter()
             .flat_map_iter(|it| {
                 let body = Body::of_shape(it.shape, &opts);
@@ -2205,19 +2220,36 @@ pub fn silk_over(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -> V
                         continue;
                     }
                     let d = measure::distance(&body, tb).map_or(0, |d| d.nm);
+                    // A footprint's own art by its own openings (ryueda
+                    // 16.B, the coxswain's ruling): the fabricator clips
+                    // it, harmlessly, so a warning; KiCad's stock 0402 draws
+                    // its silk 0.1 mm off its pads.
+                    let own_art = *code == Code::SilkOverPad
+                        && !it.designator
+                        && target.starts_with(&format!("{}/", it.owner));
                     let (sev, what) = match code {
+                        Code::SilkOverPad if own_art => (Severity::Warning, "its own mask opening"),
                         Code::SilkOverPad => (Severity::Error, "the mask opening of"),
                         _ => (Severity::Warning, "the tented via"),
                     };
-                    got.push((
-                        *code,
-                        it.owner.to_owned(),
-                        target.clone(),
-                        finding(
+                    let mut details = json!({
+                        "layer": silk_layer,
+                        "distance_nm": d,
+                        "rule_nm": need.value,
+                        "rule": need.source,
+                        "rule_kind": if *code == Code::SilkOverPad { "silk_to_mask" } else { "silk_to_via" },
+                        "designator": it.designator,
+                        "uncertain": v == Verdict::Uncertain,
+                    });
+                    if own_art {
+                        details["own_art"] = json!(true);
+                    }
+                    let refs = vec![it.owner.to_owned(), target.clone()];
+                    let mut f = finding(
                             *code,
                             sev,
                             board,
-                            vec![it.owner.to_owned(), target.clone()],
+                            refs.clone(),
                             format!(
                                 "{}'s silk on {silk_layer} is {d} nm from {what} {target}, under the {} nm rule ({}); the fabricator {}",
                                 it.owner,
@@ -2225,24 +2257,22 @@ pub fn silk_over(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -> V
                                 need.source,
                                 if *code == Code::SilkOverPad { "clips it" } else { "prints it unevenly" },
                             ),
-                            json!({
-                                "layer": silk_layer,
-                                "distance_nm": d,
-                                "rule_nm": need.value,
-                                "rule": need.source,
-                                "rule_kind": if *code == Code::SilkOverPad { "silk_to_mask" } else { "silk_to_via" },
-                                "designator": it.designator,
-                                "uncertain": v == Verdict::Uncertain,
-                            }),
-                        ),
-                    ));
+                            details,
+                        );
+                    // Its own art's warning is not its designator's error
+                    // there: an id of its own, so either is new alone.
+                    if own_art {
+                        f.id = own_art_id(*code, board, &refs);
+                    }
+                    got.push((*code, it.owner.to_owned(), target.clone(), own_art, f));
                 }
                 got
             })
             .collect();
-        // One per owner and target: the nearest piece's.
-        for (code, owner, target, f) in found {
-            let key = (code == Code::SilkOverPad, owner, target);
+        // One per owner and target, and its own art apart: the nearest
+        // piece's.
+        for (code, owner, target, own_art, f) in found {
+            let key = (code == Code::SilkOverPad, owner, target, own_art);
             let keep = match out.get(&key) {
                 Some(old) => {
                     f.details["distance_nm"].as_i64() < old.details["distance_nm"].as_i64()
@@ -2602,6 +2632,12 @@ pub fn silk_edges(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -> 
             ))
         })
         .collect()
+}
+
+/// Whether a finding is about a designator (ryueda 16.B): where it
+/// stands, or its size. A part's site is judged without these.
+pub(crate) fn about_a_designator(f: &Finding) -> bool {
+    f.code == Code::SilkTextSmall || fix_about(f).is_some()
 }
 
 /// Which designator a finding is about, for its fixes (ryueda 16.B).
@@ -3769,6 +3805,95 @@ mod tests {
                 .unwrap()
                 .contains("paste.none=true")
         );
+    }
+
+    /// ryueda 16.B's departure (coxswain, Task 25): a footprint's own art
+    /// too near its own openings is a warning, `own_art` said; the
+    /// fabricator clips it, harmlessly (KiCad's stock 0402 draws its silk
+    /// 0.1 mm off its pads). Its designator there, or its art over another
+    /// part's opening, is still an error.
+    /// An import's record finds its own-art warnings by ID like any
+    /// other (16.B): `is_finding_id` knows both forms, and only
+    /// `silk_over_pad` has the second.
+    #[test]
+    fn an_own_art_id_is_its_findings_id() {
+        let refs = vec!["b:TP1".to_owned(), "b:TP1/1".to_owned()];
+        let own = own_art_id(Code::SilkOverPad, "b", &refs);
+        assert_ne!(own, finding_id(Code::SilkOverPad, "b", &refs));
+        assert!(is_finding_id(&own, Code::SilkOverPad, "b", &refs));
+        let plain = finding_id(Code::SilkOverPad, "b", &refs);
+        assert!(is_finding_id(&plain, Code::SilkOverPad, "b", &refs));
+        let via = own_art_id(Code::SilkOverVia, "b", &refs);
+        assert!(!is_finding_id(&via, Code::SilkOverVia, "b", &refs));
+        assert!(!is_finding_id(&own, Code::SilkOverPad, "c", &refs));
+    }
+
+    #[test]
+    fn a_footprints_own_art_by_its_own_pad_is_a_warning() {
+        let mut s = board(30 * MM, 10 * MM);
+        // R1's art 0.1 mm off its own pad; R2's art over R3's pad; R4's
+        // designator 0.1 mm off its own pad.
+        s.smd("R1", "1", (5 * MM, 5 * MM), (600 * UM, 600 * UM), Some("a"))
+            .silk(
+                "b:R1",
+                (5 * MM, 5 * MM + 300 * UM + 100 * UM + 50 * UM),
+                (1 * MM, 100 * UM),
+                "silk.top",
+            )
+            .smd(
+                "R3",
+                "1",
+                (12 * MM, 5 * MM),
+                (600 * UM, 600 * UM),
+                Some("a"),
+            )
+            .silk("b:R2", (12 * MM, 5 * MM), (1 * MM, 100 * UM), "silk.top")
+            .smd(
+                "R4",
+                "1",
+                (20 * MM, 5 * MM),
+                (600 * UM, 600 * UM),
+                Some("a"),
+            )
+            .designator(
+                "R4",
+                (20 * MM, 5 * MM + 300 * UM + 100 * UM + 500 * UM),
+                "silk.top",
+            );
+        let rules = Rules::plain(&preset::JLC_2L);
+        let f = silk_over(&s, "b", &rules, Scope::All);
+        let by = |o: &str| {
+            f.iter()
+                .find(|x| x.code == Code::SilkOverPad && x.refs.contains(&o.to_owned()))
+                .unwrap_or_else(|| panic!("{o}: {f:#?}"))
+        };
+        let own = by("b:R1");
+        assert_eq!(own.severity, Severity::Warning, "{own:#?}");
+        assert_eq!(own.details["own_art"], true);
+        assert_eq!(own.details["designator"], false);
+        assert_eq!(own.details["rule_nm"], 150_000);
+        let other = by("b:R2");
+        assert_eq!(other.severity, Severity::Error, "{other:#?}");
+        assert!(other.details.get("own_art").is_none());
+        let des = by("b:R4");
+        assert_eq!(des.severity, Severity::Error, "{des:#?}");
+        assert!(des.details.get("own_art").is_none());
+        // Its designator on its own pad too: both said, each its own id,
+        // so the guard sees the designator's error as new.
+        s.designator(
+            "R1",
+            (5 * MM, 5 * MM + 300 * UM + 100 * UM + 500 * UM),
+            "silk.top",
+        );
+        let f = silk_over(&s, "b", &rules, Scope::All);
+        let r1: Vec<&Finding> = f
+            .iter()
+            .filter(|x| x.code == Code::SilkOverPad && x.refs.contains(&"b:R1".to_owned()))
+            .collect();
+        assert_eq!(r1.len(), 2, "{r1:#?}");
+        assert_ne!(r1[0].id, r1[1].id);
+        let sev: BTreeSet<bool> = r1.iter().map(|x| x.is_error()).collect();
+        assert_eq!(sev.len(), 2, "an error and a warning: {r1:#?}");
     }
 
     /// ryueda 16.B: silk on or near an opening is clipped; over a tented via
