@@ -19,6 +19,16 @@ fail-fast = false
 # take under two minutes on a runner).
 slow-timeout = { period = "60s", terminate-after = 5 }
 
+[[profile.ci.overrides]]
+# The golden-hash sections (ryucad 51.B, design 1504 R3d): on Windows'
+# and macOS' runners some run whole board pipelines at opt-level 1 and
+# take 145-160 s (report 1499), and five minutes killed them. Ten
+# minutes each; they still run on every platform. First in their slice,
+# so none is left for a slice's tail.
+filter = "binary(determinism)"
+slow-timeout = { period = "120s", terminate-after = 5 }
+priority = 100
+
 [profile.ci.junit]
 # Every test a job ran, by binary and name (ryucad 51.A): written to
 # target/nextest/ci/junit.xml and uploaded, so two runs' lists can be
