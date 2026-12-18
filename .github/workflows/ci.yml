@@ -156,7 +156,8 @@ jobs:
       - if: success() || failure()
         name: no test ran cargo
         run: |
-          if [ -e target/ci/.fingerprint ]; then
+          # Any profile, any triple: a fingerprint means cargo built here.
+          if ls -d target/*/.fingerprint target/*/*/.fingerprint 2>/dev/null | grep -q .; then
             echo "::error::a test ran cargo in a test job; it must use the prebuilt binaries (RYU*_TEST_PREBUILT)"
             exit 1
           fi
@@ -223,7 +224,8 @@ jobs:
       - if: success() || failure()
         name: no test ran cargo
         run: |
-          if [ -e target/ci/.fingerprint ]; then
+          # Any profile, any triple: a fingerprint means cargo built here.
+          if ls -d target/*/.fingerprint target/*/*/.fingerprint 2>/dev/null | grep -q .; then
             echo "::error::a test ran cargo in a test job; it must use the prebuilt binaries (RYU*_TEST_PREBUILT)"
             exit 1
           fi
@@ -306,7 +308,8 @@ jobs:
         name: no test ran cargo
         shell: bash
         run: |
-          if [ -e target/ci/.fingerprint ]; then
+          # Any profile, any triple: a fingerprint means cargo built here.
+          if ls -d target/*/.fingerprint target/*/*/.fingerprint 2>/dev/null | grep -q .; then
             echo "::error::a test ran cargo in a test job; it must use the prebuilt binaries"
             exit 1
           fi
