@@ -8,6 +8,7 @@ pub(crate) mod boolean;
 mod component;
 pub(crate) mod delete_body;
 pub(crate) mod extrude;
+pub(crate) mod field;
 pub(crate) mod hole;
 pub(crate) mod import;
 pub(crate) mod insert;
@@ -440,6 +441,7 @@ pub(crate) static KINDS: &[&dyn FeatureKind] = &[
     &import::Imports,
     &blank::Blanks,
     &component::Components,
+    &field::Fields,
 ];
 
 /// The kind that owns feature type `ty`, if any does.
@@ -911,6 +913,8 @@ mod tests {
             ("import", None, Always),
             ("board_blank", None, Always),
             ("component", None, Always),
+            // A field body is no solid (ryufield 1.B).
+            ("field", None, Never),
         ];
         assert_eq!(rows.len(), doc_types().len(), "a row for every type");
         for (ty, needs, founds) in rows {

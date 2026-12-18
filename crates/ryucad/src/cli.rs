@@ -4917,6 +4917,9 @@ impl FieldArgs {
                 (!self.bends.is_empty()).then(|| Value::Array(self.bends.clone()))
             },
             unfold: self.unfold.clone(),
+            // A field's tree and resolution: the flags are Task 7's.
+            node: None,
+            resolution: None,
         }
     }
 }

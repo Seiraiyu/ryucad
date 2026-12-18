@@ -357,7 +357,6 @@ pub(crate) mod tests {
         ]})
     }
 
-    #[allow(dead_code)]
     pub(crate) fn gyroid_part() -> (tempfile::TempDir, crate::session::Session) {
         let (dir, mut s) = fresh();
         call(&mut s, "part.create", json!({"part": "p"})).unwrap();
@@ -455,5 +454,38 @@ pub(crate) mod tests {
         assert!(o.body().is_none());
         assert!(o.solid(&fid("infill")).is_none());
         assert_eq!(o.hash().len(), 32);
+    }
+
+    #[test]
+    fn a_bare_tpms_with_a_body_is_unbounded() {
+        let (_d, mut s) = fresh();
+        call(&mut s, "part.create", json!({"part": "p"})).unwrap();
+        let e = call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "field", "id": "g",
+                   "node": {"node": "tpms", "kind": "gyroid", "cell": "8 mm"},
+                   "resolution": "0.5 mm"}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::FieldUnbounded, "{e}");
+        // With no body it is a field to reuse.
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "field", "id": "g",
+                   "node": {"node": "tpms", "kind": "gyroid", "cell": "8 mm"}}),
+        )
+        .unwrap();
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "field", "id": "block",
+                   "node": {"node": "intersect", "of": [
+                       {"node": "sheet", "thickness": "1 mm", "of": {"node": "field", "id": "g"}},
+                       {"node": "ball", "radius": "6 mm"}]},
+                   "resolution": "0.5 mm"}),
+        )
+        .unwrap();
     }
 }
