@@ -19,6 +19,7 @@ invalid_param exit 1 "Invalid param"
   param str The parameter at fault, by its name in the request or the file.
   family str A component's family.
   series str A component series in components.json.
+  datasheet str A component series' catalogue PDF, where the numbers it needs are.
   parameter str An older spelling of `param`, carried beside it.
   field str An older spelling of `param`, carried beside it.
   value any The value given.
@@ -937,6 +938,8 @@ component_unsourced exit 1 "Component unsourced"
 component_series_unsupported exit 1 "Component series unsupported"
   mpn str The part number given.
   known arr The families a component can be.
+  series str The series the part number's first part names.
+  decoded arr The series whose part numbers ryucad reads.
 
 fastener_part_changed exit 1 "Fastener part changed"
   part str The part holding the hole.
@@ -952,6 +955,24 @@ aml_component_missing exit 1 "Aml component missing"
   part str The component part the link names.
   manufacturer str The component's supplier.
   mpn str The component's part number.
+
+components_source_unreachable exit 4 "Components source unreachable"
+  source str The catalogue (`jlcmc`).
+  url str The address that didn't answer.
+  status num The HTTP status it answered with, where it answered.
+
+components_source_refused exit 1 "Components source refused"
+  source str The catalogue (`jlcmc`).
+  series str The series whose page didn't read.
+  url str The page.
+  reason str `not_found`, `no_state` or `shape`.
+
+components_cache_stale exit 1 "Components cache stale"
+  source str The catalogue (`jlcmc`).
+  reason str `missing` (never synced here) or `stale`.
+  series arr The series concerned.
+  age_days num How many days old the oldest is.
+  command str The sync to run.
 
 bom_unlinked exit 1 "BOM unlinked"
   item str The item whose BOM it is.

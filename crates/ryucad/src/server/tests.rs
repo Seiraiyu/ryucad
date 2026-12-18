@@ -5993,6 +5993,322 @@ fn a_component_is_placed_in_one_call_and_placed_again_by_its_part() {
     assert!(dir.path().join("parts/l10").exists());
 }
 
+/// ryucad 46.E: components.sync, through the daemon's request and inline.
+#[test]
+fn components_sync_fills_the_machines_cache_never_the_project() {
+    let (_d, mut s) = fresh();
+    let cache = tempfile::tempdir().unwrap();
+    s.set_components_root(cache.path().join("components"));
+    let base = crate::testing::serve_site(crate::components::jlcmc::fixture_site());
+    let before = std::fs::read_dir(s.root()).unwrap().count();
+    let v = call(
+        &mut s,
+        "components.sync",
+        json!({"series": ["HGYG"], "from": base}),
+    )
+    .unwrap();
+    assert_eq!(v["synced"][0]["series"], "HGYG");
+    assert!(cache.path().join("components/jlcmc/HGYG.json").is_file());
+    assert_eq!(
+        std::fs::read_dir(s.root()).unwrap().count(),
+        before,
+        "nothing in the project"
+    );
+    // A sync is long work, done without the daemon's lock.
+    assert!(crate::daemon::LONG.contains(&"components.sync"));
+    let req: crate::proto::Request =
+        serde_json::from_value(json!({"method": "components.sync", "params": {"from": base}}))
+            .unwrap();
+    let mut slot = Some(s);
+    let work = crate::server::prepare_job(&mut slot, &req, &ryu_session::job::Job::default())
+        .expect("prepared");
+    let apply = work();
+    let mut s = slot.take().unwrap();
+    apply(&mut s);
+    assert!(s.synced_mut().is_some());
+    // The request takes what was fetched, and fetches nothing under the lock.
+    let v = call(&mut s, "components.sync", json!({"from": base})).unwrap();
+    assert_eq!(v["synced"].as_array().unwrap().len(), 3);
+    assert!(s.synced_mut().is_none());
+    let e = call(
+        &mut s,
+        "components.sync",
+        json!({"series": ["NOPE"], "from": base}),
+    )
+    .unwrap_err();
+    assert_eq!(e.details["reason"], "unknown_series");
+}
+
+/// ryucad 46.E: a part number placed with no flags records its catalogue,
+/// with when the cache fetched it and the series' page.
+#[test]
+fn a_decoded_part_number_is_placed_and_records_its_catalogue() {
+    let (_d, mut s) = fresh();
+    let cache = tempfile::tempdir().unwrap();
+    s.set_components_root(cache.path().join("components"));
+    std::fs::write(
+        s.root().join("components.json"),
+        r#"{"format":1,"kind":"ryucad.components","series":{"HGYG":{"family":"rubber_mount","sizes":{"2015-M6":{"bore_depth":"6 mm"}}}}}"#,
+    )
+    .unwrap();
+    call(
+        &mut s,
+        "part.create",
+        json!({"part": "frame", "kind": "assembly"}),
+    )
+    .unwrap();
+    s.reload().unwrap();
+    // Not synced: it places all the same, with no fetched_at.
+    let v = call(
+        &mut s,
+        "components.place",
+        json!({"source": "HGYG-Z-2015-M6-L18", "into": "frame", "dry_run": true}),
+    )
+    .unwrap();
+    assert_eq!(
+        v["feature"]["catalogue"],
+        json!({"source": "jlcmc", "series": "HGYG"})
+    );
+    assert_eq!(v["sources"]["stud_length"], "part_number");
+    assert_eq!(v["sources"]["bore_depth"], "components.json");
+    let base = crate::testing::serve_site(crate::components::jlcmc::fixture_site());
+    call(
+        &mut s,
+        "components.sync",
+        json!({"series": ["HGYG"], "from": base}),
+    )
+    .unwrap();
+    let v = call(
+        &mut s,
+        "components.place",
+        json!({"source": "HGYG-Z-2015-M6-L18", "into": "frame"}),
+    )
+    .unwrap();
+    assert_eq!(v["part"], "hgyg-z-2015-m6-l18");
+    let f = call(
+        &mut s,
+        "feature.show",
+        json!({"part": "hgyg-z-2015-m6-l18", "id": "component"}),
+    )
+    .unwrap();
+    assert_eq!(f["catalogue"]["source"], "jlcmc");
+    // The sync's own time, written as RFC 3339.
+    assert!(
+        f["catalogue"]["fetched_at"]
+            .as_str()
+            .unwrap()
+            .ends_with('Z'),
+        "{f}"
+    );
+    assert!(
+        f["supplier"]["url"]
+            .as_str()
+            .unwrap()
+            .starts_with("https://jlcmc.com/product/s/H04/HGYG/"),
+        "{f}"
+    );
+    assert_eq!(f["ends"], json!(["stud", "bore"]));
+    assert!(v.get("warnings").is_none(), "{v}");
+    // A cache that can't be read still places, and says so.
+    std::fs::write(cache.path().join("components/jlcmc/HGYG.json"), "{not json").unwrap();
+    let v = call(
+        &mut s,
+        "components.place",
+        json!({"source": "HGYG-Z-2015-M6-L18", "into": "frame", "dry_run": true}),
+    )
+    .unwrap();
+    assert_eq!(v["warnings"][0]["code"], "invalid_json", "{v}");
+    assert!(
+        v["warnings"][0]["details"]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("HGYG.json"),
+        "{v}"
+    );
+    assert!(v["feature"]["catalogue"].get("fetched_at").is_none());
+}
+
+/// ryucad 46.E: bom --prices prices component lines from the machine's
+/// cache: each line at its count, the total from the flat BOM, the CSV's
+/// five columns after supplier and mpn; a line with no price says why.
+#[test]
+fn bom_prices_come_from_the_cache_exactly() {
+    let (_d, mut s) = fresh();
+    let cache = tempfile::tempdir().unwrap();
+    s.set_components_root(cache.path().join("components"));
+    std::fs::write(
+        s.root().join("components.json"),
+        r#"{"format":1,"kind":"ryucad.components","series":{
+            "EDLA":{"family":"socket_head_screw","sizes":{"M3":{"head_diameter":"5.5 mm","head_height":"3 mm","socket_across_flats":"2.5 mm","socket_depth":"1.3 mm"}}},
+            "HGYG":{"family":"rubber_mount","sizes":{"2015-M6":{"bore_depth":"6 mm"}}}}}"#,
+    )
+    .unwrap();
+    s.reload().unwrap();
+    call(
+        &mut s,
+        "part.create",
+        json!({"part": "frame", "kind": "assembly"}),
+    )
+    .unwrap();
+    let base = crate::testing::serve_site(crate::components::jlcmc::fixture_site());
+    call(&mut s, "components.sync", json!({"from": base})).unwrap();
+    for (mpn, id) in [
+        ("HGYG-Z-2015-M6-L18", "m1"),
+        ("HGYG-Z-2015-M6-L18", "m2"),
+        ("EDLA-S1-M3-L8", "s1"),
+    ] {
+        call(
+            &mut s,
+            "components.place",
+            json!({"source": mpn, "into": "frame", "id": id}),
+        )
+        .unwrap();
+    }
+    let plain = call(
+        &mut s,
+        "bom.get",
+        json!({"part": "frame", "flat": true, "format": "csv"}),
+    )
+    .unwrap();
+    assert!(plain.get("prices").is_none());
+    let v = call(
+        &mut s,
+        "bom.get",
+        json!({"part": "frame", "flat": true, "format": "csv", "prices": true}),
+    )
+    .unwrap();
+    let row = |mpn: &str| {
+        v["flat"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["mpn"] == mpn)
+            .unwrap()
+            .clone()
+    };
+    let m = row("HGYG-Z-2015-M6-L18");
+    assert_eq!(
+        (m["unit_price"].as_str(), m["extended"].as_str()),
+        (Some("0.3122"), Some("0.6244"))
+    );
+    assert_eq!(
+        (m["currency"].as_str(), m["price_break"].as_u64()),
+        (Some("USD"), Some(1))
+    );
+    assert!(m["price_fetched_at"].as_str().unwrap().ends_with('Z'));
+    assert_eq!(v["prices"]["total"], json!({"USD": "0.6349"}));
+    assert_eq!(
+        (
+            v["prices"]["priced"].as_u64(),
+            v["prices"]["missing"].as_u64()
+        ),
+        (Some(2), Some(0))
+    );
+    let csv = v["csv"].as_str().unwrap();
+    assert!(
+        csv.lines()
+            .next()
+            .unwrap()
+            .ends_with(",supplier,mpn,unit_price,currency,price_break,extended,price_fetched_at"),
+        "{csv}"
+    );
+    assert!(
+        csv.contains(",JLCMC,HGYG-Z-2015-M6-L18,0.3122,USD,1,0.6244,"),
+        "{csv}"
+    );
+    assert_eq!(
+        v["columns"].as_array().unwrap().last().unwrap(),
+        "price_fetched_at"
+    );
+    // The tree prices each line at its own count; the total is the flat one.
+    let t = call(&mut s, "bom.get", json!({"part": "frame", "prices": true})).unwrap();
+    let kids = t["tree"]["children"].as_array().unwrap();
+    let mount = kids
+        .iter()
+        .find(|r| r["mpn"] == "HGYG-Z-2015-M6-L18")
+        .unwrap();
+    let want = if mount["quantity"]["count"] == 2 {
+        "0.6244"
+    } else {
+        "0.3122"
+    };
+    assert_eq!(mount["extended"], want, "{mount}");
+    assert_eq!(t["prices"]["total"], json!({"USD": "0.6349"}));
+    // A series gone from the cache: no price, and why; the rest still priced.
+    std::fs::remove_file(cache.path().join("components/jlcmc/EDLA.json")).unwrap();
+    let v = call(
+        &mut s,
+        "bom.get",
+        json!({"part": "frame", "flat": true, "prices": true}),
+    )
+    .unwrap();
+    let e = v["flat"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["mpn"] == "EDLA-S1-M3-L8")
+        .unwrap();
+    assert_eq!(e["price_missing"], "not_synced");
+    assert_eq!(v["prices"]["total"], json!({"USD": "0.6244"}));
+    assert_eq!(v["prices"]["missing"], 1);
+    // Prices never move the project.
+    assert_eq!(
+        call(
+            &mut s,
+            "bom.get",
+            json!({"part": "frame", "flat": true, "format": "csv"})
+        )
+        .unwrap()["csv"],
+        plain["csv"]
+    );
+}
+
+/// ryucad 46.E: a part placed from its decoded part number alone, with
+/// no components.json entry, updates by reading the part number again.
+#[test]
+fn a_decoded_part_with_no_table_entry_updates() {
+    let (_dir, mut s) = crate::testing::fresh();
+    let cache = tempfile::tempdir().unwrap();
+    s.set_components_root(cache.path().join("components"));
+    call(
+        &mut s,
+        "part.create",
+        json!({"part": "frame", "kind": "assembly"}),
+    )
+    .unwrap();
+    call(
+        &mut s,
+        "components.place",
+        json!({"source": "HGYG-Z-2015-M6-L18", "into": "frame",
+        "dimensions": {"bore_depth": "6 mm"}}),
+    )
+    .unwrap();
+    let v = call(
+        &mut s,
+        "components.update",
+        json!({"part": "hgyg-z-2015-m6-l18", "dimensions": {"bore_depth": "7 mm"}}),
+    )
+    .unwrap();
+    assert_eq!(v["changed"], json!(["bore_depth"]), "{v}");
+    let f = call(
+        &mut s,
+        "feature.show",
+        json!({"part": "hgyg-z-2015-m6-l18", "id": "component"}),
+    )
+    .unwrap();
+    assert_eq!(f["dimensions"]["bore_depth"], "7 mm");
+    assert_eq!(f["dimensions"]["diameter"], "20 mm");
+    assert_eq!(f["series"], json!({"name": "HGYG", "size": "2015-M6"}));
+    // Giving nothing changes nothing.
+    let v = call(
+        &mut s,
+        "components.update",
+        json!({"part": "hgyg-z-2015-m6-l18", "dry_run": true}),
+    )
+    .unwrap();
+    assert_eq!(v["changed"], json!([]), "{v}");
+}
+
 /// ryucad 46.D: components.update and components.families.
 #[test]
 fn a_component_updates_from_components_json_and_families_list_their_dimensions() {

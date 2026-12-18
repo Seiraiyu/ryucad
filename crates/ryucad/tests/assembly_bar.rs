@@ -186,6 +186,7 @@ fn a_thousand_pins_give_their_bom_and_where_used_within_fifty_ms() {
             flat: true,
             depth: None,
             format: None,
+            prices: false,
         };
         ryucad::bom::get(s, &ask).unwrap()
     });
@@ -263,6 +264,7 @@ fn a_thousand_pins_from_a_dependency_give_their_bom_as_fast_as_their_own() {
             flat: true,
             depth: None,
             format: None,
+            prices: false,
         };
         ryucad::bom::get(s, &ask).unwrap()
     };
