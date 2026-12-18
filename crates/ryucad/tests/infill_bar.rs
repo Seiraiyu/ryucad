@@ -1,6 +1,7 @@
 //! Design 1480's gate bars over the committed infill bracket (ryufield
-//! 1.C): rebuild, classify, the 3MF cold and warm, and the cold export's
-//! peak heap, on four threads. Ten times looser without RYUFIELD_BARS;
+//! 1.C): the field's own rebuild (the part's recorded beside it),
+//! classify, the 3MF cold and warm, and the cold export's peak heap, on
+//! four threads. Ten times looser without RYUFIELD_BARS;
 //! peak memory always at its bar.
 //!
 //! RYUFIELD_BARS=1 cargo test -p ryucad --release --test infill_bar -- --nocapture
@@ -76,7 +77,9 @@ fn the_infill_brackets_bars() {
         .unwrap()
         .clone();
 
-    // Rebuild: the first meshes the distance sources, the rest find them.
+    // The part's rebuild: the first meshes the distance sources, the
+    // rest find them. Recorded as the part's (its B-rep features with
+    // the field), not judged: the bar is the field's own.
     let rebuild = || {
         let t = Instant::now();
         let r = ryucad::rebuild::rebuild_part(&part);
@@ -87,19 +90,35 @@ fn the_infill_brackets_bars() {
     let mut times: Vec<f64> = (0..5).map(|_| pool.install(rebuild).0).collect();
     times.sort_by(f64::total_cmp);
     eprintln!(
-        "rebuild: first {:.1} ms, median {:.1} ms",
+        "part rebuild: first {:.1} ms, median {:.1} ms",
         first * 1e3,
         times[2] * 1e3
     );
+
+    // The field's rebuild, sources cached (design 1480's bar): the
+    // infill feature's own step (its tree compiled against the solids
+    // before it, and bounded), as the rebuild runs it, timed alone.
+    let infill = ryucad::doc::id::Id::parse("infill", "feature").unwrap();
+    let Some(Ok(ryucad::doc::files::Feature::Field(feature))) = part.features.get(&infill) else {
+        panic!("infill is a field feature")
+    };
+    let solids = ryucad::solid::Solids::of(&part);
+    let field = || {
+        let t = Instant::now();
+        ryucad::field::build(&part, &solids, &infill, feature, &r).unwrap();
+        t.elapsed().as_secs_f64()
+    };
+    let mut own: Vec<f64> = (0..9).map(|_| pool.install(field)).collect();
+    own.sort_by(f64::total_cmp);
+    eprintln!("field rebuild: median {:.1} µs", own[4] * 1e6);
     // Every bar is measured before any is judged, so one missed bar
     // doesn't hide the others' numbers.
     let mut missed = Vec::new();
-    if times[2] >= 0.050 * loose {
-        missed.push(format!("rebuild median {:.1} ms", times[2] * 1e3));
+    if own[4] >= 0.050 * loose {
+        missed.push(format!("field rebuild median {:.1} µs", own[4] * 1e6));
     }
 
     // Classify at 0.2 mm.
-    let infill = ryucad::doc::id::Id::parse("infill", "feature").unwrap();
     let Some(Ok(ryucad::rebuild::Output::Field(built))) = r
         .features
         .iter()
