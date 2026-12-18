@@ -959,8 +959,8 @@ drc_reference_split exit 1 "DRC reference split"
   net str The track's net.
   layer str The track's copper layer.
   reference str The reference layer the split is on.
-  pours arr The pours it lies over, by ID, in the track's direction; one when the other side is bare.
-  at arr The first sample past the split: `[x, y]`, nanometres.
+  pours arr The pours it lies over, by ID, in the order the track meets them: two or more.
+  at arr The last sample over the first pour before the next: `[x, y]`, nanometres.
   rule str Where the severity came from: `rule:<id>`, `class:<id>`, `board`, or `ryueda`.
   rule_kind str `return_path`.
 

@@ -781,7 +781,7 @@ fn scoped(
             }
         }
         if let Some(n) = missing {
-            notes.push(rule_note(p, source, "scope").with("condition", &format!("InNet('{n}')")));
+            notes.push(rule_note(p, source, "scope").with("condition", format!("InNet('{n}')")));
             continue;
         }
         let mut id = slug(p.get("NAME").unwrap_or(""));

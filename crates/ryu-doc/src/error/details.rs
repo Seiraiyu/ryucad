@@ -1135,12 +1135,12 @@ details! {
         key(
             "pours",
             Arr,
-            "The pours it lies over, by ID, in the track's direction; one when the other side is bare.",
+            "The pours it lies over, by ID, in the order the track meets them: two or more.",
         ),
         key(
             "at",
             Arr,
-            "The first sample past the split: `[x, y]`, nanometres.",
+            "The last sample over the first pour before the next: `[x, y]`, nanometres.",
         ),
         key(
             "rule",
