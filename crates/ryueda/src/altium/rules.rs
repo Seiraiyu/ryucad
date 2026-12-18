@@ -51,6 +51,211 @@ pub fn scope(expr: &str) -> Option<Scope> {
     }
 }
 
+/// An Altium rule scope as a query (ryueda 16.C, #1549), or the first
+/// clause no query can say. `or` binds loosest, then `and`, then `not`;
+/// keywords and function names are case-free; an atom is a predicate
+/// (`IsVia`), a function of one quoted argument (`InNet('GND')`) or a
+/// parenthesised expression. `layer` maps Altium's layer names to
+/// ryueda's position names.
+pub fn query(
+    expr: &str,
+    layer: &dyn Fn(&str) -> Option<String>,
+) -> Result<crate::query::Query, String> {
+    let toks = lex(expr)?;
+    let mut p = Parser {
+        toks: &toks,
+        at: 0,
+        src: expr,
+        layer,
+    };
+    let q = p.or()?;
+    if p.at != toks.len() {
+        return Err(p.rest());
+    }
+    Ok(q)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Tok {
+    Word(String),
+    Str(String),
+    Open,
+    Close,
+}
+
+fn lex(s: &str) -> Result<Vec<(Tok, usize)>, String> {
+    let b = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b' ' | b'\t' | b'\r' | b'\n' => i += 1,
+            b'(' => {
+                out.push((Tok::Open, i));
+                i += 1;
+            }
+            b')' => {
+                out.push((Tok::Close, i));
+                i += 1;
+            }
+            q @ (b'\'' | b'"') => {
+                let end = s[i + 1..]
+                    .find(q as char)
+                    .ok_or_else(|| s[i..].trim().to_owned())?
+                    + i
+                    + 1;
+                out.push((Tok::Str(s[i + 1..end].to_owned()), i));
+                i = end + 1;
+            }
+            c if c.is_ascii_alphanumeric() || c == b'_' => {
+                let start = i;
+                while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                    i += 1;
+                }
+                out.push((Tok::Word(s[start..i].to_owned()), start));
+            }
+            // Anything else (`>`, `=`, `,`) is a word no atom takes: the
+            // parser names the clause it stands in.
+            _ => {
+                let c = s[i..].chars().next().unwrap_or(' ');
+                out.push((Tok::Word(c.to_string()), i));
+                i += c.len_utf8();
+            }
+        }
+    }
+    Ok(out)
+}
+
+struct Parser<'a> {
+    toks: &'a [(Tok, usize)],
+    at: usize,
+    src: &'a str,
+    layer: &'a dyn Fn(&str) -> Option<String>,
+}
+
+impl Parser<'_> {
+    fn word(&self, w: &str) -> bool {
+        matches!(self.toks.get(self.at), Some((Tok::Word(x), _)) if x.eq_ignore_ascii_case(w))
+    }
+
+    fn rest(&self) -> String {
+        self.toks
+            .get(self.at)
+            .map(|(_, i)| self.src[*i..].trim().to_owned())
+            .unwrap_or_default()
+    }
+
+    /// The source from token `a` to before token `b`.
+    fn clause(&self, a: usize, b: usize) -> String {
+        let from = self.toks[a].1;
+        let to = self.toks.get(b).map_or(self.src.len(), |t| t.1);
+        self.src[from..to].trim().to_owned()
+    }
+
+    fn or(&mut self) -> Result<crate::query::Query, String> {
+        let mut v = vec![self.and()?];
+        while self.word("or") {
+            self.at += 1;
+            v.push(self.and()?);
+        }
+        Ok(if v.len() == 1 {
+            v.remove(0)
+        } else {
+            crate::query::Query::Any(v)
+        })
+    }
+
+    fn and(&mut self) -> Result<crate::query::Query, String> {
+        let mut v = vec![self.not()?];
+        while self.word("and") {
+            self.at += 1;
+            v.push(self.not()?);
+        }
+        Ok(if v.len() == 1 {
+            v.remove(0)
+        } else {
+            crate::query::Query::All(v)
+        })
+    }
+
+    fn not(&mut self) -> Result<crate::query::Query, String> {
+        if self.word("not") {
+            self.at += 1;
+            return Ok(crate::query::Query::Not(Box::new(self.not()?)));
+        }
+        self.atom()
+    }
+
+    fn atom(&mut self) -> Result<crate::query::Query, String> {
+        use crate::query::{Kind, Query};
+        let start = self.at;
+        match self.toks.get(self.at).cloned() {
+            Some((Tok::Open, _)) => {
+                self.at += 1;
+                let q = self.or()?;
+                match self.toks.get(self.at) {
+                    Some((Tok::Close, _)) => {
+                        self.at += 1;
+                        Ok(q)
+                    }
+                    _ => Err(self.rest()),
+                }
+            }
+            Some((Tok::Word(w), _)) => {
+                self.at += 1;
+                let arg = if matches!(self.toks.get(self.at), Some((Tok::Open, _))) {
+                    match (self.toks.get(self.at + 1), self.toks.get(self.at + 2)) {
+                        (Some((Tok::Str(a), _)), Some((Tok::Close, _))) => {
+                            self.at += 3;
+                            Some(a.clone())
+                        }
+                        _ => {
+                            // Not one quoted argument: the clause to its
+                            // closing parenthesis.
+                            let mut depth = 0;
+                            let mut end = self.at;
+                            while let Some((t, _)) = self.toks.get(end) {
+                                match t {
+                                    Tok::Open => depth += 1,
+                                    Tok::Close => {
+                                        depth -= 1;
+                                        if depth == 0 {
+                                            end += 1;
+                                            break;
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                                end += 1;
+                            }
+                            return Err(self.clause(start, end));
+                        }
+                    }
+                } else {
+                    None
+                };
+                let q = match (w.to_ascii_lowercase().as_str(), arg) {
+                    ("all", None) => Some(Query::Everything(true)),
+                    ("innet", Some(a)) => Some(Query::Net(a)),
+                    ("innetclass", Some(a)) => Some(Query::Class(a)),
+                    ("incomponent", Some(a)) => Some(Query::Part(a)),
+                    ("onlayer", Some(a)) => (self.layer)(&a).map(|l| Query::Layer(vec![l])),
+                    ("isvia", None) => Some(Query::Kind(Kind::Via)),
+                    ("ispad", None) => Some(Query::Kind(Kind::Pad)),
+                    ("issmdpad", None) => Some(Query::Kind(Kind::SmdPad)),
+                    ("isthrupad", None) => Some(Query::Kind(Kind::ThPad)),
+                    ("istrack", None) => Some(Query::Kind(Kind::Track)),
+                    ("isarc", None) => Some(Query::Kind(Kind::Arc)),
+                    ("ispolygon", None) => Some(Query::Kind(Kind::Pour)),
+                    _ => None,
+                };
+                q.ok_or_else(|| self.clause(start, self.at))
+            }
+            _ => Err(self.rest()),
+        }
+    }
+}
+
 /// A length value of a rule, nm.
 fn len(p: &Props, key: &str, r: &mut Rounding) -> Option<i64> {
     p.get(key)
@@ -619,6 +824,64 @@ fn pair_classes(doc: &PcbDoc, design: &mut Design) -> BTreeMap<String, String> {
 
 #[cfg(test)]
 mod tests {
+
+    /// ryueda 16.C (#1549): Altium's scope expressions become queries,
+    /// or name the clause that can't be.
+    #[test]
+    fn altium_scopes_become_queries() {
+        use crate::query::{Kind, Query};
+        let l = |n: &str| match n {
+            "TopLayer" => Some("top".to_owned()),
+            "BottomLayer" => Some("bottom".to_owned()),
+            _ => None,
+        };
+        assert_eq!(query("All", &l), Ok(Query::Everything(true)));
+        assert_eq!(query("InNet('GND')", &l), Ok(Query::Net("GND".into())));
+        assert_eq!(
+            query("innetclass('Power')", &l),
+            Ok(Query::Class("Power".into()))
+        );
+        assert_eq!(query("IsVia", &l), Ok(Query::Kind(Kind::Via)));
+        assert_eq!(query("IsPad", &l), Ok(Query::Kind(Kind::Pad)));
+        assert_eq!(query("IsPolygon", &l), Ok(Query::Kind(Kind::Pour)));
+        assert_eq!(
+            query("OnLayer('TopLayer')", &l),
+            Ok(Query::Layer(vec!["top".into()]))
+        );
+        assert_eq!(query("InComponent('U1')", &l), Ok(Query::Part("U1".into())));
+        assert_eq!(
+            query("InNet('GND') and (IsVia or IsPad)", &l),
+            Ok(Query::All(vec![
+                Query::Net("GND".into()),
+                Query::Any(vec![Query::Kind(Kind::Via), Query::Kind(Kind::Pad)])
+            ]))
+        );
+        assert_eq!(
+            query("not IsVia", &l),
+            Ok(Query::Not(Box::new(Query::Kind(Kind::Via))))
+        );
+        assert_eq!(
+            query("NOT InNet('A') OR InNet('B') AND IsVia", &l),
+            Ok(Query::Any(vec![
+                Query::Not(Box::new(Query::Net("A".into()))),
+                Query::All(vec![Query::Net("B".into()), Query::Kind(Kind::Via)])
+            ]))
+        );
+        assert_eq!(
+            query("InNet('GND') AND OnLayer('Mid9')", &l),
+            Err("OnLayer('Mid9')".into())
+        );
+        assert_eq!(
+            query("IsVia or HasFootprint('X')", &l),
+            Err("HasFootprint('X')".into())
+        );
+        assert_eq!(
+            query("InNet('GND') and AsMils(10) > 2", &l),
+            Err("AsMils(10)".into())
+        );
+        assert_eq!(query("InNet('GND'", &l), Err("InNet('GND'".into()));
+        assert_eq!(query("(IsVia", &l), Err(String::new()));
+    }
     use super::*;
     use crate::import::model::{Block, Key, Net};
 
