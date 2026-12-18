@@ -63,3 +63,59 @@ fn volumes_add_up_within_their_bounds() {
         );
     }
 }
+
+/// A distance to a seeded ryukei block: its sign is the B-rep's own
+/// inclusion wherever a point is farther than the chord from the
+/// surface, and its value the least of every triangle's distance.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "seconds in debug builds")]
+fn a_blocks_distance_agrees_with_the_body() {
+    use ryufield::distance::Side;
+    use ryufield::testing::block_source;
+    use ryukei::geom::Point3;
+    use ryukei::intersect::{Inclusion, point_in_body};
+    for seed in 0..12u64 {
+        let (body, source, chord) = block_source(seed);
+        let tris = source_triangles(&body, chord);
+        let mut s = seed ^ 0x9e37_79b9;
+        let mut next = || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            (s >> 11) as f64 / (1u64 << 53) as f64
+        };
+        for _ in 0..400 {
+            let p = [0, 1, 2].map(|_| next() * 0.04 - 0.02);
+            let brute = tris
+                .iter()
+                .map(|t| ryufield::simplify::point_triangle(p, t[0], t[1], t[2]))
+                .fold(f64::INFINITY, f64::min);
+            let v = source.point(Side::Unsigned, p);
+            assert!(
+                (v - brute).abs() <= 1e-15,
+                "{seed} {p:?}: {v} against {brute}"
+            );
+            if brute > 2.0 * chord {
+                let inside = source.point(Side::Signed, p) < 0.0;
+                let exact = point_in_body(&body, Point3::new(p[0], p[1], p[2])).unwrap();
+                assert_eq!(inside, exact == Inclusion::Inside, "{seed} {p:?}");
+            }
+        }
+    }
+}
+
+fn source_triangles(body: &ryukei::topo::Body, chord: f64) -> Vec<[[f64; 3]; 3]> {
+    let m = ryukei::mesh::tessellate(
+        body,
+        &ryukei::mesh::MeshParams::new(chord, 15f64.to_radians()),
+    )
+    .unwrap();
+    m.welded_triangles()
+        .map(|t| {
+            t.map(|i| {
+                let p = m.positions[i as usize];
+                [p.x, p.y, p.z]
+            })
+        })
+        .collect()
+}
