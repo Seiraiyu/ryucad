@@ -1874,8 +1874,55 @@ fn steps<'a>(was: &'a Pieces, now: &'a Pieces, spans: &'a Spans) -> Vec<Step<'a>
     out
 }
 
+/// Edits of a concatenation, in order: where in the old one, how many
+/// old entries go, and the new ones that take their place.
+type Edits<T> = Vec<(usize, usize, Vec<T>)>;
+
+/// An edit at `at`, joined to the last when it starts where that ends (a
+/// changed object's drop and add are one edit).
+fn push_edit<T>(edits: &mut Edits<T>, at: usize, gone: usize, new: &[T])
+where
+    T: Clone,
+{
+    if gone == 0 && new.is_empty() {
+        return;
+    }
+    if let Some(last) = edits.last_mut().filter(|l| l.0 + l.1 == at) {
+        last.1 += gone;
+        last.2.extend_from_slice(new);
+        return;
+    }
+    edits.push((at, gone, new.to_vec()));
+}
+
+/// `old` cut to its first `end` entries and edited (21.C, #1130): a few
+/// edits splice it in place, from the back, so what they don't reach
+/// stays where it is; many build it again in one pass.
+fn splice_all<T>(mut old: Vec<T>, end: usize, edits: Edits<T>) -> Vec<T> {
+    old.truncate(end);
+    if edits.len() <= 16 {
+        for (at, gone, new) in edits.into_iter().rev() {
+            old.splice(at..at + gone, new);
+        }
+        return old;
+    }
+    let mut out = Vec::with_capacity(old.len());
+    let mut it = old.into_iter();
+    let mut pos = 0;
+    for (at, gone, new) in edits {
+        out.extend(it.by_ref().take(at - pos));
+        if gone > 0 {
+            it.nth(gone - 1);
+        }
+        out.extend(new);
+        pos = at + gone;
+    }
+    out.extend(it);
+    out
+}
+
 /// `old`, a concatenation of the old pieces' `field`s, edited to the new
-/// pieces': kept spans moved, dropped ones dropped, added ones cloned.
+/// pieces': kept spans stay, dropped ones go, added ones are cloned in.
 /// What follows the last piece's span (`old`'s tail) is dropped.
 fn edit_field<T: Clone>(
     old: Vec<T>,
@@ -1883,22 +1930,21 @@ fn edit_field<T: Clone>(
     count: impl Fn(&Counts) -> usize,
     field: impl Fn(&ObjShapes) -> &[T],
 ) -> Vec<T> {
-    let mut it = old.into_iter();
-    let mut out = Vec::with_capacity(it.len());
+    let mut pos = 0;
+    let mut edits: Edits<T> = Vec::new();
     for st in steps {
         match st {
-            Step::Chunk(c) => out.extend(it.by_ref().take(count(c))),
-            Step::Keep(x) => out.extend(it.by_ref().take(field(x).len())),
+            Step::Chunk(c) => pos += count(c),
+            Step::Keep(x) => pos += field(x).len(),
             Step::Drop(x) => {
                 let n = field(x).len();
-                if n > 0 {
-                    it.nth(n - 1);
-                }
+                push_edit(&mut edits, pos, n, &[]);
+                pos += n;
             }
-            Step::Add(y) => out.extend(field(y).iter().cloned()),
+            Step::Add(y) => push_edit(&mut edits, pos, 0, field(y)),
         }
     }
-    out
+    splice_all(old, pos, edits)
 }
 
 /// [`assemble`]`(p, b, now, &old.pours)`, built from `old`, the shapes
@@ -1938,18 +1984,20 @@ pub fn assemble_edit(
             v.drain(..k.min(v.len()));
         }
     }
-    // Each layer's list, walked once in the pieces' order.
+    // Each layer's list, edited where the changed pieces' entries lie.
     struct Lane {
         name: String,
-        old: std::vec::IntoIter<(String, Arc<Shape>)>,
-        out: Vec<(String, Arc<Shape>)>,
+        old: Vec<(String, Arc<Shape>)>,
+        pos: usize,
+        edits: Edits<(String, Arc<Shape>)>,
     }
     let mut lanes: Vec<Lane> = std::mem::take(&mut old.layers)
         .into_iter()
-        .map(|(name, v)| Lane {
-            out: Vec::with_capacity(v.len()),
+        .map(|(name, old)| Lane {
             name,
-            old: v.into_iter(),
+            old,
+            pos: 0,
+            edits: Vec::new(),
         })
         .collect();
     let lane = |lanes: &mut Vec<Lane>, name: &str| -> usize {
@@ -1958,8 +2006,9 @@ pub fn assemble_edit(
             None => {
                 lanes.push(Lane {
                     name: name.to_owned(),
-                    old: Vec::new().into_iter(),
-                    out: Vec::new(),
+                    old: Vec::new(),
+                    pos: 0,
+                    edits: Vec::new(),
                 });
                 lanes.len() - 1
             }
@@ -1970,31 +2019,36 @@ pub fn assemble_edit(
             Step::Chunk(c) => {
                 for (layer, k) in &c.layers {
                     let i = lane(&mut lanes, layer);
-                    let Lane { old, out, .. } = &mut lanes[i];
-                    out.extend(old.by_ref().take(*k));
+                    lanes[i].pos += k;
                 }
             }
             Step::Keep(x) => {
                 for (layer, _, _) in &x.layers {
                     let i = lane(&mut lanes, layer);
-                    let e = lanes[i].old.next().expect("a kept piece's entry");
-                    lanes[i].out.push(e);
+                    lanes[i].pos += 1;
                 }
             }
             Step::Drop(x) => {
                 for (layer, _, _) in &x.layers {
                     let i = lane(&mut lanes, layer);
-                    lanes[i].old.next();
+                    let l = &mut lanes[i];
+                    push_edit(&mut l.edits, l.pos, 1, &[]);
+                    l.pos += 1;
                 }
             }
             Step::Add(y) => {
                 for (layer, owner, s) in &y.layers {
                     let i = lane(&mut lanes, layer);
-                    lanes[i].out.push((owner.clone(), s.clone()));
+                    let l = &mut lanes[i];
+                    push_edit(&mut l.edits, l.pos, 0, &[(owner.clone(), s.clone())]);
                 }
             }
         }
     }
+    let lanes: Vec<(String, Vec<(String, Arc<Shape>)>)> = lanes
+        .into_iter()
+        .map(|l| (l.name, splice_all(l.old, l.pos, l.edits)))
+        .collect();
     let pours = std::mem::take(&mut old.pours);
     macro_rules! edit {
         ($f:ident) => {
@@ -2002,11 +2056,7 @@ pub fn assemble_edit(
         };
     }
     let out = BoardShapes {
-        layers: lanes
-            .into_iter()
-            .filter(|l| !l.out.is_empty())
-            .map(|l| (l.name, l.out))
-            .collect(),
+        layers: lanes.into_iter().filter(|(_, v)| !v.is_empty()).collect(),
         holes: edit!(holes),
         pads: edit!(pads),
         tracks: edit!(tracks),
@@ -3018,6 +3068,45 @@ pub(crate) mod tests {
                 "{what} track moved"
             );
             assert_eq!(next.counts(), Spans::of(&now).counts(), "{what}");
+        }
+    }
+
+    /// Edits spliced in place (few) or built again (many) give what
+    /// applying them one by one to a copy gives (21.C, #1130).
+    #[test]
+    fn spliced_edits_equal_edits_built_again() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = |m: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % m as u64) as usize
+        };
+        for round in 0..200 {
+            let len = 1 + next(300);
+            let old: Vec<usize> = (0..len).collect();
+            let end = len - next(len.min(5));
+            let mut edits: Edits<usize> = Vec::new();
+            let mut pos = 0;
+            for _ in 0..next(40) {
+                pos += next(8);
+                if pos > end {
+                    break;
+                }
+                let gone = next(3).min(end - pos);
+                let new: Vec<usize> = (0..next(3)).map(|k| 1_000 + round * 10 + k).collect();
+                push_edit(&mut edits, pos, gone, &new);
+                pos += gone;
+            }
+            let mut want: Vec<usize> = Vec::new();
+            let mut at = 0;
+            for (e, gone, new) in &edits {
+                want.extend(&old[at..*e]);
+                want.extend(new);
+                at = e + gone;
+            }
+            want.extend(&old[at..end]);
+            assert_eq!(splice_all(old, end, edits), want, "round {round}");
         }
     }
 
