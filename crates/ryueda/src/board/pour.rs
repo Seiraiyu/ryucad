@@ -1126,14 +1126,45 @@ pub fn fill_in_order(
     out
 }
 
-/// `pour_empty`, `pour_thermal_starved` and `copper_contact_uncertain` of
-/// each fill (a DRC rule).
-pub fn findings(s: &BoardShapes, board: &str) -> Vec<super::drc::Finding> {
+/// `pour_empty`, `pour_thermal_starved`, `pour_neck` (ryueda 16.C) and
+/// `copper_contact_uncertain` of each fill (a DRC rule).
+pub fn findings(s: &BoardShapes, board: &str, rules: &Rules) -> Vec<super::drc::Finding> {
     use crate::fault::Severity;
     use serde_json::json;
     let mut out = Vec::new();
+    let n = s.n();
+    let necks = rules.has_necks();
     for f in &s.pours {
         let me = format!("{board}:pour/{}", f.id);
+        let lname = position_name(f.layer, n);
+        if necks {
+            let mut subject = rules.subject_net(Some(f.net.as_str()));
+            subject.kind = Some(if f.whole { Kind::Plane } else { Kind::Pour });
+            subject.layer = Some(lname.as_str());
+            if let Some(least) = rules.plane_neck_min_of(&subject) {
+                for k in ryu_copper::fill::necks(&f.polygons, least.value) {
+                    out.push(super::drc::finding(
+                        Code::PourNeck,
+                        Severity::Warning,
+                        board,
+                        vec![me.clone()],
+                        format!(
+                            "{me} narrows to {} at ({}, {}), under the {} it should hold \
+                             ({}): move the copper or keepouts that pinch it, or set \
+                             plane_neck_min lower",
+                            crate::textconv::mm(k.width),
+                            crate::textconv::mm(k.at.x),
+                            crate::textconv::mm(k.at.y),
+                            crate::textconv::mm(least.value),
+                            least.source
+                        ),
+                        json!({"net": f.net, "layer": lname, "at": [k.at.x, k.at.y],
+                               "width_nm": k.width, "rule_nm": least.value,
+                               "rule": least.source, "rule_kind": "plane_neck_min"}),
+                    ));
+                }
+            }
+        }
         if f.polygons.is_empty() {
             out.push(super::drc::finding(
                 Code::PourEmpty,
@@ -1518,6 +1549,49 @@ mod tests {
         assert!(seen >= 3, "{seen}");
     }
 
+    /// ryueda 16.C: a plane pinched between two other nets' pads is
+    /// `pour_neck` under a 2 mm least, and nothing without one.
+    #[test]
+    fn a_planes_neck_is_found_under_its_least() {
+        let mut s = board(20 * MM, 10 * MM);
+        // Two pads of another net, 4 mm wide and running past the board's
+        // top and bottom edges, leave a 2 mm gap across its middle; the plane narrows there to that less the
+        // clearances, for longer than the least neck.
+        s.smd("r1", "1", (10 * MM, 2 * MM), (4 * MM, 5 * MM), Some("sig"))
+            .smd("r1", "2", (10 * MM, 8500 * UM), (4 * MM, 4 * MM), Some("sig"))
+            // Its own net either side, so neither half is an island.
+            .smd("r2", "1", (3 * MM, 5 * MM), (MM, MM), Some("gnd"))
+            .smd("r3", "1", (17 * MM, 5 * MM), (MM, MM), Some("gnd"));
+        s.id = "b".into();
+        let pours = vec![(Id::parse("p1", "pour").unwrap(), plane("gnd"))];
+        let necks = |r: &Rules| -> Vec<serde_json::Value> {
+            let mut s = s.clone();
+            s.pours = fill_all(&pours, &s, r, &JLC_2L, &[]);
+            findings(&s, "b", r)
+                .into_iter()
+                .filter(|f| f.code == Code::PourNeck)
+                .map(|f| f.details)
+                .collect()
+        };
+        assert!(necks(&rules()).is_empty());
+        let file: super::super::rules::RulesFile =
+            serde_json::from_str(r#"{"defaults":{"plane_neck_min_nm":2000000}}"#).unwrap();
+        let said = Rules::from_parts(std::sync::Arc::new(JLC_2L), Some(file), Default::default());
+        let got = necks(&said);
+        assert_eq!(got.len(), 1, "{got:?}");
+        let w = got[0]["width_nm"].as_i64().unwrap();
+        // The pads' 2 mm gap less a clearance each side.
+        assert!((1_500_000..2_000_000).contains(&w), "{got:?}");
+        assert_eq!(
+            (&got[0]["rule_nm"], &got[0]["rule"], &got[0]["layer"]),
+            (
+                &serde_json::json!(2_000_000),
+                &serde_json::json!("board"),
+                &serde_json::json!("top")
+            )
+        );
+    }
+
     /// ryueda 16.C: a connection that states four spokes and keeps three
     /// is starved; one that states nothing wants two, as before.
     #[test]
@@ -1536,7 +1610,7 @@ mod tests {
         let pours = vec![(Id::parse("p1", "pour").unwrap(), plane("gnd"))];
         s.pours = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
         let starved = |s: &BoardShapes| -> Vec<serde_json::Value> {
-            findings(s, "b")
+            findings(s, "b", &rules())
                 .into_iter()
                 .filter(|f| f.code == Code::PourThermalStarved)
                 .map(|f| f.details.clone())
@@ -1671,7 +1745,7 @@ mod tests {
         };
         let pours = vec![(Id::parse("p1", "pour").unwrap(), tiny)];
         s.pours = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
-        let f = findings(&s, "b");
+        let f = findings(&s, "b", &rules());
         assert_eq!(
             f.iter().map(|x| x.code).collect::<Vec<_>>(),
             [Code::PourEmpty]
@@ -1688,7 +1762,7 @@ mod tests {
             .smd("r4", "1", (5 * MM, 34 * MM / 10), (MM, MM), Some("sig"));
         let pours = vec![(Id::parse("p1", "pour").unwrap(), plane("gnd"))];
         s.pours = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
-        let f = findings(&s, "b");
+        let f = findings(&s, "b", &rules());
         let starved: Vec<_> = f
             .iter()
             .filter(|x| x.code == Code::PourThermalStarved)

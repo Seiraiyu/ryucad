@@ -2179,6 +2179,22 @@ impl Rules {
         }
     }
 
+    /// A pour's least neck (ryueda 16.C): its level's (scoped rule,
+    /// class, board), or `None` when nothing sets one or it is 0 (off).
+    pub fn plane_neck_min_of(&self, pour: &crate::query::Subject) -> Option<Resolved> {
+        self.level_of(pour, |s| s.plane_neck_min_nm)
+            .filter(|(v, _)| *v > 0)
+            .map(|(value, source)| Resolved { value, source })
+    }
+
+    /// Whether any level sets a least neck (ryueda 16.C).
+    pub fn has_necks(&self) -> bool {
+        std::iter::once(&self.file.defaults)
+            .chain(self.file.classes.values())
+            .chain(self.order.iter().map(|(_, r)| &r.set))
+            .any(|s| s.plane_neck_min_nm.is_some_and(|v| v > 0))
+    }
+
     /// Whether the rules say anything of connections or plane clearance
     /// (ryueda 16.C): then the fill and DRC resolve by subject.
     pub fn has_planes(&self) -> bool {

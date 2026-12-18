@@ -3213,7 +3213,7 @@ const RULES: [Rule; 29] = [
     |c| super::place::constraints(c.board, c.files, c.occs, c.shapes),
     |c| super::keepout::check(c.shapes, c.board, c.scope),
     |c| super::keepout::check_heights(c.shapes, c.occs, c.board),
-    |c| super::pour::findings(c.shapes, c.board),
+    |c| super::pour::findings(c.shapes, c.board, c.rules),
     |c| empty_layers(c.conn, c.board, c.incomplete),
     |c| named(super::pairs::judge(c.shapes, c.board, c.rules), c.shapes),
     |c| {

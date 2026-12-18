@@ -238,10 +238,13 @@ pub struct Neck {
 /// The necks of `fill` narrower than `width`: the pieces the opening by
 /// `width` removes that touch two or more of the pieces it keeps, so that
 /// current crossing them passes through less than `width` of copper.
-/// Corners the opening rounds touch one kept piece and aren't necks.
-/// Ordered by point, so the answer is the same everywhere.
+/// Corners the opening rounds touch one kept piece and aren't necks. A
+/// passage shorter than `width` isn't one either: the copper either side
+/// reaches across it. A tiled fill's pieces are merged first. Ordered by point, so the answer is the same everywhere.
 pub fn necks(fill: &Polygons, width: Nm) -> Vec<Neck> {
     let o = opts();
+    // A tiled fill's pieces meet at the seams: one figure first.
+    let fill = &poly::simplify(&fill.rings(), FillRule::NonZero);
     let opened = poly::open(fill, width / 2, &o);
     let lost = poly::difference(fill, &opened);
     let touch = opened.bound + lost.bound + 2;
