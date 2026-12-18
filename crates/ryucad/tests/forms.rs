@@ -1614,3 +1614,31 @@ fn a_length_refusal_away_from_an_arc_has_no_line_hint() {
     );
     no_hint(&mut s, "g");
 }
+
+#[test]
+fn a_forms_show_gives_the_founders_radius_until_it_has_its_own() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[[25.0, 30.0]]);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "d", "sketch": "t", "points": ["p1"], "shape": "dimple",
+               "diameter": "8 mm", "depth": "2.5 mm"}),
+    );
+    let v = must(&mut s, "feature.show", json!({"part": "p", "id": "d"}));
+    assert_eq!(
+        (v["radius"].clone(), v["inherited"].clone()),
+        (json!("1 mm"), json!(["radius"])),
+        "{v}"
+    );
+    must(
+        &mut s,
+        "feature.edit",
+        json!({"part": "p", "id": "d", "radius": "2 mm"}),
+    );
+    let v = must(&mut s, "feature.show", json!({"part": "p", "id": "d"}));
+    assert_eq!(
+        (v["radius"].clone(), v["inherited"].clone()),
+        (json!("2 mm"), json!([])),
+        "{v}"
+    );
+}
