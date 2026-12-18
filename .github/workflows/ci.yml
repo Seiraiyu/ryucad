@@ -244,6 +244,79 @@ jobs:
             crates/ryuplm-app/tests/snapshots/*.new.png
           if-no-files-found: ignore
 
+  build-windows:
+    # Windows' one build (ryucad 51.A): its unit tests and golden hashes,
+    # archived for three test slices. Before, each slice built the same
+    # code, and the slowest of three builds (26-43 min) set the run's
+    # time. Linked with rust-lld (env, above).
+    name: build (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          add-rust-environment-hash-key: false
+          key: ${{ hashFiles('**/Cargo.lock') }}-${{ runner.os == 'Windows' && 'rust-lld' || '' }}
+          shared-key: test
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.154
+      - run: cargo nextest archive --cargo-profile ci --workspace --lib --bins --test determinism --archive-file nextest-windows.tar.zst
+      - name: the archive's size
+        shell: bash
+        run: ls -l nextest-windows.tar.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nextest-windows
+          path: nextest-windows.tar.zst
+          retention-days: 1
+          compression-level: 0
+
+  test-windows:
+    # The unit tests and golden hashes on Windows, in three slices of the
+    # archive.
+    name: windows-latest (${{ matrix.slice }}/3)
+    needs: build-windows
+    strategy:
+      fail-fast: false
+      matrix:
+        slice: [1, 2, 3]
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.154
+      - uses: actions/download-artifact@v4
+        with:
+          name: nextest-windows
+      - run: >-
+          cargo nextest run --profile ci
+          --archive-file nextest-windows.tar.zst
+          --extract-to "${{ github.workspace }}" --workspace-remap "${{ github.workspace }}"
+          --partition slice:${{ matrix.slice }}/3
+      - if: success() || failure()
+        name: no test ran cargo
+        shell: bash
+        run: |
+          if [ -e target/ci/.fingerprint ]; then
+            echo "::error::a test ran cargo in a test job; it must use the prebuilt binaries"
+            exit 1
+          fi
+      - if: success() || failure()
+        name: the tests this job ran
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-windows-latest-s${{ matrix.slice }}
+          path: target/nextest/ci/junit.xml
+          retention-days: 7
+          if-no-files-found: error
+
   test:
     # Linux x64 runs every test that isn't ignored: the window tests (one
     # at a time, .config/nextest.toml) in a job of their own, the rest in
@@ -266,16 +339,6 @@ jobs:
             os: macos-latest
             tests: --workspace --lib --bins --test determinism
             save: true
-          - name: windows-latest (1/3)
-            os: windows-latest
-            tests: --workspace --lib --bins --test determinism --partition hash:1/3
-            save: true
-          - name: windows-latest (2/3)
-            os: windows-latest
-            tests: --workspace --lib --bins --test determinism --partition hash:2/3
-          - name: windows-latest (3/3)
-            os: windows-latest
-            tests: --workspace --lib --bins --test determinism --partition hash:3/3
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ (matrix.os == 'windows-latest' || matrix.os == 'macos-latest' || matrix.prebuilt == 1) && 60 || 45 }}
     steps:
