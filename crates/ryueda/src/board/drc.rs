@@ -3487,7 +3487,8 @@ pub fn delta(
 /// A delta or report cut to counts by code and its first five findings
 /// added and removed (ryueda 8.A, #1170); `delta` replaces a delta's
 /// `by_code` with the board's counts after the write (#1363). A delta's
-/// `error` passes as it is.
+/// `error` passes as it is. A report keeps its board and revision, and
+/// names `board rules show` for its rules (#1683).
 pub fn brief(full: &Value) -> Value {
     if full.get("error").is_some() {
         return full.clone();
@@ -3542,10 +3543,17 @@ pub fn brief(full: &Value) -> Value {
     } else {
         out["findings"] = pick(&full["findings"]);
         out["findings_count"] = count("findings");
-        for k in ["board", "revision", "rules", "board_rules", "layer_rules"] {
+        for k in ["board", "revision"] {
             if let Some(x) = full.get(k) {
                 out[k] = x.clone();
             }
+        }
+        // #1683: a brief report holds counts and first findings, not the
+        // rules (`rules`, `board_rules`, `layer_rules`); it says where they
+        // are.
+        if let Some(b) = full["board"].as_str() {
+            let id = b.strip_prefix("board/").unwrap_or(b);
+            out["rules_at"] = json!(format!("ryueda board rules show {id}"));
         }
     }
     out

@@ -10462,7 +10462,8 @@ fn brief_by_code_counts_what_the_totals_count() {
         .map(|v| v.as_u64().unwrap())
         .sum();
     assert_eq!(counted, errors + d["warnings"].as_u64().unwrap(), "{d}");
-    // A failed drc's report, full and brief.
+    // A failed drc's report, full and brief. A brief one leaves the rules
+    // out and says where they are (#1683); a full one keeps them.
     for brief in [false, true] {
         let mut args = vec!["board", "drc", "main"];
         if brief {
@@ -10471,6 +10472,16 @@ fn brief_by_code_counts_what_the_totals_count() {
         let r = p.fails(&args, "check_failed", 1)["details"]["report"].clone();
         assert_eq!(r["by_code"]["board_unplaced"], 7, "{r}");
         assert_eq!(r["by_code"], r["counts"], "{r}");
+        if brief {
+            for k in ["rules", "board_rules", "layer_rules"] {
+                assert!(r.get(k).is_none(), "{k} in a brief report: {r}");
+            }
+            assert_eq!(r["rules_at"], "ryueda board rules show main", "{r}");
+            assert_eq!(r["board"], "board/main", "{r}");
+        } else {
+            assert!(r.get("rules").is_some(), "{r}");
+            assert!(r.get("rules_at").is_none(), "{r}");
+        }
     }
 }
 
