@@ -718,6 +718,7 @@ pub fn footprints(
                 Pad {
                     stack: None,
                     unused: Default::default(),
+                    paste: None,
                     number: Some(number),
                     kind,
                     shape,

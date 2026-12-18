@@ -108,6 +108,16 @@ impl BoardShapes {
             inner: false,
             net: net.map(Into::into),
             mask: [Some(copper.clone()), None],
+            openings: super::shapes::PadOpenings {
+                mask: [
+                    Some(super::opening::Change {
+                        change_nm: 0,
+                        source: format!("preset:{}", super::preset::DEFAULT.name),
+                    }),
+                    None,
+                ],
+                ..Default::default()
+            },
             connect: None,
             thermal: None,
             layers: Vec::new(),
@@ -143,6 +153,19 @@ impl BoardShapes {
             inner: true,
             net: net.map(Into::into),
             mask: [Some(copper.clone()), Some(copper.clone())],
+            openings: super::shapes::PadOpenings {
+                mask: [
+                    Some(super::opening::Change {
+                        change_nm: 0,
+                        source: format!("preset:{}", super::preset::DEFAULT.name),
+                    }),
+                    Some(super::opening::Change {
+                        change_nm: 0,
+                        source: format!("preset:{}", super::preset::DEFAULT.name),
+                    }),
+                ],
+                ..Default::default()
+            },
             connect: None,
             thermal: None,
             layers: Vec::new(),
@@ -215,6 +238,16 @@ impl BoardShapes {
             inner: false,
             net: net.map(Into::into),
             mask: [Some(copper.clone()), None],
+            openings: super::shapes::PadOpenings {
+                mask: [
+                    Some(super::opening::Change {
+                        change_nm: 0,
+                        source: format!("preset:{}", super::preset::DEFAULT.name),
+                    }),
+                    None,
+                ],
+                ..Default::default()
+            },
             connect: None,
             thermal: None,
             layers: Vec::new(),
@@ -283,6 +316,7 @@ impl BoardShapes {
             layers: Vec::new(),
             diameters: Vec::new(),
             unused: Default::default(),
+            mask: Default::default(),
         });
         self.relayer();
         self.holes.push(HoleInfo {
@@ -390,13 +424,56 @@ impl BoardShapes {
     /// A part's designator `refdes`, 1 mm high, centred on `at`, on
     /// `layer` (`silk.top` or `silk.bottom`).
     pub fn designator(&mut self, refdes: &str, at: (i64, i64), layer: &str) -> &mut Self {
-        let shape = super::text::centred(refdes, [at.0, at.1], 0, [MM, MM], 150 * UM).unwrap();
+        self.designator_turned(refdes, at, layer, 0)
+    }
+
+    /// The same, its field turned `rot` (the part unturned).
+    pub fn designator_turned(
+        &mut self,
+        refdes: &str,
+        at: (i64, i64),
+        layer: &str,
+        rot: i64,
+    ) -> &mut Self {
+        let shape = super::text::centred(refdes, [at.0, at.1], rot, [MM, MM], 150 * UM).unwrap();
+        let bottom = layer == "silk.bottom";
+        self.layers
+            .entry(layer.to_owned())
+            .or_default()
+            .push((format!("b:{refdes}"), shape.clone()));
         self.designators.push(super::shapes::DesignatorInfo {
             owner: format!("b:{refdes}"),
+            occurrence: refdes.into(),
             refdes: refdes.into(),
             layer: layer.into(),
             shape,
+            reading_mdeg: super::shapes::reading(rot, 0, bottom),
+            field_mdeg: rot,
+            width_nm: MM,
+            height_nm: MM,
+            stroke_nm: 150 * UM,
+            bottom,
+            // The test designator stands for an unturned part at the
+            // origin: its field place is its board place.
+            part_at: [0, 0],
+            part_mdeg: 0,
         });
+        self
+    }
+
+    /// Silk art `size` centred on `at` on `layer`, owned by `owner`
+    /// (`b:R1`, or `b:drawing/<id>`).
+    pub fn silk(
+        &mut self,
+        owner: &str,
+        at: (i64, i64),
+        size: (i64, i64),
+        layer: &str,
+    ) -> &mut Self {
+        self.layers.entry(layer.to_owned()).or_default().push((
+            owner.to_owned(),
+            rect(Point::new(at.0, at.1), size.0, size.1),
+        ));
         self
     }
 

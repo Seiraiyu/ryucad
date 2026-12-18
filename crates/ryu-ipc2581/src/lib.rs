@@ -171,6 +171,8 @@ pub struct Hole {
     pub diameter: Nm,
     pub plated: bool,
     pub via: bool,
+    /// A via filled and capped (IPC-2581C's `VIA_CAPPED`; ryueda 16.B).
+    pub capped: bool,
 }
 
 /// Why a board can't be written.

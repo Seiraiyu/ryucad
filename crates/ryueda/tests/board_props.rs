@@ -85,7 +85,8 @@ fn seeded_boards_are_clean_and_each_fault_is_exactly_its_finding() {
 }
 
 /// Spacing faults give exactly their findings (ryueda 16.A): a via 60 µm
-/// from its own pad is one `drc_same_net_spacing`, and one on its pad's
+/// from its own pad is one `drc_same_net_spacing` (and, since 16.B, one
+/// `drc_mask_clearance`), and one on its pad's
 /// centre one `drc_via_in_pad` (jlc-2l), on one thread and eight, with and without inert scoped rules; the clean board under
 /// those rules is still clean.
 #[test]
@@ -111,9 +112,19 @@ fn spacing_faults_give_exactly_their_findings() {
             let Some(n) = (0..spec.count() - 1).find(|&n| spec.by_vias(n)) else {
                 continue;
             };
-            for (fault, code) in [
-                (Fault::ViaAtPad(n), Code::DrcSameNetSpacing),
-                (Fault::ViaInPad(n), Code::DrcViaInPad),
+            // ryueda 16.B (#1567's note): a same-net via 60 µm off its pad
+            // is also under the mask rule from the pad's opening.
+            for (fault, code, all) in [
+                (
+                    Fault::ViaAtPad(n),
+                    Code::DrcSameNetSpacing,
+                    &[Code::DrcMaskClearance, Code::DrcSameNetSpacing][..],
+                ),
+                (
+                    Fault::ViaInPad(n),
+                    Code::DrcViaInPad,
+                    &[Code::DrcViaInPad][..],
+                ),
             ] {
                 let spec = Spec {
                     fault: Some(fault),
@@ -123,7 +134,7 @@ fn spacing_faults_give_exactly_their_findings() {
                     let f = on(&spec, threads);
                     assert_eq!(
                         codes(&f),
-                        [code],
+                        all,
                         "seed {seed}, scoped {scoped}, {threads} threads: {f:?}"
                     );
                     let e = f.iter().find(|x| x.code == code).unwrap();
@@ -137,6 +148,90 @@ fn spacing_faults_give_exactly_their_findings() {
                 }
             }
         }
+    }
+}
+
+/// ryueda 16.B: mask, paste and designator faults on seeded boards each
+/// give exactly their code, on one thread and eight.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: seeded boards checked")]
+fn opening_and_designator_faults_give_exactly_their_findings() {
+    for seed in 0..16u64 {
+        let base = board_gen::seeded(seed);
+        let Some(n) = (0..base.count()).find(|&n| !base.bottom(n)) else {
+            continue;
+        };
+        let cases: Vec<(Spec, Code)> = vec![
+            (
+                Spec {
+                    fault: Some(Fault::RefOnPad(n)),
+                    ..base.clone()
+                },
+                Code::SilkOverPad,
+            ),
+            (
+                Spec {
+                    fault: Some(Fault::RefTurned(n)),
+                    ..base.clone()
+                },
+                Code::DesignatorUnreadable,
+            ),
+            (
+                Spec {
+                    rules: Some(
+                        serde_json::json!({"defaults": {"mask": {"expansion_nm": -10000}}}),
+                    ),
+                    ..base.clone()
+                },
+                Code::DrcMaskOnPad,
+            ),
+            (
+                Spec {
+                    rules: Some(serde_json::json!({"defaults": {"paste": {"margin_nm": 50000}}})),
+                    ..base.clone()
+                },
+                Code::DrcPasteOffPad,
+            ),
+        ];
+        for (spec, code) in cases {
+            for threads in [1, 8] {
+                let f = rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .build()
+                    .unwrap()
+                    .install(|| check(&spec));
+                // A designator on pad 1 spans pad 2 too: one code, perhaps twice.
+                let mut c = codes(&f);
+                c.dedup();
+                assert_eq!(c, [code], "seed {seed}, {threads} threads: {f:?}");
+            }
+        }
+    }
+}
+
+/// ryueda 16.B's departure: designators shown [`board_gen::ABOVE`] their
+/// parts, 1.175 mm, lie under no part and on no pad on any seeded board;
+/// at 1.5 mm the text touched the row above's courtyard
+/// (designator_under_part). Side by side they may overlap (`silk_overlap`,
+/// a warning): the rows' pitch, not their height, sets that.
+#[test]
+fn designators_above_their_parts_lie_under_no_part_and_on_no_pad() {
+    for seed in 0..16u64 {
+        let spec = Spec {
+            designators: true,
+            ..board_gen::seeded(seed)
+        };
+        let f = check(&spec);
+        let bad: Vec<&drc::Finding> = f
+            .iter()
+            .filter(|x| {
+                matches!(
+                    x.code,
+                    Code::DesignatorUnderPart | Code::SilkOverPad | Code::SilkTextSmall
+                )
+            })
+            .collect();
+        assert!(bad.is_empty(), "seed {seed}: {bad:?}");
     }
 }
 
@@ -997,8 +1092,15 @@ fn live_equals_a_rebuild_after_every_edit() {
     for seed in 0..16u64 {
         // Half the seeds under inert scoped rules (ryueda 16.A), so live
         // edits are judged through scoped resolution and the matrix.
+        // Every third seed shows designators under rules with openings and
+        // silk (ryueda 16.B), so part moves carry them, with fixes.
         let spec = board_gen::Spec {
             scoped: seed % 2 == 1,
+            designators: seed % 3 == 0,
+            rules: (seed % 3 == 0).then(|| {
+                serde_json::json!({"defaults": {
+                "mask": {"expansion_nm": 20000}, "via_mask": "untented", "silk_to_silk_nm": 100000}})
+            }),
             ..board_gen::seeded_multilayer(seed)
         };
         let d = tempfile::tempdir().unwrap();

@@ -15,13 +15,18 @@ use std::collections::BTreeMap;
 
 pub const KIND: &str = "ryueda.footprint";
 /// The newest format read; a footprint is written in [`format_of`]'s.
-pub const FORMAT: u64 = 4;
+pub const FORMAT: u64 = 5;
 
-/// The format a footprint is written in: 4 when it has jumpered pads
+/// The format a footprint is written in: 5 when a pad says how it takes
+/// paste (ryueda 16.B), 4 when it has jumpered pads
 /// (ryueda 22.C), 3 when a pad has a stack or an unused rule (ryueda
 /// 22.B), 2 when a model is a ryucad part (ryueda 9.B), else 1, so an
 /// older ryueda reads every footprint written without them.
 pub fn format_of(f: &Footprint) -> u64 {
+    // A pad's paste use (ryueda 16.B).
+    if f.pads.values().any(|p| p.paste.is_some()) {
+        return 5;
+    }
     if !f.jumpers.is_empty() {
         return 4;
     }
@@ -182,6 +187,19 @@ pub struct Pad {
     /// Its copper on layers where nothing of its net connects.
     #[serde(default, skip_serializing_if = "Unused::is_keep")]
     pub unused: Unused,
+    /// Whether it takes paste (ryueda 16.B): `none` has no opening whatever
+    /// its layers say; `forbidden` must never have one (DRC's
+    /// `drc_paste_forbidden`), as the Tag-Connect's contacts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paste: Option<PasteUse>,
+}
+
+/// How a pad takes paste (ryueda 16.B).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PasteUse {
+    None,
+    Forbidden,
 }
 
 impl Pad {
@@ -984,6 +1002,21 @@ pub(crate) mod tests {
     use serde_json::{Value, json};
 
     /// An 0402 resistor's footprint, as KiCad draws it (in nanometres).
+    #[test]
+    fn a_pad_says_it_takes_no_paste_or_must_never_at_format_5() {
+        let mut f = r0402();
+        assert_eq!(format_of(&f), 1);
+        let id = f.pads.keys().next().unwrap().clone();
+        f.pads.get_mut(&id).unwrap().paste = Some(PasteUse::Forbidden);
+        assert_eq!(format_of(&f), 5);
+        let v = serde_json::to_value(&f).unwrap();
+        assert_eq!(v["pads"][id.as_str()]["paste"], "forbidden");
+        let back: Footprint = serde_json::from_value(v).unwrap();
+        assert_eq!(back.pads[&id].paste, Some(PasteUse::Forbidden));
+        let none: PasteUse = serde_json::from_value(serde_json::json!("none")).unwrap();
+        assert_eq!(none, PasteUse::None);
+    }
+
     pub fn r0402() -> Footprint {
         let v = json!({
             "kind": KIND, "format": 1, "name": "R_0402_1005Metric", "mount": "smd",

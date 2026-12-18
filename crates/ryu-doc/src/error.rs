@@ -1341,6 +1341,18 @@ pub enum Code {
     /// ryueda DRC finding (an error): a via in a surface pad of its own
     /// net, on a preset that doesn't fill and cap vias in pads (#1475).
     DrcViaInPad,
+    /// ryueda DRC finding (an error): solder mask between two openings
+    /// narrower than the sliver rule, and wider than nothing (ryueda 16.B).
+    DrcMaskSliver,
+    /// ryueda DRC finding (a warning): a pad's mask opening smaller than the
+    /// pad, so mask lies on its copper (ryueda 16.B).
+    DrcMaskOnPad,
+    /// ryueda DRC finding (an error): a paste opening on a pad its
+    /// footprint says must never take paste (ryueda 16.B).
+    DrcPasteForbidden,
+    /// ryueda DRC finding (a warning): a paste opening larger than its pad,
+    /// so paste lies off the copper (ryueda 16.B).
+    DrcPasteOffPad,
     /// ryueda DRC finding (an error): a track narrower than the preset's
     /// minimum.
     DrcTrackWidth,
@@ -1361,8 +1373,8 @@ pub enum Code {
     /// ryueda DRC finding (a warning): a courtyard whose graphics don't
     /// close, judged by its box.
     DrcCourtyardOpen,
-    /// ryueda DRC finding (a warning): two parts' designators overlap on
-    /// one silk layer (#1095).
+    /// ryueda DRC finding, no longer raised (ryueda 16.B): `silk_overlap`'s
+    /// old name, read as it through the ryueda 0.4 line (#1095's).
     SilkRefOverlap,
     /// A board's stackup doesn't start and end with copper, doesn't
     /// alternate copper and dielectric, has fewer than 2 or more than 32
@@ -1441,6 +1453,25 @@ pub enum Code {
     /// that crosses the board's outline or lies outside it
     /// (`details.layer`, `details.outside`).
     SilkOffBoard,
+    /// ryueda DRC finding: silk over, or closer than the rule to, a solder
+    /// mask opening; the fabricator clips it (ryueda 16.B). An error,
+    /// except a footprint's own art by that footprint's own openings,
+    /// which is a warning (`details.own_art`).
+    SilkOverPad,
+    /// ryueda DRC finding (a warning): silk over a tented via (ryueda 16.B).
+    SilkOverVia,
+    /// ryueda DRC finding (a warning): silk of two owners touching, or
+    /// closer than the rule (ryueda 16.B; `silk_ref_overlap` widened).
+    SilkOverlap,
+    /// ryueda DRC finding (an error): a designator lower or thinner than
+    /// the fabricator prints legibly (ryueda 16.B).
+    SilkTextSmall,
+    /// ryueda DRC finding (a warning): a designator that doesn't read left
+    /// to right or bottom to top from its side (ryueda 16.B).
+    DesignatorUnreadable,
+    /// ryueda DRC finding (a warning): a designator under another part's
+    /// courtyard, hidden once the part is fitted (ryueda 16.B).
+    DesignatorUnderPart,
     /// `board pair` (ryueda 8.C): the pair's pads are crossed at the far
     /// end (`details.at`: where one half can change layer to swap).
     PairCrossed,
@@ -2378,6 +2409,10 @@ impl Code {
         Code::DrcMaskClearance,
         Code::DrcSameNetSpacing,
         Code::DrcViaInPad,
+        Code::DrcMaskSliver,
+        Code::DrcMaskOnPad,
+        Code::DrcPasteForbidden,
+        Code::DrcPasteOffPad,
         Code::DrcTrackWidth,
         Code::DrcDrill,
         Code::DrcAnnularRing,
@@ -2412,6 +2447,12 @@ impl Code {
         Code::RouteCrosses,
         Code::BoardLayerEmpty,
         Code::SilkOffBoard,
+        Code::SilkOverPad,
+        Code::SilkOverVia,
+        Code::SilkOverlap,
+        Code::SilkTextSmall,
+        Code::DesignatorUnreadable,
+        Code::DesignatorUnderPart,
         Code::PairCrossed,
         Code::PairNotFound,
         Code::TuneNoRoom,
@@ -2960,6 +3001,16 @@ mod tests {
             (Code::DrcCourtyardOverlap, "drc_courtyard_overlap"),
             (Code::DrcCourtyardOpen, "drc_courtyard_open"),
             (Code::SilkRefOverlap, "silk_ref_overlap"),
+            (Code::DrcMaskSliver, "drc_mask_sliver"),
+            (Code::DrcMaskOnPad, "drc_mask_on_pad"),
+            (Code::DrcPasteForbidden, "drc_paste_forbidden"),
+            (Code::DrcPasteOffPad, "drc_paste_off_pad"),
+            (Code::SilkOverPad, "silk_over_pad"),
+            (Code::SilkOverVia, "silk_over_via"),
+            (Code::SilkOverlap, "silk_overlap"),
+            (Code::SilkTextSmall, "silk_text_small"),
+            (Code::DesignatorUnreadable, "designator_unreadable"),
+            (Code::DesignatorUnderPart, "designator_under_part"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);
