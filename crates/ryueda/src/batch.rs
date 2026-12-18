@@ -554,6 +554,11 @@ mod tests {
         let e = read("{\"method\": 3}\n").unwrap_err();
         assert_eq!(e.code, Code::InvalidDocument, "{e:?}");
         assert_eq!(e.details["line"], 1, "{e:?}");
+        // Its details are declared: a debug build's answer would panic.
+        assert!(
+            ryu_doc::error::details::problems(e.code, &e.details).is_empty(),
+            "{e:?}"
+        );
     }
 
     fn op(method: &str, params: Value) -> BatchOp {
