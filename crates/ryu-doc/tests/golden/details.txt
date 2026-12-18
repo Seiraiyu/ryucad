@@ -4,7 +4,7 @@ common
   pointer str A JSON pointer to the value at fault, in the request or the file.
   path str The file or folder at fault.
   op num In a batch, the index of the op that failed.
-  method str In a batch, the method of the op that failed.
+  method str The method at fault: in a batch, the failed op's; for a param read from the wire, its request's (ryueda 15.C).
   faults arr The faults found; a write refused for the faults it would leave has them under the first one's code.
   net_name str The flattened name of the net `net` names by its ID (ryueda 18.B).
   net_names arr The flattened names of the nets `nets` names by ID, in its order (ryueda 18.B).
@@ -13,6 +13,8 @@ invalid_document exit 1 "Invalid document"
   entity str The entity at fault.
   reason str Why, as a word agents branch on (`shadows_builtin`).
   known arr The names accepted.
+  wanted any What would have been accepted, for a request's param read from the wire (ryueda 15.C).
+  expected any An older spelling of `wanted`, carried beside it.
   line num The line at fault, from 1 (a batch file's JSON lines, ryueda 15.B).
   eco str The ECO whose file is at fault.
 
