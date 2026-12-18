@@ -585,7 +585,11 @@ pub fn resolve(block: &Block) -> Result<Resolved, Refusal> {
             } => {
                 let b = block.bus(bk).expect("resolved");
                 let Some(n) = block.net(net) else {
-                    return Err(rule(&id, "bus", format!("{net} is a bus, not a member of {bk}")));
+                    return Err(rule(
+                        &id,
+                        "bus",
+                        format!("{net} is a bus, not a member of {bk}"),
+                    ));
                 };
                 if !block.buses[b].members.contains(&n) {
                     return Err(rule(
@@ -597,11 +601,7 @@ pub fn resolve(block: &Block) -> Result<Resolved, Refusal> {
                 if let Some(was) = r.net_bus.insert(n, b)
                     && was != b
                 {
-                    return Err(rule(
-                        &id,
-                        "bus",
-                        format!("{net} is drawn in two buses"),
-                    ));
+                    return Err(rule(&id, "bus", format!("{net} is drawn in two buses")));
                 }
             }
             Instruction::Net { net, style, .. } if block.net(net).is_none() => {

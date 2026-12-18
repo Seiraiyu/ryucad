@@ -1292,9 +1292,7 @@ mod tests {
             p.items
                 .iter()
                 .find_map(|it| match it {
-                    Item::Polyline { points, width, .. }
-                        if *points == vec![pin.base, pin.end] =>
-                    {
+                    Item::Polyline { points, width, .. } if *points == vec![pin.base, pin.end] => {
                         Some(*width)
                     }
                     _ => None,

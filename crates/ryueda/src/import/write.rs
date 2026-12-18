@@ -602,6 +602,7 @@ fn plan_design(
         Ok(match t {
             To::Net(k) => Node::Net(get(k)?),
             To::Port(k) => Node::Port(get(k)?),
+            To::Bus(k) => Node::Bus(get(k)?),
             To::Rail(r) => Node::Rail(rails.get(r).cloned().ok_or_else(|| {
                 Error::new(
                     Code::Internal,
@@ -644,8 +645,16 @@ fn plan_design(
                 ports: b
                     .ports
                     .iter()
-                    .map(|(k, x)| (of(k), conn::Port::net(x.name.clone(), x.direction, None)))
-                    .collect(),
+                    .map(|(k, x)| {
+                        let mut port = conn::Port::net(x.name.clone(), x.direction, None);
+                        // A bus port (plan 18.C): its bus, of this block.
+                        if let Some(b) = &x.bus {
+                            port.kind = conn::PortKind::Bus;
+                            port.bus = Some(get(b)?);
+                        }
+                        Ok((of(k), port))
+                    })
+                    .collect::<Result<_>>()?,
                 buses: b
                     .buses
                     .iter()
@@ -1238,6 +1247,7 @@ pub(crate) mod tests {
         rootb.ports.insert(
             out_port.clone(),
             model::Port {
+                bus: None,
                 name: "OUT".into(),
                 direction: conn::Direction::Out,
             },
@@ -1292,6 +1302,7 @@ pub(crate) mod tests {
         chanb.ports.insert(
             in_port.clone(),
             model::Port {
+                bus: None,
                 name: "IN".into(),
                 direction: conn::Direction::In,
             },

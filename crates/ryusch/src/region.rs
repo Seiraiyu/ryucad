@@ -529,6 +529,15 @@ fn frames_once(block: &Block, layout: &mut Layout) {
                     }
                 }
             }
+            // A bus pin it ends at (plan 18.C): the pin's end, where the
+            // trunk meets it.
+            for e in &bus.pins {
+                let part = e.on.rsplit_once('/').map_or(e.on.as_str(), |(p, _)| p);
+                if r.parts.iter().any(|k| k == part) {
+                    mine = true;
+                    add(&mut b, Rect::new(e.at, e.at));
+                }
+            }
             if mine && let Some(c) = &bus.connector {
                 add(
                     &mut b,

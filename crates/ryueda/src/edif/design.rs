@@ -347,6 +347,7 @@ impl Cx<'_, '_> {
                         b.ports.insert(
                             Key::new("port", n.text.clone()),
                             crate::import::model::Port {
+                                bus: None,
                                 name: n.text.clone(),
                                 direction: dir,
                             },

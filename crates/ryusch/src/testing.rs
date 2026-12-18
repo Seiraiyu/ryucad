@@ -795,6 +795,14 @@ fn built(data: &[u8]) -> (Block, usize) {
             block.instructions.insert(format!("l{}", i + 1), ins);
         }
     }
+    // Plan 18.C, from the bytes past the 160th: a bus of 2-8 members
+    // with 2-4 ends, one maybe a bus pin, a member maybe loose, maybe
+    // asked `net BUS bus`.
+    if data.len() > 160 {
+        let mut mb = Bytes(&data[160..], 0);
+        let bytes = [0; 5].map(|_: usize| mb.next());
+        add_bus_case(&mut block, bytes);
+    }
     (block, b.1)
 }
 
@@ -913,6 +921,81 @@ pub fn leaving_block() -> Block {
         },
     );
     b
+}
+
+/// Plan 18.C's multi-end bus case, from five bytes: `ends` (2-4),
+/// `members` (2-8), whether one end is a bus pin, whether a member has a
+/// loose pin, and whether the bus is asked `net BUS bus`. Appended to
+/// `block` with keys of its own (`mb*`), so a seeded block keeps its
+/// parts and nets.
+pub fn add_bus_case(block: &mut Block, bytes: [usize; 5]) {
+    use crate::input::{Bus, PinKind::Bidirectional as Bd};
+    use crate::layout::{Instruction, NetStyle};
+    let ends = 2 + bytes[0] % 3;
+    let members = 2 + bytes[1] % 7;
+    let bus_pin = bytes[2] % 2 == 1;
+    let loose = bytes[3] % 2 == 1;
+    let asked = bytes[4] % 2 == 1;
+    let first = block.nets.len();
+    for i in 0..members {
+        block.nets.push(net(
+            &format!("mbd{i}"),
+            &format!("MB_D{i}"),
+            NetKind::Signal,
+        ));
+    }
+    let bi = block.buses.len();
+    block.buses.push(Bus {
+        key: "bus:mb".into(),
+        name: "MB_D".into(),
+        members: (first..first + members).collect(),
+    });
+    let names: Vec<String> = (0..members).map(|i| format!("D{i}")).collect();
+    let side: Vec<(&str, PinKind, Option<usize>)> = names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.as_str(), Bd, Some(first + i)))
+        .collect();
+    block.parts.push(ic("mbu0", "MBU0", "MCU", &[], &side));
+    let plain = if bus_pin { ends - 2 } else { ends - 1 };
+    for e in 0..plain {
+        let key = format!("mbu{}", e + 1);
+        let refdes = format!("MBU{}", e + 1);
+        block.parts.push(ic(&key, &refdes, "MEM", &side, &[]));
+    }
+    if bus_pin {
+        let mut sym = ic("mbk", "MBK", "Bank", &[("MB_D", Bd, None)], &[]);
+        sym.kind = PartKind::Symbol { prefix: "K".into() };
+        sym.pins[0].bus = Some(bi);
+        block.parts.push(sym);
+    }
+    if loose {
+        let n = block.nets.len();
+        block.nets.push(net("mbx", "MB_X", NetKind::Signal));
+        block
+            .parts
+            .push(resistor("mbr", "MBR", "10k", [Some(first), Some(n)]));
+    }
+    if asked {
+        block.instructions.insert(
+            "mb1".into(),
+            Instruction::Net {
+                net: "bus:mb".into(),
+                style: NetStyle::Bus,
+                bus: None,
+            },
+        );
+    }
+}
+
+/// A seeded block with plan 18.C's multi-end bus case, its five bytes
+/// from `seed`.
+pub fn seeded_bus_block(seed: u64) -> Block {
+    let mut r = Rng::new(seed ^ 0x18c0_b05);
+    let mut block = seeded(seed, 1 + (r.draw() % 2) as usize);
+    let bytes = [0; 5].map(|_: usize| (r.draw() % 256) as usize);
+    add_bus_case(&mut block, bytes);
+    block
 }
 
 /// A block for plan 2.C's buses: four nets QSPI_SD0 to QSPI_SD3, a bus

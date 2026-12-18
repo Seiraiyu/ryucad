@@ -3306,13 +3306,9 @@ mod tests {
             .iter()
             .find(|f| f.code == "sch_off_sheet_local" && f.refs.contains(&k))
             .expect("found");
-        assert!(
-            stays
-                .fixes
-                .iter()
-                .flatten()
-                .any(|i| matches!(i, Instruction::Net { net, style: NetStyle::Wire, .. } if *net == k))
-        );
+        assert!(stays.fixes.iter().flatten().any(
+            |i| matches!(i, Instruction::Net { net, style: NetStyle::Wire, .. } if *net == k)
+        ));
         // A leaving net's region with no connector: found.
         let mut bad = out.clone();
         for l in bad.layout.labels.get_mut("sig").unwrap() {

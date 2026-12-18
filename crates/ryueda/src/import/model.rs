@@ -105,6 +105,9 @@ pub struct Block {
 pub struct Port {
     pub name: String,
     pub direction: Direction,
+    /// A bus port's bus, of the same block (plan 18.C); `None` for a
+    /// port of one net.
+    pub bus: Option<Key>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -129,6 +132,8 @@ pub enum To {
     /// A rail, by name.
     Rail(String),
     Port(Key),
+    /// A bus of the block, for an instance's bus port (plan 18.C).
+    Bus(Key),
     Nc,
 }
 

@@ -238,6 +238,135 @@ fn bus_groups(
         .collect()
 }
 
+/// Block `bk`'s (of `file`) hierarchical bus label `text`, its members'
+/// ports `members`, made one bus port where it can be (plan 18.C): the
+/// members are its ports only, named apart from its nets, each in order,
+/// and every instance of it maps each member to a net. Then the child's
+/// members are nets of a bus, its port that bus's, and each instance
+/// maps it to a bus of the parent's member nets: a bus over the same nets
+/// already, else a new one. The netlist is the same: a bus port joins
+/// member by member, in order.
+fn bus_port(
+    design: &mut model::Design,
+    bk: &Key,
+    file: &str,
+    text: &str,
+    members: &[String],
+    dir: Direction,
+) {
+    let port_of = |m: &str| Key::new("port", format!("{file}:{m}"));
+    let unique: BTreeSet<&String> = members.iter().collect();
+    if members.len() < 2 || unique.len() != members.len() {
+        return;
+    }
+    let Some(child) = design.blocks.get(bk) else {
+        return;
+    };
+    let bus_key = Key::new("port", format!("{file}:{text}"));
+    if members.iter().any(|m| m == text)
+        || child.ports.contains_key(&bus_key)
+        || members.iter().any(|m| !child.ports.contains_key(&port_of(m)))
+        || child.nets.values().any(|n| unique.contains(&n.name))
+    {
+        return;
+    }
+    // Every instance maps every member to a net of its block.
+    let mut uses: Vec<(Key, Key, Vec<Key>)> = Vec::new();
+    for (pk, pb) in &design.blocks {
+        for (ik, i) in &pb.instances {
+            if &i.of != bk {
+                continue;
+            }
+            let mut nets = Vec::new();
+            for m in members {
+                match i.ports.get(&port_of(m)) {
+                    Some(To::Net(n)) if !nets.contains(n) => nets.push(n.clone()),
+                    _ => return,
+                }
+            }
+            uses.push((pk.clone(), ik.clone(), nets));
+        }
+    }
+    if uses.is_empty() {
+        return;
+    }
+    let child = design.blocks.get_mut(bk).expect("found above");
+    let mut nets = Vec::new();
+    let mut to: BTreeMap<Key, To> = BTreeMap::new();
+    for m in members {
+        let pk = port_of(m);
+        child.ports.remove(&pk);
+        let nk = Key::new("net", format!("{file}:bus_port:{m}"));
+        child.nets.insert(
+            nk.clone(),
+            model::Net {
+                name: m.clone(),
+                ..Default::default()
+            },
+        );
+        to.insert(pk, To::Net(nk.clone()));
+        nets.push(nk);
+    }
+    let swap = |t: &mut To| {
+        if let To::Port(k) = t
+            && let Some(n) = to.get(k)
+        {
+            *t = n.clone();
+        }
+    };
+    for c in child.components.values_mut() {
+        c.pins.values_mut().for_each(swap);
+    }
+    for i in child.instances.values_mut() {
+        i.ports.values_mut().for_each(swap);
+    }
+    let name = crate::busname::base(text).to_owned();
+    let name = if name.is_empty() { text.to_owned() } else { name };
+    let bus = Key::new("bus", format!("{file}:bus_port:{text}"));
+    child.buses.insert(
+        bus.clone(),
+        model::Bus {
+            name: name.clone(),
+            nets,
+        },
+    );
+    child.ports.insert(
+        bus_key.clone(),
+        model::Port {
+            name: text.to_owned(),
+            direction: dir,
+            bus: Some(bus),
+        },
+    );
+    for (pk, ik, nets) in uses {
+        let pb = design.blocks.get_mut(&pk).expect("found above");
+        let found = pb
+            .buses
+            .iter()
+            .find(|(_, b)| b.nets == nets)
+            .map(|(k, _)| k.clone());
+        let bus = match found {
+            Some(k) => k,
+            None => {
+                let k = Key::new("bus", format!("{}:{}:{text}", pk.key, ik.key));
+                let mut named = name.clone();
+                let mut n = 2;
+                while pb.buses.values().any(|b| b.name == named) {
+                    named = format!("{name}_{n}");
+                    n += 1;
+                }
+                pb.buses.insert(k.clone(), model::Bus { name: named, nets });
+                k
+            }
+        };
+        let i = pb.instances.get_mut(&ik).expect("found above");
+        for m in members {
+            i.ports.remove(&port_of(m));
+        }
+        i.ports.insert(bus_key.clone(), To::Bus(bus));
+    }
+}
+
 fn instance_key(file: &str, uuid: &str) -> Key {
     Key::new("instance", format!("{file}:{uuid}"))
 }
@@ -906,6 +1035,7 @@ pub fn build(f: &Files) -> Result<Built> {
                     .ports
                     .entry(Key::new("port", format!("{file}:{m}")))
                     .or_insert(model::Port {
+                        bus: None,
                         name: m,
                         direction: direction(l.shape.as_deref()),
                     });
@@ -927,6 +1057,7 @@ pub fn build(f: &Files) -> Result<Built> {
                 block.ports.insert(
                     carried_key(file, n),
                     model::Port {
+                        bus: None,
                         name: n.clone(),
                         direction: Direction::Bidirectional,
                     },
@@ -1407,6 +1538,33 @@ pub fn build(f: &Files) -> Result<Built> {
             .and_then(|b| b.instances.get_mut(outer))
         {
             i.overrides.insert(path, r);
+        }
+    }
+    // Plan 18.C: a hierarchical bus label is one bus port, its members
+    // the child's nets, which every parent maps to a bus of its own nets
+    // in the same order; else (a member a port or rail somewhere, or named
+    // apart) the members stay ports one by one, as before.
+    for file in &files {
+        if *file == f.root {
+            continue;
+        }
+        let bk = block_key(file);
+        let mut done: BTreeSet<String> = BTreeSet::new();
+        for l in &f.sheets[file].labels {
+            if l.kind != LabelKind::Hierarchical || !done.insert(l.text.clone()) {
+                continue;
+            }
+            let Some(members) = bus_members(&l.text, &all_aliases) else {
+                continue;
+            };
+            bus_port(
+                &mut design,
+                &bk,
+                file,
+                &l.text,
+                &members,
+                direction(l.shape.as_deref()),
+            );
         }
     }
     // Each block's drawing: its file's sheet, each part where the file

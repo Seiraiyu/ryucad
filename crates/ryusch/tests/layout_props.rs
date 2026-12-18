@@ -552,6 +552,30 @@ fn edits_change_only_what_they_name() {
     assert!(drawn >= 64 / 10, "{drawn} seeded blocks drew a bus");
 }
 
+/// Plan 18.C: seeded blocks with a bus of two to four ends, one maybe a
+/// bus pin, a member maybe loose, maybe asked as a bus, keep every hard
+/// rule and change only what each edit names.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "minutes in a debug build")]
+fn seeded_multi_end_buses_keep_every_hard_rule() {
+    for seed in 0..64 {
+        let b = ryusch::testing::seeded_bus_block(seed);
+        let out = lay_out(&b).unwrap_or_else(|r| panic!("seed {seed}: {r:?}"));
+        let broken = ryusch::rules::check(&b, &out.layout);
+        assert!(broken.is_empty(), "seed {seed}: {broken:#?}");
+        every_edit_on(b, &format!("bus seed {seed}"));
+    }
+}
+
+#[test]
+fn one_bus_seed_quickly() {
+    let b = ryusch::testing::seeded_bus_block(3);
+    let out = lay_out(&b).unwrap();
+    let broken = ryusch::rules::check(&b, &out.layout);
+    assert!(broken.is_empty(), "{broken:#?}");
+    every_edit_on(b, "bus seed 3");
+}
+
 #[test]
 fn one_seed_quickly() {
     every_edit(7, 3);
