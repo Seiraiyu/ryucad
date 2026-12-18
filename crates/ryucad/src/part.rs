@@ -492,6 +492,12 @@ pub(crate) fn part_report(
                     v[m.kind()] = m.report(id);
                     v
                 }
+                // A field: its box, resolution and the fields it reuses
+                // (ryufield 1.B).
+                Ok(crate::rebuild::Output::Field(f)) => {
+                    json!({"id": fid, "type": types.get(fid), "ok": true, "hash": f.hash,
+                           "field": f.report()})
+                }
                 // A sketch makes no body: its state, not a body hash.
                 Ok(crate::rebuild::Output::Sketch(s)) => {
                     json!({"id": fid, "type": types.get(fid), "ok": true,

@@ -5067,6 +5067,7 @@ dependencies = [
  "ryu-standards",
  "ryucad-doc",
  "ryueda-parts",
+ "ryufield",
  "ryuformats",
  "ryukei",
  "ryukei-testkit",

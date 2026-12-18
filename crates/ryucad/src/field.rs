@@ -1,0 +1,459 @@
+//! Field bodies (ryufield 1.B, design 1480): a `field` feature's tree as
+//! `ryufield`'s nodes, compiled over its box when it founds a body, and
+//! what the session reads of one (its volume with a certified bound, its
+//! mesh), sampled once on first ask and kept with the rebuild's result.
+//!
+//! A field body is no solid: it isn't in [`crate::solid::Solids`], so no
+//! B-rep feature, mate, export or drawing reads it as one, and naming it
+//! where a solid goes is `wrong_body_kind` with `got: field`
+//! ([`crate::rebuild::not_a_solid`]).
+
+use crate::doc::field::{BlendOp, Cell, FieldFeature, FieldNode, Side, TpmsKind};
+use crate::doc::id::Id;
+use crate::doc::project::Part;
+use crate::error::{Code, Error, Result};
+use crate::rebuild::{Output, Results};
+use ryufield::{Aabb, Field, FieldError, Node, Tpms, Volume};
+use ryukei::geom::Rigid;
+use ryukei::mesh::BodyMesh;
+use serde_json::{Value, json};
+use std::sync::{Arc, OnceLock};
+
+/// The cells one field body's classification may judge before it is
+/// `field_too_large`: the same count on every platform and thread count,
+/// so the refusal is too (question 2068).
+pub const BUDGET: u64 = 100_000_000;
+
+/// A field feature's result: its tree with every reused field in place,
+/// and, when it founds a body, the field compiled over its box.
+#[derive(Debug)]
+pub struct FieldBuilt {
+    pub node: Node,
+    /// The field features it reuses, in tree order.
+    pub uses: Vec<Id>,
+    /// The body it founds: compiled, with its box and resolution.
+    pub body: Option<FieldBody>,
+    /// BLAKE3 of the compiled tree and the resolution: equal hashes, equal
+    /// bodies.
+    pub hash: String,
+    /// `field_offset_of_boolean`, one for each offset or shell of a
+    /// boolean.
+    pub warnings: Vec<Value>,
+}
+
+/// A field body: the compiled field, and what sampling it gave, once
+/// asked.
+#[derive(Debug)]
+pub struct FieldBody {
+    pub field: Field,
+    pub bounds: Aabb,
+    pub resolution: f64,
+    sampled: OnceLock<std::result::Result<Arc<Sampled>, Error>>,
+}
+
+/// What sampling a field body gives: its volume with its certified
+/// bound, its mesh at its resolution as ryukei's (no faces or edges), and
+/// what the mesher couldn't resolve.
+#[derive(Debug)]
+pub struct Sampled {
+    pub volume: Volume,
+    pub mesh: Arc<BodyMesh>,
+    /// Leaf cells whose sign the mesher couldn't certify.
+    pub uncertain: u64,
+    /// The largest certified distance of a vertex from the surface.
+    pub vertex_error: f64,
+    /// Cells judged.
+    pub spent: u64,
+}
+
+/// Builds field feature `id` of `part` from the results before it.
+pub fn build(part: &Part, id: &Id, f: &FieldFeature, before: &dyn Results) -> Result<FieldBuilt> {
+    let mut warnings = Vec::new();
+    let node = to_node(part, id, &f.node, "/node", before, &mut warnings)?;
+    let body = match &f.resolution {
+        None => None,
+        Some(r) => {
+            let resolution = r.meters();
+            let bounds = node.bounds().map_err(|e| error(id, e))?;
+            let field = Field::new(&node, resolution).map_err(|e| error(id, e))?;
+            Some(FieldBody {
+                field,
+                bounds,
+                resolution,
+                sampled: OnceLock::new(),
+            })
+        }
+    };
+    let mut h = blake3::Hasher::new();
+    h.update(b"ryucad.field\0");
+    match &body {
+        Some(b) => {
+            h.update(&b.field.tape().bytes());
+            h.update(&b.resolution.to_bits().to_le_bytes());
+        }
+        None => {
+            h.update(&ryufield::tape::Tape::compile(&node).bytes());
+        }
+    }
+    Ok(FieldBuilt {
+        node,
+        uses: f.uses().into_iter().cloned().collect(),
+        body,
+        hash: h.finalize().to_hex()[..32].to_owned(),
+        warnings,
+    })
+}
+
+/// `doc`'s tree as ryufield's, at JSON pointer `at` of feature `id`, each
+/// `field` node replaced by its feature's tree.
+fn to_node(
+    part: &Part,
+    id: &Id,
+    doc: &FieldNode,
+    at: &str,
+    before: &dyn Results,
+    warnings: &mut Vec<Value>,
+) -> Result<Node> {
+    let sub = |n: &FieldNode, k: &str, w: &mut Vec<Value>| -> Result<Box<Node>> {
+        Ok(Box::new(to_node(part, id, n, &format!("{at}/{k}"), before, w)?))
+    };
+    let place = |p: &Option<crate::doc::files::Placement>| -> Result<Rigid> {
+        p.as_ref()
+            .map_or(Ok(Rigid::IDENTITY), crate::rebuild::placement)
+            .map_err(|e| e.with("feature", id).with("pointer", format!("{at}/placement")))
+    };
+    let m3 = |q: &[crate::units::Quantity; 3]| q.each_ref().map(|q| q.meters());
+    Ok(match doc {
+        FieldNode::Tpms { kind, cell, phase } => Node::Tpms {
+            kind: match kind {
+                TpmsKind::Gyroid => Tpms::Gyroid,
+                TpmsKind::SchwarzP => Tpms::SchwarzP,
+                TpmsKind::Diamond => Tpms::Diamond,
+            },
+            cell: match cell {
+                Cell::One(c) => [c.meters(); 3],
+                Cell::Three(c) => m3(c),
+            },
+            phase: phase.as_ref().map_or([0.0; 3], m3),
+        },
+        FieldNode::Sheet { of, thickness } => Node::Sheet {
+            of: sub(of, "of", warnings)?,
+            thickness: thickness.meters(),
+        },
+        FieldNode::Solid { of, level } => Node::Solid {
+            of: sub(of, "of", warnings)?,
+            level: level.as_ref().map_or(0.0, |l| l.meters()),
+        },
+        FieldNode::Box { size, placement } => Node::Box {
+            place: place(placement)?,
+            size: m3(size),
+        },
+        FieldNode::Ball { radius, placement } => Node::Ball {
+            place: place(placement)?,
+            radius: radius.meters(),
+        },
+        FieldNode::Cylinder {
+            radius,
+            height,
+            placement,
+        } => Node::Cylinder {
+            place: place(placement)?,
+            radius: radius.meters(),
+            height: height.meters(),
+        },
+        FieldNode::HalfSpace { placement } => Node::HalfSpace {
+            place: place(&Some(placement.clone()))?,
+        },
+        FieldNode::Union(xs) | FieldNode::Intersect(xs) => {
+            let of = xs
+                .iter()
+                .enumerate()
+                .map(|(k, x)| sub(x, &format!("of/{k}"), warnings).map(|b| *b))
+                .collect::<Result<Vec<_>>>()?;
+            match doc {
+                FieldNode::Union(_) => Node::Union(of),
+                _ => Node::Intersect(of),
+            }
+        }
+        FieldNode::Subtract { from, minus } => Node::Subtract {
+            from: sub(from, "from", warnings)?,
+            minus: sub(minus, "minus", warnings)?,
+        },
+        FieldNode::Blend { op, of, radius } => Node::Blend {
+            of: [sub(&of[0], "of/0", warnings)?, sub(&of[1], "of/1", warnings)?],
+            radius: radius.meters(),
+            op: match op {
+                BlendOp::Union => ryufield::BlendOp::Union,
+                BlendOp::Intersect => ryufield::BlendOp::Intersect,
+                BlendOp::Subtract => ryufield::BlendOp::Subtract,
+            },
+        },
+        FieldNode::Offset { of, by } => {
+            let of = sub(of, "of", warnings)?;
+            boolean_warning(id, at, "offset", &of, warnings);
+            Node::Offset { of, by: by.meters() }
+        }
+        FieldNode::Shell {
+            of,
+            thickness,
+            side,
+        } => {
+            let of = sub(of, "of", warnings)?;
+            boolean_warning(id, at, "shell", &of, warnings);
+            let t = thickness.meters();
+            match side {
+                Side::Inside => Node::Shell { of, thickness: t },
+                // A wall outside: the inside shell of the field grown by
+                // its thickness, `max(f - t, -f)`.
+                Side::Outside => Node::Shell {
+                    of: Box::new(Node::Offset { of, by: t }),
+                    thickness: t,
+                },
+            }
+        }
+        FieldNode::Field { id: used } => {
+            let out = crate::graph::input(part, id, used, before)?;
+            match out {
+                Output::Field(f) => f.node.clone(),
+                _ => {
+                    let ty = part
+                        .features
+                        .get(used)
+                        .and_then(|f| f.as_ref().ok())
+                        .map_or("feature", |f| f.type_name());
+                    return Err(Error::new(
+                        Code::ReferenceWrongKind,
+                        format!("{id}: its node at {at} reuses {used}, a {ty} that is no field"),
+                    )
+                    .with("feature", id)
+                    .with("pointer", format!("{at}/id"))
+                    .with("names", used));
+                }
+            }
+        }
+    })
+}
+
+/// `field_offset_of_boolean` when `of`, the field an offset or shell at
+/// `at` grows, is a boolean: its distance drifts where the operands meet.
+fn boolean_warning(id: &Id, at: &str, what: &str, of: &Node, warnings: &mut Vec<Value>) {
+    if matches!(
+        of,
+        Node::Union(_) | Node::Intersect(_) | Node::Subtract { .. } | Node::Blend { .. }
+    ) {
+        warnings.push(json!({
+            "code": "field_offset_of_boolean",
+            "feature": id,
+            "pointer": at,
+            "message": format!(
+                "{id}: the {what} at {at} is of a boolean, whose distance is only a bound where its operands meet: offset the operands instead"
+            ),
+        }));
+    }
+}
+
+/// ryufield's refusal as ryucad's, for feature `id`.
+pub fn error(id: &Id, e: FieldError) -> Error {
+    match e {
+        FieldError::InvalidNode { path, reason } => Error::new(
+            Code::InvalidParam,
+            format!("{id}: the node at /node{path} is invalid: {reason}"),
+        )
+        .with("feature", id)
+        .with("pointer", format!("/node{path}"))
+        .with("reason", reason),
+        FieldError::Unbounded { path } => Error::new(
+            Code::FieldUnbounded,
+            format!(
+                "{id}: the field at /node{path} has no bound, so it founds no body: intersect it with a box, ball or cylinder"
+            ),
+        )
+        .with("feature", id)
+        .with("pointer", format!("/node{path}")),
+        FieldError::InvalidResolution { resolution } => Error::new(
+            Code::InvalidParam,
+            format!("{id}: resolution {resolution} m is out of range: give 1 um or more"),
+        )
+        .with("feature", id)
+        .with("pointer", "/body/resolution"),
+        FieldError::TooDeep { depth } => Error::new(
+            Code::FieldTooLarge,
+            format!(
+                "{id}: its box needs {depth} octree levels at its resolution, more than {}: coarsen the resolution or shrink the box",
+                ryufield::octree::MAX_DEPTH
+            ),
+        )
+        .with("feature", id)
+        .with("depth", depth)
+        .with("max_depth", ryufield::octree::MAX_DEPTH),
+        FieldError::BudgetExceeded { spent, budget } => Error::new(
+            Code::FieldTooLarge,
+            format!(
+                "{id}: sampling it would judge more than {budget} cells: coarsen the resolution or shrink the box"
+            ),
+        )
+        .with("feature", id)
+        .with("spent", spent)
+        .with("budget", budget),
+        FieldError::Cancelled => Error::new(Code::Cancelled, "cancelled while sampling a field"),
+    }
+}
+
+impl FieldBuilt {
+    /// What the rebuild report says of it: its box and resolution when it
+    /// founds a body, and the fields it reuses.
+    pub fn report(&self) -> Value {
+        let mut v = json!({"uses": self.uses});
+        if let Some(b) = &self.body {
+            v["box"] = json!({"min": b.bounds.min, "max": b.bounds.max});
+            v["resolution"] = json!(b.resolution);
+        }
+        v
+    }
+}
+
+/// The field features of `part` that found a field body: those with a
+/// resolution.
+pub fn founders(part: &Part) -> std::collections::BTreeSet<Id> {
+    part.features
+        .iter()
+        .filter_map(|(id, f)| {
+            f.as_ref().ok()?.field()?.resolution.as_ref()?;
+            Some(id.clone())
+        })
+        .collect()
+}
+
+/// The field bodies `founders` (see [`founders`]) found in a part's
+/// rebuild `result`, in list order: each built one with its result, each
+/// failed one with its error.
+pub fn bodies<'a>(
+    founders: &std::collections::BTreeSet<Id>,
+    result: &'a crate::rebuild::PartResult,
+) -> Vec<(&'a Id, std::result::Result<&'a Arc<FieldBuilt>, &'a Error>)> {
+    result
+        .features
+        .iter()
+        .filter(|(id, _)| founders.contains(id))
+        .filter_map(|(id, r)| match r {
+            Ok(Output::Field(b)) => Some((id, Ok(b))),
+            Ok(_) => None,
+            Err(e) => Some((id, Err(e))),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use crate::error::Code;
+    use crate::testing::{call, fresh};
+    use serde_json::{Value, json};
+
+    fn block() -> Value {
+        json!({"node": "intersect", "of": [
+            {"node": "sheet", "thickness": "1 mm",
+             "of": {"node": "tpms", "kind": "gyroid", "cell": "8 mm"}},
+            {"node": "box", "size": ["16 mm", "16 mm", "8 mm"]},
+        ]})
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn gyroid_part() -> (tempfile::TempDir, crate::session::Session) {
+        let (dir, mut s) = fresh();
+        call(&mut s, "part.create", json!({"part": "p"})).unwrap();
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "field", "id": "infill",
+                   "node": block(), "resolution": "0.5 mm"}),
+        )
+        .unwrap();
+        (dir, s)
+    }
+    use super::*;
+    use crate::doc::files::Obj;
+    use crate::expr::Env;
+    use crate::units::Unit;
+    use std::collections::BTreeMap;
+
+    fn doc(v: Value) -> FieldFeature {
+        let mut o = Obj::new(&v, "").unwrap();
+        let f = FieldFeature::from_fields(&mut o, Unit::Mm, &Env::default()).unwrap();
+        o.finish().unwrap();
+        f
+    }
+
+    fn fid(s: &str) -> Id {
+        Id::parse(s, "feature").unwrap()
+    }
+
+    #[test]
+    fn a_tree_compiles_over_its_box_at_its_resolution() {
+        let p = crate::solid::tests::part(vec![]);
+        let before: BTreeMap<Id, Result<Output>> = BTreeMap::new();
+        let f = doc(json!({"node": block(), "body": {"resolution": "0.5 mm"}}));
+        let b = build(&p, &fid("infill"), &f, &before).unwrap();
+        let body = b.body.as_ref().unwrap();
+        assert_eq!(body.resolution, 5e-4);
+        // The box's half sizes, the sheet clipped to it.
+        assert!((body.bounds.max[0] - 8e-3).abs() < 1e-9, "{:?}", body.bounds);
+        assert!((body.bounds.max[2] - 4e-3).abs() < 1e-9, "{:?}", body.bounds);
+        assert_eq!(b.hash.len(), 32);
+        // The same tree, the same hash; another resolution, another.
+        let again = build(&p, &fid("infill"), &f, &before).unwrap();
+        assert_eq!(again.hash, b.hash);
+        let finer = doc(json!({"node": block(), "body": {"resolution": "0.25 mm"}}));
+        assert_ne!(build(&p, &fid("infill"), &finer, &before).unwrap().hash, b.hash);
+    }
+
+    #[test]
+    fn a_founding_tree_with_no_bound_is_field_unbounded() {
+        let p = crate::solid::tests::part(vec![]);
+        let before: BTreeMap<Id, Result<Output>> = BTreeMap::new();
+        let bare = json!({"node": "tpms", "kind": "gyroid", "cell": "8 mm"});
+        let e = build(&p, &fid("g"), &doc(json!({"node": bare, "body": {"resolution": "1 mm"}})), &before)
+            .unwrap_err();
+        assert_eq!(e.code, Code::FieldUnbounded);
+        assert_eq!(e.details["pointer"], json!("/node"));
+        // As a field to reuse, it founds nothing and builds.
+        let b = build(&p, &fid("g"), &doc(json!({"node": bare})), &before).unwrap();
+        assert!(b.body.is_none());
+    }
+
+    #[test]
+    fn an_offset_of_a_boolean_warns_and_an_outside_shell_grows() {
+        let p = crate::solid::tests::part(vec![]);
+        let before: BTreeMap<Id, Result<Output>> = BTreeMap::new();
+        let ball = json!({"node": "ball", "radius": "5 mm"});
+        let f = doc(json!({"node": {"node": "offset", "by": "1 mm",
+                                    "of": {"node": "union", "of": [ball, ball]}}}));
+        let b = build(&p, &fid("o"), &f, &before).unwrap();
+        assert_eq!(b.warnings[0]["code"], json!("field_offset_of_boolean"));
+        assert_eq!(b.warnings[0]["pointer"], json!("/node"));
+        let f = doc(json!({"node": {"node": "shell", "thickness": "1 mm", "side": "outside", "of": ball},
+                           "body": {"resolution": "0.5 mm"}}));
+        let b = build(&p, &fid("s"), &f, &before).unwrap();
+        // The wall is outside the ball: its box reaches 6 mm.
+        assert!((b.body.unwrap().bounds.max[0] - 6e-3).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_constants_agree_with_the_kernel() {
+        assert_eq!(crate::doc::field::MIN_RESOLUTION, ryufield::octree::MIN_RESOLUTION);
+        assert_eq!(crate::doc::field::MAX_DEPTH, ryufield::node::MAX_NODE_DEPTH);
+    }
+
+    #[test]
+    fn a_field_output_yields_no_solid() {
+        // No B-rep caller can see a field body: `solids()`, `body()` and
+        // `solid()` answer nothing for one (ryufield 1.B).
+        let p = crate::solid::tests::part(vec![]);
+        let before: BTreeMap<Id, Result<Output>> = BTreeMap::new();
+        let f = doc(json!({"node": block(), "body": {"resolution": "0.5 mm"}}));
+        let o = Output::Field(Arc::new(build(&p, &fid("infill"), &f, &before).unwrap()));
+        assert!(o.solids().is_empty());
+        assert!(o.body().is_none());
+        assert!(o.solid(&fid("infill")).is_none());
+        assert_eq!(o.hash().len(), 32);
+    }
+}

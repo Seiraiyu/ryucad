@@ -345,6 +345,9 @@ pub enum Output {
     Path(Arc<crate::path::Made>),
     /// A cosmetic thread (ryucad 28.B).
     Thread(Arc<crate::thread::Cosmetic>),
+    /// A field feature's tree, and the field body it founds, if it
+    /// founds one (ryufield 1.B): never a solid.
+    Field(Arc<crate::field::FieldBuilt>),
 }
 
 impl Output {
@@ -376,7 +379,8 @@ impl Output {
             | Output::Copies(_)
             | Output::Datum(_)
             | Output::Path(_)
-            | Output::Thread(_) => &[],
+            | Output::Thread(_)
+            | Output::Field(_) => &[],
         }
     }
 
@@ -431,6 +435,7 @@ impl Output {
             Output::Datum(d) => &d.hash,
             Output::Path(p) => &p.hash,
             Output::Thread(t) => &t.hash,
+            Output::Field(f) => &f.hash,
         }
     }
 
@@ -657,6 +662,9 @@ impl PartResult {
                 }
                 if let Output::Thread(t) = o {
                     return t.warnings.clone();
+                }
+                if let Output::Field(f) = o {
+                    return f.warnings.clone();
                 }
                 if let Some(s) = o.sketch() {
                     return s
