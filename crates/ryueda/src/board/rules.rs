@@ -916,6 +916,16 @@ pub const NOT_SEVERABLE: [Code; 4] = [
     Code::NetClaimMismatch,
 ];
 
+/// The codes a board's `severity` can set (#1746): DRC's, but those that
+/// can't change. Their names, for refusals.
+pub fn severable() -> Vec<String> {
+    super::drc::RAISES
+        .iter()
+        .filter(|c| !NOT_SEVERABLE.contains(c))
+        .map(|c| serde_json::json!(c).as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
 /// The fields a scoped set can't hold yet (16.A), and the set without them.
 fn unscopable(s: &RuleSet) -> (Vec<&'static str>, RuleSet) {
     let mut v = Vec::new();
@@ -1042,6 +1052,12 @@ fn judge_scoped(
             Ok(c) if NOT_SEVERABLE.contains(&c) => out.push(invalid(
                 at,
                 format!("{name}'s severity can't change: fix it"),
+            )),
+            // #1746: a code DRC never raises (an SI or PI analysis's, ERC's)
+            // would be written and do nothing.
+            Ok(c) if !super::drc::RAISES.contains(&c) => out.push(invalid(
+                at,
+                format!("{name} isn't a code DRC raises: a board's severity sets DRC's codes only"),
             )),
             Ok(_) => {}
         }
@@ -2932,7 +2948,7 @@ mod tests {
                 "d": {"priority": 3, "scope": {"kind": "via"}, "scope2": {"kind": "smd_pad"}, "set": {"track_width_nm": 200000}},
                 "e": {"priority": 4, "scope": {"net": ""}, "set": {"clearance_nm": 200000}}
             },
-            "severity": {"net_short": "warning", "no_such_code": "off", "drc_keepout": "warning"}
+            "severity": {"net_short": "warning", "no_such_code": "off", "drc_keepout": "warning", "pi_ir_drop": "off"}
         }))
         .unwrap();
         let faults = judge(&f, p, &classes, 2);
@@ -2955,13 +2971,14 @@ mod tests {
             ("invalid_document", "/scoped/e/scope"),
             ("invalid_document", "/severity/net_short"),
             ("invalid_document", "/severity/no_such_code"),
+            ("invalid_document", "/severity/pi_ir_drop"),
         ] {
             assert!(
                 at.contains(&(want.0.into(), want.1.into())),
                 "{want:?} in {at:?}"
             );
         }
-        assert_eq!(at.len(), 9, "{at:?}");
+        assert_eq!(at.len(), 10, "{at:?}");
     }
 
     #[test]

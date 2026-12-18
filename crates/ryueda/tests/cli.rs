@@ -15593,6 +15593,29 @@ fn board_commands_take_nets_by_name() {
     );
 }
 
+/// #1746: a severity is for a code DRC raises. An SI or PI code is refused
+/// with the codes that can be set, and nothing is written.
+#[test]
+fn severities_are_for_codes_drc_raises() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    let e = p.fails(
+        &["board", "rules", "severity", "main", "pi_ir_drop=off"],
+        "invalid_param",
+        1,
+    );
+    let codes = e["details"]["codes"].as_array().unwrap();
+    assert!(codes.iter().any(|c| c == "drc_keepout"), "{e}");
+    assert!(
+        !codes.iter().any(|c| c == "pi_ir_drop" || c == "net_short"),
+        "{e}"
+    );
+    assert!(!p.direct.join("board/boards/main/rules.json").exists());
+    p.ok(&["board", "rules", "severity", "main", "drc_keepout=warning"]);
+}
+
 /// Pours from the CLI (ryueda 7.D): a ground plane on the round's board,
 /// its fill reaching the ground pads with spokes and clear of every
 /// other net (DRC clean), shown, edited to solid, deleted.
