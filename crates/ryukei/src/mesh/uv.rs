@@ -123,7 +123,11 @@ fn stretched(
             }
         }
         let w = e.du.cross(e.dv);
-        let Some(n) = w.normalize() else {
+        // The normal from the partials' directions, so whether it is
+        // defined doesn't hang on the face's size: `w` is an area per
+        // parameter squared, under resolution on a face a few microns
+        // across (#1695).
+        let Some(n) = unit_normal(e.du, e.dv) else {
             return speed;
         };
         let n = n.get();
@@ -198,6 +202,15 @@ fn stretched(
         }
         _ => speed,
     }
+}
+
+/// The unit normal `S_u × S_v` points along, from the partials'
+/// directions: `None` where either partial is under resolution or they
+/// are parallel to within `LINEAR_RESOLUTION` radians. Unlike normalizing
+/// `S_u × S_v` itself, this doesn't depend on the face's size.
+fn unit_normal(du: crate::geom::Vector3, dv: crate::geom::Vector3) -> Option<crate::geom::UnitVector3> {
+    let (a, b) = (du.normalize()?, dv.normalize()?);
+    a.get().cross(b.get()).normalize()
 }
 
 /// How many triangles' sizes across the more curved direction the

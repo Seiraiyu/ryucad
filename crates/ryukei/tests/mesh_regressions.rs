@@ -362,3 +362,29 @@ fn a_flat_face_between_tangent_circles_through_two_coincident_vertices_meshes() 
         check_mesh(&body, &m).unwrap();
     }
 }
+
+/// #1695: meshing doesn't depend on a body's size. A torus of major
+/// radius 54 times its minor one, meshed at a chord in proportion, gave
+/// 58,390 triangles at a 1 mm minor radius and 380,574 at 10 µm: the
+/// stretched plane's sample normals came from normalizing `S_u × S_v`,
+/// an area per parameter squared under resolution on a face that small,
+/// so the plane wasn't stretched. At any size from a millimetre to 7.8 µm
+/// it is within 1 % (not bit for bit: the chord keeps back
+/// `LINEAR_RESOLUTION` at every size).
+#[test]
+fn a_torus_meshes_alike_at_any_size() {
+    use ryukei::geom::Rigid;
+    use ryukei::name::OpKey;
+    let count = |minor: f64| {
+        let (b, _) = ryukei::primitive::torus(OpKey(1), 54.0 * minor, minor, &Rigid::IDENTITY)
+            .unwrap();
+        let m = tessellate(&b, &MeshParams::new(0.019447 * minor, 8f64.to_radians())).unwrap();
+        assert!(m.faults.is_empty(), "{minor}: {:?}", m.faults);
+        m.triangles.len()
+    };
+    let at_one = count(1e-3);
+    for minor in [1e-4, 1.5625e-5, 1.3465e-5, 1.25e-5, 1e-5, 7.8125e-6] {
+        let n = count(minor) as f64;
+        assert!((n / at_one as f64 - 1.0).abs() <= 0.01, "minor {minor}: {n} against {at_one}");
+    }
+}
