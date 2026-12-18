@@ -7,7 +7,8 @@ use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
 use ryukei::geom::{Curve, Frame, Plane, Point3, Rigid, Surface, Vector3};
 use ryukei::name::OpKey;
 use ryukei::project::{
-    Class, Piece, Placed, Projection, Source, View, ViewOptions, Visibility, view, view_with,
+    Class, Piece, Placed, Projection, Source, View, ViewOptions, Visibility, silhouettes, view,
+    view_with,
 };
 use ryukei::topo::Body;
 use ryukei::work::Work;
@@ -708,29 +709,34 @@ fn the_crankcase_twins_front_view_mostly_certifies() {
 
 /// #767 (plan 17.C, closed by ryukei 27): race bodies 16, 56 and 229,
 /// spline revolutions whose formula's branches `fit_contour` couldn't
-/// certify whole, drawn from ryucad's isometric corner: drawn with no
-/// piece the mesh contradicts, or refused `Uncertain`. All three draw, in
-/// 72 to 193 s on one thread; their fits' time is #608's.
+/// certify whole. Plan 29.D fits them by spans (#608): every silhouette
+/// within two resolutions, each view drawn with no piece the mesh
+/// contradicts, in at most 4,000,000 work units (2,015,486 at most when
+/// measured; the old fit's rounds ended at 7.8e-8 on body 16 after 159 s).
+/// Release only: about 70 s.
 #[test]
-#[ignore = "minutes: fitting the revolutions' silhouettes (#608)"]
+#[cfg_attr(debug_assertions, ignore = "about 70 s in release, minutes in debug")]
 fn the_slow_revolutions_draw_or_refuse() {
     let bodies = ryukei_testkit::race::bodies(200);
     let v = look(Vector3::new(1.0, -1.0, 1.0));
     for i in [16, 56, 229] {
+        let s = silhouettes(&bodies[i], &v).unwrap();
+        for b in &s.branches {
+            assert!(
+                b.tolerance <= 2.0 * ryukei::tol::LINEAR_RESOLUTION,
+                "race {i}: a silhouette within {:e}",
+                b.tolerance
+            );
+        }
         let placed = [at(&bodies[i])];
         let w = Work::unlimited();
-        match view_with(&placed, &v, &ViewOptions::default(), &w) {
-            Ok(p) => {
-                let bs = placed_bodies(&placed);
-                let o = Oracle::new(&bs, &v, size(&bs) * 1e-3).unwrap();
-                let j = judge(&p, &bs, &o);
-                assert!(j.wrong.is_empty(), "race {i}: {:?}", j.wrong);
-                eprintln!("race {i}: drawn, {} units", w.spent());
-            }
-            Err(Error::InvalidView(ViewError::Uncertain { .. })) => {
-                eprintln!("race {i}: refused, {} units", w.spent());
-            }
-            Err(e) => panic!("race {i}: {e:?}"),
-        }
+        let p = view_with(&placed, &v, &ViewOptions::default(), &w)
+            .unwrap_or_else(|e| panic!("race {i}: {e:?}"));
+        let bs = placed_bodies(&placed);
+        let o = Oracle::new(&bs, &v, size(&bs) * 1e-3).unwrap();
+        let j = judge(&p, &bs, &o);
+        assert!(j.wrong.is_empty(), "race {i}: {:?}", j.wrong);
+        assert!(w.spent() <= 4_000_000, "race {i}: {} units", w.spent());
+        eprintln!("race {i}: drawn, {} units", w.spent());
     }
 }
