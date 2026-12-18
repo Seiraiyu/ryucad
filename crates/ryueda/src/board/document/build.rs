@@ -262,7 +262,7 @@ pub fn build(doc: &Document, inp: &Inputs) -> Built {
                     let tip = a
                         .leader
                         .as_deref()
-                        .and_then(|l| super::refs::Ref::parse(l))
+                        .and_then(super::refs::Ref::parse)
                         .and_then(|r| super::resolve::resolve(&board, &r).ok())
                         .zip(a.view.and_then(|v| maps.get(&v)))
                         .map(|(f, m)| m.p(f.point()));

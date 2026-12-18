@@ -43,17 +43,18 @@ fn key(s: &BoardShapes, h: &HoleInfo) -> DrillKey {
     (d, slot, h.plated, kind, span)
 }
 
-/// Largest first; then slots before round holes, plated first, by kind
-/// and span.
-fn order(
-    k: &DrillKey,
-) -> (
+/// A drill row's sort key: see [`order`].
+type DrillOrder = (
     std::cmp::Reverse<i64>,
     std::cmp::Reverse<Option<i64>>,
     bool,
     &'static str,
     Option<(usize, usize)>,
-) {
+);
+
+/// Largest first; then slots before round holes, plated first, by kind
+/// and span.
+fn order(k: &DrillKey) -> DrillOrder {
     (
         std::cmp::Reverse(k.0),
         std::cmp::Reverse(k.1),
