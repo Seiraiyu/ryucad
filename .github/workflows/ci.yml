@@ -69,7 +69,8 @@ jobs:
     # run the unit tests and the golden hashes, Windows in partitions too.
     # Windows' workspace build alone takes 25-38 minutes (rust-cache holds
     # only the dependencies), so its jobs get an hour; the rest 45 minutes
-    # (#1420).
+    # (#1420). Linux x64's partitions reached 41-44 minutes in Dec 2026, so
+    # they now get an hour too (#1753).
     name: ${{ matrix.name }}
     strategy:
       fail-fast: false
@@ -137,7 +138,7 @@ jobs:
             os: windows-latest
             tests: --workspace --lib --bins --test determinism --partition hash:3/3
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ (matrix.os == 'windows-latest' || matrix.os == 'macos-latest') && 60 || 45 }}
+    timeout-minutes: ${{ (matrix.os == 'windows-latest' || matrix.os == 'macos-latest' || matrix.prebuilt == 1) && 60 || 45 }}
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install
