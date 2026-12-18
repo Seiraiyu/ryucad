@@ -490,17 +490,13 @@ static SOURCES: std::sync::Mutex<Vec<([u8; 32], SourceSlot)>> = std::sync::Mutex
 /// How many sources are kept.
 const SOURCES_KEPT: usize = 64;
 
-/// `built`'s mesh at `chord`, every face or the faces `names`, as a
-/// distance source: closed for a body with no laminar edge whose mesh
-/// left no face out, which a signed distance needs.
-fn source_of(
+/// The key a distance's source is kept by: the body's hash, the chord
+/// and the face names (sorted), or the whole body.
+fn source_key(
     built: &crate::rebuild::Built,
     names: Option<&[ryukei::name::Name]>,
     chord: f64,
-    signed: bool,
-    id: &Id,
-    at: &str,
-) -> Result<SourceSlot> {
+) -> [u8; 32] {
     let mut h = blake3::Hasher::new();
     h.update(b"ryucad.field.distance\0");
     h.update(built.hash.as_bytes());
@@ -518,15 +514,48 @@ fn source_of(
             }
         }
     }
-    let key = *h.finalize().as_bytes();
-    {
+    *h.finalize().as_bytes()
+}
+
+/// `built`'s mesh at `chord`, every face or the faces `names`, as a
+/// distance source: closed for a body with no laminar edge whose mesh
+/// left no face out, which a signed distance needs.
+fn source_of(
+    built: &crate::rebuild::Built,
+    names: Option<&[ryukei::name::Name]>,
+    chord: f64,
+    signed: bool,
+    id: &Id,
+    at: &str,
+) -> Result<SourceSlot> {
+    let key = source_key(built, names, chord);
+    let not_closed = || {
+        Error::new(
+            Code::InvalidParam,
+            format!(
+                "{id}: the distance at {at} is signed, but its body's mesh isn't closed: measure to it \"side\": \"unsigned\""
+            ),
+        )
+        .with("feature", id)
+        .with("pointer", at)
+        .with("reason", "not_closed")
+    };
+    let hit = {
         let mut kept = SOURCES.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(k) = kept.iter().position(|(x, _)| *x == key) {
+        kept.iter().position(|(x, _)| *x == key).map(|k| {
             let hit = kept.remove(k);
             let s = Arc::clone(&hit.1);
             kept.push(hit);
-            return Ok(s);
+            s
+        })
+    };
+    // A kept source answers as a new one would: an unsigned distance may
+    // have kept an open mesh that a signed one must refuse the same way.
+    if let Some(s) = hit {
+        if signed && !s.closed() {
+            return Err(not_closed());
         }
+        return Ok(s);
     }
     let params = ryukei::mesh::MeshParams::new(chord, 15f64.to_radians());
     let m = ryukei::mesh::tessellate(&built.body, &params).map_err(|e| {
@@ -553,15 +582,7 @@ fn source_of(
     let laminar = built.body.edges().any(|e| built.body.is_laminar(e));
     let closed = names.is_none() && !laminar && m.faults.is_empty();
     if signed && !closed {
-        return Err(Error::new(
-            Code::InvalidParam,
-            format!(
-                "{id}: the distance at {at} is signed, but its body's mesh isn't closed: measure to it \"side\": \"unsigned\""
-            ),
-        )
-        .with("feature", id)
-        .with("pointer", at)
-        .with("reason", "not_closed"));
+        return Err(not_closed());
     }
     let error = chord + crate::mass::reference::largest_tolerance(&built.body);
     let source = ryufield::distance::Source::new(tris, closed, error, key)
@@ -967,6 +988,63 @@ pub(crate) mod tests {
         )
         .unwrap_err();
         assert_eq!(e.details["reason"], json!("faces_unsigned"), "{e}");
+    }
+
+    #[test]
+    fn a_signed_distance_is_refused_for_an_open_source_kept_or_not() {
+        // Review of 1.C: a kept source returned before the closed check,
+        // so a signed distance to a body whose kept mesh is open (kept by
+        // an unsigned one) failed in ryufield, not as `not_closed`: the
+        // error depended on what the process had kept.
+        let (_dir, mut s) = bracket_part();
+        let r = s.rebuilt(&Id::parse("p", "part").unwrap()).unwrap();
+        let block = r
+            .features
+            .iter()
+            .find(|(f, _)| f.as_str() == "bracket")
+            .unwrap()
+            .1
+            .as_ref()
+            .unwrap()
+            .solids()[0]
+            .1
+            .clone();
+        let id = Id::parse("f", "feature").unwrap();
+        // A chord no other test measures at: the kept sources are the
+        // process's, and tests run side by side.
+        let chord = 1.2345e-5;
+        // A closed mesh, fresh and kept alike: taken.
+        assert!(source_of(&block, None, chord, true, &id, "/node").is_ok());
+        assert!(source_of(&block, None, chord, true, &id, "/node").is_ok());
+        // The same key holding an open mesh (one triangle), as an unsigned
+        // distance to a body that meshes with faults keeps it.
+        let key = source_key(&block, None, chord);
+        let p = |x: f64, y: f64| ryukei::geom::Point3::new(x, y, 0.0);
+        let open = ryufield::distance::Source::new(
+            vec![[p(0.0, 0.0), p(0.01, 0.0), p(0.0, 0.01)]],
+            false,
+            chord,
+            key,
+        )
+        .unwrap();
+        {
+            let mut kept = SOURCES.lock().unwrap_or_else(|p| p.into_inner());
+            kept.retain(|(x, _)| *x != key);
+            kept.push((key, Arc::new(open)));
+        }
+        let e = source_of(&block, None, chord, true, &id, "/node").unwrap_err();
+        assert_eq!(e.details["reason"], json!("not_closed"), "{e}");
+        assert_eq!(e.details["pointer"], json!("/node"), "{e}");
+        // Unsigned, the kept open mesh is what it measures to.
+        assert!(
+            !source_of(&block, None, chord, false, &id, "/node")
+                .unwrap()
+                .closed()
+        );
+        SOURCES
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|(x, _)| *x != key);
     }
 
     pub(crate) fn gyroid_part() -> (tempfile::TempDir, crate::session::Session) {
