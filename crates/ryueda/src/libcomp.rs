@@ -184,7 +184,7 @@ pub struct LibComp {
     pub si: Option<Si>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Alternate {
     pub manufacturer: String,

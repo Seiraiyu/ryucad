@@ -8,7 +8,9 @@ use std::collections::BTreeMap;
 
 /// A supplier's part number: an LCSC C-number, a DigiKey part number.
 /// Library components write the same shape.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(deny_unknown_fields)]
 pub struct Offer {
     pub supplier: String,

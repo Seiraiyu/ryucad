@@ -12,7 +12,7 @@ use std::sync::Arc;
 /// A logo for `put`: a PNG (copied beside the template) or an SVG
 /// (converted to shapes), into `rect` of `variant` (the first block by
 /// default).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Logo {
     pub path: String,
     pub rect: [i64; 4],

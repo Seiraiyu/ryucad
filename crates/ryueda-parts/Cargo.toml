@@ -6,6 +6,7 @@ edition.workspace = true
 repository.workspace = true
 
 [dependencies]
+schemars = "1.2"
 # Cache keys: Rust only, no C or assembly.
 blake3 = { version = "1", features = ["pure"] }
 # Catalogues' gzipped files (6.B), through miniz_oxide: Rust only.

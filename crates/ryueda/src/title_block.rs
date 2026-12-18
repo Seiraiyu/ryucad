@@ -31,7 +31,19 @@ pub const MAX_IMAGE_SIDE: u32 = 4096;
 /// Shapes' points in one variant at most.
 pub const MAX_SHAPE_POINTS: usize = 20_000;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Variant {
     First,

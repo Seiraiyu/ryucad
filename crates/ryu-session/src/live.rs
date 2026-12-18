@@ -21,7 +21,7 @@ pub const AGENT_EXPIRY: Duration = Duration::from_secs(10 * 60);
 /// The participant a CLI call acts as when it doesn't name one.
 pub const DEFAULT_AGENT: &str = "agent";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Human,
@@ -29,7 +29,9 @@ pub enum Kind {
 }
 
 /// How `selection.set` combines the given entities with the selection.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum SelectMode {
     #[default]
@@ -43,7 +45,9 @@ pub const STATUS_MAX: usize = 200;
 
 /// How a highlight is drawn: entities about to change, entities just
 /// changed, or entities pointed out.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Style {
     Pending,

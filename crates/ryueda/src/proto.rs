@@ -72,7 +72,7 @@ impl VersionInfo {
 
 /// One op of a `batch` (ryueda 15.B): a request by its JSON-RPC method
 /// and params, as a line of `session --stdio` would send it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BatchOp {
     pub method: String,
@@ -81,7 +81,7 @@ pub struct BatchOp {
 }
 
 /// One conflict settled by `merge.resolve`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Resolution {
     /// The conflict's ID, as `merge.status` gives it.
@@ -95,7 +95,7 @@ pub struct Resolution {
 }
 
 /// Every request a session answers, by JSON-RPC method name.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "method", content = "params", deny_unknown_fields)]
 pub enum Request {
     /// The project, its libraries and their revisions.
@@ -3965,5 +3965,27 @@ mod tests {
         let ryucad = json!({"ryucad": me.ryueda, "ryukei": "0.0.0", "commit": me.commit, "target": me.target, "protocol": 2});
         assert!(!me.same_build(&ryucad));
         assert!(json!(me).get("ryucad").is_none());
+    }
+
+    /// ryueda 15.C: every request's params have a schema, one `oneOf` arm a
+    /// method, each naming its method as a constant.
+    #[test]
+    fn every_method_has_a_params_schema() {
+        let root = schemars::generate::SchemaSettings::draft2020_12()
+            .into_generator()
+            .into_root_schema_for::<Request>()
+            .to_value();
+        let arms = root["oneOf"].as_array().expect("one arm a method");
+        let methods: Vec<&str> = arms
+            .iter()
+            .map(|a| {
+                a["properties"]["method"]["const"]
+                    .as_str()
+                    .expect("a method's name")
+            })
+            .collect();
+        assert!(methods.contains(&"board.route"), "{methods:?}");
+        assert!(methods.contains(&"symbol.edit"), "{methods:?}");
+        assert_eq!(methods.len(), arms.len());
     }
 }

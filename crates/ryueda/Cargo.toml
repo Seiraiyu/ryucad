@@ -57,6 +57,9 @@ ryu-review = { path = "../ryu-review" }
 ryu-session = { path = "../ryu-session" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
+# Typed JSON inputs' schemas and fault paths (ryueda 15.C, design 1366).
+schemars = "1.2"
+serde_path_to_error = "0.1.20"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 # A release package opens its official commit in a folder of its own (plan 14.E).
 tempfile = "3"
