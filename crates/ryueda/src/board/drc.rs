@@ -104,25 +104,35 @@ pub fn finding(
 /// and details), so an answer's IDs are unique and nothing is dropped.
 /// [`unique`] by pointer (ryueda 21.C): a finding no other shares its ID
 /// with is the very one given; only a folded one is made again.
-fn unique_arcs(f: Vec<Arc<Finding>>) -> Vec<Arc<Finding>> {
+///
+/// `f` is sorted by [`order`], and an ID hashes a finding's code, board
+/// and references, so the findings of one ID lie together: a check's are
+/// of one board, and those of one code and references sort as neighbours.
+/// Folding is then one pass over neighbours, with no map of every ID
+/// (ryueda 21.C, plan 1478 addendum 5).
+fn unique_arcs(f: &[Arc<Finding>]) -> Vec<Arc<Finding>> {
     let mut out: Vec<Arc<Finding>> = Vec::with_capacity(f.len());
-    let mut at: BTreeMap<&str, usize> = BTreeMap::new();
-    let mut folded: BTreeMap<usize, Vec<Finding>> = BTreeMap::new();
-    for x in &f {
-        match at.get(x.id.as_str()) {
-            Some(&i) => folded.entry(i).or_default().push((**x).clone()),
-            None => {
-                at.insert(x.id.as_str(), out.len());
-                out.push(x.clone());
-            }
+    let mut i = 0;
+    while i < f.len() {
+        let mut j = i + 1;
+        while j < f.len() && f[j].id == f[i].id {
+            j += 1;
         }
+        if j == i + 1 {
+            out.push(f[i].clone());
+        } else {
+            let group: Vec<Finding> = f[i..j].iter().map(|x| (**x).clone()).collect();
+            out.push(Arc::new(unique(group).pop().expect("one ID, one finding")));
+        }
+        i = j;
     }
-    for (i, rest) in folded {
-        let mut group = vec![(*out[i]).clone()];
-        group.extend(rest);
-        let one = unique(group).pop().expect("one ID, one finding");
-        out[i] = Arc::new(one);
-    }
+    debug_assert!(
+        {
+            let mut seen = std::collections::HashSet::new();
+            out.iter().all(|x| seen.insert(x.id.as_str()))
+        },
+        "findings of one ID apart in the sorted order"
+    );
     out
 }
 
@@ -170,19 +180,43 @@ fn order(a: &Finding, b: &Finding) -> std::cmp::Ordering {
 }
 
 /// Two sorted runs as one, as a stable sort of `a` then `b` orders them:
-/// on a tie, `a`'s first.
+/// on a tie, `a`'s first. The shorter run's entries find their places in
+/// the longer by binary search, and the longer's lie between them moved
+/// in runs (ryueda 21.C: an edit's few findings among a board's many).
 fn merge_sorted<T: std::borrow::Borrow<Finding>>(a: Vec<T>, b: Vec<T>) -> Vec<T> {
-    let mut out = Vec::with_capacity(a.len() + b.len());
-    let (mut a, mut b) = (a.into_iter().peekable(), b.into_iter().peekable());
-    loop {
-        let take_a = match (a.peek(), b.peek()) {
-            (Some(x), Some(y)) => order(x.borrow(), y.borrow()) != std::cmp::Ordering::Greater,
-            (Some(_), None) => true,
-            (None, Some(_)) => false,
-            (None, None) => break,
-        };
-        out.extend(if take_a { a.next() } else { b.next() });
+    use std::cmp::Ordering::{Greater, Less};
+    if a.is_empty() {
+        return b;
     }
+    if b.is_empty() {
+        return a;
+    }
+    // Where each of the shorter run's entries goes among the longer's:
+    // before the first of `b` it doesn't follow (ties go to `a`), or
+    // after the last of `a` it doesn't precede.
+    let a_short = a.len() <= b.len();
+    let (short, long) = if a_short { (&a, &b) } else { (&b, &a) };
+    let mut at = Vec::with_capacity(short.len());
+    let mut from = 0;
+    for x in short {
+        let x = x.borrow();
+        let k = long[from..].partition_point(|y| {
+            let o = order(y.borrow(), x);
+            if a_short { o == Less } else { o != Greater }
+        });
+        from += k;
+        at.push(from);
+    }
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    let (short, long) = if a_short { (a, b) } else { (b, a) };
+    let mut long = long.into_iter();
+    let mut taken = 0;
+    for (x, p) in short.into_iter().zip(at) {
+        out.extend(long.by_ref().take(p - taken));
+        taken = p;
+        out.push(x);
+    }
+    out.extend(long);
     out
 }
 
@@ -2764,7 +2798,7 @@ pub fn check_with(
             .collect();
         raw = merge_sorted(raw, kept);
     }
-    let mut out = unique_arcs(raw.clone());
+    let mut out = unique_arcs(&raw);
     // Waivers judge only the findings they name: those are made again,
     // every other one stays the same finding.
     let named: Vec<usize> = (0..out.len())
@@ -2793,44 +2827,35 @@ pub fn check_with(
 
 /// The findings `out` points at, by value: the last check's, moved, for
 /// each it held the same one of (`given`), else copied (ryueda 21.C).
+/// Both lists are sorted by [`order`] and the kept findings keep their
+/// order, so one walk in step finds them: a last finding before the next
+/// one wanted is one the edit dropped (plan 1478 addendum 5).
 fn public(out: &[Arc<Finding>], given: Option<Given>) -> Vec<Finding> {
-    let Some((was, mut old)) = given.filter(|(w, o)| w.len() == o.len()) else {
+    let Some((was, old)) = given.filter(|(w, o)| w.len() == o.len()) else {
         return out.iter().map(|f| (**f).clone()).collect();
     };
-    let at: std::collections::HashMap<*const Finding, usize> = was
-        .iter()
-        .enumerate()
-        .map(|(i, f)| (Arc::as_ptr(f), i))
-        .collect();
-    let mut taken = vec![false; old.len()];
+    let mut old = old.into_iter();
+    // `old`'s next is `was[next]`.
+    let (mut j, mut next) = (0, 0);
     out.iter()
-        .map(|f| match at.get(&Arc::as_ptr(f)) {
-            Some(&i) if !taken[i] => {
-                taken[i] = true;
-                let mine = std::mem::replace(&mut old[i], placeholder());
+        .map(|f| {
+            while j < was.len()
+                && !Arc::ptr_eq(&was[j], f)
+                && order(&was[j], f) == std::cmp::Ordering::Less
+            {
+                j += 1;
+            }
+            if j < was.len() && Arc::ptr_eq(&was[j], f) {
+                let mine = old.nth(j - next).expect("as many given as held");
+                j += 1;
+                next = j;
                 debug_assert!(mine == **f, "a given finding isn't the one held");
                 mine
+            } else {
+                (**f).clone()
             }
-            _ => (**f).clone(),
         })
         .collect()
-}
-
-/// What a moved finding leaves behind in the given vector: nothing reads
-/// it, which is dropped.
-fn placeholder() -> Finding {
-    Finding {
-        id: String::new(),
-        code: Code::WaiverUnused,
-        severity: Severity::Warning,
-        board: String::new(),
-        refs: Vec::new(),
-        message: String::new(),
-        details: Value::Null,
-        waived: None,
-        from_source: None,
-        was: None,
-    }
 }
 
 /// A board checked from its files.
@@ -3341,12 +3366,137 @@ mod tests {
             sort(&mut v);
             v
         };
-        for _ in 0..50 {
-            let (a, b) = (run(20, "a"), run(15, "b"));
-            let mut both = a.clone();
-            both.extend(b.iter().cloned());
-            sort(&mut both);
-            assert_eq!(merge_sorted(a, b), both);
+        // Even runs, and a few among many either way (ryueda 21.C: the
+        // shorter run is placed by binary search).
+        for (na, nb) in [
+            (20, 15),
+            (0, 9),
+            (9, 0),
+            (1, 200),
+            (3, 200),
+            (200, 2),
+            (200, 7),
+        ] {
+            for _ in 0..50 {
+                let (a, b) = (run(na, "a"), run(nb, "b"));
+                let mut both = a.clone();
+                both.extend(b.iter().cloned());
+                sort(&mut both);
+                assert_eq!(merge_sorted(a, b), both, "{na} and {nb}");
+            }
+        }
+    }
+
+    /// Seeded sorted findings, some sharing an ID with a neighbour: what
+    /// an edit's check folds.
+    fn seeded_findings(g: &mut ryu_board::testing::Lcg, n: usize) -> Vec<Arc<Finding>> {
+        let codes = [
+            Code::DrcClearance,
+            Code::DrcHoleSpacing,
+            Code::DrcConnectOffCentre,
+        ];
+        let mut v: Vec<Finding> = (0..n)
+            .map(|i| {
+                let code = codes[g.range(0, 2) as usize];
+                let refs = (0..g.range(1, 2))
+                    .map(|_| format!("b:track/t{}", g.range(0, 30)))
+                    .collect();
+                finding(
+                    code,
+                    Severity::Error,
+                    "b",
+                    refs,
+                    format!("m{i}"),
+                    json!({"i": i}),
+                )
+            })
+            .collect();
+        sort(&mut v);
+        v.into_iter().map(Arc::new).collect()
+    }
+
+    /// The fold by neighbours (ryueda 21.C, plan 1478 addendum 5) is the
+    /// fold by a map of every ID it replaced: the same findings, the same
+    /// order, and an unfolded finding the very one given.
+    #[test]
+    fn findings_fold_by_neighbours_as_by_a_map_of_ids() {
+        fn by_map(f: &[Arc<Finding>]) -> Vec<Arc<Finding>> {
+            let mut out: Vec<Arc<Finding>> = Vec::new();
+            let mut at: BTreeMap<&str, usize> = BTreeMap::new();
+            let mut folded: BTreeMap<usize, Vec<Finding>> = BTreeMap::new();
+            for x in f {
+                match at.get(x.id.as_str()) {
+                    Some(&i) => folded.entry(i).or_default().push((**x).clone()),
+                    None => {
+                        at.insert(x.id.as_str(), out.len());
+                        out.push(x.clone());
+                    }
+                }
+            }
+            for (i, rest) in folded {
+                let mut group = vec![(*out[i]).clone()];
+                group.extend(rest);
+                out[i] = Arc::new(unique(group).pop().unwrap());
+            }
+            out
+        }
+        let mut g = ryu_board::testing::Lcg::new(0x666f_6c64);
+        let mut folds = 0;
+        for round in 0..200 {
+            let f = seeded_findings(&mut g, round % 60);
+            let (mine, theirs) = (unique_arcs(&f), by_map(&f));
+            assert_eq!(mine, theirs, "round {round}");
+            for x in &mine {
+                let given = f.iter().filter(|y| y.id == x.id).count();
+                if given == 1 {
+                    assert!(
+                        f.iter().any(|y| Arc::ptr_eq(x, y)),
+                        "an unfolded finding copied"
+                    );
+                } else {
+                    folds += 1;
+                }
+            }
+        }
+        assert!(folds > 100, "the seeds fold too little: {folds}");
+    }
+
+    /// The public findings walked in step with the last check's (ryueda
+    /// 21.C, plan 1478 addendum 5): equal to copies of `out`, with every
+    /// finding the last check held moved, not copied.
+    #[test]
+    fn public_findings_are_moved_by_a_walk_in_step() {
+        let mut g = ryu_board::testing::Lcg::new(0x7075_626c);
+        for round in 0..200 {
+            let was = unique_arcs(&seeded_findings(&mut g, 40));
+            let old: Vec<Finding> = was.iter().map(|f| (**f).clone()).collect();
+            let bufs: Vec<*const u8> = old.iter().map(|f| f.message.as_ptr()).collect();
+            // Keep most of the last ones, drop some, add new ones.
+            let mut kept = Vec::new();
+            for f in &was {
+                if g.range(0, 5) > 0 {
+                    kept.push(f.clone());
+                }
+            }
+            let new: Vec<Arc<Finding>> = unique_arcs(&seeded_findings(&mut g, 4))
+                .into_iter()
+                .filter(|n| !kept.iter().any(|k| k.id == n.id))
+                .collect();
+            let out = merge_sorted(new, kept.clone());
+            let moved_from: Vec<usize> = kept
+                .iter()
+                .map(|k| was.iter().position(|w| Arc::ptr_eq(w, k)).unwrap())
+                .collect();
+            let got = public(&out, Some((was.clone(), old)));
+            let want: Vec<Finding> = out.iter().map(|f| (**f).clone()).collect();
+            assert_eq!(got, want, "round {round}");
+            let got_bufs: Vec<*const u8> = got.iter().map(|f| f.message.as_ptr()).collect();
+            for i in moved_from {
+                assert!(
+                    got_bufs.contains(&bufs[i]),
+                    "round {round}: a kept finding was copied"
+                );
+            }
         }
     }
 
