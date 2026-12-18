@@ -102,6 +102,30 @@ pub fn finding(
 /// One finding per ID, the IDs' order kept: a later finding with an ID
 /// already seen is folded into the first as `details.also` (its message
 /// and details), so an answer's IDs are unique and nothing is dropped.
+/// [`unique`] by pointer (ryueda 21.C): a finding no other shares its ID
+/// with is the very one given; only a folded one is made again.
+fn unique_arcs(f: Vec<Arc<Finding>>) -> Vec<Arc<Finding>> {
+    let mut out: Vec<Arc<Finding>> = Vec::with_capacity(f.len());
+    let mut at: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut folded: BTreeMap<usize, Vec<Finding>> = BTreeMap::new();
+    for x in &f {
+        match at.get(x.id.as_str()) {
+            Some(&i) => folded.entry(i).or_default().push((**x).clone()),
+            None => {
+                at.insert(x.id.as_str(), out.len());
+                out.push(x.clone());
+            }
+        }
+    }
+    for (i, rest) in folded {
+        let mut group = vec![(*out[i]).clone()];
+        group.extend(rest);
+        let one = unique(group).pop().expect("one ID, one finding");
+        out[i] = Arc::new(one);
+    }
+    out
+}
+
 pub fn unique(f: Vec<Finding>) -> Vec<Finding> {
     let mut out: Vec<Finding> = Vec::with_capacity(f.len());
     let mut at: BTreeMap<String, usize> = BTreeMap::new();
@@ -1914,7 +1938,16 @@ pub struct BoardCheck {
     /// sorted: what an edit keeps of them (ryueda 7.E).
     /// Held by pointer, so an edit keeps them without copying (21.C).
     pub(crate) raw: Vec<Arc<Finding>>,
+    /// `findings` by pointer, in their order: an edit's check gives the
+    /// last check's finding back, moved, where it holds the same one
+    /// (ryueda 21.C).
+    pub(crate) out: Vec<Arc<Finding>>,
 }
+
+/// The last check's findings, given up to the next (ryueda 21.C): its
+/// `out` and `findings`, which that check moves from where it holds the
+/// same finding.
+pub(crate) type Given = (Vec<Arc<Finding>>, Vec<Finding>);
 
 /// The codes the scoped rules make (ryueda 7.E): an edit keeps a check's
 /// findings of these codes that name nothing dirty, and judges the rest
@@ -2420,7 +2453,7 @@ pub fn empty_layers(conn: &Connectivity, board: &str, incomplete: bool) -> Vec<F
 pub fn check_shapes(p: &Project, b: &BoardFiles, shapes: Arc<BoardShapes>) -> Result<BoardCheck> {
     let board = b.id.to_string();
     let conn = Arc::new(connect::connect(&board, &shapes));
-    check_with(p, b, shapes, conn, None, None)
+    check_with(p, b, shapes, conn, None, None, None)
 }
 
 /// A board checked from its shapes and its connectivity, both built
@@ -2433,6 +2466,7 @@ pub fn check_with(
     conn: Arc<Connectivity>,
     prev: Option<(&[Arc<Finding>], &Dirty)>,
     held: Option<(Arc<Preset>, Rules)>,
+    given: Option<Given>,
 ) -> Result<BoardCheck> {
     let file = b.board.item.as_ref().map_err(Clone::clone)?;
     let ctxs = crate::profile::stage("check.ctx");
@@ -2534,10 +2568,20 @@ pub fn check_with(
             .collect();
         raw = merge_sorted(raw, kept);
     }
-    let mut findings = unique(raw.iter().map(|f| (**f).clone()).collect());
-    let mut unused = super::rules::apply_waivers(&mut findings, &rules.file.waivers, &board);
+    let mut out = unique_arcs(raw.clone());
+    // Waivers judge only the findings they name: those are made again,
+    // every other one stays the same finding.
+    let named: Vec<usize> = (0..out.len())
+        .filter(|&i| rules.file.waivers.contains_key(&out[i].id))
+        .collect();
+    let mut waived: Vec<Finding> = named.iter().map(|&i| (*out[i]).clone()).collect();
+    let mut unused = super::rules::apply_waivers(&mut waived, &rules.file.waivers, &board);
+    for (i, f) in named.into_iter().zip(waived) {
+        out[i] = Arc::new(f);
+    }
     sort(&mut unused);
-    let findings = merge_sorted(findings, unused);
+    let out = merge_sorted(out, unused.into_iter().map(Arc::new).collect());
+    let findings = public(&out, given);
     drop(merge);
     Ok(BoardCheck {
         shapes: shapes.clone(),
@@ -2547,7 +2591,50 @@ pub fn check_with(
         findings,
         incomplete,
         raw,
+        out,
     })
+}
+
+/// The findings `out` points at, by value: the last check's, moved, for
+/// each it held the same one of (`given`), else copied (ryueda 21.C).
+fn public(out: &[Arc<Finding>], given: Option<Given>) -> Vec<Finding> {
+    let Some((was, mut old)) = given.filter(|(w, o)| w.len() == o.len()) else {
+        return out.iter().map(|f| (**f).clone()).collect();
+    };
+    let at: std::collections::HashMap<*const Finding, usize> = was
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (Arc::as_ptr(f), i))
+        .collect();
+    let mut taken = vec![false; old.len()];
+    out.iter()
+        .map(|f| match at.get(&Arc::as_ptr(f)) {
+            Some(&i) if !taken[i] => {
+                taken[i] = true;
+                let mine = std::mem::replace(&mut old[i], placeholder());
+                debug_assert!(mine == **f, "a given finding isn't the one held");
+                mine
+            }
+            _ => (**f).clone(),
+        })
+        .collect()
+}
+
+/// What a moved finding leaves behind in the given vector: nothing reads
+/// it, which is dropped.
+fn placeholder() -> Finding {
+    Finding {
+        id: String::new(),
+        code: Code::WaiverUnused,
+        severity: Severity::Warning,
+        board: String::new(),
+        refs: Vec::new(),
+        message: String::new(),
+        details: Value::Null,
+        waived: None,
+        from_source: None,
+        was: None,
+    }
 }
 
 /// A board checked from its files.

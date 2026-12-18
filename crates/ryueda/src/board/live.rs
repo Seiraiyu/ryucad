@@ -68,6 +68,7 @@ impl Live {
             findings: c.findings.clone(),
             incomplete: c.incomplete,
             raw: c.raw.clone(),
+            out: c.out.clone(),
         };
         Live {
             pieces: self.pieces.clone(),
@@ -209,6 +210,7 @@ impl Live {
                 old.conn.clone(),
                 Some((old.raw.as_slice(), &dirty)),
                 Some((old.preset.clone(), old.rules.clone())),
+                None,
             )?;
             let moved = c.findings != old.findings;
             self.check = Some(Arc::new(c));
@@ -232,7 +234,7 @@ impl Live {
                     let _s = crate::profile::stage("live.copy");
                     (*shared).clone()
                 });
-                (conn, c.raw, (c.preset, c.rules))
+                (conn, c.raw, (c.preset, c.rules), Some((c.out, c.findings)))
             }
             Err(shared) => {
                 let _s = crate::profile::stage("live.copy");
@@ -240,6 +242,7 @@ impl Live {
                     (*shared.conn).clone(),
                     shared.raw.clone(),
                     (shared.preset.clone(), shared.rules.clone()),
+                    None,
                 )
             }
         });
@@ -254,12 +257,12 @@ impl Live {
         // a track's edit can flash another object's copper, and the
         // pieces hold it before `flash`.
         let delta = (!flashing(&s) && !flashing(&old_shapes)).then_some(&delta);
-        let applied = taken.and_then(|(mut conn, raw, held)| {
+        let applied = taken.and_then(|(mut conn, raw, held, given)| {
             conn.apply_delta(&board, &s, delta)
-                .map(|ch| (conn, raw, held, ch))
+                .map(|ch| (conn, raw, held, given, ch))
         });
         match applied {
-            Some((conn, raw, held, changed)) => {
+            Some((conn, raw, held, given, changed)) => {
                 drop(stage);
                 let stage = crate::profile::stage("live.dirty");
                 let dirty = dirty_of(
@@ -284,6 +287,7 @@ impl Live {
                     Arc::new(conn),
                     prev,
                     Some(held),
+                    given,
                 )?));
                 // Assembled whole: counted again by the next edit, if any.
                 self.spans = next_spans.unwrap_or_default();
@@ -626,7 +630,34 @@ mod tests {
             .cloned()
             .collect();
         assert!(!before.is_empty());
+        // The public findings' own buffers, to see them moved, not copied.
+        let bufs = |c: &drc::BoardCheck| -> Vec<usize> {
+            c.findings
+                .iter()
+                .filter(|f| f.code == crate::error::Code::DrcViaInPad)
+                .map(|f| f.message.as_ptr() as usize)
+                .collect()
+        };
+        let was_bufs = bufs(live.check());
+        let was_out: Vec<Arc<drc::Finding>> = live
+            .check()
+            .out
+            .iter()
+            .filter(|f| f.code == crate::error::Code::DrcViaInPad)
+            .cloned()
+            .collect();
         assert_eq!(live.update(&p2, &p2.boards[&id]).unwrap(), Update::Edited);
+        assert_eq!(bufs(live.check()), was_bufs, "kept findings were copied");
+        let now_out: Vec<&Arc<drc::Finding>> = live
+            .check()
+            .out
+            .iter()
+            .filter(|f| f.code == crate::error::Code::DrcViaInPad)
+            .collect();
+        assert_eq!(now_out.len(), was_out.len());
+        assert!(now_out.iter().zip(&was_out).all(|(a, b)| Arc::ptr_eq(a, b)));
+        let by_ptr: Vec<drc::Finding> = live.check().out.iter().map(|f| (**f).clone()).collect();
+        assert!(live.check().findings == by_ptr);
         let fresh = crate::board::drc::check(&p2, &p2.boards[&id]).unwrap();
         assert_eq!(said(live.check()), said(&fresh));
         // Kept, not copied: the very findings the last check held (21.C).
