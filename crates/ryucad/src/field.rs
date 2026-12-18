@@ -426,6 +426,36 @@ pub fn of_ref(
     }
 }
 
+/// A field body's mass properties at `density`: its volume and mass with
+/// the octree's certified bound; its centre, inertia and area from its
+/// mesh, every triangle of which is within a leaf cell's diagonal of the
+/// surface (`mass::reference::of_triangles`' bounds at that chord).
+pub fn mass(
+    id: &Id,
+    b: &FieldBuilt,
+    density: f64,
+    job: &ryu_session::job::Job,
+) -> Result<ryukei::measure::MassProperties> {
+    use ryukei::measure::Value as Measured;
+    let body = b
+        .body
+        .as_ref()
+        .ok_or_else(|| Error::new(Code::Internal, format!("{id} founds no field body")))?;
+    let s = body.sampled(id, job)?;
+    let v: Vec<[f64; 3]> = s.mesh.positions.iter().map(|p| [p.x, p.y, p.z]).collect();
+    let chord = body.resolution * 3f64.sqrt();
+    let mut m = crate::mass::reference::of_triangles(&v, &s.mesh.triangles, density, chord, 0.0);
+    m.volume = Measured::Bounded {
+        value: s.volume.value,
+        bound: s.volume.bound,
+    };
+    m.mass = Measured::Bounded {
+        value: density * s.volume.value,
+        bound: density * s.volume.bound,
+    };
+    Ok(m)
+}
+
 /// Field body `id` of `part` as a display mesh: its mesh at its
 /// resolution, as one face-less mesh, with an empty B-rep body
 /// (`kind: field` in `mesh.get`, one face by the body's name), and `field_unresolved` when the mesher
@@ -593,6 +623,39 @@ pub(crate) mod tests {
             crate::testing::render_pixels(r, crate::session::Session::open(r).unwrap(), ask("p"));
         let drawn = px.iter().zip(&empty).filter(|(a, b)| a != b).count();
         assert!(drawn > px.len() / 20, "{drawn} of {}", px.len());
+    }
+
+    #[test]
+    fn measure_gives_a_field_bodys_volume_and_area_with_their_bounds() {
+        let (_d, mut s) = gyroid_part();
+        let v = call(&mut s, "measure", json!({"entities": ["p/infill"]})).unwrap();
+        assert_eq!(
+            (&v["kind"], &v["rule"]),
+            (&json!("field"), &json!("body")),
+            "{v}"
+        );
+        assert!(v["volume"]["m3"].as_f64().unwrap() > 0.0, "{v}");
+        assert!(v["volume"]["bound_m3"].as_f64().unwrap() > 0.0, "{v}");
+        assert!(v["area"]["m2"].as_f64().unwrap() > 0.0, "{v}");
+        // The window's pick names it too.
+        let name = ryukei::name::Name::from_u128(
+            crate::rebuild::op_key(&Id::parse("p", "part").unwrap(), &fid("infill")).0,
+        );
+        let picked = call(
+            &mut s,
+            "measure",
+            json!({"entities": [format!("p/infill/{name}")]}),
+        )
+        .unwrap();
+        assert_eq!(picked["volume"], v["volume"]);
+        // No distance to it: it has no faces, edges or vertices.
+        let e = call(
+            &mut s,
+            "measure",
+            json!({"entities": ["p/infill", "p/infill"]}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam);
     }
 
     #[test]

@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-mod reference;
+pub(crate) mod reference;
 
 /// Mass properties already worked out, by body hash, density and
 /// tolerance.
