@@ -1,0 +1,47 @@
+name: Flaky probe
+
+# Temporary (ryucad 51.B, Tasks 8 and 11; removed in Task 13). Runs each
+# test 51.B fixes, on the platform it failed on, many times in a row:
+# a fix is shown stable, and a hang is caught with its trace.
+on:
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld
+
+jobs:
+  windows:
+    name: probe (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          add-rust-environment-hash-key: false
+          shared-key: test-${{ hashFiles('**/Cargo.lock') }}-${{ runner.os == 'Windows' && 'rust-lld' || '' }}
+          save-if: false
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.154
+      - name: the watched sessions, 200 rounds (#1778)
+        shell: bash
+        env:
+          RYU_SESSION_WATCH_TRACE: ${{ runner.temp }}/watch-trace.txt
+        run: |
+          for i in $(seq 1 200); do
+            cargo nextest run --cargo-profile ci --profile ci --no-fail-fast \
+              -p ryueda -p ryuplm --lib \
+              -E 'test(=session::tests::a_watched_session_sees_outside_edits_and_its_own_writes) | test(=refs::tests::what_a_write_takes_away_leaves_every_selection)' \
+              || { echo "::error::round $i of 200 failed"; exit 1; }
+            : > "$RYU_SESSION_WATCH_TRACE"
+          done
+          echo "200 of 200"
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: watch-trace-windows
+          path: ${{ runner.temp }}/watch-trace.txt
+          if-no-files-found: ignore
