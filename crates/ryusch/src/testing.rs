@@ -26,6 +26,8 @@ fn pin(
         net,
         nc: false,
         show_number: false,
+        bus: None,
+        harness: None,
         layers: Vec::new(),
     }
 }
@@ -566,6 +568,7 @@ fn built(data: &[u8]) -> (Block, usize) {
             7 => Instruction::Net {
                 net: nets[b.next() % nets.len()].clone(),
                 style: [NetStyle::Wire, NetStyle::Label, NetStyle::Port][b.next() % 3],
+                bus: None,
             },
             8 => Instruction::Idiom {
                 parts,
@@ -703,6 +706,7 @@ fn built(data: &[u8]) -> (Block, usize) {
                 Instruction::Net {
                     net: block.buses[0].key.clone(),
                     style,
+                    bus: None,
                 },
             );
         }
@@ -785,6 +789,7 @@ fn built(data: &[u8]) -> (Block, usize) {
                 _ => Instruction::Net {
                     net: key,
                     style: NetStyle::Grouped,
+                    bus: None,
                 },
             };
             block.instructions.insert(format!("l{}", i + 1), ins);

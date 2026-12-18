@@ -96,97 +96,18 @@ fn direction(shape: Option<&str>) -> Direction {
     }
 }
 
-/// Where a group bus's member list opens: the first `{` that isn't
-/// KiCad's text formatting (`_{…}`, `^{…}`, `~{…}`), whose match ends the
-/// text. `JTAG_{IN}{JTAG}` opens at its second brace; `V_{IN}` and
-/// `~{CS0}` are no buses.
-fn group_open(text: &str) -> Option<usize> {
-    let b = text.as_bytes();
-    let mut fmt = 0usize;
-    let mut open = None;
-    for i in 0..b.len() {
-        match b[i] {
-            b'{' if i > 0 && matches!(b[i - 1], b'_' | b'^' | b'~') => fmt += 1,
-            b'{' if fmt == 0 => {
-                open = Some(i);
-                break;
-            }
-            b'{' => fmt += 1,
-            b'}' => fmt = fmt.saturating_sub(1),
-            _ => {}
-        }
-    }
-    let open = open?;
-    let mut depth = 0usize;
-    for (i, &c) in b.iter().enumerate().skip(open) {
-        match c {
-            b'{' => depth += 1,
-            b'}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return (i + 1 == b.len()).then_some(open);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
+/// The most members a KiCad bus range may have: the import's reading
+/// before plan 18.C (`|a - b| <= 1024`), past ryueda's native
+/// [`crate::busname::MAX`], so no KiCad project imports differently.
+const KICAD_MAX: usize = 1025;
+
+/// A bus label's members, read as `ryueda::busname` reads them with
+/// KiCad's range limit.
+pub(crate) fn bus_members(text: &str, aliases: &BTreeMap<String, Vec<String>>) -> Option<Vec<String>> {
+    crate::busname::members_up_to(text, aliases, KICAD_MAX)
 }
 
-/// A group bus member's name within its group: `I2C.SCL` of `I2C{SCL
-/// SDA}` is `SCL`; any other member is its own.
-fn member_local<'a>(group: &str, member: &'a str) -> &'a str {
-    match group_open(group) {
-        Some(open) if open > 0 => member
-            .strip_prefix(&group[..open])
-            .and_then(|r| r.strip_prefix('.'))
-            .unwrap_or(member),
-        _ => member,
-    }
-}
-
-/// A bus label's members: `D[0..3]` is `D0`…`D3`; `{SDA SCL}` is `SDA`,
-/// `SCL`; `I2C{SDA SCL}` is `I2C.SDA`, `I2C.SCL`; an alias its members;
-/// anything else none. Formatting braces (`JTAG_{IN}`, `~{CS0}`) are a
-/// name's text, never a group.
-pub fn bus_members(text: &str, aliases: &BTreeMap<String, Vec<String>>) -> Option<Vec<String>> {
-    if let Some(open) = text.find('[')
-        && let Some(close) = text.rfind(']')
-        && close > open
-    {
-        let prefix = &text[..open];
-        let (a, b) = text[open + 1..close].split_once("..")?;
-        let (a, b): (i64, i64) = (a.trim().parse().ok()?, b.trim().parse().ok()?);
-        if (a - b).abs() > 1024 {
-            return None;
-        }
-        let range: Vec<i64> = if a <= b {
-            (a..=b).collect()
-        } else {
-            (b..=a).rev().collect()
-        };
-        return Some(range.into_iter().map(|i| format!("{prefix}{i}")).collect());
-    }
-    if let Some(open) = group_open(text) {
-        let prefix = &text[..open];
-        let mut out = Vec::new();
-        for m in text[open + 1..text.len() - 1].split_whitespace() {
-            let members = match aliases.get(m) {
-                Some(list) => list.clone(),
-                None => bus_members(m, aliases).unwrap_or_else(|| vec![m.to_owned()]),
-            };
-            for x in members {
-                out.push(if prefix.is_empty() {
-                    x
-                } else {
-                    format!("{prefix}.{x}")
-                });
-            }
-        }
-        return Some(out);
-    }
-    aliases.get(text).cloned()
-}
+use crate::busname::member_local;
 
 /// A global power pin: a power input that is hidden, or any power input
 /// of a power symbol (KiCad's rule).
@@ -1997,36 +1918,6 @@ pub(crate) mod tests {
         assert!(p2.writes.0.iter().all(|(x, _)| *x != path));
     }
 
-    #[test]
-    fn bus_members_expand() {
-        let none = BTreeMap::new();
-        assert_eq!(
-            bus_members("D[0..3]", &none).unwrap(),
-            ["D0", "D1", "D2", "D3"]
-        );
-        assert_eq!(bus_members("{SDA SCL}", &none).unwrap(), ["SDA", "SCL"]);
-        assert_eq!(
-            bus_members("I2C{SDA SCL}", &none).unwrap(),
-            ["I2C.SDA", "I2C.SCL"]
-        );
-        assert!(bus_members("SDA", &none).is_none());
-        // KiCad's formatting is a name's text, not a group (osm-l-bmc-som).
-        assert!(bus_members("V_{IN}", &none).is_none());
-        assert!(bus_members("~{CS0}", &none).is_none());
-        let jtag: BTreeMap<String, Vec<String>> = [(
-            "JTAG".to_owned(),
-            vec!["TCK".to_owned(), "~{TRST}".to_owned()],
-        )]
-        .into();
-        assert_eq!(
-            bus_members("JTAG_{IN}{JTAG}", &jtag).unwrap(),
-            ["JTAG_{IN}.TCK", "JTAG_{IN}.~{TRST}"]
-        );
-        assert_eq!(
-            bus_members("Q{~{CS0} CLK}", &none).unwrap(),
-            ["Q.~{CS0}", "Q.CLK"]
-        );
-    }
 
     #[test]
     fn a_bus_alias_declared_in_the_root_serves_its_children() {

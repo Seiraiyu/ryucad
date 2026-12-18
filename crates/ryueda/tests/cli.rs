@@ -205,6 +205,24 @@ impl Pair {
     }
 }
 
+impl Pair {
+    /// How many times stage `stage` ran in one in-process run of `args`
+    /// in `sub`, from its `RYUEDA_PROFILE=1` lines (#1757).
+    fn stage_count(&self, sub: &str, args: &[&str], stage: &str) -> usize {
+        let out = self
+            .command_in(&self.direct, sub, args)
+            .env("RYUEDA_PROFILE", "1")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        let want = format!("ryueda profile {stage} ");
+        String::from_utf8_lossy(&out.stderr)
+            .lines()
+            .filter(|l| l.starts_with(&want))
+            .count()
+    }
+}
+
 impl Drop for Pair {
     fn drop(&mut self) {
         for d in ["board", "passives"] {
@@ -1037,6 +1055,18 @@ const WRITES: &[(&str, Dry)] = &[
     (
         "block.delete",
         Dry::Run(&["block", "delete", "spare_block2"]),
+    ),
+    (
+        "harness.create",
+        Dry::Run(&["harness", "create", "spi", "--name", "SPI", "--member", "SCK:net"]),
+    ),
+    (
+        "harness.edit",
+        Dry::Covered("harness_commands", &["harness", "edit"]),
+    ),
+    (
+        "harness.remove",
+        Dry::Covered("harness_commands", &["harness", "remove"]),
     ),
     (
         "component.add",
@@ -2933,6 +2963,11 @@ fn every_protocol_method_has_a_command() {
         ("board.export", &["board", "export"]),
         ("block.create", &["block", "create"]),
         ("block.edit", &["block", "edit"]),
+        ("harness.create", &["harness", "create"]),
+        ("harness.edit", &["harness", "edit"]),
+        ("harness.show", &["harness", "show"]),
+        ("harness.list", &["harness", "list"]),
+        ("harness.remove", &["harness", "remove"]),
         ("block.show", &["block", "show"]),
         ("block.list", &["block", "list"]),
         ("block.delete", &["block", "delete"]),
@@ -3603,6 +3638,8 @@ fn testbenches_run_from_the_cli() {
     // and in a file with --out.
     let net = p.ok(&["sim", "netlist", "div"]);
     assert_eq!(p.ok(&["sim", "netlist", "div"]), net);
+    // One net index a circuit, however many nets it names (#1757).
+    assert_eq!(p.stage_count("board", &["sim", "netlist", "div"], "sim.net_index"), 1);
     let abs = |file: &str| {
         let sep = std::path::MAIN_SEPARATOR;
         format!("<root>{sep}board{sep}library{sep}spice{sep}{file}")
@@ -14752,6 +14789,9 @@ fn board_measure_from_the_cli() {
         "board", "measure", id, "net:sda", "net:scl", "--layer", "top",
     ]);
     assert!(net["closest"]["distance_nm"].as_i64().unwrap() > 0, "{net}");
+    // Both nets read through one index (#1757).
+    let args = ["board", "measure", id, "net:sda", "net:scl", "--layer", "top"];
+    assert_eq!(p.stage_count("board", &args, "board.nets"), 1);
     let part = p.ok(&["board", "measure", id, "U1", "J1"]);
     assert_eq!(part["closest"]["layer"], Value::Null, "{part}");
     p.fails(&["board", "measure", id, "R9/1", "R1/1"], "not_found", 1);
@@ -15580,6 +15620,28 @@ fn board_commands_take_nets_by_name() {
         "board_net_not_found",
         1,
     );
+    // board near by a net's name is near by its ID (#1757).
+    let near = |net: &str| p.ok(&["board", "near", id, "J1/4", "--within", "5mm", "--net", net]);
+    assert_eq!(near("SDA"), near("sda"));
+    // Refusals of tune, pair and route name the net by its name (#1757).
+    let e = p.fails(
+        &["board", "tune", id, "SDA", "--track", "t", "--pair", "--skew"],
+        "pair_not_found",
+        1,
+    );
+    let m = e["message"].as_str().unwrap();
+    assert!(m.contains("net SDA ") && !m.contains("net sda "), "{e}");
+    assert_eq!(e["details"]["net_name"], "SDA", "{e}");
+    // A name only case tells apart, given in neither case, names both:
+    // net_ambiguous, each listed (#1757).
+    let (code, v) = p.both_in("board", &["net", "add", "breakout", "Sda", "--id", "sda_b"]);
+    assert_eq!(code, 0, "{v}");
+    let e = p.fails(
+        &["board", "near", id, "J1/4", "--within", "5mm", "--net", "sDa"],
+        "net_ambiguous",
+        1,
+    );
+    assert_eq!(e["details"]["nets"].as_array().unwrap().len(), 2, "{e}");
 }
 
 /// Pours from the CLI (ryueda 7.D): a ground plane on the round's board,
@@ -22024,4 +22086,389 @@ fn rule_writes_that_find_errors_are_kept() {
             .any(|f| f["code"] == warning.as_str() && f["severity"] == "error"),
         "{report}"
     );
+}
+
+/// Buses in notation (ryueda 18.C, #1585): `--add-bus D[0..3]` makes the
+/// bus over the block's nets of those names and makes the others with
+/// readable IDs; the old `NAME=NET,…` form stays; a bus port by notation
+/// makes its bus; a member twice is refused; a dry run writes nothing.
+#[test]
+fn a_bus_by_notation_makes_its_nets() {
+    let p = Pair::projects();
+    p.ok(&["block", "create", "MCU", "--id", "mcu"]);
+    p.ok(&["net", "add", "mcu", "D2", "--id", "dtwo"]);
+    let b = p.ok(&["block", "edit", "mcu", "--add-bus", "D[0..3]"]);
+    let bus = b["block"]["buses"].as_object().unwrap().values().next().unwrap().clone();
+    assert_eq!(bus["name"], "D", "{b}");
+    assert_eq!(bus["nets"], json!(["d0", "d1", "dtwo", "d3"]), "{b}");
+    let names: Vec<&str> = b["nets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["name"].as_str().unwrap())
+        .collect();
+    for n in ["D0", "D1", "D2", "D3"] {
+        assert!(names.contains(&n), "{n} in {names:?}");
+    }
+    // The phase 0 form.
+    let b = p.ok(&["block", "edit", "mcu", "--add-bus", "P=d0,d1"]);
+    assert!(b["block"]["buses"].as_object().unwrap().values().any(|x| x["name"] == "P"));
+    // A bus port in notation, with its bus; the block is format 3.
+    let b = p.ok(&["block", "edit", "mcu", "--add-port", "A[0..1]:bidirectional"]);
+    let port = b["block"]["ports"]
+        .as_object()
+        .unwrap()
+        .values()
+        .find(|x| x["name"] == "A[0..1]")
+        .unwrap()
+        .clone();
+    assert_eq!(port["kind"], "bus", "{b}");
+    let a = &b["block"]["buses"][port["bus"].as_str().unwrap()];
+    assert_eq!(a["nets"], json!(["a0", "a1"]), "{b}");
+    let file = fs::read_to_string(p.direct.join("board/blocks/mcu/block.json")).unwrap();
+    assert!(file.contains("\"format\": 3") || file.contains("\"format\":3"), "{file}");
+    // A member twice.
+    p.fails(
+        &["block", "edit", "mcu", "--add-bus", "Q=d0,d0"],
+        "bus_member_duplicate",
+        1,
+    );
+    // Past the native limit.
+    p.fails(&["block", "edit", "mcu", "--add-bus", "W[0..256]"], "invalid_param", 1);
+    // A dry run writes nothing.
+    let d = p.ok(&["block", "edit", "mcu", "--add-bus", "E[0..1]", "--dry-run"]);
+    assert_eq!(d["dry_run"], true, "{d}");
+    let b = p.ok(&["block", "show", "mcu"]);
+    assert!(b["block"]["buses"].as_object().unwrap().values().all(|x| x["name"] != "E"));
+    assert!(!b["nets"].as_array().unwrap().iter().any(|n| n["name"] == "E0"));
+}
+
+/// An instance maps a bus port to a bus of the parent with `bus:<bus>`
+/// (ryueda 18.C, #1585): widths must agree, and a bus port takes only a
+/// bus, a net port no bus.
+#[test]
+fn an_instance_maps_a_bus_port_of_the_same_width() {
+    let p = Pair::projects();
+    p.ok(&["block", "create", "MCU", "--id", "mcu"]);
+    p.ok(&["block", "edit", "mcu", "--add-port", "D[0..3]:bidirectional", "--add-port", "EN:in"]);
+    p.ok(&["block", "create", "Top", "--id", "top"]);
+    p.ok(&["block", "edit", "top", "--add-bus", "ADDR[0..3]", "--add-bus", "W[0..1]"]);
+    p.ok(&["instance", "add", "top", "--of", "mcu", "--id", "u1"]);
+    let i = p.ok(&["instance", "edit", "top/u1", "--port", "D[0..3]=bus:ADDR"]);
+    assert!(i.to_string().contains(r#"{"bus":"addr"}"#), "{i}");
+    let e = p.fails(
+        &["instance", "edit", "top/u1", "--port", "D[0..3]=bus:W"],
+        "bus_width_mismatch",
+        1,
+    );
+    assert_eq!(e["details"]["port_width"], 4, "{e}");
+    assert_eq!(e["details"]["bus_width"], 2, "{e}");
+    // A bus port takes a bus; a net port no bus.
+    p.fails(
+        &["instance", "edit", "top/u1", "--port", "D[0..3]=addr0"],
+        "invalid_param",
+        1,
+    );
+    p.fails(
+        &["instance", "edit", "top/u1", "--port", "EN=bus:ADDR"],
+        "invalid_param",
+        1,
+    );
+    // A pin meets one net, never a bus.
+    p.fails(
+        &["net", "join", "top/addr0", "bus:ADDR"],
+        "invalid_param",
+        1,
+    );
+}
+
+/// A bus port flattens member by member (ryueda 18.C, #1585): a block
+/// with a `D[0..1]` bus port, placed with it mapped to the breakout's bus
+/// of SDA and SCL, puts its pull-downs on SDA and SCL, and its own
+/// members are no nets of their own.
+#[test]
+fn a_bus_port_joins_member_by_member() {
+    let p = Pair::breakout();
+    let before = p.ok(&["netlist"]);
+    let members = |n: &Value, name: &str| -> usize {
+        n["nets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["name"] == name)
+            .map_or(0, |x| x["members"].as_array().unwrap().len())
+    };
+    p.ok(&["block", "create", "Bank", "--id", "bank"]);
+    p.ok(&["block", "edit", "bank", "--add-port", "D[0..1]:bidirectional"]);
+    for (r, net) in [("ra", "D0"), ("rb", "D1")] {
+        p.ok(&["component", "add", "bank", "--of", "r_4k7", "--id", r]);
+        p.ok(&["connect", &format!("bank/{r}/1"), net]);
+        p.ok(&["connect", &format!("bank/{r}/2"), "rail:GND"]);
+    }
+    p.ok(&["block", "edit", "breakout", "--add-bus", "I2C=sda,scl"]);
+    p.ok(&[
+        "instance", "add", "breakout", "--of", "bank", "--id", "k1", "--port", "D[0..1]=bus:I2C",
+    ]);
+    let n = p.ok(&["netlist"]);
+    assert_eq!(members(&n, "SDA"), members(&before, "SDA") + 1, "{n}");
+    assert_eq!(members(&n, "SCL"), members(&before, "SCL") + 1, "{n}");
+    for x in n["nets"].as_array().unwrap() {
+        let name = x["name"].as_str().unwrap();
+        assert!(
+            !name.ends_with("/D0") && !name.ends_with("/D1"),
+            "{name} is the parent's net"
+        );
+    }
+}
+
+/// Buses' ERC (ryueda 18.C): members no pin or port uses, a bus port no
+/// parent maps, and a mapping whose widths stopped agreeing (the parent's
+/// bus widened after it was mapped).
+#[test]
+fn bus_findings() {
+    let p = Pair::breakout();
+    p.ok(&["block", "create", "Bank", "--id", "bank"]);
+    p.ok(&["block", "edit", "bank", "--add-port", "D[0..1]:bidirectional", "--add-bus", "X[0..1]"]);
+    for (r, net) in [("ra", "D0"), ("rb", "D1")] {
+        p.ok(&["component", "add", "bank", "--of", "r_4k7", "--id", r]);
+        p.ok(&["connect", &format!("bank/{r}/1"), net]);
+        p.ok(&["connect", &format!("bank/{r}/2"), "rail:GND"]);
+    }
+    p.ok(&["block", "edit", "breakout", "--add-bus", "I2C=sda,scl"]);
+    p.ok(&["instance", "add", "breakout", "--of", "bank", "--id", "k1"]);
+    p.ok(&[
+        "instance", "add", "breakout", "--of", "bank", "--id", "k2", "--port", "D[0..1]=bus:I2C",
+    ]);
+    p.ok(&["net", "add", "breakout", "EXTRA", "--id", "extra"]);
+    p.ok(&["block", "edit", "breakout", "--bus-nets", "I2C=sda,scl,extra"]);
+    let erc = p.ok(&["erc"]);
+    let found = |code: &str| -> Vec<Value> {
+        erc["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["code"] == code)
+            .cloned()
+            .collect()
+    };
+    let unused = found("bus_member_unused");
+    let nets: Vec<&Value> = unused.iter().map(|f| &f["details"]["net"]).collect();
+    assert_eq!(nets, [&json!("X0"), &json!("X1")], "{erc}");
+    assert_eq!(unused[0]["severity"], "warning");
+    let unmapped = found("bus_port_unmapped");
+    assert_eq!(unmapped.len(), 1, "{erc}");
+    assert_eq!(unmapped[0]["details"]["instances"], json!(["breakout/k1"]));
+    let wide = found("bus_width_mismatch");
+    assert_eq!(wide.len(), 1, "{erc}");
+    assert_eq!(wide[0]["severity"], "error");
+    assert_eq!(
+        (&wide[0]["details"]["port_width"], &wide[0]["details"]["bus_width"]),
+        (&json!(2), &json!(3))
+    );
+}
+
+/// The harness types the harness tests use (ryueda 18.C): `spi` of SCK
+/// and MOSI, and `mcu_io` of an `spi` and LED[1..2], in the breakout's
+/// own library.
+fn write_harness_types(p: &Pair) {
+    let spi = ryueda::doc::to_string(
+        &json!({"name": "SPI", "members": [
+            {"name": "SCK", "kind": "net"},
+            {"name": "MOSI", "kind": "net"}
+        ]}),
+        ryueda::harness::KIND,
+        ryueda::harness::FORMAT,
+    );
+    let io = ryueda::doc::to_string(
+        &json!({"name": "MCU_IO", "members": [
+            {"name": "SPI", "kind": "harness", "of": "spi"},
+            {"name": "LED", "kind": "bus", "of": "LED[1..2]"}
+        ]}),
+        ryueda::harness::KIND,
+        ryueda::harness::FORMAT,
+    );
+    p.write("board/library/harnesses/spi.json", &spi);
+    p.write("board/library/harnesses/mcu_io.json", &io);
+}
+
+/// A harness in a block (ryueda 18.C, #1585): every leaf a net, bound or
+/// made `<harness>.<leaf>`; a harness port carries it; an instance maps
+/// the port to the parent's harness and flatten joins leaf by leaf.
+#[test]
+fn a_harness_joins_leaf_by_leaf() {
+    let p = Pair::breakout();
+    write_harness_types(&p);
+    let before = p.ok(&["netlist"]);
+    let members = |n: &Value, name: &str| -> usize {
+        n["nets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["name"] == name)
+            .map_or(0, |x| x["members"].as_array().unwrap().len())
+    };
+    p.ok(&["block", "create", "Leaf", "--id", "leaf"]);
+    let b = p.ok(&["block", "edit", "leaf", "--add-harness", "IO=mcu_io"]);
+    let h = &b["block"]["harnesses"]["io"];
+    assert_eq!(h["type"], "mcu_io", "{b}");
+    let leaves: Vec<&String> = h["bind"].as_object().unwrap().keys().collect();
+    assert_eq!(leaves, ["LED1", "LED2", "SPI.MOSI", "SPI.SCK"], "{b}");
+    let nets = p.ok(&["net", "list", "leaf"]);
+    assert!(nets.to_string().contains("IO.SPI.SCK"), "{nets}");
+    let b = p.ok(&["block", "edit", "leaf", "--add-port", "IO:harness=IO"]);
+    let port = b["block"]["ports"]
+        .as_object()
+        .unwrap()
+        .values()
+        .find(|x| x["name"] == "IO")
+        .unwrap()
+        .clone();
+    assert_eq!(port["kind"], "harness", "{b}");
+    assert_eq!(port["harness"], "io");
+    p.ok(&["component", "add", "leaf", "--of", "r_4k7", "--id", "ra"]);
+    p.ok(&["connect", "leaf/ra/1", "IO.SPI.SCK"]);
+    p.ok(&["connect", "leaf/ra/2", "rail:GND"]);
+    // The parent's harness, its SCK the breakout's SDA.
+    p.ok(&[
+        "block", "edit", "breakout", "--add-harness", "BUS=mcu_io", "--bind", "SPI.SCK=SDA",
+    ]);
+    p.ok(&[
+        "instance", "add", "breakout", "--of", "leaf", "--id", "k1", "--port", "IO=harness:BUS",
+    ]);
+    let n = p.ok(&["netlist"]);
+    assert_eq!(members(&n, "SDA"), members(&before, "SDA") + 1, "{n}");
+    for x in n["nets"].as_array().unwrap() {
+        let name = x["name"].as_str().unwrap();
+        assert!(!name.ends_with("IO.SPI.SCK"), "{name} is the parent's SDA");
+    }
+    // A binding of no leaf is refused.
+    let e = p.fails(
+        &["block", "edit", "breakout", "--add-harness", "X=mcu_io", "--bind", "NOPE=SDA"],
+        "harness_member_extra",
+        1,
+    );
+    assert_eq!(e["details"]["binding"], "NOPE");
+}
+
+/// Harnesses' ERC (ryueda 18.C): a harness port no parent maps, one
+/// mapped to a harness of another type (same leaves, another type: refused
+/// at write, found once the parent's harness is replaced), and a type that
+/// gained and lost a member after its harnesses were bound.
+#[test]
+fn harness_findings() {
+    let p = Pair::breakout();
+    write_harness_types(&p);
+    // `other` has spi's members, but is another type.
+    p.write(
+        "board/library/harnesses/other.json",
+        &ryueda::doc::to_string(
+            &json!({"name": "OTHER", "members": [
+                {"name": "SPI", "kind": "harness", "of": "spi"},
+                {"name": "LED", "kind": "bus", "of": "LED[1..2]"}
+            ]}),
+            ryueda::harness::KIND,
+            ryueda::harness::FORMAT,
+        ),
+    );
+    p.ok(&["block", "create", "Leaf", "--id", "leaf"]);
+    p.ok(&["block", "edit", "leaf", "--add-harness", "IO=mcu_io", "--add-port", "IO:harness=IO"]);
+    p.ok(&["block", "edit", "breakout", "--add-harness", "BUS=mcu_io"]);
+    p.ok(&["instance", "add", "breakout", "--of", "leaf", "--id", "k1"]);
+    p.ok(&[
+        "instance", "add", "breakout", "--of", "leaf", "--id", "k2", "--port", "IO=harness:BUS",
+    ]);
+    // Mapping a harness of another type is refused at write ...
+    p.ok(&["block", "edit", "breakout", "--add-harness", "ELSE=other"]);
+    p.fails(
+        &["instance", "edit", "breakout/k2", "--port", "IO=harness:ELSE"],
+        "harness_type_mismatch",
+        1,
+    );
+    // ... and found once the parent's harness is replaced by one of
+    // another type.
+    p.ok(&[
+        "block", "edit", "breakout", "--remove-harness", "BUS", "--add-harness", "BUS=other",
+    ]);
+    let found = |erc: &Value, code: &str| -> Vec<Value> {
+        erc["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["code"] == code)
+            .cloned()
+            .collect()
+    };
+    let erc = p.ok(&["erc"]);
+    let unmapped = found(&erc, "harness_port_unmapped");
+    assert_eq!(unmapped.len(), 1, "{erc}");
+    assert_eq!(unmapped[0]["details"]["instances"], json!(["breakout/k1"]));
+    let other = found(&erc, "harness_type_mismatch");
+    assert_eq!(other.len(), 1, "{erc}");
+    assert_eq!(other[0]["details"]["port_type"], "mcu_io");
+    assert_eq!(other[0]["details"]["harness_type"], "other");
+    assert!(found(&erc, "harness_member_missing").is_empty(), "{erc}");
+    // spi gains MISO and loses MOSI: every harness of it misses one leaf
+    // and binds one that is gone.
+    p.write(
+        "board/library/harnesses/spi.json",
+        &ryueda::doc::to_string(
+            &json!({"name": "SPI", "members": [
+                {"name": "SCK", "kind": "net"},
+                {"name": "MISO", "kind": "net"}
+            ]}),
+            ryueda::harness::KIND,
+            ryueda::harness::FORMAT,
+        ),
+    );
+    let erc = p.ok(&["erc"]);
+    let missing = found(&erc, "harness_member_missing");
+    let leaves: Vec<&Value> = missing.iter().map(|f| &f["details"]["member"]).collect();
+    // BUS and ELSE of the breakout, IO of the leaf.
+    assert_eq!(leaves, [&json!("SPI.MISO"); 3], "{erc}");
+    assert_eq!(missing[0]["severity"], "error");
+    let extra = found(&erc, "harness_member_extra");
+    assert_eq!(extra.len(), 3, "{erc}");
+    assert_eq!(extra[0]["severity"], "warning");
+}
+
+/// The harness commands (ryueda 18.C): types made, nested, shown with
+/// their leaves, listed, edited, and refused a cycle and a removal while
+/// another type names them.
+#[test]
+fn harness_commands() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "harness", "create", "spi", "--name", "SPI", "--member", "SCK:net", "--member",
+        "MOSI:net", "--member", "MISO:net", "--member", "CS[0..1]:bus",
+    ]);
+    p.ok(&[
+        "harness", "create", "mcu_io", "--name", "MCU_IO", "--member", "SPI:harness=spi",
+        "--member", "LED:bus=LED[1..3]",
+    ]);
+    let show = p.ok(&["harness", "show", "mcu_io"]);
+    assert_eq!(
+        show["leaves"],
+        json!(["SPI.SCK", "SPI.MOSI", "SPI.MISO", "SPI.CS0", "SPI.CS1", "LED1", "LED2", "LED3"]),
+        "{show}"
+    );
+    let list = p.ok(&["harness", "list"]);
+    assert_eq!(list["harnesses"].as_array().unwrap().len(), 2, "{list}");
+
+    let dry = p.ok(&["harness", "edit", "spi", "--remove-member", "MISO", "--dry-run"]);
+    assert_eq!(dry["dry_run"], true, "{dry}");
+    assert_eq!(p.ok(&["harness", "show", "spi"])["leaves"].as_array().unwrap().len(), 5);
+    p.ok(&["harness", "edit", "spi", "--remove-member", "MISO"]);
+    assert_eq!(p.ok(&["harness", "show", "spi"])["leaves"].as_array().unwrap().len(), 4);
+    let e = p.fails(
+        &["harness", "edit", "spi", "--member", "X:harness=mcu_io"],
+        "harness_invalid",
+        1,
+    );
+    assert!(e["details"]["cycle"].is_array(), "{e}");
+
+    let dry = p.fails(&["harness", "remove", "spi", "--dry-run"], "has_dependents", 1);
+    assert_eq!(dry["details"]["dependents"], json!(["harness self/mcu_io"]));
+    p.ok(&["harness", "remove", "mcu_io"]);
+    p.ok(&["harness", "remove", "spi"]);
+    assert!(p.ok(&["harness", "list"])["harnesses"].as_array().unwrap().is_empty());
 }

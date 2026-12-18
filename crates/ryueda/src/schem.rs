@@ -19,7 +19,8 @@ use std::collections::BTreeMap;
 /// A block's layout file, in its folder.
 pub const LAYOUT: &str = "layout.json";
 pub const LAYOUT_KIND: &str = "ryueda.layout";
-/// The newest layout format this build reads: 6 holds labels on wires,
+/// The newest layout format this build reads: 7 holds buses of more than
+/// two ends or ending at bus pins (plan 18.C); 6 holds labels on wires,
 /// `label` instructions and grouped nets (plan 18.B); 5 holds a region
 /// titled by its ID (plan 3.A); 4 holds off-sheet
 /// connectors, drawn buses and notes (plan 2.C); 3 holds regions, with each
@@ -27,7 +28,7 @@ pub const LAYOUT_KIND: &str = "ryueda.layout";
 /// the region and paper instructions (plan 2.A); 2 a lasting pin-level
 /// `align` (plan 1.D); every other layout is written at 1. A layout of
 /// format 1 or 2 reads as one with no regions, at the project's paper.
-pub const LAYOUT_FORMAT: u64 = 6;
+pub const LAYOUT_FORMAT: u64 = 7;
 /// What the PDF's border takes on every side of the paper.
 pub const BORDER: Nm = 10_000_000;
 /// The band at the foot of a page under the built-in title block (plan
@@ -218,7 +219,9 @@ fn node_key(n: &Node) -> Option<String> {
         Node::Net(id) => Some(id.to_string()),
         Node::Rail(id) => Some(format!("rail:{id}")),
         Node::Port(id) => Some(format!("port:{id}")),
-        Node::Nc => None,
+        // Plan 18.C: a bus or harness carries many nets; its pin is drawn
+        // through `Pin::bus`, never as one net's.
+        Node::Nc | Node::Bus(_) | Node::Harness(_) => None,
     }
 }
 
@@ -521,6 +524,8 @@ fn placeholder(
                 net,
                 nc,
                 show_number: true,
+                bus: None,
+                harness: None,
                 layers: Vec::new(),
             }
         })
@@ -597,6 +602,8 @@ pub(crate) fn unit_part(sym: &crate::symbol::Symbol, unit: u32, key: String, pre
                 net: None,
                 nc: false,
                 show_number: sym.pins.len() > 2,
+                bus: None,
+                harness: None,
                 layers: Vec::new(),
             }
         })
@@ -704,11 +711,16 @@ pub fn build(p: &Project, b: &BlockFiles) -> Result<Built> {
             key: format!("bus:{id}"),
             name: bus.name.clone(),
             members: bus
-                .nets
-                .iter()
+                .net_ids()
                 .filter_map(|n| index.get(n.as_str()).copied())
                 .collect(),
         })
+        .collect();
+    let bus_index: BTreeMap<&str, usize> = block
+        .buses
+        .keys()
+        .enumerate()
+        .map(|(k, id)| (id.as_str(), k))
         .collect();
     let net_of = |n: Option<&Node>| n.and_then(node_key).and_then(|k| index.get(&k).copied());
     let all_layers = layers(p, &b.id);
@@ -880,6 +892,24 @@ pub fn build(p: &Project, b: &BlockFiles) -> Result<Built> {
             })
             .unwrap_or_default();
         let mut part = ryusch::shape::stack_symbol(&format!("instance:{iid}"), &name, &ports);
+        // Plan 18.C: a bus port is one thick pin carrying the bus its
+        // instance maps it to.
+        if let Some(c) = child {
+            for (pid, port) in &c.ports {
+                if port.kind != crate::conn::PortKind::Bus {
+                    continue;
+                }
+                let bus = match i.ports.get(pid) {
+                    Some(Node::Bus(bid)) => bus_index.get(bid.as_str()).copied(),
+                    _ => None,
+                };
+                if let Some(pin) = part.pins.iter_mut().find(|x| x.number == pid.as_str()) {
+                    pin.net = None;
+                    pin.layers.clear();
+                    pin.bus = bus;
+                }
+            }
+        }
         part.value = match stacks.get(iid) {
             Some(list) => list.iter().map(Id::as_str).collect::<Vec<_>>().join(", "),
             None => iid.to_string(),
@@ -889,12 +919,21 @@ pub fn build(p: &Project, b: &BlockFiles) -> Result<Built> {
     }
     for (pid, port) in &block.ports {
         let key = format!("port:{pid}");
-        parts.push(ryusch::shape::port_symbol(
+        let mut flag = ryusch::shape::port_symbol(
             &key,
             &port.name,
             flow(port.direction),
             index.get(&key).copied(),
-        ));
+        );
+        // Plan 18.C: a bus port's flag carries its bus.
+        if port.kind == crate::conn::PortKind::Bus
+            && let Some(b) = port.bus.as_ref().and_then(|b| bus_index.get(b.as_str()))
+            && let Some(pin) = flag.pins.first_mut()
+        {
+            pin.net = None;
+            pin.bus = Some(*b);
+        }
+        parts.push(flag);
         of.push(Of::Port(pid.clone()));
     }
     let mut built = Built {

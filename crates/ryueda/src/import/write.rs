@@ -647,11 +647,7 @@ fn plan_design(
                     .map(|(k, x)| {
                         (
                             of(k),
-                            conn::Port {
-                                name: x.name.clone(),
-                                direction: x.direction,
-                                voltage: None,
-                            },
+                            conn::Port::net(x.name.clone(), x.direction, None),
                         )
                     })
                     .collect(),
@@ -663,11 +659,16 @@ fn plan_design(
                             of(k),
                             conn::Bus {
                                 name: x.name.clone(),
-                                nets: x.nets.iter().map(get).collect::<Result<_>>()?,
+                                nets: x
+                                    .nets
+                                    .iter()
+                                    .map(|k| get(k).map(conn::Node::Net))
+                                    .collect::<Result<_>>()?,
                             },
                         ))
                     })
                     .collect::<Result<_>>()?,
+                harnesses: BTreeMap::new(),
                 // Title fields the source's sheet set (plan 18.A): names
                 // the files may hold, the built-ins aside.
                 properties: b

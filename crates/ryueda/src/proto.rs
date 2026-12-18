@@ -2183,6 +2183,9 @@ pub enum Request {
         ports: Vec<crate::topcmd::PortOp>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         buses: Vec<crate::topcmd::BusOp>,
+        /// Harnesses added and removed (plan 18.C), before the ports.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        harnesses: Vec<crate::topcmd::HarnessOp>,
         /// Defaults for every placement: text sets, `null` removes.
         #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
         properties: serde_json::Map<String, Value>,
@@ -2446,6 +2449,43 @@ pub enum Request {
     /// Remove a title-block template and its logos.
     #[serde(rename = "title_block.remove")]
     TitleBlockRemove {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// A harness type in this project's own library (plan 18.C): its
+    /// members, each a net, a bus in notation or another type.
+    #[serde(rename = "harness.create")]
+    HarnessCreate {
+        id: String,
+        name: String,
+        members: Vec<crate::harness::Member>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// A harness type renamed, members removed by name and added at the
+    /// end.
+    #[serde(rename = "harness.edit")]
+    HarnessEdit {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        add: Vec<crate::harness::Member>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        remove: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// One harness type (`<id>`, `<alias>/<id>`), its leaves and users.
+    #[serde(rename = "harness.show")]
+    HarnessShow { id: String },
+    /// Every harness type the project's libraries hold.
+    #[serde(rename = "harness.list")]
+    HarnessList {},
+    /// Remove a harness type nothing names.
+    #[serde(rename = "harness.remove")]
+    HarnessRemove {
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
@@ -3201,6 +3241,9 @@ impl Request {
                 | Request::BoardHoleDelete { .. }
                 | Request::BlockCreate { .. }
                 | Request::BlockEdit { .. }
+                | Request::HarnessCreate { .. }
+                | Request::HarnessEdit { .. }
+                | Request::HarnessRemove { .. }
                 | Request::BlockDelete { .. }
                 | Request::ComponentAdd { .. }
                 | Request::ComponentEdit { .. }

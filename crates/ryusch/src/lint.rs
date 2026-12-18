@@ -807,6 +807,7 @@ pub fn lint_with(block: &Block, out: &Outcome, prefs: &Prefs) -> (Vec<Finding>, 
                     .fixed(vec![vec![Instruction::Net {
                         net: (*key).to_owned(),
                         style: NetStyle::Label,
+                        bus: None,
                     }]]),
                 );
             }
@@ -847,6 +848,7 @@ pub fn lint_with(block: &Block, out: &Outcome, prefs: &Prefs) -> (Vec<Finding>, 
                     .fixed(vec![vec![Instruction::Net {
                         net: (*key).to_owned(),
                         style: NetStyle::Label,
+                        bus: None,
                     }]]),
                 );
             }
@@ -870,6 +872,7 @@ pub fn lint_with(block: &Block, out: &Outcome, prefs: &Prefs) -> (Vec<Finding>, 
                 Instruction::Net {
                     net,
                     style: NetStyle::Grouped,
+                    bus: None,
                 } => net == key,
                 _ => false,
             });
@@ -916,6 +919,7 @@ pub fn lint_with(block: &Block, out: &Outcome, prefs: &Prefs) -> (Vec<Finding>, 
                 .fixed(vec![vec![Instruction::Net {
                     net: key.clone(),
                     style: NetStyle::Wire,
+                    bus: None,
                 }]]),
             );
         }
@@ -1979,7 +1983,16 @@ fn bus_unbundled(
         {
             continue;
         }
-        let Some(bundle) = crate::bus::bundle_with(block, i, &here, &leaves, &side_of) else {
+        let bus_pins = crate::bus::bus_pins_on(block, &parts, i);
+        let Some(bundle) = crate::bus::bundle_with(
+            block,
+            i,
+            &here,
+            &bus_pins,
+            &leaves,
+            &side_of,
+            crate::bus::MIN_MEMBERS,
+        ) else {
             continue;
         };
         let name = crate::bus::name(block, i, &bundle.members);
@@ -1998,6 +2011,7 @@ fn bus_unbundled(
             .fixed(vec![vec![Instruction::Net {
                 net: bus.key.clone(),
                 style: NetStyle::Bus,
+                bus: None,
             }]]),
         );
     }
@@ -2045,6 +2059,7 @@ fn off_sheet_local(
                     .fixed(vec![vec![Instruction::Net {
                         net: key.clone(),
                         style: NetStyle::Wire,
+                        bus: None,
                     }]]),
                 );
             }
@@ -3296,7 +3311,7 @@ mod tests {
                 .fixes
                 .iter()
                 .flatten()
-                .any(|i| matches!(i, Instruction::Net { net, style: NetStyle::Wire } if *net == k))
+                .any(|i| matches!(i, Instruction::Net { net, style: NetStyle::Wire, .. } if *net == k))
         );
         // A leaving net's region with no connector: found.
         let mut bad = out.clone();
@@ -3326,6 +3341,7 @@ mod tests {
             Instruction::Net {
                 net: "bus:q".into(),
                 style: NetStyle::Label,
+                bus: None,
             },
         );
         let out = crate::engine::lay_out(&b).unwrap();
@@ -3338,7 +3354,7 @@ mod tests {
         assert_eq!(f.points, 8, "two a member");
         // Its fix asks for the bus.
         assert!(f.fixes.iter().flatten().any(
-            |i| matches!(i, Instruction::Net { net, style: NetStyle::Bus } if net == "bus:q")
+            |i| matches!(i, Instruction::Net { net, style: NetStyle::Bus, .. } if net == "bus:q")
         ));
         // Drawn as a bus, not found.
         b.instructions.clear();
@@ -3363,6 +3379,7 @@ mod tests {
             Instruction::Net {
                 net: "rail:gnd".into(),
                 style: NetStyle::Grouped,
+                bus: None,
             },
         );
         let mut out = crate::engine::lay_out(&b).unwrap();

@@ -1137,6 +1137,7 @@ mod tests {
             Instruction::Net {
                 net: "rail:gnd".into(),
                 style: NetStyle::Grouped,
+                bus: None,
             },
         );
         ours_block.previous = Some(base.clone());

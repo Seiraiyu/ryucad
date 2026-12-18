@@ -411,10 +411,37 @@ pub fn pin<'a>(p: &'a Project, text: &str) -> Result<(&'a BlockFiles, Id, String
 }
 
 /// What a request's text names in `b`: `nc`, `rail:<id or name>`,
-/// `port:<id or name>`, or a net of the block by ID or name.
+/// `port:<id or name>`, `bus:<id or name>` and `harness:<id or name>`
+/// (an instance's bus and harness ports, plan 18.C), or a net of the
+/// block by ID or name.
 pub fn node(p: &Project, b: &BlockFiles, text: &str) -> Result<Node> {
     if text == NC {
         return Ok(Node::Nc);
+    }
+    let block = b.block.item.as_ref().ok();
+    if let Some(name) = text.strip_prefix("bus:") {
+        let found = block.and_then(|x| {
+            x.buses
+                .keys()
+                .find(|k| k.as_str() == name)
+                .or_else(|| x.buses.iter().find(|(_, y)| y.name == name).map(|(k, _)| k))
+        });
+        return found.cloned().map(Node::Bus).ok_or_else(|| {
+            Error::new(Code::NotFound, format!("block {} has no bus {name}", b.id))
+                .with("bus", name)
+        });
+    }
+    if let Some(name) = text.strip_prefix("harness:") {
+        let found = block.and_then(|x| {
+            x.harnesses
+                .keys()
+                .find(|k| k.as_str() == name)
+                .or_else(|| x.harnesses.iter().find(|(_, y)| y.name == name).map(|(k, _)| k))
+        });
+        return found.cloned().map(Node::Harness).ok_or_else(|| {
+            Error::new(Code::NotFound, format!("block {} has no harness {name}", b.id))
+                .with("harness", name)
+        });
     }
     if let Some(r) = text.strip_prefix("rail:") {
         return p.conn.rail(r).cloned().map(Node::Rail).ok_or_else(|| {
@@ -446,6 +473,8 @@ pub fn node_text(b: &Id, n: &Node) -> String {
         Node::Net(id) => format!("{b}/{id}"),
         Node::Rail(id) => format!("rail/{id}"),
         Node::Port(id) => format!("{b}/port:{id}"),
+        Node::Bus(id) => format!("{b}/bus:{id}"),
+        Node::Harness(id) => format!("{b}/harness:{id}"),
         Node::Nc => NC.to_owned(),
     }
 }
@@ -475,6 +504,31 @@ pub fn node_name(p: &Project, block: &Id, n: &Node) -> String {
                 .and_then(|x| x.ports.get(id))
                 .map_or_else(|| id.to_string(), |x| x.name.clone())
         ),
+        Node::Bus(id) => format!(
+            "bus {}",
+            b.and_then(|b| b.block.item.as_ref().ok())
+                .and_then(|x| x.buses.get(id))
+                .map_or_else(|| id.to_string(), |x| x.name.clone())
+        ),
+        Node::Harness(id) => format!(
+            "harness {}",
+            b.and_then(|b| b.block.item.as_ref().ok())
+                .and_then(|x| x.harnesses.get(id))
+                .map_or_else(|| id.to_string(), |x| x.name.clone())
+        ),
+    }
+}
+
+/// `invalid_param` for a pin given a bus or a harness: a pin meets one
+/// net (plan 18.C).
+pub fn one_net(n: Node, param: &str) -> Result<Node> {
+    match n {
+        Node::Bus(_) | Node::Harness(_) => Err(Error::new(
+            Code::InvalidParam,
+            "a pin connects to one net, a rail, a port or nc; a bus or harness maps an instance's bus or harness port (instance edit --port)",
+        )
+        .with("param", param)),
+        n => Ok(n),
     }
 }
 

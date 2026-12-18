@@ -421,6 +421,7 @@ pub fn newest(kind: &str) -> Option<u64> {
         crate::symbol::KIND => crate::symbol::FORMAT,
         crate::footprint::KIND => crate::footprint::FORMAT,
         crate::libcomp::KIND => crate::libcomp::FORMAT,
+        crate::harness::KIND => crate::harness::FORMAT,
         crate::schem::LAYOUT_KIND => crate::schem::LAYOUT_FORMAT,
         ryupdm::config::KIND => ryupdm::config::FORMAT,
         ryupdm::props::KIND => ryupdm::props::FORMAT,

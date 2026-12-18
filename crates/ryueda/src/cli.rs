@@ -343,6 +343,13 @@ enum Command {
         #[command(subcommand)]
         cmd: TitleBlockCmd,
     },
+    /// Harness types (a named set of nets, buses and other harness
+    /// types, as SPI = {SCK MOSI MISO CS[0..1]}): create, edit, show,
+    /// list, remove. A block's harness (block edit --add-harness) is one.
+    Harness {
+        #[command(subcommand)]
+        cmd: HarnessCmd,
+    },
     /// The style (the project's, the organisation's, the built-in one),
     /// or a subcommand.
     Style {
@@ -461,7 +468,8 @@ enum Command {
     /// left|right|top|bottom", "orient X... 0|90|180|270 [mirror]", "text
     /// X... refdes|value|both left|right|above|below", "net N
     /// wire|label|port|grouped|bus" (grouped: wired within regions,
-    /// labelled between), "label N at PIN [left|right|above|below]",
+    /// labelled between), "net N bus BUS" (a net in more than one bus:
+    /// the bus it is drawn in), "label N at PIN [left|right|above|below]",
     /// "label N in REGION|SHEET" (any number a net), "note REGION|SHEET
     /// TEXT", "idiom X...
     /// KIND|none", "flow X... reversed", "shift X... up|down|left|right
@@ -2170,7 +2178,9 @@ enum BlockCmd {
         #[arg(long)]
         description: Option<String>,
         /// NAME:DIRECTION (in, out, bidirectional, power, passive); repeat
-        /// for more.
+        /// for more. A NAME in bus notation (`D[0..7]:bidirectional`) is a
+        /// bus port, making its bus and member nets; NAME:harness=HARNESS a
+        /// harness port of one of the block's harnesses.
         #[arg(long = "add-port", value_name = "NAME:DIRECTION")]
         add_port: Vec<String>,
         /// PORT=NAME
@@ -2185,9 +2195,11 @@ enum BlockCmd {
         port_voltage: Vec<(String, String)>,
         #[arg(long = "remove-port", value_name = "PORT")]
         remove_port: Vec<String>,
-        /// NAME=NET,NET,...
-        #[arg(long = "add-bus", value_parser = pair)]
-        add_bus: Vec<(String, String)>,
+        /// NAME=NET,NET,..., or a bus in notation (`D[0..7]`, `{SDA SCL}`,
+        /// `I2C{SDA SCL}`): the block's nets of those names, and nets made
+        /// for the others.
+        #[arg(long = "add-bus", value_name = "NAME=NET,...|NOTATION")]
+        add_bus: Vec<String>,
         /// BUS=NET,NET,...: the bus's whole list.
         #[arg(long = "bus-nets", value_parser = pair)]
         bus_nets: Vec<(String, String)>,
@@ -2196,6 +2208,17 @@ enum BlockCmd {
         rename_bus: Vec<(String, String)>,
         #[arg(long = "remove-bus", value_name = "BUS")]
         remove_bus: Vec<String>,
+        /// NAME=TYPE: a harness of a harness type (`spi`, `<alias>/spi`),
+        /// each leaf a net made `NAME.<leaf>` unless --bind names one.
+        #[arg(long = "add-harness", value_parser = pair, value_name = "NAME=TYPE")]
+        add_harness: Vec<(String, String)>,
+        /// LEAF=NET (`SPI.SCK=SCLK`): the block's net a leaf of the one
+        /// harness --add-harness adds is.
+        #[arg(long = "bind", value_parser = pair, value_name = "LEAF=NET")]
+        bind: Vec<(String, String)>,
+        /// HARNESS: a harness no port carries; its nets stay.
+        #[arg(long = "remove-harness", value_name = "HARNESS")]
+        remove_harness: Vec<String>,
         #[command(flatten)]
         properties: PropertyFlags,
         #[command(flatten)]
@@ -4312,6 +4335,45 @@ enum ErcCmd {
 }
 
 #[derive(Subcommand)]
+enum HarnessCmd {
+    /// Type ID in this project's library: each --member NAME:net,
+    /// NAME:bus (its name bus notation, LED[1..3]), NAME:bus=NOTATION or
+    /// NAME:harness=TYPE (another type, <id> or <alias>/<id>), in order.
+    Create {
+        id: String,
+        #[arg(long)]
+        name: String,
+        #[arg(long = "member", value_name = "NAME:KIND")]
+        member: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// A new name, --remove-member by name, --member added at the end.
+    Edit {
+        id: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long = "member", value_name = "NAME:KIND")]
+        member: Vec<String>,
+        #[arg(long = "remove-member", value_name = "NAME")]
+        remove_member: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// A type (<id> or <alias>/<id>), its leaves (SPI.SCK, LED1) and what
+    /// names it.
+    Show { id: String },
+    /// Every type the project's libraries hold.
+    List,
+    /// Remove a type no other type and no block names.
+    Remove {
+        id: String,
+        #[command(flatten)]
+        expect: Expect,
+    },
+}
+
+#[derive(Subcommand)]
 enum TitleBlockCmd {
     /// Write template ID into this project's library from --json (a file
     /// as @FILE, - for stdin, or the text). Cells read properties as
@@ -6161,10 +6223,30 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             bus_nets,
             rename_bus,
             remove_bus,
+            add_harness,
+            bind,
+            remove_harness,
             properties,
             expect,
         }) => {
-            use ryueda::topcmd::{BusOp, PortOp};
+            use ryueda::topcmd::{BusOp, HarnessOp, PortOp};
+            if !bind.is_empty() && add_harness.len() != 1 {
+                return Err(Error::new(
+                    Code::Usage,
+                    "--bind binds the leaves of one --add-harness",
+                ));
+            }
+            // Removes first, so a harness is replaced in one call.
+            let mut harnesses: Vec<HarnessOp> = remove_harness
+                .iter()
+                .map(|h| HarnessOp::Remove { harness: h.clone() })
+                .collect();
+            harnesses.extend(add_harness.iter().map(|(name, ty)| HarnessOp::Add {
+                name: name.clone(),
+                ty: ty.clone(),
+                bind: bind.iter().cloned().collect(),
+                id: None,
+            }));
             let mut ports = Vec::new();
             for a in add_port {
                 let (name, dir) = a.split_once(':').ok_or_else(|| {
@@ -6173,11 +6255,30 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                         format!("--add-port {a:?} isn't NAME:DIRECTION"),
                     )
                 })?;
+                // `NAME:harness=H` (plan 18.C).
+                if let Some(h) = dir.strip_prefix("harness=") {
+                    ports.push(PortOp::Add {
+                        name: name.to_owned(),
+                        direction: ryueda::conn::Direction::Bidirectional,
+                        voltage: None,
+                        id: None,
+                        kind: ryueda::conn::PortKind::Harness,
+                        harness: Some(h.to_owned()),
+                    });
+                    continue;
+                }
+                let bus = ryueda::busname::members(name, &Default::default()).is_some();
                 ports.push(PortOp::Add {
                     name: name.to_owned(),
                     direction: direction(dir)?,
                     voltage: None,
                     id: None,
+                    kind: if bus {
+                        ryueda::conn::PortKind::Bus
+                    } else {
+                        ryueda::conn::PortKind::Net
+                    },
+                    harness: None,
                 });
             }
             for (port, name) in rename_port {
@@ -6208,11 +6309,21 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 ports.push(PortOp::Remove { port: port.clone() });
             }
             let mut buses = Vec::new();
-            for (name, list) in add_bus {
-                buses.push(BusOp::Add {
-                    name: name.clone(),
-                    nets: nets(list),
-                    id: None,
+            for a in add_bus {
+                buses.push(match a.split_once('=') {
+                    Some((name, list)) => BusOp::Add {
+                        name: name.to_owned(),
+                        nets: nets(list),
+                        id: None,
+                        expand: false,
+                    },
+                    // In notation (plan 18.C).
+                    None => BusOp::Add {
+                        name: a.clone(),
+                        nets: Vec::new(),
+                        id: None,
+                        expand: true,
+                    },
                 });
             }
             for (bus, list) in bus_nets {
@@ -6238,6 +6349,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 description: description.clone(),
                 ports,
                 buses,
+                harnesses,
                 properties: properties.map(),
                 expected_revision: expect.expect.clone(),
             }
@@ -6499,6 +6611,54 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         Command::TitleBlock {
             cmd: TitleBlockCmd::Show { id },
         } => Request::TitleBlockShow { id: id.clone() },
+        Command::Harness {
+            cmd:
+                HarnessCmd::Create {
+                    id,
+                    name,
+                    member,
+                    expect,
+                },
+        } => Request::HarnessCreate {
+            id: id.clone(),
+            name: name.clone(),
+            members: member
+                .iter()
+                .map(|m| ryueda::harnesscmd::member(m))
+                .collect::<Result<_>>()?,
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Harness {
+            cmd:
+                HarnessCmd::Edit {
+                    id,
+                    name,
+                    member,
+                    remove_member,
+                    expect,
+                },
+        } => Request::HarnessEdit {
+            id: id.clone(),
+            name: name.clone(),
+            add: member
+                .iter()
+                .map(|m| ryueda::harnesscmd::member(m))
+                .collect::<Result<_>>()?,
+            remove: remove_member.clone(),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Harness {
+            cmd: HarnessCmd::Show { id },
+        } => Request::HarnessShow { id: id.clone() },
+        Command::Harness {
+            cmd: HarnessCmd::List,
+        } => Request::HarnessList {},
+        Command::Harness {
+            cmd: HarnessCmd::Remove { id, expect },
+        } => Request::HarnessRemove {
+            id: id.clone(),
+            expected_revision: expect.expect.clone(),
+        },
         Command::TitleBlock {
             cmd: TitleBlockCmd::List,
         } => Request::TitleBlockList {},

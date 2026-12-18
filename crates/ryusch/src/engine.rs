@@ -1215,6 +1215,7 @@ fn attempt(block: &Block, r: &instr::Resolved, spread: Nm, again: &BTreeSet<usiz
         prev,
         &styles,
         &r.bus_styles,
+        &r.net_bus,
         &bypass,
         &rows,
         &r.text,
@@ -3264,6 +3265,7 @@ fn draw(
     prev: Option<&Layout>,
     asked: &BTreeMap<usize, NetStyle>,
     bus_styles: &BTreeMap<usize, NetStyle>,
+    net_bus: &BTreeMap<usize, usize>,
     bypass: &[Bypass],
     bank_rows: &[idiom::BankRow],
     asks: &BTreeMap<usize, Vec<(crate::layout::TextField, Side)>>,
@@ -3358,10 +3360,20 @@ fn draw(
             if bus_styles.get(&i) == Some(&NetStyle::Label) {
                 continue;
             }
-            let here = crate::bus::sides_on_sheet(block, &parts);
+            let mut here = crate::bus::sides_on_sheet(block, &parts);
+            // A net `net N bus BUS` puts in another bus isn't this one's.
+            here.retain(|n, _| net_bus.get(n).is_none_or(|&b| b == i));
             let leaves = |n: usize| net_sheets.get(&n).is_some_and(|s| s.len() > 1);
             let side_of = |p: usize, k: usize| st.shape(p).expect("placed").pins[k].side;
-            let Some(bundle) = crate::bus::bundle_with(block, i, &here, &leaves, &side_of) else {
+            let bus_pins = crate::bus::bus_pins_on(block, &parts, i);
+            let min = if bus_styles.get(&i) == Some(&NetStyle::Bus) {
+                crate::bus::MIN_ASKED
+            } else {
+                crate::bus::MIN_MEMBERS
+            };
+            let Some(bundle) =
+                crate::bus::bundle_with(block, i, &here, &bus_pins, &leaves, &side_of, min)
+            else {
                 if bus_styles.get(&i) == Some(&NetStyle::Bus)
                     && bus.members.iter().any(|n| pins_of.contains_key(n))
                 {
@@ -3387,6 +3399,42 @@ fn draw(
                 Err(why) => {
                     field = saved;
                     bus_notes.push(bus_note(block, i, &sid, &why));
+                }
+            }
+        }
+        // Harness lines (plan 18.C), after buses and before nets: each
+        // joins the sheet's pins that carry its harness whole.
+        for (i, h) in block.harnesses.iter().enumerate() {
+            let mut ends: Vec<(usize, usize)> = Vec::new();
+            for &pt in &parts {
+                for (k, pin) in block.parts[pt].pins.iter().enumerate() {
+                    if pin.harness == Some(i) {
+                        ends.push((pt, k));
+                    }
+                }
+            }
+            if ends.len() < 2 {
+                continue;
+            }
+            let before = prev
+                .and_then(|l| l.harnesses.get(&h.key))
+                .and_then(|by| by.get(&sid));
+            let saved = field.clone();
+            match draw_harness(block, &st, &mut field, i, &ends, before) {
+                Ok(d) => {
+                    layout
+                        .harnesses
+                        .entry(h.key.clone())
+                        .or_default()
+                        .insert(sid.clone(), d);
+                }
+                Err(why) => {
+                    field = saved;
+                    bus_notes.push(Note {
+                        code: "harness_not_drawn".into(),
+                        message: format!("{} has no line on {sid}: {why}", h.name),
+                        details: serde_json::json!({"harness": h.key, "sheet": sid, "why": why}),
+                    });
                 }
             }
         }
@@ -3456,7 +3504,7 @@ fn draw(
         // labels all the same) isn't asked anew: laid out over itself, a
         // layout is the same (plan 3.A). A move asks anew.
         let asked_before = |n: usize| {
-            let wire = |i: &Instruction| matches!(i, Instruction::Net { net, style: NetStyle::Wire } if block.net(net) == Some(n));
+            let wire = |i: &Instruction| matches!(i, Instruction::Net { net, style: NetStyle::Wire, .. } if block.net(net) == Some(n));
             prev.is_some_and(|l| l.instructions.values().any(wire))
                 && !block
                     .moves
@@ -5042,8 +5090,11 @@ fn draw_bus(
                 .map(|e| (e.on.as_str(), e.at, e.side))
                 .collect();
             let mut b: Vec<(String, Point, Side)> = Vec::new();
+            // A bus pin's end is kept with the bus's pins, not its entries.
+            a.extend(p.pins.iter().map(|e| (e.on.as_str(), e.at, e.side)));
             for (end, pins) in &bundle.ends {
                 let shape = st.shape(end.part).expect("placed");
+                let pins = if end.bus_pin { &pins[..1] } else { &pins[..] };
                 for &k in pins {
                     let part = &block.parts[end.part];
                     b.push((
@@ -5167,11 +5218,28 @@ fn find_bus(
     let name_of = |n: usize| block.nets[n].name.as_str();
     let stub = crate::bus::stub_len(bundle.members.iter().map(|n| name_of(*n)));
     let mut entries = Vec::new();
+    let mut bus_pins = Vec::new();
     let mut spines: Vec<[Point; 2]> = Vec::new();
     let mut ends: Vec<(Point, Side)> = Vec::new();
     for (end, pins) in &bundle.ends {
         let who = &block.parts[end.part].refdes;
         let shape = st.shape(end.part).expect("placed");
+        // A bus pin (plan 18.C): the trunk meets the pin's end, with no
+        // entries; its spine is the point.
+        if end.bus_pin {
+            let k = pins[0];
+            let pin = shape.pins[k];
+            let part = &block.parts[end.part];
+            bus_pins.push(BusEntry {
+                net: block.buses[i].key.clone(),
+                on: format!("{}/{}", part.key, part.pins[k].number),
+                at: pin.end,
+                side: pin.side,
+            });
+            ends.push((pin.end, pin.side));
+            spines.push([pin.end, pin.end]);
+            continue;
+        }
         let mut on_spine = Vec::new();
         let mut lo = [Nm::MAX, Nm::MAX];
         let mut hi = [Nm::MIN, Nm::MIN];
@@ -5262,20 +5330,32 @@ fn find_bus(
             text: name.clone(),
         });
     }
-    if let [(from, side), _] = ends[..] {
-        let target: BTreeSet<route::Node> = route::expand(&spines[1]).into_iter().collect();
-        let path = field.search(id, from, side, &target).ok_or_else(|| {
-            format!(
-                "no way for its trunk between {} and {}",
-                block.parts[bundle.ends[0].0.part].refdes,
-                block.parts[bundle.ends[1].0.part].refdes
-            )
-        })?;
-        let run = route::run_of(&path);
-        field
-            .mark(id, &run)
-            .map_err(|_| "no way for its trunk".to_owned())?;
-        trunk.push(run);
+    // Two ends or more (plan 18.C: up to `bus::MAX_ENDS`): the second
+    // end's spine is reached first, from the first end, as two ends
+    // always were; every further end then joins what is drawn, so the
+    // trunk is one net.
+    if ends.len() >= 2 {
+        let mut reached: BTreeSet<route::Node> = route::expand(&spines[1]).into_iter().collect();
+        let order = std::iter::once(0).chain(2..ends.len());
+        for j in order {
+            let (from, side) = ends[j];
+            let path = field.search(id, from, side, &reached).ok_or_else(|| {
+                format!(
+                    "no way for its trunk between {} and {}",
+                    block.parts[bundle.ends[j].0.part].refdes,
+                    block.parts[bundle.ends[if j == 0 { 1 } else { 0 }].0.part].refdes
+                )
+            })?;
+            let run = route::run_of(&path);
+            field
+                .mark(id, &run)
+                .map_err(|_| "no way for its trunk".to_owned())?;
+            reached.extend(route::expand(&spines[j]));
+            for w in run.windows(2) {
+                reached.extend(route::expand(&[w[0], w[1]]));
+            }
+            trunk.push(run);
+        }
     }
     // The bundle's name on its trunk, where no connector says it.
     if let Some(run) = trunk.first().filter(|_| connector.is_none()) {
@@ -5292,8 +5372,66 @@ fn find_bus(
         stub,
         trunk,
         entries,
+        pins: bus_pins,
         connector,
     })
+}
+
+/// Field IDs of harness lines (plan 18.C), past every bus's.
+const HARNESS_NET: usize = BUS_NET + usize::MAX / 4;
+
+/// Harness `i`'s line on a sheet (plan 18.C): kept as it was drawn where
+/// it joins the same pins at the same places and marks again; else runs
+/// found from the first pin to the second, then from each further pin to
+/// what is drawn, so the line is one.
+fn draw_harness(
+    block: &Block,
+    st: &State,
+    field: &mut Field,
+    i: usize,
+    ends: &[(usize, usize)],
+    prev: Option<&crate::layout::DrawnHarness>,
+) -> Result<crate::layout::DrawnHarness, String> {
+    use crate::layout::{BusEntry, DrawnHarness};
+    let id = HARNESS_NET + i;
+    let key = &block.harnesses[i].key;
+    let pins: Vec<BusEntry> = ends
+        .iter()
+        .map(|&(p, k)| {
+            let at = st.shape(p).expect("placed").pins[k];
+            BusEntry {
+                net: key.clone(),
+                on: format!("{}/{}", block.parts[p].key, block.parts[p].pins[k].number),
+                at: at.end,
+                side: at.side,
+            }
+        })
+        .collect();
+    if let Some(d) = prev
+        && d.pins == pins
+    {
+        let mut g = field.clone();
+        if d.trunk.iter().all(|run| g.mark(id, run).is_ok()) {
+            *field = g;
+            return Ok(d.clone());
+        }
+    }
+    let mut reached: BTreeSet<route::Node> = [route::node_of(pins[1].at)].into();
+    let mut trunk = Vec::new();
+    let order = std::iter::once(0).chain(2..pins.len());
+    for j in order {
+        let from = &pins[j];
+        let path = field
+            .search(id, from.at, from.side, &reached)
+            .ok_or_else(|| format!("no way for it from {}", from.on))?;
+        let run = route::run_of(&path);
+        field
+            .mark(id, &run)
+            .map_err(|_| format!("no room for it from {}", from.on))?;
+        reached.extend(route::expand(&run));
+        trunk.push(run);
+    }
+    Ok(DrawnHarness { trunk, pins })
 }
 
 /// The way from `a` to `b` along a run's first segment.
@@ -7718,6 +7856,7 @@ mod tests {
             Instruction::Net {
                 net: "q".into(),
                 style: NetStyle::Label,
+                bus: None,
             },
         );
         let before = lay(&labelled).layout;
@@ -7725,6 +7864,7 @@ mod tests {
         let wire = Instruction::Net {
             net: "q".into(),
             style: NetStyle::Wire,
+            bus: None,
         };
         for lasting in [true, false] {
             let mut b = block.clone();
@@ -7810,6 +7950,7 @@ mod tests {
         asked.moves = vec![Instruction::Net {
             net: "in_a".into(),
             style: NetStyle::Wire,
+            bus: None,
         }];
         let out = lay(&asked);
         let note = out
@@ -7840,6 +7981,7 @@ mod tests {
             Instruction::Net {
                 net: "rail:gnd".into(),
                 style: NetStyle::Label,
+                bus: None,
             },
             Instruction::Orient {
                 parts: vec!["c0".into()],
@@ -8038,6 +8180,7 @@ mod tests {
             Instruction::Net {
                 net: "bus:q".into(),
                 style: NetStyle::Label,
+                bus: None,
             },
         );
         let out = lay(&b);
@@ -8383,6 +8526,7 @@ mod tests {
             Instruction::Net {
                 net: "rail:gnd".into(),
                 style: NetStyle::Grouped,
+                bus: None,
             },
         );
         b.previous = Some(first.clone());

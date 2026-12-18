@@ -462,7 +462,14 @@ impl Names<'_> {
                 parts(l),
                 if *mirror { " mirror" } else { "" }
             ),
-            Instruction::Net { net, style } => format!(
+            Instruction::Net {
+                net, bus: Some(b), ..
+            } => format!(
+                "net {} bus {}",
+                Self::quote(&self.net_text(net)),
+                Self::quote(&self.net_text(b))
+            ),
+            Instruction::Net { net, style, .. } => format!(
                 "net {} {}",
                 Self::quote(&self.net_text(net)),
                 match style {
@@ -624,6 +631,7 @@ pub const FORMS: &[&str] = &[
     "orient X... 0|90|180|270 [mirror]",
     "text X... refdes|value|both left|right|above|below",
     "net N wire|label|port|grouped|bus (grouped: wire within regions, label between; a bus by its name or bus:NAME)",
+    "net N bus BUS (a net in more than one bus: the bus it is drawn in)",
     "label N at PIN [left|right|above|below] | label N in REGION|SHEET (any number a net; a rail's is its port)",
     "note REGION|SHEET TEXT (one line, up to 120 characters; {property} filled)",
     "idiom X... KIND|none",
@@ -878,6 +886,19 @@ impl Names<'_> {
                 }
             }
             "net" => {
+                // Plan 18.C: the bus a net in more than one is drawn in.
+                let named_bus = if rest.len() == 3 && rest[1] == "bus" {
+                    Some((self.net(&rest[0])?, self.bus(&rest[2])?))
+                } else {
+                    None
+                };
+                if let Some((net, bus)) = named_bus {
+                    Instruction::Net {
+                        net,
+                        style: NetStyle::Bus,
+                        bus: Some(bus),
+                    }
+                } else {
                 let long = ["wire", "within", "regions,", "label", "between"];
                 let style_words: Vec<&str> = rest.iter().skip(1).map(String::as_str).collect();
                 let style = if style_words == long {
@@ -911,7 +932,12 @@ impl Names<'_> {
                         "net BUS bus: only a bus is drawn as one (bus:NAME)",
                     ));
                 }
-                Instruction::Net { net, style }
+                Instruction::Net {
+                    net,
+                    style,
+                    bus: None,
+                }
+                }
             }
             "label" => {
                 let form = "label N at PIN [left|right|above|below] | label N in REGION|SHEET";
@@ -1180,6 +1206,7 @@ mod tests {
         let bus = |key: &str, style| Instruction::Net {
             net: key.into(),
             style,
+            bus: None,
         };
         assert_eq!(read("net D bus"), bus("bus:b1", NetStyle::Bus));
         assert_eq!(read("net bus:D label"), bus("bus:b1", NetStyle::Label));
@@ -1260,6 +1287,7 @@ mod tests {
         let g = Instruction::Net {
             net: key.clone(),
             style: NetStyle::Grouped,
+            bus: None,
         };
         let q = Names::quote(&name);
         assert_eq!(read(&format!("net {q} grouped")), g);

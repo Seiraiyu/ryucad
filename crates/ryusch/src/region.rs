@@ -751,6 +751,7 @@ mod tests {
             Instruction::Net {
                 net: "rail:gnd".into(),
                 style: NetStyle::Grouped,
+                bus: None,
             },
         );
         let l = crate::engine::lay_out(&b).unwrap().layout;

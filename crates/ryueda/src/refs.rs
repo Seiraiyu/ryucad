@@ -2,8 +2,9 @@
 //! a status or `view.show` names, resolved against the project's blocks.
 //! `<block>/<component>`, `<block>/<component>/<pin>`, `<block>/<net>`,
 //! `<block>/rail:<id>`, `<block>/port:<id>`, `<block>/instance:<id>`,
-//! `<block>/bus:<id>`, `<block>/region:<id>`, `<block>/note:<id>` and
-//! `<block>/label:<net>@<component>/<pin>`: what `schem::ref_path`
+//! `<block>/bus:<id>`, `<block>/region:<id>`, `<block>/note:<id>`,
+//! `<block>/harness:<id>` and `<block>/harness:<id>/<leaf>` (plan 18.C)
+//! and `<block>/label:<net>@<component>/<pin>`: what `schem::ref_path`
 //! writes from a layout key, and a pin besides.
 
 use crate::design::BlockFiles;
@@ -28,6 +29,8 @@ pub enum Kind {
     Region,
     Note,
     Label,
+    /// A harness, or one leaf of it (plan 18.C).
+    Harness,
 }
 
 /// A reference that names something: its block, what it names, and the
@@ -68,6 +71,17 @@ fn kind_in(p: &Project, b: &BlockFiles, rest: &str) -> Option<Kind> {
         }
         let (component, _) = on.rsplit_once('/')?;
         return (net_in(p, b, net) && has(&b.components, component)).then_some(Kind::Label);
+    }
+    // A harness, or a leaf of it (`harness:io/SPI.SCK`), by ID.
+    if let Some(h) = rest.strip_prefix("harness:") {
+        let (id, leaf) = match h.split_once('/') {
+            Some((id, leaf)) => (id, Some(leaf)),
+            None => (h, None),
+        };
+        let (_, x) = block?.harnesses.iter().find(|(k, _)| k.as_str() == id)?;
+        return leaf
+            .is_none_or(|l| x.bind.contains_key(l))
+            .then_some(Kind::Harness);
     }
     if let Some((component, pin)) = rest.split_once('/') {
         let (_, c) = b.components.iter().find(|(k, _)| k.as_str() == component)?;
@@ -165,6 +179,7 @@ fn names(p: &Project, b: &BlockFiles) -> Vec<String> {
     if let Ok(x) = &b.block.item {
         out.extend(x.ports.keys().map(|k| format!("{id}/port:{k}")));
         out.extend(x.buses.keys().map(|k| format!("{id}/bus:{k}")));
+        out.extend(x.harnesses.keys().map(|k| format!("{id}/harness:{k}")));
     }
     if let Some(Ok(l)) = &b.layout {
         out.extend(l.regions.keys().map(|k| format!("{id}/region:{k}")));

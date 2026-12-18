@@ -296,6 +296,7 @@ fn every_edit_on(b: Block, name: &str) {
             Instruction::Net {
                 net: "rail:gnd".into(),
                 style: ryusch::layout::NetStyle::Grouped,
+                bus: None,
             },
         );
         check(
