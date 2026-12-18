@@ -902,6 +902,33 @@ impl Options {
     }
 }
 
+impl Joint {
+    /// Into a thread, at least `min_engagement` × D or the whole thread,
+    /// whichever is shorter; past a nut side, `protrusion` pitches (and
+    /// the nut). Never past the free reach.
+    fn lengths_by(&mut self, o: Options) {
+        let (Some(seat), Some(end), Some(t)) = (self.seat, self.grip_end, self.thread.as_ref())
+        else {
+            return;
+        };
+        let into = self.members.iter().any(|m| m.role == Role::Thread);
+        let (need, plus_nut) = if into {
+            (
+                (o.min_engagement * t.major).min(self.thread_len.unwrap_or(f64::INFINITY)),
+                false,
+            )
+        } else {
+            (o.protrusion * t.pitch, true)
+        };
+        self.lengths = Some(Lengths {
+            min: end + need - seat,
+            max: self.free,
+            engagement: need,
+            plus_nut,
+        });
+    }
+}
+
 /// `asm`'s joints at `rev` (the working files when none).
 pub fn joints(
     session: &mut Session,
@@ -911,7 +938,6 @@ pub fn joints(
 ) -> Result<Arc<Joints>> {
     let (_, session) = session.at(rev)?;
     let (members, screws) = gather(session, asm, &Rev::Working)?;
-    let _ = opts;
     let model = session.model(asm, &Rev::Working)?;
     let obs = obstacles(&model);
     let mut found = assemble(asm, members, screws);
@@ -922,6 +948,9 @@ pub fn joints(
     }
     // A cancel that stopped a cast mid-way left a reach undecided.
     job.check()?;
+    for j in &mut found.joints {
+        j.lengths_by(opts);
+    }
     Ok(Arc::new(found))
 }
 
@@ -1196,5 +1225,22 @@ pub(crate) mod tests {
             "10 mm of plates and a 3 mm gap: {:?}",
             joint.free
         );
+    }
+
+    #[test]
+    fn lengths_engage_one_diameter_and_stop_short_of_the_reach() {
+        let (_dir, mut s) = stacked();
+        let j = joints(&mut s, &frame(), None, Options::default()).unwrap();
+        let joint = &j.joints[0];
+        let l = joint.lengths.as_ref().unwrap();
+        let grip = joint.grip().unwrap();
+        assert!((l.min - (grip + 0.003)).abs() < 1e-9, "1.0 × D into the thread");
+        assert!((l.max.unwrap() - joint.free.unwrap()).abs() < 1e-12);
+        assert!(!l.plus_nut);
+        // 1.5 × D asks for 4.5 mm.
+        let o = Options::new(Some(1.5), None).unwrap();
+        let j = joints(&mut s, &frame(), None, o).unwrap();
+        assert!((j.joints[0].lengths.as_ref().unwrap().min - (grip + 0.0045)).abs() < 1e-9);
+        assert!(Options::new(Some(0.0), None).is_err());
     }
 }
