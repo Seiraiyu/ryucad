@@ -110,7 +110,7 @@ pub fn node(bytes: &mut Bytes, depth: u32) -> Node {
         },
         12 => {
             let seed = u64::from(bytes.byte());
-            let signed = bytes.byte() % 2 == 0;
+            let signed = bytes.byte().is_multiple_of(2);
             Node::Distance {
                 source: block_source(seed).1,
                 signed,
