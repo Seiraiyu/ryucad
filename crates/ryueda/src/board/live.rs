@@ -126,15 +126,51 @@ impl Live {
             return Ok((Update::Rebuilt, Some(old)));
         }
         let stage = crate::profile::stage("live.assemble");
-        let s = Arc::new(shapes::assemble(p, b, &pieces, &self.check().shapes.pours)?);
-        drop(stage);
         // A moved outline (a part's edge cut, ryueda 9.A) changes every
-        // edge finding, which are scoped: rebuild.
-        if s.outline != self.check().shapes.outline || s.edges != self.check().shapes.edges {
+        // edge finding, which are scoped: rebuild, the old state whole.
+        let (outline, edges) = shapes::outline_of(p, b, &pieces)?;
+        if outline != self.check().shapes.outline || edges != self.check().shapes.edges {
+            drop(stage);
             let pours = self.check().shapes.pours.clone();
             let old = std::mem::replace(self, Live::build_over(p, b, &pours)?);
             return Ok((Update::Rebuilt, Some(old)));
         }
+        // The old shapes are edited into the new when nothing else holds
+        // them and neither leaves unused copper out (21.C, #1130); what
+        // reads the old ones below reads their pours, outline and edges,
+        // left in their place. Else assembled whole.
+        shapes::assemblable(p, b)?;
+        let edit = !flashing_pieces(&self.pieces) && !flashing_pieces(&pieces);
+        let taken = self
+            .check
+            .as_mut()
+            .filter(|_| edit)
+            .and_then(Arc::get_mut)
+            .and_then(|c| Arc::get_mut(&mut c.shapes))
+            .map(std::mem::take);
+        let s = match taken {
+            Some(old) => {
+                let (new, pours) = shapes::assemble_edit(p, b, &self.pieces, &pieces, old)?;
+                let left = super::shapes::BoardShapes {
+                    pours,
+                    outline: new.outline.clone(),
+                    edges: new.edges.clone(),
+                    copper_layers: new.copper_layers,
+                    name: new.name.clone(),
+                    id: new.id.clone(),
+                    ..Default::default()
+                };
+                let c =
+                    Arc::get_mut(self.check.as_mut().expect("taken above")).expect("held by none");
+                c.shapes = Arc::new(left);
+                Arc::new(new)
+            }
+            None => {
+                let _whole = crate::profile::stage("live.assemble_whole");
+                Arc::new(shapes::assemble(p, b, &pieces, &self.check().shapes.pours)?)
+            }
+        };
+        drop(stage);
         let same = pieces.by.len() == self.pieces.by.len()
             && pieces
                 .by
@@ -154,7 +190,7 @@ impl Live {
             let c = drc::check_with(
                 p,
                 b,
-                old.shapes.clone(),
+                s.clone(),
                 old.conn.clone(),
                 Some((old.raw.as_slice(), &dirty)),
                 Some((old.preset.clone(), old.rules.clone())),
@@ -271,44 +307,50 @@ fn dirty_of(
             d.objs.insert(k.clone());
         }
     }
-    for s in [old, new] {
+    // Each dirty object's references, from its pieces old and new (the
+    // shapes concatenate them; the old shapes may be edited by now).
+    for ps in [was, now] {
         for o in &d.objs {
             match o {
                 Obj::Placement(r) => {
+                    let Some((_, x)) = ps.by.get(o) else { continue };
                     d.refs.extend(
-                        s.pads
+                        x.pads
                             .iter()
                             .filter(|x| &x.occurrence == r)
                             .map(|x| x.reference.clone()),
                     );
                     d.refs.extend(
-                        s.courtyards
+                        x.courtyards
                             .iter()
                             .filter(|x| &x.occurrence == r)
                             .map(|x| x.owner.clone()),
                     );
                     d.refs.extend(
-                        s.keepouts
+                        x.keepouts
                             .iter()
                             .filter(|x| x.part.as_deref() == Some(r.as_str()))
                             .map(|x| x.reference.clone()),
                     );
                     d.refs.extend(
-                        s.copper_graphics
+                        x.copper_graphics
                             .iter()
                             .filter(|x| &x.occurrence == r)
                             .map(|x| x.reference.clone()),
                     );
-                    d.refs.extend(s.holes.iter().filter(|x| matches!(&x.of, super::shapes::HoleOf::Pad { occ, .. } if occ == r)).map(|x| x.owner.clone()));
+                    d.refs.extend(x.holes.iter().filter(|x| matches!(&x.of, super::shapes::HoleOf::Pad { occ, .. } if occ == r)).map(|x| x.owner.clone()));
                 }
                 Obj::Track(_) | Obj::Via(_) | Obj::Hole(_) | Obj::Drawing(_) => {}
                 Obj::Keepout(id) => {
-                    d.refs.extend(
-                        s.keepouts
-                            .iter()
-                            .filter(|x| x.reference.ends_with(&format!(":keepout/{id}")))
-                            .map(|x| x.reference.clone()),
-                    );
+                    let end = format!(":keepout/{id}");
+                    for (_, x) in ps.by.values() {
+                        d.refs.extend(
+                            x.keepouts
+                                .iter()
+                                .filter(|x| x.reference.ends_with(&end))
+                                .map(|x| x.reference.clone()),
+                        );
+                    }
                 }
             }
         }
@@ -359,6 +401,13 @@ fn dirty_of(
 }
 
 /// Whether a board leaves some via's or pad's unused copper out.
+/// [`flashing`] of the shapes `ps` assemble into.
+fn flashing_pieces(ps: &Pieces) -> bool {
+    ps.by.values().any(|(_, x)| {
+        x.vias.iter().any(|v| !v.unused.is_keep()) || x.pads.iter().any(|p| !p.unused.is_keep())
+    })
+}
+
 fn flashing(s: &super::shapes::BoardShapes) -> bool {
     s.vias.iter().any(|v| !v.unused.is_keep()) || s.pads.iter().any(|p| !p.unused.is_keep())
 }
