@@ -177,6 +177,73 @@ jobs:
             crates/ryuplm-app/tests/snapshots/*.new.png
           if-no-files-found: ignore
 
+  window-linux-x64:
+    # The apps' window tests, one at a time (the `window` test group,
+    # .config/nextest.toml), each app in a job of its own, from the same
+    # archive: the ryucad, ryueda and ryuplm they start are the
+    # workspace's, as in the slices.
+    name: ubuntu-latest (${{ matrix.name }})
+    needs: build-linux-x64
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: window tests
+            filter: package(ryucad-app) & binary(window)
+          - name: ryueda window tests
+            filter: package(ryueda-app) & binary(window)
+          - name: ryuplm window tests
+            filter: package(ryuplm-app) & binary(window)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.154
+      - name: a software graphics adapter (lavapipe) for the apps' tests
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      - uses: actions/download-artifact@v4
+        with:
+          name: nextest-linux-x64
+      - run: >-
+          cargo nextest run --profile ci
+          --archive-file nextest-linux-x64.tar.zst
+          --extract-to "${{ github.workspace }}" --workspace-remap "${{ github.workspace }}"
+          -E '${{ matrix.filter }}'
+        env:
+          RYUCAD_REQUIRE_GPU: 1
+          RYUPLM_REQUIRE_GPU: 1
+          RYUCAD_TEST_PREBUILT: 1
+          RYUEDA_TEST_PREBUILT: 1
+          RYUPLM_TEST_PREBUILT: 1
+      - if: success() || failure()
+        name: no test ran cargo
+        run: |
+          if [ -e target/ci/.fingerprint ]; then
+            echo "::error::a test ran cargo in a test job; it must use the prebuilt binaries (RYU*_TEST_PREBUILT)"
+            exit 1
+          fi
+      - if: success() || failure()
+        name: the tests this job ran
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-ubuntu-latest-w${{ strategy.job-index }}
+          path: target/nextest/ci/junit.xml
+          retention-days: 7
+          if-no-files-found: error
+      - if: failure()
+        name: the viewport as drawn, if it no longer matches its snapshot
+        uses: actions/upload-artifact@v4
+        with:
+          name: viewport-linux-w${{ strategy.job-index }}
+          path: |
+            crates/ryucad-app/tests/snapshots/*.new.png
+            crates/ryueda-app/tests/snapshots/*.new.png
+            crates/ryuplm-app/tests/snapshots/*.new.png
+          if-no-files-found: ignore
+
   test:
     # Linux x64 runs every test that isn't ignored: the window tests (one
     # at a time, .config/nextest.toml) in a job of their own, the rest in
@@ -191,21 +258,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: ubuntu-latest (window tests)
-            os: ubuntu-latest
-            tests: -p ryucad-app --test window
-            # Its tests find ryucad-test beside them (#555).
-            example: 1
-          - name: ubuntu-latest (ryueda window tests)
-            os: ubuntu-latest
-            tests: -p ryueda-app --test window
-            # They find the ryueda built here beside them.
-            ryueda: 1
-          - name: ubuntu-latest (ryuplm window tests)
-            os: ubuntu-latest
-            tests: -p ryuplm-app --test window
-            # They find the ryuplm built here beside them.
-            ryuplm: 1
           - name: ubuntu-24.04-arm
             os: ubuntu-24.04-arm
             tests: --workspace --lib --bins --test determinism
@@ -253,15 +305,6 @@ jobs:
       - if: matrix.os == 'ubuntu-latest'
         name: a software graphics adapter (lavapipe) for the apps' tests
         run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
-      # The window tests take ryucad-test, built here with their own
-      # profile and features, instead of building ryucad again in each
-      # test's process (#555, crates/ryucad-app/tests/common/mod.rs).
-      - if: matrix.example == 1
-        run: cargo build --profile ci -p ryucad-app --example ryucad-test
-      - if: matrix.ryueda == 1
-        run: cargo build --profile ci -p ryueda --bin ryueda
-      - if: matrix.ryuplm == 1
-        run: cargo build --profile ci -p ryuplm --bin ryuplm
       # The ci profile (Cargo.toml): optimized a little, no debug info.
       - run: ${{ matrix.guard }} cargo nextest run --cargo-profile ci --profile ci ${{ matrix.tests }}
         env:
