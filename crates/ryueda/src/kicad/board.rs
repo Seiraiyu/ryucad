@@ -326,6 +326,7 @@ pub fn map(
         preset: crate::board::preset::base_for(2),
         rules: Default::default(),
         class_rules: BTreeMap::new(),
+        scoped: BTreeMap::new(),
         placements: BTreeMap::new(),
         tracks: BTreeMap::new(),
         vias: BTreeMap::new(),

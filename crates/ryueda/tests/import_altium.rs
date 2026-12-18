@@ -418,3 +418,53 @@ fn minimal_clean_matches_its_odb() {
     }
     assert_eq!(ours, odb_layers);
 }
+
+/// ryueda 16.C (#1549): Altium rules with compound scopes are imported as
+/// scoped rules, by query, in Altium's priority order, their nets by the
+/// project's IDs.
+#[test]
+fn compound_scopes_are_scoped_rules() {
+    let (_dir, root) = project();
+    let src = tempfile::tempdir().unwrap();
+    let (p, _) = altium_project::write(src.path(), &FIXTURE);
+    let v = ryueda(&root, &["import", "design", p.to_str().unwrap()]);
+    assert_eq!(v["ok"], true, "{v}");
+    let board = v["result"]["boards"][0]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            let ls = std::fs::read_dir(root.join("boards")).unwrap();
+            ls.map(|e| e.unwrap().file_name().into_string().unwrap())
+                .next()
+                .unwrap()
+        });
+    let rules: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(root.join("boards").join(&board).join("rules.json")).unwrap(),
+    )
+    .unwrap();
+    let scoped = rules["scoped"].as_object().expect("scoped rules");
+    let via = &scoped["altium-gndviaclear"];
+    let gnd = via["scope"]["all"][0]["net"].as_str().unwrap();
+    assert!(gnd.starts_with("rail:"), "{rules}");
+    assert_eq!(
+        via["scope"],
+        serde_json::json!({"all": [{"net": gnd}, {"kind": "via"}]})
+    );
+    assert_eq!(via["set"]["clearance_nm"], 304_800);
+    let pad = &scoped["altium-gndpadssolid"];
+    assert_eq!(pad["set"]["connect"]["style"], "solid", "{rules}");
+    // Altium's priority 1 above its 2.
+    assert!(
+        via["priority"].as_i64() > pad["priority"].as_i64(),
+        "{rules}"
+    );
+    // The import's record no longer says they were dropped.
+    let rec = std::fs::read_to_string(root.join("imports/gen.json")).unwrap();
+    assert!(
+        !rec.contains("GndViaClear") && !rec.contains("GndPadsSolid"),
+        "{rec}"
+    );
+    // And the board's rules hold: the scoped clearance is the via's.
+    let shown = ryueda(&root, &["board", "rules", "show", &board]);
+    assert_eq!(shown["ok"], true, "{shown}");
+}

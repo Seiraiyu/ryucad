@@ -280,6 +280,13 @@ pub fn apply(
     let pair_classes = pair_classes(doc, design);
     // Rules by kind and scope, the winner the lowest PRIORITY.
     let mut chosen: BTreeMap<(String, Scope, Option<Scope>), &Props> = BTreeMap::new();
+    // Rules whose scopes only a query says (ryueda 16.C).
+    let mut compound: Vec<(
+        &Props,
+        &str,
+        crate::query::Query,
+        Option<crate::query::Query>,
+    )> = Vec::new();
     let drop = |p: &Props, notes: &mut Vec<Note>, reason: &str| {
         notes.push(rule_note(p, source, reason));
     };
@@ -317,7 +324,23 @@ pub fn apply(
             drop(p, notes, "kind");
             continue;
         };
-        let Some(s1) = scope(p.get("SCOPE1EXPRESSION").unwrap_or("All")) else {
+        // A scope the simple forms can't say: a query, if it says it
+        // (ryueda 16.C, #1549), a scoped rule after the rest.
+        let e1 = p.get("SCOPE1EXPRESSION").unwrap_or("All");
+        let e2 = two_scopes(k).then(|| p.get("SCOPE2EXPRESSION").unwrap_or("All"));
+        if scope(e1).is_none() || e2.is_some_and(|e| scope(e).is_none()) {
+            match (
+                query(e1, &copper_named),
+                e2.map(|e| query(e, &copper_named)).transpose(),
+            ) {
+                (Ok(q1), Ok(q2)) => compound.push((p, *k, q1, q2)),
+                (Err(c), _) | (_, Err(c)) => {
+                    notes.push(rule_note(p, source, "scope").with("condition", &c));
+                }
+            }
+            continue;
+        }
+        let Some(s1) = scope(e1) else {
             drop(p, notes, "scope");
             continue;
         };
@@ -530,8 +553,192 @@ pub fn apply(
         }
     }
     pours(doc, &chosen, b, refs, source, notes, r);
+    scoped(doc, compound, b, refs, source, notes, r);
     preset(b, r);
     ring_rule
+}
+
+/// Altium's copper layer names as ryueda's positions, where the name
+/// alone says it: `TopLayer` and `BottomLayer` (an inner layer's
+/// position needs the stackup's order, and its clause is said instead).
+fn copper_named(n: &str) -> Option<String> {
+    match n.trim().to_ascii_lowercase().as_str() {
+        "toplayer" => Some("top".to_owned()),
+        "bottomlayer" => Some("bottom".to_owned()),
+        _ => None,
+    }
+}
+
+/// `altium-` and a rule's name, lowercased, with each run of anything
+/// but `[a-z0-9]` one `-`.
+fn slug(name: &str) -> String {
+    let mut out = String::from("altium-");
+    let mut dash = false;
+    for c in name.to_ascii_lowercase().chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+            dash = false;
+        } else if !dash {
+            out.push('-');
+            dash = true;
+        }
+    }
+    out.trim_end_matches('-').to_owned()
+}
+
+/// What a rule of `kind` sets, scoped by query (ryueda 16.C): the kinds
+/// whose fields a rule set holds per item. `None`: the kind is the
+/// board's or the preset's alone, and its scope can't narrow it.
+fn scoped_set(kind: &str, p: &Props, r: &mut Rounding) -> Option<RuleSet> {
+    use crate::board::pour::Connect;
+    use crate::board::rules::ConnectRule;
+    let mut set = RuleSet::default();
+    match kind {
+        "Clearance" => set.clearance_nm = Some(len(p, "GAP", r)?),
+        "Width" => {
+            set.track_width_nm =
+                Some(len(p, "PREFEREDWIDTH", r).or_else(|| len(p, "MINLIMIT", r))?);
+        }
+        "RoutingVias" => {
+            set.via = Some(ViaRule {
+                drill_nm: len(p, "HOLEWIDTH", r)?,
+                diameter_nm: len(p, "WIDTH", r)?,
+            });
+        }
+        "PolygonConnect" | "PlaneConnect" => {
+            let plane = kind == "PlaneConnect";
+            let style = p.get(if plane {
+                "PLANECONNECTSTYLE"
+            } else {
+                "CONNECTSTYLE"
+            });
+            let style = match style.map(str::to_ascii_lowercase).as_deref() {
+                Some("direct") => Connect::Solid,
+                Some("noconnect") => Connect::None,
+                _ => Connect::Thermal,
+            };
+            let thermal = style == Connect::Thermal;
+            set.connect = Some(ConnectRule {
+                style: Some(style),
+                gap_nm: thermal
+                    .then(|| len(p, if plane { "RELIEFAIRGAP" } else { "AIRGAPWIDTH" }, r))
+                    .flatten(),
+                spoke_nm: thermal.then(|| len(p, "RELIEFCONDUCTORWIDTH", r)).flatten(),
+                ..ConnectRule::default()
+            });
+        }
+        "PlaneClearance" => set.plane_clearance_nm = Some(len(p, "CLEARANCE", r)?),
+        "DiffPairsRouting" => {
+            set.pair = Some(PairRule {
+                gap_nm: len(p, "MOSTFREQGAP", r).or_else(|| len(p, "TOPLAYER_PREFGAP", r)),
+                width_nm: len(p, "PREFEREDWIDTH", r).or_else(|| len(p, "TOPLAYER_PREFWIDTH", r)),
+                ..PairRule::default()
+            });
+        }
+        "ViasUnderSMD" => {
+            set.via_in_pad = Some(if p.yes("ALLOWED") {
+                ViaInPad::Allowed
+            } else {
+                ViaInPad::Forbidden
+            });
+        }
+        _ => return None,
+    }
+    Some(set)
+}
+
+/// The rules whose scopes only a query says, as the board's scoped rules
+/// (ryueda 16.C, #1549), in Altium's priority order: each kind's
+/// priority 1 first, every rule its own priority, `1000 - k` for its
+/// place `k`. A scope side of `All` is no scope. Each net its queries
+/// name is given its reference by the board's nets (`refs`).
+fn scoped(
+    doc: &PcbDoc,
+    mut compound: Vec<(
+        &Props,
+        &str,
+        crate::query::Query,
+        Option<crate::query::Query>,
+    )>,
+    b: &mut Board,
+    refs: &BTreeMap<u16, NetRef>,
+    source: &str,
+    notes: &mut Vec<Note>,
+    r: &mut Rounding,
+) {
+    use crate::board::rules::Scoped;
+    use crate::query::Query;
+    compound.sort_by_key(|(p, ..)| p.int("PRIORITY"));
+    // Each Altium net name (upper-cased) to the reference ryueda keys it by.
+    let mut by_name: BTreeMap<String, NetRef> = BTreeMap::new();
+    for (i, nr) in refs {
+        if let Some(n) = doc.nets.get(usize::from(*i)).and_then(|n| n.get("NAME")) {
+            by_name.insert(n.trim().to_uppercase(), nr.clone());
+        }
+    }
+    fn nets_of(q: &Query, out: &mut Vec<String>) {
+        match q {
+            Query::Net(n) => out.push(n.clone()),
+            Query::All(v) | Query::Any(v) => v.iter().for_each(|q| nets_of(q, out)),
+            Query::Not(q) => nets_of(q, out),
+            _ => {}
+        }
+    }
+    let mut k = 0i64;
+    for (p, kind, q1, q2) in compound {
+        let Some(set) = scoped_set(kind, p, r) else {
+            notes.push(rule_note(p, source, "scope"));
+            continue;
+        };
+        let everything = Query::Everything(true);
+        let (scope, scope2) = match (q1, q2) {
+            (a, Some(b)) if b == everything => (a, None),
+            (a, Some(b)) if a == everything => (b, None),
+            (a, b) => (a, b),
+        };
+        let mut names = Vec::new();
+        nets_of(&scope, &mut names);
+        if let Some(q) = &scope2 {
+            nets_of(q, &mut names);
+        }
+        let mut nets = BTreeMap::new();
+        let mut missing = None;
+        for n in names {
+            match by_name.get(&n.trim().to_uppercase()) {
+                Some(nr) => {
+                    nets.insert(n, nr.clone());
+                }
+                None => missing = Some(n),
+            }
+        }
+        if let Some(n) = missing {
+            notes.push(rule_note(p, source, "scope").with("condition", &format!("InNet('{n}')")));
+            continue;
+        }
+        let mut id = slug(p.get("NAME").unwrap_or(""));
+        if b.scoped.contains_key(&id) {
+            let base = id.clone();
+            let mut n = 2;
+            while b.scoped.contains_key(&format!("{base}-{n}")) {
+                n += 1;
+            }
+            id = format!("{base}-{n}");
+        }
+        b.scoped.insert(
+            id,
+            crate::import::model::ScopedRule {
+                rule: Scoped {
+                    priority: 1000 - k,
+                    scope,
+                    scope2,
+                    set,
+                    label: Some(format!("Altium {}", p.get("NAME").unwrap_or(""))),
+                },
+                nets,
+            },
+        );
+        k += 1;
+    }
 }
 
 /// A note that `p` is a rule ryueda's rules don't hold (`reason`).
@@ -654,6 +861,7 @@ fn preset(b: &mut Board, _r: &mut Rounding) {
     let p = &mut b.preset;
     let sets: Vec<&RuleSet> = std::iter::once(&b.rules)
         .chain(b.class_rules.values())
+        .chain(b.scoped.values().map(|x| &x.rule.set))
         .collect();
     for s in &sets {
         if let Some(c) = s.clearance_nm {
@@ -943,6 +1151,7 @@ mod tests {
             preset: crate::board::preset::base_for(2),
             rules: Default::default(),
             class_rules: BTreeMap::new(),
+            scoped: BTreeMap::new(),
             placements: BTreeMap::new(),
             tracks: BTreeMap::new(),
             vias: BTreeMap::new(),
