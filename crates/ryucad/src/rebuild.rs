@@ -1160,6 +1160,19 @@ pub fn not_a_solid(part: &Part, solids: &Solids, owner: &Id, role: &str, t: &Id)
         .with("role", role)
         .with("solid", t);
     }
+    // A field body is no solid (ryufield 1.B): the wrong kind of body.
+    if let Some(Ok(Feature::Field(f))) = part.features.get(t)
+        && f.resolution.is_some()
+    {
+        return crate::kind::wrong(
+            owner,
+            role,
+            t,
+            "field",
+            crate::kind::Want::Solid,
+            Some(crate::kind::FIELD),
+        );
+    }
     let ty = part
         .features
         .get(t)

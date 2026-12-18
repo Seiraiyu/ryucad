@@ -513,4 +513,40 @@ pub(crate) mod tests {
         assert_eq!(solids[1]["kind"], json!("field"));
         assert_eq!(solids[1]["field"]["resolution"], json!(5e-4));
     }
+
+    #[test]
+    fn a_brep_feature_naming_a_field_body_is_the_wrong_kind() {
+        let (_d, mut s) = gyroid_part();
+        let e = call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "box", "id": "b", "params": {"x": 1, "y": 1, "z": 1},
+                   "operation": "cut", "targets": ["infill"]}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::WrongBodyKind, "{e}");
+        assert_eq!(e.details["got"], json!("field"));
+    }
+
+    #[test]
+    fn every_brep_feature_naming_a_field_body_is_the_wrong_kind() {
+        let (_d, mut s) = gyroid_part();
+        call(&mut s, "feature.add", json!({"part": "p", "type": "box", "id": "b",
+                                            "params": {"x": 1, "y": 1, "z": 1}}))
+            .unwrap();
+        for req in [
+            json!({"type": "boolean", "id": "u", "op": "subtract", "target": "infill", "tools": ["b"]}),
+            json!({"type": "boolean", "id": "u", "op": "subtract", "target": "b", "tools": ["infill"]}),
+            json!({"type": "shell", "id": "u", "target": "infill", "thickness": "1 mm"}),
+            json!({"type": "mirror", "id": "u", "solid": "infill", "plane": "xy"}),
+            json!({"type": "sphere", "id": "u", "params": {"radius": 1}, "operation": "join",
+                   "targets": ["infill"]}),
+        ] {
+            let mut r = req.clone();
+            r["part"] = json!("p");
+            let e = call(&mut s, "feature.add", r).unwrap_err();
+            assert_eq!(e.code, Code::WrongBodyKind, "{req}: {e}");
+            assert_eq!(e.details["got"], json!("field"), "{req}");
+        }
+    }
 }
