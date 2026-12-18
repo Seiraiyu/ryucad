@@ -55,10 +55,27 @@ enum Verdict {
 pub struct Classified {
     /// Each mixed leaf's corner of least coordinates, in leaf units.
     pub leaves: Vec<[u32; 3]>,
+    /// Each mixed leaf's tape, as the walk shortened it: it gives the
+    /// field's own bits anywhere in the leaf's closed box.
+    pub tapes: Vec<Arc<Tape>>,
     /// How many leaf-sized cells the full cells hold.
     pub full: u128,
     /// Cells judged, which is what the budget counts.
     pub spent: u64,
+    /// The mixed cells of the [`TAPE_LEVELS`] lowest levels, each with
+    /// the tape its children got, sorted by [`cell_key`]: `upper[0]` is
+    /// the leaves', `upper[k]` the cells `k` levels above them.
+    pub upper: Vec<Vec<(u64, Arc<Tape>)>>,
+}
+
+/// Levels whose mixed cells [`Classified::upper`] keeps: a stencil or a
+/// triangle up to eight leaves wide finds a short tape.
+pub const TAPE_LEVELS: u32 = 4;
+
+/// A cell's coordinates in its level's grid as one key (21 bits each, as
+/// `MAX_DEPTH` allows).
+fn cell_key(c: [u32; 3]) -> u64 {
+    (u64::from(c[0]) << 42) | (u64::from(c[1]) << 21) | u64::from(c[2])
 }
 
 /// A volume with a certified bound: the true volume is within `bound` of
@@ -179,8 +196,10 @@ impl Field {
         let mut frontier: Vec<([u32; 3], Arc<Tape>)> = vec![([0; 3], Arc::clone(&self.tape))];
         let mut out = Classified {
             leaves: Vec::new(),
+            tapes: Vec::new(),
             full: 0,
             spent: 0,
+            upper: Vec::new(),
         };
         for level in 0..=self.depth {
             if frontier.is_empty() {
@@ -208,16 +227,20 @@ impl Field {
             out.spent += n;
             let leaf_units = 1u128 << (3 * (self.depth - level));
             let mut next = Vec::new();
+            let mut kept = Vec::new();
             for ((c, tape), v) in frontier.into_iter().zip(verdicts) {
                 match v {
                     Verdict::Empty => {}
                     Verdict::Full => out.full += leaf_units,
                     Verdict::Mixed(small) if level == self.depth => {
-                        let _ = small;
                         out.leaves.push(c);
+                        out.tapes.push(small.unwrap_or(tape));
                     }
                     Verdict::Mixed(small) => {
                         let t = small.unwrap_or(tape);
+                        if self.depth - level < TAPE_LEVELS {
+                            kept.push((cell_key(c), Arc::clone(&t)));
+                        }
                         for k in 0..8u32 {
                             let child = [0, 1, 2].map(|a| c[a] * 2 + ((k >> a) & 1));
                             next.push((child, Arc::clone(&t)));
@@ -225,9 +248,46 @@ impl Field {
                     }
                 }
             }
+            if self.depth - level < TAPE_LEVELS && level < self.depth {
+                kept.sort_unstable_by_key(|x| x.0);
+                out.upper.push(kept);
+            }
             frontier = next;
         }
+        let mut leaves: Vec<(u64, Arc<Tape>)> = out
+            .leaves
+            .iter()
+            .zip(&out.tapes)
+            .map(|(l, t)| (cell_key(*l), Arc::clone(t)))
+            .collect();
+        leaves.sort_unstable_by_key(|x| x.0);
+        out.upper.push(leaves);
+        out.upper.reverse();
         Ok(out)
+    }
+
+    /// A tape that gives the field's bits at every point of `[lo, hi]`:
+    /// the deepest kept mixed cell's whose closed box holds it, else the
+    /// field's own.
+    pub fn tape_for<'a>(&'a self, c: &'a Classified, lo: [f64; 3], hi: [f64; 3]) -> &'a Arc<Tape> {
+        let mid = [0, 1, 2].map(|a| lo[a] + (hi[a] - lo[a]) / 2.0);
+        let n = f64::from(self.cells());
+        let leaf = [0, 1, 2].map(|a| ((mid[a] - self.origin[a]) / self.resolution).floor());
+        if leaf.iter().any(|&x| !(x >= 0.0 && x < n)) {
+            return &self.tape;
+        }
+        let leaf = leaf.map(|x| x as u32);
+        for (up, level) in c.upper.iter().enumerate() {
+            let at = leaf.map(|x| x >> up);
+            let Ok(k) = level.binary_search_by_key(&cell_key(at), |x| x.0) else {
+                continue;
+            };
+            let b = self.cell_box(self.depth - up as u32, at);
+            if (0..3).all(|a| b[a].lo() <= lo[a] && hi[a] <= b[a].hi()) {
+                return &level[k].1;
+            }
+        }
+        &self.tape
     }
 
     /// The certified volume of a classification: at least the full
@@ -350,12 +410,13 @@ impl Field {
     /// function, so the mesh is closed whatever it answers.
     pub fn corner_sign(
         &self,
+        tape: &Tape,
         p: [u32; 3],
         regs: &mut Vec<Interval>,
         ch: &mut Vec<Choice>,
     ) -> (bool, bool) {
         let q = [0, 1, 2].map(|a| self.at(a, p[a]));
-        if let Some(s) = eval::sign(&self.tape, q, regs, ch) {
+        if let Some(s) = eval::sign(tape, q, regs, ch) {
             return (s, true);
         }
         for k in 0..8u32 {
@@ -379,6 +440,19 @@ mod tests {
             place: Rigid::IDENTITY,
             radius: r,
         }
+    }
+
+    #[test]
+    fn a_kept_tape_holds_its_box_and_a_box_outside_gets_the_fields() {
+        let f = Field::new(&crate::testing::infill_bracket_miniature(), 2.5e-4).unwrap();
+        let c = f.classify(&Work::unlimited()).unwrap();
+        assert_eq!(c.upper.len(), TAPE_LEVELS as usize);
+        let k = c.leaves.len() / 2;
+        let b = f.leaf_box(c.leaves[k]);
+        let mid = [0, 1, 2].map(|a| (b.min[a] + b.max[a]) / 2.0);
+        assert!(Arc::ptr_eq(f.tape_for(&c, mid, mid), &c.tapes[k]));
+        let far = [1.0; 3];
+        assert!(Arc::ptr_eq(f.tape_for(&c, far, far), f.tape()));
     }
 
     #[test]

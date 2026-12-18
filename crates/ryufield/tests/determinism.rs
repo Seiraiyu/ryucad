@@ -61,7 +61,7 @@ fn determinism() {
         s.f64(v.bound);
         let m = f.mesh(&c, &w).unwrap();
         hash_mesh(&mut golden.section("meshes"), &m);
-        for n in f.normals(&m) {
+        for n in f.normals(&m, &c) {
             for x in n {
                 golden.section("normals").f64(x);
             }

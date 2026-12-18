@@ -212,3 +212,38 @@ pub fn block_source(
     let source = crate::distance::Source::new(tris, true, chord, key).expect("a block's mesh");
     (body, std::sync::Arc::new(source), chord)
 }
+
+/// The gate's tree (design 1480, "The gate") at a tenth of its size: a
+/// 6 x 4 x 2 mm block 0.06 mm in, filled with a 0.8 mm gyroid of 0.06 mm
+/// walls, kept 0.2 mm off two 0.6 mm bosses.
+pub fn infill_bracket_miniature() -> Node {
+    let block = Node::Box {
+        place: Rigid::IDENTITY,
+        size: [6e-3, 4e-3, 2e-3],
+    };
+    let boss = |x: f64| Node::Cylinder {
+        place: Rigid::translation(Vector3::new(x, 0.0, 0.0)),
+        radius: 6e-4,
+        height: 2e-3,
+    };
+    Node::Subtract {
+        from: Box::new(Node::Intersect(vec![
+            Node::Sheet {
+                of: Box::new(Node::Tpms {
+                    kind: Tpms::Gyroid,
+                    cell: [8e-4; 3],
+                    phase: [0.0; 3],
+                }),
+                thickness: 6e-5,
+            },
+            Node::Offset {
+                of: Box::new(block),
+                by: -6e-5,
+            },
+        ])),
+        minus: Box::new(Node::Offset {
+            of: Box::new(Node::Union(vec![boss(-1.5e-3), boss(1.5e-3)])),
+            by: 2e-4,
+        }),
+    }
+}

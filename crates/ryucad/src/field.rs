@@ -101,7 +101,7 @@ impl FieldBody {
     pub fn display(&self, id: &Id, job: &ryu_session::job::Job) -> Result<Arc<BodyMesh>> {
         let s = self.sampled(id, job)?;
         Ok(Arc::clone(s.display.get_or_init(|| {
-            let normals = self.field.normals(&s.raw);
+            let normals = self.field.normals(&s.raw, &s.classified);
             Arc::new(s.raw.to_body_mesh(&normals))
         })))
     }
@@ -129,7 +129,7 @@ impl FieldBody {
             .raw
             .simplify(&self.field, chord, &work)
             .map_err(|e| error(id, e))?;
-        let normals = self.field.normals(&simple);
+        let normals = self.field.normals(&simple, &s.classified);
         let m = Arc::new(simple.to_body_mesh(&normals));
         s.exports
             .lock()
