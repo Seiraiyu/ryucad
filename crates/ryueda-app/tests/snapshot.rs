@@ -89,9 +89,18 @@ fn differs(img: &image::RgbaImage, name: &str) -> Option<String> {
         );
         return None;
     }
-    let want = image::open(&path)
-        .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-        .to_rgba8();
+    // A snapshot not yet committed: the picture is written as its
+    // `.new.png`, which CI uploads, so a new one is taken from there.
+    let want = match image::open(&path) {
+        Ok(want) => want.to_rgba8(),
+        Err(e) => {
+            img.save(path.with_extension("new.png")).unwrap();
+            return Some(format!(
+                "{}: {e}; see {name}-lavapipe.new.png",
+                path.display()
+            ));
+        }
+    };
     assert_eq!(want.dimensions(), img.dimensions(), "{name}");
     let differ = img
         .pixels()

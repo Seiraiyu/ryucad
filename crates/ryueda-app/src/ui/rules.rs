@@ -230,12 +230,26 @@ fn new_class(ui: &mut egui::Ui, w: &mut Window) {
     });
 }
 
+fn project_revision(w: &Window) -> Option<String> {
+    w.revisions.of("project").map(str::to_owned)
+}
+
+/// The revision a member's write is checked against: a rail's is the
+/// project's, a net's its block's.
+fn member_revision(w: &Window, member: &str) -> Option<String> {
+    let scope = if member.starts_with("rail/") {
+        "project"
+    } else {
+        member.split('/').next().unwrap_or_default()
+    };
+    w.revisions.of(scope).map(str::to_owned)
+}
+
 /// A class's members, each with Remove; Add member, Rename and Delete.
 fn class_extras(ui: &mut egui::Ui, w: &mut Window, id: &str) {
     let Some(c) = w.rules.classes.iter().find(|c| c.id == id).cloned() else {
         return;
     };
-    let rev = w.revisions.of("project").map(str::to_owned);
     ui.separator();
     ui.strong(format!("Members of {}", c.name));
     for m in &c.members {
@@ -247,7 +261,7 @@ fn class_extras(ui: &mut egui::Ui, w: &mut Window, id: &str) {
                 .clicked()
             {
                 let (method, mut p) = member_edit(m, "");
-                p["expected_revision"] = serde_json::json!(rev);
+                p["expected_revision"] = serde_json::json!(member_revision(w, m));
                 w.rules_write(method, p, "Class");
             }
         });
@@ -263,7 +277,7 @@ fn class_extras(ui: &mut egui::Ui, w: &mut Window, id: &str) {
             .clicked()
         {
             let (method, mut p) = member_edit(&m, id);
-            p["expected_revision"] = serde_json::json!(rev);
+            p["expected_revision"] = serde_json::json!(member_revision(w, &m));
             w.rules_write(method, p, "Class");
         }
     });
@@ -276,14 +290,14 @@ fn class_extras(ui: &mut egui::Ui, w: &mut Window, id: &str) {
         {
             w.rules_write(
                 "class.edit",
-                serde_json::json!({"class": id, "name": name, "expected_revision": rev}),
+                serde_json::json!({"class": id, "name": name, "expected_revision": project_revision(w)}),
                 "Class",
             );
         }
         if ui.button("Delete class").clicked() {
             w.rules_write(
                 "class.delete",
-                serde_json::json!({"class": id, "expected_revision": rev}),
+                serde_json::json!({"class": id, "expected_revision": project_revision(w)}),
                 "Class",
             );
         }

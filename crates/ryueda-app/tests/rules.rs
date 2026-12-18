@@ -95,7 +95,7 @@ fn a_rule_is_edited_previewed_applied_and_undone() {
         .edits
         .insert("clearance".into(), String::new());
     h.step();
-    let field = h.get_by_label("Clearance between nets");
+    let field = h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Clearance between nets");
     field.click();
     field.type_text("0.3mm");
     frames_to(&mut h, "a preview", |a| {
@@ -116,6 +116,14 @@ fn a_class_member_is_added() {
         return;
     }
     let root = buck_board("rules-class");
+    // Every routed net of the buck is narrower than Power's 1 mm, so the
+    // guard refuses putting one in Power: the member added is a new
+    // net with no tracks.
+    agent(
+        &root,
+        "net.add",
+        json!({"block": "buck", "name": "SENSE", "id": "sense"}),
+    );
     let mut h = opened(&root);
     h.state_mut().opened_mut().unwrap().open_rules();
     frames_to(&mut h, "the classes", |a| {
@@ -124,14 +132,17 @@ fn a_class_member_is_added() {
     h.step();
     h.get_by_label("Class Power").click();
     h.step();
-    let add = h.get_by_label("Add member");
+    let add = h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Add member");
     add.click();
-    add.type_text("buck/fb");
+    add.type_text("buck/sense");
     h.step();
     h.get_by_label("Add").click();
     frames_to(&mut h, "buck/fb in Power", |a| {
-        a.opened()
-            .is_some_and(|w| w.rules.class_of("buck/fb").is_some_and(|c| c.id == "power"))
+        a.opened().is_some_and(|w| {
+            w.rules
+                .class_of("buck/sense")
+                .is_some_and(|c| c.id == "power")
+        })
     });
 }
 
@@ -176,9 +187,16 @@ fn change_preset_moves_a_four_layer_jlc_2l_board_to_jlc_4l() {
         return;
     }
     let root = breakout("stackup-preset");
-    let b = agent(&root, "board.list", json!({}))["boards"][0]["id"]
+    // The app's breakout is its design alone: a board for it, on the
+    // project's default preset, jlc-2l.
+    let b = agent(
+        &root,
+        "board.create",
+        json!({"name": "breakout", "design": "board", "rect": ["20", "15"]}),
+    )["reference"]
         .as_str()
         .unwrap()
+        .trim_start_matches("board/")
         .to_owned();
     agent(
         &root,
