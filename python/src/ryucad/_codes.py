@@ -532,6 +532,13 @@ class Code(str, Enum):
     COMPONENTS_SOURCE_UNREACHABLE = "components_source_unreachable"
     COMPONENTS_SOURCE_REFUSED = "components_source_refused"
     COMPONENTS_CACHE_STALE = "components_cache_stale"
+    HOLE_UNFASTENED = "hole_unfastened"
+    FASTENER_UNHOLED = "fastener_unholed"
+    FASTENER_SHORT = "fastener_short"
+    FASTENER_LONG = "fastener_long"
+    FASTENER_SIZE_MISMATCH = "fastener_size_mismatch"
+    FASTENER_MISALIGNED = "fastener_misaligned"
+    FASTENER_CANNOT_CHECK = "fastener_cannot_check"
     BOM_UNLINKED = "bom_unlinked"
     BOM_LINE_TWICE = "bom_line_twice"
     BOM_CYCLE = "bom_cycle"
@@ -1166,6 +1173,13 @@ EXIT: dict[Code, int] = {
     Code.COMPONENTS_SOURCE_UNREACHABLE: 4,
     Code.COMPONENTS_SOURCE_REFUSED: 1,
     Code.COMPONENTS_CACHE_STALE: 1,
+    Code.HOLE_UNFASTENED: 1,
+    Code.FASTENER_UNHOLED: 1,
+    Code.FASTENER_SHORT: 1,
+    Code.FASTENER_LONG: 1,
+    Code.FASTENER_SIZE_MISMATCH: 1,
+    Code.FASTENER_MISALIGNED: 1,
+    Code.FASTENER_CANNOT_CHECK: 1,
     Code.BOM_UNLINKED: 1,
     Code.BOM_LINE_TWICE: 1,
     Code.BOM_CYCLE: 1,
