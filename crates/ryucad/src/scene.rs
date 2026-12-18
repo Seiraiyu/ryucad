@@ -249,6 +249,11 @@ pub fn model_points(session: &mut Session, refs: &[EntityRef]) -> Result<Vec<[f6
         for (_, m) in meshes(session, &r.part, Some(&r.feature), coarse)? {
             let Ok(m) = m else { continue };
             let Ok(mesh) = &m.mesh.mesh else { continue };
+            // A field body's one name is all of it (ryufield 1.B).
+            if m.field.is_some_and(|n| n.to_string() == r.name) {
+                mesh.positions.iter().for_each(&mut grow);
+                continue;
+            }
             named_points(&m.body, mesh, &r.name, &mut grow);
         }
     }
@@ -1452,6 +1457,31 @@ pub(crate) fn draw_body(
             let text = text.clone().unwrap_or_else(|| name[..8].to_owned());
             g.labels.push(Label { at, text });
         };
+    // A field body (ryufield 1.B): one face, every triangle, by its name,
+    // opaque, with no edges or vertices.
+    if let Some(n) = m.field {
+        let name = n.to_string();
+        let mark = marks.get(&key(name.clone()));
+        let color = mark.map(|(c, _)| *c).or(whole).unwrap_or(r::SURFACE);
+        let start = g.triangles.len();
+        for t in &mesh.triangles {
+            let c = t.map(|i| mesh.corners[i as usize]);
+            g.triangles.push(Triangle {
+                p: c.map(|c| base + c.position),
+                n: c.map(|c| {
+                    let n = c.normal.get();
+                    let n = if moved { pose.apply_vector(n) } else { n };
+                    [n.x as f32, n.y as f32, n.z as f32]
+                }),
+                color,
+            });
+        }
+        if let Some(t) = g.tags.as_mut() {
+            let id = t.name(&key(name.clone()));
+            t.triangles.push((start..g.triangles.len(), id));
+        }
+        return;
+    }
     // Translucent faces by ID, with their opacities: their edges fade
     // with them.
     let mut glass: BTreeMap<ryukei::topo::FaceId, f32> = BTreeMap::new();

@@ -576,6 +576,26 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_field_body_renders() {
+        let (dir, mut s) = gyroid_part();
+        // The same field with no body: nothing drawn.
+        call(&mut s, "part.create", json!({"part": "q"})).unwrap();
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "q", "type": "field", "id": "infill", "node": block()}),
+        )
+        .unwrap();
+        let r = dir.path();
+        let ask = |part: &str| json!({"part": part, "width": 64, "height": 48});
+        let empty = crate::testing::render_pixels(r, s, ask("q"));
+        let px =
+            crate::testing::render_pixels(r, crate::session::Session::open(r).unwrap(), ask("p"));
+        let drawn = px.iter().zip(&empty).filter(|(a, b)| a != b).count();
+        assert!(drawn > px.len() / 20, "{drawn} of {}", px.len());
+    }
+
+    #[test]
     fn a_body_is_sampled_once_and_a_cancel_is_not_kept() {
         let p = crate::solid::tests::part(vec![]);
         let before: BTreeMap<Id, Result<Output>> = BTreeMap::new();
