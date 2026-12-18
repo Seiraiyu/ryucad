@@ -1581,3 +1581,18 @@ query_invalid exit 1 "Query invalid"
   at num Its byte offset in the text form, when it was text.
   keys arr The keys a query takes, when the key was unknown.
   kinds arr The kinds `kind` takes, when the kind was unknown.
+
+field_unbounded exit 1 "Field unbounded"
+  feature str The field feature; `pointer` is the node with no bound.
+
+field_too_large exit 1 "Field too large"
+  feature str The field feature.
+  depth num The octree levels its box needs, when that is why.
+  max_depth num The most ryufield takes.
+  spent num The cells judged before the level that would pass the budget.
+  budget num The cells a field body's sampling may judge.
+
+export_field_unsupported exit 1 "Export field unsupported"
+  part str The part exported.
+  format str The format asked for.
+  fields arr Each field body, with its part and feature.

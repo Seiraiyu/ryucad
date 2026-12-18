@@ -1914,6 +1914,18 @@ pub enum Code {
     /// a term a canvas can't answer (`details.term`, `details.keys`,
     /// `details.kinds`, `details.at`).
     QueryInvalid,
+    /// ryucad: a field feature that founds a body has a tree with no
+    /// bound (a bare TPMS, a half-space): the node is in the details, to
+    /// intersect with something bounded (ryufield 1.B).
+    FieldUnbounded,
+    /// ryucad: a field body too large to sample: its box needs more
+    /// octree levels than ryufield's deepest at its resolution, or
+    /// sampling it would pass the cell budget (ryufield 1.B).
+    FieldTooLarge,
+    /// ryucad: an export to a format that can't hold a field body (STEP,
+    /// USD; in ryufield 1.B every format) of a part that has one. The
+    /// field bodies are in the details.
+    ExportFieldUnsupported,
 }
 
 impl Code {
@@ -2539,6 +2551,9 @@ impl Code {
         Code::CommentOutdated,
         Code::AssumptionOpen,
         Code::QueryInvalid,
+        Code::FieldUnbounded,
+        Code::FieldTooLarge,
+        Code::ExportFieldUnsupported,
     ];
 
     /// The CLI's exit code: 1 the agent can fix it, 2 usage, 3 not a
@@ -2627,6 +2642,19 @@ pub type Result<T, E = Error> = core::result::Result<T, E>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn field_codes_are_declared() {
+        for (c, name) in [
+            (Code::FieldUnbounded, "field_unbounded"),
+            (Code::FieldTooLarge, "field_too_large"),
+            (Code::ExportFieldUnsupported, "export_field_unsupported"),
+        ] {
+            assert_eq!(json!(c), json!(name));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c));
+        }
+    }
 
     #[test]
     fn component_parts_codes_are_declared() {
