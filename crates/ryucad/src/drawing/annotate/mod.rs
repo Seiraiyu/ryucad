@@ -1923,6 +1923,7 @@ fn bom_table(
             flat: *flat,
             depth: depth.map(|d| d as usize),
             format: Some("csv"),
+            prices: false,
         },
     )?;
     let csv = v["csv"].as_str().unwrap_or_default();

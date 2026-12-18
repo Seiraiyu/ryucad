@@ -183,6 +183,7 @@ impl Workspace {
             flat,
             depth: None,
             format: None,
+            prices: false,
         };
         self.send(req, Route::Pdm(pdm::Asked::Bom { flat }));
     }
@@ -329,6 +330,7 @@ impl Workspace {
             flat: e.flat,
             depth: None,
             format: Some("csv".to_owned()),
+            prices: false,
         };
         self.send(req, Route::Pdm(pdm::Asked::BomExport(path)));
     }

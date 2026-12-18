@@ -146,6 +146,7 @@ pub(crate) fn dispatch(
             flat,
             depth,
             format,
+            prices,
         } => crate::bom::get(
             session,
             &crate::bom::Ask {
@@ -154,6 +155,7 @@ pub(crate) fn dispatch(
                 flat,
                 depth,
                 format: format.as_deref(),
+                prices,
             },
         ),
         Request::BomDiff { part, from, to } => {
@@ -369,6 +371,36 @@ pub(crate) fn dispatch(
             dry_run,
         ),
         Request::ComponentsFamilies {} => Ok(crate::components::families()),
+        Request::ComponentsSync { series, from } => match session.synced_mut().take() {
+            Some(got) => got,
+            None => {
+                let root = session.components_root()?;
+                crate::components::sync::sync(&root, &series, from.as_deref(), session.job())
+            }
+        },
+        Request::ComponentsSources {} => crate::components::catalogue::sources(
+            &session.components_root()?,
+            crate::components::sync::now(),
+            crate::components::catalogue::max_age(),
+        ),
+        Request::ComponentsSearch {
+            supplier,
+            family,
+            series,
+            conditions,
+            limit,
+        } => crate::components::catalogue::search(
+            &session.components_root()?,
+            &crate::components::catalogue::Query {
+                supplier,
+                family,
+                series,
+                conditions,
+                limit,
+            },
+            crate::components::sync::now(),
+            crate::components::catalogue::max_age(),
+        ),
         Request::StandardsList {
             table,
             standard,
@@ -381,6 +413,16 @@ pub(crate) fn dispatch(
         ),
         Request::HoleDerive { spec, fields, part } => {
             crate::hole::derive::request(session, spec.as_deref(), fields.as_ref(), part.as_deref())
+        }
+        Request::ComponentsShow { mpn } => {
+            let t = crate::components::table(session)?;
+            crate::components::catalogue::show(
+                &session.components_root()?,
+                &mpn,
+                t.as_ref(),
+                crate::components::sync::now(),
+                crate::components::catalogue::max_age(),
+            )
         }
         Request::Interference {
             part,

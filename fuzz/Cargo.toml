@@ -500,3 +500,10 @@ path = "fuzz_targets/fanout.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "nuxt"
+path = "fuzz_targets/nuxt.rs"
+test = false
+doc = false
+bench = false
