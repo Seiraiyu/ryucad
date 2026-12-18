@@ -557,6 +557,8 @@ fn fill_one(
                 half: [pd.size[0] / 2, pd.size[1] / 2],
                 gap,
                 spoke,
+                spokes: 4,
+                angle_mdeg: 0,
             });
             names.push(pd.reference.clone());
         }
