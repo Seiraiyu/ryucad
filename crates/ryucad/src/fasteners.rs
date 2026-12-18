@@ -321,6 +321,55 @@ impl Screw {
     }
 }
 
+fn find(parent: &mut [usize], mut i: usize) -> usize {
+    while parent[i] != i {
+        parent[i] = parent[parent[i]];
+        i = parent[i];
+    }
+    i
+}
+
+/// Joins `a` and `b`'s sets under the lower root, so the result doesn't
+/// depend on the order pairs are found in.
+fn union(parent: &mut [usize], a: usize, b: usize) {
+    let (x, y) = (find(parent, a), find(parent, b));
+    if x != y {
+        parent[x.max(y)] = x.min(y);
+    }
+}
+
+/// The sets of `lines` on one line ([`on_one_line`], transitively):
+/// candidates by boxes swept along x, each set in index order, the sets
+/// in order of their first index.
+pub(crate) fn groups(lines: &[Line]) -> Vec<Vec<usize>> {
+    let boxes: Vec<Box3> = lines.iter().map(Line::bounds).collect();
+    let mut order: Vec<usize> = (0..lines.len()).collect();
+    order.sort_by(|&i, &j| {
+        boxes[i]
+            .min()
+            .x
+            .total_cmp(&boxes[j].min().x)
+            .then(i.cmp(&j))
+    });
+    let mut parent: Vec<usize> = (0..lines.len()).collect();
+    for (k, &i) in order.iter().enumerate() {
+        for &j in &order[k + 1..] {
+            if boxes[j].min().x > boxes[i].max().x {
+                break;
+            }
+            if boxes[i].intersects(&boxes[j]) && on_one_line(&lines[i], &lines[j]) {
+                union(&mut parent, i, j);
+            }
+        }
+    }
+    let mut sets: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for i in 0..lines.len() {
+        let root = find(&mut parent, i);
+        sets.entry(root).or_default().push(i);
+    }
+    sets.into_values().collect()
+}
+
 /// A part's files and holes at a revision, read once per part placed.
 struct Placed {
     part: Part,
@@ -534,5 +583,19 @@ pub(crate) mod tests {
         assert!(!on_one_line(&a, &below(0.0, 0.009, [0.0, 0.0, -1.0])));
         // Turned 0.1 rad: not one line.
         assert!(!on_one_line(&a, &below(0.0, 0.010, [0.1, 0.0, -1.0])));
+    }
+
+    #[test]
+    fn groups_join_what_touches_and_keep_their_order() {
+        let lines = [
+            line([0.0, 0.0, 0.015], [0.0, 0.0, -1.0], 0.005, 0.0017),
+            line([0.05, 0.0, 0.010], [0.0, 0.0, -1.0], 0.010, 0.0017),
+            line([0.0, 0.0, 0.010], [0.0, 0.0, -1.0], 0.008, 0.00125),
+            // 1 mm below line 1's end: a gap, so a set of its own.
+            line([0.05, 0.0, -0.001], [0.0, 0.0, -1.0], 0.003, 0.0017),
+            // Touching line 3's end: joins it.
+            line([0.05, 0.0, -0.004], [0.0, 0.0, -1.0], 0.002, 0.0017),
+        ];
+        assert_eq!(groups(&lines), [vec![0, 2], vec![1], vec![3, 4]]);
     }
 }
