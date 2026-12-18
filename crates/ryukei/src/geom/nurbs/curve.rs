@@ -89,6 +89,17 @@ impl NurbsCurve {
         self.spline.knots.period()
     }
 
+    /// Whether `[t0, t1]` runs over the whole domain, each end past the
+    /// domain's or within `reach` of it in space: an edge of a closed
+    /// curve whose interval starts a rounding residue inside the domain
+    /// (`1.7e-16` past `0`, a dome's rim after a boolean, #1717) is the
+    /// whole curve, and its fill takes the curve's period.
+    pub fn covers(&self, [t0, t1]: [f64; 2], reach: f64) -> bool {
+        let [d0, d1] = self.domain();
+        let near = |t: f64, d: f64| self.point(t).distance(self.point(d)) <= reach;
+        (t0 <= d0 || near(t0, d0)) && (t1 >= d1 || near(t1, d1))
+    }
+
     pub fn point(&self, t: f64) -> Point3 {
         self.eval(t).point
     }
@@ -658,5 +669,21 @@ mod tests {
             Err(Error::OutsideSizeBox)
         );
         assert!(NurbsCurve::new(k(), vec![p(0.0), p(1.0)], None).is_ok());
+    }
+
+    /// #1717: an interval a rounding residue inside a closed curve's
+    /// domain covers it; one a micrometre inside doesn't.
+    #[test]
+    fn an_interval_a_residue_inside_the_domain_covers_it() {
+        let kv = KnotVector::clamped(1, &[0.0, 1.0, 2.0, 3.0], &[2, 1, 1, 2]).unwrap();
+        let p = |x: f64, y: f64| Point3::new(x, y, 0.0);
+        let c = NurbsCurve::new(kv, vec![p(0.0, 0.0), p(1.0, 0.0), p(0.0, 1.0), p(0.0, 0.0)], None)
+            .unwrap();
+        let r = crate::tol::LINEAR_RESOLUTION;
+        assert!(c.covers([0.0, 3.0], r));
+        assert!(c.covers([1.7e-16, 3.0], r));
+        assert!(c.covers([-1.0, 4.0], r));
+        assert!(!c.covers([1e-6, 3.0], r));
+        assert!(!c.covers([0.0, 3.0 - 1e-6], r));
     }
 }
