@@ -852,12 +852,21 @@ impl Domain {
                         // lift runs more than a turn both ways, and the
                         // torus less it, #838) is cut at both ways' seams:
                         // at `u`'s, and each piece at `v`'s.
-                        (false, false) if wind == [0, 0] && g.collapsed == [[false; 2]; 2] => {
-                            for (piece, closed) in cut(g, U, flat, 0)? {
+                        // A ring that fits neither period: cut at the seam
+                        // of the way it winds (`u` where it winds neither),
+                        // then its pieces at the other seam's lines. A ring
+                        // running along a seam line, as a face closed along
+                        // its own edge there has (#1767), fits neither.
+                        (false, false)
+                            if (wind[U] == 0 || wind[V] == 0)
+                                && g.collapsed == [[false; 2]; 2] =>
+                        {
+                            let k = if wind[V] != 0 { V } else { U };
+                            for (piece, closed) in cut(g, k, flat, wind[k])? {
                                 if closed {
                                     return Err(BadDomain);
                                 }
-                                pieces.extend(cut_open(g, V, piece)?);
+                                pieces.extend(cut_open(g, 1 - k, piece)?);
                             }
                         }
                         (false, false) => {
@@ -1185,11 +1194,15 @@ fn cut_open(g: &FaceGeom, d: usize, piece: Vec<Flat>) -> Result<Vec<(Vec<Flat>, 
             .filter(|p| p.line[d].is_none())
             .map(|p| p.x[d])
             .collect();
-        let at = match off[..] {
-            [] => 0.5 * (part[0].x[d] + part[part.len() - 1].x[d]),
-            _ => off.iter().sum::<f64>() / off.len() as f64,
+        // A part along one seam line goes to the side the face is on, as
+        // `strip` puts it; else by its points off the lines.
+        let m = match off[..] {
+            [] => strip(g, d, &part)?,
+            _ => {
+                let at = off.iter().sum::<f64>() / off.len() as f64;
+                ((at - seam) / period).floor() as i64
+            }
         };
-        let m = ((at - seam) / period).floor() as i64;
         for p in part.iter_mut() {
             p.x[d] -= m as f64 * period;
             match p.line[d].map(|l| l - m) {
