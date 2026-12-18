@@ -65,6 +65,46 @@ jobs:
       # ryupdm's core without ryucad's half (design 629): what ryueda builds.
       - run: cargo clippy -p ryupdm --no-default-features --all-targets -- -D warnings
 
+  build-linux-x64:
+    # Linux x64's one build (ryucad 51.A): every test binary of the
+    # workspace in the ci profile, with the binaries the tests start
+    # (ryucad, ryueda, ryuplm), packed by `cargo nextest archive` for the
+    # test jobs below, which build nothing. Before, each of five jobs
+    # built the same thing (report 1499). Only this job saves Linux
+    # x64's cache, and only on main.
+    name: build (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: room on the disk
+        # The build and its archive, side by side.
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup && df -h /
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # As the other jobs (#1775): the toolchain is pinned by
+          # rust-toolchain.toml, and each lock gets its own key.
+          add-rust-environment-hash-key: false
+          key: ${{ hashFiles('**/Cargo.lock') }}-${{ runner.os == 'Windows' && 'rust-lld' || '' }}
+          shared-key: test
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.154
+      # The ci profile (Cargo.toml): optimized a little, no debug info.
+      - run: cargo nextest archive --cargo-profile ci --workspace --archive-file nextest-linux-x64.tar.zst
+      - name: the archive's size
+        run: ls -l nextest-linux-x64.tar.zst && df -h /
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nextest-linux-x64
+          path: nextest-linux-x64.tar.zst
+          # Only this run's test jobs read it.
+          retention-days: 1
+          # Already zstd.
+          compression-level: 0
+
   test:
     # Linux x64 runs every test that isn't ignored: the window tests (one
     # at a time, .config/nextest.toml) in a job of their own, the rest in
