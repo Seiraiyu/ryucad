@@ -635,6 +635,32 @@ pub fn export_stamped(session: &mut Session, ask: Ask, version: &str) -> Result<
         .with("part", &part)
         .with("failing", failing));
     }
+    // Field bodies: no format holds one in ryufield 1.B, an interim step;
+    // 1.C writes them to STL and 3MF.
+    let fields: Vec<Value> = walk.fields.values().cloned().collect();
+    if !fields.is_empty() {
+        let list: Vec<String> = fields
+            .iter()
+            .map(|f| {
+                format!(
+                    "{}/{}",
+                    f["part"].as_str().unwrap_or_default(),
+                    f["feature"].as_str().unwrap_or_default()
+                )
+            })
+            .collect();
+        return Err(Error::new(
+            Code::ExportFieldUnsupported,
+            format!(
+                "{part} can't be exported as {}: it holds field bodies ({}), which this format can't hold yet",
+                format.as_str(),
+                list.join(", ")
+            ),
+        )
+        .with("part", &part)
+        .with("format", format.as_str())
+        .with("fields", fields));
+    }
     // The commit the model is read from: the revision's, or where the
     // release became official.
     let at = commit
@@ -1461,6 +1487,9 @@ struct Walk {
     index: BTreeMap<(Id, Rev), usize>,
     /// Failing features, by part, revision and feature.
     failing: BTreeMap<(Id, String, Id), Value>,
+    /// Field bodies of the parts it reaches, by part, revision and
+    /// feature (ryufield 1.B): no export format holds one yet.
+    fields: BTreeMap<(Id, String, Id), Value>,
     /// How the part exported resolved, at a release label.
     pin: Option<Pin>,
     /// Every part and revision the export reaches, rebuilt at once
@@ -1493,6 +1522,11 @@ impl Walk {
                         })
                     });
             }
+        }
+        for (fid, _) in crate::field::bodies(&crate::field::founders(&p), &result) {
+            self.fields
+                .entry((part.clone(), rev.text(), fid.clone()))
+                .or_insert_with(|| json!({"part": part, "rev": rev.to_json(), "feature": fid}));
         }
         Ok((p, result))
     }
@@ -2434,6 +2468,18 @@ pub(crate) mod tests {
     pub(crate) fn answered(s: &mut Session, params: Value) -> Result<Answer> {
         let req = crate::proto::Request::from_rpc("export", Some(params))?;
         crate::server::answer_live(s, None, None, req)
+    }
+
+    #[test]
+    fn a_part_with_a_field_body_is_refused_by_every_format() {
+        // Interim (ryufield 1.B): 1.C writes field bodies to STL and 3MF.
+        let (_dir, mut s) = crate::field::tests::gyroid_part();
+        for format in ["step", "usda", "usdz", "stl", "3mf"] {
+            let e = answered(&mut s, json!({"part": "p", "format": format})).unwrap_err();
+            assert_eq!(e.code, Code::ExportFieldUnsupported, "{format}: {e}");
+            assert_eq!(e.details["fields"][0]["feature"], json!("infill"));
+            assert_eq!(e.details["format"], json!(format));
+        }
     }
 
     /// The answer to an export with `params`, and the file's bytes.

@@ -872,6 +872,23 @@ pub fn run(
         &assemblies,
         "; interference was found at those poses",
     );
+    // Field bodies: interference pairs solids only (ryufield 1.B).
+    let mut warnings = warnings;
+    let mut seen = BTreeSet::new();
+    for o in &model.occurrences {
+        if !seen.insert((o.part.clone(), o.rev.clone())) {
+            continue;
+        }
+        let (p, r, _) = session.node(&o.part, &o.rev)?;
+        for (fid, _) in crate::field::bodies(&crate::field::founders(&p), &r) {
+            warnings.push(json!({
+                "code": "interference_field_skipped",
+                "part": o.part,
+                "solid": fid,
+                "message": format!("{}/{fid} is a field body: interference pairs solids only", o.part),
+            }));
+        }
+    }
     if !warnings.is_empty() {
         v["warnings"] = json!(warnings);
     }
@@ -1007,6 +1024,48 @@ mod tests {
         let mut v = run(s, part, only, None)?;
         v["computed"] = json!(s.caches().interference().len() - before);
         Ok(v)
+    }
+
+    #[test]
+    fn a_field_body_is_skipped_with_a_warning() {
+        use crate::testing::call;
+        let (_d, mut s) = crate::field::tests::gyroid_part();
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "box", "id": "b",
+                   "params": {"x": 10, "y": 10, "z": 10}}),
+        )
+        .unwrap();
+        call(
+            &mut s,
+            "part.create",
+            json!({"part": "a", "kind": "assembly"}),
+        )
+        .unwrap();
+        for (i, x) in [("one", 0), ("two", 5)] {
+            call(
+                &mut s,
+                "feature.add",
+                json!({"part": "a", "type": "instance", "id": i, "of": "p",
+                       "placement": {"origin": [x, 0, 0]}}),
+            )
+            .unwrap();
+        }
+        let v = run(&mut s, "a", &[], None).unwrap();
+        // The boxes still pair; the field body is said once.
+        assert_eq!(v["pairs"], 1, "{v}");
+        assert_eq!(v["interferences"].as_array().unwrap().len(), 1, "{v}");
+        let w: Vec<&Value> = v["warnings"].as_array().unwrap().iter().collect();
+        assert_eq!(w.len(), 1, "{v}");
+        assert_eq!(
+            (&w[0]["code"], &w[0]["part"], &w[0]["solid"]),
+            (
+                &json!("interference_field_skipped"),
+                &json!("p"),
+                &json!("infill")
+            )
+        );
     }
 
     #[test]
