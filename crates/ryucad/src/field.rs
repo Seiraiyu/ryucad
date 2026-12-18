@@ -659,6 +659,76 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn mass_of_a_field_body_is_bounded() {
+        let (_d, mut s) = gyroid_part();
+        // Ten cells across its wall, so the octree proves cells full.
+        call(
+            &mut s,
+            "feature.edit",
+            json!({"part": "p", "id": "infill", "resolution": "0.1 mm"}),
+        )
+        .unwrap();
+        let v = call(&mut s, "mass", json!({"of": "p/infill"})).unwrap();
+        assert_eq!(v["kind"], json!("field"), "{v}");
+        let m3 = v["volume"]["m3"].as_f64().unwrap();
+        let bound = v["volume"]["bound_m3"].as_f64().unwrap();
+        assert!(m3 > 0.0 && bound > 0.0 && bound < 0.5 * m3, "{v}");
+        // The gyroid sheet fills about a fifth of its box.
+        let boxed = 16e-3 * 16e-3 * 8e-3;
+        assert!(m3 > 0.1 * boxed && m3 < 0.4 * boxed, "{m3} of {boxed}");
+    }
+
+    #[test]
+    fn a_parts_mass_includes_its_field_bodies_and_an_assemblys_warns() {
+        let (_d, mut s) = gyroid_part();
+        // A part of field bodies alone weighs them.
+        let alone = call(&mut s, "mass", json!({"of": "p"})).unwrap();
+        assert_eq!(alone["solids"], json!(1), "{alone}");
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "box", "id": "b",
+                   "params": {"x": 10, "y": 10, "z": 10},
+                   "placement": {"origin": [50, 0, 0]}}),
+        )
+        .unwrap();
+        let part = call(&mut s, "mass", json!({"of": "p"})).unwrap();
+        let field = call(&mut s, "mass", json!({"of": "p/infill"})).unwrap();
+        let total = part["volume"]["m3"].as_f64().unwrap();
+        let one = field["volume"]["m3"].as_f64().unwrap();
+        assert!((total - (1e-6 + one)).abs() < 1e-12, "{total} {one}");
+        assert_eq!(part["solids"], json!(2));
+        assert!(part["volume"]["bound_m3"].as_f64().unwrap() > 0.0, "{part}");
+        // An assembly weighs solids only, for now, and says so.
+        call(
+            &mut s,
+            "part.create",
+            json!({"part": "a", "kind": "assembly"}),
+        )
+        .unwrap();
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "a", "type": "instance", "id": "one", "of": "p"}),
+        )
+        .unwrap();
+        let asm = call(&mut s, "mass", json!({"of": "a"})).unwrap();
+        assert_eq!(asm["solids"], json!(1), "{asm}");
+        let codes: Vec<&Value> = asm["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| &w["code"])
+            .collect();
+        // (And material_missing: the test project has no materials.)
+        assert_eq!(
+            codes.iter().filter(|c| **c == "mass_field_skipped").count(),
+            1,
+            "{asm}"
+        );
+    }
+
+    #[test]
     fn a_body_is_sampled_once_and_a_cancel_is_not_kept() {
         let p = crate::solid::tests::part(vec![]);
         let before: BTreeMap<Id, Result<Output>> = BTreeMap::new();
