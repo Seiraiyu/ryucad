@@ -1522,7 +1522,19 @@ pub(crate) fn fit_along(
     range: [f64; 2],
     m: &Meter,
 ) -> Result<Lifted, Failure> {
-    m.capped(Scope::Fit, || lifted(surface, pcurve, map, range, m))
+    m.capped(Scope::Fit, || lifted(surface, pcurve, map, range, 8, m))
+}
+
+/// [`fit_along`] starting from `n` equal spans rather than eight (plan
+/// 29.D: a silhouette's span, one cubic piece of its pcurve, needs few).
+pub(crate) fn fit_along_from(
+    surface: &Surface,
+    pcurve: &Curve2,
+    range: [f64; 2],
+    n: usize,
+    m: &Meter,
+) -> Result<Lifted, Failure> {
+    m.capped(Scope::Fit, || lifted(surface, pcurve, [0.0, 1.0], range, n, m))
 }
 
 fn lifted(
@@ -1530,6 +1542,7 @@ fn lifted(
     pcurve: &Curve2,
     map: [f64; 2],
     [t0, t1]: [f64; 2],
+    n: usize,
     m: &Meter,
 ) -> Result<Lifted, Failure> {
     let at = |t: f64| -> Result<Sample, Failure> {
@@ -1550,7 +1563,6 @@ fn lifted(
             duv: [duv; 2],
         })
     };
-    let n = 8;
     let mut samples = (0..=n)
         .map(|i| at(t0 + (t1 - t0) * i as f64 / n as f64))
         .collect::<Result<Vec<_>, _>>()?;
