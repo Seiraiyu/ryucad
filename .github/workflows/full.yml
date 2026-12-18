@@ -261,6 +261,8 @@ jobs:
       - if: matrix.part != 1
         run: cargo test -p ryucad --release --test assembly_bar -- --nocapture
       - if: matrix.part != 1
+        run: cargo test -p ryucad --release --test fastener_bar -- --nocapture
+      - if: matrix.part != 1
         run: cargo test -p ryucad --release --test motion_bar -- --nocapture
       - if: matrix.part != 1
         run: cargo test -p ryupdm --release --test api -- --nocapture
