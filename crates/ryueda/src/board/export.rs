@@ -317,6 +317,20 @@ pub fn package(session: &mut Session, board: &str, ask: &Ask, version: &str) -> 
         });
     }
     if let Some(time) = &time {
+        // ryueda 16.B: capped vias, by tenting or in a filled pad (16.A's).
+        let capped: std::collections::BTreeSet<String> = check
+            .shapes
+            .vias
+            .iter()
+            .filter(|v| v.mask == super::rules::ViaMask::Filled)
+            .map(|v| v.id.to_string())
+            .chain(
+                super::drc::via_in_pad_recorded(&check.conn, &check.shapes, &check.rules)
+                    .into_iter()
+                    .filter(|(_, _, f)| *f == "filled_capped")
+                    .filter_map(|(v, _, _)| v.rsplit_once("via/").map(|(_, id)| id.to_owned())),
+            )
+            .collect();
         let board = super::ipc::board(
             id.as_str(),
             &file.name,
@@ -326,6 +340,7 @@ pub fn package(session: &mut Session, board: &str, ask: &Ask, version: &str) -> 
             &occs,
             &lines,
             time,
+            &capped,
         )?;
         let name = format!("{stem}.ipc2581.xml");
         let text = ryu_ipc2581::write(&board, &ipc_software(version)).map_err(|e| {
@@ -393,6 +408,11 @@ pub fn package(session: &mut Session, board: &str, ask: &Ask, version: &str) -> 
     if let Some(v) = vias_in_pad(&check.conn, &check.shapes, &check.rules) {
         manifest["vias_in_pad"] = v;
     }
+    // ryueda 16.B: plugged and filled vias, so the fabricator is told;
+    // only when there are any.
+    if let Some(v) = via_masks(&check.shapes, id.as_str()) {
+        manifest["via_mask"] = v;
+    }
     files.push(File {
         name: MANIFEST.to_owned(),
         function: "manifest".into(),
@@ -446,6 +466,19 @@ fn vias_in_pad(
     })
 }
 
+/// The manifest's `via_mask`: each plugged or filled via (ryueda 16.B);
+/// `None` when there are none, so a board without them keeps its bytes.
+fn via_masks(s: &BoardShapes, board: &str) -> Option<Value> {
+    use super::rules::ViaMask;
+    let v: Vec<Value> = s
+        .vias
+        .iter()
+        .filter(|v| matches!(v.mask, ViaMask::Plugged | ViaMask::Filled))
+        .map(|v| json!({"via": format!("{board}:via/{}", v.id), "mask": v.mask.name()}))
+        .collect();
+    (!v.is_empty()).then(|| json!(v))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -468,6 +501,25 @@ mod tests {
         );
         // Where the rules forbid it, it is DRC's, not the manifest's.
         assert_eq!(vias_in_pad(&c, &s, &Rules::plain(&preset::JLC_2L)), None);
+    }
+
+    #[test]
+    fn a_manifest_lists_plugged_and_filled_vias_only_when_there_are_any() {
+        use crate::board::rules::ViaMask;
+        let mut s = crate::board::testing::board(20_000_000, 10_000_000);
+        s.via("v1", "a", (5_000_000, 5_000_000), 300_000, 600_000)
+            .via("v2", "a", (9_000_000, 5_000_000), 300_000, 600_000)
+            .via("v3", "a", (13_000_000, 5_000_000), 300_000, 600_000);
+        assert_eq!(via_masks(&s, "b"), None);
+        s.vias[0].mask = ViaMask::Plugged;
+        s.vias[1].mask = ViaMask::Filled;
+        s.vias[2].mask = ViaMask::Untented;
+        assert_eq!(
+            via_masks(&s, "b"),
+            Some(
+                json!([{"via": "b:via/v1", "mask": "plugged"}, {"via": "b:via/v2", "mask": "filled"}])
+            )
+        );
     }
 
     #[test]

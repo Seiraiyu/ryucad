@@ -456,6 +456,10 @@ class Code(str, Enum):
     DRC_MASK_CLEARANCE = "drc_mask_clearance"
     DRC_SAME_NET_SPACING = "drc_same_net_spacing"
     DRC_VIA_IN_PAD = "drc_via_in_pad"
+    DRC_MASK_SLIVER = "drc_mask_sliver"
+    DRC_MASK_ON_PAD = "drc_mask_on_pad"
+    DRC_PASTE_FORBIDDEN = "drc_paste_forbidden"
+    DRC_PASTE_OFF_PAD = "drc_paste_off_pad"
     DRC_TRACK_WIDTH = "drc_track_width"
     DRC_DRILL = "drc_drill"
     DRC_ANNULAR_RING = "drc_annular_ring"
@@ -490,6 +494,12 @@ class Code(str, Enum):
     ROUTE_CROSSES = "route_crosses"
     BOARD_LAYER_EMPTY = "board_layer_empty"
     SILK_OFF_BOARD = "silk_off_board"
+    SILK_OVER_PAD = "silk_over_pad"
+    SILK_OVER_VIA = "silk_over_via"
+    SILK_OVERLAP = "silk_overlap"
+    SILK_TEXT_SMALL = "silk_text_small"
+    DESIGNATOR_UNREADABLE = "designator_unreadable"
+    DESIGNATOR_UNDER_PART = "designator_under_part"
     PAIR_CROSSED = "pair_crossed"
     PAIR_NOT_FOUND = "pair_not_found"
     TUNE_NO_ROOM = "tune_no_room"
@@ -1081,6 +1091,10 @@ EXIT: dict[Code, int] = {
     Code.DRC_MASK_CLEARANCE: 1,
     Code.DRC_SAME_NET_SPACING: 1,
     Code.DRC_VIA_IN_PAD: 1,
+    Code.DRC_MASK_SLIVER: 1,
+    Code.DRC_MASK_ON_PAD: 1,
+    Code.DRC_PASTE_FORBIDDEN: 1,
+    Code.DRC_PASTE_OFF_PAD: 1,
     Code.DRC_TRACK_WIDTH: 1,
     Code.DRC_DRILL: 1,
     Code.DRC_ANNULAR_RING: 1,
@@ -1115,6 +1129,12 @@ EXIT: dict[Code, int] = {
     Code.ROUTE_CROSSES: 1,
     Code.BOARD_LAYER_EMPTY: 1,
     Code.SILK_OFF_BOARD: 1,
+    Code.SILK_OVER_PAD: 1,
+    Code.SILK_OVER_VIA: 1,
+    Code.SILK_OVERLAP: 1,
+    Code.SILK_TEXT_SMALL: 1,
+    Code.DESIGNATOR_UNREADABLE: 1,
+    Code.DESIGNATOR_UNDER_PART: 1,
     Code.PAIR_CROSSED: 1,
     Code.PAIR_NOT_FOUND: 1,
     Code.TUNE_NO_ROOM: 1,

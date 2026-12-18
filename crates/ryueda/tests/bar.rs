@@ -1666,7 +1666,10 @@ fn a_scale_board_is_checked_and_edited_within_its_bars() {
     // Only the track writes' stages.
     std::fs::write(&profile, "").unwrap();
     for i in 0..5 {
-        let dy = (i + 1) * 100_000;
+        // ryueda 16.B: each on the pad it leaves. At 0.5 mm the fifth
+        // stopped 65 µm short of the pad's mask opening, which mask
+        // clearance now judges for copper of the pad's own net too.
+        let dy = (i + 1) * 60_000;
         let t = Instant::now();
         ryueda(&[
             "board",
@@ -2046,6 +2049,8 @@ fn a_buck_write_answers_its_delta_within_its_bar() {
                 "TP3",
                 "--at",
                 &format!("{},{}", x + 0.1, y + 2.0),
+                // 16.B: TP3's designator lands on J5/2 here (silk_over_pad).
+                "--allow-errors",
             ],
         );
         time("undo", &["undo"]);

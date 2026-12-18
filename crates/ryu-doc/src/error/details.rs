@@ -366,6 +366,7 @@ details! {
         key("known", Arr, "The names accepted."),
         key("line", Num, "The line at fault, from 1 (a batch file's JSON lines, ryueda 15.B)."),
         key("eco", Str, "The ECO whose file is at fault."),
+        key("design", Str, "The design whose file is at fault."),
     ],
     ReferenceWrongKind => [
         key("feature", Str, "The feature whose reference it is."),
@@ -637,6 +638,31 @@ details! {
         key("rule_kind", Str, "`via_in_pad`."),
         key("fix", Str, "How to clear it."),
     ],
+    DrcMaskSliver => [
+        key("layer", Str, "The mask layer (`mask.top`, `mask.bottom`)."),
+        key("width_nm", Num, "The mask web between the openings, in nanometres."),
+        key("rule_nm", Num, "The least web the rule asks, in nanometres."),
+        key("rule", Str, "Where that came from: `rule:<id>`, `class:<id>`, `board` or `preset:<name>`."),
+        key("rule_kind", Str, "`mask_sliver_min`."),
+        key("at", Arr, "The web's narrowest point's two ends, in nanometres."),
+        key("uncertain", Bool, "Whether the verdict is uncertain."),
+    ],
+    DrcMaskOnPad => [
+        key("layer", Str, "The mask layer."),
+        key("change_nm", Num, "The opening's change from the pad on each side (negative: smaller), in nanometres."),
+        key("rule", Str, "Where the change came from: `pad`, `footprint`, `rule:<id>`, `class:<id>`, `board` or `preset:<name>`."),
+        key("rule_kind", Str, "`mask.expansion`."),
+    ],
+    DrcPasteForbidden => [
+        key("layer", Str, "The paste layer."),
+        key("fix", Str, "How to clear it."),
+    ],
+    DrcPasteOffPad => [
+        key("layer", Str, "The paste layer."),
+        key("change_nm", Num, "The paste opening's change from the pad on each side, in nanometres."),
+        key("rule", Str, "Where the change came from, as `drc_mask_on_pad`'s."),
+        key("rule_kind", Str, "`paste.margin`."),
+    ],
     ImportConflict => [
         key("item", Str, "The item whose field changed on both sides."),
         key("key", Str, "The item's key in the source."),
@@ -752,6 +778,70 @@ details! {
             "Whether it lies wholly outside the outline, rather than across it.",
         ),
         key("uncertain", Bool, "Whether the verdict is uncertain."),
+        key("rule_nm", Num, "The silk to edge clearance asked, in nanometres (ryueda 16.B)."),
+        key("rule", Str, "Where that came from."),
+        key("rule_kind", Str, "`silk_to_edge`."),
+        key("fixes", Arr, "Up to three `board place … --ref-at … --ref-rotation …` commands that land the designator clean, in the part's frame (#1488), each with `ref_at`, `ref_rotation_mdeg` and `board_at`."),
+        key("fixes_none", Str, "Why there are no fixes: `no_room` (no site within 3 mm clears the silk rules)."),
+    ],
+    SilkOverPad => [
+        key("layer", Str, "The silk layer."),
+        key("distance_nm", Num, "The silk's distance from the opening, 0 where it touches or overlaps, in nanometres."),
+        key("rule_nm", Num, "The silk to mask clearance asked, in nanometres."),
+        key("rule", Str, "Where that came from."),
+        key("rule_kind", Str, "`silk_to_mask`."),
+        key("designator", Bool, "Whether the silk is the part's designator."),
+        key("uncertain", Bool, "Whether the verdict is uncertain."),
+        key("fixes", Arr, "Up to three `board place … --ref-at … --ref-rotation …` commands that land the designator clean, in the part's frame (#1488), each with `ref_at`, `ref_rotation_mdeg` and `board_at`."),
+        key("fixes_none", Str, "Why there are no fixes: `no_room` (no site within 3 mm clears the silk rules)."),
+    ],
+    SilkOverVia => [
+        key("layer", Str, "The silk layer."),
+        key("distance_nm", Num, "The silk's distance from the via's disc, 0 where it touches, in nanometres."),
+        key("rule_nm", Num, "The silk to via clearance asked, in nanometres."),
+        key("rule", Str, "Where that came from."),
+        key("rule_kind", Str, "`silk_to_via`."),
+        key("designator", Bool, "Whether the silk is the part's designator."),
+        key("uncertain", Bool, "Whether the verdict is uncertain."),
+        key("fixes", Arr, "Up to three `board place … --ref-at … --ref-rotation …` commands that land the designator clean, in the part's frame (#1488), each with `ref_at`, `ref_rotation_mdeg` and `board_at`."),
+        key("fixes_none", Str, "Why there are no fixes: `no_room` (no site within 3 mm clears the silk rules)."),
+    ],
+    SilkOverlap => [
+        key("layer", Str, "The silk layer."),
+        key("distance_nm", Num, "The two silks' distance, 0 where they touch, in nanometres."),
+        key("rule_nm", Num, "The silk to silk clearance asked, in nanometres."),
+        key("rule", Str, "Where that came from."),
+        key("rule_kind", Str, "`silk_to_silk`."),
+        key("designators", Arr, "Whether each of the two (in `refs` order) is a designator."),
+        key("uncertain", Bool, "Whether the verdict is uncertain."),
+        key("fixes", Arr, "Up to three `board place … --ref-at … --ref-rotation …` commands that land the designator clean, in the part's frame (#1488), each with `ref_at`, `ref_rotation_mdeg` and `board_at`."),
+        key("fixes_none", Str, "Why there are no fixes: `no_room` (no site within 3 mm clears the silk rules)."),
+    ],
+    SilkTextSmall => [
+        key("layer", Str, "The silk layer."),
+        key("height_nm", Num, "The designator's height, in nanometres."),
+        key("stroke_nm", Num, "Its stroke, in nanometres."),
+        key("height_min_nm", Any, "The least height asked, in nanometres; null when none is."),
+        key("stroke_min_nm", Any, "The least stroke asked, in nanometres; null when none is."),
+        key("rule", Any, "Where the rule it misses came from."),
+        key("rule_kind", Str, "`silk_text`."),
+    ],
+    DesignatorUnreadable => [
+        key("layer", Str, "The silk layer."),
+        key("reading_mdeg", Num, "The designator's angle as read from its side, millidegrees."),
+        key("field_mdeg", Num, "Its field's rotation in the part's frame, millidegrees."),
+        key("orientation", Str, "What the rule allows: `two` or `four`."),
+        key("rule", Str, "Where that came from."),
+        key("rule_kind", Str, "`designator_orientation`."),
+        key("fixes", Arr, "Up to three `board place … --ref-at … --ref-rotation …` commands that land the designator clean, in the part's frame (#1488), each with `ref_at`, `ref_rotation_mdeg` and `board_at`."),
+        key("fixes_none", Str, "Why there are no fixes: `no_room` (no site within 3 mm clears the silk rules)."),
+    ],
+    DesignatorUnderPart => [
+        key("layer", Str, "The silk layer."),
+        key("under", Str, "The part whose courtyard covers it, as `<board>:<designator>`."),
+        key("uncertain", Bool, "Whether the verdict is uncertain."),
+        key("fixes", Arr, "Up to three `board place … --ref-at … --ref-rotation …` commands that land the designator clean, in the part's frame (#1488), each with `ref_at`, `ref_rotation_mdeg` and `board_at`."),
+        key("fixes_none", Str, "Why there are no fixes: `no_room` (no site within 3 mm clears the silk rules)."),
     ],
     BoardContourInvalid => [],
     BoardEdgeCutOutside => [
@@ -2142,6 +2232,15 @@ mod tests {
         assert!(problems(Code::LabelNotFound, &json!({"label": null})).is_empty());
     }
 
+    /// An unreadable design file's error names the design it is (ryueda's
+    /// `netlist::design_root`, 21.B): the eda fuzz target's crash in
+    /// fuzz.yml run 50252032024 (#1499), fixed in ryueda 16.B.
+    #[test]
+    fn an_unreadable_designs_error_may_name_it() {
+        let d = json!({"design": "d", "entity": "designs/d.json"});
+        assert!(problems(Code::InvalidDocument, &d).is_empty());
+    }
+
     #[test]
     fn undeclared_codes_and_absent_details_have_no_problems() {
         assert!(problems(Code::Conflict, &json!({"anything": 1})).is_empty());
@@ -2296,6 +2395,16 @@ mod tests {
             Code::DrcHoleClearance,
             Code::DrcSameNetSpacing,
             Code::SilkRefOverlap,
+            Code::DrcMaskSliver,
+            Code::DrcMaskOnPad,
+            Code::DrcPasteForbidden,
+            Code::DrcPasteOffPad,
+            Code::SilkOverPad,
+            Code::SilkOverVia,
+            Code::SilkOverlap,
+            Code::SilkTextSmall,
+            Code::DesignatorUnreadable,
+            Code::DesignatorUnderPart,
             Code::ImportConflict,
             Code::ImportMissing,
             Code::ImportMappingInvalid,
