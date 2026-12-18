@@ -65,17 +65,51 @@ pub struct FieldMesh {
     pub vertex_error: f64,
 }
 
+/// Bits a key gives each axis of a leaf-grid point. Corners reach
+/// `2^MAX_DEPTH` (the far side of the last leaf), so they need
+/// `MAX_DEPTH + 1` bits; this fails to compile if the two drift apart.
+const AXIS_BITS: u32 = 21;
+const AXIS_MASK: u128 = (1 << AXIS_BITS) - 1;
+const _: () = assert!(
+    crate::octree::MAX_DEPTH < AXIS_BITS,
+    "a key's axis must hold every corner of the deepest octree"
+);
+
 /// A tetrahedron edge: its lower end in leaf units and the step to its
-/// upper end (bits x, y, z), packed so keys sort in a fixed order.
-fn edge_key(lower: [u32; 3], step: u8) -> u64 {
-    (u64::from(lower[0]) << 45)
-        | (u64::from(lower[1]) << 24)
-        | (u64::from(lower[2]) << 3)
-        | u64::from(step)
+/// upper end (bits x, y, z), packed x highest so keys sort in a fixed
+/// order. Three axes and the step are 66 bits, hence a `u128`; every key
+/// that fitted the earlier `u64` has the same value and order.
+fn edge_key(lower: [u32; 3], step: u8) -> u128 {
+    (u128::from(lower[0]) << (3 + 2 * AXIS_BITS))
+        | (u128::from(lower[1]) << (3 + AXIS_BITS))
+        | (u128::from(lower[2]) << 3)
+        | u128::from(step)
 }
 
+/// The lower end and step of an edge key.
+fn edge_unpack(k: u128) -> ([u32; 3], u8) {
+    (
+        [
+            ((k >> (3 + 2 * AXIS_BITS)) & AXIS_MASK) as u32,
+            ((k >> (3 + AXIS_BITS)) & AXIS_MASK) as u32,
+            ((k >> 3) & AXIS_MASK) as u32,
+        ],
+        (k & 7) as u8,
+    )
+}
+
+/// A leaf-grid point, packed x highest: three axes are 63 bits.
 fn corner_key(p: [u32; 3]) -> u64 {
-    (u64::from(p[0]) << 42) | (u64::from(p[1]) << 21) | u64::from(p[2])
+    (u64::from(p[0]) << (2 * AXIS_BITS)) | (u64::from(p[1]) << AXIS_BITS) | u64::from(p[2])
+}
+
+fn corner_unpack(k: u64) -> [u32; 3] {
+    let m = AXIS_MASK as u64;
+    [
+        ((k >> (2 * AXIS_BITS)) & m) as u32,
+        ((k >> AXIS_BITS) & m) as u32,
+        (k & m) as u32,
+    ]
 }
 
 fn offset(c: u8) -> [u32; 3] {
@@ -162,18 +196,11 @@ impl Field {
             .collect();
         corners.par_sort_unstable();
         corners.dedup();
-        let unpack = |k: u64| {
-            [
-                (k >> 42) as u32,
-                ((k >> 21) & 0x1f_ffff) as u32,
-                (k & 0x1f_ffff) as u32,
-            ]
-        };
         let signs: Vec<(bool, bool)> = corners
             .par_iter()
             .map_init(
                 || (Vec::new(), Vec::new()),
-                |(r, ch), &k| self.corner_sign(unpack(k), r, ch),
+                |(r, ch), &k| self.corner_sign(corner_unpack(k), r, ch),
             )
             .collect();
         if work.cancelled() {
@@ -185,7 +212,7 @@ impl Field {
                 .expect("a leaf corner")]
         };
         // Each leaf's triangles as edge keys, in leaf order.
-        let per_leaf: Vec<(Vec<[u64; 3]>, bool)> = c
+        let per_leaf: Vec<(Vec<[u128; 3]>, bool)> = c
             .leaves
             .par_iter()
             .map(|l| {
@@ -249,7 +276,7 @@ impl Field {
             .flatten()
             .collect::<Vec<_>>();
         let uncertain = signs.iter().filter(|(_, certified)| !certified).count() as u64;
-        let mut keys: Vec<u64> = per_leaf
+        let mut keys: Vec<u128> = per_leaf
             .iter()
             .flat_map(|(t, _)| t.iter().flatten().copied())
             .collect();
@@ -263,12 +290,7 @@ impl Field {
             .map_init(
                 || (Vec::new(), Vec::new()),
                 |(r, ch), &k| {
-                    let lower = [
-                        (k >> 45) as u32,
-                        ((k >> 24) & 0x1f_ffff) as u32,
-                        ((k >> 3) & 0x1f_ffff) as u32,
-                    ];
-                    let step = (k & 7) as u8;
+                    let (lower, step) = edge_unpack(k);
                     let upper = [0, 1, 2].map(|a| lower[a] + offset(step)[a]);
                     let (inside_lower, cert_lower) = sign_of(lower);
                     let certified = cert_lower && sign_of(upper).1;
@@ -281,7 +303,7 @@ impl Field {
             .map(|p| p.1)
             .filter(|e| e.is_finite())
             .fold(0.0, f64::max);
-        let index = |k: u64| keys.binary_search(&k).expect("a vertex") as u32;
+        let index = |k: u128| keys.binary_search(&k).expect("a vertex") as u32;
         let triangles: Vec<[u32; 3]> = per_leaf
             .iter()
             .flat_map(|(t, _)| t.iter().map(|tri| tri.map(index)))
@@ -588,6 +610,65 @@ mod tests {
             m.hidden.len(),
             c.leaves.len()
         );
+    }
+
+    /// Keys hold every corner of the deepest octree, `2^MAX_DEPTH` on
+    /// every axis included, and sort x first.
+    #[test]
+    fn keys_hold_the_deepest_corners() {
+        let far = 1u32 << crate::octree::MAX_DEPTH;
+        for p in [
+            [0, 0, 0],
+            [far, 0, 0],
+            [0, far, 0],
+            [0, 0, far],
+            [far, far, far],
+        ] {
+            assert_eq!(corner_unpack(corner_key(p)), p);
+            for step in 1..8u8 {
+                assert_eq!(edge_unpack(edge_key(p, step)), (p, step));
+            }
+        }
+        assert!(edge_key([far, 0, 0], 1) > edge_key([far - 1, far, far], 7));
+        assert!(corner_key([far, 0, 0]) > corner_key([far - 1, far, far]));
+    }
+
+    /// A small feature far from the origin at the deepest octree: two
+    /// 10 µm balls 0.6 m apart at 1 µm, which needs all twenty levels.
+    /// The mesh is closed and every vertex lies on one ball's surface
+    /// within a leaf's diagonal (review of PR #1765).
+    #[test]
+    fn a_small_feature_far_away_meshes_at_the_deepest_level() {
+        let r = 1e-5;
+        let ball = |x: f64| Node::Ball {
+            place: Rigid::translation(ryukei::geom::Vector3::new(x, 0.0, 0.0)),
+            radius: r,
+        };
+        let res = crate::octree::MIN_RESOLUTION;
+        let (f, _, m) = meshed(&Node::Union(vec![ball(0.0), ball(0.6)]), res);
+        assert_eq!(f.depth(), crate::octree::MAX_DEPTH);
+        m.check().unwrap();
+        let near = |c: f64| {
+            m.positions
+                .iter()
+                .filter(|p| (p[0] - c).abs() < 1e-3)
+                .count()
+        };
+        assert!(
+            near(0.0) > 100 && near(0.6) > 100,
+            "{} {}",
+            near(0.0),
+            near(0.6)
+        );
+        for p in &m.positions {
+            let c = if p[0] > 0.3 { 0.6 } else { 0.0 };
+            let dx = p[0] - c;
+            let d = (dx * dx + p[1] * p[1] + p[2] * p[2]).sqrt();
+            assert!(
+                (d - r).abs() <= 1.8 * res,
+                "{p:?} is {d} from a centre, radius {r}"
+            );
+        }
     }
 
     /// A gyroid sheet clipped by a box: closed and manifold, one thread
