@@ -55,6 +55,9 @@ impl FeatureKind for Fields {
             }
             Some(r) => v["body"] = json!({"resolution": r}),
         }
+        if let Some(n) = v.get_mut("node") {
+            faces_by_text(n, cx.part)?;
+        }
         let mut o = crate::doc::files::Obj::new(&v, "")?;
         let field = crate::doc::field::FieldFeature::from_fields(&mut o, cx.unit, cx.env)?;
         o.finish()?;
@@ -110,5 +113,64 @@ impl FeatureKind for Fields {
                 hint: Some(crate::kind::DISTANCE),
             })
             .collect()
+    }
+}
+
+/// Each `distance`'s faces given as `<part>/<solid>/<name>`, as the CLI
+/// names a face, written as the file's `{feature, name}`.
+fn faces_by_text(v: &mut Value, part: &crate::doc::id::Id) -> Result<()> {
+    let Some(o) = v.as_object_mut() else {
+        return Ok(());
+    };
+    if o.get("node").and_then(Value::as_str) == Some("distance")
+        && let Some(Value::Array(faces)) = o.get_mut("faces")
+    {
+        for f in faces.iter_mut() {
+            if let Value::String(s) = f {
+                *f = crate::doc::reference::Reference::parse(s, part)?.to_json();
+            }
+        }
+    }
+    for k in ["of", "from", "minus"] {
+        match o.get_mut(k) {
+            Some(Value::Array(xs)) => {
+                for x in xs {
+                    faces_by_text(x, part)?;
+                }
+            }
+            Some(x @ Value::Object(_)) => faces_by_text(x, part)?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::testing::call;
+    use serde_json::json;
+
+    #[test]
+    fn a_distances_faces_may_be_named_as_on_the_cli() {
+        let (_dir, mut s) = crate::field::tests::bracket_part();
+        let shown = call(&mut s, "inspect", json!({"part": "p"})).unwrap();
+        let name = shown["bodies"][0]["faces"][0]["name"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "field", "id": "skin",
+                   "node": {"node": "distance", "side": "unsigned",
+                            "faces": [format!("p/bracket/{name}")]}}),
+        )
+        .unwrap();
+        let f = call(&mut s, "feature.show", json!({"part": "p", "id": "skin"})).unwrap();
+        assert_eq!(
+            f["node"]["faces"][0],
+            json!({"feature": "bracket", "name": name}),
+            "{f}"
+        );
     }
 }

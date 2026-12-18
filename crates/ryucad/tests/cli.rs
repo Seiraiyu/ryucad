@@ -1813,8 +1813,8 @@ fn a_gyroid_block_from_the_cli() {
         .iter()
         .map(|n| n["node"].as_str().unwrap())
         .collect();
-    assert_eq!(nodes.len(), 14);
-    assert!(nodes.contains(&"tpms") && nodes.contains(&"field"));
+    assert_eq!(nodes.len(), 15);
+    assert!(nodes.contains(&"tpms") && nodes.contains(&"field") && nodes.contains(&"distance"));
     p.fails(
         &[
             "feature", "add", "p", "field", "--id", "bad", "--node", "[1]",
