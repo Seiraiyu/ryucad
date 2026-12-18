@@ -77,9 +77,15 @@ jobs:
           tool: nextest@0.9.154
       - name: a software graphics adapter (lavapipe)
         run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      # The binaries the window tests start, built once before the rounds
+      # (as ci.yml's archive carries them): a test that built its own
+      # would spend its 300 s on the build.
+      - run: cargo build --profile ci -p ryucad --bin ryucad -p ryueda --bin ryueda
       - name: 20 rounds
         env:
           RYUCAD_REQUIRE_GPU: 1
+          RYUCAD_TEST_PREBUILT: 1
+          RYUEDA_TEST_PREBUILT: 1
         run: |
           for i in $(seq 1 20); do
             cargo nextest run --cargo-profile ci --profile ci --no-fail-fast ${{ matrix.args }} \
