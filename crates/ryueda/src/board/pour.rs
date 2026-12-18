@@ -510,14 +510,21 @@ fn fill_one(
             cut.push(poly::grow(&flat(&k.shape), BOUND + 1, &opts));
         }
     }
+    // The pour's and its items' layer, by position (`top`, `in1`, …),
+    // and whether its neighbours' needs are judged by subject (ryueda 16.C).
+    let lname_owned = position_name(l, n);
+    let lname = lname_owned.as_str();
+    let me = pour_subject(rules, p, lname);
+    let by_subject = rules.by_subject() || rules.has_planes();
+    let need_of = |their: Option<&str>, kind: Kind, occ: Option<&str>| -> i64 {
+        other_need(rules, &r, net, &me, by_subject, lname, their, kind, occ)
+    };
     for d in done {
         if d.net == net {
             cut.push(d.polygons.clone());
         } else {
-            let need = rules
-                .pair_clearance(&[net], &[d.net.as_str()])
-                .value
-                .max(r.clearance.value);
+            let kind = if d.whole { Kind::Plane } else { Kind::Pour };
+            let need = need_of(Some(d.net.as_str()), kind, None);
             cut.push(poly::grow(&d.polygons, reach(need), &opts));
         }
     }
@@ -550,31 +557,26 @@ fn fill_one(
     let mut names = Vec::new();
     let mut own = Vec::new();
     let body_opts = BodyOptions::default();
-    // The pour's and its items' layer, by position (`top`, `in1`, …).
-    let lname_owned = super::stackup::names(n)
-        .get(l)
-        .map(|x| x.trim_start_matches("copper.").to_owned())
-        .unwrap_or_default();
-    let lname = lname_owned.as_str();
-    let me = pour_subject(rules, p, lname);
     // Another net's copper grown by the pair's clearance: an obstacle,
     // and in the spokes' way.
-    let other = |shape: &Shape, their: Option<&str>| -> std::sync::Arc<Polygons> {
-        let need = rules
-            .pair_clearance(&[net], &their.into_iter().collect::<Vec<_>>())
-            .value
-            .max(r.clearance.value);
+    let other = |shape: &Shape, need: i64| -> std::sync::Arc<Polygons> {
         grow(GrowRef::Shape(shape, reach(need)))
     };
     let pads_stage = crate::profile::stage("pour.pads");
     // Other nets' copper, grown in parallel below, in this order.
-    let mut others: Vec<(&Shape, Option<&str>)> = Vec::new();
+    let mut others: Vec<(&Shape, i64)> = Vec::new();
     for pd in s.pads.iter() {
         let Some(pc) = pd.copper_on(l, n) else {
             continue;
         };
         if pd.net.as_deref() != Some(net) {
-            others.push((pc, pd.net.as_deref()));
+            let kind = if pd.top && pd.bottom {
+                Kind::ThPad
+            } else {
+                Kind::SmdPad
+            };
+            let need = need_of(pd.net.as_deref(), kind, Some(pd.occurrence.as_str()));
+            others.push((pc, need));
             continue;
         }
         own.push(Body::of_shape(pc, &body_opts));
@@ -618,7 +620,7 @@ fn fill_one(
         if t.net == net {
             own.push(Body::of_shape(&t.shape, &body_opts));
         } else {
-            others.push((&t.shape, Some(&t.net)));
+            others.push((&t.shape, need_of(Some(&t.net), Kind::Track, None)));
         }
     }
     for v in s.vias.iter() {
@@ -626,7 +628,7 @@ fn fill_one(
             continue;
         };
         if v.net != net {
-            others.push((vc, Some(&v.net)));
+            others.push((vc, need_of(Some(&v.net), Kind::Via, None)));
             continue;
         }
         own.push(Body::of_shape(vc, &body_opts));
@@ -665,7 +667,7 @@ fn fill_one(
     }
     // Footprints' copper graphics (#1381) claim no net: another's copper.
     for g in s.copper_graphics.iter().filter(|g| g.layer == l) {
-        others.push((&g.shape, None));
+        others.push((&g.shape, need_of(None, Kind::Graphic, None)));
     }
     drop(pads_stage);
     let others_stage = crate::profile::stage("pour.others");
@@ -687,17 +689,13 @@ fn fill_one(
             ),
         })
     });
-    others.retain(|(shape, their)| {
-        let need = rules
-            .pair_clearance(&[net], &their.iter().copied().collect::<Vec<_>>())
-            .value
-            .max(r.clearance.value);
-        let (b, by) = (shape.bounds(), reach(need) + 1);
+    others.retain(|(shape, need)| {
+        let (b, by) = (shape.bounds(), reach(*need) + 1);
         reaches(b, by) || (spokes_box.is_some() && meets(spokes_box, b, by))
     });
     let grown: Vec<std::sync::Arc<Polygons>> = others
         .par_iter()
-        .map(|(shape, their)| other(shape, *their))
+        .map(|(shape, need)| other(shape, *need))
         .collect();
     obstacles.extend(grown.iter().cloned());
     blocked.extend(grown);
@@ -947,6 +945,41 @@ pub fn fill_all(
     done.into_iter()
         .map(|f| f.expect("every pour filled"))
         .collect()
+}
+
+/// What another net's copper needs of a pour (ryueda 16.C): by subject
+/// (scoped rules, the clearance matrix, plane clearance) when the rules
+/// call for it, else by net as before; never under the pour's own.
+#[allow(clippy::too_many_arguments)]
+fn other_need(
+    rules: &Rules,
+    r: &PourRules,
+    net: &str,
+    me: &crate::query::Subject,
+    by_subject: bool,
+    layer: &str,
+    their: Option<&str>,
+    kind: Kind,
+    occ: Option<&str>,
+) -> i64 {
+    let need = if by_subject && their.is_some() {
+        let it = item_subject(rules, their, kind, layer, occ);
+        rules.pair_need(me, &it).value
+    } else {
+        rules
+            .pair_clearance(&[net], &their.into_iter().collect::<Vec<_>>())
+            .value
+    };
+    need.max(r.clearance.value)
+}
+
+/// The layer name of copper layer `l` of `n` by position (`top`, `in1`,
+/// …, `bottom`).
+fn position_name(l: usize, n: usize) -> String {
+    super::stackup::names(n)
+        .get(l)
+        .map(|x| x.trim_start_matches("copper.").to_owned())
+        .unwrap_or_default()
 }
 
 /// The obstacles of other nets' copper `p` will grow, grown into

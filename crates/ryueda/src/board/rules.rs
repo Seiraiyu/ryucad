@@ -1919,6 +1919,8 @@ impl Rules {
                 s.clearance_nm
                     .into_iter()
                     .chain(s.clearance_by.values().copied())
+                    // ryueda 16.C: the engine is asked the widest.
+                    .chain(s.plane_clearance_nm)
             })
             .chain(std::iter::once(self.preset.clearance_nm))
             .max()
@@ -2121,6 +2123,69 @@ impl Rules {
     /// first, else its clearance), never under the preset; else the
     /// larger of each side's clearance and matrix entry.
     pub fn pair_need(&self, a: &crate::query::Subject, b: &crate::query::Subject) -> Resolved {
+        self.pair_need_kind(a, b).0
+    }
+
+    /// [`Rules::pair_need`] and the kind of rule it came from (ryueda
+    /// 16.C): `plane_clearance` where a whole pour and another net's pad
+    /// or via need more than the clearance, else `clearance`.
+    pub fn pair_need_kind(
+        &self,
+        a: &crate::query::Subject,
+        b: &crate::query::Subject,
+    ) -> (Resolved, &'static str) {
+        use crate::query::Kind;
+        let need = self.clearance_need(a, b);
+        let item =
+            |k: Option<Kind>| matches!(k, Some(Kind::Via | Kind::SmdPad | Kind::ThPad | Kind::Pad));
+        let pair = match (a.kind, b.kind) {
+            (Some(Kind::Plane), k) if item(k) => Some((a, b)),
+            (k, Some(Kind::Plane)) if item(k) => Some((b, a)),
+            _ => None,
+        };
+        if let Some((plane, it)) = pair
+            && let Some(pc) = self.plane_clearance_of(plane, it)
+            && pc.value > need.value
+        {
+            return (pc, "plane_clearance");
+        }
+        (need, "clearance")
+    }
+
+    /// A whole pour's plane clearance against another net's pad or via
+    /// (ryueda 16.C): the larger of the plane's level and the item's
+    /// (scoped rule, class, board); `None` where none sets one.
+    pub fn plane_clearance_of(
+        &self,
+        plane: &crate::query::Subject,
+        item: &crate::query::Subject,
+    ) -> Option<Resolved> {
+        let get = |s: &RuleSet| s.plane_clearance_nm;
+        let pair = self
+            .scoped_pair(plane, item, &get)
+            .map(|(value, source)| Resolved { value, source });
+        if pair.is_some() {
+            return pair;
+        }
+        let x = self
+            .level_of(plane, get)
+            .map(|(value, source)| Resolved { value, source });
+        let y = self
+            .level_of(item, get)
+            .map(|(value, source)| Resolved { value, source });
+        match (x, y) {
+            (Some(x), Some(y)) => Some(if y.value > x.value { y } else { x }),
+            (x, y) => x.or(y),
+        }
+    }
+
+    /// Whether the rules say anything of connections or plane clearance
+    /// (ryueda 16.C): then the fill and DRC resolve by subject.
+    pub fn has_planes(&self) -> bool {
+        has_planes(&self.file)
+    }
+
+    fn clearance_need(&self, a: &crate::query::Subject, b: &crate::query::Subject) -> Resolved {
         let floor = self.preset.clearance_nm;
         let key = kinds_key(a.kind, b.kind);
         let by = |s: &RuleSet| key.as_ref().and_then(|k| s.clearance_by.get(k).copied());
@@ -2950,6 +3015,55 @@ mod tests {
             None,
         );
         assert_eq!(c.style, Connect::Solid);
+    }
+
+    /// ryueda 16.C: a plane and another net's via need the plane
+    /// clearance when it is larger, naming it; a pour that isn't whole,
+    /// or a track, doesn't.
+    #[test]
+    fn a_plane_clears_vias_by_its_rule() {
+        use super::*;
+        use crate::board::preset;
+        use crate::query::Kind;
+        use std::sync::Arc;
+        let file: RulesFile =
+            serde_json::from_str(r#"{"defaults":{"plane_clearance_nm":400000}}"#).unwrap();
+        let rules = Rules::from_parts(
+            Arc::new(preset::JLC_2L.clone()),
+            Some(file),
+            BTreeMap::new(),
+        );
+        fn at<'a>(r: &'a Rules, net: &'static str, kind: Kind) -> crate::query::Subject<'a> {
+            let mut s = r.subject_net(Some(net));
+            s.kind = Some(kind);
+            s.layer = Some("in1");
+            s
+        }
+        let (n, kind) = rules.pair_need_kind(
+            &at(&rules, "gnd", Kind::Plane),
+            &at(&rules, "sig", Kind::Via),
+        );
+        assert_eq!(
+            (n.value, n.source.as_str(), kind),
+            (400_000, "board", "plane_clearance")
+        );
+        let (n, kind) = rules.pair_need_kind(
+            &at(&rules, "sig", Kind::ThPad),
+            &at(&rules, "gnd", Kind::Plane),
+        );
+        assert_eq!((n.value, kind), (400_000, "plane_clearance"));
+        let (n, kind) = rules.pair_need_kind(
+            &at(&rules, "gnd", Kind::Pour),
+            &at(&rules, "sig", Kind::Via),
+        );
+        assert_eq!((n.value, kind), (preset::JLC_2L.clearance_nm, "clearance"));
+        let n = rules.pair_need(
+            &at(&rules, "gnd", Kind::Plane),
+            &at(&rules, "sig", Kind::Track),
+        );
+        assert_eq!(n.value, preset::JLC_2L.clearance_nm);
+        assert!(rules.has_planes());
+        assert_eq!(rules.widest_clearance(), 400_000);
     }
 
     /// ryueda 16.C: a plane's matrix key is a pour's.
