@@ -678,9 +678,7 @@ pub fn ratsnest(
     let mut wanted: Vec<String> = Vec::new();
     if !asked.is_empty() {
         let all = super::route::nets(p, &file.design)?;
-        for n in asked {
-            wanted.push(super::route::net_of(&all, &file.design, n)?);
-        }
+        wanted = super::route::net_list(&all, &file.design, asked)?;
     }
     let (_, occs) = occ::occurrences(p, &file.design)?;
     // A part by its label (`R1`) or its occurrence path (`c0/r1`): its

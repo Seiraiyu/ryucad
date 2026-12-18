@@ -290,9 +290,7 @@ pub fn unroute(
     let (_, occs) = super::occ::occurrences(p, &file.design)?;
     let all_nets = super::route::nets(p, &file.design)?;
     let mut net_names = BTreeSet::new();
-    for n in nets {
-        net_names.insert(super::route::net_of(&all_nets, &file.design, n)?);
-    }
+    net_names.extend(super::route::net_list(&all_nets, &file.design, nets)?);
     let mut parts = Vec::new();
     let mut named: Vec<(Option<Thing>, String)> = Vec::new();
     for w in what {

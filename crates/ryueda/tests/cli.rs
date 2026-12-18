@@ -15593,6 +15593,26 @@ fn board_commands_take_nets_by_name() {
     );
 }
 
+/// #1706: --net takes a comma list as well as repeats.
+#[test]
+fn net_flags_take_comma_lists() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let both = p.ok(&["board", "ratsnest", id, "--net", "gnd", "--net", "SDA"]);
+    let listed = p.ok(&["board", "ratsnest", id, "--net", "gnd,SDA"]);
+    assert_eq!(both, listed);
+    let e = p.fails(
+        &["board", "ratsnest", id, "--net", "gnd,nope"],
+        "board_net_not_found",
+        1,
+    );
+    assert_eq!(e["details"]["net"], "nope", "{e}");
+}
+
 /// #1746: a severity is for a code DRC raises. An SI or PI code is refused
 /// with the codes that can be set, and nothing is written.
 #[test]
