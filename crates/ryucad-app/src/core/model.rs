@@ -1088,6 +1088,9 @@ pub struct Model {
     /// The faces of the bend under the pointer in the Part tile's bend
     /// table, painted in the hover colour.
     pub sheet_hover: Vec<String>,
+    /// The faces of the form place under the pointer in the Properties
+    /// tile, painted in the hover colour (#1510).
+    pub form_hover: Vec<String>,
     /// How many meshes were fetched: an unchanged body is never fetched
     /// twice.
     pub fetched: u64,

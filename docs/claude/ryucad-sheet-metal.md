@@ -78,7 +78,7 @@ The design is document 1320 in the Coxswain planning project `ryucad-ryukei`; th
   - Textconv flattens a form one line a field.
   - The merge driver takes `ramp` as one value.
   - Renumbering follows `sketch`, `target` and `points`.
-  - The app's tree shows a form as an edge flange until it has a glyph and panel (#1510).
+  - The app shows a form with its own glyph and panel (#1510, ryucad 44.E; ryucad-app.md, Sheet metal in the app).
 - **A fix on the way.** `sketch.edit` reached an `unreachable!` for a base flange's sketch (the arm listing what sweeps and holes name). Base flanges and forms are in it now.
 - **Testing.**
   - The `formed_flat` golden section (ryucad's `rebuild.txt`) holds a plate with a pierced dimple and a patterned bridge: its rebuild, sheet report, flat, forms list, CSV and DXF, each the same on one thread and four.

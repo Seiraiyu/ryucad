@@ -283,7 +283,7 @@ pub fn configure(
             Error::new(
                 Code::InvalidParam,
                 format!(
-                    "prefer {name} = {v}: resistor is us or iec, local_nets is wires or labels"
+                    "prefer {name} = {v}: resistor is us or iec, local_nets is wires, labels or grouped"
                 ),
             )
             .with("param", format!("prefer/{name}"))

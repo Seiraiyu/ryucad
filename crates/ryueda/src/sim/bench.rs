@@ -1553,8 +1553,23 @@ pub fn judge_in(p: &crate::project::Project, b: &Bench) -> Vec<Fault> {
         .iter()
         .map(|x| crate::board::occ::local(d, &x.id))
         .collect();
+    let index = crate::netref::Index::of(&n);
     for (pointer, text) in b.net_refs() {
-        if !nets.contains(&crate::board::occ::local(d, text)) {
+        // By ID, else by name (ryueda 18.B); a shared name is its own
+        // fault.
+        let named = match index.find(text) {
+            Ok(x) => x.is_some(),
+            Err(e) => {
+                out.push(
+                    Fault::error(e.code, e.message.clone())
+                        .with("reference", text)
+                        .with("design", d)
+                        .with("pointer", pointer),
+                );
+                continue;
+            }
+        };
+        if !named && !nets.contains(&crate::board::occ::local(d, text)) {
             out.push(
                 Fault::error(
                     Code::SimNetNotFound,

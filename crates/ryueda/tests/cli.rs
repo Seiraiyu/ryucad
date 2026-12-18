@@ -3675,6 +3675,12 @@ fn testbenches_run_from_the_cli() {
         (&json!("nope"), &json!("sims/bad.json"))
     );
     p.fails(&["sim", "netlist", "bad"], "sim_net_not_found", 1);
+    // A net by its name, as every command reads one (ryueda 18.B).
+    p.write(
+        "board/sims/named.json",
+        "{\n  \"design\": \"d\",\n  \"format\": 1,\n  \"ground\": \"GND\",\n  \"kind\": \"ryueda.sim\",\n  \"name\": \"Named\"\n}\n",
+    );
+    p.ok(&["sim", "netlist", "named"]);
     p.fails(&["sim", "run", "nope"], "not_found", 1);
 }
 
@@ -4896,13 +4902,13 @@ fn blocks_rails_classes_and_designs_from_the_cli() {
         "--class",
         "Power",
     ]);
-    // A random ID, the seed's: ten base32 characters.
+    // An ID read from its name (ryueda 18.B).
     let v3_id = v3["reference"]
         .as_str()
         .unwrap()
         .strip_prefix("rail/")
         .unwrap();
-    assert_eq!(v3_id.len(), 10);
+    assert_eq!(v3_id, "3v3");
     assert_eq!(
         v3["rail"],
         json!({"name": "3V3", "class": "power", "voltage": "3.3 V"})
@@ -5205,6 +5211,27 @@ fn components_and_connections_from_the_cli() {
         text.contains("\"pins\": {\n    \"1\": {\n      \"port\""),
         "{text}"
     );
+}
+
+/// Nets, rails, ports and buses take IDs from their names (ryueda 18.B):
+/// `SDA` is `sda`, `+3V3` is `3v3`, a taken one `-2`; `--id` still wins.
+#[test]
+fn new_design_objects_take_readable_ids() {
+    let p = Pair::with_resistor();
+    p.ok(&["block", "create", "Top", "--id", "top"]);
+    let a = p.ok(&["net", "add", "top", "SDA"]);
+    assert_eq!(a["reference"], "top/sda", "{a}");
+    // Another name with the same readable form.
+    let b = p.ok(&["net", "add", "top", "sda"]);
+    assert_eq!(b["reference"], "top/sda-2", "{b}");
+    let c = p.ok(&["net", "add", "top", "SCL", "--id", "k1"]);
+    assert_eq!(c["reference"], "top/k1", "{c}");
+    let r = p.ok(&["rail", "add", "+3V3"]);
+    assert_eq!(r["reference"], "rail/3v3", "{r}");
+    let port = p.ok(&["block", "edit", "top", "--add-port", "EN:in"]);
+    assert!(port.to_string().contains("\"en\""), "{port}");
+    let bus = p.ok(&["block", "edit", "top", "--add-bus", "I2C=sda,k1"]);
+    assert!(bus.to_string().contains("\"i2c\""), "{bus}");
 }
 
 #[test]
@@ -15175,6 +15202,32 @@ fn text_and_drawings_from_the_cli() {
     }
     p.ok(&["board", "drawing", "delete", id, "rev"]);
     p.fails(&["board", "drawing", "delete", id, "rev"], "not_found", 1);
+}
+
+/// Board commands take nets by name (ryueda 18.B): a rail by its bare
+/// name or `rail:<name>`, in `pour add`, `ratsnest` and `describe`.
+#[test]
+fn board_commands_take_nets_by_name() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let a = p.ok(&[
+        "board", "pour", "add", id, "--net", "GND", "--layer", "bottom", "--whole", "--id", "g1",
+    ]);
+    assert_eq!(a["pours"][0]["pour"]["net"], "rail:gnd", "{a}");
+    let r = p.ok(&["board", "ratsnest", id, "--net", "gnd"]);
+    let r2 = p.ok(&["board", "ratsnest", id, "--net", "rail:gnd"]);
+    assert_eq!(r, r2);
+    let d = p.ok(&["board", "describe", id, "--net", "GND"]);
+    assert!(d.to_string().contains("rail:gnd"), "{d}");
+    p.fails(
+        &["board", "describe", id, "--net", "nope"],
+        "board_net_not_found",
+        1,
+    );
 }
 
 /// Pours from the CLI (ryueda 7.D): a ground plane on the round's board,

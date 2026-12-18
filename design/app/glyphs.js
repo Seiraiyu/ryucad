@@ -1,10 +1,11 @@
-// ryucad's 42 CAD glyphs (design 199, Fonts and icons; design 297 adds
+// ryucad's 43 CAD glyphs (design 199, Fonts and icons; design 297 adds
 // the datum and path glyphs, design 323 the sweep and loft glyphs, design
 // 327 the shell, offset, mirror and split glyphs, design 346 the base
 // flange, edge flange, unfold and refold glyphs, design 388 the sheet,
 // planar, fill, extract, sew and thicken glyphs, design 400 the draft,
 // move-face and replace-face glyphs, design 417 the drawing glyph, design
-// 445 the delete-face, delete-blend and resize-blend glyphs), on Phosphor's
+// 445 the delete-face, delete-blend and resize-blend glyphs, design 1384
+// the form glyph), on Phosphor's
 // 256-unit grid with its 16-unit stroke, round caps and joins. Each glyph
 // is a list of strokes: `l` a polyline, `e` an ellipse (cx, cy, rx, ry),
 // `a` an arc of one (cx, cy, rx, ry, from, to: degrees clockwise from +x,
@@ -199,6 +200,14 @@ const GLYPHS = {
     ...[148, 172, 196].map((y) => ({ l: [[136, y], [136, y + 12]], w: 10 })),
     { a: [136, 160, 80, 80, 270, 360] },
     { l: [[156, 64], [136, 80], [156, 96]] },
+  ],
+  // A plate pressed up into a dimple's bump, the sheet's two faces.
+  form: [
+    { l: [[24, 160], [72, 160]] },
+    { a: [128, 160, 56, 64, 180, 360] },
+    { l: [[184, 160], [232, 160], [232, 200], [176, 200]] },
+    { a: [128, 200, 48, 56, 180, 360] },
+    { l: [[80, 200], [24, 200], [24, 160]] },
   ],
   sheet: [
     { l: [[40, 96], [88, 72], [136, 88], [184, 64]] },

@@ -67,6 +67,7 @@ pub mod merge;
 pub mod name;
 pub mod net;
 pub mod netlist;
+pub mod netref;
 pub mod notify;
 pub mod output;
 pub mod partcmd;

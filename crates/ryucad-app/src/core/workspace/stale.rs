@@ -21,6 +21,8 @@ pub(super) struct Stale {
     pub(super) history: bool,
     pub(super) appearance: bool,
     pub(super) branches: bool,
+    /// The status line's branch (`branch.list`, #671).
+    pub(super) branch: bool,
     pub(super) deps: bool,
     pub(super) equations: bool,
     /// Every part's drawings, for the tree.

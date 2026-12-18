@@ -626,8 +626,10 @@ fn under(files: &BTreeMap<String, Vec<u8>>, folder: &str) -> Vec<String> {
 /// shove writes (ryueda 8.B): a track's middle pushed 0.2 mm across, its
 /// ends kept (8), or a via moved 0.3 mm with the tracks ending on it
 /// following (9); or a via's or track's net changed to another the board's
-/// copper names, its shape kept (10; ryueda 15.B). Nothing to edit leaves
-/// the files as they are.
+/// copper names, its shape kept (10; ryueda 15.B). Kind 11, drawn only
+/// when asked for by name, renames a net of the design (ryueda 18.B): a
+/// design edit the board's files never see, whose findings name nets.
+/// Nothing to edit leaves the files as they are.
 pub fn edit(files: &mut BTreeMap<String, Vec<u8>>, s: &Spec, kind: u64, r: &mut u64) {
     let pick = |v: &[String], r: &mut u64| -> Option<String> {
         (!v.is_empty()).then(|| v[(next(r) % v.len() as u64) as usize].clone())
@@ -765,6 +767,19 @@ pub fn edit(files: &mut BTreeMap<String, Vec<u8>>, s: &Spec, kind: u64, r: &mut 
                     put_in(files, &t, "ryueda.track", tv);
                 }
             }
+        }
+        11 => {
+            let nets: Vec<String> = files
+                .keys()
+                .filter(|k| k.starts_with("blocks/") && k.contains("/nets/"))
+                .cloned()
+                .collect();
+            let Some(n) = pick(&nets, r) else { return };
+            let mut v = json_of(files, &n);
+            v["name"] = json!(format!("RENAMED{}", next(r) % 1000));
+            v.as_object_mut().unwrap().remove("format");
+            v.as_object_mut().unwrap().remove("kind");
+            put_in(files, &n, "ryueda.net", v);
         }
         7 => {
             let extra: Vec<String> = files
