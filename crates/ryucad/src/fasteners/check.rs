@@ -61,6 +61,32 @@ pub fn run(session: &mut Session, asm: &Id, rev: Option<&str>, o: Options) -> Re
     Ok(findings(asm, &j, &[]))
 }
 
+/// `fasteners.check`: the findings of the joints with a member or screw
+/// under `instance` (every joint when none). `passed` is always true:
+/// every fastener finding is a warning, and it is there for the shape
+/// `holes.check` answers in.
+pub fn request(
+    session: &mut Session,
+    part: &str,
+    instance: Option<&str>,
+    rev: Option<&str>,
+    o: Options,
+) -> Result<Value> {
+    let asm = crate::part::part_id(part)?;
+    let under = instance
+        .map(super::path_of)
+        .transpose()?
+        .unwrap_or_default();
+    let j = super::joints(session, &asm, rev, o)?;
+    let found: Vec<Value> = findings(&asm, &j, &under)
+        .iter()
+        .map(Finding::to_json)
+        .collect();
+    let checked = j.joints.iter().filter(|x| x.under(&under)).count();
+    Ok(json!({"findings": found, "checked": checked, "passed": true,
+              "options": {"min_engagement": o.min_engagement, "protrusion": o.protrusion}}))
+}
+
 /// The findings of `j`'s joints with a member or screw under `under`.
 pub(crate) fn findings(asm: &Id, j: &Joints, under: &[Id]) -> Vec<Finding> {
     let mut out = Vec::new();
@@ -458,5 +484,22 @@ mod tests {
         place(&mut s, "s", "screw", [10.0, 10.0, 16.0 - cb], false);
         let f = run(&mut s, &frame(), None, Options::default()).unwrap();
         assert!(f.iter().any(|f| f.details["reason"] == "not_seated"), "{f:?}");
+    }
+
+    #[test]
+    fn fasteners_check_answers_its_findings() {
+        let (_dir, mut s) = stacked();
+        let v = call(&mut s, "fasteners.check", json!({"part": "frame"})).unwrap();
+        assert_eq!(v["checked"], 1);
+        assert_eq!(v["findings"][0]["code"], "hole_unfastened");
+        assert_eq!(v["passed"], true, "warnings only");
+        assert_eq!(v["options"], json!({"min_engagement": 1.0, "protrusion": 2.0}));
+        // Under an instance no joint reaches: nothing checked.
+        screw(&mut s, "screw", 8.0);
+        place(&mut s, "s", "screw", [60.0, 60.0, 60.0], false);
+        let v = call(&mut s, "fasteners.check", json!({"part": "frame", "instance": "s"})).unwrap();
+        assert_eq!(v["checked"], 0);
+        let codes: Vec<_> = v["findings"].as_array().unwrap().iter().map(|f| f["code"].clone()).collect();
+        assert_eq!(codes, [json!("fastener_unholed")]);
     }
 }

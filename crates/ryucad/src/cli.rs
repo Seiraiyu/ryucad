@@ -5799,8 +5799,23 @@ fn request(cmd: &Command) -> Option<Request> {
             csv: *csv,
             rev: rev.rev.clone(),
         },
-        // fasteners check's request comes with the check (Task 17).
-        Command::Fasteners { cmd: Some(_), .. } => return None,
+        Command::Fasteners {
+            cmd:
+                Some(FastenersCmd::Check {
+                    part,
+                    instance,
+                    min_engagement,
+                    protrusion,
+                    rev,
+                }),
+            ..
+        } => Request::FastenersCheck {
+            part: part.clone(),
+            instance: instance.clone(),
+            min_engagement: *min_engagement,
+            protrusion: *protrusion,
+            rev: rev.rev.clone(),
+        },
         Command::Fasteners { cmd: None, show } => Request::FastenersList {
             part: show.part.clone().unwrap_or_default(),
             instance: show.instance.clone(),
