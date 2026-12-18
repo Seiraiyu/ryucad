@@ -814,6 +814,17 @@ type Closest = (
 /// Copper of two islands closer than the rule on a layer, once per pair
 /// of items (their closest pieces); not two islands of one net alone.
 pub fn clearance(c: &Connectivity, rules: &Rules, scope: Scope) -> Vec<Finding> {
+    clearance_by(c, rules, scope, None)
+}
+
+/// [`clearance`], its pour gaps read and made through `pours` (plan 1478
+/// addendum 7).
+fn clearance_by(
+    c: &Connectivity,
+    rules: &Rules,
+    scope: Scope,
+    pours: Option<&PourCache>,
+) -> Vec<Finding> {
     let board = c.built.board.as_str();
     let nets = IslandNets::new(c);
     let one_net = |a: &IslandId<Key>, b: &IslandId<Key>| match (nets.get(a), nets.get(b)) {
@@ -826,9 +837,10 @@ pub fn clearance(c: &Connectivity, rules: &Rules, scope: Scope) -> Vec<Finding> 
     let mut layers: BTreeMap<(String, String), BTreeSet<usize>> = BTreeMap::new();
     let widest = rules.widest_clearance();
     for layer in 0..c.built.layout.layers.len() {
-        let gaps = match scope {
-            Scope::All => c.copper.clearance(layer, widest),
-            Scope::Dirty(d) => c.copper.clearance_of(layer, widest, &d.keys),
+        let gaps = match (pours, scope) {
+            (Some(p), _) => p.clear(c, layer, widest, scope),
+            (None, Scope::All) => c.copper.clearance(layer, widest),
+            (None, Scope::Dirty(d)) => c.copper.clearance_of(layer, widest, &d.keys),
         };
         for g in gaps {
             scope.judging();
@@ -1780,6 +1792,11 @@ pub struct Dirty {
     /// unused copper left out): the scoped rules find the dirty objects
     /// in them, not by testing every object (ryueda 21.C, #1127).
     pub(crate) pieces: Option<super::shapes::Pieces>,
+    /// The keys the edit changed, before the set was widened by
+    /// reference: its items and holes, those whose island or claims
+    /// moved, and those the copper re-resolved (plan 1478 addendum 7).
+    /// `None` where unknown.
+    pub(crate) moved: Option<BTreeSet<Key>>,
 }
 
 impl Clone for Dirty {
@@ -1793,6 +1810,7 @@ impl Clone for Dirty {
                 self.judged.load(std::sync::atomic::Ordering::Relaxed),
             ),
             pieces: self.pieces.clone(),
+            moved: self.moved.clone(),
         }
     }
 }
@@ -2165,6 +2183,8 @@ pub struct BoardCheck {
     /// What the kept filter reads of each of `raw`, beside it (plan 1478
     /// addendum 6).
     pub(crate) index: Vec<Kept>,
+    /// Its pour gaps, for the next edit's check (plan 1478 addendum 7).
+    pub(crate) gaps: PourGaps,
     /// `findings` by pointer, in their order: an edit's check gives the
     /// last check's finding back, moved, where it holds the same one
     /// (ryueda 21.C).
@@ -2218,8 +2238,199 @@ fn kept_exact(f: &Finding, dirty: &DirtyRefs, impedance: Option<&BTreeSet<String
             && impedance.is_some_and(|n| !f.details["net"].as_str().is_some_and(|x| n.contains(x))))
 }
 
-/// The last check's raw findings and their entries, given up to the next.
-pub(crate) type Raw = (Vec<Arc<Finding>>, Vec<Kept>);
+/// The last check's raw findings and their entries, and its pour gaps,
+/// given up to the next.
+pub(crate) type Raw = (Vec<Arc<Finding>>, Vec<Kept>, PourGaps);
+
+/// Whether a layout key is a pour's piece.
+fn is_pour(k: &Key) -> bool {
+    matches!(k, Key::Pour { .. })
+}
+
+/// The gaps with an end in a pour's piece, as a check measured them, by
+/// layer and asked distance (plan 1478 addendum 7): clearance's with a
+/// pour piece at either end, hole clearance's whose piece is a pour's.
+/// An entry is held only when it is every such gap, so the next edit can
+/// take the gaps of the pieces it didn't change from it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PourGaps {
+    clear: BTreeMap<(usize, Nm), Arc<Vec<ryu_copper::connect::Gap<Key>>>>,
+    holes: BTreeMap<(usize, Nm), Arc<Vec<ryu_copper::connect::HoleGap<Key>>>>,
+    /// How many gaps this check took from the last (its tests read it).
+    pub(crate) reused: usize,
+}
+
+impl PourGaps {
+    /// Where an entry held here differs from `whole`'s (a check built
+    /// whole, holding every entry): the held state against a rebuild.
+    #[cfg(test)]
+    pub(crate) fn differs_from(&self, whole: &PourGaps) -> Option<String> {
+        for (k, v) in &self.clear {
+            if whole.clear.get(k) != Some(v) {
+                return Some(format!("clearance's gaps at {k:?}"));
+            }
+        }
+        for (k, v) in &self.holes {
+            if whole.holes.get(k) != Some(v) {
+                return Some(format!("hole clearance's gaps at {k:?}"));
+            }
+        }
+        None
+    }
+
+    /// How many entries are held.
+    #[cfg(test)]
+    pub(crate) fn entries(&self) -> usize {
+        self.clear.len() + self.holes.len()
+    }
+}
+
+/// The pour gaps a check reads and makes: the last check's, the keys a
+/// dirty scope measures, and this check's, filled as the rules run.
+struct PourCache<'a> {
+    last: Option<&'a PourGaps>,
+    measured: Option<BTreeSet<Key>>,
+    made: std::sync::Mutex<PourGaps>,
+}
+
+impl PourCache<'_> {
+    /// The keys a dirty scope measures (plan 1478 addendum 7): every
+    /// dirty key but a pour's piece the edit didn't change (dirty only
+    /// because its pour's reference is, Task 18's widening), and every
+    /// key the edit changed that isn't dirty (re-resolved by a
+    /// neighbour), whose gaps to a dirty key are measured anew. `None`
+    /// where the dirty set doesn't say what the edit changed.
+    fn measured(d: &Dirty) -> Option<BTreeSet<Key>> {
+        let moved = d.moved.as_ref()?;
+        Some(
+            d.keys
+                .iter()
+                .filter(|k| !is_pour(k) || moved.contains(*k))
+                .chain(moved.iter().filter(|k| !d.keys.contains(*k)))
+                .cloned()
+                .collect(),
+        )
+    }
+
+    /// Clearance's gaps on a layer below a distance, as
+    /// [`connect::Connectivity`]'s copper gives them for the scope: the
+    /// last check's pour gaps taken where neither end was measured.
+    fn clear(
+        &self,
+        c: &Connectivity,
+        layer: usize,
+        below: Nm,
+        scope: Scope,
+    ) -> Vec<ryu_copper::connect::Gap<Key>> {
+        type G = ryu_copper::connect::Gap<Key>;
+        let order = |x: &G, y: &G| (x.distance.nm, &x.a, &x.b).cmp(&(y.distance.nm, &y.a, &y.b));
+        let pour_end = |g: &G| is_pour(&g.a.0) || is_pour(&g.b.0);
+        match scope {
+            Scope::All => {
+                let g = c.copper.clearance(layer, below);
+                let held: Vec<G> = g.iter().filter(|x| pour_end(x)).cloned().collect();
+                self.made
+                    .lock()
+                    .expect("pour gaps")
+                    .clear
+                    .insert((layer, below), Arc::new(held));
+                g
+            }
+            Scope::Dirty(d) => {
+                let (Some(m), Some(old)) = (
+                    self.measured.as_ref(),
+                    self.last.and_then(|l| l.clear.get(&(layer, below))),
+                ) else {
+                    return c.copper.clearance_of(layer, below, &d.keys);
+                };
+                let fresh = c.copper.clearance_of(layer, below, m);
+                let unmeasured = |g: &G| !m.contains(&g.a.0) && !m.contains(&g.b.0);
+                let dirty = |g: &G| d.keys.contains(&g.a.0) || d.keys.contains(&g.b.0);
+                let mut held: Vec<G> = fresh
+                    .iter()
+                    .filter(|x| pour_end(x))
+                    .chain(old.iter().filter(|x| unmeasured(x)))
+                    .cloned()
+                    .collect();
+                held.sort_by(order);
+                let reused: Vec<G> = old
+                    .iter()
+                    .filter(|x| unmeasured(x) && dirty(x))
+                    .cloned()
+                    .collect();
+                let mut gaps: Vec<G> = fresh.into_iter().filter(|x| dirty(x)).collect();
+                {
+                    let mut made = self.made.lock().expect("pour gaps");
+                    made.reused += reused.len();
+                    made.clear.insert((layer, below), Arc::new(held));
+                }
+                gaps.extend(reused);
+                gaps.sort_by(order);
+                gaps
+            }
+        }
+    }
+
+    /// Hole clearance's gaps on a layer below a distance, as [`Self::clear`]
+    /// gives clearance's.
+    fn holes(
+        &self,
+        c: &Connectivity,
+        layer: usize,
+        below: Nm,
+        scope: Scope,
+    ) -> Vec<ryu_copper::connect::HoleGap<Key>> {
+        type G = ryu_copper::connect::HoleGap<Key>;
+        let order = |x: &G, y: &G| {
+            (x.distance.nm, &x.hole, &x.piece).cmp(&(y.distance.nm, &y.hole, &y.piece))
+        };
+        let pour_end = |g: &G| is_pour(&g.piece.0);
+        match scope {
+            Scope::All => {
+                let g = c.copper.hole_clearance(layer, below);
+                let held: Vec<G> = g.iter().filter(|x| pour_end(x)).cloned().collect();
+                self.made
+                    .lock()
+                    .expect("pour gaps")
+                    .holes
+                    .insert((layer, below), Arc::new(held));
+                g
+            }
+            Scope::Dirty(d) => {
+                let (Some(m), Some(old)) = (
+                    self.measured.as_ref(),
+                    self.last.and_then(|l| l.holes.get(&(layer, below))),
+                ) else {
+                    return c.copper.hole_clearance_of(layer, below, &d.keys);
+                };
+                let fresh = c.copper.hole_clearance_of(layer, below, m);
+                let unmeasured = |g: &G| !m.contains(&g.hole) && !m.contains(&g.piece.0);
+                let dirty = |g: &G| d.keys.contains(&g.hole) || d.keys.contains(&g.piece.0);
+                let mut held: Vec<G> = fresh
+                    .iter()
+                    .filter(|x| pour_end(x))
+                    .chain(old.iter().filter(|x| unmeasured(x)))
+                    .cloned()
+                    .collect();
+                held.sort_by(order);
+                let reused: Vec<G> = old
+                    .iter()
+                    .filter(|x| unmeasured(x) && dirty(x))
+                    .cloned()
+                    .collect();
+                let mut gaps: Vec<G> = fresh.into_iter().filter(|x| dirty(x)).collect();
+                {
+                    let mut made = self.made.lock().expect("pour gaps");
+                    made.reused += reused.len();
+                    made.holes.insert((layer, below), Arc::new(held));
+                }
+                gaps.extend(reused);
+                gaps.sort_by(order);
+                gaps
+            }
+        }
+    }
+}
 
 /// What the kept filter reads of a raw finding, held beside it (plan
 /// 1478 addendum 6): whether its code is a scoped rule's, and the hashes
@@ -2376,6 +2587,18 @@ pub fn hole_clearance(
     rules: &Rules,
     scope: Scope,
 ) -> Vec<Finding> {
+    hole_clearance_by(c, s, rules, scope, None)
+}
+
+/// [`hole_clearance`], its pour gaps read and made through `pours` (plan
+/// 1478 addendum 7).
+fn hole_clearance_by(
+    c: &Connectivity,
+    s: &BoardShapes,
+    rules: &Rules,
+    scope: Scope,
+    pours: Option<&PourCache>,
+) -> Vec<Finding> {
     let board = c.built.board.as_str();
     let preset: &Preset = &rules.preset;
     // Pads with a plated hole, looked up once a gap, not by a scan of
@@ -2443,9 +2666,10 @@ pub fn hole_clearance(
                 .max_by_key(|r| r.value)
         };
         for &r in &widest {
-            let gaps = match scope {
-                Scope::All => c.copper.hole_clearance(layer, r),
-                Scope::Dirty(d) => c.copper.hole_clearance_of(layer, r, &d.keys),
+            let gaps = match (pours, scope) {
+                (Some(p), _) => p.holes(c, layer, r, scope),
+                (None, Scope::All) => c.copper.hole_clearance(layer, r),
+                (None, Scope::Dirty(d)) => c.copper.hole_clearance_of(layer, r, &d.keys),
             };
             for g in gaps {
                 scope.judging();
@@ -2733,6 +2957,9 @@ struct Ctx<'a> {
     stackup: super::stackup::Stackup,
     /// In a dirty scope, the controlled nets judged again (ryueda 21.C).
     impedance: Option<BTreeSet<String>>,
+    /// The pour gaps clearance and hole clearance read and make (plan
+    /// 1478 addendum 7).
+    pours: PourCache<'a>,
 }
 
 type Rule = fn(&Ctx) -> Vec<Finding>;
@@ -2740,7 +2967,7 @@ type Rule = fn(&Ctx) -> Vec<Finding>;
 const RULES: [Rule; 24] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
-    |c| clearance(c.conn, c.rules, c.scope),
+    |c| clearance_by(c.conn, c.rules, c.scope, Some(&c.pours)),
     |c| mask_clearance(c.conn, c.shapes, c.preset, c.scope),
     |c| via_in_pad(c.conn, c.shapes, c.preset, c.scope),
     |c| {
@@ -2757,7 +2984,7 @@ const RULES: [Rule; 24] = [
     },
     |c| rings(c.conn, c.shapes, c.preset, c.scope),
     |c| hole_spacing(c.conn, c.shapes, c.board, c.preset, c.scope),
-    |c| hole_clearance(c.conn, c.shapes, c.rules, c.scope),
+    |c| hole_clearance_by(c.conn, c.shapes, c.rules, c.scope, Some(&c.pours)),
     |c| edges(c.conn, c.shapes, c.rules, c.scope),
     |c| courtyards(c.conn, c.shapes, c.board, c.rules, c.scope),
     |c| designators(c.shapes, c.board, c.scope),
@@ -2840,7 +3067,10 @@ pub fn check_with(
     held: Option<(Arc<Preset>, Rules)>,
     given: Option<Given>,
 ) -> Result<BoardCheck> {
-    let prev = prev.map(|(r, d)| ((r.to_vec(), r.iter().map(|f| Kept::of(f)).collect()), d));
+    let prev = prev.map(|(r, d)| {
+        let index = r.iter().map(|f| Kept::of(f)).collect();
+        ((r.to_vec(), index, PourGaps::default()), d)
+    });
     check_edit(p, b, shapes, conn, prev, held, given)
 }
 
@@ -2856,9 +3086,9 @@ pub(crate) fn check_edit(
     given: Option<Given>,
 ) -> Result<BoardCheck> {
     let file = b.board.item.as_ref().map_err(Clone::clone)?;
-    let (prev, dirty_set) = match prev {
-        Some((r, d)) => (Some(r), Some(d)),
-        None => (None, None),
+    let (prev, last_gaps, dirty_set) = match prev {
+        Some(((r, i, g), d)) => (Some((r, i)), Some(g), Some(d)),
+        None => (None, None, None),
     };
     let ctxs = crate::profile::stage("check.ctx");
     let (netlist, occs) = occ::occurrences(p, &file.design)?;
@@ -2896,6 +3126,11 @@ pub(crate) fn check_edit(
         scope: dirty_set.map_or(Scope::All, Scope::Dirty),
         stackup,
         impedance: dirty_set.map(|d| super::controlled::dirty_nets(&shapes, &rules, &board, d)),
+        pours: PourCache {
+            last: last_gaps.as_ref(),
+            measured: dirty_set.and_then(PourCache::measured),
+            made: Default::default(),
+        },
     };
     drop(ctxs);
     // Each rule's profile stage, in `RULES`' order.
@@ -2980,6 +3215,7 @@ pub(crate) fn check_edit(
     let out = merge_sorted(out, unused.into_iter().map(Arc::new).collect());
     let findings = public(&out, given);
     drop(merge);
+    let gaps = ctx.pours.made.into_inner().expect("pour gaps");
     Ok(BoardCheck {
         shapes: shapes.clone(),
         conn,
@@ -2989,6 +3225,7 @@ pub(crate) fn check_edit(
         incomplete,
         raw,
         index,
+        gaps,
         out,
     })
 }

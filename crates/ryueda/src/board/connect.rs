@@ -27,6 +27,10 @@ pub struct Changed {
     /// before and after (ryueda 21.C: the controlled nets they meet are
     /// judged again).
     pub marks: Vec<Rect>,
+    /// The keys the copper noted changed (re-resolved by a neighbour's
+    /// edit among them), for the pour gaps an edit keeps (plan 1478
+    /// addendum 7).
+    pub(crate) resolved: BTreeSet<Key>,
 }
 
 /// A board's copper, connected and compared.
@@ -465,7 +469,12 @@ impl Connectivity {
         self.report =
             self.compare
                 .apply(&self.view, &self.copper, &new.points, &self.placed, &redone);
-        Some(Changed { keys, refs, marks })
+        Some(Changed {
+            keys,
+            refs,
+            marks,
+            resolved: changed,
+        })
     }
 
     /// Every piece of an island with its body.

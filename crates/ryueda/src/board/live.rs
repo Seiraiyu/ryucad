@@ -69,6 +69,7 @@ impl Live {
             incomplete: c.incomplete,
             raw: c.raw.clone(),
             index: c.index.clone(),
+            gaps: c.gaps.clone(),
             out: c.out.clone(),
         };
         Live {
@@ -203,13 +204,20 @@ impl Live {
             // to the schematic left `board_unplaced` stale).
             let _stage = crate::profile::stage("live.recheck");
             let old = self.check().clone();
-            let dirty = drc::Dirty::default();
+            // The copper held: nothing changed, every pour gap stands.
+            let dirty = drc::Dirty {
+                moved: Some(Default::default()),
+                ..drc::Dirty::default()
+            };
             let c = drc::check_edit(
                 p,
                 b,
                 s.clone(),
                 old.conn.clone(),
-                Some(((old.raw.clone(), old.index.clone()), &dirty)),
+                Some((
+                    (old.raw.clone(), old.index.clone(), old.gaps.clone()),
+                    &dirty,
+                )),
                 Some((old.preset.clone(), old.rules.clone())),
                 None,
             )?;
@@ -237,7 +245,7 @@ impl Live {
                 });
                 (
                     conn,
-                    (c.raw, c.index),
+                    (c.raw, c.index, c.gaps),
                     (c.preset, c.rules),
                     Some((c.out, c.findings)),
                 )
@@ -246,7 +254,11 @@ impl Live {
                 let _s = crate::profile::stage("live.copy");
                 (
                     (*shared.conn).clone(),
-                    (shared.raw.clone(), shared.index.clone()),
+                    (
+                        shared.raw.clone(),
+                        shared.index.clone(),
+                        shared.gaps.clone(),
+                    ),
                     (shared.preset.clone(), shared.rules.clone()),
                     None,
                 )
@@ -325,10 +337,15 @@ fn dirty_of(
     changed: super::connect::Changed,
 ) -> drc::Dirty {
     use super::shapes::Obj;
+    // What the edit changed, before the widening below (plan 1478
+    // addendum 7).
+    let mut moved = changed.keys.clone();
+    moved.extend(changed.resolved);
     let mut d = drc::Dirty {
         keys: changed.keys,
         refs: changed.refs,
         marks: changed.marks,
+        moved: Some(moved),
         ..drc::Dirty::default()
     };
     // The objects whose hash moved, from the chunks the write copied
@@ -684,6 +701,139 @@ mod tests {
             }
         }
         assert!(edited > 24 && found > 24, "edited {edited}, found {found}");
+    }
+
+    /// Seeded edits about two whole pours (top and in1, of two nets):
+    /// tracks of either net on either layer, which join, cut and split
+    /// the pours' islands, vias inside them, and deletes. After each the
+    /// live check equals a fresh one, and edits took the pour gaps of the
+    /// pieces they didn't change from the last check (plan 1478 addendum
+    /// 7).
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "release only: seeded edits about pours")]
+    fn seeded_edits_about_pours_check_as_a_rebuild() {
+        use crate::board::file::CopperLayer;
+        use crate::board::shapes::tests::placed_on;
+        let (_d0, p0, id) = placed_on(4, &[]);
+        let base = drc::check(&p0, &p0.boards[&id]).unwrap();
+        let pads: Vec<(i64, i64, String)> = base
+            .shapes
+            .pads
+            .iter()
+            .filter_map(|p| Some((p.at.x, p.at.y, p.net.clone()?)))
+            .collect();
+        let a = crate::board::shapes::tests::a_net(&p0);
+        let b = pads
+            .iter()
+            .map(|p| p.2.clone())
+            .find(|n| *n != a)
+            .expect("two nets");
+        let pour = |net: &str, layer| {
+            // Under the rules' clearance, so the fills come close
+            // enough to other copper for gaps to judge.
+            let mut p = crate::board::pour::Pour::whole(net, layer);
+            p.clearance_nm = Some(60_000);
+            crate::doc::to_string(&p, crate::board::file::POUR_KIND, 1)
+        };
+        let mut files: std::collections::BTreeMap<String, String> = [
+            (
+                "boards/b/pours/p1.json".to_owned(),
+                pour(&a, CopperLayer::Top),
+            ),
+            (
+                "boards/b/pours/p2.json".to_owned(),
+                pour(&b, CopperLayer::Inner(1)),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        // A grid of vias of either net through both pours, clear of the
+        // parts: hole gaps on every pour (never deleted below).
+        for i in 0..8i64 {
+            let (x, y, net) = (
+                5_000_000 + (i % 4) * 10_000_000,
+                25_000_000 + (i / 4) * 12_000_000,
+                [&a, &b][(i % 2) as usize],
+            );
+            files.insert(
+                format!("boards/b/vias/g{i}.json"),
+                format!(
+                    r#"{{"format":1,"kind":"ryueda.via","net":"{net}","at":[{x},{y}],"drill_nm":300000,"diameter_nm":600000}}"#
+                ),
+            );
+        }
+        let list: Vec<(String, String)> = files.clone().into_iter().collect();
+        let (_d1, p1, _) = placed_on(4, &list);
+        let mut live = Live::build(&p1, &p1.boards[&id]).unwrap();
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move |m: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % m as u64) as usize
+        };
+        let (mut edited, mut reusing, mut gaps) = (0, 0, 0);
+        for step in 0..30 {
+            let n = [&a, &b][next(2)].clone();
+            let (x, y) = if next(2) == 0 {
+                let p = &pads[next(pads.len())];
+                (p.0, p.1)
+            } else {
+                (
+                    2_000_000 + next(20) as i64 * 2_000_000,
+                    2_000_000 + next(20) as i64 * 2_000_000,
+                )
+            };
+            match next(6) {
+                0 | 1 => {
+                    let layer = ["top", "in1", "bottom"][next(3)];
+                    files.insert(
+                        format!("boards/b/tracks/t{}.json", next(5)),
+                        format!(
+                            r#"{{"format":1,"kind":"ryueda.track","layer":"{layer}","net":"{n}","points":[[{x},{y}],[{},{y}]],"width_nm":{}}}"#,
+                            x + [600_000, 6_000_000][next(2)],
+                            [150_000, 400_000][next(2)]
+                        ),
+                    );
+                }
+                2 | 3 => {
+                    files.insert(
+                        format!("boards/b/vias/v{}.json", next(8)),
+                        format!(
+                            r#"{{"format":1,"kind":"ryueda.via","net":"{n}","at":[{x},{y}],"drill_nm":300000,"diameter_nm":600000}}"#
+                        ),
+                    );
+                }
+                _ => {
+                    let edits: Vec<String> = files
+                        .keys()
+                        .filter(|k| !k.contains("/pours/") && !k.contains("/vias/g"))
+                        .cloned()
+                        .collect();
+                    if !edits.is_empty() {
+                        files.remove(&edits[next(edits.len())]);
+                    }
+                }
+            }
+            let list: Vec<(String, String)> = files.clone().into_iter().collect();
+            let (_d, p, _) = placed_on(4, &list);
+            let bf = &p.boards[&id];
+            edited += usize::from(live.update(&p, bf).unwrap() == Update::Edited);
+            let fresh = drc::check(&p, bf).unwrap();
+            assert_eq!(said(live.check()), said(&fresh), "step {step}");
+            // The held gaps are a rebuild's, island by island.
+            let held = &live.check().gaps;
+            assert!(held.entries() > 0, "step {step}: no pour gaps held");
+            if let Some(what) = held.differs_from(&fresh.gaps) {
+                panic!("step {step}: {what} aren't a rebuild's");
+            }
+            reusing += usize::from(live.check().gaps.reused > 0);
+            gaps += live.check().gaps.reused;
+        }
+        assert!(
+            edited > 20 && reusing >= 5 && gaps > 40,
+            "edited {edited}, reusing {reusing}, gaps {gaps}"
+        );
     }
 
     #[test]
