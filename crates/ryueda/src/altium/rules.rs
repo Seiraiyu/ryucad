@@ -633,7 +633,9 @@ fn relief(p: &Props) -> (Option<u8>, Option<u16>) {
         .filter(|n| (2..=4).contains(n));
     let angle = p.get("POLYGONRELIEFANGLE").and_then(|v| {
         let v = v.trim().to_ascii_lowercase();
-        match v.trim_end_matches("degree").trim() {
+        // `45 Degree`, or `90 Angle` as gbpp's Altium wrote it (#1549).
+        let v = v.trim_end_matches("degree").trim_end_matches("angle");
+        match v.trim() {
             "45" => Some(45),
             "90" | "0" => Some(0),
             _ => None,
@@ -1207,6 +1209,28 @@ mod tests {
                 .map(|(k, v)| (k.to_ascii_uppercase(), v.to_owned()))
                 .collect(),
         )
+    }
+
+    /// gbpp writes its relief angle `90 Angle` (#1549); the fixture
+    /// `45 Degree`.
+    #[test]
+    fn relief_angles_are_read_in_either_unit() {
+        assert_eq!(
+            relief(&props("RELIEFENTRIES=4|POLYGONRELIEFANGLE=90 Angle")),
+            (Some(4), Some(0))
+        );
+        assert_eq!(
+            relief(&props("POLYGONRELIEFANGLE=45 Angle")),
+            (None, Some(45))
+        );
+        assert_eq!(
+            relief(&props("POLYGONRELIEFANGLE=45 Degree")),
+            (None, Some(45))
+        );
+        assert!(!relief_unsaid(&props(
+            "RELIEFENTRIES=4|POLYGONRELIEFANGLE=90 Angle"
+        )));
+        assert!(relief_unsaid(&props("POLYGONRELIEFANGLE=30 Angle")));
     }
 
     #[test]
