@@ -128,7 +128,8 @@ pub struct Spec {
     /// goes through scoped resolution and a pair through the matrix.
     pub scoped: bool,
     /// 64 scoped rules (ryueda 16.A's bar): 16 by part, 16 by layer and
-    /// kind, 16 by net and 16 pair rules by kind, each at or over the
+    /// kind, 16 on planes or pours (ryueda 16.C: plane clearance and
+    /// stated spokes) and 16 pair rules by kind, each at or over the
     /// preset's floors and under the board's gaps, so it stays clean.
     pub scoped_many: bool,
     /// Every part shows its designator [`ABOVE`] itself, reading at
@@ -329,8 +330,15 @@ fn rules_of(s: &Spec) -> Option<Value> {
             r["scoped"][format!("layer{k}")] = json!({"priority": 16 + k,
                 "scope": {"all": [{"layer": ["top"]}, {"kind": "track"}]},
                 "set": {"track_width_nm": p.track_width_min_nm + k * UM}});
-            r["scoped"][format!("net{k}")] = json!({"priority": 32 + k,
-                "scope": {"net": format!("c{k}/n*")}, "set": {"clearance_nm": c}});
+            // ryueda 16.C: 16 on planes and pours, with its plane keys, so
+            // the fill and DRC take the by-subject path.
+            let scope = if k % 2 == 0 {
+                json!({"kind": "plane"})
+            } else {
+                json!({"all": [{"kind": "pour"}, {"net": format!("c{k}/n*")}]})
+            };
+            r["scoped"][format!("plane{k}")] = json!({"priority": 32 + k, "scope": scope,
+                "set": {"plane_clearance_nm": c, "connect": {"spokes": 4, "angle": 45}}});
             r["scoped"][format!("pair{k}")] = json!({"priority": 48 + k,
                 "scope": {"kind": "via"}, "scope2": {"kind": "smd_pad"},
                 "set": {"clearance_by": {"smd_pad/via": c}}});
