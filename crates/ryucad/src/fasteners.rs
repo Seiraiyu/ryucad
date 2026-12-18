@@ -19,7 +19,7 @@ use crate::doc::project::Part;
 use crate::error::Result;
 use crate::holes::{Holes, Row};
 use crate::session::Session;
-use ryukei::geom::{Point3, Vector3};
+use ryukei::geom::{Box3, Point3, Vector3};
 use ryukei::tol::LINEAR_RESOLUTION;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -237,6 +237,90 @@ fn threads_of(o: &Occurrence, p: &Part, holes: &Holes) -> (Vec<Member>, Vec<Scre
     (members, screws)
 }
 
+/// How far two members' axes may turn from each other and still be one
+/// line's: the cross product of their directions (about 0.06°). Solved
+/// poses carry rounding far above the angular resolution, so joints are
+/// grouped by what a screw sees, and `fastener_misaligned` says whether
+/// it passes (plan 50.A, question Q-A).
+pub const PARALLEL: f64 = 1e-3;
+
+/// A member's or a screw's segment of its axis, metres.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Line {
+    pub from: Point3,
+    /// Unit.
+    pub dir: Vector3,
+    pub len: f64,
+    pub radius: f64,
+}
+
+impl Line {
+    fn to(&self) -> Point3 {
+        self.from + self.dir * self.len
+    }
+
+    /// How far `p` is from this line (infinite).
+    pub(crate) fn off(&self, p: Point3) -> f64 {
+        (p - self.from).cross(self.dir).length()
+    }
+
+    /// Where `p` projects along this line, from its start.
+    fn along(&self, p: Point3) -> f64 {
+        (p - self.from).dot(self.dir)
+    }
+
+    fn bounds(&self) -> Box3 {
+        let r = self.radius + LINEAR_RESOLUTION;
+        let pad = Vector3::new(r, r, r);
+        let (a, b) = (self.from, self.to());
+        Box3::new(
+            Point3::new(a.x.min(b.x), a.y.min(b.y), a.z.min(b.z)) - pad,
+            Point3::new(a.x.max(b.x), a.y.max(b.y), a.z.max(b.z)) + pad,
+        )
+    }
+}
+
+/// Whether `a` and `b` are on one line of one joint: their directions
+/// within [`PARALLEL`], each one's ends within the larger radius of the
+/// other's line, and their spans along it overlapping or touching.
+pub(crate) fn on_one_line(a: &Line, b: &Line) -> bool {
+    if a.dir.cross(b.dir).length() > PARALLEL {
+        return false;
+    }
+    let r = a.radius.max(b.radius) + LINEAR_RESOLUTION;
+    if [a.off(b.from), a.off(b.to()), b.off(a.from), b.off(a.to())]
+        .iter()
+        .any(|d| *d > r)
+    {
+        return false;
+    }
+    let (s0, s1) = (a.along(b.from), a.along(b.to()));
+    s0.min(s1) <= a.len + LINEAR_RESOLUTION && s0.max(s1) >= -LINEAR_RESOLUTION
+}
+
+impl Member {
+    pub(crate) fn line(&self) -> Line {
+        Line {
+            from: self.mouth,
+            dir: self.axis,
+            len: self.depth,
+            radius: self.drill / 2.0,
+        }
+    }
+}
+
+impl Screw {
+    pub(crate) fn line(&self) -> Line {
+        let major = self.thread.as_ref().map_or(0.0, |t| t.major);
+        Line {
+            from: self.seat,
+            dir: self.axis,
+            len: self.length,
+            radius: major / 2.0,
+        }
+    }
+}
+
 /// A part's files and holes at a revision, read once per part placed.
 struct Placed {
     part: Part,
@@ -422,5 +506,33 @@ pub(crate) mod tests {
         let nut: Vec<_> = members.iter().filter(|m| m.kind == Kind::Thread).collect();
         assert_eq!(nut.len(), 1, "{members:?}");
         assert_eq!(nut[0].occurrence[0].as_str(), "n");
+    }
+
+    pub(crate) fn line(from: [f64; 3], dir: [f64; 3], len: f64, radius: f64) -> Line {
+        let d = Vector3::new(dir[0], dir[1], dir[2]);
+        Line {
+            from: Point3::new(from[0], from[1], from[2]),
+            dir: d * (1.0 / d.length()),
+            len,
+            radius,
+        }
+    }
+
+    #[test]
+    fn lines_pair_when_coaxial_enough_and_in_contact() {
+        let a = line([0.0, 0.0, 0.015], [0.0, 0.0, -1.0], 0.005, 0.0017);
+        let below = |x: f64, z: f64, dir: [f64; 3]| line([x, 0.0, z], dir, 0.008, 0.00125);
+        // The plate below, touching: one line.
+        assert!(on_one_line(&a, &below(0.0, 0.010, [0.0, 0.0, -1.0])));
+        // Drilled from below, so its axis runs the other way: still one line.
+        assert!(on_one_line(&a, &below(0.0, 0.002, [0.0, 0.0, 1.0])));
+        // 0.3 mm off, inside the larger radius: one line (misaligned is the check's).
+        assert!(on_one_line(&a, &below(0.0003, 0.010, [0.0, 0.0, -1.0])));
+        // 2 mm off: not.
+        assert!(!on_one_line(&a, &below(0.002, 0.010, [0.0, 0.0, -1.0])));
+        // A gap of 1 mm along the axis: not in contact.
+        assert!(!on_one_line(&a, &below(0.0, 0.009, [0.0, 0.0, -1.0])));
+        // Turned 0.1 rad: not one line.
+        assert!(!on_one_line(&a, &below(0.0, 0.010, [0.1, 0.0, -1.0])));
     }
 }
