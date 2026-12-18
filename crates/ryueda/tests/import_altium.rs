@@ -469,6 +469,40 @@ fn compound_scopes_are_scoped_rules() {
     assert_eq!(shown["ok"], true, "{shown}");
 }
 
+/// gbpp's polygon rules (#1549): `InPolygon`, `OnTop` and `OnBottom` are
+/// queries, and a connect rule's second scope is the polygon's.
+#[test]
+fn polygon_layer_scopes_are_scoped_rules() {
+    let (_dir, root) = project();
+    let src = tempfile::tempdir().unwrap();
+    let (p, _) = altium_project::write(src.path(), &FIXTURE);
+    let v = ryueda(&root, &["import", "design", p.to_str().unwrap()]);
+    assert_eq!(v["ok"], true, "{v}");
+    let board = v["result"]["boards"][0].as_str().unwrap().to_owned();
+    let rules: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(root.join("boards").join(&board).join("rules.json")).unwrap(),
+    )
+    .unwrap();
+    let scoped = rules["scoped"].as_object().expect("scoped rules");
+    let outer = serde_json::json!({"any": [{"layer": ["bottom"]}, {"layer": ["top"]}]});
+    let clear = &scoped["altium-polyclearouter"];
+    assert_eq!(
+        clear["scope"],
+        serde_json::json!({"all": [{"kind": "pour"}, outer]}),
+        "{rules}"
+    );
+    assert_eq!(clear["set"]["clearance_nm"], 254_000);
+    let vias = &scoped["altium-viastoouter"];
+    assert_eq!(vias["scope"], serde_json::json!({"kind": "via"}), "{rules}");
+    assert_eq!(vias["scope2"], outer, "{rules}");
+    assert_eq!(vias["set"]["connect"]["style"], "solid");
+    let rec = std::fs::read_to_string(root.join("imports/gen.json")).unwrap();
+    assert!(
+        !rec.contains("PolyClearOuter") && !rec.contains("ViasToOuter"),
+        "{rec}"
+    );
+}
+
 /// ryueda 16.C: Altium's relief entries and angle become the spokes and
 /// angle the rules state, and a plane's connect rule a scoped rule on
 /// planes alone.

@@ -2565,9 +2565,11 @@ fn gbpp_pours_match_altiums_copper() {
             .and_then(altium_length)
             .unwrap_or(0),
     ];
+    // The rules that shape poured copper: clearances and connections.
+    let shaping = |k: &str| matches!(k, "Clearance" | "PolygonConnect" | "PlaneConnect");
     for r in &doc.rules {
         let kind = r.get("RULEKIND").unwrap_or("");
-        if matches!(kind, "PolygonConnect" | "PlaneConnect") {
+        if shaping(kind) {
             println!(
                 "gbpp rule {kind} {}: {}",
                 r.get("NAME").unwrap_or(""),
@@ -2584,20 +2586,17 @@ fn gbpp_pours_match_altiums_copper() {
     ok(&root, &["init"]);
     let a = ok(&root, &["import", "design", prj.to_str().unwrap()]);
     let board = a["boards"][0].as_str().expect("a board").to_owned();
-    let rec: Value =
-        serde_json::from_slice(&std::fs::read(root.join("imports/gbpp.json")).unwrap()).unwrap();
-    let dropped: Vec<&Value> = rec["notes"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    // The import's notes are its answer's (`notes.list`), not the record's.
+    let notes = a["notes"]["list"].as_array().expect("the import's notes");
+    let dropped: Vec<&Value> = notes
+        .iter()
         .filter(|n| {
-            let k = n["details"]["kind"]
-                .as_str()
-                .or(n["kind"].as_str())
-                .unwrap_or("");
-            matches!(k, "PolygonConnect" | "PlaneConnect")
+            n["code"] == "import_rule_dropped" && n["details"]["kind"].as_str().is_some_and(shaping)
         })
         .collect();
+    for n in notes.iter().filter(|n| n["code"] == "import_rule_dropped") {
+        println!("gbpp dropped: {n}");
+    }
     assert!(dropped.is_empty(), "{dropped:#?}");
     let rules: Value = serde_json::from_slice(
         &std::fs::read(root.join("boards").join(&board).join("rules.json")).unwrap(),

@@ -247,6 +247,13 @@ impl Parser<'_> {
                     ("istrack", None) => Some(Query::Kind(Kind::Track)),
                     ("isarc", None) => Some(Query::Kind(Kind::Arc)),
                     ("ispolygon", None) => Some(Query::Kind(Kind::Pour)),
+                    // The outer layers by keyword, and a polygon's own
+                    // copper (gbpp's polygon rules, #1549).
+                    ("ontop", None) => (self.layer)("TopLayer").map(|l| Query::Layer(vec![l])),
+                    ("onbottom", None) => {
+                        (self.layer)("BottomLayer").map(|l| Query::Layer(vec![l]))
+                    }
+                    ("inpolygon", None) => Some(Query::Kind(Kind::Pour)),
                     _ => None,
                 };
                 q.ok_or_else(|| self.clause(start, self.at))
@@ -310,7 +317,7 @@ pub fn apply(
     let two_scopes = |k: &str| {
         matches!(
             k,
-            "Clearance" | "HoleToHoleClearance" | "ComponentClearance"
+            "Clearance" | "HoleToHoleClearance" | "ComponentClearance" | "PolygonConnect"
         )
     };
     for p in &doc.rules {
@@ -1132,6 +1139,31 @@ mod tests {
             Ok(Query::Layer(vec!["top".into()]))
         );
         assert_eq!(query("InComponent('U1')", &l), Ok(Query::Part("U1".into())));
+        // gbpp's polygon rules (#1549): the outer layers by keyword, and
+        // a polygon's own copper.
+        assert_eq!(query("OnTop", &l), Ok(Query::Layer(vec!["top".into()])));
+        assert_eq!(
+            query("OnBottom", &l),
+            Ok(Query::Layer(vec!["bottom".into()]))
+        );
+        assert_eq!(query("InPolygon", &l), Ok(Query::Kind(Kind::Pour)));
+        assert_eq!(
+            query("InPolygon And (OnBottom Or OnTop)", &l),
+            Ok(Query::All(vec![
+                Query::Kind(Kind::Pour),
+                Query::Any(vec![
+                    Query::Layer(vec!["bottom".into()]),
+                    Query::Layer(vec!["top".into()])
+                ])
+            ]))
+        );
+        assert_eq!(
+            query("Not (OnTop  Or OnBottom )", &l),
+            Ok(Query::Not(Box::new(Query::Any(vec![
+                Query::Layer(vec!["top".into()]),
+                Query::Layer(vec!["bottom".into()])
+            ]))))
+        );
         assert_eq!(
             query("InNet('GND') and (IsVia or IsPad)", &l),
             Ok(Query::All(vec![

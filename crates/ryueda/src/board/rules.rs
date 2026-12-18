@@ -1053,12 +1053,22 @@ fn unscopable(s: &RuleSet) -> (Vec<&'static str>, RuleSet) {
 
 /// The fields of a pair rule's set beyond what two items need of each
 /// other (`clearance_nm`; 16.A's `clearance_by` and `same_net` join it).
+/// What a pair rule (`scope2`) may hold: clearances, and a connection
+/// and a plane's clearance, judged item against pour (ryueda 16.C).
+const PAIRWISE: [&str; 5] = [
+    "clearance_nm",
+    "clearance_by",
+    "same_net",
+    "connect",
+    "plane_clearance_nm",
+];
+
 fn not_pairwise(s: &RuleSet) -> Vec<String> {
     let full = serde_json::to_value(s).expect("serialises");
     full.as_object()
         .into_iter()
         .flat_map(|o| o.keys())
-        .filter(|k| !["clearance_nm", "clearance_by", "same_net"].contains(&k.as_str()))
+        .filter(|k| !PAIRWISE.contains(&k.as_str()))
         .cloned()
         .collect()
 }
@@ -1136,7 +1146,10 @@ fn judge_scoped(
             for f in not_pairwise(&rest) {
                 out.push(invalid(
                     format!("{at}/set/{f}"),
-                    format!("a pair rule (scope2) holds clearance_nm, clearance_by and same_net, not {f}"),
+                    format!(
+                        "a pair rule (scope2) holds {}, not {f}",
+                        PAIRWISE.join(", ")
+                    ),
                 ));
             }
         }
@@ -3595,6 +3608,18 @@ mod tests {
     /// ryueda 16.C: a split's severity: the net's scoped rule, its class,
     /// the board; with nothing said, an error on a net with an impedance
     /// target and a warning otherwise.
+    #[test]
+    fn a_pair_rule_may_hold_a_connection_and_a_planes_clearance() {
+        let set = RuleSet {
+            clearance_nm: Some(1),
+            connect: Some(ConnectRule::default()),
+            plane_clearance_nm: Some(2),
+            track_width_nm: Some(3),
+            ..RuleSet::default()
+        };
+        assert_eq!(not_pairwise(&set), vec!["track_width_nm".to_owned()]);
+    }
+
     #[test]
     fn return_path_severity_resolves() {
         use crate::fault::Severity;

@@ -375,6 +375,10 @@ fn board(spec: &Spec, step: &[u8]) -> Vec<u8> {
         // ryueda 16.C (#1549): rules whose scopes only a query says.
         "|RULEKIND=Clearance|NAME=GndViaClear|PRIORITY=1|ENABLED=TRUE|SCOPE1EXPRESSION=InNet('GND') and IsVia|SCOPE2EXPRESSION=All|GAP=12mil",
         "|RULEKIND=PolygonConnect|NAME=GndPadsSolid|PRIORITY=2|ENABLED=TRUE|SCOPE1EXPRESSION=InNet('GND') AND IsPad|SCOPE2EXPRESSION=All|CONNECTSTYLE=Direct",
+        // gbpp's shapes (#1549): an outer polygons' clearance, and vias
+        // joined to the outer polygons by their second scope.
+        "|RULEKIND=Clearance|NAME=PolyClearOuter|PRIORITY=3|ENABLED=TRUE|SCOPE1EXPRESSION=InPolygon And (OnBottom Or OnTop)|SCOPE2EXPRESSION=All|GAP=10mil",
+        "|RULEKIND=PolygonConnect|NAME=ViasToOuter|PRIORITY=4|ENABLED=TRUE|SCOPE1EXPRESSION=IsVia|SCOPE2EXPRESSION=(OnBottom Or OnTop)|CONNECTSTYLE=Direct",
     ] {
         rules.extend(0u16.to_le_bytes());
         rules.extend(rec(r));
