@@ -15659,8 +15659,8 @@ fn the_bucks_fabrication_document_from_the_cli() {
     assert_eq!(made["document"], "fab", "{made}");
     assert_eq!(made["reference"], format!("{id}:document/fab"));
     // The buck's nets have no impedance targets: the drill, stackup and
-    // files tables (`impedance` joins them on a board with targets, as
-    // Task 21's unit test holds).
+    // files (`layers`) tables, and no impedance table (it joins them on a
+    // board with targets, as Task 21's unit test holds).
     let kinds: Vec<&str> = made["tables"]
         .as_object()
         .unwrap()
@@ -15668,6 +15668,7 @@ fn the_bucks_fabrication_document_from_the_cli() {
         .map(|t| t["kind"].as_str().unwrap())
         .collect();
     assert_eq!(kinds, ["drill", "stackup", "layers"], "{made}");
+    assert!(!kinds.contains(&"impedance"), "{made}");
     let drill = &made["tables"]["t1"]["rows"];
     let total = drill.as_array().unwrap().last().unwrap();
     assert_eq!(total[4], "TOTAL");
@@ -15743,6 +15744,32 @@ fn the_bucks_fabrication_document_from_the_cli() {
     );
     let laid = p.ok(&["board", "document", "layout", id, "fab", "--dry-run"]);
     assert_eq!(laid["dry_run"], true);
+    // A clean per-member merge can leave a dimension on a view the other
+    // side removed (ours removes v2, theirs adds d3 on it): layout refuses
+    // that document, in process and through the daemon, and never panics.
+    let rel = format!("board/boards/{id}/documents/fab.json");
+    let good = fs::read_to_string(p.direct.join(&rel)).unwrap();
+    let file: Value = serde_json::from_str(&good).unwrap();
+    let mut base = file.clone();
+    base["views"]["v2"] = base["views"]["v1"].clone();
+    let mut ours = base.clone();
+    ours["views"].as_object_mut().unwrap().remove("v2");
+    let mut theirs = base.clone();
+    let mut d3 = base["annotations"]["d1"].clone();
+    d3["view"] = json!("v2");
+    theirs["annotations"]["d3"] = d3;
+    let m = ryueda::merge::merge(Some(&base), &ours, &theirs);
+    assert!(m.is_clean(), "{:?}", m.conflicts);
+    p.write(&rel, &serde_json::to_string(&m.value).unwrap());
+    for dry in [true, false] {
+        let mut args = vec!["board", "document", "layout", id, "fab"];
+        if dry {
+            args.push("--dry-run");
+        }
+        let e = p.fails(&args, "invalid_document", 1);
+        assert_eq!(e["details"]["pointer"], "/annotations/d3/view", "{e}");
+    }
+    p.write(&rel, &good);
     let text = p.ok(&["board", "document", "describe", id, "fab"]);
     assert!(
         text["text"].as_str().unwrap().contains("drill table"),
@@ -15768,9 +15795,9 @@ fn the_bucks_fabrication_document_from_the_cli() {
             "{out}"
         );
     }
-    // The document is a project file: check is clean, diff lists it, and
-    // deleting the board deletes it.
-    p.ok(&["check"]);
+    // The document is a project file that check reads clean.
+    let report = p.ok(&["check"]);
+    assert_eq!(report["errors"], 0, "{report}");
     let dry = p.ok(&[
         "board",
         "document",
@@ -15815,6 +15842,30 @@ fn the_bucks_fabrication_document_from_the_cli() {
     assert_eq!(code, 0, "{u}");
     let (_, l) = run(&["board", "document", "list", id]);
     assert_eq!(l["result"]["documents"], json!([]), "{l}");
+    // An edit is undone too, back to the document it edited.
+    assert_eq!(
+        run(&["board", "document", "create", id, "--type", "fabrication"]).0,
+        0
+    );
+    let (_, before) = run(&["board", "document", "show", id, "fab"]);
+    let ops = json!([{"op": "set", "fields": {"fields": {"finish": "ENIG"}}}]).to_string();
+    let (code, e) = run(&["board", "document", "edit", id, "fab", "--ops", &ops]);
+    assert_eq!(code, 0, "{e}");
+    assert_eq!(e["result"]["file"]["fields"]["finish"], "ENIG", "{e}");
+    let (_, h) = run(&["history"]);
+    assert!(
+        h["result"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["method"] == "board.document.edit"),
+        "{h}"
+    );
+    let (code, u) = run(&["undo"]);
+    assert_eq!(code, 0, "{u}");
+    let (_, after) = run(&["board", "document", "show", id, "fab"]);
+    assert_eq!(after["result"]["file"], before["result"]["file"], "{after}");
+    assert!(after["result"]["file"]["fields"].get("finish").is_none());
 }
 
 /// Pours from the CLI (ryueda 7.D): a ground plane on the round's board,

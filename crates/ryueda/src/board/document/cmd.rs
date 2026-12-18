@@ -542,7 +542,8 @@ pub fn edit(
 }
 
 /// `board.document.layout`: every place and chosen scale chosen again;
-/// `dry_run` answers them without writing.
+/// `dry_run` answers them without writing. A document `judge` faults with
+/// an error is refused with that fault's error.
 pub fn layout_cmd(
     session: &mut Session,
     board: &str,
@@ -553,6 +554,15 @@ pub fn layout_cmd(
     let bid = begin(session, board, expected)?;
     let (did, doc) = find(&session.project().boards[&bid], document)?;
     let doc = doc.clone();
+    // A document that reads but doesn't judge (a merge can leave a
+    // dimension on a view the other side removed) is refused, as `edit`
+    // refuses one, never laid out.
+    if let Some(f) = super::judge(&doc)
+        .into_iter()
+        .find(|f| f.severity == crate::fault::Severity::Error)
+    {
+        return Err(f.error);
+    }
     let inp = inputs(session, &bid, &did)?;
     let doc = layout::place(&layout::strip(&doc), &inp);
     let built = build(&doc, &inp);
@@ -772,6 +782,63 @@ mod tests {
         assert_eq!(e.code, Code::BoardDocumentNotFound);
         assert_eq!(e.details["documents"], serde_json::json!(["fab", "fab2"]));
     }
+    /// The fabrication document's file with a second view, `v2`, and the
+    /// two sides of a merge on it: ours removes `v2`, theirs adds `d3`, a
+    /// copy of `d1`, on `v2`. They merge clean, to a document `judge`
+    /// refuses (a dimension on a view it doesn't have).
+    pub(crate) fn merged_with_a_dangling_view(file: &Value) -> Value {
+        let mut base = file.clone();
+        base["views"]["v2"] = base["views"]["v1"].clone();
+        let mut ours = base.clone();
+        ours["views"].as_object_mut().unwrap().remove("v2");
+        let mut theirs = base.clone();
+        let mut d3 = base["annotations"]["d1"].clone();
+        d3["view"] = json!("v2");
+        theirs["annotations"]["d3"] = d3;
+        let m = crate::merge::merge(Some(&base), &ours, &theirs);
+        assert!(m.is_clean(), "{:?}", m.conflicts);
+        m.value
+    }
+
+    #[test]
+    fn layout_refuses_a_document_with_a_dimension_on_a_missing_view() {
+        let (dir, mut s) = session_with_board();
+        create(
+            &mut s,
+            "b",
+            &CreateAsk {
+                kind: "fabrication",
+                ..CreateAsk::default()
+            },
+            None,
+        )
+        .unwrap();
+        let path = dir.path().join("board/boards/b/documents/fab.json");
+        let file: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let merged = merged_with_a_dangling_view(&file);
+        assert_eq!(merged["annotations"]["d3"]["view"], "v2");
+        assert!(merged["views"].get("v2").is_none());
+        std::fs::write(&path, serde_json::to_string(&merged).unwrap()).unwrap();
+        let mut s = Session::open(&dir.path().join("board")).unwrap();
+        // It loads, its fault recorded, and layout refuses it rather than
+        // indexing the missing view; nothing is written.
+        let before = std::fs::read(&path).unwrap();
+        for dry in [true, false] {
+            let e = layout_cmd(&mut s, "b", "fab", dry, None).unwrap_err();
+            assert_eq!(e.code, Code::InvalidDocument, "{e:?}");
+            assert_eq!(e.details["pointer"], "/annotations/d3/view", "{e:?}");
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        // Placing it directly doesn't panic either: the dimension on the
+        // missing view is left where it is.
+        let doc: Document = serde_json::from_value(merged).unwrap();
+        let bid = crate::id::Id::parse("b", "board").unwrap();
+        let did = crate::id::Id::parse("fab", "document").unwrap();
+        let inp = inputs(&mut s, &bid, &did).unwrap();
+        let placed = layout::place(&layout::strip(&doc), &inp);
+        assert!(placed.views.values().all(|v| v.at.is_some()));
+    }
+
     #[test]
     fn edits_are_all_or_nothing_and_layout_and_renames_hold() {
         let (_dir, mut s) = session_with_board();

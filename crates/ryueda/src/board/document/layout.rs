@@ -72,9 +72,10 @@ pub fn view_region(doc: &Document, sk: Key, inp: &Inputs) -> [P; 2] {
     r
 }
 
-/// The views' map once placed, for dimensions' offsets.
+/// The views' map once placed, for dimensions' offsets; `None` for a view
+/// the document doesn't have, which `judge` refuses before a write.
 fn map(doc: &Document, vk: Key, inp: &Inputs) -> Option<super::view::Map> {
-    super::view::Map::of(&doc.views[&vk], &inp.file)
+    super::view::Map::of(doc.views.get(&vk)?, &inp.file)
 }
 
 /// `doc` with every missing scale, place and offset chosen.
