@@ -601,23 +601,34 @@ pub struct Project {
 /// (the 7.G deadlock). A clone of a project starts empty: a clone can be
 /// changed, and nothing it derived before may survive that.
 #[derive(Default)]
-pub struct Memo(Arc<Mutex<BTreeMap<Id, Result<Arc<crate::netlist::Netlist>>>>>);
+pub struct Memo(Arc<Mutex<MemoMaps>>);
+
+#[derive(Default)]
+struct MemoMaps {
+    nets: BTreeMap<Id, Result<Arc<crate::netlist::Netlist>>>,
+    /// Each design's occurrences as a board reads them (ryueda 21.C).
+    occs: BTreeMap<Id, Arc<crate::board::occ::Held>>,
+}
 
 impl Memo {
+    fn maps(&self) -> std::sync::MutexGuard<'_, MemoMaps> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub(crate) fn get(&self, design: &Id) -> Option<Result<Arc<crate::netlist::Netlist>>> {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(design)
-            .cloned()
+        self.maps().nets.get(design).cloned()
     }
 
     pub(crate) fn put(&self, design: &Id, n: Result<Arc<crate::netlist::Netlist>>) {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry(design.clone())
-            .or_insert(n);
+        self.maps().nets.entry(design.clone()).or_insert(n);
+    }
+
+    pub(crate) fn occs(&self, design: &Id) -> Option<Arc<crate::board::occ::Held>> {
+        self.maps().occs.get(design).cloned()
+    }
+
+    pub(crate) fn put_occs(&self, design: &Id, h: Arc<crate::board::occ::Held>) {
+        self.maps().occs.insert(design.clone(), h);
     }
 
     /// The same memo, shared: only for a project whose design is this

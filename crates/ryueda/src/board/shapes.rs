@@ -1004,16 +1004,18 @@ pub(crate) fn part(
 /// for `footprint render` and the lint. Its reference reads `REF**` and
 /// its value its name, as KiCad shows a footprint on its own.
 pub fn footprint_alone(f: &Footprint) -> BoardShapes {
-    let o = Occ {
-        reference: "fp".into(),
-        refdes: Some("REF**".into()),
-        value: Some(f.name.clone()),
-        footprint_ref: None,
-        footprint: Some(f),
-        footprint_error: None,
-        nets: BTreeMap::new(),
-        dnp: false,
-    };
+    let o = Occ::new(
+        crate::board::occ::OccData {
+            reference: "fp".into(),
+            refdes: Some("REF**".into()),
+            value: Some(f.name.clone()),
+            footprint_ref: None,
+            footprint_error: None,
+            nets: BTreeMap::new(),
+            dnp: false,
+        },
+        Some(f),
+    );
     let place = Place {
         at: Point::ORIGIN,
         rot: Mdeg::new(0),
@@ -1813,7 +1815,11 @@ impl Spans {
     /// Whether these are `ps`'s chunks, each the same one.
     fn fits(&self, ps: &Pieces) -> bool {
         self.0.len() == ps.by.chunks().len()
-            && self.0.iter().zip(ps.by.chunks()).all(|((c, _), d)| c.ptr_eq(&d))
+            && self
+                .0
+                .iter()
+                .zip(ps.by.chunks())
+                .all(|((c, _), d)| c.ptr_eq(&d))
     }
 
     /// These spans for `now`, whose keys and hashes are `was`'s (a write
@@ -2964,7 +2970,10 @@ pub(crate) mod tests {
             .map(|i| {
                 (
                     format!("boards/b/tracks/t{i:04}.json"),
-                    track(1_000_000 + (i % 40) * 300_000, 1_000_000 + (i / 40) * 300_000),
+                    track(
+                        1_000_000 + (i % 40) * 300_000,
+                        1_000_000 + (i / 40) * 300_000,
+                    ),
                 )
             })
             .collect();
@@ -2974,7 +2983,11 @@ pub(crate) mod tests {
         assert!(first.by.chunks().len() >= 2, "several chunks");
         let old = assemble(&p, b, &first, &[]).unwrap();
         let spans = Spans::of(&first);
-        for (what, at) in [("the first", 0usize), ("a middle", 700), ("the last", 1_499)] {
+        for (what, at) in [
+            ("the first", 0usize),
+            ("a middle", 700),
+            ("the last", 1_499),
+        ] {
             let mut files = many.clone();
             files[at].1 = track(500_000, 500_000);
             let (_d2, p2, _) = placed_with(&files);
@@ -2999,7 +3012,11 @@ pub(crate) mod tests {
             let whole = assemble(&p2, b2, &now, &old.pours).unwrap();
             let (edited, _, next) =
                 assemble_edit(&p2, b2, &first, &now, old.clone(), &spans).unwrap();
-            assert_eq!(format!("{edited:?}"), format!("{whole:?}"), "{what} track moved");
+            assert_eq!(
+                format!("{edited:?}"),
+                format!("{whole:?}"),
+                "{what} track moved"
+            );
             assert_eq!(next.counts(), Spans::of(&now).counts(), "{what}");
         }
     }
@@ -3404,16 +3421,18 @@ pub(crate) mod tests {
                 .get_mut(&crate::id::Id::parse("p1", "pad").unwrap())
                 .unwrap()
                 .rotation_mdeg = r;
-            let o = Occ {
-                reference: "u1".into(),
-                refdes: Some("U1".into()),
-                value: None,
-                footprint_ref: None,
-                footprint: Some(&f),
-                footprint_error: None,
-                nets: BTreeMap::new(),
-                dnp: false,
-            };
+            let o = Occ::new(
+                crate::board::occ::OccData {
+                    reference: "u1".into(),
+                    refdes: Some("U1".into()),
+                    value: None,
+                    footprint_ref: None,
+                    footprint_error: None,
+                    nets: BTreeMap::new(),
+                    dnp: false,
+                },
+                Some(&f),
+            );
             let place = Place {
                 at: Point::ORIGIN,
                 rot: Mdeg::new(place_rot),

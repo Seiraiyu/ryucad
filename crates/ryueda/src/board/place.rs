@@ -588,21 +588,23 @@ mod tests {
     use crate::board::testing::{MM, UM, board};
 
     fn r(fp: &crate::footprint::Footprint) -> Occ<'_> {
-        Occ {
-            reference: "r9".into(),
-            refdes: Some("R9".into()),
-            value: None,
-            footprint_ref: Some("lib/x/footprint/r".into()),
-            footprint: Some(fp),
-            footprint_error: None,
-            nets: [
-                ("1".to_owned(), "a".to_owned()),
-                ("2".to_owned(), "b".to_owned()),
-            ]
-            .into_iter()
-            .collect(),
-            dnp: false,
-        }
+        Occ::new(
+            crate::board::occ::OccData {
+                reference: "r9".into(),
+                refdes: Some("R9".into()),
+                value: None,
+                footprint_ref: Some("lib/x/footprint/r".into()),
+                footprint_error: None,
+                nets: [
+                    ("1".to_owned(), "a".to_owned()),
+                    ("2".to_owned(), "b".to_owned()),
+                ]
+                .into_iter()
+                .collect(),
+                dnp: false,
+            },
+            Some(fp),
+        )
     }
 
     fn rules() -> Rules {
