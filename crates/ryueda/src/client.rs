@@ -89,3 +89,94 @@ pub fn open(dir: &Path) -> Result<Value> {
         .map_err(|e| missing().with("path", &app).with("why", e.to_string()))?;
     Ok(serde_json::json!({"opened": "new", "app": app, "pid": child.id(), "dir": dir}))
 }
+
+/// Each method's params that name files the daemon reads (ryueda 15.B):
+/// what the CLI makes absolute against its folder (`cli::request`), for
+/// JSON sent by a batch file or a stdio session.
+pub const PATH_PARAMS: [(&str, &[&str]); 8] = [
+    ("import.kicad", &["paths", "footprints", "models", "spice"]),
+    ("import.altium", &["paths", "continuation"]),
+    ("import.design", &["path", "pcb"]),
+    ("board.create", &["envelope"]),
+    ("board.envelope.apply", &["file"]),
+    ("board.mcad", &["check"]),
+    ("release.package.verify", &["file"]),
+    ("bom.where_used", &["within"]),
+];
+
+/// `params` of `method` with every relative path [`PATH_PARAMS`] names
+/// made absolute against `here` (a string or a list of them); a batch's
+/// ops each by its own method (ryucad's `client::absolute_params`).
+/// Anything else, a value that isn't a string included, is left for the
+/// request's own checks.
+pub fn absolute_params(method: &str, params: &mut Value, here: &Path) {
+    let Some(map) = params.as_object_mut() else {
+        return;
+    };
+    if method == "batch" {
+        if let Some(Value::Array(ops)) = map.get_mut("ops") {
+            for op in ops {
+                let m = op
+                    .get("method")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                if let Some(p) = op.get_mut("params") {
+                    absolute_params(&m, p, here);
+                }
+            }
+        }
+        return;
+    }
+    let keys = PATH_PARAMS
+        .iter()
+        .find(|(m, _)| *m == method)
+        .map_or(&[][..], |(_, k)| *k);
+    let fix = |s: &mut Value| {
+        if let Some(t) = s.as_str()
+            && !t.is_empty()
+            && Path::new(t).is_relative()
+        {
+            // As the CLI's `absolute`: canonical where it exists, plain.
+            let joined = here.join(t);
+            let p = joined.canonicalize().unwrap_or(joined);
+            *s = Value::String(crate::source::plain(p).to_string_lossy().into_owned());
+        }
+    };
+    for key in keys {
+        match map.get_mut(*key) {
+            Some(Value::Array(list)) => list.iter_mut().for_each(fix),
+            Some(other) => fix(other),
+            None => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn relative_paths_are_made_absolute_per_method_and_per_op() {
+        let here = std::env::temp_dir().join("proj");
+        let abs = |p: &str| json!(here.join(p).to_string_lossy());
+        let elsewhere = std::env::temp_dir().join("b.xml");
+        let mut p = json!({"name": "a", "path": "kicad/a.kicad_pro", "pcb": elsewhere});
+        absolute_params("import.design", &mut p, &here);
+        assert_eq!(p["path"], abs("kicad/a.kicad_pro"));
+        assert_eq!(p["pcb"], json!(elsewhere));
+        let mut b = json!({"ops": [
+            {"method": "board.envelope.apply", "params": {"board": "m", "file": "env.json"}},
+            {"method": "net.add", "params": {"block": "b", "name": "env.json"}}
+        ]});
+        absolute_params("batch", &mut b, &here);
+        assert_eq!(b["ops"][0]["params"]["file"], abs("env.json"));
+        // Only the methods' path params move: a net named like a file doesn't.
+        assert_eq!(b["ops"][1]["params"]["name"], "env.json");
+        let mut k = json!({"paths": ["a.kicad_sym", elsewhere]});
+        absolute_params("import.kicad", &mut k, &here);
+        assert_eq!(k["paths"][0], abs("a.kicad_sym"));
+        assert_eq!(k["paths"][1], json!(elsewhere));
+    }
+}

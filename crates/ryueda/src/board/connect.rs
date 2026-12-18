@@ -300,8 +300,18 @@ impl Connectivity {
         drop(stage);
         // The copper edited as `Copper::apply_layout` does: items and
         // holes gone or changed out, then holes and items in.
+        // An item whose net alone changed (a via's or track's `edit --net`,
+        // a rekey) only has its claim set (ryueda 15.B): connectivity is
+        // geometry alone, so nothing resolves again and nothing is marked.
+        // Before, a via's re-net re-resolved every cluster its hole joined.
         let stage = crate::profile::stage("apply.copper");
         self.copper.mark_changes();
+        items.retain(|k, (a, b)| match (a, b) {
+            (Some(a), Some(b)) if a.layer == b.layer && a.shape == b.shape => {
+                !self.copper.set_claim(k, b.net.clone())
+            }
+            _ => true,
+        });
         for (k, (a, _)) in &items {
             if a.is_some() {
                 self.copper.remove_item(k);

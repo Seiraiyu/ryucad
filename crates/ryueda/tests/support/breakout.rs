@@ -375,7 +375,32 @@ pub fn design() -> Vec<Vec<String>> {
             "r2",
         ]),
     ];
-    let wires = [
+    let wires = connections();
+    for (pin, net) in wires {
+        out.push(args(&["connect", pin, net]));
+    }
+    out.push(args(&["nc", "breakout/u2/4"]));
+    out.push(args(&[
+        "instance", "add", "breakout", "--of", "sensor", "--id", "s1", "--port", "SDA=SDA",
+        "--port", "SCL=SCL",
+    ]));
+    out.push(args(&[
+        "design", "create", "Breakout", "--root", "breakout", "--id", "board",
+    ]));
+    out
+}
+
+/// Every command, the library first.
+pub fn script() -> Vec<Vec<String>> {
+    let mut out = library();
+    out.extend(design());
+    out
+}
+
+/// The design's wires (pin, net), in order: what `design` connects
+/// (ryueda 15.B's migration test reads them too).
+pub fn connections() -> Vec<(&'static str, &'static str)> {
+    vec![
         ("sensor/u1/1", "rail:GND"),
         ("sensor/u1/2", "rail:3V3"),
         ("sensor/u1/3", "port:SDA"),
@@ -402,24 +427,5 @@ pub fn design() -> Vec<Vec<String>> {
         ("breakout/r1/2", "rail:3V3"),
         ("breakout/r2/1", "SCL"),
         ("breakout/r2/2", "rail:3V3"),
-    ];
-    for (pin, net) in wires {
-        out.push(args(&["connect", pin, net]));
-    }
-    out.push(args(&["nc", "breakout/u2/4"]));
-    out.push(args(&[
-        "instance", "add", "breakout", "--of", "sensor", "--id", "s1", "--port", "SDA=SDA",
-        "--port", "SCL=SCL",
-    ]));
-    out.push(args(&[
-        "design", "create", "Breakout", "--root", "breakout", "--id", "board",
-    ]));
-    out
-}
-
-/// Every command, the library first.
-pub fn script() -> Vec<Vec<String>> {
-    let mut out = library();
-    out.extend(design());
-    out
+    ]
 }

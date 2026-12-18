@@ -178,6 +178,7 @@ details! {
         alias("expected", "wanted"),
         key("known", Arr, "The names accepted."),
         alias("accepts", "known"),
+        key("blocks", Arr, "The other blocks that use it (`rail delete --reassign` onto a net, ryueda 15.B)."),
         key("feature", Str, "The feature at fault."),
         key("part", Str, "The part at fault."),
         key("solid", Str, "The solid at fault."),
@@ -363,6 +364,7 @@ details! {
         key("entity", Str, "The entity at fault."),
         key("reason", Str, "Why, as a word agents branch on (`shadows_builtin`)."),
         key("known", Arr, "The names accepted."),
+        key("line", Num, "The line at fault, from 1 (a batch file's JSON lines, ryueda 15.B)."),
         key("eco", Str, "The ECO whose file is at fault."),
     ],
     ReferenceWrongKind => [

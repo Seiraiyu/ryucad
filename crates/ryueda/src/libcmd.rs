@@ -808,7 +808,7 @@ pub fn footprint_edit(
     let was: Vec<(Id, Option<Vec<crate::board::drc::Finding>>)> = boards
         .into_iter()
         .map(|b| {
-            let f = crate::board::drc::now(session, &b);
+            let f = crate::board::drc::before(session, &b);
             (b, f)
         })
         .collect();

@@ -50,6 +50,10 @@ struct Cli {
     /// export`, which refuses a board with DRC errors.
     #[arg(long, global = true)]
     allow_errors: bool,
+    /// Print the command's request (`{"method", "params"}`) instead of
+    /// sending it (ryueda 15.B; hidden until a skill teaches it).
+    #[arg(long = "print-request", global = true, hide = true)]
+    print_request: bool,
     /// For any write: mark it with an assumption (ryueda 19.A), a value
     /// nobody has confirmed, saying what it assumes; with --confirm, what
     /// would confirm it. The write and its mark are one change, undone
@@ -118,6 +122,17 @@ enum Command {
         /// A skill (ryueda-board, or board), a reference (board/routing, or
         /// routing), or agents-md; the list when left out.
         topic: Option<String>,
+    },
+    /// A JSON-lines session (ryueda 15.B): one JSON-RPC 2.0 request a
+    /// line on stdin, each answer on stdout with its id, in order, over
+    /// one daemon connection. Relative paths mean this folder; blank lines
+    /// are skipped; notifications come after the script's own subscribe;
+    /// Ctrl+C cancels the running request and exits 130; EOF exits 0.
+    /// --no-daemon answers in process.
+    Session {
+        /// Read requests from stdin (the only mode).
+        #[arg(long, required = true)]
+        stdio: bool,
     },
     /// Agent skills: list them and what is installed, or install them for
     /// agents (into ~/.claude/skills, or --dir). The installers run `skills
@@ -776,6 +791,21 @@ enum Command {
         /// A participant's ID (`participants` lists them).
         #[arg(long)]
         of: Option<String>,
+    },
+    /// Many writes as one change (ryueda 15.B). FILE (or - for stdin)
+    /// holds {"ops": [{"method", "params"}], "expect"?, "dry_run"?, …}, a
+    /// bare array of ops, or JSON lines of ops: each op a request as the
+    /// daemon takes it. They run in order, each seeing the ones before; the
+    /// first refusal stops the batch and nothing is written. DRC is judged
+    /// once, on the end state. One activity entry, one undo. --dry-run,
+    /// --brief and --allow-errors apply to the whole batch.
+    Batch {
+        /// The batch file, or - for stdin.
+        file: String,
+        #[command(flatten)]
+        long: LongArgs,
+        #[command(flatten)]
+        expect: Expect,
     },
     /// Undo your latest change, or the entry given.
     Undo { entry: Option<u64> },
@@ -2206,12 +2236,24 @@ enum RailCmd {
         name: Option<String>,
         #[command(flatten)]
         intent: IntentFlags,
+        /// A new ID for the rail, renamed everywhere it is named: pins,
+        /// ports, layouts' power ports, every board's tracks, vias, pours,
+        /// channels and waivers, sims, review records, comments, the style
+        /// and ERC waivers (one change, one undo).
+        #[arg(long)]
+        id: Option<String>,
         #[command(flatten)]
         expect: Expect,
     },
-    /// Delete a rail no pin or port names.
+    /// Delete a rail no pin, port or board item names, or reassign what
+    /// does.
     Delete {
         rail: String,
+        /// Move everything on the rail (pins, ports, tracks, vias, pours,
+        /// channels, power ports) to TARGET first: a rail (rail:<name>)
+        /// or a net of the one block that uses it (<block>/<net>).
+        #[arg(long, value_name = "TARGET")]
+        reassign: Option<String>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -3406,6 +3448,10 @@ enum ViaCmd {
         /// keep, remove or remove_keep_ends.
         #[arg(long)]
         unused: Option<String>,
+        /// Move it to another net (a net, rail:<name> or an instance
+        /// path's net), judged by DRC.
+        #[arg(long)]
+        net: Option<String>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -3822,6 +3868,10 @@ enum PourCmd {
     Edit {
         board: String,
         pour: String,
+        /// Move it to another net (a net, rail:<name> or an instance
+        /// path's net), judged by DRC.
+        #[arg(long)]
+        net: Option<String>,
         #[arg(long)]
         layer: Option<String>,
         #[arg(long, group = "boundary")]
@@ -3997,6 +4047,13 @@ fn json_arg(flag: &str, text: &str) -> Result<serde_json::Value> {
     serde_json::from_str(&text).map_err(|e| {
         Error::new(Code::InvalidParam, format!("{flag} isn't JSON: {e}")).with("flag", flag)
     })
+}
+
+thread_local! {
+    /// A batch file's own dry_run, brief and allow_errors (ryueda 15.B),
+    /// joined to the global flags.
+    static BATCH_PREVIEW: std::cell::Cell<(bool, bool, bool)> =
+        const { std::cell::Cell::new((false, false, false)) };
 }
 
 /// Whether a flag of this command has read stdin (`-`): only one may.
@@ -4186,6 +4243,12 @@ enum NetCmd {
         /// Unpair the net.
         #[arg(long = "no-pair", conflicts_with = "pair_with")]
         no_pair: bool,
+        /// A new ID for the net, renamed everywhere it is named: pins,
+        /// ports, buses, pairs, layouts, every board's tracks, vias, pours,
+        /// channels and waivers, sims, review records, comments and ERC
+        /// waivers (one change, one undo).
+        #[arg(long)]
+        id: Option<String>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -5599,6 +5662,23 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             reference: reference.clone(),
             participant: participant.clone(),
         },
+        Command::Batch { file, expect, .. } => {
+            let given = if file == "-" {
+                "-".to_owned()
+            } else {
+                format!("@{}", here.join(file).display())
+            };
+            let text = json_text(&given).map_err(|m| Error::new(Code::Io, m).with("path", file))?;
+            let f = ryueda::batch::read(&text)?;
+            let mut params = json!({"ops": f.ops});
+            if let Some(e) = expect.expect.clone().or(f.expect) {
+                params["expect"] = json!(e);
+            }
+            ryueda::client::absolute_params("batch", &mut params, here);
+            // The file's own preview joins the global flags (`run`).
+            BATCH_PREVIEW.with(|p| p.set((f.dry_run, f.brief, f.allow_errors)));
+            Request::from_rpc("batch", Some(params))?
+        }
         Command::Undo { entry } => Request::Undo { entry: *entry },
         Command::Redo { entry } => Request::Redo { entry: *entry },
         Command::Footprint(FootprintCmd::Show { footprint }) => Request::FootprintShow {
@@ -6235,8 +6315,10 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             pair_with,
             polarity,
             no_pair,
+            id,
             expect,
         }) => Request::NetEdit {
+            id: id.clone(),
             net: net.clone(),
             intent: intent.args(),
             pair_with: if *no_pair {
@@ -6831,15 +6913,22 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             rail,
             name,
             intent,
+            id,
             expect,
         }) => Request::RailEdit {
             rail: rail.clone(),
+            id: id.clone(),
             name: name.clone(),
             intent: intent.args(),
             expected_revision: expect.expect.clone(),
         },
-        Command::Rail(RailCmd::Delete { rail, expect }) => Request::RailDelete {
+        Command::Rail(RailCmd::Delete {
+            rail,
+            reassign,
+            expect,
+        }) => Request::RailDelete {
             rail: rail.clone(),
+            reassign: reassign.clone(),
             expected_revision: expect.expect.clone(),
         },
         Command::Rail(RailCmd::List) => Request::RailList {},
@@ -7304,9 +7393,10 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ops: ops.as_deref().map(|o| json_arg("--ops", o)).transpose()?,
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Via(ViaCmd::Edit { board, via, lock, unlock, diameter_on, unused, expect })) => Request::BoardViaEdit {
+        Command::Board(BoardCmd::Via(ViaCmd::Edit { board, via, lock, unlock, diameter_on, unused, net, expect })) => Request::BoardViaEdit {
             board: board.clone(),
             via: via.clone(),
+            net: net.clone(),
             lock: lock_arg(*lock, *unlock),
             diameter_on: diameter_on.clone(),
             unused: unused.clone(),
@@ -7818,6 +7908,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         Command::Board(BoardCmd::Pour(PourCmd::Edit {
             board,
             pour,
+            net,
             layer,
             whole,
             rect,
@@ -7834,6 +7925,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         })) => Request::BoardPourEdit {
             board: board.clone(),
             pour: pour.clone(),
+            net: net.clone(),
             layer: layer.clone(),
             whole: *whole,
             rect: rect.as_deref().map(|r| quad_arg("--rect", r)).transpose()?,
@@ -8091,6 +8183,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         Command::Version
         | Command::Errors { .. }
         | Command::Docs { .. }
+        | Command::Session { .. }
         | Command::Skills(_)
         | Command::Open { .. }
         | Command::Init { .. }
@@ -8161,6 +8254,7 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
         Command::Version => Ok(json!(VersionInfo::current())),
         Command::Errors { code } => ryueda::error::details::listing(code.as_deref()),
         Command::Docs { .. } => unreachable!("main answers docs"),
+        Command::Session { .. } => unreachable!("main runs the session"),
         Command::Skills(cmd) => skills(cmd, &here, warnings),
         Command::Open { dir } => {
             let dir = dir.as_ref().map_or_else(|| here.clone(), |d| here.join(d));
@@ -8346,7 +8440,14 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
                 }
             }
             let mut req = Call::from(req);
-            req.set_preview(cli.dry_run, cli.brief, cli.allow_errors)?;
+            let (d, b, a) = match cmd {
+                Command::Batch { .. } => BATCH_PREVIEW.with(std::cell::Cell::get),
+                _ => (false, false, false),
+            };
+            req.set_preview(cli.dry_run || d, cli.brief || b, cli.allow_errors || a)?;
+            if cli.print_request {
+                return Ok(json!({"method": req.method(), "params": req.params()}));
+            }
             if let Request::RequestCancel { name, .. } = &mut req.req {
                 *name = participant(cli);
             }
@@ -8369,6 +8470,27 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             let long = long_ask(cmd);
             let print = long.as_ref().is_some_and(|a| a.progress);
             if !no_daemon(cli) {
+                // Ctrl+C sends `request.cancel` on a connection of its own.
+                let _interrupt = long
+                    .as_ref()
+                    .and_then(|ask| ask.token.clone())
+                    .map(|token| {
+                        let root = root.clone();
+                        let name = participant(cli);
+                        ryu_session::interrupt::Interrupt::install(
+                            Box::new(move || {
+                                ryu_session::client::cancel::<ryueda::Eda>(
+                                    &root,
+                                    name.as_deref(),
+                                    &token,
+                                )
+                                .ok()
+                                .and_then(|v| v["writing"].as_bool())
+                                .unwrap_or(false)
+                            }),
+                            cli.pretty,
+                        )
+                    });
                 let sent = match &long {
                     Some(ask) => client::request_noting(
                         &root,
@@ -8386,16 +8508,27 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
                 }
             }
             let me = participant(cli);
-            // In process a long request reports its progress and can't be
-            // cancelled: nothing else can reach it.
+            // In process, Ctrl+C sets the job's flag.
+            let mut _interrupt = None;
             let job = match &long {
-                Some(ask) => ryu_session::job::Job::new(
-                    ask.token.as_deref().unwrap_or("cli"),
-                    me.as_deref().unwrap_or("agent"),
-                    &req.method(),
-                    Default::default(),
-                )
-                .with_line(Box::new(move |p: &Value| progress_line(print, p))),
+                Some(ask) => {
+                    let flag = ryu_session::interrupt::local_flag();
+                    let set = std::sync::Arc::clone(&flag);
+                    _interrupt = Some(ryu_session::interrupt::Interrupt::install(
+                        Box::new(move || {
+                            set.store(true, std::sync::atomic::Ordering::SeqCst);
+                            false
+                        }),
+                        cli.pretty,
+                    ));
+                    ryu_session::job::Job::new(
+                        ask.token.as_deref().unwrap_or("cli"),
+                        me.as_deref().unwrap_or("agent"),
+                        &req.method(),
+                        flag,
+                    )
+                    .with_line(Box::new(move |p: &Value| progress_line(print, p)))
+                }
                 None => ryu_session::job::Job::default(),
             };
             server::handle_call(&mut None, None, me.as_deref(), &root, req, &job)
@@ -8437,6 +8570,7 @@ fn long_ask(cmd: &Command) -> Option<ryu_session::job::Ask> {
         }) => long,
         Command::Sim(SimCmd::Run { long, .. }) => long,
         Command::Libcomp(LibcompCmd::Create { long, .. }) => long,
+        Command::Batch { long, .. } => long,
         _ => return None,
     };
     Some(ryu_session::job::Ask {
@@ -9058,6 +9192,14 @@ pub fn main() -> ExitCode {
             None => std::env::current_dir().unwrap_or_default(),
         };
         return hook_check(&here);
+    }
+    // A session writes its own answers, one JSON-RPC line each.
+    if let Command::Session { .. } = &cli.command {
+        let here = match &cli.dir {
+            Some(d) => std::path::absolute(d).unwrap_or_else(|_| d.clone()),
+            None => std::env::current_dir().unwrap_or_default(),
+        };
+        return ryu_session::stdio::main::<ryueda::Eda>(here, participant(&cli), no_daemon(&cli));
     }
     let mut warnings = Vec::new();
     let outcome = run(&cli, &mut warnings);

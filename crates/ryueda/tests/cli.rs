@@ -1166,6 +1166,10 @@ const WRITES: &[(&str, Dry)] = &[
             "--assume marks a write made, so --assume with --dry-run is refused by design (cli::assuming); the write it wraps dry-runs on its own, and in a real write its probe and marks run inside the staged dry run",
         ),
     ),
+    (
+        "batch",
+        Dry::Covered("a_batch_is_one_entry_and_one_undo", &["batch"]),
+    ),
     ("undo", Dry::Run(&["undo"])),
     ("redo", Dry::Run(&["redo"])),
 ];
@@ -1496,6 +1500,562 @@ fn every_write_dry_runs() {
         failed.len(),
         failed.join("\n")
     );
+}
+
+/// ryueda 15.B: a batch from a file, both ways: one change, one entry,
+/// one undo; its dry run writes nothing; a refusal names its op.
+#[test]
+fn a_batch_is_one_entry_and_one_undo() {
+    let p = Pair::breakout();
+    let ops = r#"{"method":"net.add","params":{"block":"breakout","name":"SPARE1","id":"spare1"}}
+{"method":"net.add","params":{"block":"breakout","name":"SPARE2","id":"spare2"}}
+{"method":"rail.edit","params":{"rail":"vin","name":"VBUS"}}
+"#;
+    p.write("board/ops.jsonl", ops);
+    let files = |top: &Path| ryueda_files(&top.join("board"));
+    let before = (files(&p.direct), files(&p.daemon));
+    let v = p.ok(&["batch", "ops.jsonl", "--dry-run"]);
+    assert_eq!(v["dry_run"], json!(true), "{v}");
+    assert_eq!((files(&p.direct), files(&p.daemon)), before);
+    let v = p.ok(&["batch", "ops.jsonl"]);
+    assert_eq!(v["ops"].as_array().unwrap().len(), 3, "{v}");
+    assert!(v["revision"].is_string(), "{v}");
+    let run = |args: &[&str]| p.run_in(&p.daemon, "board", args);
+    let (_, h) = run(&["history", "--limit", "1"]);
+    assert_eq!(h["result"]["entries"][0]["method"], json!("batch"), "{h}");
+    assert_eq!(run(&["undo"]).0, 0);
+    assert_eq!(files(&p.daemon), before.1);
+    // A refusal names its op and writes nothing.
+    p.write(
+        "board/bad.json",
+        r#"[{"method":"net.add","params":{"block":"breakout","name":"X","id":"x"}},
+            {"method":"net.add","params":{"block":"nope","name":"Y"}}]"#,
+    );
+    let e = p.fails(&["batch", "bad.json"], "not_found", 1);
+    assert_eq!(e["details"]["op"], json!(1), "{e}");
+    assert!(!p.direct.join("board/blocks/breakout/nets/x.json").exists());
+}
+
+/// ryueda 15.B: a batch is judged on its end state. A via moved onto
+/// another net's track and moved back passes; left there, the batch is
+/// refused (`route_blocked`, `op: null`), unless --allow-errors.
+#[test]
+fn a_batch_is_judged_on_its_end_state() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let b = breakout_board::BOARD;
+    // A via 0.3 mm from g_c3 (rail:gnd at 9.7, 1.15): their holes
+    // overlap, an error the guard refuses unless it is gone by the end.
+    let add = json!({"method": "board.via.add", "params": {"board": b,
+        "net": "rail:gnd", "at": ["10.0", "1.15"], "id": "close"}})
+    .to_string();
+    let delete = json!({"method": "board.via.delete", "params": {"board": b,
+        "vias": ["close"]}})
+    .to_string();
+    p.write("board/round.jsonl", &format!("{add}\n{delete}\n"));
+    let v = p.ok(&["batch", "round.jsonl"]);
+    assert!(
+        v["ops"][0]["result"].get("drc").is_none(),
+        "no op answers its own DRC: {v}"
+    );
+    p.write("board/stay.jsonl", &format!("{add}\n"));
+    let e = p.fails(&["batch", "stay.jsonl"], "route_blocked", 1);
+    assert_eq!(e["details"]["op"], Value::Null, "{e}");
+    let v = p.ok(&["batch", "stay.jsonl", "--allow-errors"]);
+    assert!(!v["allowed"].as_array().unwrap().is_empty(), "{v}");
+}
+
+/// ryueda 15.B: Ctrl+C on a long request cancels it through the daemon;
+/// a batch cancelled part way writes nothing.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_cancels_a_batch_and_writes_nothing() {
+    use std::io::Write;
+    let p = Pair::breakout();
+    let before = ryueda_files(&p.daemon.join("board"));
+    let mut child = ryueda_std(&p.run)
+        .current_dir(p.daemon.join("board"))
+        .args(["batch", "-"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Many ops, so the batch is still running when the interrupt lands.
+    let mut stdin = child.stdin.take().unwrap();
+    for i in 0..3000 {
+        writeln!(
+            stdin,
+            r#"{{"method":"net.add","params":{{"block":"breakout","name":"N{i}","id":"n{i}"}}}}"#
+        )
+        .unwrap();
+    }
+    drop(stdin);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.code().is_some(), "killed by the signal: {out:?}");
+    let (code, v) = parse(out, &p.daemon);
+    if code == 0 {
+        eprintln!("skipped: the batch finished before the interrupt");
+        return;
+    }
+    assert_eq!(v["error"]["code"], json!("cancelled"), "{v}");
+    assert_eq!(code, 4, "{v}");
+    assert_eq!(ryueda_files(&p.daemon.join("board")), before);
+}
+
+/// ryueda 15.B: the hidden `--print-request` prints a command's request
+/// and writes nothing (the batch golden builds its ops with it).
+#[test]
+fn print_request_prints_and_writes_nothing() {
+    let p = Pair::breakout();
+    let before = ryueda_files(&p.direct.join("board"));
+    let v = p.ok(&["net", "add", "breakout", "X", "--print-request"]);
+    assert_eq!(v["method"], json!("net.add"), "{v}");
+    assert_eq!(v["params"]["block"], json!("breakout"), "{v}");
+    assert_eq!(v["params"]["name"], json!("X"), "{v}");
+    assert_eq!(ryueda_files(&p.direct.join("board")), before);
+}
+
+/// ryueda 15.B: a stdio session, through the daemon and in process: a
+/// few hundred requests on one connection, each answered with its id in
+/// order; a batch line too.
+#[test]
+fn a_stdio_session_answers_hundreds_of_requests_in_order() {
+    let p = Pair::breakout();
+    for top in [&p.daemon, &p.direct] {
+        let mut lines = String::new();
+        for i in 0..300 {
+            lines.push_str(&format!(
+                "{{\"jsonrpc\":\"2.0\",\"id\":{i},\"method\":\"net.add\",\"params\":{{\"block\":\"breakout\",\"name\":\"ST{i}\",\"id\":\"st{i}\"}}}}\n"
+            ));
+        }
+        lines.push('\n');
+        lines.push_str(r#"{"jsonrpc":"2.0","id":"b","method":"batch","params":{"ops":[{"method":"net.add","params":{"block":"breakout","name":"T","id":"t"}}]}}"#);
+        lines.push('\n');
+        lines.push_str(r#"{"jsonrpc":"2.0","id":"n","method":"netlist"}"#);
+        lines.push('\n');
+        let out = p
+            .command_in(top, "board", &["session", "--stdio"])
+            .write_stdin(lines)
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let answers: Vec<Value> = String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(answers.len(), 302);
+        for (i, a) in answers.iter().take(300).enumerate() {
+            assert_eq!(a["id"], json!(i), "{a}");
+            assert!(a["result"].is_object(), "{a}");
+        }
+        assert_eq!(answers[300]["id"], "b");
+        assert_eq!(
+            answers[300]["result"]["ops"].as_array().map(Vec::len),
+            Some(1),
+            "{}",
+            answers[300]
+        );
+        assert!(answers[301]["result"].is_object(), "{}", answers[301]);
+    }
+}
+
+/// Outside a project: one refusal with a null id, the CLI's exit code.
+#[test]
+fn a_stdio_session_outside_a_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = ryueda(&dir.path().join("run"))
+        .current_dir(dir.path())
+        .args(["session", "--stdio"])
+        .write_stdin("")
+        .output()
+        .unwrap();
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["id"], Value::Null);
+    assert_eq!(v["error"]["data"]["code"], "project_not_found", "{v}");
+    assert_ne!(out.status.code(), Some(0));
+}
+
+/// ryueda 15.B (#1592): `net edit --id` renames a net's ID everywhere it
+/// is named, the board's tracks included; one change, one undo; a taken
+/// ID is refused.
+#[test]
+fn net_edit_id_rekeys_the_net_everywhere() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let before = ryueda_files(&p.daemon.join("board"));
+    let v = p.ok(&["net", "edit", "breakout/sda", "--id", "i2c_sda"]);
+    let touched: Vec<&str> = v["touched"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t.as_str().unwrap())
+        .collect();
+    assert!(
+        touched.contains(&"blocks/breakout/nets/i2c_sda.json"),
+        "{v}"
+    );
+    assert!(touched.iter().any(|t| t.contains("/tracks/")), "{v}");
+    let files = ryueda_files(&p.daemon.join("board"));
+    assert!(!files.keys().any(|k| k.ends_with("/nets/sda.json")));
+    for (k, b) in &files {
+        let t = String::from_utf8_lossy(b);
+        assert!(
+            !t.contains("\"net\": \"sda\"") && !t.contains("\"net\":\"sda\""),
+            "{k} still names sda"
+        );
+    }
+    let s = p.ok(&["board", "status", breakout_board::BOARD]);
+    assert_eq!(s["nets"]["open"], 0, "the board stays routed: {s}");
+    p.fails(
+        &["net", "edit", "breakout/i2c_sda", "--id", "scl"],
+        "duplicate_id",
+        1,
+    );
+    assert_eq!(p.run_in(&p.daemon, "board", &["undo"]).0, 0);
+    assert_eq!(ryueda_files(&p.daemon.join("board")), before);
+}
+
+/// ryueda 15.B (Q2065): an ERC waiver moves with the net it names, so the
+/// finding stays waived after `net edit --id`.
+#[test]
+fn an_erc_waiver_follows_net_edit_id() {
+    let p = Pair::breakout();
+    // A pin moved to a net of its own: a net with one pin.
+    p.ok_in("board", &["disconnect", "breakout/r2/1"]);
+    p.ok_in("board", &["net", "add", "breakout", "SOLO", "--id", "solo"]);
+    p.ok_in("board", &["connect", "breakout/r2/1", "solo"]);
+    let single = |v: &Value| -> Vec<Value> {
+        v["designs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|d| d["findings"].as_array().unwrap().clone())
+            .filter(|f| f["code"] == "net_single_pin")
+            .collect()
+    };
+    let (_, e) = p.both_in("board", &["erc"]);
+    let report = if e["ok"] == true {
+        e["result"].clone()
+    } else {
+        e["error"]["details"]["report"].clone()
+    };
+    let f = single(&report)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| panic!("no single-pin net: {report}"));
+    let id = f["id"].as_str().unwrap().to_owned();
+    // A ref is `<design>:<net>` for a net of the root block.
+    let net = f["refs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r.as_str()?.split_once(':').map(|x| x.1.to_owned()))
+        .find(|n| !n.contains('/') && !n.starts_with("rail:"))
+        .unwrap_or_else(|| panic!("{f}"));
+    p.ok_in("board", &["erc", "waive", &id, "--reason", "known"]);
+    p.ok_in(
+        "board",
+        &["net", "edit", &format!("breakout/{net}"), "--id", "lone"],
+    );
+    let (_, e) = p.both_in("board", &["erc"]);
+    let report = if e["ok"] == true {
+        e["result"].clone()
+    } else {
+        e["error"]["details"]["report"].clone()
+    };
+    let after = single(&report);
+    assert_eq!(after.len(), 1, "{report}");
+    assert!(after[0]["refs"].to_string().contains(":lone"), "{report}");
+    assert!(
+        after[0]["waived"].is_object(),
+        "the waiver followed: {report}"
+    );
+}
+
+/// ryueda 15.B (#1592): `rail edit --id` renames a rail's ID everywhere:
+/// pins, the board's `rail:<id>` tracks and vias, the layout's power
+/// ports; one undo; a taken ID is refused.
+#[test]
+fn rail_edit_id_rekeys_the_rail_everywhere() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let before = ryueda_files(&p.daemon.join("board"));
+    let v = p.ok(&["rail", "edit", "3V3", "--id", "v33"]);
+    assert!(
+        v["touched"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t == "rails/v33.json"),
+        "{v}"
+    );
+    let files = ryueda_files(&p.daemon.join("board"));
+    assert!(!files.contains_key("rails/v3v3.json"));
+    for (k, b) in &files {
+        let t = String::from_utf8_lossy(b);
+        assert!(
+            !t.contains("rail:v3v3") && !t.contains("\"rail\": \"v3v3\""),
+            "{k}"
+        );
+    }
+    let s = p.ok(&["board", "status", breakout_board::BOARD]);
+    assert_eq!(s["nets"]["open"], 0, "{s}");
+    p.fails(&["rail", "edit", "v33", "--id", "gnd"], "duplicate_id", 1);
+    assert_eq!(p.run_in(&p.daemon, "board", &["undo"]).0, 0);
+    assert_eq!(ryueda_files(&p.daemon.join("board")), before);
+}
+
+/// ryueda 15.B (#1592): a via and a pour move to another net in one
+/// write each, judged by the guard: a via left on another net's tracks is
+/// refused unless --allow-errors.
+#[test]
+fn via_and_pour_edit_take_a_net() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let b = breakout_board::BOARD;
+    p.ok(&["rail", "add", "GND2", "--id", "gnd2"]);
+    // g_u1_1 joins GND tracks: re-netting it alone shorts them.
+    let e = p.fails(
+        &["board", "via", "edit", b, "g_u1_1", "--net", "rail:gnd2"],
+        "route_blocked",
+        1,
+    );
+    assert!(
+        e["details"]["findings"]
+            .as_array()
+            .is_some_and(|f| !f.is_empty()),
+        "{e}"
+    );
+    let v = p.ok(&[
+        "board",
+        "via",
+        "edit",
+        b,
+        "g_u1_1",
+        "--net",
+        "rail:gnd2",
+        "--allow-errors",
+    ]);
+    assert_eq!(v["vias"][0]["via"]["net"], "rail:gnd2", "{v}");
+    p.ok(&[
+        "board", "pour", "add", b, "--net", "rail:gnd", "--layer", "bottom", "--whole", "--id",
+        "pg",
+    ]);
+    let v = p.ok(&[
+        "board",
+        "pour",
+        "edit",
+        b,
+        "pg",
+        "--net",
+        "rail:gnd2",
+        "--allow-errors",
+    ]);
+    assert_eq!(v["pours"][0]["pour"]["net"], "rail:gnd2", "{v}");
+    p.fails(
+        &["board", "via", "edit", b, "g_c1", "--net", "nope"],
+        "board_net_not_found",
+        1,
+    );
+}
+
+/// ryueda 15.B (#1592): a rail still named by tracks is refused, naming
+/// --reassign; with it, everything moves to the target and the rail
+/// goes, one change, one undo.
+#[test]
+fn rail_delete_reassign_moves_everything_and_deletes_the_rail() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    p.ok(&["rail", "add", "3V3B", "--id", "v3b"]);
+    let e = p.fails(&["rail", "delete", "3V3"], "has_dependents", 1);
+    assert!(e["message"].as_str().unwrap().contains("--reassign"), "{e}");
+    let before = ryueda_files(&p.daemon.join("board"));
+    let v = p.ok(&["rail", "delete", "3V3", "--reassign", "rail:3V3B"]);
+    assert_eq!(v["deleted"], "rail/v3v3", "{v}");
+    let files = ryueda_files(&p.daemon.join("board"));
+    assert!(!files.contains_key("rails/v3v3.json"));
+    assert!(files.contains_key("rails/v3b.json"));
+    for (k, b) in &files {
+        assert!(
+            !String::from_utf8_lossy(b).contains("v3v3"),
+            "{k} still names v3v3"
+        );
+    }
+    assert_eq!(
+        p.ok(&["board", "status", breakout_board::BOARD])["nets"]["open"],
+        0
+    );
+    assert_eq!(p.run_in(&p.daemon, "board", &["undo"]).0, 0);
+    assert_eq!(ryueda_files(&p.daemon.join("board")), before);
+}
+
+/// Onto a net of the one block that uses the rail: its pins move to the
+/// net; onto a net of a block the rail's other users aren't in, refused.
+#[test]
+fn rail_delete_reassign_onto_a_net() {
+    let p = Pair::breakout();
+    p.ok(&["rail", "add", "AUX", "--id", "auxa"]);
+    p.ok(&["disconnect", "breakout/r1/1"]);
+    p.ok(&["connect", "breakout/r1/1", "rail:AUX"]);
+    p.ok(&["net", "add", "breakout", "AUXN", "--id", "auxn"]);
+    let v = p.ok(&["rail", "delete", "AUX", "--reassign", "breakout/auxn"]);
+    assert_eq!(v["deleted"], "rail/auxa", "{v}");
+    for top in [&p.direct, &p.daemon] {
+        let r1 = fs::read_to_string(top.join("board/blocks/breakout/components/r1.json")).unwrap();
+        assert!(r1.contains("\"auxn\""), "{r1}");
+        assert!(!top.join("board/rails/auxa.json").exists());
+    }
+    p.ok(&["rail", "add", "AUX2", "--id", "auxb"]);
+    p.ok(&["disconnect", "sensor/c1/1"]);
+    p.ok(&["connect", "sensor/c1/1", "rail:AUX2"]);
+    p.ok(&["disconnect", "breakout/r2/1"]);
+    p.ok(&["connect", "breakout/r2/1", "rail:AUX2"]);
+    let e = p.fails(
+        &["rail", "delete", "AUX2", "--reassign", "breakout/auxn"],
+        "invalid_param",
+        1,
+    );
+    assert!(e["message"].as_str().unwrap().contains("sensor"), "{e}");
+}
+
+/// ryueda 15.B, #1592: the rail migration three ways. Each is one entry
+/// and one undo, and leaves the board routed with no new DRC error.
+#[test]
+fn the_rail_migration_is_one_change_three_ways() {
+    let routed = || {
+        let p = Pair::breakout();
+        for args in breakout_board::script() {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            p.ok(&args);
+        }
+        p
+    };
+    let b = breakout_board::BOARD;
+    let errors = |p: &Pair| {
+        let (_, d) = p.run_in(&p.daemon, "board", &["board", "drc", b]);
+        let r = if d["ok"] == true {
+            d["result"].clone()
+        } else {
+            d["error"]["details"]["report"].clone()
+        };
+        r["errors"].clone()
+    };
+    let check = |p: &Pair,
+                 before: &std::collections::BTreeMap<String, Vec<u8>>,
+                 method: &str,
+                 drc: &Value| {
+        let run = |args: &[&str]| p.run_in(&p.daemon, "board", args);
+        let (_, h) = run(&["history"]);
+        let entries = h["result"]["entries"].as_array().unwrap();
+        let last = entries.last().unwrap();
+        assert_eq!(last["method"], json!(method), "{h}");
+        let s = p.ok(&["board", "status", b]);
+        assert_eq!(s["nets"]["open"], 0, "{method}: {s}");
+        assert_eq!(&errors(p), drc, "{method}: no new DRC error");
+        assert_eq!(run(&["undo"]).0, 0);
+        assert_eq!(
+            &ryueda_files(&p.daemon.join("board")),
+            before,
+            "{method}: one undo"
+        );
+    };
+    // One rekey.
+    let p = routed();
+    let drc = errors(&p);
+    let before = ryueda_files(&p.daemon.join("board"));
+    p.ok(&["rail", "edit", "3V3", "--id", "v33"]);
+    check(&p, &before, "rail.edit", &drc);
+    // One reassign (the new rail added first, a change of its own).
+    let p = routed();
+    p.ok(&["rail", "add", "3V3B", "--id", "v3b"]);
+    let before = ryueda_files(&p.daemon.join("board"));
+    p.ok(&["rail", "delete", "3V3", "--reassign", "rail:3V3B"]);
+    check(&p, &before, "rail.delete", &drc);
+    // One batch: the new rail, every pin moved, every track, via and pour
+    // re-netted, the old rail deleted.
+    let p = routed();
+    let before = ryueda_files(&p.daemon.join("board"));
+    let mut ops = vec![json!({"method": "rail.add", "params": {"name": "3V3B", "id": "v3b"}})];
+    for (pin, to) in breakout::connections() {
+        if to == "rail:3V3" {
+            ops.push(json!({"method": "connect", "params": {"pin": pin, "net": "rail:3V3B"}}));
+        }
+    }
+    for (path, bytes) in &before {
+        let Some(rest) = path.strip_prefix(&format!("boards/{b}/")) else {
+            continue;
+        };
+        let Some((kind, file)) = rest.split_once('/') else {
+            continue;
+        };
+        let v: Value = serde_json::from_slice(bytes).unwrap();
+        if v["net"] != "rail:v3v3" {
+            continue;
+        }
+        let id = file.trim_end_matches(".json");
+        let (method, key) = match kind {
+            "tracks" => ("board.track.edit", "track"),
+            "vias" => ("board.via.edit", "via"),
+            "pours" => ("board.pour.edit", "pour"),
+            _ => continue,
+        };
+        ops.push(json!({"method": method, "params": {"board": b, key: id, "net": "rail:v3b"}}));
+    }
+    ops.push(json!({"method": "rail.delete", "params": {"rail": "3V3"}}));
+    p.write("board/migrate.json", &json!({"ops": ops}).to_string());
+    let v = p.ok(&["batch", "migrate.json"]);
+    assert!(v["ops"].as_array().unwrap().len() > 10, "{v}");
+    std::fs::remove_file(p.daemon.join("board/migrate.json")).unwrap();
+    std::fs::remove_file(p.direct.join("board/migrate.json")).unwrap();
+    check(&p, &before, "batch", &drc);
+}
+
+/// ryueda 15.B: every path the CLI makes absolute is one a batch or a
+/// stdio line gets made absolute too (client::PATH_PARAMS).
+#[test]
+fn the_clis_absolute_paths_are_the_path_params() {
+    let cli = include_str!("../src/cli.rs");
+    let mut fields: Vec<&str> = cli
+        .lines()
+        .filter(|l| l.contains("absolute(here,") || l.contains(": all("))
+        .filter(|l| !l.contains("fn ") && !l.contains("let all"))
+        .filter_map(|l| l.trim().split(':').next())
+        .collect();
+    fields.sort();
+    fields.dedup();
+    assert!(fields.len() >= 8, "{fields:?}");
+    for f in fields {
+        assert!(
+            ryueda::client::PATH_PARAMS
+                .iter()
+                .any(|(_, ks)| ks.contains(&f)),
+            "{f} is made absolute by the CLI but isn't in client::PATH_PARAMS"
+        );
+    }
 }
 
 /// The table names every write and nothing else, and each covering test
@@ -2467,6 +3027,7 @@ fn every_protocol_method_has_a_command() {
         ("comment.apply", &["comment", "apply"]),
         ("assuming", &["assume"]),
         ("activity.log", &["history"]),
+        ("batch", &["batch"]),
         ("undo", &["undo"]),
         ("redo", &["redo"]),
         ("session.hello", &["participants"]),

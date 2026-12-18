@@ -177,11 +177,13 @@ pub fn rail_edit(
     rail: &str,
     name: Option<&str>,
     intent: &IntentArgs,
+    rekey_to: Option<&str>,
     expected: Option<&str>,
 ) -> Result<Value> {
     let p = session.project();
     check_revision("the project", &p.revision, expected)?;
     let (id, mut r) = rail_named(p, rail)?;
+    let was = r.clone();
     if let Some(n) = name {
         r.name = n.to_owned();
     }
@@ -191,11 +193,34 @@ pub fn rail_edit(
         &mut r.class,
         [&mut r.voltage, &mut r.current, &mut r.impedance],
     )?;
-    let mut w = Writes::default();
-    w.put(rail_path(&id), &r, conn::RAIL_KIND);
-    commit(session, &format!("rail {id}"), w)?;
+    // `--id` alone writes nothing at the old path.
+    if rekey_to.is_none() || r != was {
+        let mut w = Writes::default();
+        w.put(rail_path(&id), &r, conn::RAIL_KIND);
+        commit(session, &format!("rail {id}"), w)?;
+    }
+    // A new ID (ryueda 15.B): renamed everywhere, in the same staged run.
+    let mut touched = Vec::new();
+    let mut id = id;
+    if let Some(t) = rekey_to {
+        let p = session.project();
+        let to = new_id(Some(t), "rail", |s| p.conn.has_rail(s))?;
+        touched = crate::rekey::commit(
+            session,
+            &format!("rail {id} --id {to}"),
+            &crate::clash::Renamed::Rail {
+                old: id.to_string(),
+                to: to.to_string(),
+            },
+        )?;
+        id = to;
+    }
     let p = session.project();
-    Ok(top_json(p, RAILS, "rail", &p.conn.rails, &id))
+    let mut v = top_json(p, RAILS, "rail", &p.conn.rails, &id);
+    if !touched.is_empty() {
+        v["touched"] = serde_json::json!(touched);
+    }
+    Ok(v)
 }
 
 /// The rail `text` names (an ID or a name), as read.
@@ -208,19 +233,69 @@ pub fn rail_path(id: &Id) -> String {
     top_path(RAILS, id)
 }
 
-/// `rail.delete`: refused while a pin or an instance's port names it.
-pub fn rail_delete(session: &mut Session, rail: &str, expected: Option<&str>) -> Result<Value> {
+/// `rail.delete`: refused while anything names the rail, unless
+/// `reassign` names where it all goes (ryueda 15.B, #1592): a rail
+/// (renamed onto it everywhere) or a net of the one block that uses it.
+pub fn rail_delete(
+    session: &mut Session,
+    rail: &str,
+    reassign: Option<&str>,
+    expected: Option<&str>,
+) -> Result<Value> {
     let p = session.project();
     check_revision("the project", &p.revision, expected)?;
     let (id, _) = top_get(&p.conn.rails, p.conn.rail(rail), "rail", rail)?;
-    let using = users(p, &Node::Rail(id.clone()), None);
-    if !using.is_empty() {
-        return Err(has_dependents(&format!("rail {id}"), &using));
+    let mut touched = Vec::new();
+    let mut dropped = Vec::new();
+    match reassign {
+        None => {
+            let using = users(p, &Node::Rail(id.clone()), None);
+            if !using.is_empty() {
+                let mut e = has_dependents(&format!("rail {id}"), &using);
+                e.message
+                    .push_str("; move them with --reassign <net|rail>, or one by one");
+                return Err(e);
+            }
+            let mut w = Writes::default();
+            w.delete(top_path(RAILS, &id));
+            commit(session, &format!("rail {id}"), w)?;
+        }
+        Some(t) if t.starts_with("rail:") || !t.contains('/') => {
+            let (to, _) = rail_named(p, t.strip_prefix("rail:").unwrap_or(t))?;
+            if to == id {
+                return Err(Error::new(
+                    Code::InvalidParam,
+                    "a rail can't be reassigned onto itself",
+                )
+                .with("param", "reassign"));
+            }
+            let what = crate::clash::Renamed::Rail {
+                old: id.to_string(),
+                to: to.to_string(),
+            };
+            let f = crate::rekey::files(session);
+            let mut w = crate::rekey::writes_over(&f, &what);
+            crate::rekey::erc_waivers(session, &what, &f, &mut w)?;
+            // Onto a rail that is: its file stays, the old one goes.
+            w.0.retain(|(path, _)| *path != rail_path(&to));
+            touched = w.paths().iter().map(|p| (*p).to_owned()).collect();
+            commit(session, &format!("rail {id} --reassign rail:{to}"), w)?;
+        }
+        Some(t) => {
+            let (w, d) = crate::rekey::onto_net(session, &id, t)?;
+            touched = w.paths().iter().map(|p| (*p).to_owned()).collect();
+            dropped = d;
+            commit(session, &format!("rail {id} --reassign {t}"), w)?;
+        }
     }
-    let mut w = Writes::default();
-    w.delete(top_path(RAILS, &id));
-    commit(session, &format!("rail {id}"), w)?;
-    Ok(json!({"deleted": format!("rail/{id}"), "revision": session.project().revision}))
+    let mut a = json!({"deleted": format!("rail/{id}"), "revision": session.project().revision});
+    if !touched.is_empty() {
+        a["touched"] = json!(touched);
+    }
+    if !dropped.is_empty() {
+        a["dropped"] = json!(dropped);
+    }
+    Ok(a)
 }
 
 pub fn rail_list(p: &Project) -> Value {
