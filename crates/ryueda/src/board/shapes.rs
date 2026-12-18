@@ -1743,50 +1743,126 @@ fn cuts_of(ps: &Pieces) -> Vec<(String, Region)> {
         .collect()
 }
 
-/// What an object adds to the old shapes and the new, in the pieces'
-/// order (21.C): kept (its hash held), dropped or added.
+/// How many entries each piece of a chunk adds to each of the shapes'
+/// lists (21.C, #1130): a chunk kept whole moves this many of each.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Counts {
+    holes: usize,
+    pads: usize,
+    tracks: usize,
+    vias: usize,
+    courtyards: usize,
+    designators: usize,
+    keepouts: usize,
+    copper_graphics: usize,
+    notices: usize,
+    /// By layer name, in name order.
+    layers: Vec<(String, usize)>,
+}
+
+impl Counts {
+    fn of<'a>(pieces: impl Iterator<Item = &'a ObjShapes>) -> Counts {
+        let mut c = Counts::default();
+        let mut layers: BTreeMap<&str, usize> = BTreeMap::new();
+        for x in pieces {
+            c.holes += x.holes.len();
+            c.pads += x.pads.len();
+            c.tracks += x.tracks.len();
+            c.vias += x.vias.len();
+            c.courtyards += x.courtyards.len();
+            c.designators += x.designators.len();
+            c.keepouts += x.keepouts.len();
+            c.copper_graphics += x.copper_graphics.len();
+            c.notices += x.notices.len();
+            for (l, _, _) in &x.layers {
+                *layers.entry(l.as_str()).or_default() += 1;
+            }
+        }
+        c.layers = layers.into_iter().map(|(l, n)| (l.to_owned(), n)).collect();
+        c
+    }
+}
+
+type PieceChunk = crate::pmap::Chunk<Obj, ([u8; 32], Arc<ObjShapes>)>;
+
+/// The pieces' chunks with their [`Counts`] (21.C): held beside the
+/// pieces they were counted from, and read only while every chunk is
+/// that very chunk.
+#[derive(Clone, Debug, Default)]
+pub struct Spans(Vec<(PieceChunk, Counts)>);
+
+impl Spans {
+    /// Every chunk of `ps` counted.
+    pub fn of(ps: &Pieces) -> Spans {
+        Spans(
+            ps.by
+                .chunks()
+                .map(|c| {
+                    let n = Counts::of(c.values().map(|(_, x)| &**x));
+                    (c, n)
+                })
+                .collect(),
+        )
+    }
+
+    #[cfg(test)]
+    fn counts(&self) -> Vec<Counts> {
+        self.0.iter().map(|(_, n)| n.clone()).collect()
+    }
+
+    /// Whether these are `ps`'s chunks, each the same one.
+    fn fits(&self, ps: &Pieces) -> bool {
+        self.0.len() == ps.by.chunks().len()
+            && self.0.iter().zip(ps.by.chunks()).all(|((c, _), d)| c.ptr_eq(&d))
+    }
+
+    /// These spans for `now`, whose keys and hashes are `was`'s (a write
+    /// that changed nothing a piece is built from): the same counts on
+    /// `now`'s chunks, else none.
+    pub fn carried(&self, was: &Pieces, now: &Pieces) -> Spans {
+        let chunks: Vec<PieceChunk> = now.by.chunks().collect();
+        if !self.fits(was) || chunks.len() != self.0.len() {
+            return Spans::default();
+        }
+        Spans(
+            chunks
+                .into_iter()
+                .zip(&self.0)
+                .map(|(c, (_, n))| (c, n.clone()))
+                .collect(),
+        )
+    }
+}
+
+/// What an object, or a chunk of them, adds to the old shapes and the
+/// new, in the pieces' order: kept (its hash held), dropped or added.
 enum Step<'a> {
+    /// A chunk both pieces share: this many of each list moved.
+    Chunk(&'a Counts),
     Keep(&'a ObjShapes),
     Drop(&'a ObjShapes),
     Add(&'a ObjShapes),
 }
 
-/// The steps from `was` to `now`, both in key order.
-fn steps<'a>(was: &'a Pieces, now: &'a Pieces) -> Vec<Step<'a>> {
-    use std::cmp::Ordering;
-    let mut out = Vec::with_capacity(now.by.len());
-    let (mut a, mut b) = (was.by.iter().peekable(), now.by.iter().peekable());
-    loop {
-        match (a.peek().copied(), b.peek().copied()) {
-            (None, None) => break,
-            (Some((_, (_, x))), None) => {
-                out.push(Step::Drop(x.as_ref()));
-                a.next();
+/// The steps from `was` to `now`, by [`crate::pmap::PMap::walk`]: a
+/// chunk both share is one step, read from `spans` (`was`'s).
+fn steps<'a>(was: &'a Pieces, now: &'a Pieces, spans: &'a Spans) -> Vec<Step<'a>> {
+    use crate::pmap::Walk;
+    let mut out = Vec::new();
+    for w in was.by.walk(&now.by) {
+        match w {
+            Walk::Shared(i, _) => out.push(Step::Chunk(&spans.0[i].1)),
+            Walk::Entry(_, Some((g, x)), Some((h, y))) => {
+                if g == h {
+                    out.push(Step::Keep(x));
+                } else {
+                    out.push(Step::Drop(x));
+                    out.push(Step::Add(y));
+                }
             }
-            (None, Some((_, (_, y)))) => {
-                out.push(Step::Add(y.as_ref()));
-                b.next();
-            }
-            (Some((k, (g, x))), Some((j, (h, y)))) => match k.cmp(j) {
-                Ordering::Less => {
-                    out.push(Step::Drop(x.as_ref()));
-                    a.next();
-                }
-                Ordering::Greater => {
-                    out.push(Step::Add(y.as_ref()));
-                    b.next();
-                }
-                Ordering::Equal => {
-                    if g == h {
-                        out.push(Step::Keep(x.as_ref()));
-                    } else {
-                        out.push(Step::Drop(x.as_ref()));
-                        out.push(Step::Add(y.as_ref()));
-                    }
-                    a.next();
-                    b.next();
-                }
-            },
+            Walk::Entry(_, Some((_, x)), None) => out.push(Step::Drop(x)),
+            Walk::Entry(_, None, Some((_, y))) => out.push(Step::Add(y)),
+            Walk::Entry(_, None, None) => {}
         }
     }
     out
@@ -1795,11 +1871,17 @@ fn steps<'a>(was: &'a Pieces, now: &'a Pieces) -> Vec<Step<'a>> {
 /// `old`, a concatenation of the old pieces' `field`s, edited to the new
 /// pieces': kept spans moved, dropped ones dropped, added ones cloned.
 /// What follows the last piece's span (`old`'s tail) is dropped.
-fn edit_field<T: Clone>(old: Vec<T>, steps: &[Step], field: impl Fn(&ObjShapes) -> &[T]) -> Vec<T> {
+fn edit_field<T: Clone>(
+    old: Vec<T>,
+    steps: &[Step],
+    count: impl Fn(&Counts) -> usize,
+    field: impl Fn(&ObjShapes) -> &[T],
+) -> Vec<T> {
     let mut it = old.into_iter();
     let mut out = Vec::with_capacity(it.len());
     for st in steps {
         match st {
+            Step::Chunk(c) => out.extend(it.by_ref().take(count(c))),
             Step::Keep(x) => out.extend(it.by_ref().take(field(x).len())),
             Step::Drop(x) => {
                 let n = field(x).len();
@@ -1814,21 +1896,31 @@ fn edit_field<T: Clone>(old: Vec<T>, steps: &[Step], field: impl Fn(&ObjShapes) 
 }
 
 /// [`assemble`]`(p, b, now, &old.pours)`, built from `old`, the shapes
-/// [`assemble`] gave `was` (21.C, #1130): each object whose hash held
-/// moves its entries over, so the cost is in what changed. Gives the
-/// old shapes' pours back too, for the caller's delta and dirty set.
-/// Not for boards that leave unused copper out: `flash` there edits
-/// other objects' copper.
+/// [`assemble`] gave `was` (21.C, #1130): each chunk of pieces both
+/// share, and each object whose hash held, moves its entries over, so the
+/// cost is in what changed. `spans` are `was`'s chunks counted, made
+/// again when they aren't. Gives the old shapes' pours back too, for the
+/// caller's delta and dirty set, and `now`'s spans. Not for boards that
+/// leave unused copper out: `flash` there edits other objects' copper.
 pub fn assemble_edit(
     p: &Project,
     b: &BoardFiles,
     was: &Pieces,
     now: &Pieces,
     mut old: BoardShapes,
-) -> Result<(BoardShapes, Vec<super::pour::PourInfo>)> {
+    spans: &Spans,
+) -> Result<(BoardShapes, Vec<super::pour::PourInfo>, Spans)> {
     let (file, preset, n) = base_of(p, b)?;
     let concat = crate::profile::stage("assemble.concat");
-    let steps = steps(was, now);
+    let made;
+    let spans = if spans.fits(was) {
+        spans
+    } else {
+        let _s = crate::profile::stage("assemble.spans");
+        made = Spans::of(was);
+        &made
+    };
+    let steps = steps(was, now, spans);
     // The pours' regions lie first on their layers: off, by count.
     let names = super::stackup::names(n);
     let mut under: BTreeMap<&str, usize> = BTreeMap::new();
@@ -1869,6 +1961,13 @@ pub fn assemble_edit(
     };
     for st in &steps {
         match st {
+            Step::Chunk(c) => {
+                for (layer, k) in &c.layers {
+                    let i = lane(&mut lanes, layer);
+                    let Lane { old, out, .. } = &mut lanes[i];
+                    out.extend(old.by_ref().take(*k));
+                }
+            }
             Step::Keep(x) => {
                 for (layer, _, _) in &x.layers {
                     let i = lane(&mut lanes, layer);
@@ -1891,36 +1990,55 @@ pub fn assemble_edit(
         }
     }
     let pours = std::mem::take(&mut old.pours);
+    macro_rules! edit {
+        ($f:ident) => {
+            edit_field(std::mem::take(&mut old.$f), &steps, |c| c.$f, |x| &x.$f)
+        };
+    }
     let out = BoardShapes {
         layers: lanes
             .into_iter()
             .filter(|l| !l.out.is_empty())
             .map(|l| (l.name, l.out))
             .collect(),
-        holes: edit_field(std::mem::take(&mut old.holes), &steps, |x| &x.holes),
-        pads: edit_field(std::mem::take(&mut old.pads), &steps, |x| &x.pads),
-        tracks: edit_field(std::mem::take(&mut old.tracks), &steps, |x| &x.tracks),
-        vias: edit_field(std::mem::take(&mut old.vias), &steps, |x| &x.vias),
-        courtyards: edit_field(std::mem::take(&mut old.courtyards), &steps, |x| {
-            &x.courtyards
-        }),
-        designators: edit_field(std::mem::take(&mut old.designators), &steps, |x| {
-            &x.designators
-        }),
-        keepouts: edit_field(std::mem::take(&mut old.keepouts), &steps, |x| &x.keepouts),
-        copper_graphics: edit_field(std::mem::take(&mut old.copper_graphics), &steps, |x| {
-            &x.copper_graphics
-        }),
+        holes: edit!(holes),
+        pads: edit!(pads),
+        tracks: edit!(tracks),
+        vias: edit!(vias),
+        courtyards: edit!(courtyards),
+        designators: edit!(designators),
+        keepouts: edit!(keepouts),
+        copper_graphics: edit!(copper_graphics),
         copper_layers: n,
         name: file.name.clone(),
         id: b.id.to_string(),
         ..BoardShapes::default()
     };
     // The outline's notices follow the pieces': off with the tail.
-    let notices = edit_field(std::mem::take(&mut old.notices), &steps, |x| &x.notices);
+    let notices = edit!(notices);
+    // `now`'s spans: the shared chunks' counts, the rest counted.
+    let mut shared: Vec<Option<usize>> = vec![None; now.by.chunks().len()];
+    for w in was.by.walk(&now.by) {
+        if let crate::pmap::Walk::Shared(i, j) = w {
+            shared[j] = Some(i);
+        }
+    }
+    let next = Spans(
+        now.by
+            .chunks()
+            .zip(shared)
+            .map(|(c, s)| {
+                let n = match s {
+                    Some(i) => spans.0[i].1.clone(),
+                    None => Counts::of(c.values().map(|(_, x)| &**x)),
+                };
+                (c, n)
+            })
+            .collect(),
+    );
     drop(concat);
     let out = finish(p, b, now, &pours, file, &preset, n, out, notices)?;
-    Ok((out, pours))
+    Ok((out, pours, next))
 }
 
 /// What [`assemble`] and [`assemble_edit`] do after the concatenation:
@@ -2806,7 +2924,17 @@ pub(crate) mod tests {
             let b2 = &p2.boards[&id];
             let now = pieces(&p2, b2, Some(&first)).unwrap();
             let whole = assemble(&p2, b2, &now, &old.pours).unwrap();
-            let (mut edited, pours) = assemble_edit(&p2, b2, &first, &now, old.clone()).unwrap();
+            // From counted spans and from none (counted on the way): the
+            // same shapes, and `now`'s spans as counting them afresh.
+            let (again, _, _) =
+                assemble_edit(&p2, b2, &first, &now, old.clone(), &Spans::default()).unwrap();
+            let (mut edited, pours, spans) =
+                assemble_edit(&p2, b2, &first, &now, old.clone(), &Spans::of(&first)).unwrap();
+            assert!(spans.fits(&now), "{what}");
+            assert_eq!(spans.counts(), Spans::of(&now).counts(), "{what}");
+            assert!(again.pours == edited.pours, "{what}");
+            let mut again = again;
+            again.pours.clear();
             // The pours by value (their grown obstacles are a cache in a
             // hash map, never compared), the rest field for field.
             assert!(edited.pours == whole.pours, "{what}");
@@ -2814,7 +2942,65 @@ pub(crate) mod tests {
             edited.pours.clear();
             whole.pours.clear();
             assert_eq!(format!("{edited:?}"), format!("{whole:?}"), "{what}");
+            assert_eq!(format!("{again:?}"), format!("{whole:?}"), "{what}");
             assert_eq!(pours, old.pours, "{what}");
+        }
+    }
+
+    /// On a board of several chunks of pieces, a one-track edit moves the
+    /// chunks it didn't touch whole, and gives what assembling whole gives
+    /// (21.C, #1130).
+    #[test]
+    fn chunks_kept_whole_assemble_as_a_whole_build() {
+        let (_d0, p0, id) = placed();
+        let net = a_net(&p0);
+        let track = |at: i64, y: i64| {
+            format!(
+                r#"{{"format":1,"kind":"ryueda.track","layer":"top","net":"{net}","points":[[{at},{y}],[{},{y}]],"width_nm":100000}}"#,
+                at + 200_000
+            )
+        };
+        let many: Vec<(String, String)> = (0..1_500i64)
+            .map(|i| {
+                (
+                    format!("boards/b/tracks/t{i:04}.json"),
+                    track(1_000_000 + (i % 40) * 300_000, 1_000_000 + (i / 40) * 300_000),
+                )
+            })
+            .collect();
+        let (_d, p, _) = placed_with(&many);
+        let b = &p.boards[&id];
+        let first = pieces(&p, b, None).unwrap();
+        assert!(first.by.chunks().len() >= 2, "several chunks");
+        let old = assemble(&p, b, &first, &[]).unwrap();
+        let spans = Spans::of(&first);
+        for (what, at) in [("the first", 0usize), ("a middle", 700), ("the last", 1_499)] {
+            let mut files = many.clone();
+            files[at].1 = track(500_000, 500_000);
+            let (_d2, p2, _) = placed_with(&files);
+            let b2 = &p2.boards[&id];
+            // What `carried` gives a live session (the design held, so
+            // only the changed file's piece is new): two loads never
+            // share a design token, so it is put together by hand.
+            let fresh = pieces(&p2, b2, None).unwrap();
+            let moved = first.by.changed(&fresh.by);
+            assert_eq!(moved.len(), 1, "{what}: one piece moved");
+            let mut now = first.clone();
+            now.by.insert(moved[0].clone(), fresh.by[&moved[0]].clone());
+            now.files = fresh.files.clone();
+            assert_eq!(now.by, fresh.by, "{what}: carried by hand");
+            let shared = first
+                .by
+                .walk(&now.by)
+                .iter()
+                .filter(|w| matches!(w, crate::pmap::Walk::Shared(..)))
+                .count();
+            assert!(shared >= 1, "{what}: no chunk kept whole");
+            let whole = assemble(&p2, b2, &now, &old.pours).unwrap();
+            let (edited, _, next) =
+                assemble_edit(&p2, b2, &first, &now, old.clone(), &spans).unwrap();
+            assert_eq!(format!("{edited:?}"), format!("{whole:?}"), "{what} track moved");
+            assert_eq!(next.counts(), Spans::of(&now).counts(), "{what}");
         }
     }
 

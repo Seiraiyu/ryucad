@@ -25,6 +25,8 @@ pub enum Update {
 
 pub struct Live {
     pieces: Pieces,
+    /// The pieces' chunks counted, for an edit of the shapes (21.C).
+    spans: shapes::Spans,
     /// Always set but during an update, which takes it.
     check: Option<Arc<BoardCheck>>,
     /// The hash of what, when it changes, rebuilds from nothing.
@@ -46,6 +48,7 @@ impl Live {
         let s = Arc::new(shapes::assemble(p, b, &pieces, prev)?);
         let check = Arc::new(drc::check_shapes(p, b, s)?);
         Ok(Live {
+            spans: shapes::Spans::of(&pieces),
             pieces,
             check: Some(check),
             rules_key: rules_key(p, b),
@@ -68,6 +71,7 @@ impl Live {
         };
         Live {
             pieces: self.pieces.clone(),
+            spans: self.spans.clone(),
             check: Some(Arc::new(check)),
             rules_key: self.rules_key,
             dirty: self.dirty.clone(),
@@ -140,7 +144,21 @@ impl Live {
         // reads the old ones below reads their pours, outline and edges,
         // left in their place. Else assembled whole.
         shapes::assemblable(p, b)?;
-        let edit = !flashing_pieces(&self.pieces) && !flashing_pieces(&pieces);
+        // The objects whose hash moved, from the chunks the write copied
+        // (21.C); the old shapes say whether the board flashed, the moved
+        // objects whether it does now.
+        let moved: Vec<_> = self
+            .pieces
+            .by
+            .pairs(&pieces.by)
+            .into_iter()
+            .filter(|(_, a, b)| a.map(|x| &x.0) != b.map(|x| &x.0))
+            .collect();
+        let held = moved.is_empty();
+        let edit = !flashing(&self.check().shapes) && !moved
+                .iter()
+                .any(|(_, _, b)| b.is_some_and(|x| flashing_piece(&x.1)));
+        let mut next_spans = None;
         let taken = self
             .check
             .as_mut()
@@ -150,7 +168,9 @@ impl Live {
             .map(std::mem::take);
         let s = match taken {
             Some(old) => {
-                let (new, pours) = shapes::assemble_edit(p, b, &self.pieces, &pieces, old)?;
+                let (new, pours, spans) =
+                    shapes::assemble_edit(p, b, &self.pieces, &pieces, old, &self.spans)?;
+                next_spans = Some(spans);
                 let left = super::shapes::BoardShapes {
                     pours,
                     outline: new.outline.clone(),
@@ -171,13 +191,7 @@ impl Live {
             }
         };
         drop(stage);
-        let same = pieces.by.len() == self.pieces.by.len()
-            && pieces
-                .by
-                .iter()
-                .zip(self.pieces.by.iter())
-                .all(|((k, (h, _)), (j, (g, _)))| k == j && h == g)
-            && s.pours == self.check().shapes.pours;
+        let same = held && s.pours == self.check().shapes.pours;
         if same {
             // The copper and the shapes held, but the whole-board rules
             // read the design too (unplaced parts, constraints): they run
@@ -197,6 +211,10 @@ impl Live {
             )?;
             let moved = c.findings != old.findings;
             self.check = Some(Arc::new(c));
+            self.spans = match next_spans {
+                Some(sp) => sp,
+                None => self.spans.carried(&self.pieces, &pieces),
+            };
             self.pieces = pieces;
             self.dirty = Some(dirty);
             return Ok((if moved { Update::Edited } else { Update::Same }, None));
@@ -266,6 +284,8 @@ impl Live {
                     prev,
                     Some(held),
                 )?));
+                // Assembled whole: counted again by the next edit, if any.
+                self.spans = next_spans.unwrap_or_default();
                 self.pieces = pieces;
                 self.dirty = Some(dirty);
                 Ok((Update::Edited, None))
@@ -297,13 +317,10 @@ fn dirty_of(
         marks: changed.marks,
         ..drc::Dirty::default()
     };
-    for (k, (h, _)) in &now.by {
-        if was.by.get(k).is_none_or(|(g, _)| g != h) {
-            d.objs.insert(k.clone());
-        }
-    }
-    for k in was.by.keys() {
-        if !now.by.contains_key(k) {
+    // The objects whose hash moved, from the chunks the write copied
+    // (21.C): those shared hold every other.
+    for (k, a, b) in was.by.pairs(&now.by) {
+        if a.map(|x| &x.0) != b.map(|x| &x.0) {
             d.objs.insert(k.clone());
         }
     }
@@ -401,11 +418,10 @@ fn dirty_of(
 }
 
 /// Whether a board leaves some via's or pad's unused copper out.
-/// [`flashing`] of the shapes `ps` assemble into.
-fn flashing_pieces(ps: &Pieces) -> bool {
-    ps.by.values().any(|(_, x)| {
-        x.vias.iter().any(|v| !v.unused.is_keep()) || x.pads.iter().any(|p| !p.unused.is_keep())
-    })
+/// Whether a piece leaves unused copper out: [`flashing`] of the shapes
+/// holding it.
+fn flashing_piece(x: &super::shapes::ObjShapes) -> bool {
+    x.vias.iter().any(|v| !v.unused.is_keep()) || x.pads.iter().any(|p| !p.unused.is_keep())
 }
 
 fn flashing(s: &super::shapes::BoardShapes) -> bool {

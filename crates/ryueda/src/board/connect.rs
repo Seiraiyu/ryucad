@@ -158,17 +158,16 @@ impl Connectivity {
         let rebuilt = match delta {
             Some(d) => {
                 let (mut before, mut after) = (Part::default(), Part::default());
-                let mut objs: BTreeSet<&Obj> = BTreeSet::new();
-                for (k, (h, _)) in &d.now.by {
-                    if d.was.by.get(k).is_none_or(|(g, _)| g != h) {
-                        objs.insert(k);
-                    }
-                }
-                for k in d.was.by.keys() {
-                    if !d.now.by.contains_key(k) {
-                        objs.insert(k);
-                    }
-                }
+                // The objects whose hash moved, from the chunks the
+                // write copied (21.C): those shared hold every other.
+                let objs: BTreeSet<&Obj> = d
+                    .was
+                    .by
+                    .pairs(&d.now.by)
+                    .into_iter()
+                    .filter(|(_, a, b)| a.map(|x| &x.0) != b.map(|x| &x.0))
+                    .map(|(k, _, _)| k)
+                    .collect();
                 for o in objs {
                     if let Some((_, p)) = d.was.by.get(o) {
                         before.of_piece(n, p);
