@@ -52,12 +52,12 @@ jobs:
           # rust-toolchain.toml, which the key covers anyway.
           add-rust-environment-hash-key: false
           # Without the environment hash the lock isn't in the key either,
-          # so each lock gets its own: an exact hit never saves, and a new
-          # lock restores the newest older cache by prefix (report 1499).
+          # so it goes in shared-key (rust-cache ignores `key` beside a
+          # shared-key): each lock gets its own cache, an exact hit never
+          # saves, and a new lock builds cold once (report 1499).
           # Windows' linker isn't in the key, and dependencies built with
           # another would be rebuilt every run and never saved again.
-          key: ${{ hashFiles('**/Cargo.lock') }}-${{ runner.os == 'Windows' && 'rust-lld' || '' }}
-          shared-key: clippy
+          shared-key: clippy-${{ hashFiles('**/Cargo.lock') }}-${{ runner.os == 'Windows' && 'rust-lld' || '' }}
           # Pull requests read main's caches; only main saves them, so
           # they aren't evicted by one cache per pull request.
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -152,14 +152,14 @@ jobs:
           # rust-toolchain.toml, which the key covers anyway.
           add-rust-environment-hash-key: false
           # Without the environment hash the lock isn't in the key either,
-          # so each lock gets its own: an exact hit never saves, and a new
-          # lock restores the newest older cache by prefix (report 1499).
+          # so it goes in shared-key (rust-cache ignores `key` beside a
+          # shared-key): each lock gets its own cache, an exact hit never
+          # saves, and a new lock builds cold once (report 1499).
           # Windows' linker isn't in the key, and dependencies built with
           # another would be rebuilt every run and never saved again.
-          key: ${{ hashFiles('**/Cargo.lock') }}-${{ runner.os == 'Windows' && 'rust-lld' || '' }}
           # One cache per platform, which Linux x64's jobs share and its
           # first saves; only main saves.
-          shared-key: test
+          shared-key: test-${{ hashFiles('**/Cargo.lock') }}-${{ runner.os == 'Windows' && 'rust-lld' || '' }}
           save-if: ${{ github.ref == 'refs/heads/main' && matrix.save == true }}
       - uses: taiki-e/install-action@v2
         with:
@@ -218,12 +218,12 @@ jobs:
           # rust-toolchain.toml, which the key covers anyway.
           add-rust-environment-hash-key: false
           # Without the environment hash the lock isn't in the key either,
-          # so each lock gets its own: an exact hit never saves, and a new
-          # lock restores the newest older cache by prefix (report 1499).
+          # so it goes in shared-key (rust-cache ignores `key` beside a
+          # shared-key): each lock gets its own cache, an exact hit never
+          # saves, and a new lock builds cold once (report 1499).
           # Windows' linker isn't in the key, and dependencies built with
           # another would be rebuilt every run and never saved again.
-          key: ${{ hashFiles('**/Cargo.lock') }}-${{ runner.os == 'Windows' && 'rust-lld' || '' }}
-          shared-key: test
+          shared-key: test-${{ hashFiles('**/Cargo.lock') }}-${{ runner.os == 'Windows' && 'rust-lld' || '' }}
           save-if: false
       - run: cargo test --profile ci --workspace --doc
 
@@ -240,9 +240,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           add-rust-environment-hash-key: false
-          # Each lock its own key, as the other jobs.
-          key: ${{ hashFiles('**/Cargo.lock') }}
-          shared-key: ryupdm-core
+          # Each lock its own cache, as the other jobs.
+          shared-key: ryupdm-core-${{ hashFiles('**/Cargo.lock') }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: "! cargo tree -p ryupdm --no-default-features -e normal | grep -E 'ryucad-doc|ryukei'"
       # With cad too, ryucad's files reach no kernel (ryucad 48, #978).
@@ -262,9 +261,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           add-rust-environment-hash-key: false
-          # Each lock its own key, as the other jobs.
-          key: ${{ hashFiles('**/Cargo.lock') }}
-          shared-key: ryuplm-core
+          # Each lock its own cache, as the other jobs.
+          shared-key: ryuplm-core-${{ hashFiles('**/Cargo.lock') }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: "! cargo tree -p ryuplm --no-default-features -e normal | grep -E 'ryucad-doc|ryukei|ryusketch|ryueda |ryudfm'"
       # The window builds ryuplm without cad too (design 938).
@@ -293,9 +291,8 @@ jobs:
           # rust-toolchain.toml, which the key covers anyway.
           add-rust-environment-hash-key: false
           workspaces: fuzz -> target
-          # Each lock its own key, as the other jobs.
-          key: ${{ hashFiles('**/Cargo.lock') }}
-          shared-key: fuzz-check
+          # Each lock its own cache, as the other jobs.
+          shared-key: fuzz-check-${{ hashFiles('**/Cargo.lock') }}
           # Pull requests read main's cache; only main saves it.
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo check --manifest-path fuzz/Cargo.toml --bins
