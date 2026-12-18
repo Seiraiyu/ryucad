@@ -2199,9 +2199,57 @@ const SCOPED: &[Code] = &[
 /// the via or pad it names is dirty, whose tracks
 /// [`connect_off_centre`] judges again (ryueda 21.C). Every other code
 /// stands.
-fn kept_off_centre(f: &Finding, scope: Scope) -> bool {
+fn kept_off_centre(f: &Finding, dirty: &DirtyRefs) -> bool {
     f.code != Code::DrcConnectOffCentre
-        || !f.details["to"].as_str().is_some_and(|t| scope.reference(t))
+        || !f.details["to"].as_str().is_some_and(|t| dirty.reference(t))
+}
+
+/// [`Scope::reference`] over a dirty set, for testing every finding a
+/// check kept (ryueda 21.C, plan 1478 addendum 5): the dirty references'
+/// hashes, sorted, turn away a reference that names nothing dirty with no
+/// string compared. A hash among them is confirmed by the references
+/// themselves, so the answer is the scope's, whatever the hash.
+pub(crate) struct DirtyRefs<'a> {
+    refs: &'a std::collections::BTreeSet<String>,
+    hashes: Vec<u64>,
+}
+
+impl<'a> DirtyRefs<'a> {
+    pub(crate) fn new(d: &'a Dirty) -> DirtyRefs<'a> {
+        let mut hashes: Vec<u64> = d.refs.iter().map(|r| ref_hash(r)).collect();
+        hashes.sort_unstable();
+        DirtyRefs {
+            refs: &d.refs,
+            hashes,
+        }
+    }
+
+    fn holds(&self, r: &str) -> bool {
+        self.hashes.binary_search(&ref_hash(r)).is_ok() && self.refs.contains(r)
+    }
+
+    pub(crate) fn reference(&self, r: &str) -> bool {
+        self.holds(r) || r.split_once('#').is_some_and(|(a, _)| self.holds(a))
+    }
+
+    pub(crate) fn any(&self, refs: &[String]) -> bool {
+        refs.iter().any(|r| self.reference(r))
+    }
+}
+
+/// A reference's hash for [`DirtyRefs`]: eight bytes a step. Only a
+/// filter, so it needn't be strong, only the same for the same text.
+fn ref_hash(s: &str) -> u64 {
+    const K: u64 = 0x51_7c_c1_b7_27_22_0a_95;
+    let b = s.as_bytes();
+    let mut h = b.len() as u64;
+    let (words, rest) = b.as_chunks::<8>();
+    for w in words {
+        h = (h.rotate_left(5) ^ u64::from_le_bytes(*w)).wrapping_mul(K);
+    }
+    let mut tail = [0u8; 8];
+    tail[..rest.len()].copy_from_slice(rest);
+    (h.rotate_left(5) ^ u64::from_le_bytes(tail)).wrapping_mul(K)
 }
 
 impl BoardCheck {
@@ -2779,17 +2827,17 @@ pub fn check_with(
         // The scoped rules' findings that name nothing dirty stand. The
         // old ones are sorted already, so the two runs merge (ryueda
         // 21.C), as sorting them together would order them.
-        let scope = Scope::Dirty(d);
+        let dirty = DirtyRefs::new(d);
         let kept: Vec<Arc<Finding>> = old
             .iter()
             .filter(|f| {
-                (SCOPED.contains(&f.code) && !scope.any(&f.refs) && kept_off_centre(f, scope))
+                (SCOPED.contains(&f.code) && !dirty.any(&f.refs) && kept_off_centre(f, &dirty))
                     // Controlled impedance's findings of the nets not
                     // judged again, naming nothing dirty (a deleted
                     // track's net has no track left to make it dirty)
                     // (ryueda 21.C).
                     || (super::controlled::CODES.contains(&f.code)
-                        && !scope.any(&f.refs)
+                        && !dirty.any(&f.refs)
                         && ctx.impedance.as_ref().is_some_and(|n| {
                             !f.details["net"].as_str().is_some_and(|x| n.contains(x))
                         }))
@@ -4900,9 +4948,58 @@ mod tests {
         // The old finding stands unless its track (by its refs) or its
         // via (by `to`) is dirty.
         let d = dirty_named(&c, &["b:via/v1"]);
-        assert!(!kept_off_centre(&all[0], Scope::Dirty(&d)));
+        assert!(!kept_off_centre(&all[0], &DirtyRefs::new(&d)));
         let d = dirty_named(&c, &["b:via/v2"]);
-        assert!(kept_off_centre(&all[0], Scope::Dirty(&d)));
+        assert!(kept_off_centre(&all[0], &DirtyRefs::new(&d)));
+    }
+
+    /// The dirty references by hash (ryueda 21.C, plan 1478 addendum 5)
+    /// answer as the scope does: seeded dirty sets and references, with
+    /// and without a `#` part, of every length around a hash's word.
+    #[test]
+    fn dirty_references_by_hash_answer_as_the_scope() {
+        let mut g = ryu_board::testing::Lcg::new(0x6469_7274);
+        let name = |g: &mut ryu_board::testing::Lcg| {
+            let kinds = ["track", "via", "U", "R1/x", "hole"];
+            let mut r = format!("b:{}/{}", kinds[g.range(0, 4) as usize], g.range(0, 40));
+            r.push_str(&"z".repeat(g.range(0, 9) as usize));
+            r
+        };
+        let (mut yes, mut no) = (0, 0);
+        for _ in 0..300 {
+            let mut d = Dirty::default();
+            for _ in 0..g.range(0, 12) {
+                d.refs.insert(name(&mut g));
+            }
+            let by_hash = DirtyRefs::new(&d);
+            for _ in 0..40 {
+                // Half of them dirty ones, or their prefixes' parts.
+                let mut r = match d
+                    .refs
+                    .iter()
+                    .nth(g.range(0, 2 * d.refs.len() as i64) as usize)
+                {
+                    Some(x) => x.clone(),
+                    None => name(&mut g),
+                };
+                if g.range(0, 2) == 0 {
+                    r = format!("{r}#{}", g.range(0, 3));
+                }
+                let want = Scope::Dirty(&d).reference(&r);
+                assert_eq!(by_hash.reference(&r), want, "{r} in {:?}", d.refs);
+                if want {
+                    yes += 1
+                } else {
+                    no += 1
+                }
+                let refs = vec![r.clone(), name(&mut g)];
+                assert_eq!(by_hash.any(&refs), Scope::Dirty(&d).any(&refs));
+            }
+        }
+        assert!(
+            yes > 500 && no > 500,
+            "the seeds test too little: {yes} and {no}"
+        );
     }
 
     #[test]
