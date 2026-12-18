@@ -650,7 +650,7 @@ pub(crate) fn assemble(asm: &Id, members: Vec<Member>, screws: Vec<Screw>) -> Jo
             })
             .collect();
         let head = &placed[0].member;
-        let joint = Joint {
+        let mut joint = Joint {
             id: format!("{}/{}", occurrence(asm, &head.occurrence), head.reference),
             direction,
             origin,
@@ -666,6 +666,7 @@ pub(crate) fn assemble(asm: &Id, members: Vec<Member>, screws: Vec<Screw>) -> Jo
             lengths: None,
             uncertain: false,
         };
+        joint.measure();
         out.joints.push(joint);
     }
     out
@@ -700,6 +701,89 @@ fn roles(placed: &mut [InJoint], head_ok: bool) {
             placed[last].role = Role::NutSide;
         }
         None => {}
+    }
+}
+
+/// The thread of a metric fastener intent (`iso4762`, `M3`): ISO 261's
+/// coarse pitch.
+fn intent_thread(f: &(String, String)) -> Option<JointThread> {
+    if !f.0.starts_with("iso") {
+        return None;
+    }
+    let size = ryu_standards::iso_metric::size(&f.1)?;
+    let pitch = *size.pitches.first()?;
+    Some(JointThread {
+        designation: f.1.clone(),
+        major: size.major as f64 * 1e-9,
+        pitch: pitch as f64 * 1e-9,
+        from: "fastener",
+    })
+}
+
+/// A member's thread along the joint's axis, from its origin.
+fn region(origin: Point3, axis: Vector3, m: &Member) -> Option<(f64, f64)> {
+    let t = m.thread.as_ref()?;
+    let at = (m.mouth - origin).dot(axis);
+    let way = if m.axis.dot(axis) >= 0.0 { 1.0 } else { -1.0 };
+    let (a, b) = (at + way * t.start, at + way * t.end);
+    Some((a.min(b), a.max(b)))
+}
+
+impl Joint {
+    /// From the seat to where the thread starts, or to the nut side's far
+    /// face.
+    pub fn grip(&self) -> Option<f64> {
+        Some(self.grip_end? - self.seat?)
+    }
+
+    /// The seat, grip end, thread and blind thread's end.
+    fn measure(&mut self) {
+        let head = &self.members[0];
+        if head.role == Role::Head {
+            let faces_along = head.member.axis.dot(self.axis) > 0.0;
+            self.seat = Some(if faces_along {
+                head.member.form.seat()
+            } else {
+                0.0
+            });
+        }
+        if let Some(t) = self.members.iter().find(|m| m.role == Role::Thread) {
+            if let Some((a, b)) = region(self.origin, self.axis, &t.member) {
+                self.grip_end = Some(a);
+                self.thread_len = Some(b - a);
+                // A blind thread limits the reach (question Q-B); a thread
+                // through its member, a nut's or an insert's, doesn't.
+                if t.member.kind == Kind::Hole && b < t.far - LINEAR_RESOLUTION {
+                    self.thread_end = Some(b);
+                }
+            }
+            let th = t.member.thread.as_ref().expect("a thread member");
+            self.thread = Some(JointThread {
+                designation: th.designation.clone(),
+                major: th.major,
+                pitch: th.pitch,
+                from: "thread",
+            });
+        } else if let Some(n) = self.members.iter().find(|m| m.role == Role::NutSide) {
+            self.grip_end = Some(n.far);
+        }
+        if self.thread.is_none() {
+            self.thread = self.members[0]
+                .member
+                .fastener
+                .as_ref()
+                .and_then(intent_thread);
+        }
+        if self.thread.is_none()
+            && let Some(t) = self.screws.first().and_then(|s| s.screw.thread.as_ref())
+        {
+            self.thread = Some(JointThread {
+                designation: t.designation.clone(),
+                major: t.major,
+                pitch: t.pitch,
+                from: "screw",
+            });
+        }
     }
 }
 
@@ -974,5 +1058,26 @@ pub(crate) mod tests {
         assert_eq!(j.joints[0].members.last().unwrap().role, Role::NutSide);
         assert_eq!(j.lone.len(), 1);
         assert_eq!(j.lone[0].occurrence[0].as_str(), "z");
+    }
+
+    #[test]
+    fn the_grip_runs_from_the_counterbore_floor_to_the_thread() {
+        let (_dir, mut s) = stacked();
+        let holes = crate::holes::list(&mut s, &Id::parse("top", "part").unwrap(), None).unwrap();
+        let cb = holes.rows[0].sizes.counterbore.as_ref().unwrap().1.si;
+        let j = joints(&mut s, &frame(), None, Options::default()).unwrap();
+        let joint = &j.joints[0];
+        assert!((joint.seat.unwrap() - cb).abs() < 1e-12);
+        assert!((joint.grip_end.unwrap() - 0.005).abs() < 1e-9, "{:?}", joint.grip_end);
+        assert!((joint.grip().unwrap() - (0.005 - cb)).abs() < 1e-9);
+        assert!(
+            (joint.thread_end.unwrap() - 0.011).abs() < 1e-9,
+            "blind: 5 + 6 mm, {:?}",
+            joint.thread_end
+        );
+        assert!((joint.thread_len.unwrap() - 0.006).abs() < 1e-9);
+        let t = joint.thread.as_ref().unwrap();
+        assert_eq!((t.designation.as_str(), t.from), ("M3x0.5-6H", "thread"));
+        assert!((t.major - 0.003).abs() < 1e-12 && (t.pitch - 0.0005).abs() < 1e-12);
     }
 }
