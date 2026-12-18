@@ -345,6 +345,9 @@ pub struct BoardShapes {
     /// The board's id, as references start (`<id>:outline`); empty in
     /// shapes made by hand.
     pub id: String,
+    /// Each net's flattened name by its local ID, for messages (ryueda
+    /// 18.B); read fresh with every build, in no hash.
+    pub net_names: std::sync::Arc<BTreeMap<String, String>>,
 }
 
 impl BoardShapes {
@@ -666,6 +669,9 @@ pub struct Pieces {
     files: PMap<String, [u8; 32]>,
     /// The design they were built against.
     design: Option<crate::project::DesignToken>,
+    /// Each net's flattened name by its local ID (ryueda 18.B): read with
+    /// the occurrences, never hashed (names draw nothing).
+    pub net_names: std::sync::Arc<BTreeMap<String, String>>,
 }
 
 fn unsupported(o: &Occ, why: &str) -> Fault {
@@ -1409,7 +1415,8 @@ pub fn pieces(p: &Project, b: &BoardFiles, prev: Option<&Pieces>) -> Result<Piec
         return carried(p, b, pr, &board, &preset, n);
     }
     let _st = crate::profile::stage("pieces.all");
-    let (_, occs) = occ::occurrences(p, &file.design)?;
+    let (nl, occs) = occ::occurrences(p, &file.design)?;
+    let net_names = std::sync::Arc::new(crate::netref::Index::of(&nl).names());
     let mut key = String::new();
     let placed: Vec<(&Occ, Place, &super::file::PartFields)> = occs
         .iter()
@@ -1495,6 +1502,7 @@ pub fn pieces(p: &Project, b: &BoardFiles, prev: Option<&Pieces>) -> Result<Piec
         by: by.into(),
         files: b.hashes.clone(),
         design: Some(crate::project::DesignToken::of(p)),
+        net_names,
     })
 }
 
@@ -1683,6 +1691,7 @@ pub fn assemble(
         copper_layers: n,
         name: file.name.clone(),
         id: board.clone(),
+        net_names: ps.net_names.clone(),
         ..BoardShapes::default()
     };
     let mut notices = Vec::new();
@@ -1904,6 +1913,36 @@ pub(crate) mod tests {
         let mut p = p;
         p.boards = boards;
         (dir, p, crate::id::Id::parse("b", "board").unwrap())
+    }
+
+    /// [`placed`]'s board written into its project on disk, and a session
+    /// open on it (ryueda 16.A's command tests).
+    pub(crate) fn placed_session() -> (tempfile::TempDir, crate::session::Session, crate::id::Id) {
+        let (dir, p, id) = placed();
+        let root = dir.path().join("board");
+        let b = &p.boards[&id];
+        let mut files: Vec<(String, Vec<u8>)> = vec![(
+            "boards/b/board.json".into(),
+            crate::doc::to_string(b.board.item.as_ref().unwrap(), super::super::BOARD_KIND, 1)
+                .into_bytes(),
+        )];
+        for (occ, pl) in &b.placements {
+            files.push((
+                format!(
+                    "boards/b/placements/{}.json",
+                    super::super::file::placement_name(occ)
+                ),
+                crate::doc::to_string(pl.item.as_ref().unwrap(), super::super::PLACEMENT_KIND, 1)
+                    .into_bytes(),
+            ));
+        }
+        for (rel, bytes) in files {
+            let path = root.join(&rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+        let s = crate::session::Session::open(&root).unwrap();
+        (dir, s, id)
     }
 
     /// [`placed_with`]'s board written into the project's folder, and the

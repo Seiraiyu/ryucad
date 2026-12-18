@@ -541,3 +541,21 @@ fn a_failed_batch_of_meshes_is_asked_again_a_body_at_a_time() {
         fx.recorded()
     );
 }
+
+#[test]
+fn a_forms_faces_are_kept_by_place() {
+    let key = ("p".to_owned(), "d".to_owned());
+    let face = |n: &str, at: Option<&str>| match at {
+        Some(a) => json!({"name": n, "origin": {"feature": "d", "part": "form", "form_at": a}}),
+        None => json!({"name": n, "origin": {"feature": "plate"}}),
+    };
+    let v = json!({"bodies": [{"solid": "plate", "edges": [], "faces": [
+        face("a1", Some("p1")), face("a2", Some("p1")), face("b1", Some("p5")),
+        face("x", None)]}]});
+    let m = Made::from_inspect(&key, "r1", &v);
+    assert_eq!(m.place_faces("p1"), ["p/plate/a1", "p/plate/a2"]);
+    assert_eq!(m.place_faces("p5"), ["p/plate/b1"]);
+    assert!(m.place_faces("p9").is_empty());
+    // Every face of the form is still what choosing it paints.
+    assert_eq!(m.faces[&("p".to_owned(), "plate".to_owned())].len(), 3);
+}

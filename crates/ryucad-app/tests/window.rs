@@ -5261,6 +5261,51 @@ fn a_branch_is_checked_out_from_its_row_and_the_dialog_names_who_is_attached() {
 }
 
 #[test]
+fn a_branch_double_clicked_is_checked_out_and_the_status_line_follows() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part().committed();
+    p.git(&["switch", "-q", "-c", "arm"]);
+    p.ok(&["feature", "edit", "p", "base", "--param", "x=15"]);
+    p.git(&["commit", "-q", "-am", "longer"]);
+    p.git(&["switch", "-q", "main"]);
+    let mut h = window(&p);
+    frames(&mut h, loaded);
+    // The branch shows in the status line, with no tab open for it.
+    frames(&mut h, |a| {
+        a.opened().ws.branches.status_text().as_deref() == Some("main")
+    });
+    h.step();
+    h.get_by_label("main");
+    let before = h.state().opened().ws.part("p").map(|p| p.revision.clone());
+    show_tab(&mut h, "branches");
+    shown(&mut h, "main (checked out)");
+    // A double-click on arm's row: the Check out dialog.
+    // The harness's clock runs 0.75 s between the two clicks, past egui's
+    // 0.3 s double-click delay: give the test a longer one.
+    h.ctx
+        .options_mut(|o| o.input_options.max_double_click_delay = 2.0);
+    let at = h.get_by_label("arm").rect().center();
+    click(&h, at);
+    click(&h, at);
+    h.step();
+    shown(&mut h, "Switch to arm");
+    h.get_by_label("Switch to arm").click();
+    frames(&mut h, |a| {
+        let ws = &a.opened().ws;
+        ws.idle()
+            && ws.branches.checkout.is_none()
+            && ws.branches.status_text().as_deref() == Some("arm")
+            && ws.part("p").map(|p| p.revision.clone()) != before
+    });
+    shown(&mut h, "arm (checked out)");
+    // The status line's branch lists the others in the palette.
+    h.get_by_label("arm").click();
+    shown(&mut h, "Search commands");
+}
+#[test]
 fn view_show_scrolls_to_every_part() {
     let _one = one_at_a_time();
     if !gpu() {
@@ -7768,6 +7813,53 @@ fn a_flanges_angle_and_a_base_flanges_k_factor_are_edited_and_the_part_laid_flat
 }
 
 #[test]
+fn a_beads_width_is_edited_from_its_form() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_formed_plate();
+    let mut h = window(&p);
+    // One solid, the plate, so one mesh.
+    frames(&mut h, |a| {
+        let ws = &a.opened().ws;
+        ws.idle()
+            && ws.model.meshes.len() == 1
+            && ["plate", "d", "l", "b"].iter().all(|f| {
+                ws.model.parts["p"]
+                    .feature(f)
+                    .is_some_and(|f| f.hash.is_some())
+            })
+    });
+    h.step();
+    common::expand_all(&mut h);
+    h.get_by_label("b (form)").click();
+    frames(&mut h, |a| {
+        a.opened().ws.forms.form.as_ref().is_some_and(|f| {
+            matches!(
+                f.sheet,
+                Some(ryucad_app::core::edit::SheetMetalForm::Form(_))
+            )
+        })
+    });
+    h.step();
+    h.get_by_label("the base flange's radius: change it to give the form its own");
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "width")
+        .set_text_value_accesskit("7 mm");
+    h.step();
+    h.get_by_label("Apply").click();
+    frames(&mut h, |a| {
+        a.opened()
+            .ws
+            .forms
+            .form
+            .as_ref()
+            .is_some_and(|f| !f.saving && !f.dirty())
+    });
+    let shown = p.ok(&["feature", "show", "p", "b"]);
+    assert_eq!(shown["width"], "7 mm", "{shown}");
+}
+#[test]
 fn a_drafts_angle_and_a_moves_distance_are_edited_from_their_forms() {
     let _one = one_at_a_time();
     if !gpu() {
@@ -9798,10 +9890,22 @@ fn a_slow_frame_leaves_a_line_naming_its_phases() {
     }
     let p = Project::new().with_part();
     let mut h = window(&p);
-    frames(&mut h, loaded);
-    // Every frame is slow past nothing: the next one writes its line.
-    ryucad_app::ui::exits::set_slow_frame(Duration::ZERO);
-    h.step();
+    // The frame that first sees the part's meshes is the one that draws
+    // them: they come in through the pump at its start and its viewport
+    // uploads them. Every frame until then is slow past nothing, so that
+    // frame writes its line, the slow first draw an open is.
+    let t = Instant::now();
+    loop {
+        ryucad_app::ui::exits::set_slow_frame(Duration::ZERO);
+        h.step();
+        if let ryucad_app::ui::app::Screen::Opened(o) = &h.state().screen
+            && o.ws.model.meshes.len() == 2
+        {
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(30), "timed out");
+        std::thread::sleep(Duration::from_millis(20));
+    }
     ryucad_app::ui::exits::set_slow_frame(ryucad_app::core::clock::SLOW_FRAME);
     let line = ryucad_app::ui::exits::last_slow().expect("a slow-frame line");
     assert!(line.starts_with("slow frame: "), "{line}");

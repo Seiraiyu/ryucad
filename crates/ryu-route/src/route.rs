@@ -287,7 +287,11 @@ pub fn edges_clear<K: Clone>(
             .filter(|i| i.net != Some(net))
             .filter(|i| i.blocks.stops(crate::world::Placing::Track))
             .all(|i| {
-                measure::closer(&body, &i.body, clearances.need(net, &i, layer)) == Verdict::No
+                measure::closer(
+                    &body,
+                    &i.body,
+                    clearances.need_placing(net, crate::world::Placing::Track, &i, layer),
+                ) == Verdict::No
             })
     })
 }

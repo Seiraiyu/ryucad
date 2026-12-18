@@ -121,6 +121,16 @@ pub const COMMON: &[Key] = &[
         Arr,
         "The faults found; a write refused for the faults it would leave has them under the first one's code.",
     ),
+    key(
+        "net_name",
+        Kind::Str,
+        "The flattened name of the net `net` names by its ID (ryueda 18.B).",
+    ),
+    key(
+        "net_names",
+        Arr,
+        "The flattened names of the nets `nets` names by ID, in its order (ryueda 18.B).",
+    ),
 ];
 
 use Kind::{Any, Arr, Bool, Num, Obj, Str};
@@ -159,6 +169,7 @@ details! {
         key("param", Str, "The parameter at fault, by its name in the request or the file."),
         key("family", Str, "A component's family."),
         key("series", Str, "A component series in components.json."),
+        key("datasheet", Str, "A component series' catalogue PDF, where the numbers it needs are."),
         alias("parameter", "param"),
         alias("field", "param"),
         key("value", Any, "The value given."),
@@ -523,6 +534,26 @@ details! {
     ComponentSeriesUnsupported => [
         key("mpn", Str, "The part number given."),
         key("known", Arr, "The families a component can be."),
+        key("series", Str, "The series the part number's first part names."),
+        key("decoded", Arr, "The series whose part numbers ryucad reads."),
+    ],
+    ComponentsSourceUnreachable => [
+        key("source", Str, "The catalogue (`jlcmc`)."),
+        key("url", Str, "The address that didn't answer."),
+        key("status", Num, "The HTTP status it answered with, where it answered."),
+    ],
+    ComponentsSourceRefused => [
+        key("source", Str, "The catalogue (`jlcmc`)."),
+        key("series", Str, "The series whose page didn't read."),
+        key("url", Str, "The page."),
+        key("reason", Str, "`not_found`, `no_state` or `shape`."),
+    ],
+    ComponentsCacheStale => [
+        key("source", Str, "The catalogue (`jlcmc`)."),
+        key("reason", Str, "`missing` (never synced here) or `stale`."),
+        key("series", Arr, "The series concerned."),
+        key("age_days", Num, "How many days old the oldest is."),
+        key("command", Str, "The sync to run."),
     ],
     FastenerPartChanged => [
         key("part", Str, "The part holding the hole."),
@@ -571,6 +602,15 @@ details! {
         key("at", Arr, "The via's or pad's centre, its connect point, in nanometres."),
         key("off_nm", Num, "The distance from the centre to the track's nearest vertex, in nanometres."),
     ],
+    DrcSameNetSpacing => [
+        key("layer", Str, "The copper layer of the closest gap."),
+        key("distance_nm", Num, "The copper distance, in nanometres."),
+        key("rule_nm", Num, "The same-net spacing the pair's kinds need, in nanometres."),
+        key("kinds", Str, "The pair's kinds, the lesser first (`smd_pad/via`)."),
+        key("rule", Str, "Where the spacing came from: `rule:<id>`, `class:<id>`, `board` or `preset:<name>`."),
+        key("rule_kind", Str, "The rule's catalogue key: `same_net`."),
+        key("uncertain", Bool, "Whether a bound kept the verdict from being exact."),
+    ],
     DrcHoleClearance => [
         key("layer", Str, "The copper layer the gap was measured on."),
         key("layers", Arr, "The copper layers the item is on."),
@@ -584,6 +624,11 @@ details! {
     DrcViaInPad => [
         key("layer", Str, "The outer copper layer the via meets the pad on."),
         key("uncertain", Bool, "Whether the verdict is uncertain."),
+        key("placement", Str, "`in` (the via's disc wholly within the pad's copper) or `across` (touching or straddling its edge)."),
+        key("allowed", Str, "What the rules let a via do in that pad: `forbidden`, `filled` or `allowed`."),
+        key("rule", Str, "Where that came from: `rule:<id>`, `class:<id>`, `board` or `preset:<name>`."),
+        key("rule_kind", Str, "`via_in_pad`."),
+        key("fix", Str, "How to clear it."),
     ],
     ImportConflict => [
         key("item", Str, "The item whose field changed on both sides."),
@@ -839,6 +884,16 @@ details! {
         key("side", Str, "The side it points to now, back across its body."),
         key("wanted", Str, "The side that points it away from its body."),
     ],
+    NetAmbiguous => [
+        key("reference", Str, "The net as written."),
+        key("nets", Arr, "Each net it names: `{id, name}`, by ID."),
+        key("design", Str, "The design whose nets were searched, for a design's net."),
+        key("block", Str, "The block whose nets were searched, for a block's net."),
+    ],
+    SchLabelCrowded => [
+        key("distance_nm", Num, "How far apart the two labels stand."),
+        key("threshold_nm", Num, "The reach under which two labels of one wire crowd it."),
+    ],
     SymActiveLow => [
         key("symbol", Str, "The symbol, by its library reference."),
         key("pins", Arr, "The pin whose name is written another way, by number."),
@@ -860,6 +915,7 @@ details! {
         key("chain", Arr, "The shoves that led to the blocker, from the first item pushed, by board reference."),
         key("at", Arr, "Where the route can't be made, [x, y] nm."),
         key("fix", Str, "What would let the route through."),
+        key("searched", Obj, "When the search ran and found nothing: how far, `{tried, expanded, windows, pitch_nm}`."),
     ],
     RouteAmbiguous => [
         key("by", Str, "The obstacle, by its board reference."),
@@ -2216,6 +2272,7 @@ mod tests {
             Code::DrcViaSpan,
             Code::DrcConnectOffCentre,
             Code::DrcHoleClearance,
+            Code::DrcSameNetSpacing,
             Code::SilkRefOverlap,
             Code::ImportConflict,
             Code::ImportMissing,

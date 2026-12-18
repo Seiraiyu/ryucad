@@ -157,6 +157,7 @@ class Code(str, Enum):
     BLOCK_CYCLE = "block_cycle"
     PORT_NOT_FOUND = "port_not_found"
     NET_NOT_FOUND = "net_not_found"
+    NET_AMBIGUOUS = "net_ambiguous"
     NET_NAME_DUPLICATE = "net_name_duplicate"
     NET_HAS_PINS = "net_has_pins"
     PIN_CONFLICT = "pin_conflict"
@@ -268,6 +269,7 @@ class Code(str, Enum):
     SCH_BENDS = "sch_bends"
     SCH_LONG_WIRE = "sch_long_wire"
     SCH_LABEL_WHERE_WIRE = "sch_label_where_wire"
+    SCH_LABEL_CROWDED = "sch_label_crowded"
     SCH_WIRE_WHERE_LABEL = "sch_wire_where_label"
     SCH_DENSITY = "sch_density"
     SCH_FLOW_REVERSED = "sch_flow_reversed"
@@ -451,6 +453,7 @@ class Code(str, Enum):
     BOARD_PLACEMENT_ORPHAN = "board_placement_orphan"
     DRC_CLEARANCE = "drc_clearance"
     DRC_MASK_CLEARANCE = "drc_mask_clearance"
+    DRC_SAME_NET_SPACING = "drc_same_net_spacing"
     DRC_VIA_IN_PAD = "drc_via_in_pad"
     DRC_TRACK_WIDTH = "drc_track_width"
     DRC_DRILL = "drc_drill"
@@ -516,6 +519,9 @@ class Code(str, Enum):
     COMPONENT_SERIES_UNSUPPORTED = "component_series_unsupported"
     FASTENER_PART_CHANGED = "fastener_part_changed"
     AML_COMPONENT_MISSING = "aml_component_missing"
+    COMPONENTS_SOURCE_UNREACHABLE = "components_source_unreachable"
+    COMPONENTS_SOURCE_REFUSED = "components_source_refused"
+    COMPONENTS_CACHE_STALE = "components_cache_stale"
     BOM_UNLINKED = "bom_unlinked"
     BOM_LINE_TWICE = "bom_line_twice"
     BOM_CYCLE = "bom_cycle"
@@ -772,6 +778,7 @@ EXIT: dict[Code, int] = {
     Code.BLOCK_CYCLE: 1,
     Code.PORT_NOT_FOUND: 1,
     Code.NET_NOT_FOUND: 1,
+    Code.NET_AMBIGUOUS: 1,
     Code.NET_NAME_DUPLICATE: 1,
     Code.NET_HAS_PINS: 1,
     Code.PIN_CONFLICT: 1,
@@ -883,6 +890,7 @@ EXIT: dict[Code, int] = {
     Code.SCH_BENDS: 1,
     Code.SCH_LONG_WIRE: 1,
     Code.SCH_LABEL_WHERE_WIRE: 1,
+    Code.SCH_LABEL_CROWDED: 1,
     Code.SCH_WIRE_WHERE_LABEL: 1,
     Code.SCH_DENSITY: 1,
     Code.SCH_FLOW_REVERSED: 1,
@@ -1066,6 +1074,7 @@ EXIT: dict[Code, int] = {
     Code.BOARD_PLACEMENT_ORPHAN: 1,
     Code.DRC_CLEARANCE: 1,
     Code.DRC_MASK_CLEARANCE: 1,
+    Code.DRC_SAME_NET_SPACING: 1,
     Code.DRC_VIA_IN_PAD: 1,
     Code.DRC_TRACK_WIDTH: 1,
     Code.DRC_DRILL: 1,
@@ -1131,6 +1140,9 @@ EXIT: dict[Code, int] = {
     Code.COMPONENT_SERIES_UNSUPPORTED: 1,
     Code.FASTENER_PART_CHANGED: 1,
     Code.AML_COMPONENT_MISSING: 1,
+    Code.COMPONENTS_SOURCE_UNREACHABLE: 4,
+    Code.COMPONENTS_SOURCE_REFUSED: 1,
+    Code.COMPONENTS_CACHE_STALE: 1,
     Code.BOM_UNLINKED: 1,
     Code.BOM_LINE_TWICE: 1,
     Code.BOM_CYCLE: 1,

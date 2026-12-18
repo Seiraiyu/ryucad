@@ -65,6 +65,7 @@ impl Live {
             findings: c.findings.clone(),
             incomplete: c.incomplete,
             raw: c.raw.clone(),
+            off: c.off.clone(),
         };
         Live {
             pieces: self.pieces.clone(),
@@ -120,7 +121,12 @@ impl Live {
         let stage = crate::profile::stage("live.pieces");
         let pieces = shapes::pieces(p, b, Some(&self.pieces))?;
         drop(stage);
-        if pieces.base != self.pieces.base {
+        // A net renamed in the design (ryueda 18.B) moves no piece, but
+        // every finding names nets from the shapes, and the kept check's
+        // raw findings were named with the old names: rebuild.
+        let renamed = !Arc::ptr_eq(&pieces.net_names, &self.pieces.net_names)
+            && pieces.net_names != self.pieces.net_names;
+        if pieces.base != self.pieces.base || renamed {
             let pours = self.check().shapes.pours.clone();
             let old = std::mem::replace(self, Live::build_over(p, b, &pours)?);
             return Ok((Update::Rebuilt, Some(old)));
