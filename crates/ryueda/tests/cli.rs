@@ -10526,6 +10526,47 @@ fn a_dnp_tagged_part_leaves_jlcs_bom_and_cpl() {
     }
 }
 
+/// #1280's regression, kept since 16.B repaired the breakout: a
+/// designator put across the outline by command is `silk_off_board`
+/// (ryueda 2.C), a warning naming its part, and DRC offers fixes for it.
+#[test]
+fn a_designator_across_the_outline_is_silk_off_board() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    // C1 stands at (14.98, 9.4) mm on the 20 by 15 mm board: 5.6 mm
+    // above it is the top edge.
+    p.ok(&[
+        "board",
+        "place",
+        id,
+        "C1",
+        "--ref-at",
+        "0,5.6",
+        "--ref-rotation",
+        "0",
+    ]);
+    let drc = p.ok(&["board", "drc", id]);
+    let off: Vec<&Value> = drc["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["code"] == "silk_off_board")
+        .collect();
+    assert_eq!(off.len(), 1, "{drc}");
+    assert_eq!(off[0]["refs"][0], format!("{id}:C1"), "{drc}");
+    assert_eq!(off[0]["severity"], "warning", "{drc}");
+    assert!(
+        off[0]["details"]["fixes"]
+            .as_array()
+            .is_some_and(|x| !x.is_empty()),
+        "{drc}"
+    );
+}
+
 /// The breakout's findings as agent round 5.D left it: no error, and
 /// v33_main off C1/1's centre. C1's and J1's designators, which crossed
 /// its outline (ryueda 2.C's `silk_off_board`, #1280), DRC's fixes
@@ -11524,10 +11565,26 @@ fn a_pairs_vias_never_void_its_reference() {
     // 16.B: J8 and J9 here land on R4's and JP6's designators
     // (silk_over_pad); the pair's vias are this test's point, not silk.
     p.ok(&[
-        "board", "place", id, "J8", "--at", "3.8,11.6", "--side", "bottom", "--allow-errors",
+        "board",
+        "place",
+        id,
+        "J8",
+        "--at",
+        "3.8,11.6",
+        "--side",
+        "bottom",
+        "--allow-errors",
     ]);
     p.ok(&[
-        "board", "place", id, "J9", "--at", "3.8,10.0", "--side", "bottom", "--allow-errors",
+        "board",
+        "place",
+        id,
+        "J9",
+        "--at",
+        "3.8,10.0",
+        "--side",
+        "bottom",
+        "--allow-errors",
     ]);
     let ops = r#"{"from":"J8/1,J9/1","to":"J6","layer":"bottom","mode":"strict","id":"up","steps":[{"through":[2900000,10800000]},{"through":[2900000,16979000]},{"through":[31500000,16979000]},{"through":[32480000,17959000]},{"through":[43330000,17959000]},{"through":[43330000,10600000]},{"via":[45150000,10600000],"to_layer":"top"}]}"#;
     let ask = ["board", "pair", id, "usb_dp", "--ops", ops, "--dry-run"];
@@ -14446,7 +14503,16 @@ fn parts_placed_by_constraint_from_the_cli() {
         "board", "place", "main", "R1", "--at", "10,10", "--side", "bottom",
     ]);
     // 16.B: 1.235 mm off R1 is the nearest the designator clears its pads.
-    p.ok(&["board", "place", "main", "R1", "--ref-at", "0,1.235001", "--ref-rotation", "0"]);
+    p.ok(&[
+        "board",
+        "place",
+        "main",
+        "R1",
+        "--ref-at",
+        "0,1.235001",
+        "--ref-rotation",
+        "0",
+    ]);
     assert_eq!(placement_of(&p, "main", "R1")["side"], "bottom");
     p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
     assert_eq!(placement_of(&p, "main", "R1")["side"], "bottom");
@@ -20876,7 +20942,9 @@ fn board_drc_says_which_findings_the_source_carried() {
     assert_eq!(drawn["from_source"][&demo]["count"], 3, "{drawn}");
     // A board of no import: no field at all.
     let l = q.ok(&["board", "list"]);
-    let design = l["boards"][0]["design"].as_str().unwrap_or_else(|| panic!("{l}"));
+    let design = l["boards"][0]["design"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{l}"));
     q.ok(&[
         "board", "create", "Blank", "--design", design, "--rect", "20,20", "--id", "blank",
     ]);
@@ -20912,7 +20980,12 @@ fn import_check_says_what_the_source_carried_and_what_is_new() {
     let name = a["name"].as_str().unwrap();
     let c = report_of(&q, &["import", "check", name]);
     let rec = record_of(&q, name);
-    let ids: Vec<&Value> = rec["findings"].as_array().unwrap().iter().map(|f| &f["id"]).collect();
+    let ids: Vec<&Value> = rec["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| &f["id"])
+        .collect();
     assert_eq!(c["findings"]["carried"], json!(ids), "{c}");
     assert_eq!(c["findings"]["new"], json!([]), "{c}");
 }
