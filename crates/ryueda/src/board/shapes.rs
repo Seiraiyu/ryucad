@@ -727,6 +727,7 @@ fn unsupported(o: &Occ, why: &str) -> Fault {
     .with("occurrence", &o.reference)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn one(
     board: &str,
     o: &Occ,
@@ -1327,6 +1328,7 @@ fn placement_piece(
 /// file's hash and its faults, and its piece, `prev`'s when the hash
 /// held. `None` when it adds nothing: a file with an error, a route off
 /// the stackup, a shape that can't be drawn.
+#[allow(clippy::too_many_arguments)]
 fn file_entry(
     board: &str,
     n: usize,

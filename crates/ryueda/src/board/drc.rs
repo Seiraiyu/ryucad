@@ -2073,6 +2073,9 @@ impl Scope<'_> {
 }
 
 /// The findings about a designator (ryueda 16.B): those that carry fixes.
+/// A silk pair's finding's key: its two owners and its code.
+type SilkKey = (String, String, &'static str);
+
 pub const DESIGNATOR_CODES: [Code; 7] = [
     Code::SilkOverPad,
     Code::SilkOverVia,
@@ -2313,9 +2316,9 @@ pub fn silk_overlap(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -
     );
     let reach = rules.widest_silk();
     let labels = rules.labels();
-    let mut best: BTreeMap<(String, String, &'static str), (i64, Finding)> = BTreeMap::new();
+    let mut best: BTreeMap<SilkKey, (i64, Finding)> = BTreeMap::new();
     for side in 0..2 {
-        let got: Vec<((String, String, &'static str), (i64, Finding))> = index
+        let got: Vec<(SilkKey, (i64, Finding))> = index
             .pairs(side, reach)
             .into_par_iter()
             .filter_map(|p| {
@@ -2429,7 +2432,7 @@ pub fn designator_faults(
             .enumerate()
             .map(|(i, (c, b))| (i, usize::from(c.bottom), b.clone()))
             .collect(),
-        opts.clone(),
+        opts,
     );
     let labels = rules.labels();
     s.designators
@@ -3837,7 +3840,7 @@ mod tests {
             .silk(
                 "b:R1",
                 (5 * MM, 5 * MM + 300 * UM + 100 * UM + 50 * UM),
-                (1 * MM, 100 * UM),
+                (MM, 100 * UM),
                 "silk.top",
             )
             .smd(
@@ -3847,7 +3850,7 @@ mod tests {
                 (600 * UM, 600 * UM),
                 Some("a"),
             )
-            .silk("b:R2", (12 * MM, 5 * MM), (1 * MM, 100 * UM), "silk.top")
+            .silk("b:R2", (12 * MM, 5 * MM), (MM, 100 * UM), "silk.top")
             .smd(
                 "R4",
                 "1",
