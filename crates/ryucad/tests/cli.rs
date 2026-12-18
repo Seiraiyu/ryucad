@@ -1792,19 +1792,51 @@ fn a_gyroid_block_from_the_cli() {
     let tree = r#"{"node": "intersect", "of": [
         {"node": "sheet", "thickness": "1 mm", "of": {"node": "tpms", "kind": "gyroid", "cell": "8 mm"}},
         {"node": "box", "size": ["16 mm", "16 mm", "8 mm"]}]}"#;
-    p.ok(&["feature", "add", "p", "field", "--id", "infill", "--node", tree, "--resolution", "0.5mm"]);
+    p.ok(&[
+        "feature",
+        "add",
+        "p",
+        "field",
+        "--id",
+        "infill",
+        "--node",
+        tree,
+        "--resolution",
+        "0.5mm",
+    ]);
     let types = p.ok(&["feature", "types", "field"]);
     let t = &types["types"][0];
     assert_eq!(t["fields"], json!(["node", "resolution"]));
-    let nodes: Vec<&str> = t["nodes"].as_array().unwrap().iter()
-        .map(|n| n["node"].as_str().unwrap()).collect();
+    let nodes: Vec<&str> = t["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["node"].as_str().unwrap())
+        .collect();
     assert_eq!(nodes.len(), 14);
     assert!(nodes.contains(&"tpms") && nodes.contains(&"field"));
-    p.fails(&["feature", "add", "p", "field", "--id", "bad", "--node", "[1]"], "usage", 2);
     p.fails(
-        &["feature", "add", "p", "field", "--id", "g", "--resolution", "1mm",
-          "--node", r#"{"node": "tpms", "kind": "gyroid", "cell": "8 mm"}"#],
-        "field_unbounded", 1,
+        &[
+            "feature", "add", "p", "field", "--id", "bad", "--node", "[1]",
+        ],
+        "usage",
+        2,
+    );
+    p.fails(
+        &[
+            "feature",
+            "add",
+            "p",
+            "field",
+            "--id",
+            "g",
+            "--resolution",
+            "1mm",
+            "--node",
+            r#"{"node": "tpms", "kind": "gyroid", "cell": "8 mm"}"#,
+        ],
+        "field_unbounded",
+        1,
     );
     p.ok(&["feature", "edit", "p", "infill", "--resolution", ""]);
 }

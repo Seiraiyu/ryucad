@@ -271,7 +271,13 @@ fn three(
     }
 }
 
-fn word<T: Copy>(v: &Value, at: &str, what: &str, all: &[T], name: fn(T) -> &'static str) -> Result<T> {
+fn word<T: Copy>(
+    v: &Value,
+    at: &str,
+    what: &str,
+    all: &[T],
+    name: fn(T) -> &'static str,
+) -> Result<T> {
     let s = v.as_str().unwrap_or_default();
     all.iter().copied().find(|t| name(*t) == s).ok_or_else(|| {
         let known: Vec<&str> = all.iter().map(|t| name(*t)).collect();
@@ -414,7 +420,9 @@ impl FieldNode {
         if depth >= MAX_DEPTH {
             return Err(invalid(
                 at,
-                &format!("a field's tree is at most {MAX_DEPTH} nodes deep: reuse a field by its ID"),
+                &format!(
+                    "a field's tree is at most {MAX_DEPTH} nodes deep: reuse a field by its ID"
+                ),
             )
             .with("reason", "too_deep"));
         }
@@ -438,7 +446,9 @@ impl FieldNode {
             })?;
             xs.iter()
                 .enumerate()
-                .map(|(i, x)| FieldNode::from_json(x, &format!("{at}/of/{i}"), depth + 1, default, env))
+                .map(|(i, x)| {
+                    FieldNode::from_json(x, &format!("{at}/of/{i}"), depth + 1, default, env)
+                })
                 .collect()
         };
         let placement = |o: &mut Obj| -> Result<Option<Placement>> {
@@ -471,7 +481,13 @@ impl FieldNode {
             }
             "sheet" => FieldNode::Sheet {
                 of: child(&mut o, "of")?,
-                thickness: positive(&o.take("thickness")?, &p("thickness"), "a sheet's thickness", default, env)?,
+                thickness: positive(
+                    &o.take("thickness")?,
+                    &p("thickness"),
+                    "a sheet's thickness",
+                    default,
+                    env,
+                )?,
             },
             "solid" => FieldNode::Solid {
                 of: child(&mut o, "of")?,
@@ -487,16 +503,39 @@ impl FieldNode {
                 placement: placement(&mut o)?,
             },
             "ball" => FieldNode::Ball {
-                radius: positive(&o.take("radius")?, &p("radius"), "a ball's radius", default, env)?,
+                radius: positive(
+                    &o.take("radius")?,
+                    &p("radius"),
+                    "a ball's radius",
+                    default,
+                    env,
+                )?,
                 placement: placement(&mut o)?,
             },
             "cylinder" => FieldNode::Cylinder {
-                radius: positive(&o.take("radius")?, &p("radius"), "a cylinder's radius", default, env)?,
-                height: positive(&o.take("height")?, &p("height"), "a cylinder's height", default, env)?,
+                radius: positive(
+                    &o.take("radius")?,
+                    &p("radius"),
+                    "a cylinder's radius",
+                    default,
+                    env,
+                )?,
+                height: positive(
+                    &o.take("height")?,
+                    &p("height"),
+                    "a cylinder's height",
+                    default,
+                    env,
+                )?,
                 placement: placement(&mut o)?,
             },
             "half_space" => FieldNode::HalfSpace {
-                placement: Placement::from_json(&o.take("placement")?, default, &p("placement"), env)?,
+                placement: Placement::from_json(
+                    &o.take("placement")?,
+                    default,
+                    &p("placement"),
+                    env,
+                )?,
             },
             "union" => FieldNode::Union(children(&mut o, 2)?),
             "intersect" => FieldNode::Intersect(children(&mut o, 2)?),
@@ -505,7 +544,13 @@ impl FieldNode {
                 minus: child(&mut o, "minus")?,
             },
             "blend" => {
-                let op = word(&o.take("op")?, &p("op"), "op", &BlendOp::ALL, BlendOp::as_str)?;
+                let op = word(
+                    &o.take("op")?,
+                    &p("op"),
+                    "op",
+                    &BlendOp::ALL,
+                    BlendOp::as_str,
+                )?;
                 let of = children(&mut o, 2)?;
                 let [a, b]: [FieldNode; 2] = of
                     .try_into()
@@ -513,7 +558,13 @@ impl FieldNode {
                 FieldNode::Blend {
                     op,
                     of: [Box::new(a), Box::new(b)],
-                    radius: positive(&o.take("radius")?, &p("radius"), "a blend's radius", default, env)?,
+                    radius: positive(
+                        &o.take("radius")?,
+                        &p("radius"),
+                        "a blend's radius",
+                        default,
+                        env,
+                    )?,
                 }
             }
             "offset" => FieldNode::Offset {
@@ -522,7 +573,13 @@ impl FieldNode {
             },
             "shell" => FieldNode::Shell {
                 of: child(&mut o, "of")?,
-                thickness: positive(&o.take("thickness")?, &p("thickness"), "a shell's thickness", default, env)?,
+                thickness: positive(
+                    &o.take("thickness")?,
+                    &p("thickness"),
+                    "a shell's thickness",
+                    default,
+                    env,
+                )?,
                 side: match o.take_opt("side") {
                     None => Side::Inside,
                     Some(s) => match s.as_str() {
@@ -543,12 +600,11 @@ impl FieldNode {
                 FieldNode::Field { id }
             }
             _ => {
-                return Err(invalid(
-                    &p("node"),
-                    &format!("node is one of {}", NODES.join(", ")),
-                )
-                .with("reason", "unknown_node")
-                .with("known", NODES));
+                return Err(
+                    invalid(&p("node"), &format!("node is one of {}", NODES.join(", ")))
+                        .with("reason", "unknown_node")
+                        .with("known", NODES),
+                );
             }
         };
         o.finish()?;
@@ -570,7 +626,9 @@ fn collect<'a>(v: &'a mut Value, out: &mut Vec<&'a mut String>) {
         match (k.as_str(), x) {
             // Words, not quantities.
             ("node" | "kind" | "op" | "side" | "id", _) => {}
-            ("of" | "from" | "minus", Value::Array(xs)) => xs.iter_mut().for_each(|x| collect(x, out)),
+            ("of" | "from" | "minus", Value::Array(xs)) => {
+                xs.iter_mut().for_each(|x| collect(x, out))
+            }
             ("of" | "from" | "minus", x @ Value::Object(_)) => collect(x, out),
             ("placement", Value::Object(p)) => {
                 if let Some(Value::Array(a)) = p.get_mut("origin") {
@@ -659,7 +717,11 @@ mod tests {
     #[test]
     fn refusals_name_their_pointer() {
         let cases = [
-            (json!({"node": {"node": "lattice"}}), "/node/node", Some("unknown_node")),
+            (
+                json!({"node": {"node": "lattice"}}),
+                "/node/node",
+                Some("unknown_node"),
+            ),
             (
                 json!({"node": {"node": "union", "of": [{"node": "ball", "radius": "1"}, {"node": "ball"}]}}),
                 "/node/of/1/radius",
@@ -732,8 +794,14 @@ mod tests {
             {"node": "box", "size": ["w", "w", "h"], "placement": {"origin": ["x0", "0", "0"], "x": [1, 0, 0], "z": [0, 0, 1]}},
             {"node": "field", "id": "keepouts"},
         ]});
-        let mut found: Vec<String> = expression_strings(&mut v).into_iter().map(|s| s.clone()).collect();
+        let mut found: Vec<String> = expression_strings(&mut v)
+            .into_iter()
+            .map(|s| s.clone())
+            .collect();
         found.sort();
-        assert_eq!(found, ["0", "0", "2 * c", "c", "c", "h", "w", "w", "wall", "x0"]);
+        assert_eq!(
+            found,
+            ["0", "0", "2 * c", "c", "c", "h", "w", "w", "wall", "x0"]
+        );
     }
 }

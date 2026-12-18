@@ -115,12 +115,22 @@ fn to_node(
     warnings: &mut Vec<Value>,
 ) -> Result<Node> {
     let sub = |n: &FieldNode, k: &str, w: &mut Vec<Value>| -> Result<Box<Node>> {
-        Ok(Box::new(to_node(part, id, n, &format!("{at}/{k}"), before, w)?))
+        Ok(Box::new(to_node(
+            part,
+            id,
+            n,
+            &format!("{at}/{k}"),
+            before,
+            w,
+        )?))
     };
     let place = |p: &Option<crate::doc::files::Placement>| -> Result<Rigid> {
         p.as_ref()
             .map_or(Ok(Rigid::IDENTITY), crate::rebuild::placement)
-            .map_err(|e| e.with("feature", id).with("pointer", format!("{at}/placement")))
+            .map_err(|e| {
+                e.with("feature", id)
+                    .with("pointer", format!("{at}/placement"))
+            })
     };
     let m3 = |q: &[crate::units::Quantity; 3]| q.each_ref().map(|q| q.meters());
     Ok(match doc {
@@ -180,7 +190,10 @@ fn to_node(
             minus: sub(minus, "minus", warnings)?,
         },
         FieldNode::Blend { op, of, radius } => Node::Blend {
-            of: [sub(&of[0], "of/0", warnings)?, sub(&of[1], "of/1", warnings)?],
+            of: [
+                sub(&of[0], "of/0", warnings)?,
+                sub(&of[1], "of/1", warnings)?,
+            ],
             radius: radius.meters(),
             op: match op {
                 BlendOp::Union => ryufield::BlendOp::Union,
@@ -191,7 +204,10 @@ fn to_node(
         FieldNode::Offset { of, by } => {
             let of = sub(of, "of", warnings)?;
             boolean_warning(id, at, "offset", &of, warnings);
-            Node::Offset { of, by: by.meters() }
+            Node::Offset {
+                of,
+                by: by.meters(),
+            }
         }
         FieldNode::Shell {
             of,
@@ -395,14 +411,25 @@ pub(crate) mod tests {
         let body = b.body.as_ref().unwrap();
         assert_eq!(body.resolution, 5e-4);
         // The box's half sizes, the sheet clipped to it.
-        assert!((body.bounds.max[0] - 8e-3).abs() < 1e-9, "{:?}", body.bounds);
-        assert!((body.bounds.max[2] - 4e-3).abs() < 1e-9, "{:?}", body.bounds);
+        assert!(
+            (body.bounds.max[0] - 8e-3).abs() < 1e-9,
+            "{:?}",
+            body.bounds
+        );
+        assert!(
+            (body.bounds.max[2] - 4e-3).abs() < 1e-9,
+            "{:?}",
+            body.bounds
+        );
         assert_eq!(b.hash.len(), 32);
         // The same tree, the same hash; another resolution, another.
         let again = build(&p, &fid("infill"), &f, &before).unwrap();
         assert_eq!(again.hash, b.hash);
         let finer = doc(json!({"node": block(), "body": {"resolution": "0.25 mm"}}));
-        assert_ne!(build(&p, &fid("infill"), &finer, &before).unwrap().hash, b.hash);
+        assert_ne!(
+            build(&p, &fid("infill"), &finer, &before).unwrap().hash,
+            b.hash
+        );
     }
 
     #[test]
@@ -410,8 +437,13 @@ pub(crate) mod tests {
         let p = crate::solid::tests::part(vec![]);
         let before: BTreeMap<Id, Result<Output>> = BTreeMap::new();
         let bare = json!({"node": "tpms", "kind": "gyroid", "cell": "8 mm"});
-        let e = build(&p, &fid("g"), &doc(json!({"node": bare, "body": {"resolution": "1 mm"}})), &before)
-            .unwrap_err();
+        let e = build(
+            &p,
+            &fid("g"),
+            &doc(json!({"node": bare, "body": {"resolution": "1 mm"}})),
+            &before,
+        )
+        .unwrap_err();
         assert_eq!(e.code, Code::FieldUnbounded);
         assert_eq!(e.details["pointer"], json!("/node"));
         // As a field to reuse, it founds nothing and builds.
@@ -429,8 +461,10 @@ pub(crate) mod tests {
         let b = build(&p, &fid("o"), &f, &before).unwrap();
         assert_eq!(b.warnings[0]["code"], json!("field_offset_of_boolean"));
         assert_eq!(b.warnings[0]["pointer"], json!("/node"));
-        let f = doc(json!({"node": {"node": "shell", "thickness": "1 mm", "side": "outside", "of": ball},
-                           "body": {"resolution": "0.5 mm"}}));
+        let f = doc(
+            json!({"node": {"node": "shell", "thickness": "1 mm", "side": "outside", "of": ball},
+                           "body": {"resolution": "0.5 mm"}}),
+        );
         let b = build(&p, &fid("s"), &f, &before).unwrap();
         // The wall is outside the ball: its box reaches 6 mm.
         assert!((b.body.unwrap().bounds.max[0] - 6e-3).abs() < 1e-9);
@@ -438,7 +472,10 @@ pub(crate) mod tests {
 
     #[test]
     fn the_constants_agree_with_the_kernel() {
-        assert_eq!(crate::doc::field::MIN_RESOLUTION, ryufield::octree::MIN_RESOLUTION);
+        assert_eq!(
+            crate::doc::field::MIN_RESOLUTION,
+            ryufield::octree::MIN_RESOLUTION
+        );
         assert_eq!(crate::doc::field::MAX_DEPTH, ryufield::node::MAX_NODE_DEPTH);
     }
 
@@ -500,11 +537,17 @@ pub(crate) mod tests {
     #[test]
     fn the_report_lists_a_field_body_after_the_solids() {
         let (_d, mut s) = gyroid_part();
-        call(&mut s, "feature.add", json!({"part": "p", "type": "box", "id": "b",
-                                            "params": {"x": 1, "y": 1, "z": 1}}))
-            .unwrap();
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "box", "id": "b",
+                                            "params": {"x": 1, "y": 1, "z": 1}}),
+        )
+        .unwrap();
         let r = call(&mut s, "rebuild", json!({"part": "p"})).unwrap();
-        let solids = r["parts"][0]["solids"].as_array().cloned()
+        let solids = r["parts"][0]["solids"]
+            .as_array()
+            .cloned()
             .or_else(|| r["solids"].as_array().cloned())
             .unwrap();
         assert_eq!(solids.len(), 2, "{r}");
@@ -531,9 +574,13 @@ pub(crate) mod tests {
     #[test]
     fn every_brep_feature_naming_a_field_body_is_the_wrong_kind() {
         let (_d, mut s) = gyroid_part();
-        call(&mut s, "feature.add", json!({"part": "p", "type": "box", "id": "b",
-                                            "params": {"x": 1, "y": 1, "z": 1}}))
-            .unwrap();
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "box", "id": "b",
+                                            "params": {"x": 1, "y": 1, "z": 1}}),
+        )
+        .unwrap();
         for req in [
             json!({"type": "boolean", "id": "u", "op": "subtract", "target": "infill", "tools": ["b"]}),
             json!({"type": "boolean", "id": "u", "op": "subtract", "target": "b", "tools": ["infill"]}),
