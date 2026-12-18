@@ -1534,7 +1534,9 @@ pub(crate) fn fit_along_from(
     n: usize,
     m: &Meter,
 ) -> Result<Lifted, Failure> {
-    m.capped(Scope::Fit, || lifted(surface, pcurve, [0.0, 1.0], range, n, m))
+    m.capped(Scope::Fit, || {
+        lifted(surface, pcurve, [0.0, 1.0], range, n, m)
+    })
 }
 
 fn lifted(

@@ -66,13 +66,22 @@ fn fitted(
     let knots: Vec<Knot> = (0..n)
         .map(|i| Knot {
             at: pts[i],
-            d: tangent(&field, pts[i], pts[(i + 1).min(n - 1)] - pts[i.saturating_sub(1)]),
+            d: tangent(
+                &field,
+                pts[i],
+                pts[(i + 1).min(n - 1)] - pts[i.saturating_sub(1)],
+            ),
         })
         .collect();
     let mut fits = Vec::with_capacity(n);
     let mut count = n;
     for w in knots.windows(2) {
-        let span = Span { surface, field: &field, anchors: &anchors, m };
+        let span = Span {
+            surface,
+            field: &field,
+            anchors: &anchors,
+            m,
+        };
         span.fit(w[0], w[1], HALVINGS, &mut count, &mut fits)?;
     }
     let worst = fits.iter().map(|f| f.worst).fold(0.0, f64::max);
@@ -316,7 +325,13 @@ fn hermite(field: &Field, pts: &[Point2]) -> Result<NurbsCurve2, Failure> {
         s.push(s[s.len() - 1] + (w[1] - w[0]).length());
     }
     let d: Vec<Vector2> = (0..n)
-        .map(|i| tangent(field, pts[i], pts[(i + 1).min(n - 1)] - pts[i.saturating_sub(1)]))
+        .map(|i| {
+            tangent(
+                field,
+                pts[i],
+                pts[(i + 1).min(n - 1)] - pts[i.saturating_sub(1)],
+            )
+        })
         .collect();
     let mut ctrl = vec![pts[0]];
     for i in 0..n - 1 {
@@ -639,10 +654,13 @@ mod tests {
         };
         let (mut alone, mut beside) = (Vec::new(), Vec::new());
         let mut count = 0;
-        span.fit(knot(2), knot(3), HALVINGS, &mut count, &mut alone).unwrap();
-        span.fit(knot(1), knot(2), HALVINGS, &mut count, &mut beside).unwrap();
+        span.fit(knot(2), knot(3), HALVINGS, &mut count, &mut alone)
+            .unwrap();
+        span.fit(knot(1), knot(2), HALVINGS, &mut count, &mut beside)
+            .unwrap();
         let first = beside.len();
-        span.fit(knot(2), knot(3), HALVINGS, &mut count, &mut beside).unwrap();
+        span.fit(knot(2), knot(3), HALVINGS, &mut count, &mut beside)
+            .unwrap();
         assert_eq!(alone.len(), beside.len() - first);
         for (x, y) in alone.iter().zip(&beside[first..]) {
             assert!(x.worst <= LINEAR_RESOLUTION, "{}", x.worst);
@@ -656,7 +674,10 @@ mod tests {
         let at = k[1];
         let left = pcurve.eval(at - 1e-9).d1;
         let right = pcurve.eval(at + 1e-9).d1;
-        assert!((left - right).length() <= 1e-6 * left.length(), "{left:?} {right:?}");
+        assert!(
+            (left - right).length() <= 1e-6 * left.length(),
+            "{left:?} {right:?}"
+        );
         let q = pcurve.point(at);
         assert!(torus.point(q.x, q.y).distance(curve.point(at)) <= 1e-7);
     }
