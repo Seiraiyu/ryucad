@@ -1,13 +1,15 @@
 name: CI
 
-# The fast checks every pull request must pass, in under 10 minutes on
-# every platform: fmt, clippy, a build, the unit tests and the golden
-# hashes everywhere, and every test that isn't ignored on Linux x64, split
-# over parallel jobs. The rest (debug builds of every test on every
-# platform, the release suites, CPU levels, the devcontainer, the
-# installers) is full.yml's, run only before a release. Pushes
-# to main run these checks too, which keeps the caches pull requests start
-# from warm.
+# The checks every pull request must pass: fmt, clippy, the unit tests
+# and the golden hashes on every platform, every test that isn't ignored
+# on Linux x64, the doctests, and the Python client. Linux x64 and
+# Windows build once each (build-linux-x64, build-windows) and pack the
+# build with `cargo nextest archive`; their test jobs run slices of the
+# archive and build nothing (ryucad 51.A, design 1504). arm and macOS
+# build and run in one job each. The rest (debug builds of every test on
+# every platform, the release suites, CPU levels, the devcontainer, the
+# installers) is full.yml's. Pushes to main run these checks too, and
+# only main saves the caches pull requests start from.
 on:
   push:
     branches: [main]
@@ -65,144 +67,299 @@ jobs:
       # ryupdm's core without ryucad's half (design 629): what ryueda builds.
       - run: cargo clippy -p ryupdm --no-default-features --all-targets -- -D warnings
 
-  test:
-    # Linux x64 runs every test that isn't ignored: the window tests (one
-    # at a time, .config/nextest.toml) in a job of their own, the rest in
-    # partitions beside it, the doctests in another. The other platforms
-    # run the unit tests and the golden hashes, Windows in partitions too.
-    # Windows' workspace build alone takes 25-38 minutes (rust-cache holds
-    # only the dependencies), so its jobs get an hour; the rest 45 minutes
-    # (#1420). Linux x64's partitions reached 41-44 minutes in Dec 2026, so
-    # they now get an hour too (#1753).
-    name: ${{ matrix.name }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: ubuntu-latest (1/3)
-            os: ubuntu-latest
-            tests: --workspace -E 'not binary(window) and not binary(burst)' --partition hash:1/3
-            prebuilt: 1
-            # Run with TMPDIR inside a fresh repository, which no test may
-            # install drivers or hooks into (#1004).
-            guard: sh scripts/no-enclosing-install.sh
-            # skills_run's Python blocks and tests/python.rs must run here.
-            require_python: 1
-            save: true
-          - name: ubuntu-latest (2/3)
-            os: ubuntu-latest
-            tests: --workspace -E 'not binary(window) and not binary(burst)' --partition hash:2/3
-            prebuilt: 1
-            # Run with TMPDIR inside a fresh repository, which no test may
-            # install drivers or hooks into (#1004).
-            guard: sh scripts/no-enclosing-install.sh
-            # skills_run's Python blocks and tests/python.rs must run here.
-            require_python: 1
-          - name: ubuntu-latest (3/3)
-            os: ubuntu-latest
-            tests: --workspace -E 'not binary(window) and not binary(burst)' --partition hash:3/3
-            prebuilt: 1
-            # Run with TMPDIR inside a fresh repository, which no test may
-            # install drivers or hooks into (#1004).
-            guard: sh scripts/no-enclosing-install.sh
-            # skills_run's Python blocks and tests/python.rs must run here.
-            require_python: 1
-          - name: ubuntu-latest (window tests)
-            os: ubuntu-latest
-            tests: -p ryucad-app --test window
-            # Its tests find ryucad-test beside them (#555).
-            example: 1
-          - name: ubuntu-latest (ryueda window tests)
-            os: ubuntu-latest
-            tests: -p ryueda-app --test window
-            # They find the ryueda built here beside them.
-            ryueda: 1
-          - name: ubuntu-latest (ryuplm window tests)
-            os: ubuntu-latest
-            tests: -p ryuplm-app --test window
-            # They find the ryuplm built here beside them.
-            ryuplm: 1
-          - name: ubuntu-24.04-arm
-            os: ubuntu-24.04-arm
-            tests: --workspace --lib --bins --test determinism
-            save: true
-          - name: macos-latest
-            os: macos-latest
-            tests: --workspace --lib --bins --test determinism
-            save: true
-          - name: windows-latest (1/3)
-            os: windows-latest
-            tests: --workspace --lib --bins --test determinism --partition hash:1/3
-            save: true
-          - name: windows-latest (2/3)
-            os: windows-latest
-            tests: --workspace --lib --bins --test determinism --partition hash:2/3
-          - name: windows-latest (3/3)
-            os: windows-latest
-            tests: --workspace --lib --bins --test determinism --partition hash:3/3
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ (matrix.os == 'windows-latest' || matrix.os == 'macos-latest' || matrix.prebuilt == 1) && 60 || 45 }}
+  build-linux-x64:
+    # Linux x64's one build (ryucad 51.A): every test binary of the
+    # workspace in the ci profile, with the binaries the tests start
+    # (ryucad, ryueda, ryuplm), packed by `cargo nextest archive` for the
+    # test jobs below, which build nothing. Before, each of five jobs
+    # built the same thing (report 1499). Only this job saves Linux
+    # x64's cache, and only on main.
+    name: build (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+      - name: room on the disk
+        # The build and its archive, side by side.
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup && df -h /
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
-          # Runners of two image versions hash their environment apart
-          # and miss each other's caches; the toolchain is pinned by
-          # rust-toolchain.toml, which the key covers anyway.
+          # As the other jobs (#1775): the toolchain is pinned by
+          # rust-toolchain.toml, and each lock gets its own cache.
           add-rust-environment-hash-key: false
-          # Without the environment hash the lock isn't in the key either,
-          # so it goes in shared-key (rust-cache ignores `key` beside a
+          # Without the environment hash the lock isn't in the key, so it
+          # goes in shared-key (rust-cache ignores `key` beside a
           # shared-key): each lock gets its own cache, an exact hit never
           # saves, and a new lock builds cold once (report 1499).
-          # Windows' linker isn't in the key, and dependencies built with
-          # another would be rebuilt every run and never saved again.
-          # One cache per platform, which Linux x64's jobs share and its
-          # first saves; only main saves.
           shared-key: test-${{ hashFiles('**/Cargo.lock') }}-${{ runner.os == 'Windows' && 'rust-lld' || '' }}
-          save-if: ${{ github.ref == 'refs/heads/main' && matrix.save == true }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
-          tool: nextest
-      - if: matrix.os == 'ubuntu-latest'
-        name: a software graphics adapter (lavapipe) for the apps' tests
-        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
-      # The window tests take ryucad-test, built here with their own
-      # profile and features, instead of building ryucad again in each
-      # test's process (#555, crates/ryucad-app/tests/common/mod.rs).
-      - if: matrix.example == 1
-        run: cargo build --profile ci -p ryucad-app --example ryucad-test
-      - if: matrix.ryueda == 1
-        run: cargo build --profile ci -p ryueda --bin ryueda
-      - if: matrix.ryuplm == 1
-        run: cargo build --profile ci -p ryuplm --bin ryuplm
+          tool: nextest@0.9.154
       # The ci profile (Cargo.toml): optimized a little, no debug info.
-      - run: ${{ matrix.guard }} cargo nextest run --cargo-profile ci --profile ci ${{ matrix.tests }}
+      - run: cargo nextest archive --cargo-profile ci --workspace --archive-file nextest-linux-x64.tar.zst
+      - name: the archive's size
+        run: ls -l nextest-linux-x64.tar.zst && df -h /
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nextest-linux-x64
+          path: nextest-linux-x64.tar.zst
+          # Only this run's test jobs read it.
+          retention-days: 1
+          # Already zstd.
+          compression-level: 0
+
+  test-linux-x64:
+    # Every test that isn't ignored but the window tests (their own jobs
+    # below) and the burst (full.yml's), dealt round-robin over six
+    # slices of the archive. A slice downloads and runs; it never builds.
+    name: ubuntu-latest (${{ matrix.slice }}/6)
+    needs: build-linux-x64
+    strategy:
+      fail-fast: false
+      matrix:
+        slice: [1, 2, 3, 4, 5, 6]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      # cargo runs nextest; the tests start git and python3, not cargo.
+      - run: rustup toolchain install
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.154
+      - name: a software graphics adapter (lavapipe) for the apps' tests
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      - uses: actions/download-artifact@v4
+        with:
+          name: nextest-linux-x64
+      # Extracted into this checkout's target/, at the path it was built
+      # at, so paths the tests baked in at build time hold. Run with
+      # TMPDIR inside a fresh repository, which no test may install
+      # drivers or hooks into (#1004).
+      - run: >-
+          sh scripts/no-enclosing-install.sh
+          cargo nextest run --profile ci
+          --archive-file nextest-linux-x64.tar.zst
+          --extract-to "${{ github.workspace }}" --workspace-remap "${{ github.workspace }}"
+          -E 'not binary(window) and not binary(burst)'
+          --partition slice:${{ matrix.slice }}/6
         env:
-          # Linux has lavapipe, so the app's drawing tests must run there.
-          RYUCAD_REQUIRE_GPU: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
-          # The partitions with python3: a missing one fails the agent
-          # skills' examples (ryucad 49.A) instead of skipping them.
-          RYUCAD_REQUIRE_PYTHON: ${{ matrix.require_python == 1 && '1' || '' }}
-          # The workspace's tests build ryucad's binary, so the app's tests
-          # needn't build it again (tests/common/mod.rs).
-          RYUCAD_TEST_PREBUILT: ${{ matrix.prebuilt }}
-          # The workspace's tests (and the ryueda window job) build ryueda,
-          # so the app's tests needn't (crates/ryueda-app/tests/common).
-          RYUEDA_TEST_PREBUILT: ${{ (matrix.prebuilt == 1 || matrix.ryueda == 1) && '1' || '' }}
-          # Likewise ryuplm, for ryuplm-app's (crates/ryuplm-app/tests/common).
-          RYUPLM_REQUIRE_GPU: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
-          RYUPLM_TEST_PREBUILT: ${{ (matrix.prebuilt == 1 || matrix.ryuplm == 1) && '1' || '' }}
+          # Linux has lavapipe, so the apps' drawing tests must run here.
+          RYUCAD_REQUIRE_GPU: 1
+          RYUPLM_REQUIRE_GPU: 1
+          # skills_run's Python blocks and tests/python.rs must run here.
+          RYUCAD_REQUIRE_PYTHON: 1
+          # The archive holds the ryucad, ryueda and ryuplm the workspace
+          # built, beside the tests; no app test builds its own.
+          RYUCAD_TEST_PREBUILT: 1
+          RYUEDA_TEST_PREBUILT: 1
+          RYUPLM_TEST_PREBUILT: 1
+      - if: success() || failure()
+        name: no test ran cargo
+        run: |
+          # Any profile, any triple: a fingerprint means cargo built here.
+          if ls -d target/*/.fingerprint target/*/*/.fingerprint 2>/dev/null | grep -q .; then
+            echo "::error::a test ran cargo in a test job; it must use the prebuilt binaries (RYU*_TEST_PREBUILT)"
+            exit 1
+          fi
+      - if: success() || failure()
+        name: the tests this job ran
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-ubuntu-latest-s${{ matrix.slice }}
+          path: target/nextest/ci/junit.xml
+          retention-days: 7
+          if-no-files-found: error
       - if: failure()
         name: the viewport as drawn, if it no longer matches its snapshot
         uses: actions/upload-artifact@v4
         with:
-          name: viewport-${{ strategy.job-index }}
+          name: viewport-linux-s${{ matrix.slice }}
           path: |
             crates/ryucad-app/tests/snapshots/*.new.png
             crates/ryueda-app/tests/snapshots/*.new.png
             crates/ryuplm-app/tests/snapshots/*.new.png
           if-no-files-found: ignore
+
+  window-linux-x64:
+    # The apps' window tests, one at a time (the `window` test group,
+    # .config/nextest.toml), each app in a job of its own, from the same
+    # archive: the ryucad, ryueda and ryuplm they start are the
+    # workspace's, as in the slices.
+    name: ubuntu-latest (${{ matrix.name }})
+    needs: build-linux-x64
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: window tests
+            filter: package(ryucad-app) & binary(window)
+          - name: ryueda window tests
+            filter: package(ryueda-app) & binary(window)
+          - name: ryuplm window tests
+            filter: package(ryuplm-app) & binary(window)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.154
+      - name: a software graphics adapter (lavapipe) for the apps' tests
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      - uses: actions/download-artifact@v4
+        with:
+          name: nextest-linux-x64
+      - run: >-
+          cargo nextest run --profile ci
+          --archive-file nextest-linux-x64.tar.zst
+          --extract-to "${{ github.workspace }}" --workspace-remap "${{ github.workspace }}"
+          -E '${{ matrix.filter }}'
+        env:
+          RYUCAD_REQUIRE_GPU: 1
+          RYUPLM_REQUIRE_GPU: 1
+          RYUCAD_TEST_PREBUILT: 1
+          RYUEDA_TEST_PREBUILT: 1
+          RYUPLM_TEST_PREBUILT: 1
+      - if: success() || failure()
+        name: no test ran cargo
+        run: |
+          # Any profile, any triple: a fingerprint means cargo built here.
+          if ls -d target/*/.fingerprint target/*/*/.fingerprint 2>/dev/null | grep -q .; then
+            echo "::error::a test ran cargo in a test job; it must use the prebuilt binaries (RYU*_TEST_PREBUILT)"
+            exit 1
+          fi
+      - if: success() || failure()
+        name: the tests this job ran
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-ubuntu-latest-w${{ strategy.job-index }}
+          path: target/nextest/ci/junit.xml
+          retention-days: 7
+          if-no-files-found: error
+      - if: failure()
+        name: the viewport as drawn, if it no longer matches its snapshot
+        uses: actions/upload-artifact@v4
+        with:
+          name: viewport-linux-w${{ strategy.job-index }}
+          path: |
+            crates/ryucad-app/tests/snapshots/*.new.png
+            crates/ryueda-app/tests/snapshots/*.new.png
+            crates/ryuplm-app/tests/snapshots/*.new.png
+          if-no-files-found: ignore
+
+  build-windows:
+    # Windows' one build (ryucad 51.A): its unit tests and golden hashes,
+    # archived for three test slices. Before, each slice built the same
+    # code, and the slowest of three builds (26-43 min) set the run's
+    # time. Linked with rust-lld (env, above).
+    name: build (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          add-rust-environment-hash-key: false
+          # Each lock its own cache, as the other jobs.
+          shared-key: test-${{ hashFiles('**/Cargo.lock') }}-${{ runner.os == 'Windows' && 'rust-lld' || '' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.154
+      - run: cargo nextest archive --cargo-profile ci --workspace --lib --bins --test determinism --archive-file nextest-windows.tar.zst
+      - name: the archive's size
+        shell: bash
+        run: ls -l nextest-windows.tar.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nextest-windows
+          path: nextest-windows.tar.zst
+          retention-days: 1
+          compression-level: 0
+
+  test-windows:
+    # The unit tests and golden hashes on Windows, in three slices of the
+    # archive.
+    name: windows-latest (${{ matrix.slice }}/3)
+    needs: build-windows
+    strategy:
+      fail-fast: false
+      matrix:
+        slice: [1, 2, 3]
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.154
+      - uses: actions/download-artifact@v4
+        with:
+          name: nextest-windows
+      - run: >-
+          cargo nextest run --profile ci
+          --archive-file nextest-windows.tar.zst
+          --extract-to "${{ github.workspace }}" --workspace-remap "${{ github.workspace }}"
+          --partition slice:${{ matrix.slice }}/3
+      - if: success() || failure()
+        name: no test ran cargo
+        shell: bash
+        run: |
+          # Any profile, any triple: a fingerprint means cargo built here.
+          if ls -d target/*/.fingerprint target/*/*/.fingerprint 2>/dev/null | grep -q .; then
+            echo "::error::a test ran cargo in a test job; it must use the prebuilt binaries"
+            exit 1
+          fi
+      - if: success() || failure()
+        name: the tests this job ran
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-windows-latest-s${{ matrix.slice }}
+          path: target/nextest/ci/junit.xml
+          retention-days: 7
+          if-no-files-found: error
+
+  test:
+    # arm and macOS build and run in one job each: nothing there is
+    # built twice, so an archive would only add a transfer. Their unit
+    # tests and golden hashes, as before.
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    # macOS builds the workspace in 38 min on its three cores (report
+    # 1499), so it gets an hour; arm takes about 22.
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 60 || 45 }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          add-rust-environment-hash-key: false
+          # Each lock its own cache, as the other jobs.
+          shared-key: test-${{ hashFiles('**/Cargo.lock') }}-${{ runner.os == 'Windows' && 'rust-lld' || '' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.154
+      # The ci profile (Cargo.toml): optimized a little, no debug info.
+      - run: cargo nextest run --cargo-profile ci --profile ci --workspace --lib --bins --test determinism
+      - if: success() || failure()
+        name: the tests this job ran
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-${{ matrix.os }}-0
+          path: target/nextest/ci/junit.xml
+          retention-days: 7
+          if-no-files-found: error
 
   doc:
     name: doctests

@@ -109,10 +109,35 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let (mut s, _) = l.accept().unwrap();
+            // The whole request, body too, is read before answering:
+            // closing a socket with bytes unread makes Windows send a
+            // reset, which the client sees as os error 10053 (#1780).
+            let mut got = Vec::new();
             let mut buf = [0u8; 8192];
-            let n = s.read(&mut buf).unwrap();
-            tx.send(String::from_utf8_lossy(&buf[..n]).to_string())
-                .unwrap();
+            let end = loop {
+                if let Some(i) = got.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break i + 4;
+                }
+                let n = s.read(&mut buf).unwrap();
+                assert!(n > 0, "the request ended before its headers did");
+                got.extend_from_slice(&buf[..n]);
+            };
+            let asked = String::from_utf8_lossy(&got[..end]).to_string();
+            let length = asked
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.trim()
+                        .eq_ignore_ascii_case("content-length")
+                        .then(|| v.trim().parse::<usize>().unwrap())
+                })
+                .unwrap_or(0);
+            while got.len() < end + length {
+                let n = s.read(&mut buf).unwrap();
+                assert!(n > 0, "the request ended before its body did");
+                got.extend_from_slice(&buf[..n]);
+            }
+            tx.send(asked).unwrap();
             let h = format!(
                 "HTTP/1.1 {head}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
                 body.len()
