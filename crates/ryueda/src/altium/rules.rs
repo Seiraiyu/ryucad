@@ -51,6 +51,218 @@ pub fn scope(expr: &str) -> Option<Scope> {
     }
 }
 
+/// An Altium rule scope as a query (ryueda 16.C, #1549), or the first
+/// clause no query can say. `or` binds loosest, then `and`, then `not`;
+/// keywords and function names are case-free; an atom is a predicate
+/// (`IsVia`), a function of one quoted argument (`InNet('GND')`) or a
+/// parenthesised expression. `layer` maps Altium's layer names to
+/// ryueda's position names.
+pub fn query(
+    expr: &str,
+    layer: &dyn Fn(&str) -> Option<String>,
+) -> Result<crate::query::Query, String> {
+    let toks = lex(expr)?;
+    let mut p = Parser {
+        toks: &toks,
+        at: 0,
+        src: expr,
+        layer,
+    };
+    let q = p.or()?;
+    if p.at != toks.len() {
+        return Err(p.rest());
+    }
+    Ok(q)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Tok {
+    Word(String),
+    Str(String),
+    Open,
+    Close,
+}
+
+fn lex(s: &str) -> Result<Vec<(Tok, usize)>, String> {
+    let b = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b' ' | b'\t' | b'\r' | b'\n' => i += 1,
+            b'(' => {
+                out.push((Tok::Open, i));
+                i += 1;
+            }
+            b')' => {
+                out.push((Tok::Close, i));
+                i += 1;
+            }
+            q @ (b'\'' | b'"') => {
+                let end = s[i + 1..]
+                    .find(q as char)
+                    .ok_or_else(|| s[i..].trim().to_owned())?
+                    + i
+                    + 1;
+                out.push((Tok::Str(s[i + 1..end].to_owned()), i));
+                i = end + 1;
+            }
+            c if c.is_ascii_alphanumeric() || c == b'_' => {
+                let start = i;
+                while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                    i += 1;
+                }
+                out.push((Tok::Word(s[start..i].to_owned()), start));
+            }
+            // Anything else (`>`, `=`, `,`) is a word no atom takes: the
+            // parser names the clause it stands in.
+            _ => {
+                let c = s[i..].chars().next().unwrap_or(' ');
+                out.push((Tok::Word(c.to_string()), i));
+                i += c.len_utf8();
+            }
+        }
+    }
+    Ok(out)
+}
+
+struct Parser<'a> {
+    toks: &'a [(Tok, usize)],
+    at: usize,
+    src: &'a str,
+    layer: &'a dyn Fn(&str) -> Option<String>,
+}
+
+impl Parser<'_> {
+    fn word(&self, w: &str) -> bool {
+        matches!(self.toks.get(self.at), Some((Tok::Word(x), _)) if x.eq_ignore_ascii_case(w))
+    }
+
+    fn rest(&self) -> String {
+        self.toks
+            .get(self.at)
+            .map(|(_, i)| self.src[*i..].trim().to_owned())
+            .unwrap_or_default()
+    }
+
+    /// The source from token `a` to before token `b`.
+    fn clause(&self, a: usize, b: usize) -> String {
+        let from = self.toks[a].1;
+        let to = self.toks.get(b).map_or(self.src.len(), |t| t.1);
+        self.src[from..to].trim().to_owned()
+    }
+
+    fn or(&mut self) -> Result<crate::query::Query, String> {
+        let mut v = vec![self.and()?];
+        while self.word("or") {
+            self.at += 1;
+            v.push(self.and()?);
+        }
+        Ok(if v.len() == 1 {
+            v.remove(0)
+        } else {
+            crate::query::Query::Any(v)
+        })
+    }
+
+    fn and(&mut self) -> Result<crate::query::Query, String> {
+        let mut v = vec![self.not()?];
+        while self.word("and") {
+            self.at += 1;
+            v.push(self.not()?);
+        }
+        Ok(if v.len() == 1 {
+            v.remove(0)
+        } else {
+            crate::query::Query::All(v)
+        })
+    }
+
+    fn not(&mut self) -> Result<crate::query::Query, String> {
+        if self.word("not") {
+            self.at += 1;
+            return Ok(crate::query::Query::Not(Box::new(self.not()?)));
+        }
+        self.atom()
+    }
+
+    fn atom(&mut self) -> Result<crate::query::Query, String> {
+        use crate::query::{Kind, Query};
+        let start = self.at;
+        match self.toks.get(self.at).cloned() {
+            Some((Tok::Open, _)) => {
+                self.at += 1;
+                let q = self.or()?;
+                match self.toks.get(self.at) {
+                    Some((Tok::Close, _)) => {
+                        self.at += 1;
+                        Ok(q)
+                    }
+                    _ => Err(self.rest()),
+                }
+            }
+            Some((Tok::Word(w), _)) => {
+                self.at += 1;
+                let arg = if matches!(self.toks.get(self.at), Some((Tok::Open, _))) {
+                    match (self.toks.get(self.at + 1), self.toks.get(self.at + 2)) {
+                        (Some((Tok::Str(a), _)), Some((Tok::Close, _))) => {
+                            self.at += 3;
+                            Some(a.clone())
+                        }
+                        _ => {
+                            // Not one quoted argument: the clause to its
+                            // closing parenthesis.
+                            let mut depth = 0;
+                            let mut end = self.at;
+                            while let Some((t, _)) = self.toks.get(end) {
+                                match t {
+                                    Tok::Open => depth += 1,
+                                    Tok::Close => {
+                                        depth -= 1;
+                                        if depth == 0 {
+                                            end += 1;
+                                            break;
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                                end += 1;
+                            }
+                            return Err(self.clause(start, end));
+                        }
+                    }
+                } else {
+                    None
+                };
+                let q = match (w.to_ascii_lowercase().as_str(), arg) {
+                    ("all", None) => Some(Query::Everything(true)),
+                    ("innet", Some(a)) => Some(Query::Net(a)),
+                    ("innetclass", Some(a)) => Some(Query::Class(a)),
+                    ("incomponent", Some(a)) => Some(Query::Part(a)),
+                    ("onlayer", Some(a)) => (self.layer)(&a).map(|l| Query::Layer(vec![l])),
+                    ("isvia", None) => Some(Query::Kind(Kind::Via)),
+                    ("ispad", None) => Some(Query::Kind(Kind::Pad)),
+                    ("issmdpad", None) => Some(Query::Kind(Kind::SmdPad)),
+                    ("isthrupad", None) => Some(Query::Kind(Kind::ThPad)),
+                    ("istrack", None) => Some(Query::Kind(Kind::Track)),
+                    ("isarc", None) => Some(Query::Kind(Kind::Arc)),
+                    ("ispolygon", None) => Some(Query::Kind(Kind::Pour)),
+                    // The outer layers by keyword, and a polygon's own
+                    // copper (gbpp's polygon rules, #1549).
+                    ("ontop", None) => (self.layer)("TopLayer").map(|l| Query::Layer(vec![l])),
+                    ("onbottom", None) => {
+                        (self.layer)("BottomLayer").map(|l| Query::Layer(vec![l]))
+                    }
+                    ("inpolygon", None) => Some(Query::Kind(Kind::Pour)),
+                    _ => None,
+                };
+                q.ok_or_else(|| self.clause(start, self.at))
+            }
+            _ => Err(self.rest()),
+        }
+    }
+}
+
 /// A length value of a rule, nm.
 fn len(p: &Props, key: &str, r: &mut Rounding) -> Option<i64> {
     p.get(key)
@@ -75,6 +287,13 @@ pub fn apply(
     let pair_classes = pair_classes(doc, design);
     // Rules by kind and scope, the winner the lowest PRIORITY.
     let mut chosen: BTreeMap<(String, Scope, Option<Scope>), &Props> = BTreeMap::new();
+    // Rules whose scopes only a query says (ryueda 16.C).
+    let mut compound: Vec<(
+        &Props,
+        &str,
+        crate::query::Query,
+        Option<crate::query::Query>,
+    )> = Vec::new();
     let drop = |p: &Props, notes: &mut Vec<Note>, reason: &str| {
         notes.push(rule_note(p, source, reason));
     };
@@ -98,7 +317,7 @@ pub fn apply(
     let two_scopes = |k: &str| {
         matches!(
             k,
-            "Clearance" | "HoleToHoleClearance" | "ComponentClearance"
+            "Clearance" | "HoleToHoleClearance" | "ComponentClearance" | "PolygonConnect"
         )
     };
     for p in &doc.rules {
@@ -112,10 +331,42 @@ pub fn apply(
             drop(p, notes, "kind");
             continue;
         };
-        let Some(s1) = scope(p.get("SCOPE1EXPRESSION").unwrap_or("All")) else {
+        // A scope the simple forms can't say: a query, if it says it
+        // (ryueda 16.C, #1549), a scoped rule after the rest.
+        let e1 = p.get("SCOPE1EXPRESSION").unwrap_or("All");
+        let e2 = two_scopes(k).then(|| p.get("SCOPE2EXPRESSION").unwrap_or("All"));
+        if scope(e1).is_none() || e2.is_some_and(|e| scope(e).is_none()) {
+            match (
+                query(e1, &copper_named),
+                e2.map(|e| query(e, &copper_named)).transpose(),
+            ) {
+                (Ok(q1), Ok(q2)) => compound.push((p, *k, q1, q2)),
+                (Err(c), _) | (_, Err(c)) => {
+                    notes.push(rule_note(p, source, "scope").with("condition", &c));
+                }
+            }
+            continue;
+        }
+        let Some(s1) = scope(e1) else {
             drop(p, notes, "scope");
             continue;
         };
+        // A plane's connect rule, whatever its scope: a scoped rule on
+        // planes (ryueda 16.C), no longer the plane pours' own fields.
+        if *k == "PlaneConnect" {
+            use crate::query::Query;
+            let q = match &s1 {
+                Scope::All => Query::Everything(true),
+                Scope::Net(n) => Query::Net(n.clone()),
+                Scope::Class(c) => Query::Class(c.clone()),
+                Scope::PairClass(_) => {
+                    drop(p, notes, "scope");
+                    continue;
+                }
+            };
+            compound.push((p, *k, q, None));
+            continue;
+        }
         let s2 = if two_scopes(k) {
             match scope(p.get("SCOPE2EXPRESSION").unwrap_or("All")) {
                 Some(s) => Some(s),
@@ -258,15 +509,28 @@ pub fn apply(
             "BoardOutlineClearance" if all => set.edge_clearance_nm = len(p, "GAP", r),
             "ComponentClearance" if all => set.courtyard_clearance_nm = len(p, "GAP", r),
             "PolygonConnect" => {
-                let relief = !p
+                let relief_style = !p
                     .get("CONNECTSTYLE")
                     .is_some_and(|v| v.eq_ignore_ascii_case("Direct"));
-                if relief {
+                if relief_style {
                     set.pour = Some(PourRule {
                         thermal_gap_nm: len(p, "AIRGAPWIDTH", r),
                         thermal_spoke_nm: len(p, "RELIEFCONDUCTORWIDTH", r),
                         ..set.pour.unwrap_or_default()
                     });
+                    // Its entries and angle: the rule's, stated (ryueda
+                    // 16.C), so the fill and DRC want what Altium did.
+                    let (spokes, angle) = relief(p);
+                    if spokes.is_some() || angle.is_some() {
+                        set.connect = Some(crate::board::rules::ConnectRule {
+                            spokes,
+                            angle,
+                            ..set.connect.unwrap_or_default()
+                        });
+                    }
+                    if relief_unsaid(p) {
+                        drop(p, notes, "constraint");
+                    }
                 }
             }
             "DiffPairsRouting" => {
@@ -325,8 +589,234 @@ pub fn apply(
         }
     }
     pours(doc, &chosen, b, refs, source, notes, r);
+    scoped(doc, compound, b, refs, source, notes, r);
     preset(b, r);
     ring_rule
+}
+
+/// Altium's copper layer names as ryueda's positions, where the name
+/// alone says it: `TopLayer` and `BottomLayer` (an inner layer's
+/// position needs the stackup's order, and its clause is said instead).
+fn copper_named(n: &str) -> Option<String> {
+    match n.trim().to_ascii_lowercase().as_str() {
+        "toplayer" => Some("top".to_owned()),
+        "bottomlayer" => Some("bottom".to_owned()),
+        _ => None,
+    }
+}
+
+/// `altium-` and a rule's name, lowercased, with each run of anything
+/// but `[a-z0-9]` one `-`.
+fn slug(name: &str) -> String {
+    let mut out = String::from("altium-");
+    let mut dash = false;
+    for c in name.to_ascii_lowercase().chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+            dash = false;
+        } else if !dash {
+            out.push('-');
+            dash = true;
+        }
+    }
+    out.trim_end_matches('-').to_owned()
+}
+
+/// A connect rule's relief entries and their angle (ryueda 16.C):
+/// `RELIEFENTRIES` (2 to 4; Altium allows 2 and 4) and
+/// `POLYGONRELIEFANGLE` (`45 Degree` or `90 Degree`, the latter on the
+/// pad's axes). A value outside them isn't taken.
+fn relief(p: &Props) -> (Option<u8>, Option<u16>) {
+    let spokes = p
+        .get("RELIEFENTRIES")
+        .and_then(|v| v.trim().parse::<u8>().ok())
+        .filter(|n| (2..=4).contains(n));
+    let angle = p.get("POLYGONRELIEFANGLE").and_then(|v| {
+        let v = v.trim().to_ascii_lowercase();
+        // `45 Degree`, or `90 Angle` as gbpp's Altium wrote it (#1549).
+        let v = v.trim_end_matches("degree").trim_end_matches("angle");
+        match v.trim() {
+            "45" => Some(45),
+            "90" | "0" => Some(0),
+            _ => None,
+        }
+    });
+    (spokes, angle)
+}
+
+/// Whether a connect rule states relief entries or an angle ryueda's
+/// rules can't hold (ryueda 16.C): noted, and the rest taken.
+fn relief_unsaid(p: &Props) -> bool {
+    let (spokes, angle) = relief(p);
+    (p.get("RELIEFENTRIES").is_some() && spokes.is_none())
+        || (p.get("POLYGONRELIEFANGLE").is_some() && angle.is_none())
+}
+
+/// What a rule of `kind` sets, scoped by query (ryueda 16.C): the kinds
+/// whose fields a rule set holds per item. `None`: the kind is the
+/// board's or the preset's alone, and its scope can't narrow it.
+fn scoped_set(kind: &str, p: &Props, r: &mut Rounding) -> Option<RuleSet> {
+    use crate::board::pour::Connect;
+    use crate::board::rules::ConnectRule;
+    let mut set = RuleSet::default();
+    match kind {
+        "Clearance" => set.clearance_nm = Some(len(p, "GAP", r)?),
+        "Width" => {
+            set.track_width_nm =
+                Some(len(p, "PREFEREDWIDTH", r).or_else(|| len(p, "MINLIMIT", r))?);
+        }
+        "RoutingVias" => {
+            set.via = Some(ViaRule {
+                drill_nm: len(p, "HOLEWIDTH", r)?,
+                diameter_nm: len(p, "WIDTH", r)?,
+            });
+        }
+        "PolygonConnect" | "PlaneConnect" => {
+            let plane = kind == "PlaneConnect";
+            let style = p.get(if plane {
+                "PLANECONNECTSTYLE"
+            } else {
+                "CONNECTSTYLE"
+            });
+            let style = match style.map(str::to_ascii_lowercase).as_deref() {
+                Some("direct") => Connect::Solid,
+                Some("noconnect") => Connect::None,
+                _ => Connect::Thermal,
+            };
+            let thermal = style == Connect::Thermal;
+            let (spokes, angle) = relief(p);
+            set.connect = Some(ConnectRule {
+                style: Some(style),
+                gap_nm: thermal
+                    .then(|| len(p, if plane { "RELIEFAIRGAP" } else { "AIRGAPWIDTH" }, r))
+                    .flatten(),
+                spoke_nm: thermal.then(|| len(p, "RELIEFCONDUCTORWIDTH", r)).flatten(),
+                spokes: thermal.then_some(spokes).flatten(),
+                angle: thermal.then_some(angle).flatten(),
+            });
+        }
+        "PlaneClearance" => set.plane_clearance_nm = Some(len(p, "CLEARANCE", r)?),
+        "DiffPairsRouting" => {
+            set.pair = Some(PairRule {
+                gap_nm: len(p, "MOSTFREQGAP", r).or_else(|| len(p, "TOPLAYER_PREFGAP", r)),
+                width_nm: len(p, "PREFEREDWIDTH", r).or_else(|| len(p, "TOPLAYER_PREFWIDTH", r)),
+                ..PairRule::default()
+            });
+        }
+        "ViasUnderSMD" => {
+            set.via_in_pad = Some(if p.yes("ALLOWED") {
+                ViaInPad::Allowed
+            } else {
+                ViaInPad::Forbidden
+            });
+        }
+        _ => return None,
+    }
+    Some(set)
+}
+
+/// The rules whose scopes only a query says, as the board's scoped rules
+/// (ryueda 16.C, #1549), in Altium's priority order: each kind's
+/// priority 1 first, every rule its own priority, `1000 - k` for its
+/// place `k`. A scope side of `All` is no scope. Each net its queries
+/// name is given its reference by the board's nets (`refs`).
+fn scoped(
+    doc: &PcbDoc,
+    mut compound: Vec<(
+        &Props,
+        &str,
+        crate::query::Query,
+        Option<crate::query::Query>,
+    )>,
+    b: &mut Board,
+    refs: &BTreeMap<u16, NetRef>,
+    source: &str,
+    notes: &mut Vec<Note>,
+    r: &mut Rounding,
+) {
+    use crate::board::rules::Scoped;
+    use crate::query::Query;
+    compound.sort_by_key(|(p, ..)| p.int("PRIORITY"));
+    // Each Altium net name (upper-cased) to the reference ryueda keys it by.
+    let mut by_name: BTreeMap<String, NetRef> = BTreeMap::new();
+    for (i, nr) in refs {
+        if let Some(n) = doc.nets.get(usize::from(*i)).and_then(|n| n.get("NAME")) {
+            by_name.insert(n.trim().to_uppercase(), nr.clone());
+        }
+    }
+    fn nets_of(q: &Query, out: &mut Vec<String>) {
+        match q {
+            Query::Net(n) => out.push(n.clone()),
+            Query::All(v) | Query::Any(v) => v.iter().for_each(|q| nets_of(q, out)),
+            Query::Not(q) => nets_of(q, out),
+            _ => {}
+        }
+    }
+    let mut k = 0i64;
+    for (p, kind, q1, q2) in compound {
+        let Some(set) = scoped_set(kind, p, r) else {
+            notes.push(rule_note(p, source, "scope"));
+            continue;
+        };
+        let everything = Query::Everything(true);
+        let (scope, scope2) = match (q1, q2) {
+            (a, Some(b)) if b == everything => (a, None),
+            (a, Some(b)) if a == everything => (b, None),
+            (a, b) => (a, b),
+        };
+        // A plane's connect rule applies to planes alone, Altium's own
+        // split (ryueda 16.C, Decision 4).
+        let scope = match (kind, scope) {
+            ("PlaneConnect", Query::Everything(true)) => Query::Kind(crate::query::Kind::Plane),
+            ("PlaneConnect", q) => Query::All(vec![Query::Kind(crate::query::Kind::Plane), q]),
+            (_, q) => q,
+        };
+        if matches!(kind, "PolygonConnect" | "PlaneConnect") && relief_unsaid(p) {
+            notes.push(rule_note(p, source, "constraint"));
+        }
+        let mut names = Vec::new();
+        nets_of(&scope, &mut names);
+        if let Some(q) = &scope2 {
+            nets_of(q, &mut names);
+        }
+        let mut nets = BTreeMap::new();
+        let mut missing = None;
+        for n in names {
+            match by_name.get(&n.trim().to_uppercase()) {
+                Some(nr) => {
+                    nets.insert(n, nr.clone());
+                }
+                None => missing = Some(n),
+            }
+        }
+        if let Some(n) = missing {
+            notes.push(rule_note(p, source, "scope").with("condition", format!("InNet('{n}')")));
+            continue;
+        }
+        let mut id = slug(p.get("NAME").unwrap_or(""));
+        if b.scoped.contains_key(&id) {
+            let base = id.clone();
+            let mut n = 2;
+            while b.scoped.contains_key(&format!("{base}-{n}")) {
+                n += 1;
+            }
+            id = format!("{base}-{n}");
+        }
+        b.scoped.insert(
+            id,
+            crate::import::model::ScopedRule {
+                rule: Scoped {
+                    priority: 1000 - k,
+                    scope,
+                    scope2,
+                    set,
+                    label: Some(format!("Altium {}", p.get("NAME").unwrap_or(""))),
+                },
+                nets,
+            },
+        );
+        k += 1;
+    }
 }
 
 /// A note that `p` is a rule ryueda's rules don't hold (`reason`).
@@ -350,9 +840,10 @@ fn rule_note(p: &Props, source: &str, reason: &str) -> Note {
     .with("reason", reason)
 }
 
-/// Each pour's connection by the `PolygonConnect` (or, for a plane,
-/// `PlaneConnect` and `PlaneClearance`) rule that applies to its net, a
-/// net's own before `All`. A pour's net is matched by its Altium names
+/// Each pour's connection by the `PolygonConnect` rule that applies to
+/// its net, a net's own before `All`, and a plane's clearance by
+/// `PlaneClearance` (a plane's `PlaneConnect` is a scoped rule on planes
+/// since ryueda 16.C). A pour's net is matched by its Altium names
 /// (`refs`: the board's nets, each to the pad or rail ryueda keys it by),
 /// so `InNet('GND')` finds GND's pour whatever keys it. A net's rule that
 /// finds no pour is said (`no_pour`).
@@ -422,6 +913,11 @@ fn pours(
                 {
                     pour.thermal = Some(ThermalRule { gap_nm, spoke_nm });
                 }
+                // A net's own rule's entries and angle on its pour (ryueda
+                // 16.C); `All`'s are the board's rule set's.
+                if own.is_some() {
+                    (pour.spokes, pour.spoke_angle) = relief(p);
+                }
             }
         }
         if pour.whole
@@ -449,6 +945,7 @@ fn preset(b: &mut Board, _r: &mut Rounding) {
     let p = &mut b.preset;
     let sets: Vec<&RuleSet> = std::iter::once(&b.rules)
         .chain(b.class_rules.values())
+        .chain(b.scoped.values().map(|x| &x.rule.set))
         .collect();
     for s in &sets {
         if let Some(c) = s.clearance_nm {
@@ -619,6 +1116,89 @@ fn pair_classes(doc: &PcbDoc, design: &mut Design) -> BTreeMap<String, String> {
 
 #[cfg(test)]
 mod tests {
+
+    /// ryueda 16.C (#1549): Altium's scope expressions become queries,
+    /// or name the clause that can't be.
+    #[test]
+    fn altium_scopes_become_queries() {
+        use crate::query::{Kind, Query};
+        let l = |n: &str| match n {
+            "TopLayer" => Some("top".to_owned()),
+            "BottomLayer" => Some("bottom".to_owned()),
+            _ => None,
+        };
+        assert_eq!(query("All", &l), Ok(Query::Everything(true)));
+        assert_eq!(query("InNet('GND')", &l), Ok(Query::Net("GND".into())));
+        assert_eq!(
+            query("innetclass('Power')", &l),
+            Ok(Query::Class("Power".into()))
+        );
+        assert_eq!(query("IsVia", &l), Ok(Query::Kind(Kind::Via)));
+        assert_eq!(query("IsPad", &l), Ok(Query::Kind(Kind::Pad)));
+        assert_eq!(query("IsPolygon", &l), Ok(Query::Kind(Kind::Pour)));
+        assert_eq!(
+            query("OnLayer('TopLayer')", &l),
+            Ok(Query::Layer(vec!["top".into()]))
+        );
+        assert_eq!(query("InComponent('U1')", &l), Ok(Query::Part("U1".into())));
+        // gbpp's polygon rules (#1549): the outer layers by keyword, and
+        // a polygon's own copper.
+        assert_eq!(query("OnTop", &l), Ok(Query::Layer(vec!["top".into()])));
+        assert_eq!(
+            query("OnBottom", &l),
+            Ok(Query::Layer(vec!["bottom".into()]))
+        );
+        assert_eq!(query("InPolygon", &l), Ok(Query::Kind(Kind::Pour)));
+        assert_eq!(
+            query("InPolygon And (OnBottom Or OnTop)", &l),
+            Ok(Query::All(vec![
+                Query::Kind(Kind::Pour),
+                Query::Any(vec![
+                    Query::Layer(vec!["bottom".into()]),
+                    Query::Layer(vec!["top".into()])
+                ])
+            ]))
+        );
+        assert_eq!(
+            query("Not (OnTop  Or OnBottom )", &l),
+            Ok(Query::Not(Box::new(Query::Any(vec![
+                Query::Layer(vec!["top".into()]),
+                Query::Layer(vec!["bottom".into()])
+            ]))))
+        );
+        assert_eq!(
+            query("InNet('GND') and (IsVia or IsPad)", &l),
+            Ok(Query::All(vec![
+                Query::Net("GND".into()),
+                Query::Any(vec![Query::Kind(Kind::Via), Query::Kind(Kind::Pad)])
+            ]))
+        );
+        assert_eq!(
+            query("not IsVia", &l),
+            Ok(Query::Not(Box::new(Query::Kind(Kind::Via))))
+        );
+        assert_eq!(
+            query("NOT InNet('A') OR InNet('B') AND IsVia", &l),
+            Ok(Query::Any(vec![
+                Query::Not(Box::new(Query::Net("A".into()))),
+                Query::All(vec![Query::Net("B".into()), Query::Kind(Kind::Via)])
+            ]))
+        );
+        assert_eq!(
+            query("InNet('GND') AND OnLayer('Mid9')", &l),
+            Err("OnLayer('Mid9')".into())
+        );
+        assert_eq!(
+            query("IsVia or HasFootprint('X')", &l),
+            Err("HasFootprint('X')".into())
+        );
+        assert_eq!(
+            query("InNet('GND') and AsMils(10) > 2", &l),
+            Err("AsMils(10)".into())
+        );
+        assert_eq!(query("InNet('GND'", &l), Err("InNet('GND'".into()));
+        assert_eq!(query("(IsVia", &l), Err(String::new()));
+    }
     use super::*;
     use crate::import::model::{Block, Key, Net};
 
@@ -629,6 +1209,28 @@ mod tests {
                 .map(|(k, v)| (k.to_ascii_uppercase(), v.to_owned()))
                 .collect(),
         )
+    }
+
+    /// gbpp writes its relief angle `90 Angle` (#1549); the fixture
+    /// `45 Degree`.
+    #[test]
+    fn relief_angles_are_read_in_either_unit() {
+        assert_eq!(
+            relief(&props("RELIEFENTRIES=4|POLYGONRELIEFANGLE=90 Angle")),
+            (Some(4), Some(0))
+        );
+        assert_eq!(
+            relief(&props("POLYGONRELIEFANGLE=45 Angle")),
+            (None, Some(45))
+        );
+        assert_eq!(
+            relief(&props("POLYGONRELIEFANGLE=45 Degree")),
+            (None, Some(45))
+        );
+        assert!(!relief_unsaid(&props(
+            "RELIEFENTRIES=4|POLYGONRELIEFANGLE=90 Angle"
+        )));
+        assert!(relief_unsaid(&props("POLYGONRELIEFANGLE=30 Angle")));
     }
 
     #[test]
@@ -680,6 +1282,7 @@ mod tests {
             preset: crate::board::preset::base_for(2),
             rules: Default::default(),
             class_rules: BTreeMap::new(),
+            scoped: BTreeMap::new(),
             placements: BTreeMap::new(),
             tracks: BTreeMap::new(),
             vias: BTreeMap::new(),

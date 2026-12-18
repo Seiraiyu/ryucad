@@ -721,7 +721,7 @@ type Closest = (
     ryu_copper::connect::Gap<Key>,
     String,
     String,
-    super::rules::Resolved,
+    (super::rules::Resolved, &'static str),
     Verdict,
 );
 
@@ -750,6 +750,7 @@ pub(crate) fn subject_of<'a>(
                 Kind::SmdPad
             }
         }
+        Key::Pour { id, .. } if c.built.planes.contains(id) => Kind::Plane,
         Key::Pour { .. } => Kind::Pour,
         Key::Graphic { .. } => Kind::Graphic,
         Key::PadDrill { .. } | Key::ViaDrill(_) | Key::Hole(_) => Kind::Hole,
@@ -777,6 +778,8 @@ pub fn clearance(c: &Connectivity, rules: &Rules, scope: Scope) -> Vec<Finding> 
     let mut best: BTreeMap<(String, String), Closest> = BTreeMap::new();
     let mut layers: BTreeMap<(String, String), BTreeSet<usize>> = BTreeMap::new();
     let widest = rules.widest_clearance();
+    // ryueda 16.C: plane clearance is judged by subject too.
+    let by_subject = rules.by_subject() || rules.has_planes();
     let nets_of = |id: &IslandId<Key>| -> Vec<&str> {
         nets.get(id)
             .map(|s| s.iter().map(String::as_str).collect())
@@ -803,13 +806,13 @@ pub fn clearance(c: &Connectivity, rules: &Rules, scope: Scope) -> Vec<Finding> 
             // ryueda 16.A: two items of one net each are judged by what
             // they are; islands carrying several nets (a short) as before.
             let (na, nb) = (nets_of(&g.islands.0), nets_of(&g.islands.1));
-            let need = if rules.by_subject() && na.len() == 1 && nb.len() == 1 {
-                rules.pair_need(
+            let (need, kind) = if by_subject && na.len() == 1 && nb.len() == 1 {
+                rules.pair_need_kind(
                     &subject_of(c, rules, &g.a.0, layer),
                     &subject_of(c, rules, &g.b.0, layer),
                 )
             } else {
-                rules.pair_clearance(&na, &nb)
+                (rules.pair_clearance(&na, &nb), "clearance")
             };
             let verdict = if need.value == widest {
                 g.verdict
@@ -827,12 +830,12 @@ pub fn clearance(c: &Connectivity, rules: &Rules, scope: Scope) -> Vec<Finding> 
                 .get(&key)
                 .is_none_or(|(x, ..)| g.distance.nm < x.distance.nm)
             {
-                best.insert(key, (g, ra, rb, need, verdict));
+                best.insert(key, (g, ra, rb, (need, kind), verdict));
             }
         }
     }
     best.into_iter()
-        .map(|(key, (g, ra, rb, need, verdict))| {
+        .map(|(key, (g, ra, rb, (need, kind), verdict))| {
             let on: Vec<&str> = layers[&key]
                 .iter()
                 .map(|l| c.built.layer_name(*l))
@@ -848,9 +851,9 @@ pub fn clearance(c: &Connectivity, rules: &Rules, scope: Scope) -> Vec<Finding> 
                 "b_at": [g.distance.b.x, g.distance.b.y],
                 "rule_nm": need.value,
             });
-            if rules.has_clearance_rules() || rules.by_subject() {
+            if rules.has_clearance_rules() || by_subject {
                 details["rule"] = json!(need.source);
-                details["rule_kind"] = json!("clearance");
+                details["rule_kind"] = json!(kind);
             }
             finding(
                 Code::DrcClearance,
@@ -3186,7 +3189,7 @@ struct Ctx<'a> {
 
 type Rule = fn(&Ctx) -> Vec<Finding>;
 
-const RULES: [Rule; 29] = [
+const RULES: [Rule; 30] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance(c.conn, c.rules, c.scope),
@@ -3210,12 +3213,18 @@ const RULES: [Rule; 29] = [
     |c| super::place::constraints(c.board, c.files, c.occs, c.shapes),
     |c| super::keepout::check(c.shapes, c.board, c.scope),
     |c| super::keepout::check_heights(c.shapes, c.occs, c.board),
-    |c| super::pour::findings(c.shapes, c.board),
+    |c| super::pour::findings(c.shapes, c.board, c.rules),
     |c| empty_layers(c.conn, c.board, c.incomplete),
     |c| named(super::pairs::judge(c.shapes, c.board, c.rules), c.shapes),
     |c| {
         named(
             super::controlled::judge(c.shapes, &c.conn.built.layout, c.board, c.rules),
+            c.shapes,
+        )
+    },
+    |c| {
+        named(
+            super::controlled::splits(c.shapes, c.board, c.rules),
             c.shapes,
         )
     },
@@ -5576,6 +5585,7 @@ mod tests {
         let pour = || PourInfo {
             id: crate::id::Id::parse("p1", "pour").unwrap(),
             net: "gnd".into(),
+            whole: true,
             layer: 1,
             rules: Rules::plain(P).pour(&Pour::whole("gnd", CopperLayer::Inner(1))),
             polygons: Default::default(),

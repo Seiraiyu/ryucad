@@ -291,6 +291,13 @@ impl Connectivity {
                 self.built.pads.extend(pads_new);
                 self.built.board = board.to_owned();
                 self.built.layers = names;
+                // ryueda 16.C: a pour made whole or not changes its kind.
+                self.built.planes = s
+                    .pours
+                    .iter()
+                    .filter(|f| f.whole)
+                    .map(|f| f.id.as_str().to_owned())
+                    .collect();
                 std::mem::replace(
                     &mut self.built.layout.points,
                     layout::points_of(n, &s.pads, &s.holes),

@@ -486,6 +486,7 @@ class Code(str, Enum):
     BOARD_CONTOUR_INVALID = "board_contour_invalid"
     POUR_EMPTY = "pour_empty"
     POUR_THERMAL_STARVED = "pour_thermal_starved"
+    POUR_NECK = "pour_neck"
     ROUTE_BLOCKED = "route_blocked"
     ROUTE_AMBIGUOUS = "route_ambiguous"
     ROUTE_NO_ROOM = "route_no_room"
@@ -509,6 +510,7 @@ class Code(str, Enum):
     DRC_LENGTH = "drc_length"
     DRC_IMPEDANCE = "drc_impedance"
     DRC_REFERENCE_VOID = "drc_reference_void"
+    DRC_REFERENCE_SPLIT = "drc_reference_split"
     IMPEDANCE_UNREACHABLE = "impedance_unreachable"
     IMPEDANCE_NO_DATA = "impedance_no_data"
     IMPEDANCE_OUT_OF_RANGE = "impedance_out_of_range"
@@ -1120,6 +1122,7 @@ EXIT: dict[Code, int] = {
     Code.BOARD_CONTOUR_INVALID: 1,
     Code.POUR_EMPTY: 1,
     Code.POUR_THERMAL_STARVED: 1,
+    Code.POUR_NECK: 1,
     Code.ROUTE_BLOCKED: 1,
     Code.ROUTE_AMBIGUOUS: 1,
     Code.ROUTE_NO_ROOM: 1,
@@ -1143,6 +1146,7 @@ EXIT: dict[Code, int] = {
     Code.DRC_LENGTH: 1,
     Code.DRC_IMPEDANCE: 1,
     Code.DRC_REFERENCE_VOID: 1,
+    Code.DRC_REFERENCE_SPLIT: 1,
     Code.IMPEDANCE_UNREACHABLE: 1,
     Code.IMPEDANCE_NO_DATA: 1,
     Code.IMPEDANCE_OUT_OF_RANGE: 1,

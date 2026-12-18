@@ -434,6 +434,7 @@ mod tests {
         s.pours.push(PourInfo {
             id: crate::id::Id::parse("p1", "pour").unwrap(),
             net: "gnd".into(),
+            whole: true,
             layer: 0,
             rules: pr,
             polygons: Default::default(),
