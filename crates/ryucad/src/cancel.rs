@@ -4,19 +4,16 @@
 //! process) and waits up to [`CANCEL_WAIT`] for its answer; the second
 //! exits at once.
 
-use crate::error::{Code, Error};
+pub use ryu_session::interrupt::{
+    CANCEL_WAIT, Cancel, Fallback, INTERRUPTED, Interrupt, fallback, local_flag,
+};
 use ryu_session::job::Ask;
 use serde_json::{Value, json};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// How long the CLI waits for a cancelled request's own answer.
-pub const CANCEL_WAIT: Duration = Duration::from_secs(5);
 /// How often `--progress` prints a line.
 pub const PRINT_EVERY: Duration = Duration::from_secs(1);
-/// The exit code of a second Ctrl+C: a shell's for SIGINT.
-pub const INTERRUPTED: i32 = 130;
 
 /// A token for one CLI request: its process and the time, unique enough
 /// among one participant's requests.
@@ -86,91 +83,6 @@ impl Printer {
     }
 }
 
-/// What the first Ctrl+C does once its cancel is sent, by whether the
-/// request said it had begun writing (#268).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Fallback {
-    /// Wait [`CANCEL_WAIT`] for the request's own answer, then say
-    /// `cancelled` and exit 4.
-    Exit,
-    /// Say why on stderr and wait for the answer however long it takes:
-    /// a request that writes finishes (a second Ctrl+C still exits).
-    Wait(&'static str),
-}
-
-/// The first Ctrl+C's fallback, `writing` whether the request said it
-/// had begun writing.
-pub fn fallback(writing: bool) -> Fallback {
-    if writing {
-        Fallback::Wait("the request is writing its files; it finishes first (Ctrl+C again to exit)")
-    } else {
-        Fallback::Exit
-    }
-}
-
-/// The cancel the first Ctrl+C sends: it answers whether the request had
-/// begun writing, so a cancel no longer stops it.
-pub type Cancel = Box<dyn FnOnce() -> bool + Send>;
-
-/// What the Ctrl+C handler does: how many times it has fired, and the
-/// cancel to send on the first.
-pub struct Interrupt {
-    count: AtomicU8,
-    cancel: Mutex<Option<Cancel>>,
-}
-
-impl Interrupt {
-    /// Installs the process's Ctrl+C handler. `cancel` runs on the first
-    /// Ctrl+C; if the process is still running [`CANCEL_WAIT`] later, it
-    /// prints `cancelled` itself and exits 4. The second exits at once.
-    pub fn install(cancel: Cancel, pretty: bool) -> Arc<Interrupt> {
-        let me = Arc::new(Interrupt {
-            count: AtomicU8::new(0),
-            cancel: Mutex::new(Some(cancel)),
-        });
-        let handler = Arc::clone(&me);
-        // Installed once per process; a second install (tests) keeps the
-        // first.
-        let _ = ctrlc::set_handler(move || handler.fire(pretty));
-        me
-    }
-
-    fn fire(&self, pretty: bool) {
-        if self.count.fetch_add(1, Ordering::SeqCst) > 0 {
-            std::process::exit(INTERRUPTED);
-        }
-        let writing = match self.cancel.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            Some(cancel) => cancel(),
-            None => false,
-        };
-        if let Fallback::Wait(why) = fallback(writing) {
-            eprintln!("{why}");
-            return;
-        }
-        std::thread::spawn(move || {
-            std::thread::sleep(CANCEL_WAIT);
-            let e = Error::new(
-                Code::Cancelled,
-                "cancel sent; the daemon is still finishing a kernel call",
-            )
-            .with("answered", false);
-            let doc = json!({"ok": false, "error": e, "warnings": []});
-            let s = if pretty {
-                serde_json::to_string_pretty(&doc)
-            } else {
-                serde_json::to_string(&doc)
-            };
-            println!("{}", s.expect("JSON values always serialize"));
-            std::process::exit(i32::from(Code::Cancelled.exit_code()));
-        });
-    }
-}
-
-/// A flag for a request run in this process, which Ctrl+C sets.
-pub fn local_flag() -> Arc<AtomicBool> {
-    Arc::new(AtomicBool::new(false))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -197,13 +109,6 @@ mod tests {
                 .due(&end, t0 + Duration::from_millis(1100))
                 .is_some()
         );
-    }
-
-    /// #268: a request that said it writes isn't given the fallback.
-    #[test]
-    fn the_fallback_waits_for_a_request_that_writes() {
-        assert!(matches!(fallback(true), Fallback::Wait(_)));
-        assert_eq!(fallback(false), Fallback::Exit);
     }
 
     #[test]

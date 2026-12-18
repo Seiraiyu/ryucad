@@ -479,6 +479,10 @@ pub struct FeatureFields {
     /// `{name, size}`; `""` takes it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub series: Option<Value>,
+    /// The catalogue a component was placed from, `{source, series,
+    /// fetched_at?}`; `""` takes it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalogue: Option<Value>,
     /// A component's note: where its numbers came from; `""` takes it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
@@ -921,6 +925,14 @@ pub struct FeatureFields {
     /// The unfold a refold folds back by.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unfold: Option<String>,
+    /// A field feature's tree: a node object (`{"node": "tpms", ...}`),
+    /// replacing the whole tree (ryufield 1.B).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<Value>,
+    /// A field feature's body's resolution ("0.2 mm"): it founds a field
+    /// body; `""` takes the body away, leaving a field others reuse.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<String>,
 }
 
 impl FeatureFields {
@@ -1268,6 +1280,10 @@ pub enum Request {
         /// `json` (the default) or `csv`, which adds the CSV as `csv`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         format: Option<String>,
+        /// Price component lines from this machine's catalogue cache
+        /// (ryucad 46.E); never fetches.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        prices: bool,
     },
     /// What changed in a BOM between two revisions (`HEAD` and `working`
     /// by default).
@@ -1632,6 +1648,40 @@ pub enum Request {
     /// and its thread.
     #[serde(rename = "components.families")]
     ComponentsFamilies {},
+    /// A catalogue synced into the machine's cache (ryucad 46.E): its
+    /// index, then the series asked for (by default those ryucad decodes),
+    /// one request at a time. It never writes the project.
+    #[serde(rename = "components.sync")]
+    ComponentsSync {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        series: Vec<String>,
+        /// Another address with the site's paths (a mirror; tests).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+    },
+    /// The catalogue sources, and what this machine's cache holds of each.
+    #[serde(rename = "components.sources")]
+    ComponentsSources {},
+    /// Models in this machine's catalogue cache: by supplier, family,
+    /// series and conditions (`thread=M3`, `length>=8mm`, a page's own
+    /// parameter by name). It never fetches.
+    #[serde(rename = "components.search")]
+    ComponentsSearch {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        supplier: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        family: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        series: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        conditions: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u64>,
+    },
+    /// One model: the cache's numbers and price, what its part number
+    /// says, and what components.json must still give to place it.
+    #[serde(rename = "components.show")]
+    ComponentsShow { mpn: String },
     #[serde(rename = "standards.list")]
     StandardsList {
         table: String,

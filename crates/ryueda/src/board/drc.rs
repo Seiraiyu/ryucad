@@ -2605,6 +2605,16 @@ pub fn now(session: &mut crate::session::Session, id: &crate::id::Id) -> Option<
     session.board_check(id).ok().map(|c| c.findings.clone())
 }
 
+/// The findings a write's answer is a delta from: [`now`], or nothing in
+/// a batch's op, whose delta is nothing too (ryueda 15.B: the board's
+/// check brought up to date after every op was most of a batch's time).
+pub fn before(session: &mut crate::session::Session, id: &crate::id::Id) -> Option<Vec<Finding>> {
+    if session.batching {
+        return None;
+    }
+    now(session, id)
+}
+
 /// What a write did to the board's findings: those it added, the IDs it
 /// removed, and the counts left; `{error}` when the board doesn't check.
 pub fn delta(
@@ -2612,6 +2622,10 @@ pub fn delta(
     id: &crate::id::Id,
     before: Option<Vec<Finding>>,
 ) -> Value {
+    // A batch's op: the end state is checked once (ryueda 15.B).
+    if session.batching {
+        return Value::Null;
+    }
     let after = match session.board_check(id) {
         Ok(c) => c,
         Err(e) => return json!({"error": e}),

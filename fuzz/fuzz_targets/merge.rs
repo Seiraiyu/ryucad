@@ -11,7 +11,7 @@
 //! flange or flange, `0xef` a planar face or a surface extrude, `0xee` an
 //! unfold or refold, `0xed` a face tweak, `0xec` a thicken or a fill (by the
 //! parity of the edit bytes), `0xeb` a draft, `0xea` a split by a tool, `0xe8` a delete_face or a tweak's topology and blends, each at the format a build writes, `0xe7` a blend edit, `0xe6` an insert or a delete of bodies (by
-//! the parity of the edit bytes), `0xe5` an instance pattern that follows a part's places, `0xe4` a hole's geometry (ryucad 28.B), `0xe3` a hole's places (ryucad 28.C), `0xe2` a form (ryucad 42), `0xe1` a coordinate system (ryucad 46.C). Merging must never panic, must give the same bytes twice,
+//! the parity of the edit bytes), `0xe5` an instance pattern that follows a part's places, `0xe4` a hole's geometry (ryucad 28.B), `0xe3` a hole's places (ryucad 28.C), `0xe2` a form (ryucad 42), `0xe1` a coordinate system (ryucad 46.C), `0xe0` a field's tree (ryufield 1.B). Merging must never panic, must give the same bytes twice,
 //! must be canonical JSON whose record holds as many conflicts as it says
 //! unless it fell back to lines, and readable files never fall back. A
 //! side that changed nothing gives the other, an instance's pose never
@@ -585,6 +585,53 @@ fn edit_datum(v: &mut Value, op: u8, arg: u8) {
         }
         _ if arg % 2 == 0 => v["from"] = json!({"feature": format!("d{}", arg % 5)}),
         _ => v["from"] = json!({"entity": format!("p{}", arg % 7), "feature": "s"}),
+    }
+}
+
+/// A field's edit (ryufield 1.B): a node's scalar changed, a node's kind
+/// changed (a sheet made a solid, a box a ball), a child added to or
+/// taken from the intersect's list, or the resolution changed.
+fn edit_field(v: &mut Value, op: u8, arg: u8) {
+    let of = |v: &mut Value| v["node"]["of"].as_array_mut().map(std::mem::take);
+    match op % 5 {
+        0 => {
+            if let Some(n) = v["node"]["of"].get_mut(0) {
+                n["thickness"] = json!(format!("{} mm", 1 + arg % 3));
+            }
+        }
+        1 => {
+            if let Some(n) = v["node"]["of"].get_mut(0) {
+                let inner = n
+                    .get("of")
+                    .cloned()
+                    .unwrap_or(json!({"node": "ball", "radius": "1 mm"}));
+                *n = if arg % 2 == 0 {
+                    json!({"node": "solid", "of": inner})
+                } else {
+                    json!({"node": "sheet", "thickness": "1 mm", "of": inner})
+                };
+            }
+        }
+        2 => {
+            if let Some(n) = v["node"]["of"].get_mut(1) {
+                *n = if arg % 2 == 0 {
+                    json!({"node": "ball", "radius": format!("{} mm", 4 + arg % 5)})
+                } else {
+                    json!({"node": "box", "size": ["16 mm", "16 mm", format!("{} mm", 4 + arg % 5)]})
+                };
+            }
+        }
+        3 => {
+            if let Some(mut list) = of(v) {
+                if arg % 2 == 0 && list.len() > 1 {
+                    list.pop();
+                } else {
+                    list.push(json!({"node": "ball", "radius": format!("{} mm", 2 + arg % 4)}));
+                }
+                v["node"]["of"] = Value::Array(list);
+            }
+        }
+        _ => v["body"]["resolution"] = json!(format!("0.{} mm", 1 + arg % 9)),
     }
 }
 
@@ -1827,9 +1874,10 @@ fuzz_target!(|data: &[u8]| {
     // edit (33), `0xe6` an insert or a delete of bodies (34), `0xe5` a
     // following instance pattern (35), `0xe4` a hole's geometry (36,
     // ryucad 28.B), `0xe3` a hole's places (37, ryucad 28.C), `0xe2` a
-    // form (38, ryucad 42), `0xe1` a coordinate system (39, ryucad 46.C);
-    // every other byte picks as it did before them.
+    // form (38, ryucad 42), `0xe1` a coordinate system (39, ryucad 46.C),
+    // `0xe0` a field's tree (40, ryufield 1.B); every other byte picks as it did before them.
     let kind = match mode {
+        0xe0 => 40,
         0xe1 => 39,
         0xe2 => 38,
         0xe3 => 37,
@@ -1939,6 +1987,12 @@ fuzz_target!(|data: &[u8]| {
                          "target": "h", "tool": {"body": "t"}}),
             32 => json!({"format": 20, "kind": "ryucad.feature", "type": "delete_face",
                          "target": "b", "faces": [{"feature": "b", "name": format!("{:032x}", 1)}]}),
+            40 => json!({"format": 36, "kind": "ryucad.feature", "type": "field",
+                "body": {"resolution": "0.5 mm"},
+                "node": {"node": "intersect", "of": [
+                    {"node": "sheet", "thickness": "1 mm",
+                     "of": {"node": "tpms", "kind": "gyroid", "cell": "8 mm"}},
+                    {"node": "box", "size": ["16 mm", "16 mm", "8 mm"]}]}}),
             39 => json!({"format": 33, "kind": "ryucad.feature", "type": "coordinate_system",
                          "by": "offset", "from": {"feature": "cs0"},
                          "translate": ["0 mm", "0 mm", "5 mm"],
@@ -2077,6 +2131,7 @@ fuzz_target!(|data: &[u8]| {
             36 => edit_hole_geometry(v, op, arg),
             37 => edit_hole_places(v, op, arg),
             38 => edit_form(v, op, arg),
+            40 => edit_field(v, op, arg),
             39 => edit_system(v, op, arg),
             _ => edit_record(v, op, arg),
         };
@@ -2377,6 +2432,18 @@ fuzz_target!(|data: &[u8]| {
                     ["", "/plane", "/flip", "/keep", "/operation", "/targets"]
                         .contains(&k.as_str()),
                     "conflicted inside a mirror's or split's value at {k}: {v}"
+                );
+            }
+        }
+        // A field node's kind is one value: no conflict is ever at a
+        // node's tag alone (ryufield 1.B).
+        if kind == 40 {
+            let (merged, _) = bytes(&text(&base), &text(&ours), &text(&theirs));
+            let v: Value = serde_json::from_slice(&merged).expect("JSON");
+            for k in record(&v).keys() {
+                assert!(
+                    !k.ends_with("/node") || k == "/node",
+                    "conflicted at a field node's tag {k}: {v}"
                 );
             }
         }

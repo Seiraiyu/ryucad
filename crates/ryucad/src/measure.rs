@@ -877,6 +877,34 @@ pub fn run(
         })
         .collect();
     let mode = modes::Mode::parse(args.mode.as_deref())?;
+    // A field body (ryufield 1.B): its volume and area, nothing else.
+    for p in &picks {
+        let pick::Pick::Ref(r) = p else { continue };
+        let Some((_, fid, b)) = crate::field::of_ref(s, r)? else {
+            continue;
+        };
+        if picks.len() > 1 || mode != modes::Mode::Auto {
+            return Err(Error::new(
+                Code::InvalidParam,
+                format!("{r}: a field body has no faces, edges or vertices: measure its volume"),
+            )
+            .with("entity", r));
+        }
+        let job = s.job().clone();
+        let m = crate::field::mass(&fid, &b, 1.0, &job)?;
+        let mut v = json!({"entity": r, "kind": "field", "rule": "body",
+                           "volume": value(m.volume, Kind::Volume, unit),
+                           "area": value(m.area, Kind::Area, unit),
+                           "mode": mode.name()});
+        if let Some(c) = commit {
+            v["commit"] = json!(c);
+        }
+        v["unit"] = json!(unit.as_str());
+        if let Some(p) = args.precision {
+            restyle(&mut v, unit, p as usize);
+        }
+        return Ok(v);
+    }
     let (onto_dir, onto_spec) = match onto(s, args.onto.as_ref(), camera)? {
         Some((d, v)) => (Some(d), Some(v)),
         None => (None, None),

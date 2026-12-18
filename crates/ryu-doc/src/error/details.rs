@@ -169,6 +169,7 @@ details! {
         key("param", Str, "The parameter at fault, by its name in the request or the file."),
         key("family", Str, "A component's family."),
         key("series", Str, "A component series in components.json."),
+        key("datasheet", Str, "A component series' catalogue PDF, where the numbers it needs are."),
         alias("parameter", "param"),
         alias("field", "param"),
         key("value", Any, "The value given."),
@@ -177,6 +178,7 @@ details! {
         alias("expected", "wanted"),
         key("known", Arr, "The names accepted."),
         alias("accepts", "known"),
+        key("blocks", Arr, "The other blocks that use it (`rail delete --reassign` onto a net, ryueda 15.B)."),
         key("feature", Str, "The feature at fault."),
         key("part", Str, "The part at fault."),
         key("solid", Str, "The solid at fault."),
@@ -362,6 +364,7 @@ details! {
         key("entity", Str, "The entity at fault."),
         key("reason", Str, "Why, as a word agents branch on (`shadows_builtin`)."),
         key("known", Arr, "The names accepted."),
+        key("line", Num, "The line at fault, from 1 (a batch file's JSON lines, ryueda 15.B)."),
         key("eco", Str, "The ECO whose file is at fault."),
     ],
     ReferenceWrongKind => [
@@ -533,6 +536,26 @@ details! {
     ComponentSeriesUnsupported => [
         key("mpn", Str, "The part number given."),
         key("known", Arr, "The families a component can be."),
+        key("series", Str, "The series the part number's first part names."),
+        key("decoded", Arr, "The series whose part numbers ryucad reads."),
+    ],
+    ComponentsSourceUnreachable => [
+        key("source", Str, "The catalogue (`jlcmc`)."),
+        key("url", Str, "The address that didn't answer."),
+        key("status", Num, "The HTTP status it answered with, where it answered."),
+    ],
+    ComponentsSourceRefused => [
+        key("source", Str, "The catalogue (`jlcmc`)."),
+        key("series", Str, "The series whose page didn't read."),
+        key("url", Str, "The page."),
+        key("reason", Str, "`not_found`, `no_state` or `shape`."),
+    ],
+    ComponentsCacheStale => [
+        key("source", Str, "The catalogue (`jlcmc`)."),
+        key("reason", Str, "`missing` (never synced here) or `stale`."),
+        key("series", Arr, "The series concerned."),
+        key("age_days", Num, "How many days old the oldest is."),
+        key("command", Str, "The sync to run."),
     ],
     FastenerPartChanged => [
         key("part", Str, "The part holding the hole."),
@@ -1741,6 +1764,21 @@ details! {
         key("at", Num, "Its byte offset in the text form, when it was text."),
         key("keys", Arr, "The keys a query takes, when the key was unknown."),
         key("kinds", Arr, "The kinds `kind` takes, when the kind was unknown."),
+    ],
+    FieldUnbounded => [
+        key("feature", Str, "The field feature; `pointer` is the node with no bound."),
+    ],
+    FieldTooLarge => [
+        key("feature", Str, "The field feature."),
+        key("depth", Num, "The octree levels its box needs, when that is why."),
+        key("max_depth", Num, "The most ryufield takes."),
+        key("spent", Num, "The cells judged before the level that would pass the budget."),
+        key("budget", Num, "The cells a field body's sampling may judge."),
+    ],
+    ExportFieldUnsupported => [
+        key("part", Str, "The part exported."),
+        key("format", Str, "The format asked for."),
+        key("fields", Arr, "Each field body, with its part and feature."),
     ],
 }
 
