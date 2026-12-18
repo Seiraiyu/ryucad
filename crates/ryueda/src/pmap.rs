@@ -236,7 +236,8 @@ impl<K: Ord + Clone, V: Clone> PMap<K, V> {
         type Cursor<'a, K, V> = std::iter::Peekable<std::collections::btree_map::Iter<'a, K, V>>;
         let mut out = Vec::new();
         let (mut i, mut j) = (0, 0);
-        let (mut a, mut b): (Option<Cursor<'a, K, V>>, Option<Cursor<'a, K, V>>) = (None, None);
+        let mut a: Option<Cursor<'a, K, V>> = None;
+        let mut b: Option<Cursor<'a, K, V>> = None;
         loop {
             if a.as_mut().is_some_and(|x| x.peek().is_none()) {
                 a = None;

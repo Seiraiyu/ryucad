@@ -2045,7 +2045,8 @@ pub fn assemble_edit(
             }
         }
     }
-    let lanes: Vec<(String, Vec<(String, Arc<Shape>)>)> = lanes
+    type Lanes = Vec<(String, Vec<(String, Arc<Shape>)>)>;
+    let lanes: Lanes = lanes
         .into_iter()
         .map(|l| (l.name, splice_all(l.old, l.pos, l.edits)))
         .collect();

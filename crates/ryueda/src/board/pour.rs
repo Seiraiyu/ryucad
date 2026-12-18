@@ -686,7 +686,8 @@ fn fill_one(
     // tile, so its pieces are the same polygons: their regions keep the
     // last fill's `Arc`, which the layout's diff reads by pointer (21.C).
     let kept = kept_regions(prev);
-    let (regions, places): (Vec<std::sync::Arc<Shape>>, Vec<(i64, i64, u32)>) = t
+    type Place = (i64, i64, u32);
+    let (regions, places): (Vec<std::sync::Arc<Shape>>, Vec<Place>) = t
         .pieces()
         .filter_map(|(ti, i, p)| {
             let tile = &t.tiles[ti];
