@@ -899,44 +899,44 @@ impl Names<'_> {
                         bus: Some(bus),
                     }
                 } else {
-                let long = ["wire", "within", "regions,", "label", "between"];
-                let style_words: Vec<&str> = rest.iter().skip(1).map(String::as_str).collect();
-                let style = if style_words == long {
-                    NetStyle::Grouped
-                } else {
-                    if rest.len() != 2 {
-                        return Err(usage(text, form));
+                    let long = ["wire", "within", "regions,", "label", "between"];
+                    let style_words: Vec<&str> = rest.iter().skip(1).map(String::as_str).collect();
+                    let style = if style_words == long {
+                        NetStyle::Grouped
+                    } else {
+                        if rest.len() != 2 {
+                            return Err(usage(text, form));
+                        }
+                        match rest[1].as_str() {
+                            "wire" => NetStyle::Wire,
+                            "label" => NetStyle::Label,
+                            "port" => NetStyle::Port,
+                            "grouped" => NetStyle::Grouped,
+                            "bus" => NetStyle::Bus,
+                            _ => return Err(usage(text, form)),
+                        }
+                    };
+                    // A net first; a bus by `bus:NAME`, or by its name where no
+                    // net has it (plan 2.C).
+                    let net = if rest[0].starts_with("bus:") {
+                        self.bus(&rest[0])?
+                    } else {
+                        match self.net(&rest[0]) {
+                            Ok(n) => n,
+                            Err(e) => self.bus(&rest[0]).map_err(|_| e)?,
+                        }
+                    };
+                    if style == NetStyle::Bus && !net.starts_with("bus:") {
+                        return Err(usage(
+                            text,
+                            "net BUS bus: only a bus is drawn as one (bus:NAME)",
+                        ));
                     }
-                    match rest[1].as_str() {
-                        "wire" => NetStyle::Wire,
-                        "label" => NetStyle::Label,
-                        "port" => NetStyle::Port,
-                        "grouped" => NetStyle::Grouped,
-                        "bus" => NetStyle::Bus,
-                        _ => return Err(usage(text, form)),
+                    Instruction::Net {
+                        net,
+                        style,
+                        bus: None,
                     }
-                };
-                // A net first; a bus by `bus:NAME`, or by its name where no
-                // net has it (plan 2.C).
-                let net = if rest[0].starts_with("bus:") {
-                    self.bus(&rest[0])?
-                } else {
-                    match self.net(&rest[0]) {
-                        Ok(n) => n,
-                        Err(e) => self.bus(&rest[0]).map_err(|_| e)?,
-                    }
-                };
-                if style == NetStyle::Bus && !net.starts_with("bus:") {
-                    return Err(usage(
-                        text,
-                        "net BUS bus: only a bus is drawn as one (bus:NAME)",
-                    ));
-                }
-                Instruction::Net {
-                    net,
-                    style,
-                    bus: None,
-                }
                 }
             }
             "label" => {

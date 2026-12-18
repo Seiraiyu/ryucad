@@ -103,7 +103,10 @@ const KICAD_MAX: usize = 1025;
 
 /// A bus label's members, read as `ryueda::busname` reads them with
 /// KiCad's range limit.
-pub(crate) fn bus_members(text: &str, aliases: &BTreeMap<String, Vec<String>>) -> Option<Vec<String>> {
+pub(crate) fn bus_members(
+    text: &str,
+    aliases: &BTreeMap<String, Vec<String>>,
+) -> Option<Vec<String>> {
     crate::busname::members_up_to(text, aliases, KICAD_MAX)
 }
 
@@ -1917,7 +1920,6 @@ pub(crate) mod tests {
         let path = crate::schem::layout_path(&rb);
         assert!(p2.writes.0.iter().all(|(x, _)| *x != path));
     }
-
 
     #[test]
     fn a_bus_alias_declared_in_the_root_serves_its_children() {

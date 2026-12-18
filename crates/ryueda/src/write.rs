@@ -433,14 +433,19 @@ pub fn node(p: &Project, b: &BlockFiles, text: &str) -> Result<Node> {
     }
     if let Some(name) = text.strip_prefix("harness:") {
         let found = block.and_then(|x| {
-            x.harnesses
-                .keys()
-                .find(|k| k.as_str() == name)
-                .or_else(|| x.harnesses.iter().find(|(_, y)| y.name == name).map(|(k, _)| k))
+            x.harnesses.keys().find(|k| k.as_str() == name).or_else(|| {
+                x.harnesses
+                    .iter()
+                    .find(|(_, y)| y.name == name)
+                    .map(|(k, _)| k)
+            })
         });
         return found.cloned().map(Node::Harness).ok_or_else(|| {
-            Error::new(Code::NotFound, format!("block {} has no harness {name}", b.id))
-                .with("harness", name)
+            Error::new(
+                Code::NotFound,
+                format!("block {} has no harness {name}", b.id),
+            )
+            .with("harness", name)
         });
     }
     if let Some(r) = text.strip_prefix("rail:") {

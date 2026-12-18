@@ -354,7 +354,12 @@ fn load_block(src: &dyn Source, id: Id, faults: &mut Vec<Fault>) -> Result<Optio
     }
     let path = block_path(&id);
     let block = match file {
-        Some(bytes) => match doc::read::<Block>(&bytes, &path, conn::BLOCK_KIND, conn::FORMAT_2) {
+        Some(bytes) => match doc::read::<Block>(
+            &bytes,
+            &path,
+            conn::BLOCK_KIND,
+            conn::newest(conn::BLOCK_KIND),
+        ) {
             Ok(b) => Loaded {
                 faults: b
                     .check()

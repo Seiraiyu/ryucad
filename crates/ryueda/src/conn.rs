@@ -874,7 +874,8 @@ pub(crate) mod tests {
         assert_eq!(b.ports[&id("d")].kind, PortKind::Bus);
         let harness = json!({"name": "mcu", "harnesses": {"io": {"name": "IO", "type": "mcu_io"}}});
         assert_eq!(format_of(BLOCK_KIND, &harness), 3);
-        let rail = json!({"name": "p", "buses": {"p": {"name": "P", "nets": ["a", {"rail": "gnd"}]}}});
+        let rail =
+            json!({"name": "p", "buses": {"p": {"name": "P", "nets": ["a", {"rail": "gnd"}]}}});
         assert_eq!(format_of(BLOCK_KIND, &rail), 3);
         let plain = json!({"name": "mcu", "properties": {"x": "1"}});
         assert_eq!(format_of(BLOCK_KIND, &plain), 2);
@@ -882,7 +883,10 @@ pub(crate) mod tests {
         assert_eq!(newest(BLOCK_KIND), 3);
         // A net port writes as it always did.
         let p = Port::net("SDA", Direction::In, None);
-        assert_eq!(serde_json::to_value(&p).unwrap(), json!({"name": "SDA", "direction": "in"}));
+        assert_eq!(
+            serde_json::to_value(&p).unwrap(),
+            json!({"name": "SDA", "direction": "in"})
+        );
     }
 
     #[test]

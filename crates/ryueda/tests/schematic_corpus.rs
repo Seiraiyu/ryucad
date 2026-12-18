@@ -2207,7 +2207,13 @@ fn a_net_in_two_buses_is_drawn_in_the_one_named() {
     ryueda(
         &board,
         1,
-        &["block", "edit", "mitayi", "--add-bus", "PAIR=qspi_sd0,qspi_sd1"],
+        &[
+            "block",
+            "edit",
+            "mitayi",
+            "--add-bus",
+            "PAIR=qspi_sd0,qspi_sd1",
+        ],
     );
     ryueda(&board, 1, &["layout"]);
     ryueda(&board, 1, &["place", "mitayi", "net QSPI_SD0 bus QSPI_SD"]);

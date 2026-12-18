@@ -132,7 +132,10 @@ mod tests {
             members_up_to("D[0..3]", &none, 1025).unwrap(),
             ["D0", "D1", "D2", "D3"]
         );
-        assert_eq!(members_up_to("{SDA SCL}", &none, 1025).unwrap(), ["SDA", "SCL"]);
+        assert_eq!(
+            members_up_to("{SDA SCL}", &none, 1025).unwrap(),
+            ["SDA", "SCL"]
+        );
         assert_eq!(
             members_up_to("I2C{SDA SCL}", &none, 1025).unwrap(),
             ["I2C.SDA", "I2C.SCL"]
@@ -161,8 +164,15 @@ mod tests {
         let none = BTreeMap::new();
         assert_eq!(members("D[3..0]", &none).unwrap(), ["D3", "D2", "D1", "D0"]);
         assert_eq!(members("D[0..255]", &none).unwrap().len(), 256);
-        assert_eq!(members("D[0..256]", &none), None, "257 members is past the limit");
-        assert_eq!(members_up_to("D[0..1023]", &none, 1024).unwrap().len(), 1024);
+        assert_eq!(
+            members("D[0..256]", &none),
+            None,
+            "257 members is past the limit"
+        );
+        assert_eq!(
+            members_up_to("D[0..1023]", &none, 1024).unwrap().len(),
+            1024
+        );
         assert_eq!(members_up_to("D[0..1024]", &none, 1024), None);
     }
 

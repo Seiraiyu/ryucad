@@ -839,7 +839,11 @@ pub fn block_edit(
                 })?;
                 let nets: Option<Vec<Node>> = nets
                     .as_ref()
-                    .map(|n| n.iter().map(|x| net(x).map(Node::Net)).collect::<Result<_>>())
+                    .map(|n| {
+                        n.iter()
+                            .map(|x| net(x).map(Node::Net))
+                            .collect::<Result<_>>()
+                    })
                     .transpose()
                     .map_err(at)?;
                 if let Some(n) = &nets {
@@ -1042,22 +1046,29 @@ fn expand_bus(
             .iter()
             .find(|(_, n)| n.item.as_ref().is_ok_and(|n| &n.name == m))
             .map(|(id, _)| id.clone())
-            .or_else(|| made.iter().find(|(_, n)| &n.name == m).map(|(id, _)| id.clone()));
+            .or_else(|| {
+                made.iter()
+                    .find(|(_, n)| &n.name == m)
+                    .map(|(id, _)| id.clone())
+            });
         let nid = match have {
             Some(id) => id,
             None => {
                 let nid = write::new_named_id(None, Some(m), "net", |s| {
                     files.has(s) || made.iter().any(|(k, _)| k.as_str() == s)
                 })?;
-                made.push((nid.clone(), conn::Net {
-                    name: m.clone(),
-                    class: None,
-                    voltage: None,
-                    current: None,
-                    impedance: None,
-                    pair: None,
-                    tags: Default::default(),
-                }));
+                made.push((
+                    nid.clone(),
+                    conn::Net {
+                        name: m.clone(),
+                        class: None,
+                        voltage: None,
+                        current: None,
+                        impedance: None,
+                        pair: None,
+                        tags: Default::default(),
+                    },
+                ));
                 nid
             }
         };
@@ -1138,6 +1149,12 @@ fn add_harness(
                 Error::new(Code::NetNotFound, format!("block {bid} has no net {text}"))
                     .with("net", text)
             })?,
+            // A net of the leaf's name already (a harness of that name
+            // removed and added again, its nets kept): that net.
+            None if files.net(&format!("{name}.{leaf}")).ok().flatten().is_some() => files
+                .net(&format!("{name}.{leaf}"))?
+                .cloned()
+                .expect("found above"),
             None => {
                 let shown = format!("{name}.{leaf}");
                 let nid = write::new_named_id(None, Some(&shown), "net", |s| {
@@ -1175,7 +1192,12 @@ fn harness_of(b: &Block, bid: &Id, text: &str) -> Result<Id> {
     b.harnesses
         .keys()
         .find(|k| k.as_str() == text)
-        .or_else(|| b.harnesses.iter().find(|(_, h)| h.name == text).map(|(k, _)| k))
+        .or_else(|| {
+            b.harnesses
+                .iter()
+                .find(|(_, h)| h.name == text)
+                .map(|(k, _)| k)
+        })
         .cloned()
         .ok_or_else(|| {
             Error::new(

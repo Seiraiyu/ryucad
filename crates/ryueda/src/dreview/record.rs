@@ -191,9 +191,7 @@ fn normalised(p: &Project, design: &Id, refs: &[String]) -> Result<Vec<String>> 
                     _ => (*r).clone(),
                 });
             }
-            if on_board(p, r)
-                || crate::erc::placed_libcomp(p, r).is_some()
-            {
+            if on_board(p, r) || crate::erc::placed_libcomp(p, r).is_some() {
                 return Ok(r.clone());
             }
             if index.is_none() {

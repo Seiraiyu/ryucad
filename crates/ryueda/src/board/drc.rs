@@ -3276,7 +3276,10 @@ pub(crate) fn named(mut found: Vec<Finding>, s: &super::shapes::BoardShapes) -> 
 /// A refusal naming nets by their local IDs (`net <id>`) named by their
 /// flattened names, as [`named`] names findings (#1757): its message reads
 /// `net <name>`, and a `net` detail gains `net_name`.
-pub(crate) fn error_named(mut e: crate::error::Error, names: &BTreeMap<String, String>) -> crate::error::Error {
+pub(crate) fn error_named(
+    mut e: crate::error::Error,
+    names: &BTreeMap<String, String>,
+) -> crate::error::Error {
     let ids: Vec<String> = {
         let mut out = Vec::new();
         let mut rest = e.message.as_str();

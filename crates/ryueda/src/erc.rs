@@ -826,7 +826,10 @@ fn identification_checks(f: &mut Found, p: &Project, n: &Netlist) {
 fn hierarchy_checks(f: &mut Found, p: &Project, n: &Netlist) {
     use crate::conn::{Block, PortKind};
     let block = |id: &Id| -> Option<&Block> {
-        p.conn.blocks.get(id).and_then(|b| b.block.item.as_ref().ok())
+        p.conn
+            .blocks
+            .get(id)
+            .and_then(|b| b.block.item.as_ref().ok())
     };
     // Each block the design uses, once: an instance's mapping is its
     // block's, the same at every occurrence.
@@ -862,7 +865,9 @@ fn hierarchy_checks(f: &mut Found, p: &Project, n: &Netlist) {
                             .as_ref()
                             .and_then(|b| child.buses.get(b))
                             .map_or(0, |x| x.nets.len());
-                        let Some(theirs) = parent.buses.get(pb) else { continue };
+                        let Some(theirs) = parent.buses.get(pb) else {
+                            continue;
+                        };
                         let bw = theirs.nets.len();
                         if pw != bw {
                             f.add(
@@ -914,13 +919,17 @@ fn hierarchy_checks(f: &mut Found, p: &Project, n: &Netlist) {
         };
         let on_pin = |id: &Id| {
             files.components.values().any(|c| {
-                c.item
-                    .as_ref()
-                    .is_ok_and(|c| c.pins.values().any(|x| matches!(x, Node::Net(m) if m == id)))
+                c.item.as_ref().is_ok_and(|c| {
+                    c.pins
+                        .values()
+                        .any(|x| matches!(x, Node::Net(m) if m == id))
+                })
             }) || files.instances.values().any(|i| {
-                i.item
-                    .as_ref()
-                    .is_ok_and(|i| i.ports.values().any(|x| matches!(x, Node::Net(m) if m == id)))
+                i.item.as_ref().is_ok_and(|i| {
+                    i.ports
+                        .values()
+                        .any(|x| matches!(x, Node::Net(m) if m == id))
+                })
             })
         };
         for (bus_id, bus) in &b.buses {
@@ -995,7 +1004,9 @@ fn harness_mapping(
 fn harness_bindings(f: &mut Found, p: &Project, used: &BTreeSet<Id>) {
     let types = crate::harness::types_of(p);
     for bid in used {
-        let Some(files) = p.conn.blocks.get(bid) else { continue };
+        let Some(files) = p.conn.blocks.get(bid) else {
+            continue;
+        };
         let Ok(b) = &files.block.item else { continue };
         for (hid, h) in &b.harnesses {
             let key = crate::harness::type_key(p, bid, &h.ty);

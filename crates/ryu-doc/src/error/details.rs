@@ -993,6 +993,7 @@ details! {
         key("port_width", Num, "How many members the port's bus has."),
         key("bus", Str, "The parent's bus it is mapped to, by its name."),
         key("bus_width", Num, "How many members that bus has."),
+        key("param", Str, "The request parameter that mapped it, for a write refused."),
     ],
     BusPortUnmapped => [
         key("block", Str, "The block whose bus port it is."),
@@ -1014,6 +1015,7 @@ details! {
         key("port_type", Str, "The port's harness type, by its reference."),
         key("harness", Str, "The parent's harness it is mapped to, by its name."),
         key("harness_type", Str, "That harness's type, by its reference."),
+        key("param", Str, "The request parameter that mapped it, for a write refused."),
     ],
     HarnessMemberMissing => [
         key("block", Str, "The block holding the harness."),

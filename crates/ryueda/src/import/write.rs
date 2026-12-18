@@ -644,12 +644,7 @@ fn plan_design(
                 ports: b
                     .ports
                     .iter()
-                    .map(|(k, x)| {
-                        (
-                            of(k),
-                            conn::Port::net(x.name.clone(), x.direction, None),
-                        )
-                    })
+                    .map(|(k, x)| (of(k), conn::Port::net(x.name.clone(), x.direction, None)))
                     .collect(),
                 buses: b
                     .buses

@@ -78,7 +78,9 @@ pub fn create(
     if p.library(SELF)?.harnesses.contains_key(&id) {
         return Err(Error::new(
             Code::InvalidParam,
-            format!("this project's library has a harness type {id} already; harness edit changes it"),
+            format!(
+                "this project's library has a harness type {id} already; harness edit changes it"
+            ),
         )
         .with("param", "id"));
     }
@@ -139,7 +141,11 @@ fn users(p: &Project, types: &Types, key: &str) -> Vec<String> {
         let alias = k.split_once('/').map_or(SELF, |(a, _)| a);
         for m in &t.members {
             if m.kind == harness::MemberKind::Harness
-                && m.of.as_deref().map(|o| harness::resolve(alias, o)).as_deref() == Some(key)
+                && m.of
+                    .as_deref()
+                    .map(|o| harness::resolve(alias, o))
+                    .as_deref()
+                    == Some(key)
             {
                 out.push(format!("harness {k}"));
             }

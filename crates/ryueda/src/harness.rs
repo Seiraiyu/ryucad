@@ -80,7 +80,17 @@ impl Type {
         let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
         for (i, m) in self.members.iter().enumerate() {
             let at = format!("/members/{i}");
-            if !line(&m.name) {
+            // A bus member with no `of` is named by its notation, whose
+            // range may hold dots (`CS[0..1]`): its leaves carry none.
+            let notation = m.kind == MemberKind::Bus
+                && m.of.is_none()
+                && crate::busname::members(&m.name, &BTreeMap::new()).is_some();
+            let named = if notation {
+                (1..=60).contains(&m.name.chars().count()) && !m.name.contains('\n')
+            } else {
+                line(&m.name)
+            };
+            if !named {
                 out.push(
                     invalid("a member's name is one line of 1 to 60 characters, no dot")
                         .with("pointer", format!("{at}/name")),
@@ -93,9 +103,8 @@ impl Type {
                 );
             }
             match m.kind {
-                MemberKind::Net if m.of.is_some() => out.push(
-                    invalid("a net member has no `of`").with("pointer", format!("{at}/of")),
-                ),
+                MemberKind::Net if m.of.is_some() => out
+                    .push(invalid("a net member has no `of`").with("pointer", format!("{at}/of"))),
                 MemberKind::Bus => {
                     let text = m.of.as_deref().unwrap_or(&m.name);
                     if crate::busname::members(text, &BTreeMap::new()).is_none() {
@@ -202,8 +211,11 @@ pub fn leaves(types: &Types, key: &str) -> Result<Vec<String>> {
             .with("harness", key));
         }
         let t = types.get(key).ok_or_else(|| {
-            Error::new(Code::NotFound, format!("harness type {key} isn't in the library"))
-                .with("harness", key)
+            Error::new(
+                Code::NotFound,
+                format!("harness type {key} isn't in the library"),
+            )
+            .with("harness", key)
         })?;
         seen.push(key.to_owned());
         let join = |x: &str| match prefix {
@@ -278,7 +290,8 @@ pub fn check_all(types: &Types) -> Vec<(String, Fault)> {
                         .is_err()
                 })
                 .map_or_else(|| "/members".to_owned(), |i| format!("/members/{i}/of"));
-            let mut f = Fault::error(Code::HarnessInvalid, e.message.clone()).with("pointer", pointer);
+            let mut f =
+                Fault::error(Code::HarnessInvalid, e.message.clone()).with("pointer", pointer);
             f.error.details = merge(f.error.details, &e.details);
             out.push((key.clone(), f));
         }
@@ -362,7 +375,10 @@ mod tests {
         assert_eq!(key, "self/a");
         assert_eq!(first.error.code, Code::HarnessInvalid);
         assert_eq!(first.error.details["pointer"], "/members/0/of");
-        assert_eq!(first.error.details["cycle"], json!(["self/a", "self/b", "self/a"]));
+        assert_eq!(
+            first.error.details["cycle"],
+            json!(["self/a", "self/b", "self/a"])
+        );
     }
 
     #[test]
