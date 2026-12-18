@@ -21,6 +21,7 @@ use crate::holes::{Holes, Row};
 use crate::session::Session;
 use ryukei::geom::{Box3, Point3, Rigid, Vector3};
 use ryukei::tol::LINEAR_RESOLUTION;
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -929,7 +930,33 @@ impl Joint {
     }
 }
 
-/// `asm`'s joints at `rev` (the working files when none).
+/// What `asm`'s working joints are cached by: the model's hash, each part
+/// placed's holes key (or its revision), and the options' bits.
+fn cache_key(session: &mut Session, model: &Model, o: Options) -> Result<String> {
+    let mut h = blake3::Hasher::new();
+    h.update(model.hash.as_bytes());
+    let mut seen = BTreeSet::new();
+    for oc in &model.occurrences {
+        let rev = format!("{:?}", oc.rev);
+        if !seen.insert((oc.part.clone(), rev.clone())) {
+            continue;
+        }
+        h.update(oc.part.as_str().as_bytes());
+        h.update(&[0]);
+        if oc.rev == Rev::Working {
+            h.update(crate::holes::key(session, &oc.part)?.as_bytes());
+        } else {
+            h.update(rev.as_bytes());
+        }
+        h.update(&[0]);
+    }
+    h.update(&o.min_engagement.to_bits().to_le_bytes());
+    h.update(&o.protrusion.to_bits().to_le_bytes());
+    Ok(h.finalize().to_hex()[..32].to_owned())
+}
+
+/// `asm`'s joints at `rev` (the working files when none), the working
+/// files' cached on the session's store.
 pub fn joints(
     session: &mut Session,
     asm: &Id,
@@ -937,8 +964,22 @@ pub fn joints(
     opts: Options,
 ) -> Result<Arc<Joints>> {
     let (_, session) = session.at(rev)?;
-    let (members, screws) = gather(session, asm, &Rev::Working)?;
+    let p = session.project().part(asm)?;
+    if crate::part::part_kind(p) != crate::doc::files::PartKind::Assembly {
+        return Err(Error::new(
+            Code::WrongPartKind,
+            format!("{asm} is a part: only an assembly has fastener joints"),
+        )
+        .with("part", asm));
+    }
     let model = session.model(asm, &Rev::Working)?;
+    let key = cache_key(session, &model, opts)?;
+    if let Some((k, j)) = session.store().joints.get(asm)
+        && *k == key
+    {
+        return Ok(Arc::clone(j));
+    }
+    let (members, screws) = gather(session, asm, &Rev::Working)?;
     let obs = obstacles(&model);
     let mut found = assemble(asm, members, screws);
     let job = session.job().clone();
@@ -951,7 +992,135 @@ pub fn joints(
     for j in &mut found.joints {
         j.lengths_by(opts);
     }
-    Ok(Arc::new(found))
+    let found = Arc::new(found);
+    session.put_joints(asm.clone(), key, Arc::clone(&found));
+    Ok(found)
+}
+
+fn mm(x: f64) -> Value {
+    json!(x * 1e3)
+}
+
+fn opt_mm(x: Option<f64>) -> Value {
+    x.map_or(Value::Null, mm)
+}
+
+impl Member {
+    pub fn to_json(&self, asm: &Id) -> Value {
+        json!({"occurrence": occurrence(asm, &self.occurrence), "part": self.part,
+               "ref": self.reference,
+               "kind": match self.kind { Kind::Hole => "hole", Kind::Thread => "thread" },
+               "drill_mm": self.drill * 1e3,
+               "thread": self.thread.as_ref().map(|t| t.designation.clone())})
+    }
+}
+
+impl Lengths {
+    pub fn to_json(&self) -> Value {
+        json!({"min_mm": self.min * 1e3, "max_mm": opt_mm(self.max),
+               "engagement_mm": self.engagement * 1e3, "plus_nut": self.plus_nut,
+               "fits": self.max.is_none_or(|m| m + LINEAR_RESOLUTION >= self.min),
+               "source": "common_practice", "note": ryu_standards::common_practice::NOTE})
+    }
+}
+
+impl Joint {
+    pub fn to_json(&self, asm: &Id) -> Value {
+        let o = self.origin;
+        let members: Vec<Value> = self
+            .members
+            .iter()
+            .map(|m| {
+                let mut x = m.member.to_json(asm);
+                x["role"] = json!(m.role.key());
+                x["from_mm"] = mm(m.near);
+                x["to_mm"] = mm(m.far);
+                x
+            })
+            .collect();
+        let fasteners: Vec<Value> = self
+            .screws
+            .iter()
+            .map(|s| {
+                json!({"occurrence": occurrence(asm, &s.screw.occurrence), "part": s.screw.part,
+                       "family": s.screw.family, "mpn": s.screw.mpn,
+                       "length_mm": s.screw.length * 1e3,
+                       "seat_mm": s.seat * 1e3, "tip_mm": s.tip * 1e3})
+            })
+            .collect();
+        let mut v = json!({
+            "id": self.id, "direction": self.direction,
+            "origin_m": [o.x, o.y, o.z], "axis": [self.axis.x, self.axis.y, self.axis.z],
+            "thread": self.thread.as_ref().map(|t| json!({"designation": t.designation,
+                "major_mm": t.major * 1e3, "pitch_mm": t.pitch * 1e3, "from": t.from})),
+            "members": members,
+            "seat_mm": opt_mm(self.seat), "grip_mm": opt_mm(self.grip()),
+            "free_mm": opt_mm(self.free),
+            "lengths": self.lengths.as_ref().map(Lengths::to_json),
+            "fasteners": fasteners,
+        });
+        if self.uncertain {
+            v["uncertain"] = json!(true);
+        }
+        v
+    }
+
+    /// Whether any member or screw lies under instance path `under`.
+    pub(crate) fn under(&self, under: &[Id]) -> bool {
+        self.members
+            .iter()
+            .any(|m| m.member.occurrence.starts_with(under))
+            || self
+                .screws
+                .iter()
+                .any(|s| s.screw.occurrence.starts_with(under))
+    }
+}
+
+/// An instance path from its text (`a/b`).
+pub(crate) fn path_of(text: &str) -> Result<Vec<Id>> {
+    text.split('/').map(|s| Id::parse(s, "instance")).collect()
+}
+
+/// `fasteners.list`.
+pub fn request(
+    session: &mut Session,
+    part: &str,
+    instance: Option<&str>,
+    lone: bool,
+    rev: Option<&str>,
+    opts: Options,
+) -> Result<Value> {
+    let asm = crate::part::part_id(part)?;
+    let under = instance.map(path_of).transpose()?.unwrap_or_default();
+    let j = joints(session, &asm, rev, opts)?;
+    let joints: Vec<Value> = j
+        .joints
+        .iter()
+        .filter(|x| x.under(&under))
+        .map(|x| x.to_json(&asm))
+        .collect();
+    let mut v = json!({"assembly": asm, "count": joints.len(), "joints": joints,
+        "options": {"min_engagement": opts.min_engagement, "protrusion": opts.protrusion}});
+    let unholed: Vec<String> = j
+        .unholed
+        .iter()
+        .filter(|s| s.occurrence.starts_with(&under))
+        .map(|s| occurrence(&asm, &s.occurrence))
+        .collect();
+    if !unholed.is_empty() {
+        v["unholed"] = json!(unholed);
+    }
+    if lone {
+        v["lone"] = json!(
+            j.lone
+                .iter()
+                .filter(|m| m.occurrence.starts_with(&under))
+                .map(|m| m.to_json(&asm))
+                .collect::<Vec<_>>()
+        );
+    }
+    Ok(v)
 }
 
 #[cfg(test)]
@@ -1242,5 +1411,29 @@ pub(crate) mod tests {
         let j = joints(&mut s, &frame(), None, o).unwrap();
         assert!((j.joints[0].lengths.as_ref().unwrap().min - (grip + 0.0045)).abs() < 1e-9);
         assert!(Options::new(Some(0.0), None).is_err());
+    }
+
+    #[test]
+    fn fasteners_list_answers_each_joint_and_caches_it() {
+        let (_dir, mut s) = stacked();
+        let v = call(&mut s, "fasteners.list", json!({"part": "frame"})).unwrap();
+        assert_eq!(v["count"], 1, "{v}");
+        let j = &v["joints"][0];
+        assert_eq!(j["id"], "frame/t/top/h/a");
+        assert_eq!(j["members"][0]["role"], "head");
+        assert_eq!(j["members"][1]["occurrence"], "frame/b");
+        assert_eq!(j["thread"]["designation"], "M3x0.5-6H");
+        assert_eq!(j["lengths"]["source"], "common_practice");
+        assert_eq!(j["lengths"]["note"], ryu_standards::common_practice::NOTE);
+        assert_eq!(j["fasteners"], json!([]));
+        assert_eq!(v.get("lone"), None, "only with holes");
+        let again = call(&mut s, "fasteners.list", json!({"part": "frame"})).unwrap();
+        assert_eq!(v, again);
+        assert!(s.store().joints.contains_key(&frame()));
+        let e = call(&mut s, "fasteners.list", json!({"part": "top"})).unwrap_err();
+        assert_eq!(e.code, Code::WrongPartKind);
+        let e = call(&mut s, "fasteners.list", json!({"part": "frame", "protrusion": 0}))
+            .unwrap_err();
+        assert_eq!(e.details["param"], "protrusion");
     }
 }

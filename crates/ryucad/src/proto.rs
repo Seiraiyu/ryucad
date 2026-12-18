@@ -1595,6 +1595,24 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
     },
+    /// An assembly's fastener joints (ryucad 50.A): aligned holes across
+    /// its occurrences in contact along one line, each with its members'
+    /// roles, grip, free reach and the screw lengths that fit, and the
+    /// screws in it; `holes` adds the lone holes.
+    #[serde(rename = "fasteners.list")]
+    FastenersList {
+        part: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        holes: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min_engagement: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        protrusion: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+    },
     /// What the hole standards hold: `threads`, `fasteners` or `drills`,
     /// optionally one standard (or drill series) and size, each value
     /// with its source.

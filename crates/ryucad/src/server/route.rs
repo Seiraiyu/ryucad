@@ -300,6 +300,16 @@ pub(crate) fn dispatch(
             min_engagement,
             rev.as_deref(),
         ),
+        Request::FastenersList {
+            part,
+            instance,
+            holes,
+            min_engagement,
+            protrusion,
+            rev,
+        } => crate::fasteners::Options::new(min_engagement, protrusion).and_then(|o| {
+            crate::fasteners::request(session, &part, instance.as_deref(), holes, rev.as_deref(), o)
+        }),
         Request::FormsList {
             part,
             solid,
