@@ -73,6 +73,8 @@ pub struct Branches {
     pub checkout: Option<Checkout>,
     pub(crate) branches_at: Option<Instant>,
     pub(crate) branches_waiting: bool,
+    /// A `branch.list` the status line asked for is on its way.
+    pub(crate) branch_list_waiting: bool,
     /// The merge Git is in the middle of, while it is in one: what is left
     /// to settle.
     pub merge: Option<Merge>,
@@ -173,6 +175,20 @@ impl Branches {
     /// the list is read.
     pub fn current_branch(&self) -> Option<&str> {
         self.branch_list.as_ref()?["current"].as_str()
+    }
+
+    /// The status line's branch (#671): the branch checked out here, or
+    /// `detached at 1a2b3c4` on a detached head; `None` before
+    /// `branch.list` answers, outside Git, and before a first commit.
+    pub fn status_text(&self) -> Option<String> {
+        let l = self.branch_list.as_ref()?;
+        Some(match l["current"].as_str() {
+            Some(b) => b.to_owned(),
+            None => {
+                let head = l["head"].as_str()?;
+                format!("detached at {}", &head[..head.len().min(7)])
+            }
+        })
     }
 
     /// The Check out dialog for `branch`, naming `attached`: `None` for
@@ -377,6 +393,22 @@ pub fn summary(p: &Preview) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_status_line_names_the_branch_or_the_detached_head() {
+        let mut b = Branches::default();
+        assert_eq!(b.status_text(), None, "before branch.list answers");
+        b.branch_list = Some(json!({"current": "main", "head": "aaaabbbbcccc", "branches": []}));
+        assert_eq!(b.status_text().as_deref(), Some("main"));
+        b.branch_list = Some(json!({"current": null, "head": "1a2b3c4d5e6f", "branches": []}));
+        assert_eq!(b.status_text().as_deref(), Some("detached at 1a2b3c4"));
+        b.branch_list = Some(json!({"current": null, "head": null, "branches": []}));
+        assert_eq!(b.status_text(), None, "no commit yet");
+        assert!(
+            crate::ui::icon::Icon::all().any(|i| i.name() == "git-branch"),
+            "its icon"
+        );
+    }
 
     fn branch_list() -> Value {
         json!({"current": "main", "head": "aaaa", "project": "r1", "branches": [

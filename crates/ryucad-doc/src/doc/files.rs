@@ -124,6 +124,7 @@ pub const FEATURE_FORMAT: u64 = {
         super::form::ENDS_FORMAT,
         super::datum::SYSTEM_FORMAT,
         super::component::FORMAT,
+        super::component::CATALOGUE_FORMAT,
     ];
     let (mut max, mut i) = (0, 0);
     while i < all.len() {
@@ -845,14 +846,19 @@ pub fn manifest_format(v: &Value) -> u64 {
 }
 
 /// The lowest format that holds a feature's JSON, judged from the JSON
-/// alone, as [`Feature::format`] judges a loaded feature: instances of
+/// alone, as [`Feature::format`] judges a loaded feature: a component from a catalogue is new in format
+/// 35, instances of
 /// other projects' parts are new in format 6, imports in format 5, instances, mates and instance patterns in format 4, operations on solids, booleans, fillets, chamfers,
 /// holes and patterns are new in format 3, sketches
 /// and sweeps in format 2, and a primitive needs 2 only for an
 /// expression.
 pub fn feature_format(v: &Value) -> u64 {
     let ty = v.get("type").and_then(Value::as_str);
-    // Highest first: a component, or a hole whose fastener names a
+    // Highest first: a component from a catalogue is 35 (ryucad 46.E).
+    if ty == Some("component") && v.get("catalogue").is_some() {
+        return super::component::CATALOGUE_FORMAT;
+    }
+    // Then a component, or a hole whose fastener names a
     // component part, is 34 (ryucad 46.D).
     if ty == Some("component") || (ty == Some("hole") && v.pointer("/fastener/part").is_some()) {
         return super::component::FORMAT;
@@ -1332,6 +1338,11 @@ impl Feature {
     /// The lowest format that holds this feature.
     pub fn format(&self) -> u64 {
         // Highest first, as `feature_format`.
+        if let Feature::Component(c) = self
+            && c.catalogue.is_some()
+        {
+            return super::component::CATALOGUE_FORMAT;
+        }
         if matches!(self, Feature::Component(_)) {
             return super::component::FORMAT;
         }
@@ -1480,6 +1491,7 @@ impl Feature {
             Feature::Instance(_) | Feature::Mate(_) | Feature::InstancePattern(_) => 4,
             Feature::Import(i) => i.format(),
             Feature::BoardBlank(_) => super::blank::FORMAT,
+            Feature::Component(c) if c.catalogue.is_some() => super::component::CATALOGUE_FORMAT,
             Feature::Component(_) => super::component::FORMAT,
             Feature::Insert(_) | Feature::DeleteBody(_) => super::insert::FORMAT,
             Feature::CosmeticThread(_) => super::thread::FORMAT,

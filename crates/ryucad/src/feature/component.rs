@@ -9,7 +9,7 @@ use crate::doc::project::Part;
 use crate::error::{Code, Error, Result};
 use serde_json::{Value, json};
 
-pub(crate) const FIELDS: [&str; 9] = [
+pub(crate) const FIELDS: [&str; 10] = [
     "family",
     "dimensions",
     "thread",
@@ -18,6 +18,7 @@ pub(crate) const FIELDS: [&str; 9] = [
     "ends",
     "supplier",
     "series",
+    "catalogue",
     "note",
 ];
 
@@ -72,6 +73,7 @@ impl FeatureKind for Components {
             ("ends", &f.ends),
             ("supplier", &f.supplier),
             ("series", &f.series),
+            ("catalogue", &f.catalogue),
         ] {
             match x {
                 None => {}

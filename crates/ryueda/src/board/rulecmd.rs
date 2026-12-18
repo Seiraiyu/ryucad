@@ -453,7 +453,7 @@ pub fn set(
         }
     }
     f.classes.retain(|_, s| !s.is_empty());
-    let before = super::drc::now(session, &id);
+    let before = super::drc::before(session, &id);
     write(session, &id, &f, &format!("board {id} rules"))?;
     let mut v = show(session.project(), id.as_str())?;
     v["drc"] = super::drc::delta(session, &id, before);
@@ -466,7 +466,7 @@ fn query_of(v: &Value, param: &str) -> Result<crate::query::Query> {
 }
 
 fn commit_rules(session: &mut Session, id: &Id, f: &RulesFile, what: &str) -> Result<Value> {
-    let before = super::drc::now(session, id);
+    let before = super::drc::before(session, id);
     write(session, id, f, what)?;
     let mut v = show(session.project(), id.as_str())?;
     v["drc"] = super::drc::delta(session, id, before);
@@ -788,13 +788,20 @@ pub fn explain(session: &mut Session, board: &str, refs: &[String]) -> Result<Va
         return Err(invalid("give one reference or two", "refs"));
     }
     let id = find(session.project(), board)?.id.clone();
+    let refs: Vec<String> = {
+        let p = session.project();
+        let design = crate::board::cmd::board_of(&p.boards[&id])?.design.clone();
+        refs.iter()
+            .map(|r| super::route::net_ref(p, &design, id.as_str(), r))
+            .collect::<Result<_>>()?
+    };
     let shapes = session.board_shapes(&id)?;
     let p = session.project();
     let r = rules::of(p, &p.boards[&id])?;
     let mut items = Vec::new();
     let mut nets = Vec::new();
     let mut all_facts = Vec::new();
-    for x in refs {
+    for x in &refs {
         let (full, net) = nets_of(&shapes, id.as_str(), x).ok_or_else(|| {
             Error::new(
                 Code::NotFound,
@@ -978,7 +985,7 @@ pub fn waive_import(
     let mut v = if waived.is_empty() {
         show(session.project(), id.as_str())?
     } else {
-        let before = super::drc::now(session, &id);
+        let before = super::drc::before(session, &id);
         write(
             session,
             &id,
@@ -1068,7 +1075,7 @@ pub fn waive(
             },
         );
     }
-    let before = super::drc::now(session, &id);
+    let before = super::drc::before(session, &id);
     write(session, &id, &f, &format!("board {id} waiver"))?;
     let mut v = show(session.project(), id.as_str())?;
     v["drc"] = super::drc::delta(session, &id, before);

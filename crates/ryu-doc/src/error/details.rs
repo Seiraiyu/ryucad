@@ -121,6 +121,16 @@ pub const COMMON: &[Key] = &[
         Arr,
         "The faults found; a write refused for the faults it would leave has them under the first one's code.",
     ),
+    key(
+        "net_name",
+        Kind::Str,
+        "The flattened name of the net `net` names by its ID (ryueda 18.B).",
+    ),
+    key(
+        "net_names",
+        Arr,
+        "The flattened names of the nets `nets` names by ID, in its order (ryueda 18.B).",
+    ),
 ];
 
 use Kind::{Any, Arr, Bool, Num, Obj, Str};
@@ -159,6 +169,7 @@ details! {
         key("param", Str, "The parameter at fault, by its name in the request or the file."),
         key("family", Str, "A component's family."),
         key("series", Str, "A component series in components.json."),
+        key("datasheet", Str, "A component series' catalogue PDF, where the numbers it needs are."),
         alias("parameter", "param"),
         alias("field", "param"),
         key("value", Any, "The value given."),
@@ -167,6 +178,7 @@ details! {
         alias("expected", "wanted"),
         key("known", Arr, "The names accepted."),
         alias("accepts", "known"),
+        key("blocks", Arr, "The other blocks that use it (`rail delete --reassign` onto a net, ryueda 15.B)."),
         key("feature", Str, "The feature at fault."),
         key("part", Str, "The part at fault."),
         key("solid", Str, "The solid at fault."),
@@ -352,6 +364,7 @@ details! {
         key("entity", Str, "The entity at fault."),
         key("reason", Str, "Why, as a word agents branch on (`shadows_builtin`)."),
         key("known", Arr, "The names accepted."),
+        key("line", Num, "The line at fault, from 1 (a batch file's JSON lines, ryueda 15.B)."),
         key("eco", Str, "The ECO whose file is at fault."),
     ],
     ReferenceWrongKind => [
@@ -523,6 +536,26 @@ details! {
     ComponentSeriesUnsupported => [
         key("mpn", Str, "The part number given."),
         key("known", Arr, "The families a component can be."),
+        key("series", Str, "The series the part number's first part names."),
+        key("decoded", Arr, "The series whose part numbers ryucad reads."),
+    ],
+    ComponentsSourceUnreachable => [
+        key("source", Str, "The catalogue (`jlcmc`)."),
+        key("url", Str, "The address that didn't answer."),
+        key("status", Num, "The HTTP status it answered with, where it answered."),
+    ],
+    ComponentsSourceRefused => [
+        key("source", Str, "The catalogue (`jlcmc`)."),
+        key("series", Str, "The series whose page didn't read."),
+        key("url", Str, "The page."),
+        key("reason", Str, "`not_found`, `no_state` or `shape`."),
+    ],
+    ComponentsCacheStale => [
+        key("source", Str, "The catalogue (`jlcmc`)."),
+        key("reason", Str, "`missing` (never synced here) or `stale`."),
+        key("series", Arr, "The series concerned."),
+        key("age_days", Num, "How many days old the oldest is."),
+        key("command", Str, "The sync to run."),
     ],
     FastenerPartChanged => [
         key("part", Str, "The part holding the hole."),
@@ -866,6 +899,16 @@ details! {
         key("at", Arr, "The pin's connection point, [x, y] nm in the symbol's frame."),
         key("side", Str, "The side it points to now, back across its body."),
         key("wanted", Str, "The side that points it away from its body."),
+    ],
+    NetAmbiguous => [
+        key("reference", Str, "The net as written."),
+        key("nets", Arr, "Each net it names: `{id, name}`, by ID."),
+        key("design", Str, "The design whose nets were searched, for a design's net."),
+        key("block", Str, "The block whose nets were searched, for a block's net."),
+    ],
+    SchLabelCrowded => [
+        key("distance_nm", Num, "How far apart the two labels stand."),
+        key("threshold_nm", Num, "The reach under which two labels of one wire crowd it."),
     ],
     SymActiveLow => [
         key("symbol", Str, "The symbol, by its library reference."),

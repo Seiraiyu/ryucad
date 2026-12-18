@@ -222,6 +222,8 @@ pub fn sheet(p: &Project, block: &str, q: &Query) -> Result<Vec<(String, Kind)>>
         for (net_key, labels) in &l.labels {
             let name = b
                 .net(net_key)
+                .ok()
+                .flatten()
                 .and_then(|id| b.nets[id].item.as_ref().ok())
                 .map(|n| n.name.clone());
             for lab in labels {

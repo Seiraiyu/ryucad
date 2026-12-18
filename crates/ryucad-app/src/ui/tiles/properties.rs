@@ -752,6 +752,91 @@ pub(crate) fn refold(ui: &mut egui::Ui, r: &mut crate::core::edit::RefoldForm) -
     keys
 }
 
+/// A form's shape and target (an agent's to change); its shape's sizes
+/// (an emptied optional one saying what it is then), open side or
+/// profile, direction, radius (the founder's said so) and a point form's
+/// rotation; what the file holds that the panel doesn't edit; and its
+/// places, each a checkbox to take it out, with a refusal beside it.
+/// Returns the place under the pointer, whose faces are painted (#1510).
+pub(crate) fn sheet_form(
+    ui: &mut egui::Ui,
+    f: &mut crate::core::edit::FormForm,
+) -> (Keys, Option<String>) {
+    let inherits = f.inherited;
+    let shape = f.shape.clone();
+    let keys = form::grid(ui, "sheet form", |rows| {
+        rows.read_only("shape", &shape.replace('_', " "), false, None);
+        rows.read_only("target", &f.target, true, None);
+        for (k, field) in &mut f.sizes {
+            if k == "ramp"
+                && let Some(by) = &mut f.ramp
+            {
+                rows.choice("ramp by", by);
+            }
+            rows.quantity(&k.replace('_', " "), field);
+            if field.text.trim().is_empty()
+                && let Some(note) = crate::core::edit::unless_given(&shape, k)
+            {
+                rows.info(note);
+            }
+        }
+        for c in [&mut f.open_side, &mut f.profile].into_iter().flatten() {
+            let name = c.name.clone();
+            rows.choice(&name, c);
+        }
+        rows.choice("direction", &mut f.direction);
+        rows.quantity("radius", &mut f.radius);
+        if inherits && !f.radius.dirty() {
+            rows.info("the base flange's radius: change it to give the form its own");
+        }
+        if let Some(r) = &mut f.rotation {
+            rows.quantity("rotation", r);
+            if r.text.trim().is_empty() {
+                rows.info("0 deg unless given");
+            }
+        }
+        for (label, value) in &f.shown {
+            rows.read_only(label, value, false, None);
+        }
+    });
+    ui.label(format!(
+        "{}: {} of {}",
+        f.places.name,
+        f.places.chosen.len(),
+        f.places.options.len()
+    ));
+    let mut hovered = None;
+    for id in f.places.options.clone() {
+        ui.horizontal(|ui| {
+            let mut on = f.places.chosen.contains(&id);
+            let r = ui
+                .checkbox(&mut on, &id)
+                .on_hover_text("Its faces are painted; clear it to take it out");
+            if r.changed() {
+                f.toggle_place(&id);
+            }
+            if r.hovered() {
+                hovered = Some(f.site(&id));
+            }
+            if let Some(e) = f
+                .place_fields
+                .iter()
+                .find(|p| p.read == id)
+                .and_then(|p| p.error.clone())
+            {
+                ui.colored_label(ui.visuals().error_fg_color, e);
+            }
+        });
+    }
+    if f.places.chosen.is_empty() {
+        ui.weak(format!(
+            "A form needs one of its {} at least",
+            f.places.name
+        ));
+    }
+    (keys, hovered)
+}
+
 /// The width of a text field in a grid's column: a grid gives a column
 /// other than its last only the width it had last frame, at least 40
 /// points, so a field there asking for more never gets it (`add_sized`
@@ -861,6 +946,7 @@ fn surface_toggle(rows: &mut Rows<'_>, form: &mut crate::core::edit::Form) {
 /// form was read at; Revert (or Esc) puts back what was read. A dimension
 /// chosen by its label shows instead.
 pub fn properties(ui: &mut egui::Ui, ws: &mut Workspace) {
+    ws.model.form_hover.clear();
     if ws.forms.dimension.is_some() {
         dimension(ui, ws);
         return;
@@ -949,6 +1035,7 @@ pub fn properties(ui: &mut egui::Ui, ws: &mut Workspace) {
     // Its Show opens the window's error card (#750).
     let card = form.error.as_ref().filter(|e| form::error(ui, e)).cloned();
     let mut keys = form::grid(ui, "params", |rows| fields(rows, form));
+    let mut place = None;
     for k in [
         form.blend.as_mut().map(|b| blend(ui, b)),
         form.hole.as_mut().map(|h| hole(ui, h)),
@@ -977,6 +1064,11 @@ pub fn properties(ui: &mut egui::Ui, ws: &mut Workspace) {
                 S::Flange(f) => flange(ui, f),
                 S::Unfold(u) => unfold(ui, u),
                 S::Refold(r) => refold(ui, r),
+                S::Form(f) => {
+                    let (k, h) = sheet_form(ui, f);
+                    place = h;
+                    k
+                }
             }
         }),
         form.tweak.as_mut().map(|t| {
@@ -996,6 +1088,17 @@ pub fn properties(ui: &mut egui::Ui, ws: &mut Workspace) {
     {
         keys.apply |= k.apply;
         keys.revert |= k.revert;
+    }
+    // A form's place under the pointer: its faces, from what choosing the
+    // form read (#1510).
+    if let Some(site) = place
+        && let Some(m) = ws
+            .model
+            .made
+            .as_ref()
+            .filter(|m| m.feature.0 == form.part && m.feature.1 == form.feature)
+    {
+        ws.model.form_hover = m.place_faces(&site);
     }
     // An insert: what it inserts, which the pin and placement below read.
     if let Some(of) = &form.of {

@@ -132,6 +132,32 @@ has '"R3"' "the netlist places R3"
 run erc
 has '"errors":0,"findings":[],"warnings":0}' "ERC finds nothing"
 run check
+# ryueda 15.B: a batch is one write and one undo; a stdio session answers
+# a line a request (its write undone in it, so the undo below is the
+# design's).
+before=$(snap)
+printf '%s\n' \
+    '{"method":"net.add","params":{"block":"top","name":"SMOKE1","id":"smoke1"}}' \
+    '{"method":"net.add","params":{"block":"top","name":"SMOKE2","id":"smoke2"}}' >"$work/ops.jsonl"
+run batch "$work/ops.jsonl"
+has '"written":' "the batch wrote"
+[ "$(snap)" != "$before" ] || { echo "FAIL the batch wrote nothing" && exit 1; }
+run undo
+[ "$(snap)" = "$before" ] || { echo "FAIL one undo left the batch half done" && exit 1; }
+printf '%s\n' \
+    '{"jsonrpc":"2.0","id":1,"method":"net.add","params":{"block":"top","name":"S","id":"s"}}' \
+    '{"jsonrpc":"2.0","id":2,"method":"undo"}' \
+    '{"jsonrpc":"2.0","id":3,"method":"netlist"}' |
+    "$exe" session --stdio >"$work/session.out" || {
+    echo "FAIL ryueda session --stdio: $(cat "$work/session.out")"
+    exit 1
+}
+[ "$(grep -c '"result"' "$work/session.out")" -eq 3 ] || {
+    echo "FAIL the stdio session's answers: $(cat "$work/session.out")"
+    exit 1
+}
+echo "ok   ryueda session --stdio"
+[ "$(snap)" = "$before" ] || { echo "FAIL the session left a net" && exit 1; }
 # PDM (design 629): a library project in a repository of its own, its
 # imported resistor numbered, proposed for release and listed.
 mkdir -p "$work/pdm/lib"

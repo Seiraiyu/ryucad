@@ -382,7 +382,7 @@ pub fn wire(session: &mut Session, pin: &str, how: Wire, expected: Option<&str>)
         Wire::Nc => Some(Node::Nc),
         Wire::To { net, new: false } => Some(write::node(p, b, net)?),
         Wire::To { net, new: true } => {
-            let nid = new_id(None, "net", |s| b.has(s))?;
+            let nid = write::new_named_id(None, Some(net), "net", |s| b.has(s))?;
             let n = conn::Net {
                 name: net.to_owned(),
                 class: None,
@@ -465,14 +465,14 @@ fn port_named(p: &Project, b: &BlockFiles, reference: &str) -> String {
 
 /// The net a request names (`<block>/<net>`, the net by ID or name), as
 /// read.
-fn net<'a>(p: &'a Project, text: &str) -> Result<(&'a BlockFiles, Id, conn::Net)> {
+pub(crate) fn net<'a>(p: &'a Project, text: &str) -> Result<(&'a BlockFiles, Id, conn::Net)> {
     let Some((block, name)) = text.split_once('/') else {
         return Err(
             Error::new(Code::InvalidParam, "name a net as <block>/<net>").with("reference", text),
         );
     };
     let b = write::block(p, block)?;
-    let id = b.net(name).cloned().ok_or_else(|| {
+    let id = b.net(name)?.cloned().ok_or_else(|| {
         Error::new(
             Code::NetNotFound,
             format!("block {block} has no net {name}"),
@@ -498,7 +498,7 @@ pub fn net_add(
     let p = session.project();
     let b = write::block(p, block)?;
     check_revision(&format!("block {}", b.id), &b.revision, expected)?;
-    let id = new_id(id, "net", |s| b.has(s))?;
+    let id = write::new_named_id(id, Some(name), "net", |s| b.has(s))?;
     let mut n = conn::Net {
         name: name.to_owned(),
         class: None,
@@ -531,11 +531,13 @@ pub fn net_edit(
     intent: &crate::topcmd::IntentArgs,
     pair_with: Option<&str>,
     polarity: Option<conn::Polarity>,
+    rekey_to: Option<&str>,
     expected: Option<&str>,
 ) -> Result<Value> {
     use conn::{Pair, Polarity};
     let p = session.project();
     let (b, id, mut n) = net(p, target)?;
+    let was = n.clone();
     check_revision(&format!("block {}", b.id), &b.revision, expected)?;
     let bid = b.id.clone();
     crate::topcmd::fill_intent(
@@ -572,7 +574,7 @@ pub fn net_edit(
         let old = n.pair.take();
         let with = match pair_with {
             Some("") => None,
-            Some(text) => Some(b.net(text).cloned().ok_or_else(|| {
+            Some(text) => Some(b.net(text)?.cloned().ok_or_else(|| {
                 Error::new(Code::NetNotFound, format!("block {bid} has no net {text}"))
                     .with("param", "pair_with")
             })?),
@@ -619,9 +621,34 @@ pub fn net_edit(
     for (oid, o) in &others {
         w.put(part_path(&bid, Part::Net, oid), o, conn::NET_KIND);
     }
-    commit(session, &format!("net {bid}/{id}"), w)?;
+    // `--id` alone writes nothing at the old path.
+    if rekey_to.is_none() || n != was || !others.is_empty() {
+        commit(session, &format!("net {bid}/{id}"), w)?;
+    }
+    // A new ID (ryueda 15.B): renamed everywhere, in the same staged run,
+    // so one write, one undo and one judgement by the guard.
+    let mut touched = Vec::new();
+    let mut id = id;
+    if let Some(t) = rekey_to {
+        let b = session.project().conn.block(&bid)?;
+        let to = new_id(Some(t), "net", |s| b.has(s))?;
+        touched = crate::rekey::commit(
+            session,
+            &format!("net {bid}/{id} --id {to}"),
+            &crate::clash::Renamed::Net {
+                block: bid.to_string(),
+                old: id.to_string(),
+                to: to.to_string(),
+            },
+        )?;
+        id = to;
+    }
     let p = session.project();
-    net_json(p, p.conn.block(&bid)?, &id)
+    let mut v = net_json(p, p.conn.block(&bid)?, &id)?;
+    if !touched.is_empty() {
+        v["touched"] = json!(touched);
+    }
+    Ok(v)
 }
 
 /// `net.rename`: one file.

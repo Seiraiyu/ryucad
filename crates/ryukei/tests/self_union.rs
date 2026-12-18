@@ -452,3 +452,50 @@ fn a_flat_span_running_on_into_its_own_plane_face_is_split_off() {
         "{journal:?}"
     );
 }
+
+/// #585's twin: a 10 mm block whose top's edge along y = 0 is 30 µm
+/// tolerant, and a 5 mm block turned 45° standing on that top, one
+/// corner 8 µm past its rim at x = 10 mm, written as one solid. The glued
+/// faces' rims end within 16 µm of each other at that corner, and a
+/// stretch of the turned block's side crosses the rim 11 µm from the
+/// corner. Each is known to its own vertex's or edge's tolerance, not to
+/// the top's widest (ryukei 30.B). On main the corner and both crossings
+/// were one 42 µm vertex, and the union came out 0.133 mm³ too large.
+#[test]
+fn a_corner_just_past_a_tolerant_faces_rim_self_unions() {
+    let mm = 1e-3;
+    let lower = block(1, 10.0 * mm, 10.0 * mm, 5.0 * mm, [0.0, 0.0, -5.0 * mm]);
+    let half = 5.0 * mm * core::f64::consts::FRAC_1_SQRT_2;
+    let turn = Rigid::rotation(ryukei::geom::UnitVector3::Z, core::f64::consts::FRAC_PI_4);
+    let place = Rigid::translation(Vector3::new(10.0 * mm + 8e-6 - half, 5.0 * mm, 0.0))
+        .then_after(&turn.then_after(&Rigid::translation(Vector3::new(-2.5 * mm, -2.5 * mm, 0.0))));
+    let upper = primitive::block(OpKey(2), 5.0 * mm, 5.0 * mm, 5.0 * mm, &place)
+        .unwrap()
+        .0;
+    let mut a = shape(&lower);
+    // The top's edge along y = 0, moved 30 µm off the side y = 0.
+    let e = (0..a.edges.len())
+        .find(|&e| {
+            let x = &a.edges[e];
+            let p = a.curves[x.curve].point((x.interval[0] + x.interval[1]) / 2.0);
+            p.distance(Point3::new(5.0 * mm, 0.0, 0.0)) < 1e-9
+        })
+        .expect("the top's edge along y = 0");
+    let moved =
+        a.curves[a.edges[e].curve].transformed(&Rigid::translation(Vector3::new(0.0, -3e-5, 0.0)));
+    a.curves.push(moved);
+    a.edges[e].curve = a.curves.len() - 1;
+    let s = one_solid(joined(&a, &shape(&upper)));
+    let options = HealOptions {
+        tighten: false,
+        ..HealOptions::default()
+    };
+    let (h, _, _) = heal(OpKey(7), &s, &options).unwrap();
+    sound(&h);
+    let want = (10.0 * 10.0 * 5.0 + 5.0 * 5.0 * 5.0) * mm * mm * mm;
+    assert!(
+        (volume(&h) - want).abs() < 1e-12,
+        "{} against {want}",
+        volume(&h)
+    );
+}

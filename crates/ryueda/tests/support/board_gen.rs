@@ -625,7 +625,11 @@ fn under(files: &BTreeMap<String, Vec<u8>>, folder: &str) -> Vec<String> {
 /// extra component on `n1`, added unplaced or removed again; or what a
 /// shove writes (ryueda 8.B): a track's middle pushed 0.2 mm across, its
 /// ends kept (8), or a via moved 0.3 mm with the tracks ending on it
-/// following (9). Nothing to edit leaves the files as they are.
+/// following (9); or a via's or track's net changed to another the board's
+/// copper names, its shape kept (10; ryueda 15.B). Kind 11, drawn only
+/// when asked for by name, renames a net of the design (ryueda 18.B): a
+/// design edit the board's files never see, whose findings name nets.
+/// Nothing to edit leaves the files as they are.
 pub fn edit(files: &mut BTreeMap<String, Vec<u8>>, s: &Spec, kind: u64, r: &mut u64) {
     let pick = |v: &[String], r: &mut u64| -> Option<String> {
         (!v.is_empty()).then(|| v[(next(r) % v.len() as u64) as usize].clone())
@@ -764,6 +768,19 @@ pub fn edit(files: &mut BTreeMap<String, Vec<u8>>, s: &Spec, kind: u64, r: &mut 
                 }
             }
         }
+        11 => {
+            let nets: Vec<String> = files
+                .keys()
+                .filter(|k| k.starts_with("blocks/") && k.contains("/nets/"))
+                .cloned()
+                .collect();
+            let Some(n) = pick(&nets, r) else { return };
+            let mut v = json_of(files, &n);
+            v["name"] = json!(format!("RENAMED{}", next(r) % 1000));
+            v.as_object_mut().unwrap().remove("format");
+            v.as_object_mut().unwrap().remove("kind");
+            put_in(files, &n, "ryueda.net", v);
+        }
         7 => {
             let extra: Vec<String> = files
                 .keys()
@@ -784,6 +801,33 @@ pub fn edit(files: &mut BTreeMap<String, Vec<u8>>, s: &Spec, kind: u64, r: &mut 
                 "ryueda.component",
                 json!({"of": {"id": "r"}, "refdes": format!("R{}", 900 + n), "pins": {"1": "n1", "2": "n1"}}),
             );
+        }
+        10 => {
+            let mut nets: Vec<String> = tracks
+                .iter()
+                .chain(&under(files, "vias"))
+                .filter_map(|t| json_of(files, t)["net"].as_str().map(str::to_owned))
+                .collect();
+            nets.sort();
+            nets.dedup();
+            let vias = under(files, "vias");
+            let item = if vias.is_empty() || next(r).is_multiple_of(3) {
+                pick(&tracks, r)
+            } else {
+                pick(&vias, r)
+            };
+            let Some(item) = item else { return };
+            let mut v = json_of(files, &item);
+            let others: Vec<String> = nets
+                .into_iter()
+                .filter(|n| Some(n.as_str()) != v["net"].as_str())
+                .collect();
+            let Some(net) = pick(&others, r) else { return };
+            v["net"] = json!(net);
+            let kind = v["kind"].as_str().unwrap().to_owned();
+            v.as_object_mut().unwrap().remove("format");
+            v.as_object_mut().unwrap().remove("kind");
+            put_in(files, &item, &kind, v);
         }
         _ => {
             let pours = under(files, "pours");

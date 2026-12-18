@@ -306,7 +306,13 @@ fn at(x: f64, y: f64, z: f64) -> Rigid {
 /// measured ratio times 1.25, rounded up to one significant figure, so
 /// the races still guard against regressions; the gap stays on #608.
 /// Each race prints its ratio.
-const PLATE_BAR: f64 = 3.0;
+///
+/// Plan 29.C met the plate's: line and conic crossings in closed form
+/// for views (design 1448, question 2010) took its view to about half
+/// of OCCT's time (0.91 s on cox-worker-2 against 17.C's 1.80 s for
+/// OCCT), so `PLATE_BAR` is 1, the design's bar (faster than OCCT). The
+/// race's is 29.D's.
+const PLATE_BAR: f64 = 1.0;
 const RACE_BAR: f64 = 600.0;
 
 #[test]

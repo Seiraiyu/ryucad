@@ -261,6 +261,29 @@ fn put_files(root: &Path, writes: Vec<(String, Option<String>)>) -> Result<()> {
     done.into_iter().collect()
 }
 
+/// `writes` in the order `keep` puts them on disk (ryueda 15.B): each
+/// path's last write, then content files, index files
+/// (`activity::is_index`), the root's, and deletions last, each group by
+/// path. A crash part way leaves complete files: at worst content no
+/// index lists yet, which `doctor` reports and the write again finishes.
+pub(crate) fn ordered(writes: crate::session::DryWrites) -> crate::session::DryWrites {
+    let last: BTreeMap<String, Option<Arc<[u8]>>> = writes.into_iter().collect();
+    let rank = |p: &str, b: &Option<Arc<[u8]>>| -> u8 {
+        let index = crate::activity::is_index(p);
+        let root = !p.contains('/');
+        match (b.is_some(), index, root) {
+            (true, false, _) => 0,
+            (true, true, false) => 1,
+            (true, true, true) => 2,
+            (false, false, _) => 3,
+            (false, true, _) => 4,
+        }
+    };
+    let mut v: Vec<_> = last.into_iter().collect();
+    v.sort_by_key(|(p, b)| rank(p, b));
+    v
+}
+
 /// Makes the session's dry run real (ryueda 8.A): the writes it judged
 /// put on disk, its proposed project and its checked boards kept, so the
 /// write is neither judged nor checked twice. Nothing when no dry write
@@ -273,15 +296,25 @@ pub fn keep(session: &mut Session) -> Result<()> {
     let root = session.root().to_path_buf();
     let written: Vec<String> = writes.iter().map(|(p, _)| p.clone()).collect();
     let writing = crate::profile::stage("write_files");
-    for (path, text) in writes {
-        let at = path_of(&root, &path);
-        match text {
-            Some(b) => write_atomic(&at, &b[..])?,
-            None if at.exists() => crate::activity::remove_file(&root, &at)?,
-            None => {}
+    let put = (|| -> Result<()> {
+        for (path, text) in ordered(writes) {
+            let at = path_of(&root, &path);
+            match text {
+                Some(b) => write_atomic(&at, &b[..])?,
+                None if at.exists() => crate::activity::remove_file(&root, &at)?,
+                None => {}
+            }
         }
-    }
+        Ok(())
+    })();
     drop(writing);
+    if let Err(e) = put {
+        // Part way (ryueda 15.B): the session takes in what is on disk, so
+        // the log sees the files that did change and undo takes them back;
+        // the failure is the answer.
+        let _ = session.reload();
+        return Err(e);
+    }
     session.phase("write.files", t.elapsed());
     let t = std::time::Instant::now();
     let adopted = {
@@ -398,7 +431,7 @@ pub fn node(p: &Project, b: &BlockFiles, text: &str) -> Result<Node> {
             .with("port", port)
         });
     }
-    b.net(text).cloned().map(Node::Net).ok_or_else(|| {
+    b.net(text)?.cloned().map(Node::Net).ok_or_else(|| {
         Error::new(
             Code::NetNotFound,
             format!("block {} has no net {text}; give --new to make one", b.id),
@@ -447,6 +480,18 @@ pub fn node_name(p: &Project, block: &Id, n: &Node) -> String {
 
 /// An ID for a new object: the one asked for, if free, or a random one.
 pub fn new_id(asked: Option<&str>, what: &str, taken: impl Fn(&str) -> bool) -> Result<Id> {
+    new_named_id(asked, None, what, taken)
+}
+
+/// An ID for a new object called `name` (ryueda 18.B): the one asked
+/// for, if free; else one read from its name (`name::design_id`), random
+/// for an object with none.
+pub fn new_named_id(
+    asked: Option<&str>,
+    name: Option<&str>,
+    what: &str,
+    taken: impl Fn(&str) -> bool,
+) -> Result<Id> {
     match asked {
         Some(t) => {
             let id = Id::parse(t, what)?;
@@ -466,7 +511,7 @@ pub fn new_id(asked: Option<&str>, what: &str, taken: impl Fn(&str) -> bool) -> 
             }
             Ok(id)
         }
-        None => crate::name::random(taken),
+        None => crate::name::design_id(name, |s| taken(s) || (what == "net" && s == NC)),
     }
 }
 
@@ -503,6 +548,26 @@ pub fn users(p: &Project, node: &Node, within: Option<&Id>) -> Vec<String> {
             }
         }
     }
+    // A rail's copper on the boards too (ryueda 15.B, #1592: pins moved,
+    // tracks left).
+    if let (Node::Rail(r), None) = (node, within) {
+        let net = format!("rail:{r}");
+        for (board, b) in &p.boards {
+            let tracks = b.tracks.iter().filter_map(|(i, l)| {
+                let t = l.item.as_ref().ok()?;
+                (t.net == net).then(|| format!("board/{board}/tracks/{i}"))
+            });
+            let vias = b.vias.iter().filter_map(|(i, l)| {
+                let v = l.item.as_ref().ok()?;
+                (v.net == net).then(|| format!("board/{board}/vias/{i}"))
+            });
+            let pours = b.pours.iter().filter_map(|(i, l)| {
+                let x = l.item.as_ref().ok()?;
+                (x.net == net).then(|| format!("board/{board}/pours/{i}"))
+            });
+            out.extend(tracks.chain(vias).chain(pours));
+        }
+    }
     out
 }
 
@@ -523,6 +588,38 @@ pub fn has_dependents(what: &str, dependents: &[String]) -> Error {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn kept_writes_go_content_first_then_index_files_then_deletions() {
+        let w = |p: &str, some: bool| {
+            (
+                p.to_owned(),
+                some.then(|| std::sync::Arc::<[u8]>::from(&b"x"[..])),
+            )
+        };
+        let got: Vec<String> = super::ordered(vec![
+            w("ryueda.json", true),
+            w("blocks/b/block.json", true),
+            w("blocks/b/nets/old.json", false),
+            w("blocks/b/nets/new.json", true),
+            w("boards/m/board.json", true),
+            w("boards/m/tracks/t1.json", true),
+        ])
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect();
+        assert_eq!(
+            got,
+            [
+                "blocks/b/nets/new.json",
+                "boards/m/tracks/t1.json",
+                "blocks/b/block.json",
+                "boards/m/board.json",
+                "ryueda.json",
+                "blocks/b/nets/old.json",
+            ]
+        );
+    }
+
     use super::*;
 
     /// A dry write of model files (bytes) is judged and previewed, and

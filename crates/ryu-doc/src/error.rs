@@ -412,6 +412,9 @@ pub enum Code {
     PortNotFound,
     /// A block has no net of that ID or name.
     NetNotFound,
+    /// ryueda: net text that names more than one net (a name two nets
+    /// share); `nets` lists each with its ID (plan 18.B).
+    NetAmbiguous,
     /// Two nets, or a net and a port, of one block share a name, or a
     /// block's net takes a rail's name.
     NetNameDuplicate,
@@ -740,6 +743,9 @@ pub enum Code {
     SchLongWire,
     /// A pair of labels a short wire would replace.
     SchLabelWhereWire,
+    /// ryueda's schematic lint: two labels of one net closer than the
+    /// local reach on one wire (plan 18.B).
+    SchLabelCrowded,
     /// A wire long or crowded enough that labels would read better.
     SchWireWhereLabel,
     /// A sheet holding more ink than its area reads well with.
@@ -1534,6 +1540,15 @@ pub enum Code {
     /// ryuplm check finding (a warning): a linked ryucad component's
     /// part number is in no entry of its item's AML.
     AmlComponentMissing,
+    /// `components sync`: a catalogue's site didn't answer (exit 4); the
+    /// URL is named.
+    ComponentsSourceUnreachable,
+    /// `components sync`: a catalogue's page didn't read as ryucad
+    /// expects (the site changed); nothing was kept from it.
+    ComponentsSourceRefused,
+    /// A warning: a catalogue series asked of the machine's cache isn't
+    /// there, or is older than `components.max_age`.
+    ComponentsCacheStale,
     /// ryuplm check finding (a warning): lines of an item's
     /// representations name parts no item links; `details.unlinked` lists
     /// them.
@@ -2062,6 +2077,7 @@ impl Code {
         Code::BlockCycle,
         Code::PortNotFound,
         Code::NetNotFound,
+        Code::NetAmbiguous,
         Code::NetNameDuplicate,
         Code::NetHasPins,
         Code::PinConflict,
@@ -2173,6 +2189,7 @@ impl Code {
         Code::SchBends,
         Code::SchLongWire,
         Code::SchLabelWhereWire,
+        Code::SchLabelCrowded,
         Code::SchWireWhereLabel,
         Code::SchDensity,
         Code::SchFlowReversed,
@@ -2425,6 +2442,9 @@ impl Code {
         Code::ComponentSeriesUnsupported,
         Code::FastenerPartChanged,
         Code::AmlComponentMissing,
+        Code::ComponentsSourceUnreachable,
+        Code::ComponentsSourceRefused,
+        Code::ComponentsCacheStale,
         Code::BomUnlinked,
         Code::BomLineTwice,
         Code::BomCycle,
@@ -2549,6 +2569,7 @@ impl Code {
             | Code::CacheRemoteUnreachable
             | Code::DependencyFetchFailed
             | Code::PartsSourceUnreachable
+            | Code::ComponentsSourceUnreachable
             | Code::PartsRateLimited
             | Code::Cancelled
             | Code::LedgerUnavailable
@@ -2634,6 +2655,35 @@ mod tests {
             assert_eq!(c.exit_code(), 1);
             assert!(c.keys().is_some(), "{name} declares its details");
         }
+    }
+
+    #[test]
+    fn catalogue_connector_codes_are_declared() {
+        for (c, name, exit) in [
+            (
+                Code::ComponentsSourceUnreachable,
+                "components_source_unreachable",
+                4,
+            ),
+            (
+                Code::ComponentsSourceRefused,
+                "components_source_refused",
+                1,
+            ),
+            (Code::ComponentsCacheStale, "components_cache_stale", 1),
+        ] {
+            assert_eq!(json!(c), json!(name));
+            assert_eq!(c.exit_code(), exit, "{name}");
+            assert!(Code::ALL.contains(&c), "{name} in ALL");
+            assert!(c.keys().is_some(), "{name} declares its details");
+        }
+        // needs_component_data names the series' catalogue PDF, and an
+        // unsupported part number the series it read and those decoded.
+        let keys =
+            |c: Code| -> Vec<&'static str> { c.keys().unwrap().iter().map(|k| k.name).collect() };
+        assert!(keys(Code::InvalidParam).contains(&"datasheet"));
+        let s = keys(Code::ComponentSeriesUnsupported);
+        assert!(s.contains(&"series") && s.contains(&"decoded"), "{s:?}");
     }
 
     #[test]
@@ -3690,6 +3740,16 @@ mod tests {
         assert_eq!(Code::SweepFailed.exit_code(), 1);
         assert_eq!(json!(Code::LoftFailed), json!("loft_failed"));
         assert_eq!(Code::LoftFailed.exit_code(), 1);
+    }
+
+    #[test]
+    fn ryuedas_net_name_and_label_codes_read_as_snake_case() {
+        assert_eq!(json!(Code::NetAmbiguous), json!("net_ambiguous"));
+        assert_eq!(json!(Code::SchLabelCrowded), json!("sch_label_crowded"));
+        for c in [Code::NetAmbiguous, Code::SchLabelCrowded] {
+            assert!(Code::ALL.contains(&c), "{c:?} isn't in Code::ALL");
+            assert_eq!(c.exit_code(), 1);
+        }
     }
 
     #[test]

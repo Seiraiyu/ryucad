@@ -4626,3 +4626,189 @@ fn a_part_is_made_from_lcsc_under_its_bar() {
     );
     assert!(worst < bar(Duration::from_secs(1)), "{worst:?}");
 }
+
+/// The rail migration's shape (#1592) as `n` ops on the routed breakout
+/// in `board`: a rail `mig` added, then each of the board's tracks, vias
+/// and pours on a rail re-netted to it and back, and each 3V3 pin moved
+/// to it and back, over and over until there are `n`. Every op is a real
+/// write.
+fn migration_ops(board: &Path, n: usize) -> Vec<serde_json::Value> {
+    use serde_json::json;
+    let id = breakout_board::BOARD;
+    let mut there_and_back: Vec<(serde_json::Value, serde_json::Value)> = Vec::new();
+    for kind in ["tracks", "vias", "pours"] {
+        let dir = board.join("boards").join(id).join(kind);
+        let Ok(list) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut files: Vec<_> = list.flatten().map(|e| e.path()).collect();
+        files.sort();
+        for f in files {
+            let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&f).unwrap()).unwrap();
+            let Some(net) = v["net"].as_str().filter(|n| n.starts_with("rail:")) else {
+                continue;
+            };
+            let item = f.file_stem().unwrap().to_string_lossy().into_owned();
+            let (method, key) = match kind {
+                "tracks" => ("board.track.edit", "track"),
+                "vias" => ("board.via.edit", "via"),
+                _ => ("board.pour.edit", "pour"),
+            };
+            let to =
+                |n: &str| json!({"method": method, "params": {"board": id, key: item, "net": n}});
+            there_and_back.push((to("rail:mig"), to(net)));
+        }
+    }
+    for (pin, net) in breakout::connections() {
+        if net == "rail:3V3" {
+            let to = |n: &str| json!({"method": "connect", "params": {"pin": pin, "net": n}});
+            there_and_back.push((to("rail:mig"), to(net)));
+        }
+    }
+    assert!(!there_and_back.is_empty());
+    let mut ops = vec![json!({"method": "rail.add", "params": {"name": "MIG", "id": "mig"}})];
+    let mut i = 0;
+    while ops.len() + 2 <= n {
+        let (a, b) = &there_and_back[i % there_and_back.len()];
+        ops.push(a.clone());
+        ops.push(b.clone());
+        i += 1;
+    }
+    ops
+}
+
+/// ryueda 15.B (design 1366): the rail migration's shape at scale, 1,000
+/// writes as one batch through a warm daemon, and the same as single
+/// requests through one stdio session.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn a_thousand_op_batch_and_a_thousand_request_session_are_within_their_bars() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["init"]);
+    for (path, text) in breakout::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in breakout::script()
+        .into_iter()
+        .chain(breakout_board::script())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(&args);
+    }
+    let ops = migration_ops(&board, 1000);
+    let file = dir.path().join("ops.json");
+    std::fs::write(&file, serde_json::to_vec(&json!({"ops": ops})).unwrap()).unwrap();
+    // Warm: one read answered.
+    ryueda(&["board", "status", breakout_board::BOARD]);
+    let t = Instant::now();
+    let v = ryueda(&["batch", file.to_str().unwrap(), "--allow-errors"]);
+    let batch = t.elapsed();
+    assert_eq!(v["ops"].as_array().map(Vec::len), Some(ops.len()), "{v}");
+    ryueda(&["undo"]);
+    let lines: String = ops
+        .iter()
+        .enumerate()
+        .map(|(i, o)| {
+            let mut params = o["params"].clone();
+            params["allow_errors"] = json!(true);
+            format!(
+                "{}\n",
+                json!({"jsonrpc": "2.0", "id": i, "method": o["method"], "params": params})
+            )
+        })
+        .collect();
+    let mut cmd = Command::cargo_bin("ryueda").unwrap();
+    cmd.env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+        .current_dir(&board)
+        .env("RYUEDA_RUNTIME_DIR", &run)
+        .env("RYUEDA_CONFIG_DIR", dir.path().join("config"))
+        .env("RYUEDA_IDLE_TIMEOUT", "120")
+        .env_remove("RYUEDA_NO_DAEMON");
+    let t = Instant::now();
+    let out = cmd
+        .args(["session", "--stdio"])
+        .write_stdin(lines)
+        .output()
+        .unwrap();
+    let session = t.elapsed();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8(out.stdout).unwrap();
+    let refused: Vec<&str> = text
+        .lines()
+        .filter(|l| {
+            serde_json::from_str::<serde_json::Value>(l).map_or(true, |v| v.get("error").is_some())
+        })
+        .collect();
+    assert!(refused.is_empty(), "{:?}", &refused[..refused.len().min(3)]);
+    assert_eq!(text.lines().count(), ops.len());
+    println!(
+        "#1592's migration, {} ops: one batch {batch:?}; one stdio session of single requests {session:?}",
+        ops.len()
+    );
+    assert!(
+        batch < bar(BATCH_BAR),
+        "one batch {batch:?} against {BATCH_BAR:?}"
+    );
+    if let Some(line) = session_judged(session, strict(), cfg!(target_os = "linux")) {
+        println!("{line}");
+    }
+    ryueda(&["daemon", "stop"]);
+}
+
+/// A 1,000-op batch (ryueda 15.B), asserted everywhere: the 1 s target,
+/// since twice davids-m4's worst (699 ms) passes it; cox-worker-5, quiet,
+/// measured 238 to 252 ms.
+const BATCH_BAR: Duration = Duration::from_millis(1_000);
+/// The same 1,000 as single requests through one stdio session, judged
+/// on Linux alone, at the 10 s target (the coxswain's ruling in plan
+/// 1486's addendum); cox-worker-5, quiet, measured 1.26 to 1.31 s.
+const SESSION_BAR: Duration = Duration::from_millis(10_000);
+
+/// The session bar: asserted on Linux (strict with `RYUEDA_BARS=1`, else
+/// ten times over), printed elsewhere as indicative. On macOS each write's
+/// freshness check pays ryu-session's write barrier (#1373, ryucad 47),
+/// about 23 ms a write on davids-m4 against 0.06 ms on Linux, so a session
+/// of single writes can't meet 10 ms a request there; `batch` is the bulk
+/// path. Returns the line to print, if any.
+fn session_judged(got: Duration, strict: bool, linux: bool) -> Option<String> {
+    if linux {
+        assert!(
+            got < bar_of(SESSION_BAR, strict),
+            "one stdio session {got:?} against {SESSION_BAR:?}"
+        );
+        None
+    } else {
+        Some(format!(
+            "  indicative, not asserted off Linux: one stdio session {got:?} against {SESSION_BAR:?} \
+             (ryu-session's write barrier on macOS, #1373; batch is the bulk path)"
+        ))
+    }
+}
+
+#[test]
+fn the_session_bar_is_asserted_on_linux_and_printed_elsewhere() {
+    let slow = Duration::from_secs(39);
+    assert!(
+        session_judged(slow, true, false)
+            .unwrap()
+            .contains("indicative")
+    );
+    assert_eq!(session_judged(Duration::from_secs(3), true, true), None);
+    assert!(std::panic::catch_unwind(|| session_judged(slow, true, true)).is_err());
+}

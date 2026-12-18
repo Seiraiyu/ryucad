@@ -24,7 +24,7 @@ pub const IDLE_VAR: &str = <Cad as ryu_session::Serve>::IDLE_VAR;
 /// The requests that may take long: each takes `progress` and `token`,
 /// reports its progress and stops at its boundaries when cancelled
 /// (design 199).
-pub const LONG: [&str; 25] = [
+pub const LONG: [&str; 26] = [
     "rebuild",
     "batch",
     "part.ensure",
@@ -42,6 +42,7 @@ pub const LONG: [&str; 25] = [
     "deps.add",
     "deps.fetch",
     "deps.update",
+    "components.sync",
     "drawing.get",
     "drawing.describe",
     "drawing.render",
