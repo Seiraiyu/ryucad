@@ -6,9 +6,9 @@
 //! decides it; a classification that stays uncertain is `Uncertain`, and
 //! the caller refuses or reports it, never guesses.
 
-use ryukei::geom::{Box3, Curve, Line, Point3, Vector3};
+use ryukei::geom::{Box3, Curve, Line, Point3, Surface, Vector3};
 use ryukei::intersect::{CurveHit, Inclusion, curve_surface, face_box, point_in_body};
-use ryukei::tol::LINEAR_RESOLUTION;
+use ryukei::tol::{ANGULAR_RESOLUTION, LINEAR_RESOLUTION};
 use ryukei::topo::Body;
 
 /// A line the kernel couldn't place against the body for certain.
@@ -80,6 +80,10 @@ pub fn exits_in(
         let Some(surface) = body.face(*f).and_then(|x| body.surface(x.surface)) else {
             continue;
         };
+        if let Some(t) = on_cone_axis(surface, from, dir) {
+            ts.push(t);
+            continue;
+        }
         let hits = curve_surface(&curve, [-reach, reach], surface, LINEAR_RESOLUTION)
             .map_err(|_| Uncertain)?;
         for h in hits {
@@ -108,6 +112,26 @@ pub fn exits_in(
         }
     }
     Ok(out)
+}
+
+/// Where a line on a cone's axis meets it, at its apex: the intersection
+/// refuses a line along the axis (every hit is the apex, tangent), and a
+/// drill's point is just that cone on a hole's axis. Coaxial within the
+/// resolutions; the classification of the stretches either side still
+/// decides what is material.
+fn on_cone_axis(surface: &Surface, from: Point3, dir: Vector3) -> Option<f64> {
+    let Surface::Cone(c) = surface else {
+        return None;
+    };
+    let f = surface.frame()?;
+    let z: Vector3 = f.z().into();
+    if dir.cross(z).length() > ANGULAR_RESOLUTION * 1e3 {
+        return None;
+    }
+    let apex = f.origin() + z * c.apex_v();
+    let t = (apex - from).dot(dir);
+    let off = (apex - (from + dir * t)).length();
+    (off <= LINEAR_RESOLUTION).then_some(t)
 }
 
 /// Where the first stretch that reaches past the start ends: a

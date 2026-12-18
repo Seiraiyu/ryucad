@@ -629,7 +629,10 @@ pub(crate) fn assemble(asm: &Id, members: Vec<Member>, screws: Vec<Screw>) -> Jo
             .collect();
         placed.sort_by(|a, b| a.near.total_cmp(&b.near));
         let base = placed[0].near;
-        let origin = o + axis * base;
+        // On the first member's own axis (the head's), level with its
+        // near end: a joint without a screw is judged along it.
+        let first = &placed[0].member;
+        let origin = first.mouth - axis * ((first.mouth - o).dot(axis) - base);
         for p in &mut placed {
             p.near -= base;
             p.far -= base;
@@ -1435,5 +1438,21 @@ pub(crate) mod tests {
         let e = call(&mut s, "fasteners.list", json!({"part": "frame", "protrusion": 0}))
             .unwrap_err();
         assert_eq!(e.details["param"], "protrusion");
+    }
+
+    #[test]
+    fn a_joint_without_a_screw_runs_along_its_heads_axis() {
+        let (_dir, mut s) = stacked();
+        // The top plate 0.3 mm over: the joint's origin is on its hole's
+        // axis, not the base's.
+        call(
+            &mut s,
+            "feature.edit",
+            json!({"part": "frame", "id": "t", "placement": {"origin": [0.3, 0.0, 10.0]}}),
+        )
+        .unwrap();
+        let j = joints(&mut s, &frame(), None, Options::default()).unwrap();
+        let o = j.joints[0].origin;
+        assert!((o - Point3::new(0.0103, 0.010, 0.015)).length() < 1e-12, "{o:?}");
     }
 }
