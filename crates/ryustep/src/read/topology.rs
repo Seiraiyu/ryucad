@@ -551,7 +551,10 @@ impl Builder<'_, '_> {
                 continue;
             }
             let lo = params.iter().map(|q| q[i]).fold(f64::INFINITY, f64::min);
-            let hi = params.iter().map(|q| q[i]).fold(f64::NEG_INFINITY, f64::max);
+            let hi = params
+                .iter()
+                .map(|q| q[i])
+                .fold(f64::NEG_INFINITY, f64::max);
             let pad = (hi - lo) * 1e-3 + ryukei::tol::LINEAR_RESOLUTION;
             domain[i] = [(lo - pad).max(whole[i][0]), (hi + pad).min(whole[i][1])];
         }
