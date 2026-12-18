@@ -19,7 +19,7 @@ use super::junction::{
 use super::{mos1, mos2, mos3};
 use crate::Error;
 use crate::circuit::{ModelParams, MosGeometry, Node};
-use crate::core::{AcLoad, C64, Device, Init, Load, Mode, Trunc, Var};
+use crate::core::{AcLoad, C64, Conv, Device, Init, Load, Mode, Trunc, Var};
 
 /// SPICE3's default channel length and width (`defl`, `defw`), m.
 pub const DEFAULT_SIZE: f64 = 100e-6;
@@ -371,7 +371,12 @@ const GBD: usize = 23;
 const GBS: usize = 24;
 const CAPBD: usize = 25;
 const CAPBS: usize = 26;
-const STATES: usize = 27;
+/// The static drain current (`mode·cdrain − cbd`) and bulk junction
+/// currents.
+const CD: usize = 27;
+const CBS: usize = 28;
+const CBD: usize = 29;
+const STATES: usize = 30;
 
 /// A MOSFET: drain, gate, source and bulk, and its inner drain and
 /// source (internal nodes when it has drain or source resistance).
@@ -738,6 +743,9 @@ impl Device for Mosfet {
         s0[GBS] = gbs;
         s0[CAPBD] = capbd;
         s0[CAPBS] = capbs;
+        s0[CD] = mode * cdrain - cbd;
+        s0[CBS] = cbs;
+        s0[CBD] = cbd;
 
         let (mut gcgs, mut gcgd, mut gcgb) = (0.0, 0.0, 0.0);
         let (mut ceqgs, mut ceqgd, mut ceqgb) = (0.0, 0.0, 0.0);
@@ -798,6 +806,48 @@ impl Device for Mosfet {
         ctx.add(sp, s, -gspr);
         ctx.add(sp, b, -gbs - (xnrm - xrev) * gmbs);
         ctx.add(sp, dp, -gds - xrev * (gm + gmbs));
+    }
+
+    /// `MOS1convTest`'s comparison (every level's), at the new
+    /// solution: the drain current there against `cd` moved along the
+    /// stored conductances in the stored mode, and the bulk's,
+    /// `cbs + cbd`, against `gbs·Δvbs + gbd·Δvbd` from it.
+    fn conv_test(&self, ctx: &Conv) -> bool {
+        let s0 = &ctx.state0[self.st..];
+        let ty = self.model.polarity;
+        let vbs = ty * ctx.vd(self.b, self.sp);
+        let vgs = ty * ctx.vd(self.g, self.sp);
+        let vds = ty * ctx.vd(self.dp, self.sp);
+        let (vbd, vgd) = (vbs - vds, vgs - vds);
+        let dvbs = vbs - s0[VBS];
+        let dvbd = vbd - s0[VBD];
+        let dvgs = vgs - s0[VGS];
+        let dvds = vds - s0[VDS];
+        let dvgd = vgd - (s0[VGS] - s0[VDS]);
+        let (gm, gds, gmbs, gbd, gbs) = (s0[GM], s0[GDS], s0[GMBS], s0[GBD], s0[GBS]);
+        let cdhat = if s0[MODE] >= 0.0 {
+            s0[CD] - gbd * dvbd + gmbs * dvbs + gm * dvgs + gds * dvds
+        } else {
+            s0[CD] - (gbd - gmbs) * dvbd - gm * dvgd + gds * dvds
+        };
+        let cbhat = s0[CBS] + s0[CBD] + gbd * dvbd + gbs * dvbs;
+        let vt = self.dims.vt;
+        let (cbs, _) = bulk_junction(vbs, self.source_sat, vt, ctx.gmin);
+        let (cbd, _) = bulk_junction(vbd, self.drain_sat, vt, ctx.gmin);
+        let (mode, bias) = if vds >= 0.0 {
+            (1.0, Bias { vgs, vds, vbs })
+        } else {
+            (
+                -1.0,
+                Bias {
+                    vgs: vgd,
+                    vds: -vds,
+                    vbs: vbd,
+                },
+            )
+        };
+        let cd = mode * self.m * channel(&self.model, &self.dims, bias).cdrain - cbd;
+        ctx.current(cdhat, cd) && ctx.current(cbhat, cbs + cbd)
     }
 
     fn ac_load(&self, ctx: &mut AcLoad) {

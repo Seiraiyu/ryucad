@@ -12,7 +12,7 @@ use super::junction::{
 };
 use crate::Error;
 use crate::circuit::{ModelParams, Node};
-use crate::core::{AcLoad, Device, Init, Load, Mode, Trunc, Var};
+use crate::core::{AcLoad, Conv, Device, Init, Load, Mode, Trunc, Var};
 
 /// A diode model's parameters (SPICE3's names and defaults), checked.
 #[derive(Clone, Debug, PartialEq)]
@@ -332,6 +332,18 @@ impl Device for Diode {
             ctx.admittance(self.a, self.inner, self.gspr, 0.0);
         }
         ctx.admittance(self.inner, self.k, gd, cap);
+    }
+
+    /// `DIOconvTest`'s comparison, at the new solution: the junction's
+    /// current there against the one its last linearisation predicts,
+    /// `cd(VD) + gd(VD)·(vd − VD)` (the charge's current, linear in the
+    /// companion, is left out of both).
+    fn conv_test(&self, ctx: &Conv) -> bool {
+        let old = ctx.state0[self.s + VD];
+        let vd = ctx.vd(self.inner, self.k);
+        let (c0, g0) = self.current(old, ctx.gmin);
+        let (c, _) = self.current(vd, ctx.gmin);
+        ctx.current(c0 + g0 * (vd - old), c)
     }
 
     fn trunc(&self, ctx: &Trunc) -> f64 {

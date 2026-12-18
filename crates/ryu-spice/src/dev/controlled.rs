@@ -7,7 +7,7 @@
 
 use crate::Error;
 use crate::circuit::Node;
-use crate::core::{AcLoad, C64, Device, Load, Mode, Var};
+use crate::core::{AcLoad, C64, Conv, Device, Load, Mode, Var};
 use crate::expr::{Compiled, Expr};
 
 fn invalid(element: &str, message: String) -> Error {
@@ -326,7 +326,7 @@ impl Device for Behavioural {
     }
 
     fn states(&self) -> usize {
-        self.f.deps().len() + 1
+        2 * self.f.deps().len() + 1
     }
 
     fn set_states(&mut self, first: usize) {
@@ -355,6 +355,7 @@ impl Device for Behavioural {
                 *g = 0.0;
             }
             ctx.state0[self.s + 1 + k] = *g;
+            ctx.state0[self.s + 1 + deps.len() + k] = ctx.x[deps[k]];
             rest -= *g * ctx.x[deps[k]];
         }
         if open {
@@ -376,6 +377,30 @@ impl Device for Behavioural {
                 ctx.add(n, d, -g);
             }
             ctx.current(p, n, rest);
+        }
+    }
+
+    /// `ASRCconvTest`'s comparison, at the new solution: the
+    /// expression's value there against its linearisation's,
+    /// `f(x⁰) + Σ g_k·(x_k − x⁰_k)`, within `vntol` for a voltage source
+    /// and `abstol` for a current one.
+    fn conv_test(&self, ctx: &Conv) -> bool {
+        let deps = self.f.deps();
+        let s0 = &ctx.state0[self.s..];
+        let mut predicted = s0[0];
+        for (k, &d) in deps.iter().enumerate() {
+            predicted += s0[1 + k] * (ctx.x[d] - s0[1 + deps.len() + k]);
+        }
+        let mut grad = vec![0.0; deps.len()];
+        let value = self.f.eval(ctx.x, ctx.time, &mut grad);
+        if !(value.is_finite() && predicted.is_finite()) {
+            // The check of states refuses a value that isn't finite.
+            return true;
+        }
+        if self.voltage {
+            ctx.voltage(predicted, value)
+        } else {
+            ctx.current(predicted, value)
         }
     }
 

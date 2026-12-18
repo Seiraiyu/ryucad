@@ -22,7 +22,7 @@
 
 use crate::Error;
 use crate::circuit::{ModelParams, Node};
-use crate::core::{AcLoad, C64, Device, Init, Load, Mode, Var};
+use crate::core::{AcLoad, C64, Device, Init, Load, Mode, Trunc, Var};
 
 /// What controls a switch.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -154,7 +154,7 @@ impl Device for Switch {
     }
 
     fn states(&self) -> usize {
-        1
+        2
     }
 
     fn set_states(&mut self, first: usize) {
@@ -179,7 +179,32 @@ impl Device for Switch {
             ctx.unconverged(&self.name);
         }
         ctx.state0[self.s] = if on { 1.0 } else { 0.0 };
+        ctx.state0[self.s + 1] = control;
         ctx.conductance(self.p, self.n, self.conductance(on));
+    }
+
+    fn trunc(&self, ctx: &Trunc) -> f64 {
+        let [s0, s1, ..] = ctx.states;
+        let control = s0[self.s + 1];
+        let change = control - s1[self.s + 1];
+        let margin = match self.control {
+            Control::Voltage(..) => 0.05,
+            Control::Current(_) => 5e-5,
+        };
+        let on = s0[self.s] != 0.0;
+        let m = self.model;
+        if !on {
+            let to = m.threshold + m.hysteresis;
+            if control < to && change > 0.0 {
+                return ((to - control) * 0.75 + margin) / change * ctx.deltas[0];
+            }
+        } else {
+            let to = m.threshold - m.hysteresis;
+            if control > to && change < 0.0 {
+                return ((to - control) * 0.75 - margin) / change * ctx.deltas[0];
+            }
+        }
+        f64::INFINITY
     }
 
     fn ac_load(&self, ctx: &mut AcLoad) {
