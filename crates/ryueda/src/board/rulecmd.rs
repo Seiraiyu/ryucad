@@ -3,8 +3,8 @@
 
 use super::cmd::{board_of, find};
 use super::rules::{
-    self, FanoutDirection, FanoutPads, FanoutRule, LayerPair, LayerRule, LengthRule, PairRule,
-    PiRule, PourRule, RuleSet, RulesFile, TuneRule, ViaRule,
+    self, FanoutDirection, FanoutPads, FanoutRule, LayerPair, LayerRule, LengthRule, MaskRule,
+    PairRule, PasteRule, PiRule, PourRule, RuleSet, RulesFile, SilkTextRule, TuneRule, ViaRule,
 };
 use super::{RULES_FILE, RULES_KIND};
 use crate::coord;
@@ -18,7 +18,7 @@ use crate::write::{Writes, commit};
 use serde_json::{Value, json};
 
 /// Every key `set` and `unset` take.
-pub const KEYS: [&str; 37] = [
+pub const KEYS: [&str; 51] = [
     "clearance",
     "track_width",
     "via",
@@ -56,6 +56,20 @@ pub const KEYS: [&str; 37] = [
     "clearance_by.<A>/<B>",
     "same_net.<A>/<B>",
     "via_in_pad",
+    "mask.expansion",
+    "mask.none",
+    "via_mask",
+    "paste.margin",
+    "paste.ratio",
+    "paste.none",
+    "mask_sliver_min",
+    "silk_to_mask",
+    "silk_to_via",
+    "silk_to_silk",
+    "silk_to_edge",
+    "silk_text.height_min",
+    "silk_text.stroke_min",
+    "designator_orientation",
 ];
 
 fn invalid(msg: impl Into<String>, param: &str) -> Error {
@@ -379,9 +393,122 @@ fn apply(s: &mut RuleSet, key: &str, value: Option<&str>, unit: crate::units::Un
                 })
                 .transpose()?;
         }
+        (k, v) if k.starts_with("mask.") => {
+            let mut m = s.mask.unwrap_or_default();
+            match &k[5..] {
+                "expansion" => m.expansion_nm = v.map(len).transpose()?,
+                "none" => m.none = v.map(|t| boolean(t, k)).transpose()?,
+                _ => return Err(unknown(k)),
+            }
+            s.mask = (m != MaskRule::default()).then_some(m);
+        }
+        (k, v) if k.starts_with("paste.") => {
+            let mut m = s.paste.unwrap_or_default();
+            match &k[6..] {
+                "margin" => m.margin_nm = v.map(len).transpose()?,
+                "ratio" => m.ratio_ppm = v.map(ratio).transpose()?,
+                "none" => m.none = v.map(|t| boolean(t, k)).transpose()?,
+                _ => return Err(unknown(k)),
+            }
+            s.paste = (m != PasteRule::default()).then_some(m);
+        }
+        ("via_mask", v) => {
+            s.via_mask = v
+                .map(|t| {
+                    serde_json::from_value(json!(t)).map_err(|_| {
+                        invalid(
+                            "via_mask is tented, untented, plugged or filled",
+                            "via_mask",
+                        )
+                    })
+                })
+                .transpose()?;
+        }
+        ("mask_sliver_min", v) => s.mask_sliver_min_nm = v.map(len).transpose()?,
+        ("silk_to_mask", v) => s.silk_to_mask_nm = v.map(len).transpose()?,
+        ("silk_to_via", v) => s.silk_to_via_nm = v.map(len).transpose()?,
+        ("silk_to_silk", v) => s.silk_to_silk_nm = v.map(len).transpose()?,
+        ("silk_to_edge", v) => s.silk_to_edge_nm = v.map(len).transpose()?,
+        (k, v) if k.starts_with("silk_text.") => {
+            let mut t = s.silk_text.unwrap_or_default();
+            match &k[10..] {
+                "height_min" => t.height_min_nm = v.map(len).transpose()?,
+                "stroke_min" => t.stroke_min_nm = v.map(len).transpose()?,
+                _ => return Err(unknown(k)),
+            }
+            s.silk_text = (t != SilkTextRule::default()).then_some(t);
+        }
+        ("designator_orientation", v) => {
+            s.designator_orientation = v
+                .map(|t| {
+                    serde_json::from_value(json!(t)).map_err(|_| {
+                        invalid(
+                            "designator_orientation is two, four or any",
+                            "designator_orientation",
+                        )
+                    })
+                })
+                .transpose()?;
+        }
         (k, _) => return Err(unknown(k)),
     }
     Ok(())
+}
+
+/// `true` or `false` (ryueda 16.B's `mask.none`, `paste.none`).
+fn boolean(t: &str, key: &str) -> Result<bool> {
+    match t.trim() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(invalid(format!("{key} is true or false"), key)),
+    }
+}
+
+/// A paste ratio (ryueda 16.B): a signed percentage with up to four
+/// decimals (`-10%`, `-12.5%`) or millionths (`-100000`, `-100000ppm`),
+/// read with integers.
+fn ratio(t: &str) -> Result<i64> {
+    let bad = || {
+        invalid(
+            "paste.ratio is a percentage (-10%) or ppm (-100000)",
+            "paste.ratio",
+        )
+    };
+    let t = t.trim();
+    let Some(pct) = t.strip_suffix('%') else {
+        return t
+            .strip_suffix("ppm")
+            .unwrap_or(t)
+            .trim()
+            .parse::<i64>()
+            .map_err(|_| bad());
+    };
+    let pct = pct.trim();
+    let (neg, digits) = match pct.strip_prefix('-') {
+        Some(d) => (true, d),
+        None => (false, pct),
+    };
+    let (whole, frac) = digits.split_once('.').unwrap_or((digits, ""));
+    if (whole.is_empty() && frac.is_empty())
+        || frac.len() > 4
+        || !whole
+            .chars()
+            .chain(frac.chars())
+            .all(|c| c.is_ascii_digit())
+    {
+        return Err(bad());
+    }
+    let w: i64 = if whole.is_empty() {
+        0
+    } else {
+        whole.parse().map_err(|_| bad())?
+    };
+    let f: i64 = format!("{frac:0<4}").parse().map_err(|_| bad())?;
+    let v = w
+        .checked_mul(10_000)
+        .and_then(|x| x.checked_add(f))
+        .ok_or_else(bad)?;
+    Ok(if neg { -v } else { v })
 }
 
 fn write(session: &mut Session, id: &Id, f: &RulesFile, what: &str) -> Result<()> {
@@ -1085,6 +1212,111 @@ pub fn waive(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn silk_keys_read_their_values() {
+        use crate::board::rules::{Orientation, SilkTextRule};
+        let mm = crate::units::Unit::Mm;
+        let mut s = RuleSet::default();
+        for (k, v) in [
+            ("silk_to_mask", "0.2"),
+            ("silk_to_via", "0.1"),
+            ("silk_to_silk", "0.05"),
+            ("silk_to_edge", "0.3"),
+            ("silk_text.height_min", "0.8"),
+            ("silk_text.stroke_min", "0.12"),
+            ("designator_orientation", "four"),
+        ] {
+            apply(&mut s, k, Some(v), mm).unwrap();
+        }
+        assert_eq!(s.silk_to_mask_nm, Some(200_000));
+        assert_eq!(s.silk_to_via_nm, Some(100_000));
+        assert_eq!(s.silk_to_silk_nm, Some(50_000));
+        assert_eq!(s.silk_to_edge_nm, Some(300_000));
+        assert_eq!(
+            s.silk_text,
+            Some(SilkTextRule {
+                height_min_nm: Some(800_000),
+                stroke_min_nm: Some(120_000)
+            })
+        );
+        assert_eq!(s.designator_orientation, Some(Orientation::Four));
+        for (k, v) in [("designator_orientation", "three"), ("silk_text.size", "1")] {
+            assert_eq!(
+                apply(&mut s, k, Some(v), mm).unwrap_err().code,
+                Code::InvalidParam,
+                "{k}"
+            );
+        }
+        for k in [
+            "silk_to_mask",
+            "silk_to_via",
+            "silk_to_silk",
+            "silk_to_edge",
+            "silk_text.height_min",
+            "silk_text.stroke_min",
+            "designator_orientation",
+        ] {
+            apply(&mut s, k, None, mm).unwrap();
+        }
+        assert_eq!(s, RuleSet::default());
+    }
+
+    #[test]
+    fn mask_and_paste_keys_read_their_values() {
+        use crate::board::rules::{MaskRule, PasteRule, ViaMask};
+        let mm = crate::units::Unit::Mm;
+        let mut s = RuleSet::default();
+        apply(&mut s, "mask.expansion", Some("-0.01"), mm).unwrap();
+        apply(&mut s, "mask.none", Some("true"), mm).unwrap();
+        apply(&mut s, "paste.margin", Some("-0.02"), mm).unwrap();
+        apply(&mut s, "paste.ratio", Some("-10%"), mm).unwrap();
+        apply(&mut s, "paste.none", Some("false"), mm).unwrap();
+        apply(&mut s, "via_mask", Some("untented"), mm).unwrap();
+        apply(&mut s, "mask_sliver_min", Some("0.12"), mm).unwrap();
+        assert_eq!(
+            s.mask,
+            Some(MaskRule {
+                expansion_nm: Some(-10_000),
+                none: Some(true)
+            })
+        );
+        assert_eq!(
+            s.paste,
+            Some(PasteRule {
+                margin_nm: Some(-20_000),
+                ratio_ppm: Some(-100_000),
+                none: Some(false)
+            })
+        );
+        assert_eq!(s.via_mask, Some(ViaMask::Untented));
+        assert_eq!(s.mask_sliver_min_nm, Some(120_000));
+        apply(&mut s, "paste.ratio", Some("-12.5%"), mm).unwrap();
+        assert_eq!(s.paste.unwrap().ratio_ppm, Some(-125_000));
+        apply(&mut s, "paste.ratio", Some("-50000ppm"), mm).unwrap();
+        assert_eq!(s.paste.unwrap().ratio_ppm, Some(-50_000));
+        for (k, v) in [
+            ("via_mask", "open"),
+            ("paste.ratio", "ten"),
+            ("mask.none", "yes"),
+            ("mask.width", "1"),
+        ] {
+            let e = apply(&mut s, k, Some(v), mm).unwrap_err();
+            assert_eq!(e.code, Code::InvalidParam, "{k}={v}");
+        }
+        for k in [
+            "mask.expansion",
+            "mask.none",
+            "paste.margin",
+            "paste.ratio",
+            "paste.none",
+            "via_mask",
+            "mask_sliver_min",
+        ] {
+            apply(&mut s, k, None, mm).unwrap();
+        }
+        assert_eq!(s, RuleSet::default());
+    }
 
     #[test]
     fn fanout_keys_read_their_values() {

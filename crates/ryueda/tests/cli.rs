@@ -9065,7 +9065,19 @@ fn parts_are_placed_moved_and_unplaced() {
         r["placed"][0],
         json!({"occurrence": "s1/u1", "refdes": "U1", "at": [10_000_000, 10_000_000], "rotation_mdeg": 90_000})
     );
-    p.ok(&["board", "place", "main", "s1/c1", "--at", "12.5,10"]);
+    // 16.B: C1's designator, by U1's pad 5 there, takes DRC's first fix.
+    p.ok(&[
+        "board",
+        "place",
+        "main",
+        "s1/c1",
+        "--at",
+        "12.5,10",
+        "--ref-at",
+        "2.2475,0",
+        "--ref-rotation",
+        "0",
+    ]);
     // 15.A: J1 too near the edge, on purpose (drc_edge_clearance)
     p.ok(&[
         "board",
@@ -10607,15 +10619,26 @@ const BREAKOUT_PLACES: [(&str, &str, &str); 8] = [
     ("J1", "3,10", "0"),
 ];
 
+/// [`BREAKOUT_PLACES`] placed on `main`. R2's designator, turned with
+/// it, lay on R1's pads (silk_over_pad, ryueda 16.B): it takes DRC's
+/// first fix in the same write.
+fn place_breakout(p: &Pair) {
+    for (r, xy, rot) in BREAKOUT_PLACES {
+        let mut args = vec!["board", "place", "main", r, "--at", xy, "--rotation", rot];
+        if r == "R2" {
+            args.extend(["--ref-at", "0,-1.9225", "--ref-rotation", "270"]);
+        }
+        p.ok(&args);
+    }
+}
+
 #[test]
 fn a_board_exports_its_fabrication_package() {
     let p = Pair::breakout();
     p.ok(&[
         "board", "create", "Main", "--design", "board", "--rect", "26,20", "--id", "main",
     ]);
-    for (r, xy, rot) in BREAKOUT_PLACES {
-        p.ok(&["board", "place", "main", r, "--at", xy, "--rotation", rot]);
-    }
+    place_breakout(&p);
     // Unrouted: DRC errors, so the export is refused with them, and
     // nothing is written.
     let e = p.fails(
@@ -11045,9 +11068,7 @@ fn a_dnp_tagged_part_leaves_jlcs_bom_and_cpl() {
     p.ok(&[
         "board", "create", "Main", "--design", "board", "--rect", "26,20", "--id", "main",
     ]);
-    for (r, xy, rot) in BREAKOUT_PLACES {
-        p.ok(&["board", "place", "main", r, "--at", xy, "--rotation", rot]);
-    }
+    place_breakout(&p);
     p.ok(&["tag", "J1", "--block", "breakout", "--add", "dnp"]);
     let bom = p.ok(&["bom"]);
     let lines = bom["lines"].as_array().unwrap();
@@ -11095,9 +11116,51 @@ fn a_dnp_tagged_part_leaves_jlcs_bom_and_cpl() {
     }
 }
 
-/// The breakout's findings as agent round 5.D left it: no error, and the
-/// two designators that cross its outline, C1's and J1's, which ryueda
-/// 2.C's `silk_off_board` reports (#1280; the fixture is the round's).
+/// #1280's regression, kept since 16.B repaired the breakout: a
+/// designator put across the outline by command is `silk_off_board`
+/// (ryueda 2.C), a warning naming its part, and DRC offers fixes for it.
+#[test]
+fn a_designator_across_the_outline_is_silk_off_board() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    // C1 stands at (14.98, 9.4) mm on the 20 by 15 mm board: 5.6 mm
+    // above it is the top edge.
+    p.ok(&[
+        "board",
+        "place",
+        id,
+        "C1",
+        "--ref-at",
+        "0,5.6",
+        "--ref-rotation",
+        "0",
+    ]);
+    let drc = p.ok(&["board", "drc", id]);
+    let off: Vec<&Value> = drc["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["code"] == "silk_off_board")
+        .collect();
+    assert_eq!(off.len(), 1, "{drc}");
+    assert_eq!(off[0]["refs"][0], format!("{id}:C1"), "{drc}");
+    assert_eq!(off[0]["severity"], "warning", "{drc}");
+    assert!(
+        off[0]["details"]["fixes"]
+            .as_array()
+            .is_some_and(|x| !x.is_empty()),
+        "{drc}"
+    );
+}
+
+/// The breakout's findings as agent round 5.D left it: no error, and
+/// v33_main off C1/1's centre. C1's and J1's designators, which crossed
+/// its outline (ryueda 2.C's `silk_off_board`, #1280), DRC's fixes
+/// moved in ryueda 16.B (C1's) or hid (J1's: no room).
 fn assert_breakout_silk_only(findings: &Value) {
     let got: Vec<(&Value, &Value)> = findings
         .as_array()
@@ -11115,8 +11178,6 @@ fn assert_breakout_silk_only(findings: &Value) {
                 &json!("drc_connect_off_centre"),
                 &json!(format!("{id}:track/v33_main"))
             ),
-            (&json!("silk_off_board"), &json!(format!("{id}:C1"))),
-            (&json!("silk_off_board"), &json!(format!("{id}:J1")))
         ],
         "{findings}"
     );
@@ -11124,8 +11185,8 @@ fn assert_breakout_silk_only(findings: &Value) {
 
 /// The breakout's board as agent round 5.D laid it out
 /// (`support/breakout_board.rs`), replayed both ways: every part placed,
-/// every net routed, no error (only C1's and J1's designators across the
-/// outline, #1280), `check`'s boards section likewise, and the package
+/// every net routed, no error (one warning: v33_main off C1/1's centre),
+/// `check`'s boards section likewise, and the package
 /// written without `--allow-errors`.
 #[test]
 fn the_breakout_board_is_clean_and_exports() {
@@ -11138,10 +11199,10 @@ fn the_breakout_board_is_clean_and_exports() {
     let s = p.ok(&["board", "status", id]);
     assert_eq!(s["unplaced"], 0, "{s}");
     assert_eq!(s["nets"]["open"], 0, "{s}");
-    // C1's and J1's silk, and v33_main off C1/1's centre (ryueda 22.B).
+    // v33_main off C1/1's centre (ryueda 22.B).
     assert_eq!(
         (&s["errors"], &s["warnings"]),
-        (&json!(0), &json!(3)),
+        (&json!(0), &json!(1)),
         "{s}"
     );
     // ryueda 8.A: no copper layer is empty (in2 holds the through vias'
@@ -12091,11 +12152,29 @@ fn board_route_searches_to_an_end_on_another_layer() {
 fn a_pairs_vias_never_void_its_reference() {
     let p = searched_round_start();
     let id = rp2040_board::BOARD;
+    // 16.B: J8 and J9 here land on R4's and JP6's designators
+    // (silk_over_pad); the pair's vias are this test's point, not silk.
     p.ok(&[
-        "board", "place", id, "J8", "--at", "3.8,11.6", "--side", "bottom",
+        "board",
+        "place",
+        id,
+        "J8",
+        "--at",
+        "3.8,11.6",
+        "--side",
+        "bottom",
+        "--allow-errors",
     ]);
     p.ok(&[
-        "board", "place", id, "J9", "--at", "3.8,10.0", "--side", "bottom",
+        "board",
+        "place",
+        id,
+        "J9",
+        "--at",
+        "3.8,10.0",
+        "--side",
+        "bottom",
+        "--allow-errors",
     ]);
     let ops = r#"{"from":"J8/1,J9/1","to":"J6","layer":"bottom","mode":"strict","id":"up","steps":[{"through":[2900000,10800000]},{"through":[2900000,16979000]},{"through":[31500000,16979000]},{"through":[32480000,17959000]},{"through":[43330000,17959000]},{"through":[43330000,10600000]},{"via":[45150000,10600000],"to_layer":"top"}]}"#;
     let ask = ["board", "pair", id, "usb_dp", "--ops", ops, "--dry-run"];
@@ -12827,7 +12906,19 @@ fn a_pair_takes_a_pad_per_half_at_each_end() {
         "270",
     ]);
     p.ok(&["board", "place", "b", "R5", "--at", "10,11.6"]);
-    p.ok(&["board", "place", "b", "R6", "--at", "10,10.4"]);
+    // 16.B: R6's designator, over R5's pads there, takes DRC's first fix.
+    p.ok(&[
+        "board",
+        "place",
+        "b",
+        "R6",
+        "--at",
+        "10,10.4",
+        "--ref-at",
+        "0,-1.245001",
+        "--ref-rotation",
+        "0",
+    ]);
     for from in ["J2", "J2/B6"] {
         let e = p.fails(
             &[
@@ -13783,9 +13874,7 @@ fn an_export_that_fails_partway_leaves_its_folder_reusable() {
     p.ok(&[
         "board", "create", "Main", "--design", "board", "--rect", "26,20", "--id", "main",
     ]);
-    for (r, xy, rot) in BREAKOUT_PLACES {
-        p.ok(&["board", "place", "main", r, "--at", xy, "--rotation", rot]);
-    }
+    place_breakout(&p);
     let export = ["board", "export", "main", "--out", "fab", "--allow-errors"];
     p.ok(&export);
     for top in [&p.direct, &p.daemon] {
@@ -14682,6 +14771,232 @@ fn placement_of(p: &Pair, board: &str, refdes: &str) -> Value {
         .clone()
 }
 
+/// #1175's comment: `--ops` with `fields.reference.size` alone keeps the
+/// designator's place and turn (ryueda 16.B), and an unknown key is
+/// refused, naming the four.
+#[test]
+fn ops_merge_a_field_key_by_key() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&[
+        "board",
+        "place",
+        "main",
+        "R2",
+        "--at",
+        "20,10",
+        "--allow-errors",
+    ]);
+    p.ok(&[
+        "board",
+        "place",
+        "main",
+        "R2",
+        "--ref-at",
+        "1,2",
+        "--ref-rotation",
+        "90",
+        "--allow-errors",
+    ]);
+    p.ok(&[
+        "board",
+        "place",
+        "main",
+        "--ops",
+        r#"[{"ref":"R2","fields":{"reference":{"size":["1.2 mm","1.2 mm"]}}}]"#,
+        "--allow-errors",
+    ]);
+    let pl = placement_of(&p, "main", "R2");
+    let r = &pl["fields"]["reference"];
+    assert_eq!(r["at"], serde_json::json!([1_000_000, 2_000_000]), "{pl}");
+    assert_eq!(r["rotation_mdeg"], 90_000);
+    assert_eq!(r["size_nm"], serde_json::json!([1_200_000, 1_200_000]));
+    let e = p.fails(
+        &[
+            "board",
+            "place",
+            "main",
+            "--ops",
+            r#"[{"ref":"R2","fields":{"reference":{"height":1}}}]"#,
+        ],
+        "invalid_param",
+        1,
+    );
+    let msg = e["message"].as_str().unwrap();
+    assert!(msg.contains("at, rotation, size, hidden"), "{e}");
+}
+
+/// #1175 and #1488: a designator placed on a pad is refused by the guard
+/// with its fixes; the first fix's command, run, is clean.
+/// ryueda 16.B's departure (the coxswain's ruling): KiCad's stock 0402
+/// (Ryu_Test's R_0402 copies its silk) draws its art 0.1 mm off its own
+/// pads, under jlc-2l's 0.15 mm silk_to_mask. Placed, it is a warning
+/// with `own_art`, not a refusal; its designator moved onto a pad is
+/// still refused.
+#[test]
+fn kicads_stock_0402_places_with_a_warning_for_its_own_art() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/kicad");
+    copy_tree(&data, &root.join("kicad"));
+    let run = |args: &[&str]| -> Value {
+        let out = Command::cargo_bin("ryueda")
+            .unwrap()
+            .current_dir(&root)
+            .args(args)
+            .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+            .env("RYUEDA_RUNTIME_DIR", dir.path().join("run"))
+            .env("RYUEDA_CONFIG_DIR", dir.path().join("config"))
+            .env("RYUEDA_NO_DAEMON", "1")
+            .output()
+            .unwrap();
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let ok = |args: &[&str]| {
+        let v = run(args);
+        assert_eq!(v["ok"], true, "{args:?}: {v}");
+        v["result"].clone()
+    };
+    ok(&["init"]);
+    ok(&[
+        "import",
+        "kicad",
+        "kicad/symbols/Ryu_Test.kicad_sym",
+        "kicad/footprints/Ryu_Test.pretty",
+        "--models",
+        "kicad/3dmodels",
+    ]);
+    ok(&["rail", "add", "GND", "--id", "gnd"]);
+    ok(&["block", "create", "Top", "--id", "top"]);
+    ok(&[
+        "component",
+        "add",
+        "top",
+        "--of",
+        "ryu_test_r",
+        "--id",
+        "r1",
+        "--value",
+        "10k",
+    ]);
+    ok(&["connect", "top/r1/1", "rail:GND"]);
+    ok(&["design", "create", "Top", "--root", "top", "--id", "d"]);
+    ok(&[
+        "board", "create", "Main", "--design", "d", "--rect", "9,9", "--id", "main",
+    ]);
+    ok(&["board", "place", "main", "R1", "--at", "3,3"]);
+    let v = run(&["board", "drc", "main"]);
+    let d = if v["ok"] == true {
+        v["result"].clone()
+    } else {
+        v["error"]["details"]["report"].clone()
+    };
+    let own: Vec<&Value> = d["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["code"] == "silk_over_pad")
+        .collect();
+    assert!(!own.is_empty(), "{d}");
+    for f in &own {
+        assert_eq!(f["severity"], "warning", "{f}");
+        assert_eq!(f["details"]["own_art"], true, "{f}");
+    }
+    // Its designator on its own pad 1 is still an error, refused.
+    let v = run(&["board", "place", "main", "R1", "--ref-at", "-0.51,0"]);
+    assert_eq!(v["error"]["code"], "route_blocked", "{v}");
+}
+
+/// ryueda 16.B's departure: a pour's tiles are one copper. A ground pad
+/// across the top pour's 8 mm tile edge (`ryu_copper::fill::TILE`) has
+/// tile pieces of its own pour beside its opening; they are the pour's
+/// own island, its thermal gap the pour rules', never drc_mask_clearance.
+#[test]
+fn a_pours_own_tiles_beside_its_pads_opening_are_no_mask_clearance() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "C1", "--at", "10,10"]);
+    let pads = p.ok(&["board", "show", "main", "--pads"])["pads"].clone();
+    let gnd = pads
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["reference"] == "main:C1/2")
+        .unwrap()
+        .clone();
+    assert_eq!(gnd["net"], "rail:gnd", "{gnd}");
+    // C1 moved so its ground pad's centre sits on the tile edge.
+    let dx = gnd["at"][0].as_i64().unwrap() - 10_000_000;
+    let at = format!("{},10", (8_000_000 - dx) as f64 / 1e6);
+    p.ok(&["board", "place", "main", "C1", "--at", &at]);
+    p.ok(&[
+        "board", "pour", "add", "main", "--net", "rail:gnd", "--layer", "top", "--whole", "--id",
+        "g",
+    ]);
+    let (_, v) = p.both_in("board", &["board", "drc", "main"]);
+    let d = if v["error"].is_null() {
+        &v["result"]
+    } else {
+        &v["error"]["details"]["report"]
+    };
+    let mask: Vec<&serde_json::Value> = d["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|x| x["code"] == "drc_mask_clearance")
+        .collect();
+    assert!(mask.is_empty(), "{mask:#?}");
+}
+
+#[test]
+fn a_designator_on_a_pad_is_refused_with_fixes_that_land_clean() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R2", "--at", "20,10"]);
+    let e = p.fails(
+        &["board", "place", "main", "R2", "--ref-at", "-0.5,0"],
+        "route_blocked",
+        1,
+    );
+    let f = e["details"]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["code"] == "silk_over_pad")
+        .unwrap_or_else(|| panic!("{e}"))
+        .clone();
+    let cmd = f["details"]["fixes"][0]["command"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let args: Vec<&str> = cmd.split_whitespace().skip(1).collect();
+    assert_eq!(args[0..4], ["board", "place", "main", "R2"], "{cmd}");
+    p.ok(&args);
+    // The rest of the breakout is unplaced: DRC fails, its report says.
+    let (_, v) = p.both_in("board", &["board", "drc", "main"]);
+    let d = &v["error"]["details"]["report"];
+    assert!(
+        !d["findings"].as_array().unwrap().iter().any(|x| {
+            x["refs"].as_array().unwrap().iter().any(|r| r == "main:R2")
+                && [
+                    "silk_over_pad",
+                    "silk_overlap",
+                    "designator_unreadable",
+                    "designator_under_part",
+                ]
+                .contains(&x["code"].as_str().unwrap())
+        }),
+        "{d}"
+    );
+}
+
 /// Placement by constraint from the CLI (ryueda 7.C): a part put near a
 /// pin by the legaliser, the constraint kept and judged; a part moved off
 /// it is a finding; re-placing keeps the constraint and the group; the
@@ -14694,7 +15009,21 @@ fn parts_placed_by_constraint_from_the_cli() {
     ]);
     p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
     let v = p.ok(&[
-        "board", "place", "main", "R2", "--near", "R1/2", "--within", "1mm", "--group", "pullups",
+        "board",
+        "place",
+        "main",
+        "R2",
+        "--near",
+        "R1/2",
+        "--within",
+        "1mm",
+        "--group",
+        "pullups",
+        // 16.B: its designator clear of R1's pads, DRC's first fix there.
+        "--ref-at",
+        "0,-1.235001",
+        "--ref-rotation",
+        "0",
     ]);
     let at = v["placed"][0]["at"].clone();
     assert!(
@@ -14763,7 +15092,17 @@ fn parts_placed_by_constraint_from_the_cli() {
     p.ok(&[
         "board", "place", "main", "R1", "--at", "10,10", "--side", "bottom",
     ]);
-    p.ok(&["board", "place", "main", "R1", "--ref-at", "0,1"]);
+    // 16.B: 1.235 mm off R1 is the nearest the designator clears its pads.
+    p.ok(&[
+        "board",
+        "place",
+        "main",
+        "R1",
+        "--ref-at",
+        "0,1.235001",
+        "--ref-rotation",
+        "0",
+    ]);
     assert_eq!(placement_of(&p, "main", "R1")["side"], "bottom");
     p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
     assert_eq!(placement_of(&p, "main", "R1")["side"], "bottom");
@@ -14784,7 +15123,19 @@ fn a_placed_part_keeps_its_place_where_its_constraint_holds() {
     ]);
     p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
     let first = p.ok(&[
-        "board", "place", "main", "R2", "--near", "R1/2", "--within", "1mm",
+        "board",
+        "place",
+        "main",
+        "R2",
+        "--near",
+        "R1/2",
+        "--within",
+        "1mm",
+        // 16.B: its designator clear of R1's pads, DRC's first fix there.
+        "--ref-at",
+        "0,-1.235001",
+        "--ref-rotation",
+        "0",
     ]);
     let at = first["placed"][0]["at"].clone();
     assert!(first["placed"][0].get("legalised").is_some(), "{first}");
@@ -14847,7 +15198,8 @@ fn designators_overlapping_are_a_warning() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|f| f["code"] == "silk_ref_overlap")
+        // ryueda 16.B: `silk_overlap`, `silk_ref_overlap` its old name.
+        .find(|f| f["code"] == "silk_overlap")
         .unwrap_or_else(|| panic!("{v}"))
         .clone();
     assert_eq!(f["severity"], "warning", "{f}");
@@ -15333,6 +15685,103 @@ fn pours_from_the_cli() {
         1,
     );
     p.ok(&["board", "pour", "delete", id, "gnd"]);
+}
+
+/// A pad's mask and paste openings resolve on its net's class and pair
+/// (ryueda 16.B), so the daemon's kept state is rebuilt when a net moves
+/// class: after `rail edit --class`, its DRC answers what a process
+/// building the board fresh does, and the wide openings are seen. (The
+/// daemon's rules key holds every net's class; the pieces' hash holds it
+/// too, for the pair case below, which the key doesn't.)
+#[test]
+fn a_class_change_rebuilds_the_kept_openings() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    p.ok(&["class", "add", "Wide", "--id", "wide"]);
+    p.ok(&[
+        "board",
+        "rules",
+        "add",
+        id,
+        "wide",
+        "--scope",
+        r#"{"class":"wide"}"#,
+        "--priority",
+        "5",
+        "mask.expansion=0.4mm",
+    ]);
+    let drc = ["board", "drc", id];
+    let before = p.both_in("board", &drc);
+    // Into the class, in both folders: the wide openings find errors
+    // (drc_mask_clearance), which the write is let through with.
+    let (code, v) = p.both_in(
+        "board",
+        &["rail", "edit", "gnd", "--class", "wide", "--allow-errors"],
+    );
+    assert_eq!(code, 0, "{v}");
+    let kept = p.run_in(&p.daemon, "board", &drc);
+    let mut fresh = p.command_in(&p.daemon, "board", &drc);
+    fresh.env("RYUEDA_NO_DAEMON", "1");
+    let fresh = parse(fresh.output().unwrap(), &p.daemon);
+    assert_eq!(kept, fresh, "the daemon's openings after a class change");
+    assert_ne!(kept, before, "gnd's pads' openings grew 0.4 mm");
+    assert!(
+        kept.1["error"]["details"]["report"]["by_code"]["drc_mask_clearance"].as_u64() > Some(0),
+        "{kept:?}"
+    );
+}
+
+/// The same for a pair (the review of 16.B): pair membership is no part
+/// of the daemon's rules key, so only the pieces' own hash sees BOOT
+/// paired with PH, where a rule scoped to pairs widens their openings.
+#[test]
+fn a_pair_change_rebuilds_the_kept_openings() {
+    let p = Pair::buck();
+    for args in buck_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = buck_board::BOARD;
+    p.ok(&[
+        "board",
+        "rules",
+        "add",
+        id,
+        "paired",
+        "--scope",
+        r#"{"diff_pair":"*"}"#,
+        "--priority",
+        "5",
+        "mask.expansion=0.4mm",
+    ]);
+    let drc = ["board", "drc", id];
+    let before = p.both_in("board", &drc);
+    let (code, v) = p.both_in(
+        "board",
+        &[
+            "net",
+            "edit",
+            "buck/boot",
+            "--pair-with",
+            "ph",
+            "--polarity",
+            "p",
+            // The wide openings find errors; before the fix the daemon's
+            // guard, judging stale openings, let this through without.
+            "--allow-errors",
+        ],
+    );
+    assert_eq!(code, 0, "{v}");
+    let kept = p.run_in(&p.daemon, "board", &drc);
+    let mut fresh = p.command_in(&p.daemon, "board", &drc);
+    fresh.env("RYUEDA_NO_DAEMON", "1");
+    let fresh = parse(fresh.output().unwrap(), &p.daemon);
+    assert_eq!(kept, fresh, "the daemon's openings after a pair change");
+    assert_ne!(kept, before, "BOOT's and PH's openings grew 0.4 mm");
 }
 
 /// The daemon's kept board state (ryueda 7.E) answers what a process
@@ -15945,8 +16394,21 @@ fn a_pad_rotation_past_a_turn_leaves_the_project_usable() {
     // The board still shows, checks and places it, on the bottom and on
     // top turned.
     p.ok(&["board", "show", id]);
+    // 16.B: R1's designator, by J1's through pads there, takes DRC's
+    // first fix in the same write (silk_over_pad).
     p.ok(&[
-        "board", "place", id, "R1", "--at", "3,3", "--side", "bottom",
+        "board",
+        "place",
+        id,
+        "R1",
+        "--at",
+        "3,3",
+        "--side",
+        "bottom",
+        "--ref-at",
+        "-2.2475,0",
+        "--ref-rotation",
+        "0",
     ]);
     // 15.A: R2 touches C2's courtyard here, on purpose (drc_courtyard_overlap)
     p.ok(&[
@@ -15962,13 +16424,16 @@ fn a_pad_rotation_past_a_turn_leaves_the_project_usable() {
     ]);
     p.ok(&["board", "show", id, "--pads"]);
     let _ = p.run_in(&p.direct, "board", &["board", "drc", id]);
-    // And the footprint is repaired by command.
+    // And the footprint is repaired by command. 16.B: R2, placed against
+    // C2 on purpose above, then has a track by its opening
+    // (drc_mask_clearance), so the repair lets that error stand.
     let fixed = p.ok(&[
         "footprint",
         "edit",
         "r_0402",
         "--ops",
         r#"[{"op": "set", "pad": "p1", "rotation": 0}, {"op": "set", "pad": "p2", "rotation": 0}]"#,
+        "--allow-errors",
     ]);
     assert_eq!(fixed["faults"], json!([]), "{fixed}");
 }
@@ -19082,7 +19547,8 @@ fn comments_requests_and_assumptions_on_the_buck() {
         "--ops",
         // Up, clear of the ground via at (4, 2.5): on it, TP3's pad would
         // be drc_via_in_pad (#1475).
-        r#"[{"ref": "TP3", "at": ["2.5mm", "3.5mm"], "rotation": "0"}]"#,
+        // 16.B: TP3's designator, by J5's pad 2 there, takes DRC's first fix.
+        r#"[{"ref": "TP3", "at": ["2.5mm", "3.5mm"], "rotation": "0", "fields": {"reference": {"at": ["3.05mm", "0mm"], "rotation": "0"}}}]"#,
     ]);
     assert!(moved.is_object(), "{moved}");
     let l = p.ok(&["comments", "--ref", "TP3"]);
@@ -20674,6 +21140,20 @@ fn a_schdot_becomes_a_title_block() {
 /// the pattern's sites; DRC adds nothing; the exposed pad takes a via in
 /// its own copper only when named; a class fans out its signals; the
 /// write is one change, done once and undone.
+/// A fanout's DRC delta: nothing but `silk_over_via` warnings (ryueda
+/// 16.B). Its vias don't keep clear of silk yet: one by U3 lies under
+/// its outline art, one under C8's designator; the fabricator prints
+/// silk over a tented via unevenly, a warning.
+fn adds_only_silk_over_via(v: &Value) {
+    for f in v["drc"]["added"].as_array().unwrap() {
+        assert_eq!(
+            (&f["code"], &f["severity"]),
+            (&json!("silk_over_via"), &json!("warning")),
+            "{v}"
+        );
+    }
+}
+
 #[test]
 fn board_fanout_escapes_the_rp2040s_qfn_to_its_planes() {
     let p = Pair::rp2040();
@@ -20685,7 +21165,7 @@ fn board_fanout_escapes_the_rp2040s_qfn_to_its_planes() {
     let v = p.ok(&["--dry-run", "board", "fanout", id, "U3"]);
     assert_eq!(v["arrays"], json!({"U3": "quad"}), "{v}");
     assert_eq!(v["left"], json!([]), "{v}");
-    assert_eq!(v["drc"]["added"], json!([]), "{v}");
+    adds_only_silk_over_via(&v);
     assert_eq!(v["rounds"], 1, "{v}");
     let fanned = v["fanned"].as_array().unwrap();
     assert_eq!(fanned.len(), 10, "{v}");
@@ -20761,7 +21241,7 @@ fn board_fanout_escapes_the_rp2040s_qfn_to_its_planes() {
     assert_eq!(v["left"], json!([]), "{v}");
     // Written: once. Again, nothing is left to fan out; undo puts it back.
     let v = p.ok(&["board", "fanout", id, "U3"]);
-    assert_eq!(v["drc"]["added"], json!([]), "{v}");
+    adds_only_silk_over_via(&v);
     let e = p.fails(&["board", "fanout", id, "U3"], "fanout_none", 1);
     assert_eq!(e["details"]["considered"], 10, "{e}");
     let (code, _) = p.run_in(&p.daemon, "board", &["undo"]);
@@ -20876,7 +21356,7 @@ fn board_fanout_never_joins_its_nets_copper() {
     };
     assert!(!joined());
     let v = p.ok(&["board", "fanout", id, "U3"]);
-    assert_eq!(v["drc"]["added"], json!([]), "{v}");
+    adds_only_silk_over_via(&v);
     match v["fanned"]
         .as_array()
         .unwrap()
@@ -21075,11 +21555,73 @@ fn an_import_records_the_findings_its_source_carried() {
     assert_eq!(ids, sorted, "sorted, each once");
     // An unchanged update writes nothing, the record included.
     assert_eq!(p.ok(&["import", "update", &name])["changed"], json!([]));
-    // The demo as drawn: clean, an empty list.
+    // The demo as drawn: only 16.B's silk warnings, two designators on
+    // tented vias and TP1's own art by its pad.
     let q = with_kicad_demo();
     let a = q.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
     let rec = record_of(&q, a["name"].as_str().unwrap());
+    assert_eq!(demo_carried(&rec), DEMO_CARRIED, "{rec}");
+}
+
+/// The KiCad demo with 16.B's three silk warnings drawn out of it at the
+/// source: R12's and TP1's designators hidden, TP1's own silk line gone.
+fn with_kicad_demo_clean() -> Pair {
+    let p = with_kicad_demo();
+    let path = "src/ryu_demo.kicad_pcb";
+    let mut pcb = fs::read_to_string(p.direct.join(path)).unwrap();
+    for r in ["R12", "TP1"] {
+        let at = pcb
+            .find(&format!("(property \"Reference\" \"{r}\""))
+            .unwrap_or_else(|| panic!("{r}"));
+        let end = at + pcb[at..].find("(thickness 0.15)))").unwrap() + "(thickness 0.15))".len();
+        pcb.insert_str(end, " (hide yes)");
+    }
+    let line = "(fp_line (start -0.15 -0.38) (end 0.15 -0.38) (stroke (width 0.12) (type solid)) (layer \"F.SilkS\") (uuid \"9db3eacd-90cf-5bb6-8728-5d123b6b8a91\"))";
+    assert_eq!(pcb.matches(line).count(), 1, "TP1's silk line");
+    pcb = pcb.replace(line, "");
+    p.write(path, &pcb);
+    p
+}
+
+/// A board of a clean source records an empty list, and `import check`
+/// carries nothing and finds nothing new (the coverage the demo gave
+/// before 16.B found its silk).
+#[test]
+fn a_clean_sources_import_carries_nothing() {
+    let p = with_kicad_demo_clean();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let name = a["name"].as_str().unwrap().to_owned();
+    let rec = record_of(&p, &name);
     assert_eq!(rec["findings"], json!([]), "{rec}");
+    let c = report_of(&p, &["import", "check", &name]);
+    assert_eq!(c["findings"]["carried"], json!([]), "{c}");
+    assert_eq!(c["findings"]["new"], json!([]), "{c}");
+}
+
+/// What the KiCad demo as drawn carries since 16.B: silk warnings only.
+const DEMO_CARRIED: [(&str, &str); 3] = [
+    ("silk_over_pad", "TP1"),
+    ("silk_over_via", "R12"),
+    ("silk_over_via", "TP1"),
+];
+
+/// An import record's findings, each its code and the designator its
+/// refs name first, sorted.
+fn demo_carried(rec: &Value) -> Vec<(&str, &str)> {
+    let mut v: Vec<(&str, &str)> = rec["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            let r = f["refs"][0].as_str().unwrap();
+            (
+                f["code"].as_str().unwrap(),
+                r.split_once(':').map_or(r, |x| x.1),
+            )
+        })
+        .collect();
+    v.sort();
+    v
 }
 
 /// A command's report: its result, or the report a `check_failed` carries.
@@ -21138,11 +21680,24 @@ fn board_drc_says_which_findings_the_source_carried() {
             .any(|f| f["from_source"] == true),
         "{brief}"
     );
-    // A board of no import: no field at all.
+    // The demo as drawn carries only 16.B's silk warnings: counted, never
+    // errors.
     let q = with_kicad_demo();
-    q.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
-    let clean = report_of(&q, &["board", "drc", &only_board(&q)]);
-    assert!(clean.get("from_source").is_none(), "{clean}");
+    let a = q.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let demo = a["name"].as_str().unwrap().to_owned();
+    let drawn = report_of(&q, &["board", "drc", &only_board(&q)]);
+    assert_eq!(drawn["errors"], 0, "{drawn}");
+    assert_eq!(drawn["from_source"][&demo]["count"], 3, "{drawn}");
+    // A board of no import: no field at all.
+    let l = q.ok(&["board", "list"]);
+    let design = l["boards"][0]["design"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{l}"));
+    q.ok(&[
+        "board", "create", "Blank", "--design", design, "--rect", "20,20", "--id", "blank",
+    ]);
+    let blank = report_of(&q, &["board", "drc", "blank"]);
+    assert!(blank.get("from_source").is_none(), "{blank}");
 }
 
 /// #1552: `import check` says the findings the source carried that the
@@ -21167,11 +21722,20 @@ fn import_check_says_what_the_source_carried_and_what_is_new() {
         !c["findings"]["cleared"].as_array().unwrap().is_empty(),
         "{c}"
     );
-    // A board of a clean source: nothing carried, the lists empty.
+    // The demo as drawn: its record's silk warnings carried, nothing new.
     let q = with_kicad_demo();
     let a = q.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
-    let c = report_of(&q, &["import", "check", a["name"].as_str().unwrap()]);
-    assert_eq!(c["findings"]["carried"], json!([]), "{c}");
+    let name = a["name"].as_str().unwrap();
+    let c = report_of(&q, &["import", "check", name]);
+    let rec = record_of(&q, name);
+    let ids: Vec<&Value> = rec["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| &f["id"])
+        .collect();
+    assert_eq!(c["findings"]["carried"], json!(ids), "{c}");
+    assert_eq!(c["findings"]["new"], json!([]), "{c}");
 }
 
 /// #1552, question 1928: `board waive --from-import` waives what the

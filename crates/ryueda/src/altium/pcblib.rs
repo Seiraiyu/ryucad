@@ -981,6 +981,7 @@ impl Pad6 {
         Ok(Pad {
             stack,
             unused: Default::default(),
+            paste: None,
             number: (!self.name.is_empty()).then(|| self.name.clone()),
             kind,
             shape,
@@ -1090,6 +1091,7 @@ pub fn to_footprint(
                     Pad {
                         stack,
                         unused,
+                        paste: None,
                         number: None,
                         kind: PadKind::Through,
                         shape: PadShape::Circle,

@@ -72,13 +72,15 @@ ryueda board rules explain main R1/1
 ryueda board rules edit main r1 --priority 11 --unset clearance track_width=0.2mm
 ryueda board rules remove main r1
 ryueda board rules set main clearance_by.smd_pad/via=0.2mm same_net.smd_pad/via=0.15mm
-ryueda board rules severity main silk_ref_overlap=warning
-ryueda board rules severity main silk_ref_overlap=default
+ryueda board rules severity main silk_overlap=warning
+ryueda board rules severity main silk_overlap=default
+ryueda board rules set main mask.expansion=0.05mm via_mask=tented silk_to_mask=0.15mm designator_orientation=two
 ```
 
 - **Queries.** JSON: `{"net":"GND"}`, `{"class":"power"}`, `{"kind":"via"}` (also `track`, `smd_pad`, `th_pad`, `pad`, `pour`, `graphic`), `{"layer":["top"]}`, `{"part":"U1"}`, `{"footprint":"*0603*"}`, combined with `all`, `any` and `not`. A rule applies only where the query is known to match: a lookup that doesn't say what the item is never matches `{"not":{"kind":"via"}}`.
 - **Pair rules.** With `--scope2` a rule sets the clearance between items matching each query exactly (`clearance`, `clearance_by.*` and `same_net.*` only). Without one, a pair takes the larger of its two sides' needs, so single-scope rules only raise.
 - **`clearance_by.A/B`.** Clearance by the two items' kinds (`track`, `smd_pad`, `th_pad`, `via`, `pour`, `graphic`), the lesser first: `smd_pad/via`, never `via/smd_pad`.
+- **Mask, paste and silk** (16.B; each also a scoped rule's field). `mask.expansion` (a length, negative shrinks), `mask.none` (no opening), `via_mask` (`tented`, `untented`, `plugged`, `filled`; plugged and filled vias are listed in the export's manifest), `paste.margin`, `paste.ratio` (as `-10%`), `paste.none`, `mask_sliver_min` (the narrowest mask between openings, `drc_mask_sliver`), `silk_to_mask` (`silk_over_pad`, an error), `silk_to_via` (`silk_over_via`), `silk_to_silk` (`silk_overlap`), `silk_to_edge` (`silk_off_board`), `silk_text.height_min` and `silk_text.stroke_min` (`silk_text_small`, an error), `designator_orientation` (`two`, `four`, `any`: `designator_unreadable`). `silk_ref_overlap` still reads as `silk_overlap` through ryueda 0.4, in `--code`, `severity` and waivers.
 - **`same_net.A/B`.** What two items of one net keep apart when they don't touch (`drc_same_net_spacing`): `smd_pad/smd_pad`, `smd_pad/track`, `smd_pad/via`, `th_pad/via`, `track/via`, `via/via`. `smd_pad/via` defaults to the preset's mask expansion plus its solder mask bridge (0.10 mm on JLC), so a via's mask keeps a bridge from the pad's opening.
 - **`via_in_pad`.** `forbidden`, `filled` or `allowed`: whether a via may sit in an SMD pad. It defaults to what the preset's fab offers (`jlc-2l` forbidden, `jlc-4l` filled). Via-in-pad is a design choice: a rule scoped to the part says so (`board rules add main vip --scope '{"part":"U1"}' --priority 1 via_in_pad=allowed`).
 - **Severities.** `CODE=error|warning|off` per board; `default` takes it back. `net_short`, `net_open`, `net_claim_mismatch` and `board_footprint_unsupported` can't change. A finding judged by a rule names it in `details.rule` (`rule:<id>`, `class:<id>`, `board`, `preset:<name>`) and `details.rule_kind`.

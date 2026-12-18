@@ -858,6 +858,18 @@ fn one(data: &[u8], case: &FuzzCase, job: &Job) {
         Some(Output::Instance(_) | Output::Mate(_) | Output::Copies(_)) => {
             panic!("an assembly's feature built in a part")
         }
+        // A field (ryufield 1.B) is never a solid; its body, sampled under
+        // the case's deadline, has a finite certified volume and mesh.
+        Some(Output::Field(f)) => {
+            assert!(r.output(&me).unwrap().solids().is_empty());
+            assert_eq!(f.hash.len(), 32);
+            if let Some(b) = &f.body
+                && let Ok(s) = b.sampled(&me, job)
+            {
+                assert!(s.volume.value.is_finite() && s.volume.bound >= 0.0, "{:?}", s.volume);
+                assert!(s.mesh.positions.iter().all(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite()));
+            }
+        }
         None => {}
     }
 }

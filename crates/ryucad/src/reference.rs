@@ -54,6 +54,8 @@ impl Follow {
             .join(".");
         let r = shape.as_str();
         match f {
+            // A field names features, never a face or edge (ryufield 1.B).
+            Feature::Field(_) => None,
             Feature::Sketch(_) => match r {
                 "plane" | "origin" | "x" => Some(Carrier),
                 _ if r.starts_with("entities.") => Some(One),

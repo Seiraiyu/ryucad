@@ -38,11 +38,15 @@ pub fn boards(session: &mut Session) -> Vec<BoardDelta> {
             continue;
         }
         let was: BTreeSet<String> = before.iter().map(|f| f.id.clone()).collect();
-        let added: Vec<Finding> = drc::now(session, &id)
+        let mut added: Vec<Finding> = drc::now(session, &id)
             .unwrap_or_default()
             .into_iter()
             .filter(|f| !was.contains(&f.id))
             .collect();
+        // ryueda 16.B: the guard's refusal shows these, fixes and all.
+        if let Ok(c) = session.board_check(&id) {
+            drc::with_fixes(&c, id.as_str(), &mut added);
+        }
         let revision = session
             .project()
             .boards

@@ -915,6 +915,67 @@ fn coordinate_systems_section(golden: &mut Golden) {
     );
 }
 
+/// Field bodies (ryufield 1.B): a gyroid block and a reused field, their
+/// rebuild hashes on one thread and four.
+fn fields_section(golden: &mut Golden) {
+    use serde_json::json;
+    let mut s = golden.section("fields");
+    let call = |s: &mut ryucad::session::Session, m: &str, p: serde_json::Value| {
+        ryucad::server::handle(s, ryucad::proto::Request::from_rpc(m, Some(p)).unwrap())
+            .unwrap_or_else(|e| panic!("{m}: {e}"))
+    };
+    let dir = tempfile::tempdir().unwrap();
+    ryucad::server::init(dir.path(), None).unwrap();
+    let mut session = ryucad::session::Session::open(dir.path()).unwrap();
+    call(&mut session, "part.create", json!({"part": "p"}));
+    let gyroid = json!({"node": "tpms", "kind": "gyroid", "cell": "8 mm"});
+    call(
+        &mut session,
+        "feature.add",
+        json!({"part": "p", "type": "field", "id": "block",
+        "resolution": "0.5 mm",
+        "node": {"node": "intersect", "of": [
+            {"node": "sheet", "thickness": "1 mm", "of": gyroid},
+            {"node": "box", "size": ["16 mm", "16 mm", "8 mm"]}]}}),
+    );
+    call(
+        &mut session,
+        "feature.add",
+        json!({"part": "p", "type": "field", "id": "g",
+        "node": gyroid}),
+    );
+    call(
+        &mut session,
+        "feature.add",
+        json!({"part": "p", "type": "field", "id": "ball",
+        "resolution": "0.5 mm",
+        "node": {"node": "intersect", "of": [
+            {"node": "solid", "of": {"node": "field", "id": "g"}},
+            {"node": "ball", "radius": "5 mm"}]}}),
+    );
+    let part = Id::parse("p", "part").unwrap();
+    let p = session.project().part(&part).unwrap().clone();
+    let mut answers = Vec::new();
+    for threads in [1, 4] {
+        let r = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| rebuild_part(&p));
+        assert_eq!(r.failed(), 0, "{:?}", r.features);
+        answers.push(
+            r.features
+                .iter()
+                .map(|(id, o)| format!("{id} {}", o.as_ref().unwrap().hash()))
+                .collect::<Vec<_>>(),
+        );
+    }
+    assert_eq!(answers[0], answers[1], "one thread and four");
+    for line in &answers[0] {
+        s.str(line);
+    }
+}
+
 /// Component parts (ryucad 46.D): one part per family at fixed
 /// dimensions, each one's body hash, on one thread and four.
 fn components_section(golden: &mut Golden) {
@@ -8425,6 +8486,7 @@ sections! {
     datums => datums_section(&mut golden),
     coordinate_systems => coordinate_systems_section(&mut golden),
     components => components_section(&mut golden),
+    fields => fields_section(&mut golden),
     paths => paths_section(&mut golden),
     sweeps_along => sweeps_along_section(&mut golden),
     lofts => lofts_section(&mut golden),

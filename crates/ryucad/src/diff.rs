@@ -266,6 +266,18 @@ pub fn textconv_named(bytes: &[u8], names: &BTreeMap<String, String>) -> Vec<u8>
                 lines.push(line);
             }
         }
+        // A field's tree one line a node, in tree order, by its pointer:
+        // its tag and its scalar fields (ryufield 1.B).
+        Some("ryucad.feature") if o.get("type").and_then(Value::as_str) == Some("field") => {
+            if let Some(n) = rest.remove("node") {
+                field_lines("node", &n, &mut out);
+            }
+            if let Some(b) = rest.remove("body")
+                && let Some(r) = b.get("resolution")
+            {
+                lines.push(format!("body/resolution = {}", scalar(r)));
+            }
+        }
         // A loft's sections one line each, in order, as a sweep's profile
         // is written; each tangent on a line, its weight beside it.
         Some("ryucad.feature") if o.get("type").and_then(Value::as_str) == Some("loft") => {
@@ -1345,6 +1357,35 @@ fn unnoted(v: &Value) -> Value {
         Value::Object(o) => Value::Object(o.iter().map(|(k, x)| (k.clone(), unnoted(x))).collect()),
         Value::Array(a) => Value::Array(a.iter().map(unnoted).collect()),
         x => x.clone(),
+    }
+}
+
+/// A field's node and its children, one line each: its pointer, its tag
+/// and its scalar fields in the vocabulary's order (ryufield 1.B).
+fn field_lines(at: &str, n: &Value, out: &mut Vec<String>) {
+    let tag = n.get("node").and_then(Value::as_str).unwrap_or("?");
+    let mut line = vec![tag.to_owned()];
+    for k in crate::doc::field::node_fields(tag) {
+        match n.get(*k) {
+            Some(Value::Object(o)) if o.contains_key("node") => {}
+            Some(Value::Array(a)) if a.iter().any(|x| x.get("node").is_some()) => {}
+            Some(Value::Object(_)) => line.push(format!("{k} {}", n[*k])),
+            Some(Value::Array(a)) => line.extend(a.iter().map(scalar)),
+            Some(v) => line.push(scalar(v)),
+            None => {}
+        }
+    }
+    out.push(format!("{at} = {}", line.join(" ")));
+    for k in ["of", "from", "minus"] {
+        match n.get(k) {
+            Some(c @ Value::Object(_)) => field_lines(&format!("{at}/{k}"), c, out),
+            Some(Value::Array(a)) => {
+                for (i, c) in a.iter().enumerate() {
+                    field_lines(&format!("{at}/{k}/{i}"), c, out);
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -3155,6 +3196,26 @@ pub(crate) fn diff(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_field_reads_one_line_a_node() {
+        let v = json!({"body": {"resolution": "0.2 mm"}, "format": 36, "kind": "ryucad.feature",
+                       "type": "field",
+                       "node": {"node": "intersect", "of": [
+                           {"node": "sheet", "thickness": "0.6 mm",
+                            "of": {"node": "tpms", "kind": "gyroid", "cell": "8 mm"}},
+                           {"node": "field", "id": "keepouts"}]}});
+        let t = String::from_utf8(super::textconv(v.to_string().as_bytes())).unwrap();
+        assert_eq!(
+            t,
+            "ryucad.feature field (format 36)\n\
+             node = intersect\n\
+             node/of/0 = sheet 0.6 mm\n\
+             node/of/0/of = tpms gyroid 8 mm\n\
+             node/of/1 = field keepouts\n\
+             body/resolution = 0.2 mm\n"
+        );
+    }
+
     #[test]
     fn an_annotations_marks_read_a_line_each() {
         let v = json!({"kind": "ryucad.annotation", "format": 2, "id": "aaaaaaaaaa",

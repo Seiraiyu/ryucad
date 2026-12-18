@@ -34,6 +34,7 @@ ryu-math = { path = "../ryu-math" }
 ryu-session = { path = "../ryu-session" }
 ryu-standards = { path = "../ryu-standards" }
 ryucad-doc = { path = "../ryucad-doc" }
+ryufield = { path = "../ryufield" }
 ryuformats = { path = "../ryuformats" }
 ryukei = { path = "../ryukei" }
 ryumate = { path = "../ryumate" }

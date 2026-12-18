@@ -96,9 +96,23 @@ pub fn format_of(kind: &str, v: &serde_json::Value) -> u64 {
                             .flat_map(|c| c.values()),
                     )
                     .any(|s| {
-                        ["clearance_by", "same_net", "via_in_pad"]
-                            .iter()
-                            .any(|k| s.get(*k).is_some())
+                        [
+                            "clearance_by",
+                            "same_net",
+                            "via_in_pad",
+                            "mask",
+                            "via_mask",
+                            "paste",
+                            "mask_sliver_min_nm",
+                            "silk_to_mask_nm",
+                            "silk_to_via_nm",
+                            "silk_to_silk_nm",
+                            "silk_to_edge_nm",
+                            "silk_text",
+                            "designator_orientation",
+                        ]
+                        .iter()
+                        .any(|k| s.get(*k).is_some())
                     }) =>
         {
             return 3;

@@ -66,6 +66,7 @@ impl Live {
             incomplete: c.incomplete,
             raw: c.raw.clone(),
             off: c.off.clone(),
+            notes: c.notes.clone(),
         };
         Live {
             pieces: self.pieces.clone(),

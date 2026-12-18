@@ -2333,7 +2333,7 @@ enum PresetCmd {
 enum RulesCmd {
     /// The rules as written and as resolved, each value with where it came from.
     Show { board: String },
-    /// Set rules: KEY=VALUE (clearance, track_width, via=DRILL,DIAMETER, hole_clearance, edge_clearance, courtyard_clearance, placement_grid, pour.clearance, pour.min_width, pour.thermal_gap, pour.thermal_spoke, pair.gap, pair.width, pair.uncoupled_max, pair.skew_max, pair.via_pitch, length.min, length.max, length.match, tune.amplitude, tune.spacing, layer.<L>.track_width, layer.<L>.pair.gap, layer.<L>.pair.width, pi.sources, pi.loads, pi.drop_max, pi.rise_max, pi.temperature, pi.decoupling_loop_max), lengths; impedance_tolerance and pi.drop_max as 10% or ppm; pi.rise_max and pi.temperature in °C; pi.sources and pi.loads as REF/PAD lists (a load REF/PAD=CURRENT). clearance_by.<A>/<B> and same_net.<A>/<B> take two kinds (track, smd_pad, th_pad, via, pour, graphic; same_net: smd_pad/smd_pad, smd_pad/track, smd_pad/via, th_pad/via, track/via, via/via); via_in_pad=forbidden|filled|allowed. length.* and layer.* are a class's: give --class. With --class, that net class's.
+    /// Set rules: KEY=VALUE (clearance, track_width, via=DRILL,DIAMETER, hole_clearance, edge_clearance, courtyard_clearance, placement_grid, pour.clearance, pour.min_width, pour.thermal_gap, pour.thermal_spoke, pair.gap, pair.width, pair.uncoupled_max, pair.skew_max, pair.via_pitch, length.min, length.max, length.match, tune.amplitude, tune.spacing, layer.<L>.track_width, layer.<L>.pair.gap, layer.<L>.pair.width, pi.sources, pi.loads, pi.drop_max, pi.rise_max, pi.temperature, pi.decoupling_loop_max), lengths; impedance_tolerance and pi.drop_max as 10% or ppm; pi.rise_max and pi.temperature in °C; pi.sources and pi.loads as REF/PAD lists (a load REF/PAD=CURRENT). clearance_by.<A>/<B> and same_net.<A>/<B> take two kinds (track, smd_pad, th_pad, via, pour, graphic; same_net: smd_pad/smd_pad, smd_pad/track, smd_pad/via, th_pad/via, track/via, via/via); via_in_pad=forbidden|filled|allowed. mask.expansion, paste.margin and mask_sliver_min are lengths (a negative change shrinks); mask.none and paste.none true|false; paste.ratio as -10% or ppm; via_mask=tented|untented|plugged|filled. silk_to_mask, silk_to_via, silk_to_silk, silk_to_edge, silk_text.height_min and silk_text.stroke_min are lengths; designator_orientation=two|four|any. length.* and layer.* are a class's: give --class. With --class, that net class's.
     Set {
         board: String,
         #[arg(long)]
@@ -2591,8 +2591,9 @@ enum BoardCmd {
         #[arg(long, conflicts_with = "group")]
         ungroup: bool,
         /// The designator's place relative to the part: DX,DY, in the part's
-        /// own frame, turned and mirrored with it (as the footprint's field
-        /// is); --ref-rotation likewise.
+        /// frame: its origin, unturned and unmirrored (#1488), turned and
+        /// mirrored with it (as the footprint's field is); --ref-rotation
+        /// likewise.
         #[arg(long, value_name = "DX,DY", allow_hyphen_values = true)]
         ref_at: Option<String>,
         /// The designator's rotation relative to the part, degrees.
@@ -2608,6 +2609,8 @@ enum BoardCmd {
         /// constraints?: [{near, within} | {edge, within} | {side}], group?,
         /// fields?: {reference?: {at?, rotation?, hidden?, size?}, value?: …}}],
         /// a field's at and rotation in the part's frame, turned and mirrored with it;
+        /// fields.reference and fields.value merge key by key (at, rotation, size,
+        /// hidden) over the placement's;
         /// integers are nanometres (a rotation millidegrees), strings lengths
         /// (a rotation degrees): "90", not 90.
         /// @FILE reads it from FILE, - from stdin.
@@ -2952,8 +2955,9 @@ enum BoardCmd {
     Hole(HoleCmd),
     /// The board's DRC findings; exits 1 when any is an error.
     ///
-    /// Two parts' designators on one silk layer are a warning
-    /// (`silk_ref_overlap`); `board place BOARD REF --ref-at X,Y` moves one.
+    /// Two owners' silk touching on one layer is a warning (`silk_overlap`;
+    /// `silk_ref_overlap`, its old name, still selects it);
+    /// `board place BOARD REF --ref-at X,Y` moves a designator.
     Drc {
         board: String,
         /// Only findings of this code; repeat for more.

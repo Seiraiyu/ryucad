@@ -925,6 +925,14 @@ pub struct FeatureFields {
     /// The unfold a refold folds back by.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unfold: Option<String>,
+    /// A field feature's tree: a node object (`{"node": "tpms", ...}`),
+    /// replacing the whole tree (ryufield 1.B).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<Value>,
+    /// A field feature's body's resolution ("0.2 mm"): it founds a field
+    /// body; `""` takes the body away, leaving a field others reuse.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<String>,
 }
 
 impl FeatureFields {
