@@ -2,7 +2,7 @@
 //! 10.A): see `fit_contour`.
 
 use super::Failure;
-use super::fit::fit_along;
+use super::fit::{Lifted, fit_along_from};
 use super::pipe::{Cell, Field, Form, signed};
 use super::ss_trace::Traced;
 use crate::geom::nurbs::BezierCurve;
@@ -19,8 +19,9 @@ use std::sync::Arc;
 const SAMPLE_ROUNDS: usize = 16;
 const MAX_POINTS: usize = 1 << 14;
 
-/// The most times spans are halved and the fit run again.
-const ROUNDS: usize = 8;
+/// The most times one span of a branch is halved (plan 29.D: the old
+/// rounds' limit, per span).
+const HALVINGS: u32 = 8;
 
 /// The deepest a span of the lifted pcurve is halved while certifying.
 const DEPTH: u32 = 10;
@@ -60,38 +61,154 @@ fn fitted(
     if anchors.len() < 2 {
         return Err(Failure::Uncertain);
     }
-    let mut pts = presampled(surface, &field, anchors.clone(), m)?;
-    let mut best: Option<ContourFit> = None;
-    for _ in 0..ROUNDS {
-        let pc = hermite(&field, &pts)?;
-        let range = pc.domain();
-        let lifted = fit_along(
-            surface,
-            &Curve2::Nurbs2(Arc::new(pc.clone())),
-            [0.0, 1.0],
-            range,
-            m,
-        )?;
-        let spans = bounds(&field, &lifted.pcurve, &anchors, m)?;
-        let worst = spans.iter().map(|s| s.1).fold(0.0, f64::max);
-        let fit = ContourFit {
-            curve: lifted.curve,
-            pcurve: lifted.pcurve,
-            tolerance: (lifted.tolerance + worst).max(LINEAR_RESOLUTION),
+    let pts = presampled(surface, &field, anchors.clone(), m)?;
+    let n = pts.len();
+    let knots: Vec<Knot> = (0..n)
+        .map(|i| Knot {
+            at: pts[i],
+            d: tangent(&field, pts[i], pts[(i + 1).min(n - 1)] - pts[i.saturating_sub(1)]),
+        })
+        .collect();
+    let mut fits = Vec::with_capacity(n);
+    let mut count = n;
+    for w in knots.windows(2) {
+        let span = Span { surface, field: &field, anchors: &anchors, m };
+        span.fit(w[0], w[1], HALVINGS, &mut count, &mut fits)?;
+    }
+    let worst = fits.iter().map(|f| f.worst).fold(0.0, f64::max);
+    let tolerance = fits
+        .iter()
+        .map(|f| f.lifted.tolerance + f.worst)
+        .fold(0.0, f64::max)
+        .max(LINEAR_RESOLUTION);
+    if worst > LINEAR_RESOLUTION && tolerance > 10.0 * LINEAR_RESOLUTION {
+        return Err(Failure::Uncertain);
+    }
+    let (curve, pcurve) = joined(&fits)?;
+    Ok(ContourFit {
+        curve,
+        pcurve,
+        tolerance,
+    })
+}
+
+/// A sample of a branch: its point on `F = 0` and its unit tangent in the
+/// parameter plane, fixed when it is made, so a span between two samples
+/// is the same whatever is done beside it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Knot {
+    at: Point2,
+    d: Vector2,
+}
+
+/// One span fitted: its lift on `[0, h]` (`h` its chord in the parameter
+/// plane) and its certified distance from the silhouette.
+#[derive(Debug)]
+struct SpanFit {
+    lifted: Lifted,
+    worst: f64,
+}
+
+/// What every span of a branch is fitted against.
+struct Span<'a> {
+    surface: &'a Surface,
+    field: &'a Field<'a>,
+    anchors: &'a [Point2],
+    m: &'a Meter<'a>,
+}
+
+impl Span<'_> {
+    /// The span from `a` to `b` (design 1448, plan 29.D): the cubic
+    /// Hermite piece between them on its own chord length, lifted alone
+    /// ([`fit_along_from`]) and bounded alone; past the resolution, halved
+    /// at its middle moved onto `F = 0` and each half fitted so, at most
+    /// `halvings` deep and while the branch has fewer than [`MAX_POINTS`]
+    /// samples. Each fitted span is pushed to `out` in order.
+    fn fit(
+        &self,
+        a: Knot,
+        b: Knot,
+        halvings: u32,
+        count: &mut usize,
+        out: &mut Vec<SpanFit>,
+    ) -> Result<(), Failure> {
+        let (pc, h) = piece(a, b)?;
+        let curve = Curve2::Nurbs2(Arc::new(pc.clone()));
+        let lifted = fit_along_from(self.surface, &curve, [0.0, h], 1, self.m)?;
+        let worst = bounds(self.field, &lifted.pcurve, self.anchors, self.m)?
+            .iter()
+            .map(|s| s.1)
+            .fold(0.0, f64::max);
+        let short = h <= 1e-12 * (1.0 + a.at.x.abs() + a.at.y.abs());
+        if worst <= LINEAR_RESOLUTION || halvings == 0 || short || *count + 1 >= MAX_POINTS {
+            out.push(SpanFit { lifted, worst });
+            return Ok(());
+        }
+        // A sample moved onto the silhouette.
+        self.m.charge(1)?;
+        let at = newton(self.field, pc.point(h / 2.0));
+        let mid = Knot {
+            at,
+            d: tangent(self.field, at, b.at - a.at),
         };
-        if worst <= LINEAR_RESOLUTION {
-            return Ok(fit);
-        }
-        best = Some(fit);
-        match refined(&field, &pc, &pts, &spans) {
-            Some(p) => pts = p,
-            None => break,
-        }
+        *count += 1;
+        self.fit(a, mid, halvings - 1, count, out)?;
+        self.fit(mid, b, halvings - 1, count, out)
     }
-    match best {
-        Some(f) if f.tolerance <= 10.0 * LINEAR_RESOLUTION => Ok(f),
-        _ => Err(Failure::Uncertain),
+}
+
+/// The unit tangent at `p`: square to `∇F`, the way of `chord` (the
+/// chord's own way where `∇F` vanishes: a pole or a singular end).
+fn tangent(field: &Field, p: Point2, chord: Vector2) -> Vector2 {
+    let g = field.at(p.x, p.y).d;
+    let along = Vector2::new(-g[1], g[0]);
+    let len = along.length();
+    let unit = if len > 0.0 && len.is_finite() {
+        along / len
+    } else {
+        chord / chord.length()
+    };
+    if unit.dot(chord) < 0.0 { -unit } else { unit }
+}
+
+/// The cubic Hermite piece from `a` to `b` on `[0, h]`, `h` their chord:
+/// `Uncertain` where they coincide.
+fn piece(a: Knot, b: Knot) -> Result<(NurbsCurve2, f64), Failure> {
+    let h = (b.at - a.at).length();
+    if !(h > 0.0 && h.is_finite()) {
+        return Err(Failure::Uncertain);
     }
+    let ctrl = vec![a.at, a.at + a.d * (h / 3.0), b.at - b.d * (h / 3.0), b.at];
+    let kv = KnotVector::clamped(3, &[0.0, h], &[4, 4]).map_err(|_| Failure::Uncertain)?;
+    let pc = NurbsCurve2::new(kv, ctrl, None).map_err(|_| Failure::Uncertain)?;
+    Ok((pc, h))
+}
+
+/// The spans' lifts joined end to end, each moved along by the lengths
+/// before it: C¹ at shared samples, whose points and tangents both spans
+/// take from the same [`Knot`].
+fn joined(fits: &[SpanFit]) -> Result<(NurbsCurve, NurbsCurve2), Failure> {
+    let first = fits.first().ok_or(Failure::Uncertain)?;
+    let mut knots = vec![0.0];
+    let mut p3: Vec<_> = first.lifted.curve.control_points().take(1).collect();
+    let mut p2: Vec<_> = first.lifted.pcurve.control_points().take(1).collect();
+    let mut at = 0.0;
+    for f in fits {
+        let k = f.lifted.curve.knots().knots();
+        knots.extend(k[1..].iter().map(|&x| at + x));
+        at += k[k.len() - 1];
+        p3.extend(f.lifted.curve.control_points().skip(1));
+        p2.extend(f.lifted.pcurve.control_points().skip(1));
+    }
+    let mut mults = vec![3; knots.len()];
+    mults[0] = 4;
+    let last = knots.len() - 1;
+    mults[last] = 4;
+    let kv = KnotVector::clamped(3, &knots, &mults).map_err(|_| Failure::Uncertain)?;
+    Ok((
+        NurbsCurve::new(kv.clone(), p3, None).map_err(|_| Failure::Uncertain)?,
+        NurbsCurve2::new(kv, p2, None).map_err(|_| Failure::Uncertain)?,
+    ))
 }
 
 /// The traced parameters moved by whole periods to follow each other, a
@@ -199,18 +316,7 @@ fn hermite(field: &Field, pts: &[Point2]) -> Result<NurbsCurve2, Failure> {
         s.push(s[s.len() - 1] + (w[1] - w[0]).length());
     }
     let d: Vec<Vector2> = (0..n)
-        .map(|i| {
-            let chord = pts[(i + 1).min(n - 1)] - pts[i.saturating_sub(1)];
-            let g = field.at(pts[i].x, pts[i].y).d;
-            let along = Vector2::new(-g[1], g[0]);
-            let len = along.length();
-            let unit = if len > 0.0 && len.is_finite() {
-                along / len
-            } else {
-                chord / chord.length()
-            };
-            if unit.dot(chord) < 0.0 { -unit } else { unit }
-        })
+        .map(|i| tangent(field, pts[i], pts[(i + 1).min(n - 1)] - pts[i.saturating_sub(1)]))
         .collect();
     let mut ctrl = vec![pts[0]];
     for i in 0..n - 1 {
@@ -451,31 +557,6 @@ fn extent(field: &Field, cell: Cell, anchors: &[Point2]) -> Option<f64> {
     Some(math::sqrt(across) * (1.0 + 4.0 * f64::EPSILON))
 }
 
-/// `pts` with a sample in the middle of every span a bad piece reaches,
-/// moved onto `F = 0`; `None` when there is none to add.
-fn refined(
-    field: &Field,
-    pc: &NurbsCurve2,
-    pts: &[Point2],
-    spans: &[([f64; 2], f64)],
-) -> Option<Vec<Point2>> {
-    let k = pc.knots().knots();
-    let mut out = vec![pts[0]];
-    let mut added = false;
-    for i in 0..pts.len() - 1 {
-        let (a, b) = (k[i], k[i + 1]);
-        let bad = spans
-            .iter()
-            .any(|(r, d)| *d > LINEAR_RESOLUTION && r[0] < b && r[1] > a);
-        if bad && b - a > 1e-12 * (1.0 + a.abs()) {
-            out.push(newton(field, pc.point((a + b) / 2.0)));
-            added = true;
-        }
-        out.push(pts[i + 1]);
-    }
-    added.then_some(out)
-}
-
 /// Newton's method onto `F = 0` along `∇F`, in floating point.
 fn newton(field: &Field, mut q: Point2) -> Point2 {
     for _ in 0..12 {
@@ -524,5 +605,59 @@ mod tests {
                 assert!(torus.normal(q.x, q.y).unwrap().get().dot(t).abs() <= 1e-6);
             }
         }
+    }
+
+    #[test]
+    fn a_span_is_fitted_alone() {
+        // Plan 29.D: a span's fit depends only on its two knots, whatever
+        // is fitted beside it, and spans join with one tangent.
+        let torus = Surface::Torus(Torus::new(Frame::WORLD, 1.0, 0.3).unwrap());
+        let t = Vector3::new(1.0, 0.2, 1.0);
+        let t = t / t.length();
+        let region = Box3::new(Point3::new(-2.0, -2.0, -2.0), Point3::new(2.0, 2.0, 2.0));
+        // unmetered: a unit test
+        let m = Meter::free();
+        let topo = super::super::sheet_trace::trace_contour(&torus, t, &region, &m).unwrap();
+        let b = &topo.branches[0];
+        let field = Field {
+            sheet: Sheet::of(&torus),
+            form: Form::Contour(t),
+            table: m.enclosures(),
+        };
+        let anchors = unwrapped(&torus, &b.params, b.closed);
+        let pts = presampled(&torus, &field, anchors.clone(), &m).unwrap();
+        assert!(pts.len() >= 4, "{}", pts.len());
+        let knot = |i: usize| Knot {
+            at: pts[i],
+            d: tangent(&field, pts[i], pts[i + 1] - pts[i - 1]),
+        };
+        let span = Span {
+            surface: &torus,
+            field: &field,
+            anchors: &anchors,
+            m: &m,
+        };
+        let (mut alone, mut beside) = (Vec::new(), Vec::new());
+        let mut count = 0;
+        span.fit(knot(2), knot(3), HALVINGS, &mut count, &mut alone).unwrap();
+        span.fit(knot(1), knot(2), HALVINGS, &mut count, &mut beside).unwrap();
+        let first = beside.len();
+        span.fit(knot(2), knot(3), HALVINGS, &mut count, &mut beside).unwrap();
+        assert_eq!(alone.len(), beside.len() - first);
+        for (x, y) in alone.iter().zip(&beside[first..]) {
+            assert!(x.worst <= LINEAR_RESOLUTION, "{}", x.worst);
+            let px: Vec<_> = x.lifted.pcurve.control_points().collect();
+            let py: Vec<_> = y.lifted.pcurve.control_points().collect();
+            assert_eq!(px, py);
+        }
+        // Joined: one pcurve through both spans, C¹ where they meet.
+        let (curve, pcurve) = joined(&beside).unwrap();
+        let k = pcurve.knots().knots();
+        let at = k[1];
+        let left = pcurve.eval(at - 1e-9).d1;
+        let right = pcurve.eval(at + 1e-9).d1;
+        assert!((left - right).length() <= 1e-6 * left.length(), "{left:?} {right:?}");
+        let q = pcurve.point(at);
+        assert!(torus.point(q.x, q.y).distance(curve.point(at)) <= 1e-7);
     }
 }
