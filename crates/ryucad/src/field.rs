@@ -21,7 +21,7 @@ use std::sync::{Arc, OnceLock};
 
 /// The cells one field body's classification may judge before it is
 /// `field_too_large`: the same count on every platform and thread count,
-/// so the refusal is too (question 2068).
+/// so the refusal is too (ryufield 1.B, Task 10).
 pub const BUDGET: u64 = 100_000_000;
 
 /// A field feature's result: its tree with every reused field in place,
@@ -49,6 +49,37 @@ pub struct FieldBody {
     pub bounds: Aabb,
     pub resolution: f64,
     sampled: OnceLock<std::result::Result<Arc<Sampled>, Error>>,
+}
+
+impl FieldBody {
+    /// Classifies and meshes it the first time it is asked, keeping the
+    /// answer (a refusal too) for every later ask of the same result.
+    pub fn sampled(&self, id: &Id, job: &ryu_session::job::Job) -> Result<Arc<Sampled>> {
+        if let Some(r) = self.sampled.get() {
+            return r.clone();
+        }
+        let work = crate::work::work(job).with_budget(BUDGET);
+        let r: Result<Arc<Sampled>> = (|| {
+            let c = self.field.classify(&work).map_err(|e| error(id, e))?;
+            let volume = self.field.volume(&c);
+            let m = self.field.mesh(&c, &work).map_err(|e| error(id, e))?;
+            let normals = self.field.normals(&m);
+            Ok(Arc::new(Sampled {
+                volume,
+                mesh: Arc::new(m.to_body_mesh(&normals)),
+                uncertain: m.uncertain,
+                vertex_error: m.vertex_error,
+                spent: c.spent,
+            }))
+        })();
+        // A cancel is the request's, not the body's: nothing is kept.
+        if let Err(e) = &r
+            && e.code == Code::Cancelled
+        {
+            return r;
+        }
+        self.sampled.get_or_init(|| r).clone()
+    }
 }
 
 /// What sampling a field body gives: its volume with its certified
@@ -400,6 +431,25 @@ pub(crate) mod tests {
 
     fn fid(s: &str) -> Id {
         Id::parse(s, "feature").unwrap()
+    }
+
+    #[test]
+    fn a_body_is_sampled_once_and_a_cancel_is_not_kept() {
+        let p = crate::solid::tests::part(vec![]);
+        let before: BTreeMap<Id, Result<Output>> = BTreeMap::new();
+        let f = doc(json!({"node": block(), "body": {"resolution": "0.5 mm"}}));
+        let b = build(&p, &fid("infill"), &f, &before).unwrap();
+        let body = b.body.as_ref().unwrap();
+        // A cancelled job samples nothing and keeps nothing.
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let cancelled = ryu_session::job::Job::new("t", "p", "mesh", flag);
+        let e = body.sampled(&fid("infill"), &cancelled).unwrap_err();
+        assert_eq!(e.code, Code::Cancelled);
+        let job = ryu_session::job::Job::default();
+        let a = body.sampled(&fid("infill"), &job).unwrap();
+        let again = body.sampled(&fid("infill"), &job).unwrap();
+        assert!(Arc::ptr_eq(&a, &again));
+        assert!(a.volume.value > 0.0 && a.spent > 0 && !a.mesh.triangles.is_empty());
     }
 
     #[test]
