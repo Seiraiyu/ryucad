@@ -183,9 +183,12 @@ fn plane_faults_give_exactly_their_findings() {
             (Fault::Neck, Code::PourNeck),
             (Fault::Starved, Code::PourThermalStarved),
         ];
-        if let Some(n) = (0..base.count() - 1).find(|&n| base.by_vias(n) && !base.inner(n)) {
-            cases.push((Fault::SplitRef(n), Code::DrcReferenceSplit));
-        }
+        // A split is a change of the reference's net (review of 16.C):
+        // not connection 0, whose net is `in2`'s plane.
+        let n = (1..base.count() - 1)
+            .find(|&n| base.by_vias(n) && !base.inner(n))
+            .expect("a connection by vias off the inner layers");
+        cases.push((Fault::SplitRef(n), Code::DrcReferenceSplit));
         for (fault, code) in cases {
             let spec = Spec {
                 fault: Some(fault),

@@ -22176,20 +22176,29 @@ fn split_breakout() -> Pair {
         p.ok(&args);
     }
     let id = breakout_board::BOARD;
-    for (pour, rect) in [("a", "4.4,0.3,5.3,2.6"), ("b", "5.7,0.3,9.5,2.6")] {
+    // Two nets under the tracks: a split is a change of net (review of
+    // 16.C), so `b` is sda's, not gnd's (vin's or v3v3's would be
+    // stitched by C2 or C3, within 2 mm).
+    for (pour, net, rect) in [
+        ("a", "rail:gnd", "4.4,0.3,5.3,2.6"),
+        ("b", "sda", "5.7,0.3,9.5,2.6"),
+    ] {
         p.ok(&[
             "board",
             "pour",
             "add",
             id,
             "--net",
-            "rail:gnd",
+            net,
             "--layer",
             "bottom",
             "--rect",
             rect,
             "--id",
             pour,
+            // sda has no pad under `b`: kept, not removed as dead copper.
+            "--islands",
+            "keep",
             "--allow-errors",
         ]);
     }
@@ -22228,7 +22237,8 @@ fn a_track_over_a_split_is_found() {
         .iter()
         .map(|f| f["details"]["track"].as_str().unwrap())
         .collect();
-    assert_eq!(tracks, ["gnd_u2", "vin_loop"], "{found:#?}");
+    // gnd_u2 alone: with `b` sda's, vin_loop no longer lies over both.
+    assert_eq!(tracks, ["gnd_u2"], "{found:#?}");
     for f in &found {
         assert_eq!(f["severity"], "warning", "{f}");
         assert_eq!(f["details"]["layer"], "top", "{f}");
@@ -22243,8 +22253,8 @@ fn a_track_over_a_split_is_found() {
         "{found:#?}"
     );
     assert_eq!(
-        found[1]["details"]["pours"],
-        json!(["a", "b"]),
+        found[0]["details"]["nets"],
+        json!(["sda", "rail:gnd"]),
         "{found:#?}"
     );
     p.ok(&["board", "rules", "set", id, "return_path=off"]);

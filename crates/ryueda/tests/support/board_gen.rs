@@ -62,8 +62,8 @@ pub enum Fault {
     /// On a planes board: a pour of connection `n`'s own net on `in2` at
     /// priority 2 over its row, from the board's edge to a third of the
     /// way along its bottom leg (tied by its first via), so the leg's
-    /// reference changes pour under it (ryueda 16.C:
-    /// drc_reference_split).
+    /// reference changes net under it, from `in2`'s plane's (connection
+    /// 0's) to its own: `n` is not 0 (ryueda 16.C: drc_reference_split).
     SplitRef(usize),
     /// On a planes board: two keepouts of pours on `in1` across the board
     /// at x = [`neck_x`], leaving 0.3 mm of the `in1` plane between them

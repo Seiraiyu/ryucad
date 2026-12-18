@@ -34,7 +34,7 @@ ryueda board keepout delete main k1
 |---|---|---|
 | `pour_thermal_starved` | a pad joins its pour by fewer spokes than wanted (`details.wanted`: 2, or the `connect.spokes` stated; `details.rule` says where) | narrow `connect.gap` or `connect.spoke` (`board rules set`), clear the copper or keepout beside the pad, or `connect.style=solid` for it |
 | `pour_neck` | a plane narrows below `plane_neck_min` (`details.width_nm`, `details.at`) | move the copper or keepouts that pinch it, or widen the gap they leave |
-| `drc_reference_split` | a track runs over two pours of the layer next to it: its return current must jump the gap | route it over one pour, join the pours, or place a capacitor between the pours' nets within `return_stitch_max` of `details.at` |
+| `drc_reference_split` | a track runs over pours of two nets on the layer next to it (`details.nets`): its return current must jump the gap | route it over one pour, join the pours, or place a capacitor between the pours' nets within `return_stitch_max` of `details.at` |
 | `pour_empty` | the pour fills nothing its net reaches (every island removed) | check its net, layer and area; on a plane layer, give its net pads or vias there to join |
 
 `ryueda errors <code>` gives each finding's details.
