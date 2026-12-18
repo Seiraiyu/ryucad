@@ -11,7 +11,7 @@
 
 pub mod check;
 
-use crate::assembly::Occurrence;
+use crate::assembly::{Model, Occurrence};
 use crate::doc::assembly::Rev;
 use crate::doc::files::Feature;
 use crate::doc::id::Id;
@@ -19,7 +19,7 @@ use crate::doc::project::Part;
 use crate::error::{Code, Error, Result};
 use crate::holes::{Holes, Row};
 use crate::session::Session;
-use ryukei::geom::{Box3, Point3, Vector3};
+use ryukei::geom::{Box3, Point3, Rigid, Vector3};
 use ryukei::tol::LINEAR_RESOLUTION;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -787,6 +787,79 @@ impl Joint {
     }
 }
 
+/// How far past a joint's far end its reach is looked for.
+pub const REACH: f64 = 0.1;
+
+/// A solid of an occurrence, to cast joints' lines through.
+pub(crate) struct Obstacle {
+    path: Vec<Id>,
+    to_part: Rigid,
+    built: Arc<crate::rebuild::Built>,
+    faces: crate::hole::exits::Faces,
+    bounds: Box3,
+}
+
+pub(crate) fn obstacles(model: &Model) -> Vec<Obstacle> {
+    let mut out = Vec::new();
+    for o in &model.occurrences {
+        for s in &o.solids {
+            let Some(bounds) = crate::interference::world_box(&s.built.body, &o.pose) else {
+                continue;
+            };
+            out.push(Obstacle {
+                path: o.path.clone(),
+                to_part: o.pose.inverse(),
+                built: Arc::clone(&s.built),
+                faces: crate::hole::exits::Faces::of(&s.built.body),
+                bounds,
+            });
+        }
+    }
+    out
+}
+
+impl Joint {
+    /// From the seat to the first thing a tip meets: the blind thread's
+    /// end, or the first material of any occurrence but the joint's
+    /// screws along the axis within [`REACH`] past its far end.
+    fn reach(&mut self, obstacles: &[Obstacle], job: &ryu_session::job::Job) {
+        let Some(seat) = self.seat else {
+            return;
+        };
+        let skip: BTreeSet<&Vec<Id>> = self.screws.iter().map(|s| &s.screw.occurrence).collect();
+        let far = self.members.iter().map(|m| m.far).fold(seat, f64::max) + REACH;
+        let from = self.origin + self.axis * seat;
+        let line = Line {
+            from,
+            dir: self.axis,
+            len: far - seat,
+            radius: 0.0,
+        }
+        .bounds();
+        let work = crate::work::work(job);
+        let mut best = self.thread_end.map(|t| t - seat);
+        for ob in obstacles {
+            if skip.contains(&ob.path) || !ob.bounds.intersects(&line) {
+                continue;
+            }
+            let p = ob.to_part.apply_point(from);
+            let d = ob.to_part.apply_vector(self.axis);
+            match crate::hole::exits::exits_in(&ob.built.body, &ob.faces, p, d, &work) {
+                Ok(stretches) => {
+                    if let Some(s) = stretches.iter().find(|s| s[1] > LINEAR_RESOLUTION) {
+                        let t = s[0].max(0.0);
+                        if t <= far - seat {
+                            best = Some(best.map_or(t, |b: f64| b.min(t)));
+                        }
+                    }
+                }
+                Err(_) => self.uncertain = true,
+            }
+        }
+        self.free = best;
+    }
+}
+
 /// What the rule takes (design 1500, Lengths).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Options {
@@ -839,7 +912,17 @@ pub fn joints(
     let (_, session) = session.at(rev)?;
     let (members, screws) = gather(session, asm, &Rev::Working)?;
     let _ = opts;
-    Ok(Arc::new(assemble(asm, members, screws)))
+    let model = session.model(asm, &Rev::Working)?;
+    let obs = obstacles(&model);
+    let mut found = assemble(asm, members, screws);
+    let job = session.job().clone();
+    {
+        use rayon::prelude::*;
+        found.joints.par_iter_mut().for_each(|j| j.reach(&obs, &job));
+    }
+    // A cancel that stopped a cast mid-way left a reach undecided.
+    job.check()?;
+    Ok(Arc::new(found))
 }
 
 #[cfg(test)]
@@ -1079,5 +1162,39 @@ pub(crate) mod tests {
         let t = joint.thread.as_ref().unwrap();
         assert_eq!((t.designation.as_str(), t.from), ("M3x0.5-6H", "thread"));
         assert!((t.major - 0.003).abs() < 1e-12 && (t.pitch - 0.0005).abs() < 1e-12);
+    }
+
+    #[test]
+    fn the_free_reach_stops_at_the_blind_threads_end_or_at_material() {
+        let (_dir, mut s) = stacked();
+        let j = joints(&mut s, &frame(), None, Options::default()).unwrap();
+        let joint = &j.joints[0];
+        let seat = joint.seat.unwrap();
+        assert!((joint.free.unwrap() - (0.011 - seat)).abs() < 1e-9, "{:?}", joint.free);
+        assert!(!joint.uncertain);
+        // Through holes both, and a block 3 mm under the base: the block stops it.
+        let (_d2, mut s) = fresh();
+        plate(&mut s, "a", [20.0, 20.0, 5.0], [10.0, 10.0], "DIA 3.4 THRU");
+        plate(&mut s, "b", [20.0, 20.0, 5.0], [10.0, 10.0], "M3x0.5-6H THRU");
+        call(&mut s, "part.create", json!({"part": "block"})).unwrap();
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "block", "type": "box", "id": "k",
+                   "params": {"x": 20, "y": 20, "z": 4}}),
+        )
+        .unwrap();
+        call(&mut s, "part.create", json!({"part": "frame", "kind": "assembly"})).unwrap();
+        place(&mut s, "k", "block", [0.0, 0.0, -7.0], true);
+        place(&mut s, "y", "b", [0.0, 0.0, 0.0], false);
+        place(&mut s, "x", "a", [0.0, 0.0, 5.0], false);
+        let j = joints(&mut s, &frame(), None, Options::default()).unwrap();
+        let joint = &j.joints[0];
+        assert_eq!(joint.thread_end, None, "a through thread doesn't limit");
+        assert!(
+            (joint.free.unwrap() - 0.013).abs() < 1e-9,
+            "10 mm of plates and a 3 mm gap: {:?}",
+            joint.free
+        );
     }
 }
