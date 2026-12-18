@@ -739,6 +739,57 @@ fn built(data: &[u8]) -> (Block, usize) {
             },
         );
     }
+    // Plan 18.B, from the bytes past the 128th (shorter finds keep their
+    // cases): labels asked at a pin of a net or in the first region or
+    // sheet, and grouped nets.
+    if data.len() > 128 {
+        let mut lb = Bytes(&data[128..], 0);
+        for i in 0..lb.next() % 3 {
+            let n = lb.next() % block.nets.len();
+            let key = block.nets[n].key.clone();
+            let ins = match lb.next() % 3 {
+                0 => {
+                    let pins: Vec<String> = block
+                        .parts
+                        .iter()
+                        .flat_map(|p| {
+                            p.pins
+                                .iter()
+                                .filter(|x| x.net == Some(n))
+                                .map(move |x| format!("{}/{}", p.key, x.number))
+                        })
+                        .collect();
+                    let Some(at) = pins.get(lb.next() % pins.len().max(1)).cloned() else {
+                        continue;
+                    };
+                    Instruction::Label {
+                        net: key,
+                        at: Some(at),
+                        side: [None, Some(Side::Left), Some(Side::Right)][lb.next() % 3],
+                        within: None,
+                    }
+                }
+                1 => Instruction::Label {
+                    net: key,
+                    at: None,
+                    side: None,
+                    within: Some(
+                        if lb.next() % 2 == 0 {
+                            "region:r1"
+                        } else {
+                            "s1"
+                        }
+                        .into(),
+                    ),
+                },
+                _ => Instruction::Net {
+                    net: key,
+                    style: NetStyle::Grouped,
+                },
+            };
+            block.instructions.insert(format!("l{}", i + 1), ins);
+        }
+    }
     (block, b.1)
 }
 

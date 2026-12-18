@@ -1,6 +1,6 @@
 # ryueda's golden hashes: UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism
 cadence.edif.answer 68a86c954670826e26c051343e335192
-cadence.edif.board.drc d9479c9ab3dbb8e0b412aa5145155e74
+cadence.edif.board.drc f2cd2a3b8047248805099630ac91c16b
 cadence.edif.board.top.png 04728c5817422a8164522211abe07621
 cadence.edif.files a60eb576fcb988aade939d6f7dff9850
 cadence.edif.netlist 3a22cd865954908d87b41c3c0dec94ae

@@ -390,6 +390,13 @@ const KEYS: &[Key] = &[
         about: "how long a request to the shared cache may take before it is skipped",
     },
     Key {
+        name: "components.max_age",
+        scope: Scope::User,
+        rule: Rule::Int(3_600, 31_536_000),
+        default: || json!(2_592_000),
+        about: "how old, in seconds, a synced catalogue series may be before components search and show warn (components_cache_stale)",
+    },
+    Key {
         name: "daemon.poll_ms",
         scope: Scope::User,
         rule: Rule::Int(50, 5000),
@@ -1647,5 +1654,13 @@ pub(crate) mod tests {
             let v = get(&Manifest::new(Unit::Mm), None, None).unwrap();
             assert!(v["warnings"][0].as_str().unwrap().contains("newer"));
         });
+    }
+
+    #[test]
+    fn the_catalogue_age_is_a_users_setting_in_seconds() {
+        let k = key("components.max_age").unwrap();
+        assert!(matches!(k.scope, Scope::User));
+        assert_eq!((k.default)(), json!(2_592_000));
+        assert!(matches!(k.rule, Rule::Int(3_600, 31_536_000)));
     }
 }

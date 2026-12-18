@@ -862,6 +862,10 @@ The design is document 1360 in the Coxswain planning project `ryucad-ryukei`; th
 - **The preset's `rules_json()`** doesn't change (every DRC golden prints it); the new fields show in `preset show`.
 - **Fixtures** are repaired by command (question 1891/1892): a test whose subject isn't vias in pads and whose vias sit on a `jlc-2l` board's pads gets `board rules set <id> via_in_pad=allowed` first.
 
+## Nets by name (decided in ryueda 18.B)
+
+- Every board command reads `--net` (and `net:` references in `measure` and `rules explain`, `pi --rail`) through `netref::Index` over the design's flattened netlist: the ID with or without `<design>:`, `rail:<id|name>`, or the flattened name, exact case first, then any case; `GND` finds the GND rail. A name two nets share is `net_ambiguous`; none is `board_net_not_found`. Copper findings and the pairs, impedance and length judges' (`drc::named`) name nets by flattened name in their messages; `details.net` stays the ID and `details.net_name` is added (`net_names` beside `nets`), so schema 1 only grows and finding IDs don't move. `BoardShapes`, `Pieces` and `layout::Built` carry `net_names` for this.
+
 ## Mask, paste and silk (decided in ryueda 16.B)
 
 Design 1360 phases 3 and 4; #1567 and #1175.

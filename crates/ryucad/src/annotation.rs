@@ -1467,7 +1467,7 @@ pub(crate) mod tests {
     /// `// no session:`.
     #[test]
     fn proposable_handlers_write_through_the_session() {
-        const FREE: [(&str, &str); 9] = [
+        const FREE: [(&str, &str); 10] = [
             (
                 "activity.rs",
                 "undo and redo write their own entries' files",
@@ -1480,6 +1480,10 @@ pub(crate) mod tests {
             ("validate.rs", "merge resolutions"),
             ("worktree.rs", "a worktree's recorded name"),
             ("import/plan.rs", "an import's files, written in parallel"),
+            (
+                "components/cache.rs",
+                "the machine's catalogue cache, never a project",
+            ),
         ];
         let free_names = [
             "write_json(",

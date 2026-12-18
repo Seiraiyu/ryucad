@@ -156,6 +156,12 @@ pub struct Made {
     /// Faces whose origin is the feature's `wall_of` (a thicken's walls):
     /// painted in place of all it made.
     pub walls: std::collections::BTreeMap<BodyKey, std::collections::BTreeSet<String>>,
+    /// A form's faces by place (`origin.form_at`: a point, a bead's first
+    /// path entity, a loop's entity), for its panel's hover (#1510).
+    pub places: std::collections::BTreeMap<
+        String,
+        std::collections::BTreeMap<BodyKey, std::collections::BTreeSet<String>>,
+    >,
 }
 
 impl Made {
@@ -174,12 +180,17 @@ impl Made {
                 rims: std::collections::BTreeMap::new(),
                 lines: std::collections::BTreeMap::new(),
                 walls: std::collections::BTreeMap::new(),
+                places: std::collections::BTreeMap::new(),
             };
         }
         let mut faces = std::collections::BTreeMap::new();
         let mut rims = std::collections::BTreeMap::new();
         let mut lines = std::collections::BTreeMap::new();
         let mut walls = std::collections::BTreeMap::new();
+        let mut places: std::collections::BTreeMap<
+            String,
+            std::collections::BTreeMap<BodyKey, std::collections::BTreeSet<String>>,
+        > = std::collections::BTreeMap::new();
         // The names in `list` whose origin is this feature's and, given
         // `keys`, holds one of them.
         let named = |list: &Value, keys: &[&str]| -> std::collections::BTreeSet<String> {
@@ -204,6 +215,20 @@ impl Made {
             let names = named(&b["faces"], &[]);
             if names.is_empty() {
                 continue;
+            }
+            for e in b["faces"].as_array().into_iter().flatten() {
+                if e["origin"]["feature"] != feature.1.as_str() {
+                    continue;
+                }
+                if let (Some(site), Some(n)) = (e["origin"]["form_at"].as_str(), e["name"].as_str())
+                {
+                    places
+                        .entry(site.to_owned())
+                        .or_default()
+                        .entry(key.clone())
+                        .or_default()
+                        .insert(n.to_owned());
+                }
             }
             let wall = named(&b["faces"], &["wall_of"]);
             if !wall.is_empty() {
@@ -238,7 +263,20 @@ impl Made {
             rims,
             lines,
             walls,
+            places,
         }
+    }
+
+    /// The faces at form place `site`, as references (`p/plate/<name>`).
+    pub fn place_faces(&self, site: &str) -> Vec<String> {
+        self.places
+            .get(site)
+            .into_iter()
+            .flatten()
+            .flat_map(|((part, solid), names)| {
+                names.iter().map(move |n| format!("{part}/{solid}/{n}"))
+            })
+            .collect()
     }
 }
 
@@ -419,6 +457,10 @@ impl Workspace {
             Request::MergeStatus {},
             Route::Branches(branches::Asked::Merge),
         );
+        // The status line's branch (#671); a resync may have lost the
+        // last reading's answer.
+        self.branches.branch_list_waiting = false;
+        self.load_branch_list();
         self.send(
             Request::ReleaseList { part: None },
             Route::Pdm(pdm::Asked::States),
@@ -1093,6 +1135,9 @@ impl Workspace {
         if s.branches {
             self.reload_branches();
         }
+        if s.branch {
+            self.load_branch_list();
+        }
         if s.deps {
             self.load_deps();
         }
@@ -1439,6 +1484,7 @@ impl Workspace {
                 self.stale.history = true;
                 self.stale.appearance = true;
                 self.stale.branches = true;
+                self.stale.branch = true;
                 self.stale.deps = true;
                 self.stale.equations = true;
                 // A drawing came, went or changed its name.
@@ -1458,6 +1504,7 @@ impl Workspace {
                 self.stale.doctor = true;
                 self.stale.history = true;
                 self.stale.branches = true;
+                self.stale.branch = true;
                 self.stale.deps = true;
                 if let Some(u) = params["default_unit"].as_str()
                     && u != self.model.default_unit

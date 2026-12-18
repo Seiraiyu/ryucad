@@ -595,6 +595,15 @@ pub fn has_foreign(root: &Row) -> bool {
 /// 46.D), after the declared properties and before the project's.
 pub const SOURCE_COLUMNS: [&str; 2] = ["supplier", "mpn"];
 
+/// Columns a caller adds after [`SOURCE_COLUMNS`] and before
+/// [`PROJECT_COLUMN`] (ryucad's prices, 46.E): their names, and each
+/// row's cells at the count it is listed with (its own in the tree, its
+/// total in the flat BOM).
+pub struct Extra<'a> {
+    pub columns: Vec<String>,
+    pub cells: &'a dyn Fn(&Row, u64) -> Vec<String>,
+}
+
 /// A component part's supplier and part number, from its `component`
 /// feature (the files already read; nothing rebuilt).
 pub fn sourced(row: &Row) -> Option<(String, String)> {
@@ -621,6 +630,7 @@ pub fn has_components(root: &Row) -> bool {
     component(root) || root.children.iter().any(has_components)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn csv_line(
     level: &str,
     item: &str,
@@ -628,6 +638,7 @@ fn csv_line(
     count: u64,
     custom: &[String],
     with_source: bool,
+    extra: Option<&Extra>,
     foreign: bool,
 ) -> String {
     let props = row
@@ -671,6 +682,9 @@ fn csv_line(
         fields.push(s);
         fields.push(m);
     }
+    if let Some(e) = extra {
+        fields.extend((e.cells)(row, count));
+    }
     if foreign {
         fields.push(
             row.dependency
@@ -692,25 +706,37 @@ fn csv_line(
 /// [`SOURCE_COLUMNS`] when some row is a component part (`sourced`), then
 /// [`PROJECT_COLUMN`] when the BOM holds another project's parts
 /// (`foreign`). `bom.get` answers them, so a table shows what the CSV
-/// holds.
-pub fn columns(config: &crate::config::Config, foreign: bool, sourced: bool) -> Vec<String> {
+/// holds. A caller's columns ([`Extra`]) go after the source ones.
+pub fn columns_with(
+    config: &crate::config::Config,
+    foreign: bool,
+    sourced: bool,
+    extra: &[String],
+) -> Vec<String> {
     let mut h: Vec<String> = CSV_COLUMNS.iter().map(|c| (*c).to_owned()).collect();
     h.extend(custom(config));
     if sourced {
         h.extend(SOURCE_COLUMNS.iter().map(|c| (*c).to_owned()));
     }
+    h.extend(extra.iter().cloned());
     if foreign {
         h.push(PROJECT_COLUMN.to_owned());
     }
     h
 }
 
-fn csv_header(custom: &[String], sourced: bool, foreign: bool) -> String {
+/// [`columns_with`] with no caller's columns.
+pub fn columns(config: &crate::config::Config, foreign: bool, sourced: bool) -> Vec<String> {
+    columns_with(config, foreign, sourced, &[])
+}
+
+fn csv_header(custom: &[String], sourced: bool, extra: &[String], foreign: bool) -> String {
     let mut h: Vec<String> = CSV_COLUMNS.iter().map(|c| (*c).to_owned()).collect();
     h.extend(custom.iter().cloned());
     if sourced {
         h.extend(SOURCE_COLUMNS.iter().map(|c| (*c).to_owned()));
     }
+    h.extend(extra.iter().cloned());
     if foreign {
         h.push(PROJECT_COLUMN.to_owned());
     }
@@ -724,11 +750,29 @@ fn csv_header(custom: &[String], sourced: bool, foreign: bool) -> String {
 /// (`1`, `1.2`, `1.2.1`), a row's place among its siblings where it has
 /// no item number.
 pub fn csv_tree(root: &Row, config: &crate::config::Config) -> String {
+    csv_tree_with(root, config, None)
+}
+
+/// [`csv_tree`] with a caller's columns after the source ones.
+pub fn csv_tree_with(root: &Row, config: &crate::config::Config, extra: Option<&Extra>) -> String {
     let custom = custom(config);
     let foreign = has_foreign(root);
     let src = has_components(root);
-    let mut out = csv_header(&custom, src, foreign);
-    fn walk(row: &Row, at: &str, custom: &[String], src: bool, foreign: bool, out: &mut String) {
+    let mut out = csv_header(
+        &custom,
+        src,
+        extra.map_or(&[][..], |e| &e.columns[..]),
+        foreign,
+    );
+    fn walk(
+        row: &Row,
+        at: &str,
+        custom: &[String],
+        src: bool,
+        extra: Option<&Extra>,
+        foreign: bool,
+        out: &mut String,
+    ) {
         for (i, c) in row.children.iter().enumerate() {
             let step = c.item.map_or(i as u64 + 1, u64::from);
             let level = if at.is_empty() {
@@ -737,11 +781,13 @@ pub fn csv_tree(root: &Row, config: &crate::config::Config) -> String {
                 format!("{at}.{step}")
             };
             let item = c.item.map(|n| n.to_string()).unwrap_or_default();
-            out.push_str(&csv_line(&level, &item, c, c.count, custom, src, foreign));
-            walk(c, &level, custom, src, foreign, out);
+            out.push_str(&csv_line(
+                &level, &item, c, c.count, custom, src, extra, foreign,
+            ));
+            walk(c, &level, custom, src, extra, foreign, out);
         }
     }
-    walk(root, "", &custom, src, foreign, &mut out);
+    walk(root, "", &custom, src, extra, foreign, &mut out);
     out
 }
 
@@ -749,10 +795,24 @@ pub fn csv_tree(root: &Row, config: &crate::config::Config) -> String {
 /// `item` its distinct item numbers in the order first met, joined by `;`
 /// (a leaf placed by several assemblies may have several).
 pub fn csv_flat(rows: &[Flat], config: &crate::config::Config) -> String {
+    csv_flat_with(rows, config, None)
+}
+
+/// [`csv_flat`] with a caller's columns after the source ones.
+pub fn csv_flat_with(
+    rows: &[Flat],
+    config: &crate::config::Config,
+    extra: Option<&Extra>,
+) -> String {
     let custom = custom(config);
     let foreign = rows.iter().any(|f| f.row.project().is_some());
     let src = rows.iter().any(|f| component(&f.row));
-    let mut out = csv_header(&custom, src, foreign);
+    let mut out = csv_header(
+        &custom,
+        src,
+        extra.map_or(&[][..], |e| &e.columns[..]),
+        foreign,
+    );
     for f in rows {
         let mut items: Vec<String> = Vec::new();
         for i in &f.items {
@@ -768,6 +828,7 @@ pub fn csv_flat(rows: &[Flat], config: &crate::config::Config) -> String {
             f.total,
             &custom,
             src,
+            extra,
             foreign,
         ));
     }
@@ -1432,6 +1493,72 @@ pub(crate) mod tests {
                 .next()
                 .unwrap()
                 .contains("mpn")
+        );
+    }
+
+    #[test]
+    fn a_callers_columns_go_after_the_supplier_and_before_the_project() {
+        let w = || json!("working");
+        let mut f = files(&[
+            ("plate", &[("b", block())]),
+            ("screw", &[("component", block())]),
+            (
+                "frame",
+                &[("p", instance("plate", w())), ("s", instance("screw", w()))],
+            ),
+        ]);
+        f.insert(
+            "parts/screw/features/component.json".into(),
+            canonical::to_string(
+                &json!({"format": 34, "kind": "ryucad.feature", "type": "component",
+                "family": "socket_head_screw",
+                "dimensions": {"length": "8 mm", "head_diameter": "5.5 mm", "head_height": "3 mm",
+                               "socket_across_flats": "2.5 mm", "socket_depth": "1.3 mm"},
+                "thread": {"standard": "iso_metric", "size": "M3"},
+                "supplier": {"name": "JLCMC", "mpn": "EDLA-S1-M3-L8"}}),
+            )
+            .into_bytes(),
+        );
+        let config = crate::config::Config::default();
+        let root = read(&f, "frame", None);
+        let rows = flat(&root, &config);
+        let cells = |r: &Row, n: u64| match sourced(r) {
+            Some(_) => vec![n.to_string(), "x".to_owned()],
+            None => vec![String::new(), String::new()],
+        };
+        let extra = Extra {
+            columns: vec!["a".into(), "b".into()],
+            cells: &cells,
+        };
+        let csv = csv_flat_with(&rows, &config, Some(&extra));
+        assert!(
+            csv.lines().next().unwrap().ends_with(",supplier,mpn,a,b"),
+            "{csv}"
+        );
+        assert!(
+            csv.lines().any(|l| l.ends_with(",JLCMC,EDLA-S1-M3-L8,1,x")),
+            "{csv}"
+        );
+        assert!(
+            csv.lines()
+                .any(|l| l.contains(",plate,") && l.ends_with(",,,,")),
+            "{csv}"
+        );
+        let tree = csv_tree_with(&root, &config, Some(&extra));
+        assert!(tree.lines().next().unwrap().ends_with(",mpn,a,b"), "{tree}");
+        let plain = columns(&config, false, true);
+        assert_eq!(
+            columns_with(&config, false, true, &extra.columns)[plain.len()..],
+            ["a", "b"]
+        );
+        // Without one: every byte as it was.
+        assert_eq!(
+            csv_flat_with(&rows, &config, None),
+            csv_flat(&rows, &config)
+        );
+        assert_eq!(
+            csv_tree_with(&root, &config, None),
+            csv_tree(&root, &config)
         );
     }
 

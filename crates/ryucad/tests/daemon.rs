@@ -765,6 +765,20 @@ fn an_agent_hides_and_shows_what_the_human_sees() {
         ],
     );
     assert_eq!(r["ok"], true, "{r}");
+    // `--hidden ''` leaves nothing out, whatever a window hides.
+    let r = cli(
+        &f,
+        &[
+            "--no-daemon",
+            "render",
+            "pair",
+            "--hidden",
+            "",
+            "--out",
+            out,
+        ],
+    );
+    assert_eq!(r["ok"], true, "{r}");
     cli(&f, &["daemon", "stop"]);
 }
 

@@ -1,7 +1,7 @@
 # ryueda's golden hashes: UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism
 board.buck.bottom.svg a4a6cfe33712419ff578adc0657efef3
 board.buck.drc 0694762689b5b3dfa44048dac5dc919b
-board.buck.envelope 0ca782197c8a386f35e156d8af3f98d7
+board.buck.envelope f58d168e7fb32ded06ec4c67f941ac9e
 board.buck.export.buck-bom-jlc.csv ddf4917beb5b611ec94b800266452f8b
 board.buck.export.buck-bom.csv 4351c6699391bb0733e4e9a43c921eb5
 board.buck.export.buck-copper-bottom.gbl 303482010eb0462302fb686cb4fe7143
@@ -40,7 +40,7 @@ board.overlaps 4fcea7d6a3521a875a1ab407f30b1a3a
 board.route.candidates 54f90cc602a8bbce9426b69ef0dc4880
 board.route.search cc3c27bf0e08bb34f1e7463f38204ee3
 board.swap db81e3cf8cc7cbdec8b8b3fc66f85ced
-board.unroute 75de557b9bba3d71f3909cf9224f0ab7
+board.unroute a33fd2f83e7381ec7b4f8bc2816b4ce8
 query.buck.parts_c 897d087dc08c9ad15a3a90b52d122b18
 query.buck.sheet_parts 6aec1176d64ce77f87f3181827afb91b
 query.buck.vias_gnd_in1 72d128926ebfb7a90f58e9a7ca68567f
