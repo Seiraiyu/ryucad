@@ -16,12 +16,12 @@ use crate::doc::assembly::Rev;
 use crate::doc::files::Feature;
 use crate::doc::id::Id;
 use crate::doc::project::Part;
-use crate::error::Result;
+use crate::error::{Code, Error, Result};
 use crate::holes::{Holes, Row};
 use crate::session::Session;
 use ryukei::geom::{Box3, Point3, Vector3};
 use ryukei::tol::LINEAR_RESOLUTION;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// A thread as a joint reads it, metres; `start` and `end` from its
@@ -416,6 +416,348 @@ pub(crate) fn gather(
     Ok((members, screws))
 }
 
+/// What a member does in its joint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// The hole the screw's head is at.
+    Head,
+    /// A clearance member between the head and the thread or nut side.
+    Pass,
+    /// The thread the screw engages.
+    Thread,
+    /// The far clearance hole, where a nut goes.
+    NutSide,
+    /// Past the thread.
+    Beyond,
+}
+
+impl Role {
+    pub fn key(self) -> &'static str {
+        match self {
+            Role::Head => "head",
+            Role::Pass => "pass",
+            Role::Thread => "thread",
+            Role::NutSide => "nut_side",
+            Role::Beyond => "beyond",
+        }
+    }
+}
+
+/// A member in its joint: `near` and `far` along the joint's axis from
+/// its origin, metres.
+#[derive(Clone, Debug)]
+pub struct InJoint {
+    pub member: Member,
+    pub role: Role,
+    pub near: f64,
+    pub far: f64,
+}
+
+/// A screw in its joint: its seat and tip along the axis.
+#[derive(Clone, Debug)]
+pub struct ScrewIn {
+    pub screw: Screw,
+    pub seat: f64,
+    pub tip: f64,
+}
+
+/// The joint's thread, and where it was read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct JointThread {
+    pub designation: String,
+    pub major: f64,
+    pub pitch: f64,
+    /// `thread` (its thread member), `fastener` (the head's intent) or
+    /// `screw`.
+    pub from: &'static str,
+}
+
+/// The screw lengths that fit a joint, metres from the seat, by the
+/// common-practice rule (`source: common_practice` with its note).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lengths {
+    pub min: f64,
+    /// None when nothing is within reach.
+    pub max: Option<f64>,
+    /// How far the rule asks it to engage, or to pass a nut side.
+    pub engagement: f64,
+    /// A nut side's: add the nut's (and its washers') height.
+    pub plus_nut: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Joint {
+    pub id: String,
+    /// `head`, `either` (clearance both ends, no mouth form, no screw) or
+    /// `none` (no head hole).
+    pub direction: &'static str,
+    /// The head's mouth on the axis, the assembly's frame.
+    pub origin: Point3,
+    /// Unit, from the head into the joint.
+    pub axis: Vector3,
+    pub members: Vec<InJoint>,
+    pub screws: Vec<ScrewIn>,
+    pub thread: Option<JointThread>,
+    /// Along the axis from the origin.
+    pub seat: Option<f64>,
+    pub grip_end: Option<f64>,
+    /// A blind thread's end (question Q-B).
+    pub thread_end: Option<f64>,
+    pub thread_len: Option<f64>,
+    /// From the seat to the first thing the tip meets; none when nothing
+    /// is within reach.
+    pub free: Option<f64>,
+    pub lengths: Option<Lengths>,
+    pub uncertain: bool,
+}
+
+/// What `joints` found.
+#[derive(Clone, Debug, Default)]
+pub struct Joints {
+    pub joints: Vec<Joint>,
+    /// Holes in one occurrence with nothing on their line.
+    pub lone: Vec<Member>,
+    /// Screws on no member's line.
+    pub unholed: Vec<Screw>,
+}
+
+/// `path` as text: `<asm>/<a>/<b>`.
+pub(crate) fn occurrence(asm: &Id, path: &[Id]) -> String {
+    let mut s = asm.to_string();
+    for p in path {
+        s.push('/');
+        s.push_str(p.as_str());
+    }
+    s
+}
+
+fn neg(v: Vector3) -> Vector3 {
+    v * -1.0
+}
+
+/// The way a set runs, from its head, and what decided it: a screw's
+/// direction; else the end opposite the one threaded end; else an end
+/// whose mouth form faces out; else either way (`d0`).
+fn orient(ms: &[&Member], ss: &[&Screw]) -> (Vector3, &'static str) {
+    let d0 = ms
+        .first()
+        .map(|m| m.axis)
+        .or(ss.first().map(|s| s.axis))
+        .expect("a set");
+    if let Some(s) = ss.first() {
+        return (if s.axis.dot(d0) >= 0.0 { d0 } else { neg(d0) }, "head");
+    }
+    let o = ms[0].mouth;
+    let span = |m: &Member| {
+        let a = (m.mouth - o).dot(d0);
+        let b = a + m.axis.dot(d0) * m.depth;
+        (a.min(b), a.max(b))
+    };
+    let (mut lo, mut hi) = (0, 0);
+    for (i, m) in ms.iter().enumerate() {
+        if span(m).0 < span(ms[lo]).0 {
+            lo = i;
+        }
+        if span(m).1 > span(ms[hi]).1 {
+            hi = i;
+        }
+    }
+    let threaded = |m: &Member| m.thread.is_some();
+    if lo != hi {
+        match (threaded(ms[lo]), threaded(ms[hi])) {
+            (true, false) => return (neg(d0), "head"),
+            (false, true) => return (d0, "head"),
+            _ => {}
+        }
+    }
+    let faces_out = |m: &Member, way: f64| m.form != Form::Plain && m.axis.dot(d0) * way > 0.0;
+    if faces_out(ms[lo], 1.0) {
+        return (d0, "head");
+    }
+    if faces_out(ms[hi], -1.0) {
+        return (neg(d0), "head");
+    }
+    (d0, "either")
+}
+
+/// `members` and `screws` grouped, oriented and given roles (`asm` names
+/// their occurrences).
+pub(crate) fn assemble(asm: &Id, members: Vec<Member>, screws: Vec<Screw>) -> Joints {
+    let lines: Vec<Line> = members
+        .iter()
+        .map(Member::line)
+        .chain(screws.iter().map(Screw::line))
+        .collect();
+    let n = members.len();
+    let mut out = Joints::default();
+    for set in groups(&lines) {
+        let ms: Vec<&Member> = set
+            .iter()
+            .filter(|&&i| i < n)
+            .map(|&i| &members[i])
+            .collect();
+        let ss: Vec<&Screw> = set
+            .iter()
+            .filter(|&&i| i >= n)
+            .map(|&i| &screws[i - n])
+            .collect();
+        if ms.is_empty() {
+            out.unholed.extend(ss.into_iter().cloned());
+            continue;
+        }
+        let places: BTreeSet<&Vec<Id>> = ms.iter().map(|m| &m.occurrence).collect();
+        if places.len() < 2 && ss.is_empty() {
+            out.lone
+                .extend(ms.into_iter().filter(|m| m.kind == Kind::Hole).cloned());
+            continue;
+        }
+        let (axis, mut direction) = orient(&ms, &ss);
+        let o = ms[0].mouth;
+        let mut placed: Vec<InJoint> = ms
+            .iter()
+            .map(|m| {
+                let a = (m.mouth - o).dot(axis);
+                let b = a + m.axis.dot(axis) * m.depth;
+                InJoint {
+                    member: (*m).clone(),
+                    role: Role::Pass,
+                    near: a.min(b),
+                    far: a.max(b),
+                }
+            })
+            .collect();
+        placed.sort_by(|a, b| a.near.total_cmp(&b.near));
+        let base = placed[0].near;
+        let origin = o + axis * base;
+        for p in &mut placed {
+            p.near -= base;
+            p.far -= base;
+        }
+        let head_ok = placed[0].member.kind == Kind::Hole && placed[0].member.thread.is_none();
+        if !head_ok {
+            direction = "none";
+        }
+        roles(&mut placed, head_ok);
+        let screws_in = ss
+            .iter()
+            .map(|s| {
+                let seat = (s.seat - origin).dot(axis);
+                ScrewIn {
+                    screw: (*s).clone(),
+                    seat,
+                    tip: seat + s.axis.dot(axis) * s.length,
+                }
+            })
+            .collect();
+        let head = &placed[0].member;
+        let joint = Joint {
+            id: format!("{}/{}", occurrence(asm, &head.occurrence), head.reference),
+            direction,
+            origin,
+            axis,
+            members: placed,
+            screws: screws_in,
+            thread: None,
+            seat: None,
+            grip_end: None,
+            thread_end: None,
+            thread_len: None,
+            free: None,
+            lengths: None,
+            uncertain: false,
+        };
+        out.joints.push(joint);
+    }
+    out
+}
+
+/// Roles along a joint sorted by `near`: the head first (when it is a
+/// clearance hole), the first threaded member after it the thread, those
+/// between passes, those after beyond; with no thread, the last is the
+/// nut side.
+fn roles(placed: &mut [InJoint], head_ok: bool) {
+    let start = usize::from(head_ok);
+    if head_ok {
+        placed[0].role = Role::Head;
+    }
+    match placed
+        .iter()
+        .skip(start)
+        .position(|p| p.member.thread.is_some())
+    {
+        Some(k) => {
+            let t = start + k;
+            for (i, p) in placed.iter_mut().enumerate().skip(start) {
+                p.role = match i.cmp(&t) {
+                    std::cmp::Ordering::Less => Role::Pass,
+                    std::cmp::Ordering::Equal => Role::Thread,
+                    std::cmp::Ordering::Greater => Role::Beyond,
+                };
+            }
+        }
+        None if placed.len() > 1 => {
+            let last = placed.len() - 1;
+            placed[last].role = Role::NutSide;
+        }
+        None => {}
+    }
+}
+
+/// What the rule takes (design 1500, Lengths).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Options {
+    /// A thread engages at least this times its diameter.
+    pub min_engagement: f64,
+    /// Past a nut by at least this many pitches.
+    pub protrusion: f64,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            min_engagement: 1.0,
+            protrusion: 2.0,
+        }
+    }
+}
+
+impl Options {
+    /// Given values over the defaults, each a finite number above 0.
+    pub fn new(min_engagement: Option<f64>, protrusion: Option<f64>) -> Result<Options> {
+        let d = Options::default();
+        let o = Options {
+            min_engagement: min_engagement.unwrap_or(d.min_engagement),
+            protrusion: protrusion.unwrap_or(d.protrusion),
+        };
+        for (k, x) in [
+            ("min_engagement", o.min_engagement),
+            ("protrusion", o.protrusion),
+        ] {
+            if !(x > 0.0 && x.is_finite()) {
+                return Err(Error::new(
+                    Code::InvalidParam,
+                    format!("{k} is a number above 0, not {x}"),
+                )
+                .with("param", k));
+            }
+        }
+        Ok(o)
+    }
+}
+
+/// `asm`'s joints at `rev` (the working files when none).
+pub fn joints(
+    session: &mut Session,
+    asm: &Id,
+    rev: Option<&str>,
+    opts: Options,
+) -> Result<Arc<Joints>> {
+    let (_, session) = session.at(rev)?;
+    let (members, screws) = gather(session, asm, &Rev::Working)?;
+    let _ = opts;
+    Ok(Arc::new(assemble(asm, members, screws)))
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -597,5 +939,40 @@ pub(crate) mod tests {
             line([0.05, 0.0, -0.004], [0.0, 0.0, -1.0], 0.002, 0.0017),
         ];
         assert_eq!(groups(&lines), [vec![0, 2], vec![1], vec![3, 4]]);
+    }
+
+    #[test]
+    fn a_joint_runs_from_its_counterbore_to_its_thread() {
+        let (_dir, mut s) = stacked();
+        let j = joints(&mut s, &frame(), None, Options::default()).unwrap();
+        assert_eq!(j.joints.len(), 1, "{:?}", j.joints);
+        let joint = &j.joints[0];
+        assert_eq!(joint.id, "frame/t/top/h/a");
+        assert_eq!(joint.direction, "head");
+        let roles: Vec<_> = joint
+            .members
+            .iter()
+            .map(|m| (m.member.reference.as_str(), m.role))
+            .collect();
+        assert_eq!(roles, [("top/h/a", Role::Head), ("base/h/a", Role::Thread)]);
+        assert!((joint.axis - Vector3::new(0.0, 0.0, -1.0)).length() < 1e-12);
+        assert!(j.lone.is_empty() && j.unholed.is_empty());
+    }
+
+    #[test]
+    fn a_hole_alone_is_lone_and_a_clearance_run_goes_either_way() {
+        let (_dir, mut s) = fresh();
+        plate(&mut s, "a", [20.0, 20.0, 5.0], [10.0, 10.0], "DIA 3.4 THRU");
+        plate(&mut s, "b", [20.0, 20.0, 5.0], [10.0, 10.0], "DIA 3.4 THRU");
+        call(&mut s, "part.create", json!({"part": "frame", "kind": "assembly"})).unwrap();
+        place(&mut s, "x", "a", [0.0, 0.0, 0.0], true);
+        place(&mut s, "y", "b", [0.0, 0.0, 5.0], false);
+        place(&mut s, "z", "a", [50.0, 0.0, 0.0], false);
+        let j = joints(&mut s, &frame(), None, Options::default()).unwrap();
+        assert_eq!(j.joints.len(), 1, "{:?}", j.joints);
+        assert_eq!(j.joints[0].direction, "either");
+        assert_eq!(j.joints[0].members.last().unwrap().role, Role::NutSide);
+        assert_eq!(j.lone.len(), 1);
+        assert_eq!(j.lone[0].occurrence[0].as_str(), "z");
     }
 }
