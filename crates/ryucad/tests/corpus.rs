@@ -116,7 +116,8 @@ fn summary(root: &Path) -> Value {
             }
             row["solids"] = Value::Object(solids);
             // Field bodies (ryufield 1.C): the part's 3MF at chord 0.02 mm,
-            // its hash and each field body's triangles and unresolved count.
+            // its hash (at a fixed time stamp) and each field body's triangles
+            // and unresolved count.
             if p["solids"]
                 .as_array()
                 .unwrap()
@@ -129,7 +130,8 @@ fn summary(root: &Path) -> Value {
                 let a = call(
                     &mut s,
                     "export",
-                    json!({"part": p["part"], "out": out.to_str().unwrap(), "chord": "0.02 mm"}),
+                    json!({"part": p["part"], "out": out.to_str().unwrap(), "chord": "0.02 mm",
+                           "time_stamp": "2026-12-18T00:00:00"}),
                 )
                 .unwrap();
                 let bytes = std::fs::read(&out).unwrap();
