@@ -3331,6 +3331,10 @@ struct Ops(Vec<Value>);
 #[derive(Clone)]
 struct Groups(Value);
 
+/// A field's tree, parsed from one argument (ryufield 1.B).
+#[derive(Clone)]
+struct NodeTree(Value);
+
 #[derive(Args)]
 struct ImportArgs {
     /// The STEP file (.step or .stp), or a ryueda PCBA document (.pcba.json).
@@ -4232,6 +4236,14 @@ struct FieldArgs {
     /// The unfold a refold folds back by.
     #[arg(long, value_name = "UNFOLD")]
     unfold: Option<String>,
+    /// A field's tree as JSON, or @FILE holding it: {"node": "intersect", "of": [...]}.
+    /// `ryucad feature types field` lists every node and its fields.
+    #[arg(long, value_name = "JSON", value_parser = node_tree)]
+    node: Option<NodeTree>,
+    /// A field's body's resolution (0.2mm): it founds a field body sampled that finely;
+    /// "" makes it a field other fields reuse, founding nothing.
+    #[arg(long, value_name = "LENGTH")]
+    resolution: Option<String>,
 }
 
 /// Which `--segment`s each `--propagate` follows, in order, read from the
@@ -4917,9 +4929,8 @@ impl FieldArgs {
                 (!self.bends.is_empty()).then(|| Value::Array(self.bends.clone()))
             },
             unfold: self.unfold.clone(),
-            // A field's tree and resolution: the flags are Task 7's.
-            node: None,
-            resolution: None,
+            node: self.node.clone().map(|n| n.0),
+            resolution: self.resolution.clone(),
         }
     }
 }
@@ -5156,6 +5167,19 @@ fn ops(s: &str) -> core::result::Result<Ops, String> {
     serde_json::from_str(&text)
         .map(Ops)
         .map_err(|e| format!("OPS must be a JSON array of ops: {e}"))
+}
+
+/// A field's tree as a JSON object, or `@FILE` holding one.
+fn node_tree(s: &str) -> core::result::Result<NodeTree, String> {
+    let text = match s.strip_prefix('@') {
+        Some(path) => std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?,
+        None => s.to_owned(),
+    };
+    match serde_json::from_str(&text) {
+        Ok(v @ Value::Object(_)) => Ok(NodeTree(v)),
+        Ok(_) => Err("JSON must be a node object: {\"node\": \"tpms\", ...}".to_owned()),
+        Err(e) => Err(format!("JSON must be a node object: {e}")),
+    }
 }
 
 /// A JSON array of a fillet's or chamfer's groups, or `@FILE` holding

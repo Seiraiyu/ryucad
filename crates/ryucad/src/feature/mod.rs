@@ -355,7 +355,16 @@ pub(crate) fn types(ty: Option<&str>) -> Result<Value> {
                 Want::Solid => "solid",
                 Want::Sheet => "sheet",
             });
-            json!({"type": t, "fields": k.fields(t), "body": needs, "founds": b.founds.as_str()})
+            let mut row = json!({"type": t, "fields": k.fields(t), "body": needs,
+                                 "founds": b.founds.as_str()});
+            // A field's nodes and theirs (ryufield 1.B).
+            if t == "field" {
+                row["nodes"] = crate::doc::field::NODES
+                    .iter()
+                    .map(|n| json!({"node": n, "fields": crate::doc::field::node_fields(n)}))
+                    .collect();
+            }
+            row
         })
         .collect();
     Ok(json!({ "types": types }))
