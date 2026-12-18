@@ -2528,6 +2528,103 @@ fn pinned_altium_projects_against_their_outputs() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
+/// ryueda 16.C (#1549, the design's gate): gbpp's polygon rules come in
+/// as rules (none of its PolygonConnect or PlaneConnect rules dropped,
+/// some scoped), and its pours filled under them give each copper layer
+/// within 1% of the copper area of Altium's own Gerbers.
+/// `RYUEDA_REQUIRE_ALTIUM=1 cargo test -p ryueda --release --test
+/// import_corpus -- --ignored gbpp_pours --nocapture`.
+#[test]
+#[ignore = "needs scripts/fetch-import-corpus.sh, and gerbv: the devcontainer"]
+fn gbpp_pours_match_altiums_copper() {
+    let require = std::env::var("RYUEDA_REQUIRE_ALTIUM").is_ok_and(|v| v == "1");
+    let dir = corpus().join("altium-projects/gbpp");
+    let prj = dir.join("001/gbpp.PrjPcb");
+    if !prj.is_file() {
+        assert!(
+            !require,
+            "no {}: run scripts/fetch-import-corpus.sh",
+            prj.display()
+        );
+        println!("gbpp: not fetched, skipped");
+        return;
+    }
+    assert!(
+        gerbv_support::have_gerbv(),
+        "gerbv: the devcontainer has it"
+    );
+    let doc =
+        ryueda::altium::pcb::read(&std::fs::read(dir.join("001/main.PcbDoc")).unwrap()).unwrap();
+    let origin = [
+        doc.board
+            .get("ORIGINX")
+            .and_then(altium_length)
+            .unwrap_or(0),
+        doc.board
+            .get("ORIGINY")
+            .and_then(altium_length)
+            .unwrap_or(0),
+    ];
+    for r in &doc.rules {
+        let kind = r.get("RULEKIND").unwrap_or("");
+        if matches!(kind, "PolygonConnect" | "PlaneConnect") {
+            println!(
+                "gbpp rule {kind} {}: {}",
+                r.get("NAME").unwrap_or(""),
+                r.0.iter()
+                    .map(|(k, v)| format!("{k}={v}"))
+                    .collect::<Vec<_>>()
+                    .join("|")
+            );
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("p");
+    std::fs::create_dir_all(&root).unwrap();
+    ok(&root, &["init"]);
+    let a = ok(&root, &["import", "design", prj.to_str().unwrap()]);
+    let board = a["boards"][0].as_str().expect("a board").to_owned();
+    let rec: Value =
+        serde_json::from_slice(&std::fs::read(root.join("imports/gbpp.json")).unwrap()).unwrap();
+    let dropped: Vec<&Value> = rec["notes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|n| {
+            let k = n["details"]["kind"]
+                .as_str()
+                .or(n["kind"].as_str())
+                .unwrap_or("");
+            matches!(k, "PolygonConnect" | "PlaneConnect")
+        })
+        .collect();
+    assert!(dropped.is_empty(), "{dropped:#?}");
+    let rules: Value = serde_json::from_slice(
+        &std::fs::read(root.join("boards").join(&board).join("rules.json")).unwrap(),
+    )
+    .unwrap();
+    println!("gbpp rules: {rules}");
+    assert!(
+        rules["scoped"].as_object().is_some_and(|s| !s.is_empty()),
+        "{rules}"
+    );
+    let show = ok(&root, &["board", "show", &board]);
+    let zip = dir.join("gbpp-001_rev0_20210808_gerber.zip.d");
+    let mut failed = Vec::new();
+    altium_copper(
+        "gbpp",
+        &root,
+        &board,
+        &show,
+        &zip,
+        origin,
+        tmp.path(),
+        &mut failed,
+        true,
+    );
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
 /// Every file under `dir`, sorted.
 fn files_under(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
@@ -2559,10 +2656,34 @@ fn altium_gerbers(
     tmp: &Path,
     failed: &mut Vec<String>,
 ) {
+    altium_copper(
+        set, root, board, show, theirs_dir, origin, tmp, failed, false,
+    );
+}
+
+/// [`altium_gerbers`], or with `area` (ryueda 16.C, gbpp's gate) the
+/// pours kept, filled under the imported rules, and each layer's copper
+/// area held within 1% of Altium's.
+#[allow(clippy::too_many_arguments)]
+fn altium_copper(
+    set: &str,
+    root: &Path,
+    board: &str,
+    show: &Value,
+    theirs_dir: &Path,
+    origin: [i64; 2],
+    tmp: &Path,
+    failed: &mut Vec<String>,
+    area: bool,
+) {
     use gerbv_support::gerbv_raster;
     // Our copper without its pours (refilled by design, so compared with
-    // nothing): every pour deleted before the export.
-    let pours = ok(root, &["board", "show", board, "--pours"]);
+    // nothing): every pour deleted before the export, unless by area.
+    let pours = if area {
+        serde_json::json!({})
+    } else {
+        ok(root, &["board", "show", board, "--pours"])
+    };
     let ids: Vec<String> = pours["pours"]
         .as_array()
         .into_iter()
@@ -2692,27 +2813,45 @@ fn altium_gerbers(
             failed.push(format!("{set}: {layer}: no copper of ours to compare"));
             continue;
         }
-        let (n, bbox) = match offset {
+        let (n, bbox, theirs) = match offset {
             Some(o) => {
                 let (t, _) = gerbv_raster(theirs_file, dpi, Some((window(o[0], o[1]), w, h)), tmp);
-                missing(&t)
+                let (n, b) = missing(&t);
+                (n, b, t)
             }
             None => {
-                let mut best: Option<(usize, [i64; 4], [i64; 2])> = None;
+                let mut best: Option<(usize, [i64; 4], [i64; 2], gerbv_support::Raster)> = None;
                 for o in [[0, 0], origin] {
                     let (t, _) =
                         gerbv_raster(theirs_file, dpi, Some((window(o[0], o[1]), w, h)), tmp);
                     let (n, b) = missing(&t);
-                    if best.is_none_or(|x| n < x.0) {
-                        best = Some((n, b, o));
+                    if best.as_ref().is_none_or(|x| n < x.0) {
+                        best = Some((n, b, o, t));
                     }
                 }
-                let (n, b, o) = best.unwrap();
+                let (n, b, o, t) = best.unwrap();
                 offset = Some(o);
                 println!("{set}: Altium's Gerbers from {o:?} nm");
-                (n, b)
+                (n, b, t)
             }
         };
+        if area {
+            let theirs_ink = theirs.ink.iter().filter(|i| **i).count();
+            let px = (npp / 1e6) * (npp / 1e6);
+            let (a, b) = (ink as f64 * px, theirs_ink as f64 * px);
+            let off = if b > 0.0 { (a - b).abs() / b } else { 1.0 };
+            println!(
+                "{set}: {layer}: ours {a:.1} mm², Altium's {b:.1} mm², {:.2}% apart",
+                off * 100.0
+            );
+            if off >= 0.01 {
+                failed.push(format!(
+                    "{set}: {layer}: copper {:.2}% from Altium's",
+                    off * 100.0
+                ));
+            }
+            continue;
+        }
         let mm = |px: i64, py: i64| {
             (
                 (minx as f64 + (px as f64 + 0.5) * npp) / 1e6,
