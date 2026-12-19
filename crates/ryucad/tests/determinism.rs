@@ -1059,14 +1059,19 @@ fn mini_bracket_3mf() -> (serde_json::Value, Vec<u8>) {
         json!({"part": "mini", "type": "boolean", "id": "mount",
         "op": "unite", "target": "bracket", "tools": ["bosses"]}),
     );
+    // `export_stamped` with "0.0.0": the 3MF's `Application` names the
+    // version, which a release stamps (#1669's class, ryucad 51.D).
     let out = dir.path().join("mini.3mf");
-    let a = call(
-        &mut session,
-        "export",
-        json!({"part": "mini", "out": out.to_str().unwrap(), "chord": "0.02 mm",
-               "time_stamp": "2026-12-18T00:00:00"}),
-    );
-    (a["fields"].clone(), std::fs::read(&out).unwrap())
+    let ask = ryucad::export::Ask {
+        part: "mini".into(),
+        out: Some(out.to_str().unwrap().into()),
+        chord: Some("0.02 mm".into()),
+        time_stamp: Some("2026-12-18T00:00:00".into()),
+        ..Default::default()
+    };
+    let a = ryucad::export::export_stamped(&mut session, ask, "0.0.0")
+        .unwrap_or_else(|e| panic!("export: {e}"));
+    (a.result["fields"].clone(), std::fs::read(&out).unwrap())
 }
 
 /// Component parts (ryucad 46.D): one part per family at fixed
