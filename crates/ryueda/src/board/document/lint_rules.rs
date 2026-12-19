@@ -134,8 +134,91 @@ pub(crate) fn shared(doc: &Document, inp: &Inputs, built: &Built, out: &mut Vec<
     }
 }
 
-/// The board's rules, by document type.
-pub(crate) fn board(_doc: &Document, _inp: &Inputs, _out: &mut Vec<Raw>) {}
+/// The board's rules, by document type: a custom document is held to none.
+pub(crate) fn board(doc: &Document, inp: &Inputs, out: &mut Vec<Raw>) {
+    use super::{AnnType, Axis, Content, DocType, Side, TableKind};
+    let Some(s1) = doc.sheets.keys().next().copied() else {
+        return;
+    };
+    let has_table = |t: TableKind| doc.annotations.values().any(|a| a.table == Some(t));
+    let add = |value: Value| vec![json!([{"op": "add", "kind": "annotation", "value": value}])];
+    match doc.kind {
+        DocType::Fabrication => {
+            let view = doc
+                .views
+                .iter()
+                .find(|(_, v)| v.content == Content::Fabrication)
+                .map(|(k, v)| (*k, v.sheet));
+            for (axis, name) in [(Axis::X, "x"), (Axis::Y, "y")] {
+                let done = doc.annotations.values().any(|a| {
+                    a.kind == AnnType::Linear
+                        && a.a.as_deref() == Some("outline")
+                        && a.extent == Some(axis)
+                });
+                if !done {
+                    out.push(Raw {
+                        code: "dwg_overall_undimensioned",
+                        sheet: view.map_or(s1, |(_, s)| s),
+                        message: format!("the outline has no overall dimension in {name}"),
+                        details: vec![("extent", json!(name))],
+                        fixes: view
+                            .map(|(v, _)| {
+                                add(json!({"type": "linear", "view": v.to_string(), "a": "outline", "extent": name}))
+                            })
+                            .unwrap_or_default(),
+                    });
+                }
+            }
+            if !inp.shapes.holes.is_empty() && !has_table(TableKind::Drill) {
+                out.push(Raw {
+                    code: "dwg_drill_table_missing",
+                    sheet: s1,
+                    message: "the board is drilled and the document has no drill table".into(),
+                    details: vec![],
+                    fixes: add(json!({"type": "table", "sheet": s1.to_string(), "table": "drill"})),
+                });
+            }
+            let layers = inp.stackup.copper();
+            if layers > 2 && !has_table(TableKind::Stackup) {
+                out.push(Raw {
+                    code: "dwg_stackup_missing",
+                    sheet: s1,
+                    message: format!(
+                        "the board has {layers} layers and the document no stackup table"
+                    ),
+                    details: vec![("layers", json!(layers))],
+                    fixes: add(json!({"type": "table", "sheet": s1.to_string(), "table": "stackup"})),
+                });
+            }
+        }
+        DocType::Assembly => {
+            let bottom = inp.parts.iter().filter(|p| p.bottom).count();
+            let shown = doc
+                .views
+                .values()
+                .any(|v| v.content == Content::Assembly && v.side == Side::Bottom);
+            if bottom > 0 && !shown {
+                out.push(Raw {
+                    code: "dwg_bottom_view_missing",
+                    sheet: s1,
+                    message: format!("{bottom} part(s) are on the bottom and no view shows it"),
+                    details: vec![("parts", json!(bottom))],
+                    fixes: vec![json!([{"op": "add", "kind": "view", "value": {"sheet": s1.to_string(), "side": "bottom", "content": "assembly"}}])],
+                });
+            }
+            if !has_table(TableKind::Bom) {
+                out.push(Raw {
+                    code: "dwg_bom_missing",
+                    sheet: s1,
+                    message: "the assembly document has no BOM table".into(),
+                    details: vec![],
+                    fixes: add(json!({"type": "table", "sheet": s1.to_string(), "table": "bom"})),
+                });
+            }
+        }
+        DocType::Custom => {}
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -149,6 +232,65 @@ mod tests {
       "annotations":{"n1":{"type":"note","sheet":"s1","at":[30000000,150000000],"text":"ONE"},
                      "n2":{"type":"note","sheet":"s1","at":[30000000,150000000],"text":"TWO"},
                      "n3":{"type":"note","sheet":"s1","at":[425000000,200000000],"text":"PAST THE EDGE"}}}"#;
+
+    #[test]
+    fn the_board_rules_find_what_a_document_of_its_type_lacks() {
+        let mut i = inputs();
+        assert!(!i.shapes.holes.is_empty(), "the fixture is drilled");
+        let bare = doc(r#"{"kind":"ryueda.board-document","format":1,"name":"Fab","type":"fabrication",
+          "sheets":{"s1":{"size":"ansi_b"}},
+          "views":{"v1":{"sheet":"s1","content":"fabrication"}}}"#);
+        let mut raw = Vec::new();
+        board(&bare, &i, &mut raw);
+        let codes: Vec<&str> = raw.iter().map(|r| r.code).collect();
+        assert_eq!(
+            codes,
+            ["dwg_overall_undimensioned", "dwg_overall_undimensioned", "dwg_drill_table_missing"]
+        );
+        assert_eq!(raw[0].details[0].1, json!("x"));
+        assert_eq!(
+            raw[0].fixes[0],
+            json!([{"op": "add", "kind": "annotation", "value": {"type": "linear", "view": "v1", "a": "outline", "extent": "x"}}])
+        );
+        assert_eq!(
+            raw[2].fixes[0],
+            json!([{"op": "add", "kind": "annotation", "value": {"type": "table", "sheet": "s1", "table": "drill"}}])
+        );
+        // Four layers: the stackup too.
+        i.stackup = crate::board::stackup::even(&crate::board::preset::JLC_2L, 4).unwrap();
+        let mut raw = Vec::new();
+        board(&bare, &i, &mut raw);
+        assert!(raw.iter().any(|r| r.code == "dwg_stackup_missing"));
+        // An assembly document of a board with bottom parts.
+        i.parts = vec![crate::board::document::parts::Part {
+            occurrence: "s1/c1".into(),
+            label: "C1".into(),
+            value: None,
+            bottom: true,
+            at: [0, 0],
+            rotation_mdeg: 0,
+            dnp: false,
+            owner: "b:C1".into(),
+            marks: Default::default(),
+        }];
+        let asm = doc(r#"{"kind":"ryueda.board-document","format":1,"name":"Asm","type":"assembly",
+          "sheets":{"s1":{"size":"ansi_b"}},
+          "views":{"v1":{"sheet":"s1","content":"assembly"}}}"#);
+        let mut raw = Vec::new();
+        board(&asm, &i, &mut raw);
+        let codes: Vec<&str> = raw.iter().map(|r| r.code).collect();
+        assert_eq!(codes, ["dwg_bottom_view_missing", "dwg_bom_missing"]);
+        assert_eq!(
+            raw[0].fixes[0],
+            json!([{"op": "add", "kind": "view", "value": {"sheet": "s1", "side": "bottom", "content": "assembly"}}])
+        );
+        // A custom document is held to nothing.
+        let custom = doc(r#"{"kind":"ryueda.board-document","format":1,"name":"C","type":"custom",
+          "sheets":{"s1":{"size":"ansi_b"}}}"#);
+        let mut raw = Vec::new();
+        board(&custom, &i, &mut raw);
+        assert!(raw.is_empty());
+    }
 
     #[test]
     fn overlapping_views_texts_and_what_is_outside_are_found_with_fixes() {
