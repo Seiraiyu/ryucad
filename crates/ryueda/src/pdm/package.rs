@@ -498,13 +498,13 @@ fn board_files(
             allow_errors: false,
             formats: &gerber,
             time_stamp: None,
+            no_documents: false,
         };
         match crate::board::export::package(s, part.as_str(), &ask, &built.version) {
-            Ok(v) => {
-                for f in v["files"].as_array().into_iter().flatten() {
+            Ok((v, blob)) => {
+                for (f, c) in crate::board::export::contents(&v, &blob) {
                     let name = f["name"].as_str().unwrap_or_default();
-                    let text = f["text"].as_str().unwrap_or_default();
-                    files.push((format!("fab/{name}"), text.as_bytes().to_vec()));
+                    files.push((format!("fab/{name}"), c.into_owned()));
                 }
             }
             Err(e) => failures.push(failure("fab/", &e)),
@@ -597,21 +597,21 @@ fn design_files(
             allow_errors: true,
             formats: &gerber,
             time_stamp: None,
+            no_documents: false,
         };
         for b in &boards {
             match crate::board::export::package(at.session(), b.as_str(), &ask, &built.version) {
-                Ok(v) => {
+                Ok((v, blob)) => {
                     let errors = v["drc"]["errors"].as_u64().unwrap_or(0);
                     if errors > 0 {
                         warnings.push(json!({"code": "package_board_drc", "board": b, "errors": errors,
                             "message": format!("board {b} has {errors} DRC error(s); its assembly files are packaged, its fabrication isn't this package's")}));
                     }
-                    for f in v["files"].as_array().into_iter().flatten() {
+                    for (f, c) in crate::board::export::contents(&v, &blob) {
                         let function = f["function"].as_str().unwrap_or_default();
                         if function.starts_with("bom") || function.starts_with("pick-and-place") {
                             let name = f["name"].as_str().unwrap_or_default();
-                            let text = f["text"].as_str().unwrap_or_default();
-                            files.push((format!("assembly/{b}/{name}"), text.as_bytes().to_vec()));
+                            files.push((format!("assembly/{b}/{name}"), c.into_owned()));
                         }
                     }
                 }

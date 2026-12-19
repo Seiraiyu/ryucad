@@ -663,6 +663,30 @@ pub(crate) fn working(
             format.as_deref(),
             scale,
         ),
+        // ryueda 20.E: a package with drawings answers their bytes.
+        Request::BoardExport {
+            board,
+            formats,
+            time_stamp,
+        } => {
+            let export_allows = session.allow_errors;
+            let (v, blob) = crate::board::export::package(
+                session,
+                &board,
+                &crate::board::export::Ask {
+                    allow_errors: export_allows,
+                    formats: &formats,
+                    time_stamp: time_stamp.as_deref(),
+                    no_documents: false,
+                },
+                env!("CARGO_PKG_VERSION"),
+            )?;
+            Ok(if blob.is_empty() {
+                Answer::json(v)
+            } else {
+                Answer::bytes(v, "application/octet-stream", blob)
+            })
+        }
         Request::BoardDocumentExport {
             board,
             document,
@@ -3515,23 +3539,6 @@ fn dispatch(
             check.as_deref(),
             env!("CARGO_PKG_VERSION"),
         ),
-        Request::BoardExport {
-            board,
-            formats,
-            time_stamp,
-        } => {
-            let export_allows = session.allow_errors;
-            crate::board::export::package(
-                session,
-                &board,
-                &crate::board::export::Ask {
-                    allow_errors: export_allows,
-                    formats: &formats,
-                    time_stamp: time_stamp.as_deref(),
-                },
-                env!("CARGO_PKG_VERSION"),
-            )
-        }
         Request::BoardList { .. } => Ok(crate::board::cmd::list(session.project())),
         Request::BoardShow {
             board,
@@ -3977,6 +3984,7 @@ fn dispatch(
         | Request::BoardRender { .. }
         | Request::BoardDocumentRender { .. }
         | Request::BoardDocumentExport { .. }
+        | Request::BoardExport { .. }
         | Request::BoardScene { .. }
         | Request::FootprintRender { .. }
         | Request::CommentAdd { .. }
