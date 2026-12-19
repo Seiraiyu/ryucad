@@ -154,10 +154,11 @@ pub fn create(
     let taken = |s: &str| b.documents.keys().any(|k| k.as_str() == s);
     let base = match ask.kind {
         "fabrication" => "fab",
+        "assembly" => "asm",
         "custom" => "doc",
         k => {
             return Err(invalid(
-                format!("{k:?} isn't fabrication or custom (assembly arrives with ryueda 20.E)"),
+                format!("{k:?} isn't fabrication, assembly or custom"),
                 "type",
             ));
         }
@@ -184,11 +185,12 @@ pub fn create(
     let inp = inputs(session, &bid, &did)?;
     let name = ask.name.map_or_else(
         || {
-            if ask.kind == "fabrication" {
-                "Fabrication".to_owned()
-            } else {
-                "Document".to_owned()
+            match ask.kind {
+                "fabrication" => "Fabrication",
+                "assembly" => "Assembly",
+                _ => "Document",
             }
+            .to_owned()
         },
         str::to_owned,
     );
@@ -199,6 +201,13 @@ pub fn create(
             orientation,
             standard,
             !inp.impedance.is_empty(),
+        ),
+        "assembly" => super::defaults::assembly(
+            &name,
+            size,
+            orientation,
+            standard,
+            inp.parts.iter().any(|p| p.bottom),
         ),
         _ => super::defaults::custom(&name, size, orientation, standard),
     };
@@ -723,6 +732,38 @@ mod tests {
     /// the folder it lives in.
     pub(crate) fn session_with_board() -> (tempfile::TempDir, Session) {
         crate::board::shapes::tests::session_with_via_in_pour()
+    }
+
+    #[test]
+    fn create_writes_an_assembly_document() {
+        let (_dir, mut s) = session_with_board();
+        let ask = CreateAsk {
+            kind: "assembly",
+            ..CreateAsk::default()
+        };
+        let made = create(&mut s, "b", &ask, None).unwrap();
+        assert_eq!(made["document"], "asm");
+        let b = &s.project().boards[&crate::id::Id::parse("b", "board").unwrap()];
+        let (_, d) = super::super::find(b, "asm").unwrap();
+        assert_eq!(d.kind, super::super::DocType::Assembly);
+        assert!(d.views.values().all(|v| v.at.is_some()));
+        let text = describe(&mut s, "b", "asm").unwrap()["text"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(text.contains("view v1: assembly"), "{text}");
+        assert_eq!(create(&mut s, "b", &ask, None).unwrap()["document"], "asm2");
+        let e = create(
+            &mut s,
+            "b",
+            &CreateAsk {
+                kind: "pcba",
+                ..CreateAsk::default()
+            },
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam);
     }
 
     #[test]

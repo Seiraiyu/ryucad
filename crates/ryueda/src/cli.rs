@@ -3566,11 +3566,13 @@ enum DrawingCmd {
 
 #[derive(Subcommand)]
 enum DocumentCmd {
-    /// A complete document in one call: views, dimensions, datum, tables
-    /// and notes, laid out.
+    /// A complete document in one call, laid out: fabrication (views,
+    /// dimensions, datum, drill/stackup/impedance/files tables, notes),
+    /// assembly (top and bottom views of the parts, BOM and DNP tables,
+    /// notes) or custom (a sheet).
     Create {
         board: String,
-        #[arg(long = "type", default_value = "fabrication", value_parser = ["fabrication", "custom"])]
+        #[arg(long = "type", default_value = "fabrication", value_parser = ["fabrication", "assembly", "custom"])]
         kind: String,
         #[arg(long)]
         name: Option<String>,
