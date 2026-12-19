@@ -7859,6 +7859,46 @@ fn a_beads_width_is_edited_from_its_form() {
     let shown = p.ok(&["feature", "show", "p", "b"]);
     assert_eq!(shown["width"], "7 mm", "{shown}");
 }
+/// #1756: a form's place under the pointer paints its faces: a dimple's
+/// point, and a bead's path entity (the whole path).
+#[test]
+fn a_forms_place_under_the_pointer_paints_its_faces() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_formed_plate();
+    let mut h = window(&p);
+    frames(&mut h, |a| {
+        let ws = &a.opened().ws;
+        ws.idle()
+            && ws.model.meshes.len() == 1
+            && ["plate", "d", "l", "b"].iter().all(|f| {
+                ws.model.parts["p"]
+                    .feature(f)
+                    .is_some_and(|f| f.hash.is_some())
+            })
+    });
+    h.step();
+    common::expand_all(&mut h);
+    for (form, place) in [("d", "p1"), ("b", "l1")] {
+        h.get_by_label(&format!("{form} (form)")).click();
+        frames(&mut h, |a| {
+            let ws = &a.opened().ws;
+            ws.forms.form.as_ref().is_some_and(|f| f.feature == form)
+                && ws.model.made.as_ref().is_some_and(|m| m.feature.1 == form)
+        });
+        h.step();
+        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, place)
+            .hover();
+        h.step();
+        let ws = &h.state().opened().ws;
+        let want = ws.model.made.as_ref().unwrap().place_faces(place);
+        assert!(!want.is_empty(), "{form}: {place} paints nothing");
+        assert_eq!(ws.model.form_hover, want, "{form}");
+    }
+}
+
 #[test]
 fn a_drafts_angle_and_a_moves_distance_are_edited_from_their_forms() {
     let _one = one_at_a_time();
