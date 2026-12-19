@@ -25,7 +25,21 @@ fn check(spec: &Spec) -> Vec<drc::Finding> {
     let p = ryueda::project::Project::load(d.path()).unwrap();
     assert!(p.faults().iter().all(|f| !f.is_error()), "{:?}", p.faults());
     let id = ryueda::id::Id::parse("main", "board").unwrap();
-    drc::check(&p, &p.boards[&id]).unwrap().findings
+    let c = drc::check(&p, &p.boards[&id]).unwrap();
+    raised(&c.findings);
+    c.findings
+}
+
+/// #1746: every finding DRC gives has its code in `drc::RAISES`, the
+/// codes a board's severity can set.
+fn raised(found: &[drc::Finding]) {
+    for f in found {
+        assert!(
+            drc::RAISES.contains(&f.code) || f.code == Code::WaiverUnused,
+            "{:?} isn't in drc::RAISES: add it (#1746)",
+            f.code
+        );
+    }
 }
 
 /// The findings' codes, but `drc_connect_off_centre` (ryueda 22.B): a
@@ -451,7 +465,9 @@ fn check_all(spec: &Spec) -> drc::BoardCheck {
     let p = ryueda::project::Project::load(d.path()).unwrap();
     assert!(p.faults().iter().all(|f| !f.is_error()), "{:?}", p.faults());
     let id = ryueda::id::Id::parse("main", "board").unwrap();
-    drc::check(&p, &p.boards[&id]).unwrap()
+    let c = drc::check(&p, &p.boards[&id]).unwrap();
+    raised(&c.findings);
+    c
 }
 
 fn tracks_of(spec: &Spec) -> usize {
