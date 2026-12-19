@@ -3145,7 +3145,8 @@ impl Pair {
 /// the files, so the files are all a setup leaves that a scenario sees.
 /// `the_fixtures_are_their_setups_replayed_*` replay each again, from its
 /// parent fixture or from nothing, and fail naming the first file that
-/// differs; `UPDATE_FIXTURES=1` writes them again (review the diff).
+/// differs; `UPDATE_FIXTURES=1` writes them again, each from its parents
+/// replayed, keeping the projects' IDs (review the diff).
 fn fixtures_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/cli-fixtures")
 }
@@ -3250,7 +3251,9 @@ fn fixture_is(name: &str, built: Pair) {
     let fresh = Pair::new();
     assert_eq!(fresh.run_in(&fresh.direct, "board", &["init"]).0, 0);
     assert_eq!(
-        fresh.run_in(&fresh.direct, "passives", &["init", "--library"]).0,
+        fresh
+            .run_in(&fresh.direct, "passives", &["init", "--library"])
+            .0,
         0
     );
     for f in INIT_ATTRIBUTES {
@@ -3260,13 +3263,32 @@ fn fixture_is(name: &str, built: Pair) {
             "{name}: its setup changed {f}, which fixtures leave to init"
         );
     }
-    let direct = fixture_files(&built.direct);
+    let mut direct = fixture_files(&built.direct);
     let daemon = fixture_files(&built.daemon);
     if let Some(f) = first_difference(&direct, &daemon) {
         panic!("{name}: {f} differs in process and through the daemon");
     }
     let dir = fixtures_dir().join(name);
-    if std::env::var("UPDATE_FIXTURES").is_ok_and(|v| v == "1") {
+    if updating() {
+        // Each project keeps the ID the committed fixture has, so an
+        // update's diff holds only what the product changed.
+        let committed = fixture_files(&dir);
+        let id = |b: &[u8]| {
+            serde_json::from_slice::<Value>(b)
+                .ok()
+                .and_then(|v| v["project"].as_str().map(str::to_owned))
+        };
+        for k in ["board/ryueda.json", "passives/ryueda.json"] {
+            let was = committed.get(k).and_then(|b| id(b));
+            let now = direct.get(k).and_then(|b| id(b));
+            if let (Some(was), Some(now)) = (was, now) {
+                let b = direct.get_mut(k).unwrap();
+                *b = String::from_utf8(b.clone())
+                    .unwrap()
+                    .replace(&now, &was)
+                    .into_bytes();
+            }
+        }
         let _ = fs::remove_dir_all(&dir);
         for (rel, bytes) in &direct {
             let at = dir.join(rel);
@@ -3302,56 +3324,96 @@ fn no_fixture_holds_what_init_writes() {
     assert!(held.is_empty(), "fixtures hold what init writes: {held:#?}");
 }
 
+/// Whether this run writes the fixtures again (`UPDATE_FIXTURES=1`).
+fn updating() -> bool {
+    std::env::var("UPDATE_FIXTURES").is_ok_and(|v| v == "1")
+}
+
+/// Fixture `name`'s setup replayed, from nothing or from its parent's
+/// fixture. When [`updating`], a parent is replayed too, never read: the
+/// guards run side by side, and none may read a fixture another is
+/// writing (51.C's review).
+fn built(name: &str) -> Pair {
+    let from = |parent: &str| {
+        if updating() {
+            built(parent)
+        } else {
+            Pair::fixture(parent)
+        }
+    };
+    match name {
+        "breakout" => Pair::breakout_replayed(),
+        "buck" => Pair::buck_replayed(),
+        "rp2040" => Pair::rp2040_replayed(),
+        "buck-board" => {
+            let p = from("buck");
+            p.replay(buck_board::script());
+            p
+        }
+        "rp2040-placed" => {
+            let p = from("rp2040");
+            p.replay(rp2040_board::placed());
+            p
+        }
+        "rp2040-tc" => {
+            let p = from("rp2040");
+            let (path, text) = rp2040_parts::tag_connect_footprint();
+            p.write(&format!("board/{path}"), &text);
+            p.replay(rp2040_parts::tag_connect());
+            p
+        }
+        "rp2040-tc-placed" => {
+            let p = from("rp2040-tc");
+            p.replay(rp2040_board::placed());
+            p
+        }
+        "rp2040-round" => {
+            let p = from("rp2040-tc-placed");
+            p.replay(rp2040_parts::tag_connect_placed());
+            p
+        }
+        _ => panic!("no fixture {name}"),
+    }
+}
+
 #[test]
 fn the_fixtures_are_their_setups_replayed_breakout() {
-    fixture_is("breakout", Pair::breakout_replayed());
+    fixture_is("breakout", built("breakout"));
 }
 
 #[test]
 fn the_fixtures_are_their_setups_replayed_buck() {
-    fixture_is("buck", Pair::buck_replayed());
+    fixture_is("buck", built("buck"));
 }
 
 #[test]
 fn the_fixtures_are_their_setups_replayed_buck_board() {
-    let p = Pair::fixture("buck");
-    p.replay(buck_board::script());
-    fixture_is("buck-board", p);
+    fixture_is("buck-board", built("buck-board"));
 }
 
 #[test]
 fn the_fixtures_are_their_setups_replayed_rp2040() {
-    fixture_is("rp2040", Pair::rp2040_replayed());
+    fixture_is("rp2040", built("rp2040"));
 }
 
 #[test]
 fn the_fixtures_are_their_setups_replayed_rp2040_placed() {
-    let p = Pair::fixture("rp2040");
-    p.replay(rp2040_board::placed());
-    fixture_is("rp2040-placed", p);
+    fixture_is("rp2040-placed", built("rp2040-placed"));
 }
 
 #[test]
 fn the_fixtures_are_their_setups_replayed_rp2040_tc() {
-    let p = Pair::fixture("rp2040");
-    let (path, text) = rp2040_parts::tag_connect_footprint();
-    p.write(&format!("board/{path}"), &text);
-    p.replay(rp2040_parts::tag_connect());
-    fixture_is("rp2040-tc", p);
+    fixture_is("rp2040-tc", built("rp2040-tc"));
 }
 
 #[test]
 fn the_fixtures_are_their_setups_replayed_rp2040_tc_placed() {
-    let p = Pair::fixture("rp2040-tc");
-    p.replay(rp2040_board::placed());
-    fixture_is("rp2040-tc-placed", p);
+    fixture_is("rp2040-tc-placed", built("rp2040-tc-placed"));
 }
 
 #[test]
 fn the_fixtures_are_their_setups_replayed_rp2040_round() {
-    let p = Pair::fixture("rp2040-tc-placed");
-    p.replay(rp2040_parts::tag_connect_placed());
-    fixture_is("rp2040-round", p);
+    fixture_is("rp2040-round", built("rp2040-round"));
 }
 
 /// A daemon's session watches its project (ryucad 34.B): `daemon status`
