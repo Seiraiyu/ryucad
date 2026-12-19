@@ -864,16 +864,13 @@ impl Domain {
                             fit(g, k, &mut flat)?;
                             pieces.extend(cut(g, 1 - k, flat, wind[1 - k])?);
                         }
-                        // A ring winding round neither way that fits
-                        // neither way's period (a disc on a torus whose
-                        // lift runs more than a turn both ways, and the
-                        // torus less it, #838) is cut at both ways' seams:
-                        // at `u`'s, and each piece at `v`'s.
-                        // A ring that fits neither period: cut at the seam
-                        // of the way it winds (`u` where it winds neither),
-                        // then its pieces at the other seam's lines. A ring
-                        // running along a seam line, as a face closed along
-                        // its own edge there has (#1767), fits neither.
+                        // A ring that fits neither period is cut at the
+                        // seam of the way it winds (`u`'s where it winds
+                        // neither), then each piece at the other way's: a
+                        // disc on a torus whose lift runs more than a turn
+                        // both ways, and the torus less it (#838), and a
+                        // ring running along a seam line, as a face closed
+                        // along its own edge there has (#1767).
                         (false, false)
                             if (wind[U] == 0 || wind[V] == 0) && g.collapsed == [[false; 2]; 2] =>
                         {

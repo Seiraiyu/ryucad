@@ -1,7 +1,8 @@
 //! A pinned corpus body meshed finely (#1602): the Voron Switchwire's
 //! front toolhead, whose faces' domains are built from tens of thousands
 //! of boundary points each. Needs `sh scripts/fetch-corpus.sh` (the file
-//! is GPL-3.0, never committed); skipped without it.
+//! is GPL-3.0, never committed); skipped without it, unless
+//! `RYUCAD_REQUIRE_CORPUS=1` makes a missing one fail.
 
 use ryukei::mesh::{MeshParams, tessellate_with};
 use ryukei::work::Work;
@@ -19,6 +20,11 @@ fn pinned_dir() -> PathBuf {
 fn the_switchwire_toolhead_meshes_at_two_and_a_half_microns() {
     let path = pinned_dir().join("voron/Switchwire_Assembly_v1_STEP.step");
     let Ok(bytes) = std::fs::read(&path) else {
+        assert!(
+            std::env::var("RYUCAD_REQUIRE_CORPUS").as_deref() != Ok("1"),
+            "{} missing: run scripts/fetch-corpus.sh",
+            path.display()
+        );
         eprintln!(
             "skipped: {} isn't fetched (sh scripts/fetch-corpus.sh)",
             path.display()
