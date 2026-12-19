@@ -97,6 +97,14 @@ fn ryueda(run: &Path) -> Command {
     Command::from_std(ryueda_std(run))
 }
 
+/// `root` in each spelling ryueda writes it: as given, and without the
+/// `\\?\` that `canonicalize` puts before a Windows path (#1680: a
+/// netlist's `.include` names the plain one).
+fn root_spellings(root: &Path) -> [&str; 2] {
+    let root = root.to_str().unwrap();
+    [root, root.strip_prefix(r"\\?\").unwrap_or(root)]
+}
+
 fn parse(out: std::process::Output, root: &Path) -> (i32, Value) {
     let text = String::from_utf8(out.stdout).unwrap();
     let mut json = serde_json::from_str(&text).unwrap_or_else(|e| {
@@ -105,9 +113,7 @@ fn parse(out: std::process::Output, root: &Path) -> (i32, Value) {
             String::from_utf8_lossy(&out.stderr)
         )
     });
-    let root = root.to_str().unwrap();
-    let plain = root.strip_prefix(r"\\?\").unwrap_or(root);
-    replace_root(&mut json, &[root, plain]);
+    replace_root(&mut json, &root_spellings(root));
     (out.status.code().unwrap(), json)
 }
 
@@ -3867,11 +3873,11 @@ fn testbenches_run_from_the_cli() {
         (&written["out"], written.get("text")),
         (&json!("div.cir"), None)
     );
-    let file = fs::read_to_string(p.direct.join("board/div.cir")).unwrap();
-    assert_eq!(
-        file.replace(p.direct.to_str().unwrap(), "<root>"),
-        net["text"].as_str().unwrap()
-    );
+    let mut file = fs::read_to_string(p.direct.join("board/div.cir")).unwrap();
+    for form in root_spellings(&p.direct) {
+        file = file.replace(form, "<root>");
+    }
+    assert_eq!(file, net["text"].as_str().unwrap());
 
     // A model file that no longer defines the binding's subcircuit: the
     // refusal names the part's library component.
