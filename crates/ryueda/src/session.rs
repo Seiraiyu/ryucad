@@ -1050,7 +1050,9 @@ fn board_key_of(p: &Project, board: &crate::id::Id) -> Option<String> {
     let mut h = blake3::Hasher::new();
     h.update(b"ryueda.board-shapes.1");
     crate::design::piece(&mut h, board.as_str().as_bytes());
-    crate::design::piece(&mut h, b.revision.as_bytes());
+    // The board's files but its documents (ryueda 20.E): a document's
+    // write leaves its check, shapes and owners kept.
+    h.update(&crate::board::load::digest_without_documents(b));
     for (k, v) in crate::server::revisions(p) {
         if k == "project" || k.starts_with("lib/") || k.starts_with("block/") {
             crate::design::piece(&mut h, k.as_bytes());

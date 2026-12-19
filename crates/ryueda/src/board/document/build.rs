@@ -355,13 +355,15 @@ pub fn inputs(
         .filter_map(|(occ, l)| l.item.as_ref().ok().map(|pl| (occ.clone(), pl.at)))
         .collect();
     let stem = crate::board::file_stem(&file.name, board, &crate::board::other_stems(p, board));
-    let layers = crate::board::fab::layers(board.as_str(), &shapes).unwrap_or_default();
+    // The files table names the layers: never their geometry (ryueda
+    // 20.E, 27 s on a 10,000-part board).
+    let layers = crate::board::fab::layer_names(shapes.n());
     let drills = crate::board::fab::drills(&shapes);
     let files = super::tables::files_of(
         &stem,
         &layers
             .iter()
-            .map(|l| (l.function.as_str(), l.ext.as_str()))
+            .map(|(f, e)| (f.as_str(), e.as_str()))
             .collect::<Vec<_>>(),
         &drills.iter().map(|(f, _)| f.as_str()).collect::<Vec<_>>(),
     );
@@ -390,6 +392,31 @@ pub fn inputs(
 pub(crate) mod tests {
     use super::*;
     use crate::board::document::{DOCUMENT_KIND, Document, FORMAT};
+
+    #[test]
+    fn inputs_name_the_layers_without_building_them() {
+        let (_dir, p, id) = crate::board::shapes::tests::placed_on_disk(&[]);
+        let mut s = crate::session::Session::open(&p.root).unwrap();
+        let shapes = s.board_shapes(&id).unwrap();
+        let names = crate::board::fab::layer_names(shapes.n());
+        let built = crate::board::fab::layers(id.as_str(), &shapes).unwrap();
+        assert_eq!(
+            names,
+            built
+                .iter()
+                .map(|l| (l.function.clone(), l.ext.clone()))
+                .collect::<Vec<_>>()
+        );
+        let before = crate::board::fab::BUILT.with(std::cell::Cell::get);
+        let doc = crate::id::Id::parse("fab", "document").unwrap();
+        let inp = super::inputs(&mut s, &id, &doc).unwrap();
+        assert!(!inp.files.is_empty());
+        assert_eq!(
+            crate::board::fab::BUILT.with(std::cell::Cell::get),
+            before,
+            "inputs built a Gerber layer"
+        );
+    }
 
     /// The resolve fixture as a build's inputs.
     pub(crate) fn inputs() -> Inputs {

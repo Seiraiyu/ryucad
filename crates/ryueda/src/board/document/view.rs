@@ -294,20 +294,30 @@ pub fn assembly(
             colour: Colour::BLACK,
         });
     };
+    // Each owner's fab shapes and courtyards, in the board's order, found
+    // once rather than a scan of both a part (ryueda 20.E).
+    let mut fab_of: std::collections::HashMap<&str, Vec<&ryu_board::shape::Shape>> =
+        std::collections::HashMap::new();
+    for (o, sh) in fab.into_iter().flatten() {
+        fab_of.entry(o.as_str()).or_default().push(sh);
+    }
+    let mut court_of: std::collections::HashMap<&str, Vec<&ryu_board::shape::Shape>> =
+        std::collections::HashMap::new();
+    for c in &shapes.courtyards {
+        court_of.entry(c.owner.as_str()).or_default().push(&c.shape);
+    }
     for part in parts.iter().filter(|p| p.bottom == bottom) {
-        let mut paths: Vec<Path> = fab
-            .into_iter()
-            .flatten()
-            .filter(|(o, _)| *o == part.owner)
-            .flat_map(|(_, s)| shape_paths(s))
-            .collect();
+        let of =
+            |by: &std::collections::HashMap<&str, Vec<&ryu_board::shape::Shape>>| -> Vec<Path> {
+                by.get(part.owner.as_str())
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|s| shape_paths(s))
+                    .collect()
+            };
+        let mut paths = of(&fab_of);
         if paths.is_empty() {
-            paths = shapes
-                .courtyards
-                .iter()
-                .filter(|c| c.owner == part.owner)
-                .flat_map(|c| shape_paths(&c.shape))
-                .collect();
+            paths = of(&court_of);
         }
         let sheet: Vec<Path> = paths.iter().map(|p| m.path(p)).collect();
         let at = m.p(part.at);

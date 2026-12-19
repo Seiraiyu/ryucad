@@ -760,6 +760,28 @@ pub(crate) mod tests {
     use super::*;
 
     #[test]
+    fn a_documents_write_keeps_the_boards_check() {
+        let (_dir, mut s) = session_with_board();
+        let b = crate::id::Id::parse("b", "board").unwrap();
+        let before = s.board_check(&b).unwrap();
+        create(
+            &mut s,
+            "b",
+            &CreateAsk {
+                kind: "fabrication",
+                ..CreateAsk::default()
+            },
+            None,
+        )
+        .unwrap();
+        let after = s.board_check(&b).unwrap();
+        assert!(
+            std::sync::Arc::ptr_eq(&before, &after),
+            "a document's write checked the board again"
+        );
+    }
+
+    #[test]
     fn edited_is_edits_pure_part() {
         let (_dir, mut s) = session_with_board();
         create(

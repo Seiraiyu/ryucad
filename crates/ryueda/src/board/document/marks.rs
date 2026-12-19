@@ -91,13 +91,22 @@ pub fn fill(
             (crate::board::occ::local(&design, &o.reference), v)
         })
         .collect();
+    // Each occurrence's numbered pads, in the board's order, found once
+    // rather than a scan of every pad a part (ryueda 20.E: 4.4 s on a
+    // 10,000-part board).
+    let mut by: std::collections::HashMap<&str, Vec<(&str, [i64; 2])>> =
+        std::collections::HashMap::new();
+    for pi in &shapes.pads {
+        if let Some(n) = pi.number.as_deref() {
+            by.entry(pi.occurrence.as_str())
+                .or_default()
+                .push((n, [pi.at.x, pi.at.y]));
+        }
+    }
     for part in parts.iter_mut() {
-        let pads: Vec<(&str, [i64; 2])> = shapes
-            .pads
-            .iter()
-            .filter(|pi| pi.occurrence == part.occurrence)
-            .filter_map(|pi| pi.number.as_deref().map(|n| (n, [pi.at.x, pi.at.y])))
-            .collect();
+        let pads = by
+            .get(part.occurrence.as_str())
+            .map_or(&[][..], Vec::as_slice);
         let mut numbers: Vec<&str> = pads.iter().map(|(n, _)| *n).collect();
         numbers.dedup();
         let mark = rule(

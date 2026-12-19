@@ -141,3 +141,190 @@ fn seeded_boards_documents_hold_every_hole_and_part_once() {
     assert!(bottoms >= 3, "{bottoms} boards with bottom parts");
     assert!(dnps > 0, "some part DNP");
 }
+
+/// Session state fix 4 keeps (ryueda 20.E): the board's check, shapes and
+/// owners are keyed by its files but its documents. Each case's cached
+/// check is held to one built from the files on disk.
+mod kept {
+    use super::board_gen;
+    use serde_json::{Value, json};
+    use std::path::Path;
+
+    fn put(dir: &Path, rel: &str, kind: &str, mut v: Value) {
+        v["format"] = json!(ryueda::conn::format_of(kind, &v));
+        v["kind"] = json!(kind);
+        std::fs::write(dir.join(rel), ryueda::canonical::to_string(&v)).unwrap();
+    }
+
+    fn edit_json(dir: &Path, rel: &str, f: impl FnOnce(&mut Value)) {
+        let path = dir.join(rel);
+        let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        f(&mut v);
+        std::fs::write(&path, ryueda::canonical::to_string(&v)).unwrap();
+    }
+
+    fn first_file(dir: &Path, sub: &str) -> String {
+        let mut names: Vec<String> = std::fs::read_dir(dir.join(sub))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        format!("{sub}/{}", names[0])
+    }
+
+    /// The session's check against one built from the files on disk.
+    fn as_rebuilt(s: &mut ryueda::session::Session, dir: &Path, what: &str) {
+        let b = ryueda::id::Id::parse("main", "board").unwrap();
+        let cached = s.board_check(&b).unwrap();
+        let p = ryueda::project::Project::load(dir).unwrap();
+        let full = ryueda::board::drc::check(&p, &p.boards[&b]).unwrap();
+        assert_eq!(
+            serde_json::to_value(&cached.findings).unwrap(),
+            serde_json::to_value(&full.findings).unwrap(),
+            "{what}: the kept check's findings"
+        );
+        assert_eq!(cached.shapes.pads.len(), full.shapes.pads.len(), "{what}");
+        assert_eq!(
+            cached.shapes.tracks.len(),
+            full.shapes.tracks.len(),
+            "{what}"
+        );
+    }
+
+    #[test]
+    fn a_board_files_edit_checks_the_board_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        board_gen::write(root, &board_gen::seeded_multilayer(1));
+        board_gen::age(root);
+        let mut s = ryueda::session::Session::open(root).unwrap();
+        let b = ryueda::id::Id::parse("main", "board").unwrap();
+        let placement = first_file(root, "boards/main/placements");
+        let track = first_file(root, "boards/main/tracks");
+        type Edit = Box<dyn Fn(&Path)>;
+        let edits: Vec<(&str, Edit)> = vec![
+            (
+                "a placement",
+                Box::new(move |d: &Path| {
+                    edit_json(d, &placement, |v| {
+                        v["at"][0] = json!(v["at"][0].as_i64().unwrap() + 1_000_000);
+                    })
+                }),
+            ),
+            (
+                "a track",
+                Box::new(move |d: &Path| {
+                    let mut v: Value =
+                        serde_json::from_str(&std::fs::read_to_string(d.join(&track)).unwrap())
+                            .unwrap();
+                    v["points"][1][1] = json!(v["points"][1][1].as_i64().unwrap() + 500_000);
+                    std::fs::write(
+                        d.join("boards/main/tracks/zz_added.json"),
+                        ryueda::canonical::to_string(&v),
+                    )
+                    .unwrap();
+                }),
+            ),
+            (
+                "a rule",
+                Box::new(|d: &Path| {
+                    put(
+                        d,
+                        "boards/main/rules.json",
+                        "ryueda.board-rules",
+                        json!({"defaults": {"clearance_nm": 200_000}}),
+                    )
+                }),
+            ),
+            (
+                "a net class",
+                Box::new(|d: &Path| {
+                    std::fs::create_dir_all(d.join("classes")).unwrap();
+                    put(
+                        d,
+                        "classes/wide.json",
+                        "ryueda.class",
+                        json!({"name": "WIDE"}),
+                    );
+                    put(
+                        d,
+                        "boards/main/rules.json",
+                        "ryueda.board-rules",
+                        json!({"defaults": {"clearance_nm": 200_000},
+                               "classes": {"wide": {"clearance_nm": 300_000}}}),
+                    );
+                    edit_json(d, "blocks/ch/nets/n1.json", |v| v["class"] = json!("wide"));
+                }),
+            ),
+        ];
+        for (what, edit) in edits {
+            let before = s.board_check(&b).unwrap();
+            let revision = s.project().boards[&b].revision.clone();
+            edit(root);
+            s.refresh_changes().unwrap();
+            if what != "a net class" {
+                assert_ne!(s.project().boards[&b].revision, revision, "{what}: read");
+            }
+            let after = s.board_check(&b).unwrap();
+            assert!(
+                !std::sync::Arc::ptr_eq(&before, &after),
+                "{what}: the kept check was answered"
+            );
+            as_rebuilt(&mut s, root, what);
+        }
+    }
+
+    #[test]
+    fn a_kept_check_after_document_and_board_writes_is_a_rebuilt_one() {
+        for seed in 0..4u64 {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            board_gen::write(root, &board_gen::seeded_multilayer(seed));
+            board_gen::age(root);
+            let mut s = ryueda::session::Session::open(root).unwrap();
+            let placements = std::fs::read_dir(root.join("boards/main/placements"))
+                .unwrap()
+                .flatten()
+                .map(|e| format!("boards/main/placements/{}", e.file_name().to_string_lossy()))
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>();
+            let mut r = seed ^ 0x6b65_7074;
+            let mut made = false;
+            for step in 0..10 {
+                let what = format!("seed {seed} step {step}");
+                match board_gen::next(&mut r) % 3 {
+                    0 if !made => {
+                        ryueda::board::document::cmd::create(
+                            &mut s,
+                            "main",
+                            &ryueda::board::document::cmd::CreateAsk {
+                                kind: "fabrication",
+                                ..Default::default()
+                            },
+                            None,
+                        )
+                        .unwrap();
+                        made = true;
+                    }
+                    0 | 1 if made => {
+                        let finish = format!("F{}", board_gen::next(&mut r) % 100);
+                        let ops = [json!({"op": "set", "fields": {"fields": {"finish": finish}}})];
+                        ryueda::board::document::cmd::edit(&mut s, "main", "fab", &ops, None)
+                            .unwrap();
+                    }
+                    _ => {
+                        let at = &placements[(board_gen::next(&mut r) as usize) % placements.len()];
+                        let dx = (board_gen::next(&mut r) % 5) as i64 * 100_000;
+                        edit_json(root, at, |v| {
+                            v["at"][0] = json!(v["at"][0].as_i64().unwrap() + dx);
+                        });
+                        s.refresh_changes().unwrap();
+                    }
+                }
+                as_rebuilt(&mut s, root, &what);
+            }
+        }
+    }
+}
