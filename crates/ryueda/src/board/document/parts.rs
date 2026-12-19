@@ -29,6 +29,16 @@ pub fn of(p: &crate::project::Project, board: &crate::id::Id) -> Result<Vec<Part
     let b = crate::board::cmd::find(p, board.as_str())?;
     let file = b.board.item.as_ref().map_err(Clone::clone)?;
     let (_, occs) = crate::board::occ::occurrences(p, &file.design)?;
+    of_occurrences(p, board, &occs)
+}
+
+/// [`of`] over the design's occurrences, flattened once by the caller.
+pub fn of_occurrences(
+    p: &crate::project::Project,
+    board: &crate::id::Id,
+    occs: &[crate::board::occ::Occ<'_>],
+) -> Result<Vec<Part>> {
+    let b = crate::board::cmd::find(p, board.as_str())?;
     let mut out: Vec<Part> = occs
         .iter()
         .filter_map(|o| {

@@ -781,6 +781,65 @@ pub(crate) mod tests {
         );
     }
 
+    /// A document's writes through the server (ryueda 20.E): their
+    /// answers, `checks` and all, are the ones recorded in
+    /// `tests/golden/document_writes.txt` before such writes stopped
+    /// forking the board's state, and the board's check is never built
+    /// again. `UPDATE_GOLDEN=1` writes the file again.
+    #[test]
+    fn a_documents_writes_answer_as_they_did_without_forking_the_board() {
+        use crate::proto::Request;
+        let (dir, s) = session_with_board();
+        let root = dir.path().join("board");
+        let b = crate::id::Id::parse("b", "board").unwrap();
+        let mut slot = Some(s);
+        let before = slot.as_mut().unwrap().board_check(&b).unwrap();
+        assert!(
+            !before.findings.is_empty(),
+            "the board has findings to keep"
+        );
+        let mut ask = |req| {
+            let a = crate::server::handle_safely(&mut slot, None, None, &root, req).unwrap();
+            crate::canonical::to_string(&a.result)
+        };
+        let mut out = String::new();
+        out += &ask(Request::BoardDocumentCreate {
+            board: "b".into(),
+            kind: "fabrication".into(),
+            name: None,
+            size: None,
+            orientation: None,
+            standard: None,
+            id: None,
+            expected_revision: None,
+        });
+        out += "\n";
+        out += &ask(Request::BoardDocumentEdit {
+            board: "b".into(),
+            document: "fab".into(),
+            ops: serde_json::json!([{"op": "set", "fields": {"fields": {"finish": "ENIG"}}}]),
+            expected_revision: None,
+        });
+        out += "\n";
+        out += &ask(Request::BoardDocumentDelete {
+            board: "b".into(),
+            documents: vec!["fab".into()],
+            expected_revision: None,
+        });
+        out += "\n";
+        let after = slot.as_mut().unwrap().board_check(&b).unwrap();
+        let golden = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/golden/document_writes.txt");
+        if std::env::var_os("UPDATE_GOLDEN").is_some() {
+            std::fs::write(&golden, &out).unwrap();
+        }
+        assert_eq!(out, std::fs::read_to_string(&golden).unwrap());
+        assert!(
+            std::sync::Arc::ptr_eq(&before, &after),
+            "a document's write built the board's check again"
+        );
+    }
+
     #[test]
     fn edited_is_edits_pure_part() {
         let (_dir, mut s) = session_with_board();

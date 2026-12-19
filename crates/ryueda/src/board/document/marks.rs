@@ -75,7 +75,18 @@ pub fn fill(
 ) -> Result<()> {
     let b = crate::board::cmd::find(p, board.as_str())?;
     let design = b.board.item.as_ref().map_err(Clone::clone)?.design.clone();
-    let (n, _) = crate::board::occ::occurrences(p, &design)?;
+    let n = crate::netlist::flattened(p, &design)?;
+    fill_from(parts, shapes, &design, &n);
+    Ok(())
+}
+
+/// [`fill`] from the design's netlist, flattened once by the caller.
+pub fn fill_from(
+    parts: &mut [super::parts::Part],
+    shapes: &BoardShapes,
+    design: &crate::id::Id,
+    n: &crate::netlist::Netlist,
+) {
     let pins: std::collections::BTreeMap<String, Vec<(String, Option<String>)>> = n
         .occurrences
         .iter()
@@ -88,7 +99,7 @@ pub fn fill(
                     pin.pads.iter().map(move |pad| (pad.clone(), name.clone()))
                 })
                 .collect();
-            (crate::board::occ::local(&design, &o.reference), v)
+            (crate::board::occ::local(design, &o.reference), v)
         })
         .collect();
     // Each occurrence's numbered pads, in the board's order, found once
@@ -121,7 +132,6 @@ pub fn fill(
         };
         part.marks = Marks { mark, pad };
     }
-    Ok(())
 }
 
 #[cfg(test)]

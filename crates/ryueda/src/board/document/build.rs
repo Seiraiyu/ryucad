@@ -336,14 +336,15 @@ pub fn inputs(
         Err(_) => Vec::new(),
     };
     let shapes = session.board_shapes(board)?;
-    let mut parts = super::parts::of(session.project(), board)?;
-    super::marks::fill(&mut parts, &shapes, session.project(), board)?;
-    let bom = {
+    // The design flattened once for the parts, their marks and the BOM.
+    let (parts, bom) = {
         let p = session.project();
         let b = crate::board::cmd::find(p, board.as_str())?;
         let design = b.board.item.as_ref().map_err(Clone::clone)?.design.clone();
-        let (n, _) = crate::board::occ::occurrences(p, &design)?;
-        crate::board::assembly::bom_lines(session, p, &n)
+        let (n, occs) = crate::board::occ::occurrences(p, &design)?;
+        let mut parts = super::parts::of_occurrences(p, board, &occs)?;
+        super::marks::fill_from(&mut parts, &shapes, &design, &n);
+        (parts, crate::board::assembly::bom_lines(session, p, &n))
     };
     let (revision, date) = super::title::of(session, board);
     let p = session.project();
