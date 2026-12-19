@@ -2606,11 +2606,7 @@ fn query_parses_and_refuses_alike_both_ways() {
 /// on a sheet by kind and net; and --rev reads a revision.
 #[test]
 fn queries_on_the_buck_answer_alike_both_ways() {
-    let p = Pair::buck();
-    for args in buck_board::script() {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::buck_board();
     let id = buck_board::BOARD;
     let q = |text: &str| p.ok(&["query", text, "--board", "buck"]);
     let vias = q("kind=via");
@@ -11800,17 +11796,7 @@ const RP2040_OFF_CENTRE: [&str; 4] = [
 #[ignore = "recorded under the rules before #1475 (via_floor, drc_via_in_pad); re-record per #1725"]
 fn the_rp2040_searched_board_is_routed_clean_and_exports() {
     use ryueda::board::file::CopperLayer;
-    let p = Pair::rp2040();
-    let (path, text) = rp2040_parts::tag_connect_footprint();
-    p.write(&format!("board/{path}"), &text);
-    for args in rp2040_parts::tag_connect()
-        .into_iter()
-        .chain(rp2040_board::placed())
-        .chain(rp2040_parts::tag_connect_placed())
-    {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::fixture("rp2040-round");
     let script = rp2040_searched::script();
     let verb = |c: &Vec<String>| {
         c.iter()
@@ -12049,17 +12035,7 @@ fn the_tag_connect_is_in_the_design() {
 /// within 2.5 mm of a QSPI pad of U1 or U3.
 #[test]
 fn the_tag_connect_crowds_the_qspi_escape() {
-    let p = Pair::rp2040();
-    let (path, text) = rp2040_parts::tag_connect_footprint();
-    p.write(&format!("board/{path}"), &text);
-    for args in rp2040_parts::tag_connect()
-        .into_iter()
-        .chain(rp2040_board::placed())
-        .chain(rp2040_parts::tag_connect_placed())
-    {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::fixture("rp2040-round");
     let id = rp2040_board::BOARD;
     let s = p.ok(&["board", "status", id]);
     assert_eq!(s["unplaced"], 0, "{s}");
@@ -12392,16 +12368,7 @@ fn a_pairs_vias_never_void_its_reference() {
 /// pads or holes.
 #[test]
 fn find_site_part_answers_only_sites_clean_on_their_own() {
-    let p = Pair::rp2040();
-    let (path, text) = rp2040_parts::tag_connect_footprint();
-    p.write(&format!("board/{path}"), &text);
-    for args in rp2040_parts::tag_connect()
-        .into_iter()
-        .chain(rp2040_board::placed())
-    {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::fixture("rp2040-tc-placed");
     let id = rp2040_board::BOARD;
     // 15.A: J11 placed badly on purpose.
     let v = p.ok(&[
@@ -12521,11 +12488,7 @@ fn the_buck_is_ready_for_its_board() {
 /// selected. A sheet shown afterwards stops showing the board.
 #[test]
 fn an_agent_shows_a_person_a_pad_on_the_board() {
-    let p = Pair::buck();
-    for args in buck_board::script() {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::buck_board();
     let run = |args: &[&str]| p.run_in(&p.daemon, "board", args);
     // A second participant, looking at a sheet.
     let (code, v) = run(&["--as", "person", "view", "set", "--design", "supply"]);
@@ -12676,11 +12639,7 @@ fn an_agent_shows_a_person_a_pad_on_the_board() {
 /// once their hashes are held.
 #[test]
 fn the_buck_boards_scene_both_ways() {
-    let p = Pair::buck();
-    for args in buck_board::script() {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::buck_board();
     let sc = p.ok(&["board", "scene", "buck"]);
     assert_eq!(sc["name"], "buck", "{sc}");
     assert_eq!(sc["copper"].as_array().unwrap().len(), 4, "{sc}");
@@ -12783,11 +12742,7 @@ impl Pair {
     /// and U1), PH out of the `power` class (whose 1 mm width would make
     /// the pair 1 mm wide), and BOOT's track deleted (ryueda 8.C).
     fn buck_paired() -> Pair {
-        let p = Pair::buck();
-        for args in buck_board::script() {
-            let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            p.ok(&args);
-        }
+        let p = Pair::buck_board();
         p.ok(&[
             "net",
             "edit",
@@ -12834,11 +12789,7 @@ const BUCK_PAIR: &[&str] = &[
 /// written).
 #[test]
 fn a_route_that_shorts_two_nets_is_refused() {
-    let p = Pair::buck();
-    for args in buck_board::script() {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::buck_board();
     let id = buck_board::BOARD;
     // Another net's stub on the bottom, under the via the route ends on:
     // the legs (on the top) never touch it, only the via's barrel does,
@@ -12924,11 +12875,7 @@ fn a_keepouts_unknown_key_is_refused() {
 /// `[x, y]`).
 #[test]
 fn a_route_starts_at_a_point_on_a_track() {
-    let p = Pair::buck();
-    for args in buck_board::script() {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::buck_board();
     let id = buck_board::BOARD;
     p.ok(&["board", "track", "delete", id, "m4nmut3ikf"]);
     // A first leg, R8/2 to R7/1, named rq-0.
@@ -13174,11 +13121,7 @@ fn a_pairs_single_pad_end_is_its_part_as_before() {
 /// first run empty.
 #[test]
 fn routed_ids_are_numbered_without_gaps() {
-    let p = Pair::buck();
-    for args in buck_board::script() {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::buck_board();
     let id = buck_board::BOARD;
     p.ok(&["board", "track", "delete", id, "m4nmut3ikf"]);
     // Its vias land on pad centres, so the process must fill vias in
@@ -13250,11 +13193,7 @@ fn routed_ids_are_numbered_without_gaps() {
 /// added each via and leg by hand).
 #[test]
 fn a_via_step_onto_an_inner_layer_is_a_through_via_on_jlc_4l() {
-    let p = Pair::buck();
-    for args in buck_board::script() {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::buck_board();
     let id = buck_board::BOARD;
     p.ok(&["board", "track", "delete", id, "m4nmut3ikf"]);
     // Its vias land on pad centres, so the process must fill vias in
@@ -13430,11 +13369,7 @@ fn board_impedance_answers_a_nets_lines_and_the_calculator() {
 
 #[test]
 fn board_length_answers_routed_lengths_and_their_rules() {
-    let p = Pair::buck();
-    for args in buck_board::script() {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::buck_board();
     let id = buck_board::BOARD;
     p.ok(&["board", "track", "delete", id, "m4nmut3ikf"]);
     let r = p.ok(&[
@@ -13489,11 +13424,7 @@ fn board_length_answers_routed_lengths_and_their_rules() {
 /// U1/5, R9/2, R8/1) is a node of its path, so the net has a length.
 #[test]
 fn a_pad_met_mid_track_counts_in_board_length() {
-    let p = Pair::buck();
-    for args in buck_board::script() {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::buck_board();
     let id = buck_board::BOARD;
     let check = |p: &Pair| {
         let v = p.ok(&["board", "length", id, "--net", "vsns"]);
@@ -13532,11 +13463,7 @@ fn a_pad_met_mid_track_counts_in_board_length() {
 
 #[test]
 fn a_net_is_tuned_to_its_target_and_refused_when_it_cant_be() {
-    let p = Pair::buck();
-    for args in buck_board::script() {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::buck_board();
     let id = buck_board::BOARD;
     p.ok(&["board", "track", "delete", id, "m4nmut3ikf"]);
     p.ok(&[
@@ -13645,11 +13572,7 @@ fn a_pairs_skew_is_tuned_away_from_its_partner() {
 
 #[test]
 fn a_net_without_a_pair_intent_is_pair_not_found() {
-    let p = Pair::buck();
-    for args in buck_board::script() {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::buck_board();
     let e = p.fails(
         &[
             "board",
@@ -15916,11 +15839,7 @@ fn a_class_change_rebuilds_the_kept_openings() {
 /// paired with PH, where a rule scoped to pairs widens their openings.
 #[test]
 fn a_pair_change_rebuilds_the_kept_openings() {
-    let p = Pair::buck();
-    for args in buck_board::script() {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::buck_board();
     let id = buck_board::BOARD;
     p.ok(&[
         "board",
@@ -18569,11 +18488,7 @@ fn a_height_keepout_judges_parts_by_their_footprints_height() {
 /// keepout, the DRC delta of what that breaks, and the PCBA's frame.
 #[test]
 fn the_plate_envelope_fits_the_buck() {
-    let p = Pair::buck();
-    for args in buck_board::script() {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::buck_board();
     let id = buck_board::BOARD;
     let file =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/envelope/plate.envelope.json");
@@ -19181,11 +19096,7 @@ fn the_rp2040s_usb_channels_run_clean_and_find_seeded_faults() {
 /// `--out` writes the drop maps.
 #[test]
 fn the_bucks_rails_are_solved_and_their_faults_found() {
-    let p = Pair::buck();
-    for args in buck_board::script() {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::buck_board();
     let id = buck_board::BOARD;
     // No source yet: neither rail is solved, and GND never is.
     let r = p.ok(&["board", "pi", "run", id]);
@@ -21341,11 +21252,7 @@ fn adds_only_silk_over_via(v: &Value) {
 
 #[test]
 fn board_fanout_escapes_the_rp2040s_qfn_to_its_planes() {
-    let p = Pair::rp2040();
-    for args in rp2040_board::placed() {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::fixture("rp2040-placed");
     let id = rp2040_board::BOARD;
     let v = p.ok(&["--dry-run", "board", "fanout", id, "U3"]);
     assert_eq!(v["arrays"], json!({"U3": "quad"}), "{v}");
@@ -21446,11 +21353,7 @@ fn board_fanout_escapes_the_rp2040s_qfn_to_its_planes() {
 /// that isn't one is refused before anything is built.
 #[test]
 fn board_fanout_names_its_copper_by_id() {
-    let p = Pair::rp2040();
-    for args in rp2040_board::placed() {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::fixture("rp2040-placed");
     let id = rp2040_board::BOARD;
     let v = p.ok(&["board", "fanout", id, "U1", "--id", "f1"]);
     let fanned = v["fanned"].as_array().unwrap();
@@ -21501,11 +21404,7 @@ fn board_fanout_names_its_copper_by_id() {
 /// (`board measure`'s `same_island`).
 #[test]
 fn board_fanout_never_joins_its_nets_copper() {
-    let p = Pair::rp2040();
-    for args in rp2040_board::placed() {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::fixture("rp2040-placed");
     let id = rp2040_board::BOARD;
     let v = p.ok(&["--dry-run", "board", "fanout", id, "U3"]);
     let f19 = v["fanned"]
@@ -21618,11 +21517,7 @@ fn board_fanout_refuses_typed_and_keeps_its_rule() {
 /// is refused, by island and not by pour.
 #[test]
 fn board_fanout_never_joins_its_pours_other_island() {
-    let p = Pair::rp2040();
-    for args in rp2040_board::placed() {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::fixture("rp2040-placed");
     let id = rp2040_board::BOARD;
     p.ok(&[
         "board",
