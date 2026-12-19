@@ -831,7 +831,11 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), before);
         // Placing it directly doesn't panic either: the dimension on the
         // missing view is left where it is.
-        let doc: Document = serde_json::from_value(merged).unwrap();
+        let mut body = merged;
+        let o = body.as_object_mut().unwrap();
+        o.remove("kind");
+        o.remove("format");
+        let doc: Document = serde_json::from_value(body).unwrap();
         let bid = crate::id::Id::parse("b", "board").unwrap();
         let did = crate::id::Id::parse("fab", "document").unwrap();
         let inp = inputs(&mut s, &bid, &did).unwrap();
