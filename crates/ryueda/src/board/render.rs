@@ -16,7 +16,6 @@ pub const DEFAULT_SIZE: u32 = 1600;
 pub const BACKGROUND: [u8; 3] = [16, 20, 24];
 const MARGIN_NM: i64 = 1_000_000;
 
-/// Every layer `board render` knows.
 /// Whether `name` names a layer a board document's `layers` view can
 /// draw (ryueda 20.E): one of [`LAYERS`], `outline`, `drill`, an inner
 /// copper layer (`copper.in<k>`) or a footprint's own layer (whatever
@@ -36,6 +35,7 @@ pub(crate) fn layer_name_ok(name: &str) -> bool {
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'_'))
 }
 
+/// Every layer `board render` knows.
 pub const LAYERS: [&str; 15] = [
     "copper.top",
     "copper.bottom",

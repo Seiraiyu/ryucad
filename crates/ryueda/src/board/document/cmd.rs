@@ -840,6 +840,33 @@ pub(crate) mod tests {
         );
     }
 
+    /// `check` says what it linted (20.E review): with the documents'
+    /// findings a board with documents has a `documents` section; at a
+    /// revision, where nothing is linted, the section is left out.
+    #[test]
+    fn checks_documents_section_is_there_only_when_they_were_linted() {
+        let (_dir, mut s) = session_with_board();
+        let ask = CreateAsk {
+            kind: "fabrication",
+            ..CreateAsk::default()
+        };
+        create(&mut s, "b", &ask, None).unwrap();
+        let cats = s.catalogues().unwrap();
+        let faults = crate::board::document::lint::faults(&mut s);
+        // The fixture's board has errors: the report is the refusal's.
+        let check =
+            |d| match crate::erc::check_project(s.project(), &cats, &[], &[], &[], &[], d, None) {
+                Ok(v) => v,
+                Err(e) => e.details["report"].clone(),
+            };
+        let linted = check(Some(&faults[..]));
+        assert_eq!(
+            linted["documents"]["warnings"],
+            faults.iter().filter(|f| !f.is_error()).count()
+        );
+        assert!(check(None).get("documents").is_none(), "nothing was linted");
+    }
+
     #[test]
     fn edited_is_edits_pure_part() {
         let (_dir, mut s) = session_with_board();

@@ -1242,7 +1242,7 @@ pub fn check(
         })
         .map(crate::doctor::Issue::fault)
         .collect();
-    check_project(&p, cats, &doctor, release, deps, bom, documents, sims)
+    check_project(&p, cats, &doctor, release, deps, bom, Some(documents), sims)
 }
 
 /// `check` of a loaded project, with doctor's issues `doctor`: the working
@@ -1258,7 +1258,8 @@ pub fn check(
 /// run an error; `None` leaves the report as it was before testbenches.
 /// `documents`, the board documents' build and lint findings
 /// (`board::document::lint::faults`, 20.E), are a `documents` section
-/// when some board has a document.
+/// when some board has a document; `None`, when they weren't linted (a
+/// revision's check), leaves the section out.
 #[allow(clippy::too_many_arguments)]
 pub fn check_project(
     p: &Project,
@@ -1267,9 +1268,11 @@ pub fn check_project(
     release: &[Value],
     deps: &[Value],
     bom: &[Value],
-    documents: &[Fault],
+    documents: Option<&[Fault]>,
     sims: Option<&[Value]>,
 ) -> Result<Value> {
+    let linted = documents;
+    let documents = documents.unwrap_or_default();
     let faults = p.faults();
     let erc = erc(p, None)?;
     let schematic = schematic_warnings(p);
@@ -1362,7 +1365,7 @@ pub fn check_project(
     if let Some(s) = sims {
         report["sims"] = json!(s);
     }
-    if p.boards.values().any(|b| !b.documents.is_empty()) {
+    if linted.is_some() && p.boards.values().any(|b| !b.documents.is_empty()) {
         report["documents"] = json!({
             "errors": documents.iter().filter(|f| f.is_error()).count(),
             "warnings": documents.iter().filter(|f| !f.is_error()).count(),

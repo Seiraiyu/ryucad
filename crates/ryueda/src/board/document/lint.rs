@@ -248,7 +248,13 @@ fn fields(doc: &Document, inp: &Inputs, out: &mut Vec<Raw>) {
             let fixes = KNOWN
                 .iter()
                 .find(|(n, _)| *n == field)
-                .map(|(n, v)| vec![json!([{"op": "set", "fields": {"fields": {*n: v}}}])])
+                .map(|(n, v)| {
+                    // `set` replaces the whole map: the fix is the
+                    // document's fields with this one added.
+                    let mut all = doc.fields.clone();
+                    all.insert((*n).to_owned(), (*v).to_owned());
+                    vec![json!([{"op": "set", "fields": {"fields": all}}])]
+                })
                 .unwrap_or_default();
             out.push(Raw {
                 code: "dwg_field_missing",
@@ -274,6 +280,42 @@ mod tests {
       "sheets":{"s1":{"size":"ansi_b"}},
       "annotations":{"n1":{"type":"note","sheet":"s1","at":[30000000,250000000],"text":"FINISH {finish}, CLASS {class}"}}}"#;
 
+    /// A field's fix, applied, fills it and keeps the document's other
+    /// fields: linted again, nothing new is found and `finish` stays.
+    #[test]
+    fn a_fields_fix_applied_keeps_the_other_fields_and_finds_nothing_new() {
+        let d = doc(NOTED);
+        let i = inputs();
+        let b = crate::board::document::build::build(&d, &i);
+        let l = run("fab", &d, &i, &b, &Default::default());
+        let codes = |l: &Linted| -> Vec<(Code, String)> {
+            l.findings
+                .iter()
+                .map(|f| (f.error.code, f.error.details["field"].to_string()))
+                .collect()
+        };
+        let before = codes(&l);
+        let f = l
+            .findings
+            .iter()
+            .find(|f| f.error.code == Code::DwgFieldMissing)
+            .unwrap();
+        let ops: Vec<serde_json::Value> = f.error.details["fixes"][0].as_array().unwrap().clone();
+        let fixed = crate::board::document::cmd::edited(&d, &ops, crate::units::Unit::Mm).unwrap();
+        assert_eq!(fixed.fields["finish"], "ENIG", "the other field is kept");
+        assert_eq!(fixed.fields["class"], "2");
+        let b = crate::board::document::build::build(&fixed, &i);
+        let after = codes(&run("fab", &fixed, &i, &b, &Default::default()));
+        assert!(
+            after.iter().all(|c| before.contains(c)),
+            "{after:?} against {before:?}"
+        );
+        assert!(
+            after.iter().all(|(c, _)| *c != Code::DwgFieldMissing),
+            "{after:?}"
+        );
+    }
+
     #[test]
     fn a_finding_has_its_points_and_fixes_and_takes_them_from_its_sheets_score() {
         let d = doc(NOTED);
@@ -294,7 +336,7 @@ mod tests {
         assert_eq!(det["points"], rule("dwg_field_missing").unwrap().weight);
         assert_eq!(
             det["fixes"],
-            json!([[{"op": "set", "fields": {"fields": {"class": "2"}}}]])
+            json!([[{"op": "set", "fields": {"fields": {"class": "2", "finish": "ENIG"}}}]])
         );
         assert_eq!(f[0].severity, Severity::Warning);
         let lost: i64 = l
