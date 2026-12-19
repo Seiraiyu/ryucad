@@ -15634,6 +15634,95 @@ fn board_commands_take_nets_by_name() {
 /// ryueda 20.D: the buck's fabrication document, made, edited, laid out
 /// and written, alike in process and through the daemon.
 #[test]
+fn the_bucks_assembly_document_from_the_cli() {
+    let p = Pair::buck();
+    for args in buck_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = buck_board::BOARD;
+    let made = p.ok(&["board", "document", "create", id, "--type", "assembly"]);
+    assert_eq!(made["document"], "asm", "{made}");
+    let shown = p.ok(&["board", "document", "show", id, "asm"]);
+    let file = &shown["file"];
+    assert_eq!(file["type"], "assembly", "{file}");
+    assert!(
+        shown["sheets"][0]["views"][0]["at_mm"].is_array(),
+        "laid out: {shown}"
+    );
+    // The BOM table's rows are the lines of the board's own BOM file, as
+    // its package writes it.
+    let pkg = p.ok(&["board", "export", id, "--out", "pkg", "--no-documents"]);
+    let csv = pkg["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["function"] == "bom")
+        .unwrap()["name"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let lines = fs::read_to_string(p.direct.join("board/pkg").join(&csv))
+        .unwrap()
+        .lines()
+        .count()
+        - 1;
+    let kinds: Vec<&str> = shown["tables"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|t| t["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["bom", "dnp"], "{shown}");
+    assert_eq!(
+        shown["tables"]["t1"]["rows"].as_array().unwrap().len(),
+        lines,
+        "{shown}"
+    );
+    let text = p.ok(&["board", "document", "describe", id, "asm"])["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(text.contains("assembly ("), "{text}");
+    // Designators hidden on v1 and values shown.
+    let ops = json!([{"op": "set", "id": "v1", "fields": {"designators": false, "values": true}}]);
+    p.ok(&[
+        "board",
+        "document",
+        "edit",
+        id,
+        "asm",
+        "--ops",
+        &ops.to_string(),
+    ]);
+    let v1 = &p.ok(&["board", "document", "show", id, "asm"])["file"]["views"]["v1"];
+    assert_eq!(v1["designators"], false, "{v1}");
+    assert_eq!(v1["values"], true, "{v1}");
+    // Its lint: no shared rule fires on a default document, nor a missing
+    // BOM (it has one).
+    let l = p.ok(&["board", "document", "lint", id, "asm"]);
+    for f in l["documents"][0]["findings"].as_array().unwrap() {
+        let c = f["code"].as_str().unwrap();
+        assert!(
+            ![
+                "dwg_view_overlap",
+                "dwg_outside",
+                "dwg_text_overlap",
+                "dwg_dimension_crossing",
+                "dwg_bom_missing"
+            ]
+            .contains(&c),
+            "{f}"
+        );
+    }
+    p.ok(&["board", "document", "export", id, "asm", "--out", "asm.pdf"]);
+    for top in [&p.direct, &p.daemon] {
+        let bytes = fs::read(top.join("board/asm.pdf")).unwrap();
+        assert!(bytes.starts_with(b"%PDF"));
+    }
+}
+
+#[test]
 fn a_boards_export_writes_its_documents_pdfs() {
     let p = Pair::buck();
     for args in buck_board::script() {
@@ -15854,7 +15943,15 @@ fn the_bucks_fabrication_document_from_the_cli() {
     assert_eq!(report["documents"]["errors"], 0, "{report}");
     assert_eq!(report["documents"]["warnings"], 0, "{report}");
     let note = json!([{"op": "add", "kind": "annotation", "id": "n9", "value": {"type": "note", "sheet": "s1", "text": "LOT {lot}"}}]);
-    p.ok(&["board", "document", "edit", id, "fab", "--ops", &note.to_string()]);
+    p.ok(&[
+        "board",
+        "document",
+        "edit",
+        id,
+        "fab",
+        "--ops",
+        &note.to_string(),
+    ]);
     let report = p.ok(&["check"]);
     let docs = &report["documents"];
     assert_eq!(docs["errors"], 0, "{report}");
@@ -15870,9 +15967,22 @@ fn the_bucks_fabrication_document_from_the_cli() {
     assert_eq!(docs["findings"][0]["details"]["field"], "lot", "{report}");
     p.ok(&["lint", "configure", "--severity", "dwg_field_missing=error"]);
     p.fails(&["check"], "check_failed", 1);
-    p.ok(&["lint", "configure", "--severity", "dwg_field_missing=warning"]);
+    p.ok(&[
+        "lint",
+        "configure",
+        "--severity",
+        "dwg_field_missing=warning",
+    ]);
     let gone = json!([{"op": "remove", "id": "n9"}]);
-    p.ok(&["board", "document", "edit", id, "fab", "--ops", &gone.to_string()]);
+    p.ok(&[
+        "board",
+        "document",
+        "edit",
+        id,
+        "fab",
+        "--ops",
+        &gone.to_string(),
+    ]);
     assert_eq!(p.ok(&["check"])["documents"]["warnings"], 0);
     let dry = p.ok(&[
         "board",
