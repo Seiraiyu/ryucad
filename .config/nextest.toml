@@ -34,3 +34,12 @@ priority = 100
 # target/nextest/ci/junit.xml and uploaded, so two runs' lists can be
 # compared (scripts/ci-test-list.py).
 path = "junit.xml"
+
+[[profile.ci.overrides]]
+# ryueda's CLI fixtures' guards (ryucad 51.C): each replays a setup the
+# slow scenarios replayed before (the RP2040's placement, about two
+# minutes on a runner), so they get the determinism sections' room and
+# go first in their slice.
+filter = "package(ryueda) & binary(cli) & test(/^the_fixtures_are_their_setups_replayed_/)"
+slow-timeout = { period = "120s", terminate-after = 5 }
+priority = 90
