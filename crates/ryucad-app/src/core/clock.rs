@@ -248,13 +248,16 @@ impl Drop for Guard {
 
 /// The phase a test has made slow (its place in [`PHASES`] plus 1; 0 for
 /// none) and by how much, in microseconds ([`delay_for_tests`]).
+#[cfg(any(test, feature = "testing"))]
 static DELAY_PHASE: AtomicUsize = AtomicUsize::new(0);
+#[cfg(any(test, feature = "testing"))]
 static DELAY_US: AtomicU64 = AtomicU64::new(0);
 
 /// Makes `name` take at least `d` each time the frame thread enters it,
 /// charged to it, until the guard is dropped (#1652). A window test's
 /// way to make one phase the slow one on purpose instead of relying on
 /// how fast its adapter is. The window itself never sets one.
+#[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
 pub fn delay_for_tests(name: &str, d: Duration) -> Delay {
     let i = index(name).unwrap_or_else(|| panic!("{name} is no phase"));
@@ -267,10 +270,12 @@ pub fn delay_for_tests(name: &str, d: Duration) -> Delay {
 }
 
 /// A test's delay on a phase; dropping it ends the delay.
+#[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
 #[must_use = "the delay lasts as long as its guard"]
 pub struct Delay(());
 
+#[cfg(any(test, feature = "testing"))]
 impl Drop for Delay {
     fn drop(&mut self) {
         DELAY_PHASE.store(0, Ordering::Relaxed);
@@ -279,11 +284,17 @@ impl Drop for Delay {
 }
 
 /// Sleeps the delay a test put on phase `i`, if any.
+#[cfg(any(test, feature = "testing"))]
 fn delay(i: usize) {
     if DELAY_PHASE.load(Ordering::Relaxed) == i + 1 {
         std::thread::sleep(Duration::from_micros(DELAY_US.load(Ordering::Relaxed)));
     }
 }
+
+/// No test can make a phase slow in a build that ships.
+#[cfg(not(any(test, feature = "testing")))]
+#[inline(always)]
+fn delay(_: usize) {}
 
 /// The frame ends: its times, kept as [`last`]; `None` outside a frame.
 pub fn end() -> Option<Frame> {
