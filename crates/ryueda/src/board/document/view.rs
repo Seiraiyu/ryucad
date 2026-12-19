@@ -406,6 +406,58 @@ pub fn assembly(
     }
 }
 
+/// The `layers` content (ryueda 20.E): each named layer's shapes as
+/// `board render` selects them, in line form (thin); `outline` the
+/// outline and cutouts (visible), `drill` each hole's outline. A layer the
+/// board doesn't have draws nothing.
+pub fn layers(
+    file: &crate::board::file::Board,
+    shapes: &BoardShapes,
+    names: &[String],
+    m: &Map,
+    standard: Standard,
+) -> Drawn {
+    let visible = standard.stroke(LineKind::Visible);
+    let thin = standard.stroke(LineKind::Thin);
+    let mut items = Vec::new();
+    let put = |items: &mut Vec<Item>, p: &Path, s: &ryu_draw::Stroke| {
+        items.push(Item::Path {
+            path: m.path(p),
+            stroke: Some(s.clone()),
+            fill: None,
+        });
+    };
+    for name in names {
+        match name.as_str() {
+            "outline" => {
+                for c in std::iter::once(&file.outline).chain(&file.cutouts) {
+                    if let Some(p) = contour_path(c) {
+                        put(&mut items, &p, &visible);
+                    }
+                }
+            }
+            "drill" => {
+                for h in &shapes.holes {
+                    for p in shape_paths(&crate::board::render::hole_shape(&h.shape)) {
+                        put(&mut items, &p, &thin);
+                    }
+                }
+            }
+            other => {
+                for (_, s) in shapes.layers.get(other).into_iter().flatten() {
+                    for p in shape_paths(s) {
+                        put(&mut items, &p, &thin);
+                    }
+                }
+            }
+        }
+    }
+    Drawn {
+        items,
+        bounds: m.bounds(),
+    }
+}
+
 /// A view's caption, centred under its outline's box `bounds`, its first
 /// line [`CAPTION`] below `low` (the lowest of the box and what its
 /// dimensions drew under it): what it shows, the side when from below,
@@ -567,6 +619,25 @@ mod tests {
         let db = assembly(&file, &shapes, &parts, &vb, &mb, Standard::Asme);
         assert_eq!(texts_of(&db.items), ["C1", "+"]);
         assert_eq!(db.bounds, d.bounds);
+    }
+
+    #[test]
+    fn a_layers_view_draws_each_named_layers_shapes_in_line_form() {
+        let (file, shapes) = crate::board::document::resolve::tests::fixture();
+        let v = view(Side::Top);
+        let m = Map::of(&v, &file).unwrap();
+        // Drill: one outline a hole (a slot's is its stadium).
+        let d = layers(&file, &shapes, &["drill".into()], &m, Standard::Asme);
+        assert!(d.items.len() >= shapes.holes.len(), "{}", d.items.len());
+        for (name, l) in &shapes.layers {
+            let n: usize = l.iter().map(|(_, s)| shape_paths(s).len()).sum();
+            let got = layers(&file, &shapes, std::slice::from_ref(name), &m, Standard::Asme);
+            assert_eq!(got.items.len(), n, "{name}");
+        }
+        // `outline` draws the outline and cutouts; a layer the board lacks, nothing.
+        let o = layers(&file, &shapes, &["outline".into(), "silk.nope".into()], &m, Standard::Asme);
+        assert_eq!(o.items.len(), 1 + file.cutouts.len());
+        assert_eq!(o.bounds, d.bounds);
     }
 
     #[test]
