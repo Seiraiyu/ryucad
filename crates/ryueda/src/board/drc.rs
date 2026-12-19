@@ -3449,104 +3449,186 @@ pub fn designator_faults(
     s.designators
         .par_iter()
         .flat_map_iter(|d| {
-            let mine = scope.reference(&d.owner);
-            let me = rules.subject_part(&d.owner, crate::query::Kind::Silk, &d.layer, &labels);
-            let mut out = Vec::new();
-            if mine {
-                scope.judging();
-            }
-            let (h, w) = rules.silk_text_of(&me);
-            let low = h.as_ref().filter(|h| d.height_nm < h.value);
-            let thin = w.as_ref().filter(|w| d.stroke_nm < w.value);
-            if mine && (low.is_some() || thin.is_some()) {
-                out.push(finding(
-                    Code::SilkTextSmall,
-                    Severity::Error,
-                    board,
-                    vec![d.owner.clone()],
-                    format!(
-                        "{}'s designator is {} nm high with a {} nm stroke, under {}; set its size with `ryueda board place {board} {} --ops '[{{\"ref\":\"{}\",\"fields\":{{\"reference\":{{\"size\":[1,1]}}}}}}]'`",
-                        d.refdes,
-                        d.height_nm,
-                        d.stroke_nm,
-                        [low.map(|h| format!("{} nm high ({})", h.value, h.source)), thin.map(|w| format!("a {} nm stroke ({})", w.value, w.source))]
-                            .into_iter()
-                            .flatten()
-                            .collect::<Vec<_>>()
-                            .join(" and "),
-                        d.refdes,
-                        d.refdes,
-                    ),
-                    json!({
-                        "layer": d.layer,
-                        "height_nm": d.height_nm,
-                        "stroke_nm": d.stroke_nm,
-                        "height_min_nm": h.as_ref().map(|h| h.value),
-                        "stroke_min_nm": w.as_ref().map(|w| w.value),
-                        "rule": low.or(thin).map(|r| r.source.clone()),
-                        "rule_kind": "silk_text",
-                    }),
-                ));
-            }
-            let (o, src) = rules.orientation_of(&me);
-            if mine && !o.reads(d.reading_mdeg) {
-                out.push(finding(
-                    Code::DesignatorUnreadable,
-                    Severity::Warning,
-                    board,
-                    vec![d.owner.clone()],
-                    format!(
-                        "{}'s designator reads at {}° from the {}, which `{}` ({src}) doesn't read",
-                        d.refdes,
-                        d.reading_mdeg / 1000,
-                        if d.bottom { "bottom" } else { "top" },
-                        o.name()
-                    ),
-                    json!({
-                        "layer": d.layer,
-                        "reading_mdeg": d.reading_mdeg,
-                        "field_mdeg": d.field_mdeg,
-                        "orientation": o.name(),
-                        "rule": src,
-                        "rule_kind": "designator_orientation",
-                    }),
-                ));
-            }
-            let body = Body::of_shape(&d.shape, &opts);
-            let near = d
-                .shape
-                .bounds()
-                .map(|b| index.in_box(usize::from(d.bottom), &b))
-                .unwrap_or_default();
-            for (c, cb) in near.into_iter().map(|i| &courts[i]) {
-                if c.owner == d.owner || c.bottom != d.bottom {
-                    continue;
-                }
-                // A part moved over a still designator is dirty by the
-                // courtyard's owner.
-                if !mine && !scope.reference(&c.owner) {
-                    continue;
-                }
-                let v = measure::touches(&body, cb);
-                if v == Verdict::No {
-                    continue;
-                }
-                out.push(finding(
-                    Code::DesignatorUnderPart,
-                    Severity::Warning,
-                    board,
-                    vec![d.owner.clone(), c.owner.clone()],
-                    format!(
-                        "{}'s designator lies under {}'s courtyard on the {}: hidden once it is fitted",
-                        d.refdes,
-                        c.owner.split_once(':').map_or(c.owner.as_str(), |x| x.1),
-                        if d.bottom { "bottom" } else { "top" }
-                    ),
-                    json!({"layer": d.layer, "under": c.owner, "uncertain": v == Verdict::Uncertain}),
-                ));
-            }
-            out
+            designator_judged(d, board, rules, &labels, scope, &|side, b| {
+                index
+                    .in_box(side, b)
+                    .into_iter()
+                    .map(|i| (courts[i].0, &courts[i].1))
+                    .collect()
+            })
         })
+        .collect()
+}
+
+/// The courtyards on a side whose kept bodies meet a box: `(courtyard, body)`.
+type CourtsNear<'c> = dyn Fn(usize, &ryu_board::geom::Rect) -> Vec<(&'c super::shapes::CourtyardInfo, &'c Body)>
+    + Sync
+    + 'c;
+
+/// One designator judged as [`designator_faults`] judges it, against the
+/// courtyards `near` finds on its side about its box.
+fn designator_judged<'c>(
+    d: &super::shapes::DesignatorInfo,
+    board: &str,
+    rules: &Rules,
+    labels: &BTreeMap<&str, &super::rules::PartFacts>,
+    scope: Scope,
+    near: &CourtsNear<'c>,
+) -> Vec<Finding> {
+    let mine = scope.reference(&d.owner);
+    let me = rules.subject_part(&d.owner, crate::query::Kind::Silk, &d.layer, labels);
+    let mut out = Vec::new();
+    if mine {
+        scope.judging();
+    }
+    let (h, w) = rules.silk_text_of(&me);
+    let low = h.as_ref().filter(|h| d.height_nm < h.value);
+    let thin = w.as_ref().filter(|w| d.stroke_nm < w.value);
+    if mine && (low.is_some() || thin.is_some()) {
+        out.push(finding(
+            Code::SilkTextSmall,
+            Severity::Error,
+            board,
+            vec![d.owner.clone()],
+            format!(
+                "{}'s designator is {} nm high with a {} nm stroke, under {}; set its size with `ryueda board place {board} {} --ops '[{{\"ref\":\"{}\",\"fields\":{{\"reference\":{{\"size\":[1,1]}}}}}}]'`",
+                d.refdes,
+                d.height_nm,
+                d.stroke_nm,
+                [low.map(|h| format!("{} nm high ({})", h.value, h.source)), thin.map(|w| format!("a {} nm stroke ({})", w.value, w.source))]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" and "),
+                d.refdes,
+                d.refdes,
+            ),
+            json!({
+                "layer": d.layer,
+                "height_nm": d.height_nm,
+                "stroke_nm": d.stroke_nm,
+                "height_min_nm": h.as_ref().map(|h| h.value),
+                "stroke_min_nm": w.as_ref().map(|w| w.value),
+                "rule": low.or(thin).map(|r| r.source.clone()),
+                "rule_kind": "silk_text",
+            }),
+        ));
+    }
+    let (o, src) = rules.orientation_of(&me);
+    if mine && !o.reads(d.reading_mdeg) {
+        out.push(finding(
+            Code::DesignatorUnreadable,
+            Severity::Warning,
+            board,
+            vec![d.owner.clone()],
+            format!(
+                "{}'s designator reads at {}° from the {}, which `{}` ({src}) doesn't read",
+                d.refdes,
+                d.reading_mdeg / 1000,
+                if d.bottom { "bottom" } else { "top" },
+                o.name()
+            ),
+            json!({
+                "layer": d.layer,
+                "reading_mdeg": d.reading_mdeg,
+                "field_mdeg": d.field_mdeg,
+                "orientation": o.name(),
+                "rule": src,
+                "rule_kind": "designator_orientation",
+            }),
+        ));
+    }
+    let body = Body::of_shape(&d.shape, &BodyOptions::default());
+    let near = d
+        .shape
+        .bounds()
+        .map(|b| near(usize::from(d.bottom), &b))
+        .unwrap_or_default();
+    for (c, cb) in near {
+        if c.owner == d.owner || c.bottom != d.bottom {
+            continue;
+        }
+        // A part moved over a still designator is dirty by the
+        // courtyard's owner.
+        if !mine && !scope.reference(&c.owner) {
+            continue;
+        }
+        let v = measure::touches(&body, cb);
+        if v == Verdict::No {
+            continue;
+        }
+        out.push(finding(
+            Code::DesignatorUnderPart,
+            Severity::Warning,
+            board,
+            vec![d.owner.clone(), c.owner.clone()],
+            format!(
+                "{}'s designator lies under {}'s courtyard on the {}: hidden once it is fitted",
+                d.refdes,
+                c.owner.split_once(':').map_or(c.owner.as_str(), |x| x.1),
+                if d.bottom { "bottom" } else { "top" }
+            ),
+            json!({"layer": d.layer, "under": c.owner, "uncertain": v == Verdict::Uncertain}),
+        ));
+    }
+    out
+}
+
+/// `designator_faults` as [`RULES`] runs it (plan 1478 addendum 8, S4):
+/// in a dirty scope only the designators a whole check would find
+/// something of, those of a dirty owner and those meeting a dirty owner's
+/// courtyard, judged against the kept courtyards
+/// ([`super::kept::Courtyards`]) instead of every courtyard's body made
+/// again. In the designators' order, as a whole check gives them.
+fn designator_faults_in(
+    c: &Connectivity,
+    s: &BoardShapes,
+    board: &str,
+    rules: &Rules,
+    scope: Scope,
+) -> Vec<Finding> {
+    if matches!(scope, Scope::All) {
+        return designator_faults(s, board, rules, scope);
+    }
+    let opts = BodyOptions::default();
+    // The dirty owners' courtyards, indexed by side: a designator meeting
+    // none of them, of a clean owner, has nothing a whole check finds.
+    let hot = ryu_copper::index::Index::from_bodies(
+        2,
+        s.courtyards
+            .iter()
+            .enumerate()
+            .filter(|(_, x)| scope.reference(&x.owner))
+            .map(|(i, x)| (i, usize::from(x.bottom), Body::of_shape(&x.shape, &opts)))
+            .collect(),
+        opts,
+    );
+    // Each occurrence's courtyards, in the shapes' order: the kept keys'
+    // numbering.
+    let mut by: HashMap<&str, Vec<&super::shapes::CourtyardInfo>> = HashMap::new();
+    for x in &s.courtyards {
+        by.entry(x.occurrence.as_str()).or_default().push(x);
+    }
+    let kept = &c.courtyards.index;
+    let near = |side: usize, b: &ryu_board::geom::Rect| {
+        kept.in_box(side, b)
+            .into_iter()
+            .filter_map(|k| {
+                let x = *by.get(k.0.as_str())?.get(k.1)?;
+                Some((x, kept.body(&k)?))
+            })
+            .collect()
+    };
+    let labels = rules.labels();
+    s.designators
+        .par_iter()
+        .filter(|d| {
+            scope.reference(&d.owner)
+                || d.shape
+                    .bounds()
+                    .is_some_and(|b| !hot.in_box(usize::from(d.bottom), &b).is_empty())
+        })
+        .flat_map_iter(|d| designator_judged(d, board, rules, &labels, scope, &near))
         .collect()
 }
 
@@ -4795,7 +4877,7 @@ const RULES: [Rule; 29] = [
     |c| edges(c.conn, c.shapes, c.rules, c.scope),
     |c| courtyards(c.conn, c.shapes, c.board, c.rules, c.scope),
     |c| silk_overlap(c.shapes, c.board, c.rules, c.scope),
-    |c| designator_faults(c.shapes, c.board, c.rules, c.scope),
+    |c| designator_faults_in(c.conn, c.shapes, c.board, c.rules, c.scope),
     |c| silk_edges(c.shapes, c.board, c.rules, c.scope),
     |c| super::place::constraints(c.board, c.files, c.occs, c.shapes),
     |c| super::keepout::check(c.shapes, c.board, c.scope),
@@ -6340,8 +6422,21 @@ mod tests {
                     &[(x - 2 * MM, ty), (x + 2 * MM, ty)],
                 );
             }
-            let (ox, oy) = (g.range(-1500, 1500) * UM, g.range(-1500, 1500) * UM);
+            // Now and then between the rows, under the next row's
+            // courtyard and not its own.
+            let ox = g.range(-1500, 1500) * UM;
+            let oy = if g.range(0, 3) == 0 {
+                3200 * UM
+            } else {
+                g.range(-1500, 1500) * UM
+            };
             s.designator(&occ, (x + ox, y + oy), "silk.top");
+            // A courtyard about the part, now and then two, wide enough
+            // that a neighbour's designator may lie under it.
+            for _ in 0..1 + g.range(0, 3) / 2 {
+                let (w, h) = (g.range(2000, 7000) * UM, g.range(2000, 6000) * UM);
+                s.courtyard(&occ, (x + g.range(-500, 500) * UM, y), (w, h), false);
+            }
         }
         s
     }
@@ -6367,6 +6462,10 @@ mod tests {
                 (
                     "mask_slivers",
                     Box::new(|sc| mask_slivers_in(&c, &s, "b", &rules, sc)),
+                ),
+                (
+                    "designator_faults",
+                    Box::new(|sc| designator_faults_in(&c, &s, "b", &rules, sc)),
                 ),
             ];
             let refs: Vec<String> = s
