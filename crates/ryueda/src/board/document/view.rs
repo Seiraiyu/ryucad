@@ -108,10 +108,8 @@ impl Map {
     }
 }
 
-/// A board contour as a closed board-space path.
-pub fn contour_path(c: &crate::board::file::Contour) -> Option<Path> {
-    let c = crate::board::outline::contour(c).ok()?;
-    let e = c.edges();
+/// Board edges as a board-space path, `closed` or not.
+pub fn edges_path(e: &[Edge], closed: bool) -> Option<Path> {
     let f = |p: ryu_board::geom::Point| [p.x as f64, p.y as f64];
     let segments = e
         .iter()
@@ -136,8 +134,37 @@ pub fn contour_path(c: &crate::board::file::Contour) -> Option<Path> {
     Some(Path {
         start: f(e.first()?.start()),
         segments,
-        closed: true,
+        closed,
     })
+}
+
+/// A board contour as a closed board-space path.
+pub fn contour_path(c: &crate::board::file::Contour) -> Option<Path> {
+    let c = crate::board::outline::contour(c).ok()?;
+    edges_path(c.edges(), true)
+}
+
+/// A shape in line form (design 1357's `layers` content and the assembly
+/// view's outlines): each stroke's centreline, open, and each region's
+/// outer and hole contours, closed. Negative pieces and swept ones (a
+/// pen that is a shape) are left out: a drawing shows what is there.
+pub fn shape_paths(s: &ryu_board::shape::Shape) -> Vec<Path> {
+    use ryu_board::model::Polarity;
+    use ryu_board::shape::Piece;
+    let mut out = Vec::new();
+    for part in s.parts.iter().filter(|p| p.polarity == Polarity::Positive) {
+        match &part.piece {
+            Piece::Stroke(st) => out.extend(edges_path(&st.path, false)),
+            Piece::Region(r) => {
+                out.extend(edges_path(r.outer.edges(), true));
+                for h in &r.holes {
+                    out.extend(edges_path(h.edges(), true));
+                }
+            }
+            Piece::Swept { .. } => {}
+        }
+    }
+    out
 }
 
 /// A slot's outline: its two half circles and the lines between.
@@ -267,6 +294,55 @@ mod tests {
             side,
             content: Content::Fabrication,
         }
+    }
+
+    #[test]
+    fn a_shapes_strokes_are_their_centrelines_and_its_regions_their_contours() {
+        use ryu_board::geom::{Contour, Edge, Pen, Point, Region, Stroke};
+        use ryu_board::model::Polarity;
+        use ryu_board::shape::{Part, Piece, Shape};
+        let p = |x, y| Point { x, y };
+        let square = Contour::new(vec![
+            Edge::line(p(0, 0), p(1_000_000, 0)),
+            Edge::line(p(1_000_000, 0), p(1_000_000, 1_000_000)),
+            Edge::line(p(1_000_000, 1_000_000), p(0, 1_000_000)),
+            Edge::line(p(0, 1_000_000), p(0, 0)),
+        ])
+        .unwrap();
+        let tri = Contour::new(vec![
+            Edge::line(p(0, 0), p(10, 0)),
+            Edge::line(p(10, 0), p(10, 10)),
+            Edge::line(p(10, 10), p(0, 0)),
+        ])
+        .unwrap();
+        let s = Shape {
+            parts: vec![
+                Part {
+                    polarity: Polarity::Positive,
+                    piece: Piece::Stroke(Stroke {
+                        path: vec![Edge::line(p(0, 0), p(2_000_000, 0))],
+                        pen: Pen::Round(100_000),
+                    }),
+                },
+                Part {
+                    polarity: Polarity::Positive,
+                    piece: Piece::Region(Region::solid(square)),
+                },
+                Part {
+                    polarity: Polarity::Negative,
+                    piece: Piece::Region(Region::solid(tri)),
+                },
+            ],
+            ..Default::default()
+        };
+        let paths = shape_paths(&s);
+        // The stroke open along its centreline, the region closed; the
+        // negative piece left out.
+        assert_eq!(paths.len(), 2);
+        assert!(!paths[0].closed);
+        assert_eq!(paths[0].start, [0.0, 0.0]);
+        assert!(paths[1].closed);
+        assert_eq!(paths[1].segments.len(), 4);
     }
 
     #[test]
