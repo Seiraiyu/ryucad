@@ -156,6 +156,7 @@ impl<'de> Deserialize<'de> for Scale {
 #[serde(rename_all = "snake_case")]
 pub enum DocType {
     Fabrication,
+    Assembly,
     Custom,
 }
 
@@ -253,12 +254,69 @@ pub enum Side {
     Bottom,
 }
 
-/// What a board view draws. 20.E adds `assembly`.
+/// What a board view draws.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Content {
     /// The outline, cutouts, slots, and every drilled hole by its mark.
     Fabrication,
+    /// The outline and each part on the view's side: its fab outline (its
+    /// courtyard without one), designator, value, pin 1 and polarity
+    /// marks, DNP parts crossed (20.E).
+    Assembly,
+    /// The named layers' shapes, as `board render` draws them, in line
+    /// form (`outline` for the board's edges, `drill` for its holes).
+    Layers(Vec<String>),
+}
+
+/// The classes an assembly view may hide or show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Class {
+    Outlines,
+    Designators,
+    Values,
+    Pin1,
+    Polarity,
+    Dnp,
+}
+
+/// A view's class switches: unset is the content's default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Show {
+    pub outlines: Option<bool>,
+    pub designators: Option<bool>,
+    pub values: Option<bool>,
+    pub pin1: Option<bool>,
+    pub polarity: Option<bool>,
+    pub dnp: Option<bool>,
+}
+
+impl Show {
+    pub fn get(&self, c: Class) -> Option<bool> {
+        match c {
+            Class::Outlines => self.outlines,
+            Class::Designators => self.designators,
+            Class::Values => self.values,
+            Class::Pin1 => self.pin1,
+            Class::Polarity => self.polarity,
+            Class::Dnp => self.dnp,
+        }
+    }
+
+    /// The switches written, by their names in the file.
+    pub fn written(&self) -> Vec<&'static str> {
+        [
+            ("outlines", self.outlines),
+            ("designators", self.designators),
+            ("values", self.values),
+            ("pin1", self.pin1),
+            ("polarity", self.polarity),
+            ("dnp", self.dnp),
+        ]
+        .into_iter()
+        .filter_map(|(n, v)| v.map(|_| n))
+        .collect()
+    }
 }
 
 /// A view of the board on a sheet: its centre (`at`) and scale, written
@@ -274,6 +332,57 @@ pub struct View {
     #[serde(default, skip_serializing_if = "is_default")]
     pub side: Side,
     pub content: Content,
+    /// An assembly view's class switches (20.E): unset is the default,
+    /// every class shown but values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outlines: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub designators: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub values: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin1: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub polarity: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dnp: Option<bool>,
+}
+
+impl View {
+    /// A view of `content` on `sheet` from `side`, placed by layout.
+    pub fn new(sheet: Key, side: Side, content: Content) -> View {
+        View {
+            sheet,
+            at: None,
+            scale: None,
+            side,
+            content,
+            outlines: None,
+            designators: None,
+            values: None,
+            pin1: None,
+            polarity: None,
+            dnp: None,
+        }
+    }
+
+    /// Its switches as one value.
+    pub fn show(&self) -> Show {
+        Show {
+            outlines: self.outlines,
+            designators: self.designators,
+            values: self.values,
+            pin1: self.pin1,
+            polarity: self.polarity,
+            dnp: self.dnp,
+        }
+    }
+
+    /// Whether the view draws `c`: its switch, else the content's default
+    /// (everything but values).
+    pub fn shows(&self, c: Class) -> bool {
+        self.show().get(c).unwrap_or(!matches!(c, Class::Values))
+    }
 }
 
 /// An annotation's type; its key's letter follows from it.
@@ -550,6 +659,31 @@ pub fn judge(d: &Document) -> Vec<Fault> {
                 format!("there is no sheet {}", v.sheet),
             ));
         }
+        match &v.content {
+            Content::Layers(l) if l.is_empty() => out.push(bad(
+                &format!("/views/{k}/content/layers"),
+                "a layers view names one layer or more",
+            )),
+            Content::Layers(l) => {
+                for (i, name) in l.iter().enumerate() {
+                    if !crate::board::render::layer_name_ok(name) {
+                        out.push(bad(
+                            &format!("/views/{k}/content/layers/{i}"),
+                            format!("{name:?} isn't a board layer (copper.top, silk.bottom, fab.top, outline, drill, …)"),
+                        ));
+                    }
+                }
+            }
+            Content::Fabrication | Content::Assembly => {}
+        }
+        if !matches!(v.content, Content::Assembly) {
+            for s in v.show().written() {
+                out.push(bad(
+                    &format!("/views/{k}/{s}"),
+                    format!("{s} applies to an assembly view only"),
+                ));
+            }
+        }
     }
     for (k, a) in &d.annotations {
         let at = format!("/annotations/{k}");
@@ -746,8 +880,57 @@ mod tests {
     }
 
     #[test]
+    fn assembly_and_layers_views_read_and_their_switches_are_judged() {
+        let read = |t: &str| -> Document {
+            crate::doc::read(t.as_bytes(), "x.json", DOCUMENT_KIND, FORMAT).unwrap()
+        };
+        let text = ONE
+            .replace("\"type\": \"fabrication\",", "\"type\": \"assembly\",")
+            .replace(
+                "\"content\": \"fabrication\"}",
+                "\"content\": \"assembly\", \"values\": true}",
+            );
+        let d = read(&text);
+        assert_eq!(d.kind, DocType::Assembly);
+        let v = d.views.values().next().unwrap();
+        assert_eq!(v.content, Content::Assembly);
+        assert_eq!(v.show().values, Some(true));
+        assert!(v.shows(Class::Values));
+        assert!(v.shows(Class::Designators));
+        assert!(judge(&d).is_empty(), "{:?}", judge(&d));
+        // A layers view names layers; an empty list is refused.
+        let text = ONE.replace(
+            "\"content\": \"fabrication\"}",
+            "\"content\": {\"layers\": []}}",
+        );
+        let f = judge(&read(&text));
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].error.details["pointer"], "/views/v1/content/layers");
+        // A switch on a fabrication view is refused: it draws no parts.
+        let text = ONE.replace(
+            "\"content\": \"fabrication\"}",
+            "\"content\": \"fabrication\", \"designators\": false}",
+        );
+        assert_eq!(
+            judge(&read(&text))[0].error.details["pointer"],
+            "/views/v1/designators"
+        );
+        // Content round-trips in its forms.
+        for (c, j) in [
+            (Content::Assembly, serde_json::json!("assembly")),
+            (
+                Content::Layers(vec!["silk.top".into()]),
+                serde_json::json!({"layers": ["silk.top"]}),
+            ),
+        ] {
+            assert_eq!(serde_json::to_value(&c).unwrap(), j);
+            assert_eq!(serde_json::from_value::<Content>(j).unwrap(), c);
+        }
+    }
+
+    #[test]
     fn unknown_fields_and_types_are_refused() {
-        let extra = ONE.replace("\"type\": \"fabrication\",", "\"type\": \"assembly\",");
+        let extra = ONE.replace("\"type\": \"fabrication\",", "\"type\": \"custom2\",");
         assert!(
             crate::doc::read::<Document>(extra.as_bytes(), "x", DOCUMENT_KIND, FORMAT).is_err()
         );

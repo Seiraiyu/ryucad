@@ -293,6 +293,12 @@ mod tests {
             scale: Some(Scale { sheet: 2, board: 1 }),
             side,
             content: Content::Fabrication,
+            outlines: None,
+            designators: None,
+            values: None,
+            pin1: None,
+            polarity: None,
+            dnp: None,
         }
     }
 

@@ -71,6 +71,12 @@ pub fn fabrication(
             scale: None,
             side: Side::Top,
             content: Content::Fabrication,
+            outlines: None,
+            designators: None,
+            values: None,
+            pin1: None,
+            polarity: None,
+            dnp: None,
         },
     );
     let mut add = |kind: AnnType, f: &dyn Fn(&mut Annotation)| {
