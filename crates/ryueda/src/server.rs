@@ -1292,7 +1292,7 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
             let sims = (sims || crate::erc::config(p).check.is_some_and(|c| c.sims))
                 .then(|| crate::sim::run::all_in(p, &ryu_session::job::Job::default()))
                 .transpose()?;
-            crate::erc::check_project(p, &cats, &[], &[], &[], &[], sims.as_deref())
+            crate::erc::check_project(p, &cats, &[], &[], &[], &[], &[], sims.as_deref())
                 .map(Answer::json)
         }
         Request::Describe {
@@ -3803,6 +3803,8 @@ fn dispatch(
                     .is_some_and(|c| c.sims))
             .then(|| crate::sim::run::all(session, job))
             .transpose()?;
+            // Every board document's build and lint findings (20.E).
+            let documents = crate::board::document::lint::faults(session);
             match (
                 crate::erc::check(
                     session.root(),
@@ -3810,6 +3812,7 @@ fn dispatch(
                     &release,
                     &deps,
                     &bom,
+                    &documents,
                     sims.as_deref(),
                 ),
                 diff,

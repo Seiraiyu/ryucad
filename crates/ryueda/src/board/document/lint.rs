@@ -184,6 +184,39 @@ pub fn run(document: &str, doc: &Document, inp: &Inputs, built: &Built, prefs: &
     out
 }
 
+/// Every board document's build and lint findings, for `check`: built
+/// through the session, as `board document show` builds them. A document
+/// that doesn't read is its board's fault already, and is passed over.
+pub fn faults(session: &mut crate::session::Session) -> Vec<Fault> {
+    let prefs = crate::lint::prefs(session.project());
+    let boards: Vec<(String, Vec<String>)> = session
+        .project()
+        .boards
+        .iter()
+        .filter(|(_, b)| !b.documents.is_empty())
+        .map(|(b, f)| {
+            (
+                b.to_string(),
+                f.documents.keys().map(ToString::to_string).collect(),
+            )
+        })
+        .collect();
+    let mut out = Vec::new();
+    for (b, docs) in boards {
+        for d in docs {
+            let Ok((_, did, doc, inp, built)) = super::cmd::built(session, &b, &d) else {
+                continue;
+            };
+            let l = run(did.as_str(), &doc, &inp, &built, &prefs);
+            for f in built.findings.iter().cloned() {
+                out.push(f.with("board", b.as_str()).with("document", did.as_str()));
+            }
+            out.extend(l.findings);
+        }
+    }
+    out
+}
+
 /// `dwg_field_missing`: each note's field the document doesn't fill.
 fn fields(doc: &Document, inp: &Inputs, out: &mut Vec<Raw>) {
     let builtins = super::notes::builtins(&inp.file.name, doc.unit());

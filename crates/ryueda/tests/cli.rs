@@ -15799,6 +15799,31 @@ fn the_bucks_fabrication_document_from_the_cli() {
     // The document is a project file that check reads clean.
     let report = p.ok(&["check"]);
     assert_eq!(report["errors"], 0, "{report}");
+    // Its drawing lint is in check: clean here, a warning for a note
+    // asking for a field nobody fills, an error once a severity says so.
+    assert_eq!(report["documents"]["errors"], 0, "{report}");
+    assert_eq!(report["documents"]["warnings"], 0, "{report}");
+    let note = json!([{"op": "add", "kind": "annotation", "id": "n9", "value": {"type": "note", "sheet": "s1", "text": "LOT {lot}"}}]);
+    p.ok(&["board", "document", "edit", id, "fab", "--ops", &note.to_string()]);
+    let report = p.ok(&["check"]);
+    let docs = &report["documents"];
+    assert_eq!(docs["errors"], 0, "{report}");
+    // The new note lands on n1 too: a text overlap beside the field.
+    let codes: Vec<&str> = docs["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(codes, ["dwg_field_missing", "dwg_text_overlap"], "{report}");
+    assert_eq!(docs["warnings"], 2, "{report}");
+    assert_eq!(docs["findings"][0]["details"]["field"], "lot", "{report}");
+    p.ok(&["lint", "configure", "--severity", "dwg_field_missing=error"]);
+    p.fails(&["check"], "check_failed", 1);
+    p.ok(&["lint", "configure", "--severity", "dwg_field_missing=warning"]);
+    let gone = json!([{"op": "remove", "id": "n9"}]);
+    p.ok(&["board", "document", "edit", id, "fab", "--ops", &gone.to_string()]);
+    assert_eq!(p.ok(&["check"])["documents"]["warnings"], 0);
     let dry = p.ok(&[
         "board",
         "document",
