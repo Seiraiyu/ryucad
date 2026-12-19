@@ -260,7 +260,7 @@ pub fn lint(session: &mut Session, board: &str, document: Option<&str>) -> Resul
 }
 
 /// A document and what it builds into.
-pub(crate) fn built(
+pub fn built(
     session: &mut Session,
     board: &str,
     document: &str,

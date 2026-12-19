@@ -887,3 +887,14 @@ pub fn edit(files: &mut BTreeMap<String, Vec<u8>>, s: &Spec, kind: u64, r: &mut 
         }
     }
 }
+
+/// The generated block's component `r<i>` marked DNP (ryueda 20.E): its
+/// parameters gain `dnp`, as `generated::seeded` marks them, so every
+/// channel's `c<k>/r<i>` is left off.
+#[allow(dead_code)]
+pub fn tag_dnp(dir: &Path, i: usize) {
+    let path = dir.join(format!("blocks/ch/components/r{i}.json"));
+    let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    v["parameters"]["dnp"] = json!("1");
+    std::fs::write(&path, ryueda::canonical::to_string(&v)).unwrap();
+}
