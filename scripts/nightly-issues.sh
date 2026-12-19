@@ -36,16 +36,29 @@ while IFS="$tab" read -r id job; do
     title="nightly: $job red"
     # Newer gh refuses a log holding terminal escapes (cargo's colours)
     # unless told to print them; older gh doesn't know the flag.
-    gh api --allow-escape-sequences "repos/$repo/actions/jobs/$id/logs" </dev/null >"$log" 2>/dev/null ||
-        gh api "repos/$repo/actions/jobs/$id/logs" </dev/null >"$log" 2>/dev/null || : >"$log"
+    # Tried twice, a minute apart, before the issue says the log could
+    # not be read (never that it named no test).
+    fetched=
+    for try in 1 2; do
+        [ "$try" = 1 ] || sleep 60
+        if gh api --allow-escape-sequences "repos/$repo/actions/jobs/$id/logs" </dev/null >"$log" 2>/dev/null ||
+            gh api "repos/$repo/actions/jobs/$id/logs" </dev/null >"$log" 2>/dev/null; then
+            fetched=1
+            break
+        fi
+    done
+    [ -n "$fetched" ] || : >"$log"
     # Each line after its timestamp, without Windows' carriage return
     # or colours;
     # the backticks are Markdown's, not the shell's.
     # shellcheck disable=SC2016
     tests=$(tr -d '\r' <"$log" | sed -e "s/$esc\[[0-9;]*m//g" -e 's/^[0-9TZ:.-]* //' |
         sed -n 's/^test \(.*\) \.\.\. FAILED$/- `\1`/p' | sort -u)
-    [ -n "$tests" ] ||
+    if [ -z "$fetched" ]; then
+        tests="- its log could not be fetched: see the run"
+    elif [ -z "$tests" ]; then
         tests="- none named in its log (a build, a step or a lost runner): see the run"
+    fi
     body="Run: $url (at $sha)
 Job: $job
 Failing tests:
