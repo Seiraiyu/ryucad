@@ -1147,3 +1147,19 @@ fn a_dome_shrunk_nearly_to_its_centre_is_empty() {
         r.map(|_| ())
     );
 }
+
+/// #1767: the `tolerant` target's find in fuzz.yml run 50252032024
+/// (`crash-7d7d0f21…`): a subtract of a torus by two tools, tolerant by
+/// 1e-6. Face 0 of both the exact and the tolerant result is a torus band
+/// closed along its own arcs on `v = π`, which the mesher seamed in the
+/// band's middle: both fins of those arcs fell on one line and the
+/// triangles beside it were marked inside and outside (`BadDomain`). It
+/// must build a sound body that meshes.
+#[test]
+fn a_tolerant_subtract_whose_torus_band_closed_along_its_own_arcs() {
+    let out = tolerant_run(&bytes(concat!(
+        "1a4949ebebebebebebebebebebebebebebebebebebebebebebebebebebebebebebeb",
+        "ffffebebebebebebebebebebebebebebebebff0000043eebebebebebebebebebeb",
+    )));
+    assert!(matches!(out, TolerantRun::Built), "{out:?}");
+}
