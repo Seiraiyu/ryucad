@@ -1108,6 +1108,8 @@ fn a_compare_scene_is_within_its_bar() {
 /// Design 688's bar: a 500-part block's compare scene drawn again within
 /// 150 ms of a value edit, through a warm daemon (ten times looser
 /// without RYUEDA_BARS=1). Met in ryueda 21.A (#802; see the test above).
+/// The redraw must take HEAD from the session's caches, which `daemon
+/// status` counts (#1679), on any machine.
 #[test]
 fn a_redraw_while_comparing_is_within_its_bar() {
     let dir = tempfile::tempdir().unwrap();
@@ -1131,6 +1133,7 @@ fn a_redraw_while_comparing_is_within_its_bar() {
         .unwrap()
         .to_owned();
     ryueda(&["component", "edit", &part, "--value", "22 kOhm"]);
+    let read = ryueda(&["daemon", "status"])["session"]["reads"].clone();
     let start = Instant::now();
     let after = ryueda(&[
         "scene",
@@ -1142,6 +1145,14 @@ fn a_redraw_while_comparing_is_within_its_bar() {
         "HEAD",
     ]);
     let drawn = start.elapsed();
+    // The bar's intent on any machine (#1679): HEAD came from the
+    // session's caches, neither read from Git nor laid out again; only
+    // the working block was.
+    assert_eq!(
+        ryueda(&["daemon", "status"])["session"]["reads"],
+        read,
+        "the redraw read or laid out HEAD again"
+    );
     ryueda(&["daemon", "stop"]);
     let mark = after["owners"]
         .as_array()
