@@ -1198,7 +1198,15 @@ fn a_daemon_counts_the_revisions_it_reads_and_lays_out() {
     ryueda(&["component", "edit", &part, "--value", "22 kOhm"]);
     let read = reads();
     let sheet = first["sheet"].as_str().unwrap();
-    ryueda(&["scene", "--block", "ch", "--sheet", sheet, "--compare", "HEAD"]);
+    ryueda(&[
+        "scene",
+        "--block",
+        "ch",
+        "--sheet",
+        sheet,
+        "--compare",
+        "HEAD",
+    ]);
     assert_eq!(reads(), read, "the redraw read or laid out HEAD again");
     ryueda(&["daemon", "stop"]);
 }
