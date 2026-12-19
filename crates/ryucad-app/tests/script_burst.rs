@@ -191,12 +191,17 @@ fn attached(root: &Path, cache: &Path) {
 /// A window's workspace on `root`, polled every 16 ms on a thread of its
 /// own until `stop`. It diagnoses once as a window does when it opens,
 /// says so on `ready` once idle, and shows `top` once the daemon lists
-/// it. Returns how many frames it polled.
+/// it. Once stopped, it waits until idle, sends its frame count on
+/// `done`, and keeps its workspace (so its subscription) until `release`:
+/// a request answered after it unsubscribed would be noted on its own
+/// path, as a request with nobody watching is (#1799).
 fn window(
     root: PathBuf,
     stop: Arc<AtomicBool>,
     ready: mpsc::Sender<()>,
-) -> std::thread::JoinHandle<u64> {
+    done: mpsc::Sender<u64>,
+    release: mpsc::Receiver<()>,
+) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mut ws = common::open_editing(&root, ryucad(), "Dana", Arc::new(|| {})).unwrap();
         ws.diagnose();
@@ -214,7 +219,10 @@ fn window(
             frames += 1;
             std::thread::sleep(Duration::from_millis(16));
         }
-        frames
+        assert!(ws.wait_until(Duration::from_secs(60), |w| w.idle()));
+        done.send(frames).unwrap();
+        let _ = release.recv();
+        drop(ws);
     })
 }
 
@@ -250,7 +258,13 @@ fn run(config: Config, calls: &[(String, Value)], each: bool) -> Run {
         }
         Config::Window => {
             let (tx, rx) = mpsc::channel();
-            win = Some(window(root.clone(), Arc::clone(&stop), tx));
+            let (done_tx, done_rx) = mpsc::channel();
+            let (release_tx, release_rx) = mpsc::channel();
+            win = Some((
+                window(root.clone(), Arc::clone(&stop), tx, done_tx, release_rx),
+                done_rx,
+                release_tx,
+            ));
             rx.recv_timeout(Duration::from_secs(120)).unwrap();
         }
     }
@@ -263,14 +277,20 @@ fn run(config: Config, calls: &[(String, Value)], each: bool) -> Run {
         through_stdio(&root, c, calls);
     }
     let secs = t.elapsed().as_secs_f64();
-    // The window stops polling first: `daemon status` reads the timings
-    // only when nobody holds or waits for the lock.
+    // The window stops polling and goes idle first: `daemon status` reads
+    // the timings only when nobody holds or waits for the lock. It keeps
+    // its subscription until they are read (#1799).
     stop.store(true, Ordering::SeqCst);
-    if let Some(w) = win {
-        let frames = w.join().unwrap();
+    let held = win.map(|(thread, done, release)| {
+        let frames = done.recv_timeout(Duration::from_secs(120)).unwrap();
         assert!(frames > 0);
-    }
+        (thread, release)
+    });
     let timings = timings(&root, c);
+    if let Some((thread, release)) = held {
+        release.send(()).unwrap();
+        thread.join().unwrap();
+    }
     if let Some(mut w) = watch {
         let _ = w.kill();
         let _ = w.wait();
