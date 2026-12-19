@@ -533,6 +533,28 @@ fn apply(v: &mut Value, op: &Value, i: usize, unit: crate::units::Unit) -> Resul
     Ok(())
 }
 
+/// `ops` applied to `doc` in order, all or nothing, read back and judged:
+/// what `edit` writes, before layout, without the session (ryueda 20.E's
+/// fuzz target drives it).
+pub fn edited(doc: &Document, ops: &[Value], unit: crate::units::Unit) -> Result<Document> {
+    if ops.is_empty() {
+        return Err(invalid("--ops is a JSON list of one or more ops", "ops"));
+    }
+    let mut v = serde_json::to_value(doc).expect("serialises");
+    for (i, op) in ops.iter().enumerate() {
+        apply(&mut v, op, i, unit)?;
+    }
+    let doc: Document = serde_json::from_value(v)
+        .map_err(|e| invalid(format!("the edited document doesn't read: {e}"), "ops"))?;
+    if let Some(f) = super::judge(&doc)
+        .into_iter()
+        .find(|f| f.severity == crate::fault::Severity::Error)
+    {
+        return Err(f.error.with("param", "ops"));
+    }
+    Ok(doc)
+}
+
 /// `board.document.edit`: `ops` applied in order to the document, read
 /// back, judged, laid out and built, then written; any refusal refuses
 /// the batch. A reference that doesn't resolve in what the batch adds or
@@ -548,21 +570,7 @@ pub fn edit(
     let unit = session.project().manifest.default_unit;
     let (did, doc) = find(&session.project().boards[&bid], document)?;
     let before = doc.clone();
-    if ops.is_empty() {
-        return Err(invalid("--ops is a JSON list of one or more ops", "ops"));
-    }
-    let mut v = serde_json::to_value(&before).expect("serialises");
-    for (i, op) in ops.iter().enumerate() {
-        apply(&mut v, op, i, unit)?;
-    }
-    let doc: Document = serde_json::from_value(v)
-        .map_err(|e| invalid(format!("the edited document doesn't read: {e}"), "ops"))?;
-    if let Some(f) = super::judge(&doc)
-        .into_iter()
-        .find(|f| f.severity == crate::fault::Severity::Error)
-    {
-        return Err(f.error.with("param", "ops"));
-    }
+    let doc = edited(&before, ops, unit)?;
     let inp = inputs(session, &bid, &did)?;
     let doc = layout::place(&doc, &inp);
     let built = build(&doc, &inp);
@@ -750,6 +758,30 @@ pub fn export(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn edited_is_edits_pure_part() {
+        let (_dir, mut s) = session_with_board();
+        create(
+            &mut s,
+            "b",
+            &CreateAsk {
+                kind: "fabrication",
+                ..CreateAsk::default()
+            },
+            None,
+        )
+        .unwrap();
+        let (_, _, doc, _, _) = built(&mut s, "b", "fab").unwrap();
+        let mm = crate::units::Unit::Mm;
+        let ops = [serde_json::json!({"op": "set", "fields": {"fields": {"finish": "ENIG"}}})];
+        let d = edited(&doc, &ops, mm).unwrap();
+        assert_eq!(d.fields["finish"], "ENIG");
+        assert_eq!(doc.fields.get("finish"), None, "the document asked about is kept");
+        let bad = [serde_json::json!({"op": "remove", "id": "d99"})];
+        assert_eq!(edited(&doc, &bad, mm).unwrap_err().code, Code::InvalidParam);
+        assert_eq!(edited(&doc, &[], mm).unwrap_err().code, Code::InvalidParam);
+    }
 
     /// A session on a project holding board `b` (a via in a pour), and
     /// the folder it lives in.
