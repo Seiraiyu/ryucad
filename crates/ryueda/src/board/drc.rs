@@ -1254,13 +1254,12 @@ pub(crate) fn openings_on(s: &BoardShapes, board: &str, side: usize, layer: usiz
 /// What an opening's owner is to a rule's query, on copper `layer`.
 fn owner_subject<'a>(
     rules: &'a Rules,
-    s: &'a BoardShapes,
-    o: &'a Opening,
+    pad: Option<&'a super::shapes::PadInfo>,
+    net: Option<&'a str>,
     layer: &'a str,
 ) -> crate::query::Subject<'a> {
-    match o.pad {
-        Some(i) => {
-            let pd = &s.pads[i];
+    match pad {
+        Some(pd) => {
             let mut x = pad_subject(rules, pd, layer);
             if pd.inner || (pd.top && pd.bottom) {
                 x.kind = Some(crate::query::Kind::ThPad);
@@ -1268,7 +1267,7 @@ fn owner_subject<'a>(
             x
         }
         None => {
-            let mut x = rules.subject_net(o.net.as_deref());
+            let mut x = rules.subject_net(net);
             x.kind = Some(crate::query::Kind::Via);
             x.layer = layer.strip_prefix("copper.");
             x
@@ -1292,8 +1291,6 @@ pub fn mask_slivers(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -
         if ops.len() < 2 {
             continue;
         }
-        let copper = ["copper.top", "copper.bottom"][side];
-        let mask = ["mask.top", "mask.bottom"][side];
         let bodies: Vec<Body> = ops
             .par_iter()
             .map(|o| Body::of_shape(&o.shape, &opts))
@@ -1319,42 +1316,236 @@ pub fn mask_slivers(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -
                     return None;
                 }
                 scope.judging();
-                if measure::touches(&bodies[p.a], &bodies[p.b]) != Verdict::No {
-                    return None;
-                }
-                let (x, y) = (
-                    rules.mask_sliver_of(&owner_subject(rules, s, a, copper)),
-                    rules.mask_sliver_of(&owner_subject(rules, s, b, copper)),
-                );
-                let need = if y.value > x.value { y } else { x };
-                if need.value <= 0 {
-                    return None;
-                }
-                let d = measure::distance(&bodies[p.a], &bodies[p.b])?;
-                let v = under(&d, need.value);
-                if v == Verdict::No {
-                    return None;
-                }
-                let (a, b) = if a.reference <= b.reference { (a, b) } else { (b, a) };
-                Some(finding(
-                    Code::DrcMaskSliver,
-                    Severity::Error,
+                sliver_hit(
+                    rules,
                     board,
-                    vec![a.reference.clone(), b.reference.clone()],
-                    format!(
-                        "the mask between {} and {}'s openings on {mask} is {} nm, under the {} nm sliver ({})",
-                        a.reference, b.reference, d.nm, need.value, need.source
+                    side,
+                    &sliver_end(s, a, &bodies[p.a]),
+                    &sliver_end(s, b, &bodies[p.b]),
+                )
+            })
+            .collect();
+        out.extend(found);
+    }
+    out
+}
+
+/// An opening as [`sliver_hit`] reads it: its owner's reference, its pad
+/// (none for a via's), its net and its body.
+struct SliverEnd<'a> {
+    reference: &'a str,
+    pad: Option<&'a super::shapes::PadInfo>,
+    net: Option<&'a str>,
+    body: &'a Body,
+}
+
+/// A whole check's opening as [`sliver_hit`] reads it.
+fn sliver_end<'x>(s: &'x BoardShapes, o: &'x Opening, body: &'x Body) -> SliverEnd<'x> {
+    SliverEnd {
+        reference: &o.reference,
+        pad: o.pad.map(|i| &s.pads[i]),
+        net: o.net.as_deref(),
+        body,
+    }
+}
+
+/// The mask between two openings on board side `side`, `a` first in
+/// [`openings_on`]'s order, judged for [`mask_slivers`].
+fn sliver_hit(
+    rules: &Rules,
+    board: &str,
+    side: usize,
+    a: &SliverEnd,
+    b: &SliverEnd,
+) -> Option<Finding> {
+    let copper = ["copper.top", "copper.bottom"][side];
+    let mask = ["mask.top", "mask.bottom"][side];
+    if measure::touches(a.body, b.body) != Verdict::No {
+        return None;
+    }
+    let (x, y) = (
+        rules.mask_sliver_of(&owner_subject(rules, a.pad, a.net, copper)),
+        rules.mask_sliver_of(&owner_subject(rules, b.pad, b.net, copper)),
+    );
+    let need = if y.value > x.value { y } else { x };
+    if need.value <= 0 {
+        return None;
+    }
+    let d = measure::distance(a.body, b.body)?;
+    let v = under(&d, need.value);
+    if v == Verdict::No {
+        return None;
+    }
+    let (a, b) = if a.reference <= b.reference {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    Some(finding(
+        Code::DrcMaskSliver,
+        Severity::Error,
+        board,
+        vec![a.reference.to_owned(), b.reference.to_owned()],
+        format!(
+            "the mask between {} and {}'s openings on {mask} is {} nm, under the {} nm sliver ({})",
+            a.reference, b.reference, d.nm, need.value, need.source
+        ),
+        json!({
+            "layer": mask,
+            "width_nm": d.nm,
+            "rule_nm": need.value,
+            "rule": need.source,
+            "rule_kind": "mask_sliver_min",
+            "at": [[d.a.x, d.a.y], [d.b.x, d.b.y]],
+            "uncertain": v == Verdict::Uncertain,
+        }),
+    ))
+}
+
+/// Where an opening stands in [`openings_on`]'s order, which a pair's
+/// judgement reads (its witness points, first then second): pads' in the
+/// shapes' order, then vias'. The shapes are their pieces concatenated
+/// in the pieces' order when a [`Find`] reads pieces, so there an
+/// object's place is its piece's and its place within it; otherwise it
+/// is its place in the shapes' list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Place<'a> {
+    Pad(Option<&'a str>, usize),
+    Via(Option<&'a crate::id::Id>, usize),
+}
+
+/// `x`'s place in `v`, which holds it.
+fn place_in<T>(v: &[T], x: &T) -> usize {
+    (std::ptr::from_ref(x) as usize - v.as_ptr() as usize) / std::mem::size_of::<T>().max(1)
+}
+
+/// `mask_slivers` as [`RULES`] runs it (plan 1478 addendum 8, S3): in a
+/// dirty scope, the pairs with a dirty end only, found from the dirty
+/// openings through the kept pad openings ([`super::kept::PadBodies`])
+/// and the untented vias', not by making every opening's body. Each is
+/// judged as a whole check judges it, its ends in the same order.
+fn mask_slivers_in(
+    c: &Connectivity,
+    s: &BoardShapes,
+    board: &str,
+    rules: &Rules,
+    scope: Scope,
+) -> Vec<Finding> {
+    let Scope::Dirty(d) = scope else {
+        return mask_slivers(s, board, rules, scope);
+    };
+    let widest = rules.widest_mask_sliver();
+    if widest <= 0 {
+        return Vec::new();
+    }
+    let find = Find::new(&c.built, s, scope);
+    let n = s.n();
+    let mut out = Vec::new();
+    for (side, layer) in [(0usize, 0usize), (1, n - 1)] {
+        let masks = &c.pads.masks[side];
+        let (vias, vindex) = via_openings(s, &find, board, side, layer);
+        // The dirty openings: pads' whose reference is dirty (their keys
+        // are among the dirty keys) and vias'.
+        let mut ends: BTreeSet<OpenAt> = BTreeSet::new();
+        for k in &d.keys {
+            if let Key::Pad { occ, pad, .. } = k
+                && masks.body(&(occ.clone(), pad.clone())).is_some()
+            {
+                ends.insert(OpenAt::Pad((occ.clone(), pad.clone())));
+            }
+        }
+        for (i, (o, _, _)) in vias.iter().enumerate() {
+            if scope.reference(&o.reference) {
+                ends.insert(OpenAt::Via(i));
+            }
+        }
+        let body = |at: &OpenAt| match at {
+            OpenAt::Pad(pk) => masks.body(pk),
+            OpenAt::Via(i) => vias.get(*i).map(|(_, b, _)| b),
+        };
+        let mut pairs: BTreeSet<(OpenAt, OpenAt)> = BTreeSet::new();
+        for e in &ends {
+            let Some(b) = body(e) else { continue };
+            let near = masks
+                .near_body(0, b, widest)
+                .into_iter()
+                .map(|h| OpenAt::Pad(h.key))
+                .chain(
+                    vindex
+                        .near_body(0, b, widest)
+                        .into_iter()
+                        .map(|h| OpenAt::Via(h.key)),
+                );
+            for o in near {
+                if &o != e {
+                    let pair = if *e < o {
+                        (e.clone(), o)
+                    } else {
+                        (o, e.clone())
+                    };
+                    pairs.insert(pair);
+                }
+            }
+        }
+        let pairs: Vec<(OpenAt, OpenAt)> = pairs.into_iter().collect();
+        let end = |at: &OpenAt| match at {
+            OpenAt::Pad(pk) => {
+                let p = find.pad(&pk.0, &pk.1)?;
+                let place = match &find.pieces {
+                    Some(_) => Place::Pad(
+                        Some(p.occurrence.as_str()),
+                        find.piece(super::shapes::Obj::Placement(p.occurrence.clone()))
+                            .flatten()
+                            .map_or(0, |x| place_in(&x.pads, p)),
                     ),
-                    json!({
-                        "layer": mask,
-                        "width_nm": d.nm,
-                        "rule_nm": need.value,
-                        "rule": need.source,
-                        "rule_kind": "mask_sliver_min",
-                        "at": [[d.a.x, d.a.y], [d.b.x, d.b.y]],
-                        "uncertain": v == Verdict::Uncertain,
-                    }),
+                    None => Place::Pad(None, place_in(&s.pads, p)),
+                };
+                Some((
+                    place,
+                    SliverEnd {
+                        reference: &p.reference,
+                        pad: Some(p),
+                        net: p.net.as_deref(),
+                        body: masks.body(pk)?,
+                    },
                 ))
+            }
+            OpenAt::Via(i) => {
+                let (o, b, via) = vias.get(*i)?;
+                let place = match &find.pieces {
+                    Some(_) => Place::Via(
+                        Some(&via.id),
+                        find.piece(super::shapes::Obj::Via(via.id.clone()))
+                            .flatten()
+                            .map_or(0, |x| place_in(&x.vias, via)),
+                    ),
+                    None => Place::Via(None, place_in(&s.vias, via)),
+                };
+                Some((
+                    place,
+                    SliverEnd {
+                        reference: &o.reference,
+                        pad: None,
+                        net: o.net.as_deref(),
+                        body: b,
+                    },
+                ))
+            }
+        };
+        let found: Vec<Finding> = pairs
+            .par_iter()
+            .filter_map(|(x, y)| {
+                let (px, a) = end(x)?;
+                let (py, b) = end(y)?;
+                let (a, b) = if px <= py { (a, b) } else { (b, a) };
+                if a.reference == b.reference {
+                    return None;
+                }
+                if !scope.reference(a.reference) && !scope.reference(b.reference) {
+                    return None;
+                }
+                scope.judging();
+                sliver_hit(rules, board, side, &a, &b)
             })
             .collect();
         out.extend(found);
@@ -1523,6 +1714,64 @@ enum OpenAt {
     Via(usize),
 }
 
+/// The untented vias' openings on board side `side`, whose copper layer
+/// is `layer`, as [`openings_on`] makes them (few), with their bodies,
+/// their vias and an index of the bodies by place, for a dirty scope's
+/// rules (plan 1478 addendum 8). Their shapes are left empty: the bodies
+/// are what is read.
+type ViaOpenings<'a> = (
+    Vec<(Opening, Body, &'a super::shapes::ViaInfo)>,
+    ryu_copper::index::Index<usize>,
+);
+
+fn via_openings<'a>(
+    s: &'a BoardShapes,
+    find: &Find<'a>,
+    board: &str,
+    side: usize,
+    layer: usize,
+) -> ViaOpenings<'a> {
+    let opts = BodyOptions::default();
+    let prefix = format!("{board}:via/");
+    let by: BTreeMap<&str, &Shape> = s
+        .layers
+        .get(["mask.top", "mask.bottom"][side])
+        .into_iter()
+        .flatten()
+        .filter(|(o, _)| o.starts_with(prefix.as_str()))
+        .map(|(o, sh)| (o.as_str(), &**sh))
+        .collect();
+    let vias: Vec<(Opening, Body, &super::shapes::ViaInfo)> = by
+        .into_iter()
+        .filter_map(|(r, sh)| {
+            let via = find.via(&r[prefix.len()..])?;
+            let dia = via.diameter_on_board(layer);
+            let b = sh.bounds().map_or(dia, |b| b.max.x - b.min.x);
+            Some((
+                Opening {
+                    key: Key::Via(via.id.to_string(), layer as u8),
+                    reference: r.to_owned(),
+                    shape: Shape::default(),
+                    net: Some(via.net.clone()),
+                    change_nm: (b - dia) / 2,
+                    pad: None,
+                },
+                Body::of_shape(sh, &opts),
+                via,
+            ))
+        })
+        .collect();
+    let index = ryu_copper::index::Index::from_bodies(
+        1,
+        vias.iter()
+            .enumerate()
+            .map(|(i, (_, b, _))| (i, 0, b.clone()))
+            .collect(),
+        opts,
+    );
+    (vias, index)
+}
+
 /// `mask_clearance` in a dirty scope (plan 1478 addendum 8, S2): the
 /// pairs a whole check judges with a dirty end, found from the dirty keys
 /// (which hold every key of a dirty reference) through the kept pad
@@ -1538,52 +1787,14 @@ fn mask_clearance_dirty(
 ) -> Vec<Finding> {
     let board = c.built.board.as_str();
     let rule = preset.mask_trace_clearance_nm;
-    let opts = BodyOptions::default();
     let bodies = c.copper.bodies();
     let find = Find::new(&c.built, s, scope);
     let n = s.n();
-    let prefix = format!("{board}:via/");
     let mut out = Vec::new();
     for (side, layer) in [(0usize, 0usize), (1, n - 1)] {
         let masks = &c.pads.masks[side];
-        // The untented vias' openings, as `openings_on` makes them: few.
-        let by: BTreeMap<&str, &Shape> = s
-            .layers
-            .get(["mask.top", "mask.bottom"][side])
-            .into_iter()
-            .flatten()
-            .filter(|(o, _)| o.starts_with(prefix.as_str()))
-            .map(|(o, sh)| (o.as_str(), &**sh))
-            .collect();
-        let vias: Vec<(Opening, Body)> = by
-            .into_iter()
-            .filter_map(|(r, sh)| {
-                let via = find.via(&r[prefix.len()..])?;
-                let dia = via.diameter_on_board(layer);
-                let b = sh.bounds().map_or(dia, |b| b.max.x - b.min.x);
-                let body = Body::of_shape(sh, &opts);
-                Some((
-                    Opening {
-                        key: Key::Via(via.id.to_string(), layer as u8),
-                        reference: r.to_owned(),
-                        shape: Shape::default(),
-                        net: Some(via.net.clone()),
-                        change_nm: (b - dia) / 2,
-                        pad: None,
-                    },
-                    body,
-                ))
-            })
-            .collect();
-        let vindex = ryu_copper::index::Index::from_bodies(
-            1,
-            vias.iter()
-                .enumerate()
-                .map(|(i, (_, b))| (i, 0, b.clone()))
-                .collect(),
-            opts,
-        );
-        let via_opened: BTreeSet<&Key> = vias.iter().map(|(o, _)| &o.key).collect();
+        let (vias, vindex) = via_openings(s, &find, board, side, layer);
+        let via_opened: BTreeSet<&Key> = vias.iter().map(|(o, _, _)| &o.key).collect();
         let opened = |k: &Key| match k {
             Key::Pad { occ, pad, .. } => masks.body(&(occ.clone(), pad.clone())).is_some(),
             Key::Via(..) => via_opened.contains(k),
@@ -1618,7 +1829,7 @@ fn mask_clearance_dirty(
                 pairs.insert((h.key, OpenAt::Pad(pk.clone())));
             }
         }
-        for (i, (o, ob)) in vias.iter().enumerate() {
+        for (i, (o, ob, _)) in vias.iter().enumerate() {
             if scope.reference(&o.reference) {
                 for h in bodies.near_body(layer, ob, rule) {
                     pairs.insert((h.key, OpenAt::Via(i)));
@@ -1657,7 +1868,7 @@ fn mask_clearance_dirty(
                         )
                     }
                     OpenAt::Via(i) => {
-                        let (o, ob) = &vias[*i];
+                        let (o, ob, _) = &vias[*i];
                         (
                             Opened {
                                 reference: &o.reference,
@@ -4561,7 +4772,7 @@ const RULES: [Rule; 29] = [
     |c| copper(c.conn, c.incomplete),
     |c| clearance_by(c.conn, c.rules, c.scope, Some(&c.pours)),
     |c| mask_clearance(c.conn, c.shapes, c.preset, c.scope),
-    |c| mask_slivers(c.shapes, c.board, c.rules, c.scope),
+    |c| mask_slivers_in(c.conn, c.shapes, c.board, c.rules, c.scope),
     |c| pad_openings(c.shapes, c.board, c.scope),
     |c| silk_over(c.shapes, c.board, c.rules, c.scope),
     |c| same_net(c.conn, c.rules, c.scope),
@@ -6100,6 +6311,24 @@ mod tests {
                     )
                     .into(),
                 ));
+                // Now and then a second untented via beside it, whose ID
+                // sorts before its neighbour's though it comes after it in
+                // the shapes: a sliver pair's ends in the shapes' order.
+                if g.coin() {
+                    let aid = format!("a{i}");
+                    let at = (x + dx, y + 750 * UM);
+                    s.via(&aid, vnet, at, 300 * UM, 600 * UM);
+                    s.vias.last_mut().unwrap().mask = ViaMask::Untented;
+                    s.layers.entry("mask.top".into()).or_default().push((
+                        format!("b:via/{aid}"),
+                        crate::board::testing::rect(
+                            ryu_board::geom::Point::new(at.0, at.1),
+                            700 * UM,
+                            700 * UM,
+                        )
+                        .into(),
+                    ));
+                }
             }
             if g.coin() {
                 let ty = y + g.range(-900, 900) * UM;
@@ -6134,6 +6363,10 @@ mod tests {
                 (
                     "mask_clearance",
                     Box::new(|sc| mask_clearance(&c, &s, &preset::JLC_2L, sc)),
+                ),
+                (
+                    "mask_slivers",
+                    Box::new(|sc| mask_slivers_in(&c, &s, "b", &rules, sc)),
                 ),
             ];
             let refs: Vec<String> = s
