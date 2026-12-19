@@ -2799,9 +2799,21 @@ pub fn courtyards(
             if s.courtyards[p.a].bottom != s.courtyards[p.b].bottom {
                 return None;
             }
-            if !scope.reference(&s.courtyards[p.a].owner)
-                && !scope.reference(&s.courtyards[p.b].owner)
-            {
+            let (a, b) = (&s.courtyards[p.a], &s.courtyards[p.b]);
+            // #1615: two parts a merge gave one label are told apart by
+            // their occurrences.
+            let (na, nb) = if a.owner == b.owner {
+                (
+                    format!("{board}:{}", a.occurrence),
+                    format!("{board}:{}", b.occurrence),
+                )
+            } else {
+                (a.owner.clone(), b.owner.clone())
+            };
+            // Judged when a name its finding gives is dirty, as the merge
+            // keeps the last check's by those names (21.C's review): a
+            // label's dirt never judges again a clean pair it shares.
+            if !scope.reference(&na) && !scope.reference(&nb) {
                 return None;
             }
             scope.judging();
@@ -2814,17 +2826,6 @@ pub fn courtyards(
             if v == Verdict::No {
                 return None;
             }
-            let (a, b) = (&s.courtyards[p.a], &s.courtyards[p.b]);
-            // #1615: two parts a merge gave one label are told apart by
-            // their occurrences.
-            let (na, nb) = if a.owner == b.owner {
-                (
-                    format!("{board}:{}", a.occurrence),
-                    format!("{board}:{}", b.occurrence),
-                )
-            } else {
-                (a.owner.clone(), b.owner.clone())
-            };
             Some(finding(
                 Code::DrcCourtyardOverlap,
                 Severity::Error,
@@ -3944,6 +3945,25 @@ const SCOPED: &[Code] = &[
     Code::DrcConnectOffCentre,
 ];
 
+/// The tracks touching a dirty via or pad, by ID: [`connect_off_centre`]
+/// judges each again at every via and pad it touches, and the merge drops
+/// their last findings (21.C's review).
+fn off_centre_touched(c: &Connectivity, d: &Dirty) -> BTreeSet<String> {
+    let mut ids = BTreeSet::new();
+    for k in &d.keys {
+        if matches!(k, Key::Via(..) | Key::Pad { .. }) {
+            for i in 0..c.copper.pieces(k) {
+                for node in c.copper.contacts(&Node::Piece(k.clone(), i)) {
+                    if let Node::Piece(Key::Track(id), _) = node {
+                        ids.insert(id);
+                    }
+                }
+            }
+        }
+    }
+    ids
+}
+
 /// Whether an off-centre finding outside the dirty refs stands: not when
 /// the via or pad it names is dirty, whose tracks
 /// [`connect_off_centre`] judges again (ryueda 21.C). Every other code
@@ -4703,39 +4723,27 @@ pub fn connect_off_centre(
     let n = s.n();
     let find = Find::new(&c.built, s, scope);
     // The tracks judged (ryueda 21.C): in a dirty scope, the dirty ones
-    // and those touching a dirty via or pad, each pair judged when the
-    // track or the via or pad is dirty. The merge keeps a finding only
-    // when neither is (`kept_off_centre`), so each pair is judged once.
+    // and those touching a dirty via or pad, each at every via and pad it
+    // touches. A track's findings share an ID, so all of them are made
+    // again together, and the merge drops the last check's of each track
+    // judged (`kept_off_centre`, `off_centre_touched`): one kept beside
+    // one made again would fold in another order than a rebuild's (21.C's
+    // review).
     let judged: Vec<&super::shapes::TrackInfo> = match scope {
         Scope::All => find.tracks(),
         Scope::Dirty(d) => {
-            let mut ids: BTreeSet<&str> = BTreeSet::new();
+            let mut ids: BTreeSet<String> = off_centre_touched(c, d);
             for k in &d.keys {
-                match k {
-                    Key::Track(id) => {
-                        ids.insert(id.as_str());
-                    }
-                    Key::Via(..) | Key::Pad { .. } => {
-                        for i in 0..c.copper.pieces(k) {
-                            for node in c.copper.contacts(&Node::Piece(k.clone(), i)) {
-                                if let Node::Piece(Key::Track(id), _) = node
-                                    && let Some(t) = find.track(&id)
-                                {
-                                    ids.insert(t.id.as_str());
-                                }
-                            }
-                        }
-                    }
-                    _ => {}
+                if let Key::Track(id) = k {
+                    ids.insert(id.clone());
                 }
             }
-            ids.into_iter().filter_map(|id| find.track(id)).collect()
+            ids.iter().filter_map(|id| find.track(id)).collect()
         }
     };
     let mut out = Vec::new();
     for t in judged {
         let track = format!("{board}:track/{}", t.id);
-        let whole = scope.reference(&track);
         scope.judging();
         let key = Key::Track(t.id.to_string());
         let ends = vertices(&t.shape);
@@ -4767,9 +4775,7 @@ pub fn connect_off_centre(
                     }
                     _ => continue,
                 };
-                if whole || scope.reference(&to) {
-                    met.insert((to, layer, (at.x, at.y)));
-                }
+                met.insert((to, layer, (at.x, at.y)));
             }
         }
         for (to, layer, (x, y)) in met {
@@ -5256,10 +5262,21 @@ pub(crate) fn check_edit(
             );
             let dirty = DirtyRefs::new(d);
             let impedance = ctx.impedance.as_ref();
+            // The tracks off-centre judges again whole: none of their last
+            // findings stands.
+            let touched: BTreeSet<String> = off_centre_touched(ctx.conn, d)
+                .into_iter()
+                .map(|id| format!("{board}:track/{id}"))
+                .collect();
             let kept: Vec<RawOne> = old
                 .into_iter()
                 .zip(old_index)
-                .filter(|(f, k)| k.keeps(f, &dirty, impedance))
+                .filter(|(f, k)| {
+                    k.keeps(f, &dirty, impedance)
+                        && (touched.is_empty()
+                            || f.code != Code::DrcConnectOffCentre
+                            || !f.refs.first().is_some_and(|r| touched.contains(r)))
+                })
                 .map(RawOne)
                 .collect();
             let new: Vec<RawOne> = raw.into_iter().zip(index).map(RawOne).collect();

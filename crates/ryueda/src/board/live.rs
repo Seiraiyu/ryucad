@@ -658,6 +658,107 @@ mod tests {
         }
     }
 
+    /// The review of 21.C: three parts of one label, the two clean ones'
+    /// courtyards overlapping, while the third moves. The clean pair's
+    /// finding is kept, not judged again beside itself.
+    #[test]
+    fn a_clean_pair_of_one_label_stands_while_a_third_moves() {
+        let at = |path: &str, x: i64| {
+            let pl = crate::board::file::Placement {
+                at: [x, 10_000_000],
+                side: crate::board::file::PlacementSide::Top,
+                ..crate::board::file::Placement::default()
+            };
+            (
+                format!("boards/b/placements/{path}.json"),
+                crate::doc::to_string(&pl, crate::board::PLACEMENT_KIND, 1),
+            )
+        };
+        let r1_like = |name: &str| {
+            (
+                name.to_owned(),
+                serde_json::json!({"kind": crate::conn::COMPONENT_KIND, "format": 1,
+                    "of": {"id": "r_100k"}, "refdes": "R1",
+                    "pins": {"1": "sda", "2": {"rail": "v3v3"}}}),
+            )
+        };
+        let board = |x1: i64| {
+            let extra = [
+                r1_like("blocks/top/components/r9.json"),
+                r1_like("blocks/top/components/r12.json"),
+            ];
+            let extra: Vec<(&str, serde_json::Value)> =
+                extra.iter().map(|(p, v)| (p.as_str(), v.clone())).collect();
+            let (dir, p) = crate::netlist::tests::project(&extra);
+            crate::board::shapes::tests::placed_in(
+                dir,
+                p,
+                2,
+                &[at("r1", x1), at("r9", 40_000_000), at("r12", 40_300_000)],
+            )
+        };
+        let overlap = |c: &BoardCheck| {
+            c.findings
+                .iter()
+                .filter(|f| f.code == crate::error::Code::DrcCourtyardOverlap)
+                .count()
+        };
+        let (_d, p, id) = board(30_000_000);
+        let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+        assert_eq!(overlap(live.check()), 1, "{:?}", live.check().findings);
+        for x1 in [31_000_000, 32_000_000] {
+            let (_d2, p2, _) = board(x1);
+            assert_eq!(live.update(&p2, &p2.boards[&id]).unwrap(), Update::Edited);
+            let fresh = crate::board::drc::check(&p2, &p2.boards[&id]).unwrap();
+            assert_eq!(said(live.check()), said(&fresh), "r1 at {x1}");
+        }
+    }
+
+    /// The review of 21.C: a track off centre at a via on each end, one
+    /// via moved and still touching. The track's findings share an ID, so
+    /// a kept one beside one judged again would fold in another order
+    /// than a rebuild's.
+    #[test]
+    fn a_track_off_centre_at_both_ends_keeps_a_rebuilds_order() {
+        let (_d, p, id) = placed();
+        let net = crate::board::shapes::tests::a_net(&p);
+        let via = |x: i64| {
+            format!(
+                r#"{{"format":1,"kind":"ryueda.via","net":"{net}","at":[{x},30000000],"drill_nm":300000,"diameter_nm":600000}}"#
+            )
+        };
+        let track = format!(
+            r#"{{"format":1,"kind":"ryueda.track","layer":"top","net":"{net}","points":[[20150000,30000000],[25850000,30000000]],"width_nm":200000}}"#
+        );
+        let files = |x2: i64| {
+            placed_with(&[
+                ("boards/b/vias/v1.json".into(), via(20_000_000)),
+                ("boards/b/vias/v2.json".into(), via(x2)),
+                ("boards/b/tracks/t1.json".into(), track.clone()),
+            ])
+        };
+        let off = |c: &BoardCheck| -> Vec<String> {
+            c.findings
+                .iter()
+                .filter(|f| f.code == crate::error::Code::DrcConnectOffCentre)
+                .map(|f| f.details.to_string())
+                .collect()
+        };
+        let (_d1, p1, _) = files(26_000_000);
+        let mut live = Live::build(&p1, &p1.boards[&id]).unwrap();
+        let first = off(live.check());
+        assert_eq!(first.len(), 1, "{first:?}");
+        assert!(first[0].contains("also"), "both ends: {first:?}");
+        for x2 in [26_050_000, 26_100_000] {
+            let (_d2, p2, _) = files(x2);
+            assert_eq!(live.update(&p2, &p2.boards[&id]).unwrap(), Update::Edited);
+            let fresh = crate::board::drc::check(&p2, &p2.boards[&id]).unwrap();
+            assert_eq!(off(live.check()), off(&fresh), "v2 at {x2}");
+            assert_eq!(said(live.check()), said(&fresh), "v2 at {x2}");
+        }
+        let _ = p;
+    }
+
     #[test]
     fn a_fork_updated_leaves_the_original_as_it_was() {
         let (_d, p, id) = placed();
