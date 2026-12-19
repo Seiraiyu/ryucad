@@ -15111,6 +15111,148 @@ fn kicads_stock_0402_places_with_a_warning_for_its_own_art() {
     assert_eq!(v["error"]["code"], "route_blocked", "{v}");
 }
 
+/// The smoke's board (`scripts/smoke-ryueda.sh`, the divider of three
+/// stock 0402s routed on the top), built as the smoke builds it: its DRC
+/// counts are the ones the smoke expects, so a rule that finds more there
+/// fails here in PR CI, not in a release's installers job (#1806).
+#[test]
+fn the_smokes_board_finds_what_the_smoke_expects() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/kicad");
+    copy_tree(&data, &root.join("kicad"));
+    let run = |args: &[&str]| -> Value {
+        let out = Command::cargo_bin("ryueda")
+            .unwrap()
+            .current_dir(&root)
+            .args(args)
+            .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+            .env("RYUEDA_RUNTIME_DIR", dir.path().join("run"))
+            .env("RYUEDA_CONFIG_DIR", dir.path().join("config"))
+            .env("RYUEDA_NO_DAEMON", "1")
+            .output()
+            .unwrap();
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let ok = |args: &[&str]| {
+        let v = run(args);
+        assert_eq!(v["ok"], true, "{args:?}: {v}");
+        v["result"].clone()
+    };
+    // The smoke's writes, in its order (smoke-ryueda.sh, "A board").
+    let script: &[&[&str]] = &[
+        &["init"],
+        &[
+            "import",
+            "kicad",
+            "kicad/symbols/Ryu_Test.kicad_sym",
+            "kicad/footprints/Ryu_Test.pretty",
+            "--models",
+            "kicad/3dmodels",
+        ],
+        &["rail", "add", "VIN", "--id", "vin", "--voltage", "5 V"],
+        &["rail", "add", "GND", "--id", "gnd"],
+        &["block", "create", "Divider", "--id", "top"],
+        &[
+            "component",
+            "add",
+            "top",
+            "--of",
+            "ryu_test_r",
+            "--id",
+            "r1",
+        ],
+        &[
+            "component",
+            "add",
+            "top",
+            "--of",
+            "ryu_test_r",
+            "--id",
+            "r2",
+            "--value",
+            "10k",
+        ],
+        &[
+            "component",
+            "add",
+            "top",
+            "--of",
+            "ryu_test_r",
+            "--id",
+            "r3",
+        ],
+        &["connect", "top/r1/1", "rail:VIN"],
+        &["net", "add", "top", "OUT", "--id", "out"],
+        &["connect", "top/r1/2", "OUT"],
+        &["connect", "top/r2/1", "OUT"],
+        &["connect", "top/r2/2", "rail:GND"],
+        &["connect", "top/r3/1", "rail:VIN"],
+        &["connect", "top/r3/2", "rail:GND"],
+        &["design", "create", "Divider", "--root", "top", "--id", "d"],
+        &[
+            "board", "create", "Main", "--design", "d", "--rect", "9,9", "--id", "main",
+        ],
+        &["board", "place", "main", "R1", "--at", "3,3"],
+        &["board", "place", "main", "R2", "--at", "6,3"],
+        &["board", "place", "main", "R3", "--at", "4.5,6"],
+        &[
+            "board", "track", "add", "main", "--net", "out", "--layer", "top", "--path", "R1/2",
+            "R2/1", "--id", "t1",
+        ],
+        &[
+            "board", "track", "add", "main", "--net", "rail:vin", "--layer", "top", "--path",
+            "R1/1", "2.49,6", "R3/1", "--id", "t2",
+        ],
+        &[
+            "board", "track", "add", "main", "--net", "rail:gnd", "--layer", "top", "--path",
+            "R2/2", "6.51,6", "R3/2", "--id", "t3",
+        ],
+    ];
+    for args in script {
+        ok(args);
+    }
+    let d = ok(&["board", "drc", "main"]);
+    assert_eq!(d["errors"], 0, "{d}");
+    assert_eq!(
+        d["counts"],
+        json!({"board_layer_empty": 1, "silk_over_pad": 6}),
+        "the smoke's counts (scripts/smoke-ryueda.sh): {d}"
+    );
+    let own = d["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["code"] == "silk_over_pad")
+        .all(|f| f["details"]["own_art"] == true);
+    assert!(own, "every silk warning is the footprint's own art: {d}");
+    // The smoke's four layers (ryueda 7.A): OUT down two vias to in1 and
+    // back; t1 then runs over both vias off their centres (#1664).
+    for args in [
+        &["board", "edit", "main", "--layers", "4"][..],
+        &[
+            "board", "via", "add", "main", "--net", "out", "--at", "4.2,3", "--id", "v1",
+        ],
+        &[
+            "board", "via", "add", "main", "--net", "out", "--at", "4.8,3", "--id", "v2",
+        ],
+        &[
+            "board", "track", "add", "main", "--net", "out", "--layer", "in1", "--path", "4.2,3",
+            "4.8,3", "--id", "t4",
+        ],
+    ] {
+        ok(args);
+    }
+    let d = ok(&["board", "drc", "main"]);
+    assert_eq!(d["errors"], 0, "{d}");
+    assert_eq!(
+        d["counts"],
+        json!({"drc_connect_off_centre": 1, "silk_over_pad": 6}),
+        "the smoke's four-layer counts (scripts/smoke-ryueda.sh): {d}"
+    );
+}
+
 /// ryueda 16.B's departure: a pour's tiles are one copper. A ground pad
 /// across the top pour's 8 mm tile edge (`ryu_copper::fill::TILE`) has
 /// tile pieces of its own pour beside its opening; they are the pour's
