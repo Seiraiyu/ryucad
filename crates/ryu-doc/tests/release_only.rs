@@ -98,6 +98,9 @@ struct Run {
     filters: Vec<String>,
     skips: Vec<String>,
     ignored: bool,
+    no_fail_fast: bool,
+    /// The command as written, for messages.
+    line: String,
 }
 
 impl Run {
@@ -127,7 +130,10 @@ fn runs(workflow: &str) -> Vec<Run> {
             if !words.contains(&"--release") {
                 return None;
             }
-            let mut run = Run::default();
+            let mut run = Run {
+                line: format!("cargo test {}", rest.trim()),
+                ..Run::default()
+            };
             let mut after = false;
             let mut i = 0;
             while i < words.len() {
@@ -143,6 +149,7 @@ fn runs(workflow: &str) -> Vec<Run> {
                         i += 1;
                     }
                     (false, "--lib") => run.targets.push(Target::Lib),
+                    (false, "--no-fail-fast") => run.no_fail_fast = true,
                     (false, "--features" | "--target" | "--profile") => i += 1,
                     (true, "--skip") => {
                         run.skips.extend(next);
@@ -326,5 +333,23 @@ fn the_nightly_runs_the_release_gate() {
     assert!(
         workflow("full.yml").contains("nightly on main"),
         "full.yml's header still says it runs only before a release"
+    );
+}
+
+/// A release command of full.yml naming more than one package or target
+/// runs every one of them however the first ends (`--no-fail-fast`): on
+/// the nightly's first run a red ryucad `--lib` left five targets and
+/// six release-only tests unrun (ryucad 51.D review).
+#[test]
+fn every_release_command_of_several_targets_runs_them_all() {
+    let short: Vec<String> = runs(&workflow("full.yml"))
+        .into_iter()
+        .filter(|r| r.packages.len() * r.targets.len().max(1) > 1 && !r.no_fail_fast)
+        .map(|r| r.line)
+        .collect();
+    assert!(
+        short.is_empty(),
+        "full.yml's release commands of several targets stop at the first red; give each --no-fail-fast:\n  {}",
+        short.join("\n  ")
     );
 }

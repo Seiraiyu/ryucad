@@ -257,7 +257,7 @@ jobs:
       - if: matrix.part != 1
         run: cargo test -p ryucad --release --test sheet_metal_flat_bar -- --nocapture
       - if: matrix.part != 1
-        run: cargo test -p ryucad --release --test forms --test form_drawings
+        run: cargo test -p ryucad --release --no-fail-fast --test forms --test form_drawings
       - if: matrix.part != 1
         run: cargo test -p ryucad --release --test forms_bar -- --nocapture
       - if: matrix.part != 1
@@ -292,7 +292,7 @@ jobs:
       # Linux x64 only: the other platforms' release suites are the longest
       # jobs already (#63).
       - if: (matrix.os == 'ubuntu-latest') && matrix.part != 1
-        run: cargo test -p step-hunt --release --test hunt --test split -- --nocapture
+        run: cargo test -p step-hunt --release --no-fail-fast --test hunt --test split -- --nocapture
       # ryucad's corpus: the committed projects made through the CLI, rebuilt and
       # checked against their manifest, and made again by their scripts
       # (python3 is on every runner).
@@ -307,7 +307,7 @@ jobs:
       - if: matrix.part != 1
         run: cargo test -p ryufield --release
       - if: matrix.part != 1
-        run: cargo test -p ryucad --release --test fields --test infill_bar -- --nocapture
+        run: cargo test -p ryucad --release --no-fail-fast --test fields --test infill_bar -- --nocapture
       # Design 192's bars over a 1,000-part benchmark project, ten times
       # looser than recorded (the 10,000-part run is by hand).
       - if: matrix.part != 1
@@ -409,16 +409,16 @@ jobs:
       - if: ${{ !cancelled() }}
         run: cargo test -p ryukei --release --lib
       - if: ${{ !cancelled() }}
-        run: cargo test -p ryukei --release --test mesh_regressions --test sewing --test loop_order --test check_certificates --test seams --test retrim
+        run: cargo test -p ryukei --release --no-fail-fast --test mesh_regressions --test sewing --test loop_order --test check_certificates --test seams --test retrim
       # The router's properties over seeded boards, on any thread count.
       - if: ${{ !cancelled() }}
-        run: cargo test -p ryu-route --release --test shove_props --test pair_props --test search_props
+        run: cargo test -p ryu-route --release --no-fail-fast --test shove_props --test pair_props --test search_props
       - if: ${{ !cancelled() }}
-        run: cargo test -p ryucad --release --lib --test shared_meshes --test direct_edits --test patterns --test rebuild --test import_keys
+        run: cargo test -p ryucad --release --no-fail-fast --lib --test shared_meshes --test direct_edits --test patterns --test rebuild --test import_keys
       # Design 533's and 603's bars, ten times looser without RYUCAD_BARS;
       # one test at a time, as each times one operation.
       - if: ${{ !cancelled() }}
-        run: cargo test -p ryucad --release --test hole_bar --test script_bar -- --nocapture --test-threads 1
+        run: cargo test -p ryucad --release --no-fail-fast --test hole_bar --test script_bar -- --nocapture --test-threads 1
       # #849's bar: a script's writes with a headless window attached.
       - if: ${{ !cancelled() }}
         run: cargo test -p ryucad-app --release --test script_burst -- --nocapture
@@ -473,9 +473,9 @@ jobs:
           # Rare runs: their caches would only evict the fast CI's.
           save-if: false
       - name: baseline release
-        run: cargo test -p ryukei -p ryusketch -p ryumate -p ryustep -p ryucad -p ryu-board -p ryu-copper -p ryu-gerber -p ryueda -p ryusch -p ryudfm -p ryuplm -p ryu-spice --release --test determinism
+        run: cargo test -p ryukei -p ryusketch -p ryumate -p ryustep -p ryucad -p ryu-board -p ryu-copper -p ryu-gerber -p ryueda -p ryusch -p ryudfm -p ryuplm -p ryu-spice --release --no-fail-fast --test determinism
       - name: x86-64-v3
-        run: cargo test -p ryukei -p ryusketch -p ryumate -p ryustep -p ryucad -p ryu-board -p ryu-copper -p ryu-gerber -p ryueda -p ryusch -p ryudfm -p ryuplm -p ryu-spice --release --test determinism
+        run: cargo test -p ryukei -p ryusketch -p ryumate -p ryustep -p ryucad -p ryu-board -p ryu-copper -p ryu-gerber -p ryueda -p ryusch -p ryudfm -p ryuplm -p ryu-spice --release --no-fail-fast --test determinism
         env:
           RUSTFLAGS: -C target-cpu=x86-64-v3
           CARGO_TARGET_DIR: target/v3
@@ -483,7 +483,7 @@ jobs:
         run: |
           if grep -qw avx512f /proc/cpuinfo; then
             RUSTFLAGS="-C target-cpu=x86-64-v4" CARGO_TARGET_DIR=target/v4 \
-              cargo test -p ryukei -p ryusketch -p ryumate -p ryustep -p ryucad -p ryu-board -p ryu-copper -p ryu-gerber -p ryueda -p ryusch -p ryudfm -p ryuplm -p ryu-spice --release --test determinism
+              cargo test -p ryukei -p ryusketch -p ryumate -p ryustep -p ryucad -p ryu-board -p ryu-copper -p ryu-gerber -p ryueda -p ryusch -p ryudfm -p ryuplm -p ryu-spice --release --no-fail-fast --test determinism
           else
             echo "::notice::runner has no AVX-512; x86-64-v4 skipped"
           fi
@@ -495,7 +495,7 @@ jobs:
       - name: a stamped version, as a release builds
         run: |
           sh scripts/stamp-version.sh 9.9.9-ci
-          cargo test --locked -p ryu-board -p ryu-copper -p ryu-gerber -p ryu-ipc2581 -p ryu-si -p ryu-spice -p ryucad -p ryudfm -p ryueda -p ryufield -p ryukei -p ryumate -p ryuplm -p ryusch -p ryusketch -p ryustep --release --test determinism
+          cargo test --locked -p ryu-board -p ryu-copper -p ryu-gerber -p ryu-ipc2581 -p ryu-si -p ryu-spice -p ryucad -p ryudfm -p ryueda -p ryufield -p ryukei -p ryumate -p ryuplm -p ryusch -p ryusketch -p ryustep --release --no-fail-fast --test determinism
         env:
           CARGO_TARGET_DIR: target/stamped
 
