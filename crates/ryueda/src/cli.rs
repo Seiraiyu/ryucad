@@ -2594,13 +2594,16 @@ enum BoardCmd {
         #[arg(long, conflicts_with = "ref_hide")]
         ref_show: bool,
         /// JSON: [{ref, at?: [x, y], rotation?, side?, near?, edge?, within?,
+        /// ref_at?: [dx, dy], ref_rotation?, ref_hide?, ref_show?,
         /// constraints?: [{near, within} | {edge, within} | {side}], group?,
         /// fields?: {reference?: {at?, rotation?, hidden?, size?}, value?: …}}],
         /// a field's at and rotation in the part's frame, turned and mirrored with it;
         /// fields.reference and fields.value merge key by key (at, rotation, size,
         /// hidden) over the placement's;
-        /// integers are nanometres (a rotation millidegrees), strings lengths
-        /// (a rotation degrees): "90", not 90.
+        /// integers are nanometres and every angle's integer millidegrees
+        /// (rotation, ref_rotation: 90000); a string carries its unit
+        /// ("1.5mm", "90 deg", or "90" in the project's unit and degrees),
+        /// as find-site's ops write them.
         /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "OPS", conflicts_with_all = ["ref", "at", "rotation", "side", "near", "edge", "within", "hold_side", "unconstrain", "group", "ungroup", "ref_at", "ref_rotation", "ref_hide", "ref_show"])]
         ops: Option<String>,

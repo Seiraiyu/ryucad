@@ -20668,6 +20668,11 @@ fn board_find_site_answers_vias_designators_and_parts() {
     assert_eq!(v["sites"].as_array().unwrap().len(), 2, "{v}");
     let d = p.ok(&["board", "find-site", id, "--designator", "C4"]);
     let first = d["sites"][0]["ops"].to_string();
+    // #1666: an angle in ops says its unit.
+    let rot = &d["sites"][0]["ops"][0]["ref_rotation"];
+    assert!(rot.as_str().is_some_and(|s| s.ends_with(" deg")), "{d}");
+    let mdeg = d["sites"][0]["rotation_mdeg"].as_i64().unwrap();
+    assert_eq!(rot.as_str().unwrap(), format!("{} deg", mdeg / 1000), "{d}");
     let r = p.ok(&["--dry-run", "board", "place", id, "--ops", &first]);
     assert!(
         r["drc"]["added"]
@@ -20679,6 +20684,12 @@ fn board_find_site_answers_vias_designators_and_parts() {
     );
     let part = p.ok(&["board", "find-site", id, "--part", "C4", "--near", "U1"]);
     let ps = part["sites"].as_array().unwrap();
+    assert!(
+        ps.iter().all(|s| s["ops"][0]["rotation"]
+            .as_str()
+            .is_some_and(|r| r.ends_with(" deg"))),
+        "{part}"
+    );
     assert!(!ps.is_empty(), "{part}");
     let rn = |x: &Value| x["ratsnest_nm"].as_i64().unwrap();
     assert!(ps.windows(2).all(|w| rn(&w[0]) <= rn(&w[1])), "{part}");
