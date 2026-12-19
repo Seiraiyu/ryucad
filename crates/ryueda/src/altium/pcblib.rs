@@ -103,6 +103,10 @@ pub enum Prim {
         mirrored: bool,
         comment: bool,
         designator: bool,
+        /// Taken into a bottom part's mirror-image frame
+        /// (`board::local_prim`): `at` is then its box's upper corner, not
+        /// its lower one, and `mirrored` still the board's (#1685).
+        flipped: bool,
     },
     Fill {
         layer: u8,
@@ -325,6 +329,7 @@ pub fn prim(
                 mirrored: b.get(35).is_some_and(|v| *v != 0),
                 comment: b.get(40).is_some_and(|v| *v != 0),
                 designator: b.get(41).is_some_and(|v| *v != 0),
+                flipped: false,
             }
         }
         6 => Prim::Fill {
@@ -1272,6 +1277,7 @@ pub fn to_footprint(
                 wide,
                 text,
                 mirrored,
+                flipped,
                 ..
             } => {
                 let text = usize::try_from(*wide)
@@ -1298,7 +1304,10 @@ pub fn to_footprint(
                     _ => text.as_str(),
                 };
                 let corner = pt(*at, r);
-                let at = crate::board::text::from_corner(drawn, corner, rot, [s, h], *mirrored);
+                // A bottom part's text, in its mirror-image frame, hangs
+                // from its upper corner.
+                let up = if *flipped { -h } else { h };
+                let at = crate::board::text::from_corner(drawn, corner, rot, [s, up], *mirrored);
                 let field = Field {
                     layer: l.clone(),
                     at,

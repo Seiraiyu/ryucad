@@ -1006,19 +1006,20 @@ pub fn local_prim(
             layer,
             at,
             rotation,
-            mirrored,
             text,
             wide: w,
             comment,
             designator,
+            flipped,
             ..
         } => {
             *layer = swap(*layer);
             *at = f.local_i(*at);
             *rotation = f.angle(*rotation);
-            if f.bottom {
-                *mirrored = !*mirrored;
-            }
+            // The frame is the board's mirror image on the bottom, so the
+            // box's lower corner comes in as its upper one; `mirrored`
+            // keeps the board's sense of which end it is (#1685).
+            *flipped = f.bottom;
             if let Some(t) = u32::try_from(*w).ok().and_then(|i| wide.get(&i)) {
                 *text = t.clone();
             }
@@ -2906,6 +2907,96 @@ mod tests {
             .angle(120.0),
             270.0
         );
+    }
+
+    /// A footprint's text placed on top and on the bottom comes back to one
+    /// centre (#1685). Altium places a string by its box's lower left, or
+    /// its lower right when mirrored, as a bottom part's text is; the
+    /// bottom part's frame is the board's mirror image, so `local_prim`
+    /// says so (`flipped`) and the box hangs from that corner.
+    #[test]
+    fn a_placed_texts_corner_comes_back_to_one_centre() {
+        use crate::altium::pcblib::{Mechanical, Noted, Prim, Raw, to_footprint};
+        use crate::footprint::Shape;
+        // In the footprint: "AB" centred at (40, 20) mil, reading at 90°,
+        // 1 mm high outside (393,700 units) with a 1,000-unit stroke.
+        let (h, stroke) = (393_700i32, 1_000i32);
+        let size = (f64::from(h - stroke) * 127.0 / 50.0).round() as i64;
+        let l = crate::board::text::drawn_width("AB", size) as f64 * 50.0 / 127.0;
+        let (c, th) = ([400_000.0, 200_000.0], 90.0f64);
+        let centres: Vec<[i64; 2]> = [
+            Frame {
+                at: [1_000_000, 2_000_000],
+                rot: 0.0,
+                bottom: false,
+            },
+            Frame {
+                at: [5_000_000, 2_000_000],
+                rot: 90.0,
+                bottom: true,
+            },
+        ]
+        .iter()
+        .map(|f| {
+            // The board's text: its turn, and its box's corner from its
+            // board centre (lower left, or lower right mirrored).
+            let tb = if f.bottom { f.rot - th } else { th + f.rot };
+            let cb = place(f, c);
+            let (s, co) = (
+                ryu_math::sin(tb.to_radians()),
+                ryu_math::cos(tb.to_radians()),
+            );
+            let v = [
+                if f.bottom { l / 2.0 } else { -l / 2.0 },
+                -f64::from(h) / 2.0,
+            ];
+            let corner = [
+                (f64::from(cb[0]) + v[0] * co - v[1] * s).round() as i32,
+                (f64::from(cb[1]) + v[0] * s + v[1] * co).round() as i32,
+            ];
+            let p = Prim::Text {
+                layer: if f.bottom { 34 } else { 33 },
+                at: corner,
+                height: h,
+                rotation: tb.rem_euclid(360.0),
+                stroke,
+                wide: -1,
+                text: "AB".into(),
+                mirrored: f.bottom,
+                comment: false,
+                designator: false,
+                flipped: false,
+            };
+            let raw = Raw {
+                name: "X".into(),
+                params: Props::default(),
+                wide: Vec::new(),
+                prims: vec![local_prim(&p, f, &BTreeMap::new(), &BTreeMap::new())],
+            };
+            let (fp, _) = to_footprint(
+                &raw,
+                &Mechanical::default(),
+                &mut Rounding::default(),
+                &mut Noted::default(),
+            )
+            .unwrap();
+            let Some(Shape::Text {
+                at, rotation_mdeg, ..
+            }) = fp.graphics.values().next().map(|g| &g.shape)
+            else {
+                panic!("{fp:?}")
+            };
+            assert_eq!(*rotation_mdeg, 90_000, "{f:?}");
+            *at
+        })
+        .collect();
+        let want = [1_016_000, 508_000];
+        for got in &centres {
+            assert!(
+                (got[0] - want[0]).abs() <= 10 && (got[1] - want[1]).abs() <= 10,
+                "{centres:?}, not {want:?}"
+            );
+        }
     }
 
     #[test]
