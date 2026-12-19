@@ -813,6 +813,22 @@ impl Session {
             Some(Some(d)) => d.checks.iter().map(|(i, _)| i.to_string()).collect(),
             _ => Default::default(),
         };
+        // A state an earlier dry run edited in place is carried back to the
+        // project first (ryueda 21.C), so its findings before are the
+        // project's, not that dry run's: its write may be this one.
+        if !matches!(self.dry, Some(Some(_))) {
+            let carry: Vec<crate::id::Id> = self
+                .lives
+                .iter()
+                .filter(|(i, _, _)| touched.contains(i.as_str()))
+                .map(|(i, _, _)| i.clone())
+                .collect();
+            for b in carry {
+                // A board that can't be checked keeps no state
+                // (`board_check` takes it out): the write's check says why.
+                let _ = self.board_check(&b);
+            }
+        }
         let held: std::collections::BTreeSet<String> =
             self.lives.iter().map(|(i, _, _)| i.to_string()).collect();
         // Each touched board's findings before, by pointer: not the check,
