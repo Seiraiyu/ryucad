@@ -4557,11 +4557,17 @@ pub(crate) fn check_edit(
     };
     drop(ctxs);
     // Each rule's profile stage, in `RULES`' order.
-    const NAMES: [&str; 24] = [
+    // Sized by `RULES`, so a rule added without its name doesn't build
+    // (a shorter list would leave the rules past it unrun).
+    const NAMES: [&str; RULES.len()] = [
         "rule.placements",
         "rule.copper",
         "rule.clearance",
         "rule.mask_clearance",
+        "rule.mask_slivers",
+        "rule.pad_openings",
+        "rule.silk_over",
+        "rule.same_net",
         "rule.via_in_pad",
         "rule.widths",
         "rule.drills",
@@ -4571,7 +4577,8 @@ pub(crate) fn check_edit(
         "rule.hole_clearance",
         "rule.edges",
         "rule.courtyards",
-        "rule.designators",
+        "rule.silk_overlap",
+        "rule.designator_faults",
         "rule.silk_edges",
         "rule.constraints",
         "rule.keepouts",
