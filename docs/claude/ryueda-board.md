@@ -860,10 +860,26 @@ Design 1374, plan 21.C (#1127, #1129, #1130; plan 1478, question 2044).
   - `connect_off_centre` is in `SCOPED`: the dirty tracks and those touching a dirty via or pad are judged, and the merge drops an old finding whose via or pad (`details.to`) is dirty (`kept_off_centre`).
   - Controlled impedance judges the nets with a dirty track (or partner) and those whose tracks' box, grown by the furthest reference plane and `MARGIN`, meets a box the copper edit marked (`Changed::marks`, `controlled::dirty_nets`), its reference copper through the copper's index. The merge keeps the other nets' findings (`controlled::CODES`).
   - Pairs and length stay whole (under 0.1 ms on the bar boards).
+  - 16.A's and 16.B's rules, after the merge (plan 1478 addendum 8):
+    - `same_net`'s via pairs start from the dirty keys;
+    - `mask_clearance` takes the dirty copper's openings, and the dirty openings' copper, through `PadBodies::masks` and the few untented vias' openings (`via_openings`);
+    - `mask_slivers_in` takes the openings near a dirty one the same way, its pair's ends in `openings_on`'s order (`Place`), so the witness points are a whole check's;
+    - `designator_faults_in` judges the designators of a dirty owner and those meeting a dirty owner's courtyard, against `kept::Courtyards`.
+    Each `Scope::All` path is main's, and `scoped_rules_find_of_the_dirty_what_they_find_whole` holds every dirty path to it on seeded boards.
+- **Every rule runs.** `NAMES` is sized `[&str; RULES.len()]`, so a rule can't go unnamed (the merge's zip of 29 rules with 24 names had silently dropped five). Under test `RULES_RAN` counts the rules a check ran, and `every_rule_runs_whole_and_in_an_edit` asserts it, whole and in an edit.
 - **The merge.** The new findings are sorted, then merged with the kept ones, which are sorted already (`merge_sorted`, as a stable sort orders them). `order` prints a code's name only when two codes differ. While `rules_key` holds, the preset and rules are the last check's (`check_with`'s `held`).
 - **A shared check is copied.** When something still holds the board's check, `update` copies the connectivity (`live.copy`) instead of rebuilding.
 - **Dry runs edit in place (question 2044).** A certificate's dry run (`Session::preview`) no longer forks the board's state. An update that replaces a state (a rebuild, a swap) hands it to the dry run (`Session::replaced`), and `end_dry` puts it back on refusal. A state edited in place is carried back by the board's next check, as an undo is. States the session lets go are dropped on a thread of their own (`drop_later`). `cli.rs`'s `a_refused_certificate_leaves_every_answer_and_file_as_before` holds a refusal to leaving every file, every read, an undo and the next check as they were.
-- **Budgets.** BUDGETS
+- **Budgets.** On `Spec::scale()`'s track write (`tests/bar.rs`, from `RYUEDA_PROFILE`):
+  - `live.check` within 30 ms (design 1374);
+  - `apply.compare` within 5 ms;
+  - `assemble.concat` and `apply.build` each under 5 ms.
+  The loose profile on cox-worker-1 (Xeon E5-2650, load 4-6, medians of five writes) moved as follows:
+  - after the merge with 16.B, `live.check` was 2,190 ms, of which `same_net` was 2,188;
+  - after S1 to S4 it is 28.8 ms (worst 48 ms), with `hole_clearance` the largest rule at 24 ms;
+  - `apply.compare` is 5.8 ms (worst 34), `assemble.concat` 1.2 ms (worst 10.7) and `apply.build` 0.8 ms; the loaded box's worst cases are well above its medians.
+  The strict verdict comes from bars.yml on cpp-v3-runner-1.
+- **Memory.** The held pour gaps on `a_scale_board`: 18,658 gaps in 12 entries, about 11 MB, plus about 0.6 MB of index, held with the check and shared by `fork`.
 
 ## Scope and spacing (decided in ryueda 16.A)
 

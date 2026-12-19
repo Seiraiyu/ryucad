@@ -931,7 +931,7 @@ fn the_carried_compare_is_the_compare() {
             let islands = placed
                 .iter()
                 .filter_map(|p| match p {
-                    ryu_copper::connect::Placement::On(id) => Some(id.clone()),
+                    ryu_copper::connect::Placement::On(id) => Some(*id),
                     _ => None,
                 })
                 .collect::<std::collections::BTreeSet<_>>();

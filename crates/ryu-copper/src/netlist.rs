@@ -624,7 +624,7 @@ mod tests {
         let view = IslandView::new(&c);
         let mut carried = Compare::default();
         let placed = placements(&c, &l.points);
-        let all: BTreeSet<IslandId<&str>> = view.iter().map(|i| i.id.clone()).collect();
+        let all: BTreeSet<IslandId<&str>> = view.iter().map(|i| i.id).collect();
         assert_eq!(
             carried.apply(&view, &c, &l.points, &placed, &all),
             compare_placed(&c, &l.points, &placed)
