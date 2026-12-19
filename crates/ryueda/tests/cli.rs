@@ -904,6 +904,41 @@ const WRITES: &[(&str, Dry)] = &[
         Dry::Run(&["board", "drawing", "delete", "main", "{drawing}"]),
     ),
     (
+        "board.document.create",
+        Dry::Covered(
+            "the_bucks_fabrication_document_from_the_cli",
+            &["board", "document", "create"],
+        ),
+    ),
+    (
+        "board.document.edit",
+        Dry::Covered(
+            "the_bucks_fabrication_document_from_the_cli",
+            &["board", "document", "edit"],
+        ),
+    ),
+    (
+        "board.document.layout",
+        Dry::Covered(
+            "the_bucks_fabrication_document_from_the_cli",
+            &["board", "document", "layout"],
+        ),
+    ),
+    (
+        "board.document.rename",
+        Dry::Covered(
+            "the_bucks_fabrication_document_from_the_cli",
+            &["board", "document", "rename"],
+        ),
+    ),
+    (
+        "board.document.delete",
+        Dry::Covered(
+            "the_bucks_fabrication_document_from_the_cli",
+            &["board", "document", "delete"],
+        ),
+    ),
+    (
         "board.keepout.edit",
         Dry::Run(&["board", "keepout", "edit", "main", "k1", "--keep", "vias"]),
     ),
@@ -2920,6 +2955,19 @@ fn every_protocol_method_has_a_command() {
         ("board.drawing.add", &["board", "drawing", "add"]),
         ("board.drawing.edit", &["board", "drawing", "edit"]),
         ("board.drawing.delete", &["board", "drawing", "delete"]),
+        ("board.document.create", &["board", "document", "create"]),
+        ("board.document.list", &["board", "document", "list"]),
+        ("board.document.show", &["board", "document", "show"]),
+        (
+            "board.document.describe",
+            &["board", "document", "describe"],
+        ),
+        ("board.document.edit", &["board", "document", "edit"]),
+        ("board.document.layout", &["board", "document", "layout"]),
+        ("board.document.render", &["board", "document", "render"]),
+        ("board.document.export", &["board", "document", "export"]),
+        ("board.document.delete", &["board", "document", "delete"]),
+        ("board.document.rename", &["board", "document", "rename"]),
         ("board.keepout.edit", &["board", "keepout", "edit"]),
         ("board.keepout.delete", &["board", "keepout", "delete"]),
         ("board.pour.add", &["board", "pour", "add"]),
@@ -15580,6 +15628,244 @@ fn board_commands_take_nets_by_name() {
         "board_net_not_found",
         1,
     );
+}
+
+/// ryueda 20.D: the buck's fabrication document, made, edited, laid out
+/// and written, alike in process and through the daemon.
+#[test]
+fn the_bucks_fabrication_document_from_the_cli() {
+    let p = Pair::buck();
+    for args in buck_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = buck_board::BOARD;
+    // A dry run answers the document and writes nothing (15.A).
+    let dry = p.ok(&[
+        "board",
+        "document",
+        "create",
+        id,
+        "--type",
+        "fabrication",
+        "--dry-run",
+    ]);
+    assert_eq!(dry["dry_run"], true, "{dry}");
+    assert_eq!(
+        p.ok(&["board", "document", "list", id])["documents"],
+        json!([])
+    );
+    let made = p.ok(&["board", "document", "create", id, "--type", "fabrication"]);
+    assert_eq!(made["document"], "fab", "{made}");
+    assert_eq!(made["reference"], format!("{id}:document/fab"));
+    // The buck's nets have no impedance targets: the drill, stackup and
+    // files (`layers`) tables, and no impedance table (it joins them on a
+    // board with targets, as Task 21's unit test holds).
+    let kinds: Vec<&str> = made["tables"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|t| t["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["drill", "stackup", "layers"], "{made}");
+    assert!(!kinds.contains(&"impedance"), "{made}");
+    let drill = &made["tables"]["t1"]["rows"];
+    let total = drill.as_array().unwrap().last().unwrap();
+    assert_eq!(total[4], "TOTAL");
+    // Every drilled hole once: the total is the count the drill files hold.
+    let show = p.ok(&["board", "show", id]);
+    assert!(
+        total[5].as_str().unwrap().parse::<usize>().unwrap() > 0,
+        "{show}"
+    );
+    // Fields filled, a dimension between two mounting holes added.
+    let ops = json!([{"op": "set", "fields": {"fields": {"finish": "ENIG", "class": "2", "material": "FR-4 TG150", "mask_colour": "GREEN", "silk_colour": "WHITE"}}}]);
+    let shown = p.ok(&["board", "document", "show", id, "fab"]);
+    let dry = p.ok(&[
+        "board",
+        "document",
+        "edit",
+        id,
+        "fab",
+        "--ops",
+        &ops.to_string(),
+        "--dry-run",
+    ]);
+    assert_eq!(dry["dry_run"], true, "{dry}");
+    assert_eq!(p.ok(&["board", "document", "show", id, "fab"]), shown);
+    let edited = p.ok(&[
+        "board",
+        "document",
+        "edit",
+        id,
+        "fab",
+        "--ops",
+        &ops.to_string(),
+    ]);
+    assert_eq!(edited["missing_fields"], json!([]), "{edited}");
+    p.ok(&[
+        "board",
+        "document",
+        "dim",
+        "add",
+        id,
+        "fab",
+        "--type",
+        "linear",
+        "--view",
+        "v1",
+        "--a",
+        "outline/e1",
+        "--b",
+        "outline/e3",
+    ]);
+    p.fails(
+        &[
+            "board",
+            "document",
+            "dim",
+            "add",
+            id,
+            "fab",
+            "--type",
+            "diameter",
+            "--view",
+            "v1",
+            "--of",
+            "hole/nope",
+        ],
+        "drawing_reference_unresolved",
+        1,
+    );
+    p.fails(
+        &["board", "document", "show", id, "nope"],
+        "board_document_not_found",
+        1,
+    );
+    let laid = p.ok(&["board", "document", "layout", id, "fab", "--dry-run"]);
+    assert_eq!(laid["dry_run"], true);
+    // A clean per-member merge can leave a dimension on a view the other
+    // side removed (ours removes v2, theirs adds d3 on it): layout refuses
+    // that document, in process and through the daemon, and never panics.
+    let rel = format!("board/boards/{id}/documents/fab.json");
+    let good = fs::read_to_string(p.direct.join(&rel)).unwrap();
+    let file: Value = serde_json::from_str(&good).unwrap();
+    let mut base = file.clone();
+    base["views"]["v2"] = base["views"]["v1"].clone();
+    let mut ours = base.clone();
+    ours["views"].as_object_mut().unwrap().remove("v2");
+    let mut theirs = base.clone();
+    let mut d3 = base["annotations"]["d1"].clone();
+    d3["view"] = json!("v2");
+    theirs["annotations"]["d3"] = d3;
+    let m = ryueda::merge::merge(Some(&base), &ours, &theirs);
+    assert!(m.is_clean(), "{:?}", m.conflicts);
+    p.write(&rel, &serde_json::to_string(&m.value).unwrap());
+    for dry in [true, false] {
+        let mut args = vec!["board", "document", "layout", id, "fab"];
+        if dry {
+            args.push("--dry-run");
+        }
+        let e = p.fails(&args, "invalid_document", 1);
+        assert_eq!(e["details"]["pointer"], "/annotations/d3/view", "{e}");
+    }
+    p.write(&rel, &good);
+    let text = p.ok(&["board", "document", "describe", id, "fab"]);
+    assert!(
+        text["text"].as_str().unwrap().contains("drill table"),
+        "{text}"
+    );
+    for (out, magic) in [
+        ("fab.pdf", &b"%PDF-"[..]),
+        ("fab.svg", &b"<"[..]),
+        ("fab.dxf", &b"  0"[..]),
+    ] {
+        p.ok(&["board", "document", "export", id, "fab", "--out", out]);
+        for dir in [&p.direct, &p.daemon] {
+            let bytes = std::fs::read(dir.join("board").join(out)).unwrap();
+            assert!(bytes.starts_with(magic), "{out}");
+        }
+    }
+    p.ok(&["board", "document", "render", id, "fab", "--out", "fab.png"]);
+    // The two runs wrote the same bytes.
+    for out in ["fab.pdf", "fab.svg", "fab.dxf", "fab.png"] {
+        assert_eq!(
+            std::fs::read(p.direct.join("board").join(out)).unwrap(),
+            std::fs::read(p.daemon.join("board").join(out)).unwrap(),
+            "{out}"
+        );
+    }
+    // The document is a project file that check reads clean.
+    let report = p.ok(&["check"]);
+    assert_eq!(report["errors"], 0, "{report}");
+    let dry = p.ok(&[
+        "board",
+        "document",
+        "rename",
+        id,
+        "fab",
+        "fab-main",
+        "--dry-run",
+    ]);
+    assert_eq!(dry["dry_run"], true, "{dry}");
+    p.ok(&["board", "document", "rename", id, "fab", "fab-main"]);
+    let dry = p.ok(&["board", "document", "delete", id, "fab-main", "--dry-run"]);
+    assert_eq!(dry["dry_run"], true, "{dry}");
+    assert_eq!(
+        p.ok(&["board", "document", "list", id])["documents"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    p.ok(&["board", "document", "delete", id, "fab-main"]);
+    assert_eq!(
+        p.ok(&["board", "document", "list", id])["documents"],
+        json!([])
+    );
+    // Through the daemon a document's write is logged and undone.
+    let run = |args: &[&str]| p.run_in(&p.daemon, "board", args);
+    assert_eq!(
+        run(&["board", "document", "create", id, "--type", "custom"]).0,
+        0
+    );
+    let (_, h) = run(&["history"]);
+    assert!(
+        h["result"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["method"] == "board.document.create"),
+        "{h}"
+    );
+    let (code, u) = run(&["undo"]);
+    assert_eq!(code, 0, "{u}");
+    let (_, l) = run(&["board", "document", "list", id]);
+    assert_eq!(l["result"]["documents"], json!([]), "{l}");
+    // An edit is undone too, back to the document it edited.
+    assert_eq!(
+        run(&["board", "document", "create", id, "--type", "fabrication"]).0,
+        0
+    );
+    let (_, before) = run(&["board", "document", "show", id, "fab"]);
+    let ops = json!([{"op": "set", "fields": {"fields": {"finish": "ENIG"}}}]).to_string();
+    let (code, e) = run(&["board", "document", "edit", id, "fab", "--ops", &ops]);
+    assert_eq!(code, 0, "{e}");
+    assert_eq!(e["result"]["file"]["fields"]["finish"], "ENIG", "{e}");
+    let (_, h) = run(&["history"]);
+    assert!(
+        h["result"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["method"] == "board.document.edit"),
+        "{h}"
+    );
+    let (code, u) = run(&["undo"]);
+    assert_eq!(code, 0, "{u}");
+    let (_, after) = run(&["board", "document", "show", id, "fab"]);
+    assert_eq!(after["result"]["file"], before["result"]["file"], "{after}");
+    assert!(after["result"]["file"]["fields"].get("finish").is_none());
 }
 
 /// Pours from the CLI (ryueda 7.D): a ground plane on the round's board,
