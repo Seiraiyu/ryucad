@@ -316,6 +316,25 @@ pub fn package(
             json!({"board": format!("board/{id}"), "findings": check.findings, "drc": drc}),
         ));
     }
+    // ryueda 20.E: each of the board's documents as a PDF, built while
+    // the session is still the caller's to borrow.
+    let mut drawings: Vec<File> = Vec::new();
+    if formats.contains(&"gerber") && !ask.no_documents {
+        let ids: Vec<String> = session.project().boards[&id]
+            .documents
+            .keys()
+            .map(ToString::to_string)
+            .collect();
+        for d in ids {
+            let (_, did, doc, _, built) = super::document::cmd::built(session, id.as_str(), &d)
+                .map_err(|e| e.with("document", d.as_str()))?;
+            drawings.push(File {
+                bytes: Some(super::document::output::pdf(&built, &doc.name)),
+                document: Some((did.to_string(), doc.kind)),
+                ..File::text(String::new(), "drawing".into(), String::new())
+            });
+        }
+    }
     let session: &Session = session;
     let p = session.project();
     let b = &p.boards[&id];
@@ -357,6 +376,10 @@ pub fn package(
             format!("pick-and-place-{}", form.name),
             assembly::pos_form(&rows, form),
         ));
+    }
+    for mut f in drawings {
+        f.name = format!("{stem}-{}.pdf", f.document.as_ref().expect("a drawing").0);
+        files.push(f);
     }
     if let Some(time) = &time {
         // ryueda 16.B: capped vias, by tenting or in a filled pad (16.A's).
@@ -533,6 +556,71 @@ fn via_masks(s: &BoardShapes, board: &str) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_export_writes_each_documents_pdf_unless_asked_not_to() {
+        let (_dir, mut s) = crate::board::document::cmd::tests::session_with_board();
+        let gerber = ["gerber".to_owned()];
+        let ask = |no_documents| Ask {
+            allow_errors: true,
+            formats: &gerber,
+            time_stamp: None,
+            no_documents,
+        };
+        let (before, blob) = package(&mut s, "b", &ask(false), "0.0.0").unwrap();
+        assert!(blob.is_empty(), "no documents, no bytes");
+        crate::board::document::cmd::create(
+            &mut s,
+            "b",
+            &crate::board::document::cmd::CreateAsk {
+                kind: "fabrication",
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        let (v, blob) = package(&mut s, "b", &ask(false), "0.0.0").unwrap();
+        let pdf = v["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["function"] == "drawing")
+            .unwrap();
+        assert!(pdf["name"].as_str().unwrap().ends_with("-fab.pdf"), "{pdf}");
+        assert_eq!(pdf["type"], "fabrication");
+        assert_eq!(pdf["document"], "fab");
+        assert!(pdf.get("text").is_none(), "{pdf}");
+        let o = pdf["offset"].as_u64().unwrap() as usize;
+        assert_eq!(&blob[o..o + 4], b"%PDF");
+        assert_eq!(blob.len() as u64, pdf["bytes"].as_u64().unwrap());
+        // The manifest lists it with its hash, by its bytes.
+        let manifest = v["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["function"] == "manifest")
+            .unwrap();
+        let m: Value = serde_json::from_str(manifest["text"].as_str().unwrap()).unwrap();
+        let listed = m["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["function"] == "drawing")
+            .unwrap();
+        assert_eq!(listed["blake3"], json!(hash(&blob)));
+        // --no-documents is the package without them, file for file.
+        let (none, blob) = package(&mut s, "b", &ask(true), "0.0.0").unwrap();
+        assert!(blob.is_empty());
+        let names = |v: &Value| -> Vec<String> {
+            v["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| f["name"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(names(&none), names(&before));
+    }
 
     #[test]
     fn a_binary_file_is_hashed_by_its_bytes_and_answered_by_its_offset() {

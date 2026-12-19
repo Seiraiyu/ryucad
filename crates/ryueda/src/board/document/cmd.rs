@@ -748,7 +748,7 @@ pub fn export(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A session on a project holding board `b` (a via in a pour), and

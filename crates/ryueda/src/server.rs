@@ -668,6 +668,7 @@ pub(crate) fn working(
             board,
             formats,
             time_stamp,
+            no_documents,
         } => {
             let export_allows = session.allow_errors;
             let (v, blob) = crate::board::export::package(
@@ -677,7 +678,7 @@ pub(crate) fn working(
                     allow_errors: export_allows,
                     formats: &formats,
                     time_stamp: time_stamp.as_deref(),
-                    no_documents: false,
+                    no_documents,
                 },
                 env!("CARGO_PKG_VERSION"),
             )?;

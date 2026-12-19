@@ -3256,7 +3256,8 @@ enum BoardCmd {
         check: Option<PathBuf>,
     },
     /// The fabrication package into --out: Gerber X2 per layer, Excellon
-    /// drills, the BOM and pick and place, and manifest.json. Refused
+    /// drills, the BOM and pick and place, each of the board's documents
+    /// as a PDF, and manifest.json. Refused
     /// (drc_failed) while the board has a DRC error, unless
     /// --allow-errors, which the manifest records.
     ///
@@ -3280,6 +3281,10 @@ enum BoardCmd {
         /// last commit's when the board is as committed, else now.
         #[arg(long)]
         time_stamp: Option<String>,
+        /// Leave the board's documents (`board document`) out; by default
+        /// each is written as `<board>-<document>.pdf`.
+        #[arg(long)]
+        no_documents: bool,
     },
 }
 
@@ -8524,11 +8529,13 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             board,
             formats,
             time_stamp,
+            no_documents,
             ..
         }) => Request::BoardExport {
             board: board.clone(),
             formats: formats.clone(),
             time_stamp: time_stamp.clone(),
+            no_documents: *no_documents,
         },
         Command::Doctor { repairs } if repairs.is_empty() => Request::Doctor {},
         Command::Merge(MergeCmd::Status { full, .. }) => Request::MergeStatus { full: *full },

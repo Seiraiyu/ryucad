@@ -2247,6 +2247,9 @@ pub enum Request {
         /// The IPC-2581 file's time, `YYYY-MM-DDTHH:MM:SSZ`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         time_stamp: Option<String>,
+        /// Leave the board's documents out of the package (ryueda 20.E).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_documents: bool,
     },
     /// A functional block, its ID random unless given.
     #[serde(rename = "block.create")]
