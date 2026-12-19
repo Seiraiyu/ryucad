@@ -254,7 +254,8 @@ const BEADS: [&str; 3] = ["ramp_up", "ramp_down", "ramp_ramp"];
 
 fn bead(row: &str) -> Bead {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/keyed");
-    let body = |name: &str| decode_body(&std::fs::read(format!("{dir}/{name}.body")).unwrap()).unwrap();
+    let body =
+        |name: &str| decode_body(&std::fs::read(format!("{dir}/{name}.body")).unwrap()).unwrap();
     let blends = std::fs::read_to_string(format!("{dir}/{row}.txt"))
         .unwrap()
         .lines()

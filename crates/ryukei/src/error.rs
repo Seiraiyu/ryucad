@@ -2093,12 +2093,26 @@ mod renamed_tests {
             Error::InvalidBlend(BlendError::Overflow { edge: fa, face: fb })
         );
         assert_eq!(
-            Error::InvalidBlend(BlendError::OpenTangentChain { blended: b, open: a }).renamed(&f),
-            Error::InvalidBlend(BlendError::OpenTangentChain { blended: fb, open: fa })
+            Error::InvalidBlend(BlendError::OpenTangentChain {
+                blended: b,
+                open: a
+            })
+            .renamed(&f),
+            Error::InvalidBlend(BlendError::OpenTangentChain {
+                blended: fb,
+                open: fa
+            })
         );
         assert_eq!(
-            Error::InvalidBoolean(BooleanError::ToleranceTooLarge { at: a, needed: 1e-3 }).renamed(&f),
-            Error::InvalidBoolean(BooleanError::ToleranceTooLarge { at: fa, needed: 1e-3 })
+            Error::InvalidBoolean(BooleanError::ToleranceTooLarge {
+                at: a,
+                needed: 1e-3
+            })
+            .renamed(&f),
+            Error::InvalidBoolean(BooleanError::ToleranceTooLarge {
+                at: fa,
+                needed: 1e-3
+            })
         );
         assert_eq!(
             Error::InvalidBoolean(BooleanError::Uncertain { a: b, b: a }).renamed(&f),
@@ -2106,8 +2120,15 @@ mod renamed_tests {
         );
         let at = crate::geom::Point3::new(0.0, 0.0, 0.0);
         assert_eq!(
-            Error::InvalidBoolean(BooleanError::NonManifold { at, faces: vec![a, b] }).renamed(&f),
-            Error::InvalidBoolean(BooleanError::NonManifold { at, faces: vec![fa, fb] })
+            Error::InvalidBoolean(BooleanError::NonManifold {
+                at,
+                faces: vec![a, b]
+            })
+            .renamed(&f),
+            Error::InvalidBoolean(BooleanError::NonManifold {
+                at,
+                faces: vec![fa, fb]
+            })
         );
     }
 }
