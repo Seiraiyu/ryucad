@@ -431,12 +431,23 @@ fn chain_build(
             .map_or(body.edges[cut].name, |&(_, n)| n);
         let starts_here = body.edges[cut].start == v;
         let x = crossings[0];
-        let (s, _) = euler::semv(body, keys.next(), cut, x.at, x.point)?;
+        // A capped end's crossing lies past the vertex: the cut is split
+        // inside, and its far piece carried on to the crossing.
+        let split = if x.capped {
+            let [a, b] = body.edges[cut].interval;
+            0.5 * (a + b)
+        } else {
+            x.at
+        };
+        let (s, _) = euler::semv(body, keys.next(), cut, split, x.point)?;
         let (near, far) = if starts_here {
             (cut, s.edge)
         } else {
             (s.edge, cut)
         };
+        if x.capped {
+            move_end(body, far, s.vertex, x.at)?;
+        }
         made.keep.push((EntityId::Edge(far), old));
         made.modified.insert(EntityId::Edge(far));
         end_edges[vi] = Some((near, s.vertex));

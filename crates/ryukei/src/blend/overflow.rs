@@ -167,17 +167,59 @@ pub(crate) fn check(
             };
             let edge = specs[chain.edges[seg.edges[0]].0].name;
             match &plan.joints[*vi] {
-                Joint::End { face, curve, .. } => items.push(Item {
-                    face: *face,
-                    curve: &curve.curve,
-                    interval: curve.interval,
-                    pcurve: (&curve.pcurves[1].0, curve.pcurves[1].1),
-                    tolerance: curve.tolerance,
-                    allowed: cuts.to_vec(),
-                    edge,
-                    chain: ci,
-                    strip: Vec::new(),
-                }),
+                Joint::End {
+                    face,
+                    curve,
+                    crossings,
+                } => {
+                    // A capped end's cut carried on past its vertex (#1758)
+                    // must stay inside the rail's face: the end face's
+                    // extension crosses nothing there.
+                    let v = body.vertices[chain.vertices[*vi]].point;
+                    for (side, x) in crossings.iter().enumerate() {
+                        if !x.capped {
+                            continue;
+                        }
+                        let e = &body.edges[x.cut];
+                        let c = &body.curves[e.curve];
+                        let [t0, t1] = e.interval;
+                        let tv = if c.point(t0).distance(v) <= c.point(t1).distance(v) {
+                            t0
+                        } else {
+                            t1
+                        };
+                        let f = seg.faces[side];
+                        let Some(pc) = body
+                            .edge_fins(x.cut)
+                            .find(|&g| body.loops[body.fins[g].loop_].face == f)
+                            .and_then(|g| body.fins[g].pcurve)
+                        else {
+                            return Err(BlendError::Uncertain { at: edge }.into());
+                        };
+                        items.push(Item {
+                            face: f,
+                            curve: c,
+                            interval: [tv.min(x.at), tv.max(x.at)],
+                            pcurve: (&body.curves2[pc.curve], pc.map),
+                            tolerance: e.tolerance.get(),
+                            allowed: vec![x.cut],
+                            edge,
+                            chain: ci,
+                            strip: Vec::new(),
+                        });
+                    }
+                    items.push(Item {
+                        face: *face,
+                        curve: &curve.curve,
+                        interval: curve.interval,
+                        pcurve: (&curve.pcurves[1].0, curve.pcurves[1].1),
+                        tolerance: curve.tolerance,
+                        allowed: cuts.to_vec(),
+                        edge,
+                        chain: ci,
+                        strip: Vec::new(),
+                    });
+                }
                 Joint::Fan {
                     faces,
                     edges,
