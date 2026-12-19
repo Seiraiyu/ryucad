@@ -8407,7 +8407,8 @@ mod tests {
         for c in &mut s.courtyards {
             c.owner = "b:TP4".into();
         }
-        let f = courtyards(&s, "b", &Rules::plain(P), crate::board::drc::Scope::All);
+        let c = connect::connect("b", &s);
+        let f = courtyards(&c, &s, "b", &Rules::plain(P), crate::board::drc::Scope::All);
         assert_eq!(codes(&f), [Code::DrcCourtyardOverlap]);
         assert_eq!(f[0].refs, ["b:x/tp4", "b:y/tp4"]);
         assert_eq!(f[0].message, "b:x/tp4 and b:y/tp4's courtyards touch");

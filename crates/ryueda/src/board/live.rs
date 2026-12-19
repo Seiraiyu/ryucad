@@ -368,6 +368,9 @@ fn dirty_of(
         for o in &d.objs {
             match o {
                 Obj::Placement(r) => {
+                    // The part by its occurrence: a finding names it so
+                    // where a merge gave two parts one label (#1615).
+                    d.refs.insert(format!("{board}:{r}"));
                     let Some((_, x)) = ps.by.get(o) else { continue };
                     d.refs.extend(
                         x.pads
@@ -606,6 +609,53 @@ mod tests {
             said(live.check()),
             said(&crate::board::drc::check(&p, &p.boards[&id]).unwrap())
         );
+    }
+
+    /// #1615 under 21.C: two parts a merge gave one label, whose
+    /// courtyards' finding names their occurrences, moved together and
+    /// apart: each edit says what a rebuild says, the overlap gone too.
+    #[test]
+    fn parts_of_one_label_moved_check_as_a_rebuild() {
+        let at = |path: &str, x: i64| {
+            let pl = crate::board::file::Placement {
+                at: [x, 10_000_000],
+                side: crate::board::file::PlacementSide::Top,
+                ..crate::board::file::Placement::default()
+            };
+            (
+                format!("boards/b/placements/{path}.json"),
+                crate::doc::to_string(&pl, crate::board::PLACEMENT_KIND, 1),
+            )
+        };
+        let board = |x9: i64| {
+            let (dir, p) = crate::netlist::tests::project(&[(
+                "blocks/top/components/r9.json",
+                serde_json::json!({"kind": crate::conn::COMPONENT_KIND, "format": 1,
+                    "of": {"id": "r_100k"}, "refdes": "R1",
+                    "pins": {"1": "sda", "2": {"rail": "v3v3"}}}),
+            )]);
+            let r1 = crate::board::file::placement_name("r1");
+            let r9 = crate::board::file::placement_name("r9");
+            crate::board::shapes::tests::placed_in(dir, p, 2, &[at(&r1, 30_000_000), at(&r9, x9)])
+        };
+        let (_d, p, id) = board(40_000_000);
+        let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+        let overlap = |c: &BoardCheck| {
+            c.findings
+                .iter()
+                .filter(|f| f.code == crate::error::Code::DrcCourtyardOverlap)
+                .count()
+        };
+        assert_eq!(overlap(live.check()), 0);
+        for x9 in [30_300_000, 30_400_000, 40_000_000] {
+            let (_d2, p2, _) = board(x9);
+            assert_eq!(live.update(&p2, &p2.boards[&id]).unwrap(), Update::Edited);
+            let fresh = crate::board::drc::check(&p2, &p2.boards[&id]).unwrap();
+            assert_eq!(said(live.check()), said(&fresh), "r9 at {x9}");
+            if x9 < 40_000_000 {
+                assert_eq!(overlap(&fresh), 1, "r9 at {x9}: {:?}", fresh.findings);
+            }
+        }
     }
 
     #[test]

@@ -2510,6 +2510,17 @@ pub(crate) mod tests {
         extra: &[(String, String)],
     ) -> (tempfile::TempDir, Project, crate::id::Id) {
         let (dir, p) = crate::netlist::tests::project(&[]);
+        placed_in(dir, p, layers, extra)
+    }
+
+    /// [`placed_on`] for the project `p` in `dir`: every part placed, and
+    /// `extra` files beside them.
+    pub(crate) fn placed_in(
+        dir: tempfile::TempDir,
+        p: Project,
+        layers: usize,
+        extra: &[(String, String)],
+    ) -> (tempfile::TempDir, Project, crate::id::Id) {
         let design = crate::netlist::one_design(&p, None).unwrap();
         let (_, occs) = occ::occurrences(&p, &design).unwrap();
         let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
