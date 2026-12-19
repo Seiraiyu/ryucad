@@ -1,0 +1,16 @@
+{
+  "footprints": [
+    {
+      "footprint": {
+        "id": "l_srn6045"
+      }
+    }
+  ],
+  "format": 1,
+  "kind": "ryueda.libcomp",
+  "prefix": "L",
+  "symbol": {
+    "id": "l"
+  },
+  "value": "3.3uH"
+}

@@ -1,0 +1,18 @@
+{
+  "at": [
+    44300000,
+    14600000
+  ],
+  "fields": {
+    "reference": {
+      "at": [
+        -5087500,
+        0
+      ],
+      "rotation_mdeg": 0
+    }
+  },
+  "format": 2,
+  "kind": "ryueda.placement",
+  "rotation_mdeg": 90000
+}

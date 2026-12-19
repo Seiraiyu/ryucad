@@ -1,0 +1,8 @@
+{
+  "connect": "solid",
+  "format": 1,
+  "kind": "ryueda.pour",
+  "layer": "top",
+  "net": "rail:gnd",
+  "whole": true
+}

@@ -1,0 +1,22 @@
+{
+  "format": 1,
+  "kind": "ryueda.component",
+  "of": {
+    "id": "conn8_exp8"
+  },
+  "pins": {
+    "1": {
+      "rail": "gnd"
+    },
+    "2": {
+      "rail": "v3v3"
+    },
+    "3": "gpio12",
+    "4": "gpio13",
+    "5": "gpio15",
+    "6": "gpio14",
+    "7": "gpio8",
+    "8": "gpio9"
+  },
+  "refdes": "J1"
+}

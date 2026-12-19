@@ -1,0 +1,205 @@
+{
+  "fields": {
+    "reference": {
+      "at": [
+        0,
+        3180000
+      ],
+      "layer": "silk.top",
+      "size_nm": [
+        1000000,
+        1000000
+      ],
+      "thickness_nm": 150000
+    }
+  },
+  "format": 1,
+  "graphics": {
+    "g1": {
+      "end": [
+        4650000,
+        -2480000
+      ],
+      "layer": "courtyard.top",
+      "start": [
+        -4650000,
+        2480000
+      ],
+      "type": "rect",
+      "width_nm": 50000
+    }
+  },
+  "kind": "ryueda.footprint",
+  "mount": "smd",
+  "name": "SOIC-8_5.3x5.3mm_P1.27mm",
+  "pads": {
+    "p1": {
+      "at": [
+        -3588000,
+        1905000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "1",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        1625000,
+        650000
+      ]
+    },
+    "p2": {
+      "at": [
+        -3588000,
+        635000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "2",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        1625000,
+        650000
+      ]
+    },
+    "p3": {
+      "at": [
+        -3588000,
+        -635000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "3",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        1625000,
+        650000
+      ]
+    },
+    "p4": {
+      "at": [
+        -3588000,
+        -1905000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "4",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        1625000,
+        650000
+      ]
+    },
+    "p5": {
+      "at": [
+        3588000,
+        -1905000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "5",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        1625000,
+        650000
+      ]
+    },
+    "p6": {
+      "at": [
+        3588000,
+        -635000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "6",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        1625000,
+        650000
+      ]
+    },
+    "p7": {
+      "at": [
+        3588000,
+        635000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "7",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        1625000,
+        650000
+      ]
+    },
+    "p8": {
+      "at": [
+        3588000,
+        1905000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "8",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        1625000,
+        650000
+      ]
+    }
+  }
+}
