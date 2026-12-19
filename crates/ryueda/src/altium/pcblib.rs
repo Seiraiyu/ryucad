@@ -1271,6 +1271,7 @@ pub fn to_footprint(
                 stroke,
                 wide,
                 text,
+                mirrored,
                 ..
             } => {
                 let text = usize::try_from(*wide)
@@ -1282,12 +1283,28 @@ pub fn to_footprint(
                     continue;
                 };
                 let h = nm(*height, r);
+                let stroke = nm(*stroke, r);
+                // Altium's height is the box's outer height; ryueda's size
+                // the stroke's centreline (#1685).
+                let s = (h - stroke).max(stroke);
+                let size_nm = [s, s];
+                let rot = units::mdeg(*rotation, r);
+                // A field's string is the placed reference or value, which
+                // the footprint doesn't know: its box is the length a KiCad
+                // field has before it's placed (plan 23.B, Task 6).
+                let drawn = match text.to_ascii_lowercase().as_str() {
+                    ".designator" => "REF**",
+                    ".comment" => "VALUE",
+                    _ => text.as_str(),
+                };
+                let corner = pt(*at, r);
+                let at = crate::board::text::from_corner(drawn, corner, rot, [s, h], *mirrored);
                 let field = Field {
                     layer: l.clone(),
-                    at: pt(*at, r),
-                    rotation_mdeg: units::mdeg(*rotation, r),
-                    size_nm: [h, h],
-                    thickness_nm: nm(*stroke, r),
+                    at,
+                    rotation_mdeg: rot,
+                    size_nm,
+                    thickness_nm: stroke,
                     hidden: false,
                 };
                 match text.to_ascii_lowercase().as_str() {
@@ -1457,6 +1474,29 @@ pub(crate) mod tests {
         x.extend([0, 0]);
         x.extend(0f64.to_le_bytes());
         x.push(0);
+        x.extend(i32s(&[1_000]));
+        x.resize(115, 0);
+        x.extend(i32s(&[-1]));
+        x.resize(230, 0);
+        let mut out = vec![5];
+        out.extend(block(&x));
+        out.extend(string_block(s));
+        out
+    }
+
+    pub(crate) fn text_turned(
+        layer: u8,
+        at: [i32; 2],
+        h: i32,
+        rotation: f64,
+        mirrored: bool,
+        s: &str,
+    ) -> Vec<u8> {
+        let mut x = prefix(layer);
+        x.extend(i32s(&[at[0], at[1], h]));
+        x.extend([0, 0]);
+        x.extend(rotation.to_le_bytes());
+        x.push(u8::from(mirrored));
         x.extend(i32s(&[1_000]));
         x.resize(115, 0);
         x.extend(i32s(&[-1]));
@@ -1763,6 +1803,59 @@ pub(crate) mod tests {
         assert_eq!(bodies[0].rotation_mdeg, [0, 0, 90_000]);
         assert_eq!(f.height_nm, Some(500_000));
         assert!(f.check().iter().all(|x| !x.is_error()), "{:?}", f.check());
+    }
+
+    /// Altium's text location is its box's corner, the lower left in the
+    /// text's frame or the lower right when mirrored, turned by its
+    /// rotation; ryueda's is the centre (#1685). A 1 mm string at the
+    /// origin, plain at 0 on the top overlay and mirrored at 90 on the
+    /// bottom overlay; and the designator field likewise.
+    #[test]
+    fn altium_text_is_centred_from_its_corner() {
+        let data = [
+            string_block("R0402"),
+            pad("1", 1, [-196_850, 0], [196_850, 196_850], 0, 2, true, None),
+            text_turned(33, [0, 0], 393_700, 0.0, false, "AB"),
+            text_turned(34, [0, 0], 393_700, 90.0, true, "CD"),
+            text_turned(33, [0, 0], 393_700, 0.0, false, ".Designator"),
+        ]
+        .concat();
+        let (name, p) = prims("R0402/Data", &data, &mut Text::default()).unwrap();
+        let raw = Raw {
+            name,
+            params: Props::default(),
+            wide: Vec::new(),
+            prims: p,
+        };
+        let mut noted = Noted::default();
+        let (f, _) = to_footprint(
+            &raw,
+            &Mechanical::default(),
+            &mut Rounding::default(),
+            &mut noted,
+        )
+        .unwrap();
+        let texts: Vec<(&str, [i64; 2], [i64; 2])> = f
+            .graphics
+            .values()
+            .filter_map(|g| match &g.shape {
+                Shape::Text {
+                    text, at, size_nm, ..
+                } => Some((text.as_str(), *at, *size_nm)),
+                _ => None,
+            })
+            .collect();
+        let half = |s: &str, size: [i64; 2]| crate::board::text::drawn_width(s, size[0]) / 2;
+        let (_, ab, size) = texts.iter().find(|t| t.0 == "AB").copied().unwrap();
+        assert_eq!(ab, [half("AB", size), 500_000], "AB: {texts:?}");
+        // Mirrored and turned 90: R(90)·(-L/2, h/2) = (-h/2, -L/2).
+        let (_, cd, size) = texts.iter().find(|t| t.0 == "CD").copied().unwrap();
+        assert_eq!(cd, [-500_000, -half("CD", size)], "CD: {texts:?}");
+        let r = f.fields.reference.as_ref().unwrap();
+        // The designator's length is its reference's, unknown here: its
+        // box is centred on the stand-in `REF**`'s length at least
+        // upward, half its height off the corner.
+        assert_eq!(r.at[1], 500_000, "{r:?}");
     }
 
     /// #1451: a region of KIND 1 on copper is a polygon cutout, a keepout

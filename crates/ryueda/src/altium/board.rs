@@ -2193,6 +2193,7 @@ fn shapes(
                 stroke,
                 text,
                 wide,
+                mirrored,
                 ..
             } => {
                 let t = u32::try_from(*wide)
@@ -2207,16 +2208,25 @@ fn shapes(
                     && crate::board::drawing::layer_ok(&l)
                 {
                     let h = nm(*height, r);
+                    let stroke = nm(*stroke, r);
+                    // Altium's height is the box's outer height; ryueda's
+                    // size the stroke's centreline, and its place the box's
+                    // centre where Altium's is its corner (#1685).
+                    let s = (h - stroke).max(stroke);
+                    let rot = units::mdeg(*rotation, r);
+                    let corner = [nm(at[0], r), nm(at[1], r)];
+                    let centre =
+                        crate::board::text::from_corner(&t, corner, rot, [s, h], *mirrored);
                     b.drawings.insert(
                         Key::new("drawing", format!("text:{layer}:{},{}:{t}", at[0], at[1])),
                         Graphic {
                             layer: l,
                             shape: Shape::Text {
                                 text: t,
-                                at: [nm(at[0], r), nm(at[1], r)],
-                                rotation_mdeg: units::mdeg(*rotation, r),
-                                size_nm: [h, h],
-                                thickness_nm: nm(*stroke, r),
+                                at: centre,
+                                rotation_mdeg: rot,
+                                size_nm: [s, s],
+                                thickness_nm: stroke,
                                 hidden: false,
                             },
                         },
