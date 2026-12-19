@@ -429,13 +429,15 @@ jobs:
           else
             echo "::notice::runner has no AVX-512; x86-64-v4 skipped"
           fi
-      # Releases stamp the tag's version in before they test (release.yml),
-      # so a golden hash that reads the version must fail here, before
-      # anything is published.
+      # Releases stamp the tag's version in before they test (release.yml,
+      # ryueda-release.yml and the rest), so a golden hash that reads the
+      # version must fail here, before anything is published (#1669: the
+      # JLC probes' Gerbers failed ryueda's release builds instead). Every
+      # crate with a determinism test, which release_only.rs checks.
       - name: a stamped version, as a release builds
         run: |
           sh scripts/stamp-version.sh 9.9.9-ci
-          cargo test --locked -p ryukei -p ryusketch -p ryumate -p ryustep -p ryucad --release --test determinism
+          cargo test --locked -p ryu-board -p ryu-copper -p ryu-gerber -p ryu-ipc2581 -p ryu-si -p ryu-spice -p ryucad -p ryudfm -p ryueda -p ryufield -p ryukei -p ryumate -p ryuplm -p ryusch -p ryusketch -p ryustep --release --test determinism
         env:
           CARGO_TARGET_DIR: target/stamped
 
