@@ -1961,6 +1961,7 @@ impl Feature {
             Feature::Fillet(f) => f.references(),
             Feature::Chamfer(c) => c.references(),
             Feature::Shell(s) => s.references(),
+            Feature::Field(f) => f.references(),
             // A plane that is a face, or the faces it cuts with.
             Feature::Split(s) => s
                 .references()
@@ -2048,8 +2049,14 @@ impl Feature {
             .into_iter()
             .filter_map(|(_, g)| g.feature())
             .chain(self.references().into_iter().map(|(_, r)| &r.feature))
-            // The field features a field's tree reuses (ryufield 1.B).
-            .chain(self.field().into_iter().flat_map(|f| f.uses()));
+            // The field features a field's tree reuses (ryufield 1.B), and
+            // the solids its distances measure to (1.C).
+            .chain(self.field().into_iter().flat_map(|f| f.uses()))
+            .chain(
+                self.field()
+                    .into_iter()
+                    .flat_map(|f| f.bodies().into_iter().map(|(b, _)| b)),
+            );
         for id in named {
             if !out.contains(&id) {
                 out.push(id);

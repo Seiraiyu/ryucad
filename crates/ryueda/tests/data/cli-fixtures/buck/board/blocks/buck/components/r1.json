@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "kind": "ryueda.component",
+  "of": {
+    "id": "r_47k"
+  },
+  "pins": {
+    "1": {
+      "rail": "gnd"
+    },
+    "2": "n_c5_2"
+  },
+  "refdes": "R1"
+}

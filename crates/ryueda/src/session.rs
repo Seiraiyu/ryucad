@@ -1147,14 +1147,18 @@ mod tests {
     /// every file does.
     #[test]
     fn a_watched_session_sees_outside_edits_and_its_own_writes() {
+        eprintln!("#1778: project");
         let (dir, _) = crate::netlist::tests::project(&[]);
         let root = dir.path().join("board");
         let marks = tempfile::tempdir().unwrap();
+        eprintln!("#1778: open");
         let mut s = Session::open(&root)
             .unwrap()
             .with_watch(&marks.path().join("m"));
+        eprintln!("#1778: watch status");
         assert_eq!(s.watch_status().unwrap()["watching"], true);
         // The first request checks every file: the watch just started.
+        eprintln!("#1778: first refresh");
         s.refresh_changes().unwrap();
         let rail = std::fs::read_dir(root.join("rails"))
             .unwrap()
@@ -1166,15 +1170,21 @@ mod tests {
         let text = std::fs::read_to_string(&rail).unwrap();
         let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
         v["name"] = serde_json::json!("Renamed");
+        eprintln!("#1778: outside write");
         std::fs::write(&rail, crate::canonical::to_string(&v)).unwrap();
+        eprintln!("#1778: refresh after it");
         let changes = s.refresh_changes().unwrap();
         assert_eq!(changes, vec![(rel.clone(), "modified")]);
+        eprintln!("#1778: refresh again");
         assert!(s.refresh_changes().unwrap().is_empty(), "nothing more");
         // A write of its own, taken in: the next request finds nothing new.
         let w = crate::write::Writes(vec![(rel.clone(), Some(text.clone()))]);
+        eprintln!("#1778: commit");
         crate::write::commit(&mut s, "a rail", w).unwrap();
+        eprintln!("#1778: refresh after commit");
         assert!(s.refresh_changes().unwrap().is_empty(), "its own write");
         assert_eq!(std::fs::read_to_string(&rail).unwrap(), text);
+        eprintln!("#1778: status");
         let w = s.watch_status().unwrap();
         assert_eq!(w["full_checks"], 1, "{w}");
         assert!(w["narrowed_checks"].as_u64().unwrap() >= 3, "{w}");
@@ -1182,6 +1192,9 @@ mod tests {
             ryu_session::fresh::no_watch_var(<crate::Eda as ryu_session::Product>::NAME),
             "RYUEDA_NO_WATCH"
         );
+        eprintln!("#1778: drop");
+        drop(s);
+        eprintln!("#1778: end");
     }
 
     #[test]

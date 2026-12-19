@@ -1,0 +1,133 @@
+{
+  "fields": {
+    "reference": {
+      "at": [
+        0,
+        5610000
+      ],
+      "layer": "silk.top",
+      "size_nm": [
+        1000000,
+        1000000
+      ],
+      "thickness_nm": 150000
+    }
+  },
+  "format": 1,
+  "graphics": {
+    "g1": {
+      "end": [
+        1100000,
+        -4910000
+      ],
+      "layer": "courtyard.top",
+      "start": [
+        -1100000,
+        4910000
+      ],
+      "type": "rect",
+      "width_nm": 50000
+    }
+  },
+  "kind": "ryueda.footprint",
+  "mount": "through",
+  "name": "PinHeader_1x04_P2.54mm_Vertical",
+  "pads": {
+    "p1": {
+      "at": [
+        0,
+        3810000
+      ],
+      "drill": {
+        "diameter_nm": 1000000,
+        "shape": "round"
+      },
+      "kind": "through",
+      "layers": [
+        "copper.all",
+        "mask.top",
+        "mask.bottom"
+      ],
+      "number": "1",
+      "shape": {
+        "type": "circle"
+      },
+      "size": [
+        1700000,
+        1700000
+      ]
+    },
+    "p2": {
+      "at": [
+        0,
+        1270000
+      ],
+      "drill": {
+        "diameter_nm": 1000000,
+        "shape": "round"
+      },
+      "kind": "through",
+      "layers": [
+        "copper.all",
+        "mask.top",
+        "mask.bottom"
+      ],
+      "number": "2",
+      "shape": {
+        "type": "circle"
+      },
+      "size": [
+        1700000,
+        1700000
+      ]
+    },
+    "p3": {
+      "at": [
+        0,
+        -1270000
+      ],
+      "drill": {
+        "diameter_nm": 1000000,
+        "shape": "round"
+      },
+      "kind": "through",
+      "layers": [
+        "copper.all",
+        "mask.top",
+        "mask.bottom"
+      ],
+      "number": "3",
+      "shape": {
+        "type": "circle"
+      },
+      "size": [
+        1700000,
+        1700000
+      ]
+    },
+    "p4": {
+      "at": [
+        0,
+        -3810000
+      ],
+      "drill": {
+        "diameter_nm": 1000000,
+        "shape": "round"
+      },
+      "kind": "through",
+      "layers": [
+        "copper.all",
+        "mask.top",
+        "mask.bottom"
+      ],
+      "number": "4",
+      "shape": {
+        "type": "circle"
+      },
+      "size": [
+        1700000,
+        1700000
+      ]
+    }
+  }
+}

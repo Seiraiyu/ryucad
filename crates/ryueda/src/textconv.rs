@@ -73,6 +73,15 @@ fn others(kind: &str, key: Option<String>, body: Map<String, Value>, lines: &mut
             ],
             lines,
         ),
+        "ryueda.board-document" => members(
+            &body,
+            &[
+                ("sheets", "sheet"),
+                ("views", "view"),
+                ("annotations", "annotation"),
+            ],
+            lines,
+        ),
         "ryueda.style" => style(&body, lines),
         "ryueda.net" | "ryueda.rail" => net(&body, lines),
         _ => flatten("", &Value::Object(body), lines),
@@ -804,5 +813,16 @@ value = 10k\n"
             b"library/models/** binary\n"
         );
         assert_eq!(textconv(b"{not json"), b"{not json");
+    }
+
+    #[test]
+    fn a_document_reads_a_line_per_sheet_view_and_annotation() {
+        let doc = br#"{"annotations":{"d1":{"a":"outline","extent":"x","type":"linear","view":"v1"}},"format":1,"kind":"ryueda.board-document","name":"Fab","sheets":{"s1":{"size":"ansi_b"}},"type":"fabrication","views":{"v1":{"at":[1,2],"content":"fabrication","sheet":"s1"}}}"#;
+        let text =
+            String::from_utf8(textconv_named(doc, Some("boards/b/documents/fab.json"))).unwrap();
+        assert!(text.contains("sheet s1 = "), "{text}");
+        assert!(text.contains("view v1 = "), "{text}");
+        assert!(text.contains("annotation d1 = "), "{text}");
+        assert!(text.contains("name = Fab\n"), "{text}");
     }
 }

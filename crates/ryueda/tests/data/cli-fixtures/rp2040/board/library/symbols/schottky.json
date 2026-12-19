@@ -1,0 +1,68 @@
+{
+  "format": 1,
+  "graphics": {
+    "g1": {
+      "fill": "none",
+      "points": [
+        [
+          -1270000,
+          1270000
+        ],
+        [
+          1270000,
+          1270000
+        ],
+        [
+          0,
+          -1270000
+        ],
+        [
+          -1270000,
+          1270000
+        ]
+      ],
+      "type": "polyline"
+    },
+    "g2": {
+      "fill": "none",
+      "points": [
+        [
+          -1270000,
+          -1270000
+        ],
+        [
+          1270000,
+          -1270000
+        ]
+      ],
+      "type": "polyline"
+    }
+  },
+  "kind": "ryueda.symbol",
+  "name": "D_Schottky",
+  "pins": {
+    "1": {
+      "at": [
+        0,
+        -3810000
+      ],
+      "length_nm": 2540000,
+      "name": "K",
+      "shape": "line",
+      "side": "down",
+      "type": "passive"
+    },
+    "2": {
+      "at": [
+        0,
+        3810000
+      ],
+      "length_nm": 2540000,
+      "name": "A",
+      "shape": "line",
+      "side": "up",
+      "type": "passive"
+    }
+  },
+  "units": 1
+}

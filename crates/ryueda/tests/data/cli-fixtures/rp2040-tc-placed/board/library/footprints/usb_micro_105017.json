@@ -1,0 +1,317 @@
+{
+  "fields": {
+    "reference": {
+      "at": [
+        0,
+        3137000
+      ],
+      "layer": "silk.top",
+      "size_nm": [
+        1000000,
+        1000000
+      ],
+      "thickness_nm": 150000
+    }
+  },
+  "format": 1,
+  "graphics": {
+    "g1": {
+      "end": [
+        4350000,
+        -2438000
+      ],
+      "layer": "courtyard.top",
+      "start": [
+        -4350000,
+        2437000
+      ],
+      "type": "rect",
+      "width_nm": 50000
+    }
+  },
+  "kind": "ryueda.footprint",
+  "mount": "smd",
+  "name": "USB_Micro-B_Molex-105017-0001",
+  "pads": {
+    "p1": {
+      "at": [
+        -1300000,
+        1462000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "1",
+      "shape": {
+        "type": "rect"
+      },
+      "size": [
+        400000,
+        1350000
+      ]
+    },
+    "p10": {
+      "at": [
+        1000000,
+        -1238000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "6",
+      "shape": {
+        "type": "rect"
+      },
+      "size": [
+        1500000,
+        1900000
+      ]
+    },
+    "p11": {
+      "at": [
+        2500000,
+        1462000
+      ],
+      "drill": {
+        "diameter_nm": 850000,
+        "shape": "round"
+      },
+      "kind": "through",
+      "layers": [
+        "copper.all",
+        "mask.top",
+        "mask.bottom"
+      ],
+      "number": "6",
+      "shape": {
+        "type": "circle"
+      },
+      "size": [
+        1450000,
+        1450000
+      ]
+    },
+    "p12": {
+      "at": [
+        2900000,
+        -1238000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top"
+      ],
+      "number": "6",
+      "shape": {
+        "type": "rect"
+      },
+      "size": [
+        1200000,
+        1900000
+      ]
+    },
+    "p13": {
+      "at": [
+        3500000,
+        -1238000
+      ],
+      "drill": {
+        "shape": "slot",
+        "size": [
+          600000,
+          1300000
+        ]
+      },
+      "kind": "through",
+      "layers": [
+        "copper.all",
+        "mask.top",
+        "mask.bottom"
+      ],
+      "number": "6",
+      "shape": {
+        "type": "oval"
+      },
+      "size": [
+        1200000,
+        1900000
+      ]
+    },
+    "p2": {
+      "at": [
+        -650000,
+        1462000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "2",
+      "shape": {
+        "type": "rect"
+      },
+      "size": [
+        400000,
+        1350000
+      ]
+    },
+    "p3": {
+      "at": [
+        0,
+        1462000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "3",
+      "shape": {
+        "type": "rect"
+      },
+      "size": [
+        400000,
+        1350000
+      ]
+    },
+    "p4": {
+      "at": [
+        650000,
+        1462000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "4",
+      "shape": {
+        "type": "rect"
+      },
+      "size": [
+        400000,
+        1350000
+      ]
+    },
+    "p5": {
+      "at": [
+        1300000,
+        1462000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "5",
+      "shape": {
+        "type": "rect"
+      },
+      "size": [
+        400000,
+        1350000
+      ]
+    },
+    "p6": {
+      "at": [
+        -3500000,
+        -1238000
+      ],
+      "drill": {
+        "shape": "slot",
+        "size": [
+          600000,
+          1300000
+        ]
+      },
+      "kind": "through",
+      "layers": [
+        "copper.all",
+        "mask.top",
+        "mask.bottom"
+      ],
+      "number": "6",
+      "shape": {
+        "type": "oval"
+      },
+      "size": [
+        1200000,
+        1900000
+      ]
+    },
+    "p7": {
+      "at": [
+        -2900000,
+        -1238000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top"
+      ],
+      "number": "6",
+      "shape": {
+        "type": "rect"
+      },
+      "size": [
+        1200000,
+        1900000
+      ]
+    },
+    "p8": {
+      "at": [
+        -2500000,
+        1462000
+      ],
+      "drill": {
+        "diameter_nm": 850000,
+        "shape": "round"
+      },
+      "kind": "through",
+      "layers": [
+        "copper.all",
+        "mask.top",
+        "mask.bottom"
+      ],
+      "number": "6",
+      "shape": {
+        "type": "circle"
+      },
+      "size": [
+        1450000,
+        1450000
+      ]
+    },
+    "p9": {
+      "at": [
+        -1000000,
+        -1238000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "6",
+      "shape": {
+        "type": "rect"
+      },
+      "size": [
+        1500000,
+        1900000
+      ]
+    }
+  }
+}

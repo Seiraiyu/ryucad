@@ -1,0 +1,28 @@
+{
+  "at": [
+    16600000,
+    4800000
+  ],
+  "constraints": [
+    {
+      "near": "U1/5",
+      "within_nm": 3500000
+    }
+  ],
+  "fields": {
+    "reference": {
+      "at": [
+        0,
+        2087500
+      ],
+      "rotation_mdeg": 270000,
+      "size_nm": [
+        1000000,
+        1000000
+      ]
+    }
+  },
+  "format": 2,
+  "kind": "ryueda.placement",
+  "rotation_mdeg": 90000
+}

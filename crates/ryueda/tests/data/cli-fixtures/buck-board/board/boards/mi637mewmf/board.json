@@ -1,0 +1,43 @@
+{
+  "design": "supply",
+  "format": 1,
+  "kind": "ryueda.board",
+  "name": "buck",
+  "outline": {
+    "edges": [
+      {
+        "to": [
+          32000000,
+          0
+        ],
+        "type": "line"
+      },
+      {
+        "to": [
+          32000000,
+          16000000
+        ],
+        "type": "line"
+      },
+      {
+        "to": [
+          0,
+          16000000
+        ],
+        "type": "line"
+      },
+      {
+        "to": [
+          0,
+          0
+        ],
+        "type": "line"
+      }
+    ],
+    "start": [
+      0,
+      0
+    ]
+  },
+  "preset": "jlc-4l"
+}

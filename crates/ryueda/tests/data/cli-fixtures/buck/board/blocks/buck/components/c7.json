@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "kind": "ryueda.component",
+  "of": {
+    "id": "c_0_1uf"
+  },
+  "pins": {
+    "1": "boot",
+    "2": "ph"
+  },
+  "refdes": "C7"
+}

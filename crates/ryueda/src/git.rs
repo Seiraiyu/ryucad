@@ -49,7 +49,8 @@ pub type Repo = ryu_git::Repo<crate::Eda>;
 /// (`library/<f>`, `library/<dir>/<f>`), and PDM's (`properties/<f>`,
 /// `releases/<part>/<f>`; `ryupdm.json` is a root file), and boards'
 /// (`boards/<b>/board.json`, `boards/<b>/placements/<o>.json`,
-/// `tracks/<id>.json`, `vias/<id>.json`, `holes/<id>.json`).
+/// `tracks/<id>.json`, `vias/<id>.json`, `holes/<id>.json`, and the
+/// other object folders, `documents/<id>.json` among them).
 pub fn project_file(rel: &str) -> bool {
     if ROOT_FILES.contains(&rel) {
         return true;
@@ -84,6 +85,7 @@ pub fn project_file(rel: &str) -> bool {
             crate::board::file::DRAWINGS,
             crate::board::file::POURS,
             crate::si::channel::CHANNELS,
+            crate::board::document::DOCUMENTS,
         ]
         .contains(p),
         [d, _, _] => *d == crate::conn::BLOCKS || *d == library::DIR || *d == crate::pdm::RELEASES,
@@ -445,6 +447,7 @@ pub(crate) mod tests {
             "boards/b/drawings/d1.json",
             "boards/b/pours/p1.json",
             "boards/b/channels/usb.json",
+            "boards/b/documents/fab.json",
         ] {
             assert!(project_file(f), "{f}");
         }
