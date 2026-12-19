@@ -366,8 +366,9 @@ pub fn bom_cells(lines: &[ryupdm::lines::Line]) -> Table {
     let header = ["ITEM", "QTY", "REFDES", "VALUE", "FOOTPRINT", "MPN"]
         .map(|h| Cell::Text(h.into()))
         .to_vec();
-    let col =
-        |l: &ryupdm::lines::Line, k: &str| Cell::Text(l.columns.get(k).cloned().unwrap_or_default());
+    let col = |l: &ryupdm::lines::Line, k: &str| {
+        Cell::Text(l.columns.get(k).cloned().unwrap_or_default())
+    };
     Table::new(
         header,
         lines
@@ -504,7 +505,10 @@ mod tests {
             other => format!("{other:?}"),
         };
         let rows = |t: &Table| -> Vec<Vec<String>> {
-            t.rows.iter().map(|r| r.iter().map(text).collect()).collect()
+            t.rows
+                .iter()
+                .map(|r| r.iter().map(text).collect())
+                .collect()
         };
         let t = bom_cells(&[line("R1, R2", "R3", 2, "10k"), line("", "C9", 0, "1u")]);
         let r = rows(&t);
@@ -521,7 +525,10 @@ mod tests {
             owner: format!("b:{label}"),
             marks: Default::default(),
         };
-        assert_eq!(rows(&dnp_cells(&[part("C1", false), part("C9", true)])), [["C9", "1u"]]);
+        assert_eq!(
+            rows(&dnp_cells(&[part("C1", false), part("C9", true)])),
+            [["C9", "1u"]]
+        );
         assert_eq!(rows(&dnp_cells(&[part("C1", false)]))[0][0], "NONE");
         assert_eq!(super::super::TableKind::Bom.title(), "BILL OF MATERIALS");
         assert_eq!(super::super::TableKind::Dnp.title(), "DO NOT POPULATE");

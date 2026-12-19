@@ -175,7 +175,10 @@ pub fn run(document: &str, doc: &Document, inp: &Inputs, built: &Built, prefs: &
         for (k, v) in f.details {
             e = e.with(k, v);
         }
-        let e = e.with("lint", true).with("points", points).with("fixes", &f.fixes);
+        let e = e
+            .with("lint", true)
+            .with("points", points)
+            .with("fixes", &f.fixes);
         if let Some(s) = out.scores.get_mut(&f.sheet.to_string()) {
             *s = (*s - points).max(0);
         }
@@ -220,7 +223,11 @@ pub fn faults(session: &mut crate::session::Session) -> Vec<Fault> {
 /// `dwg_field_missing`: each note's field the document doesn't fill.
 fn fields(doc: &Document, inp: &Inputs, out: &mut Vec<Raw>) {
     let builtins = super::notes::builtins(&inp.file.name, doc.unit());
-    for (k, a) in doc.annotations.iter().filter(|(_, a)| a.kind == AnnType::Note) {
+    for (k, a) in doc
+        .annotations
+        .iter()
+        .filter(|(_, a)| a.kind == AnnType::Note)
+    {
         let Some(sheet) = doc.sheet_of(a) else {
             continue;
         };
@@ -247,7 +254,10 @@ fn fields(doc: &Document, inp: &Inputs, out: &mut Vec<Raw>) {
                 code: "dwg_field_missing",
                 sheet,
                 message: format!("note {k} asks for {{{field}}}, which the document doesn't fill"),
-                details: vec![("field", json!(field)), ("annotation", json!(k.to_string()))],
+                details: vec![
+                    ("field", json!(field)),
+                    ("annotation", json!(k.to_string())),
+                ],
                 fixes,
             });
         }

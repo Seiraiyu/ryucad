@@ -85,7 +85,11 @@ fn seeded_boards_documents_hold_every_hole_and_part_once() {
             // Each designator in the BOM's REFDES cells, with its row's QTY.
             let mut listed: BTreeMap<String, Vec<String>> = BTreeMap::new();
             for r in &tables::bom_cells(&inp.bom).rows {
-                for d in text(&r[2]).split(',').map(str::trim).filter(|d| !d.is_empty()) {
+                for d in text(&r[2])
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|d| !d.is_empty())
+                {
                     listed.entry(d.to_owned()).or_default().push(text(&r[1]));
                 }
             }
@@ -113,7 +117,11 @@ fn seeded_boards_documents_hold_every_hole_and_part_once() {
                 let qty = listed.get(&p.label).cloned().unwrap_or_default();
                 if p.dnp {
                     // Left off: in no fitted line (a `DNP` line at most).
-                    assert!(qty.iter().all(|q| q == "DNP"), "seed {seed}: {}: {qty:?}", p.label);
+                    assert!(
+                        qty.iter().all(|q| q == "DNP"),
+                        "seed {seed}: {}: {qty:?}",
+                        p.label
+                    );
                 } else {
                     assert_eq!(qty.len(), 1, "seed {seed}: {} once in the BOM", p.label);
                     assert_ne!(qty[0], "DNP", "seed {seed}: {}", p.label);

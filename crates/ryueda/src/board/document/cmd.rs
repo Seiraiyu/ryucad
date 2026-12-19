@@ -777,7 +777,11 @@ pub(crate) mod tests {
         let ops = [serde_json::json!({"op": "set", "fields": {"fields": {"finish": "ENIG"}}})];
         let d = edited(&doc, &ops, mm).unwrap();
         assert_eq!(d.fields["finish"], "ENIG");
-        assert_eq!(doc.fields.get("finish"), None, "the document asked about is kept");
+        assert_eq!(
+            doc.fields.get("finish"),
+            None,
+            "the document asked about is kept"
+        );
         let bad = [serde_json::json!({"op": "remove", "id": "d99"})];
         assert_eq!(edited(&doc, &bad, mm).unwrap_err().code, Code::InvalidParam);
         assert_eq!(edited(&doc, &[], mm).unwrap_err().code, Code::InvalidParam);

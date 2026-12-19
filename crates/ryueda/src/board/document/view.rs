@@ -594,10 +594,28 @@ mod tests {
             },
         };
         let parts = vec![
-            part("U1", [10_000_000, 10_000_000], false, false, Mark::Pin1("1".into())),
-            part("D1", [30_000_000, 10_000_000], false, false, Mark::Cathode("1".into())),
+            part(
+                "U1",
+                [10_000_000, 10_000_000],
+                false,
+                false,
+                Mark::Pin1("1".into()),
+            ),
+            part(
+                "D1",
+                [30_000_000, 10_000_000],
+                false,
+                false,
+                Mark::Cathode("1".into()),
+            ),
             part("R1", [20_000_000, 20_000_000], false, true, Mark::None),
-            part("C1", [20_000_000, 5_000_000], true, false, Mark::Plus("1".into())),
+            part(
+                "C1",
+                [20_000_000, 5_000_000],
+                true,
+                false,
+                Mark::Plus("1".into()),
+            ),
         ];
         let v = view(Side::Top);
         let m = Map::of(&v, &file).unwrap();
@@ -610,7 +628,11 @@ mod tests {
         assert!(!texts.contains(&"C1".to_owned()));
         assert!(!texts.contains(&"10k".to_owned()));
         // Pin 1's dot is filled.
-        assert!(d.items.iter().any(|i| matches!(i, Item::Path { fill: Some(_), .. })));
+        assert!(
+            d.items
+                .iter()
+                .any(|i| matches!(i, Item::Path { fill: Some(_), .. }))
+        );
         // Values shown when asked; designators hidden when asked.
         let mut v2 = v.clone();
         v2.values = Some(true);
@@ -636,21 +658,37 @@ mod tests {
         assert!(d.items.len() >= shapes.holes.len(), "{}", d.items.len());
         for (name, l) in &shapes.layers {
             let n: usize = l.iter().map(|(_, s)| shape_paths(s).len()).sum();
-            let got = layers(&file, &shapes, std::slice::from_ref(name), &m, Standard::Asme);
+            let got = layers(
+                &file,
+                &shapes,
+                std::slice::from_ref(name),
+                &m,
+                Standard::Asme,
+            );
             assert_eq!(got.items.len(), n, "{name}");
         }
         // `outline` draws the outline and cutouts; a layer the board lacks, nothing.
-        let o = layers(&file, &shapes, &["outline".into(), "silk.nope".into()], &m, Standard::Asme);
+        let o = layers(
+            &file,
+            &shapes,
+            &["outline".into(), "silk.nope".into()],
+            &m,
+            Standard::Asme,
+        );
         assert_eq!(o.items.len(), 1 + file.cutouts.len());
         assert_eq!(o.bounds, d.bounds);
     }
 
     #[test]
     fn a_caption_says_what_its_view_draws() {
-        let words = |v: &View| texts_of(&caption(v, [[0.0, 0.0], [10.0, 10.0]], 0.0, Standard::Asme));
+        let words =
+            |v: &View| texts_of(&caption(v, [[0.0, 0.0], [10.0, 10.0]], 0.0, Standard::Asme));
         let mut v = view(Side::Bottom);
         v.content = Content::Assembly;
-        assert_eq!(words(&v), ["ASSEMBLY VIEW", "VIEW FROM BOTTOM", "SCALE 2:1"]);
+        assert_eq!(
+            words(&v),
+            ["ASSEMBLY VIEW", "VIEW FROM BOTTOM", "SCALE 2:1"]
+        );
         v.content = Content::Layers(vec!["silk.top".into(), "fab.top".into()]);
         assert_eq!(words(&v)[0], "SILK.TOP, FAB.TOP");
     }

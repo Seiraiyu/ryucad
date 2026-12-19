@@ -23,10 +23,8 @@ struct Fixture {
 fn fixture() -> &'static Fixture {
     static F: OnceLock<Fixture> = OnceLock::new();
     F.get_or_init(|| {
-        let dir = std::env::temp_dir().join(format!(
-            "ryueda-fuzz-board-document-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("ryueda-fuzz-board-document-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut spec = board_gen::seeded_multilayer(3);
         spec.designators = true;

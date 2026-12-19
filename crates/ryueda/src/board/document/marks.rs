@@ -157,7 +157,10 @@ mod tests {
             assert_eq!(rule(&["1", "2"], &pins(&names)), Mark::None, "{names:?}");
         }
         // Both pins in one set is no mark; case doesn't matter.
-        assert_eq!(rule(&["1", "2"], &pins(&[("1", "-"), ("2", "NEG")])), Mark::None);
+        assert_eq!(
+            rule(&["1", "2"], &pins(&[("1", "-"), ("2", "NEG")])),
+            Mark::None
+        );
         assert_eq!(
             rule(&["1", "2"], &pins(&[("1", "~"), ("2", "cathode")])),
             Mark::Cathode("2".into())
@@ -172,7 +175,11 @@ mod tests {
         let shapes = crate::board::shapes::build(&p, &p.boards[&board]).unwrap();
         fill(&mut parts, &shapes, &p, &board).unwrap();
         for part in &parts {
-            assert_eq!(part.marks.pad.is_some(), part.marks.mark != Mark::None, "{part:?}");
+            assert_eq!(
+                part.marks.pad.is_some(),
+                part.marks.mark != Mark::None,
+                "{part:?}"
+            );
         }
     }
 }

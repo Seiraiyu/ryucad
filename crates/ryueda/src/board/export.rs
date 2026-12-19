@@ -85,9 +85,7 @@ pub fn contents<'a>(answer: &'a Value, blob: &'a [u8]) -> Vec<(&'a Value, Cow<'a
         .flatten()
         .map(|f| {
             let c = match (f["offset"].as_u64(), f["bytes"].as_u64()) {
-                (Some(o), Some(n)) => blob
-                    .get(o as usize..(o + n) as usize)
-                    .unwrap_or_default(),
+                (Some(o), Some(n)) => blob.get(o as usize..(o + n) as usize).unwrap_or_default(),
                 _ => f["text"].as_str().unwrap_or_default().as_bytes(),
             };
             (f, Cow::Borrowed(c))
@@ -479,10 +477,10 @@ pub fn package(
         manifest["via_mask"] = v;
     }
     files.push(File::text(
-            MANIFEST.to_owned(),
-            "manifest".into(),
-            crate::canonical::to_string(&manifest),
-        ));
+        MANIFEST.to_owned(),
+        "manifest".into(),
+        crate::canonical::to_string(&manifest),
+    ));
     let mut blob = Vec::new();
     let mut offsets = std::collections::BTreeMap::new();
     for f in files.iter().filter(|f| f.bytes.is_some()) {

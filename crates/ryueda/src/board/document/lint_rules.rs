@@ -187,7 +187,9 @@ pub(crate) fn board(doc: &Document, inp: &Inputs, out: &mut Vec<Raw>) {
                         "the board has {layers} layers and the document no stackup table"
                     ),
                     details: vec![("layers", json!(layers))],
-                    fixes: add(json!({"type": "table", "sheet": s1.to_string(), "table": "stackup"})),
+                    fixes: add(
+                        json!({"type": "table", "sheet": s1.to_string(), "table": "stackup"}),
+                    ),
                 });
             }
         }
@@ -237,15 +239,21 @@ mod tests {
     fn the_board_rules_find_what_a_document_of_its_type_lacks() {
         let mut i = inputs();
         assert!(!i.shapes.holes.is_empty(), "the fixture is drilled");
-        let bare = doc(r#"{"kind":"ryueda.board-document","format":1,"name":"Fab","type":"fabrication",
+        let bare = doc(
+            r#"{"kind":"ryueda.board-document","format":1,"name":"Fab","type":"fabrication",
           "sheets":{"s1":{"size":"ansi_b"}},
-          "views":{"v1":{"sheet":"s1","content":"fabrication"}}}"#);
+          "views":{"v1":{"sheet":"s1","content":"fabrication"}}}"#,
+        );
         let mut raw = Vec::new();
         board(&bare, &i, &mut raw);
         let codes: Vec<&str> = raw.iter().map(|r| r.code).collect();
         assert_eq!(
             codes,
-            ["dwg_overall_undimensioned", "dwg_overall_undimensioned", "dwg_drill_table_missing"]
+            [
+                "dwg_overall_undimensioned",
+                "dwg_overall_undimensioned",
+                "dwg_drill_table_missing"
+            ]
         );
         assert_eq!(raw[0].details[0].1, json!("x"));
         assert_eq!(
@@ -273,9 +281,11 @@ mod tests {
             owner: "b:C1".into(),
             marks: Default::default(),
         }];
-        let asm = doc(r#"{"kind":"ryueda.board-document","format":1,"name":"Asm","type":"assembly",
+        let asm = doc(
+            r#"{"kind":"ryueda.board-document","format":1,"name":"Asm","type":"assembly",
           "sheets":{"s1":{"size":"ansi_b"}},
-          "views":{"v1":{"sheet":"s1","content":"assembly"}}}"#);
+          "views":{"v1":{"sheet":"s1","content":"assembly"}}}"#,
+        );
         let mut raw = Vec::new();
         board(&asm, &i, &mut raw);
         let codes: Vec<&str> = raw.iter().map(|r| r.code).collect();
@@ -285,8 +295,10 @@ mod tests {
             json!([{"op": "add", "kind": "view", "value": {"sheet": "s1", "side": "bottom", "content": "assembly"}}])
         );
         // A custom document is held to nothing.
-        let custom = doc(r#"{"kind":"ryueda.board-document","format":1,"name":"C","type":"custom",
-          "sheets":{"s1":{"size":"ansi_b"}}}"#);
+        let custom = doc(
+            r#"{"kind":"ryueda.board-document","format":1,"name":"C","type":"custom",
+          "sheets":{"s1":{"size":"ansi_b"}}}"#,
+        );
         let mut raw = Vec::new();
         board(&custom, &i, &mut raw);
         assert!(raw.is_empty());
@@ -312,7 +324,8 @@ mod tests {
         let mut fixed = d.clone();
         for r in &raw {
             for op in r.fixes[0].as_array().unwrap() {
-                let k = Key::parse(op["id"].as_str().unwrap(), crate::board::document::LETTERS).unwrap();
+                let k = Key::parse(op["id"].as_str().unwrap(), crate::board::document::LETTERS)
+                    .unwrap();
                 let at = [op["at"][0].as_i64().unwrap(), op["at"][1].as_i64().unwrap()];
                 if let Some(v) = fixed.views.get_mut(&k) {
                     v.at = Some(at);
@@ -327,7 +340,10 @@ mod tests {
         assert!(
             again.is_empty(),
             "{:?}",
-            again.iter().map(|r| (r.code, &r.message)).collect::<Vec<_>>()
+            again
+                .iter()
+                .map(|r| (r.code, &r.message))
+                .collect::<Vec<_>>()
         );
     }
 }

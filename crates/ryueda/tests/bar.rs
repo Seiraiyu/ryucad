@@ -4847,7 +4847,9 @@ fn the_scale_boards_assembly_document() {
             .collect()
     };
     let show = time(&["board", "document", "show", "main", "asm"]);
-    let pdf = time(&["board", "document", "export", "main", "asm", "--out", "a.pdf"]);
+    let pdf = time(&[
+        "board", "document", "export", "main", "asm", "--out", "a.pdf",
+    ]);
     let (s, p) = (judged(&show, strict()), judged(&pdf, strict()));
     println!(
         "scale board ({} parts): assembly document cold {cold:?}, show {s:?} ({show:?}), pdf {p:?} ({pdf:?})",

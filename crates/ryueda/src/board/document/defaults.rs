@@ -186,7 +186,12 @@ mod tests {
         );
         assert!(super::super::judge(&d).is_empty());
         // No bottom parts, no bottom view.
-        assert_eq!(assembly("A", None, Default::default(), None, false).views.len(), 1);
+        assert_eq!(
+            assembly("A", None, Default::default(), None, false)
+                .views
+                .len(),
+            1
+        );
     }
 
     #[test]

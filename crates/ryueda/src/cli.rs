@@ -9343,7 +9343,10 @@ fn write_package(dir: &std::path::Path, result: &mut Value, blob: &[u8]) -> Resu
                 (Some(at), Some(n)) => blob
                     .get(at as usize..(at + n) as usize)
                     .ok_or_else(|| {
-                        Error::new(Code::Internal, format!("{name}'s bytes aren't in the answer"))
+                        Error::new(
+                            Code::Internal,
+                            format!("{name}'s bytes aren't in the answer"),
+                        )
                     })?
                     .to_vec(),
                 _ => o
