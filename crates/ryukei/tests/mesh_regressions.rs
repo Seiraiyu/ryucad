@@ -388,3 +388,47 @@ fn a_torus_meshes_alike_at_any_size() {
         assert!((n / at_one as f64 - 1.0).abs() <= 0.01, "minor {minor}: {n} against {at_one}");
     }
 }
+
+/// Design 1512's scale sweep (#1695): every primitive, at a chord in
+/// proportion to its size, meshes to the same triangle count at every
+/// power of two from 2^-6 to 2^4, and within 2 % down to 2^-12. Below
+/// that the chord nears `LINEAR_RESOLUTION`, which it keeps back at
+/// every size. Factors that aren't powers of two move cones' and
+/// frustums' counts by up to 43 % (100 times a frustum: 3,022 against
+/// 2,112), on main as after ryukei 31.A: a follow-up, not swept here.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "seconds in release, a minute in debug")]
+fn every_primitive_meshes_alike_at_powers_of_two() {
+    use ryukei::geom::Rigid;
+    use ryukei::name::OpKey;
+    use ryukei::primitive;
+    let at = Rigid::IDENTITY;
+    let make = |k: usize, s: f64| {
+        match k {
+            0 => primitive::block(OpKey(1), 2.0 * s, s, 0.5 * s, &at),
+            1 => primitive::cylinder(OpKey(1), 0.5 * s, s, &at),
+            2 => primitive::cone(OpKey(1), 0.5 * s, s, &at),
+            3 => primitive::frustum(OpKey(1), 0.5 * s, 0.25 * s, s, &at),
+            4 => primitive::sphere(OpKey(1), 0.5 * s, &at),
+            _ => primitive::torus(OpKey(1), s, 0.25 * s, &at),
+        }
+        .unwrap()
+        .0
+    };
+    for k in 0..6 {
+        let count = |j: i32| {
+            let s = 2f64.powi(j);
+            let m = tessellate(&make(k, s), &MeshParams::new(2e-3 * s, 0.3)).unwrap();
+            assert!(m.faults.is_empty(), "primitive {k} at 2^{j}: {:?}", m.faults);
+            m.triangles.len()
+        };
+        let one = count(0);
+        for j in -6..=4 {
+            assert_eq!(count(j), one, "primitive {k} at 2^{j}");
+        }
+        for j in -12..-6 {
+            let n = count(j);
+            assert!((n as f64 / one as f64 - 1.0).abs() <= 0.02, "primitive {k} at 2^{j}: {n} against {one}");
+        }
+    }
+}
