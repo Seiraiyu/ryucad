@@ -190,9 +190,8 @@ jobs:
       - if: matrix.part != 2
         run: cargo test -p ryukei --release --test sheet_metal_bar -- --nocapture
       # Beads (ryucad 42.D): a bead's tools take minutes in debug (#1541),
-      # so its unit and integration tests are ignored there and run here.
-      - if: matrix.part != 2
-        run: cargo test -p ryukei --release --lib sheet_metal::form
+      # so its integration tests are ignored there and run here (its unit
+      # tests in the release-only job's whole library).
       - if: matrix.part != 2
         run: cargo test -p ryukei --release --test sheet_metal
       - if: matrix.part != 2
@@ -373,6 +372,60 @@ jobs:
         run: cargo test -p ryu-copper --release --test connect_props
       - if: matrix.part != 2
         run: cargo bench --workspace --no-run
+
+  release-only:
+    # Release-only tests that no other suite runs (ryucad 51.D, #1774):
+    # ignored in debug builds, so ci.yml never runs them, and before 51.D
+    # no workflow did. crates/ryu-doc/tests/release_only.rs fails, naming
+    # the test, when no release command here runs one. Beside the release
+    # suites, not in them: those already take up to 318 of their 330
+    # minutes (macOS). Every step runs whatever the one before found, so
+    # one night names every red.
+    name: release-only tests on ${{ matrix.os }}
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        name: room on the disk
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /usr/share/swift /usr/local/share/chromium /opt/microsoft /opt/google /opt/hostedtoolcache/CodeQL /opt/hostedtoolcache/go /opt/hostedtoolcache/node /opt/hostedtoolcache/PyPy /opt/hostedtoolcache/Ruby /opt/hostedtoolcache/Java_* && df -h /
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # Rare runs: their caches would only evict the fast CI's.
+          save-if: false
+      # The kernel's: its whole library (the retrim, check and intersection
+      # cases of the NIST files, minutes each in debug; beads' sheet_metal::form
+      # among them, once the release suites' own step) and its regressions.
+      - if: ${{ !cancelled() }}
+        run: cargo test -p ryukei --release --lib
+      - if: ${{ !cancelled() }}
+        run: cargo test -p ryukei --release --test mesh_regressions --test sewing --test loop_order --test check_certificates --test seams --test retrim
+      # The router's properties over seeded boards, on any thread count.
+      - if: ${{ !cancelled() }}
+        run: cargo test -p ryu-route --release --test shove_props --test pair_props --test search_props
+      - if: ${{ !cancelled() }}
+        run: cargo test -p ryucad --release --lib --test shared_meshes --test direct_edits --test patterns --test rebuild --test import_keys
+      # Design 533's and 603's bars, ten times looser without RYUCAD_BARS;
+      # one test at a time, as each times one operation.
+      - if: ${{ !cancelled() }}
+        run: cargo test -p ryucad --release --test hole_bar --test script_bar -- --nocapture --test-threads 1
+      # #849's bar: a script's writes with a headless window attached.
+      - if: ${{ !cancelled() }}
+        run: cargo test -p ryucad-app --release --test script_burst -- --nocapture
+      - if: ${{ !cancelled() }}
+        run: cargo test -p ryueda --release --test board_props
+      # The schematic corpus's release-only tests; the release suites run
+      # its from-nothing and branch cases.
+      - if: ${{ !cancelled() }}
+        run: cargo test -p ryueda --release --test schematic_corpus -- --skip the_corpus_from_nothing --skip corpus_branches --skip corpus_board_branches
+      # The RP2040's USB channels (ryueda 12.D), beside its board's replay.
+      - if: ${{ !cancelled() }}
+        run: cargo test -p ryueda --release --test cli the_rp2040s_usb_channels_run_clean_and_find_seeded_faults
 
   kicad-corpus:
     # KiCad 9.0.9's and 10.0.9's whole symbol, footprint and 3D model
