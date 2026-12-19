@@ -285,12 +285,6 @@ pub fn edit(
         .then(|| file.mcad.as_ref().and_then(|m| m.thickness_nm))
         .flatten()
         .and_then(|t| super::envelope::thickness_warning(&p.presets, &id, &file, t));
-    // A board reads its preset's stackup only from a built-in
-    // (`stackup::of`), so a project preset's is written into the board
-    // that takes it with none of its own (#1487; the lookup is #1617).
-    if preset.is_some_and(|n| super::preset::by_name(n).is_none()) && file.stackup.is_none() {
-        file.stackup = Some(chosen.stackup());
-    }
     // A copper count its preset isn't made for (#1487).
     let mut warnings = Vec::new();
     let has = super::stackup::copper_count(&p.presets, &file);
