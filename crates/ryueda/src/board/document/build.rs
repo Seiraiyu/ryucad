@@ -157,9 +157,19 @@ pub fn build(doc: &Document, inp: &Inputs) -> Built {
             };
             match view::Map::of(v, &inp.file) {
                 Some(m) => {
-                    let d = view::fabrication(&inp.file, &inp.shapes, &m, standard, &|h| {
-                        super::tables::mark_of(&rows, &inp.shapes, h)
-                    });
+                    let d = match &v.content {
+                        super::Content::Fabrication => {
+                            view::fabrication(&inp.file, &inp.shapes, &m, standard, &|h| {
+                                super::tables::mark_of(&rows, &inp.shapes, h)
+                            })
+                        }
+                        super::Content::Assembly => {
+                            view::assembly(&inp.file, &inp.shapes, &inp.parts, v, &m, standard)
+                        }
+                        super::Content::Layers(names) => {
+                            view::layers(&inp.file, &inp.shapes, names, &m, standard)
+                        }
+                    };
                     built.items.extend(d.items);
                     built.views.push((*vk, d.bounds));
                     shown.insert(*vk, (v.clone(), d.bounds));
@@ -441,6 +451,35 @@ pub(crate) mod tests {
         assert!(caption < low, "caption {caption} over d1 {low}");
         // The same document builds the same items twice.
         assert_eq!(build(&doc(PLACED), &inputs()).sheets[0].items, s.items);
+    }
+
+    #[test]
+    fn an_assembly_view_builds_its_parts() {
+        let text = PLACED
+            .replace("\"type\":\"fabrication\"", "\"type\":\"assembly\"")
+            .replace("\"content\":\"fabrication\"", "\"content\":\"assembly\"");
+        let mut i = inputs();
+        i.parts = vec![crate::board::document::parts::Part {
+            occurrence: "s1/u1".into(),
+            label: "U1".into(),
+            value: None,
+            bottom: false,
+            at: [20_000_000, 15_000_000],
+            rotation_mdeg: 0,
+            dnp: false,
+            owner: "b:U1".into(),
+            marks: Default::default(),
+        }];
+        let b = build(&doc(&text), &i);
+        let has = |t: &str| {
+            b.sheets[0]
+                .items
+                .iter()
+                .any(|it| matches!(it, Item::Text { text, .. } if text == t))
+        };
+        assert!(has("U1"));
+        assert!(has("ASSEMBLY VIEW"));
+        assert!(!has("FABRICATION VIEW"));
     }
 
     #[test]

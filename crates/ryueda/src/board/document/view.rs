@@ -465,7 +465,12 @@ pub fn layers(
 pub fn caption(view: &View, bounds: [P; 2], low: f64, standard: Standard) -> Vec<Item> {
     let sz = ryu_draw::dim::text_size(standard);
     let mid = (bounds[0][0] + bounds[1][0]) / 2.0;
-    let mut lines = vec!["FABRICATION VIEW".to_owned()];
+    let what = match &view.content {
+        super::Content::Fabrication => "FABRICATION VIEW".to_owned(),
+        super::Content::Assembly => "ASSEMBLY VIEW".to_owned(),
+        super::Content::Layers(l) => l.join(", ").to_uppercase(),
+    };
+    let mut lines = vec![what];
     if view.side == super::Side::Bottom {
         lines.push("VIEW FROM BOTTOM".into());
     }
@@ -638,6 +643,16 @@ mod tests {
         let o = layers(&file, &shapes, &["outline".into(), "silk.nope".into()], &m, Standard::Asme);
         assert_eq!(o.items.len(), 1 + file.cutouts.len());
         assert_eq!(o.bounds, d.bounds);
+    }
+
+    #[test]
+    fn a_caption_says_what_its_view_draws() {
+        let words = |v: &View| texts_of(&caption(v, [[0.0, 0.0], [10.0, 10.0]], 0.0, Standard::Asme));
+        let mut v = view(Side::Bottom);
+        v.content = Content::Assembly;
+        assert_eq!(words(&v), ["ASSEMBLY VIEW", "VIEW FROM BOTTOM", "SCALE 2:1"]);
+        v.content = Content::Layers(vec!["silk.top".into(), "fab.top".into()]);
+        assert_eq!(words(&v)[0], "SILK.TOP, FAB.TOP");
     }
 
     #[test]

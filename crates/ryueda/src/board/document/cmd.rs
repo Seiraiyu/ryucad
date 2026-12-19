@@ -267,8 +267,19 @@ pub fn describe(session: &mut Session, board: &str, document: &str) -> Result<Va
             }
         );
         for (vk, v) in doc.views.iter().filter(|(_, v)| v.sheet == *sk) {
+            let what = match &v.content {
+                super::Content::Fabrication => "fabrication".to_owned(),
+                super::Content::Assembly => format!(
+                    "assembly ({} parts)",
+                    inp.parts
+                        .iter()
+                        .filter(|p| p.bottom == (v.side == super::Side::Bottom))
+                        .count()
+                ),
+                super::Content::Layers(l) => format!("layers {}", l.join(", ")),
+            };
             text += &format!(
-                "  view {vk}: fabrication, {}, scale {}.\n",
+                "  view {vk}: {what}, {}, scale {}.\n",
                 if v.side == super::Side::Bottom {
                     "bottom (seen from below)"
                 } else {
