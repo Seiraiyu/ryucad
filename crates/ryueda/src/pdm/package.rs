@@ -503,6 +503,10 @@ fn board_files(
         match crate::board::export::package(s, part.as_str(), &ask, &built.version) {
             Ok((v, blob)) => {
                 for (f, c) in crate::board::export::contents(&v, &blob) {
+                    // ryueda 20.E: the fabrication drawings only.
+                    if f["function"] == "drawing" && f["type"] != "fabrication" {
+                        continue;
+                    }
                     let name = f["name"].as_str().unwrap_or_default();
                     files.push((format!("fab/{name}"), c.into_owned()));
                 }
@@ -609,7 +613,11 @@ fn design_files(
                     }
                     for (f, c) in crate::board::export::contents(&v, &blob) {
                         let function = f["function"].as_str().unwrap_or_default();
-                        if function.starts_with("bom") || function.starts_with("pick-and-place") {
+                        // ryueda 20.E: and the assembly drawings.
+                        let assembly = function.starts_with("bom")
+                            || function.starts_with("pick-and-place")
+                            || (function == "drawing" && f["type"] == "assembly");
+                        if assembly {
                             let name = f["name"].as_str().unwrap_or_default();
                             files.push((format!("assembly/{b}/{name}"), c.into_owned()));
                         }
