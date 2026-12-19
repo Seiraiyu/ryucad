@@ -1024,26 +1024,49 @@ pub fn same_net(c: &Connectivity, rules: &Rules, scope: Scope) -> Vec<Finding> {
     let mut best: BTreeMap<(String, String), (Finding, Nm)> = BTreeMap::new();
     for layer in 0..c.built.layout.layers.len() {
         let pairs: Vec<(Key, Key)> = if only_vias {
-            let mut v: Vec<(Key, Key)> = c
-                .copper
-                .items()
-                .filter(|(k, it)| {
-                    matches!(k, Key::Via(..)) && it.layer == layer && it.net.is_some()
-                })
-                .flat_map(|(k, _)| {
-                    let near = bodies.near(k, reach);
-                    let keep = match scope {
-                        Scope::All => true,
-                        Scope::Dirty(d) => {
-                            d.keys.contains(k) || near.iter().any(|n| d.keys.contains(&n.key))
+            let via_on = |k: &Key| {
+                matches!(k, Key::Via(..))
+                    && c.copper
+                        .item(k)
+                        .is_some_and(|it| it.layer == layer && it.net.is_some())
+            };
+            let mut v: Vec<(Key, Key)> = match scope {
+                Scope::All => c
+                    .copper
+                    .items()
+                    .filter(|(k, _)| via_on(k))
+                    .flat_map(|(k, _)| {
+                        bodies
+                            .near(k, reach)
+                            .into_iter()
+                            .map(move |n| (k.clone(), n.key))
+                    })
+                    .collect(),
+                // Only the pairs with a dirty end, found from the dirty
+                // keys (plan 1478 addendum 8, S1): each dirty via's
+                // neighbours, and the vias near each dirty key (`near` is
+                // symmetric), not a near query for every via on the board.
+                Scope::Dirty(d) => {
+                    let mut v = Vec::new();
+                    for k in &d.keys {
+                        if c.copper.item(k).is_none_or(|it| it.layer != layer) {
+                            continue;
                         }
-                    };
-                    near.into_iter()
-                        .filter(move |_| keep)
-                        .map(move |n| (k.clone(), n.key))
-                })
-                .collect();
+                        let near = bodies.near(k, reach);
+                        if via_on(k) {
+                            v.extend(near.iter().map(|n| (k.clone(), n.key.clone())));
+                        }
+                        v.extend(
+                            near.into_iter()
+                                .filter(|n| via_on(&n.key))
+                                .map(|n| (n.key, k.clone())),
+                        );
+                    }
+                    v
+                }
+            };
             v.sort();
+            v.dedup();
             v
         } else {
             let ps = match scope {
@@ -4304,6 +4327,18 @@ struct Ctx<'a> {
 
 type Rule = fn(&Ctx) -> Vec<Finding>;
 
+#[cfg(test)]
+thread_local! {
+    /// How many of [`RULES`] the last check on this thread ran: every one,
+    /// whole or in an edit (plan 1478 addendum 8; a names list shorter
+    /// than the rules once left five unrun).
+    pub(crate) static RULES_RAN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many rules a check runs.
+#[cfg(test)]
+pub(crate) const RULES_LEN: usize = RULES.len();
+
 const RULES: [Rule; 29] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
@@ -4590,14 +4625,20 @@ pub(crate) fn check_edit(
         "rule.length",
         "rule.off_centre",
     ];
+    let ran = std::sync::atomic::AtomicUsize::new(0);
     let mut raw: Vec<Finding> = RULES
         .par_iter()
         .zip(NAMES.par_iter())
         .flat_map_iter(|(r, n)| {
             let _s = crate::profile::stage(n);
+            ran.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             r(&ctx)
         })
         .collect();
+    let ran = ran.into_inner();
+    #[cfg(test)]
+    RULES_RAN.set(ran);
+    debug_assert_eq!(ran, RULES.len(), "a rule left unrun");
     let merge = crate::profile::stage("check.merge");
     sort(&mut raw);
     let raw: Vec<Arc<Finding>> = raw.into_iter().map(Arc::new).collect();
@@ -5805,6 +5846,105 @@ mod tests {
                 }
             }
             assert_eq!(rule(Scope::Dirty(&d)), all, "{name}");
+        }
+    }
+
+    /// A seeded board for the 16.A and 16.B rules' scopes (plan 1478
+    /// addendum 8): surface pads of two nets, vias of either net about
+    /// their edges (some touching, some within the same-net spacing, some
+    /// untented), tracks between them and designators over and beside
+    /// them.
+    fn seeded_pads_and_vias(seed: u64) -> BoardShapes {
+        use crate::board::rules::ViaMask;
+        let mut g = ryu_board::testing::Lcg::new(seed);
+        let mut s = board(40 * MM, 30 * MM);
+        for i in 0..24i64 {
+            let (x, y) = (3 * MM + (i % 6) * 6 * MM, 4 * MM + (i / 6) * 6 * MM);
+            let net = ["a", "b"][(i % 2) as usize];
+            let occ = format!("U{i}");
+            s.smd(&occ, "1", (x, y), (800 * UM, 900 * UM), Some(net));
+            // The via's centre off the pad's: a gap of -0.1 to 0.3 mm.
+            let dx = 700 * UM + g.range(-100, 300) * UM;
+            let vnet = if g.range(0, 3) == 0 {
+                ["b", "a"][(i % 2) as usize]
+            } else {
+                net
+            };
+            let vid = format!("v{i}");
+            s.via(&vid, vnet, (x + dx, y), 300 * UM, 600 * UM);
+            if g.coin() && g.coin() {
+                s.vias.last_mut().unwrap().mask = ViaMask::Untented;
+                s.layers.entry("mask.top".into()).or_default().push((
+                    format!("b:via/{vid}"),
+                    crate::board::testing::rect(
+                        ryu_board::geom::Point::new(x + dx, y),
+                        700 * UM,
+                        700 * UM,
+                    )
+                    .into(),
+                ));
+            }
+            if g.coin() {
+                let ty = y + g.range(-900, 900) * UM;
+                s.track(
+                    &format!("t{i}"),
+                    ["a", "b"][g.range(0, 1) as usize],
+                    CopperLayer::Top,
+                    150 * UM,
+                    &[(x - 2 * MM, ty), (x + 2 * MM, ty)],
+                );
+            }
+            let (ox, oy) = (g.range(-1500, 1500) * UM, g.range(-1500, 1500) * UM);
+            s.designator(&occ, (x + ox, y + oy), "silk.top");
+        }
+        s
+    }
+
+    /// The 16.A and 16.B rules in a dirty scope find exactly what they find
+    /// whole of the dirty (plan 1478 addendum 8): the findings naming a
+    /// dirty reference, for seeded boards and seeded dirty sets, as the
+    /// edit's merge keeps the rest from the last check.
+    #[test]
+    fn scoped_rules_find_of_the_dirty_what_they_find_whole() {
+        type Judge<'a> = Box<dyn Fn(Scope) -> Vec<Finding> + 'a>;
+        let mut found: BTreeMap<&str, usize> = BTreeMap::new();
+        for seed in 0..6u64 {
+            let s = seeded_pads_and_vias(0x5eed_0000 + seed);
+            let c = connect::connect("b", &s);
+            let rules = Rules::plain(&preset::JLC_2L);
+            let judged: Vec<(&str, Judge)> =
+                vec![("same_net", Box::new(|sc| same_net(&c, &rules, sc)))];
+            let refs: Vec<String> = s
+                .pads
+                .iter()
+                .map(|p| p.reference.clone())
+                .chain(s.vias.iter().map(|v| format!("b:via/{}", v.id)))
+                .chain(s.tracks.iter().map(|t| format!("b:track/{}", t.id)))
+                .chain(s.designators.iter().map(|d| d.owner.clone()))
+                .collect();
+            let mut g = ryu_board::testing::Lcg::new(seed);
+            for (name, rule) in &judged {
+                let mut all = rule(Scope::All);
+                sort(&mut all);
+                *found.entry(name).or_default() += all.len();
+                for _ in 0..12 {
+                    let pick: Vec<&str> = refs
+                        .iter()
+                        .filter(|_| g.range(0, 5) == 0)
+                        .map(String::as_str)
+                        .collect();
+                    let d = dirty_named(&c, &pick);
+                    let dirty = DirtyRefs::new(&d);
+                    let want: Vec<Finding> =
+                        all.iter().filter(|f| dirty.any(&f.refs)).cloned().collect();
+                    let mut got = rule(Scope::Dirty(&d));
+                    sort(&mut got);
+                    assert_eq!(got, want, "seed {seed}, {name}, dirty {pick:?}");
+                }
+            }
+        }
+        for (name, n) in &found {
+            assert!(*n >= 6, "{name}: {n} findings over the seeds");
         }
     }
 

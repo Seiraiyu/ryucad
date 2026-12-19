@@ -1018,6 +1018,32 @@ mod tests {
         );
     }
 
+    /// Every rule runs, in a check built whole and in an edit's (plan 1478
+    /// addendum 8): main's merge grew the rules past their profile names,
+    /// and the five beyond them ran in neither, so nothing compared told.
+    #[test]
+    fn every_rule_runs_whole_and_in_an_edit() {
+        let (_d, p, id) = placed();
+        let all = drc::RULES_LEN;
+        drc::check(&p, &p.boards[&id]).unwrap();
+        assert_eq!(drc::RULES_RAN.get(), all, "a rebuild");
+        let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+        let base = drc::check(&p, &p.boards[&id]).unwrap();
+        let pad = base.shapes.pads.iter().find(|x| x.net.is_some()).unwrap();
+        let track = format!(
+            r#"{{"format":1,"kind":"ryueda.track","layer":"top","net":"{}","points":[[{},{}],[{},{}]],"width_nm":150000}}"#,
+            pad.net.as_deref().unwrap(),
+            pad.at.x,
+            pad.at.y,
+            pad.at.x + 2_000_000,
+            pad.at.y
+        );
+        let (_d1, p1, _) = placed_with(&[("boards/b/tracks/e1.json".into(), track)]);
+        drc::RULES_RAN.set(0);
+        assert!(live.update(&p1, &p1.boards[&id]).unwrap() == Update::Edited);
+        assert_eq!(drc::RULES_RAN.get(), all, "an edit");
+    }
+
     #[test]
     fn a_via_in_pad_is_kept_by_an_edit_elsewhere() {
         let (_d, p, id) = placed();
