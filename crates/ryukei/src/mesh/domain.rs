@@ -783,6 +783,23 @@ fn fit(g: &FaceGeom, k: usize, flat: &mut [Flat]) -> Result<(), BadDomain> {
     let (Some(p), Some(s)) = (g.periods[k], g.seam(k)) else {
         return Err(BadDomain);
     };
+    // A ring along one seam line of `k` (a face closed along its own
+    // edge there, whose other loop runs the line too) goes to the side the
+    // face is on, as `strip` puts a piece along a line: by its points it
+    // would land on the seam's own copy whichever side the face is.
+    if let Some(l) = flat.first().and_then(|q| q.line[k])
+        && flat.iter().all(|q| q.line[k] == Some(l))
+    {
+        let at = l - strip(g, k, flat)?;
+        if !(0..=1).contains(&at) {
+            return Err(BadDomain);
+        }
+        for q in flat.iter_mut() {
+            q.line[k] = Some(at);
+            q.x[k] = s + at as f64 * p;
+        }
+        return Ok(());
+    }
     let lo = flat.iter().map(|q| q.x[k]).fold(f64::INFINITY, f64::min);
     let hi = flat
         .iter()
