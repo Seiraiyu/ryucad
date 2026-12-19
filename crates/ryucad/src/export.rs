@@ -2622,11 +2622,12 @@ pub(crate) mod tests {
     #[test]
     fn a_field_body_exports_as_stl_and_3mf_beside_its_solid() {
         let (_dir, mut s) = crate::field::tests::bracket_part();
-        let (a, bytes) = exported(
-            &mut s,
-            json!({"part": "p", "format": "3mf", "chord": "0.05 mm"}),
-        )
-        .unwrap();
+        // At one time stamp: 3MF carries its CreationDate inside the
+        // deflated model, so two exports a second apart can differ in
+        // length by a byte (#1791).
+        let ask = json!({"part": "p", "format": "3mf", "chord": "0.05 mm",
+                         "time_stamp": "2026-12-18T00:00:00"});
+        let (a, bytes) = exported(&mut s, ask.clone()).unwrap();
         assert_eq!(a["fields"][0]["feature"], json!("infill"), "{a}");
         let tris = a["fields"][0]["triangles"].as_u64().unwrap();
         assert!(tris > 100, "{a}");
@@ -2648,13 +2649,9 @@ pub(crate) mod tests {
         // The block's 12 triangles and the infill's.
         assert_eq!(stl_triangles(&sbytes).len() as u64, tris + 12);
         // The second export meshes nothing again: the same triangles.
-        let (again, again_bytes) = exported(
-            &mut s,
-            json!({"part": "p", "format": "3mf", "chord": "0.05 mm"}),
-        )
-        .unwrap();
+        let (again, again_bytes) = exported(&mut s, ask).unwrap();
         assert_eq!(again["fields"], a["fields"]);
-        assert_eq!(again_bytes.len(), bytes.len());
+        assert!(again_bytes == bytes, "the second export's bytes differ");
     }
 
     #[test]
