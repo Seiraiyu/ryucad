@@ -30,24 +30,65 @@ pub struct Golden {
 /// One section's running FNV-1a hash.
 pub struct Section<'a> {
     hash: &'a mut u64,
+    name: String,
+}
+
+// Scratch probe for #1802: with RYU_GOLDEN_DUMP=<dir>, every hashed item
+// is also written as a line of <dir>/<section>.txt. Not for main.
+static DUMP: std::sync::Mutex<Option<BTreeMap<String, std::io::BufWriter<std::fs::File>>>> =
+    std::sync::Mutex::new(None);
+
+fn dump(section: &str, line: std::fmt::Arguments<'_>) {
+    use std::io::Write;
+    let Ok(dir) = std::env::var("RYU_GOLDEN_DUMP") else {
+        return;
+    };
+    let mut g = DUMP.lock().unwrap();
+    let map = g.get_or_insert_with(BTreeMap::new);
+    let w = map.entry(section.to_owned()).or_insert_with(|| {
+        std::fs::create_dir_all(&dir).unwrap();
+        std::io::BufWriter::new(
+            std::fs::File::create(Path::new(&dir).join(format!("{section}.txt"))).unwrap(),
+        )
+    });
+    writeln!(w, "{line}").unwrap();
+}
+
+/// Flushes the probe's dump files.
+pub fn dump_flush() {
+    use std::io::Write;
+    if let Some(map) = DUMP.lock().unwrap().as_mut() {
+        for w in map.values_mut() {
+            w.flush().unwrap();
+        }
+    }
 }
 
 impl Section<'_> {
     pub fn f64(&mut self, x: f64) {
-        self.u64(x.to_bits());
+        dump(&self.name, format_args!("f64 {:016x} {x:e}", x.to_bits()));
+        self.mix(&x.to_bits().to_le_bytes());
     }
 
     pub fn u64(&mut self, x: u64) {
-        self.bytes(&x.to_le_bytes());
+        dump(&self.name, format_args!("u64 {x}"));
+        self.mix(&x.to_le_bytes());
     }
 
     /// Text, such as a body's canonical dump, by its UTF-8 bytes.
     pub fn str(&mut self, s: &str) {
-        self.bytes(s.as_bytes());
+        dump(&self.name, format_args!("str {s}"));
+        self.mix(s.as_bytes());
     }
 
     /// Raw bytes, such as a body's encoding.
     pub fn bytes(&mut self, bytes: &[u8]) {
+        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        dump(&self.name, format_args!("bytes {} {hex}", bytes.len()));
+        self.mix(bytes);
+    }
+
+    fn mix(&mut self, bytes: &[u8]) {
         for &byte in bytes {
             *self.hash ^= u64::from(byte);
             *self.hash = self.hash.wrapping_mul(FNV_PRIME);
@@ -67,6 +108,7 @@ impl Golden {
     pub fn section(&mut self, name: &str) -> Section<'_> {
         Section {
             hash: self.sections.entry(name.to_string()).or_insert(FNV_OFFSET),
+            name: name.to_string(),
         }
     }
 
@@ -80,6 +122,7 @@ impl Golden {
     /// Checks every section against the committed file, or rewrites it
     /// when `UPDATE_GOLDEN=1`. Panics with every mismatching section named.
     pub fn finish(self) {
+        dump_flush();
         let actual = self.render();
         if std::env::var("UPDATE_GOLDEN").as_deref() == Ok("1") {
             std::fs::write(&self.path, &actual).expect("write golden file");
@@ -161,6 +204,7 @@ impl Golden {
     /// in parallel; [`Golden::check_names`] keeps the file to the sections
     /// they own.
     pub fn finish_part(self) {
+        dump_flush();
         let update = std::env::var("UPDATE_GOLDEN").as_deref() == Ok("1");
         let mut file = locked(&self.path, update);
         let mut lines = read_lines(&mut file);
