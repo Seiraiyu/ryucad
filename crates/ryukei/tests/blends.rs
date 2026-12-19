@@ -859,3 +859,372 @@ fn a_chain_round_a_pipe_fillets_end_cut_off_square() {
     assert_eq!(faults_but_pipe_rails(&s), []);
     assert!(volume(&s, 1e-4) < volume(&r, 1e-4));
 }
+// Capped ends (#1758): a concave fillet ending at a free end, where its
+// rail on the face it rolls on runs past the end face's footprint. The
+// end face is carried on to cut it off. Sizes are in millimetres.
+
+const MM: f64 = 1e-3;
+
+/// A block of size `s` placed with its least corner at `at` (mm).
+fn mm_block(key: u128, s: [f64; 3], at: [f64; 3]) -> (Body, Rigid) {
+    let b = primitive::block(
+        OpKey(key),
+        s[0] * MM,
+        s[1] * MM,
+        s[2] * MM,
+        &Rigid::IDENTITY,
+    )
+    .unwrap()
+    .0;
+    let at = ryukei::geom::Vector3::new(at[0] * MM, at[1] * MM, at[2] * MM);
+    (b, Rigid::translation(at))
+}
+
+/// `base` with every body of `tools` united to it.
+fn united(base: Body, tools: &[(Body, Rigid)]) -> Body {
+    use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
+    let tools: Vec<Tool> = tools
+        .iter()
+        .enumerate()
+        .map(|(i, (body, place))| Tool {
+            key: ToolKey(i as u128 + 1),
+            body,
+            place: *place,
+        })
+        .collect();
+    boolean(OpKey(99), BooleanOp::Unite, &base, &tools)
+        .unwrap()
+        .0
+}
+
+/// The plate of #1758: 60 × 40 × 5 mm.
+fn mm_plate() -> Body {
+    primitive::block(OpKey(1), 60.0 * MM, 40.0 * MM, 5.0 * MM, &Rigid::IDENTITY)
+        .unwrap()
+        .0
+}
+
+/// The names of the line edges whose two ends (in mm) pass `f`.
+fn edges_where(b: &Body, f: impl Fn([f64; 3], [f64; 3]) -> bool) -> Vec<Name> {
+    let mm = |p: ryukei::geom::Point3| [p.x / MM, p.y / MM, p.z / MM];
+    b.edges()
+        .filter(|&e| {
+            let ed = b.edge(e).unwrap();
+            let p = b.vertex(ed.start).unwrap().point;
+            let q = b.vertex(ed.end).unwrap().point;
+            f(mm(p), mm(q))
+        })
+        .map(|e| b.edge(e).unwrap().name)
+        .collect()
+}
+
+fn at(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-6
+}
+
+fn mm_fillet(edge: Name, r: f64) -> EdgeBlend {
+    fillet(edge, r * MM)
+}
+
+/// The blended body, checked clean, and its volume in mm³.
+fn capped(b: &Body, blends: &[EdgeBlend]) -> f64 {
+    let (r, _) = blend(K, b, blends).unwrap();
+    assert_eq!(check_intersections(&r), []);
+    volume(&r, 1e-6) / (MM * MM * MM)
+}
+
+/// How far a mesh at `capped`'s chord (1 µm) may miss a fillet's volume
+/// in mm³: the chord along its arc, along `len`.
+fn chord_bound(r: f64, len: f64) -> f64 {
+    1e-3 * PI / 2.0 * r * len
+}
+
+/// A fillet's swept volume in mm³: radius `r` along `len` of a square
+/// edge, its ends cut off square.
+fn swept(r: f64, len: f64) -> f64 {
+    (1.0 - PI / 4.0) * r * r * len
+}
+
+/// The issue's own case, with SOLIDWORKS's volume: a 30 × 6 × 10 mm rib
+/// in the middle of the plate, R2 on one long root edge, 13825.752 mm³.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn a_ribs_free_ends_are_capped() {
+    use ryukei::blend::Chamfer;
+    let b = united(
+        mm_plate(),
+        &[mm_block(2, [30.0, 6.0, 10.0], [15.0, 17.0, 5.0])],
+    );
+    let root = |y: f64| {
+        edges_where(&b, |p, q| {
+            at(p[1], y) && at(q[1], y) && at(p[2], 5.0) && at(q[2], 5.0)
+        })
+    };
+    let (front, back) = (root(17.0), root(23.0));
+    assert_eq!((front.len(), back.len()), (1, 1));
+    let base = 60.0 * 40.0 * 5.0 + 30.0 * 6.0 * 10.0;
+    for r in [2.0, 0.5] {
+        near(
+            capped(&b, &[mm_fillet(front[0], r)]),
+            base + swept(r, 30.0),
+            chord_bound(r, 30.0),
+        );
+    }
+    near(capped(&b, &[mm_fillet(front[0], 2.0)]), 13825.752, 0.02);
+    // Both long root edges.
+    let both = [mm_fillet(front[0], 2.0), mm_fillet(back[0], 2.0)];
+    near(
+        capped(&b, &both),
+        base + 2.0 * swept(2.0, 30.0),
+        2.0 * chord_bound(2.0, 30.0),
+    );
+    // A concave chamfer fills a triangle, flat faces only: exact.
+    let chamfer = EdgeBlend {
+        edge: front[0],
+        kind: BlendKind::Chamfer(Chamfer::Equal { distance: 2.0 * MM }),
+    };
+    near(capped(&b, &[chamfer]), base + 0.5 * 2.0 * 2.0 * 30.0, 1e-6);
+}
+
+/// The issue's three boxes (a foot, a wall and a rib between them) and
+/// its two twins: no wall, and a 2 mm gap between the rib and the wall.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn a_gussets_free_end_is_capped() {
+    let foot = || {
+        let place = Rigid::translation(ryukei::geom::Vector3::new(0.0, 0.0, -30.0 * MM));
+        primitive::block(OpKey(1), 36.0 * MM, 8.0 * MM, 60.0 * MM, &place)
+            .unwrap()
+            .0
+    };
+    let wall = || mm_block(2, [6.0, 30.0, 60.0], [0.0, 0.0, -30.0]);
+    let three = united(
+        foot(),
+        &[wall(), mm_block(3, [24.0, 18.0, 8.0], [6.0, 8.0, -4.0])],
+    );
+    let nowall = united(foot(), &[mm_block(3, [24.0, 18.0, 8.0], [6.0, 8.0, -4.0])]);
+    let gap = united(
+        foot(),
+        &[wall(), mm_block(3, [22.0, 18.0, 8.0], [8.0, 8.0, -4.0])],
+    );
+    let feet = 36.0 * 8.0 * 60.0 + 6.0 * 22.0 * 60.0;
+    for (b, len, base) in [
+        (&three, 24.0, feet + 24.0 * 18.0 * 8.0),
+        (&nowall, 24.0, 36.0 * 8.0 * 60.0 + 24.0 * 18.0 * 8.0),
+        (&gap, 22.0, feet + 22.0 * 18.0 * 8.0),
+    ] {
+        let e = edges_where(b, |p, q| {
+            at(p[1], 8.0) && at(q[1], 8.0) && at(p[2], -4.0) && at(q[2], -4.0)
+        });
+        assert_eq!(e.len(), 1);
+        for r in [0.5, 2.0] {
+            near(
+                capped(b, &[mm_fillet(e[0], r)]),
+                base + swept(r, len),
+                chord_bound(r, len),
+            );
+        }
+    }
+}
+
+/// A rib whose footprint is a triangle with its point mid-plate: the
+/// root edge's end face meets it at about 11°, so the end face carried on
+/// cuts the fillet off obliquely, and the fillet runs on past the point.
+/// Where an end plane leaves the edge's square by `k` (mm along the edge
+/// per mm across it), the fillet gains `k` times its first moment about
+/// the edge, `r³ (10 − 3π) / 12`.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn a_pointed_ribs_end_is_capped_obliquely() {
+    use ryukei::geom::{Curve2, Frame, Line2, Point2, Point3, Vector3};
+    use ryukei::sweep::{Loop, LoopKey, Profile, Segment, SegmentKey, ValidProfile, extrude};
+    let line = |key: u128, a: (f64, f64), b: (f64, f64)| {
+        let (a, b) = (
+            Point2::new(a.0 * MM, a.1 * MM),
+            Point2::new(b.0 * MM, b.1 * MM),
+        );
+        Segment {
+            key: SegmentKey(key),
+            curve: Curve2::Line2(Line2::through(a, b).unwrap()),
+            t0: 0.0,
+            t1: a.distance(b),
+        }
+    };
+    let frame = Frame::new(
+        Point3::new(0.0, 0.0, 5.0 * MM),
+        Vector3::new(0.0, 0.0, 1.0),
+        Vector3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let profile = Profile {
+        frame,
+        loops: vec![Loop {
+            key: LoopKey(1),
+            segments: vec![
+                line(11, (15.0, 17.0), (45.0, 20.0)),
+                line(12, (45.0, 20.0), (15.0, 23.0)),
+                line(13, (15.0, 23.0), (15.0, 17.0)),
+            ],
+        }],
+    };
+    let rib = extrude(
+        OpKey(5),
+        &ValidProfile::new(profile).unwrap(),
+        Vector3::new(0.0, 0.0, 1.0),
+        0.0,
+        10.0 * MM,
+    )
+    .unwrap()
+    .0;
+    let b = united(mm_plate(), &[(rib, Rigid::IDENTITY)]);
+    let e = edges_where(&b, |p, q| {
+        let ends = [p[1], q[1]];
+        at(p[2], 5.0)
+            && at(q[2], 5.0)
+            && ends.iter().any(|&y| at(y, 17.0))
+            && ends.iter().any(|&y| at(y, 20.0))
+    });
+    assert_eq!(e.len(), 1);
+    // The root edge's length, and the end planes' slants: the base's
+    // (x = 15) leans 0.1 back, the point's (towards (15, 23)) 4.95 on.
+    let len = (30.0f64 * 30.0 + 3.0 * 3.0).sqrt();
+    let slant = 4.95 + 0.1;
+    for r in [2.0, 0.5] {
+        let moment = r * r * r * (10.0 - 3.0 * PI) / 12.0;
+        let want = 12000.0 + 900.0 + swept(r, len) + slant * moment;
+        near(capped(&b, &[mm_fillet(e[0], r)]), want, chord_bound(r, len));
+    }
+}
+
+/// The issue's real part: a triangular gusset (40 × 35 mm, 6 mm thick)
+/// on an L bracket. Each of its six concave edges alone builds, capped
+/// where it meets the sloped face; the closed loop of all six, where the
+/// tip edges meet the long ones at about 41° and 49°, needs a trim whose
+/// branch runs out past the sharp edge (a capped trim), and stays
+/// refused.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn a_triangular_gussets_edges_are_capped() {
+    use ryukei::BlendError;
+    use ryukei::geom::{Curve2, Frame, Line2, Point2, Point3, Vector3};
+    use ryukei::sweep::{Loop, LoopKey, Profile, Segment, SegmentKey, ValidProfile, extrude};
+    let line = |key: u128, a: (f64, f64), b: (f64, f64)| {
+        let (a, b) = (
+            Point2::new(a.0 * MM, a.1 * MM),
+            Point2::new(b.0 * MM, b.1 * MM),
+        );
+        Segment {
+            key: SegmentKey(key),
+            curve: Curve2::Line2(Line2::through(a, b).unwrap()),
+            t0: 0.0,
+            t1: a.distance(b),
+        }
+    };
+    // The gusset's triangle in the plane y = 17: x across, z up.
+    let frame = Frame::new(
+        Point3::new(0.0, 17.0 * MM, 0.0),
+        Vector3::new(0.0, -1.0, 0.0),
+        Vector3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let profile = Profile {
+        frame,
+        loops: vec![Loop {
+            key: LoopKey(1),
+            segments: vec![
+                line(11, (5.0, 5.0), (45.0, 5.0)),
+                line(12, (45.0, 5.0), (5.0, 40.0)),
+                line(13, (5.0, 40.0), (5.0, 5.0)),
+            ],
+        }],
+    };
+    let gusset = extrude(
+        OpKey(5),
+        &ValidProfile::new(profile).unwrap(),
+        Vector3::new(0.0, 1.0, 0.0),
+        0.0,
+        6.0 * MM,
+    )
+    .unwrap()
+    .0;
+    let upright = mm_block(2, [5.0, 40.0, 55.0], [0.0, 0.0, 5.0]);
+    let b = united(mm_plate(), &[upright, (gusset, Rigid::IDENTITY)]);
+    let base = 12000.0 + 5.0 * 40.0 * 55.0 + 0.5 * 40.0 * 35.0 * 6.0;
+    let side = |y: f64| (17.0 - 1e-6..=23.0 + 1e-6).contains(&y);
+    let edge_at = |n: usize, f: &dyn Fn([f64; 3], [f64; 3]) -> bool| {
+        let e = edges_where(&b, |p, q| side(p[1]) && side(q[1]) && f(p, q));
+        assert_eq!(e.len(), n);
+        e
+    };
+    // Along x on the plate, along z on the upright, across y at the tips.
+    let foot = edge_at(2, &|p, q| {
+        at(p[2], 5.0) && at(q[2], 5.0) && at(p[1], q[1]) && (p[0] - q[0]).abs() > 1.0
+    });
+    let up = edge_at(2, &|p, q| {
+        at(p[0], 5.0) && at(q[0], 5.0) && at(p[1], q[1]) && (p[2] - q[2]).abs() > 1.0
+    });
+    let foot_tip = edge_at(1, &|p, q| {
+        at(p[2], 5.0) && at(q[2], 5.0) && at(p[0], 45.0) && at(q[0], 45.0)
+    });
+    let up_tip = edge_at(1, &|p, q| {
+        at(p[0], 5.0) && at(q[0], 5.0) && at(p[2], 40.0) && at(q[2], 40.0)
+    });
+    let moment = |r: f64| r * r * r * (10.0 - 3.0 * PI) / 12.0;
+    // A long edge ends on the upright (or the plate) square, and on the
+    // sloped face carried on, which leans 8/7 (or 7/8) back with height.
+    for r in [2.0, 0.5] {
+        for e in &foot {
+            let want = base + swept(r, 40.0) - 8.0 / 7.0 * moment(r);
+            near(capped(&b, &[mm_fillet(*e, r)]), want, chord_bound(r, 40.0));
+        }
+        for e in &up {
+            let want = base + swept(r, 35.0) - 7.0 / 8.0 * moment(r);
+            near(capped(&b, &[mm_fillet(*e, r)]), want, chord_bound(r, 35.0));
+        }
+    }
+    // A tip edge turns by the slope, about 41.2° on the plate and 48.8°
+    // on the upright: its fillet's section is r² (tan(α/2) − α/2), cut
+    // off square by the gusset's sides carried on.
+    let (a_foot, a_up) = (
+        ryukei::math::atan2(35.0, 40.0),
+        ryukei::math::atan2(40.0, 35.0),
+    );
+    for r in [2.0, 0.5] {
+        for (edges, a) in [(&foot_tip, a_foot), (&up_tip, a_up)] {
+            let section = r * r * (ryukei::math::tan(a / 2.0) - a / 2.0);
+            for e in edges {
+                near(
+                    capped(&b, &[mm_fillet(*e, r)]),
+                    base + 6.0 * section,
+                    chord_bound(r, 6.0),
+                );
+            }
+        }
+    }
+    // The four long edges together: they trim each other at the upright.
+    let longs: Vec<EdgeBlend> = foot.iter().chain(&up).map(|&e| mm_fillet(e, 2.0)).collect();
+    capped(&b, &longs);
+    // The closed loop, at 2 mm and at 2 mm with 0.5 mm tips: refused.
+    let tips: Vec<Name> = foot_tip.iter().chain(&up_tip).copied().collect();
+    for tip_r in [2.0, 0.5] {
+        let all: Vec<EdgeBlend> = longs
+            .iter()
+            .cloned()
+            .chain(tips.iter().map(|&e| mm_fillet(e, tip_r)))
+            .collect();
+        let err = refused(blend(K, &b, &all));
+        assert!(matches!(err, BlendError::Overflow { .. }), "{err:?}");
+    }
+}
