@@ -1155,6 +1155,43 @@ fn a_redraw_while_comparing_is_within_its_bar() {
     assert!(drawn < bar(Duration::from_millis(150)), "{drawn:?}");
 }
 
+/// `daemon status` counts what the compare caches read afresh (ryucad
+/// 51.D, #1679): the first compare against HEAD reads the revision from
+/// Git and lays its block out; after an edit, drawing a sheet of the
+/// compare again does neither.
+#[test]
+fn a_daemon_counts_the_revisions_it_reads_and_lays_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    generated::write(&board, 1, 20);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["layout", "--block", "ch"]);
+    git(&board, &["init", "-q"]);
+    git(&board, &["add", "."]);
+    git(&board, &["commit", "-q", "-m", "twenty"]);
+    let reads = || ryueda(&["daemon", "status"])["session"]["reads"].clone();
+    let first = ryueda(&["scene", "--block", "ch", "--compare", "HEAD"]);
+    let read = reads();
+    assert!(read["revisions"].as_u64() >= Some(1), "{read}");
+    assert!(read["lay_outs"].as_u64() >= Some(1), "{read}");
+    let part = first["owners"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["kind"] == "component")
+        .unwrap()["ref"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    ryueda(&["component", "edit", &part, "--value", "22 kOhm"]);
+    let read = reads();
+    let sheet = first["sheet"].as_str().unwrap();
+    ryueda(&["scene", "--block", "ch", "--sheet", sheet, "--compare", "HEAD"]);
+    assert_eq!(reads(), read, "the redraw read or laid out HEAD again");
+    ryueda(&["daemon", "stop"]);
+}
+
 /// Design 688's bar: the Changes tab's reads on the 10,000-occurrence
 /// project after one value edit, `diff --layout` and `diff --netlist`
 /// each within 2 s through a warm daemon.
