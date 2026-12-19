@@ -1110,7 +1110,7 @@ fn a_pointed_ribs_end_is_capped_obliquely() {
 /// where it meets the sloped face; the closed loop of all six, where the
 /// tip edges meet the long ones at about 41° and 49°, needs a trim whose
 /// branch runs out past the sharp edge (a capped trim), and stays
-/// refused.
+/// refused (#1816).
 #[test]
 #[cfg_attr(
     debug_assertions,
