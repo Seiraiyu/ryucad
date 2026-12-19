@@ -217,6 +217,8 @@ pub fn enter(name: &str) -> Guard {
     });
     if on {
         note_running(Some(i), now);
+        // After `since` moved to `now`: the sleep is the phase's own.
+        delay(i);
     }
     Guard { on }
 }
@@ -243,6 +245,56 @@ impl Drop for Guard {
         note_running(top, now);
     }
 }
+
+/// The phase a test has made slow (its place in [`PHASES`] plus 1; 0 for
+/// none) and by how much, in microseconds ([`delay_for_tests`]).
+#[cfg(any(test, feature = "testing"))]
+static DELAY_PHASE: AtomicUsize = AtomicUsize::new(0);
+#[cfg(any(test, feature = "testing"))]
+static DELAY_US: AtomicU64 = AtomicU64::new(0);
+
+/// Makes `name` take at least `d` each time the frame thread enters it,
+/// charged to it, until the guard is dropped (#1652). A window test's
+/// way to make one phase the slow one on purpose instead of relying on
+/// how fast its adapter is. The window itself never sets one.
+#[cfg(any(test, feature = "testing"))]
+#[doc(hidden)]
+pub fn delay_for_tests(name: &str, d: Duration) -> Delay {
+    let i = index(name).unwrap_or_else(|| panic!("{name} is no phase"));
+    DELAY_US.store(
+        u64::try_from(d.as_micros()).unwrap_or(u64::MAX),
+        Ordering::Relaxed,
+    );
+    DELAY_PHASE.store(i + 1, Ordering::Relaxed);
+    Delay(())
+}
+
+/// A test's delay on a phase; dropping it ends the delay.
+#[cfg(any(test, feature = "testing"))]
+#[doc(hidden)]
+#[must_use = "the delay lasts as long as its guard"]
+pub struct Delay(());
+
+#[cfg(any(test, feature = "testing"))]
+impl Drop for Delay {
+    fn drop(&mut self) {
+        DELAY_PHASE.store(0, Ordering::Relaxed);
+        DELAY_US.store(0, Ordering::Relaxed);
+    }
+}
+
+/// Sleeps the delay a test put on phase `i`, if any.
+#[cfg(any(test, feature = "testing"))]
+fn delay(i: usize) {
+    if DELAY_PHASE.load(Ordering::Relaxed) == i + 1 {
+        std::thread::sleep(Duration::from_micros(DELAY_US.load(Ordering::Relaxed)));
+    }
+}
+
+/// No test can make a phase slow in a build that ships.
+#[cfg(not(any(test, feature = "testing")))]
+#[inline(always)]
+fn delay(_: usize) {}
 
 /// The frame ends: its times, kept as [`last`]; `None` outside a frame.
 pub fn end() -> Option<Frame> {
@@ -478,5 +530,26 @@ mod tests {
         assert!(f.inclusive("pump") >= f.own("decode"));
         assert!(f.own("decode") >= Duration::from_millis(2));
         assert!(f.line().contains("(decode "), "{}", f.line());
+    }
+
+    /// A test's delay is charged to its phase, and only while its guard
+    /// lives (#1652).
+    #[test]
+    fn a_tests_delay_is_charged_to_its_phase_until_dropped() {
+        let _one = test_serial();
+        let slow = delay_for_tests("tree", Duration::from_millis(3));
+        begin();
+        drop(enter("tree"));
+        drop(enter("viewport"));
+        let f = end().unwrap();
+        // A sleep is never short: bounded below only.
+        assert!(f.own("tree") >= Duration::from_millis(3), "{f:?}");
+        assert_eq!(
+            DELAY_PHASE.load(Ordering::Relaxed),
+            index("tree").unwrap() + 1
+        );
+        drop(slow);
+        assert_eq!(DELAY_PHASE.load(Ordering::Relaxed), 0);
+        assert_eq!(DELAY_US.load(Ordering::Relaxed), 0);
     }
 }

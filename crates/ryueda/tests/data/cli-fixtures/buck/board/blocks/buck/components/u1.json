@@ -1,0 +1,25 @@
+{
+  "format": 1,
+  "kind": "ryueda.component",
+  "of": {
+    "id": "tps54331_tps54331"
+  },
+  "pins": {
+    "1": "boot",
+    "2": {
+      "rail": "v5v"
+    },
+    "3": "buck_en",
+    "4": "ss",
+    "5": "vsns",
+    "6": "comp",
+    "7": {
+      "rail": "gnd"
+    },
+    "8": "ph",
+    "9": {
+      "rail": "gnd"
+    }
+  },
+  "refdes": "U1"
+}

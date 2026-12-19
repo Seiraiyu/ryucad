@@ -115,7 +115,7 @@ pub fn of_triangles(
 }
 
 /// The largest tolerance of `b`'s edges and vertices.
-fn largest_tolerance(b: &ryukei::topo::Body) -> f64 {
+pub(crate) fn largest_tolerance(b: &ryukei::topo::Body) -> f64 {
     let edges = b.edges().map(|e| b.edge(e).expect("live").tolerance.get());
     let vertices = b
         .vertices()

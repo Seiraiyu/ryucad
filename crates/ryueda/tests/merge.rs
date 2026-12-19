@@ -1013,6 +1013,13 @@ fn what_the_merge_broke_blocks_the_commit_until_fixed() {
         .unwrap_or_else(|| panic!("what the merge broke: {list:?}"));
     assert_eq!(c["id"], "faults:blocks/breakout/nets/sda.json#/class");
     assert_eq!(c["cause"], "both");
+    // #1615: an item that offers nothing says so, and how it settles.
+    let id = c["id"].as_str().unwrap().to_owned();
+    let (code, v) = ryueda(&board, &run, false, &["merge", "resolve", &id, "--ours"]);
+    assert_ne!(code, 0, "{v}");
+    let msg = v["error"]["message"].as_str().unwrap();
+    assert!(msg.contains("offers no choice or repair"), "{msg}");
+    assert!(!msg.ends_with("it takes "), "{msg}");
     git(&top, &["add", "-A"]);
     let (committed, _) = git_try(&top, &[], &["commit", "-q", "-m", "merge"]);
     assert!(!committed);

@@ -1,0 +1,24 @@
+{
+  "footprints": [
+    {
+      "footprint": {
+        "id": "c_0402"
+      }
+    }
+  ],
+  "format": 1,
+  "kind": "ryueda.libcomp",
+  "manufacturer": "Samsung",
+  "mpn": "CL05B104KO5NNNC",
+  "offers": [
+    {
+      "sku": "C1525",
+      "supplier": "LCSC"
+    }
+  ],
+  "prefix": "C",
+  "symbol": {
+    "id": "c"
+  },
+  "value": "100nF"
+}

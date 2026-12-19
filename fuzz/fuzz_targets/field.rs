@@ -36,7 +36,7 @@ fuzz_target!(|data: &[u8]| {
     // tests, `tests/determinism.rs` (the infill cube, 591,832 triangles)
     // and `tests/field_props.rs`.
     if m.triangles.len() < 3_000 {
-        let s = m.simplify(&f, res / 10.0, &w).expect("no cancel");
+        let s = m.simplify(&f, &c, res / 10.0, &w).expect("no cancel");
         s.check().expect("simplified, still closed");
     }
 });

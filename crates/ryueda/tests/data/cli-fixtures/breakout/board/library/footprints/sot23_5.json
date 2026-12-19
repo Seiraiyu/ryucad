@@ -1,0 +1,142 @@
+{
+  "fields": {
+    "reference": {
+      "at": [
+        0,
+        2225000
+      ],
+      "layer": "silk.top",
+      "size_nm": [
+        1000000,
+        1000000
+      ],
+      "thickness_nm": 150000
+    }
+  },
+  "format": 1,
+  "graphics": {
+    "g1": {
+      "end": [
+        1920000,
+        -1525000
+      ],
+      "layer": "courtyard.top",
+      "start": [
+        -1920000,
+        1525000
+      ],
+      "type": "rect",
+      "width_nm": 50000
+    }
+  },
+  "kind": "ryueda.footprint",
+  "mount": "smd",
+  "name": "SOT-23-5",
+  "pads": {
+    "p1": {
+      "at": [
+        -1140000,
+        950000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "1",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        1060000,
+        650000
+      ]
+    },
+    "p2": {
+      "at": [
+        -1140000,
+        0
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "2",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        1060000,
+        650000
+      ]
+    },
+    "p3": {
+      "at": [
+        -1140000,
+        -950000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "3",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        1060000,
+        650000
+      ]
+    },
+    "p4": {
+      "at": [
+        1140000,
+        -950000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "4",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        1060000,
+        650000
+      ]
+    },
+    "p5": {
+      "at": [
+        1140000,
+        950000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "5",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        1060000,
+        650000
+      ]
+    }
+  }
+}

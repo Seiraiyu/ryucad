@@ -1,0 +1,18 @@
+{
+  "format": 1,
+  "kind": "ryueda.component",
+  "of": {
+    "id": "conn4"
+  },
+  "pins": {
+    "1": {
+      "rail": "vin"
+    },
+    "2": {
+      "rail": "gnd"
+    },
+    "3": "scl",
+    "4": "sda"
+  },
+  "refdes": "J1"
+}
