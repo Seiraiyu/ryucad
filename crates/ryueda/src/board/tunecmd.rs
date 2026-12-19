@@ -91,7 +91,7 @@ pub fn tune(
     let p = session.project();
     let unit = p.manifest.default_unit;
     let file = super::cmd::board_of(&p.boards[&id])?;
-    let stackup = super::stackup::of(file);
+    let stackup = super::stackup::of(&p.presets, file);
     let net_text = field(ask, "net")
         .and_then(Value::as_str)
         .ok_or_else(|| invalid("a tune needs its net", "net"))?;
@@ -292,8 +292,8 @@ fn tune_segment(session: &mut Session, id: &Id, before: Before, job: Job) -> Res
     let p = session.project();
     let b = &p.boards[id];
     let file = super::cmd::board_of(b)?;
-    let n = super::stackup::copper_count(file);
-    let stackup = super::stackup::of(file);
+    let n = super::stackup::copper_count(&p.presets, file);
+    let stackup = super::stackup::of(&p.presets, file);
     let rules = &check.rules;
     let tid = job.tid.clone();
     let Some(Ok(t)) = b.tracks.get(&tid).map(|l| l.item.as_ref()) else {

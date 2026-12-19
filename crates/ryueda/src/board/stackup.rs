@@ -212,19 +212,21 @@ pub fn fitted(s: &Stackup, target_nm: i64) -> Option<Stackup> {
     Some(out)
 }
 
-/// A board's stackup: its own, else its preset's.
-pub fn of(b: &super::file::Board) -> Stackup {
+/// A board's stackup: its own, else its preset's, a built-in's or the
+/// project's own (#1617), else the default's (a preset that resolves
+/// nowhere is `board_preset_not_found`, the board's fault).
+pub fn of(presets: &super::preset::Presets, b: &super::file::Board) -> Stackup {
     b.stackup.clone().unwrap_or_else(|| {
-        super::preset::by_name(&b.preset)
-            .unwrap_or(super::preset::DEFAULT)
-            .stackup()
+        super::preset::resolve_in(presets, &b.preset)
+            .map(|p| p.stackup())
+            .unwrap_or_else(|| super::preset::DEFAULT.stackup())
     })
 }
 
 /// How many copper layers a board has (2 when its own stackup is broken:
 /// its fault says so, and nothing may index past what exists).
-pub fn copper_count(b: &super::file::Board) -> usize {
-    let s = of(b);
+pub fn copper_count(presets: &super::preset::Presets, b: &super::file::Board) -> usize {
+    let s = of(presets, b);
     if judge(&s).is_empty() { s.copper() } else { 2 }
 }
 

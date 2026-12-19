@@ -342,7 +342,7 @@ pub fn inputs(
         document: document.to_string(),
         design: file.design.to_string(),
         standard: super::project_standard(p),
-        stackup: crate::board::stackup::of(&file),
+        stackup: crate::board::stackup::of(&p.presets, &file),
         impedance,
         files,
         file,
@@ -364,7 +364,7 @@ pub(crate) mod tests {
     /// The resolve fixture as a build's inputs.
     pub(crate) fn inputs() -> Inputs {
         let (file, shapes) = crate::board::document::resolve::tests::fixture();
-        let stackup = crate::board::stackup::of(&file);
+        let stackup = crate::board::stackup::of(&Default::default(), &file);
         Inputs {
             stackup,
             impedance: Vec::new(),

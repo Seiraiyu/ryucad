@@ -11823,7 +11823,10 @@ fn the_rp2040_board_is_routed_clean_and_exports() {
         let b = &proj.boards[&bid];
         let board = b.board.item.as_ref().unwrap();
         assert_eq!(board.preset, "jlc-4l");
-        assert_eq!(ryueda::board::stackup::copper_count(board), 4);
+        assert_eq!(
+            ryueda::board::stackup::copper_count(&proj.presets, board),
+            4
+        );
         let pours: Vec<(String, CopperLayer)> = b
             .pours
             .values()
@@ -13289,6 +13292,56 @@ fn routed_ids_are_numbered_without_gaps() {
     assert_eq!(vias, want, "{v}");
 }
 
+/// A board on a project preset reads that preset's stackup when it has
+/// none of its own (#1617): one created on it routes on in1, and the
+/// buck's file named onto it by hand keeps its in1 pour.
+#[test]
+fn a_board_on_a_project_preset_reads_its_stackup() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.ok(&["preset", "create", "jlc-4l-vip", "--from", "jlc-4l"]);
+    p.ok(&[
+        "board",
+        "create",
+        "--design",
+        "supply",
+        "--preset",
+        "jlc-4l-vip",
+        "--rect",
+        "20,20",
+        "second",
+        "--id",
+        "second",
+    ]);
+    p.ok(&[
+        "board", "track", "add", "second", "--net", "n_r7_1", "--layer", "in1", "--path", "2,2",
+        "8,2", "--id", "t1",
+    ]);
+    // The buck's own board file, its preset named by hand (it has no
+    // stackup of its own): its GND pour on in1 still reads.
+    let rel = format!("board/boards/{id}/board.json");
+    let mut file: Value =
+        serde_json::from_str(&fs::read_to_string(p.direct.join(&rel)).unwrap()).unwrap();
+    assert!(file.get("stackup").is_none(), "{file}");
+    file["preset"] = json!("jlc-4l-vip");
+    p.write(&rel, &serde_json::to_string_pretty(&file).unwrap());
+    // The second board's parts are unplaced, so `check` fails; what
+    // matters is that no file of the buck is a layer it doesn't have.
+    let (_, check) = p.both_in("board", &["check"]);
+    assert!(
+        !check.to_string().contains("board_layer_not_found"),
+        "the in1 pour reads on the project preset: {check}"
+    );
+    let show = p.ok(&["board", "show", id, "--pours"]);
+    let gnd = show["pours"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == "gnd_in1")
+        .unwrap_or_else(|| panic!("the in1 pour: {show}"));
+    assert_eq!(gnd["layer"], "copper.in1", "{gnd}");
+}
+
 /// A via step onto an inner layer on a preset that makes only through
 /// vias places a through via, and the route goes on on that layer
 /// (#1264: round rp2040-2 was refused "would be blind or buried" and
@@ -13763,7 +13816,10 @@ fn the_buck_board_is_four_layers_clean_and_exports() {
         let b = &proj.boards[&bid];
         let board = b.board.item.as_ref().unwrap();
         assert_eq!(board.preset, "jlc-4l");
-        assert_eq!(ryueda::board::stackup::copper_count(board), 4);
+        assert_eq!(
+            ryueda::board::stackup::copper_count(&proj.presets, board),
+            4
+        );
         let pours: Vec<(String, CopperLayer)> = b
             .pours
             .values()

@@ -3419,7 +3419,7 @@ pub fn check_with(
     let preset =
         preset::resolve(p, &file.preset).unwrap_or_else(|| Arc::new(preset::DEFAULT.clone()));
     let (netlist, occs) = occ::occurrences(p, &file.design)?;
-    let stackup = super::stackup::of(file);
+    let stackup = super::stackup::of(&p.presets, file);
     let rules = Rules::new(
         preset.clone(),
         b.rules.as_ref().and_then(|l| l.item.as_ref().ok()),

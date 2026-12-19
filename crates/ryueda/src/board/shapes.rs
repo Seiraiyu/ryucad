@@ -1192,7 +1192,7 @@ fn base_of<'a>(
             format!("preset {} isn't known", file.preset),
         )
     })?;
-    let n = super::stackup::copper_count(file);
+    let n = super::stackup::copper_count(&p.presets, file);
     Ok((file, preset, n))
 }
 

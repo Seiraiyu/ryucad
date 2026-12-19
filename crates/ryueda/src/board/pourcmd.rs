@@ -107,7 +107,7 @@ pub fn add(
     let unit = p.manifest.default_unit;
     let b = &p.boards[&id];
     let file = board_of(b)?;
-    let n = super::stackup::copper_count(file);
+    let n = super::stackup::copper_count(&p.presets, file);
     let rules = super::rules::of(p, b)?;
     let nets = nets(p, &file.design)?;
     let mut taken: std::collections::BTreeSet<String> =
@@ -173,7 +173,7 @@ pub fn edit(
         x.net = net_of(&nets(p, &file.design)?, &file.design, n)?;
     }
     if let Some(l) = field(a, "layer").and_then(Value::as_str) {
-        x.layer = named_layer(l, super::stackup::copper_count(file), "layer")?;
+        x.layer = named_layer(l, super::stackup::copper_count(&p.presets, file), "layer")?;
     }
     match boundary_of(a, unit)? {
         Some(None) => {

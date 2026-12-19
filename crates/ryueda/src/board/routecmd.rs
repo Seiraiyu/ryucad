@@ -406,7 +406,7 @@ pub fn route(
     let unit = p.manifest.default_unit;
     let b = &p.boards[&id];
     let file = board_of(b)?;
-    let n = super::stackup::copper_count(file);
+    let n = super::stackup::copper_count(&p.presets, file);
     let board_s = id.to_string();
     let given = match field(ask, "net").and_then(Value::as_str) {
         Some(t) => Some(net_of(&nets(p, &file.design)?, &file.design, t)?),

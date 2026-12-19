@@ -335,6 +335,7 @@ pub fn package(session: &mut Session, board: &str, ask: &Ask, version: &str) -> 
             id.as_str(),
             &file.name,
             file,
+            &p.presets,
             b,
             &check.shapes,
             &occs,
