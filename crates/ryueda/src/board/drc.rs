@@ -1446,14 +1446,11 @@ fn mask_slivers_in(
         let (vias, vindex) = via_openings(s, &find, board, side, layer);
         // The dirty openings: pads' whose reference is dirty (their keys
         // are among the dirty keys) and vias'.
-        let mut ends: BTreeSet<OpenAt> = BTreeSet::new();
-        for k in &d.keys {
-            if let Key::Pad { occ, pad, .. } = k
-                && masks.body(&(occ.clone(), pad.clone())).is_some()
-            {
-                ends.insert(OpenAt::Pad((occ.clone(), pad.clone())));
-            }
-        }
+        let mut ends: BTreeSet<OpenAt> = dirty_pads(&find, s, d)
+            .into_iter()
+            .filter(|pk| masks.body(pk).is_some())
+            .map(OpenAt::Pad)
+            .collect();
         for (i, (o, _, _)) in vias.iter().enumerate() {
             if scope.reference(&o.reference) {
                 ends.insert(OpenAt::Via(i));
@@ -1772,6 +1769,37 @@ fn via_openings<'a>(
     (vias, index)
 }
 
+/// The pads a dirty scope names, for the rules that read their openings
+/// (plan 1478 addendum 8): those whose keys are dirty, and every pad of
+/// a dirty placement. A pad with no copper, a mask opening alone (a
+/// Tag-Connect's), has no layout key, so its placement names it.
+fn dirty_pads(find: &Find, s: &BoardShapes, d: &Dirty) -> BTreeSet<super::kept::PadKey> {
+    let mut v: BTreeSet<super::kept::PadKey> = d
+        .keys
+        .iter()
+        .filter_map(|k| match k {
+            Key::Pad { occ, pad, .. } => Some((occ.clone(), pad.clone())),
+            _ => None,
+        })
+        .collect();
+    for o in &d.objs {
+        let super::shapes::Obj::Placement(occ) = o else {
+            continue;
+        };
+        let pads: &[super::shapes::PadInfo] = match find.piece(o.clone()) {
+            Some(Some(x)) => &x.pads,
+            Some(None) => continue,
+            None => &s.pads,
+        };
+        v.extend(
+            pads.iter()
+                .filter(|p| &p.occurrence == occ)
+                .map(|p| (p.occurrence.clone(), p.pad.clone())),
+        );
+    }
+    v
+}
+
 /// `mask_clearance` in a dirty scope (plan 1478 addendum 8, S2): the
 /// pairs a whole check judges with a dirty end, found from the dirty keys
 /// (which hold every key of a dirty reference) through the kept pad
@@ -1817,13 +1845,7 @@ fn mask_clearance_dirty(
         }
         // Dirty openings against the copper near them (`within` is
         // symmetric, so these are the pairs a whole check's walk finds).
-        let mut dirty_pads: BTreeSet<super::kept::PadKey> = BTreeSet::new();
-        for k in &d.keys {
-            if let Key::Pad { occ, pad, .. } = k {
-                dirty_pads.insert((occ.clone(), pad.clone()));
-            }
-        }
-        for pk in dirty_pads {
+        for pk in dirty_pads(&find, s, d) {
             let Some(ob) = masks.body(&pk) else { continue };
             for h in bodies.near_body(layer, ob, rule) {
                 pairs.insert((h.key, OpenAt::Pad(pk.clone())));
@@ -6373,6 +6395,13 @@ mod tests {
             let net = ["a", "b"][(i % 2) as usize];
             let occ = format!("U{i}");
             s.smd(&occ, "1", (x, y), (800 * UM, 900 * UM), Some(net));
+            // Now and then a pad with no copper, a mask opening alone (a
+            // Tag-Connect's): no layout key names it, only its placement.
+            if i % 3 == 0 {
+                s.smd(&occ, "@p1", (x - 900 * UM, y), (500 * UM, 500 * UM), None);
+                s.pads.last_mut().unwrap().top = false;
+                s.relayer();
+            }
             // The via's centre off the pad's: a gap of -0.1 to 0.3 mm.
             let dx = 700 * UM + g.range(-100, 300) * UM;
             let vnet = if g.range(0, 3) == 0 {
@@ -6468,9 +6497,12 @@ mod tests {
                     Box::new(|sc| designator_faults_in(&c, &s, "b", &rules, sc)),
                 ),
             ];
+            // A pad with no copper is named only by its placement, as
+            // `dirty_of` names it: never picked alone.
             let refs: Vec<String> = s
                 .pads
                 .iter()
+                .filter(|p| p.top || p.bottom || p.inner)
                 .map(|p| p.reference.clone())
                 .chain(s.vias.iter().map(|v| format!("b:via/{}", v.id)))
                 .chain(s.tracks.iter().map(|t| format!("b:track/{}", t.id)))
@@ -6487,7 +6519,25 @@ mod tests {
                         .filter(|_| g.range(0, 5) == 0)
                         .map(String::as_str)
                         .collect();
-                    let d = dirty_named(&c, &pick);
+                    // A placement picked (by its designator's owner) is a
+                    // dirty object naming all its pads, as `dirty_of` makes it.
+                    let placed: Vec<&str> = pick
+                        .iter()
+                        .filter_map(|r| r.strip_prefix("b:").filter(|o| !o.contains('/')))
+                        .collect();
+                    let mut named: Vec<&str> = pick.clone();
+                    named.extend(
+                        s.pads
+                            .iter()
+                            .filter(|p| placed.contains(&p.occurrence.as_str()))
+                            .map(|p| p.reference.as_str()),
+                    );
+                    let mut d = dirty_named(&c, &named);
+                    d.objs.extend(
+                        placed
+                            .iter()
+                            .map(|o| super::super::shapes::Obj::Placement((*o).to_owned())),
+                    );
                     let dirty = DirtyRefs::new(&d);
                     let want: Vec<Finding> =
                         all.iter().filter(|f| dirty.any(&f.refs)).cloned().collect();
