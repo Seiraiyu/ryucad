@@ -5808,7 +5808,7 @@ fn changed(
 impl Pair {
     /// The sensor breakout, entered by its script in both projects.
     fn breakout() -> Pair {
-        Pair::breakout_replayed()
+        Pair::fixture("breakout")
     }
 
     /// [`Pair::breakout`] replayed by its script: its fixture's setup.
@@ -5842,7 +5842,7 @@ impl Pair {
     /// (`support/rp2040_parts.rs`): footprints, the USB pairs at 90 Ω and
     /// the qspi class.
     fn rp2040() -> Pair {
-        Pair::rp2040_replayed()
+        Pair::fixture("rp2040")
     }
 
     /// [`Pair::rp2040`] replayed by its scripts: its fixture's setup.
@@ -5861,7 +5861,7 @@ impl Pair {
     /// The buck (`support/buck.rs`) made ready for a board
     /// (`support/buck_parts.rs`): footprints and the power class.
     fn buck() -> Pair {
-        Pair::buck_replayed()
+        Pair::fixture("buck")
     }
 
     /// [`Pair::buck`] replayed by its scripts: its fixture's setup.
@@ -12102,18 +12102,7 @@ fn the_tag_connect_crowds_the_qspi_escape() {
 
 /// The RP2040 with its Tag-Connect placed, as 17.D's round starts.
 fn searched_round_start() -> Pair {
-    let p = Pair::rp2040();
-    let (path, text) = rp2040_parts::tag_connect_footprint();
-    p.write(&format!("board/{path}"), &text);
-    for args in rp2040_parts::tag_connect()
-        .into_iter()
-        .chain(rp2040_board::placed())
-        .chain(rp2040_parts::tag_connect_placed())
-    {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
-    p
+    Pair::fixture("rp2040-round")
 }
 
 /// ryueda 17.D's round (finding 1): route's search and `--candidates`
@@ -19630,12 +19619,7 @@ impl Pair {
 
     /// The buck with 7.G's board replayed (ryueda 17.A's scenarios).
     fn buck_board() -> Pair {
-        let p = Pair::buck();
-        for args in buck_board::script() {
-            let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            p.ok(&args);
-        }
-        p
+        Pair::fixture("buck-board")
     }
 }
 
