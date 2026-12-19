@@ -6496,6 +6496,10 @@ mod tests {
                     "designator_faults",
                     Box::new(|sc| designator_faults_in(&c, &s, "b", &rules, sc)),
                 ),
+                // Main's 16.B rule as main wrote it: a placement moved onto
+                // another part's designator is judged by its pads' dirty
+                // references.
+                ("silk_over", Box::new(|sc| silk_over(&s, "b", &rules, sc))),
             ];
             // A pad with no copper is named only by its placement, as
             // `dirty_of` names it: never picked alone.
@@ -6513,6 +6517,19 @@ mod tests {
                 let mut all = rule(Scope::All);
                 sort(&mut all);
                 *found.entry(name).or_default() += all.len();
+                // A designator over another part's opening: what a
+                // placement moved onto a clean part's designator makes.
+                *found.entry("silk_over, another's opening").or_default() += all
+                    .iter()
+                    .filter(|f| f.code == Code::SilkOverPad && f.details["designator"] == true)
+                    .filter(|f| match f.refs.as_slice() {
+                        [a, b] => {
+                            let (a, b) = if a.contains('/') { (b, a) } else { (a, b) };
+                            !b.starts_with(&format!("{a}/"))
+                        }
+                        _ => false,
+                    })
+                    .count();
                 for _ in 0..12 {
                     let pick: Vec<&str> = refs
                         .iter()
