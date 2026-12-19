@@ -919,3 +919,14 @@ cargo test -p ryueda --release --test document_props                  # seeded b
 cd fuzz && cargo +nightly fuzz run board_document                     # document files and edit batches
 RYUEDA_BARS=1 cargo test -p ryueda --release --test bar -- --ignored the_scale_boards_assembly_document --nocapture
 ```
+
+## Answers and flags (ryueda 23.A)
+
+- **Brief reports** (#1683): `--brief` keeps a report's board, revision, counts and first five findings, and names `board rules show` in `rules_at`; the rule objects are the full report's.
+- **Severities** (#1746): `drc::RAISES` lists every code DRC's rules give, held complete by `board_props`' seeded faults and the catalogue's codes. `severity` takes those, but the four in `NOT_SEVERABLE`; an SI, PI or ERC code is refused (`invalid_param` with `codes` from the command, `invalid_document` from the file). A rule that gives a new code adds it to `RAISES`.
+- **Net lists** (#1706): every `--net` list goes through `route::net_list`: a text that names a net is that net, else commas split it, and a part that names none is refused by its own name.
+- **Step order** (#1707): `main` reads `--through` and `--via`'s clap indices into `order` (`#[arg(skip)]`), and `steps_of` builds the steps in that order; without one, waypoints come first.
+- **Angles in ops** (#1666): a bare integer is millidegrees and a string carries its unit; find-site's ops write `"<n> deg"` (`coord::degrees`).
+- **describe** (#1681): parts come from courtyards, or from their pads' copper where a part has none (`courtyard: false`); an unknown `--ref` is `not_found`.
+- **unroute** (#1682): `kept` lists the tracks and vias the walk met and kept, each `{ref, why, by?}` with `why` one of `locked`, `pour`, `hole`, `graphic`, `junction`; swap's `stranded_why` says the same of its stranded copper.
+- **Merge refusals** (#1615): an item that offers nothing says so and how it settles; a courtyard overlap between two parts with one label names them by occurrence.
