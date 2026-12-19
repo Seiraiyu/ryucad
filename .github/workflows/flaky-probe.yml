@@ -1,0 +1,49 @@
+name: Flaky probe
+
+# Temporary (ryucad 51.C, Task 10; removed before review). Runs #1790's
+# test many times on the runner it failed on, quiet and under load.
+on:
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  deps:
+    name: probe (ubuntu-latest, #1790)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: room for the build
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup && df -h /
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          add-rust-environment-hash-key: false
+          shared-key: test-${{ hashFiles('**/Cargo.lock') }}-${{ runner.os == 'Windows' && 'rust-lld' || '' }}
+          save-if: false
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.154
+      # The daemon the test starts, built once before the rounds (as
+      # ci.yml's archive carries it).
+      - run: cargo build --profile ci -p ryucad --bin ryucad
+      - name: 100 rounds quiet, 100 under load
+        env:
+          RYUCAD_TEST_PREBUILT: 1
+        run: |
+          t='test(=a_dependency_is_added_placed_marked_and_updated)'
+          cargo nextest run --cargo-profile ci --profile ci --no-run -p ryucad-app --test deps
+          for i in $(seq 1 100); do
+            cargo nextest run --cargo-profile ci --profile ci -p ryucad-app --test deps -E "$t" \
+              || { echo "::error::quiet round $i failed"; exit 1; }
+          done
+          echo "quiet: 100 of 100"
+          for k in 1 2 3 4; do (while :; do :; done) & done
+          for i in $(seq 1 100); do
+            cargo nextest run --cargo-profile ci --profile ci -p ryucad-app --test deps -E "$t" \
+              || { echo "::error::loaded round $i failed"; kill $(jobs -p); exit 1; }
+          done
+          kill $(jobs -p)
+          echo "under load: 100 of 100"
