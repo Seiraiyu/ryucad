@@ -365,6 +365,16 @@ class Code(str, Enum):
     DRAWING_REFERENCE_UNRESOLVED = "drawing_reference_unresolved"
     DRAWING_REFERENCE_NOT_SHOWN = "drawing_reference_not_shown"
     TEMPLATE_NOT_FOUND = "template_not_found"
+    DWG_VIEW_OVERLAP = "dwg_view_overlap"
+    DWG_OUTSIDE = "dwg_outside"
+    DWG_TEXT_OVERLAP = "dwg_text_overlap"
+    DWG_DIMENSION_CROSSING = "dwg_dimension_crossing"
+    DWG_OVERALL_UNDIMENSIONED = "dwg_overall_undimensioned"
+    DWG_DRILL_TABLE_MISSING = "dwg_drill_table_missing"
+    DWG_STACKUP_MISSING = "dwg_stackup_missing"
+    DWG_BOTTOM_VIEW_MISSING = "dwg_bottom_view_missing"
+    DWG_BOM_MISSING = "dwg_bom_missing"
+    DWG_FIELD_MISSING = "dwg_field_missing"
     PACKAGES_FORMAT_UNKNOWN = "packages_format_unknown"
     PACKAGE_FAILED = "package_failed"
     PACKAGE_INVALID = "package_invalid"
@@ -1000,6 +1010,16 @@ EXIT: dict[Code, int] = {
     Code.DRAWING_REFERENCE_UNRESOLVED: 1,
     Code.DRAWING_REFERENCE_NOT_SHOWN: 1,
     Code.TEMPLATE_NOT_FOUND: 1,
+    Code.DWG_VIEW_OVERLAP: 1,
+    Code.DWG_OUTSIDE: 1,
+    Code.DWG_TEXT_OVERLAP: 1,
+    Code.DWG_DIMENSION_CROSSING: 1,
+    Code.DWG_OVERALL_UNDIMENSIONED: 1,
+    Code.DWG_DRILL_TABLE_MISSING: 1,
+    Code.DWG_STACKUP_MISSING: 1,
+    Code.DWG_BOTTOM_VIEW_MISSING: 1,
+    Code.DWG_BOM_MISSING: 1,
+    Code.DWG_FIELD_MISSING: 1,
     Code.PACKAGES_FORMAT_UNKNOWN: 1,
     Code.PACKAGE_FAILED: 1,
     Code.PACKAGE_INVALID: 1,

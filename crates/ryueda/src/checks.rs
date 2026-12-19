@@ -24,13 +24,20 @@ pub struct BoardDelta {
 /// whose key the write moved), with its delta, in board order. Empty
 /// outside a dry run.
 pub fn boards(session: &mut Session) -> Vec<BoardDelta> {
-    let befores: Vec<(crate::id::Id, Vec<Finding>)> = match session.dry_before() {
+    let mut befores: Vec<(crate::id::Id, Vec<Finding>)> = match session.dry_before() {
         Some((_, lives)) => lives
             .into_iter()
             .map(|(i, f)| (i.clone(), f.to_vec()))
             .collect(),
         None => return Vec::new(),
     };
+    // A board only documents were written under kept its state: what it
+    // finds now it found before (ryueda 20.E), so its delta is empty.
+    for id in session.dry_same() {
+        if let Some(now) = drc::now(session, &id) {
+            befores.push((id, now));
+        }
+    }
     let mut out = Vec::new();
     for (id, before) in befores {
         // A board the write deleted has nothing to say.

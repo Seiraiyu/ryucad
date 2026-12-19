@@ -1225,6 +1225,7 @@ pub fn check(
     release: &[Value],
     deps: &[Value],
     bom: &[Value],
+    documents: &[Fault],
     sims: Option<&[Value]>,
 ) -> Result<Value> {
     let p = Project::load(root)?;
@@ -1241,7 +1242,7 @@ pub fn check(
         })
         .map(crate::doctor::Issue::fault)
         .collect();
-    check_project(&p, cats, &doctor, release, deps, bom, sims)
+    check_project(&p, cats, &doctor, release, deps, bom, Some(documents), sims)
 }
 
 /// `check` of a loaded project, with doctor's issues `doctor`: the working
@@ -1255,6 +1256,10 @@ pub fn check(
 /// (`crate::sim::run::all`, 12.C), is a `sims` section, each run's
 /// unwaived errors and warnings counted, and a testbench that didn't
 /// run an error; `None` leaves the report as it was before testbenches.
+/// `documents`, the board documents' build and lint findings
+/// (`board::document::lint::faults`, 20.E), are a `documents` section
+/// when some board has a document; `None`, when they weren't linted (a
+/// revision's check), leaves the section out.
 #[allow(clippy::too_many_arguments)]
 pub fn check_project(
     p: &Project,
@@ -1263,8 +1268,11 @@ pub fn check_project(
     release: &[Value],
     deps: &[Value],
     bom: &[Value],
+    documents: Option<&[Fault]>,
     sims: Option<&[Value]>,
 ) -> Result<Value> {
+    let linted = documents;
+    let documents = documents.unwrap_or_default();
     let faults = p.faults();
     let erc = erc(p, None)?;
     let schematic = schematic_warnings(p);
@@ -1313,6 +1321,7 @@ pub fn check_project(
         + bom_errors
         + board_errors
         + sim_errors
+        + documents.iter().filter(|f| f.is_error()).count() as u64
         + review.iter().filter(|f| f.is_error()).count() as u64;
     let warnings = faults.iter().filter(|f| !f.is_error()).count() as u64
         + erc["warnings"].as_u64().unwrap_or(0)
@@ -1326,6 +1335,7 @@ pub fn check_project(
         + (bom.len() as u64 - bom_errors)
         + board_warnings
         + sim_warnings
+        + documents.iter().filter(|f| !f.is_error()).count() as u64
         + review.iter().filter(|f| !f.is_error()).count() as u64
         + comments.len() as u64;
     let mut report = json!({
@@ -1354,6 +1364,13 @@ pub fn check_project(
     }
     if let Some(s) = sims {
         report["sims"] = json!(s);
+    }
+    if linted.is_some() && p.boards.values().any(|b| !b.documents.is_empty()) {
+        report["documents"] = json!({
+            "errors": documents.iter().filter(|f| f.is_error()).count(),
+            "warnings": documents.iter().filter(|f| !f.is_error()).count(),
+            "findings": fault::list(documents),
+        });
     }
     if !review.is_empty() {
         report["review"] = json!(fault::list(&review));

@@ -663,6 +663,31 @@ pub(crate) fn working(
             format.as_deref(),
             scale,
         ),
+        // ryueda 20.E: a package with drawings answers their bytes.
+        Request::BoardExport {
+            board,
+            formats,
+            time_stamp,
+            no_documents,
+        } => {
+            let export_allows = session.allow_errors;
+            let (v, blob) = crate::board::export::package(
+                session,
+                &board,
+                &crate::board::export::Ask {
+                    allow_errors: export_allows,
+                    formats: &formats,
+                    time_stamp: time_stamp.as_deref(),
+                    no_documents,
+                },
+                env!("CARGO_PKG_VERSION"),
+            )?;
+            Ok(if blob.is_empty() {
+                Answer::json(v)
+            } else {
+                Answer::bytes(v, "application/octet-stream", blob)
+            })
+        }
         Request::BoardDocumentExport {
             board,
             document,
@@ -1292,7 +1317,7 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
             let sims = (sims || crate::erc::config(p).check.is_some_and(|c| c.sims))
                 .then(|| crate::sim::run::all_in(p, &ryu_session::job::Job::default()))
                 .transpose()?;
-            crate::erc::check_project(p, &cats, &[], &[], &[], &[], sims.as_deref())
+            crate::erc::check_project(p, &cats, &[], &[], &[], &[], None, sims.as_deref())
                 .map(Answer::json)
         }
         Request::Describe {
@@ -3244,6 +3269,14 @@ fn dispatch(
         Request::BoardDocumentDescribe { board, document } => {
             crate::board::document::cmd::describe(session, &board, &document)
         }
+        Request::BoardDocumentLint {
+            board,
+            document,
+            explain,
+        } => match explain {
+            Some(code) => crate::lint::get(session.project(), Some(&code)),
+            None => crate::board::document::cmd::lint(session, &board, document.as_deref()),
+        },
         Request::BoardDocumentEdit {
             board,
             document,
@@ -3507,23 +3540,6 @@ fn dispatch(
             check.as_deref(),
             env!("CARGO_PKG_VERSION"),
         ),
-        Request::BoardExport {
-            board,
-            formats,
-            time_stamp,
-        } => {
-            let export_allows = session.allow_errors;
-            crate::board::export::package(
-                session,
-                &board,
-                &crate::board::export::Ask {
-                    allow_errors: export_allows,
-                    formats: &formats,
-                    time_stamp: time_stamp.as_deref(),
-                },
-                env!("CARGO_PKG_VERSION"),
-            )
-        }
         Request::BoardList { .. } => Ok(crate::board::cmd::list(session.project())),
         Request::BoardShow {
             board,
@@ -3795,6 +3811,8 @@ fn dispatch(
                     .is_some_and(|c| c.sims))
             .then(|| crate::sim::run::all(session, job))
             .transpose()?;
+            // Every board document's build and lint findings (20.E).
+            let documents = crate::board::document::lint::faults(session);
             match (
                 crate::erc::check(
                     session.root(),
@@ -3802,6 +3820,7 @@ fn dispatch(
                     &release,
                     &deps,
                     &bom,
+                    &documents,
                     sims.as_deref(),
                 ),
                 diff,
@@ -3966,6 +3985,7 @@ fn dispatch(
         | Request::BoardRender { .. }
         | Request::BoardDocumentRender { .. }
         | Request::BoardDocumentExport { .. }
+        | Request::BoardExport { .. }
         | Request::BoardScene { .. }
         | Request::FootprintRender { .. }
         | Request::CommentAdd { .. }

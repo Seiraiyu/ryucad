@@ -4765,3 +4765,97 @@ fn the_session_bar_is_asserted_on_linux_and_printed_elsewhere() {
     assert_eq!(session_judged(Duration::from_secs(3), true, true), None);
     assert!(std::panic::catch_unwind(|| session_judged(slow, true, true)).is_err());
 }
+
+/// Design 1357's bar (ryueda 20.E): the buck's default fabrication
+/// document built warm (`board document show` through a warm daemon)
+/// under 200 ms, worst of five after a first.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn the_bucks_fabrication_document_builds_warm_under_its_bar() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["init"]);
+    for (path, text) in buck_parts::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in buck::script()
+        .into_iter()
+        .chain(buck_parts::script())
+        .chain(buck_board::script())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(&args);
+    }
+    let id = buck_board::BOARD;
+    ryueda(&["board", "document", "create", id, "--type", "fabrication"]);
+    ryueda(&["board", "document", "show", id, "fab"]);
+    let rounds: Vec<Duration> = (0..5)
+        .map(|_| {
+            let t = Instant::now();
+            ryueda(&["board", "document", "show", id, "fab"]);
+            t.elapsed()
+        })
+        .collect();
+    let got = judged(&rounds, strict());
+    println!("buck: fabrication document show, warm: {got:?} ({rounds:?})");
+    assert!(got < bar(Duration::from_millis(200)), "{got:?}");
+}
+
+/// Design 1357's bars on the scale board with 10,000 parts (100 channels
+/// of 100), every fourth on the bottom, with designators (Q2128 of plan
+/// 20.E): its assembly document's first build under 2 s, a warm show
+/// under 250 ms and its PDF under 0.5 s, through a warm daemon whose
+/// board shapes `board drc` built first.
+#[test]
+#[ignore = "release, a quiet machine: cargo test -p ryueda --release --test bar -- --ignored"]
+fn the_scale_boards_assembly_document() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    let spec = board_gen::Spec {
+        channels: 100,
+        bottom_every: 4,
+        designators: true,
+        ..board_gen::Spec::scale()
+    };
+    board_gen::write(&board, &spec);
+    board_gen::age(&board);
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["board", "drc", "main"]);
+    let t = Instant::now();
+    let made = ryueda(&["board", "document", "create", "main", "--type", "assembly"]);
+    let cold = t.elapsed();
+    assert_eq!(made["document"], "asm", "{made}");
+    let time = |args: &[&str]| -> Vec<Duration> {
+        (0..5)
+            .map(|_| {
+                let t = Instant::now();
+                ryueda(args);
+                t.elapsed()
+            })
+            .collect()
+    };
+    let show = time(&["board", "document", "show", "main", "asm"]);
+    let pdf = time(&[
+        "board", "document", "export", "main", "asm", "--out", "a.pdf",
+    ]);
+    let (s, p) = (judged(&show, strict()), judged(&pdf, strict()));
+    println!(
+        "scale board ({} parts): assembly document cold {cold:?}, show {s:?} ({show:?}), pdf {p:?} ({pdf:?})",
+        spec.count()
+    );
+    assert!(cold < bar(Duration::from_secs(2)), "cold {cold:?}");
+    assert!(s < bar(Duration::from_millis(250)), "show {s:?}");
+    assert!(p < bar(Duration::from_millis(500)), "pdf {p:?}");
+}
