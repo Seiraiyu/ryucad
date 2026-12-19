@@ -479,10 +479,11 @@ fn rules_key(p: &Project, b: &BoardFiles) -> [u8; 32] {
         if let Some(pr) = super::preset::resolve(p, &f.preset) {
             h.update(serde_json::to_string(&*pr).unwrap_or_default().as_bytes());
         }
+        // What `Rules::new` reads of the nets, as it reads them (its
+        // classes, pairs and impedance targets): a term it gains is hashed
+        // here with it.
         if let Ok(n) = crate::netlist::flattened(p, &f.design) {
-            for x in &n.nets {
-                h.update(format!("{}={:?};", x.id, x.class).as_bytes());
-            }
+            h.update(format!("{:?}", super::rules::NetTerms::of(&n)).as_bytes());
         }
         // What `Rules::with_parts` reads (ryueda 16.A's part and footprint
         // terms).

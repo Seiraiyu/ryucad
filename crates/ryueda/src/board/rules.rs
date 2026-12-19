@@ -1169,6 +1169,54 @@ pub struct PartFacts {
 /// The placement grid when the rules give none: 0.1 mm.
 pub const PLACEMENT_GRID_NM: i64 = 100_000;
 
+/// What a board's rules read of its design's nets, by local ID: each
+/// net's class, its pair (both halves naming each other) and its
+/// impedance target in mΩ. [`Rules::new`] is made of these, and
+/// `live::rules_key` hashes them, so the rules a check holds are remade
+/// whenever any of them moves (ryueda 21.C).
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct NetTerms {
+    pub class_of: BTreeMap<String, Id>,
+    pub pair_of: BTreeMap<String, (String, crate::conn::Polarity)>,
+    pub target_of: BTreeMap<String, i64>,
+}
+
+impl NetTerms {
+    pub(crate) fn of(n: &crate::netlist::Netlist) -> NetTerms {
+        let local = |id: &str| super::occ::local(&n.design, id);
+        let mut t = NetTerms {
+            class_of: n
+                .nets
+                .iter()
+                .filter_map(|x| Some((local(&x.id), x.class.clone()?)))
+                .collect(),
+            ..NetTerms::default()
+        };
+        let mut by_id: Option<BTreeMap<&str, &crate::netlist::FlatNet>> = None;
+        for x in &n.nets {
+            if let Some(p) = &x.pair {
+                let ids = by_id
+                    .get_or_insert_with(|| n.nets.iter().map(|y| (y.id.as_str(), y)).collect());
+                if let Some(o) = ids.get(p.with.as_str())
+                    && o.pair
+                        .as_ref()
+                        .is_some_and(|b| b.with == x.id && b.polarity != p.polarity)
+                {
+                    t.pair_of.insert(local(&x.id), (local(&o.id), p.polarity));
+                }
+            }
+            if let Some(v) = &x.impedance
+                && let Ok(q) = crate::units::Quantity::electrical(v, crate::units::Dim::RESISTANCE)
+                && q.si() > 0.0
+            {
+                t.target_of
+                    .insert(local(&x.id), (q.si() * 1000.0 + 0.5) as i64);
+            }
+        }
+        t
+    }
+}
+
 impl Rules {
     /// A preset's rules alone: no rules.json, no classes.
     pub fn plain(preset: &Preset) -> Rules {
@@ -1209,34 +1257,10 @@ impl Rules {
         file: Option<&RulesFile>,
         n: &crate::netlist::Netlist,
     ) -> Rules {
-        let local = |id: &str| super::occ::local(&n.design, id);
-        let class_of = n
-            .nets
-            .iter()
-            .filter_map(|x| Some((local(&x.id), x.class.clone()?)))
-            .collect();
-        let mut r = Rules::from_parts(preset, file.cloned(), class_of);
-        let mut by_id: Option<BTreeMap<&str, &crate::netlist::FlatNet>> = None;
-        for x in &n.nets {
-            if let Some(p) = &x.pair {
-                let ids = by_id
-                    .get_or_insert_with(|| n.nets.iter().map(|y| (y.id.as_str(), y)).collect());
-                if let Some(o) = ids.get(p.with.as_str())
-                    && o.pair
-                        .as_ref()
-                        .is_some_and(|b| b.with == x.id && b.polarity != p.polarity)
-                {
-                    r.pair_of.insert(local(&x.id), (local(&o.id), p.polarity));
-                }
-            }
-            if let Some(t) = &x.impedance
-                && let Ok(q) = crate::units::Quantity::electrical(t, crate::units::Dim::RESISTANCE)
-                && q.si() > 0.0
-            {
-                r.target_of
-                    .insert(local(&x.id), (q.si() * 1000.0 + 0.5) as i64);
-            }
-        }
+        let t = NetTerms::of(n);
+        let mut r = Rules::from_parts(preset, file.cloned(), t.class_of);
+        r.pair_of = t.pair_of;
+        r.target_of = t.target_of;
         r
     }
 
