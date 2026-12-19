@@ -1813,8 +1813,8 @@ fn a_gyroid_block_from_the_cli() {
         .iter()
         .map(|n| n["node"].as_str().unwrap())
         .collect();
-    assert_eq!(nodes.len(), 14);
-    assert!(nodes.contains(&"tpms") && nodes.contains(&"field"));
+    assert_eq!(nodes.len(), 15);
+    assert!(nodes.contains(&"tpms") && nodes.contains(&"field") && nodes.contains(&"distance"));
     p.fails(
         &[
             "feature", "add", "p", "field", "--id", "bad", "--node", "[1]",
@@ -12095,7 +12095,7 @@ fn skills_install_where_asked_and_list_their_state() {
     };
     let (_, v) = run(&["skills", "list"]);
     let states = v["result"]["installed"].as_array().unwrap();
-    assert_eq!(states.len(), 5, "{v}");
+    assert_eq!(states.len(), 6, "{v}");
     assert!(states.iter().all(|s| s["state"] == "missing"), "{v}");
     // A foreign folder of a shipped name is left alone, with a warning.
     let skills = claude.join("skills");
@@ -12116,7 +12116,7 @@ fn skills_install_where_asked_and_list_their_state() {
     // Into --dir (relative to the folder it runs in): every skill, stamped
     // and marked.
     let (_, v) = run(&["skills", "install", "--dir", "other"]);
-    assert_eq!(v["result"]["installed"].as_array().unwrap().len(), 5, "{v}");
+    assert_eq!(v["result"]["installed"].as_array().unwrap().len(), 6, "{v}");
     let other = dir.path().join("other");
     let md = fs::read_to_string(other.join("ryucad-start/SKILL.md")).unwrap();
     assert!(

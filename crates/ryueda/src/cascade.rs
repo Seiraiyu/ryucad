@@ -339,6 +339,7 @@ static EMPTY_STYLE: Style = Style {
         weights: BTreeMap::new(),
         severity: BTreeMap::new(),
     },
+    drawing_standard: None,
 };
 
 /// A block's objects as a style names them: each component (with every

@@ -25,6 +25,13 @@ env:
   # Windows links its many test binaries with the toolchain's lld, which is
   # much faster than MSVC's link.exe.
   CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld
+  # Property tests draw the same cases on every push of a pull request,
+  # so a re-run can't turn a failed draw green, and each pull request
+  # draws new ones (its number); main draws full.yml's (ryucad 51.B,
+  # design 1504 R3a). A case that fails under a pull request's seed is a
+  # bug: fixed, or committed as a regression case, never re-run away.
+  # Local runs and the nightly fuzzing draw at random as before.
+  PROPTEST_RNG_SEED: ${{ github.event.pull_request.number || '7275' }}
 
 jobs:
   fmt:

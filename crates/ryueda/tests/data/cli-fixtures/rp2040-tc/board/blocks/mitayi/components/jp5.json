@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "kind": "ryueda.component",
+  "of": {
+    "id": "jumper2_0r"
+  },
+  "pins": {
+    "1": "gpio25",
+    "2": "n_d2_2"
+  },
+  "refdes": "JP5"
+}

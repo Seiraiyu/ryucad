@@ -1,0 +1,79 @@
+{
+  "fields": {
+    "reference": {
+      "at": [
+        0,
+        1175000
+      ],
+      "layer": "silk.top",
+      "size_nm": [
+        1000000,
+        1000000
+      ],
+      "thickness_nm": 150000
+    }
+  },
+  "format": 1,
+  "graphics": {
+    "g1": {
+      "end": [
+        1600000,
+        -475000
+      ],
+      "layer": "courtyard.top",
+      "start": [
+        -1600000,
+        475000
+      ],
+      "type": "rect",
+      "width_nm": 50000
+    }
+  },
+  "kind": "ryueda.footprint",
+  "mount": "smd",
+  "name": "D_SOD-323",
+  "pads": {
+    "p1": {
+      "at": [
+        -1050000,
+        0
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "1",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        600000,
+        450000
+      ]
+    },
+    "p2": {
+      "at": [
+        1050000,
+        0
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "2",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        600000,
+        450000
+      ]
+    }
+  }
+}

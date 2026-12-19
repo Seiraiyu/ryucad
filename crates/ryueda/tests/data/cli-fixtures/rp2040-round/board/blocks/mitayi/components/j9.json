@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "kind": "ryueda.component",
+  "of": {
+    "id": "conn1_dp"
+  },
+  "pins": {
+    "1": "usb_dp"
+  },
+  "refdes": "J9"
+}

@@ -1,0 +1,41 @@
+{
+  "body": {
+    "resolution": "0.2 mm"
+  },
+  "format": 36,
+  "kind": "ryucad.feature",
+  "node": {
+    "from": {
+      "node": "intersect",
+      "of": [
+        {
+          "node": "sheet",
+          "of": {
+            "cell": "8 mm",
+            "kind": "gyroid",
+            "node": "tpms"
+          },
+          "thickness": "0.6 mm"
+        },
+        {
+          "by": "-(1.2 mm) / 2",
+          "node": "offset",
+          "of": {
+            "body": "bracket",
+            "node": "distance"
+          }
+        }
+      ]
+    },
+    "minus": {
+      "by": "2 mm",
+      "node": "offset",
+      "of": {
+        "body": "bosses",
+        "node": "distance"
+      }
+    },
+    "node": "subtract"
+  },
+  "type": "field"
+}

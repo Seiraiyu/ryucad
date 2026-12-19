@@ -73,6 +73,12 @@ pub enum Node {
     Offset { of: Box<Node>, by: f64 },
     /// A wall `thickness` thick inside `of`'s region: `max(f, -f - t)`.
     Shell { of: Box<Node>, thickness: f64 },
+    /// The distance to a mesh (design 1480, "Fields from bodies"):
+    /// negative inside when `signed`, which needs a closed mesh.
+    Distance {
+        source: std::sync::Arc<crate::distance::Source>,
+        signed: bool,
+    },
 }
 
 /// An axis-aligned box, `min <= max` on every axis (or empty).
@@ -224,6 +230,15 @@ impl Node {
                 positive(*height, path, "height")
             }
             Node::HalfSpace { place } => placed(place, path),
+            Node::Distance { source, signed } => {
+                if *signed && !source.closed() {
+                    return Err(FieldError::InvalidNode {
+                        path: path.to_string(),
+                        reason: "an open mesh has no inside: measure to it unsigned",
+                    });
+                }
+                Ok(())
+            }
             Node::Union(of) | Node::Intersect(of) => {
                 if of.len() < 2 {
                     return Err(FieldError::InvalidNode {
@@ -279,6 +294,7 @@ impl Node {
                 Ok(of.bounds_at(&format!("{path}/of"))?.grown(level.max(0.0)))
             }
             Node::Box { place, size } => Ok(Aabb::placed(place, size.map(|s| s / 2.0))),
+            Node::Distance { source, .. } => Ok(source.bounds()),
             Node::Ball { place, radius } => Ok(Aabb::placed(place, [*radius; 3])),
             Node::Cylinder {
                 place,
@@ -331,6 +347,24 @@ impl Node {
 mod tests {
     use super::*;
     use ryukei::geom::Vector3;
+
+    #[test]
+    fn a_distance_is_bounded_by_its_mesh_and_signed_only_when_closed() {
+        use crate::distance::tests::cube_source;
+        let open = std::sync::Arc::new(cube_source([0.0; 3], 1.0, false));
+        let n = Node::Distance {
+            source: open,
+            signed: true,
+        };
+        assert!(matches!(n.check(), Err(FieldError::InvalidNode { .. })));
+        let closed = std::sync::Arc::new(cube_source([1.0; 3], 2.0, true));
+        let n = Node::Distance {
+            source: closed,
+            signed: true,
+        };
+        n.check().unwrap();
+        assert_eq!(n.bounds().unwrap().max, [3.0; 3]);
+    }
 
     fn ball(r: f64) -> Node {
         Node::Ball {

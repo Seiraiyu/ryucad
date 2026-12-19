@@ -39,7 +39,7 @@ fn simplify(b: Bencher) {
     let c = f.classify(&Work::unlimited()).unwrap();
     let m: FieldMesh = f.mesh(&c, &Work::unlimited()).unwrap();
     println!("raw: {} triangles", m.triangles.len());
-    let s = m.simplify(&f, 2e-5, &Work::unlimited()).unwrap();
+    let s = m.simplify(&f, &c, 2e-5, &Work::unlimited()).unwrap();
     println!("simplified: {} triangles", s.triangles.len());
-    b.bench(|| m.simplify(&f, 2e-5, &Work::unlimited()).unwrap());
+    b.bench(|| m.simplify(&f, &c, 2e-5, &Work::unlimited()).unwrap());
 }

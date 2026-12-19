@@ -50,8 +50,17 @@ fn a_dependency_is_added_placed_marked_and_updated() {
     assert_eq!(picker.parts[0].text(), "B-6 (p): A released");
     picker.choose(0);
     ws.place_picked();
-    assert!(ws.wait_until(WAIT, |ws| ws.deps.picker.is_none()
-        && ws.part("frame").is_some_and(|f| !f.features.is_empty())));
+    // #1790: once, this waited out its minute. Whether the place was
+    // refused (the picker open with its error) or answered but never
+    // heard (no picker, no feature in `frame`), the message says.
+    assert!(
+        ws.wait_until(WAIT, |ws| ws.deps.picker.is_none()
+            && ws.part("frame").is_some_and(|f| !f.features.is_empty())),
+        "#1790: picker (placing, error) {:?}; frame's features {:?}; idle {}",
+        ws.deps.picker.as_ref().map(|p| (p.placing, &p.error)),
+        ws.part("frame").map(|f| f.features.len()),
+        ws.idle()
+    );
     assert!(
         ws.wait_until(WAIT, |ws| row(ws).contains("fasteners:p @ label A")),
         "{}",

@@ -77,6 +77,8 @@ UPDATE_PYTHON=1 cargo test -p ryucad --test python          # after adding an er
 sh scripts/python-dist.sh                                    # the Python client's wheel and sdist into python/dist (needs `pip install build`)
 RYUCAD_BARS=1 cargo test -p ryucad --release --test hole_bar -- --nocapture   # design 533's bars: the 1,000-hole plate tapped M6 against plain ⌀5, a 10,000-place fill clipped, holes warm (ten times looser without RYUCAD_BARS)
 RYUFIELD_BARS=1 cargo test -p ryucad --release --test fields the_field_rebuild_bar -- --nocapture   # design 1480's bar: a field feature's rebuild (compile and bounds, no mesh) under 50 ms (ten times looser without RYUFIELD_BARS)
+RYUFIELD_BARS=1 cargo test -p ryucad --release --test infill_bar -- --nocapture   # design 1480's gate: the infill bracket rebuilt, classified at 0.2 mm, its 3MF cold and warm, its peak heap, on four threads (ten times looser without RYUFIELD_BARS)
+RYUCAD_EXE=target/release/ryucad cargo test -p ryukei-bench --features occt,formats --release --test fields -- --nocapture   # ryufield's meshes and the gate's export read by lib3mf and OCCT; devcontainer only
 cargo test -p ryucad --release --test corpus                # ryucad's corpus: the committed projects against their manifest, their scripts, and the pinned assemblies once fetched
 UPDATE_MANIFEST=1 cargo test -p ryucad --release --test corpus the_committed   # after a deliberate change to what the corpus builds (review it)
 cargo test -p ryucad --release --test corpus -- --ignored slow_pinned          # the Voron assemblies (40 minutes to hours), after the fetch; RYUCAD_PINNED=<part of a path> for one file
