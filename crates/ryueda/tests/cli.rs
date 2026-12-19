@@ -12424,11 +12424,30 @@ fn a_pairs_vias_never_void_its_reference() {
 fn a_refused_certificate_leaves_every_answer_and_file_as_before() {
     let p = searched_round_start();
     let id = rp2040_board::BOARD;
+    // As in `a_pairs_vias_never_void_its_reference`: J8 and J9 here land
+    // on R4's and JP6's designators (silk_over_pad); the certificate is
+    // this test's point, not silk.
     p.ok(&[
-        "board", "place", id, "J8", "--at", "3.8,11.6", "--side", "bottom",
+        "board",
+        "place",
+        id,
+        "J8",
+        "--at",
+        "3.8,11.6",
+        "--side",
+        "bottom",
+        "--allow-errors",
     ]);
     p.ok(&[
-        "board", "place", id, "J9", "--at", "3.8,10.0", "--side", "bottom",
+        "board",
+        "place",
+        id,
+        "J9",
+        "--at",
+        "3.8,10.0",
+        "--side",
+        "bottom",
+        "--allow-errors",
     ]);
     // `board drc` exits 1 on this board's errors: each read is compared
     // whole, its exit code with its answer.
