@@ -1,0 +1,36 @@
+name: Logs probe
+
+# Temporary (ryucad 51.D, Task 15; removed before review): can the
+# issues job read a red job's log while its run is still going?
+on:
+  push:
+    branches: ["cox/ryucad-51d"]
+    paths: [".github/workflows/logs-probe.yml"]
+
+permissions:
+  contents: read
+  issues: write
+  actions: read
+
+jobs:
+  full:
+    name: full tests / fake
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "test a_fake_test ... FAILED"
+          exit 1
+  issues:
+    needs: full
+    if: always() && needs.full.result == 'failure'
+    runs-on: ubuntu-latest
+    steps:
+      - name: the job's log, with its errors shown
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          id=$(gh run view "$GITHUB_RUN_ID" --json jobs --jq '.jobs[] | select(.name == "full tests / fake") | .databaseId')
+          echo "job $id"
+          gh api "repos/$GH_REPO/actions/jobs/$id/logs" | tail -5 || echo "api failed: $?"
+          gh run view "$GITHUB_RUN_ID" --log-failed --job "$id" | tail -5 || echo "log-failed failed: $?"
