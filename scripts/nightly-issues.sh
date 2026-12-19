@@ -15,6 +15,7 @@ run=${1:?usage: nightly-issues.sh RUN_ID}
 repo=${GH_REPO:?GH_REPO names the repository}
 url="${GITHUB_SERVER_URL:-https://github.com}/$repo/actions/runs/$run"
 tab=$(printf '\t')
+esc=$(printf '\033')
 jobs=$(mktemp)
 log=$(mktemp)
 trap 'rm -f "$jobs" "$log"' EXIT
@@ -33,11 +34,15 @@ gh run view "$run" --json jobs --jq '.jobs[]
 
 while IFS="$tab" read -r id job; do
     title="nightly: $job red"
-    gh api "repos/$repo/actions/jobs/$id/logs" </dev/null >"$log" 2>/dev/null || : >"$log"
-    # Each line after its timestamp, without Windows' carriage return;
+    # Newer gh refuses a log holding terminal escapes (cargo's colours)
+    # unless told to print them; older gh doesn't know the flag.
+    gh api --allow-escape-sequences "repos/$repo/actions/jobs/$id/logs" </dev/null >"$log" 2>/dev/null ||
+        gh api "repos/$repo/actions/jobs/$id/logs" </dev/null >"$log" 2>/dev/null || : >"$log"
+    # Each line after its timestamp, without Windows' carriage return
+    # or colours;
     # the backticks are Markdown's, not the shell's.
     # shellcheck disable=SC2016
-    tests=$(tr -d '\r' <"$log" | sed -e 's/^[0-9TZ:.-]* //' |
+    tests=$(tr -d '\r' <"$log" | sed -e "s/$esc\[[0-9;]*m//g" -e 's/^[0-9TZ:.-]* //' |
         sed -n 's/^test \(.*\) \.\.\. FAILED$/- `\1`/p' | sort -u)
     [ -n "$tests" ] ||
         tests="- none named in its log (a build, a step or a lost runner): see the run"
