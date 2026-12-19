@@ -20142,6 +20142,16 @@ fn board_describe_gives_the_buck_in_words() {
     assert!(one["parts"][0]["open"].is_array(), "{one}");
 }
 
+/// #1681: a --ref that names no placed part is refused, not answered
+/// with no parts.
+#[test]
+fn board_describe_refuses_a_part_it_doesnt_place() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    let e = p.fails(&["board", "describe", id, "--ref", "NOPE"], "not_found", 1);
+    assert_eq!(e["details"]["part"], "NOPE", "{e}");
+}
+
 #[test]
 fn board_unroute_leaves_a_parts_connections_as_ratsnest_and_undoes() {
     let p = Pair::buck_board();

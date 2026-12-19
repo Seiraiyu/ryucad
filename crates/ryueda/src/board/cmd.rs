@@ -627,6 +627,22 @@ pub fn describe(
     let nets = nets.as_slice();
     let c = session.board_check(&id)?;
     let mut parts = super::describe::parts(&c.conn, &c.shapes, refs);
+    // #1681: a --ref that names no placed part is refused, never
+    // answered with no parts.
+    for r in refs {
+        let named = parts.iter().any(|p| {
+            let owner = p["reference"].as_str().unwrap_or_default();
+            owner == r.as_str()
+                || owner.split_once(':').is_some_and(|(_, l)| l == r.as_str())
+                || p["occurrence"] == r.as_str()
+        });
+        if !named {
+            return Err(
+                Error::new(Code::NotFound, format!("board {id} doesn't place {r}"))
+                    .with("part", r.as_str()),
+            );
+        }
+    }
     let links = connections(&c);
     for p in &mut parts {
         let pre = format!("{}/", p["reference"].as_str().unwrap_or_default());
