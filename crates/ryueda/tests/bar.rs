@@ -1163,7 +1163,13 @@ fn a_redraw_while_comparing_is_within_its_bar() {
         .clone();
     assert_eq!(mark, "changed", "{part} is marked");
     println!("{part} edited; its compare sheet drawn again in {drawn:?}");
-    assert!(drawn < bar(Duration::from_millis(150)), "{drawn:?}");
+    // Loose: twice the worst full.yml run recorded on ubuntu-24.04-arm's
+    // debug build (1.52 s in dry run 49798622519, 1.508 s in nightly run
+    // 50455984995; twenty isolated runs took 0.99-1.10 s), as #1429 did.
+    assert!(
+        drawn < bar_or(Duration::from_millis(150), Duration::from_millis(3100)),
+        "{drawn:?}"
+    );
 }
 
 /// `daemon status` counts what the compare caches read afresh (ryucad
