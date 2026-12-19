@@ -30,6 +30,10 @@ pub struct Inputs {
     pub impedance: Vec<super::tables::ImpRow>,
     /// The fabrication files `board export` writes, with their content.
     pub files: Vec<(String, String)>,
+    /// The board's placed parts, in designator order (20.E).
+    pub parts: Vec<super::parts::Part>,
+    /// The board's BOM lines, DNP marked (20.E).
+    pub bom: Vec<ryupdm::lines::Line>,
 }
 
 /// One sheet as built.
@@ -317,6 +321,14 @@ pub fn inputs(
         Err(_) => Vec::new(),
     };
     let shapes = session.board_shapes(board)?;
+    let parts = super::parts::of(session.project(), board)?;
+    let bom = {
+        let p = session.project();
+        let b = crate::board::cmd::find(p, board.as_str())?;
+        let design = b.board.item.as_ref().map_err(Clone::clone)?.design.clone();
+        let (n, _) = crate::board::occ::occurrences(p, &design)?;
+        crate::board::assembly::bom_lines(session, p, &n)
+    };
     let (revision, date) = super::title::of(session, board);
     let p = session.project();
     let b = crate::board::cmd::find(p, board.as_str())?;
@@ -348,6 +360,8 @@ pub fn inputs(
         file,
         shapes,
         placements,
+        parts,
+        bom,
         title: crate::pdf::TitleBlock {
             revision,
             date,
@@ -369,6 +383,8 @@ pub(crate) mod tests {
             stackup,
             impedance: Vec::new(),
             files: Vec::new(),
+            parts: Vec::new(),
+            bom: Vec::new(),
             board: "b".into(),
             document: "fab".into(),
             design: "d".into(),
