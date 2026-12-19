@@ -19955,9 +19955,9 @@ fn watchers_hear_of_comments() {
         );
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
-    // Nothing says when the watcher has subscribed, so comments are made
-    // (each its own, and a reply on it) until it has heard three changes:
-    // among them one comment's making and its reply, one after the other.
+    // The watcher has subscribed (above): comments are made (each its
+    // own, and a reply on it) until it has heard three changes, among
+    // them one comment's making and its reply, one after the other.
     let mut n = 0;
     while !waiting.is_finished() && n < 100 {
         let id = format!("c{n}");
