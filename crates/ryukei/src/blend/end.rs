@@ -24,6 +24,9 @@ pub(crate) struct Crossing {
     pub(crate) cut: EdgeId,
     /// The cut's parameter there.
     pub(crate) at: f64,
+    /// The crossing lies past the cut's end at the vertex, on the cut's
+    /// curve carried on (a capped end, #1758): the cut grows to it.
+    pub(crate) capped: bool,
 }
 
 /// Why an end could not be found.
@@ -84,6 +87,71 @@ pub(crate) fn crossing(
                 point,
                 cut,
                 at,
+                capped: false,
+            });
+        }
+    }
+    found.ok_or(EndFail::Overflow)
+}
+
+/// Where `rail` meets the end face's `surface` past the end of `cut` at
+/// the vertex at `near`, on the cut's curve carried on: a capped end
+/// (#1758), where a concave blend's rail runs past its end face's
+/// footprint onto its own face, and the end face is carried on to cut it
+/// off. Only a cut on a line carries on, and only an analytic end face;
+/// of the hits, the one nearest the vertex. Whether the carried-on cut
+/// stays inside its face is [`super::overflow`]'s to judge.
+pub(crate) fn capped_crossing(
+    body: &Body,
+    rail: &Rail,
+    range: [f64; 2],
+    surface: &Surface,
+    cut: EdgeId,
+    near: Point3,
+    meter: &crate::work::Meter,
+) -> Result<Crossing, EndFail> {
+    let e = &body.edges[cut];
+    let Curve::Line(_) = &body.curves[e.curve] else {
+        return Err(EndFail::Overflow);
+    };
+    if !matches!(
+        surface,
+        Surface::Plane(_)
+            | Surface::Cylinder(_)
+            | Surface::Cone(_)
+            | Surface::Sphere(_)
+            | Surface::Torus(_)
+    ) {
+        return Err(EndFail::Overflow);
+    }
+    let curve = &body.curves[e.curve];
+    let [t0, t1] = e.interval;
+    // The cut's end at the vertex, and the way past it.
+    let (tv, dir) = if curve.point(t0).distance(near) <= curve.point(t1).distance(near) {
+        (t0, -1.0)
+    } else {
+        (t1, 1.0)
+    };
+    let tol = rail.tolerance;
+    let hits = intersect::curve_surface_in(&rail.curve, range, surface, tol, meter)?;
+    let slack = tol + e.tolerance.get() + 10.0 * LINEAR_RESOLUTION;
+    let mut found: Option<Crossing> = None;
+    for h in hits {
+        let CurveHit::Point { t, point, .. } = h else {
+            return Err(EndFail::Uncertain);
+        };
+        let at = curve.project(point).param;
+        let past = (at - tv) * dir;
+        if past <= 0.0 || curve.point(at).distance(point) > slack {
+            continue;
+        }
+        if found.is_none_or(|f| point.distance(near) < f.point.distance(near)) {
+            found = Some(Crossing {
+                tau: t,
+                point,
+                cut,
+                at,
+                capped: true,
             });
         }
     }
