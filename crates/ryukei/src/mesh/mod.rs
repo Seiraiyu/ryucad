@@ -223,8 +223,7 @@ pub(crate) fn tessellate_turns_in(
 /// for a face still asking after them: it is a `BoundaryNotResolved`
 /// fault. Past the third, every edge still asked about is halved all
 /// along each round, and the face's domain is built again from twice the
-/// samples, uncharged (toolhead-revo-voron-front's NURBS face 407 at a
-/// 2.5 µm chord: 27 s for its tenth round's domain, and on).
+/// samples, charged by them ([`charge_domain`]).
 pub(crate) fn tessellate_faces_in(
     body: &Body,
     faces: &[FaceId],
@@ -337,7 +336,7 @@ fn tessellate_on(
                     &targets,
                     params.max_triangles,
                     &split,
-                    round >= STRIP_AFTER,
+                    round,
                     m,
                 ),
             )
@@ -787,9 +786,10 @@ fn mesh_face(
     t: &Targets,
     cap: u64,
     split: &[Chord],
-    strips: bool,
+    round: usize,
     m: &Meter,
 ) -> FaceWork {
+    let strips = round >= STRIP_AFTER;
     let mut w = FaceWork {
         domain: None,
         strip: None,
@@ -824,6 +824,10 @@ fn mesh_face(
     // its tolerant corners at the arriving edges' ends (#483); every face
     // that built its region builds it as before.
     let gathered = gather(b, g, samples);
+    if !charge_domain(m, &gathered, round) {
+        w.fault = Some(MeshFaultKind::RefinementStalled);
+        return w;
+    }
     let built: Result<Domain, BadDomain> =
         Domain::with_requests(g, &gathered, &reach, &mut w.requests, &mut w.cusp).or_else(|e| {
             let loops: Loops = gather_at_corners(b, g, samples).ok_or(e)?;
@@ -886,6 +890,20 @@ fn mesh_face(
     w.turns = r.turns;
     w.domain = Some(d);
     w
+}
+
+/// Charges a face's domain build by its boundary points, from the round
+/// edges start being halved all along ([`HALVE_AFTER`]): each round then
+/// doubles them, and a budget or a cancel stops the round in the build,
+/// not after it (#1602). Earlier rounds stay uncharged, so the units every
+/// other mesh spends (and the goldens that hold them) are as they were.
+/// False once the meter has halted.
+fn charge_domain(m: &Meter, loops: &Loops, round: usize) -> bool {
+    if round < HALVE_AFTER {
+        return true;
+    }
+    let points = loops.rings.iter().map(Vec::len).sum::<usize>() + loops.lone.len();
+    m.charge(points as u64).is_ok()
 }
 
 /// Whether face `f` is a face of no width: one loop of two edges between
