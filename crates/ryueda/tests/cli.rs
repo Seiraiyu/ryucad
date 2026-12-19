@@ -15634,6 +15634,56 @@ fn board_commands_take_nets_by_name() {
 /// ryueda 20.D: the buck's fabrication document, made, edited, laid out
 /// and written, alike in process and through the daemon.
 #[test]
+fn a_boards_export_writes_its_documents_pdfs() {
+    let p = Pair::buck();
+    for args in buck_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = buck_board::BOARD;
+    p.ok(&["board", "document", "create", id, "--type", "fabrication"]);
+    let a = p.ok(&["board", "export", id, "--out", "fab"]);
+    let pdf = a["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["function"] == "drawing")
+        .unwrap_or_else(|| panic!("{a}"))["name"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(pdf.ends_with("-fab.pdf"), "{pdf}");
+    // The printed answer has neither its offset nor the answer's bytes.
+    assert!(!a.to_string().contains("\"offset\""), "{a}");
+    assert!(a.get("binary").is_none(), "{a}");
+    for top in [&p.direct, &p.daemon] {
+        let fab = top.join("board").join("fab");
+        let bytes = fs::read(fab.join(&pdf)).unwrap();
+        assert!(bytes.starts_with(b"%PDF"), "{pdf}");
+        let manifest: Value =
+            serde_json::from_str(&fs::read_to_string(fab.join("manifest.json")).unwrap()).unwrap();
+        let listed = manifest["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["name"] == pdf.as_str())
+            .unwrap();
+        assert_eq!(listed["bytes"], bytes.len(), "{listed}");
+        assert_eq!(listed["type"], "fabrication", "{listed}");
+    }
+    // Both ways the same PDF.
+    assert_eq!(
+        fs::read(p.direct.join("board/fab").join(&pdf)).unwrap(),
+        fs::read(p.daemon.join("board/fab").join(&pdf)).unwrap()
+    );
+    // Without documents, the PDF an earlier export wrote is removed.
+    p.ok(&["board", "export", id, "--out", "fab", "--no-documents"]);
+    for top in [&p.direct, &p.daemon] {
+        assert!(!top.join("board/fab").join(&pdf).exists());
+    }
+}
+
+#[test]
 fn the_bucks_fabrication_document_from_the_cli() {
     let p = Pair::buck();
     for args in buck_board::script() {
