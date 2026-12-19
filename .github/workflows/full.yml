@@ -1,13 +1,16 @@
 name: Full
 
 # Every test on every platform: the workspace's tests in debug builds, the
-# release suites, the golden hashes at higher CPU levels, the devcontainer
-# with OCCT and SMLib, and the installers. Hours on Windows and macOS, so
-# pull requests run ci.yml's fast checks instead, and this runs only before
-# a release, which refuses to publish unless it passes (release.yml,
-# ryueda-release.yml, ryudfm-release.yml and ryuplm-release.yml call it).
-# It has no workflow_dispatch of its own: a full run outside a release (a
-# release workflow's dispatched dry run aside) only ties up the runners.
+# release suites and the release-only tests, the golden hashes at higher
+# CPU levels and under a stamped version, the devcontainer with OCCT and
+# SMLib, and the installers. Hours on Windows and macOS, so pull requests
+# run ci.yml's fast checks instead, and this runs before every release and
+# nightly on main: every release workflow calls it and refuses to publish
+# unless it passes (release.yml, ryueda-release.yml, ryudfm-release.yml
+# and ryuplm-release.yml), and nightly.yml calls it at 01:07 UTC, filing
+# an issue for each red job (ryucad 51.D). It has no workflow_dispatch of
+# its own: nightly.yml's is the way to run it outside a release (a release
+# workflow's dispatched dry run aside).
 on:
   workflow_call:
 
@@ -45,7 +48,9 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers xvfb libxkbcommon-x11-0
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      # Every failing test binary, not only the first: a red night names
+      # every red test (ryucad 51.D).
+      - run: cargo test --workspace --no-fail-fast
         env:
           # Debug info is most of target/: with it, every test binary of the
           # workspace didn't fit the 37 GB a smaller runner leaves (v0.8.0-pre.3).
@@ -553,7 +558,7 @@ jobs:
             export CARGO_BUILD_JOBS=2
             export CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_INCREMENTAL=0
             df -h / && free -m
-            RYUCAD_REQUIRE_GPU=1 cargo test --workspace
+            RYUCAD_REQUIRE_GPU=1 cargo test --workspace --no-fail-fast
             df -h / && free -m
           push: never
       - name: ryudfm's pinned boards
@@ -792,7 +797,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           shellcheck install.sh scripts/test-install.sh scripts/smoke.sh scripts/fetch-dfm-corpus.sh scripts/export-pcba.sh scripts/fetch-corpus.sh scripts/fetch-import-corpus.sh
-          shellcheck install-ryueda.sh scripts/test-install-ryueda.sh scripts/smoke-ryueda.sh scripts/skills-pitfalls.sh scripts/stamp-version.sh scripts/fetch-schematic-refs.sh scripts/python-dist.sh scripts/notes-start-tag.sh
+          shellcheck install-ryueda.sh scripts/test-install-ryueda.sh scripts/smoke-ryueda.sh scripts/skills-pitfalls.sh scripts/stamp-version.sh scripts/fetch-schematic-refs.sh scripts/python-dist.sh scripts/notes-start-tag.sh scripts/nightly-issues.sh
           shellcheck install-ryudfm.sh scripts/test-install-ryudfm.sh scripts/smoke-ryudfm.sh
           shellcheck install-ryuplm.sh scripts/test-install-ryuplm.sh scripts/smoke-ryuplm.sh
       - if: runner.os == 'Linux'

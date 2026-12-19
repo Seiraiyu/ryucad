@@ -304,3 +304,27 @@ fn every_release_only_test_runs_in_full_yml() {
         missing.join("\n")
     );
 }
+/// The nightly runs the release gate itself on main, files its reds, and
+/// never cancels a slow night for the next (design 1504).
+#[test]
+fn the_nightly_runs_the_release_gate() {
+    let nightly = workflow("nightly.yml");
+    for want in [
+        "cron: \"7 1 * * *\"",
+        "workflow_dispatch:",
+        "uses: ./.github/workflows/full.yml",
+        "group: nightly",
+        "sh scripts/nightly-issues.sh",
+        "issues: write",
+    ] {
+        assert!(nightly.contains(want), "nightly.yml lacks {want}");
+    }
+    assert!(
+        !nightly.contains("cancel-in-progress: true"),
+        "a slow night would be cancelled by the next"
+    );
+    assert!(
+        workflow("full.yml").contains("nightly on main"),
+        "full.yml's header still says it runs only before a release"
+    );
+}
