@@ -264,6 +264,25 @@ pub(crate) fn name(body: &mut Body, key: OpKey, made: &Made) -> Journal {
     journal
 }
 
+/// `journal` in the order [`name`] makes it, by name within each kind:
+/// a blend run under its neutral key (#1711) makes it in the neutral
+/// names' order, which renaming back leaves as it was.
+pub(crate) fn in_name_order(journal: &Journal) -> Journal {
+    let rank = |e: &Event| match e {
+        Event::Replaced { old, .. } => (0, *old),
+        Event::Created(n) => (1, *n),
+        Event::Modified(n) => (2, *n),
+        _ => (3, Name::from_u128(0)),
+    };
+    let mut events = journal.events().to_vec();
+    events.sort_by_key(rank);
+    let mut out = Journal::new();
+    for e in events {
+        out.push(e);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -308,5 +327,31 @@ mod tests {
             .map(|d| d.role)
             .collect();
         assert!(unnoted.is_empty(), "{unnoted:?}");
+    }
+
+    /// The journal comes in `name`'s order, by name within each kind of
+    /// event, whatever order the run made it in (ryukei 31.C: a blend run
+    /// under its neutral key makes it in neutral names' order).
+    #[test]
+    fn the_journal_is_in_name_order() {
+        use crate::blend::{BlendKind, EdgeBlend, blend};
+        use crate::geom::Rigid;
+        let (b, _) = crate::primitive::block(OpKey(1), 1.0, 1.0, 1.0, &Rigid::IDENTITY).unwrap();
+        let blends: Vec<EdgeBlend> = b
+            .edges()
+            .map(|e| EdgeBlend {
+                edge: b.edges[e].name,
+                kind: BlendKind::Fillet { radius: 0.1 },
+            })
+            .collect();
+        let (_, j) = blend(OpKey(2), &b, &blends).unwrap();
+        let rank = |e: &Event| match e {
+            Event::Replaced { old, .. } => (0, *old),
+            Event::Created(n) => (1, *n),
+            Event::Modified(n) => (2, *n),
+            other => panic!("{other:?}"),
+        };
+        let ranks: Vec<_> = j.events().iter().map(rank).collect();
+        assert!(ranks.windows(2).all(|w| w[0] < w[1]), "{ranks:?}");
     }
 }

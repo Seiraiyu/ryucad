@@ -148,7 +148,57 @@ pub fn blend_with(
         let faults = crate::check::check(body);
         assert!(faults.is_empty(), "a blend's input is invalid: {faults:?}");
     }
-    crate::work::run(work, |meter| blend_in(key, body, blends, meter))
+    // Under the neutral key, on names that depend on the body's arrays
+    // alone, named as `key` names it (ryukei 31.C, #1711): every tie the
+    // blend breaks by name (a chain's rail face, the order specs, chains,
+    // corners, trims, mitres and rolls are taken in) is broken by slot.
+    use crate::name::neutral;
+    let to = neutral::index_names(body);
+    let at = |n: Name| to.get(&n).copied().unwrap_or(n);
+    let nb = body
+        .renamed(at)
+        .ok_or(Error::Topology(TopologyError::Inconsistent))?;
+    let nblends: Vec<EdgeBlend> = blends.iter().map(|b| b.renamed(&at)).collect();
+    let nk = neutral::blend_key();
+    neutral::wrapped(
+        key,
+        nk,
+        &to,
+        || crate::work::run(work, |m| blend_in(nk, &nb, &nblends, m)).map(|(b, j)| (b, j, ())),
+        |(), _| (),
+    )
+    .map(|(b, j, ())| (b, names::in_name_order(&j)))
+}
+
+impl EdgeBlend {
+    /// The blend with every name it holds mapped by `f`.
+    pub(crate) fn renamed(&self, f: &dyn Fn(Name) -> Name) -> EdgeBlend {
+        let kind = match self.kind {
+            BlendKind::Chamfer(Chamfer::Distances {
+                first,
+                second,
+                first_face,
+            }) => BlendKind::Chamfer(Chamfer::Distances {
+                first,
+                second,
+                first_face: f(first_face),
+            }),
+            BlendKind::Chamfer(Chamfer::DistanceAngle {
+                distance,
+                angle,
+                face,
+            }) => BlendKind::Chamfer(Chamfer::DistanceAngle {
+                distance,
+                angle,
+                face: f(face),
+            }),
+            k => k,
+        };
+        EdgeBlend {
+            edge: f(self.edge),
+            kind,
+        }
+    }
 }
 
 pub(crate) fn blend_in(

@@ -75,12 +75,11 @@
     "gearbox": {
       "check": {
         "codes": {
-          "drawing_view_uncertain": 1,
           "dwg_hole_uncalled": 3,
           "instances_interfere": 2
         },
         "errors": 0,
-        "warnings": 6
+        "warnings": 5
       },
       "drawings": {
         "gearbox/main": {
@@ -98,7 +97,7 @@
           "findings": {
             "dwg_hole_uncalled": 3
           },
-          "pdf": "f2848db6e3da47ba65eeaf3c9b35e39a8632b3e1e7d57ced7df139b15c6d26ab",
+          "pdf": "955cd1b956c0db1c8c2dff585c1596bec4c7d9c545e58a56d1d85363931a2fc7",
           "scores": {
             "s1": 91
           },
@@ -122,7 +121,7 @@
             "t1": "hole table of housing, 16 holes"
           },
           "findings": {},
-          "pdf": "af67c83a37a54786081c958dbd40eeca3b75486a80b1808c3a09ff170fe8105c",
+          "pdf": "5133598bc6ba6732053d56e55f824c3d2878b6ebea6402b0472a6190b6e0039c",
           "scores": {
             "s1": 100
           },
@@ -298,7 +297,7 @@
             "d1": "⌀24.00 H7 (+0.021/0)"
           },
           "findings": {},
-          "pdf": "b4f562bc546c9b082ec1ba2c985b14676d4ec1e4e1a43236c7d7338875bcd409",
+          "pdf": "816028289120aaf79825bdf6789f266bb5808107fb8ac5de39c5296c2fd3c05e",
           "scores": {
             "s1": 100
           },
@@ -349,10 +348,8 @@
           "annotations": {
             "d1": "⌀30.00 H7 (+0.021/0)"
           },
-          "findings": {
-            "drawing_view_uncertain": 1
-          },
-          "pdf": "31cd3b9da65bbaecadabd296101735db77ab324bb786812e64905e00feddb706",
+          "findings": {},
+          "pdf": "12e72f135cf2aa805446d921e723796d3d58b0684a4ea3c40922276b85784014",
           "scores": {
             "s1": 100
           },
@@ -371,7 +368,7 @@
               "failed": null,
               "pieces": {
                 "hidden": 0,
-                "uncertain": 1,
+                "uncertain": 0,
                 "visible": 98
               },
               "scale": "1:1",
@@ -424,7 +421,7 @@
                 "faces": 61,
                 "vertices": 92
               },
-              "hash": "1774b9fc61a4eda1967a65001b849b25",
+              "hash": "d2a35d03a5c3e0a50c38c463e7a18f57",
               "shown": "mounts"
             }
           }
@@ -441,7 +438,7 @@
                 "faces": 61,
                 "vertices": 116
               },
-              "hash": "3513f4d2e5f83660ee276c3fe95a9cb6",
+              "hash": "946a6c70f5236f041ed174976467a8bf",
               "shown": "edges"
             }
           }
@@ -458,7 +455,7 @@
                 "faces": 69,
                 "vertices": 132
               },
-              "hash": "be2e44a2e13f24ec1cc58089e33833d6",
+              "hash": "cee143a4c996197e5f396926ef92b81d",
               "shown": "edges"
             }
           }
@@ -475,7 +472,7 @@
                 "faces": 9,
                 "vertices": 8
               },
-              "hash": "f02b69e1c472b2ded218218014c8669a",
+              "hash": "1abe67718d5b5a747b305f0bcf0e0f65",
               "shown": "ends"
             }
           }
@@ -492,7 +489,7 @@
                 "faces": 9,
                 "vertices": 8
               },
-              "hash": "874c68caa0a156a24574266d387e4b5b",
+              "hash": "94f7eab762b6f4c96a39a2057996998d",
               "shown": "ends"
             }
           }
@@ -509,7 +506,7 @@
                 "faces": 9,
                 "vertices": 8
               },
-              "hash": "2b938289235961f82f884e4993b06098",
+              "hash": "719a62a22e6a1ccec6d2873371d9170f",
               "shown": "ends"
             }
           }
@@ -526,7 +523,7 @@
                 "faces": 93,
                 "vertices": 180
               },
-              "hash": "be769062d990e8b1b0f2628fc7f14272",
+              "hash": "8497e9bd85a653e79797272fa13a90be",
               "shown": "edges"
             }
           }
@@ -543,7 +540,7 @@
                 "faces": 101,
                 "vertices": 196
               },
-              "hash": "02e100614b6a69b17dbeeffc25173a21",
+              "hash": "e6761bef453dc8a140fb90a98245c813",
               "shown": "edges"
             }
           }
@@ -612,7 +609,7 @@
             "d2": "⌀5.50 THRU"
           },
           "findings": {},
-          "pdf": "c7a6d267113f81609ea17551150daef28d62ced8ffd6be124128215556f1ac84",
+          "pdf": "a042966a985f0cbdd7f2c1a0184b9179126400236e412d039827bde5035b3951",
           "scores": {
             "s1": 100
           },
@@ -672,7 +669,7 @@
             "dwg_hole_uncalled": 2,
             "dwg_outside": 1
           },
-          "pdf": "1a3846ffe4b04cbf5d5502bafb81b71f280a347bcfa10fb572331dad2779762f",
+          "pdf": "5bcfe81c5f2fcb6fed98c4b1a1332e63f9d2a274a9ed40959127f7c60095e070",
           "scores": {
             "s1": 89
           },
@@ -720,7 +717,7 @@
                 "faces": 11,
                 "vertices": 18
               },
-              "hash": "ca61d45a3d511146cf07b8585c687b00",
+              "hash": "537ebf203ae1fb73ffeac17cf6e1d0ff",
               "shown": "upright-hole"
             }
           }
