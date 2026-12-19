@@ -360,6 +360,57 @@ pub fn files_cells(files: &[(String, String)]) -> Table {
     )
 }
 
+/// The board's BOM, one row a line (ryueda 20.E): a line of DNP parts
+/// alone counts none and says DNP.
+pub fn bom_cells(lines: &[ryupdm::lines::Line]) -> Table {
+    let header = ["ITEM", "QTY", "REFDES", "VALUE", "FOOTPRINT", "MPN"]
+        .map(|h| Cell::Text(h.into()))
+        .to_vec();
+    let col =
+        |l: &ryupdm::lines::Line, k: &str| Cell::Text(l.columns.get(k).cloned().unwrap_or_default());
+    Table::new(
+        header,
+        lines
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                vec![
+                    Cell::Text((i + 1).to_string()),
+                    Cell::Text(if l.quantity == 0 {
+                        "DNP".into()
+                    } else {
+                        l.quantity.to_string()
+                    }),
+                    col(l, "refdes"),
+                    col(l, "value"),
+                    col(l, "footprint"),
+                    col(l, "mpn"),
+                ]
+            })
+            .collect(),
+    )
+}
+
+/// The parts left off, by designator: exactly the board's DNP parts, and
+/// one row `NONE` when there are none.
+pub fn dnp_cells(parts: &[super::parts::Part]) -> Table {
+    let header = vec![Cell::Text("REFDES".into()), Cell::Text("VALUE".into())];
+    let mut rows: Vec<Vec<Cell>> = parts
+        .iter()
+        .filter(|p| p.dnp)
+        .map(|p| {
+            vec![
+                Cell::Text(p.label.clone()),
+                Cell::Text(p.value.clone().unwrap_or_default()),
+            ]
+        })
+        .collect();
+    if rows.is_empty() {
+        rows.push(vec![Cell::Text("NONE".into()), Cell::Text(String::new())]);
+    }
+    Table::new(header, rows)
+}
+
 /// Above a table to its title's baseline, and the title's size.
 pub const TITLE_GAP: f64 = 2.0;
 pub const TITLE_SIZE: f64 = 3.5;
@@ -380,6 +431,8 @@ pub fn table_of(
         super::TableKind::Stackup => stackup_cells(&inp.stackup, u, p, st),
         super::TableKind::Impedance => impedance_cells(&inp.impedance, u, p, st),
         super::TableKind::Layers => files_cells(&inp.files),
+        super::TableKind::Bom => bom_cells(&inp.bom),
+        super::TableKind::Dnp => dnp_cells(&inp.parts),
     }
 }
 
@@ -424,6 +477,55 @@ pub fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bom_table_is_the_boards_lines_and_the_dnp_table_its_parts_left_off() {
+        use ryupdm::lines::Line;
+        let line = |refdes: &str, dnp: &str, quantity: u64, value: &str| Line {
+            key: value.into(),
+            part: value.into(),
+            project: None,
+            revision: "working".into(),
+            quantity,
+            properties: Default::default(),
+            defaulted: Vec::new(),
+            columns: [
+                ("refdes", refdes),
+                ("dnp", dnp),
+                ("value", value),
+                ("footprint", "R_0402"),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect(),
+        };
+        let text = |c: &Cell| match c {
+            Cell::Text(t) => t.clone(),
+            other => format!("{other:?}"),
+        };
+        let rows = |t: &Table| -> Vec<Vec<String>> {
+            t.rows.iter().map(|r| r.iter().map(text).collect()).collect()
+        };
+        let t = bom_cells(&[line("R1, R2", "R3", 2, "10k"), line("", "C9", 0, "1u")]);
+        let r = rows(&t);
+        assert_eq!(r[0], ["1", "2", "R1, R2", "10k", "R_0402", ""]);
+        assert_eq!(r[1], ["2", "DNP", "", "1u", "R_0402", ""]);
+        let part = |label: &str, dnp: bool| crate::board::document::parts::Part {
+            occurrence: label.to_lowercase(),
+            label: label.into(),
+            value: Some("1u".into()),
+            bottom: false,
+            at: [0, 0],
+            rotation_mdeg: 0,
+            dnp,
+            owner: format!("b:{label}"),
+            marks: Default::default(),
+        };
+        assert_eq!(rows(&dnp_cells(&[part("C1", false), part("C9", true)])), [["C9", "1u"]]);
+        assert_eq!(rows(&dnp_cells(&[part("C1", false)]))[0][0], "NONE");
+        assert_eq!(super::super::TableKind::Bom.title(), "BILL OF MATERIALS");
+        assert_eq!(super::super::TableKind::Dnp.title(), "DO NOT POPULATE");
+    }
 
     #[test]
     fn drills_group_by_size_largest_first_each_with_its_mark() {

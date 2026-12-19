@@ -428,7 +428,7 @@ pub enum Axis {
     Y,
 }
 
-/// A derived table. 20.E adds `bom` and `dnp`.
+/// A derived table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TableKind {
@@ -436,6 +436,10 @@ pub enum TableKind {
     Stackup,
     Impedance,
     Layers,
+    /// The board's BOM lines, DNP marked (20.E).
+    Bom,
+    /// The parts left off (20.E).
+    Dnp,
 }
 
 impl TableKind {
@@ -445,6 +449,8 @@ impl TableKind {
             TableKind::Stackup => "STACKUP",
             TableKind::Impedance => "CONTROLLED IMPEDANCE",
             TableKind::Layers => "FABRICATION FILES",
+            TableKind::Bom => "BILL OF MATERIALS",
+            TableKind::Dnp => "DO NOT POPULATE",
         }
     }
 }
