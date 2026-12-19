@@ -1228,3 +1228,48 @@ fn a_triangular_gussets_edges_are_capped() {
         assert!(matches!(err, BlendError::Overflow { .. }), "{err:?}");
     }
 }
+/// The end face carried on may not cross another face: a block on the
+/// plate across the carried-on cut is refused, one just past it builds.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn a_capped_end_crossing_a_face_is_refused() {
+    use ryukei::BlendError;
+    let rib = || mm_block(2, [30.0, 6.0, 10.0], [15.0, 17.0, 5.0]);
+    let root = |b: &Body| {
+        edges_where(b, |p, q| {
+            at(p[1], 17.0)
+                && at(q[1], 17.0)
+                && at(p[2], 5.0)
+                && at(q[2], 5.0)
+                && p[0] > 14.0
+                && q[0] > 14.0
+        })
+    };
+    // The cut at x = 45 is carried on from y = 17 to y = 15.
+    let on = united(
+        mm_plate(),
+        &[rib(), mm_block(3, [0.8, 1.0, 1.0], [44.8, 15.5, 5.0])],
+    );
+    let e = root(&on);
+    assert_eq!(e.len(), 1);
+    let err = refused(blend(K, &on, &[mm_fillet(e[0], 2.0)]));
+    assert!(
+        matches!(err, BlendError::Overflow { edge, .. } if edge == e[0]),
+        "{err:?}"
+    );
+    let past = united(
+        mm_plate(),
+        &[rib(), mm_block(3, [0.8, 1.0, 1.0], [45.2, 15.5, 5.0])],
+    );
+    let e = root(&past);
+    assert_eq!(e.len(), 1);
+    let want = 12000.0 + 1800.0 + 0.8 + swept(2.0, 30.0);
+    near(
+        capped(&past, &[mm_fillet(e[0], 2.0)]),
+        want,
+        chord_bound(2.0, 30.0),
+    );
+}
