@@ -6,7 +6,8 @@
 //! or a hole, or meets three items or more (a junction): those stay. A
 //! pad of another part ends the walk. An uncertain contact counts as a
 //! contact, so the walk removes less, never more. It adds nothing: no
-//! track or via is ever routed here.
+//! track or via is ever routed here. The answer lists what the walk met
+//! and kept, and why (#1682).
 
 use super::cmd::board_of;
 use super::connect::Connectivity;
@@ -158,8 +159,63 @@ impl Graph {
         gone
     }
 
+    /// Why the walk won't take `t` (#1682): `{why, by?}`, `why` one of
+    /// `locked`, `pour`, `hole`, `graphic` (what it touches, in `by`) or
+    /// `junction` (it meets three items or more, in `by`); `None` when it
+    /// would take it, or when it isn't a track or via.
+    pub(crate) fn why_kept(&self, t: &Thing, locked: &BTreeSet<Thing>, b: &Built) -> Option<Value> {
+        if !t.routed() {
+            return None;
+        }
+        if locked.contains(t) {
+            return Some(json!({"why": "locked"}));
+        }
+        let others: Vec<String> = self
+            .around(t)
+            .filter(|u| matches!(u, Thing::Other(_)))
+            .map(|u| u.reference(b))
+            .collect();
+        if let Some(first) = others.first() {
+            let why = if first.contains(":pour/") {
+                "pour"
+            } else if first.contains(":hole/") {
+                "hole"
+            } else {
+                "graphic"
+            };
+            return Some(json!({"why": why, "by": others}));
+        }
+        let met: Vec<String> = self.around(t).map(|u| u.reference(b)).collect();
+        (met.len() > 2).then(|| json!({"why": "junction", "by": met}))
+    }
+
+    /// The tracks and vias the walk met (next to `starts` or to what it
+    /// took, `gone`) and kept, each `{ref, why, by?}` (#1682).
+    pub fn kept_by(
+        &self,
+        starts: &BTreeSet<Thing>,
+        gone: &BTreeSet<Thing>,
+        locked: &BTreeSet<Thing>,
+        b: &Built,
+    ) -> Vec<Value> {
+        let met: BTreeSet<&Thing> = starts
+            .iter()
+            .chain(gone)
+            .flat_map(|s| self.around(s))
+            .filter(|u| u.routed() && !gone.contains(*u))
+            .collect();
+        met.into_iter()
+            .filter_map(|t| {
+                self.why_kept(t, locked, b).map(|mut w| {
+                    w["ref"] = json!(t.reference(b));
+                    w
+                })
+            })
+            .collect()
+    }
+
     /// The pads of `occs`.
-    fn pads_of(&self, occs: &[String]) -> BTreeSet<Thing> {
+    pub(crate) fn pads_of(&self, occs: &[String]) -> BTreeSet<Thing> {
         self.net
             .keys()
             .filter(|t| matches!(t, Thing::Pad { occ, .. } if occs.contains(occ)))
@@ -323,6 +379,7 @@ pub fn unroute(
     let c = session.board_check(&id)?;
     let built = &c.conn.built;
     let g = Graph::of(&c.conn);
+    let mut starts = g.pads_of(&parts);
     let mut gone = g.from_parts(&parts, &lock);
     for (t, w) in named {
         match t {
@@ -336,6 +393,7 @@ pub fn unroute(
                     .find(|t| matches!(t, Thing::Pad { .. }) && t.reference(built) == full)
                     .cloned()
                     .ok_or_else(|| not_found(&id, &w))?;
+                starts.insert(pad.clone());
                 gone.extend(g.walk(&[pad].into(), &BTreeSet::new(), &lock));
             }
         }
@@ -345,6 +403,7 @@ pub fn unroute(
             gone.insert(t.clone());
         }
     }
+    let kept = g.kept_by(&starts, &gone, &lock, built);
     let affected: BTreeSet<String> = gone
         .iter()
         .filter_map(|t| g.net.get(t).cloned().flatten())
@@ -364,7 +423,7 @@ pub fn unroute(
     Ok(answer(
         session,
         &id,
-        json!({"removed": removed, "open": open}),
+        json!({"removed": removed, "kept": kept, "open": open}),
         before,
     ))
 }
@@ -475,6 +534,15 @@ pub fn swap(
     }
     let kept_json = listed(built, &kept);
     let held_json = (!held.is_empty()).then(|| listed(built, &held));
+    let held_why: Vec<Value> = held
+        .iter()
+        .filter_map(|t| {
+            g.why_kept(t, &lock, built).map(|mut w| {
+                w["ref"] = json!(t.reference(built));
+                w
+            })
+        })
+        .collect();
     let removed = listed(built, &gone);
     // Pads whose net changed.
     let (_, now) = super::occ::occurrences(&q, &design)?;
@@ -511,6 +579,7 @@ pub fn swap(
     });
     if let Some(h) = held_json {
         made["stranded"] = h;
+        made["stranded_why"] = json!(held_why);
     }
     Ok(answer(session, &id, made, before))
 }
@@ -645,6 +714,47 @@ mod tests {
                 "Via(\"v1\")"
             ]
         );
+        // #1682: what the walk met and kept, and why.
+        let starts = g.pads_of(&["u1".to_owned()]);
+        let kept = g.kept_by(&starts, &gone, &BTreeSet::new(), &c.built);
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(kept[0]["ref"], "b:track/t4", "{kept:?}");
+        assert_eq!(kept[0]["why"], "junction", "{kept:?}");
+        assert_eq!(kept[0]["by"].as_array().unwrap().len(), 3, "{kept:?}");
+    }
+
+    #[test]
+    fn kept_copper_says_what_it_touches() {
+        let mut s = board(40 * MM, 20 * MM);
+        s.smd("u1", "1", (5 * MM, 5 * MM), (MM, MM), Some("a"))
+            .track(
+                "t1",
+                "a",
+                CopperLayer::Top,
+                200 * UM,
+                &[(5 * MM, 5 * MM), (15 * MM, 5 * MM)],
+            )
+            // A footprint's copper graphic: the same `Thing::Other` path
+            // a pour takes (an unplated hole touches no copper here).
+            .copper_graphic("x1", "g1", 0, (15 * MM, 5 * MM), (MM, MM));
+        let c = crate::board::connect::connect("b", &s);
+        let g = Graph::of(&c);
+        let gone = g.from_parts(&["u1".to_owned()], &BTreeSet::new());
+        assert!(gone.is_empty(), "{:?}", ids(&gone));
+        let kept = g.kept_by(
+            &g.pads_of(&["u1".to_owned()]),
+            &gone,
+            &BTreeSet::new(),
+            &c.built,
+        );
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(kept[0]["ref"], "b:track/t1", "{kept:?}");
+        assert_eq!(kept[0]["why"], "graphic", "{kept:?}");
+        let by = kept[0]["by"].as_array().unwrap();
+        assert!(
+            by.len() == 1 && by[0].as_str().is_some_and(|r| r.contains("graphic")),
+            "{kept:?}"
+        );
     }
 
     #[test]
@@ -671,6 +781,13 @@ mod tests {
         assert_eq!(
             ids(&g.from_parts(&["u1".to_owned()], &locked)),
             vec!["Track(\"t1\")"]
+        );
+        let gone = g.from_parts(&["u1".to_owned()], &locked);
+        let kept = g.kept_by(&g.pads_of(&["u1".to_owned()]), &gone, &locked, &c.built);
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(
+            (&kept[0]["ref"], &kept[0]["why"]),
+            (&json!("b:track/t2"), &json!("locked"))
         );
         assert_eq!(
             ids(&g.from_parts(&["u1".to_owned()], &BTreeSet::new())),
