@@ -250,6 +250,162 @@ pub fn fabrication(
     }
 }
 
+/// A designator's size on the sheet, millimetres: its least and most.
+pub const DESIGNATOR: [f64; 2] = [1.0, 2.5];
+/// Pin 1's dot, millimetres across.
+pub const PIN1: f64 = 0.6;
+
+/// The assembly content (ryueda 20.E): the outline and cutouts, and each
+/// part on the view's side by `view`'s switches: its fab outline (its
+/// courtyard where the footprint has no fab layer), designator, value,
+/// pin-1 dot, cathode bar or `+`, and DNP parts crossed.
+pub fn assembly(
+    file: &crate::board::file::Board,
+    shapes: &BoardShapes,
+    parts: &[super::parts::Part],
+    view: &View,
+    m: &Map,
+    standard: Standard,
+) -> Drawn {
+    use super::Class;
+    use super::marks::Mark;
+    let visible = standard.stroke(LineKind::Visible);
+    let thin = standard.stroke(LineKind::Thin);
+    let bottom = view.side == super::Side::Bottom;
+    let side = if bottom { "bottom" } else { "top" };
+    let mut items = Vec::new();
+    for c in std::iter::once(&file.outline).chain(&file.cutouts) {
+        if let Some(p) = contour_path(c) {
+            items.push(Item::Path {
+                path: m.path(&p),
+                stroke: Some(visible.clone()),
+                fill: None,
+            });
+        }
+    }
+    let fab = shapes.layers.get(&format!("fab.{side}"));
+    let text = |items: &mut Vec<Item>, t: &str, at: P, size: f64, angle: f64| {
+        items.push(Item::Text {
+            text: t.to_owned(),
+            at,
+            size,
+            angle,
+            anchor: Anchor::Middle,
+            colour: Colour::BLACK,
+        });
+    };
+    for part in parts.iter().filter(|p| p.bottom == bottom) {
+        let mut paths: Vec<Path> = fab
+            .into_iter()
+            .flatten()
+            .filter(|(o, _)| *o == part.owner)
+            .flat_map(|(_, s)| shape_paths(s))
+            .collect();
+        if paths.is_empty() {
+            paths = shapes
+                .courtyards
+                .iter()
+                .filter(|c| c.owner == part.owner)
+                .flat_map(|c| shape_paths(&c.shape))
+                .collect();
+        }
+        let sheet: Vec<Path> = paths.iter().map(|p| m.path(p)).collect();
+        let at = m.p(part.at);
+        let bx = sheet
+            .iter()
+            .map(Path::bounds)
+            .reduce(|a, b| {
+                [
+                    [a[0][0].min(b[0][0]), a[0][1].min(b[0][1])],
+                    [a[1][0].max(b[1][0]), a[1][1].max(b[1][1])],
+                ]
+            })
+            .unwrap_or([[at[0] - 1.0, at[1] - 1.0], [at[0] + 1.0, at[1] + 1.0]]);
+        if view.shows(Class::Outlines) {
+            items.extend(sheet.into_iter().map(|path| Item::Path {
+                path,
+                stroke: Some(thin.clone()),
+                fill: None,
+            }));
+        }
+        let (w, h) = (bx[1][0] - bx[0][0], bx[1][1] - bx[0][1]);
+        let mid = [(bx[0][0] + bx[1][0]) / 2.0, (bx[0][1] + bx[1][1]) / 2.0];
+        let size = (w.min(h) * 0.4).clamp(DESIGNATOR[0], DESIGNATOR[1]);
+        let angle = if h > w { PI / 2.0 } else { 0.0 };
+        let base = [mid[0], mid[1] - size / 2.0 * 0.7];
+        if view.shows(Class::Designators) {
+            text(&mut items, &part.label, base, size, angle);
+        }
+        let mut under = 1.0;
+        if view.shows(Class::Values)
+            && let Some(v) = &part.value
+        {
+            text(
+                &mut items,
+                v,
+                [base[0], base[1] - 1.3 * size * under],
+                size * 0.7,
+                angle,
+            );
+            under += 1.0;
+        }
+        if part.dnp && view.shows(Class::Dnp) {
+            let line = |a: P, b: P| Item::Path {
+                path: Path::polyline(&[a, b], false),
+                stroke: Some(thin.clone()),
+                fill: None,
+            };
+            items.push(line(bx[0], bx[1]));
+            items.push(line([bx[0][0], bx[1][1]], [bx[1][0], bx[0][1]]));
+            text(
+                &mut items,
+                "DNP",
+                [base[0], base[1] - 1.3 * size * under],
+                size * 0.7,
+                0.0,
+            );
+        }
+        let Some(pad) = part.marks.pad.map(|q| m.p(q)) else {
+            continue;
+        };
+        // Away from the part's middle, past the pad.
+        let away = ryu_draw::place::unit([pad[0] - mid[0], pad[1] - mid[1]]);
+        let out = |d: f64| [pad[0] + away[0] * d, pad[1] + away[1] * d];
+        match &part.marks.mark {
+            Mark::Pin1(_) if view.shows(Class::Pin1) => {
+                items.push(Item::Path {
+                    path: Path::circle(out(PIN1 * 1.5), PIN1 / 2.0),
+                    stroke: None,
+                    fill: Some(Colour::BLACK),
+                });
+            }
+            Mark::Cathode(_) if view.shows(Class::Polarity) => {
+                let c = out(PIN1);
+                let n = [-away[1], away[0]];
+                let mut bar = visible.clone();
+                bar.width = 0.3;
+                items.push(Item::Path {
+                    path: Path::polyline(
+                        &[[c[0] - n[0], c[1] - n[1]], [c[0] + n[0], c[1] + n[1]]],
+                        false,
+                    ),
+                    stroke: Some(bar),
+                    fill: None,
+                });
+            }
+            Mark::Plus(_) if view.shows(Class::Polarity) => {
+                let c = out(PIN1 * 2.0);
+                text(&mut items, "+", [c[0], c[1] - 0.5], 1.5, 0.0);
+            }
+            _ => {}
+        }
+    }
+    Drawn {
+        items,
+        bounds: m.bounds(),
+    }
+}
+
 /// A view's caption, centred under its outline's box `bounds`, its first
 /// line [`CAPTION`] below `low` (the lowest of the box and what its
 /// dimensions drew under it): what it shows, the side when from below,
@@ -349,6 +505,68 @@ mod tests {
         assert_eq!(paths[0].start, [0.0, 0.0]);
         assert!(paths[1].closed);
         assert_eq!(paths[1].segments.len(), 4);
+    }
+
+    fn texts_of(items: &[Item]) -> Vec<String> {
+        items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Text { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_assembly_view_draws_each_part_on_its_side_with_its_marks() {
+        use crate::board::document::marks::{Mark, Marks};
+        use crate::board::document::parts::Part;
+        let (file, shapes) = crate::board::document::resolve::tests::fixture();
+        let part = |label: &str, at: [i64; 2], bottom: bool, dnp: bool, mark: Mark| Part {
+            occurrence: format!("s1/{}", label.to_lowercase()),
+            label: label.into(),
+            value: Some("10k".into()),
+            bottom,
+            at,
+            rotation_mdeg: 0,
+            dnp,
+            owner: format!("b:{label}"),
+            marks: Marks {
+                pad: Some([at[0] - 1_000_000, at[1]]),
+                mark,
+            },
+        };
+        let parts = vec![
+            part("U1", [10_000_000, 10_000_000], false, false, Mark::Pin1("1".into())),
+            part("D1", [30_000_000, 10_000_000], false, false, Mark::Cathode("1".into())),
+            part("R1", [20_000_000, 20_000_000], false, true, Mark::None),
+            part("C1", [20_000_000, 5_000_000], true, false, Mark::Plus("1".into())),
+        ];
+        let v = view(Side::Top);
+        let m = Map::of(&v, &file).unwrap();
+        let d = assembly(&file, &shapes, &parts, &v, &m, Standard::Asme);
+        let texts = texts_of(&d.items);
+        // The top's three, not the bottom's C1; R1 is DNP; values hidden.
+        for t in ["U1", "D1", "R1", "DNP"] {
+            assert!(texts.contains(&t.to_owned()), "{t}: {texts:?}");
+        }
+        assert!(!texts.contains(&"C1".to_owned()));
+        assert!(!texts.contains(&"10k".to_owned()));
+        // Pin 1's dot is filled.
+        assert!(d.items.iter().any(|i| matches!(i, Item::Path { fill: Some(_), .. })));
+        // Values shown when asked; designators hidden when asked.
+        let mut v2 = v.clone();
+        v2.values = Some(true);
+        v2.designators = Some(false);
+        let t2 = texts_of(&assembly(&file, &shapes, &parts, &v2, &m, Standard::Asme).items);
+        assert!(t2.contains(&"10k".to_owned()));
+        assert!(!t2.contains(&"U1".to_owned()));
+        // From the bottom: C1 alone, and its plus.
+        let vb = view(Side::Bottom);
+        let mb = Map::of(&vb, &file).unwrap();
+        let db = assembly(&file, &shapes, &parts, &vb, &mb, Standard::Asme);
+        assert_eq!(texts_of(&db.items), ["C1", "+"]);
+        assert_eq!(db.bounds, d.bounds);
     }
 
     #[test]
