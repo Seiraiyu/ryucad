@@ -321,7 +321,8 @@ pub fn inputs(
         Err(_) => Vec::new(),
     };
     let shapes = session.board_shapes(board)?;
-    let parts = super::parts::of(session.project(), board)?;
+    let mut parts = super::parts::of(session.project(), board)?;
+    super::marks::fill(&mut parts, &shapes, session.project(), board)?;
     let bom = {
         let p = session.project();
         let b = crate::board::cmd::find(p, board.as_str())?;
