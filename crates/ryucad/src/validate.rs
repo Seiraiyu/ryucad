@@ -4145,6 +4145,54 @@ pub(crate) mod tests {
         assert_eq!(told(&mut live, &mut m), [json!({"merging": false})]);
     }
 
+    /// #1804: Git leaves its markers, the session reads them, and the
+    /// driver's rewrite lands before any event says so. The merge's
+    /// status is still the driver's: each field's conflict, not one
+    /// `merge_unparsed` under the file.
+    #[test]
+    fn a_merge_status_reads_what_git_last_wrote() {
+        use crate::notify::Topic;
+        let mut m = boxed();
+        both_edit(&mut m, json!({"x": 15, "y": 1}), json!({"x": 12, "y": 2}));
+        let mut live = crate::live::Live::new();
+        crate::server::publish(&mut live, &mut m.session);
+        let sub = live.hub.subscribe("p-x", &[Topic::Merge]);
+        try_git(m.root(), &["merge", "--no-commit", "--no-ff", "theirs"]);
+        // The session hears of Git's markers.
+        m.session.reload().unwrap();
+        // The driver's rewrite, unheard.
+        let repo = Repo::open(m.root()).unwrap().unwrap();
+        for (path, u) in repo.unmerged().unwrap() {
+            if let (Some(o), Some(t)) = (&u.ours, &u.theirs) {
+                let b = u.base.clone().unwrap_or_default();
+                let (out, _) = crate::merge::bytes(&b, o, t);
+                std::fs::write(m.root().join(&path), out).unwrap();
+            }
+        }
+        crate::server::publish(&mut live, &mut m.session);
+        let told: Vec<Value> = sub
+            .drain()
+            .iter()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap()["params"].clone())
+            .collect();
+        let ids: Vec<&str> = told.last().unwrap()["status"]["conflicts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                "parts/p/features/b.json#/params/x",
+                "parts/p/features/b.json#/params/y"
+            ]
+        );
+        // And `merge.status` reads the same.
+        let s = m.call("merge.status", json!({})).unwrap();
+        assert_eq!(s["conflicts"].as_array().unwrap().len(), 2, "{s}");
+    }
+
     #[test]
     fn a_failed_status_is_said_again_once_its_inputs_move() {
         use crate::notify::Topic;
