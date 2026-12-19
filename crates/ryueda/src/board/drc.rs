@@ -2008,18 +2008,25 @@ pub fn courtyards(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -> 
                 return None;
             }
             let (a, b) = (&s.courtyards[p.a], &s.courtyards[p.b]);
+            // #1615: two parts a merge gave one label are told apart by
+            // their occurrences.
+            let (na, nb) = if a.owner == b.owner {
+                (
+                    format!("{board}:{}", a.occurrence),
+                    format!("{board}:{}", b.occurrence),
+                )
+            } else {
+                (a.owner.clone(), b.owner.clone())
+            };
             Some(finding(
                 Code::DrcCourtyardOverlap,
                 Severity::Error,
                 board,
-                vec![a.owner.clone(), b.owner.clone()],
+                vec![na.clone(), nb.clone()],
                 if gap == 0 {
-                    format!("{} and {}'s courtyards touch", a.owner, b.owner)
+                    format!("{na} and {nb}'s courtyards touch")
                 } else {
-                    format!(
-                        "{} and {}'s courtyards are closer than {gap} nm",
-                        a.owner, b.owner
-                    )
+                    format!("{na} and {nb}'s courtyards are closer than {gap} nm")
                 },
                 if gap == 0 {
                     json!({"uncertain": v == Verdict::Uncertain})
@@ -6083,6 +6090,22 @@ mod tests {
         let f = courtyards(&s, "b", &Rules::plain(P), crate::board::drc::Scope::All);
         assert_eq!(codes(&f), [Code::DrcCourtyardOpen]);
         assert_eq!(f[0].severity, Severity::Warning);
+    }
+
+    /// #1615: two parts with one label (a merge's) are named by their
+    /// occurrences.
+    #[test]
+    fn courtyards_of_one_label_are_named_by_occurrence() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.courtyard("x/tp4", (5 * MM, 5 * MM), (2 * MM, MM), false)
+            .courtyard("y/tp4", (7 * MM, 5 * MM), (2 * MM, MM), false);
+        for c in &mut s.courtyards {
+            c.owner = "b:TP4".into();
+        }
+        let f = courtyards(&s, "b", &Rules::plain(P), crate::board::drc::Scope::All);
+        assert_eq!(codes(&f), [Code::DrcCourtyardOverlap]);
+        assert_eq!(f[0].refs, ["b:x/tp4", "b:y/tp4"]);
+        assert_eq!(f[0].message, "b:x/tp4 and b:y/tp4's courtyards touch");
     }
 
     #[test]
