@@ -1662,6 +1662,49 @@ fn print_request_prints_and_writes_nothing() {
     assert_eq!(ryueda_files(&p.direct.join("board")), before);
 }
 
+/// #1707: a --through after a --via comes after it in the request's steps,
+/// for route and for pair.
+#[test]
+fn through_and_via_keep_their_order() {
+    let p = Pair::breakout();
+    // A route names its net by --net, a pair by its first argument.
+    for net in [&["--net", "SDA"][..], &["SDA"][..]] {
+        let cmd = if net.len() == 2 { "route" } else { "pair" };
+        let mut args = vec!["board", cmd, "main"];
+        args.extend(net);
+        args.extend([
+            "--from",
+            "R1",
+            "--to",
+            "R2",
+            "--layer",
+            "top",
+            "--through",
+            "1,1",
+            "--via",
+            "2,2",
+            "--to-layer",
+            "bottom",
+            "--through",
+            "3,3",
+            "--print-request",
+        ]);
+        let v = p.ok(&args);
+        let steps = v["params"]["ask"]["steps"].as_array().unwrap().clone();
+        let kinds: Vec<&str> = steps
+            .iter()
+            .map(|s| {
+                if s.get("via").is_some() {
+                    "via"
+                } else {
+                    "through"
+                }
+            })
+            .collect();
+        assert_eq!(kinds, ["through", "via", "through"], "{cmd}: {v}");
+    }
+}
+
 /// ryueda 15.B: a stdio session, through the daemon and in process: a
 /// few hundred requests on one connection, each answered with its id in
 /// order; a batch line too.
@@ -10807,7 +10850,8 @@ fn brief_by_code_counts_what_the_totals_count() {
         .map(|v| v.as_u64().unwrap())
         .sum();
     assert_eq!(counted, errors + d["warnings"].as_u64().unwrap(), "{d}");
-    // A failed drc's report, full and brief.
+    // A failed drc's report, full and brief. A brief one leaves the rules
+    // out and says where they are (#1683); a full one keeps them.
     for brief in [false, true] {
         let mut args = vec!["board", "drc", "main"];
         if brief {
@@ -10816,6 +10860,16 @@ fn brief_by_code_counts_what_the_totals_count() {
         let r = p.fails(&args, "check_failed", 1)["details"]["report"].clone();
         assert_eq!(r["by_code"]["board_unplaced"], 7, "{r}");
         assert_eq!(r["by_code"], r["counts"], "{r}");
+        if brief {
+            for k in ["rules", "board_rules", "layer_rules"] {
+                assert!(r.get(k).is_none(), "{k} in a brief report: {r}");
+            }
+            assert_eq!(r["rules_at"], "ryueda board rules show main", "{r}");
+            assert_eq!(r["board"], "board/main", "{r}");
+        } else {
+            assert!(r.get("rules").is_some(), "{r}");
+            assert!(r.get("rules_at").is_none(), "{r}");
+        }
     }
 }
 
@@ -15843,6 +15897,49 @@ fn board_commands_take_nets_by_name() {
     );
 }
 
+/// #1706: --net takes a comma list as well as repeats.
+#[test]
+fn net_flags_take_comma_lists() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let both = p.ok(&["board", "ratsnest", id, "--net", "gnd", "--net", "SDA"]);
+    let listed = p.ok(&["board", "ratsnest", id, "--net", "gnd,SDA"]);
+    assert_eq!(both, listed);
+    let e = p.fails(
+        &["board", "ratsnest", id, "--net", "gnd,nope"],
+        "board_net_not_found",
+        1,
+    );
+    assert_eq!(e["details"]["net"], "nope", "{e}");
+}
+
+/// #1746: a severity is for a code DRC raises. An SI or PI code is refused
+/// with the codes that can be set, and nothing is written.
+#[test]
+fn severities_are_for_codes_drc_raises() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    let e = p.fails(
+        &["board", "rules", "severity", "main", "pi_ir_drop=off"],
+        "invalid_param",
+        1,
+    );
+    let codes = e["details"]["codes"].as_array().unwrap();
+    assert!(codes.iter().any(|c| c == "drc_keepout"), "{e}");
+    assert!(
+        !codes.iter().any(|c| c == "pi_ir_drop" || c == "net_short"),
+        "{e}"
+    );
+    assert!(!p.direct.join("board/boards/main/rules.json").exists());
+    p.ok(&["board", "rules", "severity", "main", "drc_keepout=warning"]);
+}
+
 /// ryueda 20.D: the buck's fabrication document, made, edited, laid out
 /// and written, alike in process and through the daemon.
 #[test]
@@ -20541,6 +20638,16 @@ fn board_describe_gives_the_buck_in_words() {
     assert!(one["parts"][0]["open"].is_array(), "{one}");
 }
 
+/// #1681: a --ref that names no placed part is refused, not answered
+/// with no parts.
+#[test]
+fn board_describe_refuses_a_part_it_doesnt_place() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    let e = p.fails(&["board", "describe", id, "--ref", "NOPE"], "not_found", 1);
+    assert_eq!(e["details"]["part"], "NOPE", "{e}");
+}
+
 #[test]
 fn board_unroute_leaves_a_parts_connections_as_ratsnest_and_undoes() {
     let p = Pair::buck_board();
@@ -20785,6 +20892,12 @@ fn board_swap_keeps_locked_copper_and_names_it_stranded() {
     let stub = format!("{id}:track/stubsabcde");
     assert_eq!(v["removed"]["tracks"], json!([]), "{v}");
     assert_eq!(v["stranded"]["tracks"], json!([stub]), "{v}");
+    // #1682: and says why.
+    assert_eq!(
+        v["stranded_why"],
+        json!([{"ref": stub, "why": "locked"}]),
+        "{v}"
+    );
 }
 
 /// Review of 17.A: `board unroute` takes a part by its hierarchical
@@ -21067,6 +21180,11 @@ fn board_find_site_answers_vias_designators_and_parts() {
     assert_eq!(v["sites"].as_array().unwrap().len(), 2, "{v}");
     let d = p.ok(&["board", "find-site", id, "--designator", "C4"]);
     let first = d["sites"][0]["ops"].to_string();
+    // #1666: an angle in ops says its unit.
+    let rot = &d["sites"][0]["ops"][0]["ref_rotation"];
+    assert!(rot.as_str().is_some_and(|s| s.ends_with(" deg")), "{d}");
+    let mdeg = d["sites"][0]["rotation_mdeg"].as_i64().unwrap();
+    assert_eq!(rot.as_str().unwrap(), format!("{} deg", mdeg / 1000), "{d}");
     let r = p.ok(&["--dry-run", "board", "place", id, "--ops", &first]);
     assert!(
         r["drc"]["added"]
@@ -21078,6 +21196,12 @@ fn board_find_site_answers_vias_designators_and_parts() {
     );
     let part = p.ok(&["board", "find-site", id, "--part", "C4", "--near", "U1"]);
     let ps = part["sites"].as_array().unwrap();
+    assert!(
+        ps.iter().all(|s| s["ops"][0]["rotation"]
+            .as_str()
+            .is_some_and(|r| r.ends_with(" deg"))),
+        "{part}"
+    );
     assert!(!ps.is_empty(), "{part}");
     let rn = |x: &Value| x["ratsnest_nm"].as_i64().unwrap();
     assert!(ps.windows(2).all(|w| rn(&w[0]) <= rn(&w[1])), "{part}");

@@ -446,7 +446,7 @@ fn designators(
             "rotation_mdeg": rot,
             "step_nm": gap,
             "command": "board place",
-            "ops": [{"ref": label, "ref_at": [at.x, at.y], "ref_rotation": rot}],
+            "ops": [{"ref": label, "ref_at": [at.x, at.y], "ref_rotation": format!("{} deg", crate::coord::degrees(rot))}],
         }));
         if found.len() >= count {
             break;
@@ -653,7 +653,7 @@ fn parts(
             "side": if side == PlacementSide::Bottom { "bottom" } else { "top" },
             "ratsnest_nm": score,
             "command": "board place",
-            "ops": [{"ref": label, "at": [at.x, at.y], "rotation": rot}],
+            "ops": [{"ref": label, "at": [at.x, at.y], "rotation": format!("{} deg", crate::coord::degrees(*rot))}],
         }));
     }
     if out.is_empty() {
