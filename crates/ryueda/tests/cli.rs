@@ -3150,24 +3150,32 @@ fn fixtures_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/cli-fixtures")
 }
 
-/// What `init` writes for agents, which only the in-process folder gets
-/// (as [`Pair::projects`]): never part of a fixture.
-const AGENT_FILES: [&str; 4] = [
+/// What `init` writes that no setup changes, so no fixture holds it: its
+/// files for agents, which only the in-process folder gets (as
+/// [`Pair::projects`]), and its `.gitattributes`, which [`Pair::fixture`]
+/// copies to both folders (a fixture's own would set `text` and ryueda's
+/// drivers on its JSON under the root's `binary`; 51.C's review).
+const INIT_FILES: [&str; 6] = [
     "board/AGENTS.md",
     "board/CLAUDE.md",
+    "board/.gitattributes",
     "passives/AGENTS.md",
     "passives/CLAUDE.md",
+    "passives/.gitattributes",
 ];
 
+/// The `.gitattributes` `init` writes, as a fixture's folders get them.
+const INIT_ATTRIBUTES: [&str; 2] = ["board/.gitattributes", "passives/.gitattributes"];
+
 /// A folder's files as a fixture holds them: [`ryueda_files`] without
-/// [`AGENT_FILES`]; none when `root` doesn't exist (a fixture not yet
+/// [`INIT_FILES`]; none when `root` doesn't exist (a fixture not yet
 /// written).
 fn fixture_files(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
     if !root.exists() {
         return Default::default();
     }
     let mut files = ryueda_files(root);
-    files.retain(|k, _| !AGENT_FILES.contains(&k.as_str()));
+    files.retain(|k, _| !INIT_FILES.contains(&k.as_str()));
     files
 }
 
@@ -3195,6 +3203,9 @@ impl Pair {
         let p = Pair::new();
         assert_eq!(p.run_in(&p.direct, "board", &["init"]).0, 0);
         assert_eq!(p.run_in(&p.direct, "passives", &["init", "--library"]).0, 0);
+        for f in INIT_ATTRIBUTES {
+            fs::copy(p.direct.join(f), p.daemon.join(f)).unwrap();
+        }
         for (rel, bytes) in &files {
             for top in [&p.direct, &p.daemon] {
                 let at = top.join(rel);
@@ -3234,6 +3245,21 @@ fn ids_left_out(
 /// but for the projects' IDs (with `UPDATE_FIXTURES=1`, they become the
 /// committed ones).
 fn fixture_is(name: &str, built: Pair) {
+    // init's .gitattributes are no fixture's (INIT_FILES): a setup that
+    // changed them would be lost from every scenario's start.
+    let fresh = Pair::new();
+    assert_eq!(fresh.run_in(&fresh.direct, "board", &["init"]).0, 0);
+    assert_eq!(
+        fresh.run_in(&fresh.direct, "passives", &["init", "--library"]).0,
+        0
+    );
+    for f in INIT_ATTRIBUTES {
+        assert_eq!(
+            fs::read(built.direct.join(f)).unwrap(),
+            fs::read(fresh.direct.join(f)).unwrap(),
+            "{name}: its setup changed {f}, which fixtures leave to init"
+        );
+    }
     let direct = fixture_files(&built.direct);
     let daemon = fixture_files(&built.daemon);
     if let Some(f) = first_difference(&direct, &daemon) {
@@ -3256,6 +3282,24 @@ fn fixture_is(name: &str, built: Pair) {
              and review the diff"
         );
     }
+}
+
+/// No fixture holds a file `init` writes (51.C's review): a fixture's own
+/// `.gitattributes` would mark its JSON `text` and give it ryueda's drivers
+/// under the root's `binary`, so the fixtures would no longer be held
+/// byte for byte.
+#[test]
+fn no_fixture_holds_what_init_writes() {
+    let mut held = Vec::new();
+    for entry in fs::read_dir(fixtures_dir()).unwrap() {
+        let dir = entry.unwrap().path();
+        for rel in ryueda_files(&dir).into_keys() {
+            if INIT_FILES.contains(&rel.as_str()) {
+                held.push(format!("{}/{rel}", dir.display()));
+            }
+        }
+    }
+    assert!(held.is_empty(), "fixtures hold what init writes: {held:#?}");
 }
 
 #[test]
