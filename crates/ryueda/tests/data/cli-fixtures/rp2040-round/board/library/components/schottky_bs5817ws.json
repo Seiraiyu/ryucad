@@ -1,0 +1,16 @@
+{
+  "footprints": [
+    {
+      "footprint": {
+        "id": "d_sod323"
+      }
+    }
+  ],
+  "format": 1,
+  "kind": "ryueda.libcomp",
+  "prefix": "D",
+  "symbol": {
+    "id": "schottky"
+  },
+  "value": "BS5817WS"
+}

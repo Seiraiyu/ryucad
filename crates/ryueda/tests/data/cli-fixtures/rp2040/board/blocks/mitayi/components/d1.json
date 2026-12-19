@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "kind": "ryueda.component",
+  "of": {
+    "id": "schottky_bs5817ws"
+  },
+  "pins": {
+    "1": {
+      "rail": "vsys"
+    },
+    "2": {
+      "rail": "vbus"
+    }
+  },
+  "refdes": "D1"
+}

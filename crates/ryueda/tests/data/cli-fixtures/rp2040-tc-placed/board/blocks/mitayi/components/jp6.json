@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "kind": "ryueda.component",
+  "of": {
+    "id": "jumper3_btn_sel"
+  },
+  "pins": {
+    "1": "usb_boot",
+    "2": "n_jp6_2",
+    "3": "gpio2"
+  },
+  "refdes": "JP6"
+}

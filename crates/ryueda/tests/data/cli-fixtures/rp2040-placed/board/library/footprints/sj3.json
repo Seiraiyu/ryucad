@@ -1,0 +1,94 @@
+{
+  "fields": {
+    "reference": {
+      "at": [
+        0,
+        1700000
+      ],
+      "layer": "silk.top",
+      "size_nm": [
+        1000000,
+        1000000
+      ],
+      "thickness_nm": 150000
+    }
+  },
+  "format": 1,
+  "graphics": {
+    "g1": {
+      "end": [
+        2050000,
+        -1000000
+      ],
+      "layer": "courtyard.top",
+      "start": [
+        -2050000,
+        1000000
+      ],
+      "type": "rect",
+      "width_nm": 50000
+    }
+  },
+  "kind": "ryueda.footprint",
+  "mount": "smd",
+  "name": "SolderJumper-3_P1.3mm_Open_Pad1.0x1.5mm",
+  "pads": {
+    "p1": {
+      "at": [
+        -1300000,
+        0
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top"
+      ],
+      "number": "1",
+      "shape": {
+        "type": "rect"
+      },
+      "size": [
+        1000000,
+        1500000
+      ]
+    },
+    "p2": {
+      "at": [
+        0,
+        0
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top"
+      ],
+      "number": "2",
+      "shape": {
+        "type": "rect"
+      },
+      "size": [
+        1000000,
+        1500000
+      ]
+    },
+    "p3": {
+      "at": [
+        1300000,
+        0
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top"
+      ],
+      "number": "3",
+      "shape": {
+        "type": "rect"
+      },
+      "size": [
+        1000000,
+        1500000
+      ]
+    }
+  }
+}

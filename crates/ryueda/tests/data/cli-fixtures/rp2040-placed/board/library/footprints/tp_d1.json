@@ -1,0 +1,56 @@
+{
+  "fields": {
+    "reference": {
+      "at": [
+        0,
+        1450000
+      ],
+      "layer": "silk.top",
+      "size_nm": [
+        1000000,
+        1000000
+      ],
+      "thickness_nm": 150000
+    }
+  },
+  "format": 1,
+  "graphics": {
+    "g1": {
+      "end": [
+        750000,
+        -750000
+      ],
+      "layer": "courtyard.top",
+      "start": [
+        -750000,
+        750000
+      ],
+      "type": "rect",
+      "width_nm": 50000
+    }
+  },
+  "kind": "ryueda.footprint",
+  "mount": "smd",
+  "name": "TestPoint_Pad_D1.0mm",
+  "pads": {
+    "p1": {
+      "at": [
+        0,
+        0
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top"
+      ],
+      "number": "1",
+      "shape": {
+        "type": "circle"
+      },
+      "size": [
+        1000000,
+        1000000
+      ]
+    }
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "footprints": [
+    {
+      "footprint": {
+        "id": "sot23_5"
+      }
+    }
+  ],
+  "format": 1,
+  "kind": "ryueda.libcomp",
+  "prefix": "U",
+  "symbol": {
+    "id": "mic5219"
+  },
+  "value": "MIC5219-3.3YM5"
+}
