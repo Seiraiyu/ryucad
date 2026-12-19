@@ -723,6 +723,37 @@ mod tests {
         assert_eq!(kept[0]["by"].as_array().unwrap().len(), 3, "{kept:?}");
     }
 
+    /// A plated hole the walk meets keeps the track, as `hole` (review
+    /// of 23.A: an unplated one touches no copper).
+    #[test]
+    fn a_plated_hole_keeps_its_track() {
+        let mut s = board(40 * MM, 20 * MM);
+        s.smd("u1", "1", (5 * MM, 5 * MM), (MM, MM), Some("a"))
+            .track(
+                "t1",
+                "a",
+                CopperLayer::Top,
+                200 * UM,
+                &[(5 * MM, 5 * MM), (15 * MM, 5 * MM)],
+            )
+            .hole("h1", (15 * MM, 5 * MM), MM);
+        for h in &mut s.holes {
+            h.plated = true;
+        }
+        let c = crate::board::connect::connect("b", &s);
+        let g = Graph::of(&c);
+        let gone = g.from_parts(&["u1".to_owned()], &BTreeSet::new());
+        let kept = g.kept_by(
+            &g.pads_of(&["u1".to_owned()]),
+            &gone,
+            &BTreeSet::new(),
+            &c.built,
+        );
+        assert!(gone.is_empty(), "{:?} {kept:?}", ids(&gone));
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(kept[0]["why"], "hole", "{kept:?}");
+    }
+
     #[test]
     fn kept_copper_says_what_it_touches() {
         let mut s = board(40 * MM, 20 * MM);

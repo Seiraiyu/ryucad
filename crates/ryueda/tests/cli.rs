@@ -20780,6 +20780,12 @@ fn board_swap_keeps_locked_copper_and_names_it_stranded() {
     let stub = format!("{id}:track/stubsabcde");
     assert_eq!(v["removed"]["tracks"], json!([]), "{v}");
     assert_eq!(v["stranded"]["tracks"], json!([stub]), "{v}");
+    // #1682: and says why.
+    assert_eq!(
+        v["stranded_why"],
+        json!([{"ref": stub, "why": "locked"}]),
+        "{v}"
+    );
 }
 
 /// Review of 17.A: `board unroute` takes a part by its hierarchical
