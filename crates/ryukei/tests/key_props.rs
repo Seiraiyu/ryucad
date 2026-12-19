@@ -4,12 +4,13 @@
 //! listed must give one result after renaming.
 
 use ryukei::Error;
-use ryukei::blend::blend_with;
-use ryukei::boolean::boolean_with;
+use ryukei::blend::{BlendKind, EdgeBlend, blend_with};
+use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean_with};
+use ryukei::check::{check, check_intersections};
+use ryukei::codec::decode_body;
 use ryukei::geom::Rigid;
 use ryukei::heal::{HealOptions, heal, heal_with, seamed};
-use ryukei::name::Journal;
-use ryukei::name::OpKey;
+use ryukei::name::{Derive, ImportRole, Journal, Name, OpKey, Role};
 use ryukei::primitive;
 use ryukei::topo::Body;
 use ryukei::work::Work;
@@ -234,5 +235,161 @@ fn operations_are_key_independent() {
                     .then(|| Box::new(move |k| within_deadline(|w| run(&c, k, w))) as Case)
             }),
         );
+    }
+}
+
+/// #1711's bead before its bend edges are blended: the body 2372f5f04's
+/// `sheet_metal/form/tools.rs` blended (one geometry for every form key,
+/// names apart), its bend edges and their radii, and for a square end the
+/// tools whose union closes it (`tests/data/keyed`).
+struct Bead {
+    body: Body,
+    blends: Vec<EdgeBlend>,
+    square: Vec<Body>,
+}
+
+/// The bead rows of #1711's table by the body they blend: a ramp end
+/// rising or falling (the open and square rows share it), and two ramps.
+const BEADS: [&str; 3] = ["ramp_up", "ramp_down", "ramp_ramp"];
+
+fn bead(row: &str) -> Bead {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/keyed");
+    let body = |name: &str| decode_body(&std::fs::read(format!("{dir}/{name}.body")).unwrap()).unwrap();
+    let blends = std::fs::read_to_string(format!("{dir}/{row}.txt"))
+        .unwrap()
+        .lines()
+        .map(|l| {
+            let (edge, radius) = l.split_once(' ').unwrap();
+            EdgeBlend {
+                edge: Name::from_u128(u128::from_str_radix(edge, 16).unwrap()),
+                kind: BlendKind::Fillet {
+                    radius: radius.parse().unwrap(),
+                },
+            }
+        })
+        .collect();
+    let square = (1..=3)
+        .map(|i| format!("{row}_square_{i}"))
+        .filter(|n| std::path::Path::new(&format!("{dir}/{n}.body")).exists())
+        .map(|n| body(&n))
+        .collect();
+    Bead {
+        body: body(row),
+        blends,
+        square,
+    }
+}
+
+/// `n` as a case under `key` names it: the sweep renames it, as sheet
+/// metal's form key named the bead in #1711.
+fn under(key: OpKey, n: Name) -> Name {
+    Name::derive(key, Role::Import(ImportRole::Face), &[n])
+}
+
+/// The bead's body and blends named under `key`, blended under it.
+fn bead_blended(b: &Bead, key: OpKey, w: &Work) -> Result<(Body, Journal), Error> {
+    let body = b.body.renamed(|n| under(key, n)).unwrap();
+    let blends: Vec<EdgeBlend> = b
+        .blends
+        .iter()
+        .map(|e| EdgeBlend {
+            edge: under(key, e.edge),
+            kind: e.kind,
+        })
+        .collect();
+    blend_with(key, &body, &blends, w)
+}
+
+/// The bead blended and its square end united on, all under `key`.
+fn bead_united(b: &Bead, key: OpKey, w: &Work) -> Result<(Body, Journal), Error> {
+    let (blended, _) = bead_blended(b, key, w)?;
+    let tools: Vec<Body> = b
+        .square
+        .iter()
+        .map(|t| t.renamed(|n| under(key, n)).unwrap())
+        .collect();
+    let tools: Vec<Tool> = tools
+        .iter()
+        .enumerate()
+        .map(|(i, body)| Tool {
+            key: ToolKey(i as u128 + 1),
+            body,
+            place: Rigid::IDENTITY,
+        })
+        .collect();
+    boolean_with(key, BooleanOp::Unite, &blended, &tools, w)
+}
+
+/// #1711's beads (ryukei 31.C) blended under eight keys that name them:
+/// they followed the bead's names on main.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "a minute in a debug build: full.yml runs it in release"
+)]
+fn the_bead_blends_are_key_independent() {
+    family(
+        "blend-bead",
+        BEADS
+            .iter()
+            .map(|&row| {
+                let b = bead(row);
+                let case: Case = Box::new(move |k| within_deadline(|w| bead_blended(&b, k, w)));
+                (row.to_string(), case)
+            })
+            .collect(),
+    );
+}
+
+/// #1711's beads blended and their square end united on, under eight
+/// keys that name them: they followed the bead's names on main.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "a minute in a debug build: full.yml runs it in release"
+)]
+fn the_bead_unions_are_key_independent() {
+    family(
+        "boolean-bead",
+        BEADS
+            .iter()
+            .map(|&row| (row, bead(row)))
+            .filter(|(_, b)| !b.square.is_empty())
+            .map(|(row, b)| {
+                let case: Case = Box::new(move |k| within_deadline(|w| bead_united(&b, k, w)));
+                (row.to_string(), case)
+            })
+            .collect(),
+    );
+}
+
+/// Every bead row of #1711's table builds under every key, and is sound.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "a minute in a debug build: full.yml runs it in release"
+)]
+fn the_beads_build_under_every_key() {
+    for row in BEADS {
+        let b = bead(row);
+        for (i, k) in keys(KEYS).into_iter().enumerate() {
+            let made = if b.square.is_empty() {
+                vec![bead_blended(&b, k, &Work::unlimited())]
+            } else {
+                vec![
+                    bead_blended(&b, k, &Work::unlimited()),
+                    bead_united(&b, k, &Work::unlimited()),
+                ]
+            };
+            for m in made {
+                let (body, _) = m.unwrap_or_else(|e| panic!("{row} key {i}: {e:?}"));
+                assert!(check(&body).is_empty(), "{row} key {i}: {:?}", check(&body));
+                assert!(
+                    check_intersections(&body).is_empty(),
+                    "{row} key {i}: {:?}",
+                    check_intersections(&body)
+                );
+            }
+        }
     }
 }
