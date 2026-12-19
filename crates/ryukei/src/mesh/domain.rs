@@ -875,8 +875,7 @@ impl Domain {
                         // running along a seam line, as a face closed along
                         // its own edge there has (#1767), fits neither.
                         (false, false)
-                            if (wind[U] == 0 || wind[V] == 0)
-                                && g.collapsed == [[false; 2]; 2] =>
+                            if (wind[U] == 0 || wind[V] == 0) && g.collapsed == [[false; 2]; 2] =>
                         {
                             let k = if wind[V] != 0 { V } else { U };
                             for (piece, closed) in cut(g, k, flat, wind[k])? {

@@ -376,8 +376,8 @@ fn a_torus_meshes_alike_at_any_size() {
     use ryukei::geom::Rigid;
     use ryukei::name::OpKey;
     let count = |minor: f64| {
-        let (b, _) = ryukei::primitive::torus(OpKey(1), 54.0 * minor, minor, &Rigid::IDENTITY)
-            .unwrap();
+        let (b, _) =
+            ryukei::primitive::torus(OpKey(1), 54.0 * minor, minor, &Rigid::IDENTITY).unwrap();
         let m = tessellate(&b, &MeshParams::new(0.019447 * minor, 8f64.to_radians())).unwrap();
         assert!(m.faults.is_empty(), "{minor}: {:?}", m.faults);
         m.triangles.len()
@@ -385,7 +385,10 @@ fn a_torus_meshes_alike_at_any_size() {
     let at_one = count(1e-3);
     for minor in [1e-4, 1.5625e-5, 1.3465e-5, 1.25e-5, 1e-5, 7.8125e-6] {
         let n = count(minor) as f64;
-        assert!((n / at_one as f64 - 1.0).abs() <= 0.01, "minor {minor}: {n} against {at_one}");
+        assert!(
+            (n / at_one as f64 - 1.0).abs() <= 0.01,
+            "minor {minor}: {n} against {at_one}"
+        );
     }
 }
 
@@ -395,7 +398,7 @@ fn a_torus_meshes_alike_at_any_size() {
 /// that the chord nears `LINEAR_RESOLUTION`, which it keeps back at
 /// every size. Factors that aren't powers of two move cones' and
 /// frustums' counts by up to 43 % (100 times a frustum: 3,022 against
-/// 2,112), on main as after ryukei 31.A: a follow-up, not swept here.
+/// 2,112), on main as after ryukei 31.A: #1811, not swept here.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "seconds in release, a minute in debug")]
 fn every_primitive_meshes_alike_at_powers_of_two() {
@@ -417,9 +420,13 @@ fn every_primitive_meshes_alike_at_powers_of_two() {
     };
     for k in 0..6 {
         let count = |j: i32| {
-            let s = 2f64.powi(j);
+            let s = ryukei::math::pow(2.0, j as f64);
             let m = tessellate(&make(k, s), &MeshParams::new(2e-3 * s, 0.3)).unwrap();
-            assert!(m.faults.is_empty(), "primitive {k} at 2^{j}: {:?}", m.faults);
+            assert!(
+                m.faults.is_empty(),
+                "primitive {k} at 2^{j}: {:?}",
+                m.faults
+            );
             m.triangles.len()
         };
         let one = count(0);
@@ -428,7 +435,10 @@ fn every_primitive_meshes_alike_at_powers_of_two() {
         }
         for j in -12..-6 {
             let n = count(j);
-            assert!((n as f64 / one as f64 - 1.0).abs() <= 0.02, "primitive {k} at 2^{j}: {n} against {one}");
+            assert!(
+                (n as f64 / one as f64 - 1.0).abs() <= 0.02,
+                "primitive {k} at 2^{j}: {n} against {one}"
+            );
         }
     }
 }

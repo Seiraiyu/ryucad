@@ -19,7 +19,10 @@ fn pinned_dir() -> PathBuf {
 fn the_switchwire_toolhead_meshes_at_two_and_a_half_microns() {
     let path = pinned_dir().join("voron/Switchwire_Assembly_v1_STEP.step");
     let Ok(bytes) = std::fs::read(&path) else {
-        eprintln!("skipped: {} isn't fetched (sh scripts/fetch-corpus.sh)", path.display());
+        eprintln!(
+            "skipped: {} isn't fetched (sh scripts/fetch-corpus.sh)",
+            path.display()
+        );
         return;
     };
     let opened = ryustep::open(&bytes).unwrap();

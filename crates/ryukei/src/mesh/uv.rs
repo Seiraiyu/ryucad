@@ -208,7 +208,10 @@ fn stretched(
 /// directions: `None` where either partial is under resolution or they
 /// are parallel to within `LINEAR_RESOLUTION` radians. Unlike normalizing
 /// `S_u × S_v` itself, this doesn't depend on the face's size.
-fn unit_normal(du: crate::geom::Vector3, dv: crate::geom::Vector3) -> Option<crate::geom::UnitVector3> {
+fn unit_normal(
+    du: crate::geom::Vector3,
+    dv: crate::geom::Vector3,
+) -> Option<crate::geom::UnitVector3> {
     let (a, b) = (du.normalize()?, dv.normalize()?);
     a.get().cross(b.get()).normalize()
 }

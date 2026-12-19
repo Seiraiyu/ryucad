@@ -80,10 +80,18 @@ fn faces_closed_along_a_torus_seam_mesh() {
         let w = 0.1 + 0.4 * g.next_f64(0.0, 1.0);
         let quarter = (4.0 * g.next_f64(0.0, 1.0)) as usize % 4;
         let mut residue = || RESIDUES[(9.0 * g.next_f64(0.0, 1.0)) as usize % 9];
-        let (dr, dz, db) = if i < 8 { (0.0, 0.0, 0.0) } else { (residue(), residue(), residue()) };
-        let torus = primitive::torus(OpKey(1), major, minor, &Rigid::IDENTITY).unwrap().0;
+        let (dr, dz, db) = if i < 8 {
+            (0.0, 0.0, 0.0)
+        } else {
+            (residue(), residue(), residue())
+        };
+        let torus = primitive::torus(OpKey(1), major, minor, &Rigid::IDENTITY)
+            .unwrap()
+            .0;
         let at = Rigid::translation(Vector3::new(0.0, 0.0, -2.0 + dz));
-        let rod = primitive::cylinder(OpKey(2), major - minor + dr, 2.0, &at).unwrap().0;
+        let rod = primitive::cylinder(OpKey(2), major - minor + dr, 2.0, &at)
+            .unwrap()
+            .0;
         let (lo, hi) = (major - minor - 0.2, major + minor + 0.2);
         let (size, corner) = match quarter {
             0 => ([hi - lo, w], [lo, -w / 2.0]),
@@ -92,15 +100,24 @@ fn faces_closed_along_a_torus_seam_mesh() {
             _ => ([w, hi - lo], [-w / 2.0, -hi]),
         };
         let at = Rigid::translation(Vector3::new(corner[0], corner[1], -0.5 + db));
-        let block = primitive::block(OpKey(3), size[0], size[1], 0.5, &at).unwrap().0;
+        let block = primitive::block(OpKey(3), size[0], size[1], 0.5, &at)
+            .unwrap()
+            .0;
         let Some(b) = subtract(&torus, &[&rod, &block]) else {
             continue;
         };
         closed += closed_along_own_edge(&b);
-        meshed(&b, 1e-2, &format!("case {i}: R {major}, r {minor}, {dr:e} {dz:e} {db:e}"));
+        meshed(
+            &b,
+            1e-2,
+            &format!("case {i}: R {major}, r {minor}, {dr:e} {dz:e} {db:e}"),
+        );
     }
     // Refusals are few: 3 of the 48 on the prototype.
-    assert!(closed >= 40, "only {closed} faces closed along their own edge");
+    assert!(
+        closed >= 40,
+        "only {closed} faces closed along their own edge"
+    );
 }
 
 fn hex(h: &str) -> Vec<u8> {
@@ -140,7 +157,11 @@ fn the_1767_case_meshes_exact_and_tolerant() {
                     continue;
                 };
                 built += 1;
-                meshed(&b, 1e-2, &format!("{twin}, move {}, directions {k}", case.by));
+                meshed(
+                    &b,
+                    1e-2,
+                    &format!("{twin}, move {}, directions {k}", case.by),
+                );
             }
         }
     }
@@ -157,9 +178,24 @@ fn the_1767_case_meshes_exact_and_tolerant() {
 fn cuts_on_and_off_a_seam_mesh() {
     let chord = 1e-3;
     let prims = [
-        ("torus", primitive::torus(OpKey(1), 1.0, 0.25, &Rigid::IDENTITY).unwrap().0),
-        ("sphere", primitive::sphere(OpKey(1), 1.0, &Rigid::IDENTITY).unwrap().0),
-        ("cylinder", primitive::cylinder(OpKey(1), 1.0, 1.0, &Rigid::IDENTITY).unwrap().0),
+        (
+            "torus",
+            primitive::torus(OpKey(1), 1.0, 0.25, &Rigid::IDENTITY)
+                .unwrap()
+                .0,
+        ),
+        (
+            "sphere",
+            primitive::sphere(OpKey(1), 1.0, &Rigid::IDENTITY)
+                .unwrap()
+                .0,
+        ),
+        (
+            "cylinder",
+            primitive::cylinder(OpKey(1), 1.0, 1.0, &Rigid::IDENTITY)
+                .unwrap()
+                .0,
+        ),
     ];
     let axes = [
         Vector3::new(1.0, 0.0, 0.0),
@@ -172,7 +208,7 @@ fn cuts_on_and_off_a_seam_mesh() {
                 // The block fills `x_k < e` near the body.
                 let mut at = Vector3::new(-2.0, -2.0, -2.0) + n * (e - 2.0);
                 if *name == "cylinder" && k != 2 {
-                    at = at + Vector3::new(0.0, 0.0, 0.5);
+                    at += Vector3::new(0.0, 0.0, 0.5);
                 }
                 let tool = primitive::block(OpKey(2), 4.0, 4.0, 4.0, &Rigid::translation(at));
                 subtract(p, &[&tool.unwrap().0]).expect("a cut")
@@ -188,8 +224,8 @@ fn cuts_on_and_off_a_seam_mesh() {
             }
             for by in [1e-16, 1e-12, 1e-9, 1e-8, 1e-7, 1e-6] {
                 for sign in [1.0, -1.0] {
-                    let twin = tolerant_with(OpKey(4), &exact, by, |_| n * sign, |_| n * sign)
-                        .unwrap();
+                    let twin =
+                        tolerant_with(OpKey(4), &exact, by, |_| n * sign, |_| n * sign).unwrap();
                     near(&twin, &format!("{name} cut at x{k}, moved {:e}", by * sign));
                 }
             }

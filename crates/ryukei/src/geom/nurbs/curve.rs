@@ -677,8 +677,12 @@ mod tests {
     fn an_interval_a_residue_inside_the_domain_covers_it() {
         let kv = KnotVector::clamped(1, &[0.0, 1.0, 2.0, 3.0], &[2, 1, 1, 2]).unwrap();
         let p = |x: f64, y: f64| Point3::new(x, y, 0.0);
-        let c = NurbsCurve::new(kv, vec![p(0.0, 0.0), p(1.0, 0.0), p(0.0, 1.0), p(0.0, 0.0)], None)
-            .unwrap();
+        let c = NurbsCurve::new(
+            kv,
+            vec![p(0.0, 0.0), p(1.0, 0.0), p(0.0, 1.0), p(0.0, 0.0)],
+            None,
+        )
+        .unwrap();
         let r = crate::tol::LINEAR_RESOLUTION;
         assert!(c.covers([0.0, 3.0], r));
         assert!(c.covers([1.7e-16, 3.0], r));

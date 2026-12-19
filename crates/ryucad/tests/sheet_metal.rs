@@ -1584,8 +1584,8 @@ fn an_angle_with_a_tab_on_a_legs_end_unfolds() {
         .filter(|e| e["curve"]["type"] == "line")
         .filter(|e| {
             let (p, q) = (at(&e["start"]), at(&e["end"]));
-            let len = (0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f64>().sqrt();
-            p[1].abs() < 1e-6 && q[1].abs() < 1e-6 && len > 15.0
+            let len2 = (0..3).map(|k| (p[k] - q[k]) * (p[k] - q[k])).sum::<f64>();
+            p[1].abs() < 1e-6 && q[1].abs() < 1e-6 && len2 > 15.0 * 15.0
         })
         .map(|e| format!("p/body/{}", e["name"].as_str().unwrap()))
         .collect();
@@ -1600,8 +1600,14 @@ fn an_angle_with_a_tab_on_a_legs_end_unfolds() {
         let lines = v["bend_lines"].as_array().unwrap();
         assert_eq!(lines.len(), 2, "{edge}: {v}");
         for l in lines {
-            assert!((l["angle_deg"].as_f64().unwrap() - 90.0).abs() < 1e-9, "{edge}: {l}");
-            assert!((l["radius_mm"].as_f64().unwrap() - 1.5).abs() < 1e-9, "{edge}: {l}");
+            assert!(
+                (l["angle_deg"].as_f64().unwrap() - 90.0).abs() < 1e-9,
+                "{edge}: {l}"
+            );
+            assert!(
+                (l["radius_mm"].as_f64().unwrap() - 1.5).abs() < 1e-9,
+                "{edge}: {l}"
+            );
         }
         must(&mut s, "feature.delete", json!({"part": "p", "id": "tab"}));
     }
