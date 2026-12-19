@@ -42,7 +42,7 @@ pub fn read(text: &str) -> Vec<Seg> {
                 .collect();
             s.parse::<i64>()
                 .ok()
-                .map(|v| v as f64 / 10f64.powi(dec) * unit)
+                .map(|v| v as f64 / (0..dec).fold(1.0, |a, _| a * 10.0) * unit)
         };
         let (nx, ny) = (num('X').unwrap_or(x), num('Y').unwrap_or(y));
         match d {
@@ -65,7 +65,8 @@ pub fn lower_left(segs: &[Seg]) -> [f64; 2] {
 /// The box `[x0, y0, x1, y1]` of the strokes lying wholly within the
 /// rectangle `half` about `at` in a frame turned by `deg`, if any.
 pub fn within(segs: &[Seg], at: [f64; 2], deg: f64, half: [f64; 2]) -> Option<[f64; 4]> {
-    let (s, c) = deg.to_radians().sin_cos();
+    let t = deg.to_radians();
+    let (s, c) = (ryu_math::sin(t), ryu_math::cos(t));
     let inside = |px: f64, py: f64| {
         let (dx, dy) = (px - at[0], py - at[1]);
         (dx * c + dy * s).abs() <= half[0] && (-dx * s + dy * c).abs() <= half[1]

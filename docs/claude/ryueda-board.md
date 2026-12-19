@@ -911,3 +911,8 @@ Design 1357, phases 6 and 7; 20.E adds assembly content, BOM and DNP tables, the
 - **describe** (#1681): parts come from courtyards, or from their pads' copper where a part has none (`courtyard: false`); an unknown `--ref` is `not_found`.
 - **unroute** (#1682): `kept` lists the tracks and vias the walk met and kept, each `{ref, why, by?}` with `why` one of `locked`, `pour`, `hole`, `graphic`, `junction`; swap's `stranded_why` says the same of its stranded copper.
 - **Merge refusals** (#1615): an item that offers nothing says so and how it settles; a courtyard overlap between two parts with one label names them by occurrence.
+
+## Boards read right (ryueda 23.B)
+
+- **The stackup through the project's presets** (#1617). `stackup::of` and `copper_count` resolve a board's preset through the project's presets (`Project::presets`, loaded before the boards) as well as the built-ins, so a board on a project preset (`preset create jlc-4l-vip --from jlc-4l`) has that preset's copper layers: its tracks on `in1` and its pours are read on them. Every caller passes the project's presets. `board::load::load` alone, the tests' path, reads none. `board edit --preset` no longer copies a project preset's stackup into the board (#1487's workaround), so a later edit of the preset reaches the board.
+- **The app's draw with findings waived** (#1624). The buck's GND stitching vias are covered by the top pour, because `copper.top` is solid around them, and waiving a finding changes no layer's pixels. The issue's rings were in2 seen through a gap the top pour had until 16.A gave jlc-4l `filled` thermal vias. `a_stitching_via_is_drawn_as_its_layers_say_waived_or_not` holds both facts, and also that hiding `copper.top` uncovers the ring.
