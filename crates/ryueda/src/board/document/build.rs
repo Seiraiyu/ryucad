@@ -48,6 +48,9 @@ pub struct SheetBuilt {
     pub views: Vec<(Key, [P; 2])>,
     /// Each annotation's text and table boxes.
     pub boxes: Vec<(Key, [P; 2])>,
+    /// Each dimension's lines (extension and dimension lines), for the
+    /// lint's crossings (20.E).
+    pub lines: Vec<(Key, [P; 2])>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -142,6 +145,7 @@ pub fn build(doc: &Document, inp: &Inputs) -> Built {
             items: f.items,
             views: Vec::new(),
             boxes: Vec::new(),
+            lines: Vec::new(),
         };
         let mut maps = BTreeMap::new();
         // Each drawn view as drawn (its scale its sheet's when it has
@@ -213,6 +217,7 @@ pub fn build(doc: &Document, inp: &Inputs) -> Built {
                             let d = super::dims::draw(a, &g, m, unit, p, standard, &room);
                             lowest(&mut low, a.view, &d);
                             built.boxes.extend(d.boxes.iter().map(|b| (*ak, *b)));
+                            built.lines.extend(d.lines.iter().map(|l| (*ak, *l)));
                             built.items.extend(d.items);
                         }
                         Err(e) => out.findings.push(super::dims::finding(&ak.to_string(), e)),

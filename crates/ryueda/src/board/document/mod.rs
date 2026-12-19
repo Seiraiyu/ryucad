@@ -15,6 +15,8 @@ pub mod cmd;
 pub mod defaults;
 pub mod dims;
 pub mod layout;
+pub mod lint;
+pub(crate) mod lint_rules;
 pub mod marks;
 pub mod notes;
 pub mod output;
