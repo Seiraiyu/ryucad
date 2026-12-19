@@ -1621,6 +1621,49 @@ fn print_request_prints_and_writes_nothing() {
     assert_eq!(ryueda_files(&p.direct.join("board")), before);
 }
 
+/// #1707: a --through after a --via comes after it in the request's steps,
+/// for route and for pair.
+#[test]
+fn through_and_via_keep_their_order() {
+    let p = Pair::breakout();
+    // A route names its net by --net, a pair by its first argument.
+    for net in [&["--net", "SDA"][..], &["SDA"][..]] {
+        let cmd = if net.len() == 2 { "route" } else { "pair" };
+        let mut args = vec!["board", cmd, "main"];
+        args.extend(net);
+        args.extend([
+            "--from",
+            "R1",
+            "--to",
+            "R2",
+            "--layer",
+            "top",
+            "--through",
+            "1,1",
+            "--via",
+            "2,2",
+            "--to-layer",
+            "bottom",
+            "--through",
+            "3,3",
+            "--print-request",
+        ]);
+        let v = p.ok(&args);
+        let steps = v["params"]["ask"]["steps"].as_array().unwrap().clone();
+        let kinds: Vec<&str> = steps
+            .iter()
+            .map(|s| {
+                if s.get("via").is_some() {
+                    "via"
+                } else {
+                    "through"
+                }
+            })
+            .collect();
+        assert_eq!(kinds, ["through", "via", "through"], "{cmd}: {v}");
+    }
+}
+
 /// ryueda 15.B: a stdio session, through the daemon and in process: a
 /// few hundred requests on one connection, each answered with its id in
 /// order; a batch line too.

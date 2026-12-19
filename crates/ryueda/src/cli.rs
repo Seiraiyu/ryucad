@@ -2749,8 +2749,8 @@ enum BoardCmd {
     /// with DRC's findings) if it would add an error. --dry-run answers
     /// without writing. A refusal is searched first (--search), unless
     /// --search off or --mode strict, or waypoints or vias were given.
-    /// Waypoints from --through come before vias from
-    /// --via; when their order matters, give --ops with "steps":
+    /// Steps follow the command line's order across --through and --via
+    /// (#1707); --ops takes them as "steps":
     /// [{"through": [x, y]}, {"via": [x, y] | "near:R1/1", "to_layer": "bottom"}].
     Route {
         board: String,
@@ -2819,6 +2819,10 @@ enum BoardCmd {
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
+        /// The order --through and --via were given in, true for a via
+        /// (#1707): filled by `main` from clap's indices.
+        #[arg(skip)]
+        order: Vec<bool>,
     },
     /// Route a differential pair as one coupled path (ryueda 8.C).
     ///
@@ -2888,6 +2892,10 @@ enum BoardCmd {
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
+        /// The order --through and --via were given in, true for a via
+        /// (#1707): filled by `main` from clap's indices.
+        #[arg(skip)]
+        order: Vec<bool>,
     },
     /// Tune a net's length with meanders (ryueda 8.C).
     ///
@@ -3973,6 +3981,72 @@ enum GroupCmd {
         #[command(flatten)]
         expect: Expect,
     },
+}
+
+/// --through and --via as a route's steps, in the order given (#1707):
+/// `order` holds true for a via and false for a waypoint, as `main` read
+/// them. Without it (a request built without a command line), waypoints
+/// come first, as before. `via_at` reads a via's place.
+fn steps_of(
+    through: &[String],
+    via: &[String],
+    to_layer: &[String],
+    order: &[bool],
+    via_at: impl Fn(&str) -> Result<serde_json::Value>,
+) -> Result<Vec<serde_json::Value>> {
+    if via.len() != to_layer.len() {
+        return Err(
+            Error::new(Code::Usage, "give one --to-layer for each --via")
+                .with("flag", "--to-layer"),
+        );
+    }
+    let first: Vec<bool> = std::iter::repeat_n(false, through.len())
+        .chain(std::iter::repeat_n(true, via.len()))
+        .collect();
+    let order = if order.len() == through.len() + via.len() {
+        order
+    } else {
+        &first
+    };
+    let (mut t, mut v) = (through.iter(), via.iter().zip(to_layer));
+    order
+        .iter()
+        .map(|is_via| {
+            if *is_via {
+                let (at, l) = v.next().expect("counted");
+                Ok(serde_json::json!({"via": via_at(at)?, "to_layer": l}))
+            } else {
+                let p = t.next().expect("counted");
+                point_arg("--through", p).map(|p| serde_json::json!({"through": p}))
+            }
+        })
+        .collect()
+}
+
+/// Which of a route's or pair's --through and --via came first (#1707):
+/// true for a via, in command-line order.
+fn step_order(r: &clap::ArgMatches) -> Vec<bool> {
+    let mut at: Vec<(usize, bool)> = r
+        .indices_of("through")
+        .into_iter()
+        .flatten()
+        .map(|i| (i, false))
+        .chain(r.indices_of("via").into_iter().flatten().map(|i| (i, true)))
+        .collect();
+    at.sort_unstable();
+    at.into_iter().map(|(_, v)| v).collect()
+}
+
+/// `cli` with its route's or pair's step order read from `m` (#1707).
+fn with_step_order(mut cli: Cli, m: &clap::ArgMatches) -> Cli {
+    if let Command::Board(BoardCmd::Route { order, .. } | BoardCmd::Pair { order, .. }) =
+        &mut cli.command
+        && let Some((_, b)) = m.subcommand()
+        && let Some((_, r)) = b.subcommand()
+    {
+        *order = step_order(r);
+    }
+    cli
 }
 
 /// A point on the command line: `X,Y` as two lengths, else a reference.
@@ -7252,22 +7326,14 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             rev: rev.rev.clone(),
         },
         Command::Board(BoardCmd::Route {
-            board, net, from, to, connection, layer, through, via, to_layer, width, corners, radius, posture, mode, id, search, candidates, ops, expect,
+            board, net, from, to, connection, layer, through, via, to_layer, width, corners, radius, posture, mode, id, search, candidates, ops, expect, order,
         }) => {
             let ask = match ops {
                 Some(o) => json_arg("--ops", o)?,
                 None => {
-                    if via.len() != to_layer.len() {
-                        return Err(Error::new(Code::Usage, "give one --to-layer for each --via").with("flag", "--to-layer"));
-                    }
-                    let mut steps: Vec<serde_json::Value> = through
-                        .iter()
-                        .map(|t| point_arg("--through", t).map(|p| serde_json::json!({"through": p})))
-                        .collect::<Result<_>>()?;
-                    for (v, l) in via.iter().zip(to_layer) {
-                        let at = if v.starts_with("near:") { serde_json::json!(v) } else { point_arg("--via", v)? };
-                        steps.push(serde_json::json!({"via": at, "to_layer": l}));
-                    }
+                    let steps = steps_of(through, via, to_layer, order, |v| {
+                        if v.starts_with("near:") { Ok(serde_json::json!(v)) } else { point_arg("--via", v) }
+                    })?;
                     let opt = |x: &Option<String>| x.clone().map(serde_json::Value::String).unwrap_or(serde_json::Value::Null);
                     let end = |x: &Option<String>| -> Result<serde_json::Value> {
                         match x {
@@ -7301,21 +7367,12 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Pair {
-            board, net, from, to, layer, through, via, to_layer, corners, radius, posture, mode, id, ops, expect,
+            board, net, from, to, layer, through, via, to_layer, corners, radius, posture, mode, id, ops, expect, order,
         }) => {
             let mut ask = match ops {
                 Some(o) => json_arg("--ops", o)?,
                 None => {
-                    if via.len() != to_layer.len() {
-                        return Err(Error::new(Code::Usage, "give one --to-layer for each --via").with("flag", "--to-layer"));
-                    }
-                    let mut steps: Vec<serde_json::Value> = through
-                        .iter()
-                        .map(|t| point_arg("--through", t).map(|p| serde_json::json!({"through": p})))
-                        .collect::<Result<_>>()?;
-                    for (v, l) in via.iter().zip(to_layer) {
-                        steps.push(serde_json::json!({"via": point_arg("--via", v)?, "to_layer": l}));
-                    }
+                    let steps = steps_of(through, via, to_layer, order, |v| point_arg("--via", v))?;
                     let opt = |x: &Option<String>| x.clone().map(serde_json::Value::String).unwrap_or(serde_json::Value::Null);
                     serde_json::json!({
                         "from": opt(from), "to": opt(to), "layer": opt(layer), "steps": steps,
@@ -9136,7 +9193,7 @@ pub fn main() -> ExitCode {
     use clap::FromArgMatches;
     let cli = match command()
         .try_get_matches_from(&args)
-        .and_then(|m| Cli::from_arg_matches(&m))
+        .and_then(|m| Cli::from_arg_matches(&m).map(|c| with_step_order(c, &m)))
     {
         Ok(cli) => cli,
         Err(e) => {
@@ -9430,6 +9487,67 @@ mod tests {
         assert!(bad.is_empty(), "{bad:#?}");
     }
 
+    /// #1707: --through and --via become steps in the order given.
+    #[test]
+    fn steps_follow_the_command_line() {
+        let argv = [
+            "ryueda",
+            "board",
+            "route",
+            "b",
+            "--from",
+            "R1/1",
+            "--to",
+            "R2/1",
+            "--layer",
+            "top",
+            "--through",
+            "1,1",
+            "--via",
+            "2,2",
+            "--to-layer",
+            "bottom",
+            "--through",
+            "3,3",
+        ];
+        let order = std::thread::Builder::new()
+            .stack_size(crate::STACK)
+            .spawn(move || {
+                let m = command().try_get_matches_from(argv).unwrap();
+                let (_, b) = m.subcommand().unwrap();
+                let (_, r) = b.subcommand().unwrap();
+                step_order(r)
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(order, [false, true, false]);
+        let s = steps_of(
+            &["1,1".into(), "3,3".into()],
+            &["2,2".into()],
+            &["bottom".into()],
+            &order,
+            |v| point_arg("--via", v),
+        )
+        .unwrap();
+        assert!(s[0].get("through").is_some(), "{s:?}");
+        assert!(s[1].get("via").is_some(), "{s:?}");
+        assert!(s[2].get("through").is_some(), "{s:?}");
+        // No order (a request built without argv): waypoints first.
+        let s = steps_of(
+            &["1,1".into()],
+            &["2,2".into()],
+            &["bottom".into()],
+            &[],
+            |v| point_arg("--via", v),
+        )
+        .unwrap();
+        assert!(
+            s[0].get("through").is_some() && s[1].get("via").is_some(),
+            "{s:?}"
+        );
+    }
+
     /// #1706: `board rules set --help` names every plain key `set` takes.
     #[test]
     fn rules_set_help_names_every_key() {
@@ -9447,7 +9565,7 @@ mod tests {
             .unwrap()
             .join()
             .unwrap();
-        for k in crate::board::rulecmd::KEYS {
+        for k in ryueda::board::rulecmd::KEYS {
             if k.contains('<') || k.contains('|') {
                 continue;
             }
