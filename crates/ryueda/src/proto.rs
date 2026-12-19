@@ -1600,6 +1600,17 @@ pub enum Request {
     BoardDocumentShow { board: String, document: String },
     #[serde(rename = "board.document.describe")]
     BoardDocumentDescribe { board: String, document: String },
+    /// The drawing lint's findings and each sheet's score, for one
+    /// document or every one of the board's; with `explain`, one rule
+    /// (ryueda 20.E).
+    #[serde(rename = "board.document.lint")]
+    BoardDocumentLint {
+        board: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        document: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        explain: Option<String>,
+    },
     /// `ops`: a list of `{op: add|remove|set|move, …}`, all or nothing.
     #[serde(rename = "board.document.edit")]
     BoardDocumentEdit {

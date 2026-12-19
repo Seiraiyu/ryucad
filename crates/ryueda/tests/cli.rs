@@ -2962,6 +2962,7 @@ fn every_protocol_method_has_a_command() {
             "board.document.describe",
             &["board", "document", "describe"],
         ),
+        ("board.document.lint", &["board", "document", "lint"]),
         ("board.document.edit", &["board", "document", "edit"]),
         ("board.document.layout", &["board", "document", "layout"]),
         ("board.document.render", &["board", "document", "render"]),

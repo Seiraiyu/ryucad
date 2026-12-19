@@ -3244,6 +3244,14 @@ fn dispatch(
         Request::BoardDocumentDescribe { board, document } => {
             crate::board::document::cmd::describe(session, &board, &document)
         }
+        Request::BoardDocumentLint {
+            board,
+            document,
+            explain,
+        } => match explain {
+            Some(code) => crate::lint::get(session.project(), Some(&code)),
+            None => crate::board::document::cmd::lint(session, &board, document.as_deref()),
+        },
         Request::BoardDocumentEdit {
             board,
             document,

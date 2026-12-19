@@ -236,6 +236,29 @@ pub fn list(session: &mut Session, board: &str) -> Result<Value> {
     Ok(json!({"board": format!("board/{}", b.id), "documents": docs}))
 }
 
+/// `board.document.lint` (20.E): one document's or every one's findings
+/// and each sheet's score.
+pub fn lint(session: &mut Session, board: &str, document: Option<&str>) -> Result<Value> {
+    let b = crate::board::cmd::find(session.project(), board)?;
+    let bid = b.id.clone();
+    let ids: Vec<String> = match document {
+        Some(d) => vec![find(b, d)?.0.to_string()],
+        None => b.documents.keys().map(ToString::to_string).collect(),
+    };
+    let prefs = crate::lint::prefs(session.project());
+    let mut docs = Vec::new();
+    for d in ids {
+        let (_, did, doc, inp, built) = built(session, bid.as_str(), &d)?;
+        let l = super::lint::run(did.as_str(), &doc, &inp, &built, &prefs);
+        docs.push(json!({
+            "document": did,
+            "findings": l.findings.iter().map(crate::fault::Fault::to_json).collect::<Vec<_>>(),
+            "scores": l.scores,
+        }));
+    }
+    Ok(json!({"board": format!("board/{bid}"), "documents": docs}))
+}
+
 /// A document and what it builds into.
 pub(crate) fn built(
     session: &mut Session,
@@ -732,6 +755,41 @@ mod tests {
     /// the folder it lives in.
     pub(crate) fn session_with_board() -> (tempfile::TempDir, Session) {
         crate::board::shapes::tests::session_with_via_in_pour()
+    }
+
+    #[test]
+    fn lint_answers_each_documents_findings_and_scores() {
+        let (_dir, mut s) = session_with_board();
+        for kind in ["fabrication", "assembly"] {
+            let ask = CreateAsk {
+                kind,
+                ..CreateAsk::default()
+            };
+            create(&mut s, "b", &ask, None).unwrap();
+        }
+        let all = lint(&mut s, "b", None).unwrap();
+        let docs = all["documents"].as_array().unwrap();
+        assert_eq!(docs.len(), 2);
+        for d in docs {
+            assert!(d["scores"]["s1"].as_i64().unwrap() <= 100);
+            for f in d["findings"].as_array().unwrap() {
+                assert!(f["code"].as_str().unwrap().starts_with("dwg_"), "{f}");
+                assert_eq!(f["details"]["lint"], true);
+            }
+        }
+        // The default fabrication document misses only its fields.
+        let fab = lint(&mut s, "b", Some("fab")).unwrap();
+        let codes: std::collections::BTreeSet<&str> = fab["documents"][0]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["code"].as_str().unwrap())
+            .collect();
+        assert_eq!(codes.into_iter().collect::<Vec<_>>(), ["dwg_field_missing"]);
+        assert_eq!(
+            lint(&mut s, "b", Some("nope")).unwrap_err().code,
+            Code::BoardDocumentNotFound
+        );
     }
 
     #[test]

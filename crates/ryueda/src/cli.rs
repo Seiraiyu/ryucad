@@ -3639,6 +3639,17 @@ enum DocumentCmd {
         #[arg(long)]
         sheet: Option<String>,
     },
+    /// The drawing lint: each document's findings (each with `fixes`,
+    /// op batches for `board document edit`) and each sheet's score, 100
+    /// less its findings' points; --explain CODE for one rule. Weights and
+    /// severities are lint.json's (`ryueda lint configure`).
+    Lint {
+        board: String,
+        /// One document; every one of the board's without it.
+        document: Option<String>,
+        #[arg(long)]
+        explain: Option<String>,
+    },
     /// Delete documents by ID.
     Delete {
         board: String,
@@ -7912,6 +7923,15 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 document: document.clone(),
             }
         }
+        Command::Board(BoardCmd::Document(DocumentCmd::Lint {
+            board,
+            document,
+            explain,
+        })) => Request::BoardDocumentLint {
+            board: board.clone(),
+            document: document.clone(),
+            explain: explain.clone(),
+        },
         Command::Board(BoardCmd::Document(DocumentCmd::Edit {
             board,
             document,
