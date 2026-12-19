@@ -16,7 +16,7 @@
 
 use super::Near;
 use super::chain::{Chain, Class};
-use super::end::{Crossing, EndCurve, EndFail, crossing, end_curve, on_edge};
+use super::end::{Crossing, EndCurve, EndFail, capped_crossing, crossing, end_curve, on_edge};
 use super::fillet::{SurfaceFail, fillet_surface};
 use super::rail::{Rail, rail};
 use super::spec::Spec;
@@ -264,9 +264,18 @@ pub(crate) fn finish(
                     let rl = &part.rails[side];
                     let range = [rl.param(part.span[0]), rl.param(part.span[1])];
                     let near = body.vertices[chain.vertices[vi]].point;
-                    let c = crossing(body, rl, range, surface, cut, near, meter).map_err(|e| {
-                        end_error(e, spec.name, body.faces[f].name, body.faces[face].name)
-                    })?;
+                    let c = crossing(body, rl, range, surface, cut, near, meter)
+                        .or_else(|e| match e {
+                            // A concave blend's rail past its end face's
+                            // footprint: the end face carried on (#1758).
+                            EndFail::Overflow => {
+                                capped_crossing(body, rl, range, surface, cut, near, meter)
+                            }
+                            e => Err(e),
+                        })
+                        .map_err(|e| {
+                            end_error(e, spec.name, body.faces[f].name, body.faces[face].name)
+                        })?;
                     let t = (c.tau - rl.map[0]) / rl.map[1];
                     if first {
                         part.start[side] = Some(t);
