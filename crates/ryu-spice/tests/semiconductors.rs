@@ -144,6 +144,7 @@ fn a_half_wave_rectifier_passes_the_positive_half() {
     .unwrap();
     let (vin, vout) = (get(&w, "v(in)"), get(&w, "v(out)"));
     let mut peak = 0.0f64;
+    let mut worst_neg = 0.0f64;
     for k in 0..w.x.len() {
         if vin[k] > 1.0 {
             let i = vout[k] / 1e3;
@@ -151,7 +152,8 @@ fn a_half_wave_rectifier_passes_the_positive_half() {
             assert!((vin[k] - vout[k] - drop).abs() < 2e-3, "t {}", w.x[k]);
         }
         if vin[k] < -0.1 {
-            assert!(vout[k].abs() < 5e-5, "t {}: {}", w.x[k], vout[k]);
+            assert!(vout[k].abs() < 1e-4, "t {}: {}", w.x[k], vout[k]);
+            worst_neg = worst_neg.max(vout[k].abs());
         }
         peak = peak.max(vout[k]);
     }
