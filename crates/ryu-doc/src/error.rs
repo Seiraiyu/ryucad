@@ -1063,6 +1063,10 @@ pub enum Code {
     /// No drawing of that ID in the part (design 417); the details name
     /// the part and the drawings it has (`drawings`).
     DrawingNotFound,
+    /// No board document of that ID on the board (ryueda 20.D, design
+    /// 1357): the details name the board, the document asked for and the
+    /// documents it has.
+    BoardDocumentNotFound,
     /// A view the kernel couldn't project (`ViewError::Uncertain` at a
     /// face, an edge whose image couldn't be found): its `reason`, the
     /// kernel's text (`kernel`) and the faces it names as references
@@ -1341,6 +1345,18 @@ pub enum Code {
     /// ryueda DRC finding (an error): a via in a surface pad of its own
     /// net, on a preset that doesn't fill and cap vias in pads (#1475).
     DrcViaInPad,
+    /// ryueda DRC finding (an error): solder mask between two openings
+    /// narrower than the sliver rule, and wider than nothing (ryueda 16.B).
+    DrcMaskSliver,
+    /// ryueda DRC finding (a warning): a pad's mask opening smaller than the
+    /// pad, so mask lies on its copper (ryueda 16.B).
+    DrcMaskOnPad,
+    /// ryueda DRC finding (an error): a paste opening on a pad its
+    /// footprint says must never take paste (ryueda 16.B).
+    DrcPasteForbidden,
+    /// ryueda DRC finding (a warning): a paste opening larger than its pad,
+    /// so paste lies off the copper (ryueda 16.B).
+    DrcPasteOffPad,
     /// ryueda DRC finding (an error): a track narrower than the preset's
     /// minimum.
     DrcTrackWidth,
@@ -1361,8 +1377,8 @@ pub enum Code {
     /// ryueda DRC finding (a warning): a courtyard whose graphics don't
     /// close, judged by its box.
     DrcCourtyardOpen,
-    /// ryueda DRC finding (a warning): two parts' designators overlap on
-    /// one silk layer (#1095).
+    /// ryueda DRC finding, no longer raised (ryueda 16.B): `silk_overlap`'s
+    /// old name, read as it through the ryueda 0.4 line (#1095's).
     SilkRefOverlap,
     /// A board's stackup doesn't start and end with copper, doesn't
     /// alternate copper and dielectric, has fewer than 2 or more than 32
@@ -1441,6 +1457,25 @@ pub enum Code {
     /// that crosses the board's outline or lies outside it
     /// (`details.layer`, `details.outside`).
     SilkOffBoard,
+    /// ryueda DRC finding: silk over, or closer than the rule to, a solder
+    /// mask opening; the fabricator clips it (ryueda 16.B). An error,
+    /// except a footprint's own art by that footprint's own openings,
+    /// which is a warning (`details.own_art`).
+    SilkOverPad,
+    /// ryueda DRC finding (a warning): silk over a tented via (ryueda 16.B).
+    SilkOverVia,
+    /// ryueda DRC finding (a warning): silk of two owners touching, or
+    /// closer than the rule (ryueda 16.B; `silk_ref_overlap` widened).
+    SilkOverlap,
+    /// ryueda DRC finding (an error): a designator lower or thinner than
+    /// the fabricator prints legibly (ryueda 16.B).
+    SilkTextSmall,
+    /// ryueda DRC finding (a warning): a designator that doesn't read left
+    /// to right or bottom to top from its side (ryueda 16.B).
+    DesignatorUnreadable,
+    /// ryueda DRC finding (a warning): a designator under another part's
+    /// courtyard, hidden once the part is fitted (ryueda 16.B).
+    DesignatorUnderPart,
     /// `board pair` (ryueda 8.C): the pair's pads are crossed at the far
     /// end (`details.at`: where one half can change layer to swap).
     PairCrossed,
@@ -1531,6 +1566,15 @@ pub enum Code {
     /// ryuplm check finding (a warning): a linked ryucad component's
     /// part number is in no entry of its item's AML.
     AmlComponentMissing,
+    /// `components sync`: a catalogue's site didn't answer (exit 4); the
+    /// URL is named.
+    ComponentsSourceUnreachable,
+    /// `components sync`: a catalogue's page didn't read as ryucad
+    /// expects (the site changed); nothing was kept from it.
+    ComponentsSourceRefused,
+    /// A warning: a catalogue series asked of the machine's cache isn't
+    /// there, or is older than `components.max_age`.
+    ComponentsCacheStale,
     /// ryuplm check finding (a warning): lines of an item's
     /// representations name parts no item links; `details.unlinked` lists
     /// them.
@@ -1905,6 +1949,18 @@ pub enum Code {
     /// a term a canvas can't answer (`details.term`, `details.keys`,
     /// `details.kinds`, `details.at`).
     QueryInvalid,
+    /// ryucad: a field feature that founds a body has a tree with no
+    /// bound (a bare TPMS, a half-space): the node is in the details, to
+    /// intersect with something bounded (ryufield 1.B).
+    FieldUnbounded,
+    /// ryucad: a field body too large to sample: its box needs more
+    /// octree levels than ryufield's deepest at its resolution, or
+    /// sampling it would pass the cell budget (ryufield 1.B).
+    FieldTooLarge,
+    /// ryucad: an export to a format that can't hold a field body (STEP,
+    /// USD; in ryufield 1.B every format) of a part that has one. The
+    /// field bodies are in the details.
+    ExportFieldUnsupported,
 }
 
 impl Code {
@@ -2261,6 +2317,7 @@ impl Code {
         Code::HolePlaceAmbiguous,
         Code::ExportSheetBrepSkipped,
         Code::DrawingNotFound,
+        Code::BoardDocumentNotFound,
         Code::DrawingViewFailed,
         Code::DrawingViewUncertain,
         Code::DrawingReferenceUnresolved,
@@ -2357,6 +2414,10 @@ impl Code {
         Code::DrcMaskClearance,
         Code::DrcSameNetSpacing,
         Code::DrcViaInPad,
+        Code::DrcMaskSliver,
+        Code::DrcMaskOnPad,
+        Code::DrcPasteForbidden,
+        Code::DrcPasteOffPad,
         Code::DrcTrackWidth,
         Code::DrcDrill,
         Code::DrcAnnularRing,
@@ -2391,6 +2452,12 @@ impl Code {
         Code::RouteCrosses,
         Code::BoardLayerEmpty,
         Code::SilkOffBoard,
+        Code::SilkOverPad,
+        Code::SilkOverVia,
+        Code::SilkOverlap,
+        Code::SilkTextSmall,
+        Code::DesignatorUnreadable,
+        Code::DesignatorUnderPart,
         Code::PairCrossed,
         Code::PairNotFound,
         Code::TuneNoRoom,
@@ -2421,6 +2488,9 @@ impl Code {
         Code::ComponentSeriesUnsupported,
         Code::FastenerPartChanged,
         Code::AmlComponentMissing,
+        Code::ComponentsSourceUnreachable,
+        Code::ComponentsSourceRefused,
+        Code::ComponentsCacheStale,
         Code::BomUnlinked,
         Code::BomLineTwice,
         Code::BomCycle,
@@ -2527,6 +2597,9 @@ impl Code {
         Code::CommentOutdated,
         Code::AssumptionOpen,
         Code::QueryInvalid,
+        Code::FieldUnbounded,
+        Code::FieldTooLarge,
+        Code::ExportFieldUnsupported,
     ];
 
     /// The CLI's exit code: 1 the agent can fix it, 2 usage, 3 not a
@@ -2545,6 +2618,7 @@ impl Code {
             | Code::CacheRemoteUnreachable
             | Code::DependencyFetchFailed
             | Code::PartsSourceUnreachable
+            | Code::ComponentsSourceUnreachable
             | Code::PartsRateLimited
             | Code::Cancelled
             | Code::LedgerUnavailable
@@ -2616,6 +2690,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn field_codes_are_declared() {
+        for (c, name) in [
+            (Code::FieldUnbounded, "field_unbounded"),
+            (Code::FieldTooLarge, "field_too_large"),
+            (Code::ExportFieldUnsupported, "export_field_unsupported"),
+        ] {
+            assert_eq!(json!(c), json!(name));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c));
+        }
+    }
+
+    #[test]
     fn component_parts_codes_are_declared() {
         for (c, name) in [
             (Code::ComponentUnsourced, "component_unsourced"),
@@ -2630,6 +2717,35 @@ mod tests {
             assert_eq!(c.exit_code(), 1);
             assert!(c.keys().is_some(), "{name} declares its details");
         }
+    }
+
+    #[test]
+    fn catalogue_connector_codes_are_declared() {
+        for (c, name, exit) in [
+            (
+                Code::ComponentsSourceUnreachable,
+                "components_source_unreachable",
+                4,
+            ),
+            (
+                Code::ComponentsSourceRefused,
+                "components_source_refused",
+                1,
+            ),
+            (Code::ComponentsCacheStale, "components_cache_stale", 1),
+        ] {
+            assert_eq!(json!(c), json!(name));
+            assert_eq!(c.exit_code(), exit, "{name}");
+            assert!(Code::ALL.contains(&c), "{name} in ALL");
+            assert!(c.keys().is_some(), "{name} declares its details");
+        }
+        // needs_component_data names the series' catalogue PDF, and an
+        // unsupported part number the series it read and those decoded.
+        let keys =
+            |c: Code| -> Vec<&'static str> { c.keys().unwrap().iter().map(|k| k.name).collect() };
+        assert!(keys(Code::InvalidParam).contains(&"datasheet"));
+        let s = keys(Code::ComponentSeriesUnsupported);
+        assert!(s.contains(&"series") && s.contains(&"decoded"), "{s:?}");
     }
 
     #[test]
@@ -2890,6 +3006,16 @@ mod tests {
             (Code::DrcCourtyardOverlap, "drc_courtyard_overlap"),
             (Code::DrcCourtyardOpen, "drc_courtyard_open"),
             (Code::SilkRefOverlap, "silk_ref_overlap"),
+            (Code::DrcMaskSliver, "drc_mask_sliver"),
+            (Code::DrcMaskOnPad, "drc_mask_on_pad"),
+            (Code::DrcPasteForbidden, "drc_paste_forbidden"),
+            (Code::DrcPasteOffPad, "drc_paste_off_pad"),
+            (Code::SilkOverPad, "silk_over_pad"),
+            (Code::SilkOverVia, "silk_over_via"),
+            (Code::SilkOverlap, "silk_overlap"),
+            (Code::SilkTextSmall, "silk_text_small"),
+            (Code::DesignatorUnreadable, "designator_unreadable"),
+            (Code::DesignatorUnderPart, "designator_under_part"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);
@@ -3305,6 +3431,7 @@ mod tests {
     fn drawing_codes_are_the_agents_to_fix() {
         for (c, name) in [
             (Code::DrawingNotFound, "drawing_not_found"),
+            (Code::BoardDocumentNotFound, "board_document_not_found"),
             (Code::DrawingViewFailed, "drawing_view_failed"),
             (Code::DrawingViewUncertain, "drawing_view_uncertain"),
             (

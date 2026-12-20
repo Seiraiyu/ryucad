@@ -359,6 +359,7 @@ class Code(str, Enum):
     HOLE_PLACE_AMBIGUOUS = "hole_place_ambiguous"
     EXPORT_SHEET_BREP_SKIPPED = "export_sheet_brep_skipped"
     DRAWING_NOT_FOUND = "drawing_not_found"
+    BOARD_DOCUMENT_NOT_FOUND = "board_document_not_found"
     DRAWING_VIEW_FAILED = "drawing_view_failed"
     DRAWING_VIEW_UNCERTAIN = "drawing_view_uncertain"
     DRAWING_REFERENCE_UNRESOLVED = "drawing_reference_unresolved"
@@ -455,6 +456,10 @@ class Code(str, Enum):
     DRC_MASK_CLEARANCE = "drc_mask_clearance"
     DRC_SAME_NET_SPACING = "drc_same_net_spacing"
     DRC_VIA_IN_PAD = "drc_via_in_pad"
+    DRC_MASK_SLIVER = "drc_mask_sliver"
+    DRC_MASK_ON_PAD = "drc_mask_on_pad"
+    DRC_PASTE_FORBIDDEN = "drc_paste_forbidden"
+    DRC_PASTE_OFF_PAD = "drc_paste_off_pad"
     DRC_TRACK_WIDTH = "drc_track_width"
     DRC_DRILL = "drc_drill"
     DRC_ANNULAR_RING = "drc_annular_ring"
@@ -489,6 +494,12 @@ class Code(str, Enum):
     ROUTE_CROSSES = "route_crosses"
     BOARD_LAYER_EMPTY = "board_layer_empty"
     SILK_OFF_BOARD = "silk_off_board"
+    SILK_OVER_PAD = "silk_over_pad"
+    SILK_OVER_VIA = "silk_over_via"
+    SILK_OVERLAP = "silk_overlap"
+    SILK_TEXT_SMALL = "silk_text_small"
+    DESIGNATOR_UNREADABLE = "designator_unreadable"
+    DESIGNATOR_UNDER_PART = "designator_under_part"
     PAIR_CROSSED = "pair_crossed"
     PAIR_NOT_FOUND = "pair_not_found"
     TUNE_NO_ROOM = "tune_no_room"
@@ -519,6 +530,9 @@ class Code(str, Enum):
     COMPONENT_SERIES_UNSUPPORTED = "component_series_unsupported"
     FASTENER_PART_CHANGED = "fastener_part_changed"
     AML_COMPONENT_MISSING = "aml_component_missing"
+    COMPONENTS_SOURCE_UNREACHABLE = "components_source_unreachable"
+    COMPONENTS_SOURCE_REFUSED = "components_source_refused"
+    COMPONENTS_CACHE_STALE = "components_cache_stale"
     BOM_UNLINKED = "bom_unlinked"
     BOM_LINE_TWICE = "bom_line_twice"
     BOM_CYCLE = "bom_cycle"
@@ -625,6 +639,9 @@ class Code(str, Enum):
     COMMENT_OUTDATED = "comment_outdated"
     ASSUMPTION_OPEN = "assumption_open"
     QUERY_INVALID = "query_invalid"
+    FIELD_UNBOUNDED = "field_unbounded"
+    FIELD_TOO_LARGE = "field_too_large"
+    EXPORT_FIELD_UNSUPPORTED = "export_field_unsupported"
 
 
 #: Each code's exit class.
@@ -977,6 +994,7 @@ EXIT: dict[Code, int] = {
     Code.HOLE_PLACE_AMBIGUOUS: 1,
     Code.EXPORT_SHEET_BREP_SKIPPED: 1,
     Code.DRAWING_NOT_FOUND: 1,
+    Code.BOARD_DOCUMENT_NOT_FOUND: 1,
     Code.DRAWING_VIEW_FAILED: 1,
     Code.DRAWING_VIEW_UNCERTAIN: 1,
     Code.DRAWING_REFERENCE_UNRESOLVED: 1,
@@ -1073,6 +1091,10 @@ EXIT: dict[Code, int] = {
     Code.DRC_MASK_CLEARANCE: 1,
     Code.DRC_SAME_NET_SPACING: 1,
     Code.DRC_VIA_IN_PAD: 1,
+    Code.DRC_MASK_SLIVER: 1,
+    Code.DRC_MASK_ON_PAD: 1,
+    Code.DRC_PASTE_FORBIDDEN: 1,
+    Code.DRC_PASTE_OFF_PAD: 1,
     Code.DRC_TRACK_WIDTH: 1,
     Code.DRC_DRILL: 1,
     Code.DRC_ANNULAR_RING: 1,
@@ -1107,6 +1129,12 @@ EXIT: dict[Code, int] = {
     Code.ROUTE_CROSSES: 1,
     Code.BOARD_LAYER_EMPTY: 1,
     Code.SILK_OFF_BOARD: 1,
+    Code.SILK_OVER_PAD: 1,
+    Code.SILK_OVER_VIA: 1,
+    Code.SILK_OVERLAP: 1,
+    Code.SILK_TEXT_SMALL: 1,
+    Code.DESIGNATOR_UNREADABLE: 1,
+    Code.DESIGNATOR_UNDER_PART: 1,
     Code.PAIR_CROSSED: 1,
     Code.PAIR_NOT_FOUND: 1,
     Code.TUNE_NO_ROOM: 1,
@@ -1137,6 +1165,9 @@ EXIT: dict[Code, int] = {
     Code.COMPONENT_SERIES_UNSUPPORTED: 1,
     Code.FASTENER_PART_CHANGED: 1,
     Code.AML_COMPONENT_MISSING: 1,
+    Code.COMPONENTS_SOURCE_UNREACHABLE: 4,
+    Code.COMPONENTS_SOURCE_REFUSED: 1,
+    Code.COMPONENTS_CACHE_STALE: 1,
     Code.BOM_UNLINKED: 1,
     Code.BOM_LINE_TWICE: 1,
     Code.BOM_CYCLE: 1,
@@ -1243,4 +1274,7 @@ EXIT: dict[Code, int] = {
     Code.COMMENT_OUTDATED: 1,
     Code.ASSUMPTION_OPEN: 1,
     Code.QUERY_INVALID: 1,
+    Code.FIELD_UNBOUNDED: 1,
+    Code.FIELD_TOO_LARGE: 1,
+    Code.EXPORT_FIELD_UNSUPPORTED: 1,
 }

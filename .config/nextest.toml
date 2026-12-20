@@ -18,3 +18,28 @@ fail-fast = false
 # killed and fails by name, so a hung test can't eat the job (the slowest
 # take under two minutes on a runner).
 slow-timeout = { period = "60s", terminate-after = 5 }
+
+[[profile.ci.overrides]]
+# The golden-hash sections (ryucad 51.B, design 1504 R3d): on Windows'
+# and macOS' runners some run whole board pipelines at opt-level 1 and
+# take 145-160 s (report 1499), and five minutes killed them. Ten
+# minutes each; they still run on every platform. First in their slice,
+# so none is left for a slice's tail.
+filter = "binary(determinism)"
+slow-timeout = { period = "120s", terminate-after = 5 }
+priority = 100
+
+[profile.ci.junit]
+# Every test a job ran, by binary and name (ryucad 51.A): written to
+# target/nextest/ci/junit.xml and uploaded, so two runs' lists can be
+# compared (scripts/ci-test-list.py).
+path = "junit.xml"
+
+[[profile.ci.overrides]]
+# ryueda's CLI fixtures' guards (ryucad 51.C): each replays a setup the
+# slow scenarios replayed before (the RP2040's placement, about two
+# minutes on a runner), so they get the determinism sections' room and
+# go first in their slice.
+filter = "package(ryueda) & binary(cli) & test(/^the_fixtures_are_their_setups_replayed_/)"
+slow-timeout = { period = "120s", terminate-after = 5 }
+priority = 90

@@ -915,6 +915,165 @@ fn coordinate_systems_section(golden: &mut Golden) {
     );
 }
 
+/// Field bodies (ryufield 1.B): a gyroid block and a reused field, their
+/// rebuild hashes on one thread and four.
+fn fields_section(golden: &mut Golden) {
+    use serde_json::json;
+    let mut s = golden.section("fields");
+    let call = |s: &mut ryucad::session::Session, m: &str, p: serde_json::Value| {
+        ryucad::server::handle(s, ryucad::proto::Request::from_rpc(m, Some(p)).unwrap())
+            .unwrap_or_else(|e| panic!("{m}: {e}"))
+    };
+    let dir = tempfile::tempdir().unwrap();
+    ryucad::server::init(dir.path(), None).unwrap();
+    let mut session = ryucad::session::Session::open(dir.path()).unwrap();
+    call(&mut session, "part.create", json!({"part": "p"}));
+    let gyroid = json!({"node": "tpms", "kind": "gyroid", "cell": "8 mm"});
+    call(
+        &mut session,
+        "feature.add",
+        json!({"part": "p", "type": "field", "id": "block",
+        "resolution": "0.5 mm",
+        "node": {"node": "intersect", "of": [
+            {"node": "sheet", "thickness": "1 mm", "of": gyroid},
+            {"node": "box", "size": ["16 mm", "16 mm", "8 mm"]}]}}),
+    );
+    call(
+        &mut session,
+        "feature.add",
+        json!({"part": "p", "type": "field", "id": "g",
+        "node": gyroid}),
+    );
+    call(
+        &mut session,
+        "feature.add",
+        json!({"part": "p", "type": "field", "id": "ball",
+        "resolution": "0.5 mm",
+        "node": {"node": "intersect", "of": [
+            {"node": "solid", "of": {"node": "field", "id": "g"}},
+            {"node": "ball", "radius": "5 mm"}]}}),
+    );
+    let part = Id::parse("p", "part").unwrap();
+    let p = session.project().part(&part).unwrap().clone();
+    let mut answers = Vec::new();
+    for threads in [1, 4] {
+        let r = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| rebuild_part(&p));
+        assert_eq!(r.failed(), 0, "{:?}", r.features);
+        answers.push(
+            r.features
+                .iter()
+                .map(|(id, o)| format!("{id} {}", o.as_ref().unwrap().hash()))
+                .collect::<Vec<_>>(),
+        );
+    }
+    assert_eq!(answers[0], answers[1], "one thread and four");
+    for line in &answers[0] {
+        s.str(line);
+    }
+    // The gate's bracket at a tenth of its size (ryufield 1.C), its
+    // gyroid, walls and resolution as the gate's would be at that size:
+    // exported as 3MF in a new project on one thread and on four (so
+    // neither answer is the other's cache), the same bytes.
+    let mut bytes = Vec::new();
+    for threads in [1, 4] {
+        let (line, b) = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(mini_bracket_3mf);
+        s.str(&format!("mini {threads}: {line}"));
+        bytes.push(b);
+    }
+    assert_eq!(bytes[0], bytes[1], "the 3MF on one thread and four");
+    s.str(&format!("mini 3mf {}", blake3::hash(&bytes[0]).to_hex()));
+}
+
+/// The fields section's miniature bracket: a 6 x 4 x 2 mm block shelled
+/// to 0.24 mm, a 1.6 mm gyroid of 0.12 mm walls filling it at 0.2 mm,
+/// kept 0.4 mm off two solid bosses united in, exported as 3MF at chord
+/// 0.02 mm: the export's `fields` and the file's bytes.
+fn mini_bracket_3mf() -> (serde_json::Value, Vec<u8>) {
+    use serde_json::json;
+    let call = |s: &mut ryucad::session::Session, m: &str, p: serde_json::Value| {
+        ryucad::server::handle(s, ryucad::proto::Request::from_rpc(m, Some(p)).unwrap())
+            .unwrap_or_else(|e| panic!("{m}: {e}"))
+    };
+    let dir = tempfile::tempdir().unwrap();
+    ryucad::server::init(dir.path(), None).unwrap();
+    let mut session = ryucad::session::Session::open(dir.path()).unwrap();
+    call(&mut session, "part.create", json!({"part": "mini"}));
+    for (t, id, params, extra) in [
+        (
+            "box",
+            "bracket",
+            json!({"x": "6 mm", "y": "4 mm", "z": "2 mm"}),
+            json!({}),
+        ),
+        (
+            "cylinder",
+            "bosses",
+            json!({"radius": "0.5 mm", "height": "2 mm"}),
+            json!({"placement": {"origin": ["1.25 mm", "2 mm", "0 mm"]}}),
+        ),
+        (
+            "cylinder",
+            "boss-2",
+            json!({"radius": "0.5 mm", "height": "2 mm"}),
+            json!({"placement": {"origin": ["4.75 mm", "2 mm", "0 mm"]},
+                   "operation": "join", "targets": ["bosses"]}),
+        ),
+    ] {
+        let mut f = json!({"part": "mini", "type": t, "id": id, "params": params});
+        f.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        call(&mut session, "feature.add", f);
+    }
+    call(
+        &mut session,
+        "feature.add",
+        json!({"part": "mini", "type": "field", "id": "infill",
+        "resolution": "0.2 mm",
+        "node": {"node": "subtract",
+            "from": {"node": "intersect", "of": [
+                {"node": "sheet", "thickness": "0.12 mm",
+                 "of": {"node": "tpms", "kind": "gyroid", "cell": "1.6 mm"}},
+                {"node": "offset", "by": "-0.12 mm",
+                 "of": {"node": "distance", "body": "bracket"}}]},
+            "minus": {"node": "offset", "by": "0.4 mm",
+                      "of": {"node": "distance", "body": "bosses"}}}}),
+    );
+    call(
+        &mut session,
+        "feature.add",
+        json!({"part": "mini", "type": "shell", "id": "skin",
+        "target": "bracket", "thickness": "0.24 mm"}),
+    );
+    call(
+        &mut session,
+        "feature.add",
+        json!({"part": "mini", "type": "boolean", "id": "mount",
+        "op": "unite", "target": "bracket", "tools": ["bosses"]}),
+    );
+    // `export_stamped` with "0.0.0": the 3MF's `Application` names the
+    // version, which a release stamps (#1669's class, ryucad 51.D).
+    let out = dir.path().join("mini.3mf");
+    let ask = ryucad::export::Ask {
+        part: "mini".into(),
+        out: Some(out.to_str().unwrap().into()),
+        chord: Some("0.02 mm".into()),
+        time_stamp: Some("2026-12-18T00:00:00".into()),
+        ..Default::default()
+    };
+    let a = ryucad::export::export_stamped(&mut session, ask, "0.0.0")
+        .unwrap_or_else(|e| panic!("export: {e}"));
+    (a.result["fields"].clone(), std::fs::read(&out).unwrap())
+}
+
 /// Component parts (ryucad 46.D): one part per family at fixed
 /// dimensions, each one's body hash, on one thread and four.
 fn components_section(golden: &mut Golden) {
@@ -8425,6 +8584,7 @@ sections! {
     datums => datums_section(&mut golden),
     coordinate_systems => coordinate_systems_section(&mut golden),
     components => components_section(&mut golden),
+    fields => fields_section(&mut golden),
     paths => paths_section(&mut golden),
     sweeps_along => sweeps_along_section(&mut golden),
     lofts => lofts_section(&mut golden),

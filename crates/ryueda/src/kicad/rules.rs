@@ -303,6 +303,12 @@ pub fn preset(b: &Pcb, pf: Option<&ProjectFile>, stackup: Option<&Stackup>, w: &
         p.mask_trace_clearance_nm = v;
     }
     p.paste_margin_nm = b.pad_to_paste.unwrap_or(0);
+    // ryueda 16.B: KiCad's silk figures, as imports carry their rules.
+    // Its silk clearance is a setting (0 is "touching only"); its text
+    // minimums are floors (absent: not judged).
+    p.silk_to_mask_nm = Some(setting(pf, "min_silk_clearance").unwrap_or(0));
+    p.silk_text_height_min_nm = minimum(pf, "min_text_height");
+    p.silk_stroke_min_nm = minimum(pf, "min_text_thickness");
     if let Some(t) = b.thickness {
         p.board_thickness_nm = t;
     }
@@ -330,6 +336,25 @@ mod tests {
         ))
         .unwrap()
         .0
+    }
+
+    #[test]
+    fn kicads_silk_clearance_and_text_minimums_become_the_presets() {
+        let b = board("");
+        let pf = super::super::project::read(
+            r#"{"board": {"design_settings": {"rules": {"min_silk_clearance": 0.05, "min_text_height": 0.8, "min_text_thickness": 0.12}}}}"#,
+        )
+        .unwrap();
+        let p = preset(&b, Some(&pf), None, &Written::default());
+        assert_eq!(p.silk_to_mask_nm, Some(50_000));
+        assert_eq!(p.silk_text_height_min_nm, Some(800_000));
+        assert_eq!(p.silk_stroke_min_nm, Some(120_000));
+        // Unsaid: KiCad's own defaults are no silk rule, so none is judged
+        // but silk touching an opening (0).
+        let p = preset(&b, None, None, &Written::default());
+        assert_eq!(p.silk_to_mask_nm, Some(0));
+        assert_eq!(p.silk_text_height_min_nm, None);
+        assert_eq!(p.silk_stroke_min_nm, None);
     }
 
     #[test]

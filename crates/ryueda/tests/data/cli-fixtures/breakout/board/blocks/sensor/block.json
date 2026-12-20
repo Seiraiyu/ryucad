@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "kind": "ryueda.block",
+  "name": "Sensor",
+  "ports": {
+    "scl": {
+      "direction": "bidirectional",
+      "name": "SCL",
+      "voltage": "3.3 V"
+    },
+    "sda": {
+      "direction": "bidirectional",
+      "name": "SDA",
+      "voltage": "3.3 V"
+    }
+  }
+}

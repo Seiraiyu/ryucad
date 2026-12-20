@@ -159,6 +159,19 @@ pub fn nm(v: &Value, default: Unit) -> Result<i64> {
         .ok_or_else(|| bad("length", v, "not a number this precise and size"))
 }
 
+/// Millidegrees as degrees with as few decimals as hold them: `90`,
+/// `45.5` (ryueda 23.A: shared by the CPL and find-site's ops).
+pub fn degrees(mdeg: i64) -> String {
+    let (d, m) = (mdeg / 1000, (mdeg % 1000).abs());
+    if m == 0 {
+        d.to_string()
+    } else {
+        let frac = format!("{m:03}");
+        let sign = if mdeg < 0 && d == 0 { "-" } else { "" };
+        format!("{sign}{d}.{}", frac.trim_end_matches('0'))
+    }
+}
+
 /// An angle in millidegrees: a JSON integer is millidegrees, a string
 /// degrees (`"90"`, `"45 deg"`). Radians aren't taken: no whole number of
 /// millidegrees is exact in them.

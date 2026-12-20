@@ -1,0 +1,16 @@
+{
+  "footprints": [
+    {
+      "footprint": {
+        "id": "tp_d1_5"
+      }
+    }
+  ],
+  "format": 1,
+  "kind": "ryueda.libcomp",
+  "prefix": "TP",
+  "symbol": {
+    "id": "tp"
+  },
+  "value": "GND"
+}

@@ -235,7 +235,7 @@ pub(crate) fn mesh_flat_json(
     rev: Option<&str>,
 ) -> Result<Value> {
     let (mut v, m) = mesh_flat(session, part, solid, rev)?;
-    let mut b = mesh::to_json(&m.body, &m.mesh);
+    let mut b = m.json();
     b["feature"] = v["flat"].clone();
     b["hash"] = json!(m.hash);
     v["bodies"] = json!([b]);
@@ -329,6 +329,7 @@ fn assembly_meshes(
             // A reference's holes are warned of, as a part's are (#676).
             let warning = mesh::unmeshed_warning(part, &s.founder, &s.built, &mesh);
             let m = mesh::Meshed {
+                field: None,
                 body: s.built.body.clone(),
                 hash: s.built.hash.clone(),
                 mesh,
@@ -441,7 +442,7 @@ fn mesh_before_json(
     quality: Option<&str>,
 ) -> Result<Value> {
     let (pid, solid, quality, m) = mesh_before(session, part, solid, reader, quality)?;
-    let mut body = mesh::to_json(&m.body, &m.mesh);
+    let mut body = m.json();
     body["feature"] = json!(solid);
     body["hash"] = json!(m.hash);
     m.shape_into(&mut body);
@@ -484,7 +485,7 @@ pub(crate) fn mesh_get(
             .into_iter()
             .filter_map(|(label, m)| {
                 let m = m.ok()?;
-                let mut v = mesh::to_json(&m.body, &m.mesh);
+                let mut v = m.json();
                 v["feature"] = json!(label);
                 v["hash"] = json!(m.hash);
                 m.shape_into(&mut v);
@@ -504,7 +505,7 @@ pub(crate) fn mesh_get(
         .map(|(id, r)| match r {
             Ok(m) => {
                 warnings.extend(m.warning.clone());
-                let mut v = mesh::to_json(&m.body, &m.mesh);
+                let mut v = m.json();
                 v["feature"] = json!(id);
                 v["hash"] = json!(m.hash);
                 m.shape_into(&mut v);

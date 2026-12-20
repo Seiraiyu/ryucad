@@ -1,0 +1,121 @@
+{
+  "format": 1,
+  "graphics": {
+    "g1": {
+      "end": [
+        7620000,
+        -10160000
+      ],
+      "fill": "body",
+      "start": [
+        -7620000,
+        10160000
+      ],
+      "type": "rect"
+    }
+  },
+  "kind": "ryueda.symbol",
+  "name": "TPS54331",
+  "pins": {
+    "1": {
+      "at": [
+        10160000,
+        7620000
+      ],
+      "length_nm": 2540000,
+      "name": "BOOT",
+      "shape": "line",
+      "side": "right",
+      "type": "passive"
+    },
+    "2": {
+      "at": [
+        -10160000,
+        7620000
+      ],
+      "length_nm": 2540000,
+      "name": "VIN",
+      "shape": "line",
+      "side": "left",
+      "type": "power_in"
+    },
+    "3": {
+      "at": [
+        -10160000,
+        5080000
+      ],
+      "length_nm": 2540000,
+      "name": "EN",
+      "shape": "line",
+      "side": "left",
+      "type": "input"
+    },
+    "4": {
+      "at": [
+        -10160000,
+        2540000
+      ],
+      "length_nm": 2540000,
+      "name": "SS",
+      "shape": "line",
+      "side": "left",
+      "type": "input"
+    },
+    "5": {
+      "at": [
+        10160000,
+        2540000
+      ],
+      "length_nm": 2540000,
+      "name": "VSNS",
+      "shape": "line",
+      "side": "right",
+      "type": "input"
+    },
+    "6": {
+      "at": [
+        -10160000,
+        0
+      ],
+      "length_nm": 2540000,
+      "name": "COMP",
+      "shape": "line",
+      "side": "left",
+      "type": "input"
+    },
+    "7": {
+      "at": [
+        -2540000,
+        -12700000
+      ],
+      "length_nm": 2540000,
+      "name": "GND",
+      "shape": "line",
+      "side": "down",
+      "type": "power_in"
+    },
+    "8": {
+      "at": [
+        10160000,
+        5080000
+      ],
+      "length_nm": 2540000,
+      "name": "PH",
+      "shape": "line",
+      "side": "right",
+      "type": "output"
+    },
+    "9": {
+      "at": [
+        2540000,
+        -12700000
+      ],
+      "length_nm": 2540000,
+      "name": "GPAD",
+      "shape": "line",
+      "side": "down",
+      "type": "power_in"
+    }
+  },
+  "units": 1
+}

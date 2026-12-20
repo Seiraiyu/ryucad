@@ -53,11 +53,22 @@ pub enum Fault {
     /// Connection `n`'s first via moved onto its pad's centre (ryueda
     /// 16.A: drc_via_in_pad on jlc-2l).
     ViaInPad(usize),
+    /// Part `n`'s designator shown on its pad 1, reading at 0° (ryueda
+    /// 16.B: silk_over_pad).
+    RefOnPad(usize),
+    /// Part `n`'s designator shown [`ABOVE`] it, reading at 180°
+    /// (ryueda 16.B: designator_unreadable).
+    RefTurned(usize),
 }
 
 /// The generated parts' pads' width along a row (`generated::write`'s
 /// footprint: 560 × 620 µm).
 pub const PAD_W: i64 = 560 * UM;
+
+/// Where a shown designator stands above its part (ryueda 16.B): 1.175 mm,
+/// the first site DRC's fixes give. At 1.5 mm a 1 mm designator touches
+/// the row above's courtyard on a 2.5 mm pitch.
+pub const ABOVE: i64 = 1_175_000;
 
 #[derive(Clone, Debug)]
 pub struct Spec {
@@ -99,6 +110,9 @@ pub struct Spec {
     /// kind, 16 by net and 16 pair rules by kind, each at or over the
     /// preset's floors and under the board's gaps, so it stays clean.
     pub scoped_many: bool,
+    /// Every part shows its designator [`ABOVE`] itself, reading at
+    /// 0° (ryueda 16.B); otherwise the generated footprint shows none.
+    pub designators: bool,
 }
 
 impl Spec {
@@ -124,6 +138,7 @@ impl Spec {
             drawings: Vec::new(),
             scoped: false,
             scoped_many: false,
+            designators: false,
         }
     }
 
@@ -202,6 +217,26 @@ impl Spec {
             .collect();
         if !mine.is_empty() {
             v["constraints"] = json!(mine);
+        }
+        // ryueda 16.B: designators shown where asked. A field's rotation
+        // reads at `theta` from its side (see shapes::reading).
+        let reading = |theta: i64| {
+            let part = v["rotation_mdeg"].as_i64().unwrap_or(0);
+            let bottom = v["side"] == "bottom";
+            (if bottom { theta + part } else { theta - part }).rem_euclid(360_000)
+        };
+        let field = match self.fault {
+            Some(Fault::RefOnPad(f)) if f == n => {
+                Some(json!({"at": [-PAD, 0], "rotation_mdeg": reading(0)}))
+            }
+            Some(Fault::RefTurned(f)) if f == n => {
+                Some(json!({"at": [0, ABOVE], "rotation_mdeg": reading(180_000)}))
+            }
+            _ if self.designators => Some(json!({"at": [0, ABOVE], "rotation_mdeg": reading(0)})),
+            _ => None,
+        };
+        if let Some(r) = field {
+            v["fields"] = json!({"reference": r});
         }
         v
     }
@@ -538,6 +573,7 @@ pub fn seeded(seed: u64) -> Spec {
         drawings: Vec::new(),
         scoped: false,
         scoped_many: false,
+        designators: false,
     }
 }
 
@@ -625,10 +661,11 @@ fn under(files: &BTreeMap<String, Vec<u8>>, folder: &str) -> Vec<String> {
 /// extra component on `n1`, added unplaced or removed again; or what a
 /// shove writes (ryueda 8.B): a track's middle pushed 0.2 mm across, its
 /// ends kept (8), or a via moved 0.3 mm with the tracks ending on it
-/// following (9). Kind 11, drawn only when asked for by name, renames a
-/// net of the design (ryueda 18.B): a design edit the board's files never
-/// see, whose findings name nets. Nothing to edit leaves the files as
-/// they are.
+/// following (9); or a via's or track's net changed to another the board's
+/// copper names, its shape kept (10; ryueda 15.B). Kind 11, drawn only
+/// when asked for by name, renames a net of the design (ryueda 18.B): a
+/// design edit the board's files never see, whose findings name nets.
+/// Nothing to edit leaves the files as they are.
 pub fn edit(files: &mut BTreeMap<String, Vec<u8>>, s: &Spec, kind: u64, r: &mut u64) {
     let pick = |v: &[String], r: &mut u64| -> Option<String> {
         (!v.is_empty()).then(|| v[(next(r) % v.len() as u64) as usize].clone())
@@ -800,6 +837,33 @@ pub fn edit(files: &mut BTreeMap<String, Vec<u8>>, s: &Spec, kind: u64, r: &mut 
                 "ryueda.component",
                 json!({"of": {"id": "r"}, "refdes": format!("R{}", 900 + n), "pins": {"1": "n1", "2": "n1"}}),
             );
+        }
+        10 => {
+            let mut nets: Vec<String> = tracks
+                .iter()
+                .chain(&under(files, "vias"))
+                .filter_map(|t| json_of(files, t)["net"].as_str().map(str::to_owned))
+                .collect();
+            nets.sort();
+            nets.dedup();
+            let vias = under(files, "vias");
+            let item = if vias.is_empty() || next(r).is_multiple_of(3) {
+                pick(&tracks, r)
+            } else {
+                pick(&vias, r)
+            };
+            let Some(item) = item else { return };
+            let mut v = json_of(files, &item);
+            let others: Vec<String> = nets
+                .into_iter()
+                .filter(|n| Some(n.as_str()) != v["net"].as_str())
+                .collect();
+            let Some(net) = pick(&others, r) else { return };
+            v["net"] = json!(net);
+            let kind = v["kind"].as_str().unwrap().to_owned();
+            v.as_object_mut().unwrap().remove("format");
+            v.as_object_mut().unwrap().remove("kind");
+            put_in(files, &item, &kind, v);
         }
         _ => {
             let pours = under(files, "pours");

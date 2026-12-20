@@ -66,6 +66,7 @@ impl Live {
             incomplete: c.incomplete,
             raw: c.raw.clone(),
             off: c.off.clone(),
+            notes: c.notes.clone(),
         };
         Live {
             pieces: self.pieces.clone(),
@@ -536,6 +537,65 @@ mod tests {
         assert_eq!(live.update(&p2, &p2.boards[&id]).unwrap(), Update::Edited);
         let fresh = crate::board::drc::check(&p2, &p2.boards[&id]).unwrap();
         assert_eq!(said(live.check()), said(&fresh));
+    }
+
+    /// ryueda 15.B: a via's net changed alone sets its pads' claims and
+    /// resolves nothing again, and says what a rebuild says, there and
+    /// back.
+    #[test]
+    fn a_via_whose_net_alone_changed_is_a_rebuild() {
+        let (_d, p, id) = placed();
+        let base = crate::board::drc::check(&p, &p.boards[&id]).unwrap();
+        let pad = base.shapes.pads.iter().find(|x| x.net.is_some()).unwrap();
+        let (net, at) = (pad.net.clone().unwrap(), pad.at);
+        let other = base
+            .shapes
+            .pads
+            .iter()
+            .filter_map(|x| x.net.clone())
+            .find(|n| *n != net)
+            .unwrap();
+        // A via on the pad, so its hole joins the pad's copper.
+        let via = |n: &str| {
+            format!(
+                r#"{{"format":1,"kind":"ryueda.via","net":"{n}","at":[{},{}],"drill_nm":300000,"diameter_nm":600000}}"#,
+                at.x, at.y
+            )
+        };
+        // A stub wholly inside the hole makes it hard, so the via's pads
+        // resolve: a re-net that edited them would resolve them again.
+        let stub = format!(
+            r#"{{"format":1,"kind":"ryueda.track","layer":"bottom","net":"{net}","points":[[{},{}],[{},{}]],"width_nm":40000}}"#,
+            at.x,
+            at.y,
+            at.x + 50_000,
+            at.y
+        );
+        let (_d1, p1, _) = placed_with(&[
+            ("boards/b/vias/v1.json".into(), via(&net)),
+            ("boards/b/tracks/s1.json".into(), stub.clone()),
+        ]);
+        let (_d2, p2, _) = placed_with(&[
+            ("boards/b/vias/v1.json".into(), via(&other)),
+            ("boards/b/tracks/s1.json".into(), stub),
+        ]);
+        let mut live = Live::build(&p1, &p1.boards[&id]).unwrap();
+        let c = &live.check().conn.copper;
+        assert!(
+            (0..c.layers().len()).any(|l| !c.hard_holes(l).is_empty()),
+            "no hard hole"
+        );
+        let resolves = c.resolves();
+        for q in [&p2, &p1] {
+            assert_eq!(live.update(q, &q.boards[&id]).unwrap(), Update::Edited);
+            let fresh = crate::board::drc::check(q, &q.boards[&id]).unwrap();
+            assert_eq!(said(live.check()), said(&fresh));
+        }
+        assert_eq!(
+            live.check().conn.copper.resolves(),
+            resolves,
+            "a net changed resolved copper again"
+        );
     }
 
     #[test]

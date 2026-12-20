@@ -119,7 +119,7 @@ pub fn apply(
         }
         None => centre(&members.iter().map(|(_, pl)| pl.at).collect::<Vec<_>>()),
     };
-    let before = super::drc::now(session, &id);
+    let before = super::drc::before(session, &id);
     let mut w = Writes::default();
     let mut out = Vec::new();
     for (o, pl) in &members {

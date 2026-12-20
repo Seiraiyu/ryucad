@@ -6,6 +6,11 @@ edition.workspace = true
 repository.workspace = true
 license.workspace = true
 
+[features]
+# What the app's own tests reach into: a phase made slow on purpose
+# (`core::clock::delay_for_tests`, #1652). Never in a build that ships.
+testing = []
+
 [dependencies]
 # Thumbnails are named by the BLAKE3 of their project's path.
 blake3 = { version = "1", features = ["pure"] }
@@ -72,6 +77,8 @@ divan = "0.1"
 ryucad = { path = "../ryucad", features = ["bench"] }
 egui_kittest = { version = "0.37", features = ["eframe", "snapshot", "wgpu"] }
 tempfile = "3"
+# The app's own `testing` items, for its integration tests.
+ryucad-app = { path = ".", features = ["testing"] }
 # Signed attestations for the approvals window test.
 ryupdm = { path = "../ryupdm", features = ["testing"] }
 # Whole-window and icon sheet pictures: egui_kittest renders to its images.

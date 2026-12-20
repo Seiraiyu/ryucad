@@ -607,6 +607,7 @@ fn pad(node: &Sexpr, notes: &mut Notes) -> Result<Pad> {
     let mut p = Pad {
         stack: None,
         unused: Default::default(),
+        paste: None,
         number: (!number.is_empty()).then(|| number.to_owned()),
         kind,
         shape: PadShape::Rect,

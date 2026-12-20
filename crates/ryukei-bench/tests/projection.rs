@@ -306,8 +306,21 @@ fn at(x: f64, y: f64, z: f64) -> Rigid {
 /// measured ratio times 1.25, rounded up to one significant figure, so
 /// the races still guard against regressions; the gap stays on #608.
 /// Each race prints its ratio.
-const PLATE_BAR: f64 = 3.0;
-const RACE_BAR: f64 = 600.0;
+///
+/// Plan 29.C met the plate's: line and conic crossings in closed form
+/// for views (design 1448, question 2010) took its view to about half
+/// of OCCT's time (0.91 s on cox-worker-2 against 17.C's 1.80 s for
+/// OCCT), so `PLATE_BAR` is 1, the design's bar (faster than OCCT). The
+/// race's is 29.D's.
+const PLATE_BAR: f64 = 1.0;
+/// Plan 29.D fitted silhouettes by spans, each lifted and certified
+/// alone (design 1448): the race fell from 1,163.9 s to 186.1 s on
+/// cox-worker-2 (one thread), 73.3 to 75.2 times OCCT's total in the
+/// devcontainer (cox-worker-4, three runs) against the design's 50. By
+/// decision 525 (question 1 of plan 29.D) the bar is the measured ratio
+/// times 1.25, rounded up to one significant figure; the rest (certified
+/// bounds per span, and crossings near silhouettes' ends) stays on #608.
+const RACE_BAR: f64 = 100.0;
 
 #[test]
 fn the_1000_hole_plates_iso_view_against_occt_on_one_thread() {

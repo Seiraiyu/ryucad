@@ -54,7 +54,7 @@ pub fn nets_named(p: &Project, design: &Id, texts: &[String]) -> Result<Vec<Stri
         return Ok(Vec::new());
     }
     let n = nets(p, design)?;
-    texts.iter().map(|t| net_of(&n, design, t)).collect()
+    net_list(&n, design, texts)
 }
 
 /// A board reference with its net read as `net_of` reads it (ryueda
@@ -85,6 +85,38 @@ pub fn net_of(nets: &Nets, design: &Id, text: &str) -> Result<String> {
         format!("design {design} has no net {text}; `ryueda netlist` lists its nets (a rail by its name, `rail:<name>` or `rail:<id>`) and `ryueda board show B --pads` each pad's"),
     )
     .with("net", text))
+}
+
+/// Each of `texts` read as `net_of` reads it, but a text that names no
+/// net and holds commas is read as a list (#1706): `--net rail:gnd,SDA`
+/// as two repeats. A whole text naming a net is that net, so a net whose
+/// name holds a comma still works; a part of a list that names none is
+/// refused by its own name.
+pub fn net_list(nets: &Nets, design: &Id, texts: &[String]) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    for t in texts {
+        if let Some(id) = net_named(nets, design, t)? {
+            out.push(id);
+            continue;
+        }
+        if !t.contains(',') {
+            out.push(net_of(nets, design, t)?);
+            continue;
+        }
+        for part in t.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            match net_named(nets, design, part)? {
+                Some(id) => out.push(id),
+                None => {
+                    return Err(Error::new(
+                        Code::BoardNetNotFound,
+                        format!("design {design} has no net {part} (in the list {t}); `ryueda netlist` lists its nets, and a net whose name holds a comma takes a --net of its own"),
+                    )
+                    .with("net", part));
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn layer_of(v: Option<&Value>, n: usize) -> Result<CopperLayer> {
@@ -267,6 +299,24 @@ pub(crate) fn start(
     Ok((id, before))
 }
 
+/// [`start`] for a write whose `before` only feeds its answer's delta:
+/// none in a batch's op ([`super::drc::before`]). The route family's
+/// certifications need the findings, and keep [`start`].
+pub(crate) fn begin(
+    session: &mut Session,
+    board: &str,
+    expected: Option<&str>,
+) -> Result<(Id, Before)> {
+    let b = find(session.project(), board)?;
+    check_revision(&format!("board {}", b.id), &b.revision, expected)?;
+    let id = b.id.clone();
+    let before = {
+        let _s = crate::profile::stage("before");
+        super::drc::before(session, &id)
+    };
+    Ok((id, before))
+}
+
 /// A write's answer: the board, its revision, what the write made and
 /// what it did to the board's findings.
 pub(crate) fn answer(session: &mut Session, id: &Id, made: Value, before: Before) -> Value {
@@ -287,7 +337,7 @@ pub fn track_add(
     asks: Vec<Value>,
     expected: Option<&str>,
 ) -> Result<Value> {
-    let (id, before) = start(session, board, expected)?;
+    let (id, before) = begin(session, board, expected)?;
     if asks.is_empty() {
         return Err(invalid("give --net, --layer and --path, or --ops", "ops"));
     }
@@ -361,7 +411,7 @@ pub fn track_edit(
     lock: Option<bool>,
     expected: Option<&str>,
 ) -> Result<Value> {
-    let (id, before) = start(session, board, expected)?;
+    let (id, before) = begin(session, board, expected)?;
     let refs = path
         .and_then(Value::as_array)
         .is_some_and(|l| l.iter().any(Value::is_string));
@@ -432,7 +482,7 @@ pub(crate) fn delete(
     ids: &[String],
     expected: Option<&str>,
 ) -> Result<Value> {
-    let (id, before) = start(session, board, expected)?;
+    let (id, before) = begin(session, board, expected)?;
     if ids.is_empty() {
         return Err(invalid(format!("name the {what}s to delete"), what));
     }
@@ -447,6 +497,7 @@ pub(crate) fn delete(
             DRAWINGS => b.drawings.contains_key(&rid),
             super::file::POURS => b.pours.contains_key(&rid),
             crate::si::channel::CHANNELS => b.channels.contains_key(&rid),
+            crate::board::document::DOCUMENTS => b.documents.contains_key(&rid),
             _ => b.holes.contains_key(&rid),
         };
         if !held {
@@ -500,12 +551,13 @@ pub fn via_edit(
     session: &mut Session,
     board: &str,
     via: &str,
+    net: Option<&str>,
     lock: Option<bool>,
     diameter_on: &[String],
     unused: Option<&str>,
     expected: Option<&str>,
 ) -> Result<Value> {
-    let (id, before) = start(session, board, expected)?;
+    let (id, before) = begin(session, board, expected)?;
     let p = session.project();
     let unit = p.manifest.default_unit;
     let b = &p.boards[&id];
@@ -520,11 +572,15 @@ pub fn via_edit(
         .item
         .clone()?;
     let unused = unused_of(unused)?;
-    if lock.is_none() && diameter_on.is_empty() && unused.is_none() {
+    if net.is_none() && lock.is_none() && diameter_on.is_empty() && unused.is_none() {
         return Err(invalid(
-            "give --lock, --unlock, --diameter-on or --unused",
+            "give --net, --lock, --unlock, --diameter-on or --unused",
             "lock",
         ));
+    }
+    if let Some(n) = net {
+        let file = board_of(b)?;
+        v.net = net_of(&nets(p, &file.design)?, &file.design, n)?;
     }
     if let Some(l) = lock {
         v.locked = l;
@@ -566,7 +622,7 @@ pub fn via_add(
     asks: Vec<Value>,
     expected: Option<&str>,
 ) -> Result<Value> {
-    let (id, before) = start(session, board, expected)?;
+    let (id, before) = begin(session, board, expected)?;
     if asks.is_empty() {
         return Err(invalid("give --net and --at, or --ops", "ops"));
     }
@@ -654,7 +710,7 @@ pub fn hole_add(
     asks: Vec<Value>,
     expected: Option<&str>,
 ) -> Result<Value> {
-    let (id, before) = start(session, board, expected)?;
+    let (id, before) = begin(session, board, expected)?;
     if asks.is_empty() {
         return Err(invalid("give --at and --drill, or --ops", "ops"));
     }
@@ -741,6 +797,29 @@ mod net_tests {
         // a rail's.
         assert_eq!(net_of(&n, &d, "GND").unwrap(), "rail:vutgvrxr72");
         assert!(net_of(&n, &d, "rail:A0").is_err());
+    }
+
+    /// #1706: a list's text that names no net is read as nets by commas;
+    /// a whole text naming a net is that net; a missing part is named.
+    #[test]
+    fn a_net_list_reads_commas() {
+        let d = Id::parse("ch7buwfeyl", "design").unwrap();
+        let n = nets();
+        assert_eq!(
+            net_list(&n, &d, &["a0,rail:gnd".into()]).unwrap(),
+            [
+                net_of(&n, &d, "a0").unwrap(),
+                net_of(&n, &d, "rail:gnd").unwrap()
+            ]
+        );
+        assert_eq!(
+            net_list(&n, &d, &["a0".into(), "rail:gnd".into()]).unwrap(),
+            net_list(&n, &d, &["a0, rail:gnd".into()]).unwrap()
+        );
+        let e = net_list(&n, &d, &["a0,nope".into()]).unwrap_err();
+        assert_eq!(e.code, Code::BoardNetNotFound);
+        assert_eq!(e.details["net"], "nope");
+        assert!(e.message.contains("--net"), "{}", e.message);
     }
 
     #[test]

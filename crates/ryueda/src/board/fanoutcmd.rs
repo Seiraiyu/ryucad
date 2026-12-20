@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use super::cmd::board_of;
 use super::file::{CopperLayer, VIA_KIND, VIAS, Via, route_path};
 use super::layout::Key;
-use super::route::{Before, answer, field, named_layer, net_of, nets, start};
+use super::route::{Before, answer, field, named_layer, nets, start};
 use super::routecmd::{Ctx, ROUTING_GRID_NM, Taken, build_over, certify};
 use super::routeworld::{RouteKey, RouteWorld};
 use super::rules::{FanoutDirection, FanoutPads};
@@ -184,9 +184,11 @@ fn picks(session: &mut Session, id: &Id, ask: &Value) -> Result<Chosen> {
         parts.insert(o.reference.clone());
     }
     let mut named: BTreeSet<String> = BTreeSet::new();
-    for t in &nets_asked {
-        named.insert(net_of(&all_nets, &file.design, t)?);
-    }
+    named.extend(super::route::net_list(
+        &all_nets,
+        &file.design,
+        &nets_asked,
+    )?);
     for c in &classes {
         let cid = Id::parse(c, "class")?;
         let of: Vec<&String> = check

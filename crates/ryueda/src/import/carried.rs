@@ -110,7 +110,7 @@ pub fn mark(
         };
         let mine: Vec<Carried> = all
             .iter()
-            .filter(|c| crate::board::drc::finding_id(c.code, board.as_str(), &c.refs) == c.id)
+            .filter(|c| crate::board::drc::is_finding_id(&c.id, c.code, board.as_str(), &c.refs))
             .cloned()
             .collect();
         if mine.is_empty() {

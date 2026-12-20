@@ -118,6 +118,160 @@ pub const CATALOGUE: &[Kind] = &[
         &[],
     ),
     k(
+        "mask.expansion",
+        "Solder mask expansion",
+        "length",
+        Single,
+        &["drc_mask_on_pad", "drc_mask_sliver", "drc_mask_clearance"],
+        PerObject,
+        &["Solder Mask Expansion"],
+        &["Mask: pad-to-mask, sliver, pad not covered, via tenting"],
+        &["solder_mask_margin", "pad_to_mask_clearance"],
+    ),
+    k(
+        "mask.none",
+        "No mask opening",
+        "bool",
+        Single,
+        &[],
+        Not,
+        &["Solder Mask Expansion"],
+        &[],
+        &[],
+    ),
+    k(
+        "via_mask",
+        "Via tenting",
+        "tented|untented|plugged|filled",
+        Single,
+        &[],
+        Not,
+        &["Solder Mask Expansion"],
+        &["Mask: pad-to-mask, sliver, pad not covered, via tenting"],
+        &["tenting"],
+    ),
+    k(
+        "paste.margin",
+        "Paste margin",
+        "length",
+        Single,
+        &["drc_paste_off_pad"],
+        PerObject,
+        &["Paste Mask Expansion"],
+        &["Paste: paste to pad, no-paste pads"],
+        &["solder_paste_margin"],
+    ),
+    k(
+        "paste.ratio",
+        "Paste ratio",
+        "ppm",
+        Single,
+        &["drc_paste_off_pad"],
+        PerObject,
+        &["Paste Mask Expansion"],
+        &[],
+        &["solder_paste_margin_ratio"],
+    ),
+    k(
+        "paste.none",
+        "No paste opening",
+        "bool",
+        Single,
+        &["drc_paste_forbidden"],
+        PerObject,
+        &[],
+        &["Paste: paste to pad, no-paste pads"],
+        &[],
+    ),
+    k(
+        "mask_sliver_min",
+        "Mask sliver",
+        "length",
+        Single,
+        &["drc_mask_sliver"],
+        Pairwise,
+        &["Minimum Solder Mask Sliver"],
+        &["Mask: pad-to-mask, sliver, pad not covered, via tenting"],
+        &["solder_mask_min_width"],
+    ),
+    k(
+        "silk_to_mask",
+        "Silk to solder mask",
+        "length",
+        Single,
+        &["silk_over_pad"],
+        Pairwise,
+        &["Silk To Solder Mask Clearance"],
+        &["Silkscreen: silk to pad/mask"],
+        &["silk_clearance"],
+    ),
+    k(
+        "silk_to_via",
+        "Silk to via",
+        "length",
+        Single,
+        &["silk_over_via"],
+        Pairwise,
+        &[],
+        &[],
+        &[],
+    ),
+    k(
+        "silk_to_silk",
+        "Silk to silk",
+        "length",
+        Single,
+        &["silk_overlap"],
+        Pairwise,
+        &["Silk To Silk Clearance"],
+        &[],
+        &["silk_clearance"],
+    ),
+    k(
+        "silk_to_edge",
+        "Silk to board edge",
+        "length",
+        Single,
+        &["silk_off_board"],
+        PerObject,
+        &[],
+        &[],
+        &[],
+    ),
+    k(
+        "silk_text.height_min",
+        "Designator height",
+        "length",
+        Single,
+        &["silk_text_small"],
+        PerObject,
+        &[],
+        &["Silkscreen: text size"],
+        &["text_height"],
+    ),
+    k(
+        "silk_text.stroke_min",
+        "Designator stroke",
+        "length",
+        Single,
+        &["silk_text_small"],
+        PerObject,
+        &[],
+        &["Silkscreen: text size"],
+        &["text_thickness"],
+    ),
+    k(
+        "designator_orientation",
+        "Designator reading",
+        "two|four|any",
+        Single,
+        &["designator_unreadable"],
+        PerObject,
+        &[],
+        &[],
+        &[],
+    ),
+    k(
         "track_width",
         "Track width",
         "length",
@@ -482,8 +636,16 @@ pub const ALTIUM: &[(&str, &str, Status)] = &[
     ("SMD To Plane", "SMT", Status::Planned("16.D")),
     ("SMD Neck-Down", "SMT", Status::Planned("16.D")),
     ("SMD Entry", "SMT", Status::Planned("16.D")),
-    ("Solder Mask Expansion", "Mask", Status::Planned("16.B")),
-    ("Paste Mask Expansion", "Mask", Status::Planned("16.B")),
+    (
+        "Solder Mask Expansion",
+        "Mask",
+        Status::Covered(&["mask.expansion", "mask.none", "via_mask"]),
+    ),
+    (
+        "Paste Mask Expansion",
+        "Mask",
+        Status::Covered(&["paste.margin", "paste.ratio", "paste.none"]),
+    ),
     (
         "Power Plane Connect Style",
         "Plane",
@@ -533,17 +695,17 @@ pub const ALTIUM: &[(&str, &str, Status)] = &[
     (
         "Minimum Solder Mask Sliver",
         "Manufacturing",
-        Status::Planned("16.B"),
+        Status::Covered(&["mask_sliver_min"]),
     ),
     (
         "Silk To Solder Mask Clearance",
         "Manufacturing",
-        Status::Planned("16.B"),
+        Status::Covered(&["silk_to_mask"]),
     ),
     (
         "Silk To Silk Clearance",
         "Manufacturing",
-        Status::Planned("16.B"),
+        Status::Covered(&["silk_to_silk"]),
     ),
     ("Net Antennae", "Manufacturing", Status::Planned("16.D")),
     (
@@ -728,7 +890,7 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
     (
         "Mask: pad-to-mask, sliver, pad not covered, via tenting",
         "Fabrication",
-        Status::Planned("16.B"),
+        Status::Covered(&["mask.expansion", "mask_sliver_min", "via_mask"]),
     ),
     (
         "Annular ring",
@@ -744,7 +906,11 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
     (
         "Silkscreen: silk to pad/mask, silk over part, text size",
         "Fabrication",
-        Status::Planned("16.B"),
+        Status::Covered(&[
+            "silk_to_mask",
+            "silk_text.height_min",
+            "silk_text.stroke_min",
+        ]),
     ),
     (
         "Drill: size, hole to hole, drill to copper",
@@ -754,7 +920,7 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
     (
         "Paste: paste to pad, no-paste pads",
         "Fabrication",
-        Status::Planned("16.B"),
+        Status::Covered(&["paste.margin", "paste.none"]),
     ),
     (
         "Test points: probe spacing, testpoint to component",
@@ -812,6 +978,26 @@ pub fn json(only: Option<&str>) -> serde_json::Value {
 mod tests {
     use super::*;
 
+    /// #1746: every code the catalogue names is one DRC raises, but the
+    /// SI and PI analyses' (judged by `board drc --si`/`--pi`, outside DRC).
+    #[test]
+    fn every_catalogued_code_is_one_drc_raises() {
+        for k in CATALOGUE {
+            for c in k.codes {
+                if c.starts_with("si_") || c.starts_with("pi_") {
+                    continue;
+                }
+                let code: crate::error::Code = serde_json::from_value(serde_json::json!(c))
+                    .unwrap_or_else(|_| panic!("{} names {c}, not a code", k.key));
+                assert!(
+                    crate::board::drc::RAISES.contains(&code),
+                    "{} names {c}, which DRC doesn't raise",
+                    k.key
+                );
+            }
+        }
+    }
+
     /// `rules set`'s keys as the catalogue names them: placeholders
     /// dropped, alternatives (`pair.gap|width`) spelled out.
     fn settable() -> Vec<String> {
@@ -868,7 +1054,7 @@ mod tests {
                     }
                 }
                 Status::Planned(plan) => assert!(
-                    ["16.B", "16.C", "16.D", "16.E", "16.F", "16.G", "16.J", "17"].contains(plan),
+                    ["16.C", "16.D", "16.E", "16.F", "16.G", "16.J", "17"].contains(plan),
                     "{name}: {plan}"
                 ),
                 Status::NotApplicable(why) => assert!(!why.is_empty(), "{name}"),

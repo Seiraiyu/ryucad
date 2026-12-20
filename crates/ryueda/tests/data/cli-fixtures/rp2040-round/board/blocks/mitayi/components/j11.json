@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "kind": "ryueda.component",
+  "of": {
+    "id": "conn6_tc2030"
+  },
+  "pins": {
+    "1": {
+      "rail": "v3v3"
+    },
+    "2": "swdio",
+    "3": "run",
+    "4": "swclk",
+    "5": {
+      "rail": "gnd"
+    },
+    "6": "nc"
+  },
+  "refdes": "J11"
+}

@@ -231,7 +231,136 @@ pub struct RuleSet {
     /// Whether a via may sit in a surface pad (ryueda 16.A, format 3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via_in_pad: Option<ViaInPad>,
+    /// Mask openings' expansion, or none (ryueda 16.B, format 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask: Option<MaskRule>,
+    /// How vias are covered (ryueda 16.B, format 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_mask: Option<ViaMask>,
+    /// Paste openings' margin and ratio, or none (ryueda 16.B, format 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paste: Option<PasteRule>,
+    /// The least mask web between two openings (ryueda 16.B, format 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask_sliver_min_nm: Option<i64>,
+    /// Silk's least distance to a mask opening, a tented via's disc, other
+    /// owners' silk and the board edge (ryueda 16.B, format 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silk_to_mask_nm: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silk_to_via_nm: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silk_to_silk_nm: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silk_to_edge_nm: Option<i64>,
+    /// A designator's least height and stroke (ryueda 16.B, format 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silk_text: Option<SilkTextRule>,
+    /// The rotations a designator may read at (ryueda 16.B, format 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub designator_orientation: Option<Orientation>,
 }
+
+/// A designator's least height and stroke (ryueda 16.B).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SilkTextRule {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height_min_nm: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke_min_nm: Option<i64>,
+}
+
+/// Which way a designator may read, seen from its own side (ryueda 16.B).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Orientation {
+    /// Left to right or bottom to top: (−90°, 90°].
+    #[default]
+    Two,
+    /// Those, and exactly 180° and 270° (design 1360: `four` admits the
+    /// two upside-down quarter turns). Any other angle in (90°, 270°),
+    /// 135° say, still fails: it reads upside down without being one of
+    /// the four a fabricator's silk is drawn at.
+    Four,
+    Any,
+}
+
+impl Orientation {
+    pub fn name(self) -> &'static str {
+        match self {
+            Orientation::Two => "two",
+            Orientation::Four => "four",
+            Orientation::Any => "any",
+        }
+    }
+
+    /// Whether a reading angle `theta` (millidegrees, any range) passes.
+    pub fn reads(self, theta: i64) -> bool {
+        let t = theta.rem_euclid(360_000);
+        let two = t <= 90_000 || t > 270_000;
+        match self {
+            Orientation::Two => two,
+            Orientation::Four => two || t == 180_000 || t == 270_000,
+            Orientation::Any => true,
+        }
+    }
+}
+
+/// A mask rule (ryueda 16.B): each field resolves on its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MaskRule {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expansion_nm: Option<i64>,
+    /// `true`: no opening at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub none: Option<bool>,
+}
+
+/// A paste rule (ryueda 16.B): each field resolves on its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PasteRule {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub margin_nm: Option<i64>,
+    /// Of the pad's smaller side, millionths (negative shrinks).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ratio_ppm: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub none: Option<bool>,
+}
+
+/// How a via is covered (ryueda 16.B).
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ViaMask {
+    /// Mask over the via on both sides: as before 16.B.
+    #[default]
+    Tented,
+    /// An opening on each outer side.
+    Untented,
+    /// Mask pushed into the barrel, no opening.
+    Plugged,
+    /// Filled and capped, no opening.
+    Filled,
+}
+
+impl ViaMask {
+    pub fn name(self) -> &'static str {
+        match self {
+            ViaMask::Tented => "tented",
+            ViaMask::Untented => "untented",
+            ViaMask::Plugged => "plugged",
+            ViaMask::Filled => "filled",
+        }
+    }
+}
+
+/// The most a mask expansion or paste margin may say either way: 10 mm.
+pub const OPENING_CHANGE_MAX_NM: i64 = 10_000_000;
 
 /// What a via may do in a surface pad (ryueda 16.A).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -362,6 +491,7 @@ fn judge_set(s: &RuleSet, p: &Preset, at: &str, class: bool, out: &mut Vec<Fault
     );
     floor("courtyard_clearance_nm", s.courtyard_clearance_nm, 0);
     floor("placement_grid_nm", s.placement_grid_nm, 1);
+    floor("mask_sliver_min_nm", s.mask_sliver_min_nm, p.mask_bridge_nm);
     if let Some(v) = s.via {
         if v.drill_nm < p.drill_min_nm {
             out.push(below(
@@ -459,6 +589,8 @@ fn judge_set(s: &RuleSet, p: &Preset, at: &str, class: bool, out: &mut Vec<Fault
             );
         }
     }
+    judge_openings(s, at, out);
+    judge_silk(s, at, out);
     if s.via_in_pad == Some(ViaInPad::Filled)
         && p.via_in_pad != super::preset::ViaInPadOffer::FilledCapped
     {
@@ -637,6 +769,15 @@ fn judge_8c(s: &RuleSet, p: &Preset, at: &str, class: bool, out: &mut Vec<Fault>
 
 /// Whether a rules file's JSON holds a fanout rule anywhere (format 3,
 /// ryueda 17.C): the defaults', a class's, or a class's layer's.
+/// Whether a rules file says anything of openings (ryueda 16.B): only then
+/// are a board's shapes built through its rules.
+pub fn has_openings(f: &RulesFile) -> bool {
+    std::iter::once(&f.defaults)
+        .chain(f.classes.values())
+        .chain(f.scoped.values().map(|r| &r.set))
+        .any(|s| s.mask.is_some() || s.paste.is_some() || s.via_mask.is_some())
+}
+
 pub fn has_fanout(v: &serde_json::Value) -> bool {
     let set = |s: &serde_json::Value| {
         s.get("fanout").is_some()
@@ -662,6 +803,62 @@ pub fn layer_name_ok(l: &str) -> bool {
 
 /// What is wrong with a rules file against its board's preset and its
 /// design's classes; each fault without its `path` (the caller adds it).
+/// A rule set's mask and paste fields (ryueda 16.B): changes within 10 mm
+/// either way, ratios within ±100 %.
+fn judge_silk(s: &RuleSet, at: &str, out: &mut Vec<Fault>) {
+    let mut non_negative = |field: String, v: Option<i64>| {
+        if let Some(v) = v
+            && v < 0
+        {
+            out.push(
+                Fault::error(Code::InvalidDocument, format!("{v} nm is negative"))
+                    .with("pointer", field),
+            );
+        }
+    };
+    non_negative(format!("{at}/silk_to_mask_nm"), s.silk_to_mask_nm);
+    non_negative(format!("{at}/silk_to_via_nm"), s.silk_to_via_nm);
+    non_negative(format!("{at}/silk_to_silk_nm"), s.silk_to_silk_nm);
+    non_negative(format!("{at}/silk_to_edge_nm"), s.silk_to_edge_nm);
+    if let Some(t) = s.silk_text {
+        non_negative(format!("{at}/silk_text/height_min_nm"), t.height_min_nm);
+        non_negative(format!("{at}/silk_text/stroke_min_nm"), t.stroke_min_nm);
+    }
+}
+
+fn judge_openings(s: &RuleSet, at: &str, out: &mut Vec<Fault>) {
+    let mut change = |field: String, v: Option<i64>| {
+        if let Some(v) = v
+            && v.abs() > OPENING_CHANGE_MAX_NM
+        {
+            out.push(
+                Fault::error(
+                    Code::InvalidDocument,
+                    format!("{v} nm is more than 10 mm either way"),
+                )
+                .with("pointer", field),
+            );
+        }
+    };
+    if let Some(m) = s.mask {
+        change(format!("{at}/mask/expansion_nm"), m.expansion_nm);
+    }
+    if let Some(pr) = s.paste {
+        change(format!("{at}/paste/margin_nm"), pr.margin_nm);
+    }
+    if let Some(r) = s.paste.and_then(|p| p.ratio_ppm)
+        && !(-1_000_000..=1_000_000).contains(&r)
+    {
+        out.push(
+            Fault::error(
+                Code::InvalidDocument,
+                format!("a paste ratio is between -100% and 100%, not {r} ppm"),
+            )
+            .with("pointer", format!("{at}/paste/ratio_ppm")),
+        );
+    }
+}
+
 pub fn judge(r: &RulesFile, preset: &Preset, classes: &BTreeSet<Id>, copper: usize) -> Vec<Fault> {
     let mut out = Vec::new();
     judge_set(&r.defaults, preset, "/defaults", false, &mut out);
@@ -718,6 +915,16 @@ pub const NOT_SEVERABLE: [Code; 4] = [
     Code::BoardFootprintUnsupported,
     Code::NetClaimMismatch,
 ];
+
+/// The codes a board's `severity` can set (#1746): DRC's, but those that
+/// can't change. Their names, for refusals.
+pub fn severable() -> Vec<String> {
+    super::drc::RAISES
+        .iter()
+        .filter(|c| !NOT_SEVERABLE.contains(c))
+        .map(|c| serde_json::json!(c).as_str().unwrap_or_default().to_owned())
+        .collect()
+}
 
 /// The fields a scoped set can't hold yet (16.A), and the set without them.
 fn unscopable(s: &RuleSet) -> (Vec<&'static str>, RuleSet) {
@@ -845,6 +1052,12 @@ fn judge_scoped(
             Ok(c) if NOT_SEVERABLE.contains(&c) => out.push(invalid(
                 at,
                 format!("{name}'s severity can't change: fix it"),
+            )),
+            // #1746: a code DRC never raises (an SI or PI analysis's, ERC's)
+            // would be written and do nothing.
+            Ok(c) if !super::drc::RAISES.contains(&c) => out.push(invalid(
+                at,
+                format!("{name} isn't a code DRC raises: a board's severity sets DRC's codes only"),
             )),
             Ok(_) => {}
         }
@@ -1397,6 +1610,39 @@ impl Rules {
         }
     }
 
+    /// The parts' facts by their labels (refdes), for silk owners
+    /// (`<board>:<label>`) (ryueda 16.B).
+    pub fn labels(&self) -> BTreeMap<&str, &PartFacts> {
+        self.parts
+            .values()
+            .filter_map(|f| Some((f.refdes.as_deref()?, f)))
+            .collect()
+    }
+
+    /// A silk item's subject (ryueda 16.B): its part when the owner is
+    /// one (`<board>:<label>`), else the board's (a drawing). `labels` is
+    /// [`Rules::labels`].
+    pub fn subject_part<'a>(
+        &'a self,
+        owner: &'a str,
+        kind: crate::query::Kind,
+        layer: &'a str,
+        labels: &BTreeMap<&'a str, &'a PartFacts>,
+    ) -> crate::query::Subject<'a> {
+        let mut s = self.subject_net(None);
+        s.kind = Some(kind);
+        s.layer = layer.split('.').nth(1);
+        if let Some((_, label)) = owner.split_once(':')
+            && !label.starts_with("drawing/")
+        {
+            s.part = Some(label);
+            if let Some(f) = labels.get(label) {
+                s.footprint = f.footprint.as_deref();
+            }
+        }
+        s
+    }
+
     /// The highest-priority single-scope rule matching `s` that sets the
     /// field, with its source (ryueda 16.A).
     fn scoped_single<T>(
@@ -1831,6 +2077,146 @@ impl Rules {
         }
     }
 
+    /// The value of the highest rule level that sets a field: a scoped
+    /// rule's, the class's, else the board's (ryueda 16.B).
+    fn level_of<T>(
+        &self,
+        s: &crate::query::Subject,
+        get: impl Fn(&RuleSet) -> Option<T>,
+    ) -> Option<(T, String)> {
+        self.scoped_single(s, &get)
+            .or_else(|| {
+                self.class_set(s.net)
+                    .and_then(|(id, set)| get(set).map(|v| (v, format!("class:{id}"))))
+            })
+            .or_else(|| get(&self.file.defaults).map(|v| (v, "board".to_owned())))
+    }
+
+    /// Silk's least distance to an opening: the rules', else the preset's
+    /// (none: 0, touching only) (ryueda 16.B).
+    pub fn silk_to_mask_of(&self, owner: &crate::query::Subject) -> Resolved {
+        let p = self.preset.silk_to_mask_nm.unwrap_or(0);
+        self.pick_for(owner, |s| s.silk_to_mask_nm, p, 0)
+    }
+
+    pub fn silk_to_via_of(&self, owner: &crate::query::Subject) -> Resolved {
+        self.pick_for(owner, |s| s.silk_to_via_nm, 0, 0)
+    }
+
+    pub fn silk_to_silk_of(&self, owner: &crate::query::Subject) -> Resolved {
+        self.pick_for(owner, |s| s.silk_to_silk_nm, 0, 0)
+    }
+
+    pub fn silk_to_edge_of(&self, owner: &crate::query::Subject) -> Resolved {
+        self.pick_for(owner, |s| s.silk_to_edge_nm, 0, 0)
+    }
+
+    /// A designator's least height and stroke, each from the highest
+    /// level that sets it, else the preset's (none: not judged).
+    pub fn silk_text_of(
+        &self,
+        owner: &crate::query::Subject,
+    ) -> (Option<Resolved>, Option<Resolved>) {
+        let p = &self.preset;
+        let preset = |v: Option<i64>| {
+            v.map(|value| Resolved {
+                value,
+                source: format!("preset:{}", p.name),
+            })
+        };
+        let h = self
+            .level_of(owner, |s| s.silk_text.and_then(|t| t.height_min_nm))
+            .map(|(value, source)| Resolved { value, source })
+            .or_else(|| preset(p.silk_text_height_min_nm));
+        let w = self
+            .level_of(owner, |s| s.silk_text.and_then(|t| t.stroke_min_nm))
+            .map(|(value, source)| Resolved { value, source })
+            .or_else(|| preset(p.silk_stroke_min_nm));
+        (h, w)
+    }
+
+    /// The rotations a designator may read at, and what said so.
+    pub fn orientation_of(&self, owner: &crate::query::Subject) -> (Orientation, String) {
+        self.level_of(owner, |s| s.designator_orientation)
+            .unwrap_or((Orientation::Two, "ryueda".to_owned()))
+    }
+
+    /// The widest silk distance any rule asks: the index's reach.
+    pub fn widest_silk(&self) -> i64 {
+        std::iter::once(&self.file.defaults)
+            .chain(self.file.classes.values())
+            .chain(self.order.iter().map(|(_, r)| &r.set))
+            .flat_map(|s| {
+                [
+                    s.silk_to_mask_nm,
+                    s.silk_to_via_nm,
+                    s.silk_to_silk_nm,
+                    s.silk_to_edge_nm,
+                ]
+            })
+            .flatten()
+            .chain(self.preset.silk_to_mask_nm)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// A pad's mask expansion from the rules alone; `None` when no level
+    /// sets one (then the pad's, its footprint's or the preset's rules).
+    pub fn mask_expansion_of(&self, pad: &crate::query::Subject) -> Option<Resolved> {
+        self.level_of(pad, |s| s.mask.and_then(|m| m.expansion_nm))
+            .map(|(value, source)| Resolved { value, source })
+    }
+
+    /// Whether the rules take a pad's mask opening away.
+    pub fn mask_none_of(&self, pad: &crate::query::Subject) -> bool {
+        self.level_of(pad, |s| s.mask.and_then(|m| m.none))
+            .is_some_and(|(v, _)| v)
+    }
+
+    pub fn paste_margin_of(&self, pad: &crate::query::Subject) -> Option<Resolved> {
+        self.level_of(pad, |s| s.paste.and_then(|m| m.margin_nm))
+            .map(|(value, source)| Resolved { value, source })
+    }
+
+    pub fn paste_ratio_of(&self, pad: &crate::query::Subject) -> Option<Resolved> {
+        self.level_of(pad, |s| s.paste.and_then(|m| m.ratio_ppm))
+            .map(|(value, source)| Resolved { value, source })
+    }
+
+    pub fn paste_none_of(&self, pad: &crate::query::Subject) -> bool {
+        self.level_of(pad, |s| s.paste.and_then(|m| m.none))
+            .is_some_and(|(v, _)| v)
+    }
+
+    /// How a via is covered, and what said so; `tented` from ryueda.
+    pub fn via_mask_of(&self, via: &crate::query::Subject) -> (ViaMask, String) {
+        self.level_of(via, |s| s.via_mask)
+            .unwrap_or((ViaMask::Tented, "ryueda".to_owned()))
+    }
+
+    /// The widest mask sliver any opening can ask (ryueda 16.B).
+    pub fn widest_mask_sliver(&self) -> i64 {
+        std::iter::once(&self.file.defaults)
+            .chain(self.file.classes.values())
+            .chain(self.order.iter().map(|(_, r)| &r.set))
+            .filter_map(|s| s.mask_sliver_min_nm)
+            .chain(std::iter::once(self.preset.mask_bridge_nm))
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The least mask web beside an opening's owner: the rules', else the
+    /// preset's bridge (0: not judged).
+    pub fn mask_sliver_of(&self, owner: &crate::query::Subject) -> Resolved {
+        let p = &self.preset;
+        self.pick_for(
+            owner,
+            |s| s.mask_sliver_min_nm,
+            p.mask_bridge_nm,
+            p.mask_bridge_nm,
+        )
+    }
+
     /// Whether a via may sit in the SMD pad `pad`, and what said so
     /// (ryueda 16.A): a scoped rule, the class, the board, else the
     /// preset's offering.
@@ -1881,6 +2267,15 @@ impl Rules {
     }
 }
 
+/// `silk_ref_overlap`, no longer raised, is read as `silk_overlap` in
+/// `--code`, `severity` and waivers through the ryueda 0.4 line (16.B).
+pub fn alias_of(code: Code) -> Option<Code> {
+    match code {
+        Code::SilkOverlap => Some(Code::SilkRefOverlap),
+        _ => None,
+    }
+}
+
 /// A board's severity overrides applied (ryueda 16.A): a code made an
 /// error or a warning, or dropped; the dropped codes, sorted.
 pub fn apply_severity(
@@ -1896,7 +2291,15 @@ pub fn apply_severity(
             .as_str()
             .unwrap_or_default()
             .to_owned();
-        match sev.get(&name) {
+        let alias = alias_of(x.code).and_then(|a| serde_json::json!(a).as_str().map(str::to_owned));
+        let (name, set) = match sev.get(&name) {
+            Some(l) => (name, Some(l)),
+            None => {
+                let l = alias.as_ref().and_then(|a| sev.get(a));
+                (alias.clone().unwrap_or(name), l)
+            }
+        };
+        match set {
             Some(Level::Off) => {
                 off.insert(name);
                 false
@@ -1943,7 +2346,7 @@ pub fn measurement(code: Code, details: &serde_json::Value) -> Option<(i64, bool
         | Code::DrcHoleClearance
         | Code::DrcEdgeClearance
         | Code::DrcHoleSpacing => Some((get("distance_nm")?, false)),
-        Code::DrcTrackWidth => Some((get("width_nm")?, false)),
+        Code::DrcTrackWidth | Code::DrcMaskSliver => Some((get("width_nm")?, false)),
         // 8.C's: worse is past the bound broken, further off the gap or
         // target, or more skew or uncoupled length.
         Code::DrcLength => Some((get("length_nm")?, details["bound"] == "max")),
@@ -1973,13 +2376,22 @@ pub fn apply_waivers(
 ) -> Vec<crate::board::drc::Finding> {
     let mut used = BTreeSet::new();
     for f in findings.iter_mut() {
-        let Some(w) = waivers.get(&f.id) else {
-            continue;
+        // A waiver written for the old code's ID holds (16.B's alias).
+        let old = alias_of(f.code).map(|a| super::drc::finding_id(a, board, &f.refs));
+        let (key, w) = match waivers.get(&f.id) {
+            Some(w) => (f.id.clone(), w),
+            None => match old
+                .as_ref()
+                .and_then(|o| waivers.get(o).map(|w| (o.clone(), w)))
+            {
+                Some(x) => x,
+                None => continue,
+            },
         };
         if NOT_WAIVABLE.contains(&f.code) {
             continue;
         }
-        used.insert(f.id.clone());
+        used.insert(key);
         let worse = match (w.limit, measurement(f.code, &f.details)) {
             (Some(limit), Some((now, larger_worse))) => {
                 if larger_worse {
@@ -2120,6 +2532,169 @@ impl Rules {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn silk_rules_resolve_by_scope_and_from_the_preset() {
+        use super::*;
+        use crate::board::preset;
+        use crate::query::{Kind, Subject};
+        let file: RulesFile = serde_json::from_str(r#"{"defaults":{"silk_to_silk_nm":100000,"designator_orientation":"four"},"scoped":{"j9":{"priority":3,"scope":{"part":"J9"},"set":{"silk_to_mask_nm":200000,"silk_text":{"height_min_nm":800000}}}}}"#).unwrap();
+        let rules = Rules::from_parts(
+            std::sync::Arc::new(preset::JLC_2L),
+            Some(file),
+            Default::default(),
+        );
+        let part = |p: &'static str| Subject {
+            part: Some(p),
+            kind: Some(Kind::Silk),
+            ..rules.subject_net(None)
+        };
+        let r = rules.silk_to_mask_of(&part("J9"));
+        assert_eq!((r.value, r.source.as_str()), (200_000, "rule:j9"));
+        let r = rules.silk_to_mask_of(&part("R1"));
+        assert_eq!((r.value, r.source.as_str()), (150_000, "preset:jlc-2l"));
+        assert_eq!(rules.silk_to_silk_of(&part("R1")).value, 100_000);
+        assert_eq!(rules.silk_to_via_of(&part("R1")).value, 0);
+        assert_eq!(rules.silk_to_edge_of(&part("R1")).value, 0);
+        // Text: each field resolves on its own.
+        let t = rules.silk_text_of(&part("J9"));
+        assert_eq!(
+            (t.0.map(|r| r.value), t.1.map(|r| r.value)),
+            (Some(800_000), Some(150_000))
+        );
+        assert_eq!(rules.orientation_of(&part("R1")).0, Orientation::Four);
+        assert_eq!(
+            Rules::plain(&preset::JLC_2L).orientation_of(&part("R1")),
+            (Orientation::Two, "ryueda".to_owned())
+        );
+        // `four` is the readable half and the two upside-down quarter turns
+        // exactly (design 1360); 135° is neither.
+        for (theta, two, four) in [
+            (0, true, true),
+            (45_000, true, true),
+            (90_000, true, true),
+            (135_000, false, false),
+            (180_000, false, true),
+            (225_000, false, false),
+            (270_000, false, true),
+            (-90_000, false, true),
+            (315_000, true, true),
+        ] {
+            assert_eq!(Orientation::Two.reads(theta), two, "{theta}");
+            assert_eq!(Orientation::Four.reads(theta), four, "{theta}");
+        }
+        assert_eq!(rules.widest_silk(), 200_000);
+        // Negative distances are faults at their pointers.
+        let bad: RulesFile = serde_json::from_str(
+            r#"{"defaults":{"silk_to_via_nm":-1,"silk_text":{"stroke_min_nm":-5}}}"#,
+        )
+        .unwrap();
+        let ptrs: Vec<String> = judge(&bad, &preset::JLC_2L, &BTreeSet::new(), 2)
+            .iter()
+            .map(|f| f.error.details["pointer"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            ptrs,
+            [
+                "/defaults/silk_to_via_nm",
+                "/defaults/silk_text/stroke_min_nm"
+            ]
+        );
+    }
+
+    #[test]
+    fn openings_resolve_by_scope_then_class_then_board_then_preset() {
+        use super::*;
+        use crate::query::{Kind, Subject};
+        let file: RulesFile = serde_json::from_str(r#"{"defaults":{"mask":{"expansion_nm":20000},"via_mask":"untented"},"classes":{"power":{"paste":{"margin_nm":-30000}}},"scoped":{"j9":{"priority":3,"scope":{"part":"J9"},"set":{"paste":{"none":true},"mask":{"expansion_nm":-10000}}},"gnd":{"priority":1,"scope":{"net":"gnd"},"set":{"via_mask":"filled","mask_sliver_min_nm":150000}}}}"#).unwrap();
+        let rules = Rules::from_parts(
+            std::sync::Arc::new(crate::board::preset::JLC_2L),
+            Some(file),
+            [("vin".to_owned(), Id::parse("power", "class").unwrap())]
+                .into_iter()
+                .collect(),
+        );
+        let pad = |net: &'static str, part: &'static str| Subject {
+            kind: Some(Kind::SmdPad),
+            layer: Some("top"),
+            part: Some(part),
+            ..rules.subject_net(Some(net))
+        };
+        // J9's scoped rule wins over the board's.
+        let r = rules.mask_expansion_of(&pad("sig", "J9")).unwrap();
+        assert_eq!((r.value, r.source.as_str()), (-10_000, "rule:j9"));
+        let r = rules.mask_expansion_of(&pad("sig", "R1")).unwrap();
+        assert_eq!((r.value, r.source.as_str()), (20_000, "board"));
+        // No rule level says: the caller takes the footprint's or the preset's.
+        let plain = Rules::plain(&crate::board::preset::JLC_2L);
+        assert_eq!(plain.mask_expansion_of(&plain.subject_net(None)), None);
+        assert!(rules.paste_none_of(&pad("sig", "J9")));
+        assert!(!rules.paste_none_of(&pad("sig", "R1")));
+        assert!(!rules.mask_none_of(&pad("sig", "R1")));
+        let r = rules.paste_margin_of(&pad("vin", "R1")).unwrap();
+        assert_eq!((r.value, r.source.as_str()), (-30_000, "class:power"));
+        assert_eq!(rules.paste_ratio_of(&pad("vin", "R1")), None);
+        // Tenting: gnd's scoped rule, else the board's, else tented.
+        let via = |net: &'static str| Subject {
+            kind: Some(Kind::Via),
+            ..rules.subject_net(Some(net))
+        };
+        assert_eq!(rules.via_mask_of(&via("gnd")).0, ViaMask::Filled);
+        assert_eq!(
+            rules.via_mask_of(&via("sig")),
+            (ViaMask::Untented, "board".to_owned())
+        );
+        assert_eq!(
+            plain.via_mask_of(&plain.subject_net(Some("sig"))),
+            (ViaMask::Tented, "ryueda".to_owned())
+        );
+        // The sliver: scoped, else the preset's bridge.
+        assert_eq!(rules.mask_sliver_of(&via("gnd")).value, 150_000);
+        let r = rules.mask_sliver_of(&pad("sig", "R1"));
+        assert_eq!((r.value, r.source.as_str()), (100_000, "preset:jlc-2l"));
+        // Whether the file says anything of openings.
+        assert!(has_openings(&rules.file));
+        assert!(!has_openings(&RulesFile::default()));
+    }
+
+    #[test]
+    fn mask_paste_and_tenting_read_write_and_are_judged() {
+        use super::*;
+        let text = r#"{"format":3,"kind":"ryueda.board-rules","defaults":{"via_mask":"untented","mask_sliver_min_nm":120000},"scoped":{"tc":{"priority":4,"scope":{"part":"J9"},"set":{"paste":{"none":true},"mask":{"expansion_nm":-10000}}},"fine":{"priority":2,"scope":{"footprint":"QFN*"},"set":{"paste":{"ratio_ppm":-100000}}}}}"#;
+        let v: serde_json::Value = serde_json::from_str(text).unwrap();
+        let mut body = v.clone();
+        body.as_object_mut().unwrap().remove("format");
+        body.as_object_mut().unwrap().remove("kind");
+        let f: RulesFile = serde_json::from_value(body).unwrap();
+        assert_eq!(f.defaults.via_mask, Some(ViaMask::Untented));
+        let tc = &f.scoped[&Id::parse("tc", "rule").unwrap()].set;
+        assert_eq!(tc.paste.unwrap().none, Some(true));
+        assert_eq!(tc.mask.unwrap().expansion_nm, Some(-10_000));
+        // It writes back as it read.
+        let back = serde_json::to_value(&f).unwrap();
+        assert_eq!(back["defaults"]["via_mask"], "untented");
+        // Format 3: a 2 reader can't hold them, defaults alone included.
+        let only =
+            serde_json::json!({"kind": "ryueda.board-rules", "defaults": {"via_mask": "plugged"}});
+        assert_eq!(crate::conn::format_of("ryueda.board-rules", &only), 3);
+        // Under the preset's bridge, an expansion past 10 mm, a ratio past
+        // a whole pad: faults at their pointers.
+        let bad: RulesFile = serde_json::from_str(r#"{"defaults":{"mask_sliver_min_nm":50000,"paste":{"ratio_ppm":-1500000},"mask":{"expansion_nm":20000000}}}"#).unwrap();
+        let faults = judge(&bad, &crate::board::preset::JLC_2L, &BTreeSet::new(), 2);
+        let ptrs: Vec<String> = faults
+            .iter()
+            .map(|f| f.error.details["pointer"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            ptrs,
+            [
+                "/defaults/mask_sliver_min_nm",
+                "/defaults/mask/expansion_nm",
+                "/defaults/paste/ratio_ppm"
+            ],
+            "{faults:?}"
+        );
+    }
+
     #[test]
     fn the_new_codes_waive_by_their_measurement() {
         use super::*;
@@ -2373,7 +2948,7 @@ mod tests {
                 "d": {"priority": 3, "scope": {"kind": "via"}, "scope2": {"kind": "smd_pad"}, "set": {"track_width_nm": 200000}},
                 "e": {"priority": 4, "scope": {"net": ""}, "set": {"clearance_nm": 200000}}
             },
-            "severity": {"net_short": "warning", "no_such_code": "off", "drc_keepout": "warning"}
+            "severity": {"net_short": "warning", "no_such_code": "off", "drc_keepout": "warning", "pi_ir_drop": "off"}
         }))
         .unwrap();
         let faults = judge(&f, p, &classes, 2);
@@ -2396,13 +2971,14 @@ mod tests {
             ("invalid_document", "/scoped/e/scope"),
             ("invalid_document", "/severity/net_short"),
             ("invalid_document", "/severity/no_such_code"),
+            ("invalid_document", "/severity/pi_ir_drop"),
         ] {
             assert!(
                 at.contains(&(want.0.into(), want.1.into())),
                 "{want:?} in {at:?}"
             );
         }
-        assert_eq!(at.len(), 9, "{at:?}");
+        assert_eq!(at.len(), 10, "{at:?}");
     }
 
     #[test]

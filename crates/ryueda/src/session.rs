@@ -49,6 +49,10 @@ pub struct Session {
     /// The last [`LAID`] revision lay-outs, by the revision's key, the
     /// block and the layer, most recently used first.
     pub(crate) laid: Vec<(String, LaidThen)>,
+    /// What the compare caches read and laid out afresh (ryucad 51.D,
+    /// #1679), which `daemon status` reports: a redraw that kept HEAD
+    /// reads nothing.
+    pub(crate) reads: Reads,
     /// The release branch as last read and the refs it was read at
     /// ([`crate::pdm::history`]): read again only when they move.
     pub(crate) pdm: Option<(String, ryupdm::history::Releases)>,
@@ -65,6 +69,10 @@ pub struct Session {
     /// used first, each with the key ([`Session::board_key`]) it was last
     /// carried to.
     pub(crate) lives: Vec<(crate::id::Id, String, crate::board::live::Live)>,
+    /// How many times a board's check was asked for: a test's count of
+    /// the per-op checks a batch skips (ryueda 15.B).
+    #[cfg(test)]
+    pub(crate) board_checks: usize,
     /// Each board's state before its last write, where keeping it cost
     /// nothing (a rebuild's old state, a certified route's originals), by
     /// the key it was built for (ryueda 8.B, #1189): an undo back to it
@@ -78,6 +86,9 @@ pub struct Session {
     /// Whether the request may write DRC errors (`--allow-errors`, ryueda
     /// 15.A), set and cleared beside `brief`.
     pub(crate) allow_errors: bool,
+    /// Whether a batch's ops are running (ryueda 15.B): `drc::delta`
+    /// answers nothing, the batch's end state being judged once.
+    pub(crate) batching: bool,
     /// The last [`NETLISTS`] designs flattened from the working files,
     /// most recently used first: dropped whenever the project is read
     /// again ([`Session::set_project`]).
@@ -290,6 +301,15 @@ fn listed(root: &Path) -> Vec<(PathBuf, std::fs::Metadata)> {
         .collect()
 }
 
+/// The revisions [`Session::at_files`] read from Git and the lay-outs
+/// [`Session::laid_at`] made since the session opened: their caches'
+/// misses.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Reads {
+    pub(crate) revisions: u64,
+    pub(crate) lay_outs: u64,
+}
+
 impl Session {
     /// The scene kept under `key`, now the most recently used.
     pub(crate) fn scene(&mut self, key: &str) -> Option<std::sync::Arc<String>> {
@@ -330,11 +350,14 @@ impl Session {
             merge_status: None,
             scenes: Vec::new(),
             laid: Vec::new(),
+            reads: Reads::default(),
             pdm: None,
             pins,
             pins_key,
             fetched: None,
             lives: Vec::new(),
+            #[cfg(test)]
+            board_checks: 0,
             flattened: Vec::new(),
             owners_kept: Vec::new(),
             scene_tokens: Vec::new(),
@@ -343,6 +366,7 @@ impl Session {
             dry: None,
             brief: false,
             allow_errors: false,
+            batching: false,
             netlists: Vec::new(),
             sims: Vec::new(),
             channels: Vec::new(),
@@ -366,6 +390,10 @@ impl Session {
         &mut self,
         board: &crate::id::Id,
     ) -> Result<std::sync::Arc<crate::board::drc::BoardCheck>> {
+        #[cfg(test)]
+        {
+            self.board_checks += 1;
+        }
         let key = self.board_key(board)?;
         if let Some(i) = self.lives.iter().position(|(id, _, _)| id == board) {
             // Taken out first: an update that fails leaves no state kept.
@@ -517,6 +545,7 @@ impl Session {
             self.revisions.insert(0, hit);
             return Ok((commit, key, p, f));
         }
+        self.reads.revisions += 1;
         let r = crate::git::revision(&self.root, &commit)?;
         let p = std::sync::Arc::new(Project::load_from(
             &self.root,
@@ -592,6 +621,7 @@ impl Session {
             self.laid.insert(0, hit);
             return l;
         }
+        self.reads.lay_outs += 1;
         let l = std::sync::Arc::new(crate::compare::lay_then(then, b, layer));
         self.laid.insert(0, (k, l.clone()));
         self.laid.truncate(LAID);
@@ -1133,14 +1163,18 @@ mod tests {
     /// every file does.
     #[test]
     fn a_watched_session_sees_outside_edits_and_its_own_writes() {
+        eprintln!("#1778: project");
         let (dir, _) = crate::netlist::tests::project(&[]);
         let root = dir.path().join("board");
         let marks = tempfile::tempdir().unwrap();
+        eprintln!("#1778: open");
         let mut s = Session::open(&root)
             .unwrap()
             .with_watch(&marks.path().join("m"));
+        eprintln!("#1778: watch status");
         assert_eq!(s.watch_status().unwrap()["watching"], true);
         // The first request checks every file: the watch just started.
+        eprintln!("#1778: first refresh");
         s.refresh_changes().unwrap();
         let rail = std::fs::read_dir(root.join("rails"))
             .unwrap()
@@ -1152,15 +1186,21 @@ mod tests {
         let text = std::fs::read_to_string(&rail).unwrap();
         let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
         v["name"] = serde_json::json!("Renamed");
+        eprintln!("#1778: outside write");
         std::fs::write(&rail, crate::canonical::to_string(&v)).unwrap();
+        eprintln!("#1778: refresh after it");
         let changes = s.refresh_changes().unwrap();
         assert_eq!(changes, vec![(rel.clone(), "modified")]);
+        eprintln!("#1778: refresh again");
         assert!(s.refresh_changes().unwrap().is_empty(), "nothing more");
         // A write of its own, taken in: the next request finds nothing new.
         let w = crate::write::Writes(vec![(rel.clone(), Some(text.clone()))]);
+        eprintln!("#1778: commit");
         crate::write::commit(&mut s, "a rail", w).unwrap();
+        eprintln!("#1778: refresh after commit");
         assert!(s.refresh_changes().unwrap().is_empty(), "its own write");
         assert_eq!(std::fs::read_to_string(&rail).unwrap(), text);
+        eprintln!("#1778: status");
         let w = s.watch_status().unwrap();
         assert_eq!(w["full_checks"], 1, "{w}");
         assert!(w["narrowed_checks"].as_u64().unwrap() >= 3, "{w}");
@@ -1168,6 +1208,9 @@ mod tests {
             ryu_session::fresh::no_watch_var(<crate::Eda as ryu_session::Product>::NAME),
             "RYUEDA_NO_WATCH"
         );
+        eprintln!("#1778: drop");
+        drop(s);
+        eprintln!("#1778: end");
     }
 
     #[test]

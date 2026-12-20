@@ -1108,6 +1108,8 @@ fn a_compare_scene_is_within_its_bar() {
 /// Design 688's bar: a 500-part block's compare scene drawn again within
 /// 150 ms of a value edit, through a warm daemon (ten times looser
 /// without RYUEDA_BARS=1). Met in ryueda 21.A (#802; see the test above).
+/// The redraw must take HEAD from the session's caches, which `daemon
+/// status` counts (#1679), on any machine.
 #[test]
 fn a_redraw_while_comparing_is_within_its_bar() {
     let dir = tempfile::tempdir().unwrap();
@@ -1131,6 +1133,7 @@ fn a_redraw_while_comparing_is_within_its_bar() {
         .unwrap()
         .to_owned();
     ryueda(&["component", "edit", &part, "--value", "22 kOhm"]);
+    let read = ryueda(&["daemon", "status"])["session"]["reads"].clone();
     let start = Instant::now();
     let after = ryueda(&[
         "scene",
@@ -1142,6 +1145,14 @@ fn a_redraw_while_comparing_is_within_its_bar() {
         "HEAD",
     ]);
     let drawn = start.elapsed();
+    // The bar's intent on any machine (#1679): HEAD came from the
+    // session's caches, neither read from Git nor laid out again; only
+    // the working block was.
+    assert_eq!(
+        ryueda(&["daemon", "status"])["session"]["reads"],
+        read,
+        "the redraw read or laid out HEAD again"
+    );
     ryueda(&["daemon", "stop"]);
     let mark = after["owners"]
         .as_array()
@@ -1152,7 +1163,58 @@ fn a_redraw_while_comparing_is_within_its_bar() {
         .clone();
     assert_eq!(mark, "changed", "{part} is marked");
     println!("{part} edited; its compare sheet drawn again in {drawn:?}");
-    assert!(drawn < bar(Duration::from_millis(150)), "{drawn:?}");
+    // Loose: twice the worst full.yml run recorded on ubuntu-24.04-arm's
+    // debug build (1.52 s in dry run 49798622519, 1.508 s in nightly run
+    // 50455984995; twenty isolated runs took 0.99-1.10 s), as #1429 did.
+    assert!(
+        drawn < bar_or(Duration::from_millis(150), Duration::from_millis(3100)),
+        "{drawn:?}"
+    );
+}
+
+/// `daemon status` counts what the compare caches read afresh (ryucad
+/// 51.D, #1679): the first compare against HEAD reads the revision from
+/// Git and lays its block out; after an edit, drawing a sheet of the
+/// compare again does neither.
+#[test]
+fn a_daemon_counts_the_revisions_it_reads_and_lays_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    generated::write(&board, 1, 20);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["layout", "--block", "ch"]);
+    git(&board, &["init", "-q"]);
+    git(&board, &["add", "."]);
+    git(&board, &["commit", "-q", "-m", "twenty"]);
+    let reads = || ryueda(&["daemon", "status"])["session"]["reads"].clone();
+    let first = ryueda(&["scene", "--block", "ch", "--compare", "HEAD"]);
+    let read = reads();
+    assert!(read["revisions"].as_u64() >= Some(1), "{read}");
+    assert!(read["lay_outs"].as_u64() >= Some(1), "{read}");
+    let part = first["owners"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["kind"] == "component")
+        .unwrap()["ref"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    ryueda(&["component", "edit", &part, "--value", "22 kOhm"]);
+    let read = reads();
+    let sheet = first["sheet"].as_str().unwrap();
+    ryueda(&[
+        "scene",
+        "--block",
+        "ch",
+        "--sheet",
+        sheet,
+        "--compare",
+        "HEAD",
+    ]);
+    assert_eq!(reads(), read, "the redraw read or laid out HEAD again");
+    ryueda(&["daemon", "stop"]);
 }
 
 /// Design 688's bar: the Changes tab's reads on the 10,000-occurrence
@@ -1666,7 +1728,10 @@ fn a_scale_board_is_checked_and_edited_within_its_bars() {
     // Only the track writes' stages.
     std::fs::write(&profile, "").unwrap();
     for i in 0..5 {
-        let dy = (i + 1) * 100_000;
+        // ryueda 16.B: each on the pad it leaves. At 0.5 mm the fifth
+        // stopped 65 µm short of the pad's mask opening, which mask
+        // clearance now judges for copper of the pad's own net too.
+        let dy = (i + 1) * 60_000;
         let t = Instant::now();
         ryueda(&[
             "board",
@@ -2046,6 +2111,8 @@ fn a_buck_write_answers_its_delta_within_its_bar() {
                 "TP3",
                 "--at",
                 &format!("{},{}", x + 0.1, y + 2.0),
+                // 16.B: TP3's designator lands on J5/2 here (silk_over_pad).
+                "--allow-errors",
             ],
         );
         time("undo", &["undo"]);
@@ -4573,4 +4640,190 @@ fn a_part_is_made_from_lcsc_under_its_bar() {
         if full { "9.0.9" } else { "fixture" }
     );
     assert!(worst < bar(Duration::from_secs(1)), "{worst:?}");
+}
+
+/// The rail migration's shape (#1592) as `n` ops on the routed breakout
+/// in `board`: a rail `mig` added, then each of the board's tracks, vias
+/// and pours on a rail re-netted to it and back, and each 3V3 pin moved
+/// to it and back, over and over until there are `n`. Every op is a real
+/// write.
+fn migration_ops(board: &Path, n: usize) -> Vec<serde_json::Value> {
+    use serde_json::json;
+    let id = breakout_board::BOARD;
+    let mut there_and_back: Vec<(serde_json::Value, serde_json::Value)> = Vec::new();
+    for kind in ["tracks", "vias", "pours"] {
+        let dir = board.join("boards").join(id).join(kind);
+        let Ok(list) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut files: Vec<_> = list.flatten().map(|e| e.path()).collect();
+        files.sort();
+        for f in files {
+            let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&f).unwrap()).unwrap();
+            let Some(net) = v["net"].as_str().filter(|n| n.starts_with("rail:")) else {
+                continue;
+            };
+            let item = f.file_stem().unwrap().to_string_lossy().into_owned();
+            let (method, key) = match kind {
+                "tracks" => ("board.track.edit", "track"),
+                "vias" => ("board.via.edit", "via"),
+                _ => ("board.pour.edit", "pour"),
+            };
+            let to =
+                |n: &str| json!({"method": method, "params": {"board": id, key: item, "net": n}});
+            there_and_back.push((to("rail:mig"), to(net)));
+        }
+    }
+    for (pin, net) in breakout::connections() {
+        if net == "rail:3V3" {
+            let to = |n: &str| json!({"method": "connect", "params": {"pin": pin, "net": n}});
+            there_and_back.push((to("rail:mig"), to(net)));
+        }
+    }
+    assert!(!there_and_back.is_empty());
+    let mut ops = vec![json!({"method": "rail.add", "params": {"name": "MIG", "id": "mig"}})];
+    let mut i = 0;
+    while ops.len() + 2 <= n {
+        let (a, b) = &there_and_back[i % there_and_back.len()];
+        ops.push(a.clone());
+        ops.push(b.clone());
+        i += 1;
+    }
+    ops
+}
+
+/// ryueda 15.B (design 1366): the rail migration's shape at scale, 1,000
+/// writes as one batch through a warm daemon, and the same as single
+/// requests through one stdio session.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn a_thousand_op_batch_and_a_thousand_request_session_are_within_their_bars() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["init"]);
+    for (path, text) in breakout::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in breakout::script()
+        .into_iter()
+        .chain(breakout_board::script())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(&args);
+    }
+    let ops = migration_ops(&board, 1000);
+    let file = dir.path().join("ops.json");
+    std::fs::write(&file, serde_json::to_vec(&json!({"ops": ops})).unwrap()).unwrap();
+    // Warm: one read answered.
+    ryueda(&["board", "status", breakout_board::BOARD]);
+    let t = Instant::now();
+    let v = ryueda(&["batch", file.to_str().unwrap(), "--allow-errors"]);
+    let batch = t.elapsed();
+    assert_eq!(v["ops"].as_array().map(Vec::len), Some(ops.len()), "{v}");
+    ryueda(&["undo"]);
+    let lines: String = ops
+        .iter()
+        .enumerate()
+        .map(|(i, o)| {
+            let mut params = o["params"].clone();
+            params["allow_errors"] = json!(true);
+            format!(
+                "{}\n",
+                json!({"jsonrpc": "2.0", "id": i, "method": o["method"], "params": params})
+            )
+        })
+        .collect();
+    let mut cmd = Command::cargo_bin("ryueda").unwrap();
+    cmd.env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+        .current_dir(&board)
+        .env("RYUEDA_RUNTIME_DIR", &run)
+        .env("RYUEDA_CONFIG_DIR", dir.path().join("config"))
+        .env("RYUEDA_IDLE_TIMEOUT", "120")
+        .env_remove("RYUEDA_NO_DAEMON");
+    let t = Instant::now();
+    let out = cmd
+        .args(["session", "--stdio"])
+        .write_stdin(lines)
+        .output()
+        .unwrap();
+    let session = t.elapsed();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8(out.stdout).unwrap();
+    let refused: Vec<&str> = text
+        .lines()
+        .filter(|l| {
+            serde_json::from_str::<serde_json::Value>(l).map_or(true, |v| v.get("error").is_some())
+        })
+        .collect();
+    assert!(refused.is_empty(), "{:?}", &refused[..refused.len().min(3)]);
+    assert_eq!(text.lines().count(), ops.len());
+    println!(
+        "#1592's migration, {} ops: one batch {batch:?}; one stdio session of single requests {session:?}",
+        ops.len()
+    );
+    assert!(
+        batch < bar(BATCH_BAR),
+        "one batch {batch:?} against {BATCH_BAR:?}"
+    );
+    if let Some(line) = session_judged(session, strict(), cfg!(target_os = "linux")) {
+        println!("{line}");
+    }
+    ryueda(&["daemon", "stop"]);
+}
+
+/// A 1,000-op batch (ryueda 15.B), asserted everywhere: the 1 s target,
+/// since twice davids-m4's worst (699 ms) passes it; cox-worker-5, quiet,
+/// measured 238 to 252 ms.
+const BATCH_BAR: Duration = Duration::from_millis(1_000);
+/// The same 1,000 as single requests through one stdio session, judged
+/// on Linux alone, at the 10 s target (the coxswain's ruling in plan
+/// 1486's addendum); cox-worker-5, quiet, measured 1.26 to 1.31 s.
+const SESSION_BAR: Duration = Duration::from_millis(10_000);
+
+/// The session bar: asserted on Linux (strict with `RYUEDA_BARS=1`, else
+/// ten times over), printed elsewhere as indicative. On macOS each write's
+/// freshness check pays ryu-session's write barrier (#1373, ryucad 47),
+/// about 23 ms a write on davids-m4 against 0.06 ms on Linux, so a session
+/// of single writes can't meet 10 ms a request there; `batch` is the bulk
+/// path. Returns the line to print, if any.
+fn session_judged(got: Duration, strict: bool, linux: bool) -> Option<String> {
+    if linux {
+        assert!(
+            got < bar_of(SESSION_BAR, strict),
+            "one stdio session {got:?} against {SESSION_BAR:?}"
+        );
+        None
+    } else {
+        Some(format!(
+            "  indicative, not asserted off Linux: one stdio session {got:?} against {SESSION_BAR:?} \
+             (ryu-session's write barrier on macOS, #1373; batch is the bulk path)"
+        ))
+    }
+}
+
+#[test]
+fn the_session_bar_is_asserted_on_linux_and_printed_elsewhere() {
+    let slow = Duration::from_secs(39);
+    assert!(
+        session_judged(slow, true, false)
+            .unwrap()
+            .contains("indicative")
+    );
+    assert_eq!(session_judged(Duration::from_secs(3), true, true), None);
+    assert!(std::panic::catch_unwind(|| session_judged(slow, true, true)).is_err());
 }

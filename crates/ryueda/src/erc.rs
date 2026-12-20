@@ -991,6 +991,17 @@ fn finding_ids(p: &Project) -> Result<BTreeMap<String, Finding>> {
     Ok(out)
 }
 
+/// Every design's findings now, waived or not; a design that can't
+/// flatten has none (ryueda 15.B's rekeys, which move waivers with them).
+pub(crate) fn findings_now(p: &Project) -> Vec<Finding> {
+    p.conn
+        .designs
+        .keys()
+        .filter_map(|d| flatten(p, d).ok())
+        .flat_map(|n| check_netlist(p, &n))
+        .collect()
+}
+
 /// Writes `c` as `erc.json`, or deletes it when it holds nothing.
 fn save(session: &mut crate::session::Session, c: &Config) -> Result<()> {
     let mut w = crate::write::Writes::default();

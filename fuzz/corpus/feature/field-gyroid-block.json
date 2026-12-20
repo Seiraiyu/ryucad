@@ -1,0 +1,1 @@
+{"body":{"resolution":"0.5 mm"},"format":36,"kind":"ryucad.feature","node":{"node":"intersect","of":[{"node":"sheet","of":{"cell":"8 mm","kind":"gyroid","node":"tpms"},"thickness":"1 mm"},{"node":"box","size":["16 mm","16 mm","8 mm"]}]},"type":"field"}

@@ -1,0 +1,16 @@
+{
+  "footprints": [
+    {
+      "footprint": {
+        "id": "r_0603"
+      }
+    }
+  ],
+  "format": 1,
+  "kind": "ryueda.libcomp",
+  "prefix": "R",
+  "symbol": {
+    "id": "r"
+  },
+  "value": "3.3K"
+}

@@ -572,11 +572,19 @@ fn spline_domes_offset_either_way() {
         let (o, _) = offset_body(OFF, &d, &by(-by_)).unwrap();
         near(volume(&o, 1e-3), dome_shrunk(0.3, by_), 5e-4);
     }
-    // Grown, its rim's pipe fill meshes `BadDomain` (#1717: the fill's
-    // rings start a residue off its seam), so it is checked, not meshed.
-    let (o, _) = offset_body(OFF, &d, &by(0.05)).unwrap();
-    assert_eq!(check(&o), []);
-    assert_eq!(check_intersections(&o), []);
+    // Grown (Steiner's formula for a convex body: the cap's mean
+    // curvature `2πr` and the rim's right angle `π² r / 2` give its
+    // quadratic term). Its rim's edge starts `1.7e-16` into its periodic
+    // curve's domain, and the fill took a clamped part of the rim, so
+    // its rings ran round a direction with no period and it meshed
+    // `BadDomain` (#1717).
+    let (r, g) = (0.3, 0.05);
+    let (o, _) = offset_body(OFF, &d, &by(g)).unwrap();
+    let want = 2.0 / 3.0 * PI * r * r * r
+        + 3.0 * PI * r * r * g
+        + (2.0 * PI * r + PI * PI * r / 2.0) * g * g
+        + 4.0 / 3.0 * PI * g * g * g;
+    near(volume(&o, 1e-3), want, 5e-4);
 }
 
 /// Design 1448's bar case: a spline torus shell (major 3, minor 1, its
