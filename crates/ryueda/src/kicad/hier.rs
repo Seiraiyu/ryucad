@@ -2205,8 +2205,14 @@ pub(crate) mod tests {
         let design = crate::import::ident::derived("demo", "design", "demo");
         let nl = crate::netlist::flatten(s.project(), &design).unwrap();
         let sets = crate::import::write::tests::pin_sets(&nl);
-        assert!(sets.contains(&set(&[("R1", "1"), ("R10", "1")])), "{sets:?}");
-        assert!(sets.contains(&set(&[("R2", "1"), ("R11", "1")])), "{sets:?}");
+        assert!(
+            sets.contains(&set(&[("R1", "1"), ("R10", "1")])),
+            "{sets:?}"
+        );
+        assert!(
+            sets.contains(&set(&[("R2", "1"), ("R11", "1")])),
+            "{sets:?}"
+        );
     }
 
     #[test]
@@ -2260,14 +2266,22 @@ pub(crate) mod tests {
         let d = &built.design;
         let root = &d.blocks[&d.root];
         let bk = Key::new("block", file);
-        let i = root.instances.values().find(|i| i.of == bk).expect("placed");
+        let i = root
+            .instances
+            .values()
+            .find(|i| i.of == bk)
+            .expect("placed");
         if let Some(t) = i.ports.get(&Key::new("port", format!("{file}:{m}"))) {
             return t.clone();
         }
         let child = &d.blocks[&bk];
         for (pk, port) in &child.ports {
             let Some(b) = &port.bus else { continue };
-            let Some(j) = child.buses[b].nets.iter().position(|n| child.nets[n].name == m) else {
+            let Some(j) = child.buses[b]
+                .nets
+                .iter()
+                .position(|n| child.nets[n].name == m)
+            else {
                 continue;
             };
             let Some(To::Bus(pb)) = i.ports.get(pk) else {

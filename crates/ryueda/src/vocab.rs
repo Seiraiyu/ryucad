@@ -92,6 +92,10 @@ impl Names<'_> {
                 .map(|id| format!("port:{id}"))
                 .ok_or_else(|| not_found("port", p, self.b));
         }
+        // A harness's connector (plan 18.C): `harness:<name or id>`.
+        if let Some(h) = text.strip_prefix("harness:") {
+            return self.harness(h).map(|key| format!("{key}/1"));
+        }
         let iid = text.strip_prefix("instance:").unwrap_or(text);
         if let Some(id) = self.b.instances.keys().find(|k| k.as_str() == iid) {
             // A layer of a stack names the stack's one symbol.
@@ -290,10 +294,36 @@ impl Names<'_> {
         Err(not_found("bus", text, self.b))
     }
 
-    /// How a part key reads: a designator, a unit, an instance or a port.
+    /// The harness `text` names (plan 18.C): `harness:<name or id>`, or
+    /// a harness's name: its key `harness:<id>`.
+    pub fn harness(&self, text: &str) -> Result<String> {
+        let want = text.strip_prefix("harness:").unwrap_or(text);
+        let hs = &self.built.input.harnesses;
+        if let Some(h) = hs.iter().find(|h| h.key == format!("harness:{want}")) {
+            return Ok(h.key.clone());
+        }
+        let named: Vec<&ryusch::input::Harness> = hs.iter().filter(|h| h.name == want).collect();
+        if let [one] = named.as_slice() {
+            return Ok(one.key.clone());
+        }
+        Err(not_found("harness", text, self.b))
+    }
+
+    /// How a part key reads: a designator, a unit, an instance, a port or
+    /// a harness's connector.
     pub fn part_text(&self, key: &str) -> String {
         if key.starts_with("instance:") {
             return key.to_owned();
+        }
+        if let Some(h) = key
+            .strip_prefix("harness:")
+            .and_then(|k| k.strip_suffix("/1"))
+        {
+            let key = format!("harness:{h}");
+            return match self.built.input.harnesses.iter().find(|x| x.key == key) {
+                Some(x) => format!("harness:{}", x.name),
+                None => key,
+            };
         }
         if let Some(id) = key.strip_prefix("port:") {
             let name = self
@@ -1047,6 +1077,7 @@ pub fn of_text(of: &Of) -> String {
         Of::Unit { component, unit } => format!("{component}:{unit}"),
         Of::Instance(i) => format!("instance:{i}"),
         Of::Port(p) => format!("port:{p}"),
+        Of::Harness(h) => format!("harness:{h}/1"),
     }
 }
 

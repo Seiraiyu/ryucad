@@ -236,6 +236,8 @@ pub enum Kind {
     Rail,
     Port,
     Region,
+    /// A harness's line and connectors (plan 18.C).
+    Harness,
 }
 
 /// What a rule applies to: every key given must match.
@@ -684,6 +686,7 @@ fn default_of(kind: Kind, property: &str) -> Option<(&'static str, serde_json::V
         ("colour", Kind::Net) => role(ryusch::style::Role::Wire),
         ("colour", Kind::Rail) => role(ryusch::style::Role::Power),
         ("colour", Kind::Region) => role(ryusch::style::Role::Frame),
+        ("colour", Kind::Harness) => role(ryusch::style::Role::Harness),
         ("fill", Kind::Component) => role(ryusch::style::Role::Body),
         ("fill", Kind::Port) => role(ryusch::style::Role::PortFill),
         ("line_weight", _) => Some(("", json!("normal"))),

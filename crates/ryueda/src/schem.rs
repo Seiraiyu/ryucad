@@ -14,7 +14,7 @@ use crate::symbol::{self, PinType};
 use ryusch::geom::{GRID, Nm, Side};
 use ryusch::input::{self, Flow, Graphic, NetKind, Part, PartKind, Pin, PinKind};
 use ryusch::layout::Layout;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A block's layout file, in its folder.
 pub const LAYOUT: &str = "layout.json";
@@ -296,6 +296,8 @@ pub enum Of {
     },
     Instance(Id),
     Port(Id),
+    /// A harness's connector (plan 18.C), by the harness's ID.
+    Harness(Id),
 }
 
 /// The block as ryusch reads it, and what each part stands for.
@@ -628,6 +630,30 @@ pub(crate) fn unit_part(sym: &crate::symbol::Symbol, unit: u32, key: String, pre
     }
 }
 
+/// A harness connector's entries (plan 18.C): one a top-level member the
+/// sheet's components use, named by the member and carrying its used
+/// leaf's net, where it uses one leaf of it; else one a used leaf, named
+/// by its path. A member's members split out only where they're used.
+pub fn connector_entries(h: &input::Harness, used: &BTreeSet<usize>) -> Vec<(String, usize)> {
+    let mut groups: Vec<(&str, Vec<&(String, usize)>)> = Vec::new();
+    for leaf in h.leaves.iter().filter(|(_, n)| used.contains(n)) {
+        let top = leaf.0.split('.').next().unwrap_or(&leaf.0);
+        match groups.iter_mut().find(|(t, _)| *t == top) {
+            Some((_, list)) => list.push(leaf),
+            None => groups.push((top, vec![leaf])),
+        }
+    }
+    let mut out = Vec::new();
+    for (top, list) in groups {
+        if let [one] = list[..] {
+            out.push((top.to_owned(), one.1));
+        } else {
+            out.extend(list.iter().map(|(path, n)| (path.clone(), *n)));
+        }
+    }
+    out
+}
+
 pub fn build(p: &Project, b: &BlockFiles) -> Result<Built> {
     let block = b
         .block
@@ -718,6 +744,36 @@ pub fn build(p: &Project, b: &BlockFiles) -> Result<Built> {
         .collect();
     let bus_index: BTreeMap<&str, usize> = block
         .buses
+        .keys()
+        .enumerate()
+        .map(|(k, id)| (id.as_str(), k))
+        .collect();
+    // The block's harnesses (plan 18.C): each bound leaf, in its type's
+    // order, with its net; a leaf bound to no net of the block, or a type
+    // that doesn't read, is left out (check reports it).
+    let types = crate::harness::types_of(p);
+    let harnesses: Vec<input::Harness> = block
+        .harnesses
+        .iter()
+        .map(|(id, h)| {
+            let key = crate::harness::type_key(p, &b.id, &h.ty);
+            let leaves = crate::harness::leaves(&types, &key)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|leaf| {
+                    let n = h.bind.get(&leaf).and_then(|n| index.get(n.as_str()))?;
+                    Some((leaf, *n))
+                })
+                .collect();
+            input::Harness {
+                key: format!("harness:{id}"),
+                name: h.name.clone(),
+                leaves,
+            }
+        })
+        .collect();
+    let harness_index: BTreeMap<&str, usize> = block
+        .harnesses
         .keys()
         .enumerate()
         .map(|(k, id)| (id.as_str(), k))
@@ -894,19 +950,24 @@ pub fn build(p: &Project, b: &BlockFiles) -> Result<Built> {
         let mut part = ryusch::shape::stack_symbol(&format!("instance:{iid}"), &name, &ports);
         // Plan 18.C: a bus port is one thick pin carrying the bus its
         // instance maps it to.
+        // So is a harness port, carrying its harness.
         if let Some(c) = child {
             for (pid, port) in &c.ports {
-                if port.kind != crate::conn::PortKind::Bus {
-                    continue;
-                }
-                let bus = match i.ports.get(pid) {
-                    Some(Node::Bus(bid)) => bus_index.get(bid.as_str()).copied(),
-                    _ => None,
+                let (bus, harness) = match (port.kind, i.ports.get(pid)) {
+                    (crate::conn::PortKind::Bus, Some(Node::Bus(bid))) => {
+                        (bus_index.get(bid.as_str()).copied(), None)
+                    }
+                    (crate::conn::PortKind::Harness, Some(Node::Harness(hid))) => {
+                        (None, harness_index.get(hid.as_str()).copied())
+                    }
+                    (crate::conn::PortKind::Net, _) => continue,
+                    _ => (None, None),
                 };
                 if let Some(pin) = part.pins.iter_mut().find(|x| x.number == pid.as_str()) {
                     pin.net = None;
                     pin.layers.clear();
                     pin.bus = bus;
+                    pin.harness = harness;
                 }
             }
         }
@@ -933,8 +994,49 @@ pub fn build(p: &Project, b: &BlockFiles) -> Result<Built> {
             pin.net = None;
             pin.bus = Some(*b);
         }
+        if port.kind == crate::conn::PortKind::Harness
+            && let Some(h) = port
+                .harness
+                .as_ref()
+                .and_then(|h| harness_index.get(h.as_str()))
+            && let Some(pin) = flag.pins.first_mut()
+        {
+            pin.net = None;
+            pin.harness = Some(*h);
+        }
         parts.push(flag);
         of.push(Of::Port(pid.clone()));
+    }
+    // Plan 18.C: a harness with an end on the sheet (a block symbol's
+    // harness pin or its port's flag) whose leaves the block's components
+    // use gets a connector: its harness pin, and an entry a used member.
+    let used: BTreeSet<usize> = parts
+        .iter()
+        .zip(&of)
+        .filter(|(_, o)| matches!(o, Of::Unit { .. }))
+        .flat_map(|(part, _)| part.pins.iter().flat_map(|x| x.nets()))
+        .collect();
+    for (k, (hid, h)) in block.harnesses.iter().enumerate() {
+        let ended = parts
+            .iter()
+            .any(|part| part.pins.iter().any(|x| x.harness == Some(k)));
+        let entries = connector_entries(&harnesses[k], &used);
+        if !ended || entries.is_empty() {
+            continue;
+        }
+        let mut ports: Vec<(String, String, Flow, Vec<Option<usize>>)> = entries
+            .into_iter()
+            .map(|(name, n)| (name.clone(), name, Flow::Bidirectional, vec![Some(n)]))
+            .collect();
+        ports.push((h.name.clone(), h.name.clone(), Flow::Out, vec![None]));
+        let mut conn = ryusch::shape::stack_symbol(&format!("harness:{hid}/1"), &h.name, &ports);
+        if let Some(pin) = conn.pins.iter_mut().find(|x| x.number == h.name) {
+            pin.net = None;
+            pin.harness = Some(k);
+        }
+        conn.value = h.name.clone();
+        parts.push(conn);
+        of.push(Of::Harness(hid.clone()));
     }
     let mut built = Built {
         input: input::Block {
@@ -944,6 +1046,7 @@ pub fn build(p: &Project, b: &BlockFiles) -> Result<Built> {
             parts,
             nets,
             buses,
+            harnesses,
             ..input::Block::default()
         },
         of,
@@ -1308,6 +1411,32 @@ pub fn alias(c: &crate::conn::Component) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Plan 18.C: a member's members split out only where they're used:
+    /// SPI is one entry while only SCK is used, two once MOSI is too.
+    #[test]
+    fn connector_entries_split_where_used() {
+        let h = input::Harness {
+            key: "harness:io".into(),
+            name: "IO".into(),
+            leaves: vec![
+                ("SPI.SCK".into(), 0),
+                ("SPI.MOSI".into(), 1),
+                ("LED1".into(), 2),
+                ("LED2".into(), 3),
+            ],
+        };
+        let names = |used: &[usize]| -> Vec<String> {
+            connector_entries(&h, &used.iter().copied().collect())
+                .into_iter()
+                .map(|(n, _)| n)
+                .collect()
+        };
+        assert_eq!(names(&[0, 2]), ["SPI", "LED1"]);
+        assert_eq!(names(&[0, 1, 2]), ["SPI.SCK", "SPI.MOSI", "LED1"]);
+        assert!(names(&[]).is_empty());
+        assert_eq!(connector_entries(&h, &[1].into())[0], ("SPI".to_owned(), 1));
+    }
     use crate::netlist::tests::project;
 
     #[test]
