@@ -260,8 +260,7 @@ fn page(ui: &mut egui::Ui, w: &mut Window) {
             .add_enabled(w.stackup.dirty(), egui::Button::new("Revert"))
             .clicked()
         {
-            w.stackup.editing = None;
-            w.stackup.template = None;
+            w.stackup.revert();
             w.stackup_edited(now);
         }
     });

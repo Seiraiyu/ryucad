@@ -111,6 +111,52 @@ fn a_rule_is_edited_previewed_applied_and_undone() {
     frames_to(&mut h, "the rule undone", |a| written(a) != Some(300_000));
 }
 
+/// A value set and another cleared go as one write (#1752's review: as
+/// two, the second was refused for the revision the first moved), and
+/// the dry run's delta is the whole edit's.
+#[test]
+fn a_set_and_an_unset_are_applied_together() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("rules-set-unset");
+    agent(
+        &root,
+        "board.rules.set",
+        json!({"board": BOARD, "set": ["track_width=0.1mm"]}),
+    );
+    let mut h = opened(&root);
+    h.state_mut().opened_mut().unwrap().open_rules();
+    frames_to(&mut h, "the rules", |a| {
+        a.opened()
+            .is_some_and(|w| w.rules.show.is_some() && !w.rules.labels.is_empty())
+    });
+    h.step();
+    h.get_by_label("Board defaults").click();
+    h.step();
+    {
+        let w = h.state_mut().opened_mut().unwrap();
+        w.rules.edits.insert("clearance".into(), "0.3mm".into());
+        w.rules.edits.insert("track_width".into(), String::new());
+        w.rules_edited(Instant::now());
+    }
+    frames_to(&mut h, "a preview", |a| {
+        a.opened().is_some_and(|w| w.rules.preview.is_some())
+    });
+    let p = h.state().opened().unwrap().rules.preview.clone().unwrap().1;
+    assert!(p.is_object(), "the batch's delta, read: {p}");
+    h.get_by_label("Apply").click();
+    frames_to(&mut h, "the rules written", |a| written(a) == Some(300_000));
+    let shown = agent(&root, "board.rules.show", json!({"board": BOARD}));
+    let d = &shown["file"]["defaults"];
+    assert_eq!(d["clearance_nm"], json!(300_000), "{d:#}");
+    assert!(
+        d.get("track_width_nm").is_none(),
+        "the unset landed too: {d:#}"
+    );
+}
+
 #[test]
 fn a_class_member_is_added() {
     let _one = one_at_a_time();

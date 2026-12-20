@@ -909,7 +909,7 @@ impl Window {
     /// Sends the Rules tile's edits for real; the answer reads the rules
     /// again and clears the edits.
     pub fn apply_rules(&mut self) {
-        for (method, p) in self.rules.writes(false) {
+        if let Some((method, p)) = self.rules.writes(false) {
             self.send_call(call(method, p), Why::RulesWrite("Rules"));
         }
     }
@@ -2309,8 +2309,9 @@ impl Window {
             Why::LintPreview => self.rules.lint_preview = Some(v),
             Why::Stackup => self.stackup.read(&v),
             Why::StackupApply | Why::PresetApply => {
-                self.stackup.editing = None;
-                self.stackup.template = None;
+                // Back to the board's last answer, so the one asked next
+                // replaces every field with what the board now holds.
+                self.stackup.revert();
                 self.stackup.preset_to = None;
                 self.stackup.preset_preview = None;
                 self.ask_stackup();
@@ -2738,8 +2739,8 @@ impl Window {
         if self.rules_due.is_some_and(|t| now >= t) {
             self.rules_due = None;
             let asked = self.rules.edits.clone();
-            for (method, p) in self.rules.writes(true) {
-                self.send_call(call(method, p), Why::RulesPreview(asked.clone()));
+            if let Some((method, p)) = self.rules.writes(true) {
+                self.send_call(call(method, p), Why::RulesPreview(asked));
             }
         }
         if self.stackup_due.is_some_and(|t| now >= t) {

@@ -111,6 +111,7 @@ pub fn show(session: &mut Session, board: &str, proposed: Option<&Value>) -> Res
         ("mask_colour", json!(s.mask_colour)),
         ("silk_colour", json!(s.silk_colour)),
         ("thickness_tolerance_ppm", json!(s.thickness_tolerance_ppm)),
+        ("roughness_nm", json!(s.roughness_nm)),
     ] {
         if !x.is_null() {
             v[k] = x;

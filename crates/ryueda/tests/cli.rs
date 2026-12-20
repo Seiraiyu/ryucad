@@ -22115,6 +22115,25 @@ fn the_bucks_stackup_as_a_table() {
         p.ok(&["board", "stackup", id])["template"],
         json!("jlc04161h-7628")
     );
+    // Loss data (12.D) is answered, so the window's Apply can keep it.
+    let lossy = proposed
+        .replacen(
+            r#""er_ppm":4400000,"form":"prepreg""#,
+            r#""er_ppm":4400000,"loss_ppm":20000,"er_at_hz":1000000000,"form":"prepreg""#,
+            1,
+        )
+        .replacen(
+            r#""finish":"enig""#,
+            r#""roughness_nm":500,"finish":"enig""#,
+            1,
+        );
+    p.ok(&["board", "edit", id, "--stackup", &lossy]);
+    let l = p.ok(&["board", "stackup", id]);
+    assert_eq!(
+        (&l["roughness_nm"], &l["layers"][1]["er_at_hz"]),
+        (&json!(500), &json!(1_000_000_000)),
+        "{l:#}"
+    );
     // The Rules tile's reads.
     let r = p.ok(&["board", "rules", "show", id]);
     assert_eq!(

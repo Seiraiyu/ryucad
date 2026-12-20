@@ -25,6 +25,10 @@ pub struct Layer {
     /// Dielectric: εr and loss tangent as typed (`4.4`, `0.02`).
     pub er: String,
     pub loss: String,
+    /// Dielectric: the frequency εr and the loss tangent were measured at
+    /// (ryueda 12.D's Djordjevic-Sarkar model). The table doesn't edit it;
+    /// it is kept so an edit elsewhere doesn't drop it.
+    pub er_at_hz: Option<i64>,
 }
 
 impl Layer {
@@ -54,6 +58,7 @@ impl Layer {
             material: s("material"),
             er: ppm("er_ppm"),
             loss: ppm("loss_ppm"),
+            er_at_hz: v["er_at_hz"].as_i64(),
         }
     }
 
@@ -68,6 +73,7 @@ impl Layer {
             material: String::new(),
             er: String::new(),
             loss: String::new(),
+            er_at_hz: None,
         }
     }
 
@@ -122,6 +128,9 @@ impl Layer {
         if let Some(l) = ppm(&self.loss, "the loss tangent")? {
             v["loss_ppm"] = json!(l);
         }
+        if let Some(f) = self.er_at_hz {
+            v["er_at_hz"] = json!(f);
+        }
         Ok(v)
     }
 }
@@ -141,6 +150,16 @@ pub struct Band {
     pub kind: &'static str,
     /// The true thickness, labelled when the band was drawn taller.
     pub label: String,
+}
+
+/// What the tile edits besides the layers, as typed.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Extras {
+    finish: String,
+    mask_colour: String,
+    silk_colour: String,
+    tolerance: String,
+    spans: Vec<Value>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -165,6 +184,12 @@ pub struct Stackup {
     pub preset_to: Option<String>,
     pub preset_preview: Option<Value>,
     pub error: Option<ryueda::error::Error>,
+    /// The extras as the board's own last answer had them, kept apart from
+    /// a proposal's answer: what `dirty` compares with.
+    base: Extras,
+    /// The board's copper roughness (ryueda 12.D), not edited here but
+    /// carried through every proposal so Apply keeps it.
+    roughness_nm: Option<i64>,
 }
 
 impl Stackup {
@@ -181,17 +206,61 @@ impl Stackup {
             .and_then(|b| b.strip_prefix("board/"))
             .map(str::to_owned);
         self.revision = v["revision"].as_str().map(str::to_owned);
-        if self.editing.is_none() {
-            let s = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
-            self.finish = s("finish");
-            self.mask_colour = s("mask_colour");
-            self.silk_colour = s("silk_colour");
-            self.tolerance = v["thickness_tolerance_ppm"]
+        self.roughness_nm = v["roughness_nm"].as_i64();
+        let s = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
+        let board = Extras {
+            finish: s("finish"),
+            mask_colour: s("mask_colour"),
+            silk_colour: s("silk_colour"),
+            tolerance: v["thickness_tolerance_ppm"]
                 .as_i64()
                 .map(|p| trim(p as f64 / 1e4))
-                .unwrap_or_default();
-            self.spans = v["spans"]["spans"].as_array().cloned().unwrap_or_default();
+                .unwrap_or_default(),
+            spans: v["spans"]["spans"].as_array().cloned().unwrap_or_default(),
+        };
+        // A field the person hasn't changed follows the board; one they
+        // have keeps their value until Apply or Revert.
+        let old = std::mem::replace(&mut self.base, board.clone());
+        if self.finish == old.finish {
+            self.finish = board.finish;
+        }
+        if self.mask_colour == old.mask_colour {
+            self.mask_colour = board.mask_colour;
+        }
+        if self.silk_colour == old.silk_colour {
+            self.silk_colour = board.silk_colour;
+        }
+        if self.tolerance == old.tolerance {
+            self.tolerance = board.tolerance;
+        }
+        if self.spans == old.spans {
+            self.spans = board.spans;
+        }
+        if self.editing.is_none() {
             self.template = None;
+        }
+    }
+
+    /// Drops every edit: the layers, the template and the extras go back
+    /// to the board's own.
+    pub fn revert(&mut self) {
+        self.editing = None;
+        self.template = None;
+        let b = self.base.clone();
+        self.finish = b.finish;
+        self.mask_colour = b.mask_colour;
+        self.silk_colour = b.silk_colour;
+        self.tolerance = b.tolerance;
+        self.spans = b.spans;
+    }
+
+    fn extras(&self) -> Extras {
+        Extras {
+            finish: self.finish.clone(),
+            mask_colour: self.mask_colour.clone(),
+            silk_colour: self.silk_colour.clone(),
+            tolerance: self.tolerance.clone(),
+            spans: self.spans.clone(),
         }
     }
 
@@ -247,14 +316,10 @@ impl Stackup {
         self.editing.is_some() || self.template.is_some() || self.extras_moved()
     }
 
+    /// Whether a finish, colour, tolerance or span differs from the
+    /// board's own (never a proposal's, which carries the edit).
     fn extras_moved(&self) -> bool {
-        let Some(a) = &self.answer else {
-            return false;
-        };
-        let s = |k: &str| a[k].as_str().unwrap_or_default();
-        self.finish != s("finish")
-            || self.mask_colour != s("mask_colour")
-            || self.silk_colour != s("silk_colour")
+        self.extras() != self.base
     }
 
     /// The stackup proposed, as `board stackup --stackup` and `board edit
@@ -271,6 +336,9 @@ impl Stackup {
         let mut v = json!({"layers": layers});
         if !self.spans.is_empty() {
             v["spans"] = json!(self.spans);
+        }
+        if let Some(r) = self.roughness_nm {
+            v["roughness_nm"] = json!(r);
         }
         for (k, x) in [
             ("finish", &self.finish),
@@ -451,6 +519,77 @@ mod tests {
         assert!((sum - 200.0).abs() < 0.5, "{sum}");
         assert!(b[3].height > b[1].height * 4.0);
         assert_eq!((b[2].kind, b[2].label.as_str()), ("copper", "15.2 µm"));
+    }
+
+    #[test]
+    fn a_finish_stays_dirty_after_its_proposal_is_answered() {
+        let mut s = Stackup::default();
+        s.read(&answer());
+        s.finish = "hasl".into();
+        assert!(s.dirty());
+        // The 300 ms preview answers with the proposal, which carries the
+        // new finish: still something to apply.
+        let mut p = answer();
+        p["finish"] = json!("hasl");
+        p["proposed"] = json!(true);
+        s.read(&p);
+        assert!(s.dirty());
+        // A board read while nothing else is being edited keeps the edit.
+        s.read(&answer());
+        assert_eq!(s.finish, "hasl");
+        assert!(s.dirty());
+        assert_eq!(s.apply(false).unwrap()["stackup"]["finish"], json!("hasl"));
+        // Revert goes back to the board's own; Apply's answer, then the
+        // board's next read, takes what the board then holds.
+        s.revert();
+        assert!(!s.dirty());
+        let mut b = answer();
+        b["finish"] = json!("osp");
+        s.read(&b);
+        assert_eq!(s.finish, "osp");
+        assert!(!s.dirty());
+    }
+
+    #[test]
+    fn a_tolerance_or_a_span_alone_is_something_to_apply() {
+        let mut s = Stackup::default();
+        s.read(&answer());
+        s.tolerance = "10".into();
+        assert!(s.dirty());
+        assert_eq!(
+            s.ask("b1").unwrap()["stackup"]["thickness_tolerance_ppm"],
+            json!(100000)
+        );
+        s.revert();
+        s.spans
+            .push(json!({"id": "s1", "from": "top", "to": "bottom", "kind": "through"}));
+        assert!(s.dirty());
+        assert_eq!(
+            s.ask("b1").unwrap()["stackup"]["spans"][0]["id"],
+            json!("s1")
+        );
+        s.spans.clear();
+        assert!(!s.dirty());
+    }
+
+    #[test]
+    fn loss_data_goes_through_an_edit() {
+        let mut a = answer();
+        a["roughness_nm"] = json!(500);
+        a["layers"][1]["er_at_hz"] = json!(1_000_000_000);
+        a["layers"][1]["loss_ppm"] = json!(20000);
+        let mut s = Stackup::default();
+        s.read(&a);
+        s.finish = "hasl".into();
+        let p = s.proposed().unwrap();
+        assert_eq!(p["roughness_nm"], json!(500));
+        assert_eq!(p["layers"][1]["er_at_hz"], json!(1_000_000_000));
+        assert_eq!(p["layers"][1]["loss_ppm"], json!(20000));
+        s.edit()[2].role = "signal".into();
+        assert_eq!(
+            s.proposed().unwrap()["layers"][1]["er_at_hz"],
+            json!(1_000_000_000)
+        );
     }
 
     #[test]

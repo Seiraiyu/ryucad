@@ -265,6 +265,47 @@ fn member_revision(w: &Window, member: &str) -> Option<String> {
     w.revisions.of(scope).map(str::to_owned)
 }
 
+/// The Add field's completion (Q2031): the navigator's block nets and
+/// the rails the classes name, matching what is typed, not already
+/// members; a click takes one into the field.
+fn member_completions(ui: &mut egui::Ui, w: &mut Window, members: &[String]) {
+    const SHOWN: usize = 8;
+    let typed = text_of(w, "Add member");
+    if typed.is_empty() {
+        return;
+    }
+    let q = typed.to_lowercase();
+    let rails = w
+        .rules
+        .classes
+        .iter()
+        .flat_map(|c| c.members.iter())
+        .filter(|m| m.starts_with("rail/") && m.to_lowercase().contains(&q))
+        .cloned();
+    let mut found: Vec<String> = w
+        .nav
+        .net_references(&typed)
+        .into_iter()
+        .chain(rails)
+        .collect();
+    found.sort();
+    found.dedup();
+    found.retain(|f| *f != typed && !members.contains(f));
+    if found.is_empty() {
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        for f in found.iter().take(SHOWN) {
+            if ui.small_button(f).clicked() {
+                w.rules.fields.insert("Add member".into(), f.clone());
+            }
+        }
+        if found.len() > SHOWN {
+            ui.weak(format!("and {} more", found.len() - SHOWN));
+        }
+    });
+}
+
 /// A class's members, each with Remove; Add member, Rename and Delete.
 fn class_extras(ui: &mut egui::Ui, w: &mut Window, id: &str) {
     let Some(c) = w.rules.classes.iter().find(|c| c.id == id).cloned() else {
@@ -288,8 +329,6 @@ fn class_extras(ui: &mut egui::Ui, w: &mut Window, id: &str) {
     }
     ui.horizontal(|ui| {
         let r = field(ui, w, "Add member", 140.0);
-        // Completion from the navigator's boards' nets isn't held here;
-        // the hint names the two forms the write takes.
         r.on_hover_text("<block>/<net> or rail/<id>");
         let m = text_of(w, "Add member");
         if ui
@@ -301,6 +340,7 @@ fn class_extras(ui: &mut egui::Ui, w: &mut Window, id: &str) {
             w.rules_write(method, p, "Class");
         }
     });
+    member_completions(ui, w, &c.members);
     ui.horizontal(|ui| {
         field(ui, w, "Rename class", 120.0);
         let name = text_of(w, "Rename class");

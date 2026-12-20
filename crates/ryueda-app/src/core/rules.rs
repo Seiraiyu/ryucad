@@ -234,17 +234,23 @@ impl Rules {
         }
     }
 
-    /// The writes the chosen set's edits make: `board.rules.set` for the
-    /// values typed and `board.rules.unset` for those cleared, each with
-    /// `dry_run` as asked and the board's revision expected.
-    pub fn writes(&self, dry_run: bool) -> Vec<(&'static str, Value)> {
+    /// The one write the chosen set's edits make, with `dry_run` as asked
+    /// and the board's revision expected: `board.rules.set` for the values
+    /// typed, `board.rules.unset` for those cleared, or, for both, one
+    /// `batch` of the two, so neither is refused for the revision the
+    /// other moved and the dry run's delta is the whole edit's (#1752's
+    /// review). The batch's ops expect the revision on the first alone:
+    /// the batch is one write. It goes with `allow_errors`, since a
+    /// `batch` is judged by the guard and `board.rules.set` and `unset`
+    /// are not (`guard::SKIPS`, Q1920): the pair is judged as each alone.
+    pub fn writes(&self, dry_run: bool) -> Option<(&'static str, Value)> {
         let (Some(board), Some(n)) = (&self.board, &self.chosen) else {
-            return Vec::new();
+            return None;
         };
         let class = match n {
             Node::Board => None,
             Node::Class(id) => Some(id.clone()),
-            _ => return Vec::new(),
+            _ => return None,
         };
         let mut set = Vec::new();
         let mut unset = Vec::new();
@@ -255,32 +261,57 @@ impl Rules {
                 set.push(format!("{k}={}", t.trim()));
             }
         }
-        let mut out = Vec::new();
-        let base = |key: &str, list: Vec<String>| {
-            let mut p = json!({"board": board, key: list, "expected_revision": self.revision});
+        let base = |key: &str, list: Vec<String>, expect: bool| {
+            let mut p = json!({"board": board, key: list});
+            if expect {
+                p["expected_revision"] = json!(self.revision);
+            }
             if let Some(c) = &class {
                 p["class"] = json!(c);
             }
+            p
+        };
+        let dry = |mut p: Value| {
             if dry_run {
                 p["dry_run"] = json!(true);
             }
             p
         };
-        if !set.is_empty() {
-            out.push(("board.rules.set", base("set", set)));
+        match (set.is_empty(), unset.is_empty()) {
+            (true, true) => None,
+            (false, true) => Some(("board.rules.set", dry(base("set", set, true)))),
+            (true, false) => Some(("board.rules.unset", dry(base("keys", unset, true)))),
+            (false, false) => Some((
+                "batch",
+                dry(json!({"allow_errors": true, "ops": [
+                    {"method": "board.rules.set", "params": base("set", set, true)},
+                    {"method": "board.rules.unset", "params": base("keys", unset, false)},
+                ]})),
+            )),
         }
-        if !unset.is_empty() {
-            out.push(("board.rules.unset", base("keys", unset)));
-        }
-        out
     }
 
     /// Takes a dry run's answer for the edits it was asked with; an answer
     /// for edits since changed is dropped.
     pub fn previewed(&mut self, asked: BTreeMap<String, String>, v: &Value) {
-        if asked == self.edits {
-            self.preview = Some((asked, v["drc"].clone()));
+        if asked != self.edits {
+            return;
         }
+        // A batch answers its board's delta under `checks.boards`.
+        let drc = match v.get("drc") {
+            Some(d) => d.clone(),
+            None => v["checks"]["boards"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|b| {
+                    b["board"].as_str().and_then(|x| x.strip_prefix("board/"))
+                        == self.board.as_deref()
+                })
+                .map(|b| b["drc"].clone())
+                .unwrap_or_default(),
+        };
+        self.preview = Some((asked, drc));
     }
 
     /// A scoped rule's scope as text (`part=U1`), and the values it
@@ -443,17 +474,37 @@ mod tests {
         r.choose(Node::Class("power".into()));
         r.edits.insert("track_width".into(), "0.6mm".into());
         r.edits.insert("clearance".into(), String::new());
-        let w = r.writes(true);
+        let (m, w) = r.writes(true).unwrap();
+        assert_eq!(m, "batch");
         assert_eq!(
-            w[0],
+            (&w["dry_run"], &w["allow_errors"]),
+            (&json!(true), &json!(true))
+        );
+        assert_eq!(
+            w["ops"][0],
+            json!({"method": "board.rules.set", "params": {"board": "mi637mewmf", "class": "power", "set": ["track_width=0.6mm"], "expected_revision": "r1"}})
+        );
+        assert_eq!(w["ops"][1]["method"], "board.rules.unset");
+        assert_eq!(w["ops"][1]["params"]["keys"], json!(["clearance"]));
+        assert!(w["ops"][1]["params"].get("expected_revision").is_none());
+        // The batch's delta is read from its board's checks.
+        let asked = r.edits.clone();
+        r.previewed(
+            asked,
+            &json!({"ops": [], "checks": {"boards": [{"board": "board/mi637mewmf", "drc": {"added": [1]}}]}}),
+        );
+        assert_eq!(r.preview.as_ref().unwrap().1, json!({"added": [1]}));
+        // One kind of edit alone is that one write.
+        r.edits.remove("clearance");
+        assert_eq!(
+            r.writes(false).unwrap(),
             (
                 "board.rules.set",
-                json!({"board": "mi637mewmf", "class": "power", "set": ["track_width=0.6mm"], "expected_revision": "r1", "dry_run": true})
+                json!({"board": "mi637mewmf", "class": "power", "set": ["track_width=0.6mm"], "expected_revision": "r1"})
             )
         );
-        assert_eq!(w[1].0, "board.rules.unset");
-        assert_eq!(w[1].1["keys"], json!(["clearance"]));
         // A preview for edits since changed is dropped.
+        r.preview = None;
         let asked = r.edits.clone();
         r.edits.insert("track_width".into(), "0.7mm".into());
         r.previewed(asked, &json!({"drc": {"added": []}}));
