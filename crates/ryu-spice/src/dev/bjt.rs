@@ -14,7 +14,7 @@ use super::junction::{
 };
 use crate::Error;
 use crate::circuit::{ModelParams, Node};
-use crate::core::{AcLoad, Conv, C64, Device, Init, Load, Mode, Trunc, Var};
+use crate::core::{AcLoad, C64, Conv, Device, Init, Load, Mode, Trunc, Var};
 
 /// A Gummel-Poon model's parameters (SPICE3's names and defaults),
 /// checked. An infinite `vaf`, `var`, `ikf`, `ikr` or `vtf` (not given,

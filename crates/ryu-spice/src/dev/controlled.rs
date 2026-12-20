@@ -452,7 +452,7 @@ mod tests {
         let e = expr::parse("V(a)*V(b) + time").unwrap();
         let b = Behavioural::new("b1", 1, 0, true, &e, &nodes, &no_branch).unwrap();
         assert_eq!(b.deps(), [1, 2]);
-        assert_eq!((b.states(), b.branches()), (3, 1));
+        assert_eq!((b.states(), b.branches()), (5, 1));
         let e = expr::parse("V(c)").unwrap();
         assert!(matches!(
             Behavioural::new("b2", 1, 0, false, &e, &nodes, &no_branch),

@@ -62,8 +62,8 @@ use crate::Error;
 use crate::analysis::{AcScale, AcSweep, Analysis, DcSweep, RunLog, TranSpec, Waveforms};
 use crate::circuit::{Flat, FlatKind};
 use crate::core::{
-    AcLoad, Accept, C64, Conv, Device, Init, Integration, Limits, Load, Method, Mode, Options, Sink,
-    Trunc, Work,
+    AcLoad, Accept, C64, Conv, Device, Init, Integration, Limits, Load, Method, Mode, Options,
+    Sink, Trunc, Work,
 };
 use crate::dev::source::{Isource, Vsource};
 use crate::dev::{self, Built};
