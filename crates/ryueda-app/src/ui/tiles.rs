@@ -454,6 +454,21 @@ fn properties(ui: &mut egui::Ui, w: &mut Window, copy: &mut Option<String>) {
             });
         }
     }
+    // A harness's members (plan 18.C): selecting one lights every line
+    // and connector carrying it, and its net.
+    if !p.members.is_empty() {
+        ui.separator();
+        ui.strong("Members");
+        let mut go = None;
+        for (name, r) in &p.members {
+            if ui.selectable_label(w.selection.contains(r), name).clicked() {
+                go = Some(r.clone());
+            }
+        }
+        if let Some(r) = go {
+            w.pick(Some(r), false);
+        }
+    }
     if !p.naming.is_empty() {
         ui.separator();
         ui.strong("Instructions naming it");
