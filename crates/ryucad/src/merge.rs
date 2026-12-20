@@ -2217,6 +2217,21 @@ mod tests {
     }
 
     #[test]
+    fn a_distances_body_and_chord_merge_by_key() {
+        let base = json!({"format": 36, "kind": "ryucad.feature", "type": "field",
+            "node": {"node": "offset", "by": "-1 mm",
+                     "of": {"node": "distance", "body": "bracket"}}});
+        let mut ours = base.clone();
+        ours["node"]["of"]["chord"] = json!("0.02 mm");
+        let mut theirs = base.clone();
+        theirs["node"]["by"] = json!("-0.6 mm");
+        let m = merge(Some(&base), &ours, &theirs);
+        assert!(m.is_clean(), "{:?}", m.conflicts);
+        assert_eq!(m.value["node"]["of"]["chord"], json!("0.02 mm"));
+        assert_eq!(m.value["node"]["by"], json!("-0.6 mm"));
+    }
+
+    #[test]
     fn a_field_nodes_kind_is_one_value() {
         let f = |inner: Value| {
             json!({"format": 36, "kind": "ryucad.feature", "type": "field",

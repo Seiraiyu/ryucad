@@ -1,0 +1,23 @@
+{
+  "footprints": [
+    {
+      "footprint": {
+        "id": "sot23_5"
+      }
+    }
+  ],
+  "format": 1,
+  "kind": "ryueda.libcomp",
+  "mpn": "AP2112K-3.3TRG1",
+  "offers": [
+    {
+      "sku": "C51118",
+      "supplier": "LCSC"
+    }
+  ],
+  "prefix": "U",
+  "symbol": {
+    "id": "ldo"
+  },
+  "value": "3.3 V"
+}

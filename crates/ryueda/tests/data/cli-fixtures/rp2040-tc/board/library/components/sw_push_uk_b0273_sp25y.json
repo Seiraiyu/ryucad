@@ -1,0 +1,16 @@
+{
+  "footprints": [
+    {
+      "footprint": {
+        "id": "sw_tl3342"
+      }
+    }
+  ],
+  "format": 1,
+  "kind": "ryueda.libcomp",
+  "prefix": "SW",
+  "symbol": {
+    "id": "sw_push"
+  },
+  "value": "UK-B0273-SP25Y"
+}

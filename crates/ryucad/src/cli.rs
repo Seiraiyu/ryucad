@@ -4129,7 +4129,7 @@ struct FieldArgs {
     /// A loft's end tangent's weight, as --start-weight.
     #[arg(long, value_name = "NUMBER")]
     end_weight: Option<String>,
-    /// A shell's wall thickness.
+    /// A shell's wall thickness; a field's TPMS wall with --tpms.
     #[arg(long, value_name = "QUANTITY")]
     thickness: Option<String>,
     /// Shell outwards: the wall grows out of the solid (--direction inward goes back).
@@ -4300,6 +4300,26 @@ struct FieldArgs {
     /// "" makes it a field other fields reuse, founding nothing.
     #[arg(long, value_name = "LENGTH")]
     resolution: Option<String>,
+    /// A field's TPMS (gyroid, schwarz_p, diamond): with --cell and --thickness (its
+    /// wall), and --fill, --skin, --keep-out and --clearance, writes design 1480's
+    /// infill tree, which --node or `feature edit` then change as JSON.
+    #[arg(long, value_name = "KIND", requires_all = ["cell", "thickness"], conflicts_with = "node")]
+    tpms: Option<String>,
+    /// A field TPMS's cell (8mm, or a parameter).
+    #[arg(long, value_name = "LENGTH", requires = "tpms")]
+    cell: Option<String>,
+    /// The solid a field's TPMS fills: inside it, set in by half of --skin.
+    #[arg(long, value_name = "SOLID", requires = "tpms")]
+    fill: Option<String>,
+    /// The skin of the solid --fill names (1.2mm): the infill reaches halfway into it.
+    #[arg(long, value_name = "LENGTH", requires = "fill")]
+    skin: Option<String>,
+    /// A solid a field's TPMS keeps out of, by --clearance (repeat for more).
+    #[arg(long = "keep-out", value_name = "SOLID", requires = "tpms")]
+    keep_out: Vec<String>,
+    /// How far a field keeps from each --keep-out solid (2mm).
+    #[arg(long, value_name = "LENGTH", requires = "keep_out")]
+    clearance: Option<String>,
 }
 
 /// Which `--segment`s each `--propagate` follows, in order, read from the
@@ -4482,6 +4502,43 @@ fn json_object(s: &str) -> core::result::Result<Value, String> {
 }
 
 impl FieldArgs {
+    /// The tree --tpms and its flags write (design 1480, "Feature files").
+    fn field_template(&self) -> Option<Value> {
+        let kind = self.tpms.as_ref()?;
+        let sheet = json!({"node": "sheet", "thickness": self.thickness,
+            "of": {"node": "tpms", "kind": kind, "cell": self.cell}});
+        let distance = |body: &str| json!({"node": "distance", "body": body});
+        let mut tree = match &self.fill {
+            None => sheet,
+            Some(f) => {
+                let inside = match &self.skin {
+                    None => distance(f),
+                    Some(k) => {
+                        json!({"node": "offset", "by": format!("-({k}) / 2"), "of": distance(f)})
+                    }
+                };
+                json!({"node": "intersect", "of": [sheet, inside]})
+            }
+        };
+        if !self.keep_out.is_empty() {
+            let outs: Vec<Value> = self
+                .keep_out
+                .iter()
+                .map(|k| match &self.clearance {
+                    None => distance(k),
+                    Some(c) => json!({"node": "offset", "by": c, "of": distance(k)}),
+                })
+                .collect();
+            let minus = if outs.len() == 1 {
+                outs.into_iter().next().expect("one")
+            } else {
+                json!({"node": "union", "of": outs})
+            };
+            tree = json!({"node": "subtract", "from": tree, "minus": minus});
+        }
+        Some(tree)
+    }
+
     fn to_fields(&self, ty: Option<&str>) -> FeatureFields {
         // A hole's places (ryucad 28.C): a hole's flags, or on an edit
         // (whose type the CLI doesn't know) --from-edge, --coaxial, several
@@ -4901,7 +4958,12 @@ impl FieldArgs {
             start_weight: self.start_weight.clone().map(Value::String),
             end_tangent: self.end_tangent.clone(),
             end_weight: self.end_weight.clone().map(Value::String),
-            thickness: self.thickness.clone().map(Value::String),
+            // A field's TPMS wall is in its tree (--tpms), not the shell's.
+            thickness: if self.tpms.is_some() {
+                None
+            } else {
+                self.thickness.clone().map(Value::String)
+            },
             open: if self.no_open {
                 Some(Vec::new())
             } else {
@@ -4985,7 +5047,11 @@ impl FieldArgs {
                 (!self.bends.is_empty()).then(|| Value::Array(self.bends.clone()))
             },
             unfold: self.unfold.clone(),
-            node: self.node.clone().map(|n| n.0),
+            node: self
+                .node
+                .clone()
+                .map(|n| n.0)
+                .or_else(|| self.field_template()),
             resolution: self.resolution.clone(),
         }
     }
@@ -9539,6 +9605,71 @@ mod tests {
             }
             _ => panic!("not a feature write"),
         }
+    }
+
+    #[test]
+    fn a_fields_template_flags_write_its_tree() {
+        on_cli_stack(|| {
+            let f = sent(&[
+                "ryucad",
+                "feature",
+                "add",
+                "b",
+                "field",
+                "--id",
+                "infill",
+                "--tpms",
+                "gyroid",
+                "--cell",
+                "8mm",
+                "--thickness",
+                "0.6mm",
+                "--fill",
+                "bracket",
+                "--skin",
+                "1.2mm",
+                "--keep-out",
+                "bosses",
+                "--clearance",
+                "2mm",
+                "--resolution",
+                "0.2mm",
+            ])
+            .unwrap();
+            assert_eq!(f.thickness, None);
+            assert_eq!(f.resolution.as_deref(), Some("0.2mm"));
+            assert_eq!(
+                f.node,
+                Some(json!({"node": "subtract",
+                    "from": {"node": "intersect", "of": [
+                        {"node": "sheet", "thickness": "0.6mm",
+                         "of": {"node": "tpms", "kind": "gyroid", "cell": "8mm"}},
+                        {"node": "offset", "by": "-(1.2mm) / 2",
+                         "of": {"node": "distance", "body": "bracket"}}]},
+                    "minus": {"node": "offset", "by": "2mm",
+                              "of": {"node": "distance", "body": "bosses"}}}))
+            );
+            let two = sent(&[
+                "ryucad",
+                "feature",
+                "add",
+                "b",
+                "field",
+                "--tpms",
+                "diamond",
+                "--cell",
+                "5mm",
+                "--thickness",
+                "1mm",
+                "--keep-out",
+                "a",
+                "--keep-out",
+                "c",
+            ])
+            .unwrap();
+            assert_eq!(two.node.unwrap()["minus"]["node"], json!("union"));
+            assert!(sent(&["ryucad", "feature", "add", "b", "field", "--tpms", "gyroid"]).is_err());
+        });
     }
 
     #[test]

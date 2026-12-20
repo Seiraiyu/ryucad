@@ -1,0 +1,16 @@
+{
+  "footprints": [
+    {
+      "footprint": {
+        "id": "tc2030_idc_fp"
+      }
+    }
+  ],
+  "format": 1,
+  "kind": "ryueda.libcomp",
+  "prefix": "J",
+  "symbol": {
+    "id": "conn6"
+  },
+  "value": "TC2030"
+}

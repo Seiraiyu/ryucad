@@ -1,0 +1,24 @@
+{
+  "footprints": [
+    {
+      "footprint": {
+        "id": "r_0402"
+      }
+    }
+  ],
+  "format": 1,
+  "kind": "ryueda.libcomp",
+  "manufacturer": "Yageo",
+  "mpn": "RC0402FR-074K7L",
+  "offers": [
+    {
+      "sku": "C105871",
+      "supplier": "LCSC"
+    }
+  ],
+  "prefix": "R",
+  "symbol": {
+    "id": "r"
+  },
+  "value": "4k7"
+}

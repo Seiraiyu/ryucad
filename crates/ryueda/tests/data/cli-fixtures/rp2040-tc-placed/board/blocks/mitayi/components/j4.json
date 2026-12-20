@@ -1,0 +1,42 @@
+{
+  "format": 1,
+  "kind": "ryueda.component",
+  "of": {
+    "id": "conn20_header_2"
+  },
+  "pins": {
+    "1": {
+      "rail": "vbus"
+    },
+    "10": "gpio27",
+    "11": "gpio26",
+    "12": {
+      "rail": "gnd"
+    },
+    "13": "gpio25",
+    "14": "gpio24",
+    "15": "gpio23",
+    "16": "gpio22",
+    "17": "gpio21",
+    "18": "gpio20",
+    "19": "gpio19",
+    "2": {
+      "rail": "vsys"
+    },
+    "20": {
+      "rail": "gnd"
+    },
+    "3": {
+      "rail": "gnd"
+    },
+    "4": "v_en",
+    "5": {
+      "rail": "v3v3"
+    },
+    "6": "aref",
+    "7": "run",
+    "8": "gpio29",
+    "9": "gpio28"
+  },
+  "refdes": "J4"
+}

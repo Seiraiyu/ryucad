@@ -31,8 +31,16 @@ pub const MAX_DEPTH: usize = 64;
 /// `ryufield::octree::MIN_RESOLUTION` (ryucad's tests check they agree).
 pub const MIN_RESOLUTION: f64 = 1e-6;
 
+/// A distance node's mesh chord when it names none, in meters: ryucad's
+/// export default (ryufield 1.C).
+pub const DISTANCE_CHORD: f64 = 1e-5;
+
+/// The finest chord a distance node takes: ten times ryukei's linear
+/// resolution, as `MeshParams` requires.
+pub const MIN_DISTANCE_CHORD: f64 = 1e-7;
+
 /// Every node tag, in the order `feature types field` lists them.
-pub const NODES: [&str; 14] = [
+pub const NODES: [&str; 15] = [
     "tpms",
     "sheet",
     "solid",
@@ -40,6 +48,7 @@ pub const NODES: [&str; 14] = [
     "ball",
     "cylinder",
     "half_space",
+    "distance",
     "union",
     "intersect",
     "subtract",
@@ -60,6 +69,7 @@ pub fn node_fields(tag: &str) -> &'static [&'static str] {
         "ball" => &["radius", "placement"],
         "cylinder" => &["radius", "height", "placement"],
         "half_space" => &["placement"],
+        "distance" => &["body", "faces", "side", "chord"],
         "union" | "intersect" => &["of"],
         "subtract" => &["from", "minus"],
         "blend" => &["op", "of", "radius"],
@@ -164,6 +174,13 @@ pub enum FieldNode {
     HalfSpace {
         placement: Placement,
     },
+    /// The distance to a body or to faces (ryufield 1.C): `signed`
+    /// (negative inside) unless its side is `unsigned`.
+    Distance {
+        to: Measured,
+        signed: bool,
+        chord: Option<Quantity>,
+    },
     Union(Vec<FieldNode>),
     Intersect(Vec<FieldNode>),
     Subtract {
@@ -190,6 +207,15 @@ pub enum FieldNode {
     },
 }
 
+/// What a distance node measures to.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Measured {
+    /// A solid, by its founder, as the field feature sees it.
+    Body(Id),
+    /// Faces of one body.
+    Faces(Vec<super::reference::Reference>),
+}
+
 impl FieldFeature {
     pub fn fields(&self) -> Value {
         let mut v = json!({"node": self.node.to_json()});
@@ -207,6 +233,41 @@ impl FieldFeature {
                 && !out.contains(&id)
             {
                 out.push(id);
+            }
+        });
+        out
+    }
+
+    /// The solids its distance nodes measure to by `body`, each once, in
+    /// tree order, with whether the distance is signed.
+    pub fn bodies(&self) -> Vec<(&Id, bool)> {
+        let mut out: Vec<(&Id, bool)> = Vec::new();
+        self.node.walk(&mut |n| {
+            if let FieldNode::Distance {
+                to: Measured::Body(b),
+                signed,
+                ..
+            } = n
+                && !out.iter().any(|(x, _)| *x == b)
+            {
+                out.push((b, *signed));
+            }
+        });
+        out
+    }
+
+    /// Its distance nodes' faces in tree order, each as `node.faces.<k>`.
+    pub fn references(&self) -> Vec<(String, &super::reference::Reference)> {
+        let mut out = Vec::new();
+        self.node.walk(&mut |n| {
+            if let FieldNode::Distance {
+                to: Measured::Faces(f),
+                ..
+            } = n
+            {
+                for r in f {
+                    out.push((format!("node.faces.{}", out.len()), r));
+                }
             }
         });
         out
@@ -307,6 +368,7 @@ impl FieldNode {
             | FieldNode::Ball { .. }
             | FieldNode::Cylinder { .. }
             | FieldNode::HalfSpace { .. }
+            | FieldNode::Distance { .. }
             | FieldNode::Field { .. } => {}
         }
     }
@@ -320,6 +382,7 @@ impl FieldNode {
             FieldNode::Ball { .. } => "ball",
             FieldNode::Cylinder { .. } => "cylinder",
             FieldNode::HalfSpace { .. } => "half_space",
+            FieldNode::Distance { .. } => "distance",
             FieldNode::Union(_) => "union",
             FieldNode::Intersect(_) => "intersect",
             FieldNode::Subtract { .. } => "subtract",
@@ -380,6 +443,20 @@ impl FieldNode {
                 v
             }
             FieldNode::HalfSpace { placement } => json!({"placement": placement.to_json()}),
+            FieldNode::Distance { to, signed, chord } => {
+                let mut v = match to {
+                    Measured::Body(b) => json!({"body": b}),
+                    Measured::Faces(f) => json!({"faces":
+                        f.iter().map(super::reference::Reference::to_json).collect::<Vec<_>>()}),
+                };
+                if !signed {
+                    v["side"] = json!("unsigned");
+                }
+                if let Some(c) = chord {
+                    v["chord"] = q(c);
+                }
+                v
+            }
             FieldNode::Union(xs) | FieldNode::Intersect(xs) => {
                 json!({"of": xs.iter().map(FieldNode::to_json).collect::<Vec<_>>()})
             }
@@ -593,6 +670,73 @@ impl FieldNode {
                     },
                 },
             },
+            "distance" => {
+                let to = match (o.take_opt("body"), o.take_opt("faces")) {
+                    (Some(b), None) => Measured::Body(
+                        Id::parse(b.as_str().unwrap_or_default(), "feature")
+                            .map_err(|e| e.with("pointer", p("body")))?,
+                    ),
+                    (None, Some(f)) => {
+                        let xs = f.as_array().filter(|a| !a.is_empty()).ok_or_else(|| {
+                            invalid(
+                                &p("faces"),
+                                "faces is a list of one or more face references",
+                            )
+                        })?;
+                        Measured::Faces(
+                            xs.iter()
+                                .enumerate()
+                                .map(|(i, x)| {
+                                    super::reference::Reference::from_json(
+                                        x,
+                                        &format!("{at}/faces/{i}"),
+                                    )
+                                })
+                                .collect::<Result<_>>()?,
+                        )
+                    }
+                    _ => {
+                        return Err(invalid(
+                            &p("body"),
+                            "a distance measures to one body or to faces: give body or faces",
+                        )
+                        .with("reason", "body_or_faces"));
+                    }
+                };
+                let signed = match o.take_opt("side") {
+                    None => true,
+                    Some(s) => match s.as_str() {
+                        Some("inside") => true,
+                        Some("unsigned") => false,
+                        _ => {
+                            return Err(invalid(&p("side"), "side is inside or unsigned")
+                                .with("reason", "unknown_word")
+                                .with("known", ["inside", "unsigned"]));
+                        }
+                    },
+                };
+                if signed && matches!(to, Measured::Faces(_)) {
+                    return Err(invalid(
+                        &p("side"),
+                        "faces have no inside: a distance to faces is \"side\": \"unsigned\"",
+                    )
+                    .with("reason", "faces_unsigned"));
+                }
+                let chord = o
+                    .take_opt("chord")
+                    .map(|x| positive(&x, &p("chord"), "a distance's chord", default, env))
+                    .transpose()?;
+                if let Some(c) = &chord
+                    && c.meters() < MIN_DISTANCE_CHORD
+                {
+                    return Err(invalid(
+                        &p("chord"),
+                        &format!("a distance's chord is at least 0.0001 mm, not {}", c.text()),
+                    )
+                    .with("reason", "chord_too_fine"));
+                }
+                FieldNode::Distance { to, signed, chord }
+            }
             "field" => {
                 let id = o.take("id")?;
                 let id = Id::parse(id.as_str().unwrap_or_default(), "feature")
@@ -625,7 +769,7 @@ fn collect<'a>(v: &'a mut Value, out: &mut Vec<&'a mut String>) {
     for (k, x) in o.iter_mut() {
         match (k.as_str(), x) {
             // Words, not quantities.
-            ("node" | "kind" | "op" | "side" | "id", _) => {}
+            ("node" | "kind" | "op" | "side" | "id" | "body" | "faces", _) => {}
             ("of" | "from" | "minus", Value::Array(xs)) => {
                 xs.iter_mut().for_each(|x| collect(x, out))
             }
@@ -652,6 +796,70 @@ fn collect<'a>(v: &'a mut Value, out: &mut Vec<&'a mut String>) {
 mod tests {
     use super::*;
     use crate::error::Code;
+
+    #[test]
+    fn a_distance_reads_and_writes_a_body_or_faces() {
+        let body = json!({"node": "distance", "body": "bracket"});
+        let n = FieldNode::from_json(&body, "/node", 0, Unit::Mm, &Env::default()).unwrap();
+        assert_eq!(n.to_json(), body);
+        let name = "0123456789abcdef0123456789abcdef";
+        let faces = json!({"node": "distance", "faces": [{"feature": "bracket", "name": name}],
+            "side": "unsigned", "chord": "0.02 mm"});
+        let n = FieldNode::from_json(&faces, "/node", 0, Unit::Mm, &Env::default()).unwrap();
+        assert_eq!(n.to_json(), faces);
+        let f = read(json!({"node": {"node": "subtract",
+            "from": {"node": "distance", "body": "bracket"},
+            "minus": faces}}))
+        .unwrap();
+        assert_eq!(
+            f.bodies(),
+            [(&Id::parse("bracket", "feature").unwrap(), true)]
+        );
+        let refs = f.references();
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].0, "node.faces.0");
+        assert_eq!(refs[0].1.feature.as_str(), "bracket");
+    }
+
+    #[test]
+    fn a_distance_is_refused_at_its_pointer() {
+        let refused = |v: Value| {
+            let e = FieldNode::from_json(&v, "/node", 0, Unit::Mm, &Env::default()).unwrap_err();
+            (e.details["pointer"].clone(), e.details["reason"].clone())
+        };
+        assert_eq!(
+            refused(json!({"node": "distance"})),
+            (json!("/node/body"), json!("body_or_faces"))
+        );
+        let name = "0123456789abcdef0123456789abcdef";
+        assert_eq!(
+            refused(json!({"node": "distance", "body": "b",
+                "faces": [{"feature": "b", "name": name}]})),
+            (json!("/node/body"), json!("body_or_faces"))
+        );
+        assert_eq!(
+            refused(json!({"node": "distance", "faces": [{"feature": "b", "name": name}]})),
+            (json!("/node/side"), json!("faces_unsigned"))
+        );
+        assert_eq!(
+            refused(json!({"node": "distance", "body": "b", "chord": "0.00001 mm"})),
+            (json!("/node/chord"), json!("chord_too_fine"))
+        );
+        assert_eq!(
+            refused(json!({"node": "distance", "body": "b", "side": "outside"})),
+            (json!("/node/side"), json!("unknown_word"))
+        );
+    }
+
+    #[test]
+    fn a_distances_chord_is_a_quantity_and_its_body_a_word() {
+        let mut v = json!({"node": "distance", "body": "bracket", "chord": "c"});
+        let got: Vec<String> = expression_strings(&mut v)
+            .into_iter()
+            .map(|s| s.clone())
+            .collect();
+        assert_eq!(got, ["c"]);
+    }
 
     fn read(v: Value) -> Result<FieldFeature> {
         let mut o = Obj::new(&v, "")?;

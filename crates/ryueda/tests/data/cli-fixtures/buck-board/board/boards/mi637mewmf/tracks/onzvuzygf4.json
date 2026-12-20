@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "kind": "ryueda.track",
+  "layer": "top",
+  "net": "rail:gnd",
+  "points": [
+    [
+      16650000,
+      9635000
+    ],
+    [
+      14000000,
+      9000000
+    ]
+  ],
+  "width_nm": 1000000
+}

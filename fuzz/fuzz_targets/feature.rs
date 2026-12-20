@@ -867,7 +867,7 @@ fn one(data: &[u8], case: &FuzzCase, job: &Job) {
                 && let Ok(s) = b.sampled(&me, job)
             {
                 assert!(s.volume.value.is_finite() && s.volume.bound >= 0.0, "{:?}", s.volume);
-                assert!(s.mesh.positions.iter().all(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite()));
+                assert!(s.raw.positions.iter().all(|p| p.iter().all(|x| x.is_finite())));
             }
         }
         None => {}
