@@ -49,12 +49,13 @@ jobs:
         env:
           CARGO_BUILD_JOBS: 1
         run: |
-          (while sleep 15; do
+          # GitHub's bash runs with -e, and ps exits 1 when no rustc runs.
+          (set +e; while sleep 15; do
             free -m | awk '/^Mem/{m=$3} /^Swap/{s=$3} END{print m, s}' >> "$RUNNER_TEMP/mem"
-            ps -C rustc -o rss=,args= | awk '{n="?"; for (i = 2; i < NF; i++) if ($i == "--crate-name") n = $(i+1); print n, int($1/1024)}' >> "$RUNNER_TEMP/rss"
+            ps -C rustc -o rss=,args= | awk '{n="?"; for (i = 2; i < NF; i++) if ($i == "--crate-name") n = $(i+1); print n, int($1/1024)}' >> "$RUNNER_TEMP/rss" || true
           done) &
           s=$!
-          trap 'kill $s' EXIT
+          trap 'kill $s 2>/dev/null || true' EXIT
           start=$(date +%s)
           cargo +"$TOOLCHAIN" fuzz build board
           echo "build: $(( $(date +%s) - start )) s"
