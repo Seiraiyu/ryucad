@@ -3031,14 +3031,14 @@ impl Request {
     /// Reads a request from its method and params.
     pub fn from_rpc(method: &str, params: Option<Value>) -> Result<Request> {
         let params = params.unwrap_or_else(|| json!({}));
-        serde_json::from_value(json!({"method": method, "params": params})).map_err(|e| {
-            let msg = e.to_string();
-            let code = if msg.starts_with("unknown variant") {
-                Code::Usage
-            } else {
-                Code::InvalidDocument
-            };
-            Error::new(code, format!("{method}: {msg}")).with("method", method)
+        crate::input::read_request(json!({"method": method, "params": params})).map_err(|e| {
+            // An unknown method is a usage fault, as it was.
+            if let Some(msg) = e.message.strip_prefix("/method: ") {
+                return Error::new(Code::Usage, format!("{method}: {msg}")).with("method", method);
+            }
+            let mut e = e.with("method", method);
+            e.message = format!("{method}: {}", e.message);
+            e
         })
     }
 
@@ -3987,5 +3987,45 @@ mod tests {
         assert!(methods.contains(&"board.route"), "{methods:?}");
         assert!(methods.contains(&"symbol.edit"), "{methods:?}");
         assert_eq!(methods.len(), arms.len());
+    }
+
+    /// ryueda 15.C: a request's param at fault is pointed at below the
+    /// params, with what was wanted or the names known; an unknown method
+    /// stays a usage fault.
+    #[test]
+    fn a_wire_fault_points_below_the_params() {
+        use crate::error::Code;
+        let e = Request::from_rpc("project.edit", Some(json!({"sheet_size": "a9"}))).unwrap_err();
+        assert_eq!(e.code, Code::InvalidDocument, "{e:?}");
+        assert_eq!(e.details["pointer"], "/sheet_size", "{e:?}");
+        assert_eq!(e.details["method"], "project.edit");
+        assert!(
+            e.details["known"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|k| k == "a4"),
+            "{e:?}"
+        );
+        let e = Request::from_rpc("project.edit", Some(json!({"sheet_sise": "a4"}))).unwrap_err();
+        assert_eq!(e.details["pointer"], "/sheet_sise", "{e:?}");
+        assert!(
+            e.details["known"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|k| k == "sheet_size"),
+            "{e:?}"
+        );
+        let e = Request::from_rpc("project.edit", Some(json!({"fit": 3}))).unwrap_err();
+        assert_eq!(e.details["pointer"], "/fit", "{e:?}");
+        assert_eq!(e.details["wanted"], "a boolean", "{e:?}");
+        let e = Request::from_rpc("project.edits", None).unwrap_err();
+        assert_eq!(e.code, Code::Usage, "{e:?}");
+        assert!(
+            e.message.starts_with("project.edits: unknown variant"),
+            "{}",
+            e.message
+        );
     }
 }
