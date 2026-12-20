@@ -237,3 +237,62 @@ fn a_bosss_foot_filled() {
         .collect();
     assert!(errors.is_empty(), "{v}");
 }
+
+/// #1782 through the protocol: a slot's rim of R5 half circles, 10 mm
+/// tall, rounded at 3 mm (past half the arcs' radius) against Pappus,
+/// then at 5 mm (the arcs' own radius), refused with a hint.
+#[test]
+fn a_rim_rounded_past_half_its_arcs_and_at_their_radius() {
+    let (_dir, mut s) = project();
+    let (big, l, h) = (5.0, 20.0, 10.0);
+    add(&mut s, json!({"type": "sketch", "id": "s"}));
+    must(
+        &mut s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "s", "ops": [
+            {"op": "add", "id": "c1", "type": "point", "at": [0, 0]},
+            {"op": "add", "id": "c2", "type": "point", "at": [l, 0]},
+            {"op": "add", "id": "p1", "type": "point", "at": [0, -big]},
+            {"op": "add", "id": "p2", "type": "point", "at": [l, -big]},
+            {"op": "add", "id": "p3", "type": "point", "at": [l, big]},
+            {"op": "add", "id": "p4", "type": "point", "at": [0, big]},
+            {"op": "add", "id": "l1", "type": "line", "start": "p1", "end": "p2"},
+            {"op": "add", "id": "a1", "type": "arc", "center": "c2", "start": "p2", "end": "p3"},
+            {"op": "add", "id": "l2", "type": "line", "start": "p3", "end": "p4"},
+            {"op": "add", "id": "a2", "type": "arc", "center": "c1", "start": "p4", "end": "p1"}
+        ]}),
+    );
+    add(
+        &mut s,
+        json!({"type": "extrude", "id": "e", "sketch": "s", "extent": {"length": h}}),
+    );
+    let top = edge(
+        &body(&mut s, "e"),
+        "e",
+        [0.0, -0.005, 0.01],
+        [0.02, -0.005, 0.01],
+    );
+    add(
+        &mut s,
+        json!({"type": "fillet", "id": "f", "radius": 3, "edges": [top]}),
+    );
+    let (rr, big, l, h) = (3e-3, big * 1e-3, l * 1e-3, h * 1e-3);
+    let (area, d0) = corner(rr);
+    let want = h * (2.0 * big * l + PI * big * big) - area * (2.0 * l + 2.0 * PI * (big - d0));
+    near(volume(&mut s, "f", "e"), want, 1e-5);
+    let e = call(
+        &mut s,
+        "feature.edit",
+        json!({"part": "p", "id": "f", "radius": 5}),
+    );
+    assert!(e.is_ok(), "{e:?}");
+    let e = call(&mut s, "rebuild", json!({"part": "p"})).unwrap_err();
+    let f = &e.details["parts"][0]["features"][2]["error"];
+    assert_eq!(
+        (f["code"].as_str(), f["details"]["reason"].as_str()),
+        (Some("blend_failed"), Some("radius_too_large")),
+        "{f}"
+    );
+    let hint = f["details"]["hint"].as_str().expect("a hint");
+    assert!(hint.contains("reaches this arc's (5 mm)"), "{hint}");
+}
