@@ -62,8 +62,8 @@ use crate::Error;
 use crate::analysis::{AcScale, AcSweep, Analysis, DcSweep, RunLog, TranSpec, Waveforms};
 use crate::circuit::{Flat, FlatKind};
 use crate::core::{
-    AcLoad, Accept, C64, Device, Init, Integration, Limits, Load, Method, Mode, Options, Sink,
-    Trunc, Work,
+    AcLoad, Accept, C64, Conv, Device, Init, Integration, Limits, Load, Method, Mode, Options,
+    Sink, Trunc, Work,
 };
 use crate::dev::source::{Isource, Vsource};
 use crate::dev::{self, Built};
@@ -949,6 +949,10 @@ impl<'a> Engine<'a> {
                     }
                 }
                 Init::Float => {
+                    if converged && let Some(d) = self.conv_test(s) {
+                        converged = false;
+                        device = Some(d);
+                    }
                     if converged {
                         self.check_states(s)?;
                         return Ok(Ok(()));
@@ -960,6 +964,25 @@ impl<'a> Engine<'a> {
             node: self.unknowns[worst].clone(),
             device,
         }))
+    }
+
+    /// The first device, in element order, whose currents at the new
+    /// solution don't match its linearisation's (`Device::conv_test`).
+    fn conv_test(&self, s: &Step) -> Option<String> {
+        let o = self.options;
+        let ctx = Conv {
+            x: &self.x,
+            state0: &self.states[0],
+            time: if s.mode == Mode::Tran { s.time } else { 0.0 },
+            gmin: o.gmin,
+            reltol: o.reltol,
+            abstol: o.abstol,
+            vntol: o.vntol,
+        };
+        self.devices
+            .iter()
+            .find(|d| !d.conv_test(&ctx))
+            .map(|d| d.name().to_owned())
     }
 
     /// A converged point's states must be finite: a device that keeps a
@@ -1357,5 +1380,55 @@ mod tests {
                 limit: 50
             })
         );
+    }
+    /// A device whose currents never match its linearisation: its
+    /// convergence test keeps every operating point open and is the
+    /// device the refusal names, though its voltages settle at once.
+    struct Doubting;
+
+    impl Device for Doubting {
+        fn name(&self) -> &str {
+            "x1.doubting"
+        }
+
+        fn load(&self, _ctx: &mut Load) {}
+
+        fn ac_load(&self, _ctx: &mut crate::core::AcLoad) {}
+
+        fn conv_test(&self, _ctx: &Conv) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn a_failing_current_test_keeps_newton_open_and_is_named() {
+        let built = Built {
+            devices: vec![
+                Box::new(Resistor::new("r1", 1, 0, 1e3).unwrap()),
+                Box::new(Doubting),
+            ],
+            unknowns: vec!["0".into(), "v(a)".into()],
+            states: 0,
+        };
+        let (options, work) = (Options::default(), Work::default());
+        let mut e = Engine::new(built, 1, &options, &work, 27.0);
+        let err = e.operating_point(Mode::Dc, "op").unwrap_err();
+        assert!(
+            matches!(&err, Error::NoConvergence { device: Some(d), .. } if d == "x1.doubting"),
+            "{err:?}"
+        );
+    }
+
+    /// A linear circuit's devices keep the default test: its operating
+    /// point takes the iterations it took before the test existed.
+    #[test]
+    fn linear_devices_pass_the_current_test() {
+        let log = op_with(Stubborn {
+            after: 0.0,
+            needs_source: false,
+            s: 0,
+        })
+        .unwrap();
+        assert!(log.continuations.is_empty());
     }
 }
