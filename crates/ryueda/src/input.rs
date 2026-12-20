@@ -380,6 +380,15 @@ macro_rules! tagged_ops {
     };
 }
 
+/// An optional field given, `null` refused (`#[serde(default,
+/// deserialize_with = "given")]`): where a walker copied a `null` into a
+/// file's fields, which never read it, `null` is no absence.
+pub fn given<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
 /// An unknown op name's pointer is its `op` field's.
 pub fn at_op() {
     INNER.with(|i| *i.borrow_mut() = "/op".to_owned());
