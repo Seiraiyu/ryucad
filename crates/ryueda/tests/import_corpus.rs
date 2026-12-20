@@ -1017,7 +1017,7 @@ fn summary(m: &ryueda::import::model::Import) -> Summary {
                     .unwrap_or_else(|| Some(format!("{path:?}/{k:?}"))),
                 To::Rail(r) => Some(format!("rail {r}")),
                 To::Port(p) => ports.get(p).cloned().flatten(),
-                To::Bus(_) | To::Nc => None,
+                To::Bus(_) | To::Harness(_) | To::Nc => None,
             }
         };
         for (k, c) in &b.components {
@@ -1049,6 +1049,16 @@ fn summary(m: &ryueda::import::model::Import) -> Summary {
                 {
                     for (cn, pn) in child.buses[cb].nets.iter().zip(&b.buses[pb].nets) {
                         inner.insert(cn.clone(), node(&To::Net(pn.clone())));
+                    }
+                }
+                // A harness port's leaves likewise, by leaf.
+                if let (To::Harness(ph), Some(ch)) =
+                    (to, child.ports.get(p).and_then(|x| x.bus.as_ref()))
+                {
+                    for (leaf, cn) in &child.harnesses[ch].bind {
+                        if let Some(pn) = b.harnesses[ph].bind.get(leaf) {
+                            inner.insert(cn.clone(), node(&To::Net(pn.clone())));
+                        }
                     }
                 }
             }

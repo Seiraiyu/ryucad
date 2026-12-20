@@ -418,3 +418,103 @@ fn minimal_clean_matches_its_odb() {
     }
     assert_eq!(ours, odb_layers);
 }
+
+/// Each net's members as `designator.pin`, of `ryueda netlist`'s result.
+fn nets_of(nl: &serde_json::Value) -> BTreeSet<BTreeSet<String>> {
+    nl["result"]["nets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| {
+            n["members"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|x| {
+                    format!(
+                        "{}.{}",
+                        x["refdes"].as_str().unwrap_or("?"),
+                        x["number"].as_str().unwrap_or("?")
+                    )
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Altium's harnesses import as harnesses (plan 18.C, #1396): a type in
+/// the project's own library, a harness in each block, no stand-in bus,
+/// and the nets the harness joins joined; with a `.Harness` file, a
+/// child with no connector of its own takes its port's members from it.
+#[test]
+fn altium_harnesses_import_as_harnesses() {
+    for file in [false, true] {
+        let (_dir, root) = project();
+        let src = tempfile::tempdir().unwrap();
+        let p = altium_project::harnessed(src.path(), file);
+        let v = ryueda(&root, &["import", "design", p.to_str().unwrap()]);
+        assert_eq!(v["ok"], true, "{file}: {v}");
+        let design = v["result"]["design"].as_str().unwrap().to_owned();
+        let types = ryueda(&root, &["harness", "list"]);
+        let names: Vec<&str> = types["result"]["harnesses"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{types}"))
+            .iter()
+            .filter_map(|h| h["name"].as_str())
+            .collect();
+        assert_eq!(names, ["SPI"], "{file}: {types}");
+        // The record holds the types: an update with nothing moved keeps
+        // them, writing nothing.
+        let u = ryueda(&root, &["import", "update", "harness"]);
+        for k in ["added", "changed", "deleted", "kept", "conflicts"] {
+            assert_eq!(u["result"][k], serde_json::json!([]), "{file} {k}: {u}");
+        }
+        // Every block's file: a harness, and no bus named SPI.
+        let mut harnessed = 0;
+        for e in std::fs::read_dir(root.join("blocks")).unwrap() {
+            let f = e.unwrap().path().join("block.json");
+            let Ok(bytes) = std::fs::read(&f) else {
+                continue;
+            };
+            let b: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            if b["harnesses"].as_object().is_some_and(|h| !h.is_empty()) {
+                harnessed += 1;
+            }
+            assert!(
+                b["buses"]
+                    .as_object()
+                    .is_none_or(|x| x.values().all(|x| x["name"] != "SPI")),
+                "{file}: a stand-in bus in {}: {b}",
+                f.display()
+            );
+        }
+        assert_eq!(harnessed, 2, "{file}: the child's and the top's");
+        let nets = nets_of(&ryueda(&root, &["netlist", &design]));
+        if !file {
+            for (a, b) in [("R1.1", "R5.1"), ("R2.1", "R6.1")] {
+                assert!(
+                    nets.iter().any(|n| n.contains(a) && n.contains(b)),
+                    "{a} with {b}: {nets:?}"
+                );
+            }
+        }
+        // The harnesses read clean: no faults, and no error but the
+        // fixture's own (its resistors have no footprint).
+        let check = ryueda(&root, &["check"]);
+        let report = &check["error"]["details"]["report"];
+        assert_eq!(report["faults"], serde_json::json!([]), "{file}: {check}");
+        let errors: BTreeSet<&str> = report["erc"]["designs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|d| d["findings"].as_array().unwrap())
+            .filter(|f| f["severity"] == "error")
+            .filter_map(|f| f["code"].as_str())
+            .collect();
+        assert_eq!(
+            errors,
+            BTreeSet::from(["footprint_missing"]),
+            "{file}: {check}"
+        );
+    }
+}

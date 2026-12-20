@@ -575,11 +575,16 @@ fn plan_design(
             .keys()
             .chain(b.nets.keys())
             .chain(b.buses.keys())
+            .chain(b.harnesses.keys())
             .chain(b.components.keys())
             .chain(b.instances.keys())
         {
             id_for(k);
         }
+    }
+    // Harness types (plan 18.C): written to the project's own library.
+    for k in d.harnesses.keys() {
+        id_for(k);
     }
     let ids = out.objects.clone();
     let of = |k: &Key| ids[k].clone();
@@ -603,6 +608,7 @@ fn plan_design(
             To::Net(k) => Node::Net(get(k)?),
             To::Port(k) => Node::Port(get(k)?),
             To::Bus(k) => Node::Bus(get(k)?),
+            To::Harness(k) => Node::Harness(get(k)?),
             To::Rail(r) => Node::Rail(rails.get(r).cloned().ok_or_else(|| {
                 Error::new(
                     Code::Internal,
@@ -612,6 +618,31 @@ fn plan_design(
             To::Nc => Node::Nc,
         })
     };
+    for (k, t) in &d.harnesses {
+        let id = of(k);
+        let path = format!("library/{}/{id}.json", crate::harness::FOLDER);
+        if p.library(SELF).is_ok_and(|l| l.harnesses.contains_key(&id)) {
+            return Err(taken(&id, k, &path));
+        }
+        out.writes.put(
+            path,
+            &crate::harness::Type {
+                name: t.name.clone(),
+                members: t
+                    .members
+                    .iter()
+                    .map(|m| {
+                        Ok(crate::harness::Member {
+                            name: m.name.clone(),
+                            kind: m.kind,
+                            of: m.of.as_ref().map(get).transpose()?.map(|i| i.to_string()),
+                        })
+                    })
+                    .collect::<Result<_>>()?,
+            },
+            crate::harness::KIND,
+        );
+    }
     let design_key = Key::new("design", d.name.clone());
     let design_id = design_id(name, &d.name, opts)?;
     out.objects.insert(design_key.clone(), design_id.clone());
@@ -647,10 +678,18 @@ fn plan_design(
                     .iter()
                     .map(|(k, x)| {
                         let mut port = conn::Port::net(x.name.clone(), x.direction, None);
-                        // A bus port (plan 18.C): its bus, of this block.
-                        if let Some(b) = &x.bus {
-                            port.kind = conn::PortKind::Bus;
-                            port.bus = Some(get(b)?);
+                        // A bus or harness port (plan 18.C): its bus or
+                        // harness, of this block.
+                        match &x.bus {
+                            Some(h) if h.kind == "harness" => {
+                                port.kind = conn::PortKind::Harness;
+                                port.harness = Some(get(h)?);
+                            }
+                            Some(b) => {
+                                port.kind = conn::PortKind::Bus;
+                                port.bus = Some(get(b)?);
+                            }
+                            None => {}
                         }
                         Ok((of(k), port))
                     })
@@ -672,7 +711,24 @@ fn plan_design(
                         ))
                     })
                     .collect::<Result<_>>()?,
-                harnesses: BTreeMap::new(),
+                harnesses: b
+                    .harnesses
+                    .iter()
+                    .map(|(k, h)| {
+                        Ok((
+                            of(k),
+                            conn::HarnessUse {
+                                name: h.name.clone(),
+                                ty: get(&h.ty)?.to_string(),
+                                bind: h
+                                    .bind
+                                    .iter()
+                                    .map(|(leaf, n)| Ok((leaf.clone(), get(n)?)))
+                                    .collect::<Result<_>>()?,
+                            },
+                        ))
+                    })
+                    .collect::<Result<_>>()?,
                 // Title fields the source's sheet set (plan 18.A): names
                 // the files may hold, the built-ins aside.
                 properties: b
@@ -1320,6 +1376,7 @@ pub(crate) mod tests {
             blocks: [(root, rootb), (chan, chanb)].into(),
             rails: ["GND".to_owned(), "VCC".to_owned()].into(),
             classes: BTreeMap::new(),
+            harnesses: Default::default(),
         });
         m
     }

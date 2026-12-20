@@ -1007,6 +1007,7 @@ pub fn build(f: &Files) -> Result<Built> {
         blocks: BTreeMap::new(),
         rails: rail_names.clone(),
         classes: BTreeMap::new(),
+        harnesses: Default::default(),
     };
     for file in &files {
         let s = &f.sheets[file];

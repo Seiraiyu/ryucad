@@ -50,6 +50,10 @@ pub struct Project {
     pub sheets: Vec<String>,
     pub boards: Vec<String>,
     pub libraries: Vec<String>,
+    /// `.Harness` documents (plan 18.C).
+    pub harness_files: Vec<String>,
+    /// Their harness types, read by the caller (`project::read`).
+    pub harnesses: super::harness_file::Defs,
 }
 
 /// An INI file's sections in order: name, then its keys in order.
@@ -167,12 +171,15 @@ pub fn read(path: &Path, bytes: &[u8]) -> Result<Project, Error> {
         sheets: Vec::new(),
         boards: Vec::new(),
         libraries: Vec::new(),
+        harness_files: Vec::new(),
+        harnesses: Default::default(),
     };
     for (_, d) in docs {
         match ext(&d).as_str() {
             "schdoc" => p.sheets.push(d),
             "pcbdoc" => p.boards.push(d),
             "schlib" | "pcblib" | "intlib" => p.libraries.push(d),
+            "harness" => p.harness_files.push(d),
             _ => {}
         }
     }

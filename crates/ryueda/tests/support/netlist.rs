@@ -24,13 +24,31 @@ fn resolve(d: &Design, path: &[(Key, Key)], to: &To) -> String {
             let Some(j) = port
                 .bus
                 .as_ref()
-                .and_then(|b| child.buses[b].nets.iter().position(|n| n == k))
+                .and_then(|b| child.buses.get(b)?.nets.iter().position(|n| n == k))
             else {
                 continue;
             };
             if let Some(To::Bus(pb)) = i.ports.get(pk) {
                 let net = d.blocks[parent_block].buses[pb].nets[j].clone();
                 return resolve(d, rest, &To::Net(net));
+            }
+        }
+        // A harness port's leaf likewise: the parent's harness's net of
+        // the same leaf.
+        for (pk, port) in &child.ports {
+            let Some(leaf) = port
+                .bus
+                .as_ref()
+                .and_then(|h| child.harnesses.get(h))
+                .and_then(|h| h.bind.iter().find(|(_, n)| *n == k))
+                .map(|(l, _)| l)
+            else {
+                continue;
+            };
+            if let Some(To::Harness(ph)) = i.ports.get(pk)
+                && let Some(net) = d.blocks[parent_block].harnesses[ph].bind.get(leaf)
+            {
+                return resolve(d, rest, &To::Net(net.clone()));
             }
         }
     }
@@ -43,6 +61,7 @@ fn resolve(d: &Design, path: &[(Key, Key)], to: &To) -> String {
         To::Rail(r) => format!("rail:{r}"),
         To::Nc => format!("nc:{}", path.len()),
         To::Bus(b) => format!("bus:{}", b.key),
+        To::Harness(h) => format!("harness:{}", h.key),
         To::Port(p) => match path.split_last() {
             None => format!("root-port:{}", p.key),
             Some(((parent_block, inst), rest)) => {
