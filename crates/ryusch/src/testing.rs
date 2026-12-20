@@ -803,6 +803,13 @@ fn built(data: &[u8]) -> (Block, usize) {
         let bytes = [0; 5].map(|_: usize| mb.next());
         add_bus_case(&mut block, bytes);
     }
+    // Plan 18.C, from the bytes past the 165th: a harness of 2-6 leaves
+    // nested 0-2 deep, with 2-3 ends, maybe a connector on the sheet.
+    if data.len() > 165 {
+        let mut hb = Bytes(&data[165..], 0);
+        let bytes = [0; 4].map(|_: usize| hb.next());
+        add_harness_case(&mut block, bytes);
+    }
     (block, b.1)
 }
 
