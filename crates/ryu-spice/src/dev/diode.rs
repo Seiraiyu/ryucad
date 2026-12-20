@@ -434,4 +434,20 @@ mod tests {
         assert!((i - 1e-3).abs() <= 1e-6, "{i}");
         assert!(xbv < 5.0 && xbv > 4.0, "{xbv}");
     }
+    /// `DIOconvTest`'s comparison, worked by hand. The junction is
+    /// linearised at 0.65 V. Its current's error at `0.65 + Δ` is about
+    /// `(Δ/vt)²/2` of it, so 0.5 mV is 1.9e-4 (passes reltol 1e-3) and
+    /// 2 mV is 2.8e-3 (fails); at the same voltage the prediction is
+    /// exact.
+    #[test]
+    fn the_current_test_compares_with_the_linearisation() {
+        use crate::dev::testing::{conv, settle};
+        let d = Diode::new("d1", 1, 0, &model(&[]), 1.0, false, None, ROOM).unwrap();
+        let states = settle(&d, &[0.0, 0.65]);
+        assert_eq!(states[VD], 0.65);
+        assert!(conv(&d, &[0.0, 0.65], &states));
+        assert!(conv(&d, &[0.0, 0.6505], &states));
+        assert!(!conv(&d, &[0.0, 0.652], &states));
+        assert!(!conv(&d, &[0.0, 0.648], &states));
+    }
 }

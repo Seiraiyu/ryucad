@@ -1414,4 +1414,54 @@ mod tests {
             })
         );
     }
+    /// A device whose currents never match its linearisation: its
+    /// convergence test keeps every operating point open and is the
+    /// device the refusal names, though its voltages settle at once.
+    struct Doubting;
+
+    impl Device for Doubting {
+        fn name(&self) -> &str {
+            "x1.doubting"
+        }
+
+        fn load(&self, _ctx: &mut Load) {}
+
+        fn ac_load(&self, _ctx: &mut crate::core::AcLoad) {}
+
+        fn conv_test(&self, _ctx: &Conv) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn a_failing_current_test_keeps_newton_open_and_is_named() {
+        let built = Built {
+            devices: vec![
+                Box::new(Resistor::new("r1", 1, 0, 1e3).unwrap()),
+                Box::new(Doubting),
+            ],
+            unknowns: vec!["0".into(), "v(a)".into()],
+            states: 0,
+        };
+        let (options, work) = (Options::default(), Work::default());
+        let mut e = Engine::new(built, 1, &options, &work, 27.0);
+        let err = e.operating_point(Mode::Dc, "op").unwrap_err();
+        assert!(
+            matches!(&err, Error::NoConvergence { device: Some(d), .. } if d == "x1.doubting"),
+            "{err:?}"
+        );
+    }
+
+    /// A linear circuit's devices keep the default test: its operating
+    /// point takes the iterations it took before the test existed.
+    #[test]
+    fn linear_devices_pass_the_current_test() {
+        let log = op_with(Stubborn {
+            after: 0.0,
+            needs_source: false,
+            s: 0,
+        })
+        .unwrap();
+        assert!(log.continuations.is_empty());
+    }
 }

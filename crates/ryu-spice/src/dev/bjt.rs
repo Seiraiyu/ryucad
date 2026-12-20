@@ -822,4 +822,17 @@ mod tests {
         let bf = 100.0 * ryu_math::exp(1.5 * ryu_math::ln(t / REFTEMP));
         assert!((b.bf - bf).abs() < 1e-13 * bf);
     }
+    /// `BJTconvTest`'s comparison by hand: an NPN at vbe 0.7 V, vce
+    /// 5 V. Its collector and base currents are exponential in vbe, so
+    /// 0.5 mV on the base passes and 2 mV fails, as the diode's does.
+    #[test]
+    fn the_current_test_compares_collector_and_base() {
+        use crate::dev::testing::{conv, settle};
+        let q = Bjt::new("q1", [1, 2, 0, 0], &model("npn", &[]), 1.0, false, ROOM).unwrap();
+        let x = [0.0, 5.0, 0.7];
+        let states = settle(&q, &x);
+        assert!(conv(&q, &x, &states));
+        assert!(conv(&q, &[0.0, 5.0, 0.7005], &states));
+        assert!(!conv(&q, &[0.0, 5.0, 0.702], &states));
+    }
 }

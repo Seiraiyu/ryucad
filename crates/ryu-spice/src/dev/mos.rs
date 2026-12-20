@@ -1041,4 +1041,35 @@ pub(crate) mod tests {
         .unwrap_err();
         assert!(matches!(e, Error::Invalid { ref element, .. } if element == "m1"));
     }
+    /// `MOS1convTest`'s comparison by hand, in both modes: an NMOS
+    /// (level 1, vto 0.7, kp 100u, W = L) in saturation at vgs 2 V,
+    /// vds 5 V. Its current is quadratic in `vgs − vto` = 1.3 V, so a
+    /// gate 1 mV off is 6e-7 relative (passes) and 100 mV off is 5e-3
+    /// (fails). With source and drain swapped (reverse mode) it is the
+    /// same transistor.
+    #[test]
+    fn the_current_test_compares_drain_and_bulk_in_both_modes() {
+        use crate::dev::testing::{conv, settle};
+        let g = MosGeometry {
+            l: Some(1e-6),
+            w: Some(1e-6),
+            m: 1.0,
+            ..MosGeometry::default()
+        };
+        let p = params("nmos", &[("vto", 0.7), ("kp", 100e-6)]);
+        // Normal mode: drain 1, gate 2, source and bulk at ground.
+        let m = Mosfet::new("m1", [1, 2, 0, 0], &p, &g, false, ROOM).unwrap();
+        let x = [0.0, 5.0, 2.0];
+        let states = settle(&m, &x);
+        assert!(conv(&m, &x, &states));
+        assert!(conv(&m, &[0.0, 5.0, 2.001], &states));
+        assert!(!conv(&m, &[0.0, 5.0, 2.1], &states));
+        // Reverse mode: drain at ground, source 1 at 5 V, bulk at ground.
+        let m = Mosfet::new("m1", [0, 2, 1, 0], &p, &g, false, ROOM).unwrap();
+        let x = [0.0, 5.0, 2.0];
+        let states = settle(&m, &x);
+        assert!(conv(&m, &x, &states));
+        assert!(conv(&m, &[0.0, 5.0, 2.001], &states));
+        assert!(!conv(&m, &[0.0, 5.0, 2.1], &states));
+    }
 }

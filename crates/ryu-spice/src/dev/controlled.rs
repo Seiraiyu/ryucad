@@ -459,4 +459,19 @@ mod tests {
             Err(Error::Invalid { element, .. }) if element == "b2"
         ));
     }
+    /// `ASRCconvTest`'s comparison by hand: `i = V(a)²` linearised at
+    /// V(a) = 1 V predicts `1 + 2·Δ`, against `(1 + Δ)²`, an error of
+    /// `Δ²`: 1e-3 V off is 1e-6 A (within reltol 1e-3 of 1 mA… of 1 A:
+    /// passes), 0.1 V off is 1e-2 A (fails).
+    #[test]
+    fn a_behavioural_sources_test_compares_with_its_linearisation() {
+        use crate::dev::testing::{conv, settle};
+        let e = expr::parse("V(a)^2").unwrap();
+        let b = Behavioural::new("b1", 2, 0, false, &e, &nodes, &no_branch).unwrap();
+        let x = [0.0, 1.0, 0.0];
+        let states = settle(&b, &x);
+        assert!(conv(&b, &x, &states));
+        assert!(conv(&b, &[0.0, 1.001, 0.0], &states));
+        assert!(!conv(&b, &[0.0, 1.1, 0.0], &states));
+    }
 }
