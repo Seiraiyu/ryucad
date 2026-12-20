@@ -710,6 +710,15 @@ fn segment(body: &Body, specs: &[Spec], chain: &Chain, part: &Partial) -> Result
     for &p in &part.edges[1..] {
         let v = body.vertices[chain.vertices[p]].point;
         let (t, _) = nearest(&part.carrier, ts[1], v);
+        // The ball passes a plain join's vertex within the other rail,
+        // or the edge before it has no piece of that rail left (#1711).
+        if !(ts[1][0] < t && t < ts[1][1]) {
+            return Err(BlendError::Overflow {
+                edge: name,
+                face: body.faces[part.faces[1]].name,
+            }
+            .into());
+        }
         joins.push(part.rails[1].param(t));
     }
     let intervals = [0, 1].map(|side| ts[side].map(|t| part.rails[side].param(t)));

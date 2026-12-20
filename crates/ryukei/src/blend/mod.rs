@@ -208,11 +208,38 @@ pub(crate) fn blend_in(
     meter: &Meter,
 ) -> Result<(Body, Journal), Error> {
     let specs = spec::resolve(body, blends)?;
-    let chains = chain::chains(body, &specs)?;
+    let mut chains = chain::chains(body, &specs)?;
     let (stages, rolled) = stage::stages(body, &specs, &chains)?;
     if rolled.is_empty() {
-        let (out, journal, _) = once(key, body, &specs, &chains, meter)?;
-        return Ok((out, journal));
+        // A chain whose rail face was a free choice (no smooth join) is
+        // tried on its other face where its first overflows (#1711).
+        let mut flipped: BTreeSet<usize> = BTreeSet::new();
+        let mut first: Option<Error> = None;
+        loop {
+            match once(key, body, &specs, &chains, meter) {
+                Ok((out, journal, _)) => return Ok((out, journal)),
+                Err(Error::InvalidBlend(BlendError::Overflow { edge, face })) => {
+                    let e = Error::InvalidBlend(BlendError::Overflow { edge, face });
+                    let first = first.get_or_insert(e.clone());
+                    let Some(ci) = chains.iter().position(|c| {
+                        c.edges.iter().any(|&(k, _)| specs[k].name == edge)
+                            && !c
+                                .classes
+                                .iter()
+                                .any(|x| matches!(x, chain::Class::SmoothJoin { .. }))
+                    }) else {
+                        return Err(first.clone());
+                    };
+                    if !flipped.insert(ci) {
+                        return Err(first.clone());
+                    }
+                    let faces = specs[chains[ci].edges[0].0].faces;
+                    let now = chains[ci].rail_face;
+                    chains[ci].rail_face = if faces[0] == now { faces[1] } else { faces[0] };
+                }
+                Err(e) => return Err(first.unwrap_or(e)),
+            }
+        }
     }
     // Stage by stage, each blending the body the one before left, with
     // the end curves at rolled corners joining the edges rolling over
