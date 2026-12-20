@@ -2660,9 +2660,17 @@ fn altium_gerbers(
     );
 }
 
+/// The layers whose copper the owner accepted beyond the gate's 1%
+/// (ryueda 16.C, option (a), 2026-12-20): gbpp measured bottom 1.21% and
+/// in1 1.08% from Altium's, put down to Altium removing islands under
+/// about 1.6 mm², which ryueda's pours can't yet (#1787). Each bound is
+/// the measured miss and a little; every other layer keeps 1%. When #1787
+/// lands, delete these and the gate is 1% again.
+const AREA_BOUNDS: [(&str, f64); 2] = [("bottom", 0.0125), ("in1", 0.0110)];
+
 /// [`altium_gerbers`], or with `area` (ryueda 16.C, gbpp's gate) the
 /// pours kept, filled under the imported rules, and each layer's copper
-/// area held within 1% of Altium's.
+/// area held within 1% of Altium's (or its [`AREA_BOUNDS`]).
 #[allow(clippy::too_many_arguments)]
 fn altium_copper(
     set: &str,
@@ -2843,7 +2851,11 @@ fn altium_copper(
                 "{set}: {layer}: ours {a:.1} mm², Altium's {b:.1} mm², {:.2}% apart",
                 off * 100.0
             );
-            if off >= 0.01 {
+            let bound = AREA_BOUNDS
+                .iter()
+                .find(|(l, _)| *l == layer.as_str())
+                .map_or(0.01, |(_, b)| *b);
+            if off >= bound {
                 failed.push(format!(
                     "{set}: {layer}: copper {:.2}% from Altium's",
                     off * 100.0

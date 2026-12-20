@@ -550,6 +550,52 @@
         }
       }
     },
+    "infill-bracket": {
+      "check": {
+        "codes": {},
+        "errors": 0,
+        "warnings": 0
+      },
+      "drawings": {},
+      "parts": {
+        "bracket": {
+          "dependency_failed": 0,
+          "failed": {},
+          "features": 12,
+          "fields": {
+            "3mf": "76da310476d05f4be12f18f8bb5f02d6",
+            "bodies": [
+              {
+                "chord": 0.00002,
+                "feature": "infill",
+                "part": "bracket",
+                "resolution": 0.0002,
+                "rev": "working",
+                "triangles": 479022,
+                "unresolved": 0
+              }
+            ]
+          },
+          "kind": "part",
+          "solids": {
+            "bracket": {
+              "counts": {
+                "edges": 40,
+                "faces": 20,
+                "vertices": 32
+              },
+              "hash": "b3dc8af7ed498b64fa9731e49aed80bb",
+              "shown": "bore-4"
+            },
+            "infill": {
+              "counts": null,
+              "hash": "52865127d4fdcd36451b2f2bf663771e",
+              "shown": "infill"
+            }
+          }
+        }
+      }
+    },
     "printer-frame": {
       "check": {
         "codes": {

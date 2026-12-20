@@ -67,7 +67,18 @@ pub struct Product {
     pub description: String,
     pub revision: String,
     pub solids: Vec<Solid>,
+    /// Its field bodies (ryufield 1.C): STL and 3MF write each one's mesh
+    /// beside its solids.
+    pub fields: Vec<FieldSolid>,
     pub children: Vec<Child>,
+}
+
+/// A field body a product holds (ryufield 1.C).
+#[derive(Clone, Debug)]
+pub struct FieldSolid {
+    pub part: Id,
+    pub feature: Id,
+    pub built: Arc<crate::field::FieldBuilt>,
 }
 
 /// A solid a product holds: the part that shows it (an imported
@@ -635,10 +646,10 @@ pub fn export_stamped(session: &mut Session, ask: Ask, version: &str) -> Result<
         .with("part", &part)
         .with("failing", failing));
     }
-    // Field bodies: no format holds one in ryufield 1.B, an interim step;
-    // 1.C writes them to STL and 3MF.
+    // Field bodies: STL and 3MF write their meshes beside the solids
+    // (ryufield 1.C); STEP and USD hold B-rep, which a field body has none of.
     let fields: Vec<Value> = walk.fields.values().cloned().collect();
-    if !fields.is_empty() {
+    if !fields.is_empty() && !matches!(format, Format::Stl | Format::ThreeMf) {
         let list: Vec<String> = fields
             .iter()
             .map(|f| {
@@ -652,7 +663,7 @@ pub fn export_stamped(session: &mut Session, ask: Ask, version: &str) -> Result<
         return Err(Error::new(
             Code::ExportFieldUnsupported,
             format!(
-                "{part} can't be exported as {}: it holds field bodies ({}), which this format can't hold yet",
+                "{part} can't be exported as {}: it holds field bodies ({}), which only STL and 3MF hold",
                 format.as_str(),
                 list.join(", ")
             ),
@@ -1087,8 +1098,11 @@ fn meshed(
     opts: &MeshOptions,
     result: &mut Value,
 ) -> Result<ryuformats::Scene> {
-    let (scene, warnings) = meshed_with(s, scene, opts)?;
+    let (scene, warnings, fields) = meshed_with(s, scene, opts)?;
     warn(result, warnings);
+    if !fields.is_empty() {
+        result["fields"] = json!(fields);
+    }
     Ok(scene)
 }
 
@@ -1099,7 +1113,7 @@ fn meshed_with(
     s: &mut Session,
     scene: &Scene,
     opts: &MeshOptions,
-) -> Result<(ryuformats::Scene, Vec<Value>)> {
+) -> Result<(ryuformats::Scene, Vec<Value>, Vec<Value>)> {
     let solids: Vec<(&Product, &Solid)> = scene
         .products
         .iter()
@@ -1167,6 +1181,37 @@ fn meshed_with(
         )
         .with("faults", faults));
     }
+    // Field bodies (ryufield 1.C): each sampled once and simplified to the
+    // export's chord, kept per chord on its sample. Keyed by the build's
+    // hash, as solids are: one part at two revisions (or another
+    // project's part of the same ID) founds the same feature ID with
+    // other trees. Each product's field is reported with its revision.
+    let mut field_meshes: BTreeMap<String, Arc<ryukei::mesh::BodyMesh>> = BTreeMap::new();
+    let mut field_reports = Vec::new();
+    for p in &scene.products {
+        for f in &p.fields {
+            let body = f.built.body.as_ref().expect("a field body founds one");
+            let sampled = body.sampled(&f.feature, &job)?;
+            let mesh = match field_meshes.get(&f.built.hash) {
+                Some(m) => Arc::clone(m),
+                None => {
+                    let m = body.exported(&f.feature, opts.params.chord, &job)?;
+                    field_meshes.insert(f.built.hash.clone(), Arc::clone(&m));
+                    m
+                }
+            };
+            field_reports.push(json!({
+                "part": f.part,
+                "rev": p.rev.to_json(),
+                "feature": f.feature,
+                "resolution": body.resolution,
+                "chord": opts.params.chord,
+                "triangles": mesh.triangles.len(),
+                "unresolved": sampled.uncertain + sampled.raw.hidden.len() as u64,
+            }));
+            warnings.extend(overlapping(p, f, body, &meshes));
+        }
+    }
     let products = scene
         .products
         .iter()
@@ -1182,6 +1227,11 @@ fn meshed_with(
                     mesh: Arc::clone(&meshes[x.built.hash.as_str()]),
                     surface: x.built.body.kind() == ryukei::topo::BodyKind::Sheet,
                 })
+                .chain(p.fields.iter().map(|f| ryuformats::Solid {
+                    name: f.feature.to_string(),
+                    mesh: Arc::clone(&field_meshes[f.built.hash.as_str()]),
+                    surface: false,
+                }))
                 .collect(),
             children: p
                 .children
@@ -1194,7 +1244,51 @@ fn meshed_with(
                 .collect(),
         })
         .collect();
-    Ok((ryuformats::Scene { products }, warnings))
+    Ok((ryuformats::Scene { products }, warnings, field_reports))
+}
+
+/// `export_overlapping_bodies` for field body `f` of product `p` when its
+/// box meets a solid's: the export writes both, and only readers that
+/// unite overlapping shells (3MF requires it) take them as one shape.
+fn overlapping(
+    p: &Product,
+    f: &FieldSolid,
+    body: &crate::field::FieldBody,
+    meshes: &BTreeMap<&str, Arc<ryukei::mesh::BodyMesh>>,
+) -> Option<Value> {
+    let b = body.bounds;
+    let meets: Vec<String> = p
+        .solids
+        .iter()
+        .filter(|x| {
+            let m = &meshes[x.built.hash.as_str()];
+            let mut lo = [f64::INFINITY; 3];
+            let mut hi = [f64::NEG_INFINITY; 3];
+            for q in &m.positions {
+                for (k, c) in [q.x, q.y, q.z].into_iter().enumerate() {
+                    lo[k] = lo[k].min(c);
+                    hi[k] = hi[k].max(c);
+                }
+            }
+            (0..3).all(|k| lo[k] <= b.max[k] && b.min[k] <= hi[k])
+        })
+        .map(|x| x.founder.to_string())
+        .collect();
+    (!meets.is_empty()).then(|| {
+        json!({
+            "code": "export_overlapping_bodies",
+            "part": f.part,
+            "field": f.feature,
+            "solids": meets,
+            "message": format!(
+                "{}/{} is written beside {} and overlaps {}: 3MF readers unite overlapping components; an STL reader may not",
+                f.part,
+                f.feature,
+                meets.join(", "),
+                if meets.len() == 1 { "it" } else { "them" }
+            ),
+        })
+    })
 }
 
 /// Each face of `x`'s mesh ryukei couldn't mesh: its part, revision,
@@ -1581,9 +1675,11 @@ impl Walk {
             description,
             revision,
             solids: Vec::new(),
+            fields: Vec::new(),
             children: Vec::new(),
         });
         let mut mine = Vec::new();
+        let mut fields = Vec::new();
         let mut children = Vec::new();
         if p.file.as_ref().is_ok_and(|f| f.kind == PartKind::Assembly) {
             for (fid, r) in &result.features {
@@ -1598,6 +1694,7 @@ impl Walk {
                         if own {
                             let (cp, cr) = self.node(s, &placed.part, &placed.rev)?;
                             if !cp.file.as_ref().is_ok_and(|f| f.kind == PartKind::Assembly) {
+                                fields.extend(field_solids(&cp, &cr));
                                 mine.extend(solids(&cp, &placed.rev, &cr).into_iter().map(
                                     |mut x| {
                                         x.key = format!("{fid}/{}", x.founder);
@@ -1637,9 +1734,11 @@ impl Walk {
             }
         } else {
             mine = solids(&p, rev, &result);
+            fields = field_solids(&p, &result);
         }
         let made = &mut self.scene.products[k];
         made.solids = mine;
+        made.fields = fields;
         made.children = children;
         Ok(k)
     }
@@ -1724,6 +1823,20 @@ fn sheet_brep_skipped(solid: &str, error: &ryuformats::usd::brep::BrepError) -> 
 
 fn has_face(b: &Body, name: ryukei::name::Name) -> bool {
     b.faces().any(|f| b.face(f).expect("live").name == name)
+}
+
+/// The field bodies `p` founds that rebuilt, in feature order.
+fn field_solids(p: &Part, result: &PartResult) -> Vec<FieldSolid> {
+    crate::field::bodies(&crate::field::founders(p), result)
+        .into_iter()
+        .filter_map(|(fid, r)| {
+            r.ok().map(|f| FieldSolid {
+                part: p.id.clone(),
+                feature: fid.clone(),
+                built: Arc::clone(f),
+            })
+        })
+        .collect()
 }
 
 /// A part's solids as it shows them, in model order.
@@ -2494,15 +2607,104 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_part_with_a_field_body_is_refused_by_every_format() {
-        // Interim (ryufield 1.B): 1.C writes field bodies to STL and 3MF.
+    fn a_part_with_a_field_body_is_refused_by_step_usd_and_dxf() {
         let (_dir, mut s) = crate::field::tests::gyroid_part();
-        for format in ["step", "usda", "usdz", "stl", "3mf", "dxf"] {
+        for format in ["step", "usda", "usdz", "dxf"] {
             let e = answered(&mut s, json!({"part": "p", "format": format})).unwrap_err();
             assert_eq!(e.code, Code::ExportFieldUnsupported, "{format}: {e}");
             assert_eq!(e.details["fields"][0]["feature"], json!("infill"));
             assert_eq!(e.details["format"], json!(format));
         }
+        let e = answered(&mut s, json!({"part": "p", "format": "step"})).unwrap_err();
+        assert!(e.message.contains("only STL and 3MF"), "{}", e.message);
+    }
+
+    #[test]
+    fn a_field_body_exports_as_stl_and_3mf_beside_its_solid() {
+        let (_dir, mut s) = crate::field::tests::bracket_part();
+        // At one time stamp: 3MF carries its CreationDate inside the
+        // deflated model, so two exports a second apart can differ in
+        // length by a byte (#1791).
+        let ask = json!({"part": "p", "format": "3mf", "chord": "0.05 mm",
+                         "time_stamp": "2026-12-18T00:00:00"});
+        let (a, bytes) = exported(&mut s, ask.clone()).unwrap();
+        assert_eq!(a["fields"][0]["feature"], json!("infill"), "{a}");
+        let tris = a["fields"][0]["triangles"].as_u64().unwrap();
+        assert!(tris > 100, "{a}");
+        let w = a["warnings"].as_array().unwrap();
+        let o = w
+            .iter()
+            .find(|x| x["code"] == json!("export_overlapping_bodies"))
+            .unwrap();
+        assert_eq!(o["solids"], json!(["bracket"]));
+        // One object of two components: the block and the infill.
+        let model = model_of(&bytes);
+        assert_eq!(model.matches("<component ").count(), 2, "{model}");
+        let (stl, sbytes) = exported(
+            &mut s,
+            json!({"part": "p", "format": "stl", "chord": "0.05 mm"}),
+        )
+        .unwrap();
+        assert_eq!(stl["fields"][0]["triangles"], json!(tris));
+        // The block's 12 triangles and the infill's.
+        assert_eq!(stl_triangles(&sbytes).len() as u64, tris + 12);
+        // The second export meshes nothing again: the same triangles.
+        let (again, again_bytes) = exported(&mut s, ask).unwrap();
+        assert_eq!(again["fields"], a["fields"]);
+        assert!(again_bytes == bytes, "the second export's bytes differ");
+    }
+
+    #[test]
+    fn a_part_at_two_revisions_exports_each_ones_field_body() {
+        // Review of 1.C: field meshes were keyed by (part, feature), so a
+        // part placed at release A and as it works, each founding
+        // `infill`, wrote A's mesh twice. Keyed by the build, each
+        // revision gets its own.
+        use crate::git::tests::git;
+        let (dir, mut s) = project();
+        let r = dir.path();
+        let infill = |cell: &str| {
+            json!({"node": "intersect", "of": [
+                {"node": "sheet", "thickness": "1 mm",
+                 "of": {"node": "tpms", "kind": "gyroid", "cell": cell}},
+                {"node": "box", "size": ["6 mm", "6 mm", "6 mm"]}]})
+        };
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "bolt", "type": "field", "id": "infill",
+                   "resolution": "0.5 mm", "node": infill("4 mm")}),
+        )
+        .unwrap();
+        git(r, &["init", "-q", "-b", "main"]);
+        call(
+            &mut s,
+            "props.set",
+            json!({"part": "bolt", "properties": {"number": "100"}}),
+        )
+        .unwrap();
+        call(&mut s, "release.propose", json!({"part": "bolt"})).unwrap();
+        git(r, &["add", "."]);
+        git(r, &["commit", "-q", "-m", "bolt A"]);
+        call(
+            &mut s,
+            "feature.edit",
+            json!({"part": "bolt", "id": "infill", "node": infill("3 mm")}),
+        )
+        .unwrap();
+        place_in(r, "frame", "a", "bolt", json!({"label": "A"}), [0.0; 3]);
+        place_in(r, "frame", "w", "bolt", json!("working"), [0.02, 0.0, 0.0]);
+        s.refresh().unwrap();
+        let (v, _) = exported(
+            &mut s,
+            json!({"part": "frame", "format": "stl", "chord": "0.1 mm"}),
+        )
+        .unwrap();
+        let fields = v["fields"].as_array().unwrap();
+        assert_eq!(fields.len(), 2, "{v}");
+        let revs: Vec<&Value> = fields.iter().map(|f| &f["rev"]).collect();
+        assert_eq!(revs, [&json!({"label": "A"}), &json!("working")], "{v}");
+        assert_ne!(fields[0]["triangles"], fields[1]["triangles"], "{v}");
     }
 
     /// The answer to an export with `params`, and the file's bytes.

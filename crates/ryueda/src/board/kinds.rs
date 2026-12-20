@@ -1109,6 +1109,26 @@ pub fn json(only: Option<&str>) -> serde_json::Value {
 mod tests {
     use super::*;
 
+    /// #1746: every code the catalogue names is one DRC raises, but the
+    /// SI and PI analyses' (judged by `board drc --si`/`--pi`, outside DRC).
+    #[test]
+    fn every_catalogued_code_is_one_drc_raises() {
+        for k in CATALOGUE {
+            for c in k.codes {
+                if c.starts_with("si_") || c.starts_with("pi_") {
+                    continue;
+                }
+                let code: crate::error::Code = serde_json::from_value(serde_json::json!(c))
+                    .unwrap_or_else(|_| panic!("{} names {c}, not a code", k.key));
+                assert!(
+                    crate::board::drc::RAISES.contains(&code),
+                    "{} names {c}, which DRC doesn't raise",
+                    k.key
+                );
+            }
+        }
+    }
+
     /// `rules set`'s keys as the catalogue names them: placeholders
     /// dropped, alternatives (`pair.gap|width`) spelled out.
     fn settable() -> Vec<String> {

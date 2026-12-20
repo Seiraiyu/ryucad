@@ -38,6 +38,14 @@ pub enum Op {
         k: [f64; 3],
         limit: f64,
     },
+    /// The distance to `sources[src]` of the point `(x, y, z)`.
+    Distance {
+        x: u32,
+        y: u32,
+        z: u32,
+        src: u32,
+        side: crate::distance::Side,
+    },
 }
 
 impl Op {
@@ -54,7 +62,7 @@ impl Op {
             | Op::Abs(a)
             | Op::Square(a)
             | Op::Sqrt(a) => (Some(a), None, None),
-            Op::Tpms { x, y, z, .. } => (Some(x), Some(y), Some(z)),
+            Op::Tpms { x, y, z, .. } | Op::Distance { x, y, z, .. } => (Some(x), Some(y), Some(z)),
         };
         [a, b, c].into_iter().flatten()
     }
@@ -88,6 +96,13 @@ impl Op {
                 k,
                 limit,
             },
+            Op::Distance { x, y, z, src, side } => Op::Distance {
+                x: map(x),
+                y: map(y),
+                z: map(z),
+                src,
+                side,
+            },
             other => other,
         }
     }
@@ -115,6 +130,7 @@ impl Op {
                 Tpms::SchwarzP => 16,
                 Tpms::Diamond => 17,
             },
+            Op::Distance { side, .. } => 18 + *side as u8,
         };
         out.push(tag);
         for a in self.args() {
@@ -128,6 +144,9 @@ impl Op {
         for c in consts {
             out.extend_from_slice(&c.to_bits().to_le_bytes());
         }
+        if let Op::Distance { src, .. } = self {
+            out.extend_from_slice(&src.to_le_bytes());
+        }
     }
 }
 
@@ -138,17 +157,26 @@ pub enum Choice {
     Both,
     First,
     Second,
+    /// A signed distance whose side the cell proved: below it the op is
+    /// that side's.
+    Side(crate::distance::Side),
 }
 
 /// A straight-line program; its output is the last register.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tape {
     ops: Vec<Op>,
+    sources: Vec<std::sync::Arc<crate::distance::Source>>,
 }
 
 impl Tape {
     pub fn ops(&self) -> &[Op] {
         &self.ops
+    }
+
+    /// The source op `Distance { src, .. }` reads.
+    pub fn source(&self, src: u32) -> &crate::distance::Source {
+        &self.sources[src as usize]
     }
 
     pub fn len(&self) -> usize {
@@ -166,6 +194,9 @@ impl Tape {
         for op in &self.ops {
             op.write(&mut out);
         }
+        for src in &self.sources {
+            out.extend_from_slice(src.key());
+        }
         out
     }
 
@@ -174,7 +205,10 @@ impl Tape {
     pub fn compile(node: &Node) -> Self {
         let mut b = Builder::default();
         b.node(node);
-        Tape { ops: b.ops }
+        Tape {
+            ops: b.ops,
+            sources: b.sources,
+        }
     }
 
     /// `max(node, box)`: `node` clipped by the box `[min, max]`, whose
@@ -194,7 +228,10 @@ impl Tape {
         ];
         let clip = b.box_field(local, half);
         b.push(Op::Max(f, clip));
-        Tape { ops: b.ops }
+        Tape {
+            ops: b.ops,
+            sources: b.sources,
+        }
     }
 
     /// The tape with each decided `Min` and `Max` replaced by its winner
@@ -231,7 +268,11 @@ impl Tape {
         for i in 0..n {
             if live[i] && alias[i] == i as u32 {
                 new_index[i] = ops.len() as u32;
-                ops.push(self.ops[i].remapped(|r| new_index[alias[r as usize] as usize]));
+                let mut op = self.ops[i].remapped(|r| new_index[alias[r as usize] as usize]);
+                if let (Op::Distance { side, .. }, Choice::Side(s)) = (&mut op, choices[i]) {
+                    *side = s;
+                }
+                ops.push(op);
             }
         }
         // The output must be last: it is, unless it aliases an earlier op.
@@ -239,7 +280,10 @@ impl Tape {
         if out as usize != ops.len() - 1 {
             ops.push(Op::AddC(out, 0.0));
         }
-        Some(Tape { ops })
+        Some(Tape {
+            ops,
+            sources: self.sources.clone(),
+        })
     }
 }
 
@@ -248,6 +292,7 @@ impl Tape {
 struct Builder {
     ops: Vec<Op>,
     seen: HashMap<Vec<u8>, u32>,
+    sources: Vec<std::sync::Arc<crate::distance::Source>>,
 }
 
 impl Builder {
@@ -400,6 +445,22 @@ impl Builder {
                 self.push(Op::Add(outside, inside))
             }
             Node::HalfSpace { place } => self.local(place)[2],
+            Node::Distance { source, signed } => {
+                let src = match self.sources.iter().position(|s| s.key() == source.key()) {
+                    Some(k) => k as u32,
+                    None => {
+                        self.sources.push(std::sync::Arc::clone(source));
+                        (self.sources.len() - 1) as u32
+                    }
+                };
+                let (x, y, z) = (self.push(Op::X), self.push(Op::Y), self.push(Op::Z));
+                let side = if *signed {
+                    crate::distance::Side::Signed
+                } else {
+                    crate::distance::Side::Unsigned
+                };
+                self.push(Op::Distance { x, y, z, src, side })
+            }
             Node::Union(of) => {
                 let mut acc = self.node(&of[0]);
                 for n in &of[1..] {
@@ -458,6 +519,35 @@ impl Builder {
 mod tests {
     use super::*;
     use ryukei::geom::Vector3;
+
+    #[test]
+    fn a_distance_compiles_once_and_keeps_a_proved_side() {
+        use crate::distance::{Side, tests::cube_source};
+        let s = std::sync::Arc::new(cube_source([0.0; 3], 1.0, true));
+        let d = || Node::Distance {
+            source: std::sync::Arc::clone(&s),
+            signed: true,
+        };
+        let t = Tape::compile(&Node::Union(vec![d(), d()]));
+        // X, Y, Z, one distance and the union's `Min` of it with itself:
+        // the two distances are one op, sharing one source.
+        assert_eq!(t.len(), 5);
+        assert_eq!(t.sources.len(), 1);
+        let one = Tape::compile(&d());
+        assert_eq!(one.len(), 4);
+        assert_eq!(t.ops()[..4], one.ops()[..]);
+        let mut choices = vec![Choice::Both; t.len()];
+        choices[3] = Choice::Side(Side::Inside);
+        let small = t.simplify(&choices).unwrap();
+        assert!(matches!(
+            small.ops()[3],
+            Op::Distance {
+                side: Side::Inside,
+                ..
+            }
+        ));
+        assert_ne!(small.bytes(), t.bytes());
+    }
 
     fn ball(x: f64) -> Node {
         Node::Ball {

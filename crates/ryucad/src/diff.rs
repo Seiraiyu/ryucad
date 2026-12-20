@@ -1370,7 +1370,9 @@ fn field_lines(at: &str, n: &Value, out: &mut Vec<String>) {
             Some(Value::Object(o)) if o.contains_key("node") => {}
             Some(Value::Array(a)) if a.iter().any(|x| x.get("node").is_some()) => {}
             Some(Value::Object(_)) => line.push(format!("{k} {}", n[*k])),
-            Some(Value::Array(a)) => line.extend(a.iter().map(scalar)),
+            Some(Value::Array(a)) => {
+                line.extend(a.iter().map(|x| reference(x).unwrap_or_else(|| scalar(x))))
+            }
             Some(v) => line.push(scalar(v)),
             None => {}
         }
@@ -3213,6 +3215,24 @@ mod tests {
              node/of/0/of = tpms gyroid 8 mm\n\
              node/of/1 = field keepouts\n\
              body/resolution = 0.2 mm\n"
+        );
+    }
+
+    #[test]
+    fn a_distance_reads_its_body_or_its_faces() {
+        let name = "0123456789abcdef0123456789abcdef";
+        let v = json!({"format": 36, "kind": "ryucad.feature", "type": "field",
+            "node": {"node": "subtract",
+                "from": {"node": "distance", "body": "bracket"},
+                "minus": {"node": "distance", "side": "unsigned", "chord": "0.02 mm",
+                          "faces": [{"feature": "bracket", "name": name}]}}});
+        let t = String::from_utf8(super::textconv(v.to_string().as_bytes())).unwrap();
+        assert!(t.contains("node/from = distance bracket\n"), "{t}");
+        assert!(
+            t.contains(&format!(
+                "node/minus = distance bracket/{name} unsigned 0.02 mm\n"
+            )),
+            "{t}"
         );
     }
 

@@ -1,0 +1,23 @@
+{
+  "footprints": [
+    {
+      "footprint": {
+        "id": "lga8"
+      }
+    }
+  ],
+  "format": 1,
+  "kind": "ryueda.libcomp",
+  "manufacturer": "Bosch",
+  "mpn": "BME280",
+  "offers": [
+    {
+      "sku": "C92489",
+      "supplier": "LCSC"
+    }
+  ],
+  "prefix": "U",
+  "symbol": {
+    "id": "bme280"
+  }
+}
