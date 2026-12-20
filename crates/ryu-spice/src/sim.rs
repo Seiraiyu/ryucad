@@ -406,10 +406,18 @@ impl Simulator {
         bps.sort_by(f64::total_cmp);
         bps.dedup();
 
-        let mut delta = (spec.step.min(spec.stop / 100.0) / 10.0).min(device_max);
-        let mut deltas = [delta; 4];
+        // ngspice 44.2's `DCtran` (XSPICE's breakpoint handling, which
+        // its builds take): the first step, the step at and after a
+        // breakpoint, the order raised only when a trial at order 2
+        // allows a longer step, and one last try at `delmin`.
+        let min_break = 10.0 * delmin;
+        let mut delta = spec.step.min(spec.stop / 100.0) / 10.0;
+        let mut save_delta = spec.stop / 50.0;
+        let mut deltas = [maxstep; 4];
         let mut order = 1;
         let mut time = 0.0;
+        // The breakpoint the last accepted point is at (time 0 is one).
+        let mut at_break = Some(0.0);
         let mut first = true;
         let mut tried = 0u64;
         let mut bi = 0;
@@ -429,9 +437,25 @@ impl Simulator {
                 });
             }
             work.poll()?;
+            delta = delta.min(maxstep).min(device_max);
+            if let Some(b) = at_break {
+                // The first point after a breakpoint: order 1, and a
+                // tenth of the step before it or of the gap to the next.
+                order = 1;
+                let gap = bps.get(bi).map_or(f64::INFINITY, |n| n - b);
+                delta = delta.min(0.1 * save_delta.min(gap));
+                if first {
+                    delta /= 10.0;
+                }
+            }
+            while bi + 1 < bps.len() && bps[bi] <= time + min_break {
+                bi += 1;
+            }
             let bp = bps[bi];
-            let landing = time + delta >= bp - delmin;
+            // Within delmin of a breakpoint is at it.
+            let landing = time + delta > bp - delmin;
             if landing {
+                save_delta = delta;
                 delta = bp - time;
             }
             let t = if landing { bp } else { time + delta };
@@ -444,37 +468,53 @@ impl Simulator {
                 integration,
                 ..Step::new(Mode::Tran, Init::Float, o.itl4)
             };
-            if let Err(f) = e.newton(&step)? {
-                e.log.rejected += 1;
-                e.x.copy_from_slice(&saved);
-                delta /= 8.0;
-                order = 1;
-                if delta < delmin {
-                    return Err(Error::TimestepTooSmall {
-                        time,
-                        step: delta,
-                        device: f.device,
-                    });
+            let olddelta = delta;
+            // The next step if the point is accepted (ngspice keeps the
+            // first point's), or the device Newton failed on.
+            let outcome = match e.newton(&step)? {
+                Err(f) => {
+                    delta /= 8.0;
+                    order = 1;
+                    Err(f.device)
                 }
-                continue;
-            }
-            let newdelta = if first {
-                f64::INFINITY
-            } else {
-                e.trunc(&deltas, integration)
+                Ok(()) if first => Ok(delta),
+                Ok(()) => {
+                    let newdelta = e.trunc(&deltas, integration).min(2.0 * delta);
+                    if newdelta > 0.9 * delta {
+                        Ok(newdelta)
+                    } else {
+                        delta = newdelta;
+                        Err(None)
+                    }
+                }
             };
-            if newdelta <= 0.9 * delta {
-                e.log.rejected += 1;
-                e.x.copy_from_slice(&saved);
-                delta = newdelta;
-                if delta < delmin {
-                    return Err(Error::TimestepTooSmall {
-                        time,
-                        step: delta,
-                        device: None,
-                    });
+            let newdelta = match outcome {
+                Ok(d) => d,
+                Err(device) => {
+                    e.log.rejected += 1;
+                    e.x.copy_from_slice(&saved);
+                    if delta <= delmin {
+                        if olddelta > delmin {
+                            delta = delmin;
+                        } else {
+                            return Err(Error::TimestepTooSmall {
+                                time,
+                                step: delta,
+                                device,
+                            });
+                        }
+                    }
+                    continue;
                 }
-                continue;
+            };
+            delta = newdelta;
+            if !first && order == 1 && o.maxord > 1 {
+                let two = Integration::new(o.method, 2, olddelta, deltas[1]);
+                let trial = e.trunc(&deltas, two).min(2.0 * olddelta);
+                if trial > 1.05 * olddelta {
+                    order = 2;
+                    delta = trial;
+                }
             }
             time = t;
             first = false;
@@ -496,19 +536,12 @@ impl Simulator {
                 xs.push(time);
                 rows.push(e.x.clone());
             }
-            let next = (2.0 * delta).min(newdelta).min(maxstep).min(device_max);
-            if landing {
+            at_break = if landing {
                 bi += 1;
-                while bi < bps.len() && bps[bi] <= time + delmin {
-                    bi += 1;
-                }
-                let dist = bps.get(bi).map_or(f64::INFINITY, |b| b - time);
-                order = 1;
-                delta = next.min(0.1 * delta.min(dist));
+                Some(bp)
             } else {
-                order = o.maxord;
-                delta = next;
-            }
+                None
+            };
         }
         Ok(e.real("tran", "time".into(), xs, &rows))
     }
