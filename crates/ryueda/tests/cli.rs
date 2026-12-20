@@ -6338,6 +6338,23 @@ fn standards_from_the_cli() {
     assert!(!p.direct.join("board/library/standards.json").exists());
 }
 
+/// ryueda 15.C (#1196): `@FILE` is read from the folder the command runs
+/// as, `-C`'s, as ryucad's and ryuplm's are; the value parsers clap runs
+/// read it so too.
+#[test]
+fn a_json_file_is_read_relative_to_dash_c() {
+    let p = Pair::projects();
+    for top in [&p.direct, &p.daemon] {
+        fs::write(top.join("board/ops.json"), RESISTOR).unwrap();
+        let (code, v) = p.run_in(
+            top,
+            "",
+            &["-C", "board", "symbol", "create", "R", "--ops", "@ops.json"],
+        );
+        assert_eq!(code, 0, "{v}");
+    }
+}
+
 /// #1196: a JSON-valued flag takes @FILE (here UTF-16 with its byte order
 /// mark, as Windows PowerShell 5.1's `>` writes it) and `-` (stdin), in
 /// process and through the daemon alike; only one flag of a command reads

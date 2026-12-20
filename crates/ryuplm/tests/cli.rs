@@ -1689,12 +1689,14 @@ fn json_flags_take_a_file_or_stdin() {
         ],
         one,
     );
+    // ryu-doc's shared reader (ryueda 15.C): a param fault naming its flag.
     assert_eq!(
         (two.0, &two.1["error"]["code"]),
-        (2, &json!("usage")),
+        (1, &json!("invalid_param")),
         "{}",
         two.1
     );
+    assert_eq!(two.1["error"]["details"]["flag"], "--aml", "{}", two.1);
     // A file that isn't there names itself.
     let e = p.fails(&["item", "edit", "Q-1", "--aml", "@../nope.json"], "io", 4);
     assert!(e["message"].as_str().unwrap().contains("nope.json"), "{e}");

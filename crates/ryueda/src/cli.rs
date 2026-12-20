@@ -1437,8 +1437,8 @@ impl CompArgs {
         }
         let footprints = match (&self.footprints, self.footprint.is_empty()) {
             (Some(text), _) => {
-                let text = json_text(text)
-                    .map_err(|e| Error::new(Code::Usage, format!("--footprints: {e}")))?;
+                let text = flag_text("--footprints", text)
+                    .map_err(|e| Error::new(Code::Usage, format!("--footprints: {}", e.message)))?;
                 Some(serde_json::from_str(&text).map_err(|e| {
                     Error::new(
                         Code::Usage,
@@ -4042,8 +4042,10 @@ fn json_or_none(flag: &str, text: &str) -> Result<serde_json::Value> {
 }
 
 fn json_arg(flag: &str, text: &str) -> Result<serde_json::Value> {
-    let text = json_text(text)
-        .map_err(|e| Error::new(Code::InvalidParam, format!("{flag}: {e}")).with("flag", flag))?;
+    let text = flag_text(flag, text).map_err(|e| match e.code {
+        Code::InvalidParam => e,
+        _ => Error::new(Code::InvalidParam, format!("{flag}: {}", e.message)).with("flag", flag),
+    })?;
     serde_json::from_str(&text).map_err(|e| {
         Error::new(Code::InvalidParam, format!("{flag} isn't JSON: {e}")).with("flag", flag)
     })
@@ -4056,60 +4058,48 @@ thread_local! {
         const { std::cell::Cell::new((false, false, false)) };
 }
 
+thread_local! {
+    /// The folder the command runs as (`-C`'s, else the current one):
+    /// where `@FILE` is read from (ryueda 15.C, #1196).
+    static HERE: std::cell::RefCell<std::path::PathBuf> =
+        std::cell::RefCell::new(std::path::PathBuf::from("."));
+}
+
 /// Whether a flag of this command has read stdin (`-`): only one may.
 static STDIN_READ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// A JSON-valued flag's text (#1196): `@FILE` reads FILE, relative to
-/// where ryueda runs (as ryucad's `--marks`); `-` reads stdin, for one
-/// flag a command; anything else is the text itself. So no shell's
-/// quoting matters: Windows PowerShell 5.1 drops a value's inner quotes
-/// and splits it at its spaces.
-fn json_text(given: &str) -> std::result::Result<String, String> {
-    let bytes = if given == "-" {
-        if STDIN_READ.swap(true, std::sync::atomic::Ordering::SeqCst) {
-            return Err("only one flag of a command can read stdin (-)".to_owned());
+/// `-C`'s folder from the raw arguments, for the value parsers clap runs
+/// before `run` knows it.
+fn dash_c(args: &[String]) -> Option<std::path::PathBuf> {
+    let mut dir = None;
+    let mut it = args.iter().skip(1);
+    while let Some(a) = it.next() {
+        if a == "--" {
+            break;
         }
-        let mut b = Vec::new();
-        std::io::Read::read_to_end(&mut std::io::stdin().lock(), &mut b)
-            .map_err(|e| format!("stdin: {e}"))?;
-        b
-    } else if let Some(path) = given.strip_prefix('@') {
-        std::fs::read(path).map_err(|e| format!("{path}: {e}"))?
-    } else {
-        return Ok(given.to_owned());
-    };
-    decode(&bytes)
+        if a == "-C" {
+            dir = it.next().map(std::path::PathBuf::from);
+        } else if let Some(d) = a.strip_prefix("-C") {
+            dir = Some(std::path::PathBuf::from(d.strip_prefix('=').unwrap_or(d)));
+        }
+    }
+    dir
 }
 
-/// A file's or stdin's text: UTF-8, its byte order mark dropped, or
-/// UTF-16 with its byte order mark (Windows PowerShell 5.1's `>` and
-/// `Out-File` write UTF-16LE).
-fn decode(b: &[u8]) -> std::result::Result<String, String> {
-    fn utf16(b: &[u8], le: bool) -> std::result::Result<String, String> {
-        let (pairs, rest) = b.as_chunks::<2>();
-        if !rest.is_empty() {
-            return Err("UTF-16 text with an odd number of bytes".to_owned());
-        }
-        let units = pairs.iter().map(|&c| {
-            if le {
-                u16::from_le_bytes(c)
-            } else {
-                u16::from_be_bytes(c)
-            }
-        });
-        char::decode_utf16(units)
-            .collect::<std::result::Result<String, _>>()
-            .map_err(|e| format!("not UTF-16: {e}"))
-    }
-    match b {
-        [0xEF, 0xBB, 0xBF, rest @ ..] => {
-            String::from_utf8(rest.to_vec()).map_err(|e| format!("not UTF-8: {e}"))
-        }
-        [0xFF, 0xFE, rest @ ..] => utf16(rest, true),
-        [0xFE, 0xFF, rest @ ..] => utf16(rest, false),
-        _ => String::from_utf8(b.to_vec())
-            .map_err(|e| format!("not UTF-8, nor UTF-16 with a byte order mark: {e}")),
-    }
+/// A JSON-valued flag's text (#1196), through ryu-doc's reader: `@FILE`
+/// read relative to the folder the command runs as, `-` from stdin once
+/// a command, else the text itself.
+fn flag_text(flag: &str, given: &str) -> Result<String> {
+    let here = HERE.with(|h| h.borrow().clone());
+    let mut used = STDIN_READ.load(std::sync::atomic::Ordering::SeqCst);
+    let text = ryu_doc::arg::json_text(flag, given, &here, &mut used);
+    STDIN_READ.store(used, std::sync::atomic::Ordering::SeqCst);
+    text
+}
+
+/// A value parser's text: [`flag_text`], its fault as clap's words.
+fn json_text(given: &str) -> std::result::Result<String, String> {
+    flag_text("", given).map_err(|e| e.message)
 }
 
 /// `A,B` split once at the comma.
@@ -5668,7 +5658,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             } else {
                 format!("@{}", here.join(file).display())
             };
-            let text = json_text(&given).map_err(|m| Error::new(Code::Io, m).with("path", file))?;
+            let text = flag_text("batch", &given).map_err(|e| e.with("path", file))?;
             let f = ryueda::batch::read(&text)?;
             let mut params = json!({"ops": f.ops});
             if let Some(e) = expect.expect.clone().or(f.expect) {
@@ -8150,8 +8140,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 None => None,
                 Some(v) => {
                     let read = v == "-" || v.starts_with('@');
-                    let t = json_text(v).map_err(|e| {
-                        Error::new(Code::InvalidParam, format!("--value: {e}"))
+                    let t = flag_text("--value", v).map_err(|e| {
+                        Error::new(Code::InvalidParam, format!("--value: {}", e.message))
                             .with("flag", "--value")
                     })?;
                     // A file's last line ending isn't part of a string value.
@@ -8250,6 +8240,7 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
         Some(d) => d.clone(),
         None => std::env::current_dir().map_err(|e| Error::io(std::path::Path::new("."), &e))?,
     };
+    HERE.with(|h| *h.borrow_mut() = here.clone());
     match &cli.command {
         Command::Version => Ok(json!(VersionInfo::current())),
         Command::Errors { code } => ryueda::error::details::listing(code.as_deref()),
@@ -9129,6 +9120,10 @@ pub fn main() -> ExitCode {
         let pretty = args.iter().any(|a| a == "--pretty");
         return finish(Ok(json!(VersionInfo::current())), Vec::new(), pretty);
     }
+    // Value parsers read `@FILE` relative to `-C` (ryueda 15.C, #1196).
+    if let Some(d) = dash_c(&args) {
+        HERE.with(|h| *h.borrow_mut() = d);
+    }
     use clap::FromArgMatches;
     let cli = match command()
         .try_get_matches_from(&args)
@@ -9424,28 +9419,6 @@ mod tests {
             .join()
             .unwrap();
         assert!(bad.is_empty(), "{bad:#?}");
-    }
-
-    /// #1196: a file's text is UTF-8 (its byte order mark dropped) or
-    /// UTF-16 with its byte order mark, as Windows PowerShell 5.1's `>`
-    /// writes it; anything else is refused.
-    #[test]
-    fn a_json_flags_file_is_utf8_or_utf16_with_a_bom() {
-        let text = r#"{"name": "Main board"}"#;
-        assert_eq!(decode(text.as_bytes()).unwrap(), text);
-        let mut bom8 = vec![0xEF, 0xBB, 0xBF];
-        bom8.extend(text.as_bytes());
-        assert_eq!(decode(&bom8).unwrap(), text);
-        let mut le = vec![0xFF, 0xFE];
-        let mut be = vec![0xFE, 0xFF];
-        for u in text.encode_utf16() {
-            le.extend(u.to_le_bytes());
-            be.extend(u.to_be_bytes());
-        }
-        assert_eq!(decode(&le).unwrap(), text);
-        assert_eq!(decode(&be).unwrap(), text);
-        assert!(decode(&[0xFF, 0xFE, 0x41]).unwrap_err().contains("odd"));
-        assert!(decode(&[0xC3, 0x28]).unwrap_err().contains("UTF-8"));
     }
 
     /// #1196: `@FILE` reads FILE, other text is itself; a missing file is
