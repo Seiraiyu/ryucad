@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "kind": "ryueda.component",
+  "of": {
+    "id": "c_1_5nf"
+  },
+  "pins": {
+    "1": "comp",
+    "2": "n_c5_2"
+  },
+  "refdes": "C5"
+}

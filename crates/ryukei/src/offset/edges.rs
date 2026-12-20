@@ -316,7 +316,7 @@ fn fill(plan: &Plan, e: EdgeId, fins: [FinId; 2], d: f64) -> Option<Surface> {
             let spine = match curve {
                 Curve::Nurbs(n) => {
                     let [d0, d1] = n.domain();
-                    if t0 <= d0 && t1 >= d1 && curve.is_closed() {
+                    if curve.is_closed() && n.covers([t0, t1], edge.tolerance.get()) {
                         n.bezier_periodic()
                             .or_else(|| (n.period().is_some()).then(|| (**n).clone()))?
                     } else {

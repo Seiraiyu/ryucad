@@ -97,6 +97,14 @@ fn ryueda(run: &Path) -> Command {
     Command::from_std(ryueda_std(run))
 }
 
+/// `root` in each spelling ryueda writes it: as given, and without the
+/// `\\?\` that `canonicalize` puts before a Windows path (#1680: a
+/// netlist's `.include` names the plain one).
+fn root_spellings(root: &Path) -> [&str; 2] {
+    let root = root.to_str().unwrap();
+    [root, root.strip_prefix(r"\\?\").unwrap_or(root)]
+}
+
 fn parse(out: std::process::Output, root: &Path) -> (i32, Value) {
     let text = String::from_utf8(out.stdout).unwrap();
     let mut json = serde_json::from_str(&text).unwrap_or_else(|e| {
@@ -105,9 +113,7 @@ fn parse(out: std::process::Output, root: &Path) -> (i32, Value) {
             String::from_utf8_lossy(&out.stderr)
         )
     });
-    let root = root.to_str().unwrap();
-    let plain = root.strip_prefix(r"\\?\").unwrap_or(root);
-    replace_root(&mut json, &[root, plain]);
+    replace_root(&mut json, &root_spellings(root));
     (out.status.code().unwrap(), json)
 }
 
@@ -922,6 +928,41 @@ const WRITES: &[(&str, Dry)] = &[
         Dry::Run(&["board", "drawing", "delete", "main", "{drawing}"]),
     ),
     (
+        "board.document.create",
+        Dry::Covered(
+            "the_bucks_fabrication_document_from_the_cli",
+            &["board", "document", "create"],
+        ),
+    ),
+    (
+        "board.document.edit",
+        Dry::Covered(
+            "the_bucks_fabrication_document_from_the_cli",
+            &["board", "document", "edit"],
+        ),
+    ),
+    (
+        "board.document.layout",
+        Dry::Covered(
+            "the_bucks_fabrication_document_from_the_cli",
+            &["board", "document", "layout"],
+        ),
+    ),
+    (
+        "board.document.rename",
+        Dry::Covered(
+            "the_bucks_fabrication_document_from_the_cli",
+            &["board", "document", "rename"],
+        ),
+    ),
+    (
+        "board.document.delete",
+        Dry::Covered(
+            "the_bucks_fabrication_document_from_the_cli",
+            &["board", "document", "delete"],
+        ),
+    ),
+    (
         "board.keepout.edit",
         Dry::Run(&["board", "keepout", "edit", "main", "k1", "--keep", "vias"]),
     ),
@@ -1651,6 +1692,49 @@ fn print_request_prints_and_writes_nothing() {
     assert_eq!(v["params"]["block"], json!("breakout"), "{v}");
     assert_eq!(v["params"]["name"], json!("X"), "{v}");
     assert_eq!(ryueda_files(&p.direct.join("board")), before);
+}
+
+/// #1707: a --through after a --via comes after it in the request's steps,
+/// for route and for pair.
+#[test]
+fn through_and_via_keep_their_order() {
+    let p = Pair::breakout();
+    // A route names its net by --net, a pair by its first argument.
+    for net in [&["--net", "SDA"][..], &["SDA"][..]] {
+        let cmd = if net.len() == 2 { "route" } else { "pair" };
+        let mut args = vec!["board", cmd, "main"];
+        args.extend(net);
+        args.extend([
+            "--from",
+            "R1",
+            "--to",
+            "R2",
+            "--layer",
+            "top",
+            "--through",
+            "1,1",
+            "--via",
+            "2,2",
+            "--to-layer",
+            "bottom",
+            "--through",
+            "3,3",
+            "--print-request",
+        ]);
+        let v = p.ok(&args);
+        let steps = v["params"]["ask"]["steps"].as_array().unwrap().clone();
+        let kinds: Vec<&str> = steps
+            .iter()
+            .map(|s| {
+                if s.get("via").is_some() {
+                    "via"
+                } else {
+                    "through"
+                }
+            })
+            .collect();
+        assert_eq!(kinds, ["through", "via", "through"], "{cmd}: {v}");
+    }
 }
 
 /// ryueda 15.B: a stdio session, through the daemon and in process: a
@@ -2638,11 +2722,7 @@ fn query_parses_and_refuses_alike_both_ways() {
 /// on a sheet by kind and net; and --rev reads a revision.
 #[test]
 fn queries_on_the_buck_answer_alike_both_ways() {
-    let p = Pair::buck();
-    for args in buck_board::script() {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::buck_board();
     let id = buck_board::BOARD;
     let q = |text: &str| p.ok(&["query", text, "--board", "buck"]);
     let vias = q("kind=via");
@@ -2952,6 +3032,19 @@ fn every_protocol_method_has_a_command() {
         ("board.drawing.add", &["board", "drawing", "add"]),
         ("board.drawing.edit", &["board", "drawing", "edit"]),
         ("board.drawing.delete", &["board", "drawing", "delete"]),
+        ("board.document.create", &["board", "document", "create"]),
+        ("board.document.list", &["board", "document", "list"]),
+        ("board.document.show", &["board", "document", "show"]),
+        (
+            "board.document.describe",
+            &["board", "document", "describe"],
+        ),
+        ("board.document.edit", &["board", "document", "edit"]),
+        ("board.document.layout", &["board", "document", "layout"]),
+        ("board.document.render", &["board", "document", "render"]),
+        ("board.document.export", &["board", "document", "export"]),
+        ("board.document.delete", &["board", "document", "delete"]),
+        ("board.document.rename", &["board", "document", "rename"]),
         ("board.keepout.edit", &["board", "keepout", "edit"]),
         ("board.keepout.delete", &["board", "keepout", "delete"]),
         ("board.pour.add", &["board", "pour", "add"]),
@@ -3121,6 +3214,286 @@ impl Pair {
         p.ok(&["lib", "add", "passives", "../passives"]);
         p
     }
+}
+
+/// The committed projects the slow scenarios start from (ryucad 51.C,
+/// design 1504's R3e), under `tests/data/cli-fixtures/<name>`: each one
+/// a setup replayed both ways and written down, so a scenario copies it
+/// in milliseconds instead of replaying hundreds of commands (the
+/// RP2040's placement took two minutes of every test that began there).
+/// Both ways must answer alike, and the in-process way reads nothing but
+/// the files, so the files are all a setup leaves that a scenario sees.
+/// `the_fixtures_are_their_setups_replayed_*` replay each again, from its
+/// parent fixture or from nothing, and fail naming the first file that
+/// differs; `UPDATE_FIXTURES=1` writes them again, each from its parents
+/// replayed, keeping the projects' IDs (review the diff).
+fn fixtures_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/cli-fixtures")
+}
+
+/// What `init` writes that no setup changes, so no fixture holds it: its
+/// files for agents, which only the in-process folder gets (as
+/// [`Pair::projects`]), and its `.gitattributes`, which [`Pair::fixture`]
+/// copies to both folders (a fixture's own would set `text` and ryueda's
+/// drivers on its JSON under the root's `binary`; 51.C's review).
+const INIT_FILES: [&str; 6] = [
+    "board/AGENTS.md",
+    "board/CLAUDE.md",
+    "board/.gitattributes",
+    "passives/AGENTS.md",
+    "passives/CLAUDE.md",
+    "passives/.gitattributes",
+];
+
+/// The `.gitattributes` `init` writes, as a fixture's folders get them.
+const INIT_ATTRIBUTES: [&str; 2] = ["board/.gitattributes", "passives/.gitattributes"];
+
+/// A folder's files as a fixture holds them: [`ryueda_files`] without
+/// [`INIT_FILES`]; none when `root` doesn't exist (a fixture not yet
+/// written).
+fn fixture_files(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    if !root.exists() {
+        return Default::default();
+    }
+    let mut files = ryueda_files(root);
+    files.retain(|k, _| !INIT_FILES.contains(&k.as_str()));
+    files
+}
+
+/// The first path whose bytes differ between `a` and `b`, or that only
+/// one holds.
+fn first_difference(
+    a: &std::collections::BTreeMap<String, Vec<u8>>,
+    b: &std::collections::BTreeMap<String, Vec<u8>>,
+) -> Option<String> {
+    a.keys()
+        .chain(b.keys())
+        .find(|k| a.get(*k) != b.get(*k))
+        .cloned()
+}
+
+impl Pair {
+    /// The committed fixture `name` in both folders, after the same
+    /// `init`s [`Pair::projects`] makes, and no daemon started yet.
+    fn fixture(name: &str) -> Pair {
+        let files = fixture_files(&fixtures_dir().join(name));
+        assert!(
+            !files.is_empty(),
+            "no fixture {name}: UPDATE_FIXTURES=1 cargo test -p ryueda --test cli the_fixtures"
+        );
+        let p = Pair::new();
+        assert_eq!(p.run_in(&p.direct, "board", &["init"]).0, 0);
+        assert_eq!(p.run_in(&p.direct, "passives", &["init", "--library"]).0, 0);
+        for f in INIT_ATTRIBUTES {
+            fs::copy(p.direct.join(f), p.daemon.join(f)).unwrap();
+        }
+        for (rel, bytes) in &files {
+            for top in [&p.direct, &p.daemon] {
+                let at = top.join(rel);
+                fs::create_dir_all(at.parent().unwrap()).unwrap();
+                fs::write(at, bytes).unwrap();
+            }
+        }
+        p
+    }
+
+    /// Each of `commands`, both ways.
+    fn replay(&self, commands: Vec<Vec<String>>) {
+        for args in commands {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            self.ok(&args);
+        }
+    }
+}
+
+/// `files` with each project's ID left out of its `ryueda.json`: `init`
+/// draws it at random, so no two replays share it; nothing else holds it.
+fn ids_left_out(
+    mut files: std::collections::BTreeMap<String, Vec<u8>>,
+) -> std::collections::BTreeMap<String, Vec<u8>> {
+    for k in ["board/ryueda.json", "passives/ryueda.json"] {
+        if let Some(b) = files.get_mut(k) {
+            let mut v: Value = serde_json::from_slice(b).unwrap();
+            v.as_object_mut().unwrap().remove("project");
+            *b = serde_json::to_vec(&v).unwrap();
+        }
+    }
+    files
+}
+
+/// Fixture `name` is `built`, the setup it records replayed: both folders
+/// hold the same files, and they are the committed ones byte for byte
+/// but for the projects' IDs (with `UPDATE_FIXTURES=1`, they become the
+/// committed ones).
+fn fixture_is(name: &str, built: Pair) {
+    // init's .gitattributes are no fixture's (INIT_FILES): a setup that
+    // changed them would be lost from every scenario's start.
+    let fresh = Pair::new();
+    assert_eq!(fresh.run_in(&fresh.direct, "board", &["init"]).0, 0);
+    assert_eq!(
+        fresh
+            .run_in(&fresh.direct, "passives", &["init", "--library"])
+            .0,
+        0
+    );
+    for f in INIT_ATTRIBUTES {
+        assert_eq!(
+            fs::read(built.direct.join(f)).unwrap(),
+            fs::read(fresh.direct.join(f)).unwrap(),
+            "{name}: its setup changed {f}, which fixtures leave to init"
+        );
+    }
+    let mut direct = fixture_files(&built.direct);
+    let daemon = fixture_files(&built.daemon);
+    if let Some(f) = first_difference(&direct, &daemon) {
+        panic!("{name}: {f} differs in process and through the daemon");
+    }
+    let dir = fixtures_dir().join(name);
+    if updating() {
+        // Each project keeps the ID the committed fixture has, so an
+        // update's diff holds only what the product changed.
+        let committed = fixture_files(&dir);
+        let id = |b: &[u8]| {
+            serde_json::from_slice::<Value>(b)
+                .ok()
+                .and_then(|v| v["project"].as_str().map(str::to_owned))
+        };
+        for k in ["board/ryueda.json", "passives/ryueda.json"] {
+            let was = committed.get(k).and_then(|b| id(b));
+            let now = direct.get(k).and_then(|b| id(b));
+            if let (Some(was), Some(now)) = (was, now) {
+                let b = direct.get_mut(k).unwrap();
+                *b = String::from_utf8(b.clone())
+                    .unwrap()
+                    .replace(&now, &was)
+                    .into_bytes();
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
+        for (rel, bytes) in &direct {
+            let at = dir.join(rel);
+            fs::create_dir_all(at.parent().unwrap()).unwrap();
+            fs::write(at, bytes).unwrap();
+        }
+        return;
+    }
+    if let Some(f) = first_difference(&ids_left_out(direct), &ids_left_out(fixture_files(&dir))) {
+        panic!(
+            "fixture {name}: {f} isn't what its setup writes now; \
+             UPDATE_FIXTURES=1 cargo test -p ryueda --test cli the_fixtures, \
+             and review the diff"
+        );
+    }
+}
+
+/// No fixture holds a file `init` writes (51.C's review): a fixture's own
+/// `.gitattributes` would mark its JSON `text` and give it ryueda's drivers
+/// under the root's `binary`, so the fixtures would no longer be held
+/// byte for byte.
+#[test]
+fn no_fixture_holds_what_init_writes() {
+    let mut held = Vec::new();
+    for entry in fs::read_dir(fixtures_dir()).unwrap() {
+        let dir = entry.unwrap().path();
+        for rel in ryueda_files(&dir).into_keys() {
+            if INIT_FILES.contains(&rel.as_str()) {
+                held.push(format!("{}/{rel}", dir.display()));
+            }
+        }
+    }
+    assert!(held.is_empty(), "fixtures hold what init writes: {held:#?}");
+}
+
+/// Whether this run writes the fixtures again (`UPDATE_FIXTURES=1`).
+fn updating() -> bool {
+    std::env::var("UPDATE_FIXTURES").is_ok_and(|v| v == "1")
+}
+
+/// Fixture `name`'s setup replayed, from nothing or from its parent's
+/// fixture. When [`updating`], a parent is replayed too, never read: the
+/// guards run side by side, and none may read a fixture another is
+/// writing (51.C's review).
+fn built(name: &str) -> Pair {
+    let from = |parent: &str| {
+        if updating() {
+            built(parent)
+        } else {
+            Pair::fixture(parent)
+        }
+    };
+    match name {
+        "breakout" => Pair::breakout_replayed(),
+        "buck" => Pair::buck_replayed(),
+        "rp2040" => Pair::rp2040_replayed(),
+        "buck-board" => {
+            let p = from("buck");
+            p.replay(buck_board::script());
+            p
+        }
+        "rp2040-placed" => {
+            let p = from("rp2040");
+            p.replay(rp2040_board::placed());
+            p
+        }
+        "rp2040-tc" => {
+            let p = from("rp2040");
+            let (path, text) = rp2040_parts::tag_connect_footprint();
+            p.write(&format!("board/{path}"), &text);
+            p.replay(rp2040_parts::tag_connect());
+            p
+        }
+        "rp2040-tc-placed" => {
+            let p = from("rp2040-tc");
+            p.replay(rp2040_board::placed());
+            p
+        }
+        "rp2040-round" => {
+            let p = from("rp2040-tc-placed");
+            p.replay(rp2040_parts::tag_connect_placed());
+            p
+        }
+        _ => panic!("no fixture {name}"),
+    }
+}
+
+#[test]
+fn the_fixtures_are_their_setups_replayed_breakout() {
+    fixture_is("breakout", built("breakout"));
+}
+
+#[test]
+fn the_fixtures_are_their_setups_replayed_buck() {
+    fixture_is("buck", built("buck"));
+}
+
+#[test]
+fn the_fixtures_are_their_setups_replayed_buck_board() {
+    fixture_is("buck-board", built("buck-board"));
+}
+
+#[test]
+fn the_fixtures_are_their_setups_replayed_rp2040() {
+    fixture_is("rp2040", built("rp2040"));
+}
+
+#[test]
+fn the_fixtures_are_their_setups_replayed_rp2040_placed() {
+    fixture_is("rp2040-placed", built("rp2040-placed"));
+}
+
+#[test]
+fn the_fixtures_are_their_setups_replayed_rp2040_tc() {
+    fixture_is("rp2040-tc", built("rp2040-tc"));
+}
+
+#[test]
+fn the_fixtures_are_their_setups_replayed_rp2040_tc_placed() {
+    fixture_is("rp2040-tc-placed", built("rp2040-tc-placed"));
+}
+
+#[test]
+fn the_fixtures_are_their_setups_replayed_rp2040_round() {
+    fixture_is("rp2040-round", built("rp2040-round"));
 }
 
 /// A daemon's session watches its project (ryucad 34.B): `daemon status`
@@ -3691,11 +4064,11 @@ fn testbenches_run_from_the_cli() {
         (&written["out"], written.get("text")),
         (&json!("div.cir"), None)
     );
-    let file = fs::read_to_string(p.direct.join("board/div.cir")).unwrap();
-    assert_eq!(
-        file.replace(p.direct.to_str().unwrap(), "<root>"),
-        net["text"].as_str().unwrap()
-    );
+    let mut file = fs::read_to_string(p.direct.join("board/div.cir")).unwrap();
+    for form in root_spellings(&p.direct) {
+        file = file.replace(form, "<root>");
+    }
+    assert_eq!(file, net["text"].as_str().unwrap());
 
     // A model file that no longer defines the binding's subcircuit: the
     // refusal names the part's library component.
@@ -5676,6 +6049,11 @@ fn changed(
 impl Pair {
     /// The sensor breakout, entered by its script in both projects.
     fn breakout() -> Pair {
+        Pair::fixture("breakout")
+    }
+
+    /// [`Pair::breakout`] replayed by its script: its fixture's setup.
+    fn breakout_replayed() -> Pair {
         let p = Pair::projects();
         for (path, text) in breakout::footprints() {
             p.write(&format!("board/{path}"), &text);
@@ -5705,6 +6083,11 @@ impl Pair {
     /// (`support/rp2040_parts.rs`): footprints, the USB pairs at 90 Ω and
     /// the qspi class.
     fn rp2040() -> Pair {
+        Pair::fixture("rp2040")
+    }
+
+    /// [`Pair::rp2040`] replayed by its scripts: its fixture's setup.
+    fn rp2040_replayed() -> Pair {
         let p = Pair::projects();
         for (path, text) in rp2040_parts::footprints() {
             p.write(&format!("board/{path}"), &text);
@@ -5719,6 +6102,11 @@ impl Pair {
     /// The buck (`support/buck.rs`) made ready for a board
     /// (`support/buck_parts.rs`): footprints and the power class.
     fn buck() -> Pair {
+        Pair::fixture("buck")
+    }
+
+    /// [`Pair::buck`] replayed by its scripts: its fixture's setup.
+    fn buck_replayed() -> Pair {
         let p = Pair::projects();
         for (path, text) in buck_parts::footprints() {
             p.write(&format!("board/{path}"), &text);
@@ -10504,7 +10892,8 @@ fn brief_by_code_counts_what_the_totals_count() {
         .map(|v| v.as_u64().unwrap())
         .sum();
     assert_eq!(counted, errors + d["warnings"].as_u64().unwrap(), "{d}");
-    // A failed drc's report, full and brief.
+    // A failed drc's report, full and brief. A brief one leaves the rules
+    // out and says where they are (#1683); a full one keeps them.
     for brief in [false, true] {
         let mut args = vec!["board", "drc", "main"];
         if brief {
@@ -10513,6 +10902,16 @@ fn brief_by_code_counts_what_the_totals_count() {
         let r = p.fails(&args, "check_failed", 1)["details"]["report"].clone();
         assert_eq!(r["by_code"]["board_unplaced"], 7, "{r}");
         assert_eq!(r["by_code"], r["counts"], "{r}");
+        if brief {
+            for k in ["rules", "board_rules", "layer_rules"] {
+                assert!(r.get(k).is_none(), "{k} in a brief report: {r}");
+            }
+            assert_eq!(r["rules_at"], "ryueda board rules show main", "{r}");
+            assert_eq!(r["board"], "board/main", "{r}");
+        } else {
+            assert!(r.get("rules").is_some(), "{r}");
+            assert!(r.get("rules_at").is_none(), "{r}");
+        }
     }
 }
 
@@ -11653,17 +12052,7 @@ const RP2040_OFF_CENTRE: [&str; 4] = [
 #[ignore = "recorded under the rules before #1475 (via_floor, drc_via_in_pad); re-record per #1725"]
 fn the_rp2040_searched_board_is_routed_clean_and_exports() {
     use ryueda::board::file::CopperLayer;
-    let p = Pair::rp2040();
-    let (path, text) = rp2040_parts::tag_connect_footprint();
-    p.write(&format!("board/{path}"), &text);
-    for args in rp2040_parts::tag_connect()
-        .into_iter()
-        .chain(rp2040_board::placed())
-        .chain(rp2040_parts::tag_connect_placed())
-    {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::fixture("rp2040-round");
     let script = rp2040_searched::script();
     let verb = |c: &Vec<String>| {
         c.iter()
@@ -11902,17 +12291,7 @@ fn the_tag_connect_is_in_the_design() {
 /// within 2.5 mm of a QSPI pad of U1 or U3.
 #[test]
 fn the_tag_connect_crowds_the_qspi_escape() {
-    let p = Pair::rp2040();
-    let (path, text) = rp2040_parts::tag_connect_footprint();
-    p.write(&format!("board/{path}"), &text);
-    for args in rp2040_parts::tag_connect()
-        .into_iter()
-        .chain(rp2040_board::placed())
-        .chain(rp2040_parts::tag_connect_placed())
-    {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::fixture("rp2040-round");
     let id = rp2040_board::BOARD;
     let s = p.ok(&["board", "status", id]);
     assert_eq!(s["unplaced"], 0, "{s}");
@@ -11955,18 +12334,7 @@ fn the_tag_connect_crowds_the_qspi_escape() {
 
 /// The RP2040 with its Tag-Connect placed, as 17.D's round starts.
 fn searched_round_start() -> Pair {
-    let p = Pair::rp2040();
-    let (path, text) = rp2040_parts::tag_connect_footprint();
-    p.write(&format!("board/{path}"), &text);
-    for args in rp2040_parts::tag_connect()
-        .into_iter()
-        .chain(rp2040_board::placed())
-        .chain(rp2040_parts::tag_connect_placed())
-    {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
-    p
+    Pair::fixture("rp2040-round")
 }
 
 /// ryueda 17.D's round (finding 1): route's search and `--candidates`
@@ -12256,16 +12624,7 @@ fn a_pairs_vias_never_void_its_reference() {
 /// pads or holes.
 #[test]
 fn find_site_part_answers_only_sites_clean_on_their_own() {
-    let p = Pair::rp2040();
-    let (path, text) = rp2040_parts::tag_connect_footprint();
-    p.write(&format!("board/{path}"), &text);
-    for args in rp2040_parts::tag_connect()
-        .into_iter()
-        .chain(rp2040_board::placed())
-    {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::fixture("rp2040-tc-placed");
     let id = rp2040_board::BOARD;
     // 15.A: J11 placed badly on purpose.
     let v = p.ok(&[
@@ -12385,11 +12744,7 @@ fn the_buck_is_ready_for_its_board() {
 /// selected. A sheet shown afterwards stops showing the board.
 #[test]
 fn an_agent_shows_a_person_a_pad_on_the_board() {
-    let p = Pair::buck();
-    for args in buck_board::script() {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::buck_board();
     let run = |args: &[&str]| p.run_in(&p.daemon, "board", args);
     // A second participant, looking at a sheet.
     let (code, v) = run(&["--as", "person", "view", "set", "--design", "supply"]);
@@ -12540,11 +12895,7 @@ fn an_agent_shows_a_person_a_pad_on_the_board() {
 /// once their hashes are held.
 #[test]
 fn the_buck_boards_scene_both_ways() {
-    let p = Pair::buck();
-    for args in buck_board::script() {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::buck_board();
     let sc = p.ok(&["board", "scene", "buck"]);
     assert_eq!(sc["name"], "buck", "{sc}");
     assert_eq!(sc["copper"].as_array().unwrap().len(), 4, "{sc}");
@@ -12647,11 +12998,7 @@ impl Pair {
     /// and U1), PH out of the `power` class (whose 1 mm width would make
     /// the pair 1 mm wide), and BOOT's track deleted (ryueda 8.C).
     fn buck_paired() -> Pair {
-        let p = Pair::buck();
-        for args in buck_board::script() {
-            let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            p.ok(&args);
-        }
+        let p = Pair::buck_board();
         p.ok(&[
             "net",
             "edit",
@@ -12698,11 +13045,7 @@ const BUCK_PAIR: &[&str] = &[
 /// written).
 #[test]
 fn a_route_that_shorts_two_nets_is_refused() {
-    let p = Pair::buck();
-    for args in buck_board::script() {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::buck_board();
     let id = buck_board::BOARD;
     // Another net's stub on the bottom, under the via the route ends on:
     // the legs (on the top) never touch it, only the via's barrel does,
@@ -12788,11 +13131,7 @@ fn a_keepouts_unknown_key_is_refused() {
 /// `[x, y]`).
 #[test]
 fn a_route_starts_at_a_point_on_a_track() {
-    let p = Pair::buck();
-    for args in buck_board::script() {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::buck_board();
     let id = buck_board::BOARD;
     p.ok(&["board", "track", "delete", id, "m4nmut3ikf"]);
     // A first leg, R8/2 to R7/1, named rq-0.
@@ -13038,11 +13377,7 @@ fn a_pairs_single_pad_end_is_its_part_as_before() {
 /// first run empty.
 #[test]
 fn routed_ids_are_numbered_without_gaps() {
-    let p = Pair::buck();
-    for args in buck_board::script() {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::buck_board();
     let id = buck_board::BOARD;
     p.ok(&["board", "track", "delete", id, "m4nmut3ikf"]);
     // Its vias land on pad centres, so the process must fill vias in
@@ -13114,11 +13449,7 @@ fn routed_ids_are_numbered_without_gaps() {
 /// added each via and leg by hand).
 #[test]
 fn a_via_step_onto_an_inner_layer_is_a_through_via_on_jlc_4l() {
-    let p = Pair::buck();
-    for args in buck_board::script() {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::buck_board();
     let id = buck_board::BOARD;
     p.ok(&["board", "track", "delete", id, "m4nmut3ikf"]);
     // Its vias land on pad centres, so the process must fill vias in
@@ -13294,11 +13625,7 @@ fn board_impedance_answers_a_nets_lines_and_the_calculator() {
 
 #[test]
 fn board_length_answers_routed_lengths_and_their_rules() {
-    let p = Pair::buck();
-    for args in buck_board::script() {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::buck_board();
     let id = buck_board::BOARD;
     p.ok(&["board", "track", "delete", id, "m4nmut3ikf"]);
     let r = p.ok(&[
@@ -13353,11 +13680,7 @@ fn board_length_answers_routed_lengths_and_their_rules() {
 /// U1/5, R9/2, R8/1) is a node of its path, so the net has a length.
 #[test]
 fn a_pad_met_mid_track_counts_in_board_length() {
-    let p = Pair::buck();
-    for args in buck_board::script() {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::buck_board();
     let id = buck_board::BOARD;
     let check = |p: &Pair| {
         let v = p.ok(&["board", "length", id, "--net", "vsns"]);
@@ -13396,11 +13719,7 @@ fn a_pad_met_mid_track_counts_in_board_length() {
 
 #[test]
 fn a_net_is_tuned_to_its_target_and_refused_when_it_cant_be() {
-    let p = Pair::buck();
-    for args in buck_board::script() {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::buck_board();
     let id = buck_board::BOARD;
     p.ok(&["board", "track", "delete", id, "m4nmut3ikf"]);
     p.ok(&[
@@ -13509,11 +13828,7 @@ fn a_pairs_skew_is_tuned_away_from_its_partner() {
 
 #[test]
 fn a_net_without_a_pair_intent_is_pair_not_found() {
-    let p = Pair::buck();
-    for args in buck_board::script() {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::buck_board();
     let e = p.fails(
         &[
             "board",
@@ -15655,6 +15970,287 @@ fn board_commands_take_nets_by_name() {
     assert_eq!(e["details"]["nets"].as_array().unwrap().len(), 2, "{e}");
 }
 
+/// #1706: --net takes a comma list as well as repeats.
+#[test]
+fn net_flags_take_comma_lists() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let both = p.ok(&["board", "ratsnest", id, "--net", "gnd", "--net", "SDA"]);
+    let listed = p.ok(&["board", "ratsnest", id, "--net", "gnd,SDA"]);
+    assert_eq!(both, listed);
+    let e = p.fails(
+        &["board", "ratsnest", id, "--net", "gnd,nope"],
+        "board_net_not_found",
+        1,
+    );
+    assert_eq!(e["details"]["net"], "nope", "{e}");
+}
+
+/// #1746: a severity is for a code DRC raises. An SI or PI code is refused
+/// with the codes that can be set, and nothing is written.
+#[test]
+fn severities_are_for_codes_drc_raises() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    let e = p.fails(
+        &["board", "rules", "severity", "main", "pi_ir_drop=off"],
+        "invalid_param",
+        1,
+    );
+    let codes = e["details"]["codes"].as_array().unwrap();
+    assert!(codes.iter().any(|c| c == "drc_keepout"), "{e}");
+    assert!(
+        !codes.iter().any(|c| c == "pi_ir_drop" || c == "net_short"),
+        "{e}"
+    );
+    assert!(!p.direct.join("board/boards/main/rules.json").exists());
+    p.ok(&["board", "rules", "severity", "main", "drc_keepout=warning"]);
+}
+
+/// ryueda 20.D: the buck's fabrication document, made, edited, laid out
+/// and written, alike in process and through the daemon.
+#[test]
+fn the_bucks_fabrication_document_from_the_cli() {
+    let p = Pair::buck();
+    for args in buck_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = buck_board::BOARD;
+    // A dry run answers the document and writes nothing (15.A).
+    let dry = p.ok(&[
+        "board",
+        "document",
+        "create",
+        id,
+        "--type",
+        "fabrication",
+        "--dry-run",
+    ]);
+    assert_eq!(dry["dry_run"], true, "{dry}");
+    assert_eq!(
+        p.ok(&["board", "document", "list", id])["documents"],
+        json!([])
+    );
+    let made = p.ok(&["board", "document", "create", id, "--type", "fabrication"]);
+    assert_eq!(made["document"], "fab", "{made}");
+    assert_eq!(made["reference"], format!("{id}:document/fab"));
+    // The buck's nets have no impedance targets: the drill, stackup and
+    // files (`layers`) tables, and no impedance table (it joins them on a
+    // board with targets, as Task 21's unit test holds).
+    let kinds: Vec<&str> = made["tables"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|t| t["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["drill", "stackup", "layers"], "{made}");
+    assert!(!kinds.contains(&"impedance"), "{made}");
+    let drill = &made["tables"]["t1"]["rows"];
+    let total = drill.as_array().unwrap().last().unwrap();
+    assert_eq!(total[4], "TOTAL");
+    // Every drilled hole once: the total is the count the drill files hold.
+    let show = p.ok(&["board", "show", id]);
+    assert!(
+        total[5].as_str().unwrap().parse::<usize>().unwrap() > 0,
+        "{show}"
+    );
+    // Fields filled, a dimension between two mounting holes added.
+    let ops = json!([{"op": "set", "fields": {"fields": {"finish": "ENIG", "class": "2", "material": "FR-4 TG150", "mask_colour": "GREEN", "silk_colour": "WHITE"}}}]);
+    let shown = p.ok(&["board", "document", "show", id, "fab"]);
+    let dry = p.ok(&[
+        "board",
+        "document",
+        "edit",
+        id,
+        "fab",
+        "--ops",
+        &ops.to_string(),
+        "--dry-run",
+    ]);
+    assert_eq!(dry["dry_run"], true, "{dry}");
+    assert_eq!(p.ok(&["board", "document", "show", id, "fab"]), shown);
+    let edited = p.ok(&[
+        "board",
+        "document",
+        "edit",
+        id,
+        "fab",
+        "--ops",
+        &ops.to_string(),
+    ]);
+    assert_eq!(edited["missing_fields"], json!([]), "{edited}");
+    p.ok(&[
+        "board",
+        "document",
+        "dim",
+        "add",
+        id,
+        "fab",
+        "--type",
+        "linear",
+        "--view",
+        "v1",
+        "--a",
+        "outline/e1",
+        "--b",
+        "outline/e3",
+    ]);
+    p.fails(
+        &[
+            "board",
+            "document",
+            "dim",
+            "add",
+            id,
+            "fab",
+            "--type",
+            "diameter",
+            "--view",
+            "v1",
+            "--of",
+            "hole/nope",
+        ],
+        "drawing_reference_unresolved",
+        1,
+    );
+    p.fails(
+        &["board", "document", "show", id, "nope"],
+        "board_document_not_found",
+        1,
+    );
+    let laid = p.ok(&["board", "document", "layout", id, "fab", "--dry-run"]);
+    assert_eq!(laid["dry_run"], true);
+    // A clean per-member merge can leave a dimension on a view the other
+    // side removed (ours removes v2, theirs adds d3 on it): layout refuses
+    // that document, in process and through the daemon, and never panics.
+    let rel = format!("board/boards/{id}/documents/fab.json");
+    let good = fs::read_to_string(p.direct.join(&rel)).unwrap();
+    let file: Value = serde_json::from_str(&good).unwrap();
+    let mut base = file.clone();
+    base["views"]["v2"] = base["views"]["v1"].clone();
+    let mut ours = base.clone();
+    ours["views"].as_object_mut().unwrap().remove("v2");
+    let mut theirs = base.clone();
+    let mut d3 = base["annotations"]["d1"].clone();
+    d3["view"] = json!("v2");
+    theirs["annotations"]["d3"] = d3;
+    let m = ryueda::merge::merge(Some(&base), &ours, &theirs);
+    assert!(m.is_clean(), "{:?}", m.conflicts);
+    p.write(&rel, &serde_json::to_string(&m.value).unwrap());
+    for dry in [true, false] {
+        let mut args = vec!["board", "document", "layout", id, "fab"];
+        if dry {
+            args.push("--dry-run");
+        }
+        let e = p.fails(&args, "invalid_document", 1);
+        assert_eq!(e["details"]["pointer"], "/annotations/d3/view", "{e}");
+    }
+    p.write(&rel, &good);
+    let text = p.ok(&["board", "document", "describe", id, "fab"]);
+    assert!(
+        text["text"].as_str().unwrap().contains("drill table"),
+        "{text}"
+    );
+    for (out, magic) in [
+        ("fab.pdf", &b"%PDF-"[..]),
+        ("fab.svg", &b"<"[..]),
+        ("fab.dxf", &b"  0"[..]),
+    ] {
+        p.ok(&["board", "document", "export", id, "fab", "--out", out]);
+        for dir in [&p.direct, &p.daemon] {
+            let bytes = std::fs::read(dir.join("board").join(out)).unwrap();
+            assert!(bytes.starts_with(magic), "{out}");
+        }
+    }
+    p.ok(&["board", "document", "render", id, "fab", "--out", "fab.png"]);
+    // The two runs wrote the same bytes.
+    for out in ["fab.pdf", "fab.svg", "fab.dxf", "fab.png"] {
+        assert_eq!(
+            std::fs::read(p.direct.join("board").join(out)).unwrap(),
+            std::fs::read(p.daemon.join("board").join(out)).unwrap(),
+            "{out}"
+        );
+    }
+    // The document is a project file that check reads clean.
+    let report = p.ok(&["check"]);
+    assert_eq!(report["errors"], 0, "{report}");
+    let dry = p.ok(&[
+        "board",
+        "document",
+        "rename",
+        id,
+        "fab",
+        "fab-main",
+        "--dry-run",
+    ]);
+    assert_eq!(dry["dry_run"], true, "{dry}");
+    p.ok(&["board", "document", "rename", id, "fab", "fab-main"]);
+    let dry = p.ok(&["board", "document", "delete", id, "fab-main", "--dry-run"]);
+    assert_eq!(dry["dry_run"], true, "{dry}");
+    assert_eq!(
+        p.ok(&["board", "document", "list", id])["documents"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    p.ok(&["board", "document", "delete", id, "fab-main"]);
+    assert_eq!(
+        p.ok(&["board", "document", "list", id])["documents"],
+        json!([])
+    );
+    // Through the daemon a document's write is logged and undone.
+    let run = |args: &[&str]| p.run_in(&p.daemon, "board", args);
+    assert_eq!(
+        run(&["board", "document", "create", id, "--type", "custom"]).0,
+        0
+    );
+    let (_, h) = run(&["history"]);
+    assert!(
+        h["result"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["method"] == "board.document.create"),
+        "{h}"
+    );
+    let (code, u) = run(&["undo"]);
+    assert_eq!(code, 0, "{u}");
+    let (_, l) = run(&["board", "document", "list", id]);
+    assert_eq!(l["result"]["documents"], json!([]), "{l}");
+    // An edit is undone too, back to the document it edited.
+    assert_eq!(
+        run(&["board", "document", "create", id, "--type", "fabrication"]).0,
+        0
+    );
+    let (_, before) = run(&["board", "document", "show", id, "fab"]);
+    let ops = json!([{"op": "set", "fields": {"fields": {"finish": "ENIG"}}}]).to_string();
+    let (code, e) = run(&["board", "document", "edit", id, "fab", "--ops", &ops]);
+    assert_eq!(code, 0, "{e}");
+    assert_eq!(e["result"]["file"]["fields"]["finish"], "ENIG", "{e}");
+    let (_, h) = run(&["history"]);
+    assert!(
+        h["result"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["method"] == "board.document.edit"),
+        "{h}"
+    );
+    let (code, u) = run(&["undo"]);
+    assert_eq!(code, 0, "{u}");
+    let (_, after) = run(&["board", "document", "show", id, "fab"]);
+    assert_eq!(after["result"]["file"], before["result"]["file"], "{after}");
+    assert!(after["result"]["file"]["fields"].get("finish").is_none());
+}
+
 /// Pours from the CLI (ryueda 7.D): a ground plane on the round's board,
 /// its fill reaching the ground pads with spokes and clear of every
 /// other net (DRC clean), shown, edited to solid, deleted.
@@ -15811,11 +16407,7 @@ fn a_class_change_rebuilds_the_kept_openings() {
 /// paired with PH, where a rule scoped to pairs widens their openings.
 #[test]
 fn a_pair_change_rebuilds_the_kept_openings() {
-    let p = Pair::buck();
-    for args in buck_board::script() {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::buck_board();
     let id = buck_board::BOARD;
     p.ok(&[
         "board",
@@ -18464,11 +19056,7 @@ fn a_height_keepout_judges_parts_by_their_footprints_height() {
 /// keepout, the DRC delta of what that breaks, and the PCBA's frame.
 #[test]
 fn the_plate_envelope_fits_the_buck() {
-    let p = Pair::buck();
-    for args in buck_board::script() {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::buck_board();
     let id = buck_board::BOARD;
     let file =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/envelope/plate.envelope.json");
@@ -19076,11 +19664,7 @@ fn the_rp2040s_usb_channels_run_clean_and_find_seeded_faults() {
 /// `--out` writes the drop maps.
 #[test]
 fn the_bucks_rails_are_solved_and_their_faults_found() {
-    let p = Pair::buck();
-    for args in buck_board::script() {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::buck_board();
     let id = buck_board::BOARD;
     // No source yet: neither rail is solved, and GND never is.
     let r = p.ok(&["board", "pi", "run", id]);
@@ -19514,12 +20098,7 @@ impl Pair {
 
     /// The buck with 7.G's board replayed (ryueda 17.A's scenarios).
     fn buck_board() -> Pair {
-        let p = Pair::buck();
-        for args in buck_board::script() {
-            let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            p.ok(&args);
-        }
-        p
+        Pair::fixture("buck-board")
     }
 }
 
@@ -19909,7 +20488,7 @@ fn watchers_hear_of_comments() {
         "--count",
         "3",
         "--timeout",
-        "20",
+        "60",
     ]);
     let child = watch
         .stdin(std::process::Stdio::null())
@@ -19918,21 +20497,35 @@ fn watchers_hear_of_comments() {
         .spawn()
         .unwrap();
     let waiting = std::thread::spawn(move || child.wait_with_output().unwrap());
-    let attached = || {
-        let (_, v) = p.run_in(&p.daemon, "board", &["participants"]);
-        v["result"]["participants"]
-            .as_array()
-            .is_some_and(|l| l.len() > 1)
+    // Wait until the watcher's `comments` subscription is registered, not
+    // only its participant (#1225, #1678): `daemon status` says what each
+    // participant watches, and a comment made before then is no news to
+    // it. The deadline fails only a hang, and says which wait it was.
+    let subscribed = || {
+        let (_, v) = p.run_in(&p.daemon, "board", &["daemon", "status"]);
+        v["result"]["participants"].as_array().is_some_and(|l| {
+            l.iter().any(|x| {
+                x["watching"]
+                    .as_array()
+                    .is_some_and(|t| t.iter().any(|t| t == "comments"))
+            })
+        })
     };
-    for _ in 0..200 {
-        if attached() {
-            break;
-        }
+    let since = std::time::Instant::now();
+    while !subscribed() {
+        assert!(
+            !waiting.is_finished(),
+            "the watch ended before it subscribed"
+        );
+        assert!(
+            since.elapsed() < std::time::Duration::from_secs(60),
+            "the watcher never subscribed to comments"
+        );
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
-    // Nothing says when the watcher has subscribed, so comments are made
-    // (each its own, and a reply on it) until it has heard three changes:
-    // among them one comment's making and its reply, one after the other.
+    // The watcher has subscribed (above): comments are made (each its
+    // own, and a reply on it) until it has heard three changes, among
+    // them one comment's making and its reply, one after the other.
     let mut n = 0;
     while !waiting.is_finished() && n < 100 {
         let id = format!("c{n}");
@@ -20116,6 +20709,16 @@ fn board_describe_gives_the_buck_in_words() {
     assert_eq!(one["parts"].as_array().unwrap().len(), 1, "{one}");
     assert_eq!(one["nets"].as_array().unwrap().len(), 1, "{one}");
     assert!(one["parts"][0]["open"].is_array(), "{one}");
+}
+
+/// #1681: a --ref that names no placed part is refused, not answered
+/// with no parts.
+#[test]
+fn board_describe_refuses_a_part_it_doesnt_place() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    let e = p.fails(&["board", "describe", id, "--ref", "NOPE"], "not_found", 1);
+    assert_eq!(e["details"]["part"], "NOPE", "{e}");
 }
 
 #[test]
@@ -20362,6 +20965,12 @@ fn board_swap_keeps_locked_copper_and_names_it_stranded() {
     let stub = format!("{id}:track/stubsabcde");
     assert_eq!(v["removed"]["tracks"], json!([]), "{v}");
     assert_eq!(v["stranded"]["tracks"], json!([stub]), "{v}");
+    // #1682: and says why.
+    assert_eq!(
+        v["stranded_why"],
+        json!([{"ref": stub, "why": "locked"}]),
+        "{v}"
+    );
 }
 
 /// Review of 17.A: `board unroute` takes a part by its hierarchical
@@ -20644,6 +21253,11 @@ fn board_find_site_answers_vias_designators_and_parts() {
     assert_eq!(v["sites"].as_array().unwrap().len(), 2, "{v}");
     let d = p.ok(&["board", "find-site", id, "--designator", "C4"]);
     let first = d["sites"][0]["ops"].to_string();
+    // #1666: an angle in ops says its unit.
+    let rot = &d["sites"][0]["ops"][0]["ref_rotation"];
+    assert!(rot.as_str().is_some_and(|s| s.ends_with(" deg")), "{d}");
+    let mdeg = d["sites"][0]["rotation_mdeg"].as_i64().unwrap();
+    assert_eq!(rot.as_str().unwrap(), format!("{} deg", mdeg / 1000), "{d}");
     let r = p.ok(&["--dry-run", "board", "place", id, "--ops", &first]);
     assert!(
         r["drc"]["added"]
@@ -20655,6 +21269,12 @@ fn board_find_site_answers_vias_designators_and_parts() {
     );
     let part = p.ok(&["board", "find-site", id, "--part", "C4", "--near", "U1"]);
     let ps = part["sites"].as_array().unwrap();
+    assert!(
+        ps.iter().all(|s| s["ops"][0]["rotation"]
+            .as_str()
+            .is_some_and(|r| r.ends_with(" deg"))),
+        "{part}"
+    );
     assert!(!ps.is_empty(), "{part}");
     let rn = |x: &Value| x["ratsnest_nm"].as_i64().unwrap();
     assert!(ps.windows(2).all(|w| rn(&w[0]) <= rn(&w[1])), "{part}");
@@ -21227,11 +21847,7 @@ fn adds_only_silk_over_via(v: &Value) {
 
 #[test]
 fn board_fanout_escapes_the_rp2040s_qfn_to_its_planes() {
-    let p = Pair::rp2040();
-    for args in rp2040_board::placed() {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::fixture("rp2040-placed");
     let id = rp2040_board::BOARD;
     let v = p.ok(&["--dry-run", "board", "fanout", id, "U3"]);
     assert_eq!(v["arrays"], json!({"U3": "quad"}), "{v}");
@@ -21332,11 +21948,7 @@ fn board_fanout_escapes_the_rp2040s_qfn_to_its_planes() {
 /// that isn't one is refused before anything is built.
 #[test]
 fn board_fanout_names_its_copper_by_id() {
-    let p = Pair::rp2040();
-    for args in rp2040_board::placed() {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::fixture("rp2040-placed");
     let id = rp2040_board::BOARD;
     let v = p.ok(&["board", "fanout", id, "U1", "--id", "f1"]);
     let fanned = v["fanned"].as_array().unwrap();
@@ -21387,11 +21999,7 @@ fn board_fanout_names_its_copper_by_id() {
 /// (`board measure`'s `same_island`).
 #[test]
 fn board_fanout_never_joins_its_nets_copper() {
-    let p = Pair::rp2040();
-    for args in rp2040_board::placed() {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::fixture("rp2040-placed");
     let id = rp2040_board::BOARD;
     let v = p.ok(&["--dry-run", "board", "fanout", id, "U3"]);
     let f19 = v["fanned"]
@@ -21504,11 +22112,7 @@ fn board_fanout_refuses_typed_and_keeps_its_rule() {
 /// is refused, by island and not by pour.
 #[test]
 fn board_fanout_never_joins_its_pours_other_island() {
-    let p = Pair::rp2040();
-    for args in rp2040_board::placed() {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        p.ok(&args);
-    }
+    let p = Pair::fixture("rp2040-placed");
     let id = rp2040_board::BOARD;
     p.ok(&[
         "board",

@@ -1,0 +1,16 @@
+{
+  "footprints": [
+    {
+      "footprint": {
+        "id": "qfn56"
+      }
+    }
+  ],
+  "format": 1,
+  "kind": "ryueda.libcomp",
+  "prefix": "U",
+  "symbol": {
+    "id": "rp2040"
+  },
+  "value": "RP2040"
+}

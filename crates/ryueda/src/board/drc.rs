@@ -2008,18 +2008,25 @@ pub fn courtyards(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -> 
                 return None;
             }
             let (a, b) = (&s.courtyards[p.a], &s.courtyards[p.b]);
+            // #1615: two parts a merge gave one label are told apart by
+            // their occurrences.
+            let (na, nb) = if a.owner == b.owner {
+                (
+                    format!("{board}:{}", a.occurrence),
+                    format!("{board}:{}", b.occurrence),
+                )
+            } else {
+                (a.owner.clone(), b.owner.clone())
+            };
             Some(finding(
                 Code::DrcCourtyardOverlap,
                 Severity::Error,
                 board,
-                vec![a.owner.clone(), b.owner.clone()],
+                vec![na.clone(), nb.clone()],
                 if gap == 0 {
-                    format!("{} and {}'s courtyards touch", a.owner, b.owner)
+                    format!("{na} and {nb}'s courtyards touch")
                 } else {
-                    format!(
-                        "{} and {}'s courtyards are closer than {gap} nm",
-                        a.owner, b.owner
-                    )
+                    format!("{na} and {nb}'s courtyards are closer than {gap} nm")
                 },
                 if gap == 0 {
                     json!({"uncertain": v == Verdict::Uncertain})
@@ -3230,6 +3237,66 @@ const RULES: [Rule; 29] = [
     |c| connect_off_centre(c.conn, c.shapes, c.board, Scope::All),
 ];
 
+/// Every code DRC's rules give (ryueda 23.A, #1746): the codes a board's
+/// `severity` can set. A rule giving a new code adds it here: the
+/// seeded faults of `tests/board_props.rs` and the rule catalogue's codes
+/// are held to this list. `silk_ref_overlap` is `silk_overlap`'s old name,
+/// which severities still take (16.B).
+pub const RAISES: &[Code] = &[
+    Code::BoardEdgeCutOutside,
+    Code::BoardFootprintUnsupported,
+    Code::BoardLayerEmpty,
+    Code::BoardOutlineInvalid,
+    Code::BoardPlacementOrphan,
+    Code::BoardTextMissingGlyph,
+    Code::BoardUnplaced,
+    Code::CopperContactUncertain,
+    Code::CopperDangling,
+    Code::DesignatorUnderPart,
+    Code::DesignatorUnreadable,
+    Code::DrcAnnularRing,
+    Code::DrcClearance,
+    Code::DrcConnectOffCentre,
+    Code::DrcCourtyardOpen,
+    Code::DrcCourtyardOverlap,
+    Code::DrcDrill,
+    Code::DrcEdgeClearance,
+    Code::DrcHoleClearance,
+    Code::DrcHoleSpacing,
+    Code::DrcImpedance,
+    Code::DrcKeepout,
+    Code::DrcKeepoutHeight,
+    Code::DrcLength,
+    Code::DrcMaskClearance,
+    Code::DrcMaskOnPad,
+    Code::DrcMaskSliver,
+    Code::DrcPairGap,
+    Code::DrcPairSkew,
+    Code::DrcPairUncoupled,
+    Code::DrcPasteForbidden,
+    Code::DrcPasteOffPad,
+    Code::DrcReferenceVoid,
+    Code::DrcSameNetSpacing,
+    Code::DrcTrackWidth,
+    Code::DrcViaInPad,
+    Code::DrcViaSpan,
+    Code::KeepoutHeightUnknown,
+    Code::NetClaimMismatch,
+    Code::NetOpen,
+    Code::NetShort,
+    Code::NetlistPointOffCopper,
+    Code::PlacementConstraintUnmet,
+    Code::PlacementNoRoom,
+    Code::PourEmpty,
+    Code::PourThermalStarved,
+    Code::SilkOffBoard,
+    Code::SilkOverPad,
+    Code::SilkOverVia,
+    Code::SilkOverlap,
+    Code::SilkRefOverlap,
+    Code::SilkTextSmall,
+];
+
 /// Findings that name nets by their local IDs, named by their flattened
 /// names (ryueda 18.B): `details.net` keeps the ID and gains `net_name`,
 /// a `nets` list of IDs gains `net_names`, and the message's `net <id>`
@@ -3543,7 +3610,8 @@ pub fn delta(
 /// A delta or report cut to counts by code and its first five findings
 /// added and removed (ryueda 8.A, #1170); `delta` replaces a delta's
 /// `by_code` with the board's counts after the write (#1363). A delta's
-/// `error` passes as it is.
+/// `error` passes as it is. A report keeps its board and revision, and
+/// names `board rules show` for its rules (#1683).
 pub fn brief(full: &Value) -> Value {
     if full.get("error").is_some() {
         return full.clone();
@@ -3598,10 +3666,17 @@ pub fn brief(full: &Value) -> Value {
     } else {
         out["findings"] = pick(&full["findings"]);
         out["findings_count"] = count("findings");
-        for k in ["board", "revision", "rules", "board_rules", "layer_rules"] {
+        for k in ["board", "revision"] {
             if let Some(x) = full.get(k) {
                 out[k] = x.clone();
             }
+        }
+        // #1683: a brief report holds counts and first findings, not the
+        // rules (`rules`, `board_rules`, `layer_rules`); it says where they
+        // are.
+        if let Some(b) = full["board"].as_str() {
+            let id = b.strip_prefix("board/").unwrap_or(b);
+            out["rules_at"] = json!(format!("ryueda board rules show {id}"));
         }
     }
     out
@@ -6071,6 +6146,22 @@ mod tests {
         let f = courtyards(&s, "b", &Rules::plain(P), crate::board::drc::Scope::All);
         assert_eq!(codes(&f), [Code::DrcCourtyardOpen]);
         assert_eq!(f[0].severity, Severity::Warning);
+    }
+
+    /// #1615: two parts with one label (a merge's) are named by their
+    /// occurrences.
+    #[test]
+    fn courtyards_of_one_label_are_named_by_occurrence() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.courtyard("x/tp4", (5 * MM, 5 * MM), (2 * MM, MM), false)
+            .courtyard("y/tp4", (7 * MM, 5 * MM), (2 * MM, MM), false);
+        for c in &mut s.courtyards {
+            c.owner = "b:TP4".into();
+        }
+        let f = courtyards(&s, "b", &Rules::plain(P), crate::board::drc::Scope::All);
+        assert_eq!(codes(&f), [Code::DrcCourtyardOverlap]);
+        assert_eq!(f[0].refs, ["b:x/tp4", "b:y/tp4"]);
+        assert_eq!(f[0].message, "b:x/tp4 and b:y/tp4's courtyards touch");
     }
 
     #[test]

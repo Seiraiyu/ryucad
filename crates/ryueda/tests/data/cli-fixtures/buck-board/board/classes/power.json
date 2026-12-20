@@ -1,0 +1,6 @@
+{
+  "description": "The converter's input, output, ground and switch node: 3 A",
+  "format": 1,
+  "kind": "ryueda.class",
+  "name": "Power"
+}

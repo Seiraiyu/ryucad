@@ -12,6 +12,7 @@
 //! and parallel work is gathered in Morton order. Nothing here knows of
 //! documents, sessions or agents: that is ryucad's.
 
+pub mod distance;
 pub mod error;
 pub mod eval;
 pub mod mesh;

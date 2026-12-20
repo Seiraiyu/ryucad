@@ -1,0 +1,44 @@
+{
+  "connect": "solid",
+  "contour": {
+    "edges": [
+      {
+        "to": [
+          12250000,
+          8950000
+        ],
+        "type": "line"
+      },
+      {
+        "to": [
+          12250000,
+          11400000
+        ],
+        "type": "line"
+      },
+      {
+        "to": [
+          4300000,
+          11400000
+        ],
+        "type": "line"
+      },
+      {
+        "to": [
+          4300000,
+          8950000
+        ],
+        "type": "line"
+      }
+    ],
+    "start": [
+      4300000,
+      8950000
+    ]
+  },
+  "format": 1,
+  "kind": "ryueda.pour",
+  "layer": "top",
+  "net": "rail:v5v",
+  "priority": 2
+}

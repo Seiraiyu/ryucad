@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "kind": "ryueda.instance",
+  "of": "sensor",
+  "ports": {
+    "scl": "scl",
+    "sda": "sda"
+  }
+}
