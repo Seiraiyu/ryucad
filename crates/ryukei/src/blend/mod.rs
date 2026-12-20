@@ -160,10 +160,12 @@ pub fn blend_with(
         .ok_or(Error::Topology(TopologyError::Inconsistent))?;
     let nblends: Vec<EdgeBlend> = blends.iter().map(|b| b.renamed(&at)).collect();
     let nk = neutral::blend_key();
-    neutral::wrapped(
+    let from: BTreeMap<Name, Name> = to.iter().map(|(o, n)| (*n, *o)).collect();
+    neutral::wrapped_with_recipes(
         key,
         nk,
-        &to,
+        &from,
+        &[&nb],
         || crate::work::run(work, |m| blend_in(nk, &nb, &nblends, m)).map(|(b, j)| (b, j, ())),
         |(), _| (),
     )

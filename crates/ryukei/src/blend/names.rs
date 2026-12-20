@@ -354,4 +354,38 @@ mod tests {
         let ranks: Vec<_> = j.events().iter().map(rank).collect();
         assert!(ranks.windows(2).all(|w| w[0] < w[1]), "{ranks:?}");
     }
+
+    /// A blend under its neutral key writes its result's recipes as the
+    /// caller's key would have (ryukei 31.C): on a block whose names are
+    /// already in slot order, so every tie falls alike under either key,
+    /// the wrapped blend's bytes are the direct run's, recipes included.
+    #[test]
+    fn a_wrapped_blend_writes_the_callers_recipes() {
+        use crate::blend::{BlendKind, EdgeBlend, blend, blend_in};
+        use crate::codec::{encode_body, encode_journal};
+        use crate::geom::Rigid;
+        let (b, _) = crate::primitive::block(OpKey(1), 1.0, 1.0, 1.0, &Rigid::IDENTITY).unwrap();
+        let to = crate::name::neutral::index_names(&b);
+        let b = b.renamed(|n| to[&n]).unwrap();
+        let blends: Vec<EdgeBlend> = b
+            .edges()
+            .map(|e| EdgeBlend {
+                edge: b.edges[e].name,
+                kind: BlendKind::Fillet { radius: 0.1 },
+            })
+            .collect();
+        let (wb, wj) = blend(OpKey(2), &b, &blends).unwrap();
+        let (db, dj) = crate::work::run(&crate::work::Work::unlimited(), |m| {
+            blend_in(OpKey(2), &b, &blends, m)
+        })
+        .unwrap();
+        let blended = wb
+            .faces()
+            .filter_map(|f| wb.recipe(wb.faces[f].name))
+            .filter(|r| r.starts_with("blend#2("))
+            .count();
+        assert!(blended > 0);
+        assert_eq!(encode_journal(&wj), encode_journal(&dj));
+        assert_eq!(encode_body(&wb), encode_body(&db));
+    }
 }
