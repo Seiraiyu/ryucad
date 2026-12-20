@@ -417,7 +417,7 @@ pub(super) fn placed(
             .curve
             .period()
             .filter(|&p| (r1 - r0 - p).abs() <= 1e-12 * p);
-        let mut at: Vec<(f64, f64)> = cuts
+        let at: Vec<(f64, f64)> = cuts
             .iter()
             .filter(|&&(c, tube)| br.curve.distance(c) <= reach + tube)
             .map(|&(c, tube)| {
@@ -433,16 +433,7 @@ pub(super) fn placed(
             })
             .filter(|&(t, _)| r0 <= t && t <= r1)
             .collect();
-        at.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.total_cmp(&y.1)));
-        // Two cuts are one only within the branch's tolerance and their
-        // own edges' tubes, not the faces' widest tolerance: a 30 µm edge
-        // elsewhere on a face merged an exact edge's cut into a corner's
-        // 11 µm away, and the stretch began outside the face (#585).
-        at.dedup_by(|x, y| {
-            br.curve.point(x.0).distance(br.curve.point(y.0))
-                <= br.tolerance + super::SLACK + x.1.max(y.1)
-        });
-        let at: Vec<f64> = at.into_iter().map(|x| x.0).collect();
+        let at = merged_cuts(&br.curve, br.tolerance, at);
         // How far each tolerant cut lies from where it cuts the branch.
         let off: Vec<(Point3, f64)> = cuts
             .iter()
@@ -1526,6 +1517,23 @@ fn coincident_by(
     Ok(FaceMeet::Coincident { same, rims, whole })
 }
 
+/// The cuts `at` on a branch along `curve` (each a parameter and the tube
+/// its edge is known within), in order, those that are one merged. Two
+/// cuts are one only within the branch's `tolerance` and their own edges'
+/// tubes, not the faces' widest tolerance: a 30 µm edge elsewhere on a
+/// face merged an exact edge's cut into a corner's 11 µm away, and the
+/// stretch began outside the face (#585). Never closer than
+/// `LINEAR_RESOLUTION` past the branch's tolerance, so exact edges' cuts
+/// merge as they did before #585 (#1759).
+fn merged_cuts(curve: &Curve, tolerance: f64, mut at: Vec<(f64, f64)>) -> Vec<f64> {
+    at.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.total_cmp(&y.1)));
+    at.dedup_by(|x, y| {
+        curve.point(x.0).distance(curve.point(y.0))
+            <= tolerance + super::SLACK + x.1.max(y.1).max(LINEAR_RESOLUTION - super::SLACK)
+    });
+    at.into_iter().map(|x| x.0).collect()
+}
+
 /// The pcurve a fin of `edge` in `face` has, carried onto the surface
 /// wanted by `turn` ([`turned`]).
 fn own_pcurve(
@@ -2017,6 +2025,30 @@ mod tests {
         let tc = top(&c);
         assert!(
             matches!(face_face((&a, ta), (&c, tc)).unwrap(), FaceMeet::Meet { ref stretches, .. } if stretches.is_empty())
+        );
+    }
+
+    #[test]
+    fn exact_cuts_within_resolution_are_one() {
+        // Two exact edges' cuts 5e-9 m apart on an exact branch: one cut,
+        // as before #585's own-tube rule (#1759).
+        let line = Curve::Line(
+            crate::geom::Line::new(Point3::new(0.0, 0.0, 0.0), Vector3::new(1.0, 0.0, 0.0))
+                .unwrap(),
+        );
+        assert_eq!(
+            merged_cuts(&line, 0.0, vec![(0.5, 0.0), (0.5 + 5e-9, 0.0)]).len(),
+            1
+        );
+        // Twice the resolution apart, they stay two.
+        assert_eq!(
+            merged_cuts(&line, 0.0, vec![(0.5, 0.0), (0.5 + 2e-8, 0.0)]).len(),
+            2
+        );
+        // A tolerant edge's tube still reaches as far as it did.
+        assert_eq!(
+            merged_cuts(&line, 0.0, vec![(0.5, 3e-5), (0.5 + 2e-5, 0.0)]).len(),
+            1
         );
     }
 

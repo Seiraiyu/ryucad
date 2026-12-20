@@ -800,7 +800,7 @@
           "findings": {
             "drawing_view_uncertain": 4
           },
-          "pdf": "bdc3d1151da717147ba75762188b7476b6d4c62df0014ff61e1b9ecc0959cd2b",
+          "pdf": "c7f7301e348e93b179c1d1662e4b26ffbfc2a8527b4ceedbe8a214da8494da26",
           "scores": {
             "s1": 100
           },
@@ -829,7 +829,7 @@
               "failed": null,
               "pieces": {
                 "hidden": 0,
-                "uncertain": 49,
+                "uncertain": 51,
                 "visible": 462
               },
               "scale": "1:2",
@@ -950,7 +950,7 @@
                 "faces": 140,
                 "vertices": 249
               },
-              "hash": "67c5e6e3f0383fa54fe917669b5610ae",
+              "hash": "cdd296a41362af1c9c6dbe5e19b2a241",
               "shown": "pad-8"
             }
           }
