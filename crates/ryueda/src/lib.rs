@@ -90,6 +90,7 @@ pub mod rekey;
 pub mod review;
 pub mod scene;
 pub mod schem;
+pub mod schema;
 pub mod schemcmd;
 pub mod select;
 pub mod server;

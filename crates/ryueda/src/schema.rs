@@ -1,0 +1,388 @@
+//! What ryueda's inputs look like (ryueda 15.C, design 1366 phase 8):
+//! each request's params as JSON Schema 2020-12, each JSON-valued flag's
+//! schema and example, and which command sends which method.
+
+use crate::error::Result;
+use schemars::Schema;
+use serde_json::Value;
+use std::sync::LazyLock;
+
+/// A JSON-valued flag: the command's words, the flag's long name, the
+/// param it fills (its pointer) and its schema with one example, which
+/// the help and `ryueda schema` both give.
+pub struct Flag {
+    pub command: &'static str,
+    pub long: &'static str,
+    pub at: &'static str,
+    pub schema: fn() -> Schema,
+    pub example: fn() -> Value,
+    pub check: fn(Value) -> Result<()>,
+}
+
+/// A schema for `T`, its definitions inline under `$defs`.
+pub fn schema_of<T: schemars::JsonSchema>() -> Schema {
+    schemars::generate::SchemaSettings::draft2020_12()
+        .into_generator()
+        .into_root_schema_for::<T>()
+}
+
+/// Whether `v` reads as a `T`.
+pub fn check_of<T: serde::de::DeserializeOwned>(v: Value) -> Result<()> {
+    crate::input::read::<T>(v, "").map(drop)
+}
+
+/// One [`Flag`]: `flag!("symbol edit", "ops", "/ops", Ops<SymbolOp>, [{"op": …}])`.
+#[macro_export]
+macro_rules! flag {
+    ($command:literal, $long:literal, $at:literal, $ty:ty, $example:tt) => {
+        $crate::schema::Flag {
+            command: $command,
+            long: $long,
+            at: $at,
+            schema: $crate::schema::schema_of::<$ty>,
+            example: || serde_json::json!($example),
+            check: $crate::schema::check_of::<$ty>,
+        }
+    };
+}
+
+/// Every JSON-valued flag, one entry each; the typing tasks add theirs.
+pub const FLAGS: &[Flag] = &[];
+
+/// The flag `--long` of `command`.
+pub fn flag(command: &str, long: &str) -> Option<&'static Flag> {
+    FLAGS
+        .iter()
+        .find(|f| f.command == command && f.long == long)
+}
+
+/// Which command's words send each method.
+pub const COMMANDS: &[(&str, &[&str])] = &[
+    ("project.info", &["info"]),
+    ("project.edit", &["project", "edit"]),
+    ("lib.add", &["lib", "add"]),
+    ("lib.list", &["lib", "list"]),
+    ("lib.pin", &["lib", "pin"]),
+    ("lib.outdated", &["lib", "outdated"]),
+    ("lib.parts", &["lib", "parts"]),
+    ("lib.fetch", &["lib", "fetch"]),
+    ("lib.update", &["lib", "update"]),
+    ("lib.uses", &["lib", "uses"]),
+    ("symbol.create", &["symbol", "create"]),
+    ("symbol.edit", &["symbol", "edit"]),
+    ("symbol.show", &["symbol", "show"]),
+    ("symbol.list", &["symbol", "list"]),
+    ("symbol.delete", &["symbol", "delete"]),
+    ("footprint.show", &["footprint", "show"]),
+    ("footprint.list", &["footprint", "list"]),
+    ("footprint.create", &["footprint", "create"]),
+    ("footprint.edit", &["footprint", "edit"]),
+    ("footprint.delete", &["footprint", "delete"]),
+    ("footprint.render", &["footprint", "render"]),
+    ("libcomp.create", &["libcomp", "create"]),
+    ("libcomp.edit", &["libcomp", "edit"]),
+    ("libcomp.show", &["libcomp", "show"]),
+    ("libcomp.list", &["libcomp", "list"]),
+    ("libcomp.delete", &["libcomp", "delete"]),
+    ("libcomp.sim.set", &["libcomp", "sim", "set"]),
+    ("libcomp.sim.clear", &["libcomp", "sim", "clear"]),
+    ("libcomp.sim.show", &["libcomp", "sim", "show"]),
+    ("libcomp.si.set", &["libcomp", "si", "set"]),
+    ("libcomp.si.clear", &["libcomp", "si", "clear"]),
+    ("sim.model.check", &["sim", "model", "check"]),
+    ("sim.list", &["sim", "list"]),
+    ("sim.show", &["sim", "show"]),
+    ("sim.create", &["sim", "create"]),
+    ("sim.edit", &["sim", "edit"]),
+    ("sim.delete", &["sim", "delete"]),
+    ("sim.run", &["sim", "run"]),
+    ("sim.netlist", &["sim", "netlist"]),
+    ("parts.search", &["parts", "search"]),
+    ("parts.sync", &["parts", "sync"]),
+    ("parts.refresh", &["parts", "refresh"]),
+    ("parts.sources", &["parts", "sources"]),
+    ("parts.show", &["parts", "show"]),
+    ("parts.configure", &["parts", "configure"]),
+    ("import.kicad", &["import", "kicad"]),
+    ("import.altium", &["import", "altium"]),
+    ("import.design", &["import", "design"]),
+    ("import.list", &["import", "list"]),
+    ("import.show", &["import", "show"]),
+    ("import.forget", &["import", "forget"]),
+    ("import.update", &["import", "update"]),
+    ("import.check", &["import", "check"]),
+    ("rail.add", &["rail", "add"]),
+    ("rail.edit", &["rail", "edit"]),
+    ("tag", &["tag"]),
+    ("annotate", &["annotate"]),
+    ("annotate.lock", &["annotate", "lock"]),
+    ("annotate.unlock", &["annotate", "unlock"]),
+    ("rail.delete", &["rail", "delete"]),
+    ("rail.list", &["rail", "list"]),
+    ("class.add", &["class", "add"]),
+    ("class.edit", &["class", "edit"]),
+    ("class.delete", &["class", "delete"]),
+    ("class.list", &["class", "list"]),
+    ("design.create", &["design", "create"]),
+    ("design.edit", &["design", "edit"]),
+    ("design.delete", &["design", "delete"]),
+    ("design.list", &["design", "list"]),
+    ("board.create", &["board", "create"]),
+    ("preset.list", &["preset", "list"]),
+    ("preset.show", &["preset", "show"]),
+    ("preset.create", &["preset", "create"]),
+    ("preset.edit", &["preset", "edit"]),
+    ("preset.delete", &["preset", "delete"]),
+    ("board.edit", &["board", "edit"]),
+    ("board.delete", &["board", "delete"]),
+    ("board.list", &["board", "list"]),
+    ("board.show", &["board", "show"]),
+    ("board.place", &["board", "place"]),
+    ("board.unplace", &["board", "unplace"]),
+    ("board.render", &["board", "render"]),
+    ("board.route", &["board", "route"]),
+    ("board.pair", &["board", "pair"]),
+    ("board.tune", &["board", "tune"]),
+    ("board.track.add", &["board", "track", "add"]),
+    ("board.track.edit", &["board", "track", "edit"]),
+    ("board.track.delete", &["board", "track", "delete"]),
+    ("board.track.drag", &["board", "track", "drag"]),
+    ("board.via.move", &["board", "via", "move"]),
+    ("board.via.add", &["board", "via", "add"]),
+    ("board.via.edit", &["board", "via", "edit"]),
+    ("board.via.delete", &["board", "via", "delete"]),
+    ("board.hole.add", &["board", "hole", "add"]),
+    ("board.hole.delete", &["board", "hole", "delete"]),
+    ("board.drc", &["board", "drc"]),
+    ("board.status", &["board", "status"]),
+    ("board.rules.show", &["board", "rules", "show"]),
+    ("board.rules.set", &["board", "rules", "set"]),
+    ("board.rules.unset", &["board", "rules", "unset"]),
+    ("board.rules.explain", &["board", "rules", "explain"]),
+    ("board.rules.add", &["board", "rules", "add"]),
+    ("board.rules.edit", &["board", "rules", "edit"]),
+    ("board.rules.remove", &["board", "rules", "remove"]),
+    ("board.rules.severity", &["board", "rules", "severity"]),
+    ("board.rules.kinds", &["board", "rules", "kinds"]),
+    ("board.waive", &["board", "waive"]),
+    ("board.waive_import", &["board", "waive"]),
+    ("board.measure", &["board", "measure"]),
+    ("board.near", &["board", "near"]),
+    ("board.overlaps", &["board", "overlaps"]),
+    ("board.describe", &["board", "describe"]),
+    ("board.find_site", &["board", "find-site"]),
+    ("board.unroute", &["board", "unroute"]),
+    ("board.fanout", &["board", "fanout"]),
+    ("board.swap", &["board", "swap"]),
+    ("board.impedance", &["board", "impedance"]),
+    ("board.length", &["board", "length"]),
+    ("board.ratsnest", &["board", "ratsnest"]),
+    ("board.scene", &["board", "scene"]),
+    ("board.group.list", &["board", "group", "list"]),
+    ("board.keepout.add", &["board", "keepout", "add"]),
+    ("board.pi.run", &["board", "pi", "run"]),
+    ("board.si.channel.add", &["board", "si", "channel", "add"]),
+    ("board.si.channel.edit", &["board", "si", "channel", "edit"]),
+    (
+        "board.si.channel.delete",
+        &["board", "si", "channel", "delete"],
+    ),
+    ("board.si.channel.list", &["board", "si", "channel", "list"]),
+    ("board.si.channel.show", &["board", "si", "channel", "show"]),
+    ("board.si.run", &["board", "si", "run"]),
+    (
+        "board.si.touchstone.check",
+        &["board", "si", "touchstone", "check"],
+    ),
+    ("board.text.add", &["board", "text", "add"]),
+    ("board.drawing.add", &["board", "drawing", "add"]),
+    ("board.drawing.edit", &["board", "drawing", "edit"]),
+    ("board.drawing.delete", &["board", "drawing", "delete"]),
+    ("board.keepout.edit", &["board", "keepout", "edit"]),
+    ("board.keepout.delete", &["board", "keepout", "delete"]),
+    ("board.pour.add", &["board", "pour", "add"]),
+    ("board.pour.edit", &["board", "pour", "edit"]),
+    ("board.pour.delete", &["board", "pour", "delete"]),
+    ("board.group.move", &["board", "group", "move"]),
+    ("board.group.flip", &["board", "group", "flip"]),
+    ("board.mcad", &["board", "mcad"]),
+    ("board.envelope.apply", &["board", "envelope", "apply"]),
+    ("board.envelope.detach", &["board", "envelope", "detach"]),
+    ("board.export", &["board", "export"]),
+    ("block.create", &["block", "create"]),
+    ("block.edit", &["block", "edit"]),
+    ("block.show", &["block", "show"]),
+    ("block.list", &["block", "list"]),
+    ("block.delete", &["block", "delete"]),
+    ("component.add", &["component", "add"]),
+    ("component.edit", &["component", "edit"]),
+    ("component.delete", &["component", "delete"]),
+    ("component.show", &["component", "show"]),
+    ("connect", &["connect"]),
+    ("disconnect", &["disconnect"]),
+    ("nc", &["nc"]),
+    ("net.add", &["net", "add"]),
+    ("net.edit", &["net", "edit"]),
+    ("net.rename", &["net", "rename"]),
+    ("net.join", &["net", "join"]),
+    ("net.delete", &["net", "delete"]),
+    ("net.show", &["net", "show"]),
+    ("instance.add", &["instance", "add"]),
+    ("instance.edit", &["instance", "edit"]),
+    ("instance.delete", &["instance", "delete"]),
+    ("instance.show", &["instance", "show"]),
+    ("netlist", &["netlist"]),
+    ("erc", &["erc"]),
+    ("erc.waive", &["erc", "waive"]),
+    ("erc.configure", &["erc", "configure"]),
+    ("lint.get", &["lint"]),
+    ("lint.configure", &["lint", "configure"]),
+    ("lib.check", &["lib", "check"]),
+    ("style.get", &["style"]),
+    ("style.explain", &["style", "explain"]),
+    ("style.set", &["style", "set"]),
+    ("style.unset", &["style", "unset"]),
+    ("style.rule", &["style", "rule", "add"]),
+    ("style.palette", &["style", "palette", "set"]),
+    ("style.title_block", &["style", "title-block"]),
+    ("style.title_block.set", &["style", "title-block", "set"]),
+    ("style.lock", &["style", "lock"]),
+    ("title_block.put", &["title-block", "put"]),
+    ("title_block.show", &["title-block", "show"]),
+    ("title_block.list", &["title-block", "list"]),
+    ("title_block.remove", &["title-block", "remove"]),
+    ("pdm.init", &["pdm", "init"]),
+    ("pdm.new_id", &["pdm", "new-id"]),
+    ("pdm.config", &["pdm", "config"]),
+    ("pdm.configure", &["pdm", "configure"]),
+    ("props.get", &["props", "show"]),
+    ("props.set", &["props", "set"]),
+    ("release.propose", &["release", "propose"]),
+    ("release.obsolete", &["release", "obsolete"]),
+    ("release.list", &["release", "list"]),
+    ("release.check", &["release", "check"]),
+    ("release.sync", &["release", "sync"]),
+    ("release.package", &["release", "package"]),
+    ("release.package.verify", &["release", "package", "verify"]),
+    ("bom.get", &["bom"]),
+    ("bom.diff", &["bom", "diff"]),
+    ("bom.where_used", &["where-used"]),
+    ("standards.get", &["standards"]),
+    ("standards.set", &["standards", "set"]),
+    ("check", &["check"]),
+    ("diff", &["diff"]),
+    ("doctor", &["doctor"]),
+    ("doctor.repair", &["doctor"]),
+    ("merge.status", &["merge", "status"]),
+    ("merge.resolve", &["merge", "resolve"]),
+    ("layout", &["layout"]),
+    ("layout.place", &["place"]),
+    ("layout.instructions", &["place"]),
+    ("describe", &["describe"]),
+    ("render", &["render"]),
+    ("output", &["output"]),
+    ("scene", &["scene"]),
+    ("resolve", &["resolve"]),
+    ("query", &["query"]),
+    ("review.brief", &["review", "brief"]),
+    ("review.checklist.run", &["review", "checklist", "run"]),
+    ("review.checklist.list", &["review", "checklist", "list"]),
+    ("review.record.add", &["review", "record", "add"]),
+    ("review.record.finding", &["review", "record", "finding"]),
+    ("review.record.close", &["review", "record", "resolve"]),
+    ("review.record.list", &["review", "record", "list"]),
+    ("review.record.show", &["review", "record", "show"]),
+    ("comment.add", &["comment", "add"]),
+    ("comment.list", &["comments"]),
+    ("comment.show", &["comment", "show"]),
+    ("comment.reply", &["comment", "reply"]),
+    ("comment.claim", &["comment", "claim"]),
+    ("comment.resolve", &["comment", "resolve"]),
+    ("comment.reject", &["comment", "reject"]),
+    ("comment.reopen", &["comment", "reopen"]),
+    ("comment.edit", &["comment", "edit"]),
+    ("comment.delete", &["comment", "delete"]),
+    ("comment.apply", &["comment", "apply"]),
+    ("assuming", &["assume"]),
+    ("activity.log", &["history"]),
+    ("batch", &["batch"]),
+    ("undo", &["undo"]),
+    ("redo", &["redo"]),
+    ("session.hello", &["participants"]),
+    ("participant.list", &["participants"]),
+    ("compare.set", &["compare"]),
+    ("compare.get", &["compare"]),
+    ("history.log", &["git", "log"]),
+    ("selection.get", &["selection"]),
+    ("selection.set", &["select"]),
+    ("highlight.set", &["highlight"]),
+    ("highlight.clear", &["highlight"]),
+    ("activity.set", &["status"]),
+    ("view.get", &["view"]),
+    ("view.set", &["view", "set"]),
+    ("view.show", &["view", "show"]),
+    ("subscribe", &["watch"]),
+    ("request.cancel", &["cancel"]),
+    ("daemon.status", &["daemon", "status"]),
+    ("daemon.shutdown", &["daemon", "stop"]),
+];
+
+pub fn command_of(method: &str) -> Option<&'static [&'static str]> {
+    COMMANDS.iter().find(|(m, _)| *m == method).map(|(_, w)| *w)
+}
+
+pub fn method_of(words: &[&str]) -> Option<&'static str> {
+    COMMANDS.iter().find(|(_, w)| *w == words).map(|(m, _)| *m)
+}
+
+/// Every method's params schema: `Request`'s `oneOf` arm for it, its
+/// `params` with the `$defs` it refers to.
+static PARAMS: LazyLock<std::collections::BTreeMap<String, Value>> = LazyLock::new(|| {
+    let root = schema_of::<crate::proto::Request>().to_value();
+    let defs = root.get("$defs").cloned().unwrap_or(Value::Null);
+    root["oneOf"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|arm| {
+            let method = arm["properties"]["method"]["const"].as_str()?.to_owned();
+            let mut params = arm["properties"]["params"].clone();
+            if let Some(o) = params.as_object_mut() {
+                o.insert(
+                    "$schema".into(),
+                    "https://json-schema.org/draft/2020-12/schema".into(),
+                );
+                o.insert("$defs".into(), defs.clone());
+            }
+            Some((method, params))
+        })
+        .collect()
+});
+
+/// `method`'s params schema.
+pub fn params(method: &str) -> Option<Value> {
+    PARAMS.get(method).cloned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_method_names_its_command_once() {
+        let mut seen = std::collections::BTreeSet::new();
+        for (method, words) in COMMANDS {
+            assert!(seen.insert(*method), "{method} twice");
+            assert!(!words.is_empty(), "{method}");
+        }
+        assert_eq!(command_of("board.route"), Some(&["board", "route"][..]));
+        assert_eq!(method_of(&["board", "route"]), Some("board.route"));
+    }
+
+    #[test]
+    fn a_params_schema_is_its_methods_arm() {
+        let s = params("board.route").expect("board.route's params");
+        assert!(s.to_string().contains("\"board\""), "{s}");
+        assert!(params("no.such").is_none());
+    }
+}
