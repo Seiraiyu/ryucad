@@ -38,7 +38,9 @@ The design's engine section is in document 1144; this is plan 12.B. Everything h
     - the first step a tenth of `min(step, stop/100)`, then a tenth of the gap to the first breakpoint, then a tenth again;
     - at a breakpoint, order 1 and a tenth of the smaller of the step before it (`save_delta`, from `stop/50`) and the next gap, with no `2·delmin` floor;
     - the first point accepted without truncation, keeping its step;
-    - the order raised from 1 to 2 only when the order-2 trial allows more than 1.05 of the step;
+    - these cuts, and the step forced onto a breakpoint it would pass, made once per accepted point (ngspice's `resume`), never again for a retry: a retry takes an eighth after a Newton failure or truncation's step;
+    - a point within `delmin` short of a breakpoint before the stop is at it, and that breakpoint is passed by;
+    - the order raised from 1 to 2 only when the order-2 trial allows more than 1.05 of the step, and the next step the trial's either way;
     - a rejected step below `delmin` tried once at `delmin`, then refused;
     - breakpoints within `10·delmin` passed.
   - **The switch.** It keeps its control as a second state and limits the step by `SWtrunc` (three quarters of the way to the next threshold plus 0.05 V, or 5e-5 A for `W`). A step in which it flips is not rejected for that, as in ngspice (question 2).

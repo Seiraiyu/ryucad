@@ -368,67 +368,98 @@ impl Simulator {
 
     fn tran(&self, spec: &TranSpec, work: &Work) -> Result<Waveforms, Error> {
         check_tran(spec)?;
-        let o = &self.options;
         let mut e = self.engine(work, spec.uic)?;
-        e.tstep = spec.step;
-        e.tstop = spec.stop;
-        if spec.uic {
-            e.load(
-                Mode::TranOp,
-                Init::Junction,
-                0.0,
-                Integration::default(),
-                1.0,
-            );
-        } else {
-            e.operating_point(Mode::TranOp, "op")?;
-        }
-        for k in 1..4 {
-            let (head, tail) = e.states.split_at_mut(k);
-            tail[0].copy_from_slice(&head[0]);
-        }
-        let maxstep = spec
-            .max_step
-            .unwrap_or(spec.step.min((spec.stop - spec.start) / 50.0));
-        let delmin = 1e-11 * maxstep;
-        // A line's delay bounds every step, the first too.
-        let device_max = e
-            .devices
-            .iter()
-            .map(|d| d.max_step())
-            .fold(f64::INFINITY, f64::min);
-        let mut bps = Vec::new();
-        for d in &e.devices {
-            d.breakpoints(spec.step, spec.stop, &mut bps);
-        }
-        bps.push(spec.stop);
-        bps.retain(|t| *t > 0.0 && *t <= spec.stop);
-        bps.sort_by(f64::total_cmp);
-        bps.dedup();
+        transient(&mut e, spec, work)
+    }
+}
 
-        // ngspice 44.2's `DCtran` (XSPICE's breakpoint handling, which
-        // its builds take): the first step, the step at and after a
-        // breakpoint, the order raised only when a trial at order 2
-        // allows a longer step, and one last try at `delmin`.
-        let min_break = 10.0 * delmin;
-        let mut delta = spec.step.min(spec.stop / 100.0) / 10.0;
-        let mut save_delta = spec.stop / 50.0;
-        let mut deltas = [maxstep; 4];
-        let mut order = 1;
-        let mut time = 0.0;
-        // The breakpoint the last accepted point is at (time 0 is one).
-        let mut at_break = Some(0.0);
-        let mut first = true;
-        let mut tried = 0u64;
-        let mut bi = 0;
-        let mut saved = e.x.clone();
-        let mut xs = Vec::new();
-        let mut rows = Vec::new();
-        if spec.start <= 0.0 {
-            xs.push(0.0);
-            rows.push(e.x.clone());
+/// A transient on `e`'s circuit (`Simulator::tran`, after its checks).
+fn transient(e: &mut Engine, spec: &TranSpec, work: &Work) -> Result<Waveforms, Error> {
+    let o = e.options;
+    e.tstep = spec.step;
+    e.tstop = spec.stop;
+    if spec.uic {
+        e.load(
+            Mode::TranOp,
+            Init::Junction,
+            0.0,
+            Integration::default(),
+            1.0,
+        );
+    } else {
+        e.operating_point(Mode::TranOp, "op")?;
+    }
+    for k in 1..4 {
+        let (head, tail) = e.states.split_at_mut(k);
+        tail[0].copy_from_slice(&head[0]);
+    }
+    let maxstep = spec
+        .max_step
+        .unwrap_or(spec.step.min((spec.stop - spec.start) / 50.0));
+    let delmin = 1e-11 * maxstep;
+    // A line's delay bounds every step, the first too.
+    let device_max = e
+        .devices
+        .iter()
+        .map(|d| d.max_step())
+        .fold(f64::INFINITY, f64::min);
+    let mut bps = Vec::new();
+    for d in &e.devices {
+        d.breakpoints(spec.step, spec.stop, &mut bps);
+    }
+    bps.push(spec.stop);
+    bps.retain(|t| *t > 0.0 && *t <= spec.stop);
+    bps.sort_by(f64::total_cmp);
+    bps.dedup();
+
+    // ngspice 44.2's `DCtran` (XSPICE's breakpoint handling, which
+    // its builds take): the first step, the step at and after a
+    // breakpoint, the order raised only when a trial at order 2
+    // allows a longer step, and one last try at `delmin`.
+    let min_break = 10.0 * delmin;
+    let mut delta = spec.step.min(spec.stop / 100.0) / 10.0;
+    let mut save_delta = spec.stop / 50.0;
+    let mut deltas = [maxstep; 4];
+    let mut order = 1;
+    let mut time = 0.0;
+    // The breakpoint the last accepted point is at (time 0 is one).
+    let mut at_break = Some(0.0);
+    let mut first = true;
+    let mut tried = 0u64;
+    let mut bi = 0;
+    let mut saved = e.x.clone();
+    let mut xs = Vec::new();
+    let mut rows = Vec::new();
+    if spec.start <= 0.0 {
+        xs.push(0.0);
+        rows.push(e.x.clone());
+    }
+    while bi < bps.len() {
+        // ngspice's `resume`: once per accepted point, the step cut
+        // at a breakpoint and on the first step, and the step forced
+        // onto the next breakpoint. A rejected step is retried below
+        // (its inner loop) without passing here again.
+        delta = delta.min(maxstep).min(device_max);
+        if let Some(b) = at_break {
+            // The first point after a breakpoint: order 1, and a
+            // tenth of the step before it or of the gap to the next.
+            order = 1;
+            let gap = bps.get(bi).map_or(f64::INFINITY, |n| n - b);
+            delta = delta.min(0.1 * save_delta.min(gap));
+            if first {
+                delta /= 10.0;
+            }
         }
-        while bi < bps.len() {
+        while bi + 1 < bps.len() && bps[bi] <= time + min_break {
+            bi += 1;
+        }
+        let bp = bps[bi];
+        let mut landing = time + delta > bp;
+        if landing {
+            save_delta = delta;
+            delta = bp - time;
+        }
+        let (t, newdelta) = loop {
             tried += 1;
             if tried > work.limits.time_points {
                 return Err(Error::CapExceeded {
@@ -437,27 +468,6 @@ impl Simulator {
                 });
             }
             work.poll()?;
-            delta = delta.min(maxstep).min(device_max);
-            if let Some(b) = at_break {
-                // The first point after a breakpoint: order 1, and a
-                // tenth of the step before it or of the gap to the next.
-                order = 1;
-                let gap = bps.get(bi).map_or(f64::INFINITY, |n| n - b);
-                delta = delta.min(0.1 * save_delta.min(gap));
-                if first {
-                    delta /= 10.0;
-                }
-            }
-            while bi + 1 < bps.len() && bps[bi] <= time + min_break {
-                bi += 1;
-            }
-            let bp = bps[bi];
-            // Within delmin of a breakpoint is at it.
-            let landing = time + delta > bp - delmin;
-            if landing {
-                save_delta = delta;
-                delta = bp - time;
-            }
             let t = if landing { bp } else { time + delta };
             deltas[0] = delta;
             let integration = Integration::new(o.method, order, delta, deltas[1]);
@@ -469,8 +479,8 @@ impl Simulator {
                 ..Step::new(Mode::Tran, Init::Float, o.itl4)
             };
             let olddelta = delta;
-            // The next step if the point is accepted (ngspice keeps the
-            // first point's), or the device Newton failed on.
+            // The next step if the point is accepted (ngspice keeps
+            // the first point's), or the device Newton failed on.
             let outcome = match e.newton(&step)? {
                 Err(f) => {
                     delta /= 8.0;
@@ -488,11 +498,24 @@ impl Simulator {
                     }
                 }
             };
-            let newdelta = match outcome {
-                Ok(d) => d,
+            match outcome {
+                Ok(mut newdelta) => {
+                    // The order raised only when order 2's trial
+                    // allows more than 1.05 of the step; the next
+                    // step is the trial's either way.
+                    if !first && order == 1 && o.maxord > 1 {
+                        let two = Integration::new(o.method, 2, olddelta, deltas[1]);
+                        newdelta = e.trunc(&deltas, two).min(2.0 * olddelta);
+                        if newdelta > 1.05 * olddelta {
+                            order = 2;
+                        }
+                    }
+                    break (t, newdelta);
+                }
                 Err(device) => {
                     e.log.rejected += 1;
                     e.x.copy_from_slice(&saved);
+                    landing = false;
                     if delta <= delmin {
                         if olddelta > delmin {
                             delta = delmin;
@@ -504,47 +527,41 @@ impl Simulator {
                             });
                         }
                     }
-                    continue;
                 }
+            }
+        };
+        delta = newdelta;
+        time = t;
+        first = false;
+        e.log.accepted += 1;
+        {
+            let ctx = Accept {
+                time,
+                x: &e.x,
+                state0: &e.states[0],
             };
-            delta = newdelta;
-            if !first && order == 1 && o.maxord > 1 {
-                let two = Integration::new(o.method, 2, olddelta, deltas[1]);
-                let trial = e.trunc(&deltas, two).min(2.0 * olddelta);
-                if trial > 1.05 * olddelta {
-                    order = 2;
-                    delta = trial;
-                }
+            for d in e.devices.iter_mut() {
+                d.accept(&ctx);
             }
-            time = t;
-            first = false;
-            e.log.accepted += 1;
-            {
-                let ctx = Accept {
-                    time,
-                    x: &e.x,
-                    state0: &e.states[0],
-                };
-                for d in e.devices.iter_mut() {
-                    d.accept(&ctx);
-                }
-            }
-            e.states.rotate_right(1);
-            deltas.rotate_right(1);
-            saved.copy_from_slice(&e.x);
-            if time >= spec.start {
-                xs.push(time);
-                rows.push(e.x.clone());
-            }
-            at_break = if landing {
-                bi += 1;
-                Some(bp)
-            } else {
-                None
-            };
         }
-        Ok(e.real("tran", "time".into(), xs, &rows))
+        e.states.rotate_right(1);
+        deltas.rotate_right(1);
+        saved.copy_from_slice(&e.x);
+        if time >= spec.start {
+            xs.push(time);
+            rows.push(e.x.clone());
+        }
+        // At a breakpoint, or within delmin short of one before the
+        // stop (ngspice's test at `resume`, which then passes that
+        // breakpoint by; the stop itself is always landed on).
+        at_break = if landing || (bp - time <= delmin && bi + 1 < bps.len()) {
+            bi += 1;
+            Some(bp)
+        } else {
+            None
+        };
     }
+    Ok(e.real("tran", "time".into(), xs, &rows))
 }
 
 /// Every analysis a netlist holds (a title line first), run in the order
@@ -1450,6 +1467,126 @@ mod tests {
             matches!(&err, Error::NoConvergence { device: Some(d), .. } if d == "x1.doubting"),
             "{err:?}"
         );
+    }
+
+    /// A device whose transient Newton fails at the first `fails` time
+    /// points it is solved at, each recorded.
+    struct Balky {
+        fails: usize,
+        times: std::sync::Arc<std::sync::Mutex<Vec<f64>>>,
+    }
+
+    impl Device for Balky {
+        fn name(&self) -> &str {
+            "x1.balky"
+        }
+
+        fn load(&self, ctx: &mut Load) {
+            if ctx.mode != Mode::Tran {
+                return;
+            }
+            let mut times = self.times.lock().unwrap();
+            if times.last() != Some(&ctx.time) {
+                times.push(ctx.time);
+            }
+            if times.len() <= self.fails {
+                ctx.unconverged(self.name());
+            }
+        }
+
+        fn ac_load(&self, _ctx: &mut crate::core::AcLoad) {}
+    }
+
+    /// A device whose truncation error allows any step at order 1 and
+    /// exactly the present one at order 2, so order 2's trial always
+    /// fails.
+    struct Picky;
+
+    impl Device for Picky {
+        fn name(&self) -> &str {
+            "x1.picky"
+        }
+
+        fn load(&self, _ctx: &mut Load) {}
+
+        fn ac_load(&self, _ctx: &mut crate::core::AcLoad) {}
+
+        fn trunc(&self, ctx: &Trunc) -> f64 {
+            if ctx.integration.order == 1 {
+                f64::INFINITY
+            } else {
+                ctx.deltas[0]
+            }
+        }
+    }
+
+    /// A transient of a resistor and `device`, 1 µs steps to 1 ms: the
+    /// first step 1e-7, cut to 1e-8 for the first point; `delmin` 1e-17.
+    fn tran_with(device: Box<dyn Device>) -> Result<Waveforms, Error> {
+        let built = Built {
+            devices: vec![Box::new(Resistor::new("r1", 1, 0, 1e3).unwrap()), device],
+            unknowns: vec!["0".into(), "v(a)".into()],
+            states: 0,
+        };
+        let (options, work) = (Options::default(), Work::default());
+        let mut e = Engine::new(built, 1, &options, &work, 27.0);
+        let spec = TranSpec {
+            step: 1e-6,
+            stop: 1e-3,
+            start: 0.0,
+            max_step: None,
+            uic: false,
+        };
+        transient(&mut e, &spec, &work)
+    }
+
+    /// A first step whose Newton fails is retried at an eighth, once:
+    /// the breakpoint's and the first step's cuts are made once per
+    /// accepted point, as ngspice's `resume` makes them, not again for
+    /// the retry (which would make it an eightieth).
+    #[test]
+    fn a_failed_first_step_is_retried_at_an_eighth() {
+        let times = std::sync::Arc::default();
+        let w = tran_with(Box::new(Balky {
+            fails: 1,
+            times: std::sync::Arc::clone(&times),
+        }))
+        .unwrap();
+        let times = times.lock().unwrap();
+        assert!((times[0] - 1e-8).abs() < 1e-20, "{times:?}");
+        assert!((times[1] - 1e-8 / 8.0).abs() < 1e-20, "{times:?}");
+        assert_eq!(w.x[1], times[1]);
+    }
+
+    /// The last try is at `delmin` itself (1e-17 here), then the step is
+    /// refused as too small.
+    #[test]
+    fn the_last_try_is_at_delmin() {
+        let times = std::sync::Arc::default();
+        let err = tran_with(Box::new(Balky {
+            fails: usize::MAX,
+            times: std::sync::Arc::clone(&times),
+        }))
+        .unwrap_err();
+        assert!(
+            matches!(&err, Error::TimestepTooSmall { device: Some(d), .. } if d == "x1.balky"),
+            "{err:?}"
+        );
+        let last = *times.lock().unwrap().last().unwrap();
+        assert!((last - 1e-17).abs() < 1e-26, "{last:e}");
+    }
+
+    /// When order 2's trial allows no more than 1.05 of the step, the
+    /// order stays 1 and the next step is the trial's (ngspice's
+    /// `CKTdelta = newdelta` after the trial), not order 1's doubling:
+    /// after the first point, 1e-8 apart.
+    #[test]
+    fn a_failed_order_trial_sets_the_next_step() {
+        let w = tran_with(Box::new(Picky)).unwrap();
+        for k in 1..8 {
+            let t = k as f64 * 1e-8;
+            assert!((w.x[k] - t).abs() < 1e-12 * t, "point {k}: {:e}", w.x[k]);
+        }
     }
 
     /// A linear circuit's devices keep the default test: its operating
