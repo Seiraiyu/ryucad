@@ -1653,6 +1653,8 @@ fn every_protocol_method_has_a_command() {
         ("holes.list", &["holes"]),
         ("forms.list", &["forms"]),
         ("holes.check", &["holes"]),
+        ("fasteners.list", &["fasteners"]),
+        ("fasteners.check", &["fasteners", "check"]),
         ("mass", &["mass"]),
         ("sheet.get", &["sheet"]),
         ("envelope", &["envelope"]),
