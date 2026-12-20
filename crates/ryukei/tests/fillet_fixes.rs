@@ -12,6 +12,7 @@ use ryukei::name::{Name, OpKey};
 use ryukei::primitive;
 use ryukei::topo::Body;
 use ryukei::{BlendError, Error};
+use ryukei_testkit::Lcg;
 use std::f64::consts::PI;
 
 const K: OpKey = OpKey(0x32);
@@ -223,5 +224,51 @@ fn a_chain_round_an_earlier_fillet_past_half_its_radius() {
         let blends: Vec<EdgeBlend> = chain.iter().map(|&e| fillet(e, r * MM)).collect();
         let got = volume(&blended(&b, &blends), 1e-6) / (MM * MM * MM);
         near(got, want, chord_bound(r, 40.0));
+    }
+}
+
+/// #1782 on seeded rounded prisms placed anywhere: the top rim filleted
+/// from half to 0.95 of the corners' radius against Pappus. Every one
+/// builds and checks clean.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn rounded_prisms_filleted_past_half_their_corners() {
+    let mut g = Lcg::new(0x3241_6261_6e64);
+    for case in 0..16 {
+        let axis = loop {
+            let v = Vector3::new(
+                g.next_f64(-1.0, 1.0),
+                g.next_f64(-1.0, 1.0),
+                g.next_f64(-1.0, 1.0),
+            );
+            if v.length() > 0.2 {
+                break v.normalize().unwrap();
+            }
+        };
+        let t = Vector3::new(
+            g.next_f64(-3.0, 3.0),
+            g.next_f64(-3.0, 3.0),
+            g.next_f64(-3.0, 3.0),
+        );
+        let place = Rigid::translation(t).then_after(&Rigid::rotation(axis, g.next_f64(0.0, PI)));
+        let big = g.next_f64(0.2, 0.6);
+        let (w, l) = (g.next_f64(1.5, 3.0), g.next_f64(1.5, 3.0));
+        let h = g.next_f64(1.0, 2.0);
+        let r = big * g.next_f64(0.5, 0.95);
+        let b = rounded_prism(w, l, big, h, &place);
+        let top = edges_where(&b, &place, |p, q| at(p[2], h) && at(q[2], h));
+        assert_eq!(top.len(), 8, "case {case}");
+        let blends: Vec<EdgeBlend> = top.iter().map(|&e| fillet(e, r)).collect();
+        let (out, _) = blend(K, &b, &blends).unwrap_or_else(|e| panic!("case {case}: {e:?}"));
+        assert_eq!(check_intersections(&out), [], "case {case}");
+        let want = rounded_prism_filleted(w, l, big, h, r);
+        let got = volume(&out, 1e-4);
+        assert!(
+            (got - want).abs() <= 1e-4 * want,
+            "case {case}: {got} against {want}"
+        );
     }
 }
