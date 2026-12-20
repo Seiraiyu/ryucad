@@ -103,9 +103,16 @@ impl ryu_session::Serve for Eda {
         }
     }
 
-    /// The session's file watch (ryucad 34.B).
+    /// The session's file watch (ryucad 34.B), and what its compare
+    /// caches read afresh (ryucad 51.D, #1679).
     fn status(session: &Session) -> Value {
-        serde_json::json!({ "watch": session.watch_status() })
+        serde_json::json!({
+            "watch": session.watch_status(),
+            "reads": {
+                "revisions": session.reads.revisions,
+                "lay_outs": session.reads.lay_outs,
+            },
+        })
     }
 
     fn handle(
