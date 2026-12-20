@@ -170,3 +170,9 @@ The design is document 448 in the Coxswain planning project `ryucad-ryukei`; thi
 ## The pinned corpus's refusals inside a minute (decided in ryukei phase 26.A)
 
 - With smooth seams withheld no longer traced whole and `GAP` at `1 << 22` (`kernel-work.md`, `kernel-direct-editing.md`), the pinned corpus defeatures the same 19 bodies and refuses 9, none past `defeature.rs`' deadline: linkrods #11 refuses `Uncertain` in 24.5 s, the slowest. With `RYUKEI_BARS=1` the pinned run takes 170 s where it took 637 s (cox-worker-2, 2026-12-06). STC 10 AP242 and FTC 10 AP242 now refuse `HealAmbiguous`, not `GapNotHealed`.
+
+## Offsets bounded by their faces (decided in ryukei 30.C, #1689)
+
+- **The fault.** `OFFSET_SURFACE` was read over its basis's whole domain. An extrusion's domain runs the size box along its direction, so the offset reached `±(500 m + d)`, and healing refused `OutsideSizeBox` at the representation. Spline cylinders grown globally, written by ryustep itself, couldn't be read back.
+- **The rule.** `read::topology::Builder::bounded_offset`: an offset that reaches past the size box, and doesn't pass its focal surface, is built again for its face alone (`Surface::offset_within`). It spans the face's vertices and edge points projected onto the basis, in each direction that isn't periodic, widened by a thousandth of the span plus the resolution, within the basis's domain. It uses the projection rather than the face's pcurves, which a file need not carry (question 2082). The size box stays the rule for every surface in `check`.
+- **Testing.** `write.rs`' `a_grown_spline_cylinder_comes_back` (r 0.04 grown 0.03, metres and millimetres, about 30 s), and `grown_spline_cylinders_come_back`, the issue's four bodies, which is ignored (about ten minutes, run by hand). The files are 10 to 32 MB; the pipe fills' size is design 1454's out-of-scope note.
