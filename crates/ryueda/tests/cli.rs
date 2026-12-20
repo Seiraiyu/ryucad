@@ -97,6 +97,14 @@ fn ryueda(run: &Path) -> Command {
     Command::from_std(ryueda_std(run))
 }
 
+/// `root` in each spelling ryueda writes it: as given, and without the
+/// `\\?\` that `canonicalize` puts before a Windows path (#1680: a
+/// netlist's `.include` names the plain one).
+fn root_spellings(root: &Path) -> [&str; 2] {
+    let root = root.to_str().unwrap();
+    [root, root.strip_prefix(r"\\?\").unwrap_or(root)]
+}
+
 fn parse(out: std::process::Output, root: &Path) -> (i32, Value) {
     let text = String::from_utf8(out.stdout).unwrap();
     let mut json = serde_json::from_str(&text).unwrap_or_else(|e| {
@@ -105,9 +113,7 @@ fn parse(out: std::process::Output, root: &Path) -> (i32, Value) {
             String::from_utf8_lossy(&out.stderr)
         )
     });
-    let root = root.to_str().unwrap();
-    let plain = root.strip_prefix(r"\\?\").unwrap_or(root);
-    replace_root(&mut json, &[root, plain]);
+    replace_root(&mut json, &root_spellings(root));
     (out.status.code().unwrap(), json)
 }
 
@@ -3182,29 +3188,38 @@ impl Pair {
 /// the files, so the files are all a setup leaves that a scenario sees.
 /// `the_fixtures_are_their_setups_replayed_*` replay each again, from its
 /// parent fixture or from nothing, and fail naming the first file that
-/// differs; `UPDATE_FIXTURES=1` writes them again (review the diff).
+/// differs; `UPDATE_FIXTURES=1` writes them again, each from its parents
+/// replayed, keeping the projects' IDs (review the diff).
 fn fixtures_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/cli-fixtures")
 }
 
-/// What `init` writes for agents, which only the in-process folder gets
-/// (as [`Pair::projects`]): never part of a fixture.
-const AGENT_FILES: [&str; 4] = [
+/// What `init` writes that no setup changes, so no fixture holds it: its
+/// files for agents, which only the in-process folder gets (as
+/// [`Pair::projects`]), and its `.gitattributes`, which [`Pair::fixture`]
+/// copies to both folders (a fixture's own would set `text` and ryueda's
+/// drivers on its JSON under the root's `binary`; 51.C's review).
+const INIT_FILES: [&str; 6] = [
     "board/AGENTS.md",
     "board/CLAUDE.md",
+    "board/.gitattributes",
     "passives/AGENTS.md",
     "passives/CLAUDE.md",
+    "passives/.gitattributes",
 ];
 
+/// The `.gitattributes` `init` writes, as a fixture's folders get them.
+const INIT_ATTRIBUTES: [&str; 2] = ["board/.gitattributes", "passives/.gitattributes"];
+
 /// A folder's files as a fixture holds them: [`ryueda_files`] without
-/// [`AGENT_FILES`]; none when `root` doesn't exist (a fixture not yet
+/// [`INIT_FILES`]; none when `root` doesn't exist (a fixture not yet
 /// written).
 fn fixture_files(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
     if !root.exists() {
         return Default::default();
     }
     let mut files = ryueda_files(root);
-    files.retain(|k, _| !AGENT_FILES.contains(&k.as_str()));
+    files.retain(|k, _| !INIT_FILES.contains(&k.as_str()));
     files
 }
 
@@ -3232,6 +3247,9 @@ impl Pair {
         let p = Pair::new();
         assert_eq!(p.run_in(&p.direct, "board", &["init"]).0, 0);
         assert_eq!(p.run_in(&p.direct, "passives", &["init", "--library"]).0, 0);
+        for f in INIT_ATTRIBUTES {
+            fs::copy(p.direct.join(f), p.daemon.join(f)).unwrap();
+        }
         for (rel, bytes) in &files {
             for top in [&p.direct, &p.daemon] {
                 let at = top.join(rel);
@@ -3271,13 +3289,49 @@ fn ids_left_out(
 /// but for the projects' IDs (with `UPDATE_FIXTURES=1`, they become the
 /// committed ones).
 fn fixture_is(name: &str, built: Pair) {
-    let direct = fixture_files(&built.direct);
+    // init's .gitattributes are no fixture's (INIT_FILES): a setup that
+    // changed them would be lost from every scenario's start.
+    let fresh = Pair::new();
+    assert_eq!(fresh.run_in(&fresh.direct, "board", &["init"]).0, 0);
+    assert_eq!(
+        fresh
+            .run_in(&fresh.direct, "passives", &["init", "--library"])
+            .0,
+        0
+    );
+    for f in INIT_ATTRIBUTES {
+        assert_eq!(
+            fs::read(built.direct.join(f)).unwrap(),
+            fs::read(fresh.direct.join(f)).unwrap(),
+            "{name}: its setup changed {f}, which fixtures leave to init"
+        );
+    }
+    let mut direct = fixture_files(&built.direct);
     let daemon = fixture_files(&built.daemon);
     if let Some(f) = first_difference(&direct, &daemon) {
         panic!("{name}: {f} differs in process and through the daemon");
     }
     let dir = fixtures_dir().join(name);
-    if std::env::var("UPDATE_FIXTURES").is_ok_and(|v| v == "1") {
+    if updating() {
+        // Each project keeps the ID the committed fixture has, so an
+        // update's diff holds only what the product changed.
+        let committed = fixture_files(&dir);
+        let id = |b: &[u8]| {
+            serde_json::from_slice::<Value>(b)
+                .ok()
+                .and_then(|v| v["project"].as_str().map(str::to_owned))
+        };
+        for k in ["board/ryueda.json", "passives/ryueda.json"] {
+            let was = committed.get(k).and_then(|b| id(b));
+            let now = direct.get(k).and_then(|b| id(b));
+            if let (Some(was), Some(now)) = (was, now) {
+                let b = direct.get_mut(k).unwrap();
+                *b = String::from_utf8(b.clone())
+                    .unwrap()
+                    .replace(&now, &was)
+                    .into_bytes();
+            }
+        }
         let _ = fs::remove_dir_all(&dir);
         for (rel, bytes) in &direct {
             let at = dir.join(rel);
@@ -3295,56 +3349,114 @@ fn fixture_is(name: &str, built: Pair) {
     }
 }
 
+/// No fixture holds a file `init` writes (51.C's review): a fixture's own
+/// `.gitattributes` would mark its JSON `text` and give it ryueda's drivers
+/// under the root's `binary`, so the fixtures would no longer be held
+/// byte for byte.
+#[test]
+fn no_fixture_holds_what_init_writes() {
+    let mut held = Vec::new();
+    for entry in fs::read_dir(fixtures_dir()).unwrap() {
+        let dir = entry.unwrap().path();
+        for rel in ryueda_files(&dir).into_keys() {
+            if INIT_FILES.contains(&rel.as_str()) {
+                held.push(format!("{}/{rel}", dir.display()));
+            }
+        }
+    }
+    assert!(held.is_empty(), "fixtures hold what init writes: {held:#?}");
+}
+
+/// Whether this run writes the fixtures again (`UPDATE_FIXTURES=1`).
+fn updating() -> bool {
+    std::env::var("UPDATE_FIXTURES").is_ok_and(|v| v == "1")
+}
+
+/// Fixture `name`'s setup replayed, from nothing or from its parent's
+/// fixture. When [`updating`], a parent is replayed too, never read: the
+/// guards run side by side, and none may read a fixture another is
+/// writing (51.C's review).
+fn built(name: &str) -> Pair {
+    let from = |parent: &str| {
+        if updating() {
+            built(parent)
+        } else {
+            Pair::fixture(parent)
+        }
+    };
+    match name {
+        "breakout" => Pair::breakout_replayed(),
+        "buck" => Pair::buck_replayed(),
+        "rp2040" => Pair::rp2040_replayed(),
+        "buck-board" => {
+            let p = from("buck");
+            p.replay(buck_board::script());
+            p
+        }
+        "rp2040-placed" => {
+            let p = from("rp2040");
+            p.replay(rp2040_board::placed());
+            p
+        }
+        "rp2040-tc" => {
+            let p = from("rp2040");
+            let (path, text) = rp2040_parts::tag_connect_footprint();
+            p.write(&format!("board/{path}"), &text);
+            p.replay(rp2040_parts::tag_connect());
+            p
+        }
+        "rp2040-tc-placed" => {
+            let p = from("rp2040-tc");
+            p.replay(rp2040_board::placed());
+            p
+        }
+        "rp2040-round" => {
+            let p = from("rp2040-tc-placed");
+            p.replay(rp2040_parts::tag_connect_placed());
+            p
+        }
+        _ => panic!("no fixture {name}"),
+    }
+}
+
 #[test]
 fn the_fixtures_are_their_setups_replayed_breakout() {
-    fixture_is("breakout", Pair::breakout_replayed());
+    fixture_is("breakout", built("breakout"));
 }
 
 #[test]
 fn the_fixtures_are_their_setups_replayed_buck() {
-    fixture_is("buck", Pair::buck_replayed());
+    fixture_is("buck", built("buck"));
 }
 
 #[test]
 fn the_fixtures_are_their_setups_replayed_buck_board() {
-    let p = Pair::fixture("buck");
-    p.replay(buck_board::script());
-    fixture_is("buck-board", p);
+    fixture_is("buck-board", built("buck-board"));
 }
 
 #[test]
 fn the_fixtures_are_their_setups_replayed_rp2040() {
-    fixture_is("rp2040", Pair::rp2040_replayed());
+    fixture_is("rp2040", built("rp2040"));
 }
 
 #[test]
 fn the_fixtures_are_their_setups_replayed_rp2040_placed() {
-    let p = Pair::fixture("rp2040");
-    p.replay(rp2040_board::placed());
-    fixture_is("rp2040-placed", p);
+    fixture_is("rp2040-placed", built("rp2040-placed"));
 }
 
 #[test]
 fn the_fixtures_are_their_setups_replayed_rp2040_tc() {
-    let p = Pair::fixture("rp2040");
-    let (path, text) = rp2040_parts::tag_connect_footprint();
-    p.write(&format!("board/{path}"), &text);
-    p.replay(rp2040_parts::tag_connect());
-    fixture_is("rp2040-tc", p);
+    fixture_is("rp2040-tc", built("rp2040-tc"));
 }
 
 #[test]
 fn the_fixtures_are_their_setups_replayed_rp2040_tc_placed() {
-    let p = Pair::fixture("rp2040-tc");
-    p.replay(rp2040_board::placed());
-    fixture_is("rp2040-tc-placed", p);
+    fixture_is("rp2040-tc-placed", built("rp2040-tc-placed"));
 }
 
 #[test]
 fn the_fixtures_are_their_setups_replayed_rp2040_round() {
-    let p = Pair::fixture("rp2040-tc-placed");
-    p.replay(rp2040_parts::tag_connect_placed());
-    fixture_is("rp2040-round", p);
+    fixture_is("rp2040-round", built("rp2040-round"));
 }
 
 /// A daemon's session watches its project (ryucad 34.B): `daemon status`
@@ -3910,11 +4022,11 @@ fn testbenches_run_from_the_cli() {
         (&written["out"], written.get("text")),
         (&json!("div.cir"), None)
     );
-    let file = fs::read_to_string(p.direct.join("board/div.cir")).unwrap();
-    assert_eq!(
-        file.replace(p.direct.to_str().unwrap(), "<root>"),
-        net["text"].as_str().unwrap()
-    );
+    let mut file = fs::read_to_string(p.direct.join("board/div.cir")).unwrap();
+    for form in root_spellings(&p.direct) {
+        file = file.replace(form, "<root>");
+    }
+    assert_eq!(file, net["text"].as_str().unwrap());
 
     // A model file that no longer defines the binding's subcircuit: the
     // refusal names the part's library component.
