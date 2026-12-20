@@ -187,9 +187,11 @@ pub fn read_cfb(c: &ryu_cfb::Cfb) -> Result<SchDoc, Bad> {
     let additional = if c.find("Additional").is_some() {
         let mut a = stream_recs(c, "Additional", &mut text, false)?;
         // `Additional`'s owners are its own records; one with no
-        // `OwnerIndexAdditionalList` and no owner is free.
+        // `OwnerIndex` is free unless it says `OwnerIndexAdditionalList`:
+        // then its owner is record 0, the index Altium leaves out (titan's
+        // first connector's entries, plan 18.C).
         for r in &mut a {
-            if r.props.get("OwnerIndex").is_none() {
+            if r.props.get("OwnerIndex").is_none() && !r.props.yes("OwnerIndexAdditionalList") {
                 r.owner = None;
             }
         }
@@ -442,6 +444,10 @@ pub(crate) mod tests {
             Some(&[
                 "|RECORD=215|Location.X=100|Location.Y=100",
                 "|RECORD=216|OwnerIndex=0|OwnerIndexAdditionalList=T|Name=SCL",
+                // Altium leaves out `OwnerIndex=0` (titan's first
+                // connector): the list's flag still names record 0.
+                "|RECORD=216|OwnerIndexAdditionalList=T|Name=SDA",
+                "|RECORD=218|LocationCount=2|X1=0|Y1=0|X2=10|Y2=0",
             ]),
         ))
         .unwrap();
@@ -450,8 +456,9 @@ pub(crate) mod tests {
         assert_eq!(d.recs[0].children, [1, 4]);
         assert_eq!(d.recs[2].kind, 2);
         assert_eq!(d.additional[1].props.get("OwnerIndex"), Some("0"));
-        assert_eq!(d.additional[0].children, [1]);
+        assert_eq!(d.additional[0].children, [1, 2]);
         assert_eq!(d.additional[0].owner, None);
+        assert_eq!(d.additional[3].owner, None, "free");
         assert_eq!(d.fonts[&1], 10);
     }
 

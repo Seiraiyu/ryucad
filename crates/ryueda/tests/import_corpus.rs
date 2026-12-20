@@ -213,10 +213,12 @@ const KNOWN_ALTIUM: &[(&str, usize, &str)] = &[
     ),
     (
         "titan",
-        64,
+        57,
         "Automatic, resolved hierarchical (22.B: the top sheet's symbols carry 34 sheet \
-         entries; read as Flat, 284 pins differ), and the rest are pins only harnesses reach: \
-         harness ports' members are in .Harness files (#1396, 18.C)",
+         entries; read as Flat, 284 pins differ). 18.C read its .Harness files and the first \
+         connector's entries (no OwnerIndex): 64 to 57. Left: the DDR3 data groups' DB[0..7] \
+         entries meet buses whose members no label names (32 pins), the FPGA side of DDR3_CLK, \
+         and a few GPIO_EXPANSION and decoupling pins",
     ),
 ];
 
@@ -395,7 +397,11 @@ fn pinned_altium_projects_import_check_and_update_clean() {
             let differs = netlist_differs(&sn, &bn);
             if std::env::var_os("RYUEDA_DETAIL").is_some() {
                 let (a, b) = (partition(&sn), partition(&bn));
-                for p in differs.iter().take(8) {
+                let n = std::env::var("RYUEDA_DETAIL")
+                    .ok()
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or(8);
+                for p in differs.iter().take(n) {
                     println!("  {p}: ours {:?}\n      board {:?}", a.get(p), b.get(p));
                 }
             }
