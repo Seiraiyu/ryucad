@@ -8,6 +8,8 @@
 //! (their pads on their nets), tracks between them, a via, a GND plane,
 //! a GND pour, rules and one embedded model.
 
+#![allow(dead_code)]
+
 use ryu_cfb::testing::Builder;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

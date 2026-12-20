@@ -788,6 +788,78 @@ fn an_edited_sheet_is_drawn_again_within_its_bar() {
     );
 }
 
+/// A harnessed block's write within the layout bars (plan 18.C Task 31):
+/// the RP2040 with its flash in a child block on a bus port and an SPI
+/// harness (`rp2040::harnessed`), through a warm daemon; over 21 rounds
+/// a value of the flash's U1 edited (design 1374's 500 ms for the edit)
+/// and the flash's sheet and the top's sheet with its instance drawn
+/// again (design 519's 150 ms each), ten times looser without
+/// RYUEDA_BARS=1. The times include the CLI's start.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn a_harnessed_blocks_write_is_within_the_layout_bars() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("rp2040");
+    std::fs::create_dir_all(&board).unwrap();
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["init"]);
+    for args in rp2040::script().into_iter().chain(rp2040::harnessed()) {
+        ryueda(&args.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+    ryueda(&["layout"]);
+    // The top's sheet the instance is on.
+    let top = ryueda(&["scene", "--block", "mitayi"]);
+    let sheet = top["sheets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s["sheet"].as_str())
+        .find(|s| {
+            ryueda(&["scene", "--block", "mitayi", "--sheet", s])["owners"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|o| o["kind"] == "instance")
+        })
+        .expect("the flash's instance is drawn")
+        .to_owned();
+    let (mut writes, mut draws) = (Vec::new(), Vec::new());
+    for i in 0..21 {
+        let start = Instant::now();
+        ryueda(&[
+            "component",
+            "edit",
+            "flash/u1",
+            "--value",
+            &format!("W25Q32 r{i}"),
+        ]);
+        writes.push(start.elapsed());
+        let start = Instant::now();
+        ryueda(&["scene", "--block", "flash"]);
+        let flash = start.elapsed();
+        let start = Instant::now();
+        ryueda(&["scene", "--block", "mitayi", "--sheet", &sheet]);
+        draws.push(flash.max(start.elapsed()));
+    }
+    ryueda(&["daemon", "stop"]);
+    let strict = strict();
+    let (wrote, drawn) = (judged(&writes, strict), judged(&draws, strict));
+    println!(
+        "harnessed block: the edit {wrote:?} (bar {:?}), its sheets drawn again {drawn:?} (bar {:?}); rounds {writes:?} {draws:?}",
+        bar(Duration::from_millis(500)),
+        bar(Duration::from_millis(150))
+    );
+    assert!(
+        wrote < bar(Duration::from_millis(500)),
+        "the edit: {wrote:?}"
+    );
+    assert!(drawn < bar(Duration::from_millis(150)), "drawn: {drawn:?}");
+}
+
 /// `git` in `dir` without anyone's config, a fixed identity and dates.
 fn git(dir: &Path, args: &[&str]) {
     let out = std::process::Command::new("git")

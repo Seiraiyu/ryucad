@@ -22956,72 +22956,9 @@ fn the_rp2040_gains_a_bus_port_and_an_spi_harness() {
         out
     };
     let erc_before = erc_codes(&p.ok(&["erc", "pico"]));
-    let steps: [&[&str]; 9] = [
-        &[
-            "harness", "create", "spi", "--name", "SPI", "--member", "SCK:net", "--member",
-            "CS:net",
-        ],
-        &["block", "create", "Flash", "--id", "flash"],
-        &[
-            "block",
-            "edit",
-            "flash",
-            "--add-port",
-            "D[0..3]:bidirectional",
-        ],
-        &["block", "edit", "flash", "--add-harness", "SPI=spi"],
-        &["block", "edit", "flash", "--add-port", "SPI:harness=SPI"],
-        &["component", "delete", "mitayi/u1"],
-        &[
-            "component",
-            "add",
-            "flash",
-            "--of",
-            "w25q_w25q32jvssiq",
-            "--id",
-            "u1",
-            "--refdes",
-            "U1",
-        ],
-        &[
-            "block",
-            "edit",
-            "mitayi",
-            "--add-harness",
-            "QSPI=spi",
-            "--bind",
-            "SCK=QSPI_SCLK",
-            "--bind",
-            "CS=QSPI_SS",
-        ],
-        &[
-            "instance",
-            "add",
-            "mitayi",
-            "--of",
-            "flash",
-            "--id",
-            "flash1",
-            "--port",
-            "D[0..3]=bus:QSPI_SD",
-            "--port",
-            "SPI=harness:QSPI",
-        ],
-    ];
-    for s in steps {
-        p.ok(s);
-    }
-    for (pin, net) in [
-        ("1", "SPI.CS"),
-        ("2", "D1"),
-        ("3", "D2"),
-        ("4", "rail:GND"),
-        ("5", "D0"),
-        ("6", "SPI.SCK"),
-        ("7", "D3"),
-        ("8", "rail:+3V3"),
-    ] {
-        p.ok(&["connect", &format!("flash/u1/{pin}"), net]);
+    for args in rp2040::harnessed() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
     }
     let after = p.ok(&["netlist", "pico"]);
     assert_eq!(joined(&after), joined(&before), "{after}");

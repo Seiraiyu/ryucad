@@ -84,11 +84,7 @@ pub fn leaves(name: &str, defs: &Defs, depth: usize) -> Vec<String> {
                 }
             }
             crate::harness::MemberKind::Bus => {
-                out.extend(
-                    crate::busname::members(&up, &BTreeMap::new())
-                        .unwrap_or_default()
-                        .into_iter(),
-                );
+                out.extend(crate::busname::members(&up, &BTreeMap::new()).unwrap_or_default());
             }
             _ => out.push(up),
         }
