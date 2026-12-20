@@ -73,7 +73,15 @@ pub fn layout_text(l: &Layout) -> String {
 /// What a part's layout key names: its component for a unit
 /// (`<component>:<n>`), else the key itself.
 pub(crate) fn part_of(key: &str) -> &str {
-    const KEEP: [&str; 6] = ["instance:", "port:", "rail:", "bus:", "region:", "note:"];
+    const KEEP: [&str; 7] = [
+        "instance:",
+        "port:",
+        "rail:",
+        "bus:",
+        "harness:",
+        "region:",
+        "note:",
+    ];
     if KEEP.iter().any(|p| key.starts_with(p)) {
         return key;
     }
@@ -1029,7 +1037,7 @@ pub fn build(p: &Project, b: &BlockFiles) -> Result<Built> {
             .map(|(name, n)| (name.clone(), name, Flow::Bidirectional, vec![Some(n)]))
             .collect();
         ports.push((h.name.clone(), h.name.clone(), Flow::Out, vec![None]));
-        let mut conn = ryusch::shape::stack_symbol(&format!("harness:{hid}/1"), &h.name, &ports);
+        let mut conn = ryusch::shape::stack_symbol(&format!("harness:{hid}#1"), &h.name, &ports);
         if let Some(pin) = conn.pins.iter_mut().find(|x| x.number == h.name) {
             pin.net = None;
             pin.harness = Some(k);

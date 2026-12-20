@@ -72,8 +72,10 @@ fn kind_in(p: &Project, b: &BlockFiles, rest: &str) -> Option<Kind> {
         let (component, _) = on.rsplit_once('/')?;
         return (net_in(p, b, net) && has(&b.components, component)).then_some(Kind::Label);
     }
-    // A harness, or a leaf of it (`harness:io/SPI.SCK`), by ID.
+    // A harness, a leaf of it (`harness:io/SPI.SCK`), by ID, or its
+    // connector (`harness:io#1`, plan 18.C).
     if let Some(h) = rest.strip_prefix("harness:") {
+        let h = h.strip_suffix("#1").unwrap_or(h);
         let (id, leaf) = match h.split_once('/') {
             Some((id, leaf)) => (id, Some(leaf)),
             None => (h, None),
@@ -143,6 +145,8 @@ pub fn resolve(p: &Project, r: &str) -> Result<Resolved> {
     };
     let owner = match kind {
         Kind::Pin => format!("{block}/{}", rest.split_once('/').map_or(rest, |(c, _)| c)),
+        // A harness's leaf is drawn by its harness (plan 18.C).
+        Kind::Harness => format!("{block}/{}", rest.split_once('/').map_or(rest, |(h, _)| h)),
         _ => r.to_owned(),
     };
     Ok(Resolved {

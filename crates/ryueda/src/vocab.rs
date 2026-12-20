@@ -94,7 +94,7 @@ impl Names<'_> {
         }
         // A harness's connector (plan 18.C): `harness:<name or id>`.
         if let Some(h) = text.strip_prefix("harness:") {
-            return self.harness(h).map(|key| format!("{key}/1"));
+            return self.harness(h).map(|key| format!("{key}#1"));
         }
         let iid = text.strip_prefix("instance:").unwrap_or(text);
         if let Some(id) = self.b.instances.keys().find(|k| k.as_str() == iid) {
@@ -317,7 +317,7 @@ impl Names<'_> {
         }
         if let Some(h) = key
             .strip_prefix("harness:")
-            .and_then(|k| k.strip_suffix("/1"))
+            .and_then(|k| k.strip_suffix("#1"))
         {
             let key = format!("harness:{h}");
             return match self.built.input.harnesses.iter().find(|x| x.key == key) {
@@ -1077,7 +1077,7 @@ pub fn of_text(of: &Of) -> String {
         Of::Unit { component, unit } => format!("{component}:{unit}"),
         Of::Instance(i) => format!("instance:{i}"),
         Of::Port(p) => format!("port:{p}"),
-        Of::Harness(h) => format!("harness:{h}/1"),
+        Of::Harness(h) => format!("harness:{h}#1"),
     }
 }
 
