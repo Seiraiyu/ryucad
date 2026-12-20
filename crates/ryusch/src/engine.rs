@@ -855,7 +855,21 @@ fn attempt(block: &Block, r: &instr::Resolved, spread: Nm, again: &BTreeSet<usiz
                 .flatten()
                 .flatten()
                 .any(|pt| ends.contains(pt));
-            if !labelled && !wired {
+            // A pin a bus or harness drawing joins (plan 18.C: entries,
+            // bus pins, harness pins) is wired by it.
+            let bused = prev
+                .buses
+                .values()
+                .filter_map(|by_sheet| by_sheet.get(&was.sheet))
+                .flat_map(|d| d.entries.iter().chain(&d.pins))
+                .chain(
+                    prev.harnesses
+                        .values()
+                        .filter_map(|by_sheet| by_sheet.get(&was.sheet))
+                        .flat_map(|d| &d.pins),
+                )
+                .any(|e| e.on.starts_with(&prefix));
+            if !labelled && !wired && !bused {
                 unkeep.insert(p);
             }
         }
@@ -3326,7 +3340,13 @@ fn draw(
             for (k, pin) in block.parts[p].pins.iter().enumerate() {
                 let at = shape.pins[k];
                 let net = pin.drawn_net();
-                field.pin(at.base, at.end, at.side, net.unwrap_or(NO_NET));
+                // A bus or harness pin's end (plan 18.C) is its line's.
+                let id = match (pin.nc, pin.bus, pin.harness) {
+                    (false, Some(b), _) => BUS_NET + b,
+                    (false, None, Some(h)) => HARNESS_NET + h,
+                    _ => net.unwrap_or(NO_NET),
+                };
+                field.pin(at.base, at.end, at.side, id);
                 if let Some(n) = net {
                     pins_of.entry(n).or_default().push((p, k));
                 }

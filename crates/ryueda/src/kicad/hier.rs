@@ -265,7 +265,9 @@ fn bus_port(
     let bus_key = Key::new("port", format!("{file}:{text}"));
     if members.iter().any(|m| m == text)
         || child.ports.contains_key(&bus_key)
-        || members.iter().any(|m| !child.ports.contains_key(&port_of(m)))
+        || members
+            .iter()
+            .any(|m| !child.ports.contains_key(&port_of(m)))
         || child.nets.values().any(|n| unique.contains(&n.name))
     {
         return;
@@ -321,7 +323,11 @@ fn bus_port(
         i.ports.values_mut().for_each(swap);
     }
     let name = crate::busname::base(text).to_owned();
-    let name = if name.is_empty() { text.to_owned() } else { name };
+    let name = if name.is_empty() {
+        text.to_owned()
+    } else {
+        name
+    };
     let bus = Key::new("bus", format!("{file}:bus_port:{text}"));
     child.buses.insert(
         bus.clone(),
@@ -2113,18 +2119,94 @@ pub(crate) mod tests {
             ("chan.kicad_sch", chan),
         ]))
         .unwrap();
+        // Plan 18.C: the hierarchical label is one bus port over X.SCL and
+        // X.SDA.
         let blk = &built.design.blocks[&Key::new("block", "chan.kicad_sch")];
-        let names: BTreeSet<&str> = blk.ports.values().map(|p| p.name.as_str()).collect();
-        assert_eq!(names, ["X.SCL", "X.SDA"].into(), "{names:?}");
+        let names: Vec<&str> = blk.ports.values().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["X{I2C}"], "{names:?}");
+        let port = blk.ports.values().next().unwrap();
+        let members: Vec<&str> = blk.buses[port.bus.as_ref().unwrap()]
+            .nets
+            .iter()
+            .map(|n| blk.nets[n].name.as_str())
+            .collect();
+        assert_eq!(members, ["X.SCL", "X.SDA"]);
         // The bus between the two sheet pins joins each member by name,
-        // though no label in the root names one.
+        // though no label in the root names one: both instances carry the
+        // port to one bus, whose first member is X.SCL.
         let root = &built.design.blocks[&built.design.root];
-        let scl = Key::new("port", "chan.kicad_sch:X.SCL");
-        let to: Vec<&To> = root.instances.values().map(|i| &i.ports[&scl]).collect();
+        let pk = blk.ports.keys().next().unwrap();
+        let to: Vec<&To> = root.instances.values().map(|i| &i.ports[pk]).collect();
         assert_eq!(to.len(), 2);
         assert_eq!(to[0], to[1]);
-        let To::Net(k) = to[0] else { panic!("{to:?}") };
-        assert_eq!(root.nets[k].name, "X.SCL");
+        let To::Bus(b) = to[0] else { panic!("{to:?}") };
+        assert_eq!(root.nets[&root.buses[b].nets[0]].name, "X.SCL");
+    }
+
+    /// Plan 18.C (Task 18): a child's hierarchical bus label is one bus
+    /// port over its member nets, each parent's sheet pin a bus of the
+    /// parent's member nets, and the flattened nets are those of the
+    /// members one by one.
+    #[test]
+    fn a_hierarchical_bus_label_is_a_bus_port() {
+        let root = format!(
+            r#"(kicad_sch (version 20250114) (uuid "r") {LIB} {r1} {r2}
+              (sheet (at 100 40) (size 20 10) (uuid "sa")
+                (property "Sheetname" "A" (at 0 0 0)) (property "Sheetfile" "chan.kicad_sch" (at 0 0 0))
+                (pin "D[0..1]" bidirectional (at 100 45 180)))
+              (bus (pts (xy 100 45) (xy 90 45)))
+              (label "D[0..1]" (at 95 45 0))
+              (label "D0" (at 50 16.19 0))
+              (label "D1" (at 60 16.19 0)))"#,
+            r1 = res("R1", "u1", 50.0, 20.0, &[("/r", "R1")]),
+            r2 = res("R2", "u2", 60.0, 20.0, &[("/r", "R2")]),
+        );
+        let chan = format!(
+            r#"(kicad_sch (version 20250114) (uuid "c") {LIB} {r10} {r11}
+              (hierarchical_label "D[0..1]" (shape bidirectional) (at 10 10 0))
+              (label "D0" (at 20 16.19 0))
+              (label "D1" (at 30 16.19 0)))"#,
+            r10 = res("R10", "u10", 20.0, 20.0, &[("/r/sa", "R10")]),
+            r11 = res("R11", "u11", 30.0, 20.0, &[("/r/sa", "R11")]),
+        );
+        let built = build(&files(&[
+            ("demo.kicad_sch", root),
+            ("chan.kicad_sch", chan),
+        ]))
+        .unwrap();
+        let blk = &built.design.blocks[&Key::new("block", "chan.kicad_sch")];
+        let ports: Vec<(&str, bool)> = blk
+            .ports
+            .values()
+            .map(|p| (p.name.as_str(), p.bus.is_some()))
+            .collect();
+        assert_eq!(ports, [("D[0..1]", true)], "{ports:?}");
+        let root = &built.design.blocks[&built.design.root];
+        let port = blk.ports.keys().next().unwrap();
+        let i = root.instances.values().next().unwrap();
+        let Some(To::Bus(pb)) = i.ports.get(port) else {
+            panic!("{:?}", i.ports)
+        };
+        let names: Vec<&str> = root.buses[pb]
+            .nets
+            .iter()
+            .map(|n| root.nets[n].name.as_str())
+            .collect();
+        assert_eq!(names, ["D0", "D1"]);
+        // Flattened, each member joins its parent's net, as before.
+        let m = as_import(&built);
+        let dir = tempfile::tempdir().unwrap();
+        let dir_root = dir.path().join("p");
+        crate::project::tests::manifest(&dir_root, crate::project::ProjectKind::Design, &[]);
+        let mut s = crate::session::Session::open(&dir_root).unwrap();
+        let name = crate::id::Id::parse("demo", "import").unwrap();
+        let p = crate::import::write::plan(&s, &name, &m, &Default::default()).unwrap();
+        crate::write::commit(&mut s, "t", p.writes).unwrap();
+        let design = crate::import::ident::derived("demo", "design", "demo");
+        let nl = crate::netlist::flatten(s.project(), &design).unwrap();
+        let sets = crate::import::write::tests::pin_sets(&nl);
+        assert!(sets.contains(&set(&[("R1", "1"), ("R10", "1")])), "{sets:?}");
+        assert!(sets.contains(&set(&[("R2", "1"), ("R11", "1")])), "{sets:?}");
     }
 
     #[test]
@@ -2171,6 +2253,31 @@ pub(crate) mod tests {
         assert_eq!(root.nets[k].name, "IN");
     }
 
+    /// What sheet file `file`'s member `m` meets in the root, through
+    /// the root's first instance of it: its port's mapping, or, for a
+    /// member of a bus port (plan 18.C), the root bus's member in its place.
+    fn member_at_root(built: &Built, file: &str, m: &str) -> To {
+        let d = &built.design;
+        let root = &d.blocks[&d.root];
+        let bk = Key::new("block", file);
+        let i = root.instances.values().find(|i| i.of == bk).expect("placed");
+        if let Some(t) = i.ports.get(&Key::new("port", format!("{file}:{m}"))) {
+            return t.clone();
+        }
+        let child = &d.blocks[&bk];
+        for (pk, port) in &child.ports {
+            let Some(b) = &port.bus else { continue };
+            let Some(j) = child.buses[b].nets.iter().position(|n| child.nets[n].name == m) else {
+                continue;
+            };
+            let Some(To::Bus(pb)) = i.ports.get(pk) else {
+                panic!("{pk:?} isn't carried to a bus")
+            };
+            return To::Net(root.buses[pb].nets[j].clone());
+        }
+        panic!("{file}'s {m} meets nothing")
+    }
+
     #[test]
     fn group_buses_of_two_names_join_by_member() {
         // osm-l-bmc-som's `JTAG_{IN}{JTAG}` and `OSM_JTAG{JTAG}` on one bus.
@@ -2202,14 +2309,7 @@ pub(crate) mod tests {
             ("b.kicad_sch", b),
         ]))
         .unwrap();
-        let root = &built.design.blocks[&built.design.root];
-        let port = |file: &str, m: &str| {
-            root.instances
-                .values()
-                .find_map(|i| i.ports.get(&Key::new("port", format!("{file}:{m}"))))
-                .unwrap()
-                .clone()
-        };
+        let port = |file: &str, m: &str| member_at_root(&built, file, m);
         assert_eq!(
             port("a.kicad_sch", "J_{IN}.TCK"),
             port("b.kicad_sch", "OSM.TCK")

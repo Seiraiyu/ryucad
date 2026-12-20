@@ -460,7 +460,7 @@ fn bus_items(
         let Some(drawn) = by_sheet.get(sid) else {
             continue;
         };
-        let ink = Ink::of(look, &look.pen(key), Role::Wire);
+        let ink = Ink::of(look, &look.pen(key), Role::Harness);
         for run in &drawn.trunk {
             items.push(Item::Bus {
                 points: run.clone(),

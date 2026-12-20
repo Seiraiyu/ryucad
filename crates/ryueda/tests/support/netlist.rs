@@ -15,6 +15,25 @@ pub fn netlist(m: &Import) -> BTreeSet<BTreeSet<String>> {
 }
 
 fn resolve(d: &Design, path: &[(Key, Key)], to: &To) -> String {
+    // A member of a bus port's bus (plan 18.C) is the parent's bus's
+    // member in the same place.
+    if let (To::Net(k), Some(((parent_block, inst), rest))) = (to, path.split_last()) {
+        let i = &d.blocks[parent_block].instances[inst];
+        let child = &d.blocks[&i.of];
+        for (pk, port) in &child.ports {
+            let Some(j) = port
+                .bus
+                .as_ref()
+                .and_then(|b| child.buses[b].nets.iter().position(|n| n == k))
+            else {
+                continue;
+            };
+            if let Some(To::Bus(pb)) = i.ports.get(pk) {
+                let net = d.blocks[parent_block].buses[pb].nets[j].clone();
+                return resolve(d, rest, &To::Net(net));
+            }
+        }
+    }
     match to {
         To::Net(k) => format!(
             "{:?}/{}",
@@ -23,6 +42,7 @@ fn resolve(d: &Design, path: &[(Key, Key)], to: &To) -> String {
         ),
         To::Rail(r) => format!("rail:{r}"),
         To::Nc => format!("nc:{}", path.len()),
+        To::Bus(b) => format!("bus:{}", b.key),
         To::Port(p) => match path.split_last() {
             None => format!("root-port:{}", p.key),
             Some(((parent_block, inst), rest)) => {

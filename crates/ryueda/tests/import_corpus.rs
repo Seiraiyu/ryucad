@@ -1007,12 +1007,17 @@ fn summary(m: &ryueda::import::model::Import) -> Summary {
         nets: &mut BTreeMap<String, BTreeSet<String>>,
     ) {
         let b = &d.blocks[block];
+        // `ports` also holds a bus port's member nets (plan 18.C), each by
+        // its net's key: what the parent's bus member in its place is.
         let node = |to: &To| -> Option<String> {
             match to {
-                To::Net(k) => Some(format!("{path:?}/{k:?}")),
+                To::Net(k) => ports
+                    .get(k)
+                    .cloned()
+                    .unwrap_or_else(|| Some(format!("{path:?}/{k:?}"))),
                 To::Rail(r) => Some(format!("rail {r}")),
                 To::Port(p) => ports.get(p).cloned().flatten(),
-                To::Nc => None,
+                To::Bus(_) | To::Nc => None,
             }
         };
         for (k, c) in &b.components {
@@ -1032,11 +1037,21 @@ fn summary(m: &ryueda::import::model::Import) -> Summary {
         for (k, i) in &b.instances {
             let mut full = path.to_vec();
             full.push(k.clone());
-            let inner = i
+            let mut inner: BTreeMap<_, _> = i
                 .ports
                 .iter()
                 .map(|(p, to)| (p.clone(), node(to)))
                 .collect();
+            let child = &d.blocks[&i.of];
+            for (p, to) in &i.ports {
+                if let (To::Bus(pb), Some(cb)) =
+                    (to, child.ports.get(p).and_then(|x| x.bus.as_ref()))
+                {
+                    for (cn, pn) in child.buses[cb].nets.iter().zip(&b.buses[pb].nets) {
+                        inner.insert(cn.clone(), node(&To::Net(pn.clone())));
+                    }
+                }
+            }
             let mut o = overrides.to_vec();
             o.push((full.len(), &i.overrides));
             walk(d, &i.of, &full, &inner, &o, refdes, nets);

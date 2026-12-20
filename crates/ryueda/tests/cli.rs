@@ -22656,7 +22656,10 @@ fn harness_commands() {
         "harness_invalid",
         1,
     );
-    assert!(e["details"]["faults"][0]["details"]["cycle"].is_array(), "{e}");
+    assert!(
+        e["details"]["faults"][0]["details"]["cycle"].is_array(),
+        "{e}"
+    );
 
     let dry = p.fails(
         &["harness", "remove", "spi", "--dry-run"],

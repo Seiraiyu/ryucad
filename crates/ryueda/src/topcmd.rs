@@ -704,7 +704,7 @@ pub fn block_edit(
         let at = |e: Error| e.with("pointer", format!("/harnesses/{i}"));
         match op {
             HarnessOp::Add { name, ty, bind, id } => {
-                add_harness(p, &files, &mut b, &mut made, name, ty, bind, id.as_deref())
+                add_harness(p, files, &mut b, &mut made, name, ty, bind, id.as_deref())
                     .map_err(at)?;
             }
             HarnessOp::Remove { harness } => {
@@ -747,7 +747,7 @@ pub fn block_edit(
                     PortKind::Net => {}
                     PortKind::Bus => {
                         port.bus =
-                            Some(expand_bus(&files, &mut b, &mut made, name, None).map_err(at)?);
+                            Some(expand_bus(files, &mut b, &mut made, name, None).map_err(at)?);
                     }
                     PortKind::Harness => {
                         let h = harness.as_deref().unwrap_or(name);
@@ -809,7 +809,7 @@ pub fn block_edit(
                 expand: true,
                 ..
             } => {
-                expand_bus(&files, &mut b, &mut made, name, id.as_deref()).map_err(at)?;
+                expand_bus(files, &mut b, &mut made, name, id.as_deref()).map_err(at)?;
             }
             BusOp::Add { name, nets, id, .. } => {
                 let id = crate::write::new_named_id(id.as_deref(), Some(name), "bus", |s| {
@@ -1151,10 +1151,17 @@ fn add_harness(
             })?,
             // A net of the leaf's name already (a harness of that name
             // removed and added again, its nets kept): that net.
-            None if files.net(&format!("{name}.{leaf}")).ok().flatten().is_some() => files
-                .net(&format!("{name}.{leaf}"))?
-                .cloned()
-                .expect("found above"),
+            None if files
+                .net(&format!("{name}.{leaf}"))
+                .ok()
+                .flatten()
+                .is_some() =>
+            {
+                files
+                    .net(&format!("{name}.{leaf}"))?
+                    .cloned()
+                    .expect("found above")
+            }
             None => {
                 let shown = format!("{name}.{leaf}");
                 let nid = write::new_named_id(None, Some(&shown), "net", |s| {

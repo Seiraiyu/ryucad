@@ -991,8 +991,10 @@ pub fn add_bus_case(block: &mut Block, bytes: [usize; 5]) {
 /// A seeded block with plan 18.C's multi-end bus case, its five bytes
 /// from `seed`.
 pub fn seeded_bus_block(seed: u64) -> Block {
-    let mut r = Rng::new(seed ^ 0x18c0_b05);
-    let mut block = seeded(seed, 1 + (r.draw() % 2) as usize);
+    let mut r = Rng::new(seed ^ 0x018c_0b05);
+    // The ICs `edits_change_only_what_they_name` takes for the seed, so
+    // the block under the case is one that test holds stable.
+    let mut block = seeded(seed, 2 + (seed % 9) as usize);
     let bytes = [0; 5].map(|_: usize| (r.draw() % 256) as usize);
     add_bus_case(&mut block, bytes);
     block
@@ -1194,4 +1196,137 @@ pub fn network(key: &str, refdes: &str, value: &str, nets: &[Option<usize>]) -> 
         }],
         pins,
     )
+}
+
+/// Plan 18.C's harness case: block symbol B with harness pin IO, and on
+/// the sheet a harness connector of IO (a part whose one right pin
+/// carries the harness whole, and whose left pins are its entries) with
+/// entries SPI (for SPI.SCK) and LED1, wired to R1 and R2. The harness's
+/// leaves are SPI.SCK, SPI.MOSI and LED1. `split` wires SPI.MOSI to R3 as
+/// well, so SPI's entry splits into SPI.SCK and SPI.MOSI.
+fn harness_case(split: bool) -> Block {
+    use crate::input::{Harness, PinKind::Bidirectional as Bd};
+    let mut b = Block {
+        sheet: [400_000_000, 277_000_000],
+        ..Default::default()
+    };
+    b.nets.push(net("sck", "SPI_SCK", NetKind::Signal)); // 0
+    b.nets.push(net("mosi", "SPI_MOSI", NetKind::Signal)); // 1
+    b.nets.push(net("led1", "LED1", NetKind::Signal)); // 2
+    b.nets.push(net("rail:gnd", "GND", NetKind::Ground)); // 3
+    b.harnesses.push(Harness {
+        key: "harness:io".into(),
+        name: "IO".into(),
+        leaves: vec![
+            ("SPI.SCK".into(), 0),
+            ("SPI.MOSI".into(), 1),
+            ("LED1".into(), 2),
+        ],
+    });
+    let mut child = ic("b1", "B", "child", &[], &[("IO", Bd, None)]);
+    child.kind = PartKind::Block;
+    child.pins[0].harness = Some(0);
+    b.parts.push(child);
+    let entries: Vec<(&str, PinKind, Option<usize>)> = if split {
+        vec![
+            ("SPI.SCK", Bd, Some(0)),
+            ("SPI.MOSI", Bd, Some(1)),
+            ("LED1", Bd, Some(2)),
+        ]
+    } else {
+        vec![("SPI", Bd, Some(0)), ("LED1", Bd, Some(2))]
+    };
+    let mut conn = ic("harness:io/1", "", "IO", &entries, &[("IO", Bd, None)]);
+    let last = conn.pins.len() - 1;
+    conn.pins[last].harness = Some(0);
+    b.parts.push(conn);
+    b.parts.push(resistor("r1", "R1", "1k", [Some(0), Some(3)]));
+    b.parts.push(resistor("r2", "R2", "1k", [Some(2), Some(3)]));
+    if split {
+        b.parts.push(resistor("r3", "R3", "1k", [Some(1), Some(3)]));
+    }
+    b
+}
+
+/// [`harness_case`] with SPI one entry.
+pub fn harness_sheet() -> Block {
+    harness_case(false)
+}
+
+/// [`harness_case`] with SPI's leaves wired apart, so two entries.
+pub fn harness_sheet_split() -> Block {
+    harness_case(true)
+}
+
+/// Plan 18.C's seeded harness case, from four bytes: leaves (2-6),
+/// nesting (0-2: how deep the leaves' paths are), ends (2-3: block
+/// symbols carrying it by a harness pin), and whether a connector of it
+/// sits on the sheet with an entry per leaf, each wired to a resistor.
+/// Appended to `block` with keys of its own (`hz*`).
+pub fn add_harness_case(block: &mut Block, bytes: [usize; 4]) {
+    use crate::input::{Harness, PinKind::Bidirectional as Bd};
+    let leaves = 2 + bytes[0] % 5;
+    let depth = bytes[1] % 3;
+    let ends = 2 + bytes[2] % 2;
+    let connector = bytes[3] % 2 == 1;
+    let first = block.nets.len();
+    let mut paths = Vec::new();
+    for i in 0..leaves {
+        let mut path: Vec<String> = (0..depth).map(|d| format!("G{}", (i >> d) % 2)).collect();
+        path.push(format!("L{i}"));
+        paths.push((path.join("."), first + i));
+        block
+            .nets
+            .push(net(&format!("hzn{i}"), &format!("HZ_{i}"), NetKind::Signal));
+    }
+    let hi = block.harnesses.len();
+    block.harnesses.push(Harness {
+        key: "harness:hz".into(),
+        name: "HZ".into(),
+        leaves: paths.clone(),
+    });
+    for e in 0..ends {
+        let mut sym = ic(
+            &format!("hzb{e}"),
+            &format!("HZB{e}"),
+            "child",
+            &[],
+            &[("HZ", Bd, None)],
+        );
+        sym.kind = PartKind::Block;
+        sym.pins[0].harness = Some(hi);
+        block.parts.push(sym);
+    }
+    if connector {
+        let entries: Vec<(&str, PinKind, Option<usize>)> = paths
+            .iter()
+            .map(|(p, n)| (p.as_str(), Bd, Some(*n)))
+            .collect();
+        let mut conn = ic("harness:hz/1", "", "HZ", &entries, &[("HZ", Bd, None)]);
+        let last = conn.pins.len() - 1;
+        conn.pins[last].harness = Some(hi);
+        block.parts.push(conn);
+        let gnd = block.nets.len();
+        block.nets.push(net("hzg", "HZ_G", NetKind::Signal));
+        for i in 0..leaves {
+            block.parts.push(resistor(
+                &format!("hzr{i}"),
+                &format!("HZR{i}"),
+                "1k",
+                [Some(first + i), Some(gnd)],
+            ));
+        }
+    }
+}
+
+/// A seeded block with plan 18.C's harness case, its four bytes from
+/// `seed`.
+pub fn seeded_harness_block(seed: u64) -> Block {
+    let mut r = Rng::new(seed ^ 0x018c_04a5);
+    // The ICs `edits_change_only_what_they_name` takes for the seed, so
+    // the block under the case is one that test holds stable.
+    let mut block = seeded(seed, 2 + (seed % 9) as usize);
+    let bytes = [0; 4].map(|_: usize| (r.draw() % 256) as usize);
+    add_harness_case(&mut block, bytes);
+    block
 }

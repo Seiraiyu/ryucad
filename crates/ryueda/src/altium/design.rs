@@ -1458,10 +1458,27 @@ pub(crate) mod tests {
         let j = join("p", &project(2), &sheets, &mut Vec::new()).unwrap();
         let inner = net_of(&j, "child.SchDoc", "R1", "1");
         let outer = net_of(&j, "/", "R5", "1");
-        let To::Port(pk) = &inner else {
-            panic!("the child's D0 is a port: {inner:?}")
+        // Plan 18.C: the port is one bus port over the child's member
+        // nets, carried to a bus of the parent's in the same order.
+        let To::Net(nk) = &inner else {
+            panic!("the child's D0 is a member net: {inner:?}")
         };
-        assert_eq!(carried(&j, "S1", pk.key.rsplit(':').next().unwrap()), outer);
+        let child = &j.built.design.blocks[&Key::new("block", "child.SchDoc")];
+        let (pk, port) = child
+            .ports
+            .iter()
+            .find(|(_, p)| p.bus.is_some())
+            .expect("a bus port");
+        let j0 = child.buses[port.bus.as_ref().unwrap()]
+            .nets
+            .iter()
+            .position(|n| n == nk)
+            .expect("D0 is a member");
+        let To::Bus(pb) = carried(&j, "S1", pk.key.rsplit(':').next().unwrap()) else {
+            panic!("carried to a bus")
+        };
+        let root = &j.built.design.blocks[&Key::new("block", "/")];
+        assert_eq!(To::Net(root.buses[&pb].nets[j0].clone()), outer);
     }
 
     #[test]

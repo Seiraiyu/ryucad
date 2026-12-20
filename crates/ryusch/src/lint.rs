@@ -273,6 +273,15 @@ pub const RULES: &[Rule] = &[
         evidence: "Design 348's grammar (figure 5): a bus of four members or more between two regions or parts is drawn as a bus wire with entries, as KiCad's buses and the hand-drawn references' data buses are. A drafting convention; no round has judged it yet. In round 3's blind review (plan 2.G, three judges a pair), no session's sheets drew a bus, so the rule had nothing to judge.",
     },
     Rule {
+        code: "sch_harness_unbundled",
+        weight: 2,
+        unit: "a member",
+        what: "Two or more leaves of a harness run between the same two parts on a sheet, wire by wire or label by label, where the harness has no line on that sheet.",
+        why: "A harness is one interface between two blocks or connectors; drawn member by member it reads as unrelated signals and costs a wire or a label each.",
+        fix: "Map the parts' harness ports to the harness, or put a harness connector of it beside each part, so it is drawn as one line.",
+        evidence: "Design 1362 (ryueda 18, #1585): an owner's harness of SPI and LEDs between two blocks was drawn as separate nets. A drafting convention, as sch_bus_unbundled is; no round has judged it yet.",
+    },
+    Rule {
         code: "sch_off_sheet_local",
         weight: OFF_SHEET_LOCAL,
         unit: "a net",
@@ -489,6 +498,9 @@ fn units(f: &Finding) -> i64 {
         "sch_bends" => f.details["extra"].as_i64().unwrap_or(1),
         "sch_jog" => f.details["jogs"].as_i64().unwrap_or(1),
         "sch_bus_unbundled" => f.details["members"].as_i64().unwrap_or(1),
+        "sch_harness_unbundled" => f.details["members"]
+            .as_array()
+            .map_or(1, |m| m.len() as i64),
         "sch_density" => (f.details["per_mille"].as_i64().unwrap_or(DENSITY) - DENSITY).max(0) / 10,
         _ => 1,
     }
@@ -1138,6 +1150,7 @@ pub fn lint_with(block: &Block, out: &Outcome, prefs: &Prefs) -> (Vec<Finding>, 
         off_sheet_local(block, &out.idioms, layout, sid, &shapes, &mut found, &f);
         // Buses whose members could be one bundle here, drawn apart.
         bus_unbundled(block, layout, sid, &shapes, &mut found, &f);
+        harness_unbundled(block, layout, sid, &shapes, &mut found, &f);
         // A two-pin part standing upside down against its rail: ground up,
         // or a supply down.
         for (p, sh) in &shapes {
@@ -2014,6 +2027,69 @@ fn bus_unbundled(
                 bus: None,
             }]]),
         );
+    }
+}
+
+/// `sch_harness_unbundled` on sheet `sid` (plan 18.C): each harness with
+/// no line here, whose leaves include two or more each on pins of the same
+/// two parts here and of no other, its points two a member.
+fn harness_unbundled(
+    block: &Block,
+    layout: &crate::layout::Layout,
+    sid: &str,
+    shapes: &BTreeMap<usize, Shape>,
+    found: &mut Vec<Finding>,
+    f: &dyn Fn(&'static str, String, Vec<String>, Value) -> Finding,
+) {
+    for h in &block.harnesses {
+        if layout
+            .harnesses
+            .get(&h.key)
+            .is_some_and(|d| d.contains_key(sid))
+        {
+            continue;
+        }
+        // Each leaf's net by the two parts here whose pins carry it.
+        let mut pairs: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
+        for (li, &(_, n)) in h.leaves.iter().enumerate() {
+            let on: BTreeSet<usize> = shapes
+                .keys()
+                .copied()
+                .filter(|&p| block.parts[p].pins.iter().any(|x| x.drawn_net() == Some(n)))
+                .collect();
+            if let [a, b] = on.iter().copied().collect::<Vec<_>>()[..] {
+                pairs.entry((a, b)).or_default().push(li);
+            }
+        }
+        for ((a, b), leaves) in pairs {
+            if leaves.len() < 2 {
+                continue;
+            }
+            let members: Vec<&str> = leaves.iter().map(|&i| h.leaves[i].0.as_str()).collect();
+            let mut refs = vec![
+                h.key.clone(),
+                block.parts[a].key.clone(),
+                block.parts[b].key.clone(),
+            ];
+            refs.extend(
+                leaves
+                    .iter()
+                    .map(|&i| block.nets[h.leaves[i].1].key.clone()),
+            );
+            found.push(f(
+                "sch_harness_unbundled",
+                format!(
+                    "{}'s {} members ({}) run between {} and {} but are drawn apart",
+                    h.name,
+                    members.len(),
+                    members.join(", "),
+                    block.parts[a].refdes,
+                    block.parts[b].refdes,
+                ),
+                refs,
+                json!({"harness": h.key, "members": members}),
+            ));
+        }
     }
 }
 
@@ -3326,6 +3402,46 @@ mod tests {
             !found
                 .iter()
                 .any(|f| f.code == "sch_floating" && f.refs.iter().any(|r| r == "r1" || r == "r2"))
+        );
+    }
+
+    #[test]
+    fn a_harness_drawn_as_nets_is_found() {
+        use crate::input::PinKind::Bidirectional as Bd;
+        // Two parts joined by two of a harness's leaves, with no harness
+        // pins: the leaves are drawn as nets.
+        let mut b = crate::testing::harness_sheet();
+        b.parts.clear();
+        b.parts.push(crate::testing::ic(
+            "u1",
+            "U1",
+            "MCU",
+            &[],
+            &[("SCK", Bd, Some(0)), ("MOSI", Bd, Some(1))],
+        ));
+        b.parts.push(crate::testing::ic(
+            "u2",
+            "U2",
+            "FLASH",
+            &[("SCK", Bd, Some(0)), ("MOSI", Bd, Some(1))],
+            &[],
+        ));
+        let out = crate::engine::lay_out(&b).unwrap();
+        let (found, _) = lint(&b, &out);
+        let f = found
+            .iter()
+            .find(|f| f.code == "sch_harness_unbundled")
+            .expect("found");
+        assert_eq!(f.points, 2 * 2, "two a member");
+        assert!(f.refs.iter().any(|r| r == "harness:io"));
+        // Drawn as one harness line, not found.
+        let b = crate::testing::harness_sheet();
+        let out = crate::engine::lay_out(&b).unwrap();
+        assert!(
+            !lint(&b, &out)
+                .0
+                .iter()
+                .any(|f| f.code == "sch_harness_unbundled")
         );
     }
 
