@@ -327,6 +327,49 @@ pub fn tangent_chain(body: &Body, edge: EdgeId) -> Result<Vec<EdgeId>, Error> {
     chain::tangent_chain(body, edge)
 }
 
+/// As [`tangent_chain`], for a blend of `kind`: past edges tangent within
+/// the kernel's resolution, edges kinked by less than `TOUCH_TOLERANCE`
+/// over the blend's size (a fillet's radius, a chamfer's larger setback)
+/// run on too, as the blend itself joins them (ryukei 32.B, #1786: a
+/// sketch's tangent points written to four decimals). Fails with
+/// `DeadEntity` for an edge that is not live.
+pub fn tangent_chain_for(
+    body: &Body,
+    edge: EdgeId,
+    kind: &BlendKind,
+) -> Result<Vec<EdgeId>, Error> {
+    chain::tangent_chain_within(body, edge, kind.reach())
+}
+
+/// The smallest kink, in radians, between two edges leaving `vertex`
+/// nearly in line (running on from each other), when they don't meet
+/// tangentially within the kernel's resolution: how far a sketch's
+/// near-tangent curves miss. `None` where no two edges there run on from
+/// each other within a hundredth of a radian, or for a dead vertex. The
+/// bound is certified (`|a × b|` in interval arithmetic), so it is the
+/// same on every platform.
+pub fn kink_at(body: &Body, vertex: crate::topo::VertexId) -> Option<f64> {
+    body.vertex(vertex)?;
+    let dirs: Vec<_> = body
+        .vertex_edges(vertex)
+        .into_iter()
+        .filter_map(|e| convex::leaving(body, e, vertex))
+        .collect();
+    let mut least: Option<f64> = None;
+    for (i, a) in dirs.iter().enumerate() {
+        for b in &dirs[i + 1..] {
+            if a.0.get().dot(b.0.get()) >= 0.0 || convex::tangent_directions(a.0, b.0, a.1 + b.1) {
+                continue;
+            }
+            let k = convex::kink(a.0, b.0);
+            if k <= 1e-2 && least.is_none_or(|l| k < l) {
+                least = Some(k);
+            }
+        }
+    }
+    least.map(crate::math::asin)
+}
+
 #[cfg(test)]
 mod sheet_tests;
 #[cfg(test)]
