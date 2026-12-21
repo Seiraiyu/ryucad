@@ -25798,3 +25798,49 @@ fn ratings_are_held_to_their_margins() {
         "{r:?}"
     );
 }
+
+/// ryueda 18.E Task 16: a regulator's input rail above its
+/// max_input_voltage.
+#[test]
+fn a_regulator_input_above_its_maximum_is_found() {
+    let p = Pair::rp2040();
+    p.ok(&["layout"]);
+    assert!(findings_of(&p, "mitayi", "sch_regulator_input").is_empty());
+    let pins = [
+        ("1", "VIN", "power_in", "left"),
+        ("2", "GND", "power_in", "left"),
+        ("3", "VOUT", "power_out", "right"),
+    ];
+    add_part(
+        &p,
+        "ldo36",
+        "U95",
+        &pins,
+        "regulator",
+        json!({"max_input_voltage": "3.6 V"}),
+    );
+    add_part(
+        &p,
+        "ldo6",
+        "U96",
+        &pins,
+        "regulator",
+        json!({"max_input_voltage": "6 V"}),
+    );
+    for u in ["u95", "u96"] {
+        p.ok(&["connect", &format!("mitayi/{u}/1"), "rail:vbus"]);
+        p.ok(&["connect", &format!("mitayi/{u}/2"), "rail:gnd"]);
+    }
+    p.ok(&["layout"]);
+    let f = findings_of(&p, "mitayi", "sch_regulator_input");
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!(f[0]["refs"][0], "u95", "{f:?}");
+    assert_eq!(f[0]["severity"], "error");
+    assert_eq!(
+        (
+            f[0]["details"]["level"].as_str(),
+            f[0]["details"]["max"].as_str()
+        ),
+        (Some("5 V"), Some("3.6 V"))
+    );
+}

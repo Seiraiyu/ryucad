@@ -34,7 +34,7 @@ const RESETS: &[&str] = &[
     "NSHDN", "SHUTDOWN",
 ];
 /// A regulator's input and output pins' names.
-const INPUTS: &[&str] = &["VIN", "IN", "VI", "PVIN", "AVIN"];
+pub(crate) const INPUTS: &[&str] = &["VIN", "IN", "VI", "PVIN", "AVIN"];
 const OUTPUTS: &[&str] = &["VOUT", "OUT", "VO"];
 /// A regulator's feedback pins' names.
 const FEEDBACK: &[&str] = &["FB", "ADJ", "VSNS", "VSENSE", "SENSE", "VFB"];

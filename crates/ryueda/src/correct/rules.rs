@@ -18,6 +18,7 @@ pub fn all(cx: &Cx) -> Vec<Hit> {
     input_overvoltage(cx, &mut out);
     cap_rating(cx, &mut out);
     resistor_power(cx, &mut out);
+    regulator_input(cx, &mut out);
     out
 }
 
@@ -592,6 +593,45 @@ fn resistor_power(cx: &Cx, out: &mut Vec<Hit>) {
                     "factor": super::RESISTOR_POWER_FACTOR,
                 }),
             });
+        }
+    }
+}
+
+/// A regulator whose input pin's net (a pin named as review's
+/// `regulator_caps` reads one: VIN, IN, VI, PVIN, AVIN) is above its
+/// `max_input_voltage`.
+fn regulator_input(cx: &Cx, out: &mut Vec<Hit>) {
+    for (o, occ) in cx.nl.occurrences.iter().enumerate() {
+        if !cx.subject(o) || cat(cx, o) != Some(Category::Regulator) {
+            continue;
+        }
+        let Some(max) = cx.m.param(o, "max_input_voltage", Dim::VOLTAGE) else {
+            continue;
+        };
+        for (i, pin) in occ.pins.iter().enumerate() {
+            if !crate::dreview::checks::INPUTS.contains(&cx.m.pin_name(o, i).as_str()) {
+                continue;
+            }
+            let Some(n) = pin.net else { continue };
+            let Some(level) = cx.nl.nets[n].level.as_ref() else {
+                continue;
+            };
+            if level.volts > max + 1e-9 {
+                out.push(Hit {
+                    code: "sch_regulator_input",
+                    occ: o,
+                    pins: vec![i],
+                    also: Vec::new(),
+                    message: format!(
+                        "{} is on {} ({}); the regulator takes at most {}",
+                        pin_text(cx, o, i),
+                        cx.nl.nets[n].name,
+                        volts_text(level.volts),
+                        volts_text(max)
+                    ),
+                    details: json!({"level": volts_text(level.volts), "max": volts_text(max)}),
+                });
+            }
         }
     }
 }
