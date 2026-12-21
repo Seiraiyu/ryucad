@@ -24185,3 +24185,86 @@ fn the_rp2040_gains_a_bus_port_and_an_spi_harness() {
     assert!(kinds["harness"].contains("flash/s1"), "{kinds:?}");
     assert!(kinds["bus"].contains("flash/s1"), "{kinds:?}");
 }
+
+/// ryueda 16.D: a via whose span the layer pairs don't name is
+/// `drc_layer_pair`, an error; a scoped rule's pairs let it through.
+#[test]
+fn a_via_outside_the_layer_pairs_is_refused() {
+    let p = Pair::breakout();
+    p.ok(&["preset", "create", "acme-4l", "--from", "jlc-4l"]);
+    p.ok(&["preset", "edit", "acme-4l", "blind_vias=true"]);
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "26,20", "--layers", "4", "--id",
+        "main", "--preset", "acme-4l",
+    ]);
+    p.ok(&[
+        "board",
+        "rules",
+        "set",
+        "main",
+        "layer_pairs=top:bottom,top:in1",
+    ]);
+    let pairs = |p: &Pair| -> Vec<Value> {
+        let drc = p.run_in(&p.direct, "board", &["board", "drc", "main"]).1;
+        let report = if drc["ok"] == true {
+            drc["result"].clone()
+        } else {
+            drc["error"]["details"]["report"].clone()
+        };
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["code"] == "drc_layer_pair")
+            .cloned()
+            .collect()
+    };
+    p.ok(&[
+        "board",
+        "via",
+        "add",
+        "main",
+        "--net",
+        "rail:gnd",
+        "--at",
+        "10,10",
+        "--from",
+        "top",
+        "--to",
+        "in2",
+        "--id",
+        "v1",
+        "--allow-errors",
+    ]);
+    let f = pairs(&p);
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!(f[0]["severity"], "error", "{f:?}");
+    assert_eq!(f[0]["refs"], json!(["main:via/v1"]), "{f:?}");
+    assert_eq!(
+        f[0]["details"]["allowed"],
+        json!([["top", "bottom"], ["top", "in1"]]),
+        "{f:?}"
+    );
+    assert_eq!(f[0]["details"]["from"], "top", "{f:?}");
+    assert_eq!(f[0]["details"]["to"], "in2", "{f:?}");
+    assert_eq!(f[0]["details"]["rule"], "board", "{f:?}");
+    p.ok(&[
+        "board", "via", "add", "main", "--net", "rail:gnd", "--at", "14,10", "--from", "top",
+        "--to", "in1", "--id", "v2",
+    ]);
+    assert_eq!(pairs(&p).len(), 1, "only v1");
+    p.ok(&[
+        "board",
+        "rules",
+        "add",
+        "main",
+        "gnd-pairs",
+        "--scope",
+        r#"{"net":"rail:gnd"}"#,
+        "--priority",
+        "1",
+        "layer_pairs=top:in1,top:in2",
+    ]);
+    // A scoped rule's pairs replace the board's, whole.
+    assert!(pairs(&p).is_empty(), "{:?}", pairs(&p));
+}

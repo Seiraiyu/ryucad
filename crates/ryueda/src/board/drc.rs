@@ -3966,6 +3966,7 @@ pub(crate) type Given = (Vec<Arc<Finding>>, Vec<Finding>);
 const SCOPED: &[Code] = &[
     Code::DrcTrackWidth,
     Code::CopperAcuteAngle,
+    Code::DrcLayerPair,
     Code::DrcDrill,
     Code::DrcViaSpan,
     Code::DrcAnnularRing,
@@ -4933,6 +4934,61 @@ fn via_spans_in(find: &Find, n: usize, board: &str, preset: &Preset, scope: Scop
         .collect()
 }
 
+/// Vias whose span the layer pairs that hold them don't name (ryueda
+/// 16.D): an error, as the board can't be made so. A via
+/// [`via_spans_in`] already refuses (through vias only) is left to it.
+fn layer_pairs_in(
+    find: &Find,
+    n: usize,
+    board: &str,
+    preset: &Preset,
+    rules: &Rules,
+    scope: Scope,
+) -> Vec<Finding> {
+    let name = |l: usize| super::file::CopperLayer::at(l, n).short();
+    let mut out = Vec::new();
+    for v in find.vias() {
+        let r = format!("{board}:via/{}", v.id);
+        if !scope.reference(&r) {
+            continue;
+        }
+        scope.judging();
+        if !preset.blind_vias && (v.from, v.to) != (0, n - 1) {
+            continue;
+        }
+        let mut subject = rules.subject_net(Some(&v.net));
+        subject.kind = Some(crate::query::Kind::Via);
+        let Some((pairs, source)) = rules.layer_pairs_of(&subject) else {
+            continue;
+        };
+        let (a, b) = (name(v.from), name(v.to));
+        let named = pairs
+            .iter()
+            .any(|[x, y]| (x == &a && y == &b) || (x == &b && y == &a));
+        if named {
+            continue;
+        }
+        out.push(finding(
+            Code::DrcLayerPair,
+            Severity::Error,
+            board,
+            vec![r],
+            format!(
+                "via {} runs from {a} to {b}; {source}'s layer pairs don't name that span",
+                v.id
+            ),
+            json!({
+                "from": a,
+                "to": b,
+                "allowed": pairs,
+                "rule": source,
+                "rule_kind": "layer_pairs",
+            }),
+        ));
+    }
+    out
+}
+
 /// What every rule reads.
 struct Ctx<'a> {
     board: &'a str,
@@ -4968,7 +5024,7 @@ thread_local! {
 #[cfg(test)]
 pub(crate) const RULES_LEN: usize = RULES.len();
 
-const RULES: [Rule; 33] = [
+const RULES: [Rule; 34] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance_by(c.conn, c.rules, c.scope, Some(&c.pours)),
@@ -4989,6 +5045,10 @@ const RULES: [Rule; 33] = [
     |c| {
         let f = Find::new(&c.conn.built, c.shapes, c.scope);
         via_spans_in(&f, c.shapes.n(), c.board, c.preset, c.scope)
+    },
+    |c| {
+        let f = Find::new(&c.conn.built, c.shapes, c.scope);
+        layer_pairs_in(&f, c.shapes.n(), c.board, c.preset, c.rules, c.scope)
     },
     |c| rings(c.conn, c.shapes, c.preset, c.scope),
     |c| hole_spacing(c.conn, c.shapes, c.board, c.preset, c.scope),
@@ -5384,6 +5444,7 @@ pub(crate) fn check_edit(
         "rule.widths",
         "rule.drills",
         "rule.via_spans",
+        "rule.layer_pairs",
         "rule.rings",
         "rule.hole_spacing",
         "rule.hole_clearance",
