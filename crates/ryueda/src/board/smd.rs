@@ -85,6 +85,61 @@ fn outward(t: &TrackInfo, e: &Entry) -> Vec<(Point, Point)> {
     segs
 }
 
+/// The track outward from its crossing (see [`outward`]), and on through
+/// each joint where it ends at exactly one other track of its net and
+/// layer, unheld by a via or another pad: a route is often several tracks
+/// end to end. Whether the walk stopped at an arc.
+fn chain(s: &BoardShapes, pd: &PadInfo, t: &TrackInfo, e: &Entry) -> (Vec<(Point, Point)>, bool) {
+    let mut segs = outward(t, e);
+    let ahead = if e.from_end {
+        e.edge + 1
+    } else {
+        super::pairs::edges(t).len() - e.edge
+    };
+    if segs.len() < ahead {
+        return (segs, true);
+    }
+    let mut seen = vec![t.id.as_str()];
+    while let Some(&(_, end)) = segs.last() {
+        if held(s, &t.net, pd, end) {
+            break;
+        }
+        let ends = |u: &TrackInfo| -> Option<(Point, Point)> {
+            let path = super::pairs::edges(u);
+            match (path.first()?, path.last()?) {
+                (Edge::Segment(f), Edge::Segment(l)) => Some((f.a, l.b)),
+                _ => None,
+            }
+        };
+        let next: Vec<(&TrackInfo, bool)> = s
+            .tracks
+            .iter()
+            .filter(|u| u.net == t.net && u.layer == t.layer && !seen.contains(&u.id.as_str()))
+            .filter_map(|u| {
+                let (f, l) = ends(u)?;
+                (f == end || l == end).then_some((u, f == end))
+            })
+            .collect();
+        let [(u, forward)] = next[..] else {
+            break;
+        };
+        seen.push(u.id.as_str());
+        let path = super::pairs::edges(u);
+        let order: Vec<&Edge> = if forward {
+            path.iter().collect()
+        } else {
+            path.iter().rev().collect()
+        };
+        for g in order {
+            let Edge::Segment(g) = g else {
+                return (segs, true);
+            };
+            segs.push(if forward { (g.a, g.b) } else { (g.b, g.a) });
+        }
+    }
+    (segs, false)
+}
+
 /// Whether `v` runs the way `first` does: under 1 µm off a millimetre.
 fn straight_on(first: V, v: V) -> bool {
     let c = first.cross(v).abs() as f64;
@@ -121,7 +176,7 @@ fn to_corner(
     refs: &[String],
 ) -> Option<Finding> {
     let rule = rules.smd_to_corner_of(subject)?;
-    let segs = outward(t, e);
+    let (segs, arc) = chain(s, pd, t, e);
     let (first_a, first_b) = *segs.first()?;
     let first = first_b.minus(first_a);
     if first.is_zero() {
@@ -139,17 +194,11 @@ fn to_corner(
             return None;
         }
     }
-    // A track that ends straight, or bends where an arc starts past its
-    // run, has no corner to judge.
-    let ahead = if e.from_end {
-        e.edge + 1
-    } else {
-        super::pairs::edges(t).len() - e.edge
-    };
+    // A track that ends straight has no corner to judge.
     let at = match bend {
         Some(at) => at,
         // The walk stopped at an arc: it turns where it starts.
-        None if segs.len() < ahead => segs.last()?.1,
+        None if arc => segs.last()?.1,
         None => return None,
     };
     if run >= rule.value || held(s, &t.net, pd, at) {
@@ -471,6 +520,55 @@ mod tests {
         assert_eq!(c[0].details["length_nm"], 100_000);
         assert_eq!(c[0].details["at"], json!([5_600_000, 5 * MM]));
         assert_eq!(c[0].refs, ["b:track/t1", "b:u1/1"]);
+    }
+
+    #[test]
+    fn a_bend_at_a_joint_between_tracks_is_smd_to_corner() {
+        // t1's bend 0.1 mm off the pad, at its joint with t2 (drawn
+        // backwards); a second track at the joint, or a via on it, leaves
+        // no one way on.
+        let judged = |extra: bool, via: bool| {
+            let mut s = board(20 * MM, 10 * MM);
+            s.smd("u1", "1", (5 * MM, 5 * MM), (MM, 600 * UM), Some("a"))
+                .track(
+                    "t1",
+                    "a",
+                    CopperLayer::Top,
+                    200 * UM,
+                    &[(5 * MM, 5 * MM), (5_600_000, 5 * MM)],
+                )
+                .track(
+                    "t2",
+                    "a",
+                    CopperLayer::Top,
+                    200 * UM,
+                    &[(6_600_000, 6 * MM), (5_600_000, 5 * MM)],
+                );
+            if extra {
+                s.track(
+                    "t3",
+                    "a",
+                    CopperLayer::Top,
+                    200 * UM,
+                    &[(5_600_000, 5 * MM), (5_600_000, 3 * MM)],
+                );
+            }
+            if via {
+                s.via("v1", "a", (5_600_000, 5 * MM), 300 * UM, 600 * UM);
+            }
+            s.id = "b".into();
+            judge(&s, "b", &rules(), &Scope::All)
+                .into_iter()
+                .filter(|f| f.code == Code::SmdToCorner)
+                .collect::<Vec<_>>()
+        };
+        let c = judged(false, false);
+        assert_eq!(c.len(), 1, "{c:?}");
+        assert_eq!(c[0].details["length_nm"], 100_000);
+        assert_eq!(c[0].details["at"], json!([5_600_000, 5 * MM]));
+        assert_eq!(c[0].refs, ["b:track/t1", "b:u1/1"]);
+        assert!(judged(true, false).is_empty());
+        assert!(judged(false, true).is_empty());
     }
 
     fn rules_of(json: &str) -> Rules {

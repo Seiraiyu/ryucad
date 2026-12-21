@@ -240,6 +240,71 @@ fn plane_faults_give_exactly_their_findings() {
     }
 }
 
+/// ryueda 16.D's copper and SMT faults (plan 1546 Task 20): each, drawn on
+/// a seeded board that is clean without it, gives exactly its code, on
+/// one thread and eight.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: seeded boards")]
+fn copper_and_smt_faults_give_exactly_their_findings() {
+    let on = |spec: &Spec, threads: usize| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| check(spec))
+    };
+    for seed in 0..8u64 {
+        let base = board_gen::seeded(seed);
+        let n = (0..base.count())
+            .find(|&n| base.straight(n))
+            .expect("a straight connection");
+        let four = Spec {
+            layers: 4,
+            ..base.clone()
+        };
+        let seeded = board_gen::seeded(seed);
+        let planes = Spec {
+            layers: 4,
+            planes: true,
+            cols: 6,
+            via_every: 4,
+            parts: seeded.parts.max(12),
+            ..seeded
+        };
+        for clean in [&base, &four, &planes] {
+            let f = check(clean);
+            assert!(f.is_empty(), "seed {seed}: {f:#?}");
+        }
+        let cases = [
+            (&base, Fault::Antenna(n), Code::CopperAntenna),
+            (&base, Fault::AcuteJoin(n), Code::CopperAcuteAngle),
+            (&base, Fault::Sliver, Code::CopperSliver),
+            (&four, Fault::LayerPair, Code::DrcLayerPair),
+            (&base, Fault::CornerBend(n), Code::SmdToCorner),
+            (&base, Fault::NeckDown(n), Code::SmdNeck),
+            (&base, Fault::CornerEntry(n), Code::SmdEntry),
+            // Connection 0 goes by through vias, its net `in2`'s plane.
+            (&planes, Fault::FarCap(0), Code::SmdToPlane),
+        ];
+        for (spec, fault, code) in cases {
+            let spec = Spec {
+                fault: Some(fault),
+                ..spec.clone()
+            };
+            for threads in [1, 8] {
+                let f = on(&spec, threads);
+                let mut c = codes(&f);
+                c.dedup();
+                assert_eq!(
+                    c,
+                    &[code][..],
+                    "seed {seed}, {fault:?}, {threads} threads: {f:#?}"
+                );
+            }
+        }
+    }
+}
+
 /// ryueda 16.B: mask, paste and designator faults on seeded boards each
 /// give exactly their code, on one thread and eight.
 #[test]
@@ -1218,7 +1283,12 @@ fn live_equals_a_rebuild_after_every_edit() {
                 1 => Some(serde_json::json!({"defaults": {
                 "connect": {"spokes": 3, "angle": 45}, "plane_clearance_nm": 250000,
                 "plane_neck_min_nm": 200000, "return_path": "warning"}})),
-                _ => None,
+                // And the rest under 16.D's: a layer pair, a wider least
+                // sliver, a longer straight run out of pads, and an SMD
+                // capacitor's plane distance on every part.
+                _ => Some(serde_json::json!({"defaults": {
+                "layer_pairs": [["top", "bottom"]], "copper_sliver_min_nm": 200000,
+                "smd_to_corner_nm": 400000, "smd_to_plane_max_nm": 3000000}})),
             },
             ..board_gen::seeded_multilayer(seed)
         };
@@ -1279,9 +1349,10 @@ fn live_equals_a_rebuild_after_every_edit() {
             // (ryueda 8.B); 12 and 13 move a pour's islands and open a net
             // (ryueda 21.C: the kept view, compare and measures).
             // Kind 11 renames a net (ryueda 18.B): the carried pieces
-            // must not keep the old names in the findings.
+            // must not keep the old names in the findings. Kind 14 adds a
+            // stub off a track (ryueda 16.D's antennae, angles and pads).
             let mut renamed = false;
-            match board_gen::next(&mut r) % 14 {
+            match board_gen::next(&mut r) % 15 {
                 10 if history.len() > 1 => {
                     history.pop();
                     files = history.last().unwrap().clone();

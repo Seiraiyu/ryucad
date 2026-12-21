@@ -74,6 +74,37 @@ pub enum Fault {
     /// On a planes board: four spokes stated for every connection (ryueda
     /// 16.C: pour_thermal_starved where fewer are kept).
     Starved,
+    /// Connection `n` (a [`Spec::straight`] one) with a 1 mm stub of its
+    /// net off its middle, its end on nothing (ryueda 16.D:
+    /// copper_antenna).
+    Antenna(usize),
+    /// Connection `n` (straight) through two joints at a third and two
+    /// thirds of its run, with a loop of its net between them below the
+    /// row that leaves each at 30° (ryueda 16.D: copper_acute_angle).
+    AcuteJoin(usize),
+    /// The footprint's pad 1 with an 80 µm copper finger drawn off its
+    /// edge, on every part (ryueda 16.D: copper_sliver).
+    Sliver,
+    /// On four layers: the board's rules allow vias from `top` to `in1`
+    /// only, so every through via is outside its pairs (ryueda 16.D:
+    /// drc_layer_pair).
+    LayerPair,
+    /// Connection `n` (straight), at the least track width, leaving its
+    /// first pad straight for 180 µm past the pad's edge, then bending
+    /// (ryueda 16.D: smd_to_corner).
+    CornerBend(usize),
+    /// Connection `n` (straight) drawn 600 µm wide, over its pads'
+    /// narrower side (560 µm) but within the face it leaves by (ryueda
+    /// 16.D: smd_neck).
+    NeckDown(usize),
+    /// Connection `n` (straight) leaving its first pad through the pad's
+    /// corner (ryueda 16.D: smd_entry).
+    CornerEntry(usize),
+    /// On a planes board, every part a capacitor: connection `n` (by
+    /// vias) with its first via gone, so its first pad's nearest via into
+    /// the plane is its second, over 2 mm along (ryueda 16.D:
+    /// smd_to_plane).
+    FarCap(usize),
 }
 
 /// Where [`Fault::Neck`]'s slot crosses the board: half a pitch right of
@@ -270,6 +301,18 @@ impl Spec {
         (x + sign * PAD, y)
     }
 
+    /// Whether connection `n` runs straight along its row on the top
+    /// layer: no vias, no inner layer, both parts on the top (ryueda 16.D's
+    /// faults are drawn on these).
+    pub fn straight(&self, n: usize) -> bool {
+        n + 1 < self.count()
+            && self.same_row(n)
+            && !self.by_vias(n)
+            && !self.inner(n)
+            && !self.bottom(n)
+            && !self.bottom(n + 1)
+    }
+
     fn same_row(&self, n: usize) -> bool {
         n / self.cols == (n + 1) / self.cols
     }
@@ -352,6 +395,11 @@ fn rules_of(s: &Spec) -> Option<Value> {
             "set": {"plane_neck_min_nm": 500_000}}})),
         _ => None,
     };
+    if s.fault == Some(Fault::LayerPair) {
+        let mut r = s.rules.clone().unwrap_or_else(|| json!({}));
+        r["defaults"]["layer_pairs"] = json!([["top", "in1"]]);
+        return Some(r);
+    }
     if s.fault == Some(Fault::Starved) {
         let mut r = s.rules.clone().unwrap_or_else(|| json!({}));
         r["defaults"]["connect"] = json!({"spokes": 4});
@@ -389,6 +437,39 @@ fn split(a: (i64, i64), b: (i64, i64), k: usize) -> Vec<((i64, i64), (i64, i64))
 /// chain order are `c<k>/r<i>`.
 pub fn write(dir: &Path, s: &Spec) {
     generated::write(dir, s.channels, s.parts);
+    if s.fault == Some(Fault::Sliver) {
+        let pad = |n: &str, x: i64| {
+            json!({"number": n, "kind": "smd", "shape": {"type": "rect"}, "at": [x, 0], "size": [560_000, 620_000],
+                   "layers": ["copper.top", "mask.top", "paste.top"]})
+        };
+        put(
+            dir,
+            "library/footprints/r_0402.json",
+            "ryueda.footprint",
+            json!({"name": "R_0402", "mount": "smd",
+                   "pads": {"p1": pad("1", -480_000), "p2": pad("2", 480_000)},
+                   "graphics": {"g1": {"layer": "courtyard.top", "type": "rect", "start": [-1_000_000, 500_000],
+                                       "end": [1_000_000, -500_000], "width_nm": 50_000},
+                                "finger": {"layer": "copper.top", "type": "line", "start": [-480_000, 330_000],
+                                           "end": [-480_000, 440_000], "width_nm": 80_000}}}),
+        );
+    }
+    if matches!(s.fault, Some(Fault::FarCap(_))) {
+        // Every part a capacitor, by its prefix.
+        let path = dir.join("library/components/r.json");
+        let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(v["prefix"], "R", "{v}");
+        v["prefix"] = json!("C");
+        let kind = v["kind"].as_str().unwrap().to_owned();
+        let body: serde_json::Map<String, Value> = v
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(k, _)| *k != "kind" && *k != "format")
+            .map(|(k, x)| (k.clone(), x.clone()))
+            .collect();
+        put(dir, "library/components/r.json", &kind, Value::Object(body));
+    }
     let p = ryueda::project::Project::load(dir).unwrap();
     let design = ryueda::id::Id::parse("d", "design").unwrap();
     let (_, occs) = ryueda::board::occ::occurrences(&p, &design).unwrap();
@@ -453,11 +534,22 @@ pub fn write(dir: &Path, s: &Spec) {
         } else {
             (a, b)
         };
+        // Over the pads' narrower side (560 µm), under the 620 µm face it
+        // leaves by, so it spills over no corner (smd_entry's).
+        let width = match s.fault {
+            Some(Fault::NeckDown(f)) if id.starts_with(&format!("t{f}_")) => 600 * UM,
+            // At the least width, so its bend 180 µm off the pad clears the
+            // pad's mask opening by the preset's 90 µm.
+            Some(Fault::CornerBend(f)) if id.starts_with(&format!("t{f}_")) => {
+                preset.track_width_min_nm
+            }
+            _ => s.width,
+        };
         put(
             dir,
             &format!("boards/main/tracks/{id}.json"),
             "ryueda.track",
-            json!({"net": net, "layer": layer, "width_nm": s.width, "points": [[a.0, a.1], [b.0, b.1]]}),
+            json!({"net": net, "layer": layer, "width_nm": width, "points": [[a.0, a.1], [b.0, b.1]]}),
         );
     };
     for n in 0..s.count() - 1 {
@@ -492,6 +584,9 @@ pub fn write(dir: &Path, s: &Spec) {
                 _ => (a.0 + dir_x * VIA_OFFSET, a.1),
             };
             let vb = (s.pad(n + 1, 1).0 - dir_x * VIA_OFFSET, a.1);
+            // FarCap: the first via gone, its legs to the second.
+            let far = s.fault == Some(Fault::FarCap(n));
+            let va = if far { vb } else { va };
             let blind =
                 matches!(s.fault, Some(Fault::InnerBlind(f) | Fault::InnerMove(f)) if f == n);
             let middle = if s.fault == Some(Fault::InnerMove(n)) {
@@ -503,6 +598,9 @@ pub fn write(dir: &Path, s: &Spec) {
             };
             legs = vec![("top", a, va), (middle, va, vb), ("top", vb, b)];
             for (k, at) in [("a", va), ("b", vb)] {
+                if far && k == "a" {
+                    continue;
+                }
                 let (mut drill, mut dia) = s.via;
                 if k == "a" && s.fault == Some(Fault::ShrunkVia(n)) {
                     let ring = preset.via_annular_ring_min_nm;
@@ -536,6 +634,54 @@ pub fn write(dir: &Path, s: &Spec) {
                     via,
                 );
             }
+        }
+        // ryueda 16.D's faults on a straight connection.
+        let dx = if b.0 > a.0 { 1 } else { -1 };
+        let along = |d: i64, up: i64| (a.0 + dx * d, a.1 + up);
+        let span = (b.0 - a.0).abs();
+        match s.fault {
+            Some(Fault::Antenna(f)) if f == n => {
+                let m = along(span / 2, 0);
+                legs.push(("top", m, (m.0, m.1 + MM)));
+            }
+            Some(Fault::AcuteJoin(f)) if f == n => {
+                let (m, q) = (along(span / 3, 0), along(2 * span / 3, 0));
+                // tan 30° = 577/1000: each side leaves at 30°.
+                let half = (q.0 - m.0).abs() / 2;
+                let p = ((m.0 + q.0) / 2, a.1 - half * 577 / 1000);
+                legs = vec![
+                    ("top", a, m),
+                    ("top", m, q),
+                    ("top", q, b),
+                    ("top", m, p),
+                    ("top", p, q),
+                ];
+            }
+            Some(Fault::CornerBend(f)) if f == n => {
+                // 180 µm past the pad's edge (280 µm from its centre),
+                // under the 0.2 mm default, then shallow bends down, along
+                // and back.
+                let c = along(PAD_W / 2 + 180 * UM, 0);
+                let d = (c.0 + dx * MM, c.1 - 200 * UM);
+                let e = along(span / 2, -200 * UM);
+                let g = (e.0 + dx * MM, a.1);
+                legs = vec![
+                    ("top", a, c),
+                    ("top", c, d),
+                    ("top", d, e),
+                    ("top", e, g),
+                    ("top", g, b),
+                ];
+            }
+            Some(Fault::CornerEntry(f)) if f == n => {
+                // Out through the pad's corner (280 µm by 310 µm from its
+                // centre), along, and back at 45°.
+                let g = along(PAD_W, -620 * UM);
+                let h = along(PAD_W + 840 * UM, -620 * UM);
+                let i = along(PAD_W + 840 * UM + 620 * UM, 0);
+                legs = vec![("top", a, g), ("top", g, h), ("top", h, i), ("top", i, b)];
+            }
+            _ => {}
         }
         // A via on its pad's centre (ViaInPad) meets the pad without a
         // leg: a track of one point isn't a track.
@@ -949,6 +1095,41 @@ pub fn edit(files: &mut BTreeMap<String, Vec<u8>>, s: &Spec, kind: u64, r: &mut 
             v.as_object_mut().unwrap().remove("format");
             v.as_object_mut().unwrap().remove("kind");
             put_in(files, &t, "ryueda.track", v);
+        }
+        14 => {
+            // ryueda 16.D: a stub of a track's net off one of its ends, at
+            // a seeded angle and length: an antenna, and by its angle an
+            // acute join, or near a pad a bend or an entry; a later edit
+            // or undo clears it.
+            let Some(t) = pick(&tracks, r) else { return };
+            let v = json_of(files, &t);
+            let Some(pts) = v["points"].as_array().cloned() else {
+                return;
+            };
+            let k = if next(r) % 2 == 0 { 0 } else { pts.len() - 1 };
+            let at = (pts[k][0].as_i64().unwrap(), pts[k][1].as_i64().unwrap());
+            const DIRS: [(i64, i64); 8] = [
+                (1000, 0),
+                (707, 707),
+                (0, 1000),
+                (-707, 707),
+                (966, 259),
+                (259, 966),
+                (-966, 259),
+                (866, -500),
+            ];
+            let (ux, uy) = DIRS[(next(r) % 8) as usize];
+            let sign = if next(r) % 2 == 0 { 1 } else { -1 };
+            let len = 300 * UM + (next(r) % 1_200) as i64 * UM;
+            let end = (at.0 + sign * ux * len / 1000, at.1 + sign * uy * len / 1000);
+            let id = format!("s{}", next(r) % 100_000);
+            put_in(
+                files,
+                &format!("boards/main/tracks/{id}.json"),
+                "ryueda.track",
+                json!({"net": v["net"], "layer": v["layer"], "width_nm": v["width_nm"],
+                       "points": [[at.0, at.1], [end.0, end.1]]}),
+            );
         }
         7 => {
             let extra: Vec<String> = files
