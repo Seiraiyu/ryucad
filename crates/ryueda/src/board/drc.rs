@@ -8313,6 +8313,7 @@ mod tests {
     fn an_untied_pour_is_its_nets_open() {
         use crate::board::pour::{Pour, PourInfo};
         let pour = || PourInfo {
+            drawn: Default::default(),
             id: crate::id::Id::parse("p1", "pour").unwrap(),
             net: "gnd".into(),
             whole: true,

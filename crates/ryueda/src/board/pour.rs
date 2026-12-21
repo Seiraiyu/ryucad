@@ -289,6 +289,13 @@ pub struct PourInfo {
     pub layer: usize,
     pub rules: PourRules,
     pub polygons: Polygons,
+    /// What its designer drew: its boundary (its contour less its
+    /// cutouts, or the board's outline for a plane) less the keepouts of
+    /// pours on its layer, before any clearance. Acid traps are judged
+    /// here, not on the fill (ryueda 16.D, the coxswain's ruling): a wedge
+    /// the fill makes where a clearance arc meets its outline is no
+    /// designer's trap.
+    pub drawn: Polygons,
     /// Each kept polygon as a shape, in the polygons' order.
     pub regions: Vec<std::sync::Arc<Shape>>,
     /// Each region's tile corner and index in its tile (ryueda 7.E).
@@ -526,6 +533,7 @@ fn fill_one(
     let limit = poly::shrink(outline, reach(rules.edge_clearance(Some(net)).value), &opts);
     let mut area = poly::intersection(&boundary, &limit);
     let mut cut: Vec<Polygons> = Vec::new();
+    let mut kept_out: Vec<Polygons> = Vec::new();
     for k in &s.keepouts {
         let keeps = k.keeps.iter().any(|x| {
             matches!(
@@ -535,8 +543,14 @@ fn fill_one(
         });
         if keeps && k.layers.contains(&l) {
             cut.push(poly::grow(&flat(&k.shape), BOUND + 1, &opts));
+            kept_out.push(flat(&k.shape));
         }
     }
+    let drawn = if kept_out.is_empty() {
+        boundary.clone()
+    } else {
+        poly::difference(&boundary, &fill::union_all(&kept_out))
+    };
     // The pour's and its items' layer, by position (`top`, `in1`, …),
     // and whether its neighbours' needs are judged by subject (ryueda 16.C).
     let lname_owned = position_name(l, n);
@@ -844,6 +858,7 @@ fn fill_one(
             })
             .collect(),
         polygons: t.polygons(),
+        drawn,
         tiled: t,
         grown: std::sync::Arc::new(made.into_inner().unwrap()),
     }
@@ -1284,7 +1299,7 @@ pub fn findings(s: &BoardShapes, board: &str, rules: &Rules) -> Vec<super::drc::
             subject.layer = Some(lname.as_str());
             let least = rules.acute_angle_min_of(&subject);
             if least.value > 0 {
-                for (at, angle) in acid_traps(&f.polygons, least.value) {
+                for (at, angle) in acid_traps(&f.drawn, least.value) {
                     out.push(super::drc::finding(
                         Code::CopperAcuteAngle,
                         Severity::Warning,
@@ -1737,6 +1752,61 @@ mod tests {
             got[0]["at"][1].as_i64().unwrap() - 5 * MM,
         );
         assert!(x * x + y * y < (MM / 2) * (MM / 2), "{got:?}");
+        let a = got[0]["angle_mdeg"].as_i64().unwrap();
+        assert!((29_000..31_000).contains(&a), "{got:?}");
+    }
+
+    /// ryueda 16.D (the coxswain's ruling): acid traps are judged at the
+    /// corners a pour's designer drew, not where the fill's clearances
+    /// cut its copper: those wedges are silent; a 30° notch drawn in a pour's contour warns. Another net's
+    /// via 0.7 mm from the board's edge cuts the plane's edge clearance, so
+    /// the fill's copper meets itself in two 77° wedges either side of it.
+    #[test]
+    fn acid_traps_are_judged_at_drawn_corners_only() {
+        let acute = |s: &BoardShapes, pours: &[(Id, Pour)]| {
+            let mut s = s.clone();
+            s.pours = fill_all(pours, &s, &rules(), &JLC_2L, &[]);
+            let fill = s.pours[0].polygons.clone();
+            let got: Vec<serde_json::Value> = findings(&s, "b", &rules())
+                .into_iter()
+                .filter(|f| f.code == Code::CopperAcuteAngle)
+                .map(|f| f.details)
+                .collect();
+            (acid_traps(&fill, 90_000), got)
+        };
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("r1", "1", (3 * MM, 5 * MM), (MM, MM), Some("gnd"))
+            .via("v1", "sig", (10 * MM, 700 * UM), 300 * UM, 600 * UM);
+        s.id = "b".into();
+        let plane = vec![(Id::parse("p1", "pour").unwrap(), plane("gnd"))];
+        let (in_fill, got) = acute(&s, &plane);
+        assert!(!in_fill.is_empty(), "the fill makes no wedge to judge");
+        assert!(got.is_empty(), "{got:?}");
+        // A pour whose contour has a 30° notch from its top edge, its tip
+        // at (10, 5): 3 mm · tan 15° = 0.804 mm either side at the top.
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("r1", "1", (3 * MM, 3 * MM), (MM, MM), Some("gnd"));
+        s.id = "b".into();
+        let line = |x: i64, y: i64| crate::board::file::Op::Line { to: [x, y] };
+        let notched = Pour {
+            whole: false,
+            contour: Some(crate::board::file::Contour {
+                start: [2 * MM, 2 * MM],
+                edges: vec![
+                    line(18 * MM, 2 * MM),
+                    line(18 * MM, 8 * MM),
+                    line(10_803_848, 8 * MM),
+                    line(10 * MM, 5 * MM),
+                    line(9_196_152, 8 * MM),
+                    line(2 * MM, 8 * MM),
+                    line(2 * MM, 2 * MM),
+                ],
+            }),
+            ..Pour::whole("gnd", CopperLayer::Top)
+        };
+        let (_, got) = acute(&s, &[(Id::parse("p1", "pour").unwrap(), notched)]);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0]["at"], serde_json::json!([10 * MM, 5 * MM]));
         let a = got[0]["angle_mdeg"].as_i64().unwrap();
         assert!((29_000..31_000).contains(&a), "{got:?}");
     }

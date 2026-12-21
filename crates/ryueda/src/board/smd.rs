@@ -690,6 +690,7 @@ mod tests {
             }
             let mut r = rules_of(json);
             s.pours.push(PourInfo {
+                drawn: Default::default(),
                 id: crate::id::Id::parse("p1", "pour").unwrap(),
                 net: "gnd".into(),
                 whole: true,
