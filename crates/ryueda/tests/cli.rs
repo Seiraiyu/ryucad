@@ -24136,6 +24136,84 @@ fn lint_rule_list_golden() {
     assert_eq!(l["layers"][3]["rules"][0]["full"], "me:bus_straight", "{l}");
 }
 
+/// [`Pair::rp2040`] whose organisation's library is `passives`, its style
+/// locking the rule `org:active_low_n` (ryueda 18.D, #1589).
+fn rp2040_with_org() -> Pair {
+    let p = Pair::rp2040();
+    let m = fs::read_to_string(p.direct.join("board/ryueda.json")).unwrap();
+    let mut v: Value = serde_json::from_str(&m).unwrap();
+    v["schematic"] = json!({"style_from": "passives"});
+    p.write("board/ryueda.json", &ryueda::canonical::to_string(&v));
+    p.write(
+        "passives/style.json",
+        r#"{"kind": "ryueda.style", "format": 1, "locks": ["lint.rules.org:active_low_n"]}"#,
+    );
+    p
+}
+
+/// #1589, the owner's cases. "Active-low nets follow the convention", as
+/// an organisation rule it locks: judged on the sheets, and no project
+/// turns it off. (The WS2812's level mismatch, #1589's last case, is
+/// 18.E's: pin attributes.)
+#[test]
+fn owners_active_low_rule_from_the_organisation() {
+    let p = rp2040_with_org();
+    p.ok(&["layout"]);
+    p.ok(&[
+        "lint",
+        "rule",
+        "add",
+        "--org",
+        "--json",
+        r#"{"id":"active_low_n","what":"Active-low nets follow the convention",
+        "select":{"kind":"net"},"require":{"naming":"active_low"}}"#,
+    ]);
+    let d = p.ok(&["describe", "--block", "mitayi"]).to_string();
+    assert!(d.contains("org:active_low_n"), "{d}");
+    assert!(d.contains("RUN"), "{d}");
+    p.fails(
+        &["lint", "configure", "--severity", "org:active_low_n=off"],
+        "style_locked",
+        1,
+    );
+}
+
+/// #1589: "decoupling left of its IC" steers the layout: U1's decoupling
+/// capacitors, found unmet before the rule, are placed by it.
+#[test]
+fn owners_decoupling_left_rule_steers() {
+    let p = Pair::rp2040();
+    p.ok(&["layout"]);
+    let rule = r#"{"id":"dec_left","what":"Decoupling left of its IC",
+        "select":{"all":[{"kind":"component"},{"idiom":"decoupling"},
+            {"any":[{"name":"C1"},{"name":"C6"},{"name":"C8"}]}]},
+        "require":{"position":{"of":{"name":"U1"},"side":"left"}}}"#;
+    let before = p.ok(&["lint", "rule", "test", rule])["findings"]
+        .as_array()
+        .unwrap()
+        .len();
+    assert!(before > 0, "the plain layout already meets it: no test");
+    let out = p.ok(&["lint", "rule", "add", "--json", rule]);
+    assert_eq!(out["laid_out"], json!(["mitayi"]), "{out}");
+    let after = p.ok(&["lint", "rule", "test", "project:dec_left"]);
+    let n = after["findings"].as_array().unwrap().len();
+    assert!(n < before, "{before} before, {n} after: {after}");
+}
+
+/// #1589: a person's own rule is shown, as a preference, and never fails
+/// `check`, even at error.
+#[test]
+fn owners_personal_rule_never_fails_check() {
+    let p = Pair::breakout();
+    p.ok(&["layout"]);
+    p.personal_rules(
+        r#"{"mine":{"what":"w","severity":"error","select":{"kind":"net"},"require":{"name":"NOPE"}}}"#,
+    );
+    let d = p.ok(&["describe", "--block", "breakout"]).to_string();
+    assert!(d.contains("me:mine") && d.contains("\"preference\""), "{d}");
+    p.ok(&["check"]);
+}
+
 /// ryueda 18.D Task 23: `lint rule add`, `edit`, `remove` and `show` in
 /// the project's, a library's, the organisation's and a person's layer;
 /// a file write is one logged change, undone as one; a bad rule is
