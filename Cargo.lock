@@ -4907,6 +4907,7 @@ dependencies = [
  "miniz_oxide 0.8.9",
  "pdf-writer",
  "ryu-math",
+ "serde_json",
  "subsetter",
  "ttf-parser",
 ]
