@@ -26,7 +26,7 @@ fn seeded_boms_count_diff_and_key_their_lines() {
         for o in &n.occurrences {
             let id = o.of.rsplit('/').next().unwrap();
             let e = by_net.entry(format!("self/{id}")).or_default();
-            if !ryueda::erc::occurrence_dnp(&p, o) {
+            if !ryueda::conn::dnp(&p, o) {
                 *e += 1;
             }
         }

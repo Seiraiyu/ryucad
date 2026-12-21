@@ -79,7 +79,7 @@ impl<'a> Model<'a> {
                     tags: comp
                         .map(|c| c.tags.iter().cloned().collect())
                         .unwrap_or_default(),
-                    dnp: crate::erc::occurrence_dnp(p, o),
+                    dnp: crate::conn::dnp(p, o),
                 }
             })
             .collect();

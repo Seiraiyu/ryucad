@@ -172,7 +172,7 @@ pub fn lines_of(p: &Project, occs: &[&Occurrence], build: u64) -> Vec<Line> {
             }
         });
         let name = o.refdes.clone().unwrap_or_else(|| o.reference.clone());
-        if crate::erc::occurrence_dnp_of(p, o, comp) {
+        if crate::conn::dnp_of(p, o, comp) {
             acc.dnp.push(name);
         } else {
             acc.refdes.push(name);
@@ -640,7 +640,7 @@ mod tests {
         let populated = n
             .occurrences
             .iter()
-            .filter(|o| !crate::erc::occurrence_dnp(&p, o))
+            .filter(|o| !crate::conn::dnp(&p, o))
             .count() as u64;
         assert_eq!(lines.iter().map(|l| l.quantity).sum::<u64>(), populated);
         let mut keys: Vec<&str> = lines.iter().map(|l| l.key.as_str()).collect();
