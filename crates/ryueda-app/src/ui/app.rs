@@ -166,6 +166,7 @@ impl App {
             "edit.set_width" => w.asking = Some(crate::core::act::Asking::Width("0.25mm".into())),
             "edit.set_class" => w.asking = Some(crate::core::act::Asking::Class(String::new())),
             "view.comments" => w.open_comments(),
+            "view.documents" => w.open_documents(),
             _ => {}
         }
     }
@@ -483,6 +484,12 @@ impl App {
 
     /// The Comments tile opens when a comment is begun or chosen (ryueda
     /// 19.A).
+    fn follow_documents(&mut self) {
+        if self.opened_mut().is_some_and(|w| w.take_open_documents()) {
+            shell::open(&SPEC, &mut self.tree, "documents");
+        }
+    }
+
     fn follow_comments(&mut self) {
         if self.opened_mut().is_some_and(|w| w.take_open_comments()) {
             shell::open(&SPEC, &mut self.tree, "comments");
@@ -519,6 +526,7 @@ impl App {
         self.follow_merge();
         self.follow_board();
         self.follow_comments();
+        self.follow_documents();
         let title = self.title();
         if self.titled.as_ref() != Some(&title) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
