@@ -944,6 +944,7 @@ copper_antenna exit 1 "Track end touching nothing"
   at arr The open end: `[x, y]`, nanometres.
   length_nm num The stub's length from its last junction, in nanometres.
   via str The via, by ID, when the antenna is a via.
+  reach_nm num How far from `at` the finding looks, in nanometres: an edit nearer judges it again.
 
 copper_acute_angle exit 1 "Acute copper angle"
   net str The net.
@@ -963,6 +964,7 @@ copper_sliver exit 1 "Copper sliver"
   rule_nm num The least width the rule asks, in nanometres.
   rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
   rule_kind str `copper_sliver_min`.
+  reach_nm num How far from `at` the finding looks, in nanometres: an edit nearer judges it again.
 
 drc_layer_pair exit 1 "Via span outside the layer pairs"
   from str The via's first layer.
