@@ -23,7 +23,9 @@ use crate::board::pour::{Connect, Islands, Pour, ThermalRule};
 use crate::conn::{refdes_ok, refdes_placeholder};
 use crate::error::{Code, Error, Result};
 use crate::footprint::{Footprint, Keep, Shape};
-use crate::import::model::{self, Key, LibCompSpec, LibFootprint, Library, NetRef, Note, To};
+use crate::import::model::{
+    self, Key, LibCompSpec, LibFootprint, Library, NetRef, Note, To, ViaInPadFrom,
+};
 use crate::symbol::{Fill, Graphic as SymGraphic, Pin, PinShape, PinType, Side, Symbol};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -334,6 +336,7 @@ pub fn map(
         pours: BTreeMap::new(),
         keepouts: BTreeMap::new(),
         drawings: BTreeMap::new(),
+        via_in_pad_from: None,
     };
     // Footprints: bodies by key, distinct ones apart.
     let mut bodies: BTreeMap<String, Vec<Footprint>> = BTreeMap::new();
@@ -945,6 +948,28 @@ pub fn map(
     if defaults.via_in_pad == Some(crate::board::rules::ViaInPad::Filled) {
         preset.via_in_pad = crate::board::preset::ViaInPadOffer::FilledCapped;
     }
+    // Where the via-in-pad rule came from (ryueda 23.C, #1709); none
+    // said is KiCad's own default, which never judges a via in a pad of
+    // its net (Q2217, option 0, the coxswain).
+    board.via_in_pad_from = Some(
+        match (
+            ctx.dru.and_then(|d| d.via_in_pad_rule.clone()),
+            defaults.via_in_pad,
+        ) {
+            (Some(rule), _) => ViaInPadFrom::Rule {
+                source: src.to_owned(),
+                said: format!(".kicad_dru rule {rule}"),
+            },
+            (None, Some(_)) => ViaInPadFrom::Rule {
+                source: src.to_owned(),
+                said: "the vias' filling and capping".to_owned(),
+            },
+            (None, None) => ViaInPadFrom::Unchecked {
+                source: src.to_owned(),
+                why: "KiCad doesn't check via-in-pad without a custom rule".to_owned(),
+            },
+        },
+    );
     board.preset = preset;
     board.rules = defaults;
     board.class_rules = classes;

@@ -11,7 +11,7 @@ use super::records::Props;
 use super::units::{self, Rounding};
 use crate::board::rules::{PairRule, PourRule, RuleSet, ViaInPad, ViaRule};
 use crate::error::Code;
-use crate::import::model::{Board, Design, NetRef, Note};
+use crate::import::model::{Board, Design, NetRef, Note, ViaInPadFrom};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// An Altium query, as far as ryueda's rules can say it.
@@ -618,6 +618,21 @@ pub fn apply(
             _ => drop(p, notes, "scope"),
         }
     }
+    // Where the via-in-pad rule came from (ryueda 23.C, #1709): Altium
+    // judges vias in pads only by a ViasUnderSMD rule.
+    let said = chosen.keys().any(|(k, ..)| k == "ViasUnderSMD")
+        || compound.iter().any(|(_, k, ..)| *k == "ViasUnderSMD");
+    b.via_in_pad_from = Some(if said {
+        ViaInPadFrom::Rule {
+            source: source.to_owned(),
+            said: "ViasUnderSMD".to_owned(),
+        }
+    } else {
+        ViaInPadFrom::Unchecked {
+            source: source.to_owned(),
+            why: "Altium Designer doesn't check via-in-pad without a ViasUnderSMD rule".to_owned(),
+        }
+    });
     pours(doc, &chosen, b, refs, source, notes, r);
     scoped(doc, compound, b, refs, source, notes, r);
     preset(b, r);
@@ -1328,6 +1343,7 @@ mod tests {
             pours: BTreeMap::new(),
             keepouts: BTreeMap::new(),
             drawings: BTreeMap::new(),
+            via_in_pad_from: None,
         }
     }
 
@@ -1532,6 +1548,14 @@ mod tests {
             &mut Rounding::default(),
         );
         assert_eq!(b.rules.via_in_pad, Some(ViaInPad::Forbidden));
+        // ryueda 23.C (#1709): where the rule came from.
+        assert_eq!(
+            b.via_in_pad_from,
+            Some(crate::import::model::ViaInPadFrom::Rule {
+                source: "b".into(),
+                said: "ViasUnderSMD".into(),
+            })
+        );
         assert_eq!(b.class_rules["PWR"].via_in_pad, Some(ViaInPad::Allowed));
         assert!(notes.is_empty(), "{notes:?}");
         // A disabled one is skipped, the preset's default kept.
@@ -1552,6 +1576,14 @@ mod tests {
             &mut Rounding::default(),
         );
         assert_eq!(b.rules.via_in_pad, None);
+        // ryueda 23.C (#1709): no rule, and Altium never judges them.
+        assert_eq!(
+            b.via_in_pad_from,
+            Some(crate::import::model::ViaInPadFrom::Unchecked {
+                source: "b".into(),
+                why: "Altium Designer doesn't check via-in-pad without a ViasUnderSMD rule".into(),
+            })
+        );
     }
 
     #[test]
