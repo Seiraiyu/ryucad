@@ -160,7 +160,14 @@ impl<'a> Laid<'a> {
         if edge.start == edge.end && c.period.is_none() && ends_meet && t0 >= t1 {
             (t0, t1) = (c.range[0], c.range[1]);
         }
-        if let Some(p) = c.period {
+        if let (Some(p), true) = (c.period, edge.start == edge.end) {
+            // A closed edge on a periodic curve runs once round it from its
+            // vertex, exactly one period with its start in [0, p): its two
+            // ends, found apart, may straddle the seam an ulp from each
+            // other, which left `[2π − ulp, 2π]` (#1687).
+            t0 = t0.rem_euclid(p);
+            t1 = t0 + p;
+        } else if let Some(p) = c.period {
             while t1 <= t0 {
                 t1 += p;
             }

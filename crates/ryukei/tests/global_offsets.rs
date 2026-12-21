@@ -684,3 +684,31 @@ fn a_one_piece_egg_offset_through_both_poles() {
         near(volume(&o, 1e-3), turned_volume(&c, d), 1e-3);
     }
 }
+
+/// #1687: a cylinder shrunk by every hundredth of its radius builds,
+/// checks clean and meshes, to the cylinder its shrink gives. Shrinks of
+/// a third to two thirds of the radius left a rim circle's interval one
+/// ulp long, `[2π − ulp, 2π]`, and refused `Uncertain`.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn a_cylinder_shrunk_by_every_hundredth_of_its_radius() {
+    let mut cases: Vec<(f64, f64, f64)> = Vec::new();
+    for h in [1.0, 3.0] {
+        for i in 1..50 {
+            cases.push((0.5, h, i as f64 / 100.0));
+        }
+    }
+    for d in [0.1, 0.15] {
+        cases.push((0.3, 0.5, d));
+    }
+    for (r, h, d) in cases {
+        let (c, _) = primitive::cylinder(K, r, h, &Rigid::IDENTITY).unwrap();
+        let (o, _) = offset_body(OFF, &c, &by(-d))
+            .unwrap_or_else(|e| panic!("r {r}, h {h}, by -{d}: {e:?}"));
+        let want = PI * (r - d) * (r - d) * (h - 2.0 * d);
+        near(volume(&o, 2e-4), want, 1e-3);
+    }
+}
