@@ -3592,7 +3592,8 @@ struct FieldArgs {
     #[arg(long, value_name = "QUANTITY", allow_hyphen_values = true)]
     offset: Option<String>,
     /// Extrude against the sketch's normal, or a linear pattern against its direction
-    /// (or --reverse false); a draft's pull, turned round.
+    /// (or --reverse false); a draft's pull, turned round; a hole the other way (a
+    /// coaxial place against its axis's own way).
     #[arg(long, value_name = "BOOL", num_args = 0..=1, default_missing_value = "true")]
     reverse: Option<bool>,
     /// Sweep the profile's loops and open chains into a sheet of its own: an
@@ -3937,11 +3938,13 @@ struct FieldArgs {
     #[arg(long, value_name = "LENGTH")]
     margin: Option<String>,
     /// A hole's place from an edge of --face: REFERENCE=LENGTH; give two.
-    #[arg(long = "from-edge", value_name = "REFERENCE=LENGTH", value_parser = param)]
+    #[arg(long = "from-edge", value_name = "REFERENCE=LENGTH", value_parser = param,
+          conflicts_with = "at")]
     from_edge: Vec<(String, String)>,
     /// A hole's place on the axis of a cylindrical or conical face, a
-    /// circular edge or any axis.
-    #[arg(long, value_name = "REFERENCE")]
+    /// circular edge or any axis, drilled into its targets; with --face, from
+    /// that planar face, flush. --reverse drills against the axis's own way.
+    #[arg(long, value_name = "REFERENCE", conflicts_with_all = ["at", "from_edge"])]
     coaxial: Option<String>,
     /// A plane a midplane or a planes axis is between, or what an intersection point
     /// meets; repeat for the second.
@@ -4558,23 +4561,36 @@ impl FieldArgs {
             }
             p
         };
+        // A place's face: one, or the list given so the server refuses it
+        // rather than this dropping all but the first (#1634).
+        let place_face = || -> Option<Value> {
+            match self.face.as_slice() {
+                [] => None,
+                [f] => Some(json!(f)),
+                many => Some(json!(many)),
+            }
+        };
         let places = if !hole_places {
             None
         } else if let Some(c) = &self.coaxial {
-            Some(json!({"a": shared(json!({"coaxial": c}))}))
+            let mut p = json!({"coaxial": c});
+            if let Some(f) = place_face() {
+                p["face"] = f;
+            }
+            Some(json!({"a": shared(p)}))
         } else if !self.from_edge.is_empty() {
             let from: Vec<Value> = self
                 .from_edge
                 .iter()
                 .map(|(e, d)| json!({"edge": e, "distance": d}))
                 .collect();
-            Some(json!({"a": shared(json!({"face": self.face.first(), "from": from}))}))
+            Some(json!({"a": shared(json!({"face": place_face(), "from": from}))}))
         } else if !self.at.is_empty() {
             let mut m = Map::new();
             for (i, a) in self.at.iter().enumerate() {
                 let mut p = json!({"at": a});
-                if let Some(f) = self.face.first() {
-                    p["face"] = json!(f);
+                if let Some(f) = place_face() {
+                    p["face"] = f;
                 }
                 m.insert(place_key(i), shared(p));
             }
@@ -9669,6 +9685,103 @@ mod tests {
             .unwrap();
             assert_eq!(two.node.unwrap()["minus"]["node"], json!("union"));
             assert!(sent(&["ryucad", "feature", "add", "b", "field", "--tpms", "gyroid"]).is_err());
+        });
+    }
+
+    #[test]
+    fn every_hole_place_flag_reaches_the_request_or_is_refused() {
+        // #1634: --face, --direction and --reverse with each kind of place
+        // either land in the place or the command is refused; never
+        // dropped. Two kinds of place at once are refused.
+        on_cli_stack(|| {
+            let kinds: [&[&str]; 3] = [
+                &["--at", "p/pt"],
+                &["--from-edge", "p/b/e1=1mm", "--from-edge", "p/b/e2=2mm"],
+                &["--coaxial", "p/c/s"],
+            ];
+            let flags: [(&[&str], &str, Value); 3] = [
+                (
+                    &["--face", "p/b/f"],
+                    "face",
+                    json!({"feature": "b", "name": "f"}),
+                ),
+                (&["--direction", "x"], "direction", json!("x")),
+                (&["--reverse"], "reverse", json!(true)),
+            ];
+            for kind in kinds {
+                for (flag, key, want) in &flags {
+                    let mut args = vec![
+                        "ryucad",
+                        "feature",
+                        "add",
+                        "p",
+                        "hole",
+                        "--id",
+                        "h",
+                        "--diameter",
+                        "2",
+                        "--depth",
+                        "through_all",
+                    ];
+                    args.extend_from_slice(kind);
+                    args.extend_from_slice(flag);
+                    match sent(&args) {
+                        Err(e) => assert_eq!(e.code, Code::Usage, "{args:?}: {e}"),
+                        Ok(f) => {
+                            let p = &f.places.as_ref().expect("places")["a"];
+                            let got = &p[*key];
+                            // A reference reaches the request as text; the
+                            // server makes it a reference.
+                            let ok = got == want
+                                || got.as_str().is_some_and(|t| {
+                                    t.ends_with(want["name"].as_str().unwrap_or("x"))
+                                });
+                            assert!(ok, "{args:?}: {key} is {got}, in {p}");
+                        }
+                    }
+                }
+            }
+            for (a, b) in [(0, 1), (0, 2), (1, 2)] {
+                let mut args = vec![
+                    "ryucad",
+                    "feature",
+                    "add",
+                    "p",
+                    "hole",
+                    "--id",
+                    "h",
+                    "--diameter",
+                    "2",
+                    "--depth",
+                    "through_all",
+                ];
+                args.extend_from_slice(kinds[a]);
+                args.extend_from_slice(kinds[b]);
+                assert!(sent(&args).is_err(), "{args:?} is two kinds of place");
+            }
+            // Two faces for one place reach it as a list (the server refuses
+            // it), never one of them.
+            let f = sent(&[
+                "ryucad",
+                "feature",
+                "add",
+                "p",
+                "hole",
+                "--id",
+                "h",
+                "--diameter",
+                "2",
+                "--depth",
+                "through_all",
+                "--at",
+                "p/pt",
+                "--face",
+                "p/b/f",
+                "--face",
+                "p/b/g",
+            ])
+            .unwrap();
+            assert_eq!(f.places.unwrap()["a"]["face"], json!(["p/b/f", "p/b/g"]));
         });
     }
 
