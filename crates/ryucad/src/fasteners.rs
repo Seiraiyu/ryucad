@@ -10,6 +10,7 @@
 //! warnings.
 
 pub mod check;
+pub mod place;
 
 use crate::assembly::{Model, Occurrence};
 use crate::doc::assembly::Rev;

@@ -174,6 +174,11 @@ pub fn connector(name: &str) -> Option<&'static Connector> {
     CONNECTORS.iter().find(|c| c.name == name)
 }
 
+/// The connector that decodes series `series`, if any does.
+pub fn connector_of_series(series: &str) -> Option<&'static Connector> {
+    CONNECTORS.iter().find(|c| c.decoded.contains(&series))
+}
+
 /// The source of a supplier's name, as a placed part records it (case aside).
 pub fn by_supplier(supplier: &str) -> Option<&'static Connector> {
     CONNECTORS.iter().find(|c| {
