@@ -1646,4 +1646,28 @@ mod tests {
             .collect();
         assert_eq!(dropped, ["SMV"], "{notes:?}");
     }
+
+    #[test]
+    fn fanout_under_pads_is_no_via_in_pad_rule() {
+        // Design 1509 (23.C): Fanout Control's "Under Pads" is a fanout
+        // preference, not a rule that vias may sit in pads.
+        let doc = PcbDoc {
+            rules: vec![props(
+                "|RULEKIND=FanoutControl|NAME=FU|PRIORITY=1|SCOPE1EXPRESSION=All|FANOUTSTYLE=UnderPads|FANOUTDIRECTION=Alternating",
+            )],
+            ..PcbDoc::default()
+        };
+        let mut b = board();
+        apply(
+            &doc,
+            &mut design(),
+            &mut b,
+            &BTreeMap::new(),
+            "b",
+            &mut Vec::new(),
+            &mut Rounding::default(),
+        );
+        assert_eq!(b.rules.via_in_pad, None);
+        assert!(b.scoped.values().all(|s| s.rule.set.via_in_pad.is_none()));
+    }
 }

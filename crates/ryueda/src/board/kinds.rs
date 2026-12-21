@@ -721,6 +721,8 @@ pub const ALTIUM: &[(&str, &str, Status)] = &[
     ("Routing Layers", "Routing", Status::Planned("16.F")),
     ("Routing Corners", "Routing", Status::Planned("16.F")),
     ("Routing Via Style", "Routing", Status::Planned("16.F")),
+    // Its "Under Pads" style is where fanout vias go, a preference: never
+    // a via-in-pad allowance (design 1509, 23.C). `Vias Under SMD` is.
     (
         "Fanout Control",
         "Routing",
