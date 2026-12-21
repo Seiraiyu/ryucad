@@ -10,6 +10,8 @@ ryueda board document describe main fab
 
 `create` writes `boards/<board>/documents/fab.json`, laid out: `--size ansi_b|ansi_c|iso_a3|…`, `--standard asme|iso`, `--orientation portrait`. `show` answers the file, every table's rows, each view's scale and place, `missing_fields` (what the notes need) and `findings` (what didn't draw).
 
+`show --items` adds each sheet's drawn items and, for each view and annotation, the items it owns and where it stands (`placed`: `at_mm`, a dimension's `offset_mm` and `normal`). The window paints and drags from it; an agent rarely needs it.
+
 ## Fill the notes' fields
 
 ```sh run=divider
