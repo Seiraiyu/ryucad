@@ -449,7 +449,7 @@ pub fn default_window(s: &BoardShapes) -> Rect {
     let b = s
         .outline
         .bounds()
-        .or_else(|| render::bounds(s.layers.values().flatten().map(|(_, sh)| sh)));
+        .or_else(|| render::bounds(s.layers.values().flatten().map(|(_, sh)| &**sh)));
     let b = b.unwrap_or(Rect::new(
         ryu_board::geom::Point::ORIGIN,
         ryu_board::geom::Point::new(1_000_000, 1_000_000),
@@ -534,12 +534,12 @@ pub fn render(board: &str, s: &BoardShapes, ask: &Ask) -> Result<(Value, &'stati
         s.pours
             .iter()
             .filter(|f| f.net == net && f.layer == i)
-            .flat_map(|f| f.regions.iter())
+            .flat_map(|f| f.regions.iter().map(|r| &**r))
             .chain(
                 s.tracks
                     .iter()
                     .filter(|t| t.net == net && t.layer.index(n) == Some(i))
-                    .map(|t| &t.shape),
+                    .map(|t| &*t.shape),
             )
             .chain(
                 s.pads
@@ -589,7 +589,7 @@ pub fn render(board: &str, s: &BoardShapes, ask: &Ask) -> Result<(Value, &'stati
             other => s
                 .layers
                 .get(other)
-                .map(|v| v.iter().map(|(_, sh)| sh).collect())
+                .map(|v| v.iter().map(|(_, sh)| &**sh).collect())
                 .unwrap_or_default(),
         };
         let copper = l.starts_with("copper.");
@@ -1065,7 +1065,7 @@ mod tests {
         });
         s.layers.entry("comments".into()).or_default().push((
             "b:drawing/d1".into(),
-            rect(ryu_board::geom::Point::new(2 * MM, 2 * MM), MM, MM),
+            std::sync::Arc::new(rect(ryu_board::geom::Point::new(2 * MM, 2 * MM), MM, MM)),
         ));
         let ask = |l: &str| {
             let layers = vec![l.to_owned()];

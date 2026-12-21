@@ -812,7 +812,7 @@ mod tests {
         s.layers
             .entry("silk.top".into())
             .or_default()
-            .push(("b:U1".into(), des));
+            .push(("b:U1".into(), std::sync::Arc::new(des)));
         let (c, s) = checked(s);
         let silk = overlaps(&c, &s, &rules(), Overlap::SilkMask, None);
         assert_eq!(silk[0]["a"], "b:U1", "{silk:?}");

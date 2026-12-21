@@ -19,7 +19,7 @@ use super::junction::{
 use super::{mos1, mos2, mos3};
 use crate::Error;
 use crate::circuit::{ModelParams, MosGeometry, Node};
-use crate::core::{AcLoad, C64, Device, Init, Load, Mode, Trunc, Var};
+use crate::core::{AcLoad, C64, Conv, Device, Init, Load, Mode, Trunc, Var};
 
 /// SPICE3's default channel length and width (`defl`, `defw`), m.
 pub const DEFAULT_SIZE: f64 = 100e-6;
@@ -371,7 +371,12 @@ const GBD: usize = 23;
 const GBS: usize = 24;
 const CAPBD: usize = 25;
 const CAPBS: usize = 26;
-const STATES: usize = 27;
+/// The static drain current (`mode·cdrain − cbd`) and bulk junction
+/// currents.
+const CD: usize = 27;
+const CBS: usize = 28;
+const CBD: usize = 29;
+const STATES: usize = 30;
 
 /// A MOSFET: drain, gate, source and bulk, and its inner drain and
 /// source (internal nodes when it has drain or source resistance).
@@ -738,6 +743,9 @@ impl Device for Mosfet {
         s0[GBS] = gbs;
         s0[CAPBD] = capbd;
         s0[CAPBS] = capbs;
+        s0[CD] = mode * cdrain - cbd;
+        s0[CBS] = cbs;
+        s0[CBD] = cbd;
 
         let (mut gcgs, mut gcgd, mut gcgb) = (0.0, 0.0, 0.0);
         let (mut ceqgs, mut ceqgd, mut ceqgb) = (0.0, 0.0, 0.0);
@@ -798,6 +806,48 @@ impl Device for Mosfet {
         ctx.add(sp, s, -gspr);
         ctx.add(sp, b, -gbs - (xnrm - xrev) * gmbs);
         ctx.add(sp, dp, -gds - xrev * (gm + gmbs));
+    }
+
+    /// `MOS1convTest`'s comparison (every level's), at the new
+    /// solution: the drain current there against `cd` moved along the
+    /// stored conductances in the stored mode, and the bulk's,
+    /// `cbs + cbd`, against `gbs·Δvbs + gbd·Δvbd` from it.
+    fn conv_test(&self, ctx: &Conv) -> bool {
+        let s0 = &ctx.state0[self.st..];
+        let ty = self.model.polarity;
+        let vbs = ty * ctx.vd(self.b, self.sp);
+        let vgs = ty * ctx.vd(self.g, self.sp);
+        let vds = ty * ctx.vd(self.dp, self.sp);
+        let (vbd, vgd) = (vbs - vds, vgs - vds);
+        let dvbs = vbs - s0[VBS];
+        let dvbd = vbd - s0[VBD];
+        let dvgs = vgs - s0[VGS];
+        let dvds = vds - s0[VDS];
+        let dvgd = vgd - (s0[VGS] - s0[VDS]);
+        let (gm, gds, gmbs, gbd, gbs) = (s0[GM], s0[GDS], s0[GMBS], s0[GBD], s0[GBS]);
+        let cdhat = if s0[MODE] >= 0.0 {
+            s0[CD] - gbd * dvbd + gmbs * dvbs + gm * dvgs + gds * dvds
+        } else {
+            s0[CD] - (gbd - gmbs) * dvbd - gm * dvgd + gds * dvds
+        };
+        let cbhat = s0[CBS] + s0[CBD] + gbd * dvbd + gbs * dvbs;
+        let vt = self.dims.vt;
+        let (cbs, _) = bulk_junction(vbs, self.source_sat, vt, ctx.gmin);
+        let (cbd, _) = bulk_junction(vbd, self.drain_sat, vt, ctx.gmin);
+        let (mode, bias) = if vds >= 0.0 {
+            (1.0, Bias { vgs, vds, vbs })
+        } else {
+            (
+                -1.0,
+                Bias {
+                    vgs: vgd,
+                    vds: -vds,
+                    vbs: vbd,
+                },
+            )
+        };
+        let cd = mode * self.m * channel(&self.model, &self.dims, bias).cdrain - cbd;
+        ctx.current(cdhat, cd) && ctx.current(cbhat, cbs + cbd)
     }
 
     fn ac_load(&self, ctx: &mut AcLoad) {
@@ -990,5 +1040,36 @@ pub(crate) mod tests {
         )
         .unwrap_err();
         assert!(matches!(e, Error::Invalid { ref element, .. } if element == "m1"));
+    }
+    /// `MOS1convTest`'s comparison by hand, in both modes: an NMOS
+    /// (level 1, vto 0.7, kp 100u, W = L) in saturation at vgs 2 V,
+    /// vds 5 V. Its current is quadratic in `vgs − vto` = 1.3 V, so a
+    /// gate 1 mV off is 6e-7 relative (passes) and 100 mV off is 5e-3
+    /// (fails). With source and drain swapped (reverse mode) it is the
+    /// same transistor.
+    #[test]
+    fn the_current_test_compares_drain_and_bulk_in_both_modes() {
+        use crate::dev::testing::{conv, settle};
+        let g = MosGeometry {
+            l: Some(1e-6),
+            w: Some(1e-6),
+            m: 1.0,
+            ..MosGeometry::default()
+        };
+        let p = params("nmos", &[("vto", 0.7), ("kp", 100e-6)]);
+        // Normal mode: drain 1, gate 2, source and bulk at ground.
+        let m = Mosfet::new("m1", [1, 2, 0, 0], &p, &g, false, ROOM).unwrap();
+        let x = [0.0, 5.0, 2.0];
+        let states = settle(&m, &x);
+        assert!(conv(&m, &x, &states));
+        assert!(conv(&m, &[0.0, 5.0, 2.001], &states));
+        assert!(!conv(&m, &[0.0, 5.0, 2.1], &states));
+        // Reverse mode: drain at ground, source 1 at 5 V, bulk at ground.
+        let m = Mosfet::new("m1", [0, 2, 1, 0], &p, &g, false, ROOM).unwrap();
+        let x = [0.0, 5.0, 2.0];
+        let states = settle(&m, &x);
+        assert!(conv(&m, &x, &states));
+        assert!(conv(&m, &[0.0, 5.0, 2.001], &states));
+        assert!(!conv(&m, &[0.0, 5.0, 2.1], &states));
     }
 }

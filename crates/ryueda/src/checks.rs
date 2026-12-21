@@ -27,7 +27,7 @@ pub fn boards(session: &mut Session) -> Vec<BoardDelta> {
     let mut befores: Vec<(crate::id::Id, Vec<Finding>)> = match session.dry_before() {
         Some((_, lives)) => lives
             .into_iter()
-            .map(|(i, f)| (i.clone(), f.to_vec()))
+            .map(|(i, f)| (i.clone(), f.iter().map(|x| (**x).clone()).collect()))
             .collect(),
         None => return Vec::new(),
     };

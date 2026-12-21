@@ -85,7 +85,7 @@ pub(crate) fn copper(board: &str, s: &BoardShapes, l: usize) -> Vec<Item> {
     }
     for t in s.tracks.iter().filter(|t| t.layer.index(n) == Some(l)) {
         out.push(Item {
-            shape: t.shape.clone(),
+            shape: (*t.shape).clone(),
             function: Some("Conductor".into()),
             net: Some(t.net.clone()),
             ..Item::default()
@@ -105,7 +105,7 @@ pub(crate) fn copper(board: &str, s: &BoardShapes, l: usize) -> Vec<Item> {
     for f in s.pours.iter().filter(|f| f.layer == l) {
         for r in &f.regions {
             out.push(Item {
-                shape: r.clone(),
+                shape: (**r).clone(),
                 function: Some("Conductor".into()),
                 net: Some(f.net.clone()),
                 ..Item::default()
@@ -132,7 +132,7 @@ pub(crate) fn plain(s: &BoardShapes, name: &str) -> Vec<Item> {
         .map(|v| {
             v.iter()
                 .map(|(_, shape)| Item {
-                    shape: shape.clone(),
+                    shape: (**shape).clone(),
                     ..Item::default()
                 })
                 .collect()
@@ -440,7 +440,10 @@ mod tests {
             .via("v0", "a", (5 * MM, 5 * MM), 300 * UM, 600 * UM);
         let at = s.vias[0].at;
         s.vias[0].diameters[1] = 450 * UM;
-        s.vias[0].layers[1] = Some(crate::board::shapes::disc(at, 450 * UM));
+        s.vias[0].layers[1] = Some(std::sync::Arc::new(crate::board::shapes::disc(
+            at,
+            450 * UM,
+        )));
         s.vias[0].layers[2] = None;
         let vias = |l: usize| -> Vec<Shape> {
             copper("b", &s, l)
