@@ -323,6 +323,86 @@
           "state": "on",
           "weight": 1,
           "what": "An override in style.json names a component, net, port, region or rail that is gone."
+        },
+        {
+          "findings": 0,
+          "full": "dwg_view_overlap",
+          "severity": "warning",
+          "state": "on",
+          "weight": 10,
+          "what": "Two views' boxes overlap on a sheet."
+        },
+        {
+          "findings": 0,
+          "full": "dwg_outside",
+          "severity": "warning",
+          "state": "on",
+          "weight": 5,
+          "what": "Something drawn past the sheet's drawing area or into its title block."
+        },
+        {
+          "findings": 0,
+          "full": "dwg_text_overlap",
+          "severity": "warning",
+          "state": "on",
+          "weight": 3,
+          "what": "Two annotations' texts or tables overlap."
+        },
+        {
+          "findings": 0,
+          "full": "dwg_dimension_crossing",
+          "severity": "warning",
+          "state": "on",
+          "weight": 3,
+          "what": "Two dimensions' lines cross."
+        },
+        {
+          "findings": 0,
+          "full": "dwg_overall_undimensioned",
+          "severity": "warning",
+          "state": "on",
+          "weight": 10,
+          "what": "A fabrication document whose outline has no overall dimension in x or y."
+        },
+        {
+          "findings": 0,
+          "full": "dwg_drill_table_missing",
+          "severity": "warning",
+          "state": "on",
+          "weight": 10,
+          "what": "A fabrication document of a drilled board with no drill table."
+        },
+        {
+          "findings": 0,
+          "full": "dwg_stackup_missing",
+          "severity": "warning",
+          "state": "on",
+          "weight": 5,
+          "what": "A fabrication document of a board with more than two layers and no stackup table."
+        },
+        {
+          "findings": 0,
+          "full": "dwg_bottom_view_missing",
+          "severity": "warning",
+          "state": "on",
+          "weight": 10,
+          "what": "An assembly document of a board with parts on the bottom and no bottom view."
+        },
+        {
+          "findings": 0,
+          "full": "dwg_bom_missing",
+          "severity": "warning",
+          "state": "on",
+          "weight": 10,
+          "what": "An assembly document with no BOM table."
+        },
+        {
+          "findings": 0,
+          "full": "dwg_field_missing",
+          "severity": "warning",
+          "state": "on",
+          "weight": 2,
+          "what": "A note's {field} the document doesn't fill."
         }
       ]
     },
