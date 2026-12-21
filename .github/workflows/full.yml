@@ -139,6 +139,8 @@ jobs:
       - if: matrix.part != 2
         run: cargo test -p ryukei --release --test blends
       - if: matrix.part != 2
+        run: cargo test -p ryukei --release --test fillet_fixes
+      - if: matrix.part != 2
         run: cargo test -p ryukei --release --test chamfers
       - if: matrix.part != 2
         run: cargo test -p ryukei --release --test blend_props

@@ -377,7 +377,7 @@ fn blend_edges<'g>(
                     return Err(laminar_blend(part, id, ty, solid, name));
                 }
                 let chain = if propagate {
-                    ryukei::blend::tangent_chain(body, e).map_err(|k| {
+                    ryukei::blend::tangent_chain_for(body, e, &g.kind).map_err(|k| {
                         Error::new(Code::Internal, format!("{id}: {k}")).with("feature", id)
                     })?
                 } else {
@@ -578,7 +578,94 @@ fn blend_error(
             laminar_hint(&format!("{}/{solid}/{at}", part.id), solid),
         );
     }
+    if let ryukei::Error::InvalidBlend(B::RadiusTooLarge { edge }) = &e
+        && let Some(hint) = arc_hint(built, listed, *edge)
+    {
+        err = err.with("hint", format!("{}/{solid}/{edge}: {hint}", part.id));
+    }
+    if let ryukei::Error::InvalidBlend(B::Uncertain { at } | B::Unsupported { at }) = &e
+        && let Some(hint) = kink_hint(built, listed, *at)
+    {
+        err = err.with("hint", format!("{}/{solid}/{at}: {hint}", part.id));
+    }
     err
+}
+
+/// The kink a blend takes as tangent, times its size: the kernel's touch
+/// tolerance (`ryukei::tol::TOUCH_TOLERANCE`, 0.1 µm).
+const KINK_REACH: f64 = ryukei::tol::TOUCH_TOLERANCE;
+
+/// `metres` in millimetres rounded to the nanometre, so a radius that
+/// isn't exact in binary prints as `5`, not `4.999999999999999`.
+fn mm(metres: f64) -> f64 {
+    (metres * 1e9).round() / 1e6
+}
+
+/// What to say of a blend refused at vertex `at` where two edges run on
+/// from each other kinked (#1786): by how much, and how much the largest
+/// listed blend takes as tangent, so an agent can make the sketch's
+/// curves tangent there or write its points at full precision. `None`
+/// for any other vertex, or one whose kink the blend takes as tangent.
+fn kink_hint(
+    built: &Built,
+    listed: &[(ryukei::blend::EdgeBlend, &str)],
+    at: Name,
+) -> Option<String> {
+    let Some(EntityId::Vertex(v)) = built.body.by_name(at) else {
+        return None;
+    };
+    let kink = ryukei::blend::kink_at(&built.body, v)?;
+    let size = listed
+        .iter()
+        .map(|(b, _)| b.kind.reach())
+        .fold(0.0, f64::max);
+    // A kink the blend takes as tangent isn't what refused it.
+    if kink * size <= KINK_REACH {
+        return None;
+    }
+    Some(format!(
+        "two edges here run on from each other {kink:.2e} rad off tangent, more than a \
+         {} mm blend takes as tangent ({:.2e} rad): make the sketch's curves tangent here \
+         (a tangent constraint), or write its points at full precision",
+        mm(size),
+        KINK_REACH / size
+    ))
+}
+
+/// Within how much of an arc's radius a fillet along it is refused
+/// (`ryukei::blend`'s band keeps `100 × LINEAR_RESOLUTION` off the arc's
+/// axis).
+const ARC_CLEARANCE: f64 = 1e-6;
+
+/// What to say of a fillet refused as too large on `edge`, an arc no
+/// larger than the fillet's radius plus [`ARC_CLEARANCE`] (#1782): a
+/// fillet along an arc builds up to the arc's radius less that, and one
+/// of the arc's own radius (a sphere) isn't built yet. `None` for any
+/// other edge.
+fn arc_hint(
+    built: &Built,
+    listed: &[(ryukei::blend::EdgeBlend, &str)],
+    edge: Name,
+) -> Option<String> {
+    let Some(EntityId::Edge(x)) = built.body.by_name(edge) else {
+        return None;
+    };
+    let Some(ryukei::geom::Curve::Circle(c)) = built.body.curve(built.body.edge(x)?.curve) else {
+        return None;
+    };
+    let (b, _) = listed.iter().find(|(b, _)| b.edge == edge)?;
+    let ryukei::blend::BlendKind::Fillet { radius } = b.kind else {
+        return None;
+    };
+    (radius + ARC_CLEARANCE >= c.radius()).then(|| {
+        format!(
+            "the fillet's radius ({} mm) reaches this arc's ({} mm): a fillet along an arc \
+             builds up to the arc's radius less 0.001 mm, and one of the arc's own radius \
+             (a sphere) isn't built yet",
+            mm(radius),
+            mm(c.radius())
+        )
+    })
 }
 
 /// What to say of boundary (laminar) edge `reference` of sheet `solid`
@@ -633,4 +720,16 @@ pub(crate) fn build_blend(
     let origins = replaced_origins(id, built, &made);
     let built = finish(id, ty, made, origins)?;
     Ok(Made::new(vec![(solid, Arc::new(built))]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mm;
+
+    #[test]
+    fn hints_print_sizes_to_the_nanometre() {
+        assert_eq!(format!("{}", mm(0.005 - 1e-18)), "5");
+        assert_eq!(format!("{}", mm(0.0029999999999999996)), "3");
+        assert_eq!(format!("{}", mm(0.0015)), "1.5");
+    }
 }
