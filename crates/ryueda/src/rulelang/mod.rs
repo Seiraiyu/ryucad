@@ -4,11 +4,15 @@
 //! while a design is drawn, and checklists as review rules.
 
 pub mod cmp;
+pub mod found;
+pub mod judge;
 pub mod layers;
 pub mod pattern;
 pub mod require;
 pub mod rule;
 pub mod subjects;
 
+pub use found::Found;
+pub use judge::judge_one;
 pub use layers::{Effective, Layer, Layers};
 pub use subjects::{Item, Subjects};

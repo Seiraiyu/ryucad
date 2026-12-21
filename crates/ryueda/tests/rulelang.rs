@@ -165,3 +165,36 @@ fn a_blocks_subjects_carry_their_facts() {
     let keys: std::collections::BTreeSet<&str> = s.items.iter().map(|x| x.key.as_str()).collect();
     assert_eq!(keys.len(), s.items.len());
 }
+
+fn rule(v: serde_json::Value) -> ryueda::rulelang::rule::Rule {
+    serde_json::from_value(v).unwrap()
+}
+
+#[test]
+fn a_decoupling_rule_finds_the_pin_without_a_cap() {
+    use ryueda::rulelang::{Effective, judge_one};
+    let (p, b, laid, nl) = fixture::rp2040_laid("mitayi");
+    let r = rule(json!({"id": "vdd_cap", "what": "Each IOVDD has 100 nF",
+        "select": {"all": [{"kind": "pin"}, {"pin_name": "IOVDD"}]},
+        "require": {"part_on_net": {"category": "capacitor", "to": "ground", "min": "100nF"}}}));
+    let got = judge_one(&p, &b, &laid, &nl, &Effective::project(r));
+    assert!(
+        got.is_empty(),
+        "the RP2040's IOVDD pins are decoupled: {got:?}"
+    );
+    // RUN's one capacitor is C19 (1 uF): without it, RUN has none.
+    let run = rule(json!({"id": "run_cap", "what": "RUN has 1 uF to ground",
+        "select": {"all": [{"kind": "pin"}, {"pin_name": "RUN"}, {"libcomp": "self/rp2040*"}]},
+        "require": {"part_on_net": {"category": "capacitor", "to": "ground", "min": "1uF"}}}));
+    let got = judge_one(&p, &b, &laid, &nl, &Effective::project(run.clone()));
+    assert!(got.is_empty(), "{got:?}");
+    let (p2, b2, laid2, nl2) = fixture::rp2040_laid_without("mitayi", "C19");
+    let got = judge_one(&p2, &b2, &laid2, &nl2, &Effective::project(run));
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(
+        got[0].message.contains("(RUN)") && got[0].refs[0].starts_with("u3/"),
+        "{got:?}"
+    );
+    assert_eq!(got[0].code, "user_run_cap");
+    assert_eq!(got[0].details["rule"], "project:run_cap");
+}

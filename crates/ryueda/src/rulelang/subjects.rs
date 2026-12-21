@@ -26,6 +26,8 @@ pub struct Item {
     /// What people call it: a designator, a pin as `U3/49`, a net's,
     /// region's or sheet's name.
     pub name: String,
+    /// A component's library component (`alias/id`); a pin's, its
+    /// component's.
     pub libcomp: Option<String>,
     pub category: Option<String>,
     pub tags: BTreeSet<String>,
@@ -262,6 +264,7 @@ impl<'a> Subjects<'a> {
                         kind: Some(Kind::Pin),
                         key: format!("{id}/{}", pin.number),
                         name: format!("{name}/{}", pin.number),
+                        libcomp: item.libcomp.clone(),
                         pin_name: Some(if pin.name.is_empty() {
                             pin.number.clone()
                         } else {

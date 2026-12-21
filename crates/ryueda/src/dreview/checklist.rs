@@ -308,6 +308,64 @@ fn within(v: f64, min: Option<&String>, max: Option<&String>, dim: Dim) -> bool 
         && read(max).is_none_or(|hi| v <= hi * (1.0 + 1e-9))
 }
 
+/// Whether a part of `category` placed on net `n` runs to ground, a
+/// supply or anywhere, its value within the bounds (design review's
+/// checklists and ryueda 18.D's rules share it).
+pub(crate) fn part_on_net(
+    m: &Model,
+    n: usize,
+    category: Category,
+    to: To,
+    min: Option<&String>,
+    max: Option<&String>,
+) -> bool {
+    let dim = value_dim(Some(category));
+    m.across(n, category).iter().any(|(x, other)| {
+        let place = match to {
+            To::Ground => m.nets[*other].ground,
+            To::Supply => m.supply(*other),
+            To::Any => true,
+        };
+        let value = match (dim, min.is_some() || max.is_some()) {
+            (_, false) => true,
+            (Some(d), true) => m
+                .quantity(*x, d, "")
+                .is_some_and(|v| within(v, min, max, d)),
+            (None, true) => false,
+        };
+        place && value
+    })
+}
+
+/// Whether component `c`'s `param` (`value` for its value) is within the
+/// bounds; `None` when it has none to judge.
+pub(crate) fn value_within(
+    m: &Model,
+    c: usize,
+    param: &str,
+    min: Option<&String>,
+    max: Option<&String>,
+) -> Option<bool> {
+    let dim = if param == "value" {
+        value_dim(m.comps[c].category)
+    } else {
+        param_dim(param)
+    }?;
+    let v = if param == "value" {
+        m.quantity(c, dim, "")
+    } else {
+        m.param(c, param, dim)
+    }?;
+    Some(within(v, min, max, dim))
+}
+
+/// Whether a resistor runs from net `n` to the rail named `rail`.
+pub(crate) fn pulled_to(m: &Model, n: usize, rail: &str) -> bool {
+    m.across(n, Category::Resistor)
+        .iter()
+        .any(|(_, other)| m.nets[*other].rail && m.nets[*other].name == rail)
+}
+
 /// The findings of every check of checklist `cid`, and its coverage.
 pub fn run(
     design: &Id,
@@ -345,54 +403,20 @@ pub fn run(
                     to,
                     min,
                     max,
-                } => {
-                    let dim = value_dim(Some(*category));
-                    net.is_some_and(|n| {
-                        m.across(n, *category).iter().any(|(x, other)| {
-                            let place = match to {
-                                To::Ground => m.nets[*other].ground,
-                                To::Supply => m.supply(*other),
-                                To::Any => true,
-                            };
-                            let value = match (dim, min.is_some() || max.is_some()) {
-                                (_, false) => true,
-                                (Some(d), true) => m
-                                    .quantity(*x, d, "")
-                                    .is_some_and(|v| within(v, min.as_ref(), max.as_ref(), d)),
-                                (None, true) => false,
-                            };
-                            place && value
-                        })
-                    })
-                }
+                } => net
+                    .is_some_and(|n| part_on_net(m, n, *category, *to, min.as_ref(), max.as_ref())),
                 Require::Value { param, min, max } => {
                     let Some(c) = comp else { continue };
-                    let dim = if param == "value" {
-                        value_dim(m.comps[c].category)
-                    } else {
-                        param_dim(param)
-                    };
-                    let v = dim.and_then(|d| {
-                        if param == "value" {
-                            m.quantity(c, d, "")
-                        } else {
-                            m.param(c, param, d)
-                        }
-                    });
-                    match (v, dim) {
-                        (Some(v), Some(d)) => within(v, min.as_ref(), max.as_ref(), d),
-                        _ => {
+                    match value_within(m, c, param, min.as_ref(), max.as_ref()) {
+                        Some(holds) => holds,
+                        None => {
                             cov.skipped.push(json!({"ref": subject_ref,
                                 "reason": format!("no {param} to judge")}));
                             continue;
                         }
                     }
                 }
-                Require::PulledTo { rail } => net.is_some_and(|n| {
-                    m.across(n, Category::Resistor)
-                        .iter()
-                        .any(|(_, other)| m.nets[*other].rail && m.nets[*other].name == *rail)
-                }),
+                Require::PulledTo { rail } => net.is_some_and(|n| pulled_to(m, n, rail)),
             };
             cov.judged += 1;
             if !holds {
