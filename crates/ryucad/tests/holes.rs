@@ -634,12 +634,19 @@ fn a_reversed_sketch_hole_drills_along_its_sketch() {
     };
     must(&mut s, "feature.add", hole(false));
     let part = Id::parse("p", "part").unwrap();
-    assert_eq!(s.rebuilt(&part).unwrap().failed(), 1);
+    let r = s.rebuilt(&part).unwrap().clone();
+    assert_eq!(r.failed(), 1);
+    // The refusal's advice is to reverse the hole (#92 kept it from
+    // saying so while a sketch hole had no reverse); following it, as an
+    // edit, is checked below.
+    let e = r.features.last().unwrap().1.as_ref().unwrap_err();
+    assert_eq!(e.code, ryucad::error::Code::InvalidExtent, "{e}");
+    assert!(e.message.contains("reverse the hole"), "{e}");
     must(&mut s, "feature.delete", json!({"part": "p", "id": "h"}));
     must(&mut s, "feature.add", hole(true));
     near(volume(&mut s), 40.0 * 30.0 * 10.0 - PI * 4.0 * 10.0);
     // An edit's reverse is the add's (writes don't rebuild sketch holes,
-    // so the unreversed add succeeds).
+    // so the unreversed add succeeds): the refusal's advice works.
     must(&mut s, "feature.delete", json!({"part": "p", "id": "h"}));
     must(&mut s, "feature.add", hole(false));
     must(
