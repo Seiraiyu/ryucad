@@ -1108,6 +1108,32 @@ pub enum Code {
     /// A sheet's template that is neither built in nor in `templates/`;
     /// the details name it (`template`).
     TemplateNotFound,
+    /// Drawing lint (ryueda 20.E, design 1357; ryucad's codes of the same
+    /// name): two views' boxes overlap on a sheet.
+    DwgViewOverlap,
+    /// Drawing lint: something drawn past its sheet's drawing area or into
+    /// its title block.
+    DwgOutside,
+    /// Drawing lint: two annotations' texts or tables overlap.
+    DwgTextOverlap,
+    /// Drawing lint: two dimensions' lines cross.
+    DwgDimensionCrossing,
+    /// Board drawing lint: a fabrication document whose outline has no
+    /// overall dimension in x, or in y.
+    DwgOverallUndimensioned,
+    /// Board drawing lint: a fabrication document of a drilled board with
+    /// no drill table.
+    DwgDrillTableMissing,
+    /// Board drawing lint: a fabrication document of a board with more
+    /// than two layers and no stackup table.
+    DwgStackupMissing,
+    /// Board drawing lint: an assembly document of a board with parts on
+    /// the bottom and no bottom view.
+    DwgBottomViewMissing,
+    /// Board drawing lint: an assembly document with no BOM table.
+    DwgBomMissing,
+    /// Board drawing lint: a note's `{field}` the document doesn't fill.
+    DwgFieldMissing,
     /// `packages.formats` in `ryupdm.json` naming a format a package can't
     /// hold (design 436): the name and its pointer are in the details.
     PackagesFormatUnknown,
@@ -2379,6 +2405,16 @@ impl Code {
         Code::DrawingReferenceUnresolved,
         Code::DrawingReferenceNotShown,
         Code::TemplateNotFound,
+        Code::DwgViewOverlap,
+        Code::DwgOutside,
+        Code::DwgTextOverlap,
+        Code::DwgDimensionCrossing,
+        Code::DwgOverallUndimensioned,
+        Code::DwgDrillTableMissing,
+        Code::DwgStackupMissing,
+        Code::DwgBottomViewMissing,
+        Code::DwgBomMissing,
+        Code::DwgFieldMissing,
         Code::PackagesFormatUnknown,
         Code::PackageFailed,
         Code::PackageInvalid,
@@ -3505,6 +3541,27 @@ mod tests {
             Code::ParticipantMode,
         ] {
             assert_eq!(c.exit_code(), 1, "{c:?}");
+        }
+    }
+
+    #[test]
+    fn drawing_lint_codes() {
+        for (c, name) in [
+            (Code::DwgViewOverlap, "dwg_view_overlap"),
+            (Code::DwgOutside, "dwg_outside"),
+            (Code::DwgTextOverlap, "dwg_text_overlap"),
+            (Code::DwgDimensionCrossing, "dwg_dimension_crossing"),
+            (Code::DwgOverallUndimensioned, "dwg_overall_undimensioned"),
+            (Code::DwgDrillTableMissing, "dwg_drill_table_missing"),
+            (Code::DwgStackupMissing, "dwg_stackup_missing"),
+            (Code::DwgBottomViewMissing, "dwg_bottom_view_missing"),
+            (Code::DwgBomMissing, "dwg_bom_missing"),
+            (Code::DwgFieldMissing, "dwg_field_missing"),
+        ] {
+            assert_eq!(json!(c), json!(name));
+            assert!(Code::ALL.contains(&c), "{name}");
+            assert_eq!(c.exit_code(), 1, "{name}");
+            assert!(c.keys().is_some(), "{name} declares its details");
         }
     }
 

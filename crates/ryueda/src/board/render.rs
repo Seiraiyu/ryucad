@@ -16,6 +16,25 @@ pub const DEFAULT_SIZE: u32 = 1600;
 pub const BACKGROUND: [u8; 3] = [16, 20, 24];
 const MARGIN_NM: i64 = 1_000_000;
 
+/// Whether `name` names a layer a board document's `layers` view can
+/// draw (ryueda 20.E): one of [`LAYERS`], `outline`, `drill`, an inner
+/// copper layer (`copper.in<k>`) or a footprint's own layer (whatever
+/// `BoardShapes.layers` may hold: lower case, dotted).
+pub(crate) fn layer_name_ok(name: &str) -> bool {
+    LAYERS.contains(&name)
+        || name == "outline"
+        || name == "drill"
+        || name
+            .strip_prefix("copper.in")
+            .is_some_and(|n| n.parse::<u32>().is_ok_and(|n| n >= 1))
+        || (name.contains('.')
+            && !name.starts_with('.')
+            && !name.ends_with('.')
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'_'))
+}
+
 /// Every layer `board render` knows.
 pub const LAYERS: [&str; 15] = [
     "copper.top",
