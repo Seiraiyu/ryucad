@@ -2513,6 +2513,10 @@ pub enum Request {
         rule: Value,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
+        /// Each laid-out sheet's score with and without it, written
+        /// nowhere.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
     },
     /// Set fields of a user rule by its full ID (`null` takes one off).
     #[serde(rename = "lint.rule.edit")]
@@ -2521,6 +2525,8 @@ pub enum Request {
         set: Value,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
     },
     /// Remove a user rule's file, by its full ID.
     #[serde(rename = "lint.rule.remove")]
@@ -2535,6 +2541,10 @@ pub enum Request {
     /// Every rule by layer, with its state and findings.
     #[serde(rename = "lint.rule.list")]
     LintRuleList {},
+    /// One rule, by its full ID or as JSON, judged over every laid-out
+    /// block: its findings, or its faults where it doesn't judge.
+    #[serde(rename = "lint.rule.test")]
+    LintRuleTest { rule: Value },
     /// Write a title-block template into this project's own library
     /// (plan 18.A): its JSON, and logos (PNG copied beside it; SVG
     /// converted to shapes) each into a rect of a variant.
@@ -3587,7 +3597,7 @@ pub const WRITES: &[&str] = &[
 
 /// Requests whose own `dry_run` field is theirs (each runs its dry run
 /// itself): the key stays in their params.
-pub const OWN_DRY: [&str; 11] = [
+pub const OWN_DRY: [&str; 13] = [
     "lib.update",
     "libcomp.create",
     "release.propose",
@@ -3596,6 +3606,8 @@ pub const OWN_DRY: [&str; 11] = [
     "import.design",
     "import.update",
     "lint.configure",
+    "lint.rule.add",
+    "lint.rule.edit",
     "layout",
     "layout.place",
     "annotate",

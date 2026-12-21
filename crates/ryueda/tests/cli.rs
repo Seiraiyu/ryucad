@@ -3148,6 +3148,7 @@ fn every_protocol_method_has_a_command() {
         ("lint.rule.remove", &["lint", "rule", "remove"]),
         ("lint.rule.show", &["lint", "rule", "show"]),
         ("lint.rule.list", &["lint", "rule", "list"]),
+        ("lint.rule.test", &["lint", "rule", "test"]),
         ("lib.check", &["lib", "check"]),
         ("style.get", &["style"]),
         ("style.explain", &["style", "explain"]),
@@ -23902,6 +23903,77 @@ fn lint_rule_list_groups_by_layer_with_state_and_counts() {
         .map(|x| x["layer"].as_str().unwrap())
         .collect();
     assert_eq!(layers, ["builtin", "lib/passives", "project", "me"]);
+}
+
+/// ryueda 18.D Task 25: `lint rule test` judges one rule, by JSON or full
+/// ID, and `--dry-run` answers each sheet's score with and without a
+/// rule; neither writes anything.
+#[test]
+fn lint_rule_test_and_dry_run_save_nothing() {
+    let p = Pair::breakout();
+    p.ok(&["layout"]);
+    let body = r#"{"id":"caps","what":"w","select":{"kind":"net"},"require":{"name":"NOPE"}}"#;
+    let t = p.ok(&["lint", "rule", "test", body]);
+    let found = t["findings"].as_array().unwrap();
+    assert!(!found.is_empty(), "{t}");
+    assert!(
+        found
+            .iter()
+            .all(|f| f["code"] == "user_caps" && f["block"].is_string())
+    );
+    assert!(!p.direct.join("board/rules/caps.json").exists());
+    let bad = p.ok(&[
+        "lint",
+        "rule",
+        "test",
+        r#"{"id":"x","what":"w","select":{"kind":"via"},"require":{"name":"*"}}"#,
+    ]);
+    assert_eq!(bad["faults"][0]["code"], "rule_invalid", "{bad}");
+    let d = p.ok(&[
+        "lint",
+        "rule",
+        "add",
+        "--project",
+        "--json",
+        body,
+        "--dry-run",
+    ]);
+    assert_eq!(d["dry_run"], true, "{d}");
+    let s = &d["blocks"][0]["sheets"][0];
+    assert!(
+        s["after"]["score"].as_u64().unwrap() < s["before"]["score"].as_u64().unwrap(),
+        "{d}"
+    );
+    assert!(!s["came"].as_array().unwrap().is_empty(), "{d}");
+    assert!(!p.direct.join("board/rules/caps.json").exists());
+    assert!(!p.daemon.join("board/rules/caps.json").exists());
+    p.ok(&["lint", "rule", "add", "--project", "--json", body]);
+    let t = p.ok(&["lint", "rule", "test", "project:caps"]);
+    assert!(!t["findings"].as_array().unwrap().is_empty(), "{t}");
+    let d = p.ok(&[
+        "lint",
+        "rule",
+        "edit",
+        "project:caps",
+        "--severity",
+        "off",
+        "--dry-run",
+    ]);
+    let s = &d["blocks"][0]["sheets"][0];
+    assert!(!s["went"].as_array().unwrap().is_empty(), "{d}");
+    p.fails(
+        &[
+            "lint",
+            "rule",
+            "add",
+            "--personal",
+            "--json",
+            body,
+            "--dry-run",
+        ],
+        "usage",
+        2,
+    );
 }
 
 /// ryueda 18.D Task 23: `lint rule add`, `edit`, `remove` and `show` in

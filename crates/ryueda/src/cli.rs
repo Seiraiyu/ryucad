@@ -4971,6 +4971,9 @@ enum LintRuleCmd {
     /// Every rule by layer (built-in, org, each library's, project, me),
     /// with its state and its findings over the laid-out blocks.
     List,
+    /// One rule judged over every laid-out block, saving nothing: by its
+    /// full ID, or as JSON ('{…}', @FILE or -), taken as a project rule.
+    Test { rule: String },
 }
 
 impl LintRuleCmd {
@@ -4982,7 +4985,7 @@ impl LintRuleCmd {
             LintRuleCmd::Edit { full, .. } | LintRuleCmd::Remove { full, .. } => {
                 full.starts_with("me:")
             }
-            LintRuleCmd::Show { .. } | LintRuleCmd::List => false,
+            LintRuleCmd::Show { .. } | LintRuleCmd::List | LintRuleCmd::Test { .. } => false,
         }
     }
 }
@@ -6981,11 +6984,13 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 layer: layer.name(),
                 rule: body.value()?,
                 expected_revision: expect.expect.clone(),
+                dry_run: false,
             },
             LintRuleCmd::Edit { full, body, expect } => Request::LintRuleEdit {
                 full: full.clone(),
                 set: body.value()?,
                 expected_revision: expect.expect.clone(),
+                dry_run: false,
             },
             LintRuleCmd::Remove { full, expect } => Request::LintRuleRemove {
                 full: full.clone(),
@@ -6993,6 +6998,13 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             },
             LintRuleCmd::Show { full } => Request::LintRuleShow { full: full.clone() },
             LintRuleCmd::List => Request::LintRuleList {},
+            LintRuleCmd::Test { rule } => Request::LintRuleTest {
+                rule: if ryueda::rulelang::layers::is_full(rule) {
+                    json!(rule)
+                } else {
+                    json_arg("rule", rule)?
+                },
+            },
         },
         Command::TitleBlock {
             cmd:
@@ -9148,13 +9160,22 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
         Command::Lint {
             action: Some(LintCmd::Rule(cmd)),
             ..
+        } if cmd.personal() && cli.dry_run => Err(Error::new(
+            Code::Usage,
+            "--dry-run judges the project's sheets with a project, org or library rule; your own rules count in no score",
+        )),
+        Command::Lint {
+            action: Some(LintCmd::Rule(cmd)),
+            ..
         } if cmd.personal() => match cmd {
             LintRuleCmd::Add { body, .. } => ryueda::rulecmd::personal_add(&body.value()?),
             LintRuleCmd::Edit { full, body, .. } => {
                 ryueda::rulecmd::personal_edit(full, &body.value()?)
             }
             LintRuleCmd::Remove { full, .. } => ryueda::rulecmd::personal_remove(full),
-            LintRuleCmd::Show { .. } | LintRuleCmd::List => unreachable!("a request"),
+            LintRuleCmd::Show { .. } | LintRuleCmd::List | LintRuleCmd::Test { .. } => {
+                unreachable!("a request")
+            }
         },
         // This machine's preferences file, under its lock: never through a
         // daemon or the log.

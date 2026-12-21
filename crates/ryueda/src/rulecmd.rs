@@ -119,7 +119,13 @@ fn answer(
 
 /// `lint.rule.add`: rule `v` written into layer `layer`; its ID must be
 /// new there.
-pub fn add(session: &mut Session, layer: &str, v: &Value, expected: Option<&str>) -> Result<Value> {
+pub fn add(
+    session: &mut Session,
+    layer: &str,
+    v: &Value,
+    expected: Option<&str>,
+    dry_run: bool,
+) -> Result<Value> {
     let p = session.project();
     let h = home(p, layer)?;
     crate::server::check_revision(&h.what, &h.revision, expected)?;
@@ -138,6 +144,9 @@ pub fn add(session: &mut Session, layer: &str, v: &Value, expected: Option<&str>
     }
     let mut w = crate::write::Writes::default();
     w.0.push((path.clone(), Some(text(&r))));
+    if dry_run {
+        return tried(session, &w, Some(&r));
+    }
     let laid = crate::write::commit_laying(session, &format!("rule {full}"), w)?;
     Ok(answer(session, &full, &path, Some(&r), &laid))
 }
@@ -201,6 +210,7 @@ pub fn edit(
     full: &str,
     patch: &Value,
     expected: Option<&str>,
+    dry_run: bool,
 ) -> Result<Value> {
     let p = session.project();
     let e = found(p, full)?;
@@ -210,6 +220,9 @@ pub fn edit(
     let r = judged(&merged(v, patch)?)?;
     let mut w = crate::write::Writes::default();
     w.0.push((e.path.clone(), Some(text(&r))));
+    if dry_run {
+        return tried(session, &w, Some(&r));
+    }
     let laid = crate::write::commit_laying(session, &format!("rule {full}"), w)?;
     Ok(answer(session, full, &e.path, Some(&r), &laid))
 }
@@ -482,6 +495,129 @@ pub fn explain(p: &Project, full: &str) -> Result<Value> {
         "severity_now": e.severity.as_str(),
         "locked": e.locked,
         "mandatory": e.rule.mandatory && matches!(e.layer, Layer::Org | Layer::Library(_)),
+        "revision": p.revision,
+    }))
+}
+
+/// Each laid-out block of `p`, laid out as its files stand.
+fn laid_blocks(p: &Project) -> Vec<(&crate::design::BlockFiles, crate::schem::Laid)> {
+    p.conn
+        .blocks
+        .values()
+        .filter(|b| matches!(&b.layout, Some(Ok(_))))
+        .filter_map(|b| {
+            crate::schem::lay(p, b, None, &[], ryusch::input::Relayout::None)
+                .ok()
+                .map(|l| (b, l))
+        })
+        .collect()
+}
+
+/// What a rule write would change, written nowhere: every laid-out
+/// block's sheets judged under the rules in effect and under those the
+/// write leaves (`writes` over the project), each sheet's score and
+/// penalty before and after, and the rule findings that come and go
+/// (matched by code, sheet and what they name). As `lint configure
+/// --dry-run` answers.
+fn tried(session: &Session, writes: &crate::write::Writes, r: Option<&Rule>) -> Result<Value> {
+    let p = session.project();
+    let after = crate::write::proposed_with(session, writes, &[])?;
+    let (now, then) = (
+        layers::Layers::of(p, None),
+        layers::Layers::of(&after, None),
+    );
+    let mut blocks = Vec::new();
+    for (b, laid) in laid_blocks(p) {
+        let (f0, s0) = crate::rulelang::block_findings_with(p, b, &laid, &now);
+        let (f1, s1) = crate::rulelang::block_findings_with(p, b, &laid, &then);
+        let same = |a: &crate::rulelang::Found, b: &crate::rulelang::Found| {
+            a.code == b.code && a.sheet == b.sheet && a.refs == b.refs
+        };
+        let mut sheets = Vec::new();
+        for (before, after) in s0.iter().zip(&s1) {
+            let came: Vec<Value> = f1
+                .iter()
+                .filter(|f| f.sheet == after.sheet && !f0.iter().any(|g| same(f, g)))
+                .map(crate::rulelang::finding_json)
+                .collect();
+            let went: Vec<Value> = f0
+                .iter()
+                .filter(|f| f.sheet == before.sheet && !f1.iter().any(|g| same(f, g)))
+                .map(crate::rulelang::finding_json)
+                .collect();
+            let name = laid
+                .outcome
+                .layout
+                .sheets
+                .get(&after.sheet)
+                .map_or_else(|| after.sheet.clone(), |s| s.name.clone());
+            sheets.push(json!({
+                "sheet": after.sheet,
+                "name": name,
+                "before": {"score": before.score, "penalty": before.penalty},
+                "after": {"score": after.score, "penalty": after.penalty},
+                "came": came,
+                "went": went,
+            }));
+        }
+        blocks.push(json!({"block": b.id, "sheets": sheets}));
+    }
+    Ok(json!({
+        "dry_run": true,
+        "rule": r,
+        "blocks": blocks,
+        "faults": crate::fault::list(&then.faults),
+        "revision": p.revision,
+    }))
+}
+
+/// `lint.rule.test`: one rule, by its full ID or as JSON (taken as a
+/// project rule), judged over every laid-out block, at least a warning
+/// even when it is off; its faults instead where it doesn't judge.
+pub fn test(p: &Project, rule_or_full: &Value) -> Result<Value> {
+    let e = match rule_or_full {
+        Value::String(full) => {
+            let l = crate::rulelang::cache::layers(p, layers::personal().as_ref());
+            match l.get(full) {
+                Some(e) => e.clone(),
+                None => return Err(found(p, full).err().unwrap_or_else(|| usage(full.clone()))),
+            }
+        }
+        v => match judged(v) {
+            Ok(r) => crate::rulelang::Effective::project(r),
+            Err(e) => {
+                return Ok(json!({
+                    "findings": [],
+                    "faults": crate::fault::list(&[crate::fault::Fault {
+                        severity: crate::fault::Severity::Error,
+                        error: e,
+                    }]),
+                }));
+            }
+        },
+    };
+    let mut e = e;
+    if matches!(e.severity, rule::Severity::Off | rule::Severity::Preference) {
+        e.severity = rule::Severity::Warning;
+    }
+    let one = layers::Layers {
+        rules: vec![e.clone()],
+        faults: Vec::new(),
+    };
+    let mut findings = Vec::new();
+    for (b, laid) in laid_blocks(p) {
+        let (found, _) = crate::rulelang::block_findings_with(p, b, &laid, &one);
+        findings.extend(found.iter().map(|f| {
+            let mut v = crate::rulelang::finding_json(f);
+            v["block"] = json!(b.id);
+            v
+        }));
+    }
+    Ok(json!({
+        "full": e.full,
+        "rule": &*e.rule,
+        "findings": findings,
+        "faults": [],
         "revision": p.revision,
     }))
 }
