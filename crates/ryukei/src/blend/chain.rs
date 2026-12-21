@@ -131,14 +131,36 @@ pub(crate) struct Chain {
     /// Each vertex's class.
     pub(crate) classes: Vec<Class>,
     pub(crate) closed: bool,
-    /// The face the chain's new rails lie on: a face of every edge.
-    pub(crate) rail_face: FaceId,
+    /// The face each edge's new rail lies on, by its place along the
+    /// chain. It may change at a smooth join (a switch, see
+    /// [`Chain::switches`]): each segment's is the face the two edges
+    /// share at the smooth join it starts at, or for an open chain's
+    /// first at the one it ends at.
+    pub(crate) rail_faces: Vec<FaceId>,
 }
 
 impl Chain {
-    /// Which of spec `k`'s faces is the rail face: 0 or 1.
+    /// Which of spec `k`'s faces is its rail face: 0 or 1.
     pub(crate) fn rail_side(&self, specs: &[Spec], k: usize) -> usize {
-        usize::from(specs[k].faces[1] == self.rail_face)
+        let p = self
+            .edges
+            .iter()
+            .position(|&(j, _)| j == k)
+            .expect("an edge of the chain");
+        usize::from(specs[k].faces[1] == self.rail_faces[p])
+    }
+
+    /// The vertices (by place along the chain) where the rail face
+    /// changes: smooth joins whose edge before (round a closed chain, the
+    /// last edge before the first) rails on another face than the one the
+    /// two edges share there. The edge after always rails on that shared
+    /// face. A closed chain has none or at least two.
+    pub(crate) fn switches(&self) -> Vec<usize> {
+        let n = self.edges.len();
+        let from = usize::from(!self.closed);
+        (from..n)
+            .filter(|&vi| self.rail_faces[(vi + n - 1) % n] != self.rail_faces[vi])
+            .collect()
     }
 }
 
@@ -618,7 +640,7 @@ fn walk(
             vertices: vec![e.start],
             classes: vec![Class::Closed],
             closed: true,
-            rail_face,
+            rail_faces: vec![rail_face],
         });
     }
     // The next blended edge on past `v` from spec `j`, at a join.
@@ -664,32 +686,40 @@ fn walk(
     }
     let chain_classes: Vec<Class> = vertices.iter().map(|v| classes[v]).collect();
     let members: Vec<usize> = edges.iter().map(|&(j, _)| j).collect();
-    let commons: Vec<(VertexId, FaceId)> = vertices
+    let commons: Vec<Option<FaceId>> = chain_classes
         .iter()
-        .zip(&chain_classes)
-        .filter_map(|(&v, c)| match c {
-            Class::SmoothJoin { common, .. } => Some((v, *common)),
+        .map(|c| match c {
+            Class::SmoothJoin { common, .. } => Some(*common),
             _ => None,
         })
         .collect();
-    let rail_face = match commons.first() {
-        Some(&(_, f)) => {
-            for &(v, g) in &commons {
-                if g != f {
-                    let at = body.vertices[v].name;
-                    return Err(BlendError::Unsupported { at }.into());
-                }
+    let first = commons.iter().find_map(|&c| c);
+    if closed && let Some(f) = first {
+        // A closed chain's path goes round one face: every smooth join
+        // must share it.
+        for (vi, c) in commons.iter().enumerate() {
+            if c.is_some_and(|g| g != f) {
+                let at = body.vertices[vertices[vi]].name;
+                return Err(BlendError::Unsupported { at }.into());
             }
-            f
         }
-        None => choose_rail_face(body, specs, &members),
-    };
+    }
+    // Each edge rails on the face shared at the smooth join its segment
+    // starts at; the first segment's, on the first after it.
+    let mut current = first.unwrap_or_else(|| choose_rail_face(body, specs, &members));
+    let mut rail_faces = Vec::with_capacity(edges.len());
+    for c in commons.iter().take(edges.len()) {
+        if let Some(c) = *c {
+            current = c;
+        }
+        rail_faces.push(current);
+    }
     Ok(Chain {
         edges,
         vertices,
         classes: chain_classes,
         closed,
-        rail_face,
+        rail_faces,
     })
 }
 
@@ -830,7 +860,7 @@ mod tests {
         assert!(c[0].closed);
         assert_eq!(c[0].edges.len(), 4);
         assert_eq!(c[0].vertices.len(), 4);
-        let top = c[0].rail_face;
+        let top = c[0].rail_faces[0];
         for class in &c[0].classes {
             assert!(matches!(class, Class::SmoothJoin { common, .. } if *common == top));
         }
