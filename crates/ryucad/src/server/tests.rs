@@ -6408,3 +6408,98 @@ fn a_component_updates_from_components_json_and_families_list_their_dimensions()
         json!(["stud_length", "bore_depth"])
     );
 }
+
+/// Every answer #1637 names, in a millimetre project: no length is in
+/// metres alone, and the plain metre keys have their siblings.
+#[test]
+fn lengths_come_in_the_projects_unit_too() {
+    use crate::testing::{call, fresh};
+    let (_dir, mut s) = fresh();
+    call(&mut s, "part.create", json!({"part": "p"})).unwrap();
+    for mut f in [
+        json!({"type": "box", "id": "pl", "params": {"x": 40, "y": 40, "z": 12}}),
+        json!({"type": "cylinder", "id": "c", "params": {"radius": 3, "height": 4},
+               "placement": {"origin": [60, 0, 0]}}),
+        json!({"type": "sketch", "id": "t", "placement": {"origin": [0, 0, 12]}}),
+    ] {
+        f["part"] = json!("p");
+        call(&mut s, "feature.add", f).unwrap();
+    }
+    call(
+        &mut s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "t", "ops": [
+            {"op": "add", "type": "point", "at": [20, 20]},
+            {"op": "add", "type": "fix", "a": "p1"}]}),
+    )
+    .unwrap();
+    call(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "hole", "id": "m6", "sketch": "t",
+               "spec": "M6x1.0-6H 15 DEEP, DRILL 18 DEEP", "targets": ["pl"]}),
+    )
+    .unwrap();
+    let inspect = call(&mut s, "inspect", json!({"part": "p"})).unwrap();
+    let holes = call(&mut s, "holes.list", json!({"part": "p"})).unwrap();
+    let sketch = call(&mut s, "sketch.get", json!({"part": "p", "sketch": "t"})).unwrap();
+    for (name, v) in [("inspect", &inspect), ("holes", &holes), ("sketch get", &sketch)] {
+        if let Err(k) = units_left(v) {
+            panic!("{name}: {k} has no sibling in the unit");
+        }
+    }
+    // The bare metres the issue names have their siblings.
+    let cyl = inspect["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["feature"] == "c")
+        .unwrap();
+    let side = cyl["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["surface"]["type"] == "cylinder")
+        .unwrap();
+    assert_eq!(side["surface"]["radius_value"], "3 mm");
+    assert_eq!(cyl["bounds"]["max_value"], "(63 mm, 3 mm, 4 mm)");
+    assert!(cyl["vertices"][0]["point_value"].is_string(), "{cyl}");
+    let row = &holes["holes"][0];
+    assert_eq!(row["depth"]["drill_value"], "18 mm", "{row}");
+    assert_eq!(row["thread"]["pitch_value"], "1 mm", "{row}");
+    assert_eq!(sketch["entities"]["p1"]["value"], "(20 mm, 20 mm)");
+    assert_eq!(sketch["entities"]["p1"]["at_value"], "(20 mm, 20 mm, 12 mm)");
+    assert_eq!(sketch["frame"]["origin_value"], "(0 mm, 0 mm, 12 mm)");
+}
+
+/// The first `<k>_m` without `<k>`, or `m` without `value`, holding a
+/// length (Task 20 moves this into `measure::check_units`).
+fn units_left(v: &Value) -> std::result::Result<(), String> {
+    fn go(v: &Value, at: &str) -> std::result::Result<(), String> {
+        match v {
+            Value::Object(o) => {
+                for (k, x) in o {
+                    let lengths = crate::measure::length_text(x, Unit::Mm).is_some();
+                    let want = if k == "m" {
+                        Some("value".to_owned())
+                    } else {
+                        k.strip_suffix("_m").map(str::to_owned)
+                    };
+                    if let Some(w) = want.filter(|_| lengths)
+                        && !o.contains_key(&w)
+                    {
+                        return Err(format!("{at}/{k}"));
+                    }
+                    go(x, &format!("{at}/{k}"))?;
+                }
+                Ok(())
+            }
+            Value::Array(xs) => xs
+                .iter()
+                .enumerate()
+                .try_for_each(|(i, x)| go(x, &format!("{at}/{i}"))),
+            _ => Ok(()),
+        }
+    }
+    go(v, "")
+}

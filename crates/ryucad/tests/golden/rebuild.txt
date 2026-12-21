@@ -78,7 +78,7 @@ sheet_metal e5df461d80fdeb92
 sheet_metal_flat 989f43d58d025ce4
 sheet_metal_report 7475a381c41b2142
 shells f3800f7b9ddd97f4
-sketch_drawing e5f5a6030ce660c2
+sketch_drawing ebb7c2b2eec3450c
 solids 21e919453d432205
 splits 4c49bc08f2bf98e7
 styles 7a586ea64ee48f3f

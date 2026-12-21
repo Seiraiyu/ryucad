@@ -601,7 +601,35 @@ fn inspect_assembly(
     Ok(json!({"part": pid, "occurrences": occurrences}))
 }
 
+/// The keys of `inspect` that hold metres under a plain name (#1637):
+/// surfaces' and curves' radii, frames' and lines' origins, vertices'
+/// points, bounds.
+pub(crate) const INSPECT_LENGTHS: &[&str] = &[
+    "radius",
+    "major_radius",
+    "minor_radius",
+    "major",
+    "minor",
+    "origin",
+    "point",
+    "min",
+    "max",
+];
+
+/// `inspect`, every length in the project's unit too (#1637).
 pub(crate) fn inspect(
+    session: &mut Session,
+    part: &str,
+    only: Option<&str>,
+    entity: Option<&str>,
+) -> Result<Value> {
+    let unit = session.project().manifest.default_unit;
+    let mut v = inspect_raw(session, part, only, entity)?;
+    crate::measure::with_units(&mut v, unit, INSPECT_LENGTHS);
+    Ok(v)
+}
+
+fn inspect_raw(
     session: &mut Session,
     part: &str,
     only: Option<&str>,

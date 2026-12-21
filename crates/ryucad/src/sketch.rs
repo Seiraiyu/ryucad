@@ -1441,6 +1441,10 @@ pub fn get(
                 fields["entities"][id.as_str()]["projected"].clone();
         }
     }
+    // Every length in the unit too (#1637): an entity's `m` gets `value`,
+    // an arc's `r_m` `r`, and `at` and the frame's `origin` theirs. Drawn
+    // polylines stay metres, as render's are.
+    crate::measure::with_units(&mut v, unit, &["at", "origin"]);
     Ok(v)
 }
 
