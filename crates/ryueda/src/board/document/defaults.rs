@@ -71,6 +71,12 @@ pub fn fabrication(
             scale: None,
             side: Side::Top,
             content: Content::Fabrication,
+            outlines: None,
+            designators: None,
+            values: None,
+            pin1: None,
+            polarity: None,
+            dnp: None,
         },
     );
     let mut add = |kind: AnnType, f: &dyn Fn(&mut Annotation)| {
@@ -105,9 +111,88 @@ pub fn fabrication(
     d
 }
 
+/// The assembly document (ryueda 20.E): the top view, the bottom one when
+/// parts are placed there, the BOM and DNP tables and the assembly notes.
+pub fn assembly(
+    name: &str,
+    size: Option<ryu_draw::paper::Size>,
+    orientation: DocOrientation,
+    standard: Option<DocStandard>,
+    has_bottom: bool,
+) -> Document {
+    let s1 = Key {
+        kind: 's',
+        number: 1,
+    };
+    let mut d = custom(name, size, orientation, standard);
+    d.kind = DocType::Assembly;
+    let sides: &[Side] = if has_bottom {
+        &[Side::Top, Side::Bottom]
+    } else {
+        &[Side::Top]
+    };
+    for (i, side) in sides.iter().enumerate() {
+        d.views.insert(
+            Key {
+                kind: 'v',
+                number: i as u32 + 1,
+            },
+            View::new(s1, *side, Content::Assembly),
+        );
+    }
+    let mut add = |kind: AnnType, f: &dyn Fn(&mut Annotation)| {
+        let k = Key::next(kind.letter(), d.annotations.keys().copied());
+        let mut a = Annotation::of(kind);
+        f(&mut a);
+        d.annotations.insert(k, a);
+    };
+    for t in [TableKind::Bom, TableKind::Dnp] {
+        add(AnnType::Table, &|a| {
+            a.sheet = Some(s1);
+            a.table = Some(t);
+        });
+    }
+    add(AnnType::Note, &|a| {
+        a.sheet = Some(s1);
+        a.template = Some("assembly-notes".into());
+    });
+    d
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_assembly_document_has_its_views_tables_and_notes() {
+        let d = assembly("Assembly", None, Default::default(), None, true);
+        assert_eq!(d.kind, DocType::Assembly);
+        let keys: Vec<String> = d
+            .views
+            .keys()
+            .chain(d.annotations.keys())
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(keys, ["v1", "v2", "n1", "t1", "t2"]);
+        let sides: Vec<Side> = d.views.values().map(|v| v.side).collect();
+        assert_eq!(sides, [Side::Top, Side::Bottom]);
+        assert!(d.views.values().all(|v| v.content == Content::Assembly));
+        let tables: Vec<_> = d.annotations.values().filter_map(|a| a.table).collect();
+        assert_eq!(tables, [TableKind::Bom, TableKind::Dnp]);
+        assert!(
+            d.annotations
+                .values()
+                .any(|a| a.template.as_deref() == Some("assembly-notes"))
+        );
+        assert!(super::super::judge(&d).is_empty());
+        // No bottom parts, no bottom view.
+        assert_eq!(
+            assembly("A", None, Default::default(), None, false)
+                .views
+                .len(),
+            1
+        );
+    }
 
     #[test]
     fn a_fabrication_document_has_its_view_dimensions_datum_tables_and_notes() {

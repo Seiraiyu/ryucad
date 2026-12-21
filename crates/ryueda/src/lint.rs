@@ -31,6 +31,7 @@ fn rule(name: &str) -> bool {
     ryusch::lint::RULES.iter().any(|r| r.code == name)
         || crate::symlint::rule(name).is_some()
         || crate::stylelint::rule(name).is_some()
+        || crate::board::document::lint::rule(name).is_some()
 }
 
 /// Every rule: the sheet lint's, the symbol lint's, then the look's.
@@ -39,6 +40,7 @@ fn all_rules() -> impl Iterator<Item = &'static ryusch::lint::Rule> {
         .iter()
         .chain(crate::symlint::RULES.iter())
         .chain(crate::stylelint::RULES.iter())
+        .chain(crate::board::document::lint::RULES.iter())
 }
 
 /// `lint.json` as plan 2.D reads it: the old resistor code's weight and
@@ -404,6 +406,21 @@ fn tried(p: &Project, prefs: &Prefs) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_drawing_rules_are_lint_rules() {
+        assert!(rule("dwg_view_overlap"));
+        assert!(rule("dwg_field_missing"));
+        let mut prefs = Prefs::default();
+        prefs.weights.insert("dwg_bom_missing".into(), 20);
+        prefs.severity.insert("dwg_outside".into(), Severity::Error);
+        assert!(check(&prefs).is_empty());
+        let codes: Vec<String> = rules()
+            .iter()
+            .map(|r| r["code"].as_str().unwrap().to_owned())
+            .collect();
+        assert!(codes.contains(&"dwg_stackup_missing".to_owned()));
+    }
 
     #[test]
     fn the_old_resistor_code_reads_as_sym_shape() {

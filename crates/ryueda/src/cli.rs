@@ -3290,7 +3290,8 @@ enum BoardCmd {
         check: Option<PathBuf>,
     },
     /// The fabrication package into --out: Gerber X2 per layer, Excellon
-    /// drills, the BOM and pick and place, and manifest.json. Refused
+    /// drills, the BOM and pick and place, each of the board's documents
+    /// as a PDF, and manifest.json. Refused
     /// (drc_failed) while the board has a DRC error, unless
     /// --allow-errors, which the manifest records.
     ///
@@ -3314,6 +3315,10 @@ enum BoardCmd {
         /// last commit's when the board is as committed, else now.
         #[arg(long)]
         time_stamp: Option<String>,
+        /// Leave the board's documents (`board document`) out; by default
+        /// each is written as `<board>-<document>.pdf`.
+        #[arg(long)]
+        no_documents: bool,
     },
 }
 
@@ -3600,11 +3605,13 @@ enum DrawingCmd {
 
 #[derive(Subcommand)]
 enum DocumentCmd {
-    /// A complete document in one call: views, dimensions, datum, tables
-    /// and notes, laid out.
+    /// A complete document in one call, laid out: fabrication (views,
+    /// dimensions, datum, drill/stackup/impedance/files tables, notes),
+    /// assembly (top and bottom views of the parts, BOM and DNP tables,
+    /// notes) or custom (a sheet).
     Create {
         board: String,
-        #[arg(long = "type", default_value = "fabrication", value_parser = ["fabrication", "custom"])]
+        #[arg(long = "type", default_value = "fabrication", value_parser = ["fabrication", "assembly", "custom"])]
         kind: String,
         #[arg(long)]
         name: Option<String>,
@@ -3670,6 +3677,17 @@ enum DocumentCmd {
         format: Option<String>,
         #[arg(long)]
         sheet: Option<String>,
+    },
+    /// The drawing lint: each document's findings (each with `fixes`,
+    /// op batches for `board document edit`) and each sheet's score, 100
+    /// less its findings' points; --explain CODE for one rule. Weights and
+    /// severities are lint.json's (`ryueda lint configure`).
+    Lint {
+        board: String,
+        /// One document; every one of the board's without it.
+        document: Option<String>,
+        #[arg(long)]
+        explain: Option<String>,
     },
     /// Delete documents by ID.
     Delete {
@@ -8146,6 +8164,15 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 document: document.clone(),
             }
         }
+        Command::Board(BoardCmd::Document(DocumentCmd::Lint {
+            board,
+            document,
+            explain,
+        })) => Request::BoardDocumentLint {
+            board: board.clone(),
+            document: document.clone(),
+            explain: explain.clone(),
+        },
         Command::Board(BoardCmd::Document(DocumentCmd::Edit {
             board,
             document,
@@ -8746,11 +8773,13 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             board,
             formats,
             time_stamp,
+            no_documents,
             ..
         }) => Request::BoardExport {
             board: board.clone(),
             formats: formats.clone(),
             time_stamp: time_stamp.clone(),
+            no_documents: *no_documents,
         },
         Command::Doctor { repairs } if repairs.is_empty() => Request::Doctor {},
         Command::Merge(MergeCmd::Status { full, .. }) => Request::MergeStatus { full: *full },
@@ -9256,8 +9285,12 @@ fn deliver(cmd: &Command, here: &std::path::Path, a: Answer) -> Result<Value> {
     }
     if let Command::Board(BoardCmd::Export { out, .. }) = cmd {
         let mut result = a.result;
-        write_package(&here.join(out), &mut result)?;
+        let blob = a.binary.unwrap_or_default();
+        write_package(&here.join(out), &mut result, &blob)?;
         result["out"] = json!(out);
+        if let Some(o) = result.as_object_mut() {
+            o.remove("binary");
+        }
         return Ok(result);
     }
     if let Command::Sim(SimCmd::Run { out: Some(out), .. })
@@ -9503,7 +9536,7 @@ fn write_sim_files(dir: &std::path::Path, result: &mut Value) -> Result<()> {
 /// that fails partway leaves the earlier manifest, and the folder is
 /// taken again (5.C's review: it was refused as `invalid_param` until
 /// someone cleared it by hand).
-fn write_package(dir: &std::path::Path, result: &mut Value) -> Result<()> {
+fn write_package(dir: &std::path::Path, result: &mut Value, blob: &[u8]) -> Result<()> {
     use ryueda::board::export::MANIFEST;
     let mut earlier: Vec<String> = Vec::new();
     if dir.exists() {
@@ -9536,20 +9569,41 @@ fn write_package(dir: &std::path::Path, result: &mut Value) -> Result<()> {
         }
     }
     std::fs::create_dir_all(dir).map_err(|e| Error::io(dir, &e))?;
-    let mut files: Vec<(String, String)> = result["files"]
+    // A text file's content is its `text`; a binary one's (a drawing's
+    // PDF, ryueda 20.E) its slice of the answer's bytes at its `offset`.
+    let mut files: Vec<(String, Vec<u8>)> = result["files"]
         .as_array_mut()
         .into_iter()
         .flatten()
         .map(|f| {
             let name = f["name"].as_str().unwrap_or_default().to_owned();
-            let text = f
-                .as_object_mut()
-                .and_then(|o| o.remove("text"))
-                .and_then(|t| t.as_str().map(str::to_owned))
-                .unwrap_or_default();
-            (name, text)
+            let len = f["bytes"].as_u64();
+            let o = f.as_object_mut();
+            let offset = o
+                .as_ref()
+                .and_then(|o| o.get("offset"))
+                .and_then(Value::as_u64);
+            let data = match (offset, len) {
+                (Some(at), Some(n)) => blob
+                    .get(at as usize..(at + n) as usize)
+                    .ok_or_else(|| {
+                        Error::new(
+                            Code::Internal,
+                            format!("{name}'s bytes aren't in the answer"),
+                        )
+                    })?
+                    .to_vec(),
+                _ => o
+                    .and_then(|o| o.remove("text"))
+                    .and_then(|t| t.as_str().map(|s| s.as_bytes().to_vec()))
+                    .unwrap_or_default(),
+            };
+            if let Some(o) = f.as_object_mut() {
+                o.remove("offset");
+            }
+            Ok((name, data))
         })
-        .collect();
+        .collect::<Result<_>>()?;
     // The manifest last; a stable sort keeps the others' order.
     files.sort_by_key(|(name, _)| name == MANIFEST);
     // Every file renamed into place first and synced together after, so
@@ -9557,9 +9611,9 @@ fn write_package(dir: &std::path::Path, result: &mut Value) -> Result<()> {
     // file (#270). All are synced before the answer is printed, a failed
     // export's too.
     ryueda::source::defer_syncs();
-    let written = files.iter().try_for_each(|(name, text)| {
-        ryueda::source::write_atomic(&dir.join(name), text.as_bytes())
-    });
+    let written = files
+        .iter()
+        .try_for_each(|(name, data)| ryueda::source::write_atomic(&dir.join(name), data));
     ryueda::source::flush_syncs();
     written?;
     for name in earlier {
