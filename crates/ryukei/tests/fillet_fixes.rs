@@ -675,4 +675,16 @@ fn a_fillet_whose_rail_runs_past_its_cut_ends_across_the_run() {
         let taken = (volume(&b, 2e-7) - volume(&f, 2e-7)) / mm3;
         near(taken, notched_corner_taken(r), 2.0 * chord_bound(r, 30.0));
     }
+    // Chamfers end the same way; their faces are planes, so only the
+    // walls' arcs are meshed.
+    for (key, d) in [(3, 0.5), (3, 2.0), (4, 2.0)] {
+        let (b, f) = notched_corner_blended(key, fillet_or(d, true));
+        let mm3 = 1e-9;
+        let taken = (volume(&b, 2e-7) - volume(&f, 2e-7)) / mm3;
+        near(
+            taken,
+            notched_corner_taken_by(d, true),
+            2.0 * chord_bound(d, 30.0),
+        );
+    }
 }
