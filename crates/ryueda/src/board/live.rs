@@ -873,6 +873,49 @@ mod tests {
         assert!(edited > 24 && found > 24, "edited {edited}, found {found}");
     }
 
+    /// ryueda 16.D under 21.C: `copper_sliver` is regional too; an 80 µm
+    /// track (under the preset's least) made and taken away says what a
+    /// rebuild says.
+    #[test]
+    fn a_sliver_made_and_cleared_by_edits_checks_as_a_rebuild() {
+        use crate::board::shapes::tests::placed_on;
+        use crate::error::Code;
+        let (_d0, p0, id) = placed_on(4, &[]);
+        let a = crate::board::shapes::tests::a_net(&p0);
+        const MM: i64 = 1_000_000;
+        let thin = format!(
+            r#"{{"format":1,"kind":"ryueda.track","layer":"top","net":"{a}","points":[[{},{}],[{},{}]],"width_nm":80000}}"#,
+            2 * MM,
+            30 * MM,
+            6 * MM,
+            30 * MM
+        );
+        let mut files: std::collections::BTreeMap<String, String> = Default::default();
+        let (_d1, p1, _) = placed_on(4, &[]);
+        let mut live = Live::build(&p1, &p1.boards[&id]).unwrap();
+        let slivers = |c: &BoardCheck| {
+            c.findings
+                .iter()
+                .filter(|f| f.code == Code::CopperSliver)
+                .count()
+        };
+        assert_eq!(slivers(live.check()), 0);
+        for (i, (on, want)) in [(true, 1), (false, 0)].into_iter().enumerate() {
+            if on {
+                files.insert("boards/b/tracks/thin.json".to_owned(), thin.clone());
+            } else {
+                files.remove("boards/b/tracks/thin.json");
+            }
+            let list: Vec<(String, String)> = files.clone().into_iter().collect();
+            let (_d, p, _) = placed_on(4, &list);
+            let bf = &p.boards[&id];
+            assert_eq!(live.update(&p, bf).unwrap(), Update::Edited, "step {i}");
+            let fresh = drc::check(&p, bf).unwrap();
+            assert_eq!(said(live.check()), said(&fresh), "step {i}");
+            assert_eq!(slivers(&fresh), want, "step {i}");
+        }
+    }
+
     /// ryueda 16.D under 21.C: `copper_antenna` is regional, its last
     /// findings kept away from an edit's marks, so a via landing on a
     /// lone track's end, and going again, says what a rebuild says.

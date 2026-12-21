@@ -4968,7 +4968,7 @@ thread_local! {
 #[cfg(test)]
 pub(crate) const RULES_LEN: usize = RULES.len();
 
-const RULES: [Rule; 32] = [
+const RULES: [Rule; 33] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance_by(c.conn, c.rules, c.scope, Some(&c.pours)),
@@ -5031,6 +5031,12 @@ const RULES: [Rule; 32] = [
     |c| {
         named(
             super::angle::acute_joins(c.shapes, c.board, c.rules, &c.scope),
+            c.shapes,
+        )
+    },
+    |c| {
+        named(
+            super::sliver::slivers(c.shapes, c.board, c.rules, &c.scope),
             c.shapes,
         )
     },
@@ -5396,6 +5402,7 @@ pub(crate) fn check_edit(
         "rule.splits",
         "rule.antennae",
         "rule.acute",
+        "rule.slivers",
         "rule.length",
         "rule.off_centre",
     ];

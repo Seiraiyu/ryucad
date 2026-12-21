@@ -308,6 +308,17 @@ fn inside(piece: &Polygons, p: &poly::Polygon) -> Point {
     }
 }
 
+/// A piece of copper narrower than a width ([`slivers`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sliver {
+    /// A point of the piece.
+    pub at: Point,
+    /// Its width, to 1 µm below: the widest opening that keeps any of it.
+    pub width: Nm,
+    /// The piece's box.
+    pub bounds: Rect,
+}
+
 /// Copper of `fill` narrower than `width` (ryueda 16.D's `copper_sliver`):
 /// the pieces the opening by `width` removes whose box's longer side
 /// exceeds `width`. A convex corner of at least 90° leaves a remnant
@@ -315,7 +326,7 @@ fn inside(piece: &Polygons, p: &poly::Polygon) -> Point {
 /// sharper than about 50° leaves a longer one, which is a sliver of copper
 /// as much as an acid trap is. Necks ([`necks`]) are slivers too. Width
 /// to 1 µm below, as `necks`; ordered by point.
-pub fn slivers(fill: &Polygons, width: Nm) -> Vec<Neck> {
+pub fn slivers(fill: &Polygons, width: Nm) -> Vec<Sliver> {
     let o = opts();
     let fill = &poly::simplify(&fill.rings(), FillRule::NonZero);
     let opened = poly::open(fill, width / 2, &o);
@@ -330,9 +341,10 @@ pub fn slivers(fill: &Polygons, width: Nm) -> Vec<Neck> {
             polygons: vec![p.clone()],
             bound: lost.bound,
         };
-        out.push(Neck {
+        out.push(Sliver {
             at: inside(&piece, p),
             width: widest_opening(&piece, width, &o),
+            bounds: b,
         });
     }
     out.sort_by_key(|n| (n.at.x, n.at.y, n.width));
