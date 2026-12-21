@@ -5,3 +5,5 @@
 
 pub mod cmp;
 pub mod pattern;
+pub mod require;
+pub mod rule;
