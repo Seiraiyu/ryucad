@@ -5,7 +5,7 @@
 
 use super::found::{self, Found};
 use super::layers::Effective;
-use super::require::{Convention, Drawn, Require};
+use super::require::{Convention, Drawn, Reads, Require, ValueFormat};
 use super::rule;
 use super::subjects::{Item, Subjects};
 use crate::dreview::checklist::{part_on_net, pulled_to, value_within};
@@ -69,6 +69,54 @@ pub fn judge_one(
 ) -> Vec<Found> {
     let s = Subjects::of(p, b, laid, nl);
     judge_in(&s, &Cx::new(p, nl), e)
+}
+
+/// Whether a value is written RKM style: digits, a prefix letter (or
+/// `R`) where the point would be, digits, and at most its unit's letter
+/// (`4k7`, `100n`, `4u7F`, `0R`).
+pub fn is_rkm(v: &str) -> bool {
+    let v = v.trim();
+    let Some(at) = v.find(|c: char| !c.is_ascii_digit()) else {
+        return false;
+    };
+    let (lead, rest) = v.split_at(at);
+    let mut chars = rest.chars();
+    let prefix = chars.next();
+    let tail: String = chars.collect();
+    let digits = tail.trim_end_matches(|c: char| c.is_alphabetic() || c == 'Ω');
+    let unit = &tail[digits.len()..];
+    !lead.is_empty()
+        && prefix.is_some_and(|c| "pnuµmkMGR".contains(c))
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && unit.chars().count() <= 1
+        && unit.chars().all(|c| "FHΩR".contains(c))
+}
+
+/// Whether a value is written as an SI quantity with its unit (`4.7uF`,
+/// `10 kOhm`), reading in its category's dimension.
+pub fn is_si(v: &str, category: Option<&str>) -> bool {
+    let dim = match category {
+        Some("resistor") => ryu_doc::units::Dim::RESISTANCE,
+        Some("capacitor") => ryu_doc::units::Dim::CAPACITANCE,
+        Some("inductor") => ryu_doc::units::Dim::INDUCTANCE,
+        _ => return true,
+    };
+    let unit = v.trim_end().ends_with(|c: char| "FHΩ".contains(c))
+        || v.to_ascii_lowercase().ends_with("ohm");
+    !is_rkm(v) && unit && crate::si::channel::quantity(v, dim).is_some()
+}
+
+/// The height of an item's text: a component's designator and value, a
+/// label's or port's name.
+fn text_size(s: &Subjects, item: &Item) -> Option<i64> {
+    match item.kind? {
+        Kind::Component => item
+            .parts
+            .first()
+            .map(|p| s.laid.built.input.parts[*p].text.size),
+        Kind::Label | Kind::Port => Some(ryusch::font::SIZE),
+        _ => None,
+    }
 }
 
 /// The stems usually active low, by a name's last word: resets and
@@ -346,6 +394,58 @@ pub fn judge_in(s: &Subjects, cx: &Cx, e: &Effective) -> Vec<Found> {
                     out.push(f);
                 }
             }
+            Require::ValueFormat(form) => {
+                let Some(v) = item.value.as_deref() else {
+                    continue;
+                };
+                let holds = match form {
+                    ValueFormat::Rkm => is_rkm(v),
+                    ValueFormat::Si => is_si(v, item.category.as_deref()),
+                };
+                if !holds {
+                    let mut f = found::on(e, item, json!({"value": v}));
+                    f.message = format!("{} ({v})", f.message);
+                    out.push(f);
+                }
+            }
+            Require::TextSize { min, max } => {
+                let size = text_size(s, item);
+                let read = |b: &Option<String>| {
+                    b.as_deref().and_then(|t| {
+                        crate::coord::nm(&Value::from(t), crate::units::Unit::Mm).ok()
+                    })
+                };
+                let (lo, hi) = (read(min), read(max));
+                if let Some(size) = size
+                    && (lo.is_some_and(|lo| size < lo) || hi.is_some_and(|hi| size > hi))
+                {
+                    out.push(found::on(
+                        e,
+                        item,
+                        json!({"size": format!("{:.2} mm", size as f64 / 1e6)}),
+                    ));
+                }
+            }
+            Require::LabelReads(Reads::Across) => {
+                let labels = item
+                    .kind
+                    .filter(|k| matches!(k, Kind::Label | Kind::Net))
+                    .and_then(|_| {
+                        let key = item.key.strip_prefix("label:").unwrap_or(&item.key);
+                        s.laid.outcome.layout.labels.get(key)
+                    });
+                let down = labels.into_iter().flatten().find(|l| {
+                    matches!(l.side, ryusch::geom::Side::Up | ryusch::geom::Side::Down)
+                        && l.kind == ryusch::layout::LabelKind::Net
+                });
+                if let Some(l) = down {
+                    out.push(found::on(
+                        e,
+                        item,
+                        json!({"why": format!("a label of {} reads up the sheet", item.name), "sheet": l.sheet}),
+                    ));
+                }
+            }
             Require::Naming(Convention::ActiveLow) => {
                 if let Some(why) = active_low_fault(&item.name, cx.active_low) {
                     let mut f = found::on(e, item, json!({"name": item.name, "why": why}));
@@ -353,7 +453,6 @@ pub fn judge_in(s: &Subjects, cx: &Cx, e: &Effective) -> Vec<Found> {
                     out.push(f);
                 }
             }
-            _ => {}
         }
     }
     out

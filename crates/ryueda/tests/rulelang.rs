@@ -272,3 +272,67 @@ fn a_decoupling_left_of_its_ic_rule_judges_the_layout() {
     let nowhere = judge_one(&p, &b, &laid, &nl, &r(json!({"on_sheet": "nowhere"})));
     assert!(!nowhere.is_empty() && nowhere.iter().all(|f| f.fixes.is_empty()));
 }
+
+#[test]
+fn text_rules_read_the_drawn_text() {
+    use ryueda::rulelang::judge::{is_rkm, is_si};
+    use ryueda::rulelang::{Effective, judge_one};
+    for v in ["4k7", "100n", "4u7", "0R", "10uF", "1k"] {
+        assert!(is_rkm(v), "{v}");
+    }
+    for v in ["4.7uF", "0.1uF", "4.7k", "100 nF", "k7"] {
+        assert!(!is_rkm(v), "{v}");
+    }
+    assert!(is_si("4.7uF", Some("capacitor")) && !is_si("4u7", Some("capacitor")));
+    let (p, b, laid, nl) = fixture::rp2040_laid("mitayi");
+    let r = |sel, req| {
+        Effective::project(rule(
+            json!({"id": "t", "what": "w", "select": sel, "require": req}),
+        ))
+    };
+    let caps = json!({"all": [{"kind": "component"}, {"category": "capacitor"}]});
+    let rkm = judge_one(
+        &p,
+        &b,
+        &laid,
+        &nl,
+        &r(caps.clone(), json!({"value_format": "rkm"})),
+    );
+    assert!(!rkm.is_empty());
+    assert!(
+        rkm.iter()
+            .all(|f| f.details["value"].as_str().is_some_and(|v| v.contains('.'))),
+        "{rkm:?}"
+    );
+    let big = judge_one(
+        &p,
+        &b,
+        &laid,
+        &nl,
+        &r(
+            json!({"kind": "component"}),
+            json!({"text_size": {"min": "5mm"}}),
+        ),
+    );
+    assert!(!big.is_empty());
+    assert!(big.iter().all(|f| f.details["size"].is_string()));
+    let small = judge_one(
+        &p,
+        &b,
+        &laid,
+        &nl,
+        &r(
+            json!({"kind": "component"}),
+            json!({"text_size": {"max": "5mm"}}),
+        ),
+    );
+    assert!(small.is_empty(), "{small:?}");
+    let across = judge_one(
+        &p,
+        &b,
+        &laid,
+        &nl,
+        &r(json!({"kind": "label"}), json!({"label_reads": "across"})),
+    );
+    assert!(across.is_empty(), "ryusch draws labels across: {across:?}");
+}
