@@ -63,6 +63,8 @@ ryueda lint
 
 `erc` lists findings with an ID, a code and the references involved. Fix them, or accept one with `erc waive <ID> --reason "…"`. What each finding means and how to fix it: [ERC and lint](references/erc-and-lint.md).
 
+Your own checks (naming, decoupling, placement, text), in layers from your organisation's down to your own, with `lint rule add` and `lint test`: [rules](references/rules.md).
+
 ## More
 
 | Read | When |
@@ -70,5 +72,6 @@ ryueda lint
 | [hierarchy](references/hierarchy.md) | blocks inside blocks, ports, buses, instances, designators |
 | [place instructions](references/place-instructions.md) | arranging a sheet, or a refused instruction (`not_held`, `usage`) |
 | [ERC and lint](references/erc-and-lint.md) | a finding to fix or waive |
+| [rules](references/rules.md) | writing your own lint checks, and `user_*`, `lint_rule` and `lint_mandatory` findings |
 | skill `ryueda-parts` | the parts themselves: library components, symbols, footprints |
 | skill `ryueda-board` | the board, once the schematic checks clean |

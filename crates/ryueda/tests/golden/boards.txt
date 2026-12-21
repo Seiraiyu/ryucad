@@ -1,6 +1,6 @@
 # ryueda's golden hashes: UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism
-batch.breakout.1 da18ec36d0a0ba91e5e64b4462452d0d
-batch.breakout.8 da18ec36d0a0ba91e5e64b4462452d0d
+batch.breakout.1 fdc877c33d15dffc3fa3fd04ec752bcf
+batch.breakout.8 fdc877c33d15dffc3fa3fd04ec752bcf
 board.breakout.bottom.svg da4b138610814f07e9fffd12038734a9
 board.breakout.drc 9a9be197cc2a2451fffb80028a4c9f8b
 board.breakout.export.breakout-bom-jlc.csv 95a34369b6d5ee1764a169c8406eed50

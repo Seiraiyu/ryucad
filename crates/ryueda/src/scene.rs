@@ -782,7 +782,8 @@ fn pins<'a>(
 #[derive(Serialize)]
 struct Finding<'a> {
     code: &'a str,
-    severity: ryusch::lint::Severity,
+    /// `error`, `warning`, or a person's rule's `preference`.
+    severity: &'static str,
     message: &'a str,
     refs: Vec<String>,
 }
@@ -986,8 +987,11 @@ pub fn scene_with(p: &Project, ask: &Ask, against: Option<&Against>) -> Result<S
         &names,
         &harnesses,
     );
-    let (found, scores) =
+    let (found, _) =
         ryusch::lint::lint_with(&laid.built.input, &laid.outcome, &crate::lint::prefs(p));
+    // The rules' findings on the sheet, and the scores with them.
+    let personal = crate::rulelang::layers::personal();
+    let (rules, scores) = crate::rulelang::block_findings(p, b, &laid, personal.as_ref());
     let revs = revisions(p, b);
     let blocks = shown.as_ref().and_then(|l| design_blocks(p, &l.design));
     let head = Head {
@@ -1038,10 +1042,16 @@ pub fn scene_with(p: &Project, ask: &Ask, against: Option<&Against>) -> Result<S
             .filter(|f| f.sheet == sid)
             .map(|f| Finding {
                 code: f.code,
-                severity: f.severity,
+                severity: f.severity.word(),
                 message: &f.message,
                 refs: f.refs.iter().map(|k| schem::ref_path(&b.id, k)).collect(),
             })
+            .chain(rules.iter().filter(|f| f.sheet == sid).map(|f| Finding {
+                code: &f.code,
+                severity: f.severity.as_str(),
+                message: &f.message,
+                refs: f.refs.iter().map(|k| schem::ref_path(&b.id, k)).collect(),
+            }))
             .collect(),
         pins: pins(&b.id, &laid, &sid, &owned.index),
         against: compared.as_ref().map(|c| {

@@ -444,6 +444,7 @@ pub fn newest(kind: &str) -> Option<u64> {
         crate::dreview::record::KIND => crate::dreview::record::FORMAT,
         crate::dreview::checklist::KIND => crate::dreview::checklist::FORMAT,
         crate::comment::KIND => crate::comment::FORMAT,
+        crate::rulelang::rule::KIND => crate::rulelang::rule::FORMAT,
         _ => return None,
     })
 }

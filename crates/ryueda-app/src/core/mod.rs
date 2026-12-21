@@ -15,6 +15,7 @@ pub mod help;
 pub mod history;
 pub mod keys;
 pub mod link;
+pub mod lintrules;
 pub mod lists;
 pub mod merge;
 pub mod nav;

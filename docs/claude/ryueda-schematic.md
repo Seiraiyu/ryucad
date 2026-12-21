@@ -464,3 +464,50 @@ The design is document 1362 in the Coxswain planning project `ryucad-ryukei`; th
 - **Lint.** `sch_harness_unbundled` (weight 2, a member): a harness not drawn on a sheet whose two or more leaves each run between the same two parts, beside `sch_bus_unbundled`.
 - **Scene and references.** A harness line's owner is `<block>/harness:<id>` (`kind: harness`) with `members` and `carries` (its leaves); its connector `<block>/harness:<id>#1` carries its entries' leaves. `<block>/harness:<id>/<leaf>` resolves to the harness. Other owners write neither key.
 - **Testing.** Unit tests in `busname`, `harness`, `schem` (`connector_entries_split_where_used`) and ryusch's `lint`; `ryusch/tests/harness.rs`; `layout_props`' `seeded_harnesses_keep_every_hard_rule` and `seeded_multi_end_buses_keep_every_hard_rule` (seeds the engine doesn't hold still are skipped, #1783); `tests/cli.rs`'s harness and bus tests, `owners_mcu_io_across_two_levels` (#1585's case: `MCU_IO = {SPI, I2C, LED[1..3]}` over two levels) and `the_rp2040_gains_a_bus_port_and_an_spi_harness` (the RP2040 restructured in the test, not in the shared corpus, so the board and its goldens don't move: the flash in a child on a bus port and an `spi` harness, the flattened nets and ERC unchanged); `tests/bar.rs`' `a_harnessed_blocks_write_is_within_the_layout_bars` (design 1374's 500 ms edit and design 519's 150 ms redraw).
+
+## The rule language (decided in ryueda phase 18, plan 18.D)
+
+Design 1362's rules, plan 1550 (`ryueda::rulelang`).
+
+- **The file.** `rules/<id>.json`, kind `ryueda.rule`, format 1: `id`, `what`, `why`, `fix`, `severity` (`off`, `warning`, `error`), `weight` (default 1), `unit`, `mandatory`, `when` (`design` or `review`), `select` (a `crate::query` query, the same one `select` and the window's filter use), `require` (one requirement), and `examples`. A rule's faults are `rule_invalid` at their JSON pointer, collected by `Project::load` (`rule_faults`) and reported by `check`.
+- **Layers and full IDs.** Rules come in this order: the organisation's (the library project `schematic.style_from` names, as `org:<id>`), each other library's in alias order (`lib/<alias>:<id>`, which judges only its own components through an implied `libcomp: <alias>/*`), the project's (`project:<id>`), then the person's (`me:<id>`). Within a layer they go in ID order. The person's rules are the `lint.rules` key of their own `preferences.json` (Q2192). They are severity `preference`: they score and show, but they never steer a layout and never reach `check`. `rulelang::cache::layers` reads them once per state of their files. The cache is process wide, keyed by the project's and libraries' revisions, the rule files, the organisation's style and the person's rules.
+- **Settings and locks.** `lint.json`'s `weights` and `severity` maps take full IDs (`weights."org:active_low_n" = 5`, Q2193), so `lint configure --weight` works unchanged. The organisation's style's lint maps apply first. A `mandatory` organisation or library rule, or a lock `lint.rules.<full>` (or `lint.weights.<full>` / `lint.severity.<full>`) in its style, keeps its own settings. `lint.json` setting a locked one is `style_locked`, and setting a rule not in effect is `invalid_document`.
+- **`where` and patterns.** `where` is rulelang's own grammar (Q2190), not ryu-doc's `Expr`: `ATTR OP VALUE` joined by `and` and `or` (`and` binds tighter), `OP` one of `< <= = != >= >`. A quantity is read in the attribute's dimension by `si::channel::quantity`, and a count is a bare integer. A pattern is a checklist glob (`*` any run, `#` digits, ASCII case ignored), or a regex written `/…/`, compiled once by `regex-lite` within 1 MiB (Q2191; pure Rust, so it matches the same on every platform).
+- **Requirements.** There are four families:
+  - electrical: `part_on_net`, `value`, `pulled_to`, `connected_to`, `pin_attr`;
+  - naming: `name`, `naming` (`active_low`, held to the standards' form);
+  - placement: `position`, `aligned` (holds on either axis), `orient`, `in_region`, `on_sheet`;
+  - drawing and text: `drawn_as`, `label_reads`, `text_size`, `value_format` (`rkm` or `si`, read by a local RKM reader).
+
+  `pin_attr` and level requirements wait for 18.E's pin data: they are `rule_invalid` "needs pin I/O data (ryueda 18.E)". A requirement a kind can't take is `rule_invalid` too.
+- **Where rules are judged.** Electrical requirements are judged over the design's flattened netlist (`netlist::flattened`, memoized), per occurrence. Each finding goes to the sheet that draws the subject. Drawing, naming and text requirements are judged once per block, on its layout. `rulelang::judge_block` judges every `design` rule that isn't `off`, in parallel. A finding is `rulelang::Found` (code `user_<id>`, `details.rule` the full ID, its points) and is ryueda's, not ryusch's. Its points join the sheet's lint penalty, clamped as ryusch clamps it. Finding points are added for every rule but a personal one. `describe`, `scene`, `lint` and the layout answers list findings with `source: rule`.
+- **`check`.** A laid-out block's rule findings are `lint_rule` (a warning, or an error for an error rule) and `lint_mandatory` (always an error) (`rulelang::check_faults`). Only laid-out blocks are judged, and never a person's rules.
+- **Derived instructions.** `schem::build` fills ryusch's `Block.derived` with `rulelang::derive::for_block`: the non-personal design rules that steer (placement and drawing requirements as ryusch instructions), the first rule per (slot, part). ryusch resolves them after the written instructions, as `d:<n>`. One that conflicts with a written instruction or an earlier rule's is dropped, with a `rule_overridden` note (`rule`, `instruction`, `by`). They are never stored in `layout.json` and never count as new. A changed rule lays out only the parts its new derived instructions name (`Relayout::Parts`, in `keep_current`), and a rule write lays its blocks out again in the same logged change (`laid_out` in the answer). A steered layout that breaks a hard rule doesn't refuse. `schem::give_way` drops first the derived instructions that moved what broke, then all of them, each noted `rule_overridden` with `by: hard:<rule>`. The engine's slow path on a turned RP2040 U3 is #1874.
+- **The CLI.** The commands are:
+  - `lint rule add [--org | --library ALIAS | --project | --personal] (--json … | --id --select --require …) [--from-comment FINDING]`;
+  - `lint rule edit FULL …` (in `--json`, null takes a field off);
+  - `lint rule remove FULL`;
+  - `lint rule show FULL`;
+  - `lint rule list` (by layer, with state and finding counts);
+  - `lint rule test RULE|JSON` (judged over the laid-out blocks, saving nothing);
+  - `lint test [RULE…]`.
+
+  `--select` takes the query text (`kind=net`) or JSON. Writes take `--expected-revision` and `--dry-run` (the dry run gives each laid-out block's score and penalty before and after, and the findings that came and went). An organisation write is guarded by the library's revision. Personal writes go to `preferences.json` on the person's machine, outside the session log and undo, and a personal add replaces. `--personal --dry-run` and `--personal --from-comment` are refused. `lint --explain <full id>` explains a rule. Every refusal exits 1.
+- **Fixtures.** `rules/<id>.test/<case>/` holds projects (the loaders skip `*.test`). `lint test` judges each rule over its cases against the case's `expect.json` (`{"findings": [{"code", "rule", "refs"}]}`). A missing case fails the test, not the load.
+- **Checklists are review rules.** A design review checklist is rules with `when: review` (`rulelang::review`), and so is any layer's rule that says so. They are judged per occurrence over design review's model with 12.F's codes, IDs and messages, so recorded reviews' findings keep resolving.
+- **Git.** `rules/*.json merge=ryueda diff=ryueda`: rule files merge by value through ryueda's driver (`merge::newest` knows `ryueda.rule`), and library rules were already under `library/**`. The line moved `batch.breakout.1`, `batch.breakout.8`, `merge.breakout.clashes.files` and `merge.buck.boards.files`, nothing else.
+- **Other deviations from plan 1550.**
+  - `intent` is left out of the rule file.
+  - `lint` lists rule findings under `user_rules`.
+  - The bars judge through `block_findings` over every laid-out block. `design_findings` doesn't exist.
+  - The owner's #1589 active-low case uses `naming: active_low`.
+  - The RP2040's IC is U3 in the CLI fixture.
+  - ryu-doc's `invalid_document` declares `block`, a crash the `eda` fuzz target found.
+- **Testing.** Tests cover the rule language at every level:
+  - unit tests in each `rulelang` module and in ryusch's `instr` (`a_derived_instruction_gives_way_to_a_written_one`, `a_later_derived_instruction_gives_way_to_an_earlier_rule`), and `layout_props::derived_instructions_never_reach_the_layout_file`;
+  - `tests/rulelang.rs`;
+  - `tests/cli.rs`'s `lint_rule_*`, `a_rule_*`, `a_decoupling_left_rule_steers_the_layout_and_a_written_instruction_wins`, `a_steering_rule_that_breaks_a_hard_rule_gives_way`, `lint_test_runs_each_rules_fixtures` and the owner's cases (`owners_active_low_rule_from_the_organisation`, `owners_decoupling_left_rule_steers`, `owners_personal_rule_never_fails_check`);
+  - `schematic_corpus`'s `two_branches_edit_one_rule_by_value`;
+  - `determinism`'s `the_rules_are_bit_exact` (`golden/rules.txt`: 200 seeded mixed rules from `support/rules.rs`'s `write_mixed` plus `dec_left`, one thread and eight);
+  - `bar.rs`' `two_hundred_rules_judge_the_rp2040_within_the_bar` (50 ms) and `rules_judge_the_ten_thousand_occurrence_project_within_the_bar` (1 s);
+  - the `rule` and `schematic` fuzz targets.
