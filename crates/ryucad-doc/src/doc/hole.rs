@@ -52,6 +52,9 @@ pub struct Hole {
     /// Where it drills with no sketch, by place ID (ryucad 28.C); empty
     /// for a hole at a sketch.
     pub places: BTreeMap<Id, Place>,
+    /// A sketch hole drills along its sketch's normal, not against it
+    /// (ryucad 52.B). A hole at places is reversed in each place.
+    pub reverse: bool,
     pub form: HoleForm,
     /// The bore's diameter: derived when the hole has a thread or a
     /// fastener and leaves it out, an override when it writes it.
@@ -1173,6 +1176,9 @@ impl Hole {
         if let Some(s) = &self.sketch {
             v["sketch"] = json!(s);
         }
+        if self.reverse {
+            v["reverse"] = json!(true);
+        }
         if !self.places.is_empty() {
             v["places"] = Value::Object(
                 self.places
@@ -1269,9 +1275,11 @@ impl Hole {
     /// Whether it holds anything written at `DIRECTION_FORMAT`: a coaxial
     /// place's face or a sketch hole's reverse.
     pub fn has_direction(&self) -> bool {
-        self.places
-            .values()
-            .any(|p| matches!(p.kind, PlaceKind::Coaxial { face: Some(_), .. }))
+        self.reverse
+            || self
+                .places
+                .values()
+                .any(|p| matches!(p.kind, PlaceKind::Coaxial { face: Some(_), .. }))
     }
 
     /// Whether its JSON holds anything [`Hole::has_direction`] counts.
@@ -1320,6 +1328,17 @@ impl Hole {
             return Err(invalid(
                 "/points",
                 "points are a sketch's: a hole at places has none",
+            ));
+        }
+        let reverse = match o.take_opt("reverse") {
+            None => false,
+            Some(Value::Bool(b)) => b,
+            Some(_) => return Err(invalid("/reverse", "reverse is true or false")),
+        };
+        if reverse && !places.is_empty() {
+            return Err(invalid(
+                "/reverse",
+                "a hole at places is reversed in each place: give the place's reverse",
             ));
         }
         let thread = o
@@ -1504,6 +1523,7 @@ impl Hole {
             sketch,
             points,
             places,
+            reverse,
             form,
             diameter,
             depth,
@@ -2547,6 +2567,25 @@ mod tests {
         let mut empty = base.clone();
         empty["places"] = json!({});
         assert_eq!(hole_of(empty).unwrap_err().details["pointer"], "/places");
+    }
+
+    #[test]
+    fn a_sketch_hole_takes_reverse_and_a_hole_at_places_does_not() {
+        let sketch = json!({"sketch": "s", "form": "simple", "diameter": "2 mm",
+                            "depth": "through_all", "targets": ["b"], "reverse": true});
+        let h = hole_of(sketch.clone()).unwrap();
+        assert!(h.reverse && h.has_direction());
+        assert_eq!(h.fields()["reverse"], json!(true));
+        let mut plain = sketch.clone();
+        plain.as_object_mut().unwrap().remove("reverse");
+        let h = hole_of(plain).unwrap();
+        assert!(!h.reverse && !h.has_direction());
+        assert!(h.fields().get("reverse").is_none());
+        let places = json!({"form": "simple", "diameter": "2 mm", "depth": "through_all",
+                            "targets": ["b"], "reverse": true,
+                            "places": {"a": {"at": "origin"}}});
+        let e = hole_of(places).unwrap_err();
+        assert_eq!(e.details["pointer"], json!("/reverse"), "{e}");
     }
 
     #[test]
