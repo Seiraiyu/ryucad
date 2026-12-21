@@ -45,6 +45,9 @@ pub fn judge(s: &BoardShapes, board: &str, rules: &Rules, scope: &Scope) -> Vec<
             if let Some(f) = to_corner(s, board, rules, pd, t, &e, &subject, &refs) {
                 out.push(f);
             }
+            if let Some(f) = neck(board, rules, pd, t, &subject, &refs) {
+                out.push(f);
+            }
         }
     }
     out
@@ -170,6 +173,49 @@ fn to_corner(
     ))
 }
 
+/// `smd_neck`: a track wider than its rule's share of the pad's
+/// narrower side.
+fn neck(
+    board: &str,
+    rules: &Rules,
+    pd: &PadInfo,
+    t: &TrackInfo,
+    subject: &crate::query::Subject,
+    refs: &[String],
+) -> Option<Finding> {
+    let rule = rules.smd_neck_of(subject)?;
+    let narrow = pad_frame::frame(pd).narrow_nm;
+    if narrow <= 0
+        || i128::from(t.width_nm) * 1_000_000 <= i128::from(rule.value) * i128::from(narrow)
+    {
+        return None;
+    }
+    let share = (i128::from(t.width_nm) * 1_000_000 / i128::from(narrow)) as i64;
+    Some(finding(
+        Code::SmdNeck,
+        Severity::Warning,
+        board,
+        refs.to_vec(),
+        format!(
+            "track {} is {} wide into pad {}, {} wide: over {} ppm of it",
+            t.id,
+            crate::textconv::mm(t.width_nm),
+            pd.reference,
+            crate::textconv::mm(narrow),
+            rule.value
+        ),
+        json!({
+            "net": t.net,
+            "width_nm": t.width_nm,
+            "pad_nm": narrow,
+            "share_ppm": share,
+            "rule_ppm": rule.value,
+            "rule": rule.source,
+            "rule_kind": "smd_neck",
+        }),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,5 +254,47 @@ mod tests {
         assert_eq!(c[0].details["length_nm"], 100_000);
         assert_eq!(c[0].details["at"], json!([5_600_000, 5 * MM]));
         assert_eq!(c[0].refs, ["b:track/t1", "b:u1/1"]);
+    }
+
+    fn rules_of(json: &str) -> Rules {
+        Rules::from_parts(
+            std::sync::Arc::new(crate::board::preset::JLC_2L),
+            Some(serde_json::from_str(json).unwrap()),
+            Default::default(),
+        )
+    }
+
+    #[test]
+    fn a_track_wider_than_its_pad_is_smd_neck() {
+        let necks = |w: i64, r: &Rules| {
+            let mut s = board(20 * MM, 10 * MM);
+            s.smd("u1", "1", (5 * MM, 5 * MM), (MM, 300 * UM), Some("a"))
+                .track(
+                    "t1",
+                    "a",
+                    CopperLayer::Top,
+                    w,
+                    &[(5 * MM, 5 * MM), (8 * MM, 5 * MM)],
+                );
+            s.id = "b".into();
+            judge(&s, "b", r, &Scope::All)
+                .into_iter()
+                .filter(|f| f.code == Code::SmdNeck)
+                .collect::<Vec<_>>()
+        };
+        let f = necks(400 * UM, &rules());
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].details["share_ppm"], 1_333_333);
+        assert_eq!(f[0].details["rule_ppm"], 1_000_000);
+        assert_eq!(f[0].details["pad_nm"], 300_000);
+        assert!(necks(300 * UM, &rules()).is_empty());
+        let half = rules_of(r#"{"defaults":{"smd_neck":{"width_max_ppm":500000}}}"#);
+        assert_eq!(necks(200 * UM, &half).len(), 1);
+        // A neck rule is stored for the router and judged by nothing here.
+        let neck =
+            rules_of(r#"{"defaults":{"neck":{"width_min_nm":100000,"length_max_nm":500000}}}"#);
+        let subject = neck.subject_net(Some("a"));
+        assert_eq!(neck.neck_of(&subject).unwrap().0.width_min_nm, 100_000);
+        assert!(necks(100 * UM, &neck).is_empty());
     }
 }

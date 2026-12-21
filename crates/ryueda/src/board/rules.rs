@@ -307,8 +307,8 @@ pub struct RuleSet {
     /// its net's plane (ryueda 16.D; default 2 mm on capacitors, 0 off).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub smd_to_plane_max_nm: Option<i64>,
-    /// How narrow a track may neck down, and for how long (ryueda 16.D;
-    /// stored for the router, 16.F).
+    /// How narrow a track may neck down, and for how long (ryueda 16.D):
+    /// for the router (ryueda 16.F); judged by no check in 16.D.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub neck: Option<NeckRule>,
 }
