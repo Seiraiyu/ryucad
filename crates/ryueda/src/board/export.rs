@@ -398,6 +398,7 @@ pub fn package(
             id.as_str(),
             &file.name,
             file,
+            &p.presets,
             b,
             &check.shapes,
             &occs,
