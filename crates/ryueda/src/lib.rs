@@ -90,6 +90,7 @@ pub mod querytext;
 pub mod refs;
 pub mod rekey;
 pub mod review;
+pub mod rulelang;
 pub mod scene;
 pub mod schem;
 pub mod schemcmd;

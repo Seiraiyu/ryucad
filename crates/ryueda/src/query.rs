@@ -265,8 +265,10 @@ impl Subject<'_> {
     }
 }
 
+/// A pattern term against a whole name: a glob, or a `/regex/`
+/// (ryueda 18.D).
 fn whole(pattern: &str, name: &str) -> bool {
-    crate::standards::matches_whole(pattern, name)
+    crate::rulelang::pattern::matches(pattern, name)
 }
 
 impl Query {
@@ -389,6 +391,13 @@ impl Query {
             Query::Within(w) if !(0..=crate::board::near::NEAR_MAX_NM).contains(&w.distance_nm) => {
                 Some("within reaches 0 to 50 mm".into())
             }
+            Query::Net(p)
+            | Query::DiffPair(p)
+            | Query::Footprint(p)
+            | Query::Part(p)
+            | Query::Finding(p)
+            | Query::Tag(p)
+            | Query::Value(p) => crate::rulelang::pattern::fault(p),
             _ => None,
         }
     }
