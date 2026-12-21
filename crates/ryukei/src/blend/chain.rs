@@ -175,7 +175,7 @@ impl Chain {
 ///
 /// Past those, for a blend of size `size` (0 for none), an edge within
 /// [`tangent_within`] of it runs on, when it is the only one.
-fn next_tangent(body: &Body, edge: EdgeId, v: VertexId, size: f64) -> Option<EdgeId> {
+pub(crate) fn next_tangent(body: &Body, edge: EdgeId, v: VertexId, size: f64) -> Option<EdgeId> {
     let (here, slack) = leaving(body, edge, v)?;
     let mut exact = Vec::new();
     let mut loose = Vec::new();
@@ -199,6 +199,72 @@ fn next_tangent(body: &Body, edge: EdgeId, v: VertexId, size: f64) -> Option<Edg
         ([g], _, _) | ([], [g], _) | ([], [], [g]) => Some(*g),
         _ => None,
     }
+}
+
+/// A cut that runs on past its far end (#1786 item 2): where cut `cut`
+/// of a blend ending at `v`, between the rail's face `rail` and the end
+/// face `end`, ends at a vertex of three edges at which it runs on
+/// tangentially (for a blend of size `size`) into `next`, an edge
+/// between `rail` and another face `face`, and the third edge `smooth`,
+/// between `end` and `face`, is smooth for the blend.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Run {
+    /// The cut, and its far end.
+    pub(crate) cut: EdgeId,
+    pub(crate) vertex: VertexId,
+    pub(crate) next: EdgeId,
+    pub(crate) smooth: EdgeId,
+    pub(crate) face: FaceId,
+}
+
+/// The run on from cut `cut` past its far end from `v`, if it has one
+/// (see [`Run`]).
+pub(crate) fn run_on(
+    body: &Body,
+    cut: EdgeId,
+    v: VertexId,
+    rail: FaceId,
+    end: FaceId,
+    size: f64,
+) -> Option<Run> {
+    let w = other_end(body, cut, v);
+    if w == v {
+        return None;
+    }
+    let around = body.vertex_edges(w);
+    if around.len() != 3 {
+        return None;
+    }
+    let faces_of = |e: EdgeId| -> Vec<FaceId> {
+        body.edge_fins(e)
+            .map(|f| body.loops[body.fins[f].loop_].face)
+            .collect()
+    };
+    let next = next_tangent(body, cut, w, size)?;
+    let smooth = *around.iter().find(|&&g| g != cut && g != next)?;
+    let (nf, sf) = (faces_of(next), faces_of(smooth));
+    let [a, b] = nf[..] else { return None };
+    let face = if a == rail {
+        b
+    } else if b == rail {
+        a
+    } else {
+        return None;
+    };
+    if face == end || !(sf.contains(&end) && sf.contains(&face)) || sf.len() != 2 {
+        return None;
+    }
+    let smooth_for = match bend(body, smooth) {
+        Ok(Bend::Smooth) => true,
+        _ => size > 0.0 && tangent_along(body, smooth, TOUCH_TOLERANCE / size) == Some(true),
+    };
+    smooth_for.then_some(Run {
+        cut,
+        vertex: w,
+        next,
+        smooth,
+        face,
+    })
 }
 
 /// The far end of `edge` from `v`.

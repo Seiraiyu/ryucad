@@ -15,7 +15,7 @@
 //! ([`finish`]).
 
 use super::Near;
-use super::chain::{Chain, Class};
+use super::chain::{Chain, Class, Run, run_on};
 use super::end::{Crossing, EndCurve, EndFail, capped_crossing, crossing, end_curve, on_edge};
 use super::fillet::{SurfaceFail, fillet_surface};
 use super::rail::{Rail, rail};
@@ -118,6 +118,11 @@ pub(crate) enum Joint {
         crossings: [Crossing; 2],
         inner: Vec<(f64, Point3)>,
         curves: Vec<EndCurve>,
+        /// Where the rail face's cut ran on past its far end into the
+        /// first of `faces` (#1786 item 2): `edges[0]` is then the edge it
+        /// ran on into, and `edges[1]` the smooth edge between the faces,
+        /// at the run's vertex, not this one.
+        run: Option<Run>,
     },
 }
 
@@ -247,7 +252,7 @@ pub(crate) fn finish(
     let mut at_corners: Vec<(usize, usize, f64)> = Vec::new();
     let mut at_trims: Vec<(usize, usize)> = Vec::new();
     let mut at_mitres: Vec<(usize, usize)> = Vec::new();
-    type FanAt = (usize, Vec<FaceId>, Vec<EdgeId>, [Crossing; 2]);
+    type FanAt = (usize, Vec<FaceId>, Vec<EdgeId>, [Crossing; 2], Option<Run>);
     let mut fans: Vec<FanAt> = Vec::new();
     for (vi, class) in chain.classes.iter().enumerate() {
         match *class {
@@ -257,19 +262,43 @@ pub(crate) fn finish(
                 let spec = &specs[chain.edges[if first { 0 } else { n - 1 }].0];
                 let part = &mut parts[p];
                 let surface = &body.surfaces[body.faces[face].surface];
+                let v = chain.vertices[vi];
                 let mut x = Vec::with_capacity(2);
+                let mut sides_cuts = [cuts[0]; 2];
+                let mut runs: [Option<Run>; 2] = [None, None];
                 for side in 0..2 {
                     let f = part.faces[side];
                     let cut = cuts[usize::from(spec.faces[1] == f)];
+                    sides_cuts[side] = cut;
                     let rl = &part.rails[side];
                     let range = [rl.param(part.span[0]), rl.param(part.span[1])];
-                    let near = body.vertices[chain.vertices[vi]].point;
+                    let near = body.vertices[v].point;
                     let c = crossing(body, rl, range, surface, cut, near, meter)
                         .or_else(|e| match e {
-                            // A concave blend's rail past its end face's
-                            // footprint: the end face carried on (#1758).
                             EndFail::Overflow => {
-                                capped_crossing(body, rl, range, surface, cut, near, meter)
+                                // The cut running on tangentially past its
+                                // far end, smoothly into another end face
+                                // (#1786 item 2), and only then a concave
+                                // blend's rail past its end face's
+                                // footprint, the end face carried on
+                                // (#1758).
+                                let on = run_on(body, cut, v, f, face, spec.kind.reach()).and_then(
+                                    |r| {
+                                        let next = &body.surfaces[body.faces[r.face].surface];
+                                        crossing(body, rl, range, next, r.next, near, meter)
+                                            .ok()
+                                            .map(|c| (r, c))
+                                    },
+                                );
+                                match on {
+                                    Some((r, c)) => {
+                                        runs[side] = Some(r);
+                                        Ok(c)
+                                    }
+                                    None => {
+                                        capped_crossing(body, rl, range, surface, cut, near, meter)
+                                    }
+                                }
                             }
                             e => Err(e),
                         })
@@ -284,12 +313,32 @@ pub(crate) fn finish(
                     }
                     x.push(c);
                 }
-                ends.push(EndAt {
-                    vertex: vi,
-                    face: Some(face),
-                    end: surface.clone(),
-                    crossings: [x[0], x[1]],
-                });
+                match runs {
+                    [None, None] => ends.push(EndAt {
+                        vertex: vi,
+                        face: Some(face),
+                        end: surface.clone(),
+                        crossings: [x[0], x[1]],
+                    }),
+                    // The rail face's cut runs on: a fan of the end face
+                    // and the face past it, round a vertex the build makes
+                    // by taking the run's away.
+                    [Some(r), None] => fans.push((
+                        vi,
+                        vec![r.face, face],
+                        vec![r.next, r.smooth, sides_cuts[1]],
+                        [x[0], x[1]],
+                        Some(r),
+                    )),
+                    _ => {
+                        return Err(end_error(
+                            EndFail::Overflow,
+                            spec.name,
+                            body.faces[part.faces[1]].name,
+                            body.faces[face].name,
+                        ));
+                    }
+                }
             }
             Class::Open { cuts } => {
                 let first = vi == 0;
@@ -441,7 +490,7 @@ pub(crate) fn finish(
                     }
                     x.push(c);
                 }
-                fans.push((vi, faces, edges, [x[0], x[1]]));
+                fans.push((vi, faces, edges, [x[0], x[1]], None));
             }
             Class::Closed | Class::Join | Class::Rolled { .. } => {}
         }
@@ -518,7 +567,7 @@ pub(crate) fn finish(
             section,
         };
     }
-    for (vi, faces, edges, crossings) in fans {
+    for (vi, faces, edges, crossings, run) in fans {
         let (seg, part) = if vi == 0 {
             (&segments[0], &parts[0])
         } else {
@@ -587,6 +636,7 @@ pub(crate) fn finish(
             crossings,
             inner,
             curves,
+            run,
         };
     }
     for (vi, ti) in at_trims {

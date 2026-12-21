@@ -137,6 +137,16 @@ pub(crate) fn check(
                 _ => None,
             })
             .collect();
+        // Where the rail face's cut ran on (#1786 item 2), its rail may
+        // pass the cut it ran on from.
+        let ran: Vec<EdgeId> = plan
+            .joints
+            .iter()
+            .filter_map(|j| match j {
+                Joint::Fan { run: Some(r), .. } => Some(r.cut),
+                _ => None,
+            })
+            .collect();
         // A trimmed blend's rails may end on the sharp edge there.
         let sharp: Vec<EdgeId> = trims
             .iter()
@@ -152,6 +162,7 @@ pub(crate) fn check(
                     allowed.extend(&smooth);
                 } else {
                     allowed.extend(&switched);
+                    allowed.extend(&ran);
                 }
                 let rail = &seg.rails[side];
                 items.push(Item {
