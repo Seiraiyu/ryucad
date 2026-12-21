@@ -42,6 +42,7 @@ pub mod occ;
 pub mod opening;
 pub mod outline;
 pub mod pad;
+pub mod pad_frame;
 pub mod paircmd;
 pub mod pairs;
 pub mod pi;

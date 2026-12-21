@@ -128,6 +128,30 @@ impl BoardShapes {
         self
     }
 
+    /// An SMD pad of its own size `size`, turned `rotation_mdeg` (quarter
+    /// turns only) (ryueda 16.D).
+    pub fn smd_turned(
+        &mut self,
+        occ: &str,
+        pad: &str,
+        at: (i64, i64),
+        size: (i64, i64),
+        rotation_mdeg: i64,
+        net: Option<&str>,
+    ) -> &mut Self {
+        assert_eq!(rotation_mdeg % 90_000, 0, "quarter turns only");
+        let placed = if rotation_mdeg.rem_euclid(180_000) == 90_000 {
+            (size.1, size.0)
+        } else {
+            size
+        };
+        self.smd(occ, pad, at, placed, net);
+        let p = self.pads.last_mut().unwrap();
+        p.rotation_mdeg = rotation_mdeg;
+        p.size = [size.0, size.1];
+        self
+    }
+
     /// A square through pad on both sides with a plated round drill.
     pub fn through(
         &mut self,

@@ -1,0 +1,278 @@
+//! A pad's own frame (ryueda 16.D's SMT pad rules): its rectangle in its
+//! own coordinates, and where and how a track enters it.
+
+use super::shapes::{PadInfo, TrackInfo};
+use ryu_board::geom::{Edge, Pen, Point, V};
+use ryu_board::shape::Piece;
+
+/// A pad's rectangle in its own frame: centre, half sizes along its own x
+/// and y, and its rotation (quarter turns exact, else through ryu-math).
+#[derive(Clone, Copy, Debug)]
+pub struct Frame {
+    pub at: Point,
+    pub half: [i64; 2],
+    pub rotation_mdeg: i64,
+    /// The pad's narrower side.
+    pub narrow_nm: i64,
+    /// A circle or an oval: its edge has no corners.
+    pub round: bool,
+}
+
+/// Which edge a track crosses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    /// A short edge (any edge of a square pad).
+    End,
+    /// A long edge.
+    Side,
+    /// A round pad's edge.
+    Round,
+}
+
+/// Where and how a track enters a pad.
+#[derive(Clone, Copy, Debug)]
+pub struct Entry {
+    pub side: Side,
+    /// The crossing lies within the track's half width of a corner.
+    pub corner: bool,
+    /// The track's segment's angle off the edge's outward normal,
+    /// millidegrees.
+    pub off_mdeg: i64,
+    /// Where the centreline crosses the pad's outline, board coordinates.
+    pub crossing: Point,
+    /// The direction away from the pad, along the track, board
+    /// coordinates.
+    pub out: V,
+    /// The index of the track's edge holding the crossing, and whether the
+    /// track runs out of the pad from its end (`true`) or its start.
+    pub edge: usize,
+    pub from_end: bool,
+}
+
+pub fn frame(p: &PadInfo) -> Frame {
+    let narrow_nm = p.size[0].min(p.size[1]);
+    let round = p.copper.parts.iter().any(|part| match &part.piece {
+        Piece::Region(r) => {
+            let e = r.outer.edges();
+            !e.is_empty() && e.iter().all(|x| matches!(x, Edge::Arc(_)))
+        }
+        Piece::Stroke(s) => matches!(s.pen, Pen::Round(w) if w >= narrow_nm),
+        _ => false,
+    });
+    Frame {
+        at: p.at,
+        half: [p.size[0] / 2, p.size[1] / 2],
+        rotation_mdeg: p.rotation_mdeg,
+        narrow_nm,
+        round,
+    }
+}
+
+/// `(x, y)` turned by `mdeg`: exact for quarter turns, else through
+/// ryu-math, rounded to the nanometre.
+fn turn(x: i64, y: i64, mdeg: i64) -> (i64, i64) {
+    match mdeg.rem_euclid(360_000) {
+        0 => (x, y),
+        90_000 => (-y, x),
+        180_000 => (-x, -y),
+        270_000 => (y, -x),
+        m => {
+            let a = m as f64 / 1000.0 * core::f64::consts::PI / 180.0;
+            let (s, c) = ryu_math::sin_cos(a);
+            let (fx, fy) = (x as f64, y as f64);
+            (
+                (fx * c - fy * s).round() as i64,
+                (fx * s + fy * c).round() as i64,
+            )
+        }
+    }
+}
+
+/// A board point in the pad's own coordinates.
+pub fn to_own(f: &Frame, q: Point) -> Point {
+    let (x, y) = turn(q.x - f.at.x, q.y - f.at.y, -f.rotation_mdeg);
+    Point::new(x, y)
+}
+
+/// A point in the pad's own coordinates on the board.
+pub fn from_own(f: &Frame, q: Point) -> Point {
+    let (x, y) = turn(q.x, q.y, f.rotation_mdeg);
+    Point::new(f.at.x + x, f.at.y + y)
+}
+
+fn inside(f: &Frame, q: Point) -> bool {
+    q.x.abs() <= f.half[0] && q.y.abs() <= f.half[1]
+}
+
+/// Where a track first leaves a pad, from its end inside it: `None`
+/// where neither end lies in the pad, or the track never leaves it. An
+/// arc is judged by its chord.
+pub fn entry(p: &PadInfo, t: &TrackInfo) -> Option<Entry> {
+    let f = frame(p);
+    let path = super::pairs::edges(t);
+    let first = path.first()?;
+    let last = path.last()?;
+    let (from_end, order): (bool, Vec<usize>) = if inside(&f, to_own(&f, first.start())) {
+        (false, (0..path.len()).collect())
+    } else if inside(&f, to_own(&f, last.end())) {
+        (true, (0..path.len()).rev().collect())
+    } else {
+        return None;
+    };
+    let [hx, hy] = f.half;
+    for i in order {
+        let e = &path[i];
+        let (a, b) = if from_end {
+            (e.end(), e.start())
+        } else {
+            (e.start(), e.end())
+        };
+        let (oa, ob) = (to_own(&f, a), to_own(&f, b));
+        if inside(&f, ob) {
+            continue;
+        }
+        // The least fraction along a→b at which it reaches a boundary
+        // line it crosses, as num/den, and which axis.
+        let (dx, dy) = ((ob.x - oa.x) as i128, (ob.y - oa.y) as i128);
+        let mut best: Option<(i128, i128, usize)> = None;
+        let mut consider = |num: i128, den: i128, axis: usize| {
+            if den <= 0 || num < 0 || num > den {
+                return;
+            }
+            if best.is_none_or(|(n, d, _)| num * d < n * den) {
+                best = Some((num, den, axis));
+            }
+        };
+        if dx > 0 {
+            consider(hx as i128 - oa.x as i128, dx, 0);
+        } else if dx < 0 {
+            consider(oa.x as i128 + hx as i128, -dx, 0);
+        }
+        if dy > 0 {
+            consider(hy as i128 - oa.y as i128, dy, 1);
+        } else if dy < 0 {
+            consider(oa.y as i128 + hy as i128, -dy, 1);
+        }
+        let (num, den, axis) = best?;
+        let round_div = |n: i128, d: i128| -> i64 {
+            let q = (2 * n + d.signum() * d) / (2 * d);
+            q as i64
+        };
+        let c = Point::new(
+            oa.x + round_div(dx * num, den),
+            oa.y + round_div(dy * num, den),
+        );
+        let normal = if axis == 0 {
+            V(if dx > 0 { 1 } else { -1 }, 0)
+        } else {
+            V(0, if dy > 0 { 1 } else { -1 })
+        };
+        let dir = V(dx, dy);
+        let side = if f.round {
+            Side::Round
+        } else {
+            // The edge crossed is short where its own length (the other
+            // half size, doubled) is the lesser.
+            let other = if axis == 0 { hy } else { hx };
+            let along = if axis == 0 { hx } else { hy };
+            if other <= along {
+                Side::End
+            } else {
+                Side::Side
+            }
+        };
+        let off_mdeg = if f.round {
+            let radius = V(c.x as i128, c.y as i128);
+            if radius.is_zero() {
+                0
+            } else {
+                super::angle::mdeg(dir, radius)
+            }
+        } else {
+            // Exactly along the normal where the other coordinate holds,
+            // to 1 µm, over the segment.
+            let across = if axis == 0 { dy } else { dx };
+            if across.abs() <= 1_000 {
+                0
+            } else {
+                super::angle::mdeg(dir, normal)
+            }
+        };
+        let half_w = t.width_nm / 2;
+        let corner =
+            !f.round && (hx - c.x.abs()).abs() <= half_w && (hy - c.y.abs()).abs() <= half_w;
+        let out = {
+            let q = from_own(&f, ob);
+            let o = from_own(&f, oa);
+            q.minus(o)
+        };
+        return Some(Entry {
+            side,
+            corner,
+            off_mdeg,
+            crossing: from_own(&f, c),
+            out,
+            edge: i,
+            from_end,
+        });
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::board::file::CopperLayer;
+    use crate::board::testing::{MM, UM, board};
+
+    #[test]
+    fn an_entry_is_read_in_the_pads_own_frame() {
+        let mut s = board(20 * MM, 10 * MM);
+        // A 1.0 × 0.6 mm pad turned 90°, so its long side runs along y.
+        s.smd_turned(
+            "u1",
+            "1",
+            (10 * MM, 5 * MM),
+            (MM, 600 * UM),
+            90_000,
+            Some("a"),
+        )
+        // Into its end (now its top edge), straight down the axis.
+        .track(
+            "t1",
+            "a",
+            CopperLayer::Top,
+            200 * UM,
+            &[(10 * MM, 8 * MM), (10 * MM, 5 * MM)],
+        )
+        // Into its side at 45°.
+        .track(
+            "t2",
+            "a",
+            CopperLayer::Top,
+            150 * UM,
+            &[(12 * MM, 7 * MM), (10_100_000, 5_100_000)],
+        );
+        s.id = "b".into();
+        let pad = &s.pads[0];
+        let e1 = entry(pad, &s.tracks[0]).unwrap();
+        assert_eq!((e1.side, e1.corner), (Side::End, false));
+        assert_eq!(e1.off_mdeg, 0);
+        assert_eq!(e1.crossing, Point::new(10 * MM, 5_500_000));
+        assert!(e1.from_end);
+        let e2 = entry(pad, &s.tracks[1]).unwrap();
+        assert_eq!(e2.side, Side::Side);
+        assert_eq!(e2.off_mdeg, 45_000);
+        // The pad's narrower side.
+        assert_eq!(frame(pad).narrow_nm, 600 * UM);
+        // A track with no end in the pad has no entry.
+        s.track(
+            "t3",
+            "a",
+            CopperLayer::Top,
+            150 * UM,
+            &[(2 * MM, 2 * MM), (4 * MM, 2 * MM)],
+        );
+        assert!(entry(&s.pads[0], &s.tracks[2]).is_none());
+    }
+}
