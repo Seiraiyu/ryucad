@@ -436,6 +436,12 @@ jobs:
       # (ryueda 21.C), release only in the library.
       - if: ${{ !cancelled() }}
         run: cargo test -p ryueda --release --lib -- seeded_edits_about_pours_check_as_a_rebuild edits_after_a_large_cached_state_walk_only_what_they_change a_pours_first_gaps_are_held
+      # Board documents' committed corpus and seeded boards (ryueda 20.E),
+      # release only.
+      - if: ${{ !cancelled() }}
+        run: cargo test -p ryueda --release --test document_corpus
+      - if: ${{ !cancelled() }}
+        run: cargo test -p ryueda --release --test document_props
       # The schematic corpus's release-only tests; the release suites run
       # its from-nothing and branch cases.
       - if: ${{ !cancelled() }}
