@@ -4832,7 +4832,7 @@ enum LintCmd {
     /// User rules (ryueda 18.D): add, edit, remove and show them in the
     /// organisation's, a library's, the project's or your own layer.
     #[command(subcommand)]
-    Rule(LintRuleCmd),
+    Rule(Box<LintRuleCmd>),
 }
 
 /// Which layer a rule is written into: the project's by default.
@@ -6979,7 +6979,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         Command::Lint {
             explain: _,
             action: Some(LintCmd::Rule(cmd)),
-        } => match cmd {
+        } => match &**cmd {
             c if c.personal() => return Ok(None),
             LintRuleCmd::Add {
                 layer,
@@ -9174,7 +9174,7 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
         Command::Lint {
             action: Some(LintCmd::Rule(cmd)),
             ..
-        } if cmd.personal() => match cmd {
+        } if cmd.personal() => match &**cmd {
             LintRuleCmd::Add {
                 from_comment: Some(_),
                 ..
