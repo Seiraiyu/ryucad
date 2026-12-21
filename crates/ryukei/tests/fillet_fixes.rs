@@ -7,6 +7,7 @@
 use ryukei::blend::{BlendKind, EdgeBlend, blend};
 use ryukei::check::{check, check_intersections};
 use ryukei::geom::{Rigid, Vector3};
+use ryukei::math;
 use ryukei::mesh::{MeshParams, check_mesh, tessellate};
 use ryukei::name::{Name, OpKey};
 use ryukei::primitive;
@@ -270,5 +271,281 @@ fn rounded_prisms_filleted_past_half_their_corners() {
             (got - want).abs() <= 1e-4 * want,
             "case {case}: {got} against {want}"
         );
+    }
+}
+
+/// #1786's squircle in mm: a square of half-width `half` with sides
+/// bulged into arcs of radius `big` and corners rounded `small`, tangent
+/// throughout, as eight (centre, start, end) arcs counterclockwise, the
+/// points rounded to `digits` decimals as a sketch written by hand
+/// leaves them.
+fn squircle(half: f64, big: f64, small: f64, digits: Option<i32>) -> Vec<[[f64; 2]; 3]> {
+    let a = half - big;
+    let d = big - small;
+    let c = (2.0 * a + (4.0 * a * a - 8.0 * (a * a - d * d)).sqrt()) / 4.0;
+    let (ux, uy) = (c / d, (c - a) / d);
+    let (tx, ty) = (big * ux, a + big * uy);
+    let rd = |v: f64| match digits {
+        Some(n) => {
+            let k = (0..n).fold(1.0, |k, _| k * 10.0);
+            (v * k).round() / k
+        }
+        None => v,
+    };
+    let p = |x: f64, y: f64| [rd(x), rd(y)];
+    let t = [
+        p(tx, ty),
+        p(ty, tx),
+        p(ty, -tx),
+        p(tx, -ty),
+        p(-tx, -ty),
+        p(-ty, -tx),
+        p(-ty, tx),
+        p(-tx, ty),
+    ];
+    let side = |x: f64, y: f64| [x, y];
+    let k = [p(c, c), p(c, -c), p(-c, -c), p(-c, c)];
+    vec![
+        [k[0], t[1], t[0]],
+        [side(0.0, a), t[0], t[7]],
+        [k[3], t[7], t[6]],
+        [side(-a, 0.0), t[6], t[5]],
+        [k[2], t[5], t[4]],
+        [side(0.0, -a), t[4], t[3]],
+        [k[1], t[3], t[2]],
+        [side(a, 0.0), t[2], t[1]],
+    ]
+}
+
+/// A prism of `arcs` (in mm) extruded `h` mm along z from the xy plane,
+/// each arc made as ryucad's sketch makes it: the radius from its centre
+/// to its start, swept counterclockwise to its end's direction.
+fn arc_prism(arcs: &[[[f64; 2]; 3]], h: f64) -> Body {
+    use ryukei::geom::{Circle2, Curve2, Frame, Frame2, Point2, Point3, Vector2};
+    use ryukei::sweep::{Loop, LoopKey, Profile, Segment, SegmentKey, ValidProfile, extrude};
+    let segments = arcs
+        .iter()
+        .enumerate()
+        .map(|(i, &[c, s, e])| {
+            let [c, s, e] = [c, s, e].map(|q| [q[0] * MM, q[1] * MM]);
+            let x = Vector2::new(s[0] - c[0], s[1] - c[1]);
+            let r = math::hypot(x.x, x.y);
+            let f = Frame2::new(Point2::new(c[0], c[1]), x, true).unwrap();
+            let (dx, dy) = (e[0] - c[0], e[1] - c[1]);
+            let mut a = math::atan2(x.x * dy - x.y * dx, x.x * dx + x.y * dy);
+            if a <= 0.0 {
+                a += 2.0 * PI;
+            }
+            Segment {
+                key: SegmentKey(10 + i as u128),
+                curve: Curve2::Circle2(Circle2::new(f, r).unwrap()),
+                t0: 0.0,
+                t1: a,
+            }
+        })
+        .collect();
+    let z = Vector3::new(0.0, 0.0, 1.0);
+    let frame = Frame::new(Point3::ORIGIN, z, Vector3::new(1.0, 0.0, 0.0)).unwrap();
+    let profile = ValidProfile::new(Profile {
+        frame,
+        loops: vec![Loop {
+            key: LoopKey(1),
+            segments,
+        }],
+    })
+    .unwrap();
+    extrude(OpKey(2), &profile, z, 0.0, h * MM).unwrap().0
+}
+
+/// The length (mm) of a loop of exact arcs.
+fn arc_length(arcs: &[[[f64; 2]; 3]]) -> f64 {
+    arcs.iter()
+        .map(|&[c, s, e]| {
+            let r = math::hypot(s[0] - c[0], s[1] - c[1]);
+            let a0 = math::atan2(s[1] - c[1], s[0] - c[0]);
+            let mut a1 = math::atan2(e[1] - c[1], e[0] - c[0]);
+            if a1 <= a0 {
+                a1 += 2.0 * PI;
+            }
+            r * (a1 - a0)
+        })
+        .sum()
+}
+
+/// #1786 item 1: the pedestal's outer squircle, its tangent points
+/// written to four decimals (a kink of 1.68e-6 rad at every joint), its
+/// top rim filleted 1 mm: the kinks are tangent for the fillet (1 mm
+/// times the kink is far inside the touch tolerance), so the rim is one
+/// closed chain of smooth joins, against Pappus on the exact squircle.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn a_squircles_rim_written_to_four_decimals_is_filleted() {
+    let h = 38.0;
+    let len = arc_length(&squircle(45.5, 200.0, 19.25, None));
+    for (digits, r) in [(None, 1.0), (Some(4), 1.0), (Some(4), 3.0)] {
+        let b = arc_prism(&squircle(45.5, 200.0, 19.25, digits), h);
+        let top = edges_where(&b, &Rigid::IDENTITY, |p, q| {
+            at(p[2], h * MM) && at(q[2], h * MM)
+        });
+        assert_eq!(top.len(), 8);
+        let blends: Vec<_> = top.iter().map(|&e| fillet(e, r * MM)).collect();
+        let f = blended(&b, &blends);
+        // What the fillet takes, against the prism's own mesh: the walls'
+        // chords cancel.
+        let (a, d) = corner(r);
+        let mm3 = MM * MM * MM;
+        let got = (volume(&b, 2e-7) - volume(&f, 2e-7)) / mm3;
+        near(got, a * (len - 2.0 * PI * d), 2.0 * chord_bound(r, len));
+    }
+}
+
+/// A 40 × 30 × 10 mm prism with R5 corners notched from below at its
+/// y = 0 side (x from 10 to 20 mm, 10 mm deep, `high` mm high), the
+/// notch's edges along y filleted 3 mm: the bottom one at x = 10, or with
+/// `all` its four. #1786 item 4's ground in small: a fillet's end curve on
+/// the y = 0 wall runs on, tangent, into the wall's bottom edge, and the
+/// rim round the prism's foot runs on from there through its corners.
+fn notched_prism(high: f64, all: bool) -> Body {
+    use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
+    let prism = rounded_prism(40.0 * MM, 30.0 * MM, 5.0 * MM, 10.0 * MM, &Rigid::IDENTITY);
+    let notch = primitive::block(
+        OpKey(3),
+        10.0 * MM,
+        11.0 * MM,
+        (high + 1.0) * MM,
+        &Rigid::IDENTITY,
+    )
+    .unwrap()
+    .0;
+    let tool = Tool {
+        key: ToolKey(1),
+        body: &notch,
+        place: Rigid::translation(Vector3::new(10.0 * MM, -MM, -MM)),
+    };
+    let b = boolean(OpKey(4), BooleanOp::Subtract, &prism, &[tool])
+        .unwrap()
+        .0;
+    let along = edges_where(&b, &Rigid::IDENTITY, |p, q| {
+        let x = |v: f64| at(p[0], v * MM) && at(q[0], v * MM);
+        let z = |v: f64| at(p[2], v * MM) && at(q[2], v * MM);
+        (x(10.0) && z(0.0)) || (all && (x(20.0) || x(10.0)) && (z(0.0) || z(high)))
+    });
+    assert_eq!(along.len(), if all { 4 } else { 1 });
+    let blends: Vec<_> = along.iter().map(|&e| fillet(e, 3.0 * MM)).collect();
+    blended(&b, &blends)
+}
+
+/// #1786 item 4 in small: after the notch's 3 mm fillet, a 1 mm pass
+/// along the notch's upright edge, down that fillet's end curve and on
+/// round the prism's foot to the notch's other side. The first stretch
+/// rails on the wall (the joins there share it), the rest on the
+/// underside (its corners' joins share that): the chain changes its rail
+/// face where the wall's bottom edge meets the first corner arc. Against
+/// Pappus: one section swept along the centroids' path.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn a_pass_round_an_earlier_fillets_end_changes_its_rail_face() {
+    let b = notched_prism(5.0, false);
+    let mm = |v: f64| v * MM;
+    let on_wall = |p: [f64; 3]| at(p[1], 0.0) && p[0] > mm(6.0) && p[0] <= mm(10.0) + 1e-9;
+    let chain = edges_where(&b, &Rigid::IDENTITY, |p, q| {
+        let rim = at(p[2], 0.0) && at(q[2], 0.0);
+        let in_notch = |s: [f64; 3]| s[1] > mm(0.5) && s[0] > mm(6.0) && s[0] < mm(21.0);
+        (rim && !in_notch(p) && !in_notch(q))
+            || (on_wall(p) && on_wall(q) && (p[2] > 1e-9 || q[2] > 1e-9))
+    });
+    // The upright edge, the end curve, and the foot's nine edges.
+    assert_eq!(chain.len(), 11, "{chain:?}");
+    let r = 1.0;
+    let blends: Vec<_> = chain.iter().map(|&e| fillet(e, mm(r))).collect();
+    let f = blended(&b, &blends);
+    let (a, d) = corner(r);
+    let quarter = PI / 2.0;
+    let path =
+        2.0 + quarter * (3.0 - d) + 2.0 + 4.0 * quarter * (5.0 - d) + 20.0 + 30.0 + 20.0 + 15.0;
+    let mm3 = MM * MM * MM;
+    let got = (volume(&b, 2e-7) - volume(&f, 2e-7)) / mm3;
+    near(got, a * path, 2.0 * chord_bound(r, path));
+}
+
+/// A closed chain whose rail face changes twice: after the notch's four
+/// 3 mm fillets, a 1 mm pass round the notch's mouth on the y = 0 wall
+/// (its uprights, the four fillets' end curves, its ceiling) and round the
+/// prism's foot. The mouth's joins share the wall, the foot's corners the
+/// underside: the rail face switches where the wall's bottom edges meet
+/// the first corner arcs. Against Pappus.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn a_closed_pass_round_a_notchs_mouth_switches_twice() {
+    let (high, r) = (8.0, 1.0);
+    let b = notched_prism(high, true);
+    let mm = |v: f64| v * MM;
+    let in_mouth = |p: [f64; 3]| at(p[1], 0.0) && p[0] > mm(6.0) && p[0] < mm(24.0);
+    let chain = edges_where(&b, &Rigid::IDENTITY, |p, q| {
+        let rim = at(p[2], 0.0) && at(q[2], 0.0);
+        let in_notch = |s: [f64; 3]| s[1] > mm(0.5) && s[0] > mm(6.0) && s[0] < mm(24.0);
+        let mouth = in_mouth(p) && in_mouth(q) && (p[2] > 1e-9 || q[2] > 1e-9);
+        (rim && !in_notch(p) && !in_notch(q)) || mouth
+    });
+    // Two uprights, four end curves, the ceiling, and the foot's nine.
+    assert_eq!(chain.len(), 16, "{chain:?}");
+    let blends: Vec<_> = chain.iter().map(|&e| fillet(e, mm(r))).collect();
+    let f = blended(&b, &blends);
+    let (a, d) = corner(r);
+    let quarter = PI / 2.0;
+    let upright = high - 6.0;
+    let mouth = 2.0 * upright + 4.0 * quarter * (3.0 - d) + 4.0;
+    let foot = 2.0 + 4.0 * quarter * (5.0 - d) + 20.0 + 30.0 + 20.0 + 12.0;
+    let path = mouth + foot;
+    let mm3 = MM * MM * MM;
+    let got = (volume(&b, 2e-7) - volume(&f, 2e-7)) / mm3;
+    near(got, a * path, 2.0 * chord_bound(r, path));
+}
+
+/// The fuzz target's kinked prisms (`blend_bytes::kink_case`), every
+/// kink, size, blend and choice of edges: each builds clean or is a typed
+/// refusal, and a fillet or chamfer whose size times the kink is within
+/// the touch tolerance builds, its kinked pair one chain.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+#[allow(clippy::needless_range_loop)] // the indices are the case's bytes
+fn kinked_prisms_build_within_their_blends_reach() {
+    use ryukei_testkit::blend_bytes::kink_case;
+    let kinks = [1e-9, 1e-8, 1e-7, 1e-6, 1e-5, 1e-4];
+    let sizes = [0.01, 0.05, 0.1, 0.3];
+    for k in 0..kinks.len() {
+        for s in 0..sizes.len() {
+            for only in 0..2u8 {
+                for kind in [0u8, 1] {
+                    let bytes = [k as u8, s as u8, 0, only, kind];
+                    let case = kink_case(&bytes).expect("a body");
+                    let within = sizes[s] * kinks[k] <= ryukei::tol::TOUCH_TOLERANCE;
+                    match blend(K, &case.body, &case.blends) {
+                        Ok((r, _)) => {
+                            assert_eq!(check(&r), [], "{bytes:?}");
+                            assert_eq!(check_intersections(&r), [], "{bytes:?}");
+                            let m = tessellate(&r, &MeshParams::new(1e-3, 0.1)).unwrap();
+                            assert!(m.faults.is_empty(), "{bytes:?} {:?}", m.faults);
+                        }
+                        Err(Error::InvalidBlend(e)) => {
+                            assert!(!within, "{bytes:?} refused: {e:?}");
+                        }
+                        Err(e) => panic!("{bytes:?}: {e:?}"),
+                    }
+                }
+            }
+        }
     }
 }

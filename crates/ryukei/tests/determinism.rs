@@ -1383,6 +1383,123 @@ fn fillet_fixes_section(golden: &mut Golden) {
     }
 }
 
+/// ryukei 32.B's blends (design 1531, #1786): a prism whose side is kinked
+/// 1e-6 rad, its top's edges filleted, the kink taken as tangent; and a
+/// rounded prism notched from below, the notch's bottom edge filleted,
+/// then a pass from the notch's upright down that fillet's end curve and
+/// round the foot, whose rail face changes from the wall to the
+/// underside. Each body, its journal's length and its mesh.
+fn fillet_runs_section(golden: &mut Golden) {
+    use ryukei::blend::{BlendKind, EdgeBlend, blend};
+    use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
+    use ryukei::name::{Journal, Name};
+    use ryukei::topo::Body;
+    let mut s = golden.section("fillet_runs");
+    let key = OpKey(0x3242);
+    let record =
+        |s: &mut ryukei_testkit::Section, r: Result<(Body, Journal), ryukei::Error>| match r {
+            Ok((r, journal)) => {
+                s.str(&r.dump());
+                s.u64(journal.events().len() as u64);
+                hash_mesh(s, &tessellate(&r, &MeshParams::new(2e-4, 0.5)).unwrap());
+            }
+            Err(e) => s.str(&format!("{e:?}")),
+        };
+    let fillets = |edges: &[Name], radius: f64| -> Vec<EdgeBlend> {
+        edges
+            .iter()
+            .map(|&edge| EdgeBlend {
+                edge,
+                kind: BlendKind::Fillet { radius },
+            })
+            .collect()
+    };
+    // The edges whose two ends pass `f`.
+    let edges = |b: &Body, f: &dyn Fn(Point3) -> bool| -> Vec<Name> {
+        b.edges()
+            .filter(|&e| {
+                let x = b.edge(e).unwrap();
+                f(b.vertex(x.start).unwrap().point) && f(b.vertex(x.end).unwrap().point)
+            })
+            .map(|e| b.edge(e).unwrap().name)
+            .collect()
+    };
+    // The kinked prism, in sweep_profile's tilted frame.
+    let profile = sweep_profile(
+        &[&[0.0, 0.0, 0.02, 0.0, 0.04, 2e-8, 0.04, 0.01, 0.0, 0.01]],
+        &[false],
+    );
+    let frame = profile.frame();
+    let up = frame.z().get();
+    let h = 0.005;
+    let prism = extrude(key, &profile, up, 0.0, h).unwrap().0;
+    let top = edges(&prism, &|p| ((p - frame.origin()).dot(up) - h).abs() < 1e-9);
+    record(&mut s, blend(key, &prism, &fillets(&top, 0.002)));
+    // The notched rounded prism, in millimetres.
+    let mm = 1e-3;
+    let p = Point2::new;
+    let line = |k: u128, a: Point2, b: Point2| Segment {
+        key: SegmentKey(k),
+        curve: Curve2::Line2(Line2::through(a, b).unwrap()),
+        t0: 0.0,
+        t1: a.distance(b),
+    };
+    let big = 5.0 * mm;
+    let arc = |k: u128, x: f64, y: f64, t0: f64| Segment {
+        key: SegmentKey(k),
+        curve: Curve2::Circle2(
+            Circle2::new(
+                Frame2::new(p(x, y), Vector2::new(1.0, 0.0), true).unwrap(),
+                big,
+            )
+            .unwrap(),
+        ),
+        t0,
+        t1: t0 + core::f64::consts::FRAC_PI_2,
+    };
+    let (w, l) = (40.0 * mm, 30.0 * mm);
+    let (a, b) = (w - big, l - big);
+    let half = core::f64::consts::FRAC_PI_2;
+    let z = Vector3::new(0.0, 0.0, 1.0);
+    let base = ValidProfile::new(Profile {
+        frame: Frame::new(Point3::ORIGIN, z, Vector3::new(1.0, 0.0, 0.0)).unwrap(),
+        loops: vec![Loop {
+            key: LoopKey(1),
+            segments: vec![
+                line(11, p(big, 0.0), p(a, 0.0)),
+                arc(12, a, big, -half),
+                line(13, p(w, big), p(w, b)),
+                arc(14, a, b, 0.0),
+                line(15, p(a, l), p(big, l)),
+                arc(16, big, b, half),
+                line(17, p(0.0, b), p(0.0, big)),
+                arc(18, big, big, 2.0 * half),
+            ],
+        }],
+    })
+    .unwrap();
+    let rounded = extrude(key, &base, z, 0.0, 10.0 * mm).unwrap().0;
+    let notch = primitive::block(OpKey(3), 10.0 * mm, 11.0 * mm, 6.0 * mm, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let tool = Tool {
+        key: ToolKey(1),
+        body: &notch,
+        place: Rigid::translation(Vector3::new(10.0 * mm, -mm, -mm)),
+    };
+    let notched = boolean(OpKey(4), BooleanOp::Subtract, &rounded, &[tool])
+        .unwrap()
+        .0;
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    let foot = edges(&notched, &|q| near(q.x, 10.0 * mm) && near(q.z, 0.0));
+    let (first, _) = blend(key, &notched, &fillets(&foot, 3.0 * mm)).unwrap();
+    let in_notch = |q: Point3| q.y > 0.5 * mm && q.x > 6.0 * mm && q.x < 21.0 * mm;
+    let on_wall = |q: Point3| near(q.y, 0.0) && q.x > 6.0 * mm && q.x <= 10.0 * mm + 1e-9;
+    let mut pass = edges(&first, &|q| near(q.z, 0.0) && !in_notch(q));
+    pass.extend(edges(&first, &on_wall));
+    record(&mut s, blend(key, &first, &fillets(&pass, mm)));
+}
+
 fn corners_section(golden: &mut Golden) {
     use FaceRole::*;
     use ryukei::blend::{BlendKind, Chamfer, EdgeBlend, blend};
@@ -4166,6 +4283,7 @@ sections! {
     pipes => pipes_section,
     blends => blends_section,
     fillet_fixes => fillet_fixes_section,
+    fillet_runs => fillet_runs_section,
     corners => corners_section,
     blend_booleans => blend_booleans_section,
     heal => heal_section,

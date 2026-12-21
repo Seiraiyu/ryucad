@@ -788,10 +788,13 @@ fn fillet_joint(
         b.spine.as_ref().ok_or_else(uncertain)?,
     );
     let foot = |t: f64, side: usize| sa.foot(a.sides[side], t);
-    let other = &surfaces[1];
+    // The side whose face meets the smooth edge: the other face, or at a
+    // switch (see [`Chain::switches`]) the rail face.
+    let s = smooth_side(chain, a, vi);
+    let other = &surfaces[s];
     // The foot's signed distance from the smooth edge, across the face.
     let across = |t: f64| -> Option<f64> {
-        let p = foot(t, 1);
+        let p = foot(t, s);
         let s = lc.project(p).param;
         let e = lc.eval(s);
         let (u, v) = other.project(e.point).param;
@@ -825,13 +828,13 @@ fn fillet_joint(
     if d > 10.0 * sa.tolerance.max(sb.tolerance) {
         return Err(uncertain());
     }
-    let corner = foot(ta, 0);
-    let point = foot(ta, 1);
+    let corner = foot(ta, 1 - s);
+    let point = foot(ta, s);
     let reach = le.tolerance.get() + 10.0 * crate::tol::LINEAR_RESOLUTION;
     let Some(param) = on_edge(lc, le.interval, point, reach) else {
         return Err(BlendError::Overflow {
             edge: body.edges[smooth].name,
-            face: body.faces[a.faces[1]].name,
+            face: body.faces[a.faces[s]].name,
         }
         .into());
     };
@@ -849,6 +852,17 @@ fn fillet_joint(
             section,
         },
     })
+}
+
+/// Which of segment `a`'s sides (0 its rail face, 1 its other face) meets
+/// the smooth edge at the smooth join `vi` it ends at: the side whose
+/// face the two edges there don't share. That is its other face, except
+/// at a switch, where `a` rails on the face that meets the smooth edge.
+pub(crate) fn smooth_side(chain: &Chain, a: &Partial, vi: usize) -> usize {
+    match chain.classes[vi] {
+        Class::SmoothJoin { common, .. } => usize::from(a.faces[0] == common),
+        _ => 1,
+    }
 }
 
 /// Where a point `m` of a segment's surface lies against its face: at
