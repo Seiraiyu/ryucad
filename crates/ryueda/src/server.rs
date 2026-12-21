@@ -3855,6 +3855,7 @@ fn dispatch(
             dry_run,
         } => crate::rulecmd::edit(session, &full, &set, expected_revision.as_deref(), dry_run),
         Request::LintRuleTest { rule } => crate::rulecmd::test(session.project(), &rule),
+        Request::LintTest { rules } => crate::rulecmd::lint_test(session.project(), &rules),
         Request::LintRuleRemove {
             full,
             expected_revision,

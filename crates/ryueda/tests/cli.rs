@@ -3149,6 +3149,7 @@ fn every_protocol_method_has_a_command() {
         ("lint.rule.show", &["lint", "rule", "show"]),
         ("lint.rule.list", &["lint", "rule", "list"]),
         ("lint.rule.test", &["lint", "rule", "test"]),
+        ("lint.test", &["lint", "test"]),
         ("lib.check", &["lib", "check"]),
         ("style.get", &["style"]),
         ("style.explain", &["style", "explain"]),
@@ -24033,6 +24034,63 @@ fn a_rule_starts_from_a_recorded_review_finding() {
         again["full"], "project:pull_ups_are_4k7_on_i2c_2",
         "{again}"
     );
+}
+
+/// `from` copied into `to`, its `rules/` left out.
+fn copy_project(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for e in fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let name = e.file_name();
+        if name == "rules" {
+            continue;
+        }
+        if e.file_type().unwrap().is_dir() {
+            copy_project(&e.path(), &to.join(&name));
+        } else {
+            fs::copy(e.path(), to.join(&name)).unwrap();
+        }
+    }
+}
+
+/// ryueda 18.D Task 27: `lint test` runs each rule's test cases, each a
+/// project under `rules/<id>.test/<case>/` with the findings it should
+/// give; a case that gives others fails with `check_failed`, naming them.
+#[test]
+fn lint_test_runs_each_rules_fixtures() {
+    let p = Pair::breakout();
+    p.write(
+        "board/rules/caps.json",
+        r#"{"kind":"ryueda.rule","format":1,"id":"caps","what":"Nets in capitals",
+        "select":{"kind":"net"},"require":{"name":"/^[A-Z0-9_]+$/"},"examples":["lower"]}"#,
+    );
+    let case = "board/rules/caps.test/lower";
+    for top in [&p.direct, &p.daemon] {
+        copy_project(&top.join("board"), &top.join(case));
+        let m = top.join(case).join("ryueda.json");
+        let text = fs::read_to_string(&m).unwrap();
+        fs::write(
+            &m,
+            text.replace("\"../passives\"", "\"../../../../passives\""),
+        )
+        .unwrap();
+    }
+    p.ok_in(case, &["net", "add", "breakout", "lower_case"]);
+    p.write(
+        &format!("{case}/expect.json"),
+        r#"{"findings":[{"code":"user_caps","rule":"project:caps","refs":["lower_case"]}]}"#,
+    );
+    // The case's folder is no fault of the project's.
+    p.ok(&["check"]);
+    let ok = p.ok(&["lint", "test"]);
+    assert_eq!(ok["rules"][0]["full"], "project:caps", "{ok}");
+    assert_eq!(ok["rules"][0]["cases"][0]["pass"], true, "{ok}");
+    p.write(&format!("{case}/expect.json"), r#"{"findings":[]}"#);
+    let bad = p.fails(&["lint", "test", "project:caps"], "check_failed", 1);
+    let extra = &bad["details"]["rules"][0]["cases"][0]["extra"];
+    assert_eq!(extra.as_array().unwrap().len(), 1, "{bad}");
+    assert_eq!(extra[0]["refs"], json!(["lower_case"]));
+    p.fails(&["lint", "test", "project:nope"], "not_found", 1);
 }
 
 /// ryueda 18.D Task 23: `lint rule add`, `edit`, `remove` and `show` in

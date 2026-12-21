@@ -14,6 +14,9 @@ pub const KIND: &str = "ryueda.rule";
 pub const FORMAT: u64 = 1;
 /// The folder rules live in, in a project and in a library project.
 pub const DIR: &str = "rules";
+/// The suffix of a rule's folder of test cases beside it:
+/// `rules/<id>.test/<case>/`, each a project (`lint test`).
+pub const TESTS: &str = ".test";
 
 /// How a rule's findings count. `preference` is a personal rule's, set by
 /// its layer, never written in a file.
@@ -200,6 +203,10 @@ pub fn load(src: &dyn Source, dir: &str) -> Result<(Rules, Vec<Found>, Option<bl
     let mut any = false;
     for (file, kind) in src.list(dir)? {
         let path = join(dir, &file);
+        // A rule's test cases, `<id>.test/<case>/`: `lint test`'s.
+        if kind == Entry::Dir && file.ends_with(TESTS) {
+            continue;
+        }
         let id = file
             .strip_suffix(".json")
             .and_then(|s| Id::parse(s, "rule").ok());

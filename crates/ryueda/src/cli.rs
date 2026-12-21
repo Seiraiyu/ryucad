@@ -4833,6 +4833,10 @@ enum LintCmd {
     /// organisation's, a library's, the project's or your own layer.
     #[command(subcommand)]
     Rule(Box<LintRuleCmd>),
+    /// Run each rule's test cases: rules/<id>.test/<case>/, a project
+    /// for each case its examples name, with an expect.json of the
+    /// findings it should give; all file rules', or RULEs' by full ID.
+    Test { rules: Vec<String> },
 }
 
 /// Which layer a rule is written into: the project's by default.
@@ -6976,6 +6980,12 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 dry_run: *dry_run,
             }
         }
+        Command::Lint {
+            explain: _,
+            action: Some(LintCmd::Test { rules }),
+        } => Request::LintTest {
+            rules: rules.clone(),
+        },
         Command::Lint {
             explain: _,
             action: Some(LintCmd::Rule(cmd)),

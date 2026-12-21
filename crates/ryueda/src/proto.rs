@@ -2549,6 +2549,13 @@ pub enum Request {
     /// block: its findings, or its faults where it doesn't judge.
     #[serde(rename = "lint.rule.test")]
     LintRuleTest { rule: Value },
+    /// Each rule's test cases (`rules/<id>.test/<case>/`, named in its
+    /// examples): all file rules', or those by full ID.
+    #[serde(rename = "lint.test")]
+    LintTest {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        rules: Vec<String>,
+    },
     /// Write a title-block template into this project's own library
     /// (plan 18.A): its JSON, and logos (PNG copied beside it; SVG
     /// converted to shapes) each into a rect of a variant.

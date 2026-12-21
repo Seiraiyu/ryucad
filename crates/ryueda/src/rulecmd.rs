@@ -739,3 +739,133 @@ pub fn from_comment(p: &Project, layer: &Layer, finding: &str) -> Result<Value> 
         "select": {"all": [{"kind": kind}, {"any": terms}]},
     }))
 }
+
+/// A finding as a rule's test case expects it: code, rule and refs.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Expected {
+    pub code: String,
+    pub rule: String,
+    #[serde(default)]
+    pub refs: Vec<String>,
+}
+
+/// A case's `expect.json`.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Expect {
+    findings: Vec<Expected>,
+}
+
+/// One case of rule `e`: its project loaded, every block laid out and
+/// judged under the case's own rules and `e`, `e`'s findings against
+/// `expect.json` (a multiset by code, rule and refs).
+fn case(root: &std::path::Path, e: &crate::rulelang::Effective, name: &str) -> Value {
+    let dir = root.join(name);
+    let fail = |why: String| json!({"case": name, "pass": false, "error": why});
+    if !dir.is_dir() {
+        return fail(format!("{} isn't a folder", dir.display()));
+    }
+    let expect: Expect = match std::fs::read(dir.join("expect.json"))
+        .map_err(|e| e.to_string())
+        .and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()))
+    {
+        Ok(x) => x,
+        Err(why) => return fail(format!("expect.json: {why}")),
+    };
+    let p = match Project::load(&dir) {
+        Ok(p) => p,
+        Err(err) => return fail(err.message),
+    };
+    let mut l = layers::Layers::of(&p, None);
+    l.rules.retain(|r| r.full != e.full);
+    let mut e = e.clone();
+    if e.severity == rule::Severity::Off {
+        e.severity = rule::Severity::Warning;
+    }
+    l.rules.push(e.clone());
+    let mut got = Vec::new();
+    for b in p.conn.blocks.values() {
+        let Ok(laid) = crate::schem::lay(&p, b, None, &[], ryusch::input::Relayout::None) else {
+            continue;
+        };
+        let (found, _) = crate::rulelang::block_findings_with(&p, b, &laid, &l);
+        got.extend(
+            found
+                .into_iter()
+                .filter(|f| f.details["rule"] == e.full.as_str())
+                .map(|f| {
+                    let mut refs = f.refs.clone();
+                    refs.sort();
+                    Expected {
+                        code: f.code,
+                        rule: e.full.clone(),
+                        refs,
+                    }
+                }),
+        );
+    }
+    let mut want = expect.findings;
+    for w in &mut want {
+        w.refs.sort();
+    }
+    got.sort();
+    want.sort();
+    // What each side has beyond the other, counting repeats.
+    let beyond = |a: &[Expected], b: &[Expected]| -> Vec<Expected> {
+        let mut rest = b.to_vec();
+        a.iter()
+            .filter(|x| match rest.iter().position(|y| y == *x) {
+                Some(i) => {
+                    rest.remove(i);
+                    false
+                }
+                None => true,
+            })
+            .cloned()
+            .collect()
+    };
+    let (missing, extra) = (beyond(&want, &got), beyond(&got, &want));
+    json!({
+        "case": name,
+        "pass": missing.is_empty() && extra.is_empty(),
+        "missing": missing,
+        "extra": extra,
+    })
+}
+
+/// `lint.test`: each rule's test cases (all file rules', or `rules`'
+/// by full ID), each case `<rule's folder>/<id>.test/<case>/` named in
+/// its `examples`; `check_failed` when any case fails.
+pub fn lint_test(p: &Project, rules: &[String]) -> Result<Value> {
+    let l = layers::Layers::of(p, None);
+    for full in rules {
+        found(p, full)?;
+    }
+    let mut out = Vec::new();
+    for e in &l.rules {
+        if !rules.is_empty() && !rules.contains(&e.full) {
+            continue;
+        }
+        let folder = e.path.rsplit_once('/').map_or("", |(d, _)| d);
+        let root = p
+            .root
+            .join(folder)
+            .join(format!("{}{}", e.rule.id, rule::TESTS));
+        let cases: Vec<Value> = e.rule.examples.iter().map(|c| case(&root, e, c)).collect();
+        out.push(json!({"full": e.full, "cases": cases}));
+    }
+    let failed = out
+        .iter()
+        .flat_map(|r| r["cases"].as_array().cloned().unwrap_or_default())
+        .filter(|c| c["pass"] != true)
+        .count();
+    if failed > 0 {
+        return Err(Error::new(
+            Code::CheckFailed,
+            format!("{failed} rule test case(s) failed"),
+        )
+        .with("rules", &out));
+    }
+    Ok(json!({"rules": out, "revision": p.revision}))
+}

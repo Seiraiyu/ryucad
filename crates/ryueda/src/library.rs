@@ -302,6 +302,11 @@ pub fn load(src: &dyn Source, alias: &str, base: &str) -> Result<Library> {
         };
         for (file, kind) in src.list(&at)? {
             let path = join(&at, &file);
+            // A rule's test cases (ryueda 18.D): `lint test`'s, not the
+            // library's.
+            if folder == RULES && kind == Kind::Dir && file.ends_with(".test") {
+                continue;
+            }
             if kind != Kind::File {
                 faults.push(unknown(&path));
                 continue;
