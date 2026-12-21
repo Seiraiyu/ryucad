@@ -236,6 +236,82 @@ pub fn point(p: Point3, unit: Unit) -> Value {
     })
 }
 
+/// Every length of an answer in the project's unit too (#1637), beside
+/// the metres, which stay:
+/// - beside a key `<k>_m` its `<k>`;
+/// - beside `m` its `value`;
+/// - beside each key of `bare` (metres under a plain name) its `<k>_value`.
+///
+/// A number is written `"12 mm"`, a list of numbers `"(1 mm, 2 mm, 3 mm)"`,
+/// a list of such lists a list of those texts. Anything else (`null`,
+/// text, an object) is left alone, and so is a sibling already there.
+pub fn with_units(v: &mut Value, unit: Unit, bare: &[&str]) {
+    match v {
+        Value::Array(xs) => xs.iter_mut().for_each(|x| with_units(x, unit, bare)),
+        Value::Object(o) => {
+            for x in o.values_mut() {
+                with_units(x, unit, bare);
+            }
+            let adds: Vec<(String, Value)> = o
+                .iter()
+                .filter_map(|(k, x)| {
+                    let sibling = if k == "m" {
+                        "value".to_owned()
+                    } else if let Some(s) = k.strip_suffix("_m") {
+                        s.to_owned()
+                    } else if bare.contains(&k.as_str()) {
+                        format!("{k}_value")
+                    } else {
+                        return None;
+                    };
+                    if o.contains_key(&sibling) {
+                        return None;
+                    }
+                    Some((sibling, length_text(x, unit)?))
+                })
+                .collect();
+            for (k, t) in adds {
+                o.insert(k, t);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A length, a point's lengths, or a list of points, as [`with_units`]
+/// writes them; `None` for anything else.
+pub fn length_text(x: &Value, unit: Unit) -> Option<Value> {
+    if let Value::Array(xs) = x
+        && !xs.is_empty()
+        && xs.iter().all(Value::is_array)
+    {
+        return xs
+            .iter()
+            .map(|p| length_text(p, unit))
+            .collect::<Option<Vec<_>>>()
+            .map(Value::Array);
+    }
+    let (f, u) = (unit.factor(), unit.as_str());
+    match x {
+        Value::Number(n) => Some(Value::String(format!("{} {u}", number(n.as_f64()? / f)))),
+        Value::Array(xs) if !xs.is_empty() => {
+            let ns: Vec<f64> = xs.iter().map(Value::as_f64).collect::<Option<_>>()?;
+            // Rounding's dust beside the point's size is written as 0, as
+            // `point` writes it.
+            let size = ns.iter().fold(0.0f64, |a, x| a.max(x.abs()));
+            let c: Vec<String> = ns
+                .iter()
+                .map(|x| {
+                    let x = if x.abs() <= 1e-12 * size { 0.0 } else { x / f };
+                    format!("{} {u}", number(x))
+                })
+                .collect();
+            Some(Value::String(format!("({})", c.join(", "))))
+        }
+        _ => None,
+    }
+}
+
 fn direction(d: UnitVector3) -> Value {
     let d = d.get();
     json!([d.x, d.y, d.z])
@@ -1340,6 +1416,48 @@ fn legacy(s: &mut Session, entities: &[String], unit: Unit, preview: bool) -> Re
 #[cfg(test)]
 mod tests {
     use super::number;
+
+    #[test]
+    fn every_length_gets_its_sibling_in_the_unit() {
+        use super::with_units;
+        use crate::units::Unit;
+        let mut v = json!({
+            "radius": 0.03, "length_m": 0.0125, "m": [0.005, 0.007],
+            "bounds": {"min": [0.0, -0.01, 0.0], "max": [0.03, 0.03, 0.04]},
+            "already": {"m": 0.002, "value": "2 mm"},
+            "kept": {"depth_m": 0.004, "depth": "keep me"},
+            "rows": [{"drill": 0.005, "thread": null}],
+            "name": "radius", "interval": [0.0, 1.0],
+            "polyline": [[0.0, 0.0, 0.0], [0.001, 0.0, 0.0]],
+            "points_m": [[0.0, 0.0, 0.0], [0.001, 0.0, 0.0]],
+        });
+        with_units(&mut v, Unit::Mm, &["radius", "min", "max", "drill", "thread"]);
+        assert_eq!(v["radius_value"], "30 mm");
+        assert_eq!(v["length"], "12.5 mm");
+        assert_eq!(v["value"], "(5 mm, 7 mm)");
+        assert_eq!(v["bounds"]["min_value"], "(0 mm, -10 mm, 0 mm)");
+        assert_eq!(v["bounds"]["max_value"], "(30 mm, 30 mm, 40 mm)");
+        assert_eq!(v["rows"][0]["drill_value"], "5 mm");
+        // A list of points (a polyline's `points_m`, a mark's `xy_m`) gets
+        // a list of point texts.
+        assert_eq!(
+            v["points"],
+            json!(["(0 mm, 0 mm, 0 mm)", "(1 mm, 0 mm, 0 mm)"])
+        );
+        // Never over a sibling already there, never for null, never for
+        // what isn't listed, never for a plain list of lists.
+        assert_eq!(v["already"]["value"], "2 mm");
+        assert_eq!(v["kept"]["depth"], "keep me");
+        assert!(v["rows"][0].get("thread_value").is_none());
+        assert!(v.get("interval_value").is_none() && v.get("polyline_value").is_none());
+        assert!(v.get("name_value").is_none());
+        // The metres stay.
+        assert_eq!(v["radius"], 0.03);
+        assert_eq!(v["length_m"], 0.0125);
+        let mut inch = json!({"radius": 0.0254});
+        with_units(&mut inch, Unit::In, &["radius"]);
+        assert_eq!(inch["radius_value"], "1 in");
+    }
     use crate::assembly::tests::{place_in, project};
     use crate::error::Code;
     use crate::testing::{call, fresh};
