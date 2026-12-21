@@ -693,20 +693,16 @@ fn walk(
             _ => None,
         })
         .collect();
-    let first = commons.iter().find_map(|&c| c);
-    if closed && let Some(f) = first {
-        // A closed chain's path goes round one face: every smooth join
-        // must share it.
-        for (vi, c) in commons.iter().enumerate() {
-            if c.is_some_and(|g| g != f) {
-                let at = body.vertices[vertices[vi]].name;
-                return Err(BlendError::Unsupported { at }.into());
-            }
-        }
-    }
     // Each edge rails on the face shared at the smooth join its segment
-    // starts at; the first segment's, on the first after it.
-    let mut current = first.unwrap_or_else(|| choose_rail_face(body, specs, &members));
+    // starts at: for a closed chain the last one before it round the
+    // chain, for an open one the last before it or, in the first
+    // segment, the first after it.
+    let last = commons.iter().rev().find_map(|&c| c);
+    let first = commons.iter().find_map(|&c| c);
+    let mut current = match (closed, last, first) {
+        (true, Some(f), _) | (false, _, Some(f)) => f,
+        _ => choose_rail_face(body, specs, &members),
+    };
     let mut rail_faces = Vec::with_capacity(edges.len());
     for c in commons.iter().take(edges.len()) {
         if let Some(c) = *c {
