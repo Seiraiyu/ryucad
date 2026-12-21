@@ -5,12 +5,13 @@
 
 use super::found::{self, Found};
 use super::layers::Effective;
-use super::require::Require;
+use super::require::{Convention, Require};
 use super::rule;
 use super::subjects::{Item, Subjects};
 use crate::dreview::checklist::{part_on_net, pulled_to, value_within};
 use crate::dreview::model::Model;
 use crate::query::{Kind, Query, Subject};
+use crate::standards::ActiveLow;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -38,6 +39,25 @@ pub fn selected<'s>(s: &'s Subjects, e: &Effective) -> Vec<&'s Item> {
         .collect()
 }
 
+/// What judging reads beyond the block: the design's model, and how the
+/// standards write active-low names.
+pub struct Cx<'a> {
+    pub m: Model<'a>,
+    pub active_low: ActiveLow,
+}
+
+impl<'a> Cx<'a> {
+    pub fn new(p: &crate::project::Project, nl: &'a crate::netlist::Netlist) -> Cx<'a> {
+        Cx {
+            m: Model::new(p, nl),
+            active_low: p
+                .standards_for(crate::project::SELF)
+                .map(|(s, _)| s.active_low)
+                .unwrap_or_default(),
+        }
+    }
+}
+
 /// `e` judged on block `b`: its findings, in item order.
 pub fn judge_one(
     p: &crate::project::Project,
@@ -47,8 +67,32 @@ pub fn judge_one(
     e: &Effective,
 ) -> Vec<Found> {
     let s = Subjects::of(p, b, laid, nl);
-    let m = Model::new(p, nl);
-    judge_in(&s, &m, e)
+    judge_in(&s, &Cx::new(p, nl), e)
+}
+
+/// The stems usually active low, by a name's last word: resets and
+/// shutdowns, selects, write protects and holds, interrupts and alerts,
+/// output and write enables.
+const ACTIVE_LOW: &[&str] = &[
+    "RUN", "RESET", "RST", "MR", "SHDN", "SHUTDOWN", "CS", "SS", "WP", "HOLD", "INT", "IRQ",
+    "ALERT", "FAULT", "OE", "WE",
+];
+
+/// Why `name` doesn't follow the active-low convention `form`, if not.
+pub fn active_low_fault(name: &str, form: ActiveLow) -> Option<String> {
+    match ActiveLow::read(name) {
+        Some((_, f)) if f == form => None,
+        Some((stem, _)) => Some(format!("write it {}", form.write(&stem))),
+        None => {
+            let last = crate::dreview::model::words(name).pop()?;
+            ACTIVE_LOW.contains(&last.as_str()).then(|| {
+                format!(
+                    "{last} is usually active low: write it {}",
+                    form.write(name)
+                )
+            })
+        }
+    }
 }
 
 /// The flattened nets an item is on: a pin's, by occurrence, or a net's.
@@ -117,7 +161,8 @@ fn occurrence(s: &Subjects, first: Option<usize>, o: Option<usize>) -> Value {
 }
 
 /// `e` judged on the subjects `s`, with the design's model `m`.
-pub fn judge_in(s: &Subjects, m: &Model, e: &Effective) -> Vec<Found> {
+pub fn judge_in(s: &Subjects, cx: &Cx, e: &Effective) -> Vec<Found> {
+    let m = &cx.m;
     let mut out = Vec::new();
     for item in selected(s, e) {
         match &e.rule.require {
@@ -176,6 +221,22 @@ pub fn judge_in(s: &Subjects, m: &Model, e: &Effective) -> Vec<Found> {
             }
             // Refused by the rule's judge until 18.E's pin data.
             Require::PinAttr(_) => {}
+            Require::Name(pat) => {
+                if !super::pattern::matches(pat, &item.name) {
+                    out.push(found::on(
+                        e,
+                        item,
+                        json!({"name": item.name, "pattern": pat}),
+                    ));
+                }
+            }
+            Require::Naming(Convention::ActiveLow) => {
+                if let Some(why) = active_low_fault(&item.name, cx.active_low) {
+                    let mut f = found::on(e, item, json!({"name": item.name, "why": why}));
+                    f.message = format!("{} ({why})", f.message);
+                    out.push(f);
+                }
+            }
             _ => {}
         }
     }

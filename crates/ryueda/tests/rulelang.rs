@@ -198,3 +198,39 @@ fn a_decoupling_rule_finds_the_pin_without_a_cap() {
     assert_eq!(got[0].code, "user_run_cap");
     assert_eq!(got[0].details["rule"], "project:run_cap");
 }
+
+#[test]
+fn naming_rules_find_names() {
+    use ryueda::rulelang::{Effective, judge_one};
+    let (p, b, laid, nl) = fixture::rp2040_laid("mitayi");
+    let r = |req| {
+        Effective::project(rule(json!({"id": "n", "what": "w",
+            "select": {"kind": "net"}, "require": req})))
+    };
+    let all = judge_one(&p, &b, &laid, &nl, &r(json!({"name": "/^[A-Z0-9_]+$/"})));
+    assert!(all.iter().all(|f| !f.refs.is_empty()));
+    let none = judge_one(&p, &b, &laid, &nl, &r(json!({"name": "*"})));
+    assert!(none.is_empty(), "{none:?}");
+    let low = judge_one(&p, &b, &laid, &nl, &r(json!({"naming": "active_low"})));
+    // RUN is active low on the RP2040, written without ~{}.
+    assert!(
+        low.iter()
+            .any(|f| f.message.contains("RUN") && f.message.contains("~{RUN}")),
+        "{low:?}"
+    );
+    assert!(low.iter().all(|f| f.details["why"].is_string()));
+}
+
+#[test]
+fn an_active_low_name_is_held_to_the_standards_form() {
+    use ryueda::rulelang::judge::active_low_fault;
+    use ryueda::standards::ActiveLow;
+    assert_eq!(active_low_fault("~{RESET}", ActiveLow::Overline), None);
+    assert_eq!(active_low_fault("RESET_N", ActiveLow::SuffixN), None);
+    assert_eq!(
+        active_low_fault("RESET_N", ActiveLow::Overline).as_deref(),
+        Some("write it ~{RESET}")
+    );
+    assert!(active_low_fault("QSPI_SS", ActiveLow::Overline).is_some());
+    assert_eq!(active_low_fault("SDA", ActiveLow::Overline), None);
+}
