@@ -7,6 +7,7 @@
 use ryukei::blend::{BlendKind, EdgeBlend, blend};
 use ryukei::check::{check, check_intersections};
 use ryukei::geom::{Rigid, Vector3};
+use ryukei::math;
 use ryukei::mesh::{MeshParams, check_mesh, tessellate};
 use ryukei::name::{Name, OpKey};
 use ryukei::primitive;
@@ -270,5 +271,133 @@ fn rounded_prisms_filleted_past_half_their_corners() {
             (got - want).abs() <= 1e-4 * want,
             "case {case}: {got} against {want}"
         );
+    }
+}
+
+/// #1786's squircle in mm: a square of half-width `half` with sides
+/// bulged into arcs of radius `big` and corners rounded `small`, tangent
+/// throughout, as eight (centre, start, end) arcs counterclockwise, the
+/// points rounded to `digits` decimals as a sketch written by hand
+/// leaves them.
+fn squircle(half: f64, big: f64, small: f64, digits: Option<i32>) -> Vec<[[f64; 2]; 3]> {
+    let a = half - big;
+    let d = big - small;
+    let c = (2.0 * a + (4.0 * a * a - 8.0 * (a * a - d * d)).sqrt()) / 4.0;
+    let (ux, uy) = (c / d, (c - a) / d);
+    let (tx, ty) = (big * ux, a + big * uy);
+    let rd = |v: f64| match digits {
+        Some(n) => {
+            let k = (0..n).fold(1.0, |k, _| k * 10.0);
+            (v * k).round() / k
+        }
+        None => v,
+    };
+    let p = |x: f64, y: f64| [rd(x), rd(y)];
+    let t = [
+        p(tx, ty),
+        p(ty, tx),
+        p(ty, -tx),
+        p(tx, -ty),
+        p(-tx, -ty),
+        p(-ty, -tx),
+        p(-ty, tx),
+        p(-tx, ty),
+    ];
+    let side = |x: f64, y: f64| [x, y];
+    let k = [p(c, c), p(c, -c), p(-c, -c), p(-c, c)];
+    vec![
+        [k[0], t[1], t[0]],
+        [side(0.0, a), t[0], t[7]],
+        [k[3], t[7], t[6]],
+        [side(-a, 0.0), t[6], t[5]],
+        [k[2], t[5], t[4]],
+        [side(0.0, -a), t[4], t[3]],
+        [k[1], t[3], t[2]],
+        [side(a, 0.0), t[2], t[1]],
+    ]
+}
+
+/// A prism of `arcs` (in mm) extruded `h` mm along z from the xy plane,
+/// each arc made as ryucad's sketch makes it: the radius from its centre
+/// to its start, swept counterclockwise to its end's direction.
+fn arc_prism(arcs: &[[[f64; 2]; 3]], h: f64) -> Body {
+    use ryukei::geom::{Circle2, Curve2, Frame, Frame2, Point2, Point3, Vector2};
+    use ryukei::sweep::{Loop, LoopKey, Profile, Segment, SegmentKey, ValidProfile, extrude};
+    let segments = arcs
+        .iter()
+        .enumerate()
+        .map(|(i, &[c, s, e])| {
+            let [c, s, e] = [c, s, e].map(|q| [q[0] * MM, q[1] * MM]);
+            let x = Vector2::new(s[0] - c[0], s[1] - c[1]);
+            let r = math::hypot(x.x, x.y);
+            let f = Frame2::new(Point2::new(c[0], c[1]), x, true).unwrap();
+            let (dx, dy) = (e[0] - c[0], e[1] - c[1]);
+            let mut a = math::atan2(x.x * dy - x.y * dx, x.x * dx + x.y * dy);
+            if a <= 0.0 {
+                a += 2.0 * PI;
+            }
+            Segment {
+                key: SegmentKey(10 + i as u128),
+                curve: Curve2::Circle2(Circle2::new(f, r).unwrap()),
+                t0: 0.0,
+                t1: a,
+            }
+        })
+        .collect();
+    let z = Vector3::new(0.0, 0.0, 1.0);
+    let frame = Frame::new(Point3::ORIGIN, z, Vector3::new(1.0, 0.0, 0.0)).unwrap();
+    let profile = ValidProfile::new(Profile {
+        frame,
+        loops: vec![Loop {
+            key: LoopKey(1),
+            segments,
+        }],
+    })
+    .unwrap();
+    extrude(OpKey(2), &profile, z, 0.0, h * MM).unwrap().0
+}
+
+/// The length (mm) of a loop of exact arcs.
+fn arc_length(arcs: &[[[f64; 2]; 3]]) -> f64 {
+    arcs.iter()
+        .map(|&[c, s, e]| {
+            let r = math::hypot(s[0] - c[0], s[1] - c[1]);
+            let a0 = math::atan2(s[1] - c[1], s[0] - c[0]);
+            let mut a1 = math::atan2(e[1] - c[1], e[0] - c[0]);
+            if a1 <= a0 {
+                a1 += 2.0 * PI;
+            }
+            r * (a1 - a0)
+        })
+        .sum()
+}
+
+/// #1786 item 1: the pedestal's outer squircle, its tangent points
+/// written to four decimals (a kink of 1.68e-6 rad at every joint), its
+/// top rim filleted 1 mm: the kinks are tangent for the fillet (1 mm
+/// times the kink is far inside the touch tolerance), so the rim is one
+/// closed chain of smooth joins, against Pappus on the exact squircle.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn a_squircles_rim_written_to_four_decimals_is_filleted() {
+    let h = 38.0;
+    let len = arc_length(&squircle(45.5, 200.0, 19.25, None));
+    for (digits, r) in [(None, 1.0), (Some(4), 1.0), (Some(4), 3.0)] {
+        let b = arc_prism(&squircle(45.5, 200.0, 19.25, digits), h);
+        let top = edges_where(&b, &Rigid::IDENTITY, |p, q| {
+            at(p[2], h * MM) && at(q[2], h * MM)
+        });
+        assert_eq!(top.len(), 8);
+        let blends: Vec<_> = top.iter().map(|&e| fillet(e, r * MM)).collect();
+        let f = blended(&b, &blends);
+        // What the fillet takes, against the prism's own mesh: the walls'
+        // chords cancel.
+        let (a, d) = corner(r);
+        let mm3 = MM * MM * MM;
+        let got = (volume(&b, 2e-7) - volume(&f, 2e-7)) / mm3;
+        near(got, a * (len - 2.0 * PI * d), 2.0 * chord_bound(r, len));
     }
 }
