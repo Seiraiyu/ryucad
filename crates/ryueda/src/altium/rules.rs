@@ -297,7 +297,7 @@ pub fn apply(
     let drop = |p: &Props, notes: &mut Vec<Note>, reason: &str| {
         notes.push(rule_note(p, source, reason));
     };
-    const KINDS: [&str; 15] = [
+    const KINDS: [&str; 17] = [
         "Clearance",
         "Width",
         "RoutingVias",
@@ -313,6 +313,9 @@ pub fn apply(
         "PasteMaskExpansion",
         "MinimumAnnularRing",
         "ViasUnderSMD",
+        // ryueda 23.C (#1763).
+        "SilkToSilkClearance",
+        "MinimumSolderMaskSliver",
     ];
     let two_scopes = |k: &str| {
         matches!(
@@ -584,6 +587,16 @@ pub fn apply(
                     ViaInPad::Forbidden
                 });
             }
+            // Altium's silk and mask-web rules (ryueda 23.C, #1763), at
+            // the rule's scope.
+            "SilkToSilkClearance" => match len(p, "SILKTOSILKCLEARANCE", r) {
+                Some(v) => set.silk_to_silk_nm = Some(v),
+                None => drop(p, notes, "constraint"),
+            },
+            "MinimumSolderMaskSliver" => match len(p, "MINSOLDERMASKWIDTH", r) {
+                Some(v) => set.mask_sliver_min_nm = Some(v),
+                None => drop(p, notes, "constraint"),
+            },
             "PlaneConnect" | "PlaneClearance" => {}
             _ => drop(p, notes, "scope"),
         }
@@ -709,6 +722,10 @@ fn scoped_set(kind: &str, p: &Props, r: &mut Rounding) -> Option<RuleSet> {
             } else {
                 ViaInPad::Forbidden
             });
+        }
+        "SilkToSilkClearance" => set.silk_to_silk_nm = Some(len(p, "SILKTOSILKCLEARANCE", r)?),
+        "MinimumSolderMaskSliver" => {
+            set.mask_sliver_min_nm = Some(len(p, "MINSOLDERMASKWIDTH", r)?);
         }
         _ => return None,
     }
@@ -1515,5 +1532,58 @@ mod tests {
             &mut Rounding::default(),
         );
         assert_eq!(b.rules.via_in_pad, None);
+    }
+
+    #[test]
+    fn silk_and_sliver_rules_are_carried_at_their_scope() {
+        // ryueda 23.C (#1763): the owner's minimal-clean's two rules, a
+        // class's too, and a compound scope as a scoped rule.
+        let doc = PcbDoc {
+            classes: vec![props("|KIND=0|NAME=PWR|M0=VCC|M1=GND")],
+            rules: vec![
+                props(
+                    "|RULEKIND=SilkToSilkClearance|NAME=SS|PRIORITY=1|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|SILKTOSILKCLEARANCE=10mil",
+                ),
+                props(
+                    "|RULEKIND=MinimumSolderMaskSliver|NAME=MS|PRIORITY=1|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|MINSOLDERMASKWIDTH=10mil",
+                ),
+                props(
+                    "|RULEKIND=MinimumSolderMaskSliver|NAME=MSP|PRIORITY=1|SCOPE1EXPRESSION=InNetClass('PWR')|MINSOLDERMASKWIDTH=4mil",
+                ),
+                props(
+                    "|RULEKIND=SilkToSilkClearance|NAME=SSV|PRIORITY=1|SCOPE1EXPRESSION=IsVia or IsPad|SILKTOSILKCLEARANCE=6mil",
+                ),
+                props("|RULEKIND=MinimumSolderMaskSliver|NAME=MSX|PRIORITY=2|SCOPE1EXPRESSION=All"),
+            ],
+            ..PcbDoc::default()
+        };
+        let mut d = design();
+        let mut b = board();
+        let mut notes = Vec::new();
+        apply(
+            &doc,
+            &mut d,
+            &mut b,
+            &BTreeMap::new(),
+            "b",
+            &mut notes,
+            &mut Rounding::default(),
+        );
+        assert_eq!(b.rules.silk_to_silk_nm, Some(254_000));
+        assert_eq!(b.rules.mask_sliver_min_nm, Some(254_000));
+        assert_eq!(b.class_rules["PWR"].mask_sliver_min_nm, Some(101_600));
+        let ssv = &b.scoped["altium-ssv"].rule;
+        assert_eq!(ssv.set.silk_to_silk_nm, Some(152_400));
+        // No value and a lower priority: MS wins, MSX is said.
+        let reasons: Vec<(&str, &str)> = notes
+            .iter()
+            .map(|n| {
+                (
+                    n.0.error.details["item"].as_str().unwrap_or(""),
+                    n.0.error.details["reason"].as_str().unwrap_or(""),
+                )
+            })
+            .collect();
+        assert_eq!(reasons, [("MSX", "lower_priority")], "{notes:?}");
     }
 }
