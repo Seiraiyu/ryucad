@@ -13,7 +13,7 @@ use std::path::Path;
 
 /// The folders a project is made of, below its root: what a revision
 /// read from Git holds (`check --rev`, `diff --from`, release results).
-pub const FOLDERS: [&str; 13] = [
+pub const FOLDERS: [&str; 14] = [
     crate::conn::DESIGNS,
     crate::conn::RAILS,
     crate::conn::CLASSES,
@@ -27,6 +27,7 @@ pub const FOLDERS: [&str; 13] = [
     crate::sim::bench::SIMS,
     crate::dreview::record::REVIEW,
     crate::comment::COMMENTS,
+    crate::rulelang::rule::DIR,
 ];
 
 impl ryu_git::Layout for crate::Eda {
@@ -68,6 +69,7 @@ pub fn project_file(rel: &str) -> bool {
             crate::sim::bench::SIMS,
             crate::dreview::record::REVIEW,
             crate::comment::COMMENTS,
+            crate::rulelang::rule::DIR,
         ]
         .contains(d),
         [d, c, _] if *d == crate::dreview::record::REVIEW => {

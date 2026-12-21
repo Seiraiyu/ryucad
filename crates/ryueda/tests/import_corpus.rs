@@ -19,6 +19,8 @@ mod gate_altium;
 mod gate_kicad;
 #[path = "support/gerbv.rs"]
 mod gerbv_support;
+#[path = "support/strokes.rs"]
+mod strokes;
 
 use assert_cmd::Command;
 use serde_json::{Value, json};
@@ -3016,6 +3018,113 @@ fn the_gate_rounds_replay() {
             drc["result"]["warnings"]
         );
     }
+}
+
+/// gbpp's board text, imported and exported, sits where its designer's
+/// own Gerbers draw it (#1685). For each board-level text on the top and
+/// bottom silk, the strokes about its place in ryueda's silk Gerber and
+/// in Altium's (after the outlines' offset) are boxed: across the
+/// reading direction their edges are within 0.1 mm, and along it the
+/// box's nearer end is within 0.35 mm. Only one end is held, because
+/// ryueda's stroke font is longer than Altium's. And ryueda draws
+/// mirrored text unmirrored, so a mirrored string's glyphs run the other
+/// way in its box (CHG5V+'s `+`, inset 0.32 mm, sits where Altium's `C`
+/// does). Before ryueda 23.B every string was centred on its corner:
+/// 0.4 mm off across, and half its length along.
+#[test]
+#[ignore = "needs the fetched import corpus: scripts/fetch-import-corpus.sh --no-kicad"]
+fn pinned_gbpp_text_sits_where_altium_draws_it() {
+    let src = corpus().join("altium-projects/gbpp/001/gbpp.PrjPcb");
+    let gerbers = corpus().join("altium-projects/gbpp/gbpp-001_rev0_20210808_gerber.zip.d");
+    if !src.exists() || !gerbers.exists() {
+        assert!(
+            std::env::var("RYUEDA_REQUIRE_ALTIUM").as_deref() != Ok("1"),
+            "gbpp isn't fetched: run scripts/fetch-import-corpus.sh"
+        );
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("p");
+    std::fs::create_dir_all(&root).unwrap();
+    ok(&root, &["init"]);
+    let a = ok(&root, &["import", "design", src.to_str().unwrap()]);
+    let board = a["boards"][0].as_str().unwrap().to_owned();
+    let fab = tmp.path().join("fab");
+    ok(
+        &root,
+        &[
+            "board",
+            "export",
+            &board,
+            "--out",
+            fab.to_str().unwrap(),
+            "--allow-errors",
+        ],
+    );
+    let read = |p: &Path| strokes::read(&std::fs::read_to_string(p).unwrap());
+    // The offset from Altium's frame to ryueda's: the outlines' lower lefts.
+    let (alt_o, ryu_o) = (
+        strokes::lower_left(&read(&gerbers.join("main.GM1"))),
+        strokes::lower_left(&read(&fab.join("main-profile.gm1"))),
+    );
+    let off = [ryu_o[0] - alt_o[0], ryu_o[1] - alt_o[1]];
+    let mut seen = 0;
+    for (layer, alt, ryu) in [
+        ("silk.top", "main.GTO", "main-silk-top.gto"),
+        ("silk.bottom", "main.GBO", "main-silk-bottom.gbo"),
+    ] {
+        let a: Vec<strokes::Seg> = read(&gerbers.join(alt))
+            .into_iter()
+            .map(|s| [s[0] + off[0], s[1] + off[1], s[2] + off[0], s[3] + off[1]])
+            .collect();
+        let r = read(&fab.join(ryu));
+        let dir = root.join("boards").join(&board).join("drawings");
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        files.sort();
+        for f in files {
+            let d: Value = serde_json::from_slice(&std::fs::read(f).unwrap()).unwrap();
+            if d["type"] != "text" || d["layer"] != layer {
+                continue;
+            }
+            let text = d["text"].as_str().unwrap();
+            let at = [
+                d["at"][0].as_f64().unwrap() / 1e6,
+                d["at"][1].as_f64().unwrap() / 1e6,
+            ];
+            let rot = d["rotation_mdeg"].as_i64().unwrap();
+            let size = d["size_nm"][0].as_f64().unwrap() / 1e6;
+            // A window about the place, wider than either font's string.
+            let n = text.chars().count() as f64;
+            let half = [n * size * 0.6 + 0.3, size / 2.0 + 0.15];
+            let deg = rot as f64 / 1000.0;
+            let (Some(ab), Some(rb)) = (
+                strokes::within(&a, at, deg, half),
+                strokes::within(&r, at, deg, half),
+            ) else {
+                panic!("{layer} {text}: no strokes about {at:?} in one of the Gerbers");
+            };
+            let along_x = rot.rem_euclid(180_000) == 0;
+            let (u, v) = if along_x { (0, 1) } else { (1, 0) };
+            let along = (ab[u] - rb[u]).abs().min((ab[u + 2] - rb[u + 2]).abs());
+            let across = (ab[v] - rb[v]).abs().max((ab[v + 2] - rb[v + 2]).abs());
+            println!(
+                "{layer} {text:>8} ryueda {rb:.2?} Altium {ab:.2?} along {along:.3} across {across:.3} mm"
+            );
+            assert!(
+                across < 0.1,
+                "{layer} {text}: {across:.3} mm across from Altium's"
+            );
+            assert!(
+                along < 0.35,
+                "{layer} {text}: {along:.3} mm along from Altium's"
+            );
+            seen += 1;
+        }
+    }
+    assert_eq!(seen, 6, "gbpp's six board texts");
 }
 
 /// LimeSDR-USB's vias as its PcbDoc stores them (ryueda 22.B, #1402's

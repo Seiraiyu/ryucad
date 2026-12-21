@@ -62,6 +62,19 @@ pub struct Block {
     /// Where parts a released instruction moved stood before it, by key:
     /// put back there where still free, before anything else is placed.
     pub restore: BTreeMap<String, crate::layout::Placed>,
+    /// Instructions rules derive (ryueda 18.D), in priority order: judged
+    /// after the written ones, dropped (`rule_overridden`) where one
+    /// conflicts with a written or an earlier derived instruction, never
+    /// written into the layout.
+    pub derived: Vec<Derived>,
+}
+
+/// An instruction a rule derives (ryueda 18.D): the rule's full ID
+/// (`project:dec_left`) and what it asks.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Derived {
+    pub rule: String,
+    pub instruction: Instruction,
 }
 
 /// A paper a sheet may take: its size's name, its orientation and its

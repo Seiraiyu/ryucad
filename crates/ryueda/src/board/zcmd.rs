@@ -44,8 +44,8 @@ pub fn impedance(session: &mut Session, board: &str, ask: &Value) -> Result<Valu
     let p = session.project();
     let unit = p.manifest.default_unit;
     let file = super::cmd::board_of(&p.boards[&id])?;
-    let stackup = super::stackup::of(file);
-    let n = super::stackup::copper_count(file);
+    let stackup = super::stackup::of(&p.presets, file);
+    let n = super::stackup::copper_count(&p.presets, file);
     let field = |k: &str| super::route::field(ask, k).filter(|v| !v.is_null());
     let layer_of = |v: &Value| -> Result<usize> {
         let t = v

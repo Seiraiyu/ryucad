@@ -91,7 +91,19 @@ pub fn run(
     if ask.dry_run {
         answer["dry_run"] = json!(true);
     } else if ask.rebuild {
-        answer["rebuild"] = rebuild(session, &parts);
+        let rebuilt = rebuild(session, &parts);
+        // What failed, said where an agent looks, beside the mates'
+        // (#1786 item 7): the batch is still written, and `ok`.
+        let failed = failed_warnings(&rebuilt);
+        if !failed.is_empty() {
+            let mut all = match answer.get_mut("warnings").map(Value::take) {
+                Some(Value::Array(w)) => w,
+                _ => Vec::new(),
+            };
+            all.extend(failed);
+            answer["warnings"] = json!(all);
+        }
+        answer["rebuild"] = rebuilt;
     }
     Ok(answer)
 }
@@ -468,6 +480,48 @@ fn rebuild(session: &mut Session, parts: &BTreeMap<String, &'static str>) -> Val
         }
     }
     json!({"parts": reports, "failed": failed})
+}
+
+/// A warning for each feature that failed in `rebuilt`, [`rebuild`]'s
+/// answer, and each part that failed whole: its part, its feature, its
+/// error and a message, in the reports' order.
+fn failed_warnings(rebuilt: &Value) -> Vec<Value> {
+    let mut out = Vec::new();
+    for report in rebuilt["parts"].as_array().into_iter().flatten() {
+        let part = &report["part"];
+        let name = part.as_str().unwrap_or_default();
+        if let Some(e) = report.get("error") {
+            out.push(json!({
+                "code": "part_failed",
+                "part": part,
+                "error": e,
+                "message": format!(
+                    "part {name} failed in the batch's rebuild: {} (the batch is written)",
+                    e["message"].as_str().unwrap_or_default()
+                ),
+            }));
+            continue;
+        }
+        for f in report["features"].as_array().into_iter().flatten() {
+            if f["ok"] != false {
+                continue;
+            }
+            let e = &f["error"];
+            out.push(json!({
+                "code": "feature_failed",
+                "part": part,
+                "feature": f["id"],
+                "error": e,
+                "message": format!(
+                    "part {name}: feature {} failed in the batch's rebuild: {} (the batch \
+                     is written)",
+                    f["id"].as_str().unwrap_or_default(),
+                    e["message"].as_str().unwrap_or_default()
+                ),
+            }));
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -910,6 +964,60 @@ mod tests {
         // Nothing changed: nothing to rebuild.
         let v = call(&mut s, "batch", edit(4)).unwrap();
         assert_eq!(v["rebuild"]["parts"], json!([]));
+    }
+
+    #[test]
+    fn a_batch_whose_rebuild_fails_is_written_and_warns_of_each_failed_feature() {
+        let (_dir, mut s) = twin();
+        // A fillet ten times the slab's thickness: written, then refused
+        // in the rebuild.
+        let v = call(
+            &mut s,
+            "inspect",
+            json!({"part": "plate", "feature": "slab"}),
+        )
+        .unwrap();
+        let edge = format!(
+            "plate/slab/{}",
+            v["bodies"][0]["edges"][0]["name"].as_str().unwrap()
+        );
+        let v = call(
+            &mut s,
+            "batch",
+            json!({"ops": [{"method": "feature.add",
+                            "params": {"part": "plate", "type": "fillet", "id": "round",
+                                       "groups": [{"radius": "50 mm", "edges": [edge]}]}}]}),
+        )
+        .unwrap();
+        assert!(v["written"].as_u64().unwrap() > 0, "{v}");
+        let failed = v["rebuild"]["failed"].as_u64().unwrap();
+        assert!(failed > 0, "{v}");
+        let w: Vec<&Value> = v["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|w| w["code"] == "feature_failed")
+            .collect();
+        assert_eq!(w.len() as u64, failed, "{v}");
+        assert_eq!(w[0]["part"], "plate");
+        assert_eq!(w[0]["feature"], "round");
+        assert!(w[0]["error"]["code"].is_string(), "{v}");
+        assert!(
+            w[0]["message"].as_str().unwrap().starts_with(
+                "part plate: feature round failed in the batch's rebuild: fillet round: "
+            ),
+            "{v}"
+        );
+        // A rebuild that builds says nothing.
+        let v = call(
+            &mut s,
+            "batch",
+            json!({"ops": [{"method": "feature.delete",
+                            "params": {"part": "plate", "id": "round"}}]}),
+        )
+        .unwrap();
+        assert_eq!(v["rebuild"]["failed"], 0, "{v}");
+        assert!(v.get("warnings").is_none(), "{v}");
     }
 
     #[test]

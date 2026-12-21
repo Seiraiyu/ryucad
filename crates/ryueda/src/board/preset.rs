@@ -620,19 +620,27 @@ pub fn names() -> String {
         .join(", ")
 }
 
-/// The preset a board names: a built-in, else the project's own.
-pub fn resolve(p: &crate::project::Project, name: &str) -> Option<std::sync::Arc<Preset>> {
+/// A project's own presets by ID, as loaded (`Project::presets`).
+pub type Presets = std::collections::BTreeMap<crate::id::Id, crate::library::Loaded<Preset>>;
+
+/// The preset a board names: a built-in, else one of `presets`.
+pub fn resolve_in(presets: &Presets, name: &str) -> Option<std::sync::Arc<Preset>> {
     if let Some(b) = by_name(name) {
         return Some(std::sync::Arc::new(b.clone()));
     }
     let id = crate::id::Id::parse(name, "preset").ok()?;
-    p.presets
+    presets
         .get(&id)?
         .item
         .as_ref()
         .ok()
         .cloned()
         .map(std::sync::Arc::new)
+}
+
+/// The preset a board names: a built-in, else the project's own.
+pub fn resolve(p: &crate::project::Project, name: &str) -> Option<std::sync::Arc<Preset>> {
+    resolve_in(&p.presets, name)
 }
 
 /// A project's own presets' folder.
@@ -650,13 +658,9 @@ pub fn names_in(p: &crate::project::Project) -> String {
 /// A project's own presets: `presets/<id>.json`, each its preset or why
 /// not, and the faults of files there that aren't presets. A preset's
 /// `name` is its file's ID, and no built-in's.
-#[allow(clippy::type_complexity)]
 pub fn load(
     src: &dyn crate::source::Source,
-) -> crate::error::Result<(
-    std::collections::BTreeMap<crate::id::Id, crate::library::Loaded<Preset>>,
-    Vec<crate::fault::Fault>,
-)> {
+) -> crate::error::Result<(Presets, Vec<crate::fault::Fault>)> {
     use crate::error::Code;
     use crate::fault::Fault;
     use crate::source::{Kind, join};

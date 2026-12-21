@@ -5427,7 +5427,7 @@ pub(crate) fn check_edit(
     };
     let ctxs = crate::profile::stage("check.ctx");
     let (netlist, occs) = occ::occurrences(p, &file.design)?;
-    let stackup = super::stackup::of(file);
+    let stackup = super::stackup::of(&p.presets, file);
     // The preset and rules of the last check while `live::rules_key`
     // held, which hashes all they are made of (ryueda 21.C).
     let (preset, rules) = match held {
