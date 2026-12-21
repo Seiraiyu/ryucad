@@ -735,3 +735,76 @@ pub fn script() -> Vec<Vec<String>> {
     out.extend(design());
     out
 }
+
+/// After [`script`]: the flash U1 moved into a child block `flash` (plan
+/// 18.C, design 1362 Testing) whose bus port `D[0..3]` takes the top's
+/// `QSPI_SD` and whose harness port `SPI` (type `spi`: SCK, CS) the top's
+/// `QSPI` harness, bound to QSPI_SCLK and QSPI_SS. What flattening joins
+/// is unchanged; the shared script stays flat, so its board doesn't move.
+pub fn harnessed() -> Vec<Vec<String>> {
+    let mut out = vec![
+        args(&[
+            "harness", "create", "spi", "--name", "SPI", "--member", "SCK:net", "--member",
+            "CS:net",
+        ]),
+        args(&["block", "create", "Flash", "--id", "flash"]),
+        args(&[
+            "block",
+            "edit",
+            "flash",
+            "--add-port",
+            "D[0..3]:bidirectional",
+        ]),
+        args(&["block", "edit", "flash", "--add-harness", "SPI=spi"]),
+        args(&["block", "edit", "flash", "--add-port", "SPI:harness=SPI"]),
+        args(&["component", "delete", "mitayi/u1"]),
+        args(&[
+            "component",
+            "add",
+            "flash",
+            "--of",
+            "w25q_w25q32jvssiq",
+            "--id",
+            "u1",
+            "--refdes",
+            "U1",
+        ]),
+        args(&[
+            "block",
+            "edit",
+            "mitayi",
+            "--add-harness",
+            "QSPI=spi",
+            "--bind",
+            "SCK=QSPI_SCLK",
+            "--bind",
+            "CS=QSPI_SS",
+        ]),
+        args(&[
+            "instance",
+            "add",
+            "mitayi",
+            "--of",
+            "flash",
+            "--id",
+            "flash1",
+            "--port",
+            "D[0..3]=bus:QSPI_SD",
+            "--port",
+            "SPI=harness:QSPI",
+        ]),
+    ];
+    for (pin, net) in [
+        ("1", "SPI.CS"),
+        ("2", "D1"),
+        ("3", "D2"),
+        ("4", "rail:GND"),
+        ("5", "D0"),
+        ("6", "SPI.SCK"),
+        ("7", "D3"),
+        ("8", "rail:+3V3"),
+    ] {
+        out.push(args(&["connect", &format!("flash/u1/{pin}"), net]));
+    }
+    out
+}

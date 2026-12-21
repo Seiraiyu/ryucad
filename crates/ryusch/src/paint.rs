@@ -15,8 +15,14 @@ use crate::shape::Shape;
 use crate::style::{Look, Pen, Rgb, Role};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// A bus wire: three lines wide at the normal weight.
-pub const BUS_LINE: Nm = 3 * LINE;
+/// How many lines wide a bus is drawn: its spines, trunk and pins
+/// (plan 18.C), at any pen's weight.
+pub const BUS_WIDTH: Nm = 3;
+/// A bus wire: [`BUS_WIDTH`] lines wide at the normal weight.
+pub const BUS_LINE: Nm = BUS_WIDTH * LINE;
+/// How many lines wide a harness line is drawn (plan 18.C): wider than
+/// a bus, so the two never read alike.
+pub const HARNESS_WIDTH: Nm = 5;
 /// Every line's width at the normal weight.
 pub const LINE: Nm = 150_000;
 /// A dashed line's dash (a region's frame, a dashed pen's polylines):
@@ -449,6 +455,21 @@ fn bus_items(
     look: &Look,
 ) -> Vec<BusConnector> {
     let mut connectors = Vec::new();
+    // Harness lines (plan 18.C), owned by their harness.
+    for (key, by_sheet) in &layout.harnesses {
+        let Some(drawn) = by_sheet.get(sid) else {
+            continue;
+        };
+        let ink = Ink::of(look, &look.pen(key), Role::Harness);
+        for run in &drawn.trunk {
+            items.push(Item::Bus {
+                points: run.clone(),
+                stroke: ink.colour,
+                width: HARNESS_WIDTH * ink.width,
+            });
+        }
+        own(owners, items.len(), key);
+    }
     for (key, by_sheet) in &layout.buses {
         let Some(drawn) = by_sheet.get(sid) else {
             continue;
@@ -498,7 +519,7 @@ fn bus_items(
                 items.push(Item::Bus {
                     points: vec![a, b],
                     stroke: bus_wire.colour,
-                    width: 3 * bus_wire.width,
+                    width: BUS_WIDTH * bus_wire.width,
                 });
             }
         }
@@ -506,7 +527,7 @@ fn bus_items(
             items.push(Item::Bus {
                 points: run.clone(),
                 stroke: bus_wire.colour,
-                width: 3 * bus_wire.width,
+                width: BUS_WIDTH * bus_wire.width,
             });
         }
         let name = match block.bus(key) {
@@ -846,7 +867,12 @@ pub fn sheet_in(block: &Block, layout: &Layout, sid: &str, look: &Look) -> Paint
         for (i, pin) in part.pins.iter().enumerate() {
             let at = shape.pins[i];
             if at.base != at.end {
-                line(items, vec![at.base, at.end], k.ink);
+                // A bus or harness pin carries many nets: drawn as a bus.
+                let mut ink = k.ink;
+                if pin.bus.is_some() || pin.harness.is_some() {
+                    ink.width *= BUS_WIDTH;
+                }
+                line(items, vec![at.base, at.end], ink);
             }
             if let Some(n) = pin.net {
                 *arms.entry((n, route::node_of(at.end))).or_default() += 1;
@@ -1224,6 +1250,59 @@ mod tests {
     }
 
     #[test]
+    fn a_bus_pin_is_drawn_as_wide_as_a_bus() {
+        use crate::input::{Bus, PinKind};
+        use crate::layout::{Placed, Sheet};
+        use crate::testing;
+        let mut b = Block::default();
+        b.buses.push(Bus {
+            key: "bus:q".into(),
+            name: "Q".into(),
+            members: vec![],
+        });
+        let mut sym = testing::ic(
+            "k1",
+            "K1",
+            "Bank",
+            &[
+                ("Q", PinKind::Bidirectional, None),
+                ("A", PinKind::Bidirectional, None),
+            ],
+            &[],
+        );
+        sym.pins[0].bus = Some(0);
+        b.parts.push(sym);
+        let mut l = Layout::default();
+        l.sheets
+            .insert("s1".into(), Sheet::new("s1".into(), [0, 0]));
+        l.placed.insert(
+            "k1".into(),
+            Placed {
+                sheet: "s1".into(),
+                at: [20 * GRID, 20 * GRID],
+                rotation: 0,
+                mirror: false,
+                held: false,
+            },
+        );
+        let shape = Shape::of(&b.parts[0], Place::new([20 * GRID, 20 * GRID], 0, false));
+        let p = sheet(&b, &l, "s1");
+        let width_of = |k: usize| {
+            let pin = shape.pins[k];
+            p.items
+                .iter()
+                .find_map(|it| match it {
+                    Item::Polyline { points, width, .. } if *points == vec![pin.base, pin.end] => {
+                        Some(*width)
+                    }
+                    _ => None,
+                })
+                .expect("the pin's line")
+        };
+        assert_eq!(width_of(0), BUS_WIDTH * width_of(1));
+    }
+
+    #[test]
     fn a_drawn_bus_paints_its_entries_spines_and_trunk() {
         use crate::input::{Bus, NetKind, PinKind};
         use crate::layout::{BusEntry, DrawnBus, Placed, Sheet};
@@ -1279,6 +1358,7 @@ mod tests {
                     stub,
                     trunk: vec![vec![[x, 20 * GRID], [x + 10 * GRID, 20 * GRID]]],
                     entries,
+                    pins: vec![],
                     connector: None,
                 },
             )]),

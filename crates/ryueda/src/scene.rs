@@ -250,6 +250,7 @@ fn kind_of(key: &str, parts: &BTreeSet<&str>) -> &'static str {
         Some(("port", _)) => "port",
         Some(("rail", _)) => "rail",
         Some(("bus", _)) => "bus",
+        Some(("harness", _)) => "harness",
         Some(("region", _)) => "region",
         Some(("note", _)) => "note",
         Some(("label", _)) => "label",
@@ -271,6 +272,24 @@ struct Owner {
     /// Its compare mark (plan 13.A): of its keys' marks, added over
     /// changed over moved.
     mark: Option<&'static str>,
+    /// A harness's leaves (plan 18.C), in its type's order.
+    members: Vec<String>,
+    /// The leaves a harness's line or connector carries.
+    carries: Vec<String>,
+}
+
+/// A harness owner's members and carries by layout key (plan 18.C).
+pub type HarnessLists<'a> = dyn Fn(&str) -> (Vec<String>, Vec<String>) + 'a;
+
+/// `,"<name>":[…]`, or nothing for an empty list.
+fn list_field(name: &str, list: &[String]) -> String {
+    if list.is_empty() {
+        return String::new();
+    }
+    format!(
+        r#","{name}":{}"#,
+        serde_json::to_string(list).expect("strings")
+    )
 }
 
 fn mark_word(m: &ryusch::paint::Mark) -> &'static str {
@@ -314,7 +333,9 @@ pub struct Owned {
 /// owner whose reference is in `unsettled` (a component mid-merge, drawn
 /// at the value its file holds: #1103) carries `"unsettled": true`.
 /// `names` gives the name people read for a layout key (a net's ID,
-/// `port:<id>`, `rail:<id>`), #1218.
+/// `port:<id>`, `rail:<id>`), #1218; `harnesses` a harness's line's or
+/// connector's members and the leaves it carries (plan 18.C), written only
+/// where not empty, so other owners' bytes hold.
 #[allow(clippy::too_many_arguments)]
 pub fn owned(
     block: &Id,
@@ -325,6 +346,7 @@ pub fn owned(
     marks: Option<&BTreeMap<String, ryusch::paint::Mark>>,
     unsettled: &BTreeSet<String>,
     names: &dyn Fn(&str) -> Option<String>,
+    harnesses: &HarnessLists,
 ) -> Owned {
     let mut index: BTreeMap<String, usize> = BTreeMap::new();
     let mut owners: Vec<Owner> = Vec::new();
@@ -358,10 +380,17 @@ pub fn owned(
                         let kind = kind_of(key, parts);
                         let name = match kind {
                             "label" => net_key.and_then(names),
-                            "port" | "rail" | "net" => names(key),
+                            "port" | "rail" | "net" | "harness" => names(key),
                             _ => None,
                         };
+                        let (members, carries) = if kind == "harness" {
+                            harnesses(key)
+                        } else {
+                            (Vec::new(), Vec::new())
+                        };
                         owners.push(Owner {
+                            members,
+                            carries,
                             reference: r.clone(),
                             kind,
                             net,
@@ -393,7 +422,7 @@ pub fn owned(
         .iter()
         .map(|o| {
             format!(
-                r#"{{"ref":{},"kind":"{}","net":{}{},"box":{},"hash":"{}"{}{}}}"#,
+                r#"{{"ref":{},"kind":"{}","net":{}{},"box":{},"hash":"{}"{}{}{}{}}}"#,
                 serde_json::to_string(&o.reference).expect("a string"),
                 o.kind,
                 o.net.as_ref().map_or_else(
@@ -413,7 +442,9 @@ pub fn owned(
                     r#","unsettled":true"#
                 } else {
                     ""
-                }
+                },
+                list_field("members", &o.members),
+                list_field("carries", &o.carries),
             )
         })
         .collect();
@@ -905,8 +936,41 @@ pub fn scene_with(p: &Project, ask: &Ask, against: Option<&Against>) -> Result<S
             let r = p.conn.rails.get(id)?.item.as_ref().ok()?;
             return Some(format!("rail {}", r.name));
         }
+        // A harness's line and connector: its name (plan 18.C).
+        if let Some(h) = key.strip_prefix("harness:") {
+            let id = h.strip_suffix("#1").unwrap_or(h);
+            let blk = b.block.item.as_ref().ok()?;
+            return blk.harnesses.get(id).map(|x| x.name.clone());
+        }
         let n = b.nets.get(key)?.item.as_ref().ok()?;
         Some(n.name.clone())
+    };
+    // Plan 18.C: a harness line's members and carries (every leaf), a
+    // connector's (the leaves its entries carry).
+    let input = &laid.built.input;
+    let harnesses = |key: &str| -> (Vec<String>, Vec<String>) {
+        let (line, conn) = match key.strip_suffix("#1") {
+            Some(line) => (line, Some(key)),
+            None => (key, None),
+        };
+        let Some(h) = input.harnesses.iter().find(|h| h.key == line) else {
+            return (Vec::new(), Vec::new());
+        };
+        let all: Vec<String> = h.leaves.iter().map(|(l, _)| l.clone()).collect();
+        match conn.and_then(|c| input.part(c)) {
+            Some(pi) => {
+                let nets: BTreeSet<usize> =
+                    input.parts[pi].pins.iter().filter_map(|x| x.net).collect();
+                let carries = h
+                    .leaves
+                    .iter()
+                    .filter(|(_, n)| nets.contains(n))
+                    .map(|(l, _)| l.clone())
+                    .collect();
+                (Vec::new(), carries)
+            }
+            None => (all.clone(), all),
+        }
     };
     let owned = owned(
         &b.id,
@@ -920,6 +984,7 @@ pub fn scene_with(p: &Project, ask: &Ask, against: Option<&Against>) -> Result<S
             .map(|id| schem::ref_path(&b.id, id.as_str()))
             .collect(),
         &names,
+        &harnesses,
     );
     let (found, scores) =
         ryusch::lint::lint_with(&laid.built.input, &laid.outcome, &crate::lint::prefs(p));
@@ -1418,6 +1483,7 @@ mod tests {
             None,
             &BTreeSet::new(),
             &|_| None,
+            &|_| (Vec::new(), Vec::new()),
         );
         let items: Value = serde_json::from_str(&o.items).unwrap();
         let owners: Value = serde_json::from_str(&o.owners).unwrap();
@@ -1475,6 +1541,7 @@ mod tests {
             None,
             &BTreeSet::new(),
             &|_| None,
+            &|_| (Vec::new(), Vec::new()),
         );
         let after: Value = serde_json::from_str(&again.owners).unwrap();
         for i in 0..2 {
@@ -1510,6 +1577,7 @@ mod tests {
             None,
             &BTreeSet::new(),
             &|_| None,
+            &|_| (Vec::new(), Vec::new()),
         );
         let owners: Value = serde_json::from_str(&o.owners).unwrap();
         assert_eq!(owners[0]["ref"], "top/label:sda@u1/5");

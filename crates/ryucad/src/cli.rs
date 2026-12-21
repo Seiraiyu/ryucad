@@ -169,6 +169,17 @@ enum Command {
     /// list the families and their dimensions.
     #[command(subcommand)]
     Components(ComponentsCmd),
+    /// An assembly's fastener joints (ryucad 50.A): aligned holes across its parts, each
+    /// with its grip, free reach and the screw lengths that fit; `fasteners check` finds
+    /// unfastened holes, unholed screws, and screws too short, too long, the wrong size or
+    /// out of line.
+    #[command(args_conflicts_with_subcommands = true)]
+    Fasteners {
+        #[command(subcommand)]
+        cmd: Option<FastenersCmd>,
+        #[command(flatten)]
+        show: FastenersShow,
+    },
     /// The project's material library: densities (and colours) that mass properties read,
     /// each part's named by its PDM `material` property.
     #[command(subcommand)]
@@ -369,6 +380,10 @@ enum Command {
         /// With --holes: a thread's least engagement, times its diameter.
         #[arg(long, requires = "holes", value_name = "K")]
         min_engagement: Option<f64>,
+        /// Also run the fastener checks (unfastened joints, unholed screws, screws too
+        /// short, too long, the wrong size or out of line) on each assembly: only when asked.
+        #[arg(long)]
+        fasteners: bool,
     },
     /// An assembly's bill of materials, from its files alone: indented (each
     /// assembly's children with how many it places), or flat (every part
@@ -3456,6 +3471,47 @@ enum BomCmd {
 }
 
 #[derive(Args)]
+struct FastenersShow {
+    /// The assembly.
+    part: Option<String>,
+    /// Only joints with a member or screw under this instance path (a/b).
+    #[arg(long, value_name = "PATH")]
+    instance: Option<String>,
+    /// Also list the lone holes: holes in one part with nothing on their line.
+    #[arg(long)]
+    holes: bool,
+    /// A thread's least engagement, times its diameter (1.0; 1.5 for soft materials).
+    #[arg(long, value_name = "K")]
+    min_engagement: Option<f64>,
+    /// How many pitches a screw passes a nut by (2).
+    #[arg(long, value_name = "P")]
+    protrusion: Option<f64>,
+    #[command(flatten)]
+    rev: RevArg,
+}
+
+#[derive(Subcommand)]
+enum FastenersCmd {
+    /// The fastener checks (warnings): unfastened joints, unholed screws, screws too short,
+    /// too long, the wrong size or out of line.
+    Check {
+        /// The assembly.
+        part: String,
+        /// Only joints with a member or screw under this instance path (a/b).
+        #[arg(long, value_name = "PATH")]
+        instance: Option<String>,
+        /// A thread's least engagement, times its diameter (1.0; 1.5 for soft materials).
+        #[arg(long, value_name = "K")]
+        min_engagement: Option<f64>,
+        /// How many pitches a screw passes a nut by (2).
+        #[arg(long, value_name = "P")]
+        protrusion: Option<f64>,
+        #[command(flatten)]
+        rev: RevArg,
+    },
+}
+
+#[derive(Args)]
 struct RevArg {
     /// Read the project as this Git revision has it (main, HEAD~2, a hash)
     /// instead of the working files.
@@ -5813,6 +5869,31 @@ fn request(cmd: &Command) -> Option<Request> {
             csv: *csv,
             rev: rev.rev.clone(),
         },
+        Command::Fasteners {
+            cmd:
+                Some(FastenersCmd::Check {
+                    part,
+                    instance,
+                    min_engagement,
+                    protrusion,
+                    rev,
+                }),
+            ..
+        } => Request::FastenersCheck {
+            part: part.clone(),
+            instance: instance.clone(),
+            min_engagement: *min_engagement,
+            protrusion: *protrusion,
+            rev: rev.rev.clone(),
+        },
+        Command::Fasteners { cmd: None, show } => Request::FastenersList {
+            part: show.part.clone().unwrap_or_default(),
+            instance: show.instance.clone(),
+            holes: show.holes,
+            min_engagement: show.min_engagement,
+            protrusion: show.protrusion,
+            rev: show.rev.rev.clone(),
+        },
         Command::Holes {
             part,
             solid,
@@ -6843,6 +6924,7 @@ fn request(cmd: &Command) -> Option<Request> {
             holes,
             edge_factor,
             min_engagement,
+            fasteners,
         } => Request::Check {
             part: part.clone(),
             against: against.clone(),
@@ -6851,6 +6933,7 @@ fn request(cmd: &Command) -> Option<Request> {
             holes: *holes,
             edge_factor: *edge_factor,
             min_engagement: *min_engagement,
+            fasteners: *fasteners,
         },
         Command::Diff {
             from,
@@ -8535,6 +8618,7 @@ const HELP_TOPICS: &[(&str, &str)] = &[
     ("motion", "assemblies"),
     ("explode", "assemblies"),
     ("components", "assemblies/components"),
+    ("fasteners", "assemblies/checks"),
     ("bom", "assemblies"),
     ("where-used", "assemblies"),
     ("interference", "assemblies/checks"),
@@ -8932,6 +9016,27 @@ mod tests {
                 }
             }
             walk(&cmd, "ryucad");
+        });
+    }
+
+    #[test]
+    fn fasteners_parses_to_its_requests() {
+        on_cli_stack(|| {
+            let of = |args: &[&str]| request(&Cli::try_parse_from(args).unwrap().command).unwrap();
+            let r = of(&["ryucad", "fasteners", "frame", "--holes", "--instance", "t"]);
+            assert_eq!(r.method(), "fasteners.list");
+            assert_eq!(r.params()["holes"], true);
+            assert_eq!(r.params()["instance"], "t");
+            let r = of(&[
+                "ryucad",
+                "fasteners",
+                "check",
+                "frame",
+                "--min-engagement",
+                "1.5",
+            ]);
+            assert_eq!(r.method(), "fasteners.check");
+            assert_eq!(r.params()["min_engagement"], 1.5);
         });
     }
 

@@ -483,6 +483,41 @@ impl Trunc<'_> {
     }
 }
 
+/// What a device's convergence test reads (SPICE3's `*convTest`): the
+/// new solution, and the states its last load wrote at the iterate it
+/// linearised about.
+pub struct Conv<'a> {
+    /// The new solution, by `Var` (`x[0]` is 0).
+    pub x: &'a [f64],
+    /// The states the last load wrote.
+    pub state0: &'a [f64],
+    /// The time solved for (0 outside a transient).
+    pub time: f64,
+    pub gmin: f64,
+    pub reltol: f64,
+    pub abstol: f64,
+    pub vntol: f64,
+}
+
+impl Conv<'_> {
+    /// `v(a) − v(b)` at the new solution.
+    pub fn vd(&self, a: Node, b: Node) -> f64 {
+        self.x[a] - self.x[b]
+    }
+
+    /// Whether a current computed at the new solution, `actual`, is
+    /// within `reltol·max(|predicted|, |actual|) + abstol` of the one
+    /// the linearisation predicted.
+    pub fn current(&self, predicted: f64, actual: f64) -> bool {
+        (predicted - actual).abs() <= self.reltol * predicted.abs().max(actual.abs()) + self.abstol
+    }
+
+    /// The same for a voltage, within `vntol`.
+    pub fn voltage(&self, predicted: f64, actual: f64) -> bool {
+        (predicted - actual).abs() <= self.reltol * predicted.abs().max(actual.abs()) + self.vntol
+    }
+}
+
 /// What a device sees when a time point is accepted.
 pub struct Accept<'a> {
     pub time: f64,
@@ -545,6 +580,14 @@ pub trait Device: Send + Sync {
     /// charge); infinite when it holds none.
     fn trunc(&self, _ctx: &Trunc) -> f64 {
         f64::INFINITY
+    }
+
+    /// Whether its currents at the new solution `ctx.x` match those its
+    /// last load's linearisation predicts there (SPICE3's `*convTest`),
+    /// asked once the unknowns have converged. True by default: a
+    /// linear device's prediction is exact.
+    fn conv_test(&self, _ctx: &Conv) -> bool {
+        true
     }
 
     /// A time point was accepted (a line records its ports' history).
