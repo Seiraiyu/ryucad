@@ -5049,6 +5049,15 @@ fn rule_rounds(
             .sum::<usize>()
     };
     let found = judge(); // warm
+    // The built-in correctness rules (ryueda 18.E) judge inside the bar:
+    // their findings are among the rounds', so a bar can't pass by
+    // skipping them.
+    let builtins = laid
+        .iter()
+        .flat_map(|(b, l)| ryueda::rulelang::block_findings(p, b, l, None).0)
+        .filter(|f| f.code.starts_with("sch_") && ryueda::correct::rule(&f.code).is_some())
+        .count();
+    assert!(builtins > 0, "the built-ins judged inside the bar");
     let rounds = (0..11)
         .map(|_| {
             let start = Instant::now();
@@ -5057,6 +5066,17 @@ fn rule_rounds(
         })
         .collect();
     (rounds, found)
+}
+
+/// `lint.json` turning `sch_testpoint_missing` on, as `lint configure
+/// --severity sch_testpoint_missing=warning` writes it, so all twelve
+/// built-in correctness rules judge (ryueda 18.E).
+fn every_builtin_on(board: &std::path::Path) {
+    std::fs::write(
+        board.join("lint.json"),
+        r#"{"format":1,"kind":"ryueda.lint","severity":{"sch_testpoint_missing":"warning"}}"#,
+    )
+    .unwrap();
 }
 
 /// Design 1360's (plan 18.D) first rule bar: 200 mixed rules (naming,
@@ -5069,6 +5089,7 @@ fn rule_rounds(
 fn two_hundred_rules_judge_the_rp2040_within_the_bar() {
     let dir = rules::project("rp2040");
     rules::write_mixed(&dir, 200);
+    every_builtin_on(&dir);
     let p = ryueda::project::Project::load(&dir).unwrap();
     assert_eq!(ryueda::rulelang::project_faults(&p), vec![]);
     assert_eq!(ryueda::rulelang::cache::layers(&p, None).rules.len(), 200);
@@ -5091,6 +5112,7 @@ fn rules_judge_the_ten_thousand_occurrence_project_within_the_bar() {
     let board = dir.path().join("board");
     generated::write(&board, 100, 100);
     rules::write_mixed(&board, 20);
+    every_builtin_on(&board);
     let p = ryueda::project::Project::load(&board).unwrap();
     assert_eq!(ryueda::rulelang::project_faults(&p), vec![]);
     let laid = laid_blocks(&p, &["ch", "top"]);
