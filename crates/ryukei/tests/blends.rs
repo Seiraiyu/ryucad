@@ -1341,6 +1341,89 @@ fn a_triangular_gussets_edges_are_capped() {
         );
     }
 }
+/// Seeded gussets (#1816): legs `40 cos α` and `40 sin α` mm for a tip
+/// angle α from 20° to 70°, the long edges at 0.5 to 2 mm and the tips at
+/// 0.25 to 2.5 mm. Every closed loop builds, checks clean and encloses
+/// [`loop_volume`], or is refused `Uncertain` where the two fillets'
+/// intersection, which touches the face they share where their rails
+/// cross, can't be certified: v0.12.3's trims refuse those alike (5 of
+/// the first 96 seeds, the rest `Overflow` there; #1882), and they
+/// stay rare.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn seeded_gussets_close_their_loops() {
+    use ryukei::{BlendError, Error};
+    let mut rng = ryukei_testkit::Lcg::new(0x6775_7373_6574);
+    let mut uncertain = 0;
+    for case in 0..24 {
+        let alpha = rng.next_f64(20.0, 70.0) * PI / 180.0;
+        let (a, b) = (
+            40.0 * ryukei::math::cos(alpha),
+            40.0 * ryukei::math::sin(alpha),
+        );
+        let r = rng.next_f64(0.5, 2.0);
+        let rt = rng.next_f64(0.25, 2.5);
+        let g = gusset(a, b);
+        let all: Vec<EdgeBlend> = g
+            .foot
+            .iter()
+            .chain(&g.up)
+            .map(|&e| mm_fillet(e, r))
+            .chain(
+                g.foot_tip
+                    .iter()
+                    .chain(&g.up_tip)
+                    .map(|&e| mm_fillet(e, rt)),
+            )
+            .collect();
+        let what = format!(
+            "case {case}: α {:.2}°, r {r:.3}, tips {rt:.3}",
+            alpha * 180.0 / PI
+        );
+        match blend(K, &g.body, &all) {
+            Ok((x, _)) => {
+                assert_eq!(check_intersections(&x), [], "{what}");
+                let got = volume(&x, 1e-6) / (MM * MM * MM);
+                let want = loop_volume(&g, r, rt);
+                assert!(
+                    (got - want).abs() <= loop_bound(&g, r, rt),
+                    "{what}: {got} against {want}"
+                );
+            }
+            Err(Error::InvalidBlend(BlendError::Uncertain { .. })) => uncertain += 1,
+            Err(e) => panic!("{what}: {e:?}"),
+        }
+    }
+    assert!(uncertain <= 2, "{uncertain} of 24 uncertain");
+}
+
+/// A capped trim's carried-on stretch crosses nothing: a 1 × 0.6 ×
+/// 0.4 mm block on the plate under it, beside the gusset's foot tip, lies
+/// in the long fillet's strip there and is refused.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn a_block_under_a_capped_trim_is_refused() {
+    use ryukei::BlendError;
+    let g = gusset(40.0, 35.0);
+    let b = united(g.body, &[mm_block(9, [1.0, 0.6, 0.4], [43.0, 16.1, 5.0])]);
+    let all: Vec<EdgeBlend> = g
+        .foot
+        .iter()
+        .chain(&g.up)
+        .chain(&g.foot_tip)
+        .chain(&g.up_tip)
+        .map(|&e| mm_fillet(e, 2.0))
+        .collect();
+    let err = refused(blend(K, &b, &all));
+    assert!(matches!(err, BlendError::Overflow { .. }), "{err:?}");
+}
+
 /// The end face carried on may not cross another face: a block on the
 /// plate across the carried-on cut is refused, one just past it builds.
 #[test]
