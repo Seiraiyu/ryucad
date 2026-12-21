@@ -810,6 +810,44 @@ fn built(data: &[u8]) -> (Block, usize) {
         let bytes = [0; 4].map(|_: usize| hb.next());
         add_harness_case(&mut block, bytes);
     }
+    // Ryueda 18.D, from the bytes past the 180th: 0-3 instructions rules
+    // derive, which give way where they can't hold and are never stored.
+    if data.len() > 180 {
+        let mut db = Bytes(&data[180..], 0);
+        let keys: Vec<String> = block.parts.iter().map(|p| p.key.clone()).collect();
+        let pick = |b: &mut Bytes| keys[b.next() % keys.len()].clone();
+        for n in 0..db.next() % 4 {
+            let parts = vec![pick(&mut db)];
+            let instruction = match db.next() % 4 {
+                0 => Instruction::Orient {
+                    parts,
+                    rotation: [0, 90, 180, 270][db.next() % 4],
+                    mirror: db.next() % 2 == 1,
+                },
+                1 => Instruction::Beside {
+                    parts,
+                    of: pick(&mut db),
+                    side: SIDES[db.next() % 4],
+                },
+                2 => Instruction::Edge {
+                    parts,
+                    side: SIDES[db.next() % 4],
+                },
+                _ => Instruction::Align {
+                    parts: vec![parts[0].clone(), pick(&mut db)],
+                    axis: if db.next() % 2 == 0 {
+                        Axis::Row
+                    } else {
+                        Axis::Column
+                    },
+                },
+            };
+            block.derived.push(crate::input::Derived {
+                rule: format!("project:r{n}"),
+                instruction,
+            });
+        }
+    }
     (block, b.1)
 }
 

@@ -625,6 +625,80 @@ fn one_harness_seed_quickly() {
     every_edit_on(b, "harness seed 6");
 }
 
+/// Ryueda 18.D: seeded blocks given instructions rules derive lay out
+/// with every hard rule holding, and the layout holds exactly the written
+/// instructions: derived ones give way or hold, and are never stored.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "minutes in a debug build")]
+fn derived_instructions_never_reach_the_layout_file() {
+    use ryusch::geom::Side;
+    use ryusch::input::Derived;
+    use ryusch::layout::Axis;
+    const SIDES: [Side; 4] = [Side::Left, Side::Right, Side::Up, Side::Down];
+    let mut overridden = 0;
+    for seed in 0..32u64 {
+        let mut b = seeded(seed, 1 + (seed % 4) as usize);
+        // A small LCG over the seed: which parts, which instructions.
+        let mut x = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        let mut next = |m: usize| {
+            x = x
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((x >> 33) as usize) % m
+        };
+        let keys: Vec<String> = b.parts.iter().map(|p| p.key.clone()).collect();
+        let n = keys.len();
+        if next(2) == 0 {
+            b.instructions.insert(
+                "i1".into(),
+                Instruction::Edge {
+                    parts: vec![keys[next(n)].clone()],
+                    side: SIDES[next(4)],
+                },
+            );
+        }
+        for k in 0..2 + next(4) {
+            let parts = vec![keys[next(n)].clone()];
+            let instruction = match next(4) {
+                0 => Instruction::Orient {
+                    parts,
+                    rotation: [0, 90, 180, 270][next(4)],
+                    mirror: next(2) == 1,
+                },
+                1 => Instruction::Beside {
+                    parts,
+                    of: keys[next(n)].clone(),
+                    side: SIDES[next(4)],
+                },
+                2 => Instruction::Edge {
+                    parts,
+                    side: SIDES[next(4)],
+                },
+                _ => Instruction::Align {
+                    parts: vec![parts[0].clone(), keys[next(n)].clone()],
+                    axis: [Axis::Row, Axis::Column][next(2)],
+                },
+            };
+            b.derived.push(Derived {
+                rule: format!("project:r{k}"),
+                instruction,
+            });
+        }
+        let out = lay_out(&b).unwrap_or_else(|r| panic!("seed {seed}: {r:?}"));
+        assert_eq!(out.layout.instructions, b.instructions, "seed {seed}");
+        let broken = ryusch::rules::check(&b, &out.layout);
+        assert!(broken.is_empty(), "seed {seed}: {broken:#?}");
+        overridden += out
+            .notes
+            .iter()
+            .filter(|n| n.code == "rule_overridden")
+            .count();
+    }
+    assert!(overridden > 0, "no seed had a derived instruction give way");
+}
+
 #[test]
 fn one_seed_quickly() {
     every_edit(7, 3);

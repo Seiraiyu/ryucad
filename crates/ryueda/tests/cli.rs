@@ -202,6 +202,16 @@ impl Pair {
         v["error"].clone()
     }
 
+    /// The person's own rules (ryueda 18.D): `rules` as the `lint.rules`
+    /// preference, in the preferences every command of the pair reads.
+    fn personal_rules(&self, rules: &str) {
+        let dir = self.run.with_file_name("config");
+        fs::create_dir_all(&dir).unwrap();
+        let v = json!({"kind": "ryueda.preferences", "format": 1,
+            "values": {"lint.rules": serde_json::from_str::<Value>(rules).unwrap()}});
+        fs::write(dir.join("preferences.json"), v.to_string()).unwrap();
+    }
+
     fn write(&self, rel: &str, text: &str) {
         for top in [&self.direct, &self.daemon] {
             let p = top.join(rel);
@@ -1164,6 +1174,37 @@ const WRITES: &[(&str, Dry)] = &[
         "lint.configure",
         Dry::Run(&["lint", "configure", "--prefer", "resistor=iec"]),
     ),
+    (
+        "lint.rule.add",
+        Dry::Run(&[
+            "lint",
+            "rule",
+            "add",
+            "--id",
+            "dry",
+            "--what",
+            "w",
+            "--select",
+            "kind=net",
+            "--require",
+            r#"{"name":"*"}"#,
+        ]),
+    ),
+    (
+        "lint.rule.edit",
+        Dry::Run(&[
+            "lint",
+            "rule",
+            "edit",
+            "project:spare_rule",
+            "--weight",
+            "3",
+        ]),
+    ),
+    (
+        "lint.rule.remove",
+        Dry::Run(&["lint", "rule", "remove", "project:spare_rule"]),
+    ),
     ("standards.set", Dry::Run(&["standards", "set", "{}"])),
     (
         "parts.configure",
@@ -1268,6 +1309,19 @@ fn every_write_dry_runs() {
     ]);
     ok(&["board", "place", "main", "R1", "--at", "10,10"]);
     ok(&["board", "place", "main", "R2", "--at", "20,10"]);
+    ok(&[
+        "lint",
+        "rule",
+        "add",
+        "--id",
+        "spare_rule",
+        "--what",
+        "w",
+        "--select",
+        "kind=net",
+        "--require",
+        r#"{"name":"*"}"#,
+    ]);
     let pads = ok(&["board", "show", "main", "--pads"])["pads"].clone();
     let net = pads
         .as_array()
@@ -3090,6 +3144,13 @@ fn every_protocol_method_has_a_command() {
         ("erc.configure", &["erc", "configure"]),
         ("lint.get", &["lint"]),
         ("lint.configure", &["lint", "configure"]),
+        ("lint.rule.add", &["lint", "rule", "add"]),
+        ("lint.rule.edit", &["lint", "rule", "edit"]),
+        ("lint.rule.remove", &["lint", "rule", "remove"]),
+        ("lint.rule.show", &["lint", "rule", "show"]),
+        ("lint.rule.list", &["lint", "rule", "list"]),
+        ("lint.rule.test", &["lint", "rule", "test"]),
+        ("lint.test", &["lint", "test"]),
         ("lib.check", &["lib", "check"]),
         ("style.get", &["style"]),
         ("style.explain", &["style", "explain"]),
@@ -11500,6 +11561,43 @@ fn a_boards_preset_is_edited_and_a_layer_mismatch_warned() {
     );
 }
 
+/// `board edit --preset` names a project preset and writes no stackup
+/// into the board (#1617: 3p2.A's copy is gone): the board follows its
+/// preset, so a later preset edit of the stackup reaches it.
+#[test]
+fn board_edit_preset_names_a_project_preset_without_copying_it() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.ok(&["preset", "create", "jlc-4l-vip", "--from", "jlc-4l"]);
+    p.ok(&["board", "edit", id, "--preset", "jlc-4l-vip"]);
+    let rel = format!("board/boards/{id}/board.json");
+    let file: Value =
+        serde_json::from_str(&fs::read_to_string(p.direct.join(&rel)).unwrap()).unwrap();
+    assert_eq!(file["preset"], "jlc-4l-vip", "{file}");
+    assert!(
+        file.get("stackup").is_none(),
+        "no copy of the preset's stackup: {file}"
+    );
+    // in2 is the preset's: the write resolves it (a dry run, so the buck's
+    // own vias' clearance doesn't decide the answer).
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        id,
+        "--net",
+        "n_r7_1",
+        "--layer",
+        "in2",
+        "--path",
+        "2,2",
+        "4,2",
+        "--id",
+        "t-in2",
+        "--dry-run",
+    ]);
+}
+
 /// #1474: a part tagged `dnp` leaves JLC's BOM and CPL and the generic pick
 /// and place, is marked in the BOM, and keeps its footprint on the board.
 #[test]
@@ -11978,7 +12076,10 @@ fn the_rp2040_board_is_routed_clean_and_exports() {
         let b = &proj.boards[&bid];
         let board = b.board.item.as_ref().unwrap();
         assert_eq!(board.preset, "jlc-4l");
-        assert_eq!(ryueda::board::stackup::copper_count(board), 4);
+        assert_eq!(
+            ryueda::board::stackup::copper_count(&proj.presets, board),
+            4
+        );
         let pours: Vec<(String, CopperLayer)> = b
             .pours
             .values()
@@ -13687,6 +13788,56 @@ fn routed_ids_are_numbered_without_gaps() {
     assert_eq!(vias, want, "{v}");
 }
 
+/// A board on a project preset reads that preset's stackup when it has
+/// none of its own (#1617): one created on it routes on in1, and the
+/// buck's file named onto it by hand keeps its in1 pour.
+#[test]
+fn a_board_on_a_project_preset_reads_its_stackup() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.ok(&["preset", "create", "jlc-4l-vip", "--from", "jlc-4l"]);
+    p.ok(&[
+        "board",
+        "create",
+        "--design",
+        "supply",
+        "--preset",
+        "jlc-4l-vip",
+        "--rect",
+        "20,20",
+        "second",
+        "--id",
+        "second",
+    ]);
+    p.ok(&[
+        "board", "track", "add", "second", "--net", "n_r7_1", "--layer", "in1", "--path", "2,2",
+        "8,2", "--id", "t1",
+    ]);
+    // The buck's own board file, its preset named by hand (it has no
+    // stackup of its own): its GND pour on in1 still reads.
+    let rel = format!("board/boards/{id}/board.json");
+    let mut file: Value =
+        serde_json::from_str(&fs::read_to_string(p.direct.join(&rel)).unwrap()).unwrap();
+    assert!(file.get("stackup").is_none(), "{file}");
+    file["preset"] = json!("jlc-4l-vip");
+    p.write(&rel, &serde_json::to_string_pretty(&file).unwrap());
+    // The second board's parts are unplaced, so `check` fails; what
+    // matters is that no file of the buck is a layer it doesn't have.
+    let (_, check) = p.both_in("board", &["check"]);
+    assert!(
+        !check.to_string().contains("board_layer_not_found"),
+        "the in1 pour reads on the project preset: {check}"
+    );
+    let show = p.ok(&["board", "show", id, "--pours"]);
+    let gnd = show["pours"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == "gnd_in1")
+        .unwrap_or_else(|| panic!("the in1 pour: {show}"));
+    assert_eq!(gnd["layer"], "copper.in1", "{gnd}");
+}
+
 /// A via step onto an inner layer on a preset that makes only through
 /// vias places a through via, and the route goes on on that layer
 /// (#1264: round rp2040-2 was refused "would be blind or buried" and
@@ -14161,7 +14312,10 @@ fn the_buck_board_is_four_layers_clean_and_exports() {
         let b = &proj.boards[&bid];
         let board = b.board.item.as_ref().unwrap();
         assert_eq!(board.preset, "jlc-4l");
-        assert_eq!(ryueda::board::stackup::copper_count(board), 4);
+        assert_eq!(
+            ryueda::board::stackup::copper_count(&proj.presets, board),
+            4
+        );
         let pours: Vec<(String, CopperLayer)> = b
             .pours
             .values()
@@ -15512,6 +15666,148 @@ fn kicads_stock_0402_places_with_a_warning_for_its_own_art() {
     // Its designator on its own pad 1 is still an error, refused.
     let v = run(&["board", "place", "main", "R1", "--ref-at", "-0.51,0"]);
     assert_eq!(v["error"]["code"], "route_blocked", "{v}");
+}
+
+/// The smoke's board (`scripts/smoke-ryueda.sh`, the divider of three
+/// stock 0402s routed on the top), built as the smoke builds it: its DRC
+/// counts are the ones the smoke expects, so a rule that finds more there
+/// fails here in PR CI, not in a release's installers job (#1806).
+#[test]
+fn the_smokes_board_finds_what_the_smoke_expects() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/kicad");
+    copy_tree(&data, &root.join("kicad"));
+    let run = |args: &[&str]| -> Value {
+        let out = Command::cargo_bin("ryueda")
+            .unwrap()
+            .current_dir(&root)
+            .args(args)
+            .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+            .env("RYUEDA_RUNTIME_DIR", dir.path().join("run"))
+            .env("RYUEDA_CONFIG_DIR", dir.path().join("config"))
+            .env("RYUEDA_NO_DAEMON", "1")
+            .output()
+            .unwrap();
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let ok = |args: &[&str]| {
+        let v = run(args);
+        assert_eq!(v["ok"], true, "{args:?}: {v}");
+        v["result"].clone()
+    };
+    // The smoke's writes, in its order (smoke-ryueda.sh, "A board").
+    let script: &[&[&str]] = &[
+        &["init"],
+        &[
+            "import",
+            "kicad",
+            "kicad/symbols/Ryu_Test.kicad_sym",
+            "kicad/footprints/Ryu_Test.pretty",
+            "--models",
+            "kicad/3dmodels",
+        ],
+        &["rail", "add", "VIN", "--id", "vin", "--voltage", "5 V"],
+        &["rail", "add", "GND", "--id", "gnd"],
+        &["block", "create", "Divider", "--id", "top"],
+        &[
+            "component",
+            "add",
+            "top",
+            "--of",
+            "ryu_test_r",
+            "--id",
+            "r1",
+        ],
+        &[
+            "component",
+            "add",
+            "top",
+            "--of",
+            "ryu_test_r",
+            "--id",
+            "r2",
+            "--value",
+            "10k",
+        ],
+        &[
+            "component",
+            "add",
+            "top",
+            "--of",
+            "ryu_test_r",
+            "--id",
+            "r3",
+        ],
+        &["connect", "top/r1/1", "rail:VIN"],
+        &["net", "add", "top", "OUT", "--id", "out"],
+        &["connect", "top/r1/2", "OUT"],
+        &["connect", "top/r2/1", "OUT"],
+        &["connect", "top/r2/2", "rail:GND"],
+        &["connect", "top/r3/1", "rail:VIN"],
+        &["connect", "top/r3/2", "rail:GND"],
+        &["design", "create", "Divider", "--root", "top", "--id", "d"],
+        &[
+            "board", "create", "Main", "--design", "d", "--rect", "9,9", "--id", "main",
+        ],
+        &["board", "place", "main", "R1", "--at", "3,3"],
+        &["board", "place", "main", "R2", "--at", "6,3"],
+        &["board", "place", "main", "R3", "--at", "4.5,6"],
+        &[
+            "board", "track", "add", "main", "--net", "out", "--layer", "top", "--path", "R1/2",
+            "R2/1", "--id", "t1",
+        ],
+        &[
+            "board", "track", "add", "main", "--net", "rail:vin", "--layer", "top", "--path",
+            "R1/1", "2.49,6", "R3/1", "--id", "t2",
+        ],
+        &[
+            "board", "track", "add", "main", "--net", "rail:gnd", "--layer", "top", "--path",
+            "R2/2", "6.51,6", "R3/2", "--id", "t3",
+        ],
+    ];
+    for args in script {
+        ok(args);
+    }
+    let d = ok(&["board", "drc", "main"]);
+    assert_eq!(d["errors"], 0, "{d}");
+    assert_eq!(
+        d["counts"],
+        json!({"board_layer_empty": 1, "silk_over_pad": 6}),
+        "the smoke's counts (scripts/smoke-ryueda.sh): {d}"
+    );
+    let own = d["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["code"] == "silk_over_pad")
+        .all(|f| f["details"]["own_art"] == true);
+    assert!(own, "every silk warning is the footprint's own art: {d}");
+    // The smoke's four layers (ryueda 7.A): OUT down two vias to in1 and
+    // back; t1 then runs over both vias off their centres (#1664).
+    for args in [
+        &["board", "edit", "main", "--layers", "4"][..],
+        &[
+            "board", "via", "add", "main", "--net", "out", "--at", "4.2,3", "--id", "v1",
+        ],
+        &[
+            "board", "via", "add", "main", "--net", "out", "--at", "4.8,3", "--id", "v2",
+        ],
+        &[
+            "board", "track", "add", "main", "--net", "out", "--layer", "in1", "--path", "4.2,3",
+            "4.8,3", "--id", "t4",
+        ],
+    ] {
+        ok(args);
+    }
+    let d = ok(&["board", "drc", "main"]);
+    assert_eq!(d["errors"], 0, "{d}");
+    assert_eq!(
+        d["counts"],
+        json!({"drc_connect_off_centre": 1, "silk_over_pad": 6}),
+        "the smoke's four-layer counts (scripts/smoke-ryueda.sh): {d}"
+    );
 }
 
 /// ryueda 16.B's departure: a pour's tiles are one copper. A ground pad
@@ -24222,4 +24518,735 @@ fn net_show_and_describe_give_a_nets_level() {
     let of = |key: &str| nets.iter().find(|n| n["net"] == key).copied().unwrap();
     assert_eq!(of("rail:v3v3")["level"]["from"], "rail", "{d}");
     assert_eq!(of("gpio25")["level"]["text"], "3.3 V");
+}
+
+/// ryueda 18.D: a project rule's findings appear wherever the lint's do,
+/// both ways: describe, a layout's summary, place's description, the
+/// scene, and `lint`'s list of rules in effect.
+#[test]
+fn a_project_rule_is_judged_in_describe_place_scene_and_lint() {
+    let p = Pair::breakout();
+    p.ok(&["layout"]);
+    p.write(
+        "board/rules/no_nets.json",
+        r#"{"kind":"ryueda.rule","format":1,"id":"no_nets","what":"Nets are named NOPE",
+        "weight":2,"select":{"kind":"net"},"require":{"name":"NOPE"}}"#,
+    );
+    let d = p.ok(&["describe", "--block", "breakout"]);
+    let found: Vec<&Value> = d["blocks"][0]["sheets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|s| s["findings"].as_array().unwrap())
+        .filter(|f| f["code"] == "user_no_nets")
+        .collect();
+    assert!(!found.is_empty(), "{d}");
+    assert!(found.iter().all(|f| f["source"] == "rule"
+        && f["points"] == 2
+        && f["details"]["rule"] == "project:no_nets"));
+    let placed = p.ok(&["place", "breakout", "--dry-run", "orient R1 90"]);
+    assert!(
+        placed["description"].to_string().contains("user_no_nets"),
+        "{placed}"
+    );
+    let s = p.ok(&["scene", "--block", "breakout"]);
+    assert!(s["findings"].to_string().contains("user_no_nets"), "{s}");
+    let l = p.ok(&["lint"]);
+    let rules = &l["user_rules"]["rules"];
+    assert_eq!(rules[0]["full"], "project:no_nets", "{l}");
+    assert_eq!(
+        (rules[0]["weight"].clone(), rules[0]["layer"].clone()),
+        (json!(2), json!("project"))
+    );
+}
+
+/// ryueda 18.D Task 21: a placement rule steers the layout (its finding
+/// gone once laid out), its instructions are never stored, and a written
+/// instruction saying otherwise wins, `rule_overridden` noted.
+#[test]
+fn a_decoupling_left_rule_steers_the_layout_and_a_written_instruction_wins() {
+    let p = Pair::rp2040();
+    p.write(
+        "board/rules/dec_left.json",
+        r#"{"kind":"ryueda.rule","format":1,"id":"dec_left","what":"Decoupling left of its IC",
+        "select":{"all":[{"kind":"component"},{"idiom":"decoupling"},{"name":"C9"}]},
+        "require":{"position":{"of":{"name":"U3"},"side":"left"}}}"#,
+    );
+    p.ok(&["layout", "--relayout", "mitayi"]);
+    let d = p.ok(&["describe", "--block", "mitayi"]);
+    assert!(!d.to_string().contains("user_dec_left"), "{d}");
+    let lay = fs::read_to_string(p.direct.join("board/blocks/mitayi/layout.json")).unwrap();
+    assert!(
+        !lay.contains("dec_left") && !lay.contains("\"d:"),
+        "derived instructions aren't stored"
+    );
+    let placed = p.ok(&["place", "mitayi", "beside C9 U3 right"]);
+    assert!(placed.to_string().contains("rule_overridden"), "{placed}");
+    assert!(placed.to_string().contains("project:dec_left"), "{placed}");
+}
+
+/// ryueda 18.D: a rule steers, never refuses. Turning J4 90 degrees
+/// breaks the RP2040's overlap rule when laid out again (as the written
+/// `orient J4 90` is refused); the derived instruction gives way, noted,
+/// and the layout is written.
+#[test]
+fn a_steering_rule_that_breaks_a_hard_rule_gives_way() {
+    let p = Pair::rp2040();
+    p.write(
+        "board/rules/turned.json",
+        r#"{"kind":"ryueda.rule","format":1,"id":"turned","what":"J4 turned",
+        "select":{"all":[{"kind":"component"},{"name":"J4"}]},
+        "require":{"orient":{"rotation":90}}}"#,
+    );
+    let laid = p.ok(&["layout", "--relayout", "mitayi"]);
+    let notes = laid["blocks"][0]["notes"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let gave: Vec<&Value> = notes
+        .iter()
+        .filter(|n| n["code"] == "rule_overridden")
+        .collect();
+    assert!(!gave.is_empty(), "{laid}");
+    assert!(
+        gave.iter().all(|n| n["details"]["rule"] == "project:turned"
+            && n["details"]["by"].as_str().unwrap().starts_with("hard:")),
+        "{gave:?}"
+    );
+}
+
+/// ryueda 18.D Task 22: a rule write whose derived instructions change a
+/// laid-out block's drawing lays that block out again, in the same
+/// logged change (one undo puts both back).
+#[test]
+fn a_rule_write_lays_its_blocks_out_again_in_the_same_change() {
+    let p = Pair::rp2040();
+    p.ok(&["layout"]);
+    let file = "board/blocks/mitayi/layout.json";
+    let read = |top: &std::path::Path| fs::read_to_string(top.join(file)).unwrap();
+    let before = read(&p.daemon);
+    let out = p.ok(&[
+        "lint",
+        "rule",
+        "add",
+        "--project",
+        "--json",
+        r#"{"id":"dec_left","what":"w","select":{"all":[{"kind":"component"},{"name":"C9"}]},
+        "require":{"position":{"of":{"name":"U3"},"side":"left"}}}"#,
+    ]);
+    assert_eq!(out["laid_out"], json!(["mitayi"]), "{out}");
+    assert_ne!(before, read(&p.daemon));
+    assert_eq!(read(&p.direct), read(&p.daemon));
+    let d = p.ok(&["describe", "--block", "mitayi"]);
+    assert!(!d.to_string().contains("user_dec_left"), "{d}");
+    let (code, u) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{u}");
+    assert_eq!(before, read(&p.daemon), "one logged change");
+    assert!(!p.daemon.join("board/rules/dec_left.json").exists());
+}
+
+/// ryueda 18.D Task 24: `lint rule list` groups the rules by layer, each
+/// with its state and its findings, and `lint --explain` takes a user
+/// rule's full ID.
+#[test]
+fn lint_rule_list_groups_by_layer_with_state_and_counts() {
+    let p = Pair::breakout_with_org_rules();
+    p.ok(&["layout"]);
+    p.ok(&["lint", "configure", "--severity", "project:r1_left=off"]);
+    p.write(
+        "board/rules/no_nets.json",
+        r#"{"kind":"ryueda.rule","format":1,"id":"no_nets","what":"Nets are named NOPE",
+        "severity":"off","select":{"kind":"net"},"require":{"name":"NOPE"}}"#,
+    );
+    let l = p.ok(&["lint", "rule", "list"]);
+    let layers: Vec<&str> = l["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["layer"].as_str().unwrap())
+        .collect();
+    assert_eq!(layers, ["builtin", "org", "project", "me"], "{l}");
+    assert!(!l["layers"][0]["rules"].as_array().unwrap().is_empty());
+    // An off rule is still counted: what turning it on would find.
+    let nope = &l["layers"][2]["rules"][0];
+    assert_eq!(nope["full"], "project:no_nets");
+    assert_eq!(nope["state"], "off", "{l}");
+    assert!(nope["findings"].as_u64().unwrap() > 0, "{l}");
+    let r1 = &l["layers"][2]["rules"][1];
+    assert_eq!(r1["full"], "project:r1_left");
+    assert_eq!(r1["state"], "off", "{l}");
+    assert!(r1["findings"].is_u64(), "{l}");
+    let upper = &l["layers"][1]["rules"][0];
+    assert_eq!(
+        (upper["full"].as_str(), upper["state"].as_str()),
+        (Some("org:upper"), Some("on"))
+    );
+    let e = p.ok(&["lint", "--explain", "org:upper"]);
+    assert_eq!(e["rule"]["what"], "Nets are in capitals");
+    assert_eq!(e["locked"], false);
+    assert_eq!(e["severity_now"], "warning");
+    let e = p.fails(&["lint", "--explain", "org:nope"], "not_found", 1);
+    assert_eq!(
+        e["details"]["rules"],
+        json!(["org:upper", "project:no_nets", "project:r1_left"])
+    );
+    // Without an organisation, passives is a library's layer.
+    let l = Pair::breakout().ok(&["lint", "rule", "list"]);
+    let layers: Vec<&str> = l["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["layer"].as_str().unwrap())
+        .collect();
+    assert_eq!(layers, ["builtin", "lib/passives", "project", "me"]);
+}
+
+/// ryueda 18.D Task 25: `lint rule test` judges one rule, by JSON or full
+/// ID, and `--dry-run` answers each sheet's score with and without a
+/// rule; neither writes anything.
+#[test]
+fn lint_rule_test_and_dry_run_save_nothing() {
+    let p = Pair::breakout();
+    p.ok(&["layout"]);
+    let body = r#"{"id":"caps","what":"w","select":{"kind":"net"},"require":{"name":"NOPE"}}"#;
+    let t = p.ok(&["lint", "rule", "test", body]);
+    let found = t["findings"].as_array().unwrap();
+    assert!(!found.is_empty(), "{t}");
+    assert!(
+        found
+            .iter()
+            .all(|f| f["code"] == "user_caps" && f["block"].is_string())
+    );
+    assert!(!p.direct.join("board/rules/caps.json").exists());
+    let bad = p.ok(&[
+        "lint",
+        "rule",
+        "test",
+        r#"{"id":"x","what":"w","select":{"kind":"via"},"require":{"name":"*"}}"#,
+    ]);
+    assert_eq!(bad["faults"][0]["code"], "rule_invalid", "{bad}");
+    let d = p.ok(&[
+        "lint",
+        "rule",
+        "add",
+        "--project",
+        "--json",
+        body,
+        "--dry-run",
+    ]);
+    assert_eq!(d["dry_run"], true, "{d}");
+    let s = &d["blocks"][0]["sheets"][0];
+    assert!(
+        s["after"]["score"].as_u64().unwrap() < s["before"]["score"].as_u64().unwrap(),
+        "{d}"
+    );
+    assert!(!s["came"].as_array().unwrap().is_empty(), "{d}");
+    assert!(!p.direct.join("board/rules/caps.json").exists());
+    assert!(!p.daemon.join("board/rules/caps.json").exists());
+    p.ok(&["lint", "rule", "add", "--project", "--json", body]);
+    let t = p.ok(&["lint", "rule", "test", "project:caps"]);
+    assert!(!t["findings"].as_array().unwrap().is_empty(), "{t}");
+    let d = p.ok(&[
+        "lint",
+        "rule",
+        "edit",
+        "project:caps",
+        "--severity",
+        "off",
+        "--dry-run",
+    ]);
+    let s = &d["blocks"][0]["sheets"][0];
+    assert!(!s["went"].as_array().unwrap().is_empty(), "{d}");
+    p.fails(
+        &[
+            "lint",
+            "rule",
+            "add",
+            "--personal",
+            "--json",
+            body,
+            "--dry-run",
+        ],
+        "usage",
+        2,
+    );
+}
+
+/// ryueda 18.D Task 26: `lint rule add --from-comment` starts a rule from a
+/// recorded review finding: its message, an ID from it, what it names.
+#[test]
+fn a_rule_starts_from_a_recorded_review_finding() {
+    let p = Pair::breakout();
+    p.ok(&["review", "record", "add", "--design", "board", "--id", "r1"]);
+    let rec = p.ok(&[
+        "review",
+        "record",
+        "finding",
+        "r1",
+        "--code",
+        "review_note",
+        "--ref",
+        "breakout/r1",
+        "--message",
+        "Pull-ups are 4k7 on I2C",
+    ]);
+    let fid = rec["finding"].as_str().unwrap();
+    let req = r#"{"value":{"param":"value","min":"4.7k","max":"4.7k"}}"#;
+    p.fails(&["lint", "rule", "add", "--from-comment", fid], "usage", 2);
+    let r = p.ok(&[
+        "lint",
+        "rule",
+        "add",
+        "--project",
+        "--from-comment",
+        fid,
+        "--require",
+        req,
+    ]);
+    assert_eq!(r["full"], "project:pull_ups_are_4k7_on_i2c", "{r}");
+    let shown = p.ok(&["lint", "rule", "show", r["full"].as_str().unwrap()]);
+    assert_eq!(shown["rule"]["what"], "Pull-ups are 4k7 on I2C");
+    assert_eq!(
+        shown["rule"]["why"],
+        format!("From review finding r1/{fid}")
+    );
+    assert_eq!(
+        shown["rule"]["select"],
+        json!({"all": [{"kind": "component"}, {"any": [{"part": "R1"}]}]}),
+        "{shown}"
+    );
+    // Again: a new ID beside the first.
+    let again = p.ok(&[
+        "lint",
+        "rule",
+        "add",
+        "--from-comment",
+        &format!("r1/{fid}"),
+        "--require",
+        req,
+    ]);
+    assert_eq!(
+        again["full"], "project:pull_ups_are_4k7_on_i2c_2",
+        "{again}"
+    );
+}
+
+/// `from` copied into `to`, its `rules/` left out.
+fn copy_project(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for e in fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let name = e.file_name();
+        if name == "rules" {
+            continue;
+        }
+        if e.file_type().unwrap().is_dir() {
+            copy_project(&e.path(), &to.join(&name));
+        } else {
+            fs::copy(e.path(), to.join(&name)).unwrap();
+        }
+    }
+}
+
+/// ryueda 18.D Task 27: `lint test` runs each rule's test cases, each a
+/// project under `rules/<id>.test/<case>/` with the findings it should
+/// give; a case that gives others fails with `check_failed`, naming them.
+#[test]
+fn lint_test_runs_each_rules_fixtures() {
+    let p = Pair::breakout();
+    p.write(
+        "board/rules/caps.json",
+        r#"{"kind":"ryueda.rule","format":1,"id":"caps","what":"Nets in capitals",
+        "select":{"kind":"net"},"require":{"name":"/^[A-Z0-9_]+$/"},"examples":["lower"]}"#,
+    );
+    let case = "board/rules/caps.test/lower";
+    for top in [&p.direct, &p.daemon] {
+        copy_project(&top.join("board"), &top.join(case));
+        let m = top.join(case).join("ryueda.json");
+        let text = fs::read_to_string(&m).unwrap();
+        fs::write(
+            &m,
+            text.replace("\"../passives\"", "\"../../../../passives\""),
+        )
+        .unwrap();
+    }
+    p.ok_in(case, &["net", "add", "breakout", "lower_case"]);
+    p.write(
+        &format!("{case}/expect.json"),
+        r#"{"findings":[{"code":"user_caps","rule":"project:caps","refs":["lower_case"]}]}"#,
+    );
+    // The case's folder is no fault of the project's.
+    p.ok(&["check"]);
+    let ok = p.ok(&["lint", "test"]);
+    assert_eq!(ok["rules"][0]["full"], "project:caps", "{ok}");
+    assert_eq!(ok["rules"][0]["cases"][0]["pass"], true, "{ok}");
+    p.write(&format!("{case}/expect.json"), r#"{"findings":[]}"#);
+    let bad = p.fails(&["lint", "test", "project:caps"], "check_failed", 1);
+    let extra = &bad["details"]["rules"][0]["cases"][0]["extra"];
+    assert_eq!(extra.as_array().unwrap().len(), 1, "{bad}");
+    assert_eq!(extra[0]["refs"], json!(["lower_case"]));
+    p.fails(&["lint", "test", "project:nope"], "not_found", 1);
+}
+
+/// ryueda 18.D Task 28: `lint rule list` on the breakout with an
+/// organisation (a rule it locks), a project rule and a person's: the
+/// app's Lint rules tile reads this answer in its tests
+/// (`crates/ryueda-app/tests/data/lint_rule_list.json`, written with
+/// `UPDATE_GOLDEN=1`).
+#[test]
+fn lint_rule_list_golden() {
+    let p = Pair::breakout_with_org_rules();
+    p.write(
+        "passives/style.json",
+        r#"{"kind": "ryueda.style", "format": 1, "locks": ["lint.rules.org:upper"]}"#,
+    );
+    p.personal_rules(
+        r#"{"bus_straight":{"what":"Buses drawn straight","select":{"kind":"bus"},"require":{"drawn_as":"bus"}}}"#,
+    );
+    p.ok(&["layout"]);
+    let mut l = p.ok(&["lint", "rule", "list"]);
+    l["revision"] = json!("-");
+    let text = format!("{}\n", serde_json::to_string_pretty(&l).unwrap());
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../ryueda-app/tests/data/lint_rule_list.json");
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, &text).unwrap();
+    }
+    assert_eq!(
+        fs::read_to_string(&path)
+            .unwrap_or_default()
+            .replace("\r\n", "\n"),
+        text,
+        "the app's lint rule list fixture: UPDATE_GOLDEN=1 cargo test -p ryueda --test cli lint_rule_list_golden"
+    );
+    let layers: Vec<&str> = l["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["layer"].as_str().unwrap())
+        .collect();
+    assert_eq!(layers, ["builtin", "org", "project", "me"]);
+    assert_eq!(l["layers"][1]["rules"][0]["state"], "locked", "{l}");
+    assert_eq!(l["layers"][3]["rules"][0]["full"], "me:bus_straight", "{l}");
+}
+
+/// [`Pair::rp2040`] whose organisation's library is `passives`, its style
+/// locking the rule `org:active_low_n` (ryueda 18.D, #1589).
+fn rp2040_with_org() -> Pair {
+    let p = Pair::rp2040();
+    let m = fs::read_to_string(p.direct.join("board/ryueda.json")).unwrap();
+    let mut v: Value = serde_json::from_str(&m).unwrap();
+    v["schematic"] = json!({"style_from": "passives"});
+    p.write("board/ryueda.json", &ryueda::canonical::to_string(&v));
+    p.write(
+        "passives/style.json",
+        r#"{"kind": "ryueda.style", "format": 1, "locks": ["lint.rules.org:active_low_n"]}"#,
+    );
+    p
+}
+
+/// #1589, the owner's cases. "Active-low nets follow the convention", as
+/// an organisation rule it locks: judged on the sheets, and no project
+/// turns it off. (The WS2812's level mismatch, #1589's last case, is
+/// 18.E's: pin attributes.)
+#[test]
+fn owners_active_low_rule_from_the_organisation() {
+    let p = rp2040_with_org();
+    p.ok(&["layout"]);
+    p.ok(&[
+        "lint",
+        "rule",
+        "add",
+        "--org",
+        "--json",
+        r#"{"id":"active_low_n","what":"Active-low nets follow the convention",
+        "select":{"kind":"net"},"require":{"naming":"active_low"}}"#,
+    ]);
+    let d = p.ok(&["describe", "--block", "mitayi"]).to_string();
+    assert!(d.contains("org:active_low_n"), "{d}");
+    assert!(d.contains("RUN"), "{d}");
+    p.fails(
+        &["lint", "configure", "--severity", "org:active_low_n=off"],
+        "style_locked",
+        1,
+    );
+}
+
+/// #1589: "decoupling left of its IC" steers the layout: U1's decoupling
+/// capacitors, found unmet before the rule, are placed by it.
+#[test]
+fn owners_decoupling_left_rule_steers() {
+    let p = Pair::rp2040();
+    p.ok(&["layout"]);
+    let rule = r#"{"id":"dec_left","what":"Decoupling left of its IC",
+        "select":{"all":[{"kind":"component"},{"idiom":"decoupling"},
+            {"any":[{"name":"C1"},{"name":"C6"},{"name":"C8"}]}]},
+        "require":{"position":{"of":{"name":"U1"},"side":"left"}}}"#;
+    let before = p.ok(&["lint", "rule", "test", rule])["findings"]
+        .as_array()
+        .unwrap()
+        .len();
+    assert!(before > 0, "the plain layout already meets it: no test");
+    let out = p.ok(&["lint", "rule", "add", "--json", rule]);
+    assert_eq!(out["laid_out"], json!(["mitayi"]), "{out}");
+    let after = p.ok(&["lint", "rule", "test", "project:dec_left"]);
+    let n = after["findings"].as_array().unwrap().len();
+    assert!(n < before, "{before} before, {n} after: {after}");
+}
+
+/// #1589: a person's own rule is shown, as a preference, and never fails
+/// `check`, even at error.
+#[test]
+fn owners_personal_rule_never_fails_check() {
+    let p = Pair::breakout();
+    p.ok(&["layout"]);
+    p.personal_rules(
+        r#"{"mine":{"what":"w","severity":"error","select":{"kind":"net"},"require":{"name":"NOPE"}}}"#,
+    );
+    let d = p.ok(&["describe", "--block", "breakout"]).to_string();
+    assert!(d.contains("me:mine") && d.contains("\"preference\""), "{d}");
+    p.ok(&["check"]);
+}
+
+/// ryueda 18.D Task 23: `lint rule add`, `edit`, `remove` and `show` in
+/// the project's, a library's, the organisation's and a person's layer;
+/// a file write is one logged change, undone as one; a bad rule is
+/// `rule_invalid` at its pointer.
+#[test]
+fn lint_rule_writes_in_each_layer() {
+    let p = Pair::breakout();
+    let exists = |rel: &str| {
+        let (a, b) = (p.direct.join(rel).is_file(), p.daemon.join(rel).is_file());
+        assert_eq!(a, b, "{rel}: in process vs daemon");
+        a
+    };
+    let added = p.ok(&[
+        "lint",
+        "rule",
+        "add",
+        "--project",
+        "--select",
+        "kind=net",
+        "--require",
+        r#"{"name":"*"}"#,
+        "--what",
+        "Every net named",
+        "--id",
+        "named",
+    ]);
+    assert_eq!(added["full"], "project:named", "{added}");
+    assert!(exists("board/rules/named.json"));
+    let shown = p.ok(&["lint", "rule", "show", "project:named"]);
+    assert_eq!(shown["rule"]["what"], "Every net named");
+    assert_eq!(shown["layer"], "project");
+    p.ok(&["lint", "rule", "edit", "project:named", "--weight", "4"]);
+    let shown = p.ok(&["lint", "rule", "show", "project:named"]);
+    assert_eq!(shown["effective"]["weight"], 4, "{shown}");
+    p.fails(
+        &[
+            "lint",
+            "rule",
+            "add",
+            "--json",
+            r#"{"id":"named","what":"w","select":{"kind":"net"},"require":{"name":"*"}}"#,
+        ],
+        "duplicate_id",
+        1,
+    );
+    // A library's layer: its library project's rules/.
+    let lib = p.ok(&[
+        "lint",
+        "rule",
+        "add",
+        "--library",
+        "passives",
+        "--json",
+        r#"{"id":"r2","what":"w","select":{"kind":"component"},"require":{"value_format":"rkm"}}"#,
+    ]);
+    assert_eq!(lib["full"], "lib/passives:r2", "{lib}");
+    assert!(exists("passives/library/rules/r2.json"));
+    p.ok(&["lint", "rule", "remove", "lib/passives:r2"]);
+    assert!(!exists("passives/library/rules/r2.json"));
+    let e = p.fails(
+        &[
+            "lint",
+            "rule",
+            "add",
+            "--project",
+            "--json",
+            r#"{"id":"bad","what":"w","select":{"kind":"via"},"require":{"name":"*"}}"#,
+        ],
+        "rule_invalid",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/select", "{e}");
+    p.fails(&["lint", "rule", "show", "project:nope"], "not_found", 1);
+    // A person's: their preferences, never the project's files.
+    let mine = p.ok(&[
+        "lint",
+        "rule",
+        "add",
+        "--personal",
+        "--json",
+        r#"{"id":"mine","what":"w","select":{"kind":"bus"},"require":{"drawn_as":"bus"}}"#,
+    ]);
+    assert_eq!(mine["full"], "me:mine", "{mine}");
+    let shown = p.ok(&["lint", "rule", "show", "me:mine"]);
+    assert_eq!(shown["effective"]["severity"], "preference", "{shown}");
+    assert!(!exists("board/rules/mine.json"));
+    // A remove is one logged change; undo (the daemon's) puts it back.
+    p.ok(&["lint", "rule", "remove", "project:named"]);
+    assert!(!exists("board/rules/named.json"));
+    let (code, u) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{u}");
+    assert!(p.daemon.join("board/rules/named.json").is_file());
+}
+
+/// ryueda 18.D Task 23: with an organisation, `--org` writes its
+/// library's rules; that library is no longer a library layer.
+#[test]
+fn lint_rule_add_writes_the_organisations_rules() {
+    let p = Pair::breakout_with_org_rules();
+    let org = p.ok(&[
+        "lint",
+        "rule",
+        "add",
+        "--org",
+        "--json",
+        r#"{"id":"r3","what":"w","select":{"kind":"net"},"require":{"name":"*"}}"#,
+    ]);
+    assert_eq!(org["full"], "org:r3", "{org}");
+    assert!(p.direct.join("passives/library/rules/r3.json").is_file());
+    p.fails(
+        &[
+            "lint",
+            "rule",
+            "add",
+            "--library",
+            "passives",
+            "--json",
+            r#"{"id":"r4","what":"w","select":{"kind":"net"},"require":{"name":"*"}}"#,
+        ],
+        "usage",
+        2,
+    );
+}
+
+/// ryueda 18.D: `check` reports a rule's findings as `lint_rule` (an
+/// error rule's as errors), a lint.json setting turns it off, and a
+/// person's own rules never fail it.
+#[test]
+fn check_carries_rule_findings_as_lint_rule_and_never_personal_ones() {
+    let p = Pair::breakout();
+    p.ok(&["layout"]);
+    p.ok(&["check"]);
+    p.write(
+        "board/rules/caps.json",
+        r#"{"kind":"ryueda.rule","format":1,"id":"caps","what":"Nets are named NOPE",
+        "severity":"error","select":{"kind":"net"},"require":{"name":"NOPE"}}"#,
+    );
+    let e = p.fails(&["check"], "check_failed", 1);
+    let schematic = e["details"]["report"]["schematic"].as_array().unwrap();
+    let f = schematic.iter().find(|f| f["code"] == "lint_rule").unwrap();
+    assert_eq!(f["severity"], "error");
+    assert_eq!(f["details"]["rule"], "project:caps");
+    assert_eq!(f["details"]["code"], "user_caps");
+    assert_eq!(f["details"]["layer"], "project");
+    p.ok(&["lint", "configure", "--severity", "project:caps=off"]);
+    p.ok(&["check"]);
+    // A bad rule file is rule_invalid at its pointer.
+    p.write(
+        "board/rules/bad.json",
+        r#"{"kind":"ryueda.rule","format":1,"id":"bad","what":"w",
+        "select":{"kind":"track"},"require":{"name":"*"}}"#,
+    );
+    let e = p.fails(&["check"], "check_failed", 1);
+    let schematic = e["details"]["report"]["schematic"].as_array().unwrap();
+    let f = schematic
+        .iter()
+        .find(|f| f["code"] == "rule_invalid")
+        .unwrap();
+    assert_eq!(
+        (
+            f["details"]["path"].clone(),
+            f["details"]["pointer"].clone()
+        ),
+        (json!("rules/bad.json"), json!("/select"))
+    );
+    fs::remove_file(p.direct.join("board/rules/bad.json")).unwrap();
+    fs::remove_file(p.daemon.join("board/rules/bad.json")).unwrap();
+    // A person's rule finds the same, and check never reads it.
+    p.personal_rules(
+        r#"{"mine": {"what": "w", "severity": "error",
+        "select": {"kind": "net"}, "require": {"name": "NOPE"}}}"#,
+    );
+    p.ok(&["check"]);
+    let d = p.ok(&["describe", "--block", "breakout"]);
+    assert!(d.to_string().contains("user_mine"), "{d}");
+    assert!(d.to_string().contains(r#""severity":"preference""#), "{d}");
+}
+
+impl Pair {
+    /// [`Pair::breakout`] whose organisation's style is the `passives`
+    /// library's (`schematic.style_from`), with a rule there, and a
+    /// project rule (ryueda 18.D).
+    fn breakout_with_org_rules() -> Pair {
+        let p = Pair::breakout();
+        let m = fs::read_to_string(p.direct.join("board/ryueda.json")).unwrap();
+        let mut v: Value = serde_json::from_str(&m).unwrap();
+        v["schematic"] = json!({"style_from": "passives"});
+        p.write("board/ryueda.json", &ryueda::canonical::to_string(&v));
+        p.write(
+            "passives/style.json",
+            r#"{"kind": "ryueda.style", "format": 1}"#,
+        );
+        p.write(
+            "passives/library/rules/upper.json",
+            r#"{"kind":"ryueda.rule","format":1,"id":"upper","what":"Nets are in capitals",
+            "select":{"kind":"net"},"require":{"name":"/^[A-Z0-9_]+$/"}}"#,
+        );
+        p.write(
+            "board/rules/r1_left.json",
+            r#"{"kind":"ryueda.rule","format":1,"id":"r1_left","what":"R1 left of J1","weight":1,
+            "select":{"all":[{"kind":"component"},{"name":"R1"}]},
+            "require":{"position":{"of":{"name":"J1"},"side":"left"}}}"#,
+        );
+        p
+    }
+}
+
+/// ryueda 18.D: a rule file moves its layer's revision: a project rule
+/// the project's, an organisation's rule the style's (and its library's).
+#[test]
+fn a_rule_change_moves_its_layers_revision() {
+    let p = Pair::breakout_with_org_rules();
+    p.ok(&["layout"]);
+    let revs = || p.ok(&["scene", "--block", "breakout"])["revisions"].clone();
+    let r0 = revs();
+    let l = p.ok(&["lint"]);
+    let full: Vec<&str> = l["user_rules"]["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["full"].as_str().unwrap())
+        .collect();
+    assert_eq!(full, ["org:upper", "project:r1_left"], "{l}");
+    let text = fs::read_to_string(p.direct.join("board/rules/r1_left.json")).unwrap();
+    p.write(
+        "board/rules/r1_left.json",
+        &text.replace("\"weight\":1", "\"weight\":2"),
+    );
+    let r1 = revs();
+    assert_ne!(r0["project"], r1["project"]);
+    assert_eq!(r0["style"], r1["style"]);
+    let text = fs::read_to_string(p.direct.join("passives/library/rules/upper.json")).unwrap();
+    p.write(
+        "passives/library/rules/upper.json",
+        &text.replace("capitals", "CAPITALS"),
+    );
+    let r2 = revs();
+    assert_ne!(r1["style"], r2["style"]);
+    assert_ne!(r1["lib/passives"], r2["lib/passives"]);
+    assert_eq!(r1["project"], r2["project"]);
 }

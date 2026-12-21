@@ -447,6 +447,9 @@ pub struct Finding {
     pub what: String,
     pub why: String,
     pub fix: String,
+    /// A user rule's finding (ryueda 18.D): its full ID, which the Lint
+    /// rules tile lists it by.
+    pub rule: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -464,6 +467,7 @@ fn of_json(source: &'static str, f: &Value) -> Finding {
         severity: s(&f["severity"]),
         message: s(&f["message"]),
         refs: strings(&f["refs"]),
+        rule: f["details"]["rule"].as_str().map(str::to_owned),
         ..Default::default()
     }
 }
@@ -525,13 +529,19 @@ impl Findings {
 
     /// Lint, then ERC, then check, each with its rule's words where known.
     pub fn all(&self) -> Vec<Finding> {
-        let lint = self.lint.iter().map(|f| Finding {
-            source: "lint",
-            code: f.code.clone(),
-            severity: f.severity.clone(),
-            message: f.message.clone(),
-            refs: f.refs.clone(),
-            ..Default::default()
+        let lint = self.lint.iter().map(|f| {
+            let (what, why, fix) = f.words.clone().unwrap_or_default();
+            Finding {
+                source: "lint",
+                code: f.code.clone(),
+                severity: f.severity.clone(),
+                message: f.message.clone(),
+                refs: f.refs.clone(),
+                what,
+                why,
+                fix,
+                rule: f.rule.clone(),
+            }
         });
         lint.chain(self.erc.iter().cloned())
             .chain(self.check.iter().cloned())
@@ -769,6 +779,27 @@ mod tests {
         );
     }
 
+    /// A user rule's finding (ryueda 18.D) names its rule and carries its
+    /// own words; check's `lint_rule` names it by its details.
+    #[test]
+    fn a_rule_finding_names_its_rule() {
+        let mut f = Findings::default();
+        f.sheet(&[crate::core::scene::Finding {
+            code: "user_caps".into(),
+            severity: "warning".into(),
+            message: "m".into(),
+            refs: vec!["sda".into()],
+            rule: Some("project:caps".into()),
+            words: Some(("W".into(), "Y".into(), "F".into())),
+        }]);
+        f.check(&json!({"schematic": [{"code": "lint_rule", "message": "m",
+            "details": {"rule": "org:upper"}}]}));
+        let all = f.all();
+        assert_eq!(all[0].rule.as_deref(), Some("project:caps"));
+        assert_eq!((all[0].what.as_str(), all[0].fix.as_str()), ("W", "F"));
+        assert_eq!(all[1].rule.as_deref(), Some("org:upper"));
+    }
+
     #[test]
     fn findings_from_lint_erc_and_check_with_their_rules() {
         let mut f = Findings::default();
@@ -778,6 +809,8 @@ mod tests {
             severity: "warning".into(),
             message: "m".into(),
             refs: vec!["top/r1".into()],
+            rule: None,
+            words: None,
         }]);
         f.erc(&json!({"designs": [{"design": "d", "findings": [
             {"code": "net_single_pin", "severity": "error", "message": "one pin", "refs": ["top/sda"], "waived": null},

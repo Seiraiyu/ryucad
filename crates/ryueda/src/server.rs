@@ -3857,6 +3857,34 @@ fn dispatch(
             expected_revision.as_deref(),
             dry_run,
         ),
+        Request::LintRuleAdd {
+            layer,
+            rule,
+            expected_revision,
+            dry_run,
+            from_comment,
+        } => crate::rulecmd::add(
+            session,
+            &layer,
+            &rule,
+            expected_revision.as_deref(),
+            dry_run,
+            from_comment.as_deref(),
+        ),
+        Request::LintRuleEdit {
+            full,
+            set,
+            expected_revision,
+            dry_run,
+        } => crate::rulecmd::edit(session, &full, &set, expected_revision.as_deref(), dry_run),
+        Request::LintRuleTest { rule } => crate::rulecmd::test(session.project(), &rule),
+        Request::LintTest { rules } => crate::rulecmd::lint_test(session.project(), &rules),
+        Request::LintRuleRemove {
+            full,
+            expected_revision,
+        } => crate::rulecmd::remove(session, &full, expected_revision.as_deref()),
+        Request::LintRuleShow { full } => crate::rulecmd::show(session.project(), &full),
+        Request::LintRuleList {} => crate::rulecmd::list(session.project()),
         Request::TitleBlockPut {
             id,
             template,
@@ -4569,6 +4597,25 @@ pub fn revisions(p: &Project) -> BTreeMap<String, Value> {
             }
             h.update(b"\0");
             h.update(own.as_bytes());
+            // The organisation's rules (ryueda 18.D) are its style too,
+            // where it has any.
+            if let Some(lib) = p
+                .org_style
+                .as_ref()
+                .and_then(|o| p.libraries.get(&o.alias))
+                .and_then(|l| l.as_ref().ok())
+                .filter(|l| !l.rules.is_empty())
+            {
+                h.update(b"\0rules\0");
+                for (id, r) in &lib.rules {
+                    h.update(id.as_str().as_bytes());
+                    match &r.item {
+                        Ok(r) => h.update(serde_json::to_string(r).unwrap_or_default().as_bytes()),
+                        Err(e) => h.update(e.message.as_bytes()),
+                    };
+                    h.update(b"\0");
+                }
+            }
             json!(h.finalize().to_hex()[..32])
         }
     };

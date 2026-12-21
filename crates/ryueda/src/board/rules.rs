@@ -2726,7 +2726,7 @@ pub fn of(p: &crate::project::Project, b: &super::load::BoardFiles) -> crate::er
     let (n, occs) = super::occ::occurrences(p, &file.design)?;
     let rules = b.rules.as_ref().and_then(|l| l.item.as_ref().ok());
     Ok(Rules::new(preset, rules, &n)
-        .with_stackup(&super::stackup::of(file))
+        .with_stackup(&super::stackup::of(&p.presets, file))
         .with_parts(&occs))
 }
 

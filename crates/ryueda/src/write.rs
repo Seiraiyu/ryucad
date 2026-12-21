@@ -145,7 +145,7 @@ pub fn commit_with(
     writes: Writes,
     blobs: Vec<(String, Arc<[u8]>)>,
 ) -> Result<()> {
-    commit_judged(session, what, writes, blobs, true)
+    commit_judged(session, what, writes, blobs, true).map(drop)
 }
 
 /// [`commit`] of a write its caller has judged already (a library
@@ -153,7 +153,22 @@ pub fn commit_with(
 /// (a symbol's new pin reported against the components using it) is
 /// reported there, never refused. Dry, kept and logged as any write.
 pub fn commit_own(session: &mut Session, what: &str, writes: Writes) -> Result<()> {
-    commit_judged(session, what, writes, Vec::new(), false)
+    commit_judged(session, what, writes, Vec::new(), false).map(drop)
+}
+
+/// [`commit`], answering the blocks it laid out again in the same change
+/// (their drawings changed: ryueda 18.D's rule writes), by ID.
+pub fn commit_laying(session: &mut Session, what: &str, writes: Writes) -> Result<Vec<String>> {
+    let laid = commit_judged(session, what, writes, Vec::new(), true)?;
+    Ok(laid
+        .iter()
+        .filter_map(|p| {
+            p.strip_prefix(&format!("{}/", crate::conn::BLOCKS))?
+                .split('/')
+                .next()
+                .map(str::to_owned)
+        })
+        .collect())
 }
 
 fn commit_judged(
@@ -162,7 +177,7 @@ fn commit_judged(
     mut writes: Writes,
     mut blobs: Vec<(String, Arc<[u8]>)>,
     judge: bool,
-) -> Result<()> {
+) -> Result<Vec<String>> {
     blobs.sort_by(|a, b| a.0.cmp(&b.0));
     let t = std::time::Instant::now();
     let mut after = {
@@ -179,6 +194,7 @@ fn commit_judged(
     let current: Vec<(String, Option<String>)> =
         crate::schemcmd::keep_current(session.project(), &after, &written);
     drop(keeping);
+    let laid: Vec<String> = current.iter().map(|(p, _)| p.clone()).collect();
     if !current.is_empty() {
         writes.0.extend(current);
         let _s = crate::profile::stage("proposed");
@@ -213,7 +229,7 @@ fn commit_judged(
             )
             .collect();
         session.preview(after, &written, bytes);
-        return Ok(());
+        return Ok(laid);
     }
     let t = std::time::Instant::now();
     let root = session.root().to_path_buf();
@@ -236,7 +252,7 @@ fn commit_judged(
         session.adopt(after, &written)
     };
     session.phase("write.adopt", t.elapsed());
-    adopted
+    adopted.map(|_| laid)
 }
 
 /// Puts `writes` on disk: each path's last write (`None` deletes). Many

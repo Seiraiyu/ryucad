@@ -496,6 +496,257 @@ fn every_placement_against_its_volume() {
     assert!(v.is_ok(), "{v:?}");
 }
 
+/// Part `p` with one cylinder `b`, radius 30 mm and 40 mm high from the
+/// origin up z, and the names of its bottom and top circular edges.
+fn drum() -> (tempfile::TempDir, Session, String, String) {
+    let dir = tempfile::tempdir().unwrap();
+    ryucad::server::init(dir.path(), None).unwrap();
+    let mut s = Session::open(dir.path()).unwrap();
+    must(&mut s, "part.create", json!({"part": "p"}));
+    must(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "cylinder", "id": "b",
+               "params": {"radius": 30, "height": 40}}),
+    );
+    let body = must(&mut s, "inspect", json!({"part": "p", "feature": "b"}))["bodies"][0].clone();
+    let rim = |z: f64| -> String {
+        let e = body["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["curve"]["frame"]["origin"][2].as_f64().unwrap() == z)
+            .unwrap();
+        format!("p/b/{}", e["name"].as_str().unwrap())
+    };
+    let (bottom, top) = (rim(0.0), rim(0.04));
+    (dir, s, bottom, top)
+}
+
+#[test]
+fn a_coaxial_hole_on_a_rim_drills_into_the_material() {
+    // #1633: a blind ⌀30 hole 10 mm deep from either rim removes
+    // π·15²·10 mm³; drilled out of the cylinder, its tool reached back
+    // through the whole of it and removed π·15²·40 (28,274 mm³). With
+    // reverse it drills against the circle's normal: into the cylinder
+    // on both rims, as files written before 52.B do.
+    let (_dir, mut s, bottom, top) = drum();
+    let drum = PI * 900.0 * 40.0;
+    for rim in [&bottom, &top] {
+        for reverse in [false, true] {
+            must(
+                &mut s,
+                "feature.add",
+                json!({"part": "p", "type": "hole", "id": "h", "diameter": 30,
+                       "depth": {"blind": 10},
+                       "places": {"a": {"coaxial": rim, "reverse": reverse}}}),
+            );
+            near(volume(&mut s), drum - PI * 225.0 * 10.0);
+            must(&mut s, "feature.delete", json!({"part": "p", "id": "h"}));
+        }
+    }
+    // The issue's bearing seat from the top rim: a ⌀30 bore through and a
+    // ⌀47 counterbore 14 mm deep.
+    must(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "hole", "id": "seat", "form": "counterbore",
+               "diameter": 30, "counterbore": {"diameter": 47, "depth": 14},
+               "depth": "through_all", "places": {"a": {"coaxial": top}}}),
+    );
+    near(
+        volume(&mut s),
+        drum - PI * 225.0 * 40.0 - PI * (23.5 * 23.5 - 225.0) * 14.0,
+    );
+    let v = call(&mut s, "check", json!({"part": "p"}));
+    assert!(v.is_ok(), "{v:?}");
+}
+
+#[test]
+fn a_coaxial_counterbore_from_a_face_seats_at_the_top() {
+    // #1634: coaxial with the drum's side face, from its top face: flush
+    // there, so the ⌀47 counterbore is at the top, and a hole listed with
+    // its mouth at (0, 0, 40) mm drilling down.
+    let (dir, mut s, _, _) = drum();
+    let body = must(&mut s, "inspect", json!({"part": "p", "feature": "b"}))["bodies"][0].clone();
+    let side = body["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["surface"]["type"] == "cylinder")
+        .map(|f| format!("p/b/{}", f["name"].as_str().unwrap()))
+        .unwrap();
+    let top = format!("p/b/{}", face(&body, 1.0));
+    must(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "hole", "id": "seat", "form": "counterbore",
+               "diameter": 30, "counterbore": {"diameter": 47, "depth": 14},
+               "depth": "through_all", "places": {"a": {"coaxial": side, "face": top}}}),
+    );
+    near(
+        volume(&mut s),
+        PI * 900.0 * 40.0 - PI * 225.0 * 40.0 - PI * (23.5 * 23.5 - 225.0) * 14.0,
+    );
+    let rows = must(&mut s, "holes.list", json!({"part": "p"}));
+    let row = &rows["holes"][0];
+    assert_eq!(row["ref"], json!("p/seat/a"), "{rows}");
+    let at = &row["position"]["m"];
+    assert!((at[2].as_f64().unwrap() - 0.04).abs() < 1e-9, "{row}");
+    let f = std::fs::read_to_string(dir.path().join("parts/p/features/seat.json")).unwrap();
+    assert!(f.contains("\"format\": 37"), "{f}");
+}
+
+#[test]
+fn a_reversed_sketch_hole_drills_along_its_sketch() {
+    // A sketch on the plate's bottom plane (xy, normal +z up into the
+    // plate): a hole drills against it, down and out of the plate, so
+    // a through-all one is refused; reversed, it drills up through the
+    // plate (#1635).
+    let dir = tempfile::tempdir().unwrap();
+    ryucad::server::init(dir.path(), None).unwrap();
+    let mut s = Session::open(dir.path()).unwrap();
+    must(&mut s, "part.create", json!({"part": "p"}));
+    must(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "box", "id": "b", "params": {"x": 40, "y": 30, "z": 10}}),
+    );
+    must(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "sketch", "id": "s", "plane": "xy"}),
+    );
+    must(
+        &mut s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "s", "ops": [
+            {"op": "add", "type": "point", "at": [20, 15]},
+            {"op": "add", "type": "fix", "a": "p1"}]}),
+    );
+    let hole = |reverse: bool| {
+        let mut h = json!({"part": "p", "type": "hole", "id": "h", "sketch": "s",
+                           "diameter": 4, "depth": "through_all"});
+        if reverse {
+            h["reverse"] = json!(true);
+        }
+        h
+    };
+    must(&mut s, "feature.add", hole(false));
+    let part = Id::parse("p", "part").unwrap();
+    let r = s.rebuilt(&part).unwrap().clone();
+    assert_eq!(r.failed(), 1);
+    // The refusal's advice is to reverse the hole (#92 kept it from
+    // saying so while a sketch hole had no reverse); following it, as an
+    // edit, is checked below.
+    let e = r.features.last().unwrap().1.as_ref().unwrap_err();
+    assert_eq!(e.code, ryucad::error::Code::InvalidExtent, "{e}");
+    assert!(e.message.contains("reverse the hole"), "{e}");
+    must(&mut s, "feature.delete", json!({"part": "p", "id": "h"}));
+    must(&mut s, "feature.add", hole(true));
+    near(volume(&mut s), 40.0 * 30.0 * 10.0 - PI * 4.0 * 10.0);
+    // An edit's reverse is the add's (writes don't rebuild sketch holes,
+    // so the unreversed add succeeds): the refusal's advice works.
+    must(&mut s, "feature.delete", json!({"part": "p", "id": "h"}));
+    must(&mut s, "feature.add", hole(false));
+    must(
+        &mut s,
+        "feature.edit",
+        json!({"part": "p", "id": "h", "reverse": true}),
+    );
+    near(volume(&mut s), 40.0 * 30.0 * 10.0 - PI * 4.0 * 10.0);
+}
+
+#[test]
+fn a_hole_edited_with_reverse_is_the_hole_added_with_it() {
+    // #1635: on a coaxial place (the drum's side face: from the bottom rim
+    // up, reversed from the top down), every place or the one place
+    // names; each edit's file and volume are the add's.
+    let (dir, mut s, _, _) = drum();
+    let body = must(&mut s, "inspect", json!({"part": "p", "feature": "b"}))["bodies"][0].clone();
+    let side = body["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["surface"]["type"] == "cylinder")
+        .map(|f| format!("p/b/{}", f["name"].as_str().unwrap()))
+        .unwrap();
+    let file = |dir: &tempfile::TempDir| {
+        std::fs::read_to_string(dir.path().join("parts/p/features/h.json")).unwrap()
+    };
+    let hole = |reverse: bool| {
+        json!({"part": "p", "type": "hole", "id": "h", "diameter": 10, "depth": {"blind": 5},
+               "places": {"a": {"coaxial": side, "reverse": reverse}}})
+    };
+    must(&mut s, "feature.add", hole(true));
+    let (added, v_added) = (file(&dir), volume(&mut s));
+    must(&mut s, "feature.delete", json!({"part": "p", "id": "h"}));
+    must(&mut s, "feature.add", hole(false));
+    must(
+        &mut s,
+        "feature.edit",
+        json!({"part": "p", "id": "h", "reverse": true}),
+    );
+    assert_eq!(file(&dir), added);
+    near(volume(&mut s), v_added);
+    must(
+        &mut s,
+        "feature.edit",
+        json!({"part": "p", "id": "h", "reverse": false, "place": "a"}),
+    );
+    assert!(!file(&dir).contains("reverse"), "{}", file(&dir));
+    let e = call(
+        &mut s,
+        "feature.edit",
+        json!({"part": "p", "id": "h", "reverse": true, "place": "z"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.details["param"], json!("place"), "{e}");
+    ryucad::error::details::check(&e);
+    let e = call(
+        &mut s,
+        "feature.edit",
+        json!({"part": "p", "id": "h", "place": "a"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.details["param"], json!("place"), "{e}");
+    ryucad::error::details::check(&e);
+}
+
+#[test]
+fn a_place_drilled_away_from_its_targets_is_refused_when_written() {
+    // A blind ⌀2 hole 2 mm deep at a point on a 5 mm box's top face,
+    // reversed: its tool reached back through the whole box and removed
+    // π·1²·5 mm³ (52.B). Now the write is refused.
+    let dir = tempfile::tempdir().unwrap();
+    ryucad::server::init(dir.path(), None).unwrap();
+    let mut s = Session::open(dir.path()).unwrap();
+    must(&mut s, "part.create", json!({"part": "p"}));
+    // The point first, so the box is the last feature `volume` reads.
+    must(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "point", "id": "pt", "by": "coordinates",
+               "coordinates": ["5 mm", "5 mm", "5 mm"]}),
+    );
+    must(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "box", "id": "b", "params": {"x": 20, "y": 10, "z": 5}}),
+    );
+    let e = call(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "hole", "id": "h", "diameter": 2, "depth": {"blind": 2},
+               "places": {"a": {"at": "p/pt", "reverse": true}}}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ryucad::error::Code::InvalidExtent, "{e}");
+    assert_eq!(e.details["pointer"], json!("/places/a"));
+    ryucad::error::details::check(&e);
+    near(volume(&mut s), 1000.0);
+}
+
 #[test]
 fn a_radial_hole_in_a_tube() {
     let dir = tempfile::tempdir().unwrap();

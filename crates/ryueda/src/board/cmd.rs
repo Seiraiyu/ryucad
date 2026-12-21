@@ -194,7 +194,8 @@ pub fn create(
     v["drc"] = super::drc::delta(session, &id, Some(Vec::new()));
     if let Some(t) = thick
         && let Ok(file) = board_of(&session.project().boards[&id])
-        && let Some(w) = super::envelope::thickness_warning(&id, file, t)
+        && let Some(w) =
+            super::envelope::thickness_warning(&session.project().presets, &id, file, t)
     {
         v["warnings"] = json!([w.to_json()]);
     }
@@ -283,16 +284,10 @@ pub fn edit(
     let warning = (layers.is_some() || stackup.is_some())
         .then(|| file.mcad.as_ref().and_then(|m| m.thickness_nm))
         .flatten()
-        .and_then(|t| super::envelope::thickness_warning(&id, &file, t));
-    // A board reads its preset's stackup only from a built-in
-    // (`stackup::of`), so a project preset's is written into the board
-    // that takes it with none of its own (#1487; the lookup is #1617).
-    if preset.is_some_and(|n| super::preset::by_name(n).is_none()) && file.stackup.is_none() {
-        file.stackup = Some(chosen.stackup());
-    }
+        .and_then(|t| super::envelope::thickness_warning(&p.presets, &id, &file, t));
     // A copper count its preset isn't made for (#1487).
     let mut warnings = Vec::new();
-    let has = super::stackup::copper_count(&file);
+    let has = super::stackup::copper_count(&p.presets, &file);
     let made = chosen.stackup().copper();
     if has != made {
         let presets: Vec<String> = super::preset::ALL
@@ -1289,7 +1284,7 @@ pub fn show(
         return Ok(v);
     };
     if file.stackup.is_some() {
-        let n = super::stackup::copper_count(file);
+        let n = super::stackup::copper_count(&p.presets, file);
         v["layers"] = json!(
             (0..n)
                 .map(|i| CopperLayer::at(i, n).short())
@@ -1356,7 +1351,7 @@ pub struct PadsAt {
 
 fn pads_at(p: &Project, b: &BoardFiles, r: &str) -> Result<PadsAt> {
     let file = board_of(b)?;
-    let n = super::stackup::copper_count(file);
+    let n = super::stackup::copper_count(&p.presets, file);
     let s = super::shapes::build(p, b)?;
     let full = if r.contains(':') {
         r.to_owned()
