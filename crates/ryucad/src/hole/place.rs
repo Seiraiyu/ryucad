@@ -44,8 +44,8 @@ pub fn mouth(
             at_point(at, key, &role, point, face.as_ref(), targets)?
         }
         PlaceKind::Edges { face, from } => from_edges(at, key, &role, face, from)?,
-        PlaceKind::Coaxial { of, face: _ } => {
-            let m = coaxial(at, key, &role, of, p.reverse, targets, work)?;
+        PlaceKind::Coaxial { of, face } => {
+            let m = coaxial(at, key, &role, of, face.as_ref(), p.reverse, targets, work)?;
             away(at, key, &m, targets)?;
             return Ok(m);
         }
@@ -381,19 +381,62 @@ fn from_edges(
 /// edge's own centre, the way along the axis whose first step enters a
 /// target, else the axis's own; `reverse` drills against the axis, as
 /// it always has. With no circle, from where the axis first enters the
-/// targets. Never flush.
+/// targets. Never flush, except from a planar `face` (#1634): flush where
+/// the axis crosses it, drilled along its inward normal (`reverse` turns
+/// it), which must lie along the axis.
 #[allow(clippy::too_many_arguments)]
 fn coaxial(
     at: &At<'_>,
     key: &Id,
     role: &dyn Fn(&str) -> String,
     of: &GeomRef,
+    face: Option<&GeomRef>,
     reverse: bool,
     targets: &[&Built],
     work: &ryukei::work::Work,
 ) -> Result<Mouth> {
     let line = one(at, &role("coaxial"), of, Want::Axis)?.axis();
     let (o, axis) = (line.origin, line.dir.get());
+    // On a face (#1634): flush where the axis crosses it, drilled along
+    // its inward normal, which must lie along the axis.
+    if let Some(g) = face {
+        let (b, f) = face_of(at, &role("face"), g)?;
+        let (s, q, n, _) = foot(&b.body, f, o);
+        let Surface::Plane(_) = s else {
+            return Err(at.fail(
+                Code::ReferenceWrongKind,
+                &role("face"),
+                g,
+                "is no planar face".into(),
+            ));
+        };
+        if n.cross(axis).length() > ANGULAR_RESOLUTION {
+            return Err(off_face(
+                at,
+                key,
+                "has an axis that doesn't cross its face square".into(),
+                None,
+            ));
+        }
+        // The plane's point on the axis: from the axis's origin, along the
+        // axis to the plane through its foot `q`.
+        let p = o + axis * ((q - o).dot(n) / axis.dot(n));
+        let (_, _, _, inside) = foot(&b.body, f, p);
+        if inside == Some(false) {
+            return Err(off_face(
+                at,
+                key,
+                "crosses its face outside it".into(),
+                Some(0.0),
+            ));
+        }
+        let down = if reverse { n } else { -n };
+        return Ok(Mouth {
+            at: p,
+            down,
+            flush: !reverse,
+        });
+    }
     // Centres on the axis of the entity's circles: a face's rims, or a
     // circular edge itself.
     let mut centres: Vec<Point3> = Vec::new();
@@ -875,6 +918,54 @@ pub(crate) mod tests {
         // circle's normal, which is down into c, so it is not refused.
         let of = json!({"feature": "c", "name": rim(&mut s, 0.010)});
         assert!(mouth_of(&mut s, json!({"coaxial": of, "reverse": true}), true).is_ok());
+    }
+
+    /// Cylinder c's planar face whose outward normal is `z` along z.
+    fn cap(s: &mut Session, z: f64) -> String {
+        let c = call(s, "inspect", json!({"part": "p", "feature": "c"})).unwrap();
+        c["bodies"][0]["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| {
+                let sign = if f["reversed"] == true { -1.0 } else { 1.0 };
+                f["surface"]["type"] == "plane"
+                    && f["surface"]["frame"]["z"][2].as_f64().unwrap() * sign == z
+            })
+            .map(|f| f["name"].as_str().unwrap().to_owned())
+            .unwrap()
+    }
+
+    #[test]
+    fn coaxial_on_a_face_starts_flush_where_the_axis_crosses_it() {
+        // #1634: on c's side face, from its top face: flush at (40, 0, 10)
+        // mm drilling down, whatever the side face's first rim.
+        let (_dir, mut s, body) = part();
+        let side = json!({"feature": "c", "name": side(&mut s)});
+        let top = json!({"feature": "c", "name": cap(&mut s, 1.0)});
+        let m = mouth_of(&mut s, json!({"coaxial": side, "face": top}), true).unwrap();
+        close(m.at, [0.040, 0.0, 0.010]);
+        close(Point3::ORIGIN + m.down, [0.0, 0.0, -1.0]);
+        assert!(m.flush);
+        // A face the axis doesn't cross square: box b's side at y = 0.
+        let wall = body["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| {
+                let sign = if f["reversed"] == true { -1.0 } else { 1.0 };
+                f["surface"]["type"] == "plane"
+                    && f["surface"]["frame"]["z"][1].as_f64().unwrap() * sign == -1.0
+            })
+            .map(|f| f["name"].as_str().unwrap().to_owned())
+            .unwrap();
+        let e = mouth_of(
+            &mut s,
+            json!({"coaxial": side, "face": {"feature": "b", "name": wall}}),
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::HolePlaceOffFace, "{e}");
     }
 
     #[test]
