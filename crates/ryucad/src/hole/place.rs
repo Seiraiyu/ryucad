@@ -914,6 +914,8 @@ pub(crate) mod tests {
             (Code::InvalidExtent, Some("a"), Some("/places/a")),
             "{e}"
         );
+        // Every detail is declared for its code, as it leaves the product.
+        crate::error::details::check(&e);
         // A coaxial place on cylinder c's top rim, reversed: against the
         // circle's normal, which is down into c, so it is not refused.
         let of = json!({"feature": "c", "name": rim(&mut s, 0.010)});

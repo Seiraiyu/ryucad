@@ -695,6 +695,7 @@ fn a_hole_edited_with_reverse_is_the_hole_added_with_it() {
     )
     .unwrap_err();
     assert_eq!(e.details["param"], json!("place"), "{e}");
+    ryucad::error::details::check(&e);
     let e = call(
         &mut s,
         "feature.edit",
@@ -702,6 +703,7 @@ fn a_hole_edited_with_reverse_is_the_hole_added_with_it() {
     )
     .unwrap_err();
     assert_eq!(e.details["param"], json!("place"), "{e}");
+    ryucad::error::details::check(&e);
 }
 
 #[test]
@@ -734,6 +736,7 @@ fn a_place_drilled_away_from_its_targets_is_refused_when_written() {
     .unwrap_err();
     assert_eq!(e.code, ryucad::error::Code::InvalidExtent, "{e}");
     assert_eq!(e.details["pointer"], json!("/places/a"));
+    ryucad::error::details::check(&e);
     near(volume(&mut s), 1000.0);
 }
 
