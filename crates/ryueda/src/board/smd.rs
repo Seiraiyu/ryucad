@@ -336,6 +336,103 @@ fn acute_corner(
     ))
 }
 
+/// `smd_to_plane_max`: an SMD pad of a net with a whole pour whose copper
+/// path to a via reaching that pour's layer is longer than its rule (2 mm
+/// on capacitors by default), or that reaches none. Whole-board: every
+/// check judges every pad.
+pub fn to_plane(
+    s: &BoardShapes,
+    stackup: &super::stackup::Stackup,
+    board: &str,
+    rules: &Rules,
+) -> Vec<Finding> {
+    use super::length::Link;
+    use std::collections::BTreeMap;
+    let mut planes: BTreeMap<&str, BTreeSet<usize>> = BTreeMap::new();
+    for p in s.pours.iter().filter(|p| p.whole) {
+        planes.entry(p.net.as_str()).or_default().insert(p.layer);
+    }
+    let drilled: BTreeSet<&str> = s.holes.iter().map(|h| h.owner.as_str()).collect();
+    let mut out = Vec::new();
+    for (net, layers) in planes {
+        let pads: Vec<(usize, &PadInfo, super::rules::Resolved)> = s
+            .pads
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| {
+                p.net.as_deref() == Some(net)
+                    && !drilled.contains(p.reference.as_str())
+                    && !p.inner
+                    && !(p.top && p.bottom)
+            })
+            .filter_map(|(i, p)| {
+                let layer = if p.top { "copper.top" } else { "copper.bottom" };
+                let r = rules.smd_to_plane_of(&super::drc::pad_subject(rules, p, layer))?;
+                Some((i, p, r))
+            })
+            .collect();
+        if pads.is_empty() {
+            continue;
+        }
+        let g = super::length::graph_of(s, stackup, net, false);
+        // Each via node reaching a plane layer, with its via.
+        let mut via_nodes: Vec<(usize, &crate::id::Id)> = Vec::new();
+        for ((a, b), (link, _)) in &g.links {
+            if let Link::Barrel { id, from, to } = link
+                && layers
+                    .iter()
+                    .any(|l| from.min(to) <= l && l <= from.max(to))
+            {
+                via_nodes.push((*a, id));
+                via_nodes.push((*b, id));
+            }
+        }
+        for (pi, pd, rule) in pads {
+            let Some(&(node, _)) = g.pads.iter().find(|(_, i)| *i == pi) else {
+                continue;
+            };
+            let dist = g.g.from(node);
+            let best = via_nodes
+                .iter()
+                .filter_map(|(n, id)| dist.get(*n).copied().flatten().map(|d| (d, *id)))
+                .min_by(|x, y| x.0.total_cmp(&y.0).then_with(|| x.1.cmp(y.1)));
+            let length = best.map(|(d, _)| d.round() as i64);
+            if length.is_some_and(|l| l <= rule.value) {
+                continue;
+            }
+            let mut refs = vec![pd.reference.clone()];
+            if let Some((_, id)) = best {
+                refs.push(format!("{board}:via/{id}"));
+            }
+            out.push(finding(
+                Code::SmdToPlane,
+                Severity::Warning,
+                board,
+                refs,
+                match (length, best) {
+                    (Some(l), Some((_, id))) => format!(
+                        "pad {} reaches {net}'s plane through via {id} after {}, over its {}",
+                        pd.reference,
+                        crate::textconv::mm(l),
+                        crate::textconv::mm(rule.value)
+                    ),
+                    _ => format!("pad {} reaches no via into {net}'s plane", pd.reference),
+                },
+                json!({
+                    "net": net,
+                    "length_nm": length,
+                    "reached": best.is_some(),
+                    "via": best.map(|(_, id)| id.to_string()),
+                    "rule_nm": rule.value,
+                    "rule": rule.source,
+                    "rule_kind": "smd_to_plane_max",
+                }),
+            ));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -468,6 +565,87 @@ mod tests {
         assert_eq!(a.len(), 1, "{f:?}");
         assert_eq!(a[0].details["with"], "pad");
         assert_eq!(a[0].refs, ["b:track/t1", "b:u1/1"]);
+    }
+
+    #[test]
+    fn a_decoupling_cap_far_from_its_via_is_smd_to_plane() {
+        use crate::board::pour::{Pour, PourInfo};
+        use crate::board::rules::PartFacts;
+        let judged = |via_x: Option<i64>, part: &str, json: &str| {
+            let mut s = board(20 * MM, 10 * MM);
+            s.layers(4).smd(
+                part,
+                "2",
+                (2 * MM, 5 * MM),
+                (600 * UM, 600 * UM),
+                Some("gnd"),
+            );
+            if let Some(x) = via_x {
+                s.track(
+                    "t1",
+                    "gnd",
+                    CopperLayer::Top,
+                    250 * UM,
+                    &[(2 * MM, 5 * MM), (x, 5 * MM)],
+                )
+                .via("v1", "gnd", (x, 5 * MM), 300 * UM, 600 * UM);
+            }
+            let mut r = rules_of(json);
+            s.pours.push(PourInfo {
+                id: crate::id::Id::parse("p1", "pour").unwrap(),
+                net: "gnd".into(),
+                whole: true,
+                layer: 1,
+                rules: r.pour(&Pour::whole("gnd", CopperLayer::Inner(1))),
+                polygons: Default::default(),
+                regions: vec![],
+                places: vec![],
+                islands_removed: 0,
+                uncertain: vec![],
+                thermals: vec![],
+                tiled: Default::default(),
+                grown: Default::default(),
+            });
+            s.id = "b".into();
+            r.parts.insert(
+                part.into(),
+                PartFacts {
+                    refdes: Some(part.to_uppercase()),
+                    footprint: None,
+                    category: Some(
+                        if part.starts_with('c') {
+                            "capacitor"
+                        } else {
+                            "resistor"
+                        }
+                        .into(),
+                    ),
+                },
+            );
+            let st = crate::board::stackup::even(&crate::board::preset::JLC_4L, 4).unwrap();
+            to_plane(&s, &st, "b", &r)
+        };
+        let f = judged(Some(5 * MM), "c1", "{}");
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].code, Code::SmdToPlane);
+        assert_eq!(f[0].details["length_nm"], 3_000_000);
+        assert_eq!(f[0].details["reached"], true);
+        assert_eq!(f[0].details["via"], "v1");
+        assert_eq!(f[0].refs, ["b:c1/2", "b:via/v1"]);
+        assert!(judged(Some(3 * MM), "c1", "{}").is_empty());
+        assert!(judged(Some(5 * MM), "r1", "{}").is_empty());
+        let none = judged(None, "c1", "{}");
+        assert_eq!(none.len(), 1, "{none:?}");
+        assert_eq!(none[0].details["length_nm"], serde_json::Value::Null);
+        assert_eq!(none[0].details["reached"], false);
+        assert!(
+            judged(
+                Some(5 * MM),
+                "c1",
+                r#"{"defaults":{"smd_to_plane_max_nm":0}}"#
+            )
+            .is_empty()
+        );
     }
 
     #[test]

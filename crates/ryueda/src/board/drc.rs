@@ -5056,7 +5056,7 @@ thread_local! {
 #[cfg(test)]
 pub(crate) const RULES_LEN: usize = RULES.len();
 
-const RULES: [Rule; 35] = [
+const RULES: [Rule; 36] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance_by(c.conn, c.rules, c.scope, Some(&c.pours)),
@@ -5135,6 +5135,12 @@ const RULES: [Rule; 35] = [
     |c| {
         named(
             super::smd::judge(c.shapes, c.board, c.rules, &c.scope),
+            c.shapes,
+        )
+    },
+    |c| {
+        named(
+            super::smd::to_plane(c.shapes, &c.stackup, c.board, c.rules),
             c.shapes,
         )
     },
@@ -5503,6 +5509,7 @@ pub(crate) fn check_edit(
         "rule.acute",
         "rule.slivers",
         "rule.smd",
+        "rule.smd_to_plane",
         "rule.length",
         "rule.off_centre",
     ];
