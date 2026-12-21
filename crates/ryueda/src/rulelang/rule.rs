@@ -175,6 +175,9 @@ pub fn faults(r: &Rule, stem: Option<&str>) -> Vec<Found> {
     out
 }
 
+/// Rule files by ID, each with its faults.
+pub type Rules = BTreeMap<Id, Loaded<Rule>>;
+
 /// A rule file read and judged: the library's reader.
 pub fn read(bytes: &[u8], path: &str) -> Result<(Rule, Vec<Found>)> {
     let r: Rule = crate::doc::read(bytes, path, KIND, FORMAT)?;
@@ -188,7 +191,7 @@ pub fn read(bytes: &[u8], path: &str) -> Result<(Rule, Vec<Found>)> {
 
 /// The rules in `dir` (a project's `rules/`), by ID, each with its
 /// faults; and the faults of files there that aren't rules.
-pub fn load(src: &dyn Source, dir: &str) -> Result<(BTreeMap<Id, Loaded<Rule>>, Vec<Found>)> {
+pub fn load(src: &dyn Source, dir: &str) -> Result<(Rules, Vec<Found>)> {
     let mut out = BTreeMap::new();
     let mut faults = Vec::new();
     for (file, kind) in src.list(dir)? {

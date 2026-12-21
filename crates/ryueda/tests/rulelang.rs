@@ -336,3 +336,41 @@ fn text_rules_read_the_drawn_text() {
     );
     assert!(across.is_empty(), "ryusch draws labels across: {across:?}");
 }
+
+#[test]
+fn findings_carry_their_rule_and_cost_their_sheet() {
+    use ryueda::rulelang::{Effective, judge_block};
+    let (p, b, laid, nl) = fixture::rp2040_laid("mitayi");
+    let mut l = Layers::default();
+    l.rules.push(Effective::with_weight(
+        rule(
+            json!({"id": "every_net", "what": "Nets are named NET", "why": "test",
+            "fix": "rename", "select": {"kind": "net"}, "require": {"name": "NET"}}),
+        ),
+        3,
+    ));
+    let (found, scores) = judge_block(&p, &b, &laid, &nl, &l);
+    let f = &found[0];
+    assert_eq!(f.code, "user_every_net");
+    assert_eq!(f.details["rule"], "project:every_net");
+    assert_eq!(f.details["layer"], "project");
+    assert_eq!(
+        (f.what.as_str(), f.why.as_str(), f.fix.as_str()),
+        ("Nets are named NET", "test", "rename")
+    );
+    assert_eq!(f.points, 3);
+    assert!(found.iter().all(|f| !f.sheet.is_empty()));
+    let before = ryusch::lint::lint_with(&laid.built.input, &laid.outcome, &Default::default()).1;
+    let on = |sheet: &str| found.iter().filter(|f| f.sheet == sheet).count() as i64;
+    for (a, b) in scores.iter().zip(&before) {
+        assert_eq!(a.penalty, b.penalty + 3 * on(&a.sheet), "{}", a.sheet);
+    }
+    // A personal rule's findings cost nothing; an off rule judges nothing.
+    let mut me = l.clone();
+    me.rules[0].severity = ryueda::rulelang::rule::Severity::Preference;
+    let (found, scores) = judge_block(&p, &b, &laid, &nl, &me);
+    assert!(!found.is_empty());
+    assert_eq!(scores[0].penalty, before[0].penalty);
+    me.rules[0].severity = ryueda::rulelang::rule::Severity::Off;
+    assert!(judge_block(&p, &b, &laid, &nl, &me).0.is_empty());
+}
