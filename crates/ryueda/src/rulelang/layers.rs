@@ -15,6 +15,12 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+/// A layer's weights and severities by code or full ID.
+type Settings<'a> = (
+    &'a BTreeMap<String, i64>,
+    &'a BTreeMap<String, ryusch::lint::Severity>,
+);
+
 /// The preference personal rules live under.
 pub const PREF: &str = "lint.rules";
 
@@ -146,12 +152,119 @@ impl Layers {
             }
         }
         out.take(Layer::Project, &p.rules, "", None);
+        out.settle(p);
         if let Some(Value::Object(m)) = personal {
             for (id, v) in m {
                 out.personal(id, v);
             }
         }
         out
+    }
+
+    /// The settings over each rule's own: the organisation's style's lint
+    /// and then the project's `lint.json`, by full ID. A mandatory
+    /// organisation or library rule, or a lock `lint.rules.<full>`, keeps
+    /// the rule's own; `lint.weights.<full>` or `lint.severity.<full>`
+    /// keeps the organisation's (or the rule's own when it sets none).
+    /// Each setting `lint.json` can't make is a fault: a rule not in
+    /// effect is `invalid_document`, a locked one `style_locked`.
+    fn settle(&mut self, p: &Project) {
+        let styles = crate::cascade::Layers::of(p);
+        let org = p
+            .org_style
+            .as_ref()
+            .and_then(|o| o.style.item.as_ref().ok())
+            .map(|s| (&s.lint.weights, &s.lint.severity));
+        let own = p.lint.item.as_ref().ok().map(|l| (&l.weights, &l.severity));
+        let lock_path = styles.org_path().unwrap_or_default().to_owned();
+        let mut faults = Vec::new();
+        for r in &mut self.rules {
+            let mandatory = r.rule.mandatory && matches!(r.layer, Layer::Org | Layer::Library(_));
+            let whole = mandatory || styles.locked(&format!("lint.rules.{}", r.full));
+            r.locked = whole;
+            for field in ["weights", "severity"] {
+                let lock = format!("lint.{field}.{}", r.full);
+                let locked = whole || styles.locked(&lock);
+                let set = |l: Option<Settings<'_>>| {
+                    l.is_some_and(|(w, s)| match field {
+                        "weights" => w.contains_key(&r.full),
+                        _ => s.contains_key(&r.full),
+                    })
+                };
+                let (org_set, own_set) = (set(org), set(own));
+                if locked && own_set {
+                    let (lock, why) = if mandatory {
+                        (
+                            format!("lint.rules.{}", r.full),
+                            format!("{} is mandatory", r.full),
+                        )
+                    } else if whole {
+                        let l = format!("lint.rules.{}", r.full);
+                        (l.clone(), format!("the organisation's style locks {l}"))
+                    } else {
+                        (
+                            lock.clone(),
+                            format!("the organisation's style locks {lock}"),
+                        )
+                    };
+                    faults.push(
+                        Fault::error(Code::StyleLocked, why)
+                            .with("lock", lock)
+                            .with("path", &lock_path)
+                            .with("pointer", format!("/{field}/{}", r.full))
+                            .with("rule", &r.full),
+                    );
+                }
+                let pick = if whole {
+                    None
+                } else if locked {
+                    org
+                } else if own_set {
+                    own
+                } else if org_set {
+                    org
+                } else {
+                    None
+                };
+                let Some((weights, severities)) = pick else {
+                    continue;
+                };
+                if field == "weights" {
+                    if let Some(w) = weights.get(&r.full) {
+                        r.weight = *w;
+                    }
+                } else if let Some(s) = severities.get(&r.full) {
+                    r.severity = match s {
+                        ryusch::lint::Severity::Off => Severity::Off,
+                        ryusch::lint::Severity::Warning => Severity::Warning,
+                        ryusch::lint::Severity::Error => Severity::Error,
+                    };
+                }
+            }
+        }
+        // Full IDs lint.json names that aren't rules in effect.
+        if let Some((weights, severities)) = own {
+            let named = weights
+                .keys()
+                .map(|k| ("weights", k))
+                .chain(severities.keys().map(|k| ("severity", k)));
+            for (field, k) in named {
+                if !is_full(k) || self.rules.iter().any(|r| &r.full == k) {
+                    continue;
+                }
+                let why = if k.starts_with("me:") {
+                    format!("{k} is a person's rule; its settings are their preferences'")
+                } else {
+                    format!("{k} isn't a rule in effect")
+                };
+                faults.push(
+                    Fault::error(Code::InvalidDocument, why)
+                        .with("path", crate::project::LINT)
+                        .with("pointer", format!("/{field}/{k}")),
+                );
+            }
+        }
+        self.faults.extend(faults);
     }
 
     fn take(
@@ -247,6 +360,19 @@ impl Layers {
     pub fn get(&self, full: &str) -> Option<&Effective> {
         self.rules.iter().find(|r| r.full == full)
     }
+}
+
+/// Whether `name` has a user rule's full ID's shape: `org:`, `project:`,
+/// `me:` or `lib/<alias>:` and an ID.
+pub fn is_full(name: &str) -> bool {
+    let Some((layer, id)) = name.split_once(':') else {
+        return false;
+    };
+    let layer_ok = matches!(layer, "org" | "project" | "me")
+        || layer
+            .strip_prefix("lib/")
+            .is_some_and(|a| Id::parse(a, "alias").is_ok());
+    layer_ok && Id::parse(id, "rule").is_ok()
 }
 
 /// The person's rules: the `lint.rules` preference, when they set it.

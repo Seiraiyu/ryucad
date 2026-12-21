@@ -74,8 +74,11 @@ fn rules() -> Vec<Value> {
 /// weights aren't negative.
 pub fn check(prefs: &Prefs) -> Vec<Fault> {
     let mut out = Vec::new();
+    // User rules' full IDs (ryueda 18.D) are judged against the rules in
+    // effect, where the libraries are read: `rulelang::Layers::of`.
+    let user = crate::rulelang::layers::is_full;
     for (name, w) in &prefs.weights {
-        if !rule(name) {
+        if !rule(name) && !user(name) {
             out.push(
                 Fault::error(Code::InvalidDocument, format!("{name} isn't a lint rule"))
                     .with("pointer", format!("/weights/{name}")),
@@ -91,7 +94,7 @@ pub fn check(prefs: &Prefs) -> Vec<Fault> {
         }
     }
     for name in prefs.severity.keys() {
-        if !rule(name) {
+        if !rule(name) && !user(name) {
             out.push(
                 Fault::error(Code::InvalidDocument, format!("{name} isn't a lint rule"))
                     .with("pointer", format!("/severity/{name}")),
@@ -236,9 +239,35 @@ pub fn configure(
             .with("param", format!("{what}/{name}"))
             .with("rules", all_rules().map(|r| r.code).collect::<Vec<_>>())
     };
+    // User rules by full ID (ryueda 18.D): one in effect, not mandatory
+    // or locked whole by the organisation.
+    let users = crate::rulelang::Layers::of(p, None);
+    let user = |name: &str, what: &str| -> Result<bool> {
+        if !crate::rulelang::layers::is_full(name) {
+            return Ok(false);
+        }
+        let Some(r) = users
+            .get(name)
+            .filter(|r| r.layer != crate::rulelang::Layer::Person)
+        else {
+            return Err(unknown(name, what));
+        };
+        if r.locked {
+            let lock = format!("lint.rules.{name}");
+            let why = if r.rule.mandatory {
+                format!("{name} is mandatory")
+            } else {
+                format!("the organisation's style locks {lock}")
+            };
+            return Err(Error::new(Code::StyleLocked, why)
+                .with("lock", &lock)
+                .with("path", layers.org_path().unwrap_or(&r.path)));
+        }
+        Ok(true)
+    };
     for (name, v) in weights {
         let name = &canonical(name).to_owned();
-        if !rule(name) {
+        if !user(name, "weights")? && !rule(name) {
             return Err(unknown(name, "weights"));
         }
         match v {
@@ -259,7 +288,7 @@ pub fn configure(
     }
     for (name, v) in severity {
         let name = &canonical(name).to_owned();
-        if !rule(name) {
+        if !user(name, "severity")? && !rule(name) {
             return Err(unknown(name, "severity"));
         }
         match v {

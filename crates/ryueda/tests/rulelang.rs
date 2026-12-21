@@ -67,3 +67,53 @@ fn a_rule_that_doesnt_judge_is_left_out_with_its_pointer() {
             .all(|f| f.error.code == ryueda::error::Code::RuleInvalid)
     );
 }
+
+#[test]
+fn a_user_rules_weight_and_severity_come_from_lint_json_unless_locked() {
+    use ryueda::error::Code;
+    let dir = fixture::with_layers();
+    std::fs::write(
+        dir.join("lint.json"),
+        r#"{"kind":"ryueda.lint","format":1,
+        "weights":{"project:led_left":7,"project:gone":2},
+        "severity":{"org:active_low_n":"off","lib/parts:vdd_decoupling":"off"}}"#,
+    )
+    .unwrap();
+    fixture::lock_org(&dir, &["lint.rules.org:active_low_n"]);
+    let parts = dir
+        .parent()
+        .unwrap()
+        .join("parts/library/rules/vdd_decoupling.json");
+    let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&parts).unwrap()).unwrap();
+    v["mandatory"] = json!(true);
+    fixture::write(&dir, "../parts/library/rules/vdd_decoupling.json", &v);
+    let p = ryueda::project::Project::load(&dir).unwrap();
+    assert!(p.lint.faults.is_empty(), "{:?}", p.lint.faults);
+    let l = Layers::of(&p, None);
+    let by = |id: &str| l.get(id).unwrap();
+    assert_eq!(by("project:led_left").weight, 7);
+    // Locked: the rule's own.
+    assert_eq!(by("org:active_low_n").severity, Severity::Warning);
+    assert!(by("org:active_low_n").locked);
+    // Mandatory: likewise.
+    assert_eq!(by("lib/parts:vdd_decoupling").severity, Severity::Warning);
+    let locked: Vec<&str> = l
+        .faults
+        .iter()
+        .filter(|f| f.error.code == Code::StyleLocked)
+        .map(|f| f.error.details["lock"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        locked,
+        [
+            "lint.rules.org:active_low_n",
+            "lint.rules.lib/parts:vdd_decoupling"
+        ]
+    );
+    let gone = l
+        .faults
+        .iter()
+        .find(|f| f.error.code == Code::InvalidDocument)
+        .unwrap();
+    assert_eq!(gone.error.details["pointer"], "/weights/project:gone");
+}
