@@ -810,6 +810,7 @@ mod tests {
                     ports: Vec::new(),
                     voltages: Vec::new(),
                     net: None,
+                    level: None,
                 })
                 .collect(),
         };
