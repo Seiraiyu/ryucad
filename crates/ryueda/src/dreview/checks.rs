@@ -39,7 +39,7 @@ const OUTPUTS: &[&str] = &["VOUT", "OUT", "VO"];
 /// A regulator's feedback pins' names.
 const FEEDBACK: &[&str] = &["FB", "ADJ", "VSNS", "VSENSE", "SENSE", "VFB"];
 /// Pin names that make a connector USB's (normalised).
-const USB_PINS: &[&str] = &["DP", "DM", "D", "CC1", "CC2", "CC", "VBUS"];
+pub(crate) const USB_PINS: &[&str] = &["DP", "DM", "D", "CC1", "CC2", "CC", "VBUS"];
 
 /// What a check judged and what it skipped for want of data.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]

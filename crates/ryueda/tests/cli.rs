@@ -25844,3 +25844,58 @@ fn a_regulator_input_above_its_maximum_is_found() {
         (Some("5 V"), Some("3.6 V"))
     );
 }
+
+/// ryueda 18.E Task 17: a signal net leaving through an external
+/// connector (USB, or tagged external) with neither an ESD part (tvs, or
+/// a diode to a rail) nor a series element before its first active pin.
+/// An untagged header isn't judged.
+#[test]
+fn a_connector_signal_without_protection_is_found() {
+    let p = Pair::rp2040();
+    p.ok(&["layout"]);
+    add_part(
+        &p,
+        "hdr2",
+        "J91",
+        &[
+            ("1", "SIG", "passive", "left"),
+            ("2", "GND", "passive", "left"),
+        ],
+        "connector",
+        json!({}),
+    );
+    p.ok(&["connect", "mitayi/j91/2", "rail:gnd"]);
+    // Straight into the RP2040's GPIO8 (U3/11): unprotected once external.
+    p.ok(&["disconnect", "mitayi/u3/11"]);
+    net_of(&p, "J91_SIG", &["u3/11", "j91/1"]);
+    p.ok(&["layout"]);
+    let ours = |p: &Pair| -> Vec<Value> {
+        findings_of(p, "mitayi", "sch_connector_unprotected")
+            .into_iter()
+            .filter(|x| x["details"]["connector"] == "J91")
+            .collect()
+    };
+    assert!(ours(&p).is_empty(), "a header between boards");
+    p.ok(&["tag", "J91", "--block", "mitayi", "--add", "external"]);
+    p.ok(&["layout"]);
+    let f = ours(&p);
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!(f[0]["details"]["pin"], "SIG");
+    assert_eq!(f[0]["refs"][1], "j91/1", "{f:?}");
+    // A TVS from it to ground protects it.
+    add_part(
+        &p,
+        "tvs1",
+        "D91",
+        &[
+            ("1", "K", "passive", "left"),
+            ("2", "A", "passive", "right"),
+        ],
+        "tvs",
+        json!({}),
+    );
+    p.ok(&["connect", "mitayi/d91/1", "J91_SIG"]);
+    p.ok(&["connect", "mitayi/d91/2", "rail:gnd"]);
+    p.ok(&["layout"]);
+    assert!(ours(&p).is_empty());
+}

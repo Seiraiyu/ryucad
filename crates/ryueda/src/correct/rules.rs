@@ -19,6 +19,7 @@ pub fn all(cx: &Cx) -> Vec<Hit> {
     cap_rating(cx, &mut out);
     resistor_power(cx, &mut out);
     regulator_input(cx, &mut out);
+    connector_unprotected(cx, &mut out);
     out
 }
 
@@ -636,6 +637,101 @@ fn regulator_input(cx: &Cx, out: &mut Vec<Hit>) {
     }
 }
 
+/// Whether signal net `n` is protected where it leaves the board: a part
+/// of category tvs (or a diode) from it to a rail, or a series resistor,
+/// ferrite or inductor that is its only way on to an active pin.
+fn protected(cx: &Cx, n: usize) -> bool {
+    let to_rail = |c: Category| {
+        cx.m.across(n, c)
+            .iter()
+            .any(|(_, other)| cx.m.nets[*other].rail)
+    };
+    if to_rail(Category::Tvs) || to_rail(Category::Diode) {
+        return true;
+    }
+    // Series: no active (IC, regulator) pin on the net itself, and a
+    // two-ended passive leads on.
+    let active = on(cx, n).any(|(c, _)| {
+        matches!(
+            cx.m.comps[c].category,
+            Some(Category::Ic | Category::Regulator)
+        )
+    });
+    let series = [
+        Category::Resistor,
+        Category::Inductor,
+        Category::FerriteBead,
+    ]
+    .iter()
+    .any(|c| {
+        cx.m.across(n, *c)
+            .iter()
+            .any(|(_, other)| !cx.m.nets[*other].rail)
+    });
+    !active && series
+}
+
+/// Whether connector occurrence `o` leaves the board as review's
+/// `connector_esd` reads it: a USB connector (a pin named DP, DM, D, CC1,
+/// CC2, CC or VBUS) or one tagged `external`. A pin header between boards
+/// isn't judged unless it is tagged.
+fn external(cx: &Cx, o: usize) -> bool {
+    let occ = &cx.nl.occurrences[o];
+    (0..occ.pins.len())
+        .any(|i| crate::dreview::checks::USB_PINS.contains(&cx.m.pin_name(o, i).as_str()))
+        || cx.m.comps[o].tags.iter().any(|t| t == "external")
+}
+
+/// Each external connector's signal net (not a rail) that isn't
+/// `protected`. Net classes don't say which nets leave the board yet
+/// (design 1362's "class by net class" waits for them), so the
+/// connector's scope is review's.
+fn connector_unprotected(cx: &Cx, out: &mut Vec<Hit>) {
+    for (o, occ) in cx.nl.occurrences.iter().enumerate() {
+        if !cx.subject(o) || cat(cx, o) != Some(Category::Connector) || !external(cx, o) {
+            continue;
+        }
+        let mut nets: Vec<usize> = occ
+            .pins
+            .iter()
+            .filter_map(|p| p.net)
+            .filter(|n| !cx.m.nets[*n].rail)
+            .collect();
+        nets.sort();
+        nets.dedup();
+        for n in nets {
+            if protected(cx, n) {
+                continue;
+            }
+            let pins: Vec<usize> = (0..occ.pins.len())
+                .filter(|i| occ.pins[*i].net == Some(n))
+                .collect();
+            let pin = &occ.pins[pins[0]];
+            let label = pin
+                .text
+                .clone()
+                .or_else(|| pin.name.clone())
+                .unwrap_or_else(|| pin.number.clone());
+            out.push(Hit {
+                code: "sch_connector_unprotected",
+                occ: o,
+                pins: pins.clone(),
+                also: Vec::new(),
+                message: format!(
+                    "{} leaves the board at {} with no ESD part or series element",
+                    cx.nl.nets[n].name,
+                    pin_text(cx, o, pins[0])
+                ),
+                details: json!({
+                    "connector": cx.m.comps[o].refdes,
+                    "pin": label,
+                    "net": cx.nl.nets[n].name,
+                }),
+            });
+        }
+    }
+}
+
 pub const RULES: [Rule; 12] = [
     Rule {
         code: "sch_input_floating",
@@ -713,7 +809,7 @@ pub const RULES: [Rule; 12] = [
         code: "sch_connector_unprotected",
         weight: 3,
         unit: "a connector pin",
-        what: "A connector's signal pin is on a net with no TVS or ESD diode to a rail or ground.",
+        what: "An external connector's signal pin (a USB connector, or one tagged external) is on a net with no TVS or diode to a rail and no series resistor, ferrite or inductor before the parts behind it.",
         why: "A connector is where people and cables touch the board: an ESD strike there reaches the parts behind it unless something clamps it first.",
         fix: "Add a TVS or ESD protection diode from the net to ground beside the connector, or waive it for an internal connector.",
         evidence: "IEC 61000-4-2 contact discharge (±8 kV) at a product's external connectors; protection parts' application notes (Nexperia, TI SLVA680) place the clamp at the connector.",
