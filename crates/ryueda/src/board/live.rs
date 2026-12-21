@@ -490,12 +490,14 @@ fn rules_key(p: &Project, b: &BoardFiles) -> [u8; 32] {
         }
         // What `Rules::with_parts` reads (ryueda 16.A's part and footprint
         // terms).
-        if let Ok((_, occs)) = super::occ::occurrences(p, &f.design) {
+        if let Ok((n, occs)) = super::occ::occurrences(p, &f.design) {
             for o in &occs {
                 h.update(
                     format!("{}={:?}/{:?};", o.reference, o.refdes, o.footprint_ref).as_bytes(),
                 );
             }
+            // And their categories (ryueda 16.D).
+            h.update(format!("{:?}", super::rules::part_categories(p, &f.design, &n)).as_bytes());
         }
     }
     *h.finalize().as_bytes()

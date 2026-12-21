@@ -82,6 +82,7 @@ pub(crate) fn item_subject<'a>(
     if let Some(p) = occ.and_then(|o| rules.parts.get(o)) {
         s.part = p.refdes.as_deref();
         s.footprint = p.footprint.as_deref();
+        s.category = p.category.as_deref();
     }
     s
 }

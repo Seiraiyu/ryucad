@@ -886,6 +886,7 @@ pub(crate) fn subject_of<'a>(
     {
         s.part = p.refdes.as_deref();
         s.footprint = p.footprint.as_deref();
+        s.category = p.category.as_deref();
     }
     s
 }
@@ -2203,6 +2204,7 @@ fn pad_subject<'a>(
     if let Some(p) = rules.parts.get(&pd.occurrence) {
         s.part = p.refdes.as_deref();
         s.footprint = p.footprint.as_deref();
+        s.category = p.category.as_deref();
     }
     s
 }
@@ -5243,7 +5245,10 @@ pub(crate) fn check_edit(
                 &netlist,
             )
             .with_stackup(&stackup)
-            .with_parts(&occs);
+            .with_parts(
+                &occs,
+                &super::rules::part_categories(p, &file.design, &netlist),
+            );
             (preset, rules)
         }
     };
@@ -5660,6 +5665,7 @@ mod tests {
             super::super::rules::PartFacts {
                 refdes: Some("U1".into()),
                 footprint: None,
+                category: None,
             },
         );
         rules.parts.insert(
@@ -5667,6 +5673,7 @@ mod tests {
             super::super::rules::PartFacts {
                 refdes: Some("R1".into()),
                 footprint: None,
+                category: None,
             },
         );
         let found = clearance(&conn, &rules, Scope::All);
@@ -5880,6 +5887,27 @@ mod tests {
             ],
             "{f:#?}"
         );
+    }
+
+    /// ryueda 16.D: a pad's subject carries its part's category, from
+    /// its library component (the fixture has no capacitor: R1's prefix).
+    #[test]
+    fn a_parts_category_is_its_subjects() {
+        let (_d, p, id) = crate::board::shapes::tests::placed();
+        let c = check(&p, &p.boards[&id]).unwrap();
+        let (occ, _) = c
+            .rules
+            .parts
+            .iter()
+            .find(|(_, f)| f.refdes.as_deref() == Some("R1"))
+            .expect("R1");
+        let pad = Key::Pad {
+            occ: occ.clone(),
+            pad: "1".into(),
+            layer: 0,
+        };
+        let s = subject_of(&c.conn, &c.rules, &pad, 0);
+        assert_eq!(s.category, Some("resistor"));
     }
 
     #[test]
@@ -6182,6 +6210,7 @@ mod tests {
             crate::board::rules::PartFacts {
                 refdes: Some("u2".into()),
                 footprint: None,
+                category: None,
             },
         );
         let f = mask_slivers(&s, "b", &rules, Scope::All);

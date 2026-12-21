@@ -1513,6 +1513,29 @@ pub struct Rules {
 pub struct PartFacts {
     pub refdes: Option<String>,
     pub footprint: Option<String>,
+    /// Its library component's category (`capacitor`), for 16.D's
+    /// `category` scopes and `smd_to_plane`'s default.
+    pub category: Option<String>,
+}
+
+/// Each occurrence's category by its local reference (ryueda 16.D): its
+/// placed library component's, given or from its prefix, as
+/// `board select` reads it.
+pub fn part_categories(
+    p: &crate::project::Project,
+    design: &crate::id::Id,
+    n: &crate::netlist::Netlist,
+) -> BTreeMap<String, String> {
+    n.occurrences
+        .iter()
+        .filter_map(|o| {
+            let lc = crate::erc::placed_libcomp(p, &o.of)?.item.as_ref().ok()?;
+            Some((
+                super::occ::local(design, &o.reference),
+                lc.category().0.as_str().to_owned(),
+            ))
+        })
+        .collect()
 }
 
 /// The placement grid when the rules give none: 0.1 mm.
@@ -1939,7 +1962,11 @@ impl Rules {
     }
 
     /// The parts' facts, from the board's occurrences (ryueda 16.A).
-    pub fn with_parts(mut self, occs: &[super::occ::Occ]) -> Rules {
+    pub fn with_parts(
+        mut self,
+        occs: &[super::occ::Occ],
+        categories: &BTreeMap<String, String>,
+    ) -> Rules {
         self.parts = occs
             .iter()
             .map(|o| {
@@ -1948,6 +1975,7 @@ impl Rules {
                     PartFacts {
                         refdes: o.refdes.clone(),
                         footprint: o.footprint_ref.clone(),
+                        category: categories.get(&o.reference).cloned(),
                     },
                 )
             })
@@ -1995,6 +2023,7 @@ impl Rules {
             s.part = Some(label);
             if let Some(f) = labels.get(label) {
                 s.footprint = f.footprint.as_deref();
+                s.category = f.category.as_deref();
             }
         }
         s
@@ -3023,9 +3052,10 @@ pub fn of(p: &crate::project::Project, b: &super::load::BoardFiles) -> crate::er
         .unwrap_or_else(|| std::sync::Arc::new(super::preset::DEFAULT.clone()));
     let (n, occs) = super::occ::occurrences(p, &file.design)?;
     let rules = b.rules.as_ref().and_then(|l| l.item.as_ref().ok());
+    let cats = part_categories(p, &file.design, &n);
     Ok(Rules::new(preset, rules, &n)
         .with_stackup(&super::stackup::of(file))
-        .with_parts(&occs))
+        .with_parts(&occs, &cats))
 }
 
 /// Codes a waiver can't waive: a short is a different circuit from the

@@ -1084,6 +1084,7 @@ fn subject_of_facts<'a>(
     if let Some(pf) = f.occ.as_ref().and_then(|o| r.parts.get(o)) {
         sub.part = pf.refdes.as_deref();
         sub.footprint = pf.footprint.as_deref();
+        sub.category = pf.category.as_deref();
     }
     sub
 }
