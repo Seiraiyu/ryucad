@@ -328,9 +328,43 @@ fn plan_boards(
                 .iter()
                 .filter_map(|(c, r)| Some((class_ids.get(c)?.clone(), r.clone())))
                 .collect(),
+            scoped: b
+                .scoped
+                .iter()
+                .filter_map(|(id, x)| {
+                    let mut rule = x.rule.clone();
+                    let nets: BTreeMap<&str, String> = x
+                        .nets
+                        .iter()
+                        .map(|(n, r)| Some((n.as_str(), net_of(r)?)))
+                        .collect::<Option<_>>()?;
+                    let ok = named_ids(&mut rule.scope, &nets, &class_ids)
+                        && rule
+                            .scope2
+                            .as_mut()
+                            .is_none_or(|q| named_ids(q, &nets, &class_ids));
+                    if !ok {
+                        return None;
+                    }
+                    Some((Id::parse(id, "rule").ok()?, rule))
+                })
+                .collect(),
             waivers: BTreeMap::new(),
             ..RulesFile::default()
         };
+        for id in b.scoped.keys() {
+            if !rules.scoped.keys().any(|k| k.as_str() == id) {
+                out.notes.push(
+                    Note::warning(
+                        Code::ImportRuleDropped,
+                        &bk.key,
+                        id,
+                        "a scoped rule naming a net or class the design doesn't have: left out",
+                    )
+                    .with("reason", "no_net"),
+                );
+            }
+        }
         if rules != RulesFile::default() {
             out.writes.put(
                 join(&bf::board_dir(&bid), bf::RULES_FILE),
@@ -1202,6 +1236,36 @@ fn number_placeholders(d: &model::Design, notes: &mut Vec<Note>) -> BTreeMap<(Ke
     out
 }
 
+/// A scoped rule's query with its source's net and class names as the
+/// project's IDs (ryueda 16.C): `false` when it names one the design
+/// doesn't have.
+fn named_ids(
+    q: &mut crate::query::Query,
+    nets: &BTreeMap<&str, String>,
+    classes: &BTreeMap<String, Id>,
+) -> bool {
+    use crate::query::Query;
+    match q {
+        Query::Net(n) => match nets.get(n.as_str()) {
+            Some(id) => {
+                *n = id.clone();
+                true
+            }
+            None => false,
+        },
+        Query::Class(c) => match classes.get(c.as_str()) {
+            Some(id) => {
+                *c = id.to_string();
+                true
+            }
+            None => false,
+        },
+        Query::All(v) | Query::Any(v) => v.iter_mut().all(|q| named_ids(q, nets, classes)),
+        Query::Not(q) => named_ids(q, nets, classes),
+        _ => true,
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1648,6 +1712,7 @@ pub(crate) mod tests {
             preset: crate::board::preset::by_name("jlc-2l").unwrap().clone(),
             rules: Default::default(),
             class_rules: BTreeMap::new(),
+            scoped: BTreeMap::new(),
             placements: BTreeMap::new(),
             tracks: BTreeMap::new(),
             vias: BTreeMap::new(),

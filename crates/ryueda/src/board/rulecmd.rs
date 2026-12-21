@@ -18,7 +18,7 @@ use crate::write::{Writes, commit};
 use serde_json::{Value, json};
 
 /// Every key `set` and `unset` take.
-pub const KEYS: [&str; 51] = [
+pub const KEYS: [&str; 60] = [
     "clearance",
     "track_width",
     "via",
@@ -70,6 +70,15 @@ pub const KEYS: [&str; 51] = [
     "silk_text.height_min",
     "silk_text.stroke_min",
     "designator_orientation",
+    "connect.style",
+    "connect.spokes",
+    "connect.spoke",
+    "connect.gap",
+    "connect.angle",
+    "plane_clearance",
+    "plane_neck_min",
+    "return_path",
+    "return_stitch_max",
 ];
 
 fn invalid(msg: impl Into<String>, param: &str) -> Error {
@@ -447,6 +456,55 @@ fn apply(s: &mut RuleSet, key: &str, value: Option<&str>, unit: crate::units::Un
                             "designator_orientation",
                         )
                     })
+                })
+                .transpose()?;
+        }
+        // ryueda 16.C: connections, plane clearance, necks, return paths.
+        (k, v) if k.starts_with("connect.") => {
+            let mut c = s.connect.unwrap_or_default();
+            match &k[8..] {
+                "style" => {
+                    c.style = v
+                        .map(|t| {
+                            serde_json::from_value(json!(t))
+                                .map_err(|_| invalid("connect.style is thermal, solid or none", k))
+                        })
+                        .transpose()?
+                }
+                "spokes" => {
+                    c.spokes = v
+                        .map(|t| {
+                            t.trim()
+                                .parse::<u8>()
+                                .ok()
+                                .filter(|n| (2..=4).contains(n))
+                                .ok_or_else(|| invalid("connect.spokes is 2, 3 or 4", k))
+                        })
+                        .transpose()?
+                }
+                "spoke" => c.spoke_nm = v.map(len).transpose()?,
+                "gap" => c.gap_nm = v.map(len).transpose()?,
+                "angle" => {
+                    c.angle = v
+                        .map(|t| match t.trim().trim_end_matches("deg") {
+                            "0" => Ok(0),
+                            "45" => Ok(45),
+                            _ => Err(invalid("connect.angle is 0 or 45", k)),
+                        })
+                        .transpose()?
+                }
+                _ => return Err(unknown(k)),
+            }
+            s.connect = (c != super::rules::ConnectRule::default()).then_some(c);
+        }
+        ("plane_clearance", v) => s.plane_clearance_nm = v.map(len).transpose()?,
+        ("plane_neck_min", v) => s.plane_neck_min_nm = v.map(len).transpose()?,
+        ("return_stitch_max", v) => s.return_stitch_max_nm = v.map(len).transpose()?,
+        ("return_path", v) => {
+            s.return_path = v
+                .map(|t| {
+                    serde_json::from_value(json!(t))
+                        .map_err(|_| invalid("return_path is error, warning or off", "return_path"))
                 })
                 .transpose()?;
         }
@@ -1220,6 +1278,73 @@ pub fn waive(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ryueda 16.C: the planes' keys set and clear their fields, and
+    /// refuse what they can't be.
+    #[test]
+    fn plane_keys_apply() {
+        use crate::board::pour::Connect;
+        use crate::board::rules::ReturnPath;
+        let mm = crate::units::Unit::Mm;
+        let mut s = RuleSet::default();
+        for (k, v) in [
+            ("connect.style", "none"),
+            ("connect.spokes", "3"),
+            ("connect.spoke", "0.25"),
+            ("connect.gap", "0.3"),
+            ("connect.angle", "45"),
+            ("plane_clearance", "0.4"),
+            ("plane_neck_min", "0.5"),
+            ("return_path", "error"),
+            ("return_stitch_max", "2"),
+        ] {
+            apply(&mut s, k, Some(v), mm).unwrap();
+        }
+        let c = s.connect.unwrap();
+        assert_eq!(
+            (c.style, c.spokes, c.spoke_nm, c.gap_nm, c.angle),
+            (
+                Some(Connect::None),
+                Some(3),
+                Some(250_000),
+                Some(300_000),
+                Some(45)
+            )
+        );
+        assert_eq!(
+            (s.plane_clearance_nm, s.plane_neck_min_nm),
+            (Some(400_000), Some(500_000))
+        );
+        assert_eq!(
+            (s.return_path, s.return_stitch_max_nm),
+            (Some(ReturnPath::Error), Some(2_000_000))
+        );
+        for (k, v) in [
+            ("connect.spokes", "5"),
+            ("connect.angle", "30"),
+            ("connect.style", "relief"),
+            ("return_path", "maybe"),
+        ] {
+            let e = apply(&mut s, k, Some(v), mm).unwrap_err();
+            assert_eq!(e.code, Code::InvalidParam, "{k}");
+        }
+        for k in [
+            "connect.style",
+            "connect.spokes",
+            "connect.spoke",
+            "connect.gap",
+            "connect.angle",
+        ] {
+            apply(&mut s, k, None, mm).unwrap();
+        }
+        assert_eq!(s.connect, None);
+        for k in KEYS.iter().filter(|k| !k.contains('<')) {
+            assert!(
+                !matches!(apply(&mut RuleSet::default(), k, None, mm), Err(e) if e.message.contains("isn't a rule")),
+                "{k} is listed but not taken"
+            );
+        }
+    }
 
     #[test]
     fn silk_keys_read_their_values() {

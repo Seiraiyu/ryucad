@@ -497,6 +497,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "board_document"
+path = "fuzz_targets/board_document.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "ipc2581_read"
 path = "fuzz_targets/ipc2581_read.rs"
 test = false

@@ -1108,6 +1108,32 @@ pub enum Code {
     /// A sheet's template that is neither built in nor in `templates/`;
     /// the details name it (`template`).
     TemplateNotFound,
+    /// Drawing lint (ryueda 20.E, design 1357; ryucad's codes of the same
+    /// name): two views' boxes overlap on a sheet.
+    DwgViewOverlap,
+    /// Drawing lint: something drawn past its sheet's drawing area or into
+    /// its title block.
+    DwgOutside,
+    /// Drawing lint: two annotations' texts or tables overlap.
+    DwgTextOverlap,
+    /// Drawing lint: two dimensions' lines cross.
+    DwgDimensionCrossing,
+    /// Board drawing lint: a fabrication document whose outline has no
+    /// overall dimension in x, or in y.
+    DwgOverallUndimensioned,
+    /// Board drawing lint: a fabrication document of a drilled board with
+    /// no drill table.
+    DwgDrillTableMissing,
+    /// Board drawing lint: a fabrication document of a board with more
+    /// than two layers and no stackup table.
+    DwgStackupMissing,
+    /// Board drawing lint: an assembly document of a board with parts on
+    /// the bottom and no bottom view.
+    DwgBottomViewMissing,
+    /// Board drawing lint: an assembly document with no BOM table.
+    DwgBomMissing,
+    /// Board drawing lint: a note's `{field}` the document doesn't fill.
+    DwgFieldMissing,
     /// `packages.formats` in `ryupdm.json` naming a format a package can't
     /// hold (design 436): the name and its pointer are in the details.
     PackagesFormatUnknown,
@@ -1469,9 +1495,14 @@ pub enum Code {
     BoardContourInvalid,
     /// ryueda DRC finding (a warning): a pour whose fill is nothing.
     PourEmpty,
-    /// ryueda DRC finding (a warning): a pad a pour reaches by fewer than
-    /// two thermal spokes (`details.spokes`).
+    /// ryueda DRC finding (a warning): a pad a pour reaches by fewer
+    /// thermal spokes than its connection wants (`details.spokes`,
+    /// `details.wanted`; ryueda 16.C: the resolved count).
     PourThermalStarved,
+    /// ryueda DRC finding (a warning): a pour's fill narrower somewhere
+    /// than its rule's least neck, so opening it by that width splits it
+    /// (ryueda 16.C).
+    PourNeck,
     /// `board route` (ryueda 8.A) found no legal path: an obstacle it
     /// can't go round (`details.by`), or DRC's own findings against the
     /// would-be route (`details.findings`).
@@ -1544,6 +1575,11 @@ pub enum Code {
     /// ryueda DRC finding: a controlled track's reference copper doesn't
     /// cover it (`details.reference`).
     DrcReferenceVoid,
+    /// ryueda DRC finding: a track whose reference layer's pour changes
+    /// under it, so its return current has no path across the split
+    /// (ryueda 16.C). An error on a controlled-impedance net, a warning
+    /// else, by the `return_path` rule.
+    DrcReferenceSplit,
     /// ryueda DRC finding (a warning): no width or gap on a layer meets
     /// a net's impedance target (`details.closest_mohm`).
     ImpedanceUnreachable,
@@ -2394,6 +2430,16 @@ impl Code {
         Code::DrawingReferenceUnresolved,
         Code::DrawingReferenceNotShown,
         Code::TemplateNotFound,
+        Code::DwgViewOverlap,
+        Code::DwgOutside,
+        Code::DwgTextOverlap,
+        Code::DwgDimensionCrossing,
+        Code::DwgOverallUndimensioned,
+        Code::DwgDrillTableMissing,
+        Code::DwgStackupMissing,
+        Code::DwgBottomViewMissing,
+        Code::DwgBomMissing,
+        Code::DwgFieldMissing,
         Code::PackagesFormatUnknown,
         Code::PackageFailed,
         Code::PackageInvalid,
@@ -2520,6 +2566,7 @@ impl Code {
         Code::BoardContourInvalid,
         Code::PourEmpty,
         Code::PourThermalStarved,
+        Code::PourNeck,
         Code::RouteBlocked,
         Code::RouteAmbiguous,
         Code::RouteNoRoom,
@@ -2543,6 +2590,7 @@ impl Code {
         Code::DrcLength,
         Code::DrcImpedance,
         Code::DrcReferenceVoid,
+        Code::DrcReferenceSplit,
         Code::ImpedanceUnreachable,
         Code::ImpedanceNoData,
         Code::ImpedanceOutOfRange,
@@ -3180,6 +3228,7 @@ mod tests {
         for (c, s) in [
             (Code::PourEmpty, "pour_empty"),
             (Code::PourThermalStarved, "pour_thermal_starved"),
+            (Code::PourNeck, "pour_neck"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);
@@ -3406,6 +3455,7 @@ mod tests {
             (Code::DrcLength, "drc_length"),
             (Code::DrcImpedance, "drc_impedance"),
             (Code::DrcReferenceVoid, "drc_reference_void"),
+            (Code::DrcReferenceSplit, "drc_reference_split"),
             (Code::ImpedanceUnreachable, "impedance_unreachable"),
             (Code::ImpedanceNoData, "impedance_no_data"),
             (Code::ImpedanceOutOfRange, "impedance_out_of_range"),
@@ -3524,6 +3574,27 @@ mod tests {
             Code::ParticipantMode,
         ] {
             assert_eq!(c.exit_code(), 1, "{c:?}");
+        }
+    }
+
+    #[test]
+    fn drawing_lint_codes() {
+        for (c, name) in [
+            (Code::DwgViewOverlap, "dwg_view_overlap"),
+            (Code::DwgOutside, "dwg_outside"),
+            (Code::DwgTextOverlap, "dwg_text_overlap"),
+            (Code::DwgDimensionCrossing, "dwg_dimension_crossing"),
+            (Code::DwgOverallUndimensioned, "dwg_overall_undimensioned"),
+            (Code::DwgDrillTableMissing, "dwg_drill_table_missing"),
+            (Code::DwgStackupMissing, "dwg_stackup_missing"),
+            (Code::DwgBottomViewMissing, "dwg_bottom_view_missing"),
+            (Code::DwgBomMissing, "dwg_bom_missing"),
+            (Code::DwgFieldMissing, "dwg_field_missing"),
+        ] {
+            assert_eq!(json!(c), json!(name));
+            assert!(Code::ALL.contains(&c), "{name}");
+            assert_eq!(c.exit_code(), 1, "{name}");
+            assert!(c.keys().is_some(), "{name} declares its details");
         }
     }
 

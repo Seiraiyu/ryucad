@@ -363,6 +363,29 @@ impl Cache {
         self.evict(budget);
     }
 
+    /// Tests only: every display mesh held of the body `hash` gets a fault
+    /// on `face`, as a reference whose face doesn't mesh has. No file is
+    /// sure to keep a face unmeshed: kernel work fixed FTC 07's (#1779).
+    #[cfg(test)]
+    pub(crate) fn fault_face(&mut self, hash: &str, face: ryukei::topo::FaceId) {
+        for ((h, key), (_, m)) in self.entries.iter_mut() {
+            if h != hash || !matches!(key, Key::Display(_)) {
+                continue;
+            }
+            if let Ok(mesh) = &m.mesh {
+                let mut faulted = BodyMesh::clone(mesh);
+                faulted.faults.push(ryukei::mesh::FaceFault {
+                    face,
+                    kind: ryukei::mesh::MeshFaultKind::BadDomain,
+                });
+                *m = Arc::new(DisplayMesh {
+                    params: m.params,
+                    mesh: Ok(Arc::new(faulted)),
+                });
+            }
+        }
+    }
+
     /// `b`'s mesh under `key`: held, or moved from its source's (which is
     /// moved from its own first), and kept as derived; `None` when its
     /// root's isn't held.

@@ -11,7 +11,7 @@ ryueda board drc main --brief
 - **Where.** `--whole` fills the board, `--rect X0,Y0,X1,Y1` an area, and `--contour JSON` a shape (lines and arcs).
 - **Overlap.** `--priority N`: higher pours fill first, and a lower one clears them.
 - **Clearance and width.** `--clearance` to other nets (the rules' `pour.clearance` when absent); `--min-width` drops necks narrower than that.
-- **Pads.** `--connect thermal` (the default, with `--thermal-gap` and `--thermal-spoke`) or `solid`.
+- **Pads.** `--connect thermal` (the default, with `--thermal-gap` and `--thermal-spoke`), `solid` or `none`; `--spokes 2|3|4` and `--spoke-angle 0|45`. The rules' `connect.*` and scoped rules override per pad, net or plane (`stackup-and-rules.md`).
 - **Islands.** `--islands remove` (the default) or `keep`: copper the net doesn't reach.
 - **Refilling.** A pour refills itself round new copper, and is never an obstacle to routing.
 
@@ -32,7 +32,9 @@ ryueda board keepout delete main k1
 
 | Code | It means | Do this |
 |---|---|---|
-| `pour_thermal_starved` | a pad joins its pour by fewer spokes than wanted | narrow `pour.thermal_gap` or `pour.thermal_spoke` (`board rules set`), clear the copper or keepout beside the pad, or `--connect solid` |
+| `pour_thermal_starved` | a pad joins its pour by fewer spokes than wanted (`details.wanted`: 2, or the `connect.spokes` stated; `details.rule` says where) | narrow `connect.gap` or `connect.spoke` (`board rules set`), clear the copper or keepout beside the pad, or `connect.style=solid` for it |
+| `pour_neck` | a plane narrows below `plane_neck_min` (`details.width_nm`, `details.at`) | move the copper or keepouts that pinch it, or widen the gap they leave |
+| `drc_reference_split` | a track runs over pours of two nets on the layer next to it (`details.nets`): its return current must jump the gap | route it over one pour, join the pours, or place a capacitor between the pours' nets within `return_stitch_max` of `details.at` |
 | `pour_empty` | the pour fills nothing its net reaches (every island removed) | check its net, layer and area; on a plane layer, give its net pads or vias there to join |
 
 `ryueda errors <code>` gives each finding's details.

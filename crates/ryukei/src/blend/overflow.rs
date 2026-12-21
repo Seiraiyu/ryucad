@@ -127,6 +127,16 @@ pub(crate) fn check(
                 _ => None,
             })
             .collect();
+        // At a switch (see [`Chain::switches`]) the rail face's rail of the
+        // segment before ends on the smooth edge.
+        let switched: Vec<EdgeId> = chain
+            .switches()
+            .into_iter()
+            .filter_map(|vi| match plan.joints[vi] {
+                Joint::SmoothJoin { smooth, .. } => Some(smooth),
+                _ => None,
+            })
+            .collect();
         // A trimmed blend's rails may end on the sharp edge there.
         let sharp: Vec<EdgeId> = trims
             .iter()
@@ -140,6 +150,8 @@ pub(crate) fn check(
                 allowed.extend(&sharp);
                 if side == 1 {
                     allowed.extend(&smooth);
+                } else {
+                    allowed.extend(&switched);
                 }
                 let rail = &seg.rails[side];
                 items.push(Item {

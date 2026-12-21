@@ -41,7 +41,13 @@ fn the_window_follows_a_merge_and_settles_it() {
     );
     let m = ws.branches.merge.as_ref().unwrap();
     assert_eq!(m.summary(), "merge: 1 conflict");
-    let c = m.conflict(CONFLICT).unwrap();
+    let c = m.conflict(CONFLICT).unwrap_or_else(|| {
+        panic!(
+            "no conflict {CONFLICT}: the window holds {:?}; the daemon answers {}",
+            m.conflicts().iter().map(|c| &c["id"]).collect::<Vec<_>>(),
+            p.cli(&["merge", "status"])
+        )
+    });
     assert_eq!(
         (c["ours"].as_str(), c["theirs"].as_str()),
         (Some("12 mm"), Some("15 mm"))
