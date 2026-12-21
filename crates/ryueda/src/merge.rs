@@ -127,7 +127,7 @@ fn track_atom(at: &str) -> bool {
 fn libcomp_atom(at: &str) -> bool {
     matches!(
         segs(at).as_slice(),
-        ["symbol"] | ["category"] | ["footprints", _, "footprint"]
+        ["symbol"] | ["category"] | ["footprints", _, "footprint"] | ["pin_data", _]
     )
 }
 

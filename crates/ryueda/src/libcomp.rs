@@ -17,8 +17,9 @@ pub use ryueda_parts::record::Offer;
 
 pub const KIND: &str = "ryueda.libcomp";
 /// The newest format read: 2 holds `category` and `alternates`, 3 `sim`,
-/// 4 `si`; each written only by files that have them ([`format_of`]).
-pub const FORMAT: u64 = 4;
+/// 4 `si`, 5 `pin_data` and `footprint_only` (ryueda 18.E); each written
+/// only by files that have them ([`format_of`]).
+pub const FORMAT: u64 = 5;
 
 /// A built-in simulation model: its value is the component's (or a
 /// `params` entry: `r`, `c`, `l`, `dc`), its nodes `+ -`, a diode's `A K`.
@@ -182,6 +183,89 @@ pub struct LibComp {
     /// Its S-parameters in a channel (format 4, ryueda 12.D).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub si: Option<Si>,
+    /// What its pins do with voltages, by pin number or name (format 5,
+    /// ryueda 18.E): the correctness rules read it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pin_data: BTreeMap<String, PinData>,
+}
+
+/// What a pin does with voltages (ryueda 18.E): the supply pin whose
+/// voltage sets its levels, the most it accepts, its thresholds, and a
+/// role the pull rule reads. Voltages are written as text (`5.5 V`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PinData {
+    /// The supply pin (number or name) whose rail sets its levels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+    /// The most it takes, when more than its domain's voltage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tolerant: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vih: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vil: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voh: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<PinRole>,
+}
+
+/// A pin's role, for the pull rule (`sch_pull_missing`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PinRole {
+    Reset,
+    Enable,
+    Boot,
+}
+
+impl PinData {
+    fn volts(t: &Option<String>) -> Option<f64> {
+        t.as_deref()
+            .and_then(|t| crate::si::channel::quantity(t, ryu_doc::units::Dim::VOLTAGE))
+    }
+
+    pub fn tolerant_v(&self) -> Option<f64> {
+        Self::volts(&self.tolerant)
+    }
+
+    pub fn vih_v(&self) -> Option<f64> {
+        Self::volts(&self.vih)
+    }
+
+    pub fn vil_v(&self) -> Option<f64> {
+        Self::volts(&self.vil)
+    }
+
+    pub fn voh_v(&self) -> Option<f64> {
+        Self::volts(&self.voh)
+    }
+}
+
+/// `pin_data`'s faults, each at its JSON pointer: a voltage that doesn't
+/// read as one.
+pub fn pin_data_faults(c: &LibComp) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (pin, d) in &c.pin_data {
+        for (field, v) in [
+            ("tolerant", &d.tolerant),
+            ("vih", &d.vih),
+            ("vil", &d.vil),
+            ("voh", &d.voh),
+        ] {
+            if v.is_some() && PinData::volts(v).is_none() {
+                out.push((
+                    format!("/pin_data/{}/{field}", pointer_escape(pin)),
+                    format!(
+                        "{field} {:?} isn't a voltage (write it as 5.5 V)",
+                        v.as_deref().unwrap_or("")
+                    ),
+                ));
+            }
+        }
+    }
+    out
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -193,11 +277,14 @@ pub struct Alternate {
     pub offers: Vec<Offer>,
 }
 
-/// The format a component's file is written at: 4 with S-parameters, 3
+/// The format a component's file is written at: 5 with pin data, 4 with
+/// S-parameters, 3
 /// with a simulation binding, else 2 with a category or alternates, else
 /// 1, so every other file reads in older ryuedas.
 pub fn format_of(c: &LibComp) -> u64 {
-    if c.si.is_some() {
+    if !c.pin_data.is_empty() {
+        5
+    } else if c.si.is_some() {
         4
     } else if c.sim.is_some() {
         3
@@ -277,6 +364,9 @@ impl LibComp {
                 );
             }
         }
+        for (pointer, message) in pin_data_faults(self) {
+            out.push(Fault::error(Code::ParameterInvalid, message).with("pointer", pointer));
+        }
         out
     }
 
@@ -302,6 +392,36 @@ impl LibComp {
                 None
             }
         };
+        if let Some(s) = symbol {
+            let named = |k: &str| s.pins.contains_key(k) || s.pins.values().any(|p| p.name == k);
+            for (k, d) in &self.pin_data {
+                let ptr = format!("/pin_data/{}", pointer_escape(k));
+                if !named(k) {
+                    out.push(
+                        Fault::error(
+                            Code::ParameterInvalid,
+                            format!("pin_data names pin {k}, which the symbol hasn't"),
+                        )
+                        .with("pointer", ptr.clone())
+                        .with("pin", k),
+                    );
+                }
+                if let Some(dm) = &d.domain
+                    && !named(dm)
+                {
+                    out.push(
+                        Fault::error(
+                            Code::ParameterInvalid,
+                            format!(
+                                "pin_data's domain for {k} names pin {dm}, which the symbol hasn't"
+                            ),
+                        )
+                        .with("pointer", format!("{ptr}/domain"))
+                        .with("pin", dm),
+                    );
+                }
+            }
+        }
         for (i, (u, f)) in self.footprints.iter().zip(footprints).enumerate() {
             let ptr = format!("/footprints/{i}");
             let f = match f {
@@ -404,6 +524,39 @@ pub(crate) mod tests {
             "footprints": [{"footprint": {"id": "r_0402_1005metric"}}]
         });
         doc::from_value(v, "library/components/r_100k.json", KIND, FORMAT).unwrap()
+    }
+
+    #[test]
+    fn pin_data_reads_checks_and_needs_format_5() {
+        let v = json!({
+            "kind": KIND, "format": 5, "symbol": {"id": "mcu"}, "prefix": "U",
+            "pin_data": {"PA9": {"domain": "VDDIO", "tolerant": "5.5 V"}, "NRST": {"role": "reset"}}
+        });
+        let c: LibComp = doc::from_value(v, "library/components/c.json", KIND, FORMAT).unwrap();
+        assert_eq!(c.pin_data["PA9"].domain.as_deref(), Some("VDDIO"));
+        assert_eq!(c.pin_data["PA9"].tolerant_v(), Some(5.5));
+        assert_eq!(c.pin_data["NRST"].role, Some(PinRole::Reset));
+        assert_eq!(format_of(&c), 5);
+        let mut plain = c.clone();
+        plain.pin_data.clear();
+        assert_eq!(
+            format_of(&plain),
+            1,
+            "a file without pin data keeps its older format"
+        );
+        // A tolerance that isn't a voltage is a fault at its pointer.
+        let mut bad = c.clone();
+        bad.pin_data.get_mut("PA9").unwrap().tolerant = Some("fast".into());
+        let faults = pin_data_faults(&bad);
+        assert_eq!(faults[0].0, "/pin_data/PA9/tolerant");
+        let checked = bad.check_data();
+        assert!(
+            checked
+                .iter()
+                .any(|f| f.error.code == Code::ParameterInvalid
+                    && f.error.details["pointer"] == "/pin_data/PA9/tolerant"),
+            "{checked:?}"
+        );
     }
 
     #[test]

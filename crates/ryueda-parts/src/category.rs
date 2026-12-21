@@ -147,7 +147,10 @@ mod tests {
     fn protection_and_test_points_are_categories() {
         assert_eq!(Category::from_prefix("TP"), Category::TestPoint);
         assert_eq!(serde_json::to_value(Category::Tvs).unwrap(), "tvs");
-        assert_eq!(serde_json::to_value(Category::TestPoint).unwrap(), "test_point");
+        assert_eq!(
+            serde_json::to_value(Category::TestPoint).unwrap(),
+            "test_point"
+        );
         assert!(Category::TestPoint.often_generic());
         assert!(!Category::Tvs.often_generic());
         assert_eq!(ALL.len(), 16);

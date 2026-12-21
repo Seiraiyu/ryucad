@@ -267,6 +267,7 @@ pub(crate) fn component(
         footprints,
         sim: None,
         si: None,
+        pin_data: BTreeMap::new(),
     };
     for (k, v) in props {
         let key = squash(k);

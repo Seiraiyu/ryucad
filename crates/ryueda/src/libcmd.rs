@@ -1423,6 +1423,7 @@ pub fn libcomp_create(
         footprints: Vec::new(),
         sim: None,
         si: None,
+        pin_data: Default::default(),
     };
     fill(&mut c, fields)?;
     let errors = added_errors(&[], &comp_faults(p, &c));
@@ -1707,6 +1708,7 @@ pub fn libcomp_create_made(
         footprints: Vec::new(),
         sim: None,
         si: None,
+        pin_data: Default::default(),
     };
     fill(&mut c, &f)?;
     plan.planned.push(crate::libimport::Planned {
