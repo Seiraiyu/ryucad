@@ -89,7 +89,7 @@ fn layout_of(a: &Rings, b: &Rings, scale: i64) -> Layout<u32> {
         if let Some(shape) = region(r, Polarity::Positive) {
             let it = Item {
                 layer: k % 2,
-                shape,
+                shape: shape.into(),
                 net: None,
             };
             l.items.insert(k as u32, it);
@@ -99,7 +99,7 @@ fn layout_of(a: &Rings, b: &Rings, scale: i64) -> Layout<u32> {
         if let Some(shape) = region(r, Polarity::Negative) {
             let it = Item {
                 layer: 0,
-                shape,
+                shape: shape.into(),
                 net: None,
             };
             l.items.insert(100 + k as u32, it);

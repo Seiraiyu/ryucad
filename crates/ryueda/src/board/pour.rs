@@ -289,7 +289,7 @@ pub struct PourInfo {
     pub rules: PourRules,
     pub polygons: Polygons,
     /// Each kept polygon as a shape, in the polygons' order.
-    pub regions: Vec<Shape>,
+    pub regions: Vec<std::sync::Arc<Shape>>,
     /// Each region's tile corner and index in its tile (ryueda 7.E).
     pub places: Vec<(i64, i64, u32)>,
     pub islands_removed: usize,
@@ -376,6 +376,32 @@ impl Eq for Grown {}
 /// A shape flattened at the fill's bound.
 pub(crate) fn flat(shape: &Shape) -> Polygons {
     poly::merge_layer(&poly::flatten_shape(shape, &fill::opts()), &[])
+}
+
+/// The last fill's regions by place, each with its tile's key and
+/// dropped pieces: a tile that holds both gives the same region there.
+type KeptRegion<'a> = ([u8; 16], &'a [usize], std::sync::Arc<Shape>);
+
+fn kept_regions(
+    prev: Option<&PourInfo>,
+) -> std::collections::HashMap<(i64, i64, u32), KeptRegion<'_>> {
+    let Some(prev) = prev else {
+        return std::collections::HashMap::new();
+    };
+    let tiles: std::collections::HashMap<(i64, i64), &fill::TileFill> = prev
+        .tiled
+        .tiles
+        .iter()
+        .map(|t| ((t.at.x, t.at.y), t))
+        .collect();
+    prev.places
+        .iter()
+        .zip(&prev.regions)
+        .filter_map(|(&(x, y, n), r)| {
+            let t = tiles.get(&(x, y))?;
+            Some(((x, y, n), (t.key, t.dropped.as_slice(), r.clone())))
+        })
+        .collect()
 }
 
 /// A polygon as a region shape: its outer ring and holes as contours.
@@ -771,11 +797,24 @@ fn fill_one(
     // Each kept piece is a region, tile by tile; an uncertain piece's
     // region index is its place among them.
     let pieces: Vec<(usize, usize)> = t.pieces().map(|(ti, i, _)| (ti, i)).collect();
-    let (regions, places): (Vec<Shape>, Vec<(i64, i64, u32)>) = t
+    // A tile whose inputs and dropped islands held is the last fill's
+    // tile, so its pieces are the same polygons: their regions keep the
+    // last fill's `Arc`, which the layout's diff reads by pointer (21.C).
+    let kept = kept_regions(prev);
+    type Place = (i64, i64, u32);
+    let (regions, places): (Vec<std::sync::Arc<Shape>>, Vec<Place>) = t
         .pieces()
         .filter_map(|(ti, i, p)| {
-            let at = t.tiles[ti].at;
-            region(p).map(|r| (r, (at.x, at.y, i as u32)))
+            let tile = &t.tiles[ti];
+            let at = tile.at;
+            let place = (at.x, at.y, i as u32);
+            if let Some(r) = kept
+                .get(&place)
+                .filter(|(k, d, _)| *k == tile.key && *d == tile.dropped.as_slice())
+            {
+                return Some((r.2.clone(), place));
+            }
+            region(p).map(|r| (std::sync::Arc::new(r), place))
         })
         .unzip();
     let uncertain = t
@@ -1933,5 +1972,103 @@ mod tests {
             (1..=4).contains(&changed),
             "{changed} tiles changed for one pad"
         );
+    }
+
+    #[test]
+    fn a_refill_keeps_the_regions_of_tiles_it_reused() {
+        let mut s = board(40 * MM, 20 * MM);
+        s.smd("r1", "1", (5 * MM, 5 * MM), (MM, MM), Some("gnd"))
+            .smd("r1", "2", (35 * MM, 15 * MM), (MM, MM), Some("sig"));
+        let pours = vec![(Id::parse("p1", "pour").unwrap(), plane("gnd"))];
+        let first = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
+        s.smd("r2", "1", (35 * MM, 5 * MM), (MM, MM), Some("sig"));
+        let again = fill_all(&pours, &s, &rules(), &JLC_2L, &first);
+        let fresh = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
+        // Every region is what a fresh fill makes, place by place.
+        assert_eq!(again, fresh);
+        let (was, now) = (&first[0], &again[0]);
+        let tile = |f: &PourInfo, x: i64, y: i64| {
+            f.tiled
+                .tiles
+                .iter()
+                .find(|t| (t.at.x, t.at.y) == (x, y))
+                .map(|t| (t.key, t.dropped.clone()))
+        };
+        let (mut kept, mut made) = (0, 0);
+        for (place, r) in now.places.iter().zip(&now.regions) {
+            let old = was
+                .places
+                .iter()
+                .position(|p| p == place)
+                .map(|i| &was.regions[i]);
+            let held = tile(was, place.0, place.1).is_some()
+                && tile(was, place.0, place.1) == tile(now, place.0, place.1);
+            if held {
+                // A tile that held keeps the last fill's `Arc` there.
+                assert!(
+                    old.is_some_and(|o| std::sync::Arc::ptr_eq(o, r)),
+                    "{place:?} held but its region is new"
+                );
+                kept += 1;
+            } else {
+                assert!(
+                    old.is_none_or(|o| !std::sync::Arc::ptr_eq(o, r)),
+                    "{place:?} refilled but kept its region"
+                );
+                made += 1;
+            }
+        }
+        assert!(kept > 0 && made > 0, "kept {kept}, made {made}");
+        // A fill without a last one shares nothing with it.
+        assert!(
+            fresh[0]
+                .regions
+                .iter()
+                .all(|r| !was.regions.iter().any(|o| std::sync::Arc::ptr_eq(o, r)))
+        );
+    }
+
+    #[test]
+    fn the_pour_diff_puts_only_the_places_that_changed() {
+        use super::super::layout::{put_pour, put_pour_changed};
+        use std::collections::{BTreeMap, BTreeSet};
+        let mut s = board(40 * MM, 20 * MM);
+        s.smd("r1", "1", (5 * MM, 5 * MM), (MM, MM), Some("gnd"))
+            .smd("r1", "2", (35 * MM, 15 * MM), (MM, MM), Some("sig"));
+        let pours = vec![(Id::parse("p1", "pour").unwrap(), plane("gnd"))];
+        let first = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
+        s.smd("r2", "1", (35 * MM, 5 * MM), (MM, MM), Some("sig"));
+        let again = fill_all(&pours, &s, &rules(), &JLC_2L, &first);
+        // Whole: every place both ways, those alike dropped.
+        let (mut a, mut b) = (BTreeMap::new(), BTreeMap::new());
+        put_pour(&first[0], &mut a);
+        put_pour(&again[0], &mut b);
+        let whole: BTreeSet<_> = a
+            .keys()
+            .chain(b.keys())
+            .filter(|k| a.get(*k) != b.get(*k))
+            .cloned()
+            .collect();
+        // By place: only the places whose `Arc` changed.
+        let (mut c, mut d) = (BTreeMap::new(), BTreeMap::new());
+        put_pour_changed(&first[0], &again[0], &mut c, &mut d);
+        let by_place: BTreeSet<_> = c
+            .keys()
+            .chain(d.keys())
+            .filter(|k| c.get(*k) != d.get(*k))
+            .cloned()
+            .collect();
+        assert!(!whole.is_empty());
+        assert_eq!(by_place, whole);
+        assert!(
+            c.len() + d.len() < a.len() + b.len(),
+            "nothing was left out"
+        );
+        for (k, it) in &c {
+            assert_eq!(a.get(k), Some(it));
+        }
+        for (k, it) in &d {
+            assert_eq!(b.get(k), Some(it));
+        }
     }
 }

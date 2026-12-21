@@ -438,7 +438,11 @@ mod tests {
             layer: 0,
             rules: pr,
             polygons: Default::default(),
-            regions: vec![rect(ryu_board::geom::Point::new(10 * MM, 5 * MM), MM, MM)],
+            regions: vec![std::sync::Arc::new(rect(
+                ryu_board::geom::Point::new(10 * MM, 5 * MM),
+                MM,
+                MM,
+            ))],
             islands_removed: 0,
             uncertain: vec![],
             thermals: vec![],
