@@ -137,19 +137,33 @@ fn odd(p: [usize; 4]) -> bool {
 /// oriented) with corner signs `inside`, as pairs of tetrahedron corner
 /// indices naming edges, each counterclockwise seen from outside.
 fn tet_triangles(inside: [bool; 4], out: &mut Vec<[(usize, usize); 3]>) {
-    let ins: Vec<usize> = (0..4).filter(|&i| inside[i]).collect();
-    let outs: Vec<usize> = (0..4).filter(|&i| !inside[i]).collect();
-    match ins.len() {
+    // Fixed arrays, not vectors: a tetrahedron of six for every leaf
+    // (#1849).
+    let (mut ins, mut outs) = ([0usize; 4], [0usize; 4]);
+    let (mut n_in, mut n_out) = (0, 0);
+    for (i, &is_in) in inside.iter().enumerate() {
+        if is_in {
+            ins[n_in] = i;
+            n_in += 1;
+        } else {
+            outs[n_out] = i;
+            n_out += 1;
+        }
+    }
+    match n_in {
         1 | 3 => {
             // The lone corner: inside for one, outside for three.
-            let lone = if ins.len() == 1 { ins[0] } else { outs[0] };
-            let mut rest: Vec<usize> = (0..4).filter(|&i| i != lone).collect();
+            let lone = if n_in == 1 { ins[0] } else { outs[0] };
+            let mut rest = [0usize; 3];
+            for (k, i) in (0..4).filter(|&i| i != lone).enumerate() {
+                rest[k] = i;
+            }
             if odd([lone, rest[0], rest[1], rest[2]]) {
                 rest.swap(1, 2);
             }
             // Facing away from the lone corner: outward when it is inside.
             let mut tri = [(lone, rest[0]), (lone, rest[1]), (lone, rest[2])];
-            if ins.len() == 3 {
+            if n_in == 3 {
                 tri.swap(1, 2);
             }
             out.push(tri);
@@ -193,9 +207,9 @@ impl Field {
         // packed under the key, so the sort's memory is a key's alone.
         let mut cl: Vec<u128> = c
             .leaves
-            .iter()
+            .par_iter()
             .enumerate()
-            .flat_map(|(i, l)| {
+            .flat_map_iter(|(i, l)| {
                 (0..8u8).map(move |k| {
                     let key = corner_key([0, 1, 2].map(|a| l[a] + offset(k)[a]));
                     (u128::from(key) << 32) | i as u128
@@ -291,9 +305,9 @@ impl Field {
         // Each edge with its leaf of least index, packed as the corners
         // are: an edge's key is 66 bits.
         let mut kl: Vec<u128> = per_leaf
-            .iter()
+            .par_iter()
             .enumerate()
-            .flat_map(|(i, (t, _))| {
+            .flat_map_iter(|(i, (t, _))| {
                 t.iter().flatten().map(move |&k| {
                     debug_assert!(k < 1 << 96, "an edge key of 66 bits");
                     (k << 32) | i as u128
@@ -309,14 +323,21 @@ impl Field {
         let placed: Vec<([f64; 3], f64)> = kl
             .par_iter()
             .map_init(
-                || (Vec::new(), Vec::new()),
-                |(r, ch), &x| {
+                || (Vec::new(), Vec::new(), Vec::new()),
+                |(r, ch, regs), &x| {
                     let li = (x & 0xffff_ffff) as usize;
                     let (lower, step) = edge_unpack(x >> 32);
                     let upper = [0, 1, 2].map(|a| lower[a] + offset(step)[a]);
                     let (inside_lower, cert_lower) = sign_of(lower);
                     let certified = cert_lower && sign_of(upper).1;
-                    self.vertex(&c.tapes[li], lower, upper, inside_lower, certified, r, ch)
+                    self.vertex(
+                        &c.tapes[li],
+                        lower,
+                        upper,
+                        inside_lower,
+                        certified,
+                        (r, ch, regs),
+                    )
                 },
             )
             .collect();
@@ -326,9 +347,10 @@ impl Field {
             .filter(|e| e.is_finite())
             .fold(0.0, f64::max);
         let index = |k: u128| keys.binary_search(&k).expect("a vertex") as u32;
+        // In leaf order: rayon's collect keeps it.
         let triangles: Vec<[u32; 3]> = per_leaf
-            .iter()
-            .flat_map(|(t, _)| t.iter().map(|tri| tri.map(index)))
+            .par_iter()
+            .flat_map_iter(|(t, _)| t.iter().map(|tri| tri.map(index)))
             .collect();
         Ok(FieldMesh {
             positions: placed.into_iter().map(|p| p.0).collect(),
@@ -350,8 +372,11 @@ impl Field {
         upper: [u32; 3],
         inside_lower: bool,
         certified: bool,
-        r: &mut Vec<Interval>,
-        ch: &mut Vec<crate::tape::Choice>,
+        (r, ch, regs): (
+            &mut Vec<Interval>,
+            &mut Vec<crate::tape::Choice>,
+            &mut Vec<f64>,
+        ),
     ) -> ([f64; 3], f64) {
         let a = [0, 1, 2].map(|i| self.at(i, lower[i]));
         let b = [0, 1, 2].map(|i| self.at(i, upper[i]));
@@ -359,12 +384,12 @@ impl Field {
         // Bisect by point values, which are cheap, then certify the
         // bracket's ends by intervals; where rounding misled the point
         // values, bisect again by intervals alone.
-        let mut regs = Vec::new();
+        // Point registers are reused from vertex to vertex (#1849).
         let inside_at = |t: f64, regs: &mut Vec<f64>| eval::point(tape, along(t), regs) < 0.0;
         let (mut lo, mut hi) = (0.0f64, 1.0f64);
         for _ in 0..BISECTIONS {
             let mid = lo + (hi - lo) / 2.0;
-            if inside_at(mid, &mut regs) == inside_lower {
+            if inside_at(mid, regs) == inside_lower {
                 lo = mid;
             } else {
                 hi = mid;
