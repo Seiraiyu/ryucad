@@ -272,24 +272,68 @@ pub fn necks(fill: &Polygons, width: Nm) -> Vec<Neck> {
         if touches < 2 {
             continue;
         }
-        // The widest opening that keeps any of it, to 1 µm.
-        let (mut lo, mut hi) = (0, width);
-        while hi - lo > 1_000 {
-            let mid = lo + (hi - lo) / 2;
-            if poly::open(&piece, mid / 2, &o).is_empty() {
-                hi = mid;
-            } else {
-                lo = mid;
-            }
-        }
-        let b = p.bounds();
-        let c = Point::new(b.min.x / 2 + b.max.x / 2, b.min.y / 2 + b.max.y / 2);
-        let at = if piece.contains(c) == Verdict::Yes {
-            c
+        out.push(Neck {
+            at: inside(&piece, p),
+            width: widest_opening(&piece, width, &o),
+        });
+    }
+    out.sort_by_key(|n| (n.at.x, n.at.y, n.width));
+    out
+}
+
+/// The widest opening under `width` that keeps any of `piece`, to 1 µm
+/// below.
+fn widest_opening(piece: &Polygons, width: Nm, o: &FlattenOptions) -> Nm {
+    let (mut lo, mut hi) = (0, width);
+    while hi - lo > 1_000 {
+        let mid = lo + (hi - lo) / 2;
+        if poly::open(piece, mid / 2, o).is_empty() {
+            hi = mid;
         } else {
-            p.outer[0]
+            lo = mid;
+        }
+    }
+    lo
+}
+
+/// A point of `p`: its box's centre where `piece` surely holds it, else
+/// its first vertex.
+fn inside(piece: &Polygons, p: &poly::Polygon) -> Point {
+    let b = p.bounds();
+    let c = Point::new(b.min.x / 2 + b.max.x / 2, b.min.y / 2 + b.max.y / 2);
+    if piece.contains(c) == Verdict::Yes {
+        c
+    } else {
+        p.outer[0]
+    }
+}
+
+/// Copper of `fill` narrower than `width` (ryueda 16.D's `copper_sliver`):
+/// the pieces the opening by `width` removes whose box's longer side
+/// exceeds `width`. A convex corner of at least 90° leaves a remnant
+/// within a `width/2` box, so rounded corners aren't slivers; a corner
+/// sharper than about 50° leaves a longer one, which is a sliver of copper
+/// as much as an acid trap is. Necks ([`necks`]) are slivers too. Width
+/// to 1 µm below, as `necks`; ordered by point.
+pub fn slivers(fill: &Polygons, width: Nm) -> Vec<Neck> {
+    let o = opts();
+    let fill = &poly::simplify(&fill.rings(), FillRule::NonZero);
+    let opened = poly::open(fill, width / 2, &o);
+    let lost = poly::difference(fill, &opened);
+    let mut out = Vec::new();
+    for p in &lost.polygons {
+        let b = p.bounds();
+        if (b.max.x - b.min.x).max(b.max.y - b.min.y) <= width {
+            continue;
+        }
+        let piece = Polygons {
+            polygons: vec![p.clone()],
+            bound: lost.bound,
         };
-        out.push(Neck { at, width: lo });
+        out.push(Neck {
+            at: inside(&piece, p),
+            width: widest_opening(&piece, width, &o),
+        });
     }
     out.sort_by_key(|n| (n.at.x, n.at.y, n.width));
     out
@@ -1037,6 +1081,28 @@ pub(crate) mod tests {
             Point::new(x0, y1),
         ];
         poly::simplify(&Rings::new(vec![ring], 0), FillRule::NonZero)
+    }
+
+    #[test]
+    fn a_thin_finger_is_a_sliver_and_a_rounded_corner_isnt() {
+        const UM: Nm = 1_000;
+        // A 4 mm square with a 0.1 mm × 2 mm finger off its right side.
+        let square = rect(0, 0, 4 * MM, 4 * MM);
+        let finger = rect(4 * MM, 2 * MM - 50 * UM, 6 * MM, 2 * MM + 50 * UM);
+        let copper = union_all(&[square.clone(), finger]);
+        let got = slivers(&copper, 150 * UM);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(got[0].at.x > 4 * MM && got[0].at.x < 6 * MM, "{got:?}");
+        assert!((99 * UM..=100 * UM).contains(&got[0].width), "{got:?}");
+        // The square alone: its corners round, nothing is a sliver.
+        assert!(slivers(&square, 150 * UM).is_empty());
+        // A neck between two squares is a sliver too.
+        let necked = union_all(&[
+            rect(0, 0, 4 * MM, 4 * MM),
+            rect(4 * MM, 2 * MM - 50 * UM, 5 * MM, 2 * MM + 50 * UM),
+            rect(5 * MM, 0, 9 * MM, 4 * MM),
+        ]);
+        assert_eq!(slivers(&necked, 150 * UM).len(), 1);
     }
 
     pub(crate) fn ask(area: Polygons) -> Ask {
