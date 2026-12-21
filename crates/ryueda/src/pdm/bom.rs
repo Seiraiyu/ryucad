@@ -108,6 +108,10 @@ pub fn lines_of(p: &Project, occs: &[&Occurrence], build: u64) -> Vec<Line> {
             continue;
         };
         let comp = *comp;
+        // Footprint-only parts are placed but never bought (ryueda 18.E).
+        if comp.is_some_and(|c| c.footprint_only) {
+            continue;
+        }
         let value = o.value.clone().unwrap_or_default();
         let footprint = o
             .footprint

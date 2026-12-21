@@ -742,6 +742,10 @@ pub(crate) fn placed_by_libcomp<'a>(
         .into_iter()
         .filter_map(|(of, list)| {
             let c = placed_libcomp(p, of)?.item.as_ref().ok()?;
+            // Footprint-only parts are never bought (ryueda 18.E).
+            if c.footprint_only {
+                return None;
+            }
             let placed: Vec<_> = list.into_iter().filter(|o| !is_dnp(p, o, c)).collect();
             (!placed.is_empty()).then_some((of, c, placed))
         })
@@ -777,7 +781,7 @@ fn identification_checks(f: &mut Found, p: &Project, n: &Netlist) {
         }
         let placed: Vec<&crate::netlist::Occurrence> =
             list.iter().copied().filter(|o| !is_dnp(p, o, c)).collect();
-        if placed.is_empty() {
+        if placed.is_empty() || c.footprint_only {
             continue;
         }
         let mut refs = vec![of.to_owned()];

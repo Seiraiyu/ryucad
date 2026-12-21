@@ -973,6 +973,9 @@ pub struct CompFields {
     /// takes it off, a `null` pin takes the pin's off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin_data: Option<serde_json::Map<String, Value>>,
+    /// Placed for its copper alone, never bought (ryueda 18.E).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub footprint_only: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, serde::Deserialize)]
@@ -1037,6 +1040,9 @@ fn fill(c: &mut crate::libcomp::LibComp, f: &CompFields) -> Result<()> {
                 }
             }
         }
+    }
+    if let Some(only) = f.footprint_only {
+        c.footprint_only = only;
     }
     if let Some(pd) = &f.pin_data {
         for (pin, v) in pd {
@@ -1464,6 +1470,7 @@ pub fn libcomp_create(
         sim: None,
         si: None,
         pin_data: Default::default(),
+        footprint_only: false,
     };
     fill(&mut c, fields)?;
     let errors = added_errors(&[], &comp_faults(p, &c));
@@ -1749,6 +1756,7 @@ pub fn libcomp_create_made(
         sim: None,
         si: None,
         pin_data: Default::default(),
+        footprint_only: false,
     };
     fill(&mut c, &f)?;
     plan.planned.push(crate::libimport::Planned {

@@ -1439,6 +1439,10 @@ struct CompArgs {
     /// A pin whose I/O data to take off; repeat for more.
     #[arg(long = "unset-pin-data", value_name = "PIN")]
     unset_pin_data: Vec<String>,
+    /// Placed for its copper alone and never bought (Tag-Connect pads,
+    /// test pads, fiducials): no BOM line, no sourcing finding.
+    #[arg(long = "footprint-only", value_name = "true|false")]
+    footprint_only: Option<bool>,
 }
 
 /// `--pin-data` texts and `--unset-pin-data` pins as `CompFields`'
@@ -1584,6 +1588,7 @@ impl CompArgs {
             add_alternates: (!alternates.is_empty()).then_some(alternates),
             alternate_offers: (!alternate_offers.is_empty()).then_some(alternate_offers),
             pin_data: pin_data_arg(&self.pin_data, &self.unset_pin_data)?,
+            footprint_only: self.footprint_only,
         })
     }
 }

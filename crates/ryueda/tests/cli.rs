@@ -24183,3 +24183,22 @@ fn libcomp_edit_writes_pin_data() {
     );
     assert_eq!(shown["libcomp"]["pin_data"]["RUN"]["role"], "reset");
 }
+
+/// ryueda 18.E: a footprint-only library component (J10, the RP2040's
+/// one-pad GND test pad, `conn1_gnd`) is placed, its copper there, but
+/// never bought: no BOM line.
+#[test]
+fn a_footprint_only_part_is_placed_but_never_bought() {
+    let p = Pair::rp2040();
+    let names_j10 = |v: &Value| v.to_string().contains("\"J10\"");
+    assert!(names_j10(&p.ok(&["bom"])), "J10 is bought before");
+    p.ok(&["libcomp", "edit", "conn1_gnd", "--footprint-only", "true"]);
+    let shown = p.ok(&["libcomp", "show", "conn1_gnd"]);
+    assert_eq!(shown["libcomp"]["footprint_only"], true, "{shown}");
+    assert!(!names_j10(&p.ok(&["bom"])), "no BOM line");
+    assert!(names_j10(&p.ok(&["netlist"])), "still placed");
+    p.ok(&["libcomp", "edit", "conn1_gnd", "--footprint-only", "false"]);
+    let shown = p.ok(&["libcomp", "show", "conn1_gnd"]);
+    assert!(shown["libcomp"].get("footprint_only").is_none(), "{shown}");
+    assert!(names_j10(&p.ok(&["bom"])), "bought again");
+}

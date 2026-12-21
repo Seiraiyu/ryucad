@@ -187,6 +187,12 @@ pub struct LibComp {
     /// ryueda 18.E): the correctness rules read it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pin_data: BTreeMap<String, PinData>,
+    /// Placed for its copper alone, never bought (format 5, ryueda 18.E):
+    /// Tag-Connect pads, test pads, fiducials. No BOM line, no sourcing
+    /// finding, no decoupling or rating demand; its pads still count where
+    /// copper does (a test point).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub footprint_only: bool,
 }
 
 /// What a pin does with voltages (ryueda 18.E): the supply pin whose
@@ -277,12 +283,13 @@ pub struct Alternate {
     pub offers: Vec<Offer>,
 }
 
-/// The format a component's file is written at: 5 with pin data, 4 with
+/// The format a component's file is written at: 5 with pin data or
+/// footprint-only, 4 with
 /// S-parameters, 3
 /// with a simulation binding, else 2 with a category or alternates, else
 /// 1, so every other file reads in older ryuedas.
 pub fn format_of(c: &LibComp) -> u64 {
-    if !c.pin_data.is_empty() {
+    if !c.pin_data.is_empty() || c.footprint_only {
         5
     } else if c.si.is_some() {
         4
