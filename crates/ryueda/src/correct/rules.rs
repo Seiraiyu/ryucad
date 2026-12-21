@@ -20,6 +20,7 @@ pub fn all(cx: &Cx) -> Vec<Hit> {
     resistor_power(cx, &mut out);
     regulator_input(cx, &mut out);
     connector_unprotected(cx, &mut out);
+    testpoint_missing(cx, &mut out);
     out
 }
 
@@ -732,6 +733,63 @@ fn connector_unprotected(cx: &Cx, out: &mut Vec<Hit>) {
     }
 }
 
+/// Names of nets that want a test point besides rails: reset and debug.
+const TEST_NETS: &[&str] = &[
+    "RESET", "RST", "NRST", "RUN", "SWCLK", "SWDIO", "SWD", "SWO", "TCK", "TMS", "TDI", "TDO",
+];
+
+/// Whether net `n` wants a test point: a rail (not ground), or a reset
+/// or debug net by name.
+fn wants_test_point(cx: &Cx, n: usize) -> bool {
+    let net = &cx.m.nets[n];
+    if net.ground {
+        return false;
+    }
+    if net.rail {
+        return true;
+    }
+    let name = &cx.nl.nets[n].name;
+    let up = name.to_ascii_uppercase();
+    let stem = crate::standards::ActiveLow::read(name)
+        .map_or_else(|| up.clone(), |(s, _)| s.to_ascii_uppercase());
+    TEST_NETS
+        .iter()
+        .any(|t| stem == *t || up.ends_with(&format!("/{t}")) || up.starts_with(&format!("{t}_")))
+}
+
+/// A rail, reset or debug net with no test point on it (a test_point
+/// part, or a footprint-only one such as a Tag-Connect's pads). One
+/// finding a net, on its first subject occurrence by index.
+fn testpoint_missing(cx: &Cx, out: &mut Vec<Hit>) {
+    for n in 0..cx.nl.nets.len() {
+        if !wants_test_point(cx, n) {
+            continue;
+        }
+        let on: Vec<usize> = cx.m.on[n].iter().map(|(c, _)| *c).collect();
+        let has = on.iter().any(|&c| {
+            !cx.absent[c] && (cat(cx, c) == Some(Category::TestPoint) || cx.footprint_only[c])
+        });
+        if has {
+            continue;
+        }
+        let Some(&first) = on.iter().filter(|&&c| cx.subject(c)).min() else {
+            continue;
+        };
+        let pin = cx.nl.occurrences[first]
+            .pins
+            .iter()
+            .position(|p| p.net == Some(n));
+        out.push(Hit {
+            code: "sch_testpoint_missing",
+            occ: first,
+            pins: pin.into_iter().collect(),
+            also: Vec::new(),
+            message: format!("{} has no test point", cx.nl.nets[n].name),
+            details: json!({"net": cx.nl.nets[n].name}),
+        });
+    }
+}
+
 pub const RULES: [Rule; 12] = [
     Rule {
         code: "sch_input_floating",
@@ -818,7 +876,7 @@ pub const RULES: [Rule; 12] = [
         code: "sch_testpoint_missing",
         weight: 1,
         unit: "a net",
-        what: "A rail, or a net a debug or programming connector reaches, has no test point on it.",
+        what: "A rail (not ground), or a reset or debug net (RESET, RUN, SWCLK, SWDIO, TCK and the like), has no test point on it: a test_point part or a footprint-only one.",
         why: "A net with no test point can't be probed in bring-up or on a bed of nails in production.",
         fix: "Add a test point (category test_point, prefix TP) on the net.",
         evidence: "Design-for-test guides ask for a probe point on every rail and programming net (IPC-2221 §9.2, flying-probe and ICT vendors' DFT rules). Off by default: not every design is tested on fixtures.",

@@ -25899,3 +25899,44 @@ fn a_connector_signal_without_protection_is_found() {
     p.ok(&["layout"]);
     assert!(ours(&p).is_empty());
 }
+
+/// ryueda 18.E Task 18: off by default; on, a rail, reset or SWD net with
+/// no test point (category test_point, or a footprint-only part) is
+/// found.
+#[test]
+fn test_points_are_asked_for_when_the_rule_is_on() {
+    let p = Pair::rp2040();
+    p.ok(&["layout"]);
+    assert!(findings_of(&p, "mitayi", "sch_testpoint_missing").is_empty());
+    p.ok(&[
+        "lint",
+        "configure",
+        "--severity",
+        "sch_testpoint_missing=warning",
+    ]);
+    p.ok(&["layout"]);
+    let f = findings_of(&p, "mitayi", "sch_testpoint_missing");
+    let nets: Vec<&str> = f
+        .iter()
+        .filter_map(|x| x["details"]["net"].as_str())
+        .collect();
+    assert!(nets.contains(&"+3V3"), "{nets:?}");
+    assert!(
+        nets.contains(&"SWCLK") && nets.contains(&"SWDIO"),
+        "{nets:?}"
+    );
+    assert!(!nets.contains(&"GND"), "{nets:?}");
+    // A test point on +3V3 answers it.
+    add_part(
+        &p,
+        "tp1",
+        "TP91",
+        &[("1", "1", "passive", "left")],
+        "test_point",
+        json!({}),
+    );
+    p.ok(&["connect", "mitayi/tp91/1", "rail:v3v3"]);
+    p.ok(&["layout"]);
+    let f = findings_of(&p, "mitayi", "sch_testpoint_missing");
+    assert!(f.iter().all(|x| x["details"]["net"] != "+3V3"), "{f:?}");
+}
