@@ -265,6 +265,9 @@ enum Why {
     DocShow(String, String),
     /// `board.document.lint` of this board's document.
     DocLint(String, String),
+    /// A document's write from the Documents tile: its failure toasts
+    /// under the title, and the document is read again.
+    DocEdit(&'static str),
     Quiet,
 }
 
@@ -1198,6 +1201,44 @@ impl Window {
         self.ask_document();
     }
 
+    /// One `board.document.edit` of the shown document, guarded by the
+    /// revision its sheet was built at; refused here when the board held
+    /// is a revision's, as every edit of the window is.
+    pub fn document_edit(&mut self, ops: Value, title: &'static str) {
+        if self.board_read_only() || self.blink.read_only() {
+            self.toasts.note(
+                &format!("{title}: a revision is read only"),
+                true,
+                Instant::now(),
+            );
+            return;
+        }
+        let Some(sh) = &self.documents.sheet else {
+            return;
+        };
+        let params = json!({
+            "board": sh.board, "document": sh.document, "ops": ops,
+            "expected_revision": sh.revision,
+        });
+        self.documents.saving = true;
+        self.send(req("board.document.edit", params), Why::DocEdit(title));
+    }
+
+    /// A drag of `key` by `d` sheet mm, let go: one move, or a note why
+    /// it moves nothing.
+    pub fn document_drag(&mut self, key: &str, d: [f64; 2]) {
+        let Some(sh) = &self.documents.sheet else {
+            return;
+        };
+        match crate::core::documents::drag_ops(sh, key, d) {
+            Ok(ops) => self.document_edit(ops, "Move"),
+            Err("nothing moved") => {}
+            Err(why) => self
+                .toasts
+                .note(&format!("Move: {why}"), true, Instant::now()),
+        }
+    }
+
     /// Asks the shown board's scene, if a board is shown: its polygons
     /// as bytes, and only what changed since the scene held: since its
     /// token, or, a scene without one, by the hashes it holds (`have`).
@@ -2033,6 +2074,14 @@ impl Window {
                     {
                         self.documents.error = Some(e);
                     }
+                    Why::DocEdit(title) => {
+                        self.documents.saving = false;
+                        self.toasts.error(title, &e, 0, now);
+                        // Moved meanwhile: what is shown is read again.
+                        if e.code == Code::Conflict {
+                            self.ask_documents();
+                        }
+                    }
                     Why::Find(t) => self.find.answered(&t, Err(e)),
                     Why::FindSelect => self.toasts.error("Find", &e, 0, now),
                     Why::Act => self.chain_refused(&e),
@@ -2200,6 +2249,10 @@ impl Window {
             {
                 (self.documents.findings, self.documents.scores) =
                     crate::core::documents::findings(&v, &d);
+            }
+            Why::DocEdit(_) => {
+                self.documents.saving = false;
+                self.ask_documents();
             }
             // For a board or document no longer shown.
             Why::DocList(_) | Why::DocShow(..) | Why::DocLint(..) => {}
@@ -3068,6 +3121,40 @@ pub(crate) mod tests {
             methods.contains(&"board.document.list".to_owned()),
             "{methods:?}"
         );
+    }
+
+    /// A drag let go is one `board.document.edit` at the sheet's revision;
+    /// a datum's drag moves nothing and says so; a conflict asks again.
+    #[test]
+    fn a_drag_is_one_move_at_the_sheets_revision_and_a_conflict_asks_again() {
+        let mut w = Window::for_test();
+        w.show_documents("buck");
+        w.documents.chosen = Some("fab".into());
+        w.documents.shown(&crate::core::documents::tests::answer());
+        w.sent_for_test();
+        w.document_drag("t1", [-10.0, 0.0]);
+        let sent = w.sent_for_test();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].method, "board.document.edit");
+        assert_eq!(
+            sent[0].params,
+            json!({"board": "buck", "document": "fab", "expected_revision": "r1",
+                   "ops": [{"op": "move", "id": "t1", "at": ["290mm", "200mm"]}]})
+        );
+        assert!(w.documents.saving);
+        w.refuse_for_test(
+            "board.document.edit",
+            Error::new(Code::Conflict, "the board moved on"),
+        );
+        assert!(!w.documents.saving);
+        let methods: Vec<String> = w.sent_for_test().into_iter().map(|a| a.method).collect();
+        assert!(
+            methods.contains(&"board.document.show".to_owned()),
+            "{methods:?}"
+        );
+        // Nothing moved: nothing sent.
+        w.document_drag("t1", [0.0, 0.0]);
+        assert!(w.sent_for_test().is_empty());
     }
 
     #[test]
