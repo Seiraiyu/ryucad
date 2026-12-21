@@ -23976,6 +23976,65 @@ fn lint_rule_test_and_dry_run_save_nothing() {
     );
 }
 
+/// ryueda 18.D Task 26: `lint rule add --from-comment` starts a rule from a
+/// recorded review finding: its message, an ID from it, what it names.
+#[test]
+fn a_rule_starts_from_a_recorded_review_finding() {
+    let p = Pair::breakout();
+    p.ok(&["review", "record", "add", "--design", "board", "--id", "r1"]);
+    let rec = p.ok(&[
+        "review",
+        "record",
+        "finding",
+        "r1",
+        "--code",
+        "review_note",
+        "--ref",
+        "breakout/r1",
+        "--message",
+        "Pull-ups are 4k7 on I2C",
+    ]);
+    let fid = rec["finding"].as_str().unwrap();
+    let req = r#"{"value":{"param":"value","min":"4.7k","max":"4.7k"}}"#;
+    p.fails(&["lint", "rule", "add", "--from-comment", fid], "usage", 2);
+    let r = p.ok(&[
+        "lint",
+        "rule",
+        "add",
+        "--project",
+        "--from-comment",
+        fid,
+        "--require",
+        req,
+    ]);
+    assert_eq!(r["full"], "project:pull_ups_are_4k7_on_i2c", "{r}");
+    let shown = p.ok(&["lint", "rule", "show", r["full"].as_str().unwrap()]);
+    assert_eq!(shown["rule"]["what"], "Pull-ups are 4k7 on I2C");
+    assert_eq!(
+        shown["rule"]["why"],
+        format!("From review finding r1/{fid}")
+    );
+    assert_eq!(
+        shown["rule"]["select"],
+        json!({"all": [{"kind": "component"}, {"any": [{"part": "R1"}]}]}),
+        "{shown}"
+    );
+    // Again: a new ID beside the first.
+    let again = p.ok(&[
+        "lint",
+        "rule",
+        "add",
+        "--from-comment",
+        &format!("r1/{fid}"),
+        "--require",
+        req,
+    ]);
+    assert_eq!(
+        again["full"], "project:pull_ups_are_4k7_on_i2c_2",
+        "{again}"
+    );
+}
+
 /// ryueda 18.D Task 23: `lint rule add`, `edit`, `remove` and `show` in
 /// the project's, a library's, the organisation's and a person's layer;
 /// a file write is one logged change, undone as one; a bad rule is

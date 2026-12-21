@@ -4945,6 +4945,11 @@ enum LintRuleCmd {
     Add {
         #[command(flatten)]
         layer: RuleLayer,
+        /// Start from a recorded review finding (FINDING or
+        /// REVIEW/FINDING): its message as what, an ID from it, what it
+        /// names as select; give --require.
+        #[arg(long, value_name = "FINDING")]
+        from_comment: Option<String>,
         #[command(flatten)]
         body: RuleBody,
         #[command(flatten)]
@@ -6978,6 +6983,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             c if c.personal() => return Ok(None),
             LintRuleCmd::Add {
                 layer,
+                from_comment,
                 body,
                 expect,
             } => Request::LintRuleAdd {
@@ -6985,6 +6991,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 rule: body.value()?,
                 expected_revision: expect.expect.clone(),
                 dry_run: false,
+                from_comment: from_comment.clone(),
             },
             LintRuleCmd::Edit { full, body, expect } => Request::LintRuleEdit {
                 full: full.clone(),
@@ -9168,6 +9175,13 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             action: Some(LintCmd::Rule(cmd)),
             ..
         } if cmd.personal() => match cmd {
+            LintRuleCmd::Add {
+                from_comment: Some(_),
+                ..
+            } => Err(Error::new(
+                Code::Usage,
+                "--from-comment starts a project, org or library rule from the project's review",
+            )),
             LintRuleCmd::Add { body, .. } => ryueda::rulecmd::personal_add(&body.value()?),
             LintRuleCmd::Edit { full, body, .. } => {
                 ryueda::rulecmd::personal_edit(full, &body.value()?)

@@ -125,11 +125,22 @@ pub fn add(
     v: &Value,
     expected: Option<&str>,
     dry_run: bool,
+    from_comment: Option<&str>,
 ) -> Result<Value> {
     let p = session.project();
     let h = home(p, layer)?;
     crate::server::check_revision(&h.what, &h.revision, expected)?;
-    let r = judged(v)?;
+    let r = match from_comment {
+        Some(f) => {
+            if v.get("require").is_none() {
+                return Err(usage(
+                    "a finding says what is wrong, not what to test: give --require",
+                ));
+            }
+            judged(&merged(self::from_comment(p, &h.layer, f)?, v)?)?
+        }
+        None => judged(v)?,
+    };
     let full = h.layer.full(&r.id);
     let path = join(&h.dir, &format!("{}.json", r.id));
     if layers::Layers::of(p, None).get(&full).is_some()
@@ -619,5 +630,112 @@ pub fn test(p: &Project, rule_or_full: &Value) -> Result<Value> {
         "findings": findings,
         "faults": [],
         "revision": p.revision,
+    }))
+}
+
+/// A rule's ID made from `text`: lower case, words joined by `_`, at most
+/// 40 characters, a letter first; `_2`, `_3`, … where `taken` has it.
+fn slug(text: &str, taken: &dyn Fn(&str) -> bool) -> String {
+    let mut s = String::new();
+    for c in text.chars() {
+        if c.is_ascii_alphanumeric() {
+            s.push(c.to_ascii_lowercase());
+        } else if !s.ends_with('_') && !s.is_empty() {
+            s.push('_');
+        }
+        if s.len() >= 40 {
+            break;
+        }
+    }
+    let mut s = s.trim_end_matches('_').to_owned();
+    if !s.starts_with(|c: char| c.is_ascii_lowercase()) {
+        s = format!("rule_{s}").trim_end_matches('_').to_owned();
+    }
+    let mut out = s.clone();
+    let mut n = 2;
+    while taken(&out) {
+        out = format!("{s}_{n}");
+        n += 1;
+    }
+    out
+}
+
+/// A rule's start from a recorded review finding (`<finding>` or
+/// `<review>/<finding>`): its message as `what`, an ID from that, the
+/// review as `why`, and a `select` of what it names, those of the first
+/// ref's kind (components by designator, nets by name).
+pub fn from_comment(p: &Project, layer: &Layer, finding: &str) -> Result<Value> {
+    let (review, fid) = match finding.split_once('/') {
+        Some((r, f)) => (Some(r), f),
+        None => (None, finding),
+    };
+    let rec = p
+        .reviews
+        .iter()
+        .filter(|(id, _)| review.is_none_or(|r| id.as_str() == r))
+        .filter_map(|(id, l)| Some((id, l.item.as_ref().ok()?.findings.get(fid)?)))
+        .next()
+        .ok_or_else(|| {
+            Error::new(
+                Code::NotFound,
+                format!("no review records finding {finding}"),
+            )
+            .with("reference", finding)
+        })?;
+    let (rid, f) = rec;
+    let mut kind = None;
+    let mut terms = Vec::new();
+    for r in &f.refs {
+        let Ok(x) = crate::refs::resolve(p, r) else {
+            continue;
+        };
+        let block = crate::id::Id::parse(&x.block, "block")
+            .ok()
+            .and_then(|b| p.conn.blocks.get(&b));
+        let leaf = x.owner.rsplit('/').next().unwrap_or_default();
+        let (k, term) = match x.kind {
+            crate::refs::Kind::Component => {
+                let name = block
+                    .and_then(|b| {
+                        crate::id::Id::parse(leaf, "component")
+                            .ok()
+                            .and_then(|c| b.components.get(&c))
+                    })
+                    .and_then(|c| c.item.as_ref().ok())
+                    .and_then(|c| c.refdes.clone())
+                    .unwrap_or_else(|| leaf.to_owned());
+                (crate::query::Kind::Component, json!({"part": name}))
+            }
+            crate::refs::Kind::Net => {
+                let name = block
+                    .and_then(|b| {
+                        crate::id::Id::parse(leaf, "net")
+                            .ok()
+                            .and_then(|n| b.nets.get(&n))
+                    })
+                    .and_then(|n| n.item.as_ref().ok())
+                    .map_or_else(|| leaf.to_owned(), |n| n.name.clone());
+                (crate::query::Kind::Net, json!({"net": name}))
+            }
+            _ => continue,
+        };
+        if *kind.get_or_insert(k) == k {
+            terms.push(term);
+        }
+    }
+    let Some(kind) = kind else {
+        return Err(Error::new(
+            Code::InvalidParam,
+            format!("finding {finding} names no component or net a rule can select"),
+        )
+        .with("param", "from_comment"));
+    };
+    let l = layers::Layers::of(p, None);
+    let id = slug(&f.message, &|id: &str| l.get(&layer.full(id)).is_some());
+    Ok(json!({
+        "id": id,
+        "what": f.message,
+        "why": format!("From review finding {rid}/{fid}"),
+        "select": {"all": [{"kind": kind}, {"any": terms}]},
     }))
 }

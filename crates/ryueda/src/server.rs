@@ -3839,12 +3839,14 @@ fn dispatch(
             rule,
             expected_revision,
             dry_run,
+            from_comment,
         } => crate::rulecmd::add(
             session,
             &layer,
             &rule,
             expected_revision.as_deref(),
             dry_run,
+            from_comment.as_deref(),
         ),
         Request::LintRuleEdit {
             full,

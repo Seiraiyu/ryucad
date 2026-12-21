@@ -2517,6 +2517,10 @@ pub enum Request {
         /// nowhere.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         dry_run: bool,
+        /// A recorded review finding the rule starts from (`<finding>` or
+        /// `<review>/<finding>`): `rule`'s fields over what it gives.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_comment: Option<String>,
     },
     /// Set fields of a user rule by its full ID (`null` takes one off).
     #[serde(rename = "lint.rule.edit")]
