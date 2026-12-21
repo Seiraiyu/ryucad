@@ -4,7 +4,9 @@
 //! the same, or either) sets that class's. Its constraints map when
 //! ryueda has them (clearance, widths, holes, vias, edges, pairs,
 //! lengths); anything else is dropped with the rule named, never
-//! approximated. Later rules override earlier ones, as KiCad's do.
+//! approximated. Later rules override earlier ones, as KiCad's do. A
+//! rule between a via and a pad with a positive physical clearance
+//! forbids vias in pads (ryueda 23.C).
 
 use super::Notes;
 use super::sexpr::{self, Sexpr};
@@ -19,6 +21,9 @@ pub struct Dru {
     pub defaults: RuleSet,
     pub classes: BTreeMap<String, RuleSet>,
     pub hole_min: Option<i64>,
+    /// The last `.kicad_dru` rule that set `via_in_pad` (ryueda 23.C), by
+    /// its name, for the import's note.
+    pub via_in_pad_rule: Option<String>,
 }
 
 /// The class a condition names, or `None` (no condition), or why not.
@@ -49,6 +54,33 @@ fn class_of(condition: Option<&str>) -> std::result::Result<Option<String>, ()> 
         }
     }
     one(c).map(Some).ok_or(())
+}
+
+/// Whether a condition pairs a via with a pad (ryueda 23.C, #1709):
+/// `A.Type == 'Via' && B.Type == 'Pad'`, either way round, with a
+/// `Pad_Type == 'SMD'` beside it allowed; nothing else.
+fn via_and_pad(condition: Option<&str>) -> bool {
+    let Some(c) = condition else {
+        return false;
+    };
+    let (mut via, mut pad) = (None, None);
+    for t in c.split("&&") {
+        let t: String = t
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>()
+            .to_ascii_lowercase()
+            .replace('"', "'");
+        match t.as_str() {
+            "a.type=='via'" => via = Some('a'),
+            "b.type=='via'" => via = Some('b'),
+            "a.type=='pad'" => pad = Some('a'),
+            "b.type=='pad'" => pad = Some('b'),
+            "a.pad_type=='smd'" | "b.pad_type=='smd'" => {}
+            _ => return false,
+        }
+    }
+    matches!((via, pad), (Some(v), Some(p)) if v != p)
 }
 
 /// A constraint's value: its `min`, else its `opt`, else its `max`.
@@ -106,6 +138,32 @@ pub fn read(text: &str, source: &str, notes: &mut Vec<Note>) -> Result<Dru> {
                 condition,
                 None,
             );
+            continue;
+        }
+        // A via against a pad with a physical clearance (ryueda 23.C,
+        // #1709): KiCad applies those within a net, so vias stay out of
+        // pads.
+        if via_and_pad(condition) {
+            let mut said = false;
+            for c in rule.children("constraint") {
+                let kind = c.arg(0, "the constraint").unwrap_or("");
+                let (v, _) = value(c, &mut n)?;
+                if matches!(kind, "physical_clearance" | "physical_hole_clearance")
+                    && v.is_some_and(|v| v > 0)
+                {
+                    out.defaults.via_in_pad = Some(crate::board::rules::ViaInPad::Forbidden);
+                    out.via_in_pad_rule = Some(name.clone());
+                    said = true;
+                }
+            }
+            if !said {
+                drop(
+                    notes,
+                    "a condition ryueda's rule sets can't say",
+                    condition,
+                    None,
+                );
+            }
             continue;
         }
         let Ok(class) = class_of(condition) else {
@@ -247,5 +305,38 @@ mod tests {
             over(&a, &RuleSet::default()).via_in_pad,
             Some(ViaInPad::Allowed)
         );
+    }
+
+    #[test]
+    fn a_via_to_pad_physical_clearance_forbids_vias_in_pads() {
+        use crate::board::rules::ViaInPad;
+        // ryueda 23.C (#1709, plan 1561 Decision 4): KiCad applies
+        // physical clearances within a net, so one between a via and a
+        // pad keeps vias out of pads.
+        let text = r#"(version 1)
+          (rule "no via in pad" (constraint physical_hole_clearance (min 0.1mm))
+            (condition "A.Type == 'Via' && B.Type == 'Pad' && B.Pad_Type == 'SMD'"))
+          (rule "other way" (constraint physical_clearance (min 0.05mm))
+            (condition "A.Type == 'Pad' && B.Type == 'Via'"))
+          (rule "zero" (constraint physical_clearance (min 0mm))
+            (condition "A.Type == 'Via' && B.Type == 'Pad'"))"#;
+        let mut notes = Vec::new();
+        let d = read(text, "x.kicad_dru", &mut notes).unwrap();
+        assert_eq!(d.defaults.via_in_pad, Some(ViaInPad::Forbidden));
+        assert_eq!(d.via_in_pad_rule.as_deref(), Some("other way"));
+        // `zero` says nothing: dropped as before.
+        let dropped: Vec<&str> = notes
+            .iter()
+            .filter_map(|n| n.0.error.details["item"].as_str())
+            .collect();
+        assert_eq!(dropped, ["zero"], "{notes:?}");
+        // Pad to pad is no via rule.
+        let d = read(
+            r#"(rule "p" (constraint physical_clearance (min 0.1mm)) (condition "A.Type == 'Pad' && B.Type == 'Pad'"))"#,
+            "x.kicad_dru",
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(d.defaults.via_in_pad, None);
     }
 }
