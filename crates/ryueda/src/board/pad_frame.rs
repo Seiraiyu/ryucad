@@ -100,6 +100,11 @@ pub fn from_own(f: &Frame, q: Point) -> Point {
     Point::new(f.at.x + x, f.at.y + y)
 }
 
+/// Whether a board point lies in the pad's own rectangle.
+pub fn holds(f: &Frame, q: Point) -> bool {
+    inside(f, to_own(f, q))
+}
+
 fn inside(f: &Frame, q: Point) -> bool {
     q.x.abs() <= f.half[0] && q.y.abs() <= f.half[1]
 }

@@ -441,9 +441,27 @@ pub fn to_plane(
                 continue;
             };
             let dist = g.g.from(node);
+            // A via in the pad's own copper (its centre in the pad, on the
+            // pad's layer) joins it with no track: the length is between
+            // their centres (ryueda 16.D's Task 22, the buck's caps).
+            let side = if pd.top {
+                0
+            } else {
+                s.copper_layers.saturating_sub(1)
+            };
+            let frame = super::pad_frame::frame(pd);
+            let in_pad = s.vias.iter().filter(|v| {
+                let (lo, hi) = (v.from.min(v.to), v.from.max(v.to));
+                v.net == net
+                    && lo <= side
+                    && side <= hi
+                    && layers.iter().any(|l| lo <= *l && *l <= hi)
+                    && super::pad_frame::holds(&frame, v.at)
+            });
             let best = via_nodes
                 .iter()
                 .filter_map(|(n, id)| dist.get(*n).copied().flatten().map(|d| (d, *id)))
+                .chain(in_pad.map(|v| ((v.at.minus(pd.at).len2() as f64).sqrt(), &v.id)))
                 .min_by(|x, y| x.0.total_cmp(&y.0).then_with(|| x.1.cmp(y.1)));
             let length = best.map(|(d, _)| d.round() as i64);
             if length.is_some_and(|l| l <= rule.value) {
@@ -669,7 +687,9 @@ mod tests {
     fn a_decoupling_cap_far_from_its_via_is_smd_to_plane() {
         use crate::board::pour::{Pour, PourInfo};
         use crate::board::rules::PartFacts;
-        let judged = |via_x: Option<i64>, part: &str, json: &str| {
+        // A via in the pad itself, no track: it reaches the plane from
+        // the pad's own copper (`in_pad`, the via's centre in the pad).
+        let judged_with = |via_x: Option<i64>, part: &str, json: &str, in_pad: Option<i64>| {
             let mut s = board(20 * MM, 10 * MM);
             s.layers(4).smd(
                 part,
@@ -687,6 +707,9 @@ mod tests {
                     &[(2 * MM, 5 * MM), (x, 5 * MM)],
                 )
                 .via("v1", "gnd", (x, 5 * MM), 300 * UM, 600 * UM);
+            }
+            if let Some(x) = in_pad {
+                s.via("v2", "gnd", (x, 5 * MM), 150 * UM, 300 * UM);
             }
             let mut r = rules_of(json);
             s.pours.push(PourInfo {
@@ -724,6 +747,8 @@ mod tests {
             let st = crate::board::stackup::even(&crate::board::preset::JLC_4L, 4).unwrap();
             to_plane(&s, &st, "b", &r)
         };
+        let judged =
+            |via_x: Option<i64>, part: &str, json: &str| judged_with(via_x, part, json, None);
         let f = judged(Some(5 * MM), "c1", "{}");
         assert_eq!(f.len(), 1, "{f:?}");
         assert_eq!(f[0].code, Code::SmdToPlane);
@@ -737,6 +762,13 @@ mod tests {
         assert_eq!(none.len(), 1, "{none:?}");
         assert_eq!(none[0].details["length_nm"], serde_json::Value::Null);
         assert_eq!(none[0].details["reached"], false);
+        // ryueda 16.D's Task 22 (the buck's decoupling, repaired by vias
+        // in its caps' pads): a via in the pad reaches the plane by the
+        // distance between their centres; one beside the pad, joined by
+        // nothing, doesn't.
+        assert!(judged_with(None, "c1", "{}", Some(2 * MM)).is_empty());
+        assert!(judged_with(None, "c1", "{}", Some(2_100_000)).is_empty());
+        assert_eq!(judged_with(None, "c1", "{}", Some(3 * MM)).len(), 1);
         assert!(
             judged(
                 Some(5 * MM),
