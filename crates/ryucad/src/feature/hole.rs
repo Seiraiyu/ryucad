@@ -123,7 +123,7 @@ fn error_json(e: &Error) -> Value {
     v
 }
 
-pub(crate) const HOLE: [&str; 29] = [
+pub(crate) const HOLE: [&str; 30] = [
     "sketch",
     "points",
     "places",
@@ -153,6 +153,7 @@ pub(crate) const HOLE: [&str; 29] = [
     "starts",
     "thread_depth",
     "tap_drill",
+    "reverse",
 ];
 
 /// A hole whose sizes don't derive is refused when written: a project
@@ -493,6 +494,8 @@ pub(crate) fn hole_from(
             o.insert("places".into(), places_json(v, part)?);
             o.remove("sketch");
             o.remove("points");
+            // A sketch hole's reverse is the sketch's; places carry their own.
+            o.remove("reverse");
         }
     }
     if let Some(d) = &f.diameter {
@@ -516,6 +519,28 @@ pub(crate) fn hole_from(
     }
     if let Some(t) = &f.targets {
         o.insert("targets".into(), json!(t));
+    }
+    // Reverse turns every place, or a sketch hole whole (#1635).
+    if let Some(r) = f.reverse {
+        match o.get_mut("places") {
+            Some(Value::Object(places)) => {
+                for p in places.values_mut() {
+                    let p = p.as_object_mut().expect("a place is an object");
+                    if r {
+                        p.insert("reverse".into(), json!(true));
+                    } else {
+                        p.remove("reverse");
+                    }
+                }
+            }
+            _ => {
+                if r {
+                    o.insert("reverse".into(), json!(true));
+                } else {
+                    o.remove("reverse");
+                }
+            }
+        }
     }
     let mut o = crate::doc::files::Obj::new(&v, "")?;
     let h = Hole::from_fields(&mut o, unit, env)?;

@@ -408,7 +408,8 @@ fn reach_back(from: Point3, down: Vector3, targets: &[&Built]) -> f64 {
 }
 
 /// The hole's tool: its profile turned all round its axis, at the
-/// sketch's origin, drilling against the sketch's normal; and its frame's
+/// sketch's origin, drilling against the sketch's normal (along it when
+/// reversed); and its frame's
 /// origin, from which each point's tool is placed.
 #[allow(clippy::too_many_arguments)]
 pub fn tool(
@@ -420,7 +421,7 @@ pub fn tool(
     targets: &[&Built],
     before: &dyn Results,
 ) -> Result<(Built, Point3)> {
-    let drill = Drill::of_sketch(solved)?;
+    let drill = Drill::of_sketch(solved, h.reverse)?;
     let d = depth(part, id, h, s, drill.origin, drill.down, targets, before)?;
     let up = if s.spotface.is_some() {
         reach_back(drill.origin, drill.down, targets)
@@ -593,6 +594,13 @@ fn far_reaches_mouth(id: &Id, s: &Sizes, exit: f64) -> Result<()> {
     Ok(())
 }
 
+/// The way a sketch hole drills: against its sketch's normal, or along it
+/// when reversed (ryucad 52.B).
+pub fn sketch_down(solved: &Solved, reverse: bool) -> Vector3 {
+    let n = solved.frame.apply_vector(Vector3::new(0.0, 0.0, 1.0));
+    if reverse { n } else { -n }
+}
+
 /// The frame a hole's tool is built in: its mouth's centre, two axes
 /// across the bore, and the way it drills. A sketch hole's is its
 /// sketch's frame (drilling against its normal), as it has always been;
@@ -607,16 +615,23 @@ pub struct Drill {
 }
 
 impl Drill {
-    pub fn of_sketch(solved: &Solved) -> Result<Drill> {
+    pub fn of_sketch(solved: &Solved, reverse: bool) -> Result<Drill> {
         let f = Frame::from_rigid(&solved.frame).map_err(|e| {
             Error::new(Code::Internal, "a sketch frame that isn't one")
                 .with("kernel", format!("{e:?}"))
         })?;
+        // Reversed, y turns with the drill so x, y and the way up stay a
+        // right-handed frame.
+        let (y, down) = if reverse {
+            (-f.y().get(), f.z().get())
+        } else {
+            (f.y().get(), -f.z().get())
+        };
         Ok(Drill {
             origin: f.origin(),
             x: f.x().get(),
-            y: f.y().get(),
-            down: -f.z().get(),
+            y,
+            down,
         })
     }
 
@@ -765,7 +780,7 @@ pub fn mouths(
     match &h.sketch {
         Some(sk) => {
             let solved = crate::rebuild::sketch_input(part, fid, sk, before)?;
-            let axis = -solved.frame.apply_vector(Vector3::new(0.0, 0.0, 1.0));
+            let axis = sketch_down(solved, h.reverse);
             Ok(points(fid, h, sk, solved)?
                 .into_iter()
                 .map(|(pt, at)| (pt, at, axis))

@@ -598,6 +598,49 @@ fn a_coaxial_counterbore_from_a_face_seats_at_the_top() {
 }
 
 #[test]
+fn a_reversed_sketch_hole_drills_along_its_sketch() {
+    // A sketch on the plate's bottom plane (xy, normal +z up into the
+    // plate): a hole drills against it, down and out of the plate, so
+    // a through-all one is refused; reversed, it drills up through the
+    // plate (#1635).
+    let dir = tempfile::tempdir().unwrap();
+    ryucad::server::init(dir.path(), None).unwrap();
+    let mut s = Session::open(dir.path()).unwrap();
+    must(&mut s, "part.create", json!({"part": "p"}));
+    must(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "box", "id": "b", "params": {"x": 40, "y": 30, "z": 10}}),
+    );
+    must(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "sketch", "id": "s", "plane": "xy"}),
+    );
+    must(
+        &mut s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "s", "ops": [
+            {"op": "add", "type": "point", "at": [20, 15]},
+            {"op": "add", "type": "fix", "a": "p1"}]}),
+    );
+    let hole = |reverse: bool| {
+        let mut h = json!({"part": "p", "type": "hole", "id": "h", "sketch": "s",
+                           "diameter": 4, "depth": "through_all"});
+        if reverse {
+            h["reverse"] = json!(true);
+        }
+        h
+    };
+    must(&mut s, "feature.add", hole(false));
+    let part = Id::parse("p", "part").unwrap();
+    assert_eq!(s.rebuilt(&part).unwrap().failed(), 1);
+    must(&mut s, "feature.delete", json!({"part": "p", "id": "h"}));
+    must(&mut s, "feature.add", hole(true));
+    near(volume(&mut s), 40.0 * 30.0 * 10.0 - PI * 4.0 * 10.0);
+}
+
+#[test]
 fn a_place_drilled_away_from_its_targets_is_refused_when_written() {
     // A blind ⌀2 hole 2 mm deep at a point on a 5 mm box's top face,
     // reversed: its tool reached back through the whole box and removed
