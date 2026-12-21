@@ -549,3 +549,130 @@ fn kinked_prisms_build_within_their_blends_reach() {
         }
     }
 }
+
+/// #1786 item 2 in small: a 40 × 30 × 10 mm prism with R5 corners,
+/// notched from below beyond x = 6 mm (6 mm high, right through in y), so
+/// the notch's bottom edge at x = 6 runs from the wall y = 0 to y = 30
+/// just past where each wall's straight run turns into its corner arc
+/// (x = 5). Filleted `r`, the rail on the underside, at x = 6 − r, misses
+/// the straight rim from r = 1 and crosses the corner arc's instead: the
+/// cut runs on past the smooth vertex. The ends are the vertical walls,
+/// so the fillet takes its corner's section at x, times the prism's
+/// length there. `key` is the notch's.
+fn notched_corner_filleted(r: f64, key: u128) -> (Body, Body) {
+    notched_corner_blended(key, fillet_or(r, false))
+}
+
+/// A fillet of `r` mm, or with `chamfer` an equal chamfer of `r` mm, as a
+/// function of the edge.
+fn fillet_or(r: f64, chamfer: bool) -> impl Fn(Name) -> EdgeBlend {
+    move |edge| {
+        if chamfer {
+            EdgeBlend {
+                edge,
+                kind: BlendKind::Chamfer(ryukei::blend::Chamfer::Equal { distance: r * MM }),
+            }
+        } else {
+            fillet(edge, r * MM)
+        }
+    }
+}
+
+/// The notched prism of [`notched_corner_filleted`] with `blend` of its
+/// notch's bottom edge.
+fn notched_corner_blended(key: u128, blend: impl Fn(Name) -> EdgeBlend) -> (Body, Body) {
+    use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
+    let prism = rounded_prism(40.0 * MM, 30.0 * MM, 5.0 * MM, 10.0 * MM, &Rigid::IDENTITY);
+    let notch = primitive::block(OpKey(key), 35.0 * MM, 32.0 * MM, 7.0 * MM, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let tool = Tool {
+        key: ToolKey(1),
+        body: &notch,
+        place: Rigid::translation(Vector3::new(6.0 * MM, -MM, -MM)),
+    };
+    let b = boolean(OpKey(4), BooleanOp::Subtract, &prism, &[tool])
+        .unwrap()
+        .0;
+    let edge = edges_where(&b, &Rigid::IDENTITY, |p, q| {
+        at(p[0], 6.0 * MM) && at(q[0], 6.0 * MM) && at(p[2], 0.0) && at(q[2], 0.0)
+    });
+    assert_eq!(edge.len(), 1);
+    let f = blended(&b, &[blend(edge[0])]);
+    (b, f)
+}
+
+/// What the notch's fillet of `r` mm takes, in mm³: its corner's height
+/// above the underside at each x (`u = r sin θ` past its axis), times the
+/// prism's length there (30 mm less the corner arcs' bites below x = 5),
+/// by Simpson's rule over θ, split where x = 5.
+fn notched_corner_taken(r: f64) -> f64 {
+    notched_corner_taken_by(r, false)
+}
+
+/// As [`notched_corner_taken`], or with `chamfer` for an equal chamfer of
+/// `r` mm: its corner's height at `u = r sin θ` past the chamfer's foot is
+/// `u`.
+fn notched_corner_taken_by(r: f64, chamfer: bool) -> f64 {
+    let x0 = 6.0;
+    let length = |x: f64| {
+        if x < 5.0 {
+            30.0 - 2.0 * (5.0 - math::sqrt(25.0 - (5.0 - x) * (5.0 - x)))
+        } else {
+            30.0
+        }
+    };
+    let f = |t: f64| {
+        let x = x0 - r + r * math::sin(t);
+        let height = if chamfer {
+            r * math::sin(t)
+        } else {
+            r * (1.0 - math::cos(t))
+        };
+        height * length(x) * r * math::cos(t)
+    };
+    let simpson = |a: f64, b: f64| {
+        let n = 4000;
+        let h = (b - a) / f64::from(n);
+        (0..=n)
+            .map(|i| {
+                let w = if i == 0 || i == n {
+                    1.0
+                } else if i % 2 == 1 {
+                    4.0
+                } else {
+                    2.0
+                };
+                w * f(a + h * f64::from(i))
+            })
+            .sum::<f64>()
+            * h
+            / 3.0
+    };
+    let s = (5.0 - x0 + r) / r;
+    if s > 0.0 && s < 1.0 {
+        let t5 = math::asin(s);
+        simpson(0.0, t5) + simpson(t5, PI / 2.0)
+    } else {
+        simpson(0.0, PI / 2.0)
+    }
+}
+
+/// #1786 item 2: a fillet whose rail runs past its cut's smooth end onto
+/// the next rim edge, its end curve over both end faces.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn a_fillet_whose_rail_runs_past_its_cut_ends_across_the_run() {
+    // The notch's key decides which face the rail takes: with 3 the
+    // underside, whose cut runs on; with 4 the notch's side, so the chain
+    // rails on the underside instead.
+    for (key, r) in [(3, 0.5), (3, 2.0), (3, 4.0)] {
+        let (b, f) = notched_corner_filleted(r, key);
+        let mm3 = 1e-9;
+        let taken = (volume(&b, 2e-7) - volume(&f, 2e-7)) / mm3;
+        near(taken, notched_corner_taken(r), 2.0 * chord_bound(r, 30.0));
+    }
+}
