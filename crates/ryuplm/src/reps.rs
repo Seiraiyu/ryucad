@@ -424,21 +424,21 @@ pub fn eda_lines_with(
     eda_answer(&out.stdout, own)
 }
 
-/// The direct children of ryucad's `part` (in `src`, loaded as if at
-/// `root`) as lines: ryupdm's indented BOM one level deep, each row its
+/// The direct children of ryucad's `part` (in `src`, already loaded as
+/// `project`) as lines: ryupdm's indented BOM one level deep, each row its
 /// part, project (`own` for the project's own parts), instance count and
-/// item number. A plain part has none.
+/// item number. A plain part has none. `cache` is the structure reader's,
+/// kept by the caller across the parts of one project (#1656).
 #[cfg(feature = "cad")]
 pub fn cad_lines(
     src: &dyn Source,
-    root: &Path,
+    project: &ryucad_doc::doc::project::Project,
+    cache: &mut ryupdm::structure::Cache,
     own: &ProjectId,
     part: &Id,
 ) -> Result<Vec<RepLine>> {
     use ryucad_doc::doc::assembly::Rev;
-    let project = ryucad_doc::doc::project::Project::load_from(root, src)?;
-    let mut cache = ryupdm::structure::Cache::new();
-    let mut reader = ryupdm::structure::Reader::new(src, &project, None, None, &mut cache);
+    let mut reader = ryupdm::structure::Reader::new(src, project, None, None, cache);
     let tree = ryupdm::bom::tree(&mut reader, part, &Rev::Working, Some(1))?;
     Ok(tree
         .children
@@ -452,6 +452,16 @@ pub fn cad_lines(
             refdes: None,
         })
         .collect())
+}
+
+/// A ryucad project read once for a run (#1656): its files at a commit
+/// (`None`: the working files, read from its folder), the project loaded
+/// from them, and the structure reader's cache.
+#[cfg(feature = "cad")]
+struct Loaded {
+    files: Option<BTreeMap<String, Vec<u8>>>,
+    project: ryucad_doc::doc::project::Project,
+    cache: ryupdm::structure::Cache,
 }
 
 /// The commit `rev` names in `repo`, in hex (ryupdm's own rule).
@@ -479,6 +489,14 @@ pub struct Disk {
     repo: Option<gix::Repository>,
     workdir: Option<PathBuf>,
     memo: BTreeMap<(String, ProjectId, Id, At), std::result::Result<Read, Error>>,
+    /// ryucad projects loaded for this run, by folder and commit (`None`
+    /// for the working files): each once, however many links name it
+    /// (#1656: a deep BOM loaded the project once per linked part).
+    #[cfg(feature = "cad")]
+    projects: BTreeMap<(PathBuf, Option<String>), std::result::Result<Loaded, Error>>,
+    /// How many ryucad projects this reader loaded: what the tests count.
+    #[cfg(all(test, feature = "cad"))]
+    loads: usize,
 }
 
 impl Disk {
@@ -494,6 +512,10 @@ impl Disk {
             repo,
             workdir,
             memo: BTreeMap::new(),
+            #[cfg(feature = "cad")]
+            projects: BTreeMap::new(),
+            #[cfg(all(test, feature = "cad"))]
+            loads: 0,
         }
     }
 
@@ -512,7 +534,7 @@ impl Disk {
         })
     }
 
-    fn read(&self, link: &crate::item::Link, at: &At) -> Result<Read> {
+    fn read(&mut self, link: &crate::item::Link, at: &At) -> Result<Read> {
         let dir = self
             .index
             .dir(&link.product, &link.project)
@@ -543,7 +565,7 @@ impl Disk {
     /// given (the catalogue's commit, the representation being in its work
     /// tree), else its working files.
     fn product_lines(
-        &self,
+        &mut self,
         dir: &Path,
         link: &crate::item::Link,
         commit: Option<&str>,
@@ -577,24 +599,66 @@ impl Disk {
 
     #[cfg(feature = "cad")]
     fn cad(
-        &self,
+        &mut self,
         dir: &Path,
         link: &crate::item::Link,
         commit: Option<&str>,
     ) -> Result<Vec<RepLine>> {
+        let key = (dir.to_path_buf(), commit.map(str::to_owned));
+        if !self.projects.contains_key(&key) {
+            let loaded = self.load(dir, commit);
+            #[cfg(test)]
+            {
+                self.loads += 1;
+            }
+            self.projects.insert(key.clone(), loaded);
+        }
+        let loaded = match self.projects.get_mut(&key) {
+            Some(Ok(l)) => l,
+            Some(Err(e)) => return Err(e.clone()),
+            None => unreachable!("loaded above"),
+        };
+        let folder = crate::source::Folder(dir);
+        let src: &dyn Source = match &loaded.files {
+            Some(files) => files,
+            None => &folder,
+        };
+        cad_lines(
+            src,
+            &loaded.project,
+            &mut loaded.cache,
+            &link.project,
+            &link.part,
+        )
+    }
+
+    /// The ryucad project in `dir`, at `commit` when given (inside the
+    /// catalogue's work tree), else its working files.
+    #[cfg(feature = "cad")]
+    fn load(&self, dir: &Path, commit: Option<&str>) -> Result<Loaded> {
+        use ryucad_doc::doc::project::Project;
         match (commit, &self.repo) {
             (Some(c), Some(repo)) => {
                 let prefix = self.prefix(dir).unwrap_or_default();
                 let files = ryupdm::history::files_for::<ryupdm::cad::Cad>(repo, c, &prefix)?;
-                cad_lines(&files, Path::new(""), &link.project, &link.part)
+                let project = Project::load_from(Path::new(""), &files)?;
+                Ok(Loaded {
+                    files: Some(files),
+                    project,
+                    cache: ryupdm::structure::Cache::new(),
+                })
             }
-            _ => cad_lines(&crate::source::Folder(dir), dir, &link.project, &link.part),
+            _ => Ok(Loaded {
+                files: None,
+                project: Project::load_from(dir, &crate::source::Folder(dir))?,
+                cache: ryupdm::structure::Cache::new(),
+            }),
         }
     }
 
     #[cfg(not(feature = "cad"))]
     fn cad(
-        &self,
+        &mut self,
         _dir: &Path,
         _link: &crate::item::Link,
         _commit: Option<&str>,
@@ -887,7 +951,10 @@ pub(crate) mod tests {
         );
         let src = crate::source::Folder(&top.join("mech"));
         let id = |s: &str| Id::parse(s, "part").unwrap();
-        let lines = cad_lines(&src, &top.join("mech"), &pid(3), &id("frame")).unwrap();
+        let project =
+            ryucad_doc::doc::project::Project::load_from(&top.join("mech"), &src).unwrap();
+        let mut cache = ryupdm::structure::Cache::new();
+        let lines = cad_lines(&src, &project, &mut cache, &pid(3), &id("frame")).unwrap();
         let got: Vec<(String, Option<ProjectId>, u64)> = lines
             .iter()
             .map(|l| (l.part.to_string(), l.project.clone(), l.quantity))
@@ -901,7 +968,7 @@ pub(crate) mod tests {
         );
         // A plain part has no lines.
         assert!(
-            cad_lines(&src, &top.join("mech"), &pid(3), &id("bolt"))
+            cad_lines(&src, &project, &mut cache, &pid(3), &id("bolt"))
                 .unwrap()
                 .is_empty()
         );
@@ -937,6 +1004,49 @@ pub(crate) mod tests {
             part: id("r10k"),
         };
         assert!(disk.lines(&comp, &At::Working).unwrap().lines.is_empty());
+    }
+
+    /// #1656: forty links into one ryucad project load it once at the
+    /// working files and once at a commit, however many parts they name.
+    #[cfg(feature = "cad")]
+    #[test]
+    fn a_project_is_loaded_once_per_revision_however_many_links_name_it() {
+        let d = tempfile::tempdir().unwrap();
+        let top = d.path().canonicalize().unwrap();
+        let parts: Vec<String> = (0..40).map(|k| format!("p{k}")).collect();
+        let names: Vec<&str> = parts.iter().map(String::as_str).collect();
+        cad_project(&top.join("mech"), &pid(3), &names, &[]);
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .current_dir(&top)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "forty parts"]);
+        let repo = gix::discover(&top).unwrap();
+        let commit = commit_hex(&repo, "HEAD").unwrap();
+        let mut disk = Disk::new(Index::scan(std::slice::from_ref(&top)), &top);
+        for at in [At::Working, At::Commit(commit)] {
+            for p in &parts {
+                let link = crate::item::Link {
+                    product: "ryucad".into(),
+                    project: pid(3),
+                    part: Id::parse(p, "part").unwrap(),
+                };
+                let r = disk.lines(&link, &at).unwrap();
+                assert!(r.lines.is_empty(), "a plain part is a leaf");
+            }
+        }
+        assert_eq!(
+            disk.loads, 2,
+            "once at the working files, once at the commit"
+        );
     }
 
     #[cfg(not(feature = "cad"))]
