@@ -329,11 +329,36 @@ fn seg_dist2_within(a: Point, b: Point, p: Point, reach: i128) -> bool {
     lhs <= rhs
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread took the sweep (a test's count).
+    pub(crate) static GENERAL: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Combines two operands: `op` of `a` filled by `rule_a` and `b` filled by
 /// `rule_b`. The result's bound is the larger operand's plus a nanometre
 /// for the snapping. Where an exact fast path can give the general
 /// path's polygons it does (ryueda 21.D, #1112); otherwise the sweep.
 pub fn boolean(a: &Rings, rule_a: FillRule, b: &Rings, rule_b: FillRule, op: Op) -> Polygons {
+    if let Some(p) = convex::two_rings(a, rule_a, b, rule_b, op) {
+        return p;
+    }
+    if let Some(p) = convex::one_ring(a, rule_a, b, op) {
+        return p;
+    }
+    general(a, rule_a, b, rule_b, op)
+}
+
+/// [`boolean`] by snap rounding and the sweep, whatever the operands:
+/// the reference every fast path is fuzzed against (`testing`).
+#[cfg(feature = "testing")]
+pub fn general_boolean(
+    a: &Rings,
+    rule_a: FillRule,
+    b: &Rings,
+    rule_b: FillRule,
+    op: Op,
+) -> Polygons {
     general(a, rule_a, b, rule_b, op)
 }
 
@@ -345,6 +370,8 @@ pub(crate) fn general(
     rule_b: FillRule,
     op: Op,
 ) -> Polygons {
+    #[cfg(test)]
+    GENERAL.with(|g| g.set(g.get() + 1));
     let mut edges = Vec::new();
     for (operand, rings) in [(0u8, a), (1u8, b)] {
         for r in &rings.rings {
@@ -436,6 +463,57 @@ mod tests {
 
     fn p(x: i64, y: i64) -> Point {
         Point::new(x, y)
+    }
+
+    #[test]
+    fn the_fills_commonest_booleans_take_no_sweep() {
+        let opts = FlattenOptions::default();
+        let pad = simplify(
+            &Rings::new(
+                vec![vec![
+                    p(0, 0),
+                    p(500_000, 0),
+                    p(500_000, 300_000),
+                    p(0, 300_000),
+                ]],
+                0,
+            ),
+            FillRule::NonZero,
+        );
+        let before = GENERAL.with(|g| g.get());
+        let grown = grow(&pad, 150_000, &opts);
+        let area = simplify(
+            &Rings::new(
+                vec![vec![
+                    p(0, 0),
+                    p(9_000_000, 0),
+                    p(9_000_000, 9_000_000),
+                    p(0, 9_000_000),
+                ]],
+                0,
+            ),
+            FillRule::NonZero,
+        );
+        let tile = Polygons {
+            polygons: vec![Polygon {
+                outer: vec![
+                    p(1_000_000, 1_000_000),
+                    p(2_000_000, 1_000_000),
+                    p(2_000_000, 2_000_000),
+                    p(1_000_000, 2_000_000),
+                ],
+                holes: vec![],
+            }],
+            bound: 1,
+        };
+        let cut = intersection(&area, &tile);
+        assert_eq!(
+            GENERAL.with(|g| g.get()),
+            before,
+            "a grown pad and a tile's square took the sweep"
+        );
+        assert_eq!(grown.polygons.len(), 1);
+        assert_eq!(cut.polygons[0].outer, tile.polygons[0].outer);
     }
 
     fn sq(x0: i64, y0: i64, x1: i64, y1: i64) -> Vec<Point> {
