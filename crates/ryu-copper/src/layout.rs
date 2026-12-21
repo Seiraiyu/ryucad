@@ -7,6 +7,7 @@
 //! names what the caller knows.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use ryu_board::geom::{Nm, Point};
 use ryu_board::model::Side;
@@ -27,8 +28,10 @@ pub struct Layer {
 pub struct Item {
     /// The layer's index in [`Layout::layers`].
     pub layer: usize,
-    /// Its shape, its parts with their polarity in drawing order.
-    pub shape: Shape,
+    /// Its shape, its parts with their polarity in drawing order, shared
+    /// (ryueda 21.C, #1130: a layout carried or assembled copies a
+    /// pointer, never the shape).
+    pub shape: Arc<Shape>,
     /// The net the source claims for it, if any.
     pub net: Option<String>,
 }

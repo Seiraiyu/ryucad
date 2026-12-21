@@ -1861,6 +1861,30 @@ fn a_scale_board_is_checked_and_edited_within_its_bars() {
         pieces < bar(Duration::from_millis(10)),
         "live.pieces {pieces:?}"
     );
+    // Design 1374's budgets for 21.C on the same writes: the check within
+    // 30 ms, the compare within 5 ms, and the shapes concatenated and the
+    // layout's items built under 5 ms each (#1127, #1129, #1130).
+    let (check, compare) = (worst_of("live.check"), worst_of("apply.compare"));
+    let (concat, build) = (worst_of("assemble.concat"), worst_of("apply.build"));
+    println!(
+        "scale board: a track write's stages: live.check worst {check:?}, apply.compare worst {compare:?}, assemble.concat worst {concat:?}, apply.build worst {build:?}"
+    );
+    assert!(
+        check <= bar(Duration::from_millis(30)),
+        "live.check {check:?}"
+    );
+    assert!(
+        compare <= bar(Duration::from_millis(5)),
+        "apply.compare {compare:?}"
+    );
+    assert!(
+        concat < bar(Duration::from_millis(5)),
+        "assemble.concat {concat:?}"
+    );
+    assert!(
+        build < bar(Duration::from_millis(5)),
+        "apply.build {build:?}"
+    );
     // Part 4, on the in1 plane's net, moved a little.
     let occ4 = spec.occurrence(4);
     let refdes = ryueda(&["board", "show", "main"])["occurrences"]
