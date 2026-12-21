@@ -23797,3 +23797,67 @@ fn check_carries_rule_findings_as_lint_rule_and_never_personal_ones() {
     assert!(d.to_string().contains("user_mine"), "{d}");
     assert!(d.to_string().contains(r#""severity":"preference""#), "{d}");
 }
+
+impl Pair {
+    /// [`Pair::breakout`] whose organisation's style is the `passives`
+    /// library's (`schematic.style_from`), with a rule there, and a
+    /// project rule (ryueda 18.D).
+    fn breakout_with_org_rules() -> Pair {
+        let p = Pair::breakout();
+        let m = fs::read_to_string(p.direct.join("board/ryueda.json")).unwrap();
+        let mut v: Value = serde_json::from_str(&m).unwrap();
+        v["schematic"] = json!({"style_from": "passives"});
+        p.write("board/ryueda.json", &ryueda::canonical::to_string(&v));
+        p.write(
+            "passives/style.json",
+            r#"{"kind": "ryueda.style", "format": 1}"#,
+        );
+        p.write(
+            "passives/library/rules/upper.json",
+            r#"{"kind":"ryueda.rule","format":1,"id":"upper","what":"Nets are in capitals",
+            "select":{"kind":"net"},"require":{"name":"/^[A-Z0-9_]+$/"}}"#,
+        );
+        p.write(
+            "board/rules/r1_left.json",
+            r#"{"kind":"ryueda.rule","format":1,"id":"r1_left","what":"R1 left of J1","weight":1,
+            "select":{"all":[{"kind":"component"},{"name":"R1"}]},
+            "require":{"position":{"of":{"name":"J1"},"side":"left"}}}"#,
+        );
+        p
+    }
+}
+
+/// ryueda 18.D: a rule file moves its layer's revision: a project rule
+/// the project's, an organisation's rule the style's (and its library's).
+#[test]
+fn a_rule_change_moves_its_layers_revision() {
+    let p = Pair::breakout_with_org_rules();
+    p.ok(&["layout"]);
+    let revs = || p.ok(&["scene", "--block", "breakout"])["revisions"].clone();
+    let r0 = revs();
+    let l = p.ok(&["lint"]);
+    let full: Vec<&str> = l["user_rules"]["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["full"].as_str().unwrap())
+        .collect();
+    assert_eq!(full, ["org:upper", "project:r1_left"], "{l}");
+    let text = fs::read_to_string(p.direct.join("board/rules/r1_left.json")).unwrap();
+    p.write(
+        "board/rules/r1_left.json",
+        &text.replace("\"weight\":1", "\"weight\":2"),
+    );
+    let r1 = revs();
+    assert_ne!(r0["project"], r1["project"]);
+    assert_eq!(r0["style"], r1["style"]);
+    let text = fs::read_to_string(p.direct.join("passives/library/rules/upper.json")).unwrap();
+    p.write(
+        "passives/library/rules/upper.json",
+        &text.replace("capitals", "CAPITALS"),
+    );
+    let r2 = revs();
+    assert_ne!(r1["style"], r2["style"]);
+    assert_ne!(r1["lib/passives"], r2["lib/passives"]);
+    assert_eq!(r1["project"], r2["project"]);
+}

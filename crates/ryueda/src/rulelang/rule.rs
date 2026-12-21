@@ -190,10 +190,14 @@ pub fn read(bytes: &[u8], path: &str) -> Result<(Rule, Vec<Found>)> {
 }
 
 /// The rules in `dir` (a project's `rules/`), by ID, each with its
-/// faults; and the faults of files there that aren't rules.
-pub fn load(src: &dyn Source, dir: &str) -> Result<(Rules, Vec<Found>)> {
+/// faults; the faults of files there that aren't rules; and a digest of
+/// every file there, name and bytes in name order, when there are any
+/// (the project's revision takes it).
+pub fn load(src: &dyn Source, dir: &str) -> Result<(Rules, Vec<Found>, Option<blake3::Hash>)> {
     let mut out = BTreeMap::new();
     let mut faults = Vec::new();
+    let mut h = blake3::Hasher::new();
+    let mut any = false;
     for (file, kind) in src.list(dir)? {
         let path = join(dir, &file);
         let id = file
@@ -212,6 +216,11 @@ pub fn load(src: &dyn Source, dir: &str) -> Result<(Rules, Vec<Found>)> {
         let Some(bytes) = src.read(&path)? else {
             continue;
         };
+        any = true;
+        h.update(&(file.len() as u64).to_le_bytes());
+        h.update(file.as_bytes());
+        h.update(&(bytes.len() as u64).to_le_bytes());
+        h.update(&bytes);
         let loaded = match read(&bytes, &path) {
             Ok((r, f)) => Loaded {
                 item: Ok(r),
@@ -224,7 +233,7 @@ pub fn load(src: &dyn Source, dir: &str) -> Result<(Rules, Vec<Found>)> {
         };
         out.insert(id, loaded);
     }
-    Ok((out, faults))
+    Ok((out, faults, any.then(|| h.finalize())))
 }
 
 #[cfg(test)]

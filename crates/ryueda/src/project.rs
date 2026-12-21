@@ -813,7 +813,8 @@ impl Project {
         review_faults.extend(record_faults);
         // Comments (ryueda 19.A) are read, never hashed into the revision.
         let (comments, comment_faults) = crate::comment::load(src)?;
-        let (rules, rule_faults) = crate::rulelang::rule::load(src, crate::rulelang::rule::DIR)?;
+        let (rules, rule_faults, rules_digest) =
+            crate::rulelang::rule::load(src, crate::rulelang::rule::DIR)?;
         let mut h = blake3::Hasher::new();
         h.update(b"ryueda.project.1");
         design::piece(&mut h, &bytes);
@@ -829,6 +830,11 @@ impl Project {
         if let Some(l) = &lint {
             h.update(b"ryueda.lint");
             design::piece(&mut h, l);
+        }
+        // Likewise its schematic rules (ryueda 18.D).
+        if let Some(d) = &rules_digest {
+            h.update(b"ryueda.rules");
+            h.update(d.as_bytes());
         }
         // Likewise its sourcing.
         if let Some(b) = &parts {
