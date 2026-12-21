@@ -18099,6 +18099,70 @@ fn with_ipc2581_fixture() -> Pair {
     p
 }
 
+/// `allegro-small.xml` with a fourth GND via at the centre of R1's GND
+/// pad (0.530, 1.000): its 0.024 in disc wholly in the 0.030 in pad.
+/// `plating` is its drill's `platingStatus` (ryueda 23.C, #1709).
+fn allegro_with_via_in_pad(plating: &str) -> String {
+    let src = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/ipc2581/allegro-small.xml"),
+    )
+    .unwrap();
+    let pad = r#"<Set net="GND" testPoint="false" plate="true" padUsage="VIA" geometry="VIA"><Pad padstackDefRef="VIA"><Location x="0.600" y="0.750"/><StandardPrimitiveRef id="CIRCLE_V"/></Pad></Set>"#;
+    let new_pad = pad.replace(r#"x="0.600" y="0.750""#, r#"x="0.530" y="1.000""#);
+    let hole = r#"<Set net="GND" geometry="VIA"><Hole name="H3" diameter="0.012" platingStatus="VIA" plusTol="0.0" minusTol="0.0" x="0.600" y="0.750"/></Set>"#;
+    let new_hole = format!(
+        r#"<Set net="GND" geometry="VIA"><Hole name="H7" diameter="0.012" platingStatus="{plating}" plusTol="0.0" minusTol="0.0" x="0.530" y="1.000"/></Set>"#
+    );
+    assert_eq!(
+        src.matches(pad).count(),
+        2,
+        "the GND via's pads, top and bottom"
+    );
+    assert_eq!(src.matches(hole).count(), 1);
+    src.replace(pad, &format!("{pad}{new_pad}"))
+        .replace(hole, &format!("{hole}{new_hole}"))
+}
+
+/// A pair at `board` holding `src/via-in-pad.xml` (ryueda 23.C).
+fn with_via_in_pad_fixture(plating: &str) -> Pair {
+    let p = with_ipc2581_fixture();
+    for top in [&p.direct, &p.daemon] {
+        fs::write(
+            top.join("src/via-in-pad.xml"),
+            allegro_with_via_in_pad(plating),
+        )
+        .unwrap();
+    }
+    p
+}
+
+/// A board's rules file as written, in the direct project.
+fn rules_file(p: &Pair, board: &str) -> Value {
+    serde_json::from_str(
+        &fs::read_to_string(p.direct.join("board/boards").join(board).join("rules.json"))
+            .unwrap_or_else(|_| "{}".into()),
+    )
+    .unwrap()
+}
+
+#[test]
+fn an_ipc2581_boards_capped_vias_let_filled_vias_into_pads() {
+    let p = with_via_in_pad_fixture("VIA_CAPPED");
+    let a = p.ok(&["import", "design", "../src/via-in-pad.xml"]);
+    let board = a["boards"][0].as_str().unwrap();
+    let r = rules_file(&p, board);
+    assert_eq!(r["defaults"]["via_in_pad"], "filled", "{r}");
+    let d = p.ok(&["board", "drc", board]);
+    assert!(
+        d["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["code"] != "drc_via_in_pad"),
+        "{d}"
+    );
+}
+
 #[test]
 fn an_ipc2581_board_imports_as_a_board_only_design() {
     let p = with_ipc2581_fixture();

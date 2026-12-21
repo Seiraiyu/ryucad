@@ -940,6 +940,11 @@ pub fn map(
     if let Some(h) = ctx.dru.and_then(|d| d.hole_min) {
         preset.drill_min_nm = preset.drill_min_nm.min(h);
     }
+    // Filled and capped vias (ryueda 23.C): the board's fabricator fills
+    // them, so its preset offers it, as `filled` needs.
+    if defaults.via_in_pad == Some(crate::board::rules::ViaInPad::Filled) {
+        preset.via_in_pad = crate::board::preset::ViaInPadOffer::FilledCapped;
+    }
     board.preset = preset;
     board.rules = defaults;
     board.class_rules = classes;
@@ -1935,6 +1940,10 @@ mod tests {
         let setup = r#"(setup (capping yes) (filling yes))"#;
         let (b, ..) = map_edged(&one_sheet(), edges, &format!("{setup} {}", via(""))).unwrap();
         assert_eq!(b.rules.via_in_pad, Some(ViaInPad::Filled));
+        assert_eq!(
+            b.preset.via_in_pad,
+            crate::board::preset::ViaInPadOffer::FilledCapped
+        );
         let (b, ..) = map_edged(&one_sheet(), edges, &via("(capping yes) (filling yes)")).unwrap();
         assert_eq!(b.rules.via_in_pad, Some(ViaInPad::Filled));
         let setup = r#"(setup (capping no) (filling yes))"#;

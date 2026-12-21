@@ -182,6 +182,19 @@ pub fn build_board(
     copper::tracks(doc, layers, &refs, &mut b, source, notes);
     copper::vias(doc, layers, &refs, &pin_holes, &mut b, source, notes);
     copper::shapes(doc, layers, &refs, &mut b, source, notes);
+    // IPC-4761's filled and capped vias (ryueda 23.C, #1709, plan 1561
+    // Decision 5): a board that caps any via is made with filled vias in
+    // pads.
+    let capped = doc.step.features.iter().any(|f| {
+        f.sets
+            .iter()
+            .any(|s| s.holes.iter().any(|h| h.plating == "VIA_CAPPED"))
+    });
+    // Its fabricator fills and caps them, so its preset offers it.
+    if capped {
+        b.rules.via_in_pad = Some(crate::board::rules::ViaInPad::Filled);
+        b.preset.via_in_pad = crate::board::preset::ViaInPadOffer::FilledCapped;
+    }
     // Rules: IPC-2581 carries none ryueda reads; the preset's.
     notes.push(Note::warning(
         Code::ImportRuleDropped,
