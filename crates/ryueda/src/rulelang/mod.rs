@@ -3,4 +3,5 @@
 //! each a `select` (a [`crate::query`] query) and a `require`, judged
 //! while a design is drawn, and checklists as review rules.
 
+pub mod cmp;
 pub mod pattern;
