@@ -10,6 +10,7 @@
 //! canonical order, with the bound it lies within of the exact result.
 
 mod clip;
+mod convex;
 mod flatten;
 mod layer;
 mod offset;
@@ -330,8 +331,20 @@ fn seg_dist2_within(a: Point, b: Point, p: Point, reach: i128) -> bool {
 
 /// Combines two operands: `op` of `a` filled by `rule_a` and `b` filled by
 /// `rule_b`. The result's bound is the larger operand's plus a nanometre
-/// for the snapping.
+/// for the snapping. Where an exact fast path can give the general
+/// path's polygons it does (ryueda 21.D, #1112); otherwise the sweep.
 pub fn boolean(a: &Rings, rule_a: FillRule, b: &Rings, rule_b: FillRule, op: Op) -> Polygons {
+    general(a, rule_a, b, rule_b, op)
+}
+
+/// [`boolean`] by snap rounding and the sweep, whatever the operands.
+pub(crate) fn general(
+    a: &Rings,
+    rule_a: FillRule,
+    b: &Rings,
+    rule_b: FillRule,
+    op: Op,
+) -> Polygons {
     let mut edges = Vec::new();
     for (operand, rings) in [(0u8, a), (1u8, b)] {
         for r in &rings.rings {
