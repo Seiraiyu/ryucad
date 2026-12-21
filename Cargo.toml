@@ -11,6 +11,14 @@ edition = "2024"
 repository = "https://github.com/seiraiyu/ryucad"
 license = "Apache-2.0"
 
+# Members' builds and full.yml's native job (ryucad 53.A, design 1573,
+# Q2235): line tables only, so backtraces keep their files and lines while
+# a debugger loses variables and types. Locally it roughly halves the dev
+# test builds (ryucad's lib (test) 194 -> 99 CPU-s) and shrinks ryucad's
+# test binaries about threefold on disk. ci and release keep their own.
+[profile.dev]
+debug = "line-tables-only"
+
 # Exact reference arithmetic dominates test time; optimize it even in dev.
 [profile.dev.package.num-bigint]
 opt-level = 3
