@@ -23820,6 +23820,36 @@ fn a_decoupling_left_rule_steers_the_layout_and_a_written_instruction_wins() {
     assert!(placed.to_string().contains("project:dec_left"), "{placed}");
 }
 
+/// ryueda 18.D: a rule steers, never refuses. Turning J4 90 degrees
+/// breaks the RP2040's overlap rule when laid out again (as the written
+/// `orient J4 90` is refused); the derived instruction gives way, noted,
+/// and the layout is written.
+#[test]
+fn a_steering_rule_that_breaks_a_hard_rule_gives_way() {
+    let p = Pair::rp2040();
+    p.write(
+        "board/rules/turned.json",
+        r#"{"kind":"ryueda.rule","format":1,"id":"turned","what":"J4 turned",
+        "select":{"all":[{"kind":"component"},{"name":"J4"}]},
+        "require":{"orient":{"rotation":90}}}"#,
+    );
+    let laid = p.ok(&["layout", "--relayout", "mitayi"]);
+    let notes = laid["blocks"][0]["notes"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let gave: Vec<&Value> = notes
+        .iter()
+        .filter(|n| n["code"] == "rule_overridden")
+        .collect();
+    assert!(!gave.is_empty(), "{laid}");
+    assert!(
+        gave.iter().all(|n| n["details"]["rule"] == "project:turned"
+            && n["details"]["by"].as_str().unwrap().starts_with("hard:")),
+        "{gave:?}"
+    );
+}
+
 /// ryueda 18.D Task 22: a rule write whose derived instructions change a
 /// laid-out block's drawing lays that block out again, in the same
 /// logged change (one undo puts both back).

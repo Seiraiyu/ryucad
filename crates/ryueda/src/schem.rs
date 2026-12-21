@@ -1254,6 +1254,7 @@ pub fn lay_restoring(
     built.input.relayout = relayout;
     let unknown = fill_notes(p, b, &mut built.input);
     let mut outcome = lay_out_kept(&built.input).map_err(|r| refusal(&b.id, r))?;
+    give_way(&mut built.input, &mut outcome).map_err(|r| refusal(&b.id, r))?;
     outcome.notes.extend(unknown);
     let stale = invalid.is_none()
         && instructions.is_none()
@@ -1265,6 +1266,69 @@ pub fn lay_restoring(
         stale,
         invalid,
     })
+}
+
+/// A rule steers, never refuses (ryueda 18.D): where the layout its
+/// derived instructions steer breaks a hard rule, the ones that moved
+/// what the rule names give way, then every one if that isn't enough,
+/// each with a `rule_overridden` note naming the rule (`by`: `hard:overlap`
+/// …). A layout already broken without them is left to the caller's
+/// refusal, as before.
+fn give_way(
+    input: &mut input::Block,
+    outcome: &mut ryusch::engine::Outcome,
+) -> std::result::Result<(), ryusch::instr::Refusal> {
+    if input.derived.is_empty() {
+        return Ok(());
+    }
+    let broken = ryusch::rules::check(input, &outcome.layout);
+    let Some(first) = broken.first() else {
+        return Ok(());
+    };
+    let rule = first.rule;
+    let names = |d: &input::Derived| {
+        d.instruction
+            .parts()
+            .iter()
+            .flat_map(|s| ryusch::instr::parts_named(input, s))
+            .any(|q| {
+                let key = &input.parts[q].key;
+                broken.iter().any(|v| {
+                    v.refs.iter().any(|r| {
+                        r == key
+                            || r.starts_with(&format!("{key}'s "))
+                            || r.split(' ')
+                                .any(|w| w.split_once('/').is_some_and(|(k, _)| k == key))
+                    })
+                })
+            })
+    };
+    let (named, kept): (Vec<_>, Vec<_>) = input.derived.iter().cloned().partition(|d| names(d));
+    let mut tries = Vec::new();
+    if !named.is_empty() && !kept.is_empty() {
+        tries.push((kept, named));
+    }
+    tries.push((Vec::new(), input.derived.clone()));
+    for (keep, dropped) in tries {
+        let mut again = input.clone();
+        again.derived = keep;
+        let mut o = lay_out_kept(&again)?;
+        if !ryusch::rules::check(&again, &o.layout).is_empty() {
+            continue;
+        }
+        for d in &dropped {
+            let text = serde_json::to_string(&d.instruction).unwrap_or_default();
+            o.notes.push(ryusch::engine::Note {
+                code: "rule_overridden".into(),
+                message: format!("{}'s {text} gives way: it would break a hard rule ({rule})", d.rule),
+                details: serde_json::json!({"rule": d.rule, "instruction": text, "by": format!("hard:{rule}")}),
+            });
+        }
+        *input = again;
+        *outcome = o;
+        return Ok(());
+    }
+    Ok(())
 }
 
 /// The property levels text in block `b` reads (its first layer's
