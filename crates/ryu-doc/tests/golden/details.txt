@@ -16,6 +16,7 @@ invalid_document exit 1 "Invalid document"
   line num The line at fault, from 1 (a batch file's JSON lines, ryueda 15.B).
   eco str The ECO whose file is at fault.
   design str The design whose file is at fault.
+  block str The block whose file is at fault (ryueda: a block laid out or drawn).
 
 invalid_param exit 1 "Invalid param"
   param str The parameter at fault, by its name in the request or the file.

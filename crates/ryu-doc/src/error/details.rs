@@ -369,6 +369,7 @@ details! {
         key("line", Num, "The line at fault, from 1 (a batch file's JSON lines, ryueda 15.B)."),
         key("eco", Str, "The ECO whose file is at fault."),
         key("design", Str, "The design whose file is at fault."),
+        key("block", Str, "The block whose file is at fault (ryueda: a block laid out or drawn)."),
     ],
     ReferenceWrongKind => [
         key("feature", Str, "The feature whose reference it is."),
