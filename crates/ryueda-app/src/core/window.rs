@@ -268,6 +268,8 @@ enum Why {
     /// A document's write from the Documents tile: its failure toasts
     /// under the title, and the document is read again.
     DocEdit(&'static str),
+    /// `board.document.export` to this file: its bytes are written there.
+    DocExport(String),
     Quiet,
 }
 
@@ -1239,6 +1241,47 @@ impl Window {
         }
     }
 
+    /// The shown document exported in the format and to the file the
+    /// tile chose.
+    pub fn document_export(&mut self) {
+        let Some(sh) = &self.documents.sheet else {
+            return;
+        };
+        let format = crate::core::documents::FORMATS[self
+            .documents
+            .export_format
+            .min(crate::core::documents::FORMATS.len() - 1)];
+        let named = self.documents.export_path.trim();
+        let path = crate::core::documents::export_file(&self.root, named)
+            .display()
+            .to_string();
+        if named.is_empty() {
+            self.toasts
+                .note("Export: name the file", true, Instant::now());
+            return;
+        }
+        let params = json!({"board": sh.board, "document": sh.document, "format": format});
+        self.send(req("board.document.export", params), Why::DocExport(path));
+    }
+
+    /// An export's answer: its bytes written to `path`.
+    fn document_exported(&mut self, path: &str, a: Result<Answer>) {
+        let now = Instant::now();
+        match a.and_then(Answer::into_json) {
+            Ok(Answer {
+                binary: Some(bytes),
+                ..
+            }) => match std::fs::write(path, &bytes) {
+                Ok(()) => self.toasts.note(&format!("Exported {path}"), false, now),
+                Err(e) => self.toasts.note(&format!("Export: {path}: {e}"), true, now),
+            },
+            Ok(_) => self
+                .toasts
+                .note("Export: the daemon sent no file", true, now),
+            Err(e) => self.toasts.error("Export", &e, 0, now),
+        }
+    }
+
     /// Asks the shown board's scene, if a board is shown: its polygons
     /// as bytes, and only what changed since the scene held: since its
     /// token, or, a scene without one, by the hashes it holds (`have`).
@@ -2020,6 +2063,8 @@ impl Window {
                 match self.pending.remove(&ticket) {
                     // Its planes come as bytes.
                     Some(Why::Board(id)) => self.board_answered(&id, answer),
+                    // So does an export's file.
+                    Some(Why::DocExport(path)) => self.document_exported(&path, answer),
                     Some(why) => self.answered(why, result(answer)),
                     None => {}
                 }
@@ -2256,6 +2301,8 @@ impl Window {
             }
             // For a board or document no longer shown.
             Why::DocList(_) | Why::DocShow(..) | Why::DocLint(..) => {}
+            // `handle` wrote it, with its bytes.
+            Why::DocExport(_) => {}
             Why::Comment(title) => {
                 // Posted: the draft goes and the new comment is chosen.
                 if title == "Comment" {
@@ -2934,15 +2981,20 @@ pub(crate) mod tests {
         /// Answers the newest unanswered `board.scene` with `v` and the
         /// bytes after it, as the link hands a bytes answer over.
         pub fn answer_bytes_for_test(&mut self, v: Value, bytes: Vec<u8>) {
+            self.answer_bytes_of_for_test("board.scene", v, bytes);
+        }
+
+        /// Answers the newest unanswered `method` with `v` and bytes.
+        pub fn answer_bytes_of_for_test(&mut self, method: &str, v: Value, bytes: Vec<u8>) {
             let line = self.test.as_mut().expect("a test's window");
             line.drain();
             let ticket = line
                 .all
                 .iter()
                 .rev()
-                .find(|(t, s)| s.method == "board.scene" && self.pending.contains_key(t))
+                .find(|(t, s)| s.method == method && self.pending.contains_key(t))
                 .map(|(t, _)| *t)
-                .expect("the window has no board.scene waiting");
+                .unwrap_or_else(|| panic!("the window has no {method} waiting"));
             self.handle(Event::Answer {
                 ticket,
                 answer: Ok(Answer {
@@ -3154,6 +3206,38 @@ pub(crate) mod tests {
         );
         // Nothing moved: nothing sent.
         w.document_drag("t1", [0.0, 0.0]);
+        assert!(w.sent_for_test().is_empty());
+    }
+
+    /// Export asks the daemon for the document's bytes and writes them to
+    /// the file the tile names.
+    #[test]
+    fn an_export_writes_the_answers_bytes_to_the_named_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("fab.svg");
+        let mut w = Window::for_test();
+        w.show_documents("buck");
+        w.documents.chosen = Some("fab".into());
+        w.documents.shown(&crate::core::documents::tests::answer());
+        w.documents.export_format = 1;
+        w.documents.export_path = out.display().to_string();
+        w.sent_for_test();
+        w.document_export();
+        let sent = w.sent_for_test();
+        assert_eq!(sent[0].method, "board.document.export");
+        assert_eq!(
+            sent[0].params,
+            json!({"board": "buck", "document": "fab", "format": "svg"})
+        );
+        w.answer_bytes_of_for_test(
+            "board.document.export",
+            json!({"format": "svg", "bytes": 5}),
+            b"<svg>".to_vec(),
+        );
+        assert_eq!(std::fs::read(&out).unwrap(), b"<svg>");
+        // No file named: nothing asked.
+        w.documents.export_path = " ".into();
+        w.document_export();
         assert!(w.sent_for_test().is_empty());
     }
 
