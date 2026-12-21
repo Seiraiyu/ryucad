@@ -185,6 +185,7 @@ pub fn over(a: &RuleSet, b: &RuleSet) -> RuleSet {
             (x, y) => y.or(x),
         },
         length: b.length.or(a.length),
+        via_in_pad: b.via_in_pad.or(a.via_in_pad),
         ..a.clone()
     }
 }
@@ -227,6 +228,24 @@ mod tests {
         assert_eq!(
             (merged.clearance_nm, merged.track_width_nm),
             (Some(1), Some(150_000))
+        );
+    }
+
+    #[test]
+    fn over_carries_via_in_pad() {
+        use crate::board::rules::ViaInPad;
+        let a = RuleSet {
+            via_in_pad: Some(ViaInPad::Allowed),
+            ..RuleSet::default()
+        };
+        let b = RuleSet {
+            via_in_pad: Some(ViaInPad::Forbidden),
+            ..RuleSet::default()
+        };
+        assert_eq!(over(&a, &b).via_in_pad, Some(ViaInPad::Forbidden));
+        assert_eq!(
+            over(&a, &RuleSet::default()).via_in_pad,
+            Some(ViaInPad::Allowed)
         );
     }
 }
