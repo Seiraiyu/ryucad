@@ -356,6 +356,7 @@ details! {
         key("unresolved", Any, "What didn't resolve."),
         key("errors", Any, "Why each place looked failed."),
         key("hole", Str, "The hole asked for."),
+        key("places", Arr, "The places there are: a hole's place keys."),
         key("reason", Str, "Why, as a word agents branch on (`no_hole`)."),
         key("seed", Any, "The reference's seed."),
         key("axis", Any, "The axis asked for."),
@@ -437,6 +438,7 @@ details! {
     ],
     InvalidExtent => [
         key("feature", Str, "The feature whose extent it is."),
+        key("place", Str, "The hole's place that drills away from its targets."),
         key("role", Str, "The role at fault (`axis`)."),
         key("reference", Str, "The reference it extends to."),
         key("kernel", Str, "What ryukei said, as text."),

@@ -226,6 +226,7 @@ not_found exit 1 "Not found"
   unresolved any What didn't resolve.
   errors any Why each place looked failed.
   hole str The hole asked for.
+  places arr The places there are: a hole's place keys.
   reason str Why, as a word agents branch on (`no_hole`).
   seed any The reference's seed.
   axis any The axis asked for.
@@ -265,6 +266,7 @@ profile_invalid exit 1 "Profile invalid"
 
 invalid_extent exit 1 "Invalid extent"
   feature str The feature whose extent it is.
+  place str The hole's place that drills away from its targets.
   role str The role at fault (`axis`).
   reference str The reference it extends to.
   kernel str What ryukei said, as text.
