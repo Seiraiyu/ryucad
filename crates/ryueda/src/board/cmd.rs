@@ -519,10 +519,9 @@ pub fn measure(
     let (a, b) = {
         let p = session.project();
         let design = board_of(&p.boards[&id])?.design.clone();
-        (
-            super::route::net_ref(p, &design, id.as_str(), a)?,
-            super::route::net_ref(p, &design, id.as_str(), b)?,
-        )
+        let mut both = super::route::net_refs(p, &design, id.as_str(), &[a, b])?;
+        let b = both.pop().expect("two");
+        (both.pop().expect("two"), b)
     };
     let (a, b) = (a.as_str(), b.as_str());
     let c = session.board_check(&id)?;

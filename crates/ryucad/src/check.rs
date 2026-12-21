@@ -7,9 +7,11 @@
 //! `check.thin_wall` (`faces_too_close`, #1293), that the session's cached results are what a
 //! rebuild from nothing gives, that every saved motion of an assembly
 //! sweeps (solve-only; with interference under `--interference`), and
-//! ryupdm's release checks, and, under `--holes`, the hole checks
-//! (`hole::check`). Interference and the hole checks run only when asked
-//! (`interference`, design 525; `holes`, design 533): without the first,
+//! ryupdm's release checks, under `--holes`, the hole checks
+//! (`hole::check`), and under `--fasteners`, the fastener checks on each
+//! assembly (`fasteners::check`). Interference, the hole and the fastener
+//! checks run only when asked (`interference`, design 525; `holes`, design
+//! 533; `fasteners`, design 1500): without the first,
 //! each assembly checked gets an `interference_not_checked` note. CI and hosted
 //! review run it.
 //!
@@ -17,7 +19,7 @@
 //! finding is `{code, severity, source, part?, feature?, label?, message,
 //! details?}` plus what its code adds (`severity` is `error`, `warning` or
 //! `info`, a note: `interference_not_checked`), `source` being `doctor`, `release`,
-//! `bom`, `deps`, `drawing`, `holes` or absent for ryucad's own. Adding a field or a code is not a new
+//! `bom`, `deps`, `drawing`, `holes`, `fasteners` or absent for ryucad's own. Adding a field or a code is not a new
 //! schema; changing or removing one is. A hosted job can run `ryucad check
 //! --against <base>` and gate on the exit code and the findings.
 
@@ -31,7 +33,7 @@ use ryu_session::job::Phase;
 use serde_json::{Value, json};
 
 /// Every finding's code and severity: `doctor`'s issues keep their own.
-pub const CODES: [(&str, &str); 33] = [
+pub const CODES: [(&str, &str); 40] = [
     ("feature_failed", "error"),
     ("assembly_unsolved", "error"),
     ("mate_out_of_limits", "error"),
@@ -66,6 +68,14 @@ pub const CODES: [(&str, &str); 33] = [
     ("hole_thread_engagement", "warning"),
     ("hole_cannot_check", "warning"),
     ("hole_tap_drill_nonstandard", "info"),
+    // The fastener checks' (`fasteners::check::CODES`), under `--fasteners` only.
+    ("hole_unfastened", "warning"),
+    ("fastener_unholed", "warning"),
+    ("fastener_size_mismatch", "warning"),
+    ("fastener_misaligned", "warning"),
+    ("fastener_short", "warning"),
+    ("fastener_long", "warning"),
+    ("fastener_cannot_check", "warning"),
 ];
 
 fn severity(code: &str) -> &'static str {
@@ -493,6 +503,7 @@ pub fn run(
     results: bool,
     interference: bool,
     holes: Option<crate::hole::check::Options>,
+    fasteners: Option<crate::fasteners::Options>,
 ) -> Result<Value> {
     // A revision that isn't there fails before anything is built.
     let changes = match against {
@@ -660,6 +671,18 @@ pub fn run(
                 let mut v = f.to_json();
                 v["part"] = json!(id);
                 v["source"] = json!("holes");
+                findings.push(v);
+            }
+        }
+        // The fastener checks, only when asked (`--fasteners`), on
+        // assemblies.
+        if let Some(opts) = fasteners
+            && crate::part::part_kind(&p) == crate::doc::files::PartKind::Assembly
+        {
+            for f in crate::fasteners::check::run(session, id, None, opts)? {
+                let mut v = f.to_json();
+                v["part"] = json!(id);
+                v["source"] = json!("fasteners");
                 findings.push(v);
             }
         }
@@ -1041,7 +1064,7 @@ mod tests {
             "depth": "through_all", "targets": ["b"]}),
         )
         .unwrap();
-        let v = run(&mut s, Some("plate"), None, false, false, None).unwrap();
+        let v = run(&mut s, Some("plate"), None, false, false, None, None).unwrap();
         assert!(!v.to_string().contains("fastener_part_changed"), "{v}");
         call(
             &mut s,
@@ -1050,7 +1073,7 @@ mod tests {
             "dimensions": {"head_height": "3.2 mm"}}),
         )
         .unwrap();
-        let v = run(&mut s, Some("plate"), None, false, false, None).unwrap();
+        let v = run(&mut s, Some("plate"), None, false, false, None, None).unwrap();
         let f = v["findings"]
             .as_array()
             .unwrap()
@@ -1076,7 +1099,7 @@ mod tests {
             "dimensions": {"diameter": "20 mm", "height": "10 mm"}}),
         )
         .unwrap();
-        let v = run(&mut s, Some("foot"), None, false, false, None).unwrap();
+        let v = run(&mut s, Some("foot"), None, false, false, None, None).unwrap();
         let f = v["findings"]
             .as_array()
             .unwrap()
@@ -1489,7 +1512,7 @@ mod tests {
         s.refresh().unwrap();
         // Unasked, check runs no interference (design 525), and says so
         // once for the assembly, as a note that counts as no warning.
-        let v = run(&mut s, None, None, false, false, None).unwrap();
+        let v = run(&mut s, None, None, false, false, None, None).unwrap();
         let findings = v["findings"].as_array().unwrap();
         assert!(
             !findings.iter().any(|f| f["code"] == "instances_interfere"),
@@ -1519,7 +1542,7 @@ mod tests {
         assert_eq!(v["warnings"], json!(warned), "{v}");
         assert!(v["passed"].as_bool().unwrap(), "{v}");
         // Asked, it reports each pair that shares a volume.
-        let v = run(&mut s, None, None, false, true, None).unwrap();
+        let v = run(&mut s, None, None, false, true, None, None).unwrap();
         let found: Vec<&Value> = v["findings"]
             .as_array()
             .unwrap()
@@ -1546,7 +1569,7 @@ mod tests {
             "{v}"
         );
         // One part checked alone isn't an assembly's.
-        let v = run(&mut s, Some("bolt"), None, false, true, None).unwrap();
+        let v = run(&mut s, Some("bolt"), None, false, true, None, None).unwrap();
         assert!(
             !v["findings"]
                 .as_array()
@@ -1555,7 +1578,7 @@ mod tests {
                 .any(|f| f["code"] == "instances_interfere")
         );
         // A part checked alone gets no note: it places nothing.
-        let v = run(&mut s, Some("bolt"), None, false, false, None).unwrap();
+        let v = run(&mut s, Some("bolt"), None, false, false, None, None).unwrap();
         assert!(
             !v["findings"]
                 .as_array()
@@ -1807,7 +1830,7 @@ mod tests {
         );
         let runs = crate::hole::check::runs;
         let before = runs();
-        let v = run(&mut s, None, None, false, false, None).unwrap();
+        let v = run(&mut s, None, None, false, false, None, None).unwrap();
         assert!(
             !v["findings"]
                 .as_array()
@@ -1823,6 +1846,7 @@ mod tests {
             false,
             false,
             Some(crate::hole::check::Options::default()),
+            None,
         )
         .unwrap();
         let f = v["findings"]
@@ -1840,5 +1864,23 @@ mod tests {
             (Some("p"), Some("holes"), Some("info"))
         );
         assert_eq!(runs(), before + 1);
+    }
+
+    #[test]
+    fn check_fasteners_runs_the_fastener_checks_and_only_then() {
+        let (_dir, mut s) = crate::fasteners::tests::stacked();
+        let plain = run(&mut s, None, None, false, false, None, None).unwrap();
+        assert!(!plain.to_string().contains("hole_unfastened"));
+        let v = call(&mut s, "check", json!({"fasteners": true})).unwrap();
+        let f: Vec<_> = v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["source"] == "fasteners")
+            .collect();
+        assert_eq!(f.len(), 1, "{v}");
+        assert_eq!(f[0]["code"], "hole_unfastened");
+        assert_eq!(f[0]["part"], "frame");
+        assert_eq!(f[0]["severity"], "warning");
     }
 }

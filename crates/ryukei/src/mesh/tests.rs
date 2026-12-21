@@ -906,3 +906,31 @@ fn a_face_meshed_alone_is_the_whole_meshs_face() {
         }
     }
 }
+
+#[test]
+fn a_domain_is_charged_by_its_points_once_halving_starts() {
+    // #1602: past `HALVE_AFTER` a face's boundary samples double each
+    // round, and its domain is built again from all of them.
+    let edge = <EdgeId as crate::topo::Id>::from_index(0);
+    let ring: Vec<domain::LoopPoint> = (0..1000)
+        .map(|k| domain::LoopPoint {
+            uv: Point2::new(k as f64, 0.0),
+            anchor: Anchor::Free,
+            seg: (edge, 0.0, 1.0),
+        })
+        .collect();
+    let loops = Loops {
+        rings: vec![ring],
+        lone: Vec::new(),
+    };
+    let w = Work::default();
+    let m = Meter::new(&w);
+    assert!(charge_domain(&m, &loops, HALVE_AFTER - 1));
+    assert_eq!(m.spent(), 0);
+    assert!(charge_domain(&m, &loops, HALVE_AFTER));
+    assert_eq!(m.spent(), 1000);
+    let w = Work::default().with_budget(999);
+    let m = Meter::new(&w);
+    assert!(!charge_domain(&m, &loops, HALVE_AFTER));
+    assert!(m.halted());
+}

@@ -209,7 +209,7 @@ mod tests {
                 layer as u32,
                 Item {
                     layer,
-                    shape: square(p(0, 0), 10_000, Polarity::Positive),
+                    shape: std::sync::Arc::new(square(p(0, 0), 10_000, Polarity::Positive)),
                     net: None,
                 },
             );

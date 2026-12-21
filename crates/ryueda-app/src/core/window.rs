@@ -1658,6 +1658,13 @@ impl Window {
     /// What kind of owner a reference is on the shown sheet, or by its
     /// shape.
     pub fn kind_of(&self, reference: &str) -> String {
+        // A harness member (plan 18.C): not an owner, but its harness's.
+        if reference
+            .split_once("/harness:")
+            .is_some_and(|(_, rest)| rest.contains('/'))
+        {
+            return "harness".into();
+        }
         if let Some(sc) = &self.scene {
             if sc.pins.iter().any(|p| p.reference == reference) {
                 return "pin".into();
@@ -1718,6 +1725,22 @@ impl Window {
             }
             Subject::Net(n) => {
                 self.send(req("net.show", json!({"net": n})), Why::Net(r.clone()));
+            }
+            // A harness (plan 18.C): its members, from the scene, each a
+            // reference the Properties tile selects (and so lights what
+            // carries it).
+            Subject::Harness { harness, .. } => {
+                let members = self
+                    .scene
+                    .as_ref()
+                    .and_then(|sc| sc.owner(&harness).map(|i| sc.owners[i].members.clone()))
+                    .unwrap_or_default();
+                if let Some(props) = self.props.as_mut() {
+                    props.members = members
+                        .into_iter()
+                        .map(|m| (m.clone(), format!("{harness}/{m}")))
+                        .collect();
+                }
             }
             Subject::Other => {}
         }

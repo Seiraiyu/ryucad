@@ -526,7 +526,7 @@ pub fn render_copper(
     }
     let resolve = |d: &Drawn| -> Option<&Shape> {
         match d {
-            Drawn::Item(k) => cb.copper.item(k).map(|it| &it.shape),
+            Drawn::Item(k) => cb.copper.item(k).map(|it| &*it.shape),
             Drawn::Feature(l, i) => b.feature_shape(step, *l, *i).as_ref().ok(),
             Drawn::Made(i) => Some(&made[*i]),
         }

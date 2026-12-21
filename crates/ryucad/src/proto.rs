@@ -1595,6 +1595,39 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
     },
+    /// An assembly's fastener joints (ryucad 50.A): aligned holes across
+    /// its occurrences in contact along one line, each with its members'
+    /// roles, grip, free reach and the screw lengths that fit, and the
+    /// screws in it; `holes` adds the lone holes.
+    #[serde(rename = "fasteners.list")]
+    FastenersList {
+        part: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        holes: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min_engagement: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        protrusion: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+    },
+    /// The fastener checks (ryucad 50.A), only when asked: unfastened
+    /// joints, unholed screws, and screws too short, too long, the wrong
+    /// size or out of line; warnings.
+    #[serde(rename = "fasteners.check")]
+    FastenersCheck {
+        part: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min_engagement: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        protrusion: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+    },
     /// What the hole standards hold: `threads`, `fasteners` or `drills`,
     /// optionally one standard (or drill series) and size, each value
     /// with its source.
@@ -2269,6 +2302,10 @@ pub enum Request {
         /// With `holes`: a thread's least engagement, times its diameter.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         min_engagement: Option<f64>,
+        /// Also run the fastener checks (`hole_unfastened`, `fastener_*`,
+        /// ryucad 50.A) on each assembly checked: only when asked.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        fasteners: bool,
     },
     /// What changed between two revisions (`HEAD` and the working files by
     /// default): files as ryucad reads them, and with `model` the bodies.

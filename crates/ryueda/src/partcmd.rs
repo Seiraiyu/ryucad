@@ -380,7 +380,7 @@ pub fn wire(session: &mut Session, pin: &str, how: Wire, expected: Option<&str>)
     let node = match how {
         Wire::Off => None,
         Wire::Nc => Some(Node::Nc),
-        Wire::To { net, new: false } => Some(write::node(p, b, net)?),
+        Wire::To { net, new: false } => Some(write::one_net(write::node(p, b, net)?, "net")?),
         Wire::To { net, new: true } => {
             let nid = write::new_named_id(None, Some(net), "net", |s| b.has(s))?;
             let n = conn::Net {
@@ -676,7 +676,7 @@ fn net_refs(b: &BlockFiles, id: &Id) -> Vec<String> {
     let mut out = Vec::new();
     if let Ok(block) = &b.block.item {
         for (bus, x) in &block.buses {
-            if x.nets.contains(id) {
+            if x.has_net(id) {
                 out.push(format!("{}/bus:{bus}", b.id));
             }
         }
@@ -710,7 +710,7 @@ pub fn join_writes(p: &Project, target: &str, into: &str) -> Result<Joined> {
     let (b, id, _) = net(p, target)?;
     let bid = b.id.clone();
     let to = write::node(p, b, into)?;
-    if to == Node::Net(id.clone()) || to == Node::Nc {
+    if to == Node::Net(id.clone()) || matches!(to, Node::Nc | Node::Bus(_) | Node::Harness(_)) {
         return Err(Error::new(
             Code::InvalidParam,
             "join a net into another net of its block or a rail",
@@ -778,14 +778,16 @@ pub fn join_writes(p: &Project, target: &str, into: &str) -> Result<Joined> {
         }
     }
     if let Ok(block) = &b.block.item
-        && block.buses.values().any(|x| x.nets.contains(&id))
+        && block.buses.values().any(|x| x.has_net(&id))
     {
         let mut block = block.clone();
         for x in block.buses.values_mut() {
             let mut nets = Vec::new();
             for n in &x.nets {
-                let n = match (n == &id, &to) {
-                    (true, Node::Net(t)) => t.clone(),
+                // A member joined into a net or a rail becomes it (a rail is
+                // a member from format 3, plan 18.C).
+                let n = match (matches!(n, Node::Net(x) if x == &id), &to) {
+                    (true, Node::Net(_) | Node::Rail(_)) => to.clone(),
                     (true, _) => continue,
                     (false, _) => n.clone(),
                 };
@@ -925,6 +927,8 @@ fn set_ports(
             Value::String(text) => {
                 let n = write::node(p, b, text)
                     .map_err(|e| e.with("param", format!("ports/{name}")))?;
+                port_takes(p, b, child, block, &port, &n)
+                    .map_err(|e| e.with("param", format!("ports/{name}")))?;
                 into.insert(port, n);
             }
             v => {
@@ -937,6 +941,87 @@ fn set_ports(
         }
     }
     Ok(())
+}
+
+/// Whether port `port` of `child` may be mapped to `n` of `b` (plan
+/// 18.C): a net port to a net, rail or port; a bus port to a bus of as
+/// many members (`bus_width_mismatch`); a harness port to a harness of
+/// the same type (`harness_type_mismatch`).
+fn port_takes(
+    p: &Project,
+    b: &BlockFiles,
+    child: &BlockFiles,
+    block: &conn::Block,
+    port: &Id,
+    n: &Node,
+) -> Result<()> {
+    let x = &block.ports[port];
+    let parent = b.block.item.as_ref().ok();
+    let refused = |want: &str| {
+        Error::new(
+            Code::InvalidParam,
+            format!("port {} of block {} is {want}", x.name, child.id),
+        )
+    };
+    match (x.kind, n) {
+        (conn::PortKind::Net, Node::Bus(_) | Node::Harness(_)) => {
+            Err(refused("a net port: map it to a net, a rail or a port"))
+        }
+        (conn::PortKind::Net, _) => Ok(()),
+        (conn::PortKind::Bus, Node::Bus(pb)) => {
+            let pw = x
+                .bus
+                .as_ref()
+                .and_then(|id| block.buses.get(id))
+                .map_or(0, |y| y.nets.len());
+            let Some(theirs) = parent.and_then(|q| q.buses.get(pb)) else {
+                return Ok(());
+            };
+            let bw = theirs.nets.len();
+            if pw == bw {
+                return Ok(());
+            }
+            Err(Error::new(
+                Code::BusWidthMismatch,
+                format!(
+                    "bus port {} of block {} has {pw} members and bus {} has {bw}: members match by position, so the widths must agree",
+                    x.name, child.id, theirs.name
+                ),
+            )
+            .with("port", x.name.as_str())
+            .with("port_width", pw)
+            .with("bus", theirs.name.as_str())
+            .with("bus_width", bw))
+        }
+        (conn::PortKind::Bus, _) => Err(refused("a bus port: map it with bus:<bus>")),
+        (conn::PortKind::Harness, Node::Harness(ph)) => {
+            let mine = x
+                .harness
+                .as_ref()
+                .and_then(|id| block.harnesses.get(id))
+                .map(|h| crate::harness::type_key(p, &child.id, &h.ty));
+            let theirs = parent
+                .and_then(|q| q.harnesses.get(ph))
+                .map(|h| (h, crate::harness::type_key(p, &b.id, &h.ty)));
+            match (mine, theirs) {
+                (Some(m), Some((h, t))) if m != t => Err(Error::new(
+                    Code::HarnessTypeMismatch,
+                    format!(
+                        "harness port {} of block {} is of type {m} and harness {} of type {t}: a harness maps a port of its own type",
+                        x.name, child.id, h.name
+                    ),
+                )
+                .with("port", x.name.as_str())
+                .with("port_type", m)
+                .with("harness", h.name.as_str())
+                .with("harness_type", t)),
+                _ => Ok(()),
+            }
+        }
+        (conn::PortKind::Harness, _) => {
+            Err(refused("a harness port: map it with harness:<harness>"))
+        }
+    }
 }
 
 /// `instance.add`: a block placed in another.

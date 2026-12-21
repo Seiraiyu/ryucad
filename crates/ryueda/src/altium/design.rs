@@ -222,7 +222,7 @@ pub fn join(
             .collect();
         translated.insert(
             s.key.clone(),
-            connect::sheet(&s.key, &s.doc, &parts, join, &power)?,
+            connect::sheet(&s.key, &s.doc, &parts, join, &power, &project.harnesses)?,
         );
     }
     // Sheet symbols name their child by file name; the project's sheets
@@ -416,6 +416,7 @@ pub fn join(
     // Pins repeated on a part are one pin: their nets one.
     stack(&mut built);
     apply_directives(&mut built, &translated, notes);
+    harnessed(&mut built.design, &translated);
     let mut templates: BTreeSet<String> = BTreeSet::new();
     for s in sheets {
         // A sheet template (plan 18.A): imported apart, as a title block,
@@ -965,6 +966,217 @@ fn channels(files: &mut Files, project: &Project) -> Result<(), Error> {
 /// A part's repeated pins (`<n>\u{1}<k>`, `connect`'s) joined to the
 /// pin they repeat: their nets replaced by its net in the block, the
 /// repeats gone.
+/// Harness bundles as harnesses (plan 18.C, #1396): each bus port the
+/// hierarchy made of a harness port's group (`NAME{A B}`) becomes a
+/// harness port over a harness of its type, its leaves bound to the
+/// bus's nets in order, and each instance's bus on it a harness of the
+/// parent's over the same nets; a bus nothing names after is dropped.
+/// The nets are the buses' own, so the netlist is what it was.
+fn harnessed(d: &mut crate::import::model::Design, translated: &BTreeMap<String, Translated>) {
+    use crate::harness::MemberKind;
+    use crate::import::model::{Harness, HarnessMember, HarnessType};
+    // The types the sheets name, first sheet first.
+    let mut named: BTreeMap<String, connect::HarnessType> = BTreeMap::new();
+    for t in translated.values() {
+        for ty in t.harness_types.values() {
+            named.entry(ty.name.clone()).or_insert_with(|| ty.clone());
+        }
+    }
+    if named.is_empty() {
+        return;
+    }
+    let type_key = |name: &str| Key::new("harness", format!("type:{name}"));
+    // A type's leaves (`SPI.SCK`), nested types after their member's
+    // name.
+    fn leaves(
+        named: &BTreeMap<String, connect::HarnessType>,
+        name: &str,
+        depth: usize,
+    ) -> Vec<String> {
+        let Some(t) = named.get(name) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for m in &t.members {
+            if named.contains_key(m) && m != name && depth > 0 {
+                out.extend(
+                    leaves(named, m, depth - 1)
+                        .into_iter()
+                        .map(|l| format!("{m}.{l}")),
+                );
+            } else if let Some(ms) = crate::busname::members(m, &BTreeMap::new()) {
+                out.extend(ms);
+            } else {
+                out.push(m.clone());
+            }
+        }
+        out
+    }
+    let mut used: BTreeSet<String> = BTreeSet::new();
+    // Child ports first: (block, port) → (type, each bus place's leaf).
+    let mut carried: BTreeMap<(Key, Key), (Key, Vec<String>)> = BTreeMap::new();
+    for (bk, b) in d.blocks.iter_mut() {
+        let Some(t) = translated.get(&bk.key) else {
+            continue;
+        };
+        let ports: Vec<(Key, String, Key)> = b
+            .ports
+            .iter()
+            .filter_map(|(pk, p)| {
+                let bus = p.bus.as_ref().filter(|k| k.kind == "bus")?;
+                Some((pk.clone(), p.name.clone(), bus.clone()))
+            })
+            .collect();
+        for (pk, text, bus) in ports {
+            let Some(ty) = t.harness_types.get(&text) else {
+                continue;
+            };
+            let all: BTreeSet<String> = leaves(&named, &ty.name, crate::harness::MAX_DEPTH)
+                .into_iter()
+                .collect();
+            let Some(nets) = b.buses.get(&bus).map(|x| x.nets.clone()) else {
+                continue;
+            };
+            // Each bus place's leaf, by its net's name (`SPI.SCK`, the
+            // group's member, or `SCK`).
+            let base = format!("{}.", crate::busname::base(&text).to_uppercase());
+            let ls: Vec<String> = nets
+                .iter()
+                .filter_map(|n| {
+                    let name = b.nets.get(n)?.name.to_uppercase();
+                    let leaf = name.strip_prefix(&base).unwrap_or(&name).to_owned();
+                    all.contains(&leaf).then_some(leaf)
+                })
+                .collect();
+            if ls.len() != nets.len() || ls.iter().collect::<BTreeSet<_>>().len() != ls.len() {
+                continue;
+            }
+            used.insert(ty.name.clone());
+            let hk = Key::new("harness", format!("{}:harness_port:{text}", bk.key));
+            b.harnesses.insert(
+                hk.clone(),
+                Harness {
+                    name: unique(&ty.name, b.harnesses.values().map(|h| h.name.as_str())),
+                    ty: type_key(&ty.name),
+                    bind: ls.iter().cloned().zip(nets).collect(),
+                },
+            );
+            if let Some(p) = b.ports.get_mut(&pk) {
+                p.bus = Some(hk);
+            }
+            carried.insert((bk.clone(), pk), (type_key(&ty.name), ls));
+        }
+    }
+    // Then each instance's bus on one: the parent's harness over the
+    // bus's nets, one per type and nets.
+    for (bk, b) in d.blocks.iter_mut() {
+        let mut changes: Vec<(Key, Key, Key, BTreeMap<String, Key>)> = Vec::new();
+        for (ik, i) in &b.instances {
+            for (pk, to) in &i.ports {
+                let (To::Bus(pbus), Some((ty, ls))) =
+                    (to, carried.get(&(i.of.clone(), pk.clone())))
+                else {
+                    continue;
+                };
+                let Some(nets) = b.buses.get(pbus).map(|x| &x.nets) else {
+                    continue;
+                };
+                if nets.len() != ls.len() {
+                    continue;
+                }
+                let bind: BTreeMap<String, Key> = ls.iter().cloned().zip(nets.clone()).collect();
+                changes.push((ik.clone(), pk.clone(), ty.clone(), bind));
+            }
+        }
+        for (ik, pk, ty, bind) in changes {
+            let found = b
+                .harnesses
+                .iter()
+                .find(|(_, h)| h.ty == ty && h.bind == bind)
+                .map(|(k, _)| k.clone());
+            let hk = match found {
+                Some(k) => k,
+                None => {
+                    let k = Key::new("harness", format!("{}:{}:{}", bk.key, ik.key, pk.key));
+                    let base = ty.key.strip_prefix("type:").unwrap_or(&ty.key).to_owned();
+                    let name = unique(&base, b.harnesses.values().map(|h| h.name.as_str()));
+                    b.harnesses.insert(k.clone(), Harness { name, ty, bind });
+                    k
+                }
+            };
+            if let Some(i) = b.instances.get_mut(&ik) {
+                i.ports.insert(pk, To::Harness(hk));
+            }
+        }
+        // Buses nothing names now.
+        let named_buses: BTreeSet<Key> = b
+            .ports
+            .values()
+            .filter_map(|p| p.bus.clone())
+            .chain(b.instances.values().flat_map(|i| {
+                i.ports.values().filter_map(|t| match t {
+                    To::Bus(k) => Some(k.clone()),
+                    _ => None,
+                })
+            }))
+            .collect();
+        // A stand-in: a bus over exactly a harness's nets (the port's, the
+        // bundle's group label's, an instance's).
+        let sets: Vec<BTreeSet<&Key>> = b
+            .harnesses
+            .values()
+            .map(|h| h.bind.values().collect())
+            .collect();
+        b.buses.retain(|k, x| {
+            named_buses.contains(k) || !sets.iter().any(|s| *s == x.nets.iter().collect())
+        });
+    }
+    // The types used, and the types they nest.
+    let mut todo: Vec<String> = used.iter().cloned().collect();
+    while let Some(n) = todo.pop() {
+        let Some(t) = named.get(&n) else { continue };
+        let members = t
+            .members
+            .iter()
+            .map(|m| {
+                let nested = named.contains_key(m) && *m != n;
+                if nested && used.insert(m.clone()) {
+                    todo.push(m.clone());
+                }
+                HarnessMember {
+                    name: m.clone(),
+                    kind: if nested {
+                        MemberKind::Harness
+                    } else if crate::busname::members(m, &BTreeMap::new()).is_some() {
+                        MemberKind::Bus
+                    } else {
+                        MemberKind::Net
+                    },
+                    of: nested.then(|| type_key(m)),
+                }
+            })
+            .collect();
+        d.harnesses.insert(
+            type_key(&n),
+            HarnessType {
+                name: n.clone(),
+                members,
+            },
+        );
+    }
+}
+
+/// `base`, else `base_2`, `base_3`… : the first not in `taken`.
+fn unique<'a>(base: &str, taken: impl Iterator<Item = &'a str> + Clone) -> String {
+    let mut name = base.to_owned();
+    let mut n = 2;
+    while taken.clone().any(|t| t == name) {
+        name = format!("{base}_{n}");
+        n += 1;
+    }
+    name
+}
+
 fn stack(built: &mut Built) {
     for b in built.design.blocks.values_mut() {
         let mut merges: Vec<(To, To)> = Vec::new();
@@ -1458,10 +1670,149 @@ pub(crate) mod tests {
         let j = join("p", &project(2), &sheets, &mut Vec::new()).unwrap();
         let inner = net_of(&j, "child.SchDoc", "R1", "1");
         let outer = net_of(&j, "/", "R5", "1");
-        let To::Port(pk) = &inner else {
-            panic!("the child's D0 is a port: {inner:?}")
+        // Plan 18.C: the port is one bus port over the child's member
+        // nets, carried to a bus of the parent's in the same order.
+        let To::Net(nk) = &inner else {
+            panic!("the child's D0 is a member net: {inner:?}")
         };
-        assert_eq!(carried(&j, "S1", pk.key.rsplit(':').next().unwrap()), outer);
+        let child = &j.built.design.blocks[&Key::new("block", "child.SchDoc")];
+        let (pk, port) = child
+            .ports
+            .iter()
+            .find(|(_, p)| p.bus.is_some())
+            .expect("a bus port");
+        let j0 = child.buses[port.bus.as_ref().unwrap()]
+            .nets
+            .iter()
+            .position(|n| n == nk)
+            .expect("D0 is a member");
+        let To::Bus(pb) = carried(&j, "S1", pk.key.rsplit(':').next().unwrap()) else {
+            panic!("carried to a bus")
+        };
+        let root = &j.built.design.blocks[&Key::new("block", "/")];
+        assert_eq!(To::Net(root.buses[&pb].nets[j0].clone()), outer);
+    }
+
+    /// A child's harness port SPI to a connector of entries SCK (right)
+    /// and MOSI (left) wired to R1 and R2; the top's harness sheet entry SPI to a
+    /// connector of the same entries wired to R5 and R6. With `file`,
+    /// the child's connector is gone and the type comes from a
+    /// `.Harness` file's line instead.
+    fn harnessed_pair(file: bool) -> Joined {
+        let mut child = vec![
+            "|RECORD=31".to_owned(),
+            "|RECORD=18|Location.X=0|Location.Y=100|Width=50|Name=SPI|HarnessType=SPI".into(),
+            "|RECORD=27|LocationCount=2|X1=120|Y1=130|X2=120|Y2=0".into(),
+            "|RECORD=27|LocationCount=3|X1=80|Y1=110|X2=60|Y2=110|X3=60|Y3=0".into(),
+        ];
+        child.extend(resistor(child.len(), "R1", 120, "A"));
+        child.extend(resistor(child.len(), "R2", 60, "B"));
+        let connector = |x: i64, y: i64, side: u8| {
+            [
+                "|RECORD=218|LocationCount=2|X1=50|Y1=100|X2=80|Y2=100".replace("Y1=100|X2=80|Y2=100", &format!("Y1={}|X2={x}|Y2={}", y - 50, y - 50)),
+                format!("|RECORD=215|Location.X={x}|Location.Y={y}|XSize=40|YSize=100|PrimaryConnectionPosition=50"),
+                "|RECORD=216|OwnerIndex=1|OwnerIndexAdditionalList=T|Name=SCK|Side=1|DistanceFromTop=2".into(),
+                format!("|RECORD=216|OwnerIndex=1|OwnerIndexAdditionalList=T|Name=MOSI|Side={side}|DistanceFromTop=4"),
+            ]
+        };
+        let mut c_extra = connector(80, 150, 0).to_vec();
+        if file {
+            // No connector: the port's harness runs to nothing but the
+            // type is known, so its members are the file's.
+            c_extra.truncate(1);
+        }
+        let c_extra = r(&c_extra);
+        let cdoc = read(&schdoc(&r(&child), Some(&c_extra))).unwrap();
+        let mut top = vec![
+            "|RECORD=31".to_owned(),
+            "|RECORD=15|Location.X=0|Location.Y=500|XSize=50|YSize=50|UniqueID=S1".into(),
+            "|RECORD=33|OwnerIndex=1|Text=child.SchDoc".into(),
+            "|RECORD=16|OwnerIndex=1|Name=SPI|Side=1|DistanceFromTop=1|HarnessType=SPI".into(),
+            "|RECORD=27|LocationCount=3|X1=140|Y1=520|X2=300|Y2=520|X3=300|Y3=0".into(),
+            "|RECORD=27|LocationCount=3|X1=140|Y1=500|X2=400|Y2=500|X3=400|Y3=0".into(),
+        ];
+        top.extend(resistor(top.len(), "R5", 300, "C"));
+        top.extend(resistor(top.len(), "R6", 400, "D"));
+        let mut t_extra = connector(100, 540, 1).to_vec();
+        t_extra[0] = "|RECORD=218|LocationCount=2|X1=50|Y1=490|X2=100|Y2=490".into();
+        let t_extra = r(&t_extra);
+        let tdoc = read(&schdoc(&r(&top), Some(&t_extra))).unwrap();
+        let sheets = vec![
+            SheetFile {
+                key: "top.SchDoc".into(),
+                parts: parts(&tdoc),
+                doc: tdoc,
+            },
+            SheetFile {
+                key: "child.SchDoc".into(),
+                parts: parts(&cdoc),
+                doc: cdoc,
+            },
+        ];
+        let mut p = project(2);
+        if file {
+            let (defs, _) = super::super::harness_file::read("SPI=SCK,MOSI\r\n");
+            p.harnesses = defs
+                .into_iter()
+                .map(|d| (d.name.to_uppercase(), d))
+                .collect();
+        }
+        join("p", &p, &sheets, &mut Vec::new()).unwrap()
+    }
+
+    #[test]
+    fn harness_ports_import_as_harnesses() {
+        let j = harnessed_pair(false);
+        let d = &j.built.design;
+        let ty = &d.harnesses[&Key::new("harness", "type:SPI")];
+        let names: Vec<&str> = ty.members.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, ["SCK", "MOSI"]);
+        let child = &d.blocks[&Key::new("block", "child.SchDoc")];
+        let root = &d.blocks[&Key::new("block", "/")];
+        for b in [child, root] {
+            assert_eq!(b.harnesses.len(), 1, "{:?}", b.harnesses);
+            assert!(
+                b.buses.values().all(|x| x.name != "SPI"),
+                "no stand-in bus: {:?}",
+                b.buses
+            );
+        }
+        let port = child
+            .ports
+            .values()
+            .find(|p| p.bus.is_some())
+            .expect("a harness port");
+        assert_eq!(port.bus.as_ref().unwrap().kind, "harness");
+        let (ch, rh) = (
+            child.harnesses.values().next().unwrap(),
+            root.harnesses.values().next().unwrap(),
+        );
+        for (leaf, cdes, rdes) in [("SCK", "R1", "R5"), ("MOSI", "R2", "R6")] {
+            assert_eq!(
+                To::Net(ch.bind[leaf].clone()),
+                net_of(&j, "child.SchDoc", cdes, "1")
+            );
+            assert_eq!(To::Net(rh.bind[leaf].clone()), net_of(&j, "/", rdes, "1"));
+        }
+        let To::Harness(h) = carried(&j, "S1", "MOSI}") else {
+            panic!("carried to a harness")
+        };
+        assert!(root.harnesses.contains_key(&h));
+    }
+
+    #[test]
+    fn a_harness_file_gives_a_bare_ports_members() {
+        let j = harnessed_pair(true);
+        let d = &j.built.design;
+        let child = &d.blocks[&Key::new("block", "child.SchDoc")];
+        let port = child
+            .ports
+            .values()
+            .find(|p| p.bus.is_some())
+            .expect("a harness port");
+        assert!(port.name.starts_with("SPI{"), "{}", port.name);
+        assert_eq!(port.bus.as_ref().unwrap().kind, "harness");
+        assert!(d.harnesses.contains_key(&Key::new("harness", "type:SPI")));
     }
 
     #[test]

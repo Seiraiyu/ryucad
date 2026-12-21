@@ -73,6 +73,8 @@ pub enum ShapeError {
     UnknownFont(String),
     /// A coordinate past ±2^40 nm once placed.
     OutOfRange,
+    /// A feature wider or taller than [`crate::geom::MAX_SPAN`].
+    TooLarge,
 }
 
 impl Shape {

@@ -407,6 +407,60 @@ fn second_pass(
     })
 }
 
+/// Helpers for devices' own tests: a device loaded at an iterate as
+/// Newton loads it, and asked its convergence test there.
+#[cfg(test)]
+pub(crate) mod testing {
+    use crate::core::{Conv, Device, Init, Integration, Load, Mode, Sink};
+    use crate::matrix::Pattern;
+
+    /// `d`'s states after loading it at `x` (in `Dc`, `Init::Float`)
+    /// until no limiter moves a voltage, at most 50 loads.
+    pub(crate) fn settle(d: &dyn Device, x: &[f64]) -> Vec<f64> {
+        let mut states = vec![0.0; d.states()];
+        let zeros = states.clone();
+        let mut pattern = Pattern::new(x.len() - 1);
+        for _ in 0..50 {
+            let mut ctx = Load {
+                sink: Sink::Pattern(&mut pattern),
+                x,
+                state0: &mut states,
+                state1: &zeros,
+                state2: &zeros,
+                mode: Mode::Dc,
+                init: Init::Float,
+                time: 0.0,
+                tstep: 0.0,
+                tstop: 0.0,
+                integration: Integration::default(),
+                gmin: 1e-12,
+                src_factor: 1.0,
+                temp: 300.15,
+                unconverged: None,
+            };
+            d.load(&mut ctx);
+            let settled = ctx.unconverged.is_none();
+            if settled {
+                return states;
+            }
+        }
+        panic!("{} never settled at {x:?}", d.name());
+    }
+
+    /// `d.conv_test` at `x` against `states`, at SPICE3's tolerances.
+    pub(crate) fn conv(d: &dyn Device, x: &[f64], states: &[f64]) -> bool {
+        d.conv_test(&Conv {
+            x,
+            state0: states,
+            time: 0.0,
+            gmin: 1e-12,
+            reltol: 1e-3,
+            abstol: 1e-12,
+            vntol: 1e-6,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

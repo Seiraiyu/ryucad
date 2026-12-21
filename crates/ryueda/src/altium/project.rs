@@ -29,6 +29,8 @@ fn lone(sheet: &str) -> Project {
         sheets: vec![sheet.to_owned()],
         boards: Vec::new(),
         libraries: Vec::new(),
+        harness_files: Vec::new(),
+        harnesses: Default::default(),
     }
 }
 
@@ -144,7 +146,7 @@ pub fn read(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
         .unwrap_or("altium")
         .to_owned();
     let mut list = vec![path.to_path_buf()];
-    let project = match ext.as_str() {
+    let mut project = match ext.as_str() {
         "prjpcb" => prjpcb::read(path, &read_bytes(path)?)?,
         "schdoc" => {
             // A sheet alone, and the sheets its sheet symbols place, found
@@ -179,6 +181,41 @@ pub fn read(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
             p
         }
     };
+    // Harness definition files (plan 18.C): their types, by name; one
+    // missing or with lines unread is a warning, never a refusal.
+    let mut harness_notes: Vec<Note> = Vec::new();
+    for doc in project.harness_files.clone() {
+        let read = prjpcb::resolve(&folder, &doc).and_then(|p| Ok((read_bytes(&p)?, p)));
+        let (bytes, p) = match read {
+            Ok(x) => x,
+            Err(e) => {
+                harness_notes.push(Note::warning(
+                    Code::ImportIgnored,
+                    &doc,
+                    "harness",
+                    &format!("{doc}'s harness types aren't read: {}", e.message),
+                ));
+                continue;
+            }
+        };
+        let text = String::from_utf8_lossy(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes));
+        let (defs, bad) = super::harness_file::read(&text);
+        if !bad.is_empty() {
+            harness_notes.push(
+                Note::warning(
+                    Code::ImportIgnored,
+                    &doc,
+                    "harness",
+                    &format!("{doc}: lines {bad:?} aren't NAME=MEMBER,MEMBER: skipped"),
+                )
+                .with("lines", bad),
+            );
+        }
+        for d in defs {
+            project.harnesses.insert(d.name.to_uppercase(), d);
+        }
+        list.push(p);
+    }
     let mut m = Import::new(SourceKind::Altium);
     let stage = job.begin(
         Phase::Import,
@@ -212,7 +249,7 @@ pub fn read(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
         sheets.push(s);
     }
     job.check()?;
-    let mut notes: Vec<Note> = Vec::new();
+    let mut notes: Vec<Note> = harness_notes;
     let joined = if sheets.is_empty() {
         // No schematic: a design of the board's own, its root empty.
         let root = Key::new("block", "/");
@@ -237,6 +274,7 @@ pub fn read(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
                     .into(),
                     rails: Default::default(),
                     classes: Default::default(),
+                    harnesses: Default::default(),
                 },
                 comps: BTreeMap::new(),
                 notes: Vec::new(),

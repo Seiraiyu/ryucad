@@ -36,6 +36,7 @@ pub type Nets = crate::netref::Index;
 
 /// The design's nets as the board names them.
 pub fn nets(p: &Project, design: &Id) -> Result<Nets> {
+    let _s = crate::profile::stage("board.nets");
     Ok(crate::netref::Index::of(&crate::netlist::flatten(
         p, design,
     )?))
@@ -61,17 +62,30 @@ pub fn nets_named(p: &Project, design: &Id, texts: &[String]) -> Result<Vec<Stri
 /// 18.B): `net:<text>` and `<board>:net:<text>` name the net by its ID
 /// after; any other reference is itself.
 pub fn net_ref(p: &Project, design: &Id, board: &str, r: &str) -> Result<String> {
-    let (head, text) = if let Some(t) = r.strip_prefix("net:") {
-        ("net:".to_owned(), t)
-    } else if let Some(t) = r.strip_prefix(board).and_then(|x| x.strip_prefix(":net:")) {
-        (format!("{board}:net:"), t)
-    } else {
-        return Ok(r.to_owned());
-    };
-    Ok(format!(
-        "{head}{}",
-        net_of(&nets(p, design)?, design, text)?
-    ))
+    Ok(net_refs(p, design, board, &[r])?.remove(0))
+}
+
+/// [`net_ref`] of each of `refs`, the design's nets read once, and only
+/// when one of them names a net (#1757).
+pub fn net_refs(p: &Project, design: &Id, board: &str, refs: &[&str]) -> Result<Vec<String>> {
+    let mut nets_read: Option<Nets> = None;
+    let mut out = Vec::with_capacity(refs.len());
+    for r in refs {
+        let (head, text) = if let Some(t) = r.strip_prefix("net:") {
+            ("net:".to_owned(), t)
+        } else if let Some(t) = r.strip_prefix(board).and_then(|x| x.strip_prefix(":net:")) {
+            (format!("{board}:net:"), t)
+        } else {
+            out.push((*r).to_owned());
+            continue;
+        };
+        if nets_read.is_none() {
+            nets_read = Some(nets(p, design)?);
+        }
+        let n = nets_read.as_ref().expect("read above");
+        out.push(format!("{head}{}", net_of(n, design, text)?));
+    }
+    Ok(out)
 }
 
 /// The net `text` names: its ID (with or without the design's prefix),

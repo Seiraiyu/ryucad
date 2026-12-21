@@ -29,6 +29,26 @@ ryueda block edit <block> --bus-nets NAME=NET,NET,…      the bus's whole list 
 ryueda place <block> "net NAME bus"                      draw it as a bus
 ```
 
+- **Bus ports.** `--add-port D[0..7]:bidirectional` (a name in bus notation) makes a bus port, with its bus and member nets `D0`…`D7` inside the block. The instance maps it to a bus of the parent: `--port D[0..7]=bus:QSPI_SD`. Flatten joins member to member in order. A width that differs is refused (`bus_width_mismatch`).
+
+## Harnesses
+
+A harness is a named bundle of nets, buses and other harnesses, typed once in the library and used in many blocks.
+
+```text
+ryueda harness create spi --name SPI --member SCK:net --member MOSI:net --member CS[0..1]:bus
+ryueda harness create io --name IO --member SPI:harness=spi --member LED:bus=LED[1..3]
+ryueda harness show io                                   its leaves: SPI.SCK … LED3
+ryueda block edit <block> --add-harness BUS=io [--bind SPI.SCK=SCK]
+ryueda block edit <child> --add-harness IO=io --add-port IO:harness=IO
+ryueda connect <child>/<part>/<pin> IO.SPI.SCK           a leaf is a net of the block
+ryueda instance add <block> --of <child> --id c1 --port IO=harness:BUS
+```
+
+- Each leaf is a net: bound to one of the block's nets with `--bind LEAF=NET`, else made as `<harness>.<leaf>`. Flatten joins the child's harness to the parent's leaf by leaf.
+- Mapping a port to a harness of another type is refused (`harness_type_mismatch`). ERC finds `harness_port_unmapped`, and also `harness_member_missing` when a type gains a member after binding.
+- On the sheet a harness is one line, from the instance's harness pin to a connector `harness:<id>#1` with an entry per member used. `place <block> "edge harness:BUS left"` places the connector, and `style rule add kind=harness colour=…` colours the line.
+
 ## Several designs
 
 A project can hold several designs, each a name and a root block: `design create NAME --root BLOCK --id ID`, then `design list`. Commands that work on one design (`netlist`, `annotate`, `bom`, `review brief`) take the project's only design when none is named, and need it named when there are several.
