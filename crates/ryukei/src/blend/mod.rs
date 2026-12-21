@@ -80,6 +80,22 @@ pub enum BlendKind {
     Chamfer(Chamfer),
 }
 
+impl BlendKind {
+    /// How far the blend reaches from its edge: a fillet's radius, a
+    /// chamfer's larger setback. Edges kinked at a vertex by up to
+    /// `TOUCH_TOLERANCE` over this are tangent for the blend (ryukei 32.B).
+    pub fn reach(&self) -> f64 {
+        match *self {
+            BlendKind::Fillet { radius } => radius,
+            BlendKind::Chamfer(Chamfer::Equal { distance }) => distance,
+            BlendKind::Chamfer(Chamfer::Distances { first, second, .. }) => first.max(second),
+            BlendKind::Chamfer(Chamfer::DistanceAngle {
+                distance, angle, ..
+            }) => distance.max(distance * crate::math::tan(angle)),
+        }
+    }
+}
+
 /// How far a chamfer is set back from its edge on each face: a sphere of
 /// that radius swept along the edge meets the face there, so on a planar
 /// face it is the distance from the edge along the face.

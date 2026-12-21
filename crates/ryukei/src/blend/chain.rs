@@ -14,10 +14,13 @@
 //! two edges share, and the edge on the other side of every blended edge
 //! becomes the rail there (see [`super::build`]).
 
-use super::convex::{Bend, BendFail, bend, leaving, tangent_directions};
+use super::convex::{
+    Bend, BendFail, bend, leaving, tangent_along, tangent_directions, tangent_within,
+};
 use super::spec::Spec;
 use super::{BlendKind, Chamfer};
 use crate::name::Name;
+use crate::tol::TOUCH_TOLERANCE;
 use crate::topo::{Body, EdgeId, FaceId, VertexId};
 use crate::{BlendError, Error};
 use std::collections::BTreeMap;
@@ -147,10 +150,14 @@ impl Chain {
 /// a box's edge runs straight on through a vertex, a boss's foot circle
 /// leaving it 4e-11 rad off (inside its slack of 2e-6) is no fork (#477;
 /// ryucad's `tests/paths.rs` pins it).
-fn next_tangent(body: &Body, edge: EdgeId, v: VertexId) -> Option<EdgeId> {
+///
+/// Past those, for a blend of size `size` (0 for none), an edge within
+/// [`tangent_within`] of it runs on, when it is the only one.
+fn next_tangent(body: &Body, edge: EdgeId, v: VertexId, size: f64) -> Option<EdgeId> {
     let (here, slack) = leaving(body, edge, v)?;
     let mut exact = Vec::new();
     let mut loose = Vec::new();
+    let mut kinked = Vec::new();
     for g in body.vertex_edges(v) {
         if g == edge {
             continue;
@@ -162,10 +169,12 @@ fn next_tangent(body: &Body, edge: EdgeId, v: VertexId) -> Option<EdgeId> {
             exact.push(g);
         } else if tangent_directions(here, d, slack + s) {
             loose.push(g);
+        } else if size > 0.0 && tangent_within(here, d, size) {
+            kinked.push(g);
         }
     }
-    match (exact.as_slice(), loose.as_slice()) {
-        ([g], _) | ([], [g]) => Some(*g),
+    match (exact.as_slice(), loose.as_slice(), kinked.as_slice()) {
+        ([g], _, _) | ([], [g], _) | ([], [], [g]) => Some(*g),
         _ => None,
     }
 }
@@ -181,13 +190,23 @@ fn other_end(body: &Body, edge: EdgeId, v: VertexId) -> VertexId {
 /// end to the other for an open chain, from `edge` along its direction
 /// for a closed one. Fails with `DeadEntity` for a dead edge.
 pub(crate) fn tangent_chain(body: &Body, edge: EdgeId) -> Result<Vec<EdgeId>, Error> {
+    tangent_chain_within(body, edge, 0.0)
+}
+
+/// As [`tangent_chain`], for a blend of size `size`: edges kinked within
+/// [`tangent_within`] for it run on too, as [`chains`] joins them.
+pub(crate) fn tangent_chain_within(
+    body: &Body,
+    edge: EdgeId,
+    size: f64,
+) -> Result<Vec<EdgeId>, Error> {
     let e = crate::euler::live(&body.edges, edge)?;
     let (start, end) = (e.start, e.end);
     let limit = body.edges().count();
     let walk = |from: VertexId| -> (Vec<EdgeId>, bool) {
         let (mut out, mut cur, mut v) = (Vec::new(), edge, from);
         while out.len() < limit {
-            match next_tangent(body, cur, v) {
+            match next_tangent(body, cur, v, size) {
                 Some(g) if g == edge => return (out, true),
                 Some(g) => {
                     out.push(g);
@@ -282,10 +301,20 @@ fn classify(
         (Some(a), Some(b)) => tangent_directions(a.0, b.0, a.1 + b.1),
         _ => false,
     };
+    // Past the size-free rule, edges kinked within what a blend of `size`
+    // spans meet tangentially for it (see [`tangent_within`]).
+    let tangent_for = |i: usize, j: usize, size: f64| {
+        tangent(i, j)
+            || match (dirs[i], dirs[j]) {
+                (Some(a), Some(b)) => tangent_within(a.0, b.0, size),
+                _ => false,
+            }
+    };
+    let size_of = |e: EdgeId| specs[index[&e]].kind.reach();
     let pos = |e: EdgeId| edges.iter().position(|&x| x == e).expect("at v");
     for &e in &blended {
         for (j, &g) in edges.iter().enumerate() {
-            if !index.contains_key(&g) && tangent(pos(e), j) {
+            if !index.contains_key(&g) && tangent_for(pos(e), j, size_of(e)) {
                 return Err(BlendError::OpenTangentChain {
                     blended: body.edges[e].name,
                     open: body.edges[g].name,
@@ -335,8 +364,15 @@ fn classify(
             }
             Ok(Class::End { face: third, cuts })
         }
-        (2, n @ (2 | 3)) if tangent(pos(blended[0]), pos(blended[1])) => {
+        (2, n @ (2 | 3))
+            if tangent_for(
+                pos(blended[0]),
+                pos(blended[1]),
+                size_of(blended[0]).max(size_of(blended[1])),
+            ) =>
+        {
             let (a, b) = (blended[0], blended[1]);
+            let size = size_of(a).max(size_of(b));
             same_size(body, specs, index[&a], index[&b])?;
             if n == 2 {
                 return Ok(Class::Join);
@@ -360,8 +396,15 @@ fn classify(
             // fillet, creased by 1.2e-4 rad: NIST FTC 07's edge #1869,
             // #378), but a smooth join needs it smooth all along, so the
             // vertex is one no blend here builds, whichever way it bends.
+            // Past that, faces kinked along it within what the blend spans
+            // are smooth for it, as its edges are at the vertex.
             match bend(body, smooth) {
                 Ok(Bend::Smooth) if between => Ok(Class::SmoothJoin { smooth, common }),
+                _ if between
+                    && tangent_along(body, smooth, TOUCH_TOLERANCE / size) == Some(true) =>
+                {
+                    Ok(Class::SmoothJoin { smooth, common })
+                }
                 _ => Err(unsupported()),
             }
         }
