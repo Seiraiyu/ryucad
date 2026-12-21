@@ -277,6 +277,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "rule"
+path = "fuzz_targets/rule.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "eda_batch"
 path = "fuzz_targets/eda_batch.rs"
 test = false

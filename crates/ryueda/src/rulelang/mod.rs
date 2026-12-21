@@ -7,6 +7,8 @@ pub mod cache;
 pub mod cmp;
 pub mod derive;
 pub mod found;
+#[doc(hidden)]
+pub mod fuzz;
 pub mod judge;
 pub mod layers;
 pub mod pattern;

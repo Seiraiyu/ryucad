@@ -470,3 +470,21 @@ fn a_librarys_review_rule_lists_and_finds_in_review() {
         .collect();
     assert_eq!(rules, ["lib/parts:big_caps", "project:big_caps"]);
 }
+
+#[test]
+fn rule_bytes_judge_or_refuse_the_same_twice() {
+    let mut judged = 0;
+    for seed in 0u8..64 {
+        let bytes: Vec<u8> = (0..200)
+            .map(|i| seed.wrapping_mul(31).wrapping_add(i as u8))
+            .collect();
+        let a = ryueda::rulelang::fuzz::rule_bytes(&bytes);
+        let b = ryueda::rulelang::fuzz::rule_bytes(&bytes);
+        assert_eq!(a, b);
+        assert_ne!(a, "no fixture");
+        judged += usize::from(a.starts_with('{'));
+    }
+    assert!(judged > 0, "some drawn rules judge");
+    let json = br#"{"id": "x", "what": "w", "select": {"kind": "net"}, "require": {"name": "*"}}"#;
+    assert!(ryueda::rulelang::fuzz::rule_bytes(json).starts_with('{'));
+}
