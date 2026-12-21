@@ -24114,3 +24114,72 @@ fn the_rp2040_gains_a_bus_port_and_an_spi_harness() {
     assert!(kinds["harness"].contains("flash/s1"), "{kinds:?}");
     assert!(kinds["bus"].contains("flash/s1"), "{kinds:?}");
 }
+
+/// ryueda 18.E: `libcomp edit --pin-data` writes a pin's I/O data by
+/// field, `--unset-pin-data` takes a pin's off, and a field that isn't a
+/// voltage is refused with its pointer.
+#[test]
+fn libcomp_edit_writes_pin_data() {
+    let p = Pair::rp2040();
+    p.ok(&[
+        "libcomp",
+        "edit",
+        "rp2040_rp2040",
+        "--pin-data",
+        "GPIO0=domain:IOVDD,tolerant:3.63V",
+    ]);
+    p.ok(&[
+        "libcomp",
+        "edit",
+        "rp2040_rp2040",
+        "--pin-data",
+        "RUN=role:reset",
+    ]);
+    let shown = p.ok(&["libcomp", "show", "rp2040_rp2040"]);
+    assert_eq!(
+        shown["libcomp"]["pin_data"]["GPIO0"]["domain"], "IOVDD",
+        "{shown}"
+    );
+    assert_eq!(shown["libcomp"]["pin_data"]["GPIO0"]["tolerant"], "3.63V");
+    assert_eq!(shown["libcomp"]["pin_data"]["RUN"]["role"], "reset");
+    let bad = p.fails(
+        &[
+            "libcomp",
+            "edit",
+            "rp2040_rp2040",
+            "--pin-data",
+            "GPIO0=tolerant:fast",
+        ],
+        "parameter_invalid",
+        1,
+    );
+    assert_eq!(
+        bad["details"]["pointer"], "/pin_data/GPIO0/tolerant",
+        "{bad}"
+    );
+    // A pin the symbol hasn't is refused too.
+    p.fails(
+        &[
+            "libcomp",
+            "edit",
+            "rp2040_rp2040",
+            "--pin-data",
+            "GPIO99=role:boot",
+        ],
+        "parameter_invalid",
+        1,
+    );
+    p.ok(&[
+        "libcomp",
+        "edit",
+        "rp2040_rp2040",
+        "--unset-pin-data",
+        "GPIO0",
+    ]);
+    let shown = p.ok(&["libcomp", "show", "rp2040_rp2040"]);
+    assert!(
+        shown["libcomp"]["pin_data"].get("GPIO0").is_none(),
+        "{shown}"
+    );
+    assert_eq!(shown["libcomp"]["pin_data"]["RUN"]["role"], "reset");
+}

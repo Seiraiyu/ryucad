@@ -968,6 +968,11 @@ pub struct CompFields {
     /// footprint `<id>` or `lib/<alias>/footprint/<id>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub footprints: Option<Vec<FootprintArg>>,
+    /// Merged into the pin data by pin, then by field (ryueda 18.E):
+    /// `{PIN: {domain, tolerant, vih, vil, voh, role}}`; a `null` field
+    /// takes it off, a `null` pin takes the pin's off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin_data: Option<serde_json::Map<String, Value>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, serde::Deserialize)]
@@ -1030,6 +1035,41 @@ fn fill(c: &mut crate::libcomp::LibComp, f: &CompFields) -> Result<()> {
                     )
                     .with("param", format!("parameters/{k}")));
                 }
+            }
+        }
+    }
+    if let Some(pd) = &f.pin_data {
+        for (pin, v) in pd {
+            let bad = |why: String| {
+                Error::new(Code::InvalidParam, why).with("param", format!("pin_data/{pin}"))
+            };
+            match v {
+                Value::Null => {
+                    c.pin_data.remove(pin);
+                }
+                Value::Object(given) => {
+                    let mut now = match serde_json::to_value(
+                        c.pin_data.get(pin).cloned().unwrap_or_default(),
+                    ) {
+                        Ok(Value::Object(m)) => m,
+                        _ => serde_json::Map::new(),
+                    };
+                    for (k, fv) in given {
+                        if fv.is_null() {
+                            now.remove(k);
+                        } else {
+                            now.insert(k.clone(), fv.clone());
+                        }
+                    }
+                    if now.is_empty() {
+                        c.pin_data.remove(pin);
+                    } else {
+                        let d: crate::libcomp::PinData = serde_json::from_value(Value::Object(now))
+                            .map_err(|e| bad(format!("pin_data for {pin} doesn't read: {e}")))?;
+                        c.pin_data.insert(pin.clone(), d);
+                    }
+                }
+                v => return Err(bad(format!("pin_data for {pin} is an object, not {v}"))),
             }
         }
     }
@@ -1817,6 +1857,9 @@ pub fn libcomp_edit(
         }
     };
     fill(&mut c, fields)?;
+    if let Some((pointer, message)) = crate::libcomp::pin_data_faults(&c).into_iter().next() {
+        return Err(Error::new(Code::ParameterInvalid, message).with("pointer", pointer));
+    }
     let errors = added_errors(&loaded.faults, &comp_faults(p, &c));
     if !errors.is_empty() {
         return Err(refused(&format!("libcomp {id}"), &errors));
