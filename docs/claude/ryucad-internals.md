@@ -92,3 +92,18 @@ The design is document 541 in the Coxswain planning project `ryucad-ryukei`: ryu
 - **opt-level 0 for the three crates was dropped** (run 50723964734). It halves their build, but the tests take 2.7-3.7 times as long (`ryukei codec::tests::bytes_cut_short_or_added_to_are_refused` passes nextest's 300 s), so build + tests is 13-33% slower.
 - **Not compiling them twice is kept for a fix plan.** Without the three `lib (test)` units, 0.66-0.73 of the work would remain on every base build measured. That is a bound: moving unit tests into `tests/` costs some of it back, so the fix measures each crate as it goes.
 - **`[lib] test = false` doesn't skip a library's test build when `--lib` is named.** cargo builds it anyway, so a probe of a build without unit tests must leave those packages out of the `--lib` selection.
+
+## Less build work (decided in ryucad phase 53.A)
+
+- **ryueda and ryucad build at opt-level 0 in `[profile.ci]`; ryukei and every other crate at 1.** Paired on Windows (run 50852089686), the build took 0.62-0.67 of the work and the tests 1.01-1.02 of the time: those two crates are most of the build's codegen and little of the tests' time, which is spent in ryukei and the board crates. Putting ryukei at 0 too is what report 1542 dropped (tests 2.7-3.7 times as long).
+- **Quality holds because:**
+  - the goldens run on this build on all four platforms, and the bits don't depend on the level (libm, no fast-math, FMA only where written);
+  - release builds are tested where they always were, in full.yml's release suites every night and before every release;
+  - debug assertions and overflow checks are on at 0 as at 1.
+
+  An optimiser-only fault in ryueda or ryucad shows in the night's full.yml instead of on the pull request, which was never at the shipped level (ci is 1, release 3).
+- **The dev profile keeps line tables only** (`debug = "line-tables-only"`, Q2235): backtraces keep files and lines, a debugger loses variables. It roughly halves members' dev test builds and shrinks the test binaries about threefold.
+- **Measured and not adopted:**
+  - `codegen-units = 4` in `[profile.ci]`: 3-5% of Windows' work, run 50858253850.
+  - A ReFS Dev Drive for Windows' target: no gain, run 50863575687; Defender's real-time protection is already off on GitHub's Windows image.
+  - mold: Linux x64 already links with LLD.
