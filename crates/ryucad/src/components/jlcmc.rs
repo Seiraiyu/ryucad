@@ -353,7 +353,7 @@ pub const CONNECTOR: super::Connector = super::Connector {
     name: "jlcmc",
     supplier: "JLCMC",
     site: SITE,
-    decoded: &["EDLA", "EDLG", "EDLJ", "TPAA", "EMJM", "HGYG"],
+    decoded: &["EDLA", "EDLG", "EDLJ", "TPAA", "EMJM", "HGYG", "EMLA", "EPDA"],
     decode,
     datasheet,
     index,
@@ -362,13 +362,15 @@ pub const CONNECTOR: super::Connector = super::Connector {
 
 /// The decoded series and their families: ryucad's generators for each,
 /// with dimensions from components.json (question 1966).
-pub const SERIES: [(&str, &str); 6] = [
+pub const SERIES: [(&str, &str); 8] = [
     ("EDLA", "socket_head_screw"),
     ("EDLG", "button_head_screw"),
     ("EDLJ", "countersunk_screw"),
     ("TPAA", "slot_t_nut"),
     ("EMJM", "press_in_nut"),
     ("HGYG", "rubber_mount"),
+    ("EMLA", "hex_nut"),
+    ("EPDA", "washer"),
 ];
 
 /// A decimal as JLCMC writes its numbers: digits, with at most one point
@@ -393,7 +395,9 @@ fn mm(t: &str) -> Value {
 /// - `TPAA-N-6-M3`: product code, groove width, thread;
 /// - `EMJM-S1W-M2.5-0.8`: product code, thread, plate thickness;
 /// - `HGYG-Z-2015-M6-L18`: product code, diameter and height as two
-///   digits each, thread, `L` stud length.
+///   digits each, thread, `L` stud length;
+/// - `EMLA-S1W-B1L1-M3`: material, type (its height), thread;
+/// - `EPDA-S1W-J-3`: material, type (its width), the screw size it fits.
 pub fn decode(mpn: &str) -> Option<super::Decoded> {
     let p: Vec<&str> = mpn.split('-').collect();
     let (series, family) = SERIES.iter().copied().find(|(s, _)| p.first() == Some(s))?;
@@ -436,6 +440,14 @@ pub fn decode(mpn: &str) -> Option<super::Decoded> {
             let d = metric(m)?;
             (format!("{spec}-M{d}"), Some(["stud", "bore"]), d)
         }
+        ("EMLA", [material, kind, m]) if code_ok(material) && code_ok(kind) => {
+            let d = metric(m)?;
+            (format!("{kind}-M{d}"), None, d)
+        }
+        ("EPDA", [material, kind, n]) if code_ok(material) && code_ok(kind) => {
+            let d = decimal(n)?;
+            (format!("{kind}-M{d}"), None, d)
+        }
         _ => return None,
     };
     let thread = Some(format!("iso_metric:M{d}"));
@@ -475,6 +487,16 @@ pub(crate) fn fixture_site() -> Vec<(Method, String, Vec<u8>)> {
             Method::Get,
             at("EDLA"),
             b(include_str!("../../tests/data/jlcmc/edla.html")),
+        ),
+        (
+            Method::Get,
+            at("EMLA"),
+            b(include_str!("../../tests/data/jlcmc/emla.html")),
+        ),
+        (
+            Method::Get,
+            at("EPDA"),
+            b(include_str!("../../tests/data/jlcmc/epda.html")),
         ),
         (
             Method::Get,
@@ -540,7 +562,7 @@ mod tests {
         let series: Vec<(String, Listed)> =
             locs(PRODUCTS).iter().filter_map(|l| listed(l)).collect();
         let codes: Vec<&str> = series.iter().map(|(c, _)| c.as_str()).collect();
-        assert_eq!(codes, ["DSBA", "EDLA", "HGYG", "TPAA"]);
+        assert_eq!(codes, ["DSBA", "EDLA", "EMLA", "EPDA", "HGYG", "TPAA"]);
         // A slug's `/` goes as %2F: raw, the site answers its 404 state.
         assert_eq!(
             series[1].1.url,
@@ -642,6 +664,20 @@ mod tests {
     }
 
     #[test]
+    fn the_nut_and_washer_pages_read_and_every_model_decodes() {
+        for (html, code, n) in [
+            (include_str!("../../tests/data/jlcmc/emla.html"), "EMLA", 2),
+            (include_str!("../../tests/data/jlcmc/epda.html"), "EPDA", 2),
+        ] {
+            let p = page(html, code, "https://jlcmc.com/product/s/E04/x/y").unwrap();
+            assert_eq!(p.models.len(), n, "{code}");
+            for m in &p.models {
+                assert!(decode(&m.mpn).is_some(), "{}", m.mpn);
+            }
+        }
+    }
+
+    #[test]
     fn every_decoded_series_reads_its_part_numbers() {
         let d = decode("EDLA-S1-M3-L8").unwrap();
         assert_eq!(
@@ -674,6 +710,30 @@ mod tests {
             (d.size.as_str(), d.thread.as_deref()),
             ("M3", Some("iso_metric:M3"))
         );
+        let n = decode("EMLA-S1W-B1L1-M3").unwrap();
+        assert_eq!(
+            (n.series.as_str(), n.size.as_str(), n.family),
+            ("EMLA", "B1L1-M3", "hex_nut")
+        );
+        assert_eq!(n.thread.as_deref(), Some("iso_metric:M3"));
+        assert!(n.dimensions.is_empty(), "a nut's number gives no dimension");
+        assert_eq!(decode("EMLA-310S-BL1-M2.5").unwrap().size, "BL1-M2.5");
+        let w = decode("EPDA-S1W-J-3").unwrap();
+        assert_eq!(
+            (w.series.as_str(), w.size.as_str(), w.family),
+            ("EPDA", "J-M3", "washer")
+        );
+        assert_eq!(w.thread.as_deref(), Some("iso_metric:M3"));
+        assert_eq!(decode("EPDA-JD-K-2.5").unwrap().size, "K-M2.5");
+        for not in [
+            "EMLA-S1W-M3",
+            "EMLA-S1W-B1L1-3",
+            "EPDA-S1W-J-M3",
+            "EPDA-s1w-J-3",
+            "EPDA-S1W-J-03",
+        ] {
+            assert!(decode(not).is_none(), "{not}");
+        }
         // What doesn't read is no decode: never a guess.
         for not in [
             "EDLA-S1-M3",
