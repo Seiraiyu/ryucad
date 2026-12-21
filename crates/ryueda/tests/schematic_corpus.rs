@@ -3929,3 +3929,91 @@ fn two_branches_edit_one_rule_by_value() {
     let checked = ryueda(&board, 1, &["check"]);
     assert!(!checked.to_string().contains("rules/x.json"), "{checked}");
 }
+
+/// A committed fixture's folders (`tests/data/cli-fixtures/<name>`: its
+/// board and the passives library it names) copied under `dir`; the
+/// board's folder.
+fn committed(dir: &Path, name: &str) -> std::path::PathBuf {
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap() {
+            let e = e.unwrap();
+            let at = to.join(e.file_name());
+            if e.file_type().unwrap().is_dir() {
+                copy(&e.path(), &at);
+            } else {
+                std::fs::copy(e.path(), at).unwrap();
+            }
+        }
+    }
+    let from = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/cli-fixtures")
+        .join(name);
+    copy(&from, dir);
+    dir.join("board")
+}
+
+/// ryueda 18.E: each built-in correctness rule's findings on the
+/// committed designs (the fixtures, parts data and all), by code, count
+/// and refs, against a reviewed manifest. UPDATE_MANIFEST=1 writes it
+/// after a deliberate change (review it).
+#[test]
+fn the_correctness_rules_on_the_committed_designs() {
+    let mut lines = Vec::new();
+    for name in ["rp2040", "rp2040-tc", "breakout", "buck"] {
+        let dir = tempfile::tempdir().unwrap();
+        let at = committed(dir.path(), name);
+        ryueda(
+            &at,
+            1,
+            &[
+                "lint",
+                "configure",
+                "--severity",
+                "sch_testpoint_missing=warning",
+            ],
+        );
+        ryueda(&at, 1, &["layout"]);
+        let d = ryueda(&at, 1, &["describe"]);
+        let mut by: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+        for b in d["blocks"].as_array().unwrap() {
+            for s in b["sheets"].as_array().unwrap() {
+                for f in s["findings"].as_array().into_iter().flatten() {
+                    let Some(c) = f["code"]
+                        .as_str()
+                        .filter(|c| ryueda::correct::rule(c).is_some())
+                    else {
+                        continue;
+                    };
+                    let refs: Vec<&str> = f["refs"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .collect();
+                    by.entry(c.to_owned()).or_default().push(refs.join("+"));
+                }
+            }
+        }
+        for r in ryueda::correct::RULES.iter() {
+            let mut refs = by.remove(r.code).unwrap_or_default();
+            refs.sort();
+            lines.push(
+                format!("{name} {} {} {}", r.code, refs.len(), refs.join(" "))
+                    .trim_end()
+                    .to_owned(),
+            );
+        }
+    }
+    let text = lines.join("\n") + "\n";
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/corpus/correctness.txt");
+    if std::env::var_os("UPDATE_MANIFEST").is_some() {
+        std::fs::create_dir_all(Path::new(path).parent().unwrap()).unwrap();
+        std::fs::write(path, &text).unwrap();
+    }
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap_or_default(),
+        text,
+        "UPDATE_MANIFEST=1 after a deliberate change"
+    );
+}
