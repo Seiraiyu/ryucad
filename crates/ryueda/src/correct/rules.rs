@@ -14,6 +14,7 @@ pub fn all(cx: &Cx) -> Vec<Hit> {
     input_floating(cx, &mut out);
     decoupling_missing(cx, &mut out);
     pull_missing(cx, &mut out);
+    level_mismatch(cx, &mut out);
     out
 }
 
@@ -362,6 +363,75 @@ fn pull_missing(cx: &Cx, out: &mut Vec<Hit>) {
                     details: json!({"net": cx.nl.nets[n].name}),
                 });
             }
+        }
+    }
+}
+
+use crate::netlist::volts_text;
+
+/// A pin's working voltage (its domain rail, else its part's highest
+/// supply): `netlist::pin_supply`.
+pub fn pin_v(cx: &Cx, o: usize, i: usize) -> Option<(f64, String)> {
+    crate::netlist::pin_supply(cx.p, &cx.nl.occurrences, &cx.nl.nets, o, i)
+}
+
+/// Each signal net driven at a known level: every input of another part
+/// on it that the level doesn't reach. With the input's `vih`, the level
+/// must clear it by LEVEL_MARGIN; else it may sit at most LEVEL_MARGIN
+/// under the input's working voltage. A level above what an input takes
+/// is `sch_input_overvoltage`'s.
+fn level_mismatch(cx: &Cx, out: &mut Vec<Hit>) {
+    for (n, net) in cx.nl.nets.iter().enumerate() {
+        if rail(cx, n) {
+            continue;
+        }
+        let Some(level) = &net.level else { continue };
+        let drivers: Vec<usize> = on(cx, n)
+            .filter(|(o, i)| drives(cx.nl.occurrences[*o].pins[*i].ty))
+            .map(|(o, _)| o)
+            .collect();
+        for (o, i) in on(cx, n) {
+            let pin = &cx.nl.occurrences[o].pins[i];
+            if !cx.subject(o) || pin.ty != Some(PinType::Input) || drivers.contains(&o) {
+                continue;
+            }
+            let Some((v, from)) = pin_v(cx, o, i) else {
+                continue;
+            };
+            let vih =
+                crate::netlist::pin_data(cx.p, &cx.nl.occurrences[o], i).and_then(|d| d.vih_v());
+            let (low, input_level, against) = match vih {
+                Some(t) => (
+                    level.volts < t * (1.0 + super::LEVEL_MARGIN),
+                    volts_text(t),
+                    format!("its VIH is {}", volts_text(t)),
+                ),
+                None => (
+                    level.volts < v * (1.0 - super::LEVEL_MARGIN),
+                    volts_text(v),
+                    format!("it works at {} ({from})", volts_text(v)),
+                ),
+            };
+            if !low {
+                continue;
+            }
+            out.push(Hit {
+                code: "sch_level_mismatch",
+                occ: o,
+                pins: vec![i],
+                also: drivers.clone(),
+                message: format!(
+                    "{} drives {} at {} and {against}; put a level shifter between",
+                    net.name,
+                    pin_text(cx, o, i),
+                    volts_text(level.volts)
+                ),
+                details: json!({
+                    "driver": level.from,
+                    "driver_level": volts_text(level.volts),
+                    "input_level": input_level,
+                }),
+            });
         }
     }
 }

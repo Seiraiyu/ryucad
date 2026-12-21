@@ -25632,3 +25632,55 @@ fn decoupling_is_pooled_per_net() {
     p.ok(&["layout"]);
     assert!(on_vx(&p).is_empty());
 }
+
+/// A WS2812 on VBUS (5 V), its data in on net LED_DATA with the RP2040's
+/// GPIO2 (U3/4; ryueda 18.E, #1589's case).
+fn ws2812(p: &Pair) {
+    add_part(
+        p,
+        "ws2812b",
+        "D90",
+        &[
+            ("1", "VDD", "power_in", "left"),
+            ("2", "DOUT", "output", "right"),
+            ("3", "GND", "power_in", "left"),
+            ("4", "DIN", "input", "left"),
+        ],
+        "led",
+        json!({}),
+    );
+    p.ok(&["connect", "mitayi/d90/1", "rail:vbus"]);
+    p.ok(&["connect", "mitayi/d90/3", "rail:gnd"]);
+    p.ok(&["disconnect", "mitayi/u3/4"]);
+    net_of(p, "LED_DATA", &["u3/4", "d90/4"]);
+    p.ok(&["nc", "mitayi/d90/2"]);
+}
+
+/// ryueda 18.E Task 13: an output driving an input whose domain it
+/// doesn't reach, judged where both levels are known; with the input's
+/// VIH in pin_data, against that.
+#[test]
+fn a_level_mismatch_is_found_where_both_levels_are_known() {
+    let p = Pair::rp2040();
+    ws2812(&p);
+    p.ok(&["layout"]);
+    let f = findings_of(&p, "mitayi", "sch_level_mismatch");
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!(f[0]["refs"][0], "d90", "{f:?}");
+    assert_eq!(f[0]["details"]["driver_level"], "3.3 V");
+    assert_eq!(f[0]["details"]["input_level"], "5 V");
+    // A VIH the 3.3 V drive clears (by 10%) matches.
+    p.ok(&["libcomp", "edit", "ws2812b", "--pin-data", "DIN=vih:2.6V"]);
+    p.ok(&["layout"]);
+    assert!(findings_of(&p, "mitayi", "sch_level_mismatch").is_empty());
+    // The WS2812's 0.7 VDD doesn't.
+    p.ok(&["libcomp", "edit", "ws2812b", "--pin-data", "DIN=vih:3.5V"]);
+    p.ok(&["layout"]);
+    let f = findings_of(&p, "mitayi", "sch_level_mismatch");
+    assert_eq!(f[0]["details"]["input_level"], "3.5 V", "{f:?}");
+    // On +3V3 with no VIH the same LED matches.
+    p.ok(&["libcomp", "edit", "ws2812b", "--unset-pin-data", "DIN"]);
+    p.ok(&["connect", "mitayi/d90/1", "rail:v3v3"]);
+    p.ok(&["layout"]);
+    assert!(findings_of(&p, "mitayi", "sch_level_mismatch").is_empty());
+}
