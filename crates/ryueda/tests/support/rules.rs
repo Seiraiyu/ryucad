@@ -163,3 +163,91 @@ pub fn rp2040_laid_without(block: &str, refdes: &str) -> Laid {
     }
     laid_in(&dir, block)
 }
+
+/// `n` project rules at `dir/rules`, a quarter each naming, electrical,
+/// placement and text (`m0`, `m1`, … in that order, round and round),
+/// their patterns and sizes drawn from a fixed seed (ryueda 18.D's bars
+/// and determinism): what an organisation's mixed style judges.
+pub fn write_mixed(dir: &Path, n: usize) {
+    let mut seed: u64 = 0x18d0_5eed;
+    let mut next = |m: u64| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) % m
+    };
+    const LETTERS: [&str; 8] = ["Q", "G", "S", "U", "R", "I", "C", "V"];
+    const SIDES: [&str; 4] = ["left", "right", "above", "below"];
+    for i in 0..n {
+        let k = next(4) as usize;
+        let (what, select, require) = match i % 4 {
+            0 => match k {
+                0 => (
+                    "Active-low nets in the standard's form",
+                    json!({"kind": "net"}),
+                    json!({"naming": "active_low"}),
+                ),
+                1 => (
+                    "Nets named in capitals",
+                    json!({"all": [{"kind": "net"}, {"name": format!("{}*", LETTERS[next(8) as usize])}]}),
+                    json!({"name": "/^[A-Z0-9_]+$/"}),
+                ),
+                _ => (
+                    "Nets named",
+                    json!({"all": [{"kind": "net"}, {"name": format!("*{}*", LETTERS[next(8) as usize])}]}),
+                    json!({"name": "*"}),
+                ),
+            },
+            1 => match k {
+                0 | 1 => (
+                    "Power pins decoupled",
+                    json!({"all": [{"kind": "pin"}, {"pin_name": format!("{}*", ["IOVDD", "DVDD", "VREG", "USB_VDD"][k + next(2) as usize])}]}),
+                    json!({"part_on_net": {"category": "capacitor", "to": "ground",
+                        "min": format!("{}nF", [10, 47, 100, 220][next(4) as usize])}}),
+                ),
+                2 => (
+                    "RUN pulled up",
+                    json!({"all": [{"kind": "pin"}, {"pin_name": "RUN"}]}),
+                    json!({"pulled_to": {"rail": "3V3"}}),
+                ),
+                _ => (
+                    "Capacitors within range",
+                    json!({"all": [{"kind": "component"}, {"category": "capacitor"}]}),
+                    json!({"value": {"param": "value", "max": format!("{}uF", 1 + next(22))}}),
+                ),
+            },
+            2 => match k {
+                0 | 1 => (
+                    "Decoupling beside its IC",
+                    json!({"all": [{"kind": "component"}, {"idiom": "decoupling"}]}),
+                    json!({"position": {"of": {"name": "U3"}, "side": SIDES[next(4) as usize]}}),
+                ),
+                _ => (
+                    "Parts upright",
+                    json!({"all": [{"kind": "component"}, {"name": format!("{}*", ["R", "C", "U", "J"][next(4) as usize])}]}),
+                    json!({"orient": {"rotation": ([0, 90, 180, 270][next(4) as usize])}}),
+                ),
+            },
+            _ => match k {
+                0 | 1 => (
+                    "Values in RKM",
+                    json!({"all": [{"kind": "component"}, {"category": (["capacitor", "resistor"][next(2) as usize])}]}),
+                    json!({"value_format": "rkm"}),
+                ),
+                _ => (
+                    "Text large enough",
+                    json!({"kind": "component"}),
+                    json!({"text_size": {"min": format!("{}mm", 1 + next(5))}}),
+                ),
+            },
+        };
+        write(
+            dir,
+            &format!("rules/m{i}.json"),
+            &rule(
+                &format!("m{i}"),
+                json!({"what": what, "select": select, "require": require}),
+            ),
+        );
+    }
+}

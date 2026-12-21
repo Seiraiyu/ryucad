@@ -52,6 +52,8 @@ mod rp2040;
 mod rp2040_board;
 #[path = "support/rp2040_parts.rs"]
 mod rp2040_parts;
+#[path = "support/rules.rs"]
+mod rules;
 #[path = "support/sallen_key.rs"]
 mod sallen_key;
 #[path = "support/usb_si.rs"]
@@ -4922,4 +4924,93 @@ fn the_session_bar_is_asserted_on_linux_and_printed_elsewhere() {
     );
     assert_eq!(session_judged(Duration::from_secs(3), true, true), None);
     assert!(std::panic::catch_unwind(|| session_judged(slow, true, true)).is_err());
+}
+
+/// The blocks `ids` of `p`, each laid out as its files have it.
+fn laid_blocks(
+    p: &ryueda::project::Project,
+    ids: &[&str],
+) -> Vec<(ryueda::design::BlockFiles, ryueda::schem::Laid)> {
+    ids.iter()
+        .map(|id| {
+            let b = p.conn.blocks[&ryueda::id::Id::parse(id, "block").unwrap()].clone();
+            let l = ryueda::schem::lay(p, &b, None, &[], ryusch::input::Relayout::None).unwrap();
+            (b, l)
+        })
+        .collect()
+}
+
+/// Rule findings judged warm, as a daemon's describe and lint judge them
+/// after the first: the rules read and the netlist flattened once (the
+/// session's caches), every given block laid out once beforehand; the
+/// rounds' times, eleven of judging every block.
+fn rule_rounds(
+    p: &ryueda::project::Project,
+    laid: &[(ryueda::design::BlockFiles, ryueda::schem::Laid)],
+) -> (Vec<Duration>, usize) {
+    let judge = || {
+        laid.iter()
+            .map(|(b, l)| ryueda::rulelang::block_findings(p, b, l, None).0.len())
+            .sum::<usize>()
+    };
+    let found = judge(); // warm
+    let rounds = (0..11)
+        .map(|_| {
+            let start = Instant::now();
+            assert_eq!(judge(), found);
+            start.elapsed()
+        })
+        .collect();
+    (rounds, found)
+}
+
+/// Design 1360's (plan 18.D) first rule bar: 200 mixed rules (naming,
+/// electrical, placement and text) judged warm on the RP2040 within 50 ms.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn two_hundred_rules_judge_the_rp2040_within_the_bar() {
+    let dir = rules::project("rp2040");
+    rules::write_mixed(&dir, 200);
+    let p = ryueda::project::Project::load(&dir).unwrap();
+    assert_eq!(ryueda::rulelang::project_faults(&p), vec![]);
+    assert_eq!(ryueda::rulelang::cache::layers(&p, None).rules.len(), 200);
+    let (rounds, found) = rule_rounds(&p, &laid_blocks(&p, &["mitayi"]));
+    let got = judged(&rounds, strict());
+    println!("200 rules on the RP2040: {found} findings, judged {got:?} of {rounds:?} (bar 50 ms)");
+    assert!(found > 0);
+    assert!(got < bar(Duration::from_millis(50)), "{got:?}");
+}
+
+/// The second: 20 of the same rules over design 157's 10,000-occurrence
+/// project, both its blocks judged warm within 1 s.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn rules_judge_the_ten_thousand_occurrence_project_within_the_bar() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    generated::write(&board, 100, 100);
+    rules::write_mixed(&board, 20);
+    let p = ryueda::project::Project::load(&board).unwrap();
+    assert_eq!(ryueda::rulelang::project_faults(&p), vec![]);
+    let laid = laid_blocks(&p, &["ch", "top"]);
+    let design = ryueda::id::Id::parse("d", "design").unwrap();
+    assert_eq!(
+        ryueda::netlist::flattened(&p, &design)
+            .unwrap()
+            .occurrences
+            .len(),
+        10_000
+    );
+    let (rounds, found) = rule_rounds(&p, &laid);
+    let got = judged(&rounds, strict());
+    println!(
+        "20 rules on 10,000 occurrences: {found} findings, judged {got:?} of {rounds:?} (bar 1 s)"
+    );
+    assert!(got < bar(Duration::from_secs(1)), "{got:?}");
 }
