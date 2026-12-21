@@ -217,13 +217,25 @@ pub struct PinData {
     pub role: Option<PinRole>,
 }
 
-/// A pin's role, for the pull rule (`sch_pull_missing`).
+/// A pin's role: a reset, enable or boot pin for the pull rule
+/// (`sch_pull_missing`); an analog, bypass or reference pin, which a
+/// capacitor to a rail holds (`sch_input_floating`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PinRole {
     Reset,
     Enable,
     Boot,
+    Analog,
+    Bypass,
+    Reference,
+}
+
+impl PinRole {
+    /// Whether a capacitor alone holds the pin (an analog pin's level).
+    pub fn held_by_capacitor(self) -> bool {
+        matches!(self, PinRole::Analog | PinRole::Bypass | PinRole::Reference)
+    }
 }
 
 impl PinData {

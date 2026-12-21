@@ -1,12 +1,136 @@
 //! The twelve correctness rules: their table and their judges.
 
 use super::{Cx, Hit};
+use crate::netlist::drives;
+use crate::symbol::PinType;
+use ryueda_parts::category::Category;
 use ryusch::lint::Rule;
+use serde_json::json;
 
 /// Every rule's hits over the design, in the table's order.
 pub fn all(cx: &Cx) -> Vec<Hit> {
-    let _ = cx;
-    Vec::new()
+    let mut out = Vec::new();
+    input_floating(cx, &mut out);
+    out
+}
+
+/// The category of occurrence `o`.
+pub fn cat(cx: &Cx, o: usize) -> Option<Category> {
+    cx.m.comps[o].category
+}
+
+/// Whether net `n` is a rail.
+pub fn rail(cx: &Cx, n: usize) -> bool {
+    cx.nl.nets[n].rail.is_some()
+}
+
+/// Present pins on net `n`: (occurrence, pin), DNP parts left out.
+pub fn on<'c>(cx: &'c Cx, n: usize) -> impl Iterator<Item = (usize, usize)> + 'c {
+    cx.m.on[n].iter().copied().filter(|(o, _)| !cx.absent[*o])
+}
+
+/// Whether a present two-terminal part of one of `cats` joins net `n`
+/// to a rail.
+pub fn to_rail(cx: &Cx, n: usize, cats: &[Category]) -> bool {
+    let mut seen = std::collections::BTreeSet::new();
+    on(cx, n).any(|(c, _)| {
+        seen.insert(c)
+            && cat(cx, c).is_some_and(|k| cats.contains(&k))
+            && cx.m.ends(c).is_some_and(|(a, b)| {
+                let other = if a == n { b } else { a };
+                other != n && rail(cx, other)
+            })
+    })
+}
+
+/// The parts that pull or tie a net to a rail: a resistor, a ferrite or
+/// inductor, a fuse, or an `other` two-terminal part (a 0 Ω jumper).
+pub const PULLS: [Category; 5] = [
+    Category::Resistor,
+    Category::FerriteBead,
+    Category::Inductor,
+    Category::Fuse,
+    Category::Other,
+];
+
+/// Whether a resistor or a link joins net `n` to a rail (a pull).
+pub fn pulled(cx: &Cx, n: usize) -> bool {
+    to_rail(cx, n, &PULLS)
+}
+
+/// Whether something sets net `n`'s level: a rail, an edge port, a
+/// connector's pin (the net leaves the board), a pin that drives or pulls
+/// it (open collector or emitter), or a pull.
+pub fn set(cx: &Cx, n: usize) -> bool {
+    rail(cx, n)
+        || !cx.nl.nets[n].ports.is_empty()
+        || on(cx, n).any(|(o, i)| {
+            let t = cx.nl.occurrences[o].pins[i].ty;
+            drives(t)
+                || matches!(t, Some(PinType::OpenCollector | PinType::OpenEmitter))
+                || cat(cx, o) == Some(Category::Connector)
+        })
+        || pulled(cx, n)
+}
+
+/// Whether pin `i` of occurrence `o` is one a capacitor holds: its
+/// pin_data's role is analog, bypass or reference.
+pub fn held(cx: &Cx, o: usize, i: usize) -> bool {
+    crate::netlist::pin_data(cx.p, &cx.nl.occurrences[o], i)
+        .and_then(|d| d.role)
+        .is_some_and(|r| r.held_by_capacitor())
+}
+
+/// A pin as a message names it: `U3/26 (RUN)`.
+pub fn pin_text(cx: &Cx, o: usize, i: usize) -> String {
+    let pin = &cx.nl.occurrences[o].pins[i];
+    let label = cx.m.pin_label(o, i);
+    match pin.text.as_deref().or(pin.name.as_deref()) {
+        Some(n) if n != pin.number => format!("{label} ({n})"),
+        _ => label,
+    }
+}
+
+/// A logic input of a part that isn't generic (connectors, test points,
+/// other) with no net and no `nc` mark, or on a net nothing sets (and no
+/// capacitor holds, for an analog pin).
+fn input_floating(cx: &Cx, out: &mut Vec<Hit>) {
+    for (o, occ) in cx.nl.occurrences.iter().enumerate() {
+        if !cx.subject(o) || cat(cx, o).is_some_and(|c| c.often_generic()) {
+            continue;
+        }
+        for (i, pin) in occ.pins.iter().enumerate() {
+            if pin.ty != Some(PinType::Input) || pin.nc {
+                continue;
+            }
+            let (floating, no_net) = match pin.net {
+                None => (true, true),
+                // A capacitor to a rail holds a pin its pin_data calls
+                // analog, bypass or reference (a regulator's BP), never
+                // a logic input.
+                Some(n) => (
+                    !set(cx, n) && !(held(cx, o, i) && to_rail(cx, n, &[Category::Capacitor])),
+                    false,
+                ),
+            };
+            if !floating {
+                continue;
+            }
+            let what = pin_text(cx, o, i);
+            out.push(Hit {
+                code: "sch_input_floating",
+                occ: o,
+                pins: vec![i],
+                also: Vec::new(),
+                message: if no_net {
+                    format!("input {what} is on no net: tie it, or mark it not connected")
+                } else {
+                    format!("input {what} is on a net nothing drives or pulls")
+                },
+                details: json!({"no_net": no_net}),
+            });
+        }
+    }
 }
 
 pub const RULES: [Rule; 12] = [

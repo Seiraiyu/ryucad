@@ -25298,5 +25298,153 @@ fn the_correctness_rules_are_built_ins() {
     ]);
     let e = p.ok(&["lint", "--explain", "sch_testpoint_missing"]);
     assert_eq!(e["severity_now"], "warning");
-    let _ = findings_of;
+}
+
+/// A library part written into the RP2040 fixture's own library and
+/// placed in `mitayi` (ryueda 18.E's rule tests): `pins` as
+/// (number, name, type, side), `params` its library component's
+/// parameters, `category` its category.
+fn add_part(
+    p: &Pair,
+    id: &str,
+    refdes: &str,
+    pins: &[(&str, &str, &str, &str)],
+    category: &str,
+    params: Value,
+) {
+    let mut ps = serde_json::Map::new();
+    for (k, (n, name, ty, side)) in pins.iter().enumerate() {
+        let y = 2_540_000 * (k as i64);
+        ps.insert(
+            (*n).into(),
+            json!({"at": [if *side == "left" { -7_620_000 } else { 7_620_000 }, y],
+                "length_nm": 2_540_000, "name": name, "shape": "line", "side": side, "type": ty}),
+        );
+    }
+    p.write(
+        &format!("board/library/symbols/{id}.json"),
+        &json!({"kind": "ryueda.symbol", "format": 1, "name": id, "pins": ps, "units": 1,
+            "graphics": {"g1": {"type": "rect", "start": [-5_080_000, -2_540_000],
+                "end": [5_080_000, 2_540_000 * pins.len() as i64], "fill": "body"}}})
+        .to_string(),
+    );
+    p.write(
+        &format!("board/library/components/{id}.json"),
+        &json!({"kind": "ryueda.libcomp", "format": 4, "symbol": {"id": id}, "prefix": &refdes[..1],
+            "category": category, "parameters": params,
+            "footprints": [{"footprint": {"id": "c_0402"}}]})
+        .to_string(),
+    );
+    p.ok(&[
+        "component",
+        "add",
+        "mitayi",
+        "--of",
+        id,
+        "--id",
+        &refdes.to_lowercase(),
+        "--refdes",
+        refdes,
+    ]);
+}
+
+/// A new net in `mitayi` holding `pins` (`<component>/<pin>`).
+fn net_of(p: &Pair, name: &str, pins: &[&str]) {
+    p.ok(&["net", "add", "mitayi", name, "--id", &name.to_lowercase()]);
+    for pin in pins {
+        p.ok(&["connect", &format!("mitayi/{pin}"), name]);
+    }
+}
+
+/// Every reference of `findings`.
+fn refs_of(findings: &[Value]) -> Vec<String> {
+    findings
+        .iter()
+        .flat_map(|x| {
+            x["refs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r.as_str().unwrap().to_owned())
+        })
+        .collect()
+}
+
+/// ryueda 18.E Task 10: an input nothing drives, pulls or marks is
+/// floating; an input with no net is too (lint, not check: ERC's
+/// pin_unconnected says that there). The RP2040's regulator is clean: its
+/// EN is tied to VSYS by a 0 Ω jumper and reaches a header, and its BP
+/// (an input to its symbol, a bypass pin to its pin_data) is held by a
+/// capacitor; a logic input with only a capacitor is not.
+#[test]
+fn a_floating_input_is_found() {
+    let p = Pair::rp2040();
+    p.ok(&["layout"]);
+    let clean = findings_of(&p, "mitayi", "sch_input_floating");
+    assert!(clean.is_empty(), "the RP2040 is clean: {clean:?}");
+    add_part(
+        &p,
+        "buf1",
+        "U90",
+        &[
+            ("1", "A", "input", "left"),
+            ("2", "Y", "output", "right"),
+            ("3", "VCC", "power_in", "left"),
+            ("4", "GND", "power_in", "left"),
+            ("5", "B", "input", "left"),
+            ("6", "C", "input", "left"),
+        ],
+        "ic",
+        json!({}),
+    );
+    p.ok(&["connect", "mitayi/u90/3", "rail:v3v3"]);
+    p.ok(&["connect", "mitayi/u90/4", "rail:gnd"]);
+    // A sits on a net with only a series resistor that leads nowhere: no
+    // driver, no pull.
+    p.ok(&[
+        "component",
+        "add",
+        "mitayi",
+        "--of",
+        "r_10k",
+        "--id",
+        "r90",
+        "--refdes",
+        "R90",
+    ]);
+    net_of(&p, "FLOAT", &["u90/1", "r90/1"]);
+    net_of(&p, "NOWHERE", &["r90/2"]);
+    // C holds a logic input with only a capacitor to ground: still
+    // floating (a capacitor holds only an analog, bypass or reference pin).
+    p.ok(&[
+        "component",
+        "add",
+        "mitayi",
+        "--of",
+        "c_0_1uf",
+        "--id",
+        "c90",
+        "--refdes",
+        "C90",
+    ]);
+    net_of(&p, "CAPPED", &["u90/6", "c90/1"]);
+    p.ok(&["connect", "mitayi/c90/2", "rail:gnd"]);
+    p.ok(&["layout"]);
+    let f = findings_of(&p, "mitayi", "sch_input_floating");
+    let refs = refs_of(&f);
+    assert!(refs.contains(&"u90/1".to_owned()), "A: {f:?}");
+    assert!(refs.contains(&"u90/5".to_owned()), "B, no net: {f:?}");
+    assert!(
+        refs.contains(&"u90/6".to_owned()),
+        "C, a capacitor alone: {f:?}"
+    );
+    let e = p.fails(&["check"], "check_failed", 1);
+    let in_check: Vec<&Value> = e["details"]["report"]["schematic"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|x| x["code"] == "sch_input_floating")
+        .collect();
+    assert_eq!(in_check.len(), 2, "A and C: B's no net is ERC's: {e}");
+    assert_eq!(in_check[0]["severity"], "error");
 }

@@ -245,6 +245,20 @@ fn rail_volts(nets: &[FlatNet], n: usize) -> Option<(f64, String)> {
         .map(|v| (v, net.name.clone()))
 }
 
+/// Pin `i` of `occ`'s I/O data, from its library component, by number
+/// then by name (ryueda 18.E).
+pub fn pin_data(p: &Project, occ: &Occurrence, i: usize) -> Option<crate::libcomp::PinData> {
+    let pin = &occ.pins[i];
+    crate::erc::placed_libcomp(p, &occ.of)
+        .and_then(|l| l.item.as_ref().ok())
+        .and_then(|c| {
+            c.pin_data
+                .get(&pin.number)
+                .or_else(|| pin.name.as_ref().and_then(|n| c.pin_data.get(n)))
+                .cloned()
+        })
+}
+
 /// The voltage pin `i` of occurrence `o` works at, and how it was found:
 /// its domain pin's rail (`pin_data`), else its part's highest supply
 /// rail (a core rail is the lower one: the RP2040's DVDD at 1.1 V beside
@@ -259,14 +273,7 @@ pub fn pin_supply(
     let occ = &occs[o];
     let pin = &occ.pins[i];
     let who = occ.refdes.as_deref().unwrap_or(&occ.reference);
-    let data = crate::erc::placed_libcomp(p, &occ.of)
-        .and_then(|l| l.item.as_ref().ok())
-        .and_then(|c| {
-            c.pin_data
-                .get(&pin.number)
-                .or_else(|| pin.name.as_ref().and_then(|n| c.pin_data.get(n)))
-                .cloned()
-        });
+    let data = pin_data(p, occ, i);
     if let Some(domain) = data.and_then(|d| d.domain)
         && let Some(d) = occ
             .pins

@@ -6,8 +6,13 @@
       }
     }
   ],
-  "format": 1,
+  "format": 5,
   "kind": "ryueda.libcomp",
+  "pin_data": {
+    "BP": {
+      "role": "bypass"
+    }
+  },
   "prefix": "U",
   "symbol": {
     "id": "mic5219"
