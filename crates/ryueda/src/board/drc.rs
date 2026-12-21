@@ -2193,7 +2193,7 @@ fn disc_in_pad(disc: &Shape, pad: &Shape) -> bool {
 
 /// A surface pad as a rule's query sees it, on the copper layer `layer`
 /// (`copper.top`, `copper.bottom`).
-fn pad_subject<'a>(
+pub(crate) fn pad_subject<'a>(
     rules: &'a Rules,
     pd: &'a super::shapes::PadInfo,
     layer: &'a str,
@@ -3996,6 +3996,9 @@ const SCOPED: &[Code] = &[
     Code::DrcTrackWidth,
     Code::CopperAcuteAngle,
     Code::DrcLayerPair,
+    Code::SmdToCorner,
+    Code::SmdNeck,
+    Code::SmdEntry,
     Code::DrcDrill,
     Code::DrcViaSpan,
     Code::DrcAnnularRing,
@@ -5053,7 +5056,7 @@ thread_local! {
 #[cfg(test)]
 pub(crate) const RULES_LEN: usize = RULES.len();
 
-const RULES: [Rule; 34] = [
+const RULES: [Rule; 35] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance_by(c.conn, c.rules, c.scope, Some(&c.pours)),
@@ -5126,6 +5129,12 @@ const RULES: [Rule; 34] = [
     |c| {
         named(
             super::sliver::slivers(c.shapes, c.board, c.rules, &c.scope),
+            c.shapes,
+        )
+    },
+    |c| {
+        named(
+            super::smd::judge(c.shapes, c.board, c.rules, &c.scope),
             c.shapes,
         )
     },
@@ -5493,6 +5502,7 @@ pub(crate) fn check_edit(
         "rule.antennae",
         "rule.acute",
         "rule.slivers",
+        "rule.smd",
         "rule.length",
         "rule.off_centre",
     ];

@@ -65,6 +65,7 @@ pub mod select;
 pub mod shapes;
 pub mod sitecmd;
 pub mod sliver;
+pub mod smd;
 pub mod stackup;
 #[cfg(test)]
 pub(crate) mod testing;
