@@ -1,6 +1,13 @@
 //! Angles between directions, judged exactly (ryueda 16.D).
 
-use ryu_board::geom::V;
+use super::drc::{Finding, Scope, finding};
+use super::rules::Rules;
+use super::shapes::BoardShapes;
+use crate::error::Code;
+use crate::fault::Severity;
+use ryu_board::geom::{Dir, Edge, Point, V};
+use serde_json::json;
+use std::collections::BTreeMap;
 
 /// Whether `u` and `v` (directions away from their joint) meet at less
 /// than `least` millidegrees (`0 < least < 180°`).
@@ -56,6 +63,181 @@ pub fn mdeg(u: V, v: V) -> i64 {
     (a * 180.0 / core::f64::consts::PI * 1000.0).round() as i64
 }
 
+/// A direction leaving a joint: its track, and which way.
+#[derive(Clone, Copy)]
+struct Spoke {
+    track: usize,
+    dir: V,
+}
+
+/// Where an edge leaves its start: the segment's way, or the arc's
+/// tangent in its sense.
+fn leaving(e: &Edge) -> V {
+    match e {
+        Edge::Segment(g) => g.b.minus(g.a),
+        Edge::Arc(a) => {
+            let r = a.start.minus(a.centre);
+            match a.dir {
+                Dir::Ccw => V(-r.1, r.0),
+                Dir::Cw => V(r.1, -r.0),
+            }
+        }
+    }
+}
+
+/// Where an edge arrives at its end, pointing back along it.
+fn arriving(e: &Edge) -> V {
+    leaving(&e.reversed())
+}
+
+/// Joins of track copper sharper than the rule (ryueda 16.D,
+/// `copper_acute_angle`, `with: "track"`): each vertex inside a track, and
+/// each point where tracks of one net meet on a layer (end to end, or an
+/// end on another's side), its directions judged in turn round the point,
+/// each gap against the lesser rule of its two tracks. Warnings; judged
+/// where any of a join's tracks is dirty (`SCOPED`).
+pub fn acute_joins(s: &BoardShapes, board: &str, rules: &Rules, scope: &Scope) -> Vec<Finding> {
+    let n = s.n();
+    let names = super::stackup::names(n);
+    let lname = |l: usize| {
+        names
+            .get(l)
+            .map(|x| x.trim_start_matches("copper.").to_owned())
+            .unwrap_or_default()
+    };
+    // Every joint's spokes, by layer, net and point.
+    let mut joints: BTreeMap<(usize, &str, (i64, i64)), Vec<Spoke>> = BTreeMap::new();
+    let mut paths: Vec<Vec<Edge>> = Vec::with_capacity(s.tracks.len());
+    for (k, t) in s.tracks.iter().enumerate() {
+        let path = super::pairs::edges(t);
+        if let Some(l) = t.layer.index(n) {
+            let mut put = |p: Point, dir: V| {
+                if !dir.is_zero() {
+                    joints
+                        .entry((l, t.net.as_str(), (p.x, p.y)))
+                        .or_default()
+                        .push(Spoke { track: k, dir });
+                }
+            };
+            for e in &path {
+                put(e.start(), leaving(e));
+                put(e.end(), arriving(e));
+            }
+        }
+        paths.push(path);
+    }
+    // An end on another track's side: that track's two ways there.
+    let ends: Vec<(usize, &str, (i64, i64))> = joints
+        .iter()
+        .filter(|(_, v)| v.len() == 1)
+        .map(|(k, _)| *k)
+        .collect();
+    for (l, net, (x, y)) in ends {
+        let p = Point::new(x, y);
+        for (k, t) in s.tracks.iter().enumerate() {
+            if t.net != net || t.layer.index(n) != Some(l) {
+                continue;
+            }
+            for e in &paths[k] {
+                if let Edge::Segment(g) = e
+                    && p != g.a
+                    && p != g.b
+                    && ryu_board::geom::orient(g.a, g.b, p) == 0
+                    && p.minus(g.a).dot(g.b.minus(g.a)) > 0
+                    && p.minus(g.b).dot(g.a.minus(g.b)) > 0
+                {
+                    let j = joints.get_mut(&(l, net, (x, y))).expect("an end's joint");
+                    j.push(Spoke {
+                        track: k,
+                        dir: g.b.minus(g.a),
+                    });
+                    j.push(Spoke {
+                        track: k,
+                        dir: g.a.minus(g.b),
+                    });
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for ((l, net, (x, y)), mut spokes) in joints {
+        if spokes.len() < 2 {
+            continue;
+        }
+        let at = Point::new(x, y);
+        // Round the point by angle; each gap between neighbours, and with
+        // three or more only the gaps under a half turn.
+        spokes.sort_by(|a, b| {
+            let ka = ryu_math::atan2(a.dir.1 as f64, a.dir.0 as f64);
+            let kb = ryu_math::atan2(b.dir.1 as f64, b.dir.0 as f64);
+            ka.total_cmp(&kb).then(a.track.cmp(&b.track))
+        });
+        let m = spokes.len();
+        let gaps: Vec<(Spoke, Spoke)> = if m == 2 {
+            vec![(spokes[0], spokes[1])]
+        } else {
+            (0..m)
+                .map(|i| (spokes[i], spokes[(i + 1) % m]))
+                .filter(|(a, b)| a.dir.cross(b.dir) > 0)
+                .collect()
+        };
+        for (a, b) in gaps {
+            let (ta, tb) = (&s.tracks[a.track], &s.tracks[b.track]);
+            let mut refs = vec![
+                format!("{board}:track/{}", ta.id),
+                format!("{board}:track/{}", tb.id),
+            ];
+            refs.sort();
+            refs.dedup();
+            if !scope.any(&refs) {
+                continue;
+            }
+            let layer = lname(l);
+            let rule = |t: &super::shapes::TrackInfo| {
+                let mut sub = rules.subject_net(Some(t.net.as_str()));
+                sub.layer = Some(layer.as_str());
+                sub.kind = Some(crate::query::Kind::Track);
+                rules.acute_angle_min_of(&sub)
+            };
+            let (ra, rb) = (rule(ta), rule(tb));
+            let least = if rb.value < ra.value { rb } else { ra };
+            if least.value <= 0 || !below(a.dir, b.dir, least.value) {
+                continue;
+            }
+            let angle = mdeg(a.dir, b.dir);
+            let mm = crate::textconv::mm;
+            out.push(finding(
+                Code::CopperAcuteAngle,
+                Severity::Warning,
+                board,
+                refs.clone(),
+                format!(
+                    "{} meet at {}° at ({}, {}) on {layer}, under the {}° {} asks: an acid \
+                     trap; join them at {}° or more",
+                    refs.join(" and "),
+                    deg(angle),
+                    mm(at.x),
+                    mm(at.y),
+                    deg(least.value),
+                    least.source,
+                    deg(least.value)
+                ),
+                json!({"net": net, "layer": layer, "at": [at.x, at.y],
+                       "angle_mdeg": angle, "rule_mdeg": least.value,
+                       "rule": least.source, "rule_kind": "acute_angle_min",
+                       "with": "track"}),
+            ));
+        }
+    }
+    out
+}
+
+/// Millidegrees as degrees, to three places at most.
+fn deg(m: i64) -> String {
+    let t = format!("{}.{:03}", m / 1000, (m % 1000).abs());
+    t.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -80,5 +262,54 @@ mod tests {
         // The angle in millidegrees, through ryu-math, for messages.
         assert_eq!(mdeg(V(1, 0), V(0, 1)), 90_000);
         assert_eq!(mdeg(V(1, 0), V(1, 1)), 45_000);
+    }
+    #[test]
+    fn a_sharp_join_is_an_acute_angle_and_a_right_angle_isnt() {
+        use crate::board::file::CopperLayer;
+        use crate::board::testing::*;
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("r1", "1", (15 * MM, 5 * MM), (MM, 600 * UM), Some("a"))
+            // Two tracks of net a meeting at 30° at (5, 5).
+            .track(
+                "t1",
+                "a",
+                CopperLayer::Top,
+                200 * UM,
+                &[(2 * MM, 5 * MM), (5 * MM, 5 * MM)],
+            )
+            .track(
+                "t2",
+                "a",
+                CopperLayer::Top,
+                200 * UM,
+                &[(5 * MM, 5 * MM), (2_402_000, 3_500_000)],
+            )
+            // A right angle: not acute.
+            .track(
+                "t4",
+                "a",
+                CopperLayer::Top,
+                200 * UM,
+                &[(2 * MM, 8 * MM), (5 * MM, 8 * MM), (5 * MM, 9 * MM)],
+            );
+        s.id = "b".into();
+        let rules = Rules::from_parts(
+            std::sync::Arc::new(crate::board::preset::JLC_2L),
+            None,
+            Default::default(),
+        );
+        let f = acute_joins(&s, "b", &rules, &Scope::All);
+        let got: Vec<(Vec<String>, &str)> = f
+            .iter()
+            .map(|f| (f.refs.clone(), f.details["with"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![(vec!["b:track/t1".into(), "b:track/t2".into()], "track")]
+        );
+        // 30° to the millidegree it was drawn to.
+        let angle = f[0].details["angle_mdeg"].as_i64().unwrap();
+        assert!((angle - 30_000).abs() <= 2, "{:?}", f[0]);
+        assert_eq!(f[0].details["rule_mdeg"], 90_000);
     }
 }

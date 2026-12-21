@@ -3965,6 +3965,7 @@ pub(crate) type Given = (Vec<Arc<Finding>>, Vec<Finding>);
 /// again. Every other code is the whole-board rules', made again whole.
 const SCOPED: &[Code] = &[
     Code::DrcTrackWidth,
+    Code::CopperAcuteAngle,
     Code::DrcDrill,
     Code::DrcViaSpan,
     Code::DrcAnnularRing,
@@ -4964,7 +4965,7 @@ thread_local! {
 #[cfg(test)]
 pub(crate) const RULES_LEN: usize = RULES.len();
 
-const RULES: [Rule; 31] = [
+const RULES: [Rule; 32] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance_by(c.conn, c.rules, c.scope, Some(&c.pours)),
@@ -5024,6 +5025,12 @@ const RULES: [Rule; 31] = [
         )
     },
     |c| named(super::ends::antennae(c.shapes, c.board, &c.scope), c.shapes),
+    |c| {
+        named(
+            super::angle::acute_joins(c.shapes, c.board, c.rules, &c.scope),
+            c.shapes,
+        )
+    },
     |c| {
         named(
             super::length::judge(c.shapes, &c.stackup, c.board, c.rules),
@@ -5385,6 +5392,7 @@ pub(crate) fn check_edit(
         "rule.controlled",
         "rule.splits",
         "rule.antennae",
+        "rule.acute",
         "rule.length",
         "rule.off_centre",
     ];
