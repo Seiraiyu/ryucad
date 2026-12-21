@@ -933,3 +933,58 @@ const RUN_UNCHECKED: usize = 44;
 /// How many run cases are #1840's class (a fillet larger than δ) and
 /// build: 64 when counted.
 const RUN_SLOW_CLASS: usize = 64;
+
+/// The fuzz target's gussets (`blend_bytes::gusset_case`, #1816): every
+/// tip angle, long and tip size, the closed loop or one long edge and
+/// its tip, filleted or chamfered. Each is a typed refusal, or builds,
+/// checks clean and meshes; of the 120 filleted loops at most
+/// [`GUSSET_REFUSED`] are refused, every one `Uncertain` where the two
+/// fillets' intersection can't be certified (see
+/// `blends::seeded_gussets_close_their_loops`).
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+#[allow(clippy::needless_range_loop)] // the indices are the case's bytes
+fn gussets_cap_their_trims() {
+    use ryukei_testkit::blend_bytes::gusset_case;
+    let (mut built, mut refused) = (0, Vec::new());
+    for a in 0..6u8 {
+        for l in 0..4u8 {
+            for t in 0..5u8 {
+                for whole in 0..2u8 {
+                    for kind in 0..2u8 {
+                        let bytes = [0, a, 0, l, 0, t, 0, whole, 0, kind];
+                        let case = gusset_case(&bytes).expect("a body");
+                        match blend(K, &case.body, &case.blends) {
+                            Ok((r, _)) => {
+                                assert_eq!(check(&r), [], "{bytes:?}");
+                                assert_eq!(check_intersections(&r), [], "{bytes:?}");
+                                let m = tessellate(&r, &MeshParams::new(1e-3, 0.1)).unwrap();
+                                assert!(m.faults.is_empty(), "{bytes:?} {:?}", m.faults);
+                                built += 1;
+                            }
+                            Err(Error::InvalidBlend(e)) => {
+                                if whole == 1 && kind == 1 {
+                                    assert!(
+                                        matches!(e, BlendError::Uncertain { .. }),
+                                        "{bytes:?}: {e:?}"
+                                    );
+                                    refused.push(bytes);
+                                }
+                            }
+                            Err(e) => panic!("{bytes:?}: {e:?}"),
+                        }
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("gusset cases: {built} built, filleted loops refused: {refused:?}");
+    assert!(refused.len() <= GUSSET_REFUSED, "{refused:?}");
+}
+
+/// How many of [`gussets_cap_their_trims`]'s 120 filleted loops may stay
+/// `Uncertain`.
+const GUSSET_REFUSED: usize = 2;
