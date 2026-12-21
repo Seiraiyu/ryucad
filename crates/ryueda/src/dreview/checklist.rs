@@ -113,7 +113,7 @@ pub enum Require {
 }
 
 /// The dimension a category's value is in.
-fn value_dim(c: Option<Category>) -> Option<Dim> {
+pub(crate) fn value_dim(c: Option<Category>) -> Option<Dim> {
     match c? {
         Category::Resistor => Some(Dim::RESISTANCE),
         Category::Capacitor => Some(Dim::CAPACITANCE),
@@ -123,7 +123,7 @@ fn value_dim(c: Option<Category>) -> Option<Dim> {
 }
 
 /// The dimension a parameter of the vocabulary is in.
-fn param_dim(name: &str) -> Option<Dim> {
+pub(crate) fn param_dim(name: &str) -> Option<Dim> {
     match ryueda_parts::param::kind_of(name)? {
         ryueda_parts::param::Kind::Quantity(d) => Some(d),
         _ => None,

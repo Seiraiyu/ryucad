@@ -124,3 +124,42 @@ pub fn lock_org(board: &Path, locks: &[&str]) {
         &json!({"kind": "ryueda.style", "format": 1, "locks": locks}),
     );
 }
+
+/// A project's block laid out as its files have it, and the flattened
+/// netlist of the design whose root it is (or holds it).
+pub type Laid = (
+    ryueda::project::Project,
+    ryueda::design::BlockFiles,
+    ryueda::schem::Laid,
+    ryueda::netlist::Netlist,
+);
+
+/// The block `block` of the project at `dir`, laid out.
+pub fn laid_in(dir: &Path, block: &str) -> Laid {
+    let p = ryueda::project::Project::load(dir).unwrap();
+    let id = ryueda::id::Id::parse(block, "block").unwrap();
+    let b = p.conn.blocks[&id].clone();
+    let laid = ryueda::schem::lay(&p, &b, None, &[], ryusch::input::Relayout::None).unwrap();
+    let design = p.conn.designs.keys().next().unwrap().clone();
+    let nl = ryueda::netlist::flatten(&p, &design).unwrap();
+    (p, b, laid, nl)
+}
+
+/// The RP2040's block `block`, laid out (the committed `rp2040` fixture).
+pub fn rp2040_laid(block: &str) -> Laid {
+    laid_in(&project("rp2040"), block)
+}
+
+/// [`rp2040_laid`] with the component designated `refdes` deleted, in a
+/// folder of its own.
+pub fn rp2040_laid_without(block: &str, refdes: &str) -> Laid {
+    let dir = project("rp2040");
+    let comps = dir.join("blocks").join(block).join("components");
+    for e in fs::read_dir(&comps).unwrap().flatten() {
+        let v: Value = serde_json::from_slice(&fs::read(e.path()).unwrap()).unwrap();
+        if v["refdes"] == refdes {
+            fs::remove_file(e.path()).unwrap();
+        }
+    }
+    laid_in(&dir, block)
+}

@@ -117,3 +117,51 @@ fn a_user_rules_weight_and_severity_come_from_lint_json_unless_locked() {
         .unwrap();
     assert_eq!(gone.error.details["pointer"], "/weights/project:gone");
 }
+
+#[test]
+fn a_blocks_subjects_carry_their_facts() {
+    use ryueda::query::Kind;
+    use ryueda::rulelang::Subjects;
+    let (p, b, laid, nl) = fixture::rp2040_laid("mitayi");
+    let s = Subjects::of(&p, &b, &laid, &nl);
+    let comp = |name: &str| {
+        s.items
+            .iter()
+            .find(|x| x.kind == Some(Kind::Component) && x.name == name)
+            .unwrap()
+    };
+    let u3 = comp("U3");
+    assert_eq!(u3.libcomp.as_deref(), Some("self/rp2040_rp2040"));
+    assert_eq!(u3.occurrences.len(), 1);
+    match u3.attrs.0.get("pins") {
+        Some(ryueda::rulelang::cmp::Attr::Count(n)) => assert!(*n >= 56, "{n}"),
+        a => panic!("{a:?}"),
+    }
+    let c = s
+        .items
+        .iter()
+        .find(|x| x.kind == Some(Kind::Component) && x.idiom.iter().any(|i| i == "decoupling"))
+        .unwrap();
+    assert!(c.sheet.is_some(), "{c:?}");
+    let iovdd: Vec<_> = s
+        .items
+        .iter()
+        .filter(|x| x.kind == Some(Kind::Pin) && x.pin_name.as_deref() == Some("IOVDD"))
+        .collect();
+    assert!(iovdd.len() >= 5, "{}", iovdd.len());
+    assert!(
+        iovdd
+            .iter()
+            .all(|x| x.key.starts_with("u3/") && x.occ_pins.len() == 1)
+    );
+    assert!(s.items.iter().any(|x| x.kind == Some(Kind::Sheet)));
+    let ss = s
+        .items
+        .iter()
+        .find(|x| x.kind == Some(Kind::Net) && x.name == "QSPI_SS")
+        .unwrap();
+    assert_eq!(ss.flat_nets.len(), 1);
+    // Every key is one item's.
+    let keys: std::collections::BTreeSet<&str> = s.items.iter().map(|x| x.key.as_str()).collect();
+    assert_eq!(keys.len(), s.items.len());
+}

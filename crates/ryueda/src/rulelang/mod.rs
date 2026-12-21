@@ -8,5 +8,7 @@ pub mod layers;
 pub mod pattern;
 pub mod require;
 pub mod rule;
+pub mod subjects;
 
 pub use layers::{Effective, Layer, Layers};
+pub use subjects::{Item, Subjects};
