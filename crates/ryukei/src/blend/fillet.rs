@@ -7,7 +7,8 @@
 //! all round a closed edge is a closed tube with no seam edge.
 
 use super::spine::Spine;
-use crate::geom::{Curve, Cylinder, Frame, Pipe, Surface, Torus};
+use crate::geom::{Circle, Curve, Cylinder, Frame, Pipe, Point3, Revolution, Surface, Torus};
+use crate::tol::LINEAR_RESOLUTION;
 use crate::topo::Sense;
 use std::sync::Arc;
 
@@ -59,9 +60,13 @@ pub(crate) fn fillet_surface(
                 .map_err(|_| SurfaceFail::TooLarge)?;
             Surface::Cylinder(Cylinder::new(frame, r).map_err(|_| SurfaceFail::TooLarge)?)
         }
-        Curve::Circle(c) => Surface::Torus(
-            Torus::new(*c.frame(), c.radius(), r).map_err(|_| SurfaceFail::TooLarge)?,
-        ),
+        // A ring torus where the spine circle is larger than the ball;
+        // otherwise the band of the spindle (or horn) torus between the
+        // feet (#1782).
+        Curve::Circle(c) => match Torus::new(*c.frame(), c.radius(), r) {
+            Ok(t) => Surface::Torus(t),
+            Err(_) => band(c, r, feet)?,
+        },
         Curve::Nurbs(n) => {
             let [d0, d1] = n.domain();
             let whole = range[0] <= d0 && range[1] >= d1;
@@ -76,6 +81,57 @@ pub(crate) fn fillet_surface(
         other => pipe(other.clone())?,
     };
     Ok((surface, sense))
+}
+
+/// The band a ball of radius `r` sweeps along the circle `c` where `c`
+/// is no larger than the ball (a spindle or horn torus, which
+/// [`Torus::new`] refuses): the section's arc between the feet, the
+/// shorter way, turned about `c`'s axis, a [`Revolution`] in `c`'s frame
+/// so its `u` is the spine's parameter. Its natural normal points away
+/// from the spine, as a torus's does. `TooLarge` where the arc comes
+/// within `100 × LINEAR_RESOLUTION` of the axis: ρ = ρ_s + r cos φ is
+/// least at an end of the arc, or at φ = π where the arc passes it.
+fn band(c: &Circle, r: f64, feet: [Point3; 2]) -> Result<Surface, SurfaceFail> {
+    use core::f64::consts::{PI, TAU};
+    let f = c.frame();
+    let rho = c.radius();
+    let (x, z) = (f.x().get(), f.z().get());
+    // A foot's angle about the section's centre, in its meridian plane.
+    let angle = |p: Point3| {
+        let q = f.to_local(p);
+        crate::math::atan2(q.z, crate::math::hypot(q.x, q.y) - rho)
+    };
+    let a = angle(feet[0]);
+    let to = a + (angle(feet[1]) - a + PI).rem_euclid(TAU) - PI;
+    let (lo, hi) = (a.min(to), a.max(to));
+    let passes_pi = (lo..=hi).contains(&PI) || (lo..=hi).contains(&-PI);
+    let least = if passes_pi {
+        rho - r
+    } else {
+        rho + r * crate::math::cos(lo).min(crate::math::cos(hi))
+    };
+    if least <= 100.0 * LINEAR_RESOLUTION {
+        return Err(SurfaceFail::TooLarge);
+    }
+    // The section circle in the frame's xz half-plane, counterclockwise
+    // from x to z, its start (the NURBS's seam) opposite the arc's middle.
+    let mid = 0.5 * (lo + hi);
+    let seam = -(x * crate::math::cos(mid) + z * crate::math::sin(mid));
+    let frame =
+        Frame::new(f.origin() + x * rho, -f.y().get(), seam).map_err(|_| SurfaceFail::TooLarge)?;
+    let (n, _) = Circle::new(frame, r)
+        .and_then(|s| s.to_nurbs())
+        .map_err(|_| SurfaceFail::TooLarge)?;
+    let at = |phi: f64| {
+        f.origin() + x * (rho + r * crate::math::cos(phi)) + z * (r * crate::math::sin(phi))
+    };
+    let (s0, s1) = (n.project(at(lo)).param, n.project(at(hi)).param);
+    let arc = n
+        .part([s0.min(s1), s0.max(s1)])
+        .map_err(|_| SurfaceFail::TooLarge)?;
+    Revolution::new(*f, Curve::Nurbs(Arc::new(arc)))
+        .map(|s| Surface::Revolution(Arc::new(s)))
+        .map_err(|_| SurfaceFail::TooLarge)
 }
 
 #[cfg(test)]
@@ -160,6 +216,25 @@ mod tests {
         let (f, sense) = fillet_of(&u, u.edge(foot).unwrap().name, 0.1);
         assert!(matches!(f, Surface::Torus(_)));
         assert_eq!(sense, Sense::Reversed);
+    }
+
+    #[test]
+    fn rims_past_half_their_radius_are_rounded_by_bands() {
+        use crate::geom::Rigid;
+        use crate::name::OpKey;
+        let (b, _) = crate::primitive::cylinder(OpKey(1), 1.0, 3.0, &Rigid::IDENTITY).unwrap();
+        let rim = b.edges().next().unwrap();
+        let n = b.edge(rim).unwrap().name;
+        // Past half the rim's radius: a band, its normal away from the
+        // spine as a torus's is.
+        for r in [0.5, 0.6, 0.9, 0.999] {
+            let (f, sense) = fillet_of(&b, n, r);
+            assert!(matches!(f, Surface::Revolution(_)), "{r}: {f:?}");
+            assert_eq!(sense, Sense::Forward);
+        }
+        // Below half, a torus as before.
+        let (f, _) = fillet_of(&b, n, 0.49);
+        assert!(matches!(f, Surface::Torus(_)));
     }
 
     #[test]
