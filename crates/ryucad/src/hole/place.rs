@@ -663,6 +663,21 @@ pub(crate) mod tests {
             .unwrap()
     }
 
+    /// The name of cylinder `c`'s circular edge at height `z` (m).
+    pub(crate) fn rim(s: &mut Session, z: f64) -> String {
+        let c = call(s, "inspect", json!({"part": "p", "feature": "c"})).unwrap();
+        c["bodies"][0]["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| {
+                e["curve"]["type"] == "circle"
+                    && (e["curve"]["frame"]["origin"][2].as_f64().unwrap() - z).abs() < 1e-12
+            })
+            .map(|e| e["name"].as_str().unwrap().to_owned())
+            .unwrap()
+    }
+
     #[test]
     fn radial_on_a_cylinder_drills_toward_its_axis() {
         let (_dir, mut s, _) = part();
@@ -736,6 +751,24 @@ pub(crate) mod tests {
         let m = mouth_of(&mut s, json!({"coaxial": of, "reverse": true}), true).unwrap();
         close(m.at, [0.040, 0.0, 0.010]);
         close(Point3::ORIGIN + m.down, [0.0, 0.0, -1.0]);
+    }
+
+    #[test]
+    fn coaxial_with_a_rim_drills_into_its_targets() {
+        // #1633: each rim's circle faces out of the cylinder; the hole
+        // drills from its centre the way the cylinder lies, with or
+        // without reverse (reverse drills against the circle's own
+        // normal, which is into the cylinder on both rims).
+        let (_dir, mut s, _) = part();
+        for (z, down) in [(0.010, -1.0), (0.0, 1.0)] {
+            let of = json!({"feature": "c", "name": rim(&mut s, z)});
+            for reverse in [false, true] {
+                let m = mouth_of(&mut s, json!({"coaxial": of, "reverse": reverse}), true).unwrap();
+                close(m.at, [0.040, 0.0, z]);
+                close(Point3::ORIGIN + m.down, [0.0, 0.0, down]);
+                assert!(!m.flush, "rim at {z}, reverse {reverse}");
+            }
+        }
     }
 
     #[test]
