@@ -496,6 +496,72 @@ fn every_placement_against_its_volume() {
     assert!(v.is_ok(), "{v:?}");
 }
 
+/// Part `p` with one cylinder `b`, radius 30 mm and 40 mm high from the
+/// origin up z, and the names of its bottom and top circular edges.
+fn drum() -> (tempfile::TempDir, Session, String, String) {
+    let dir = tempfile::tempdir().unwrap();
+    ryucad::server::init(dir.path(), None).unwrap();
+    let mut s = Session::open(dir.path()).unwrap();
+    must(&mut s, "part.create", json!({"part": "p"}));
+    must(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "cylinder", "id": "b",
+               "params": {"radius": 30, "height": 40}}),
+    );
+    let body = must(&mut s, "inspect", json!({"part": "p", "feature": "b"}))["bodies"][0].clone();
+    let rim = |z: f64| -> String {
+        let e = body["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["curve"]["frame"]["origin"][2].as_f64().unwrap() == z)
+            .unwrap();
+        format!("p/b/{}", e["name"].as_str().unwrap())
+    };
+    let (bottom, top) = (rim(0.0), rim(0.04));
+    (dir, s, bottom, top)
+}
+
+#[test]
+fn a_coaxial_hole_on_a_rim_drills_into_the_material() {
+    // #1633: a blind ⌀30 hole 10 mm deep from either rim removes
+    // π·15²·10 mm³; drilled out of the cylinder, its tool reached back
+    // through the whole of it and removed π·15²·40 (28,274 mm³). With
+    // reverse it drills against the circle's normal: into the cylinder
+    // on both rims, as files written before 52.B do.
+    let (_dir, mut s, bottom, top) = drum();
+    let drum = PI * 900.0 * 40.0;
+    for rim in [&bottom, &top] {
+        for reverse in [false, true] {
+            must(
+                &mut s,
+                "feature.add",
+                json!({"part": "p", "type": "hole", "id": "h", "diameter": 30,
+                       "depth": {"blind": 10},
+                       "places": {"a": {"coaxial": rim, "reverse": reverse}}}),
+            );
+            near(volume(&mut s), drum - PI * 225.0 * 10.0);
+            must(&mut s, "feature.delete", json!({"part": "p", "id": "h"}));
+        }
+    }
+    // The issue's bearing seat from the top rim: a ⌀30 bore through and a
+    // ⌀47 counterbore 14 mm deep.
+    must(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "hole", "id": "seat", "form": "counterbore",
+               "diameter": 30, "counterbore": {"diameter": 47, "depth": 14},
+               "depth": "through_all", "places": {"a": {"coaxial": top}}}),
+    );
+    near(
+        volume(&mut s),
+        drum - PI * 225.0 * 40.0 - PI * (23.5 * 23.5 - 225.0) * 14.0,
+    );
+    let v = call(&mut s, "check", json!({"part": "p"}));
+    assert!(v.is_ok(), "{v:?}");
+}
+
 #[test]
 fn a_radial_hole_in_a_tube() {
     let dir = tempfile::tempdir().unwrap();
