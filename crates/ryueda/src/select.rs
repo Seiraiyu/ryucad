@@ -40,7 +40,7 @@ pub fn sheet(p: &Project, block: &str, q: &Query) -> Result<Vec<(String, Kind)>>
                 .and_then(|r| r.item.as_ref().ok())
                 .map(|r| r.name.clone()),
             Node::Port(id) => Some(id.to_string()),
-            Node::Nc => None,
+            Node::Nc | Node::Bus(_) | Node::Harness(_) => None,
         }
     };
     let found = sheet_findings(p, &bid);
@@ -222,6 +222,8 @@ pub fn sheet(p: &Project, block: &str, q: &Query) -> Result<Vec<(String, Kind)>>
         for (net_key, labels) in &l.labels {
             let name = b
                 .net(net_key)
+                .ok()
+                .flatten()
                 .and_then(|id| b.nets[id].item.as_ref().ok())
                 .map(|n| n.name.clone());
             for lab in labels {

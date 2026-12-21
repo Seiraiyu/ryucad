@@ -328,9 +328,13 @@ pub struct FeatureFields {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extent: Option<Value>,
     /// Extrude against the sketch's normal; a linear pattern against its
-    /// direction; a draft's pull turned round.
+    /// direction; a draft's pull turned round; a hole the other way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reverse: Option<bool>,
+    /// The place of a hole an edit's `reverse` turns; every place when
+    /// left out (ryucad 52.B).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
     /// Sweep the profile's loops and open chains into a sheet of its own
     /// (an extrude, revolve, sweep or loft; ryucad 18); false a solid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -479,6 +483,10 @@ pub struct FeatureFields {
     /// `{name, size}`; `""` takes it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub series: Option<Value>,
+    /// The catalogue a component was placed from, `{source, series,
+    /// fetched_at?}`; `""` takes it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalogue: Option<Value>,
     /// A component's note: where its numbers came from; `""` takes it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
@@ -921,6 +929,14 @@ pub struct FeatureFields {
     /// The unfold a refold folds back by.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unfold: Option<String>,
+    /// A field feature's tree: a node object (`{"node": "tpms", ...}`),
+    /// replacing the whole tree (ryufield 1.B).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<Value>,
+    /// A field feature's body's resolution ("0.2 mm"): it founds a field
+    /// body; `""` takes the body away, leaving a field others reuse.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<String>,
 }
 
 impl FeatureFields {
@@ -1268,6 +1284,10 @@ pub enum Request {
         /// `json` (the default) or `csv`, which adds the CSV as `csv`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         format: Option<String>,
+        /// Price component lines from this machine's catalogue cache
+        /// (ryucad 46.E); never fetches.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        prices: bool,
     },
     /// What changed in a BOM between two revisions (`HEAD` and `working`
     /// by default).
@@ -1579,6 +1599,39 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
     },
+    /// An assembly's fastener joints (ryucad 50.A): aligned holes across
+    /// its occurrences in contact along one line, each with its members'
+    /// roles, grip, free reach and the screw lengths that fit, and the
+    /// screws in it; `holes` adds the lone holes.
+    #[serde(rename = "fasteners.list")]
+    FastenersList {
+        part: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        holes: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min_engagement: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        protrusion: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+    },
+    /// The fastener checks (ryucad 50.A), only when asked: unfastened
+    /// joints, unholed screws, and screws too short, too long, the wrong
+    /// size or out of line; warnings.
+    #[serde(rename = "fasteners.check")]
+    FastenersCheck {
+        part: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min_engagement: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        protrusion: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+    },
     /// What the hole standards hold: `threads`, `fasteners` or `drills`,
     /// optionally one standard (or drill series) and size, each value
     /// with its source.
@@ -1632,6 +1685,40 @@ pub enum Request {
     /// and its thread.
     #[serde(rename = "components.families")]
     ComponentsFamilies {},
+    /// A catalogue synced into the machine's cache (ryucad 46.E): its
+    /// index, then the series asked for (by default those ryucad decodes),
+    /// one request at a time. It never writes the project.
+    #[serde(rename = "components.sync")]
+    ComponentsSync {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        series: Vec<String>,
+        /// Another address with the site's paths (a mirror; tests).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+    },
+    /// The catalogue sources, and what this machine's cache holds of each.
+    #[serde(rename = "components.sources")]
+    ComponentsSources {},
+    /// Models in this machine's catalogue cache: by supplier, family,
+    /// series and conditions (`thread=M3`, `length>=8mm`, a page's own
+    /// parameter by name). It never fetches.
+    #[serde(rename = "components.search")]
+    ComponentsSearch {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        supplier: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        family: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        series: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        conditions: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u64>,
+    },
+    /// One model: the cache's numbers and price, what its part number
+    /// says, and what components.json must still give to place it.
+    #[serde(rename = "components.show")]
+    ComponentsShow { mpn: String },
     #[serde(rename = "standards.list")]
     StandardsList {
         table: String,
@@ -2219,6 +2306,10 @@ pub enum Request {
         /// With `holes`: a thread's least engagement, times its diameter.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         min_engagement: Option<f64>,
+        /// Also run the fastener checks (`hole_unfastened`, `fastener_*`,
+        /// ryucad 50.A) on each assembly checked: only when asked.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        fasteners: bool,
     },
     /// What changed between two revisions (`HEAD` and the working files by
     /// default): files as ryucad reads them, and with `model` the bodies.

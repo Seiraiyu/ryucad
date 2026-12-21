@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "kind": "ryueda.component",
+  "of": {
+    "id": "l_3_3uh"
+  },
+  "pins": {
+    "1": "ph",
+    "2": {
+      "rail": "v3v3"
+    }
+  },
+  "refdes": "L1"
+}

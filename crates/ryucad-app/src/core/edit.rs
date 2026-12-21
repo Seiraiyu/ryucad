@@ -28,8 +28,8 @@ pub use loft::{LoftForm, TangentForm};
 pub use mate::{MateForm, OffsetForm};
 pub use pattern::PatternForm;
 pub use sheet_metal::{
-    AllowanceForm, BaseFlangeForm, EndForm, FlangeForm, OverrideForm, RefoldForm, ReliefForm,
-    SheetMetalForm, UnfoldForm,
+    AllowanceForm, BaseFlangeForm, EndForm, FlangeForm, FormForm, OverrideForm, RefoldForm,
+    ReliefForm, SheetMetalForm, UnfoldForm, form_sizes, unless_given,
 };
 pub use sweep::SweepForm;
 mod surface;

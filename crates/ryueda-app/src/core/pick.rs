@@ -12,10 +12,18 @@ pub fn rank(kind: &str) -> u8 {
         "pin" => 0,
         "label" | "port" | "rail" => 1,
         "component" => 2,
-        "net" | "bus" => 3,
+        "net" | "bus" | "harness" => 3,
         "instance" => 4,
         "region" => 5,
         _ => 6,
+    }
+}
+
+#[cfg(test)]
+mod harness_rank {
+    #[test]
+    fn a_harness_ranks_with_nets_and_buses() {
+        assert_eq!(super::rank("harness"), super::rank("bus"));
     }
 }
 

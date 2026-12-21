@@ -33,17 +33,76 @@ fn side(p: Point, q: Point) -> &'static str {
     }
 }
 
-/// A part's courtyard: its index in the shapes, body and box.
+/// A part's outline: its index in `outlines`, body and box.
 type Court = (usize, Body, Rect);
 
-/// Each part (a courtyard on the board) described, sorted by reference;
+/// A part as `describe` sees it: its courtyard, or, for a part with
+/// none, its pads' copper together (#1681).
+struct Outline {
+    owner: String,
+    occurrence: String,
+    bottom: bool,
+    courtyard: bool,
+    shape: ryu_board::shape::Shape,
+}
+
+/// Every placed part's outline: courtyards first, then parts with pads
+/// and no courtyard, by occurrence.
+fn outlines(s: &BoardShapes) -> Vec<Outline> {
+    let mut out: Vec<Outline> = s
+        .courtyards
+        .iter()
+        .map(|c| Outline {
+            owner: c.owner.clone(),
+            occurrence: c.occurrence.clone(),
+            bottom: c.bottom,
+            courtyard: true,
+            shape: c.shape.clone(),
+        })
+        .collect();
+    let has: BTreeSet<&str> = s.courtyards.iter().map(|c| c.occurrence.as_str()).collect();
+    let mut by: BTreeMap<&str, Vec<&super::shapes::PadInfo>> = BTreeMap::new();
+    for p in &s.pads {
+        if !has.contains(p.occurrence.as_str()) {
+            by.entry(p.occurrence.as_str()).or_default().push(p);
+        }
+    }
+    for (occ, pads) in by {
+        let first = pads[0];
+        let owner = first
+            .reference
+            .strip_suffix(&format!("/{}", first.pad))
+            .unwrap_or(&first.reference)
+            .to_owned();
+        let bottom = s.designators.iter().find(|d| d.owner == owner).map_or_else(
+            || pads.iter().all(|p| p.bottom && !p.top),
+            |d| d.layer.ends_with("bottom"),
+        );
+        let mut shape = (*first.copper).clone();
+        shape.parts = pads
+            .iter()
+            .flat_map(|p| p.copper.parts.iter().cloned())
+            .collect();
+        out.push(Outline {
+            owner,
+            occurrence: occ.to_owned(),
+            bottom,
+            courtyard: false,
+            shape,
+        });
+    }
+    out
+}
+
+/// Each part (its courtyard, or its pads where it has none, #1681)
+/// described, sorted by reference;
 /// `only` keeps the parts whose label, reference or occurrence is listed
 /// (all when empty).
 pub fn parts(c: &Connectivity, s: &BoardShapes, only: &[String]) -> Vec<Value> {
     let opts = BodyOptions::default();
     let board = &c.built.board;
-    let courts: Vec<Court> = s
-        .courtyards
+    let outs = outlines(s);
+    let courts: Vec<Court> = outs
         .iter()
         .enumerate()
         .filter_map(|(i, ct)| {
@@ -64,7 +123,7 @@ pub fn parts(c: &Connectivity, s: &BoardShapes, only: &[String]) -> Vec<Value> {
     let n = s.n();
     let mut out = Vec::new();
     for (i, body, rect) in &courts {
-        let ct = &s.courtyards[*i];
+        let ct = &outs[*i];
         let label = ct
             .owner
             .strip_prefix(&format!("{board}:"))
@@ -80,7 +139,7 @@ pub fn parts(c: &Connectivity, s: &BoardShapes, only: &[String]) -> Vec<Value> {
         // Neighbours on the same side, by courtyard gap.
         let mut by_side: BTreeMap<&str, Vec<(i64, String)>> = BTreeMap::new();
         for (j, other, orect) in &courts {
-            let oc = &s.courtyards[*j];
+            let oc = &outs[*j];
             if j == i || oc.bottom != ct.bottom {
                 continue;
             }
@@ -151,11 +210,12 @@ pub fn parts(c: &Connectivity, s: &BoardShapes, only: &[String]) -> Vec<Value> {
                     "over_pads": over_pads,
                 }))
             });
-        let crowding_ppm = crowding(c, s, *i, rect, &courts, own);
+        let crowding_ppm = crowding(c, s, *i, rect, &courts, &outs, own);
         let mut v = json!({
             "reference": ct.owner,
             "occurrence": ct.occurrence,
             "side": if ct.bottom { "bottom" } else { "top" },
+            "courtyard": ct.courtyard,
             "box": [[rect.min.x, rect.min.y], [rect.max.x, rect.max.y]],
             "neighbours": neighbours,
             "foreign_tracks": foreign,
@@ -184,9 +244,10 @@ fn crowding(
     i: usize,
     rect: &Rect,
     courts: &[Court],
+    outs: &[Outline],
     own: Option<&BTreeSet<&str>>,
 ) -> i64 {
-    let ct = &s.courtyards[i];
+    let ct = &outs[i];
     let outer = if ct.bottom {
         s.n().saturating_sub(1)
     } else {
@@ -206,7 +267,7 @@ fn crowding(
                 total += 1;
                 let court = courts.iter().any(|(j, b, _)| {
                     *j != i
-                        && s.courtyards[*j].bottom == ct.bottom
+                        && outs[*j].bottom == ct.bottom
                         && measure::contains(b, p) != Verdict::No
                 });
                 let copper = || {
@@ -378,6 +439,34 @@ mod tests {
     use super::*;
     use crate::board::file::CopperLayer;
     use crate::board::testing::{MM, UM, board};
+
+    /// #1681: a part with no courtyard is described by its pads' copper.
+    #[test]
+    fn a_part_without_a_courtyard_is_described_by_its_pads() {
+        let mut s = board(40 * MM, 20 * MM);
+        s.smd("u1", "1", (10 * MM, 10 * MM), (MM, MM), Some("a"))
+            .courtyard("u1", (10 * MM, 10 * MM), (2 * MM, 2 * MM), false)
+            .smd("c8", "1", (13 * MM, 10 * MM), (MM, MM), Some("a"))
+            .smd("c8", "2", (15 * MM, 10 * MM), (MM, MM), Some("b"));
+        let c = crate::board::connect::connect("b", &s);
+        let all = parts(&c, &s, &[]);
+        let c8 = all
+            .iter()
+            .find(|p| p["reference"] == "b:c8")
+            .expect("c8 is listed");
+        assert_eq!(c8["courtyard"], false, "{c8}");
+        assert_eq!(
+            c8["box"],
+            json!([[12_500_000, 9_500_000], [15_500_000, 10_500_000]]),
+            "{c8}"
+        );
+        assert_eq!(c8["neighbours"]["w"][0]["reference"], "b:u1", "{c8}");
+        assert_eq!(c8["neighbours"]["w"][0]["gap_nm"], 1_500_000, "{c8}");
+        let u1 = all.iter().find(|p| p["reference"] == "b:u1").unwrap();
+        assert_eq!(u1["courtyard"], true, "{u1}");
+        assert_eq!(u1["neighbours"]["e"][0]["reference"], "b:c8", "{u1}");
+        assert_eq!(parts(&c, &s, &["c8".into()]).len(), 1);
+    }
 
     #[test]
     fn a_part_names_its_neighbours_by_side_and_foreign_tracks() {

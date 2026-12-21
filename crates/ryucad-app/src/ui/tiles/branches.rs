@@ -6,7 +6,8 @@ use crate::core::workspace::Workspace;
 use crate::ui::tiles::conflicts::side;
 use eframe::egui;
 
-/// The repository's branches (design 447): Check out (a dialog first),
+/// The repository's branches (design 447): Check out (a dialog first,
+/// also by a double-click on its name),
 /// Compare (with the branch) and Open worktree where another worktree has
 /// it. Below, every other worktree, one per agent's branch: who works
 /// there, how it stands against this one, its last change, and whether
@@ -46,7 +47,14 @@ pub fn branches(ui: &mut egui::Ui, ws: &mut Workspace) {
                         if here {
                             ui.strong(format!("{label} (checked out)"));
                         } else {
-                            ui.label(&label);
+                            // A double-click is Check out, where it is
+                            // offered (#671).
+                            let r = ui
+                                .add(egui::Label::new(&label).sense(egui::Sense::click()))
+                                .on_hover_text("Double-click to check it out");
+                            if r.double_clicked() && row["worktree"].is_null() {
+                                checkout = row["name"].as_str().map(str::to_owned);
+                            }
                         }
                         ui.label(standing(row));
                         ui.weak(

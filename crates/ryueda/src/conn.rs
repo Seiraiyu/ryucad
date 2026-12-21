@@ -47,11 +47,15 @@ pub const CLASS_KIND: &str = "ryueda.class";
 pub const FORMAT: u64 = 1;
 /// The newest format of blocks, instances, components, nets and rails.
 pub const FORMAT_2: u64 = 2;
+/// Blocks with a bus or harness port, a harness, or a rail in a bus
+/// (plan 18.C): format 2 already means a block's properties.
+pub const FORMAT_3: u64 = 3;
 
 /// The newest format of a file of `kind` this build reads.
 pub fn newest(kind: &str) -> u64 {
     match kind {
-        BLOCK_KIND | INSTANCE_KIND | COMPONENT_KIND | NET_KIND | RAIL_KIND => FORMAT_2,
+        BLOCK_KIND => FORMAT_3,
+        INSTANCE_KIND | COMPONENT_KIND | NET_KIND | RAIL_KIND => FORMAT_2,
         _ => FORMAT,
     }
 }
@@ -61,6 +65,9 @@ pub fn newest(kind: &str) -> u64 {
 /// net or rail with tags, else 1, so files phase 0 could write stay
 /// readable by it.
 pub fn format_of(kind: &str, v: &serde_json::Value) -> u64 {
+    if kind == BLOCK_KIND && block_needs_3(v) {
+        return FORMAT_3;
+    }
     let newer = match kind {
         BLOCK_KIND => v.get("properties").is_some(),
         INSTANCE_KIND => v.get("properties").is_some() || v.get("refdes").is_some(),
@@ -93,9 +100,23 @@ pub fn format_of(kind: &str, v: &serde_json::Value) -> u64 {
                             .flat_map(|c| c.values()),
                     )
                     .any(|s| {
-                        ["clearance_by", "same_net", "via_in_pad"]
-                            .iter()
-                            .any(|k| s.get(*k).is_some())
+                        [
+                            "clearance_by",
+                            "same_net",
+                            "via_in_pad",
+                            "mask",
+                            "via_mask",
+                            "paste",
+                            "mask_sliver_min_nm",
+                            "silk_to_mask_nm",
+                            "silk_to_via_nm",
+                            "silk_to_silk_nm",
+                            "silk_to_edge_nm",
+                            "silk_text",
+                            "designator_orientation",
+                        ]
+                        .iter()
+                        .any(|k| s.get(*k).is_some())
                     }) =>
         {
             return 3;
@@ -142,6 +163,22 @@ pub struct Design {
     pub root: Id,
 }
 
+/// Whether block `v` holds what format 3 brings (plan 18.C): a port with
+/// a `kind`, harnesses, or a bus member that isn't a net's ID.
+fn block_needs_3(v: &serde_json::Value) -> bool {
+    v.get("harnesses").is_some()
+        || v["ports"]
+            .as_object()
+            .is_some_and(|p| p.values().any(|x| x.get("kind").is_some()))
+        || v["buses"].as_object().is_some_and(|b| {
+            b.values().any(|x| {
+                x["nets"]
+                    .as_array()
+                    .is_some_and(|n| n.iter().any(|m| !m.is_string()))
+            })
+        })
+}
+
 /// Which way a port carries what it carries, for the grammar to read
 /// flow by and ERC to know what drives a net.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -163,14 +200,104 @@ pub struct Port {
     /// compares it with the net or rail its instance connects it to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voltage: Option<String>,
+    /// What it carries (format 3): one net when absent.
+    #[serde(default, skip_serializing_if = "PortKind::is_net")]
+    pub kind: PortKind,
+    /// A bus port's bus, of this block (format 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bus: Option<Id>,
+    /// A harness port's harness, of this block (format 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<Id>,
 }
 
-/// Nets the grammar draws as one: membership only.
+impl Port {
+    /// A port carrying one net, as every port did before plan 18.C.
+    pub fn net(name: impl Into<String>, direction: Direction, voltage: Option<String>) -> Port {
+        Port {
+            name: name.into(),
+            direction,
+            voltage,
+            kind: PortKind::Net,
+            bus: None,
+            harness: None,
+        }
+    }
+}
+
+/// What a port carries (plan 18.C): one net, a bus whose members match
+/// the parent's by position, or a harness whose leaves match by name.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PortKind {
+    #[default]
+    Net,
+    Bus,
+    Harness,
+}
+
+impl PortKind {
+    pub fn is_net(&self) -> bool {
+        *self == PortKind::Net
+    }
+}
+
+/// Nets the grammar draws as one: membership only. A member is a net of
+/// the block or a rail (a rail from format 3, plan 18.C), each once.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Bus {
     pub name: String,
-    pub nets: Vec<Id>,
+    pub nets: Vec<Node>,
+}
+
+impl Bus {
+    /// Its members that are nets of the block, by ID, in order.
+    pub fn net_ids(&self) -> impl Iterator<Item = &Id> {
+        self.nets.iter().filter_map(|n| match n {
+            Node::Net(id) => Some(id),
+            _ => None,
+        })
+    }
+
+    /// Whether net `id` of the block is a member.
+    pub fn has_net(&self, id: &Id) -> bool {
+        self.net_ids().any(|x| x == id)
+    }
+}
+
+/// The first member `nets` lists twice (plan 18.C: refused,
+/// `bus_member_duplicate`).
+pub fn duplicate_member(nets: &[Node]) -> Option<&Node> {
+    let mut seen = std::collections::BTreeSet::new();
+    nets.iter().find(|n| !seen.insert(*n))
+}
+
+/// A node as a file or a command writes it: `<net>`, `rail:<id>`,
+/// `port:<id>`, `bus:<id>`, `harness:<id>`, `nc`.
+pub fn node_text(n: &Node) -> String {
+    match n {
+        Node::Net(id) => id.to_string(),
+        Node::Rail(id) => format!("rail:{id}"),
+        Node::Port(id) => format!("port:{id}"),
+        Node::Bus(id) => format!("bus:{id}"),
+        Node::Harness(id) => format!("harness:{id}"),
+        Node::Nc => NC.to_owned(),
+    }
+}
+
+/// A harness of a block (plan 18.C): its type, and which block net each
+/// of the type's leaf members is.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HarnessUse {
+    pub name: String,
+    /// The type, `<id>` or `<alias>/<id>`.
+    #[serde(rename = "type")]
+    pub ty: String,
+    /// Leaf member path (`SPI.SCK`) to block net.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bind: BTreeMap<String, Id>,
 }
 
 /// A functional block: one per sheet from stage 2.
@@ -187,17 +314,24 @@ pub struct Block {
     /// Defaults for every placement of the block (format 2).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub properties: Properties,
+    /// Its harnesses (format 3, plan 18.C).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub harnesses: BTreeMap<Id, HarnessUse>,
 }
 
 /// What a pin, or an instance's port, connects to in its block: a net of
 /// the block (its ID), a rail, a port of the block, or nothing, marked so
-/// (`"nc"`). In files: `"<net>"`, `{"rail": id}`, `{"port": id}`, `"nc"`.
+/// (`"nc"`); for an instance's bus or harness port, a bus or harness of
+/// the parent (plan 18.C). In files: `"<net>"`, `{"rail": id}`,
+/// `{"port": id}`, `{"bus": id}`, `{"harness": id}`, `"nc"`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "NodeRepr", into = "NodeRepr")]
 pub enum Node {
     Net(Id),
     Rail(Id),
     Port(Id),
+    Bus(Id),
+    Harness(Id),
     Nc,
 }
 
@@ -208,6 +342,8 @@ enum NodeRepr {
     Text(String),
     Rail(RailRepr),
     Port(PortRepr),
+    Bus(BusRepr),
+    Harness(HarnessRepr),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -220,6 +356,18 @@ struct RailRepr {
 #[serde(deny_unknown_fields)]
 struct PortRepr {
     port: Id,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BusRepr {
+    bus: Id,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HarnessRepr {
+    harness: Id,
 }
 
 /// The text a file writes for a pin marked not connected. No net may
@@ -235,6 +383,8 @@ impl TryFrom<NodeRepr> for Node {
             NodeRepr::Text(t) => Id::parse(&t, "net").map(Node::Net).map_err(|e| e.message),
             NodeRepr::Rail(r) => Ok(Node::Rail(r.rail)),
             NodeRepr::Port(p) => Ok(Node::Port(p.port)),
+            NodeRepr::Bus(b) => Ok(Node::Bus(b.bus)),
+            NodeRepr::Harness(h) => Ok(Node::Harness(h.harness)),
         }
     }
 }
@@ -245,6 +395,8 @@ impl From<Node> for NodeRepr {
             Node::Net(id) => NodeRepr::Text(id.to_string()),
             Node::Rail(rail) => NodeRepr::Rail(RailRepr { rail }),
             Node::Port(port) => NodeRepr::Port(PortRepr { port }),
+            Node::Bus(bus) => NodeRepr::Bus(BusRepr { bus }),
+            Node::Harness(harness) => NodeRepr::Harness(HarnessRepr { harness }),
             Node::Nc => NodeRepr::Text(NC.to_owned()),
         }
     }
@@ -702,6 +854,54 @@ pub(crate) mod tests {
     use super::*;
     use crate::doc;
     use serde_json::json;
+
+    #[test]
+    fn bus_and_harness_nodes_round_trip() {
+        for (n, text) in [
+            (Node::Bus(id("addr")), r#"{"bus":"addr"}"#),
+            (Node::Harness(id("io")), r#"{"harness":"io"}"#),
+        ] {
+            assert_eq!(serde_json::to_string(&n).unwrap(), text);
+            assert_eq!(serde_json::from_str::<Node>(text).unwrap(), n);
+        }
+        assert_eq!(node_text(&Node::Bus(id("addr"))), "bus:addr");
+    }
+
+    #[test]
+    fn a_block_with_a_bus_port_or_harness_is_format_3() {
+        let bus_port = json!({"name": "mcu", "ports": {"d": {
+            "name": "D[0..3]", "direction": "bidirectional", "kind": "bus", "bus": "d"}},
+            "buses": {"d": {"name": "D", "nets": ["d0", "d1", "d2", "d3"]}}});
+        assert_eq!(format_of(BLOCK_KIND, &bus_port), 3);
+        let b: Block = serde_json::from_value(bus_port).unwrap();
+        assert_eq!(b.ports[&id("d")].kind, PortKind::Bus);
+        let harness = json!({"name": "mcu", "harnesses": {"io": {"name": "IO", "type": "mcu_io"}}});
+        assert_eq!(format_of(BLOCK_KIND, &harness), 3);
+        let rail =
+            json!({"name": "p", "buses": {"p": {"name": "P", "nets": ["a", {"rail": "gnd"}]}}});
+        assert_eq!(format_of(BLOCK_KIND, &rail), 3);
+        let plain = json!({"name": "mcu", "properties": {"x": "1"}});
+        assert_eq!(format_of(BLOCK_KIND, &plain), 2);
+        assert_eq!(format_of(BLOCK_KIND, &json!({"name": "mcu"})), 1);
+        assert_eq!(newest(BLOCK_KIND), 3);
+        // A net port writes as it always did.
+        let p = Port::net("SDA", Direction::In, None);
+        assert_eq!(
+            serde_json::to_value(&p).unwrap(),
+            json!({"name": "SDA", "direction": "in"})
+        );
+    }
+
+    #[test]
+    fn a_bus_member_may_be_a_rail_and_appears_once() {
+        let b: Bus = serde_json::from_str(r#"{"name":"P","nets":["a",{"rail":"gnd"}]}"#).unwrap();
+        assert_eq!(b.nets[1], Node::Rail(id("gnd")));
+        assert_eq!(b.net_ids().collect::<Vec<_>>(), [&id("a")]);
+        assert!(b.has_net(&id("a")) && !b.has_net(&id("gnd")));
+        assert_eq!(duplicate_member(&b.nets), None);
+        let twice = [Node::Net(id("a")), Node::Net(id("a"))];
+        assert_eq!(duplicate_member(&twice), Some(&Node::Net(id("a"))));
+    }
 
     fn id(s: &str) -> Id {
         Id::parse(s, "test").unwrap()

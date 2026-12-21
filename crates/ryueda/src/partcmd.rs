@@ -380,9 +380,9 @@ pub fn wire(session: &mut Session, pin: &str, how: Wire, expected: Option<&str>)
     let node = match how {
         Wire::Off => None,
         Wire::Nc => Some(Node::Nc),
-        Wire::To { net, new: false } => Some(write::node(p, b, net)?),
+        Wire::To { net, new: false } => Some(write::one_net(write::node(p, b, net)?, "net")?),
         Wire::To { net, new: true } => {
-            let nid = new_id(None, "net", |s| b.has(s))?;
+            let nid = write::new_named_id(None, Some(net), "net", |s| b.has(s))?;
             let n = conn::Net {
                 name: net.to_owned(),
                 class: None,
@@ -465,14 +465,14 @@ fn port_named(p: &Project, b: &BlockFiles, reference: &str) -> String {
 
 /// The net a request names (`<block>/<net>`, the net by ID or name), as
 /// read.
-fn net<'a>(p: &'a Project, text: &str) -> Result<(&'a BlockFiles, Id, conn::Net)> {
+pub(crate) fn net<'a>(p: &'a Project, text: &str) -> Result<(&'a BlockFiles, Id, conn::Net)> {
     let Some((block, name)) = text.split_once('/') else {
         return Err(
             Error::new(Code::InvalidParam, "name a net as <block>/<net>").with("reference", text),
         );
     };
     let b = write::block(p, block)?;
-    let id = b.net(name).cloned().ok_or_else(|| {
+    let id = b.net(name)?.cloned().ok_or_else(|| {
         Error::new(
             Code::NetNotFound,
             format!("block {block} has no net {name}"),
@@ -498,7 +498,7 @@ pub fn net_add(
     let p = session.project();
     let b = write::block(p, block)?;
     check_revision(&format!("block {}", b.id), &b.revision, expected)?;
-    let id = new_id(id, "net", |s| b.has(s))?;
+    let id = write::new_named_id(id, Some(name), "net", |s| b.has(s))?;
     let mut n = conn::Net {
         name: name.to_owned(),
         class: None,
@@ -531,11 +531,13 @@ pub fn net_edit(
     intent: &crate::topcmd::IntentArgs,
     pair_with: Option<&str>,
     polarity: Option<conn::Polarity>,
+    rekey_to: Option<&str>,
     expected: Option<&str>,
 ) -> Result<Value> {
     use conn::{Pair, Polarity};
     let p = session.project();
     let (b, id, mut n) = net(p, target)?;
+    let was = n.clone();
     check_revision(&format!("block {}", b.id), &b.revision, expected)?;
     let bid = b.id.clone();
     crate::topcmd::fill_intent(
@@ -572,7 +574,7 @@ pub fn net_edit(
         let old = n.pair.take();
         let with = match pair_with {
             Some("") => None,
-            Some(text) => Some(b.net(text).cloned().ok_or_else(|| {
+            Some(text) => Some(b.net(text)?.cloned().ok_or_else(|| {
                 Error::new(Code::NetNotFound, format!("block {bid} has no net {text}"))
                     .with("param", "pair_with")
             })?),
@@ -619,9 +621,34 @@ pub fn net_edit(
     for (oid, o) in &others {
         w.put(part_path(&bid, Part::Net, oid), o, conn::NET_KIND);
     }
-    commit(session, &format!("net {bid}/{id}"), w)?;
+    // `--id` alone writes nothing at the old path.
+    if rekey_to.is_none() || n != was || !others.is_empty() {
+        commit(session, &format!("net {bid}/{id}"), w)?;
+    }
+    // A new ID (ryueda 15.B): renamed everywhere, in the same staged run,
+    // so one write, one undo and one judgement by the guard.
+    let mut touched = Vec::new();
+    let mut id = id;
+    if let Some(t) = rekey_to {
+        let b = session.project().conn.block(&bid)?;
+        let to = new_id(Some(t), "net", |s| b.has(s))?;
+        touched = crate::rekey::commit(
+            session,
+            &format!("net {bid}/{id} --id {to}"),
+            &crate::clash::Renamed::Net {
+                block: bid.to_string(),
+                old: id.to_string(),
+                to: to.to_string(),
+            },
+        )?;
+        id = to;
+    }
     let p = session.project();
-    net_json(p, p.conn.block(&bid)?, &id)
+    let mut v = net_json(p, p.conn.block(&bid)?, &id)?;
+    if !touched.is_empty() {
+        v["touched"] = json!(touched);
+    }
+    Ok(v)
 }
 
 /// `net.rename`: one file.
@@ -649,7 +676,7 @@ fn net_refs(b: &BlockFiles, id: &Id) -> Vec<String> {
     let mut out = Vec::new();
     if let Ok(block) = &b.block.item {
         for (bus, x) in &block.buses {
-            if x.nets.contains(id) {
+            if x.has_net(id) {
                 out.push(format!("{}/bus:{bus}", b.id));
             }
         }
@@ -683,7 +710,7 @@ pub fn join_writes(p: &Project, target: &str, into: &str) -> Result<Joined> {
     let (b, id, _) = net(p, target)?;
     let bid = b.id.clone();
     let to = write::node(p, b, into)?;
-    if to == Node::Net(id.clone()) || to == Node::Nc {
+    if to == Node::Net(id.clone()) || matches!(to, Node::Nc | Node::Bus(_) | Node::Harness(_)) {
         return Err(Error::new(
             Code::InvalidParam,
             "join a net into another net of its block or a rail",
@@ -751,14 +778,16 @@ pub fn join_writes(p: &Project, target: &str, into: &str) -> Result<Joined> {
         }
     }
     if let Ok(block) = &b.block.item
-        && block.buses.values().any(|x| x.nets.contains(&id))
+        && block.buses.values().any(|x| x.has_net(&id))
     {
         let mut block = block.clone();
         for x in block.buses.values_mut() {
             let mut nets = Vec::new();
             for n in &x.nets {
-                let n = match (n == &id, &to) {
-                    (true, Node::Net(t)) => t.clone(),
+                // A member joined into a net or a rail becomes it (a rail is
+                // a member from format 3, plan 18.C).
+                let n = match (matches!(n, Node::Net(x) if x == &id), &to) {
+                    (true, Node::Net(_) | Node::Rail(_)) => to.clone(),
                     (true, _) => continue,
                     (false, _) => n.clone(),
                 };
@@ -898,6 +927,8 @@ fn set_ports(
             Value::String(text) => {
                 let n = write::node(p, b, text)
                     .map_err(|e| e.with("param", format!("ports/{name}")))?;
+                port_takes(p, b, child, block, &port, &n)
+                    .map_err(|e| e.with("param", format!("ports/{name}")))?;
                 into.insert(port, n);
             }
             v => {
@@ -910,6 +941,87 @@ fn set_ports(
         }
     }
     Ok(())
+}
+
+/// Whether port `port` of `child` may be mapped to `n` of `b` (plan
+/// 18.C): a net port to a net, rail or port; a bus port to a bus of as
+/// many members (`bus_width_mismatch`); a harness port to a harness of
+/// the same type (`harness_type_mismatch`).
+fn port_takes(
+    p: &Project,
+    b: &BlockFiles,
+    child: &BlockFiles,
+    block: &conn::Block,
+    port: &Id,
+    n: &Node,
+) -> Result<()> {
+    let x = &block.ports[port];
+    let parent = b.block.item.as_ref().ok();
+    let refused = |want: &str| {
+        Error::new(
+            Code::InvalidParam,
+            format!("port {} of block {} is {want}", x.name, child.id),
+        )
+    };
+    match (x.kind, n) {
+        (conn::PortKind::Net, Node::Bus(_) | Node::Harness(_)) => {
+            Err(refused("a net port: map it to a net, a rail or a port"))
+        }
+        (conn::PortKind::Net, _) => Ok(()),
+        (conn::PortKind::Bus, Node::Bus(pb)) => {
+            let pw = x
+                .bus
+                .as_ref()
+                .and_then(|id| block.buses.get(id))
+                .map_or(0, |y| y.nets.len());
+            let Some(theirs) = parent.and_then(|q| q.buses.get(pb)) else {
+                return Ok(());
+            };
+            let bw = theirs.nets.len();
+            if pw == bw {
+                return Ok(());
+            }
+            Err(Error::new(
+                Code::BusWidthMismatch,
+                format!(
+                    "bus port {} of block {} has {pw} members and bus {} has {bw}: members match by position, so the widths must agree",
+                    x.name, child.id, theirs.name
+                ),
+            )
+            .with("port", x.name.as_str())
+            .with("port_width", pw)
+            .with("bus", theirs.name.as_str())
+            .with("bus_width", bw))
+        }
+        (conn::PortKind::Bus, _) => Err(refused("a bus port: map it with bus:<bus>")),
+        (conn::PortKind::Harness, Node::Harness(ph)) => {
+            let mine = x
+                .harness
+                .as_ref()
+                .and_then(|id| block.harnesses.get(id))
+                .map(|h| crate::harness::type_key(p, &child.id, &h.ty));
+            let theirs = parent
+                .and_then(|q| q.harnesses.get(ph))
+                .map(|h| (h, crate::harness::type_key(p, &b.id, &h.ty)));
+            match (mine, theirs) {
+                (Some(m), Some((h, t))) if m != t => Err(Error::new(
+                    Code::HarnessTypeMismatch,
+                    format!(
+                        "harness port {} of block {} is of type {m} and harness {} of type {t}: a harness maps a port of its own type",
+                        x.name, child.id, h.name
+                    ),
+                )
+                .with("port", x.name.as_str())
+                .with("port_type", m)
+                .with("harness", h.name.as_str())
+                .with("harness_type", t)),
+                _ => Ok(()),
+            }
+        }
+        (conn::PortKind::Harness, _) => {
+            Err(refused("a harness port: map it with harness:<harness>"))
+        }
+    }
 }
 
 /// `instance.add`: a block placed in another.

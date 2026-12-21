@@ -187,6 +187,28 @@ fn transform(
     if pointer == "/on" {
         return None;
     }
+    // A field's reuse of another field feature follows its rename
+    // (ryufield 1.B).
+    if let Rename::Feature { from, to, .. } = r
+        && file.get("type").and_then(Value::as_str) == Some("field")
+        && node.get("node").and_then(Value::as_str) == Some("field")
+        && node.get("id").and_then(Value::as_str) == Some(from.as_str())
+    {
+        let mut new = node.clone();
+        new["id"] = json!(to);
+        return Some(new);
+    }
+    // A distance's body follows its rename (ryufield 1.C); its faces are
+    // references, which the pass below renames as every feature's.
+    if let Rename::Feature { from, to, .. } = r
+        && file.get("type").and_then(Value::as_str) == Some("field")
+        && node.get("node").and_then(Value::as_str) == Some("distance")
+        && node.get("body").and_then(Value::as_str) == Some(from.as_str())
+    {
+        let mut new = node.clone();
+        new["body"] = json!(to);
+        return Some(new);
+    }
     // A connector's entity is a solid of the part its instance places,
     // not of this one: renumbering here touches only its path's first
     // step, an instance or a pattern's copy (`<pattern>:<i>`).
@@ -1946,6 +1968,62 @@ mod tests {
             read(&out, "parts/a/features/cs2.json")["from"],
             json!({"feature": "cs9"})
         );
+    }
+
+    #[test]
+    fn a_fields_reuse_follows_its_rename() {
+        let g = json!({"format": 36, "kind": "ryucad.feature", "type": "field",
+            "node": {"node": "tpms", "kind": "gyroid", "cell": "8 mm"}});
+        let user = json!({"format": 36, "kind": "ryucad.feature", "type": "field",
+            "body": {"resolution": "0.5 mm"},
+            "node": {"node": "intersect", "of": [
+                {"node": "sheet", "thickness": "1 mm", "of": {"node": "field", "id": "g"}},
+                {"node": "box", "size": ["1 mm", "1 mm", "1 mm"]}]}});
+        let f = files(&[
+            ("parts/a/features/g.json", g),
+            ("parts/a/features/lattice.json", user),
+        ]);
+        let read = |o: &Files, p: &str| serde_json::from_slice::<Value>(&o[p]).unwrap();
+        let r = Rename::Feature {
+            part: "a".into(),
+            from: "g".into(),
+            to: "gyroid".into(),
+        };
+        let out = renumbered(&f, &r, &BTreeMap::new());
+        assert_eq!(
+            read(&out, "parts/a/features/lattice.json")["node"]["of"][0]["of"],
+            json!({"node": "field", "id": "gyroid"})
+        );
+    }
+
+    #[test]
+    fn a_distance_follows_its_bodys_rename() {
+        let name = "0123456789abcdef0123456789abcdef";
+        let user = json!({"format": 36, "kind": "ryucad.feature", "type": "field",
+            "body": {"resolution": "0.5 mm"},
+            "node": {"node": "subtract",
+                "from": {"node": "distance", "body": "bracket"},
+                "minus": {"node": "distance", "side": "unsigned",
+                          "faces": [{"feature": "bracket", "name": name}]}}});
+        let box_ = json!({"format": 36, "kind": "ryucad.feature", "type": "box",
+            "params": {"x": "1 mm", "y": "1 mm", "z": "1 mm"}});
+        let f = files(&[
+            ("parts/a/features/bracket.json", box_),
+            ("parts/a/features/infill.json", user),
+        ]);
+        let read = |o: &Files, p: &str| serde_json::from_slice::<Value>(&o[p]).unwrap();
+        let r = Rename::Feature {
+            part: "a".into(),
+            from: "bracket".into(),
+            to: "frame".into(),
+        };
+        let out = renumbered(&f, &r, &BTreeMap::new());
+        let v = read(&out, "parts/a/features/infill.json");
+        assert_eq!(
+            v["node"]["from"],
+            json!({"node": "distance", "body": "frame"})
+        );
+        assert_eq!(v["node"]["minus"]["faces"][0]["feature"], json!("frame"));
     }
 
     #[test]

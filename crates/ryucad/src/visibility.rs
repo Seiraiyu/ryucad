@@ -402,4 +402,54 @@ mod tests {
         // ...and the agent's next render leaves out what it hid.
         assert_eq!(ask(None, "render", small).binary, want);
     }
+
+    #[test]
+    fn a_render_says_what_a_windows_hides_left_out() {
+        use crate::live::{Kind, Live};
+        let (dir, s) = project();
+        let r = dir.path();
+        drop(s);
+        let mut live = Live::new();
+        let human = live.hello(Kind::Human, Some("ann"), None).unwrap();
+        let mut slot = Some(Session::open(r).unwrap());
+        let mut ask = |m: &str, v: serde_json::Value| {
+            let req = crate::proto::Request::from_rpc(m, Some(v)).unwrap();
+            crate::server::handle_safely(&mut slot, Some(&mut live), None, r, req).unwrap()
+        };
+        // An agent's hide goes to Ann's window: a bolt of the pair.
+        ask("visibility.set", json!({"hide": ["pair/left"]}));
+        let small = |part: &str| json!({"part": part, "width": 64, "height": 48});
+        let w = ask("render", small("pair")).result["warnings"].clone();
+        assert_eq!(w[0]["code"], "render_window_hides", "{w}");
+        assert_eq!(w[0]["participant"], human.as_str());
+        assert_eq!(w[0]["refs"], json!(["pair/left"]));
+        let message = w[0]["message"].as_str().unwrap();
+        assert!(
+            message.contains("ann's window hides: pair/left"),
+            "{message}"
+        );
+        // The pair's hides are keyed under it: the frame draws every bolt.
+        assert!(ask("render", small("frame")).result["warnings"].is_null());
+        // Given a hidden set, even an empty one, nothing comes from a window.
+        let mut all = small("pair");
+        all["hidden"] = json!([]);
+        assert!(ask("render", all).result["warnings"].is_null());
+    }
+
+    #[test]
+    fn a_render_names_at_most_twenty_of_a_windows_hides() {
+        let hidden: BTreeSet<String> = (0..25).map(|i| format!("big/i{i:02}")).collect();
+        let parts = [Id::parse("big", "part").unwrap()];
+        let w = crate::scene::window_hides(&hidden, &parts, "h1", "ann").unwrap();
+        assert_eq!(w["refs"].as_array().unwrap().len(), 20);
+        assert_eq!(w["more"], 5);
+        assert!(
+            w["message"]
+                .as_str()
+                .unwrap()
+                .ends_with("and 5 more; render with --hidden '' to draw everything")
+        );
+        let small = [Id::parse("small", "part").unwrap()];
+        assert!(crate::scene::window_hides(&hidden, &small, "h1", "ann").is_none());
+    }
 }

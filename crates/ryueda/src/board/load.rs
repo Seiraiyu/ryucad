@@ -42,6 +42,8 @@ pub struct BoardFiles {
     pub pours: PMap<Id, Loaded<super::pour::Pour>>,
     /// By ID (ryueda 12.D).
     pub channels: PMap<Id, Loaded<crate::si::channel::Channel>>,
+    /// By ID (ryueda 20.D).
+    pub documents: PMap<Id, Loaded<super::document::Document>>,
 }
 
 fn unknown(path: &str) -> Fault {
@@ -121,7 +123,9 @@ fn read(src: &dyn Source, path: &str) -> Result<std::sync::Arc<[u8]>> {
 /// board's. A folder with no files (what undoing a creation leaves) is
 /// no board.
 pub fn load(src: &dyn Source) -> Result<(BTreeMap<Id, BoardFiles>, Vec<Fault>)> {
-    let (boards, faults) = load_parts(src)?;
+    // No project's presets here: a board on one reads as the default's
+    // copper (the project loads presets first, `load_parts`; #1617).
+    let (boards, faults) = load_parts(src, &Default::default())?;
     Ok((boards, faults.into_values().flatten().collect()))
 }
 
@@ -132,11 +136,11 @@ pub type Parts = (BTreeMap<Id, BoardFiles>, BTreeMap<String, Vec<Fault>>);
 /// [`load`], with the faults of each entry of `boards/` apart, by its
 /// name (ryueda 21.B): a write re-judges only the boards it wrote, and
 /// the entries concatenate in name order, as `boards/` lists them.
-pub fn load_parts(src: &dyn Source) -> Result<Parts> {
+pub fn load_parts(src: &dyn Source, presets: &super::preset::Presets) -> Result<Parts> {
     let mut boards = BTreeMap::new();
     let mut faults = BTreeMap::new();
     for (name, kind) in src.list(BOARDS)? {
-        let (b, f) = load_entry(src, &name, kind)?;
+        let (b, f) = load_entry(src, &name, kind, presets)?;
         if let Some(b) = b {
             boards.insert(b.id.clone(), b);
         }
@@ -152,6 +156,7 @@ pub fn load_entry(
     src: &dyn Source,
     name: &str,
     kind: Kind,
+    presets: &super::preset::Presets,
 ) -> Result<(Option<BoardFiles>, Vec<Fault>)> {
     let dir = join(BOARDS, name);
     let mut faults = Vec::new();
@@ -162,7 +167,7 @@ pub fn load_entry(
             return Ok((None, faults));
         }
     };
-    let b = load_one(src, id, &dir, &mut faults)?;
+    let b = load_one(src, id, &dir, &mut faults, presets)?;
     Ok((b, faults))
 }
 
@@ -179,6 +184,7 @@ fn load_one(
     id: Id,
     dir: &str,
     faults: &mut Vec<Fault>,
+    presets: &super::preset::Presets,
 ) -> Result<Option<BoardFiles>> {
     let mut hashes: BTreeMap<String, [u8; 32]> = BTreeMap::new();
     let mut board = None;
@@ -191,6 +197,7 @@ fn load_one(
     let mut drawings = BTreeMap::new();
     let mut pours = BTreeMap::new();
     let mut channels = BTreeMap::new();
+    let mut documents = BTreeMap::new();
     let mut any = false;
     for (name, kind) in src.list(dir)? {
         let path = join(dir, &name);
@@ -317,6 +324,19 @@ fn load_one(
                     crate::si::channel::Channel::check,
                 )?;
             }
+            (super::document::DOCUMENTS, Kind::Dir) => {
+                any |= routes(
+                    src,
+                    &path,
+                    super::document::DOCUMENTS,
+                    super::document::DOCUMENT_KIND,
+                    "document",
+                    &mut hashes,
+                    faults,
+                    &mut documents,
+                    super::document::judge,
+                )?;
+            }
             (RULES_FILE, Kind::File) => {
                 any = true;
                 let bytes = read(src, &path)?;
@@ -347,7 +367,7 @@ fn load_one(
     }
     // Routes judged against the board's stackup.
     if let Some(Loaded { item: Ok(b), .. }) = &board {
-        let n = super::stackup::copper_count(b);
+        let n = super::stackup::copper_count(presets, b);
         for (kid, k) in keepouts.iter_mut() {
             judge_keepout(k, n, &route_path(&id, KEEPOUTS, kid));
         }
@@ -385,6 +405,7 @@ fn load_one(
         drawings: drawings.into(),
         pours: pours.into(),
         channels: channels.into(),
+        documents: documents.into(),
     }))
 }
 
@@ -417,6 +438,21 @@ fn xor(d: &mut [u8; 32], e: &[u8; 32]) {
     for (a, b) in d.iter_mut().zip(e) {
         *a ^= b;
     }
+}
+
+/// The board's [`digest_of`] without its documents' entries (ryueda
+/// 20.E): what its shapes and check are built from, so writing a
+/// document keeps the session's check. Documents are few, so their
+/// entries are XORed back out rather than the rest hashed again.
+pub fn digest_without_documents(b: &BoardFiles) -> [u8; 32] {
+    let mut d = b.digest;
+    let docs = digest_of(
+        b.hashes
+            .iter()
+            .filter(|(path, _)| path.starts_with("documents/")),
+    );
+    xor(&mut d, &docs);
+    d
 }
 
 /// A board's revision from its files' [`digest_of`] and their count.
@@ -455,7 +491,14 @@ fn read_route<T: serde::de::DeserializeOwned + Clone + Send + Sync + 'static>(
 ) -> Loaded<T> {
     // Drawings and pours have no format 2; holes and keepouts an
     // envelope wrote do (ryueda 9.C).
-    let newest = if [DRAWING_KIND, POUR_KIND, crate::si::channel::KIND].contains(&kind) {
+    let newest = if [
+        DRAWING_KIND,
+        POUR_KIND,
+        crate::si::channel::KIND,
+        super::document::DOCUMENT_KIND,
+    ]
+    .contains(&kind)
+    {
         FORMAT
     } else if kind == HOLE_KIND {
         super::file::HOLE_NEWEST
@@ -543,11 +586,16 @@ fn judge_via(v: &mut Loaded<Via>, n: usize, path: &str) {
 /// #1126). `None` where only a whole read can say: the board file or its
 /// rules written, a board file that doesn't read, or a path that isn't
 /// one route or placement file; the caller reads the board whole.
-pub fn update(src: &dyn Source, old: &BoardFiles, written: &[&str]) -> Result<Option<BoardFiles>> {
+pub fn update(
+    src: &dyn Source,
+    old: &BoardFiles,
+    written: &[&str],
+    presets: &super::preset::Presets,
+) -> Result<Option<BoardFiles>> {
     let Ok(file) = &old.board.item else {
         return Ok(None);
     };
-    let n = super::stackup::copper_count(file);
+    let n = super::stackup::copper_count(presets, file);
     let dir = join(BOARDS, old.id.as_str());
     let mut b = old.clone();
     for rel in written {
@@ -624,6 +672,13 @@ pub fn update(src: &dyn Source, old: &BoardFiles, written: &[&str]) -> Result<Op
                 "channel",
                 crate::si::channel::KIND,
                 crate::si::channel::Channel::check,
+                none
+            ),
+            super::document::DOCUMENTS => route!(
+                documents,
+                "document",
+                super::document::DOCUMENT_KIND,
+                super::document::judge,
                 none
             ),
             _ => return Ok(None),
@@ -874,6 +929,9 @@ impl BoardFiles {
         for c in self.channels.values() {
             one(c.item.as_ref().err(), &c.faults);
         }
+        for d in self.documents.values() {
+            one(d.item.as_ref().err(), &d.faults);
+        }
         out
     }
 }
@@ -974,7 +1032,7 @@ mod tests {
             ("boards/notes.txt", "x"),
             ("boards/Bad Name/board.json", BOARD),
         ]);
-        let (_, parts) = load_parts(&f).unwrap();
+        let (_, parts) = load_parts(&f, &Default::default()).unwrap();
         let names: Vec<&str> = parts.keys().map(String::as_str).collect();
         assert_eq!(names, ["Bad Name", "b", "notes.txt"]);
         assert_eq!(parts["b"].len(), 1);
@@ -1007,16 +1065,29 @@ mod tests {
             PLACED.replace("[1,2]", "[3,4]").into_bytes(),
         );
         after.remove("boards/b/tracks/t1.json");
+        // A fabrication document (ryueda 20.D) is carried as a route is.
+        after.insert(
+            "boards/b/documents/fab.json".into(),
+            br#"{"format":1,"kind":"ryueda.board-document","name":"Fab","sheets":{"s1":{"size":"ansi_b"}},"type":"fabrication"}"#.to_vec(),
+        );
         let written = [
             "tracks/t2.json",
             "vias/v1.json",
             "placements/s1.u1.json",
             "tracks/t1.json",
+            "documents/fab.json",
         ];
-        let got = update(&after, &old, &written).unwrap().expect("carried");
+        let got = update(&after, &old, &written, &Default::default())
+            .unwrap()
+            .expect("carried");
         assert_eq!(format!("{got:?}"), format!("{:?}", whole(&after)));
         let t2 = &got.tracks[&Id::parse("t2", "track").unwrap()];
         assert!(!t2.faults.is_empty());
+        assert!(
+            got.documents[&Id::parse("fab", "document").unwrap()]
+                .item
+                .is_ok()
+        );
         for w in [
             "board.json",
             "rules.json",
@@ -1025,7 +1096,12 @@ mod tests {
             "tracks/x/y.json",
             "other/z.json",
         ] {
-            assert!(update(&before, &old, &[w]).unwrap().is_none(), "{w}");
+            assert!(
+                update(&before, &old, &[w], &Default::default())
+                    .unwrap()
+                    .is_none(),
+                "{w}"
+            );
         }
     }
 
@@ -1216,6 +1292,40 @@ mod tests {
             without[&b.id].revision, b.revision,
             "routes move the revision"
         );
+    }
+
+    #[test]
+    fn documents_load_with_their_board_and_move_its_revision() {
+        let id = Id::parse("b", "board").unwrap();
+        let before = load(&files(&[("boards/b/board.json", BOARD)])).unwrap().0[&id]
+            .revision
+            .clone();
+        let doc = r#"{"format":1,"kind":"ryueda.board-document","name":"Fab","sheets":{"s1":{"size":"ansi_b"}},"type":"fabrication"}"#;
+        let (boards, faults) = load(&files(&[
+            ("boards/b/board.json", BOARD),
+            ("boards/b/documents/fab.json", doc),
+        ]))
+        .unwrap();
+        let b = &boards[&id];
+        assert!(faults.is_empty(), "a documents folder is known: {faults:?}");
+        assert_ne!(b.revision, before);
+        assert!(
+            b.documents[&Id::parse("fab", "document").unwrap()]
+                .item
+                .is_ok()
+        );
+        assert!(b.faults().is_empty(), "{:?}", b.faults());
+        // A bad key is the document's fault, not unknown_file.
+        let bad = doc.replace("\"s1\"", "\"x1\"");
+        let f = load(&files(&[
+            ("boards/b/board.json", BOARD),
+            ("boards/b/documents/fab.json", &bad),
+        ]))
+        .unwrap()
+        .0[&id]
+            .faults();
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].error.code, Code::InvalidDocument);
     }
 
     #[test]

@@ -280,8 +280,13 @@ pub const THICKNESS_FLOOR_NM: i64 = 1_000;
 /// `envelope_thickness_differs` when board `id`'s stackup is more than
 /// [`THICKNESS_FLOOR_NM`] off the plate's `envelope_nm`, with the
 /// `board edit` that fits it (ryueda 20.A, #1380).
-pub fn thickness_warning(id: &Id, file: &Board, envelope_nm: i64) -> Option<Fault> {
-    let stack = super::stackup::of(file);
+pub fn thickness_warning(
+    presets: &super::preset::Presets,
+    id: &Id,
+    file: &Board,
+    envelope_nm: i64,
+) -> Option<Fault> {
+    let stack = super::stackup::of(presets, file);
     let board_nm = stack.thickness();
     let difference = board_nm - envelope_nm;
     if difference.abs() <= THICKNESS_FLOOR_NM {
@@ -325,7 +330,7 @@ pub fn apply(
     let plan = plan(p, &id, &file, &d, &name, &b3)?;
     let warnings: Vec<Value> = d
         .thickness_nm
-        .and_then(|t| thickness_warning(&id, &file, t))
+        .and_then(|t| thickness_warning(&p.presets, &id, &file, t))
         .map(|w| vec![w.to_json()])
         .unwrap_or_default();
     if check {

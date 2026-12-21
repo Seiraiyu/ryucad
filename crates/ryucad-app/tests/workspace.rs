@@ -894,3 +894,21 @@ fn a_burst_asks_the_doctor_once_it_goes_quiet() {
         "{doctors} doctors in {secs:.1} s, {publishes} publishes, {pauses} pauses: {t}"
     );
 }
+
+/// #1756: a change with the Branches tab read reads `branch.list` once:
+/// the tab's reading serves the status line's branch too.
+#[test]
+fn a_change_with_the_branches_tab_read_lists_the_branches_once() {
+    let p = Project::new().with_part().committed();
+    let mut ws = open(&p);
+    assert!(ws.wait_until(WAIT, |w| w.idle()));
+    ws.load_branches();
+    assert!(ws.wait_until(WAIT, |w| w.idle() && w.branches.list.is_some()));
+    let lists = |p: &Project| methods(p)["branch.list"]["count"].as_u64().unwrap_or(0);
+    let before = lists(&p);
+    p.ok(&["feature", "edit", "p", "base", "--param", "x=13"]);
+    let now = p.ok(&["part", "list"])["parts"][0]["revision"].clone();
+    assert!(ws.wait_until(WAIT, |w| w.part("p").is_some_and(|q| q.revision == now)));
+    assert!(ws.wait_until(WAIT, |w| w.idle()));
+    assert_eq!(lists(&p) - before, 1);
+}

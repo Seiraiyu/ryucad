@@ -43,7 +43,7 @@ fn seeded_layout(seed: u64, count: usize) -> Layout<u32> {
                 k as u32,
                 Item {
                     layer: k % 2,
-                    shape: shape.clone(),
+                    shape: std::sync::Arc::new(shape.clone()),
                     net: None,
                 },
             );

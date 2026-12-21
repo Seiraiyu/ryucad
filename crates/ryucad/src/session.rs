@@ -70,6 +70,12 @@ pub struct Session {
     /// Fetches the daemon made without its lock for the request it is
     /// answering ([`crate::deps::prepare`]), taken by that request.
     prefetched: crate::deps::Prefetched,
+    /// The catalogue cache's folder: `None` until set (tests), then
+    /// [`crate::components::cache::root`].
+    components_root: Option<PathBuf>,
+    /// A `components.sync` the daemon ran without its lock, taken by the
+    /// request.
+    synced: Option<Result<Value>>,
     /// Other projects' labels as resolved, by project, part and label,
     /// each with the lock entry it was resolved from: read again when that
     /// entry changes or a fetch moves the cache.
@@ -194,6 +200,7 @@ impl Session {
         self.store.models.clear();
         self.store.summaries.clear();
         self.store.holes.clear();
+        self.store.joints.clear();
         self.revisions.clear();
         self.caches.changed(Moved::Budget);
     }
@@ -225,6 +232,8 @@ impl Session {
             deps_cache: None,
             deps_reader: None,
             prefetched: Default::default(),
+            components_root: None,
+            synced: None,
             foreign_pins: BTreeMap::new(),
             known: BTreeMap::new(),
             caches: Caches::default(),
@@ -400,11 +409,14 @@ impl Session {
                 verified: Default::default(),
                 walked: 0,
                 holes: BTreeMap::new(),
+                joints: BTreeMap::new(),
             },
             pinned_parts: from.pinned_parts.clone(),
             deps_cache: from.deps_cache.clone(),
             deps_reader: None,
             prefetched: Default::default(),
+            components_root: from.components_root.clone(),
+            synced: None,
             foreign_pins: from.foreign_pins.clone(),
             known: from.known.clone(),
             caches: from.caches.for_revision(from.store.disk.clone()),
@@ -950,9 +962,37 @@ impl Session {
         self.store.holes.insert(part, (hash, holes));
     }
 
+    /// Keeps `asm`'s joints beside the key they were found under (see
+    /// [`crate::fasteners::joints`]).
+    pub(crate) fn put_joints(
+        &mut self,
+        asm: Id,
+        key: String,
+        joints: Arc<crate::fasteners::Joints>,
+    ) {
+        self.store.joints.insert(asm, (key, joints));
+    }
+
     /// Fetches made for the request being answered, to take.
     pub(crate) fn prefetched_mut(&mut self) -> &mut crate::deps::Prefetched {
         &mut self.prefetched
+    }
+
+    /// The catalogue cache's folder.
+    pub fn components_root(&self) -> Result<PathBuf> {
+        match &self.components_root {
+            Some(p) => Ok(p.clone()),
+            None => crate::components::cache::root(),
+        }
+    }
+
+    /// Points the catalogue cache somewhere else (tests).
+    pub fn set_components_root(&mut self, root: PathBuf) {
+        self.components_root = Some(root);
+    }
+
+    pub(crate) fn synced_mut(&mut self) -> &mut Option<Result<Value>> {
+        &mut self.synced
     }
 
     /// Other projects' labels as resolved (see the field).

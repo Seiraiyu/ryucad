@@ -421,6 +421,8 @@ pub fn type_icon(ty: &str, op: Option<&str>, form: Option<&str>) -> &'static str
         "delete_body" => "trash",
         // A bought part's solid (ryucad 46.D).
         "component" => "package",
+        // A field body (ryufield 1.B).
+        "field" => "function",
         _ => "question",
     }
 }
@@ -568,6 +570,7 @@ pub const SHEET: &[(&str, &[SheetEntry])] = &[
             ("Edge flange", "edge-flange", Tint::Plain),
             ("Unfold", "unfold", Tint::Plain),
             ("Refold", "refold", Tint::Plain),
+            ("Form", "form", Tint::Plain),
             ("Planar face", "planar-face", Tint::Plain),
             ("Fill", "fill", Tint::Plain),
             ("Extract", "extract", Tint::Plain),
@@ -579,6 +582,7 @@ pub const SHEET: &[(&str, &[SheetEntry])] = &[
             ("Delete face", "delete-face", Tint::Plain),
             ("Delete blend", "delete-blend", Tint::Plain),
             ("Resize blend", "resize-blend", Tint::Plain),
+            ("Field (a lattice or TPMS body)", "function", Tint::Plain),
             ("Linear pattern", "pattern-linear", Tint::Plain),
             ("Circular pattern", "pattern-circular", Tint::Plain),
             ("Mirror pattern", "flip-horizontal", Tint::Plain),
@@ -3129,6 +3133,12 @@ mod tests {
     }
 
     #[test]
+    fn a_field_shows_a_function() {
+        // A field body (ryufield 1.B): a field is a function of space.
+        assert_eq!(type_icon("field", None, None), "function");
+    }
+
+    #[test]
     fn every_feature_type_has_an_icon_the_window_draws() {
         let names: Vec<&str> = crate::ui::icon::Icon::all().map(|i| i.name()).collect();
         let no = |_: &str| false;
@@ -3168,8 +3178,10 @@ mod tests {
             "delete_face",
             "delete_blend",
             "resize_blend",
+            "form",
             "insert",
             "delete_body",
+            "field",
             "mystery",
         ] {
             for op in [

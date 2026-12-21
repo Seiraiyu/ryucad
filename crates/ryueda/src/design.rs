@@ -140,14 +140,48 @@ impl BlockFiles {
         out
     }
 
-    /// The block's net called `name`, by ID or by name.
-    pub fn net(&self, name: &str) -> Option<&Id> {
-        self.nets.keys().find(|id| id.as_str() == name).or_else(|| {
+    /// The block's net `text` names (ryueda 18.B): by ID, else the one
+    /// net of that name (exact case first, then any case); `None` for
+    /// none, `net_ambiguous` for more than one.
+    pub fn net(&self, text: &str) -> Result<Option<&Id>> {
+        if let Some(id) = self.nets.keys().find(|id| id.as_str() == text) {
+            return Ok(Some(id));
+        }
+        let named = |exact: bool| -> Vec<(&Id, &str)> {
             self.nets
                 .iter()
-                .find(|(_, n)| n.item.as_ref().is_ok_and(|n| n.name == name))
-                .map(|(id, _)| id)
-        })
+                .filter_map(|(id, n)| {
+                    let n = n.item.as_ref().ok()?;
+                    let hit = if exact {
+                        n.name == text
+                    } else {
+                        n.name.eq_ignore_ascii_case(text)
+                    };
+                    hit.then_some((id, n.name.as_str()))
+                })
+                .collect()
+        };
+        let hits = match named(true) {
+            v if v.is_empty() => named(false),
+            v => v,
+        };
+        match hits.as_slice() {
+            [] => Ok(None),
+            [(one, _)] => Ok(Some(*one)),
+            many => {
+                let refs: Vec<crate::netref::NetRef> = many
+                    .iter()
+                    .map(|(id, name)| crate::netref::NetRef {
+                        id: format!("{}/{id}", self.id),
+                        local: id.to_string(),
+                        name: (*name).to_owned(),
+                        rail: None,
+                    })
+                    .collect();
+                let refs: Vec<&crate::netref::NetRef> = refs.iter().collect();
+                Err(crate::netref::ambiguous(text, &refs).with("block", &self.id))
+            }
+        }
     }
 }
 
@@ -320,7 +354,12 @@ fn load_block(src: &dyn Source, id: Id, faults: &mut Vec<Fault>) -> Result<Optio
     }
     let path = block_path(&id);
     let block = match file {
-        Some(bytes) => match doc::read::<Block>(&bytes, &path, conn::BLOCK_KIND, conn::FORMAT_2) {
+        Some(bytes) => match doc::read::<Block>(
+            &bytes,
+            &path,
+            conn::BLOCK_KIND,
+            conn::newest(conn::BLOCK_KIND),
+        ) {
             Ok(b) => Loaded {
                 faults: b
                     .check()
@@ -702,7 +741,36 @@ impl Connectivity {
                 }
             }
             for (bus, x) in &block.buses {
+                if let Some(m) = conn::duplicate_member(&x.nets) {
+                    b.block.faults.push(
+                        fault(
+                            Code::BusMemberDuplicate,
+                            format!("/buses/{bus}/nets"),
+                            format!("bus {} lists {} twice", x.name, conn::node_text(m)),
+                        )
+                        .with("path", &path),
+                    );
+                }
                 for (i, n) in x.nets.iter().enumerate() {
+                    let n = match n {
+                        conn::Node::Net(n) => n,
+                        // A rail is the design's, read where rails are.
+                        conn::Node::Rail(_) => continue,
+                        other => {
+                            b.block.faults.push(
+                                fault(
+                                    Code::InvalidParam,
+                                    format!("/buses/{bus}/nets/{i}"),
+                                    format!(
+                                        "a bus member is a net or a rail, not {}",
+                                        conn::node_text(other)
+                                    ),
+                                )
+                                .with("path", &path),
+                            );
+                            continue;
+                        }
+                    };
                     if !b.nets.contains_key(n) {
                         b.block.faults.push(
                             fault(
@@ -993,6 +1061,40 @@ pub(crate) mod tests {
     use crate::conn::RefdesFormat;
     use serde_json::{Value, json};
 
+    /// A block's net by ID, else its one name, exact case first; a
+    /// name two nets share is `net_ambiguous` (ryueda 18.B).
+    #[test]
+    fn a_blocks_net_by_id_then_its_one_name() {
+        let net = |name: &str| Loaded {
+            item: Ok(serde_json::from_value::<Net>(json!({"name": name})).unwrap()),
+            faults: Vec::new(),
+        };
+        let b = BlockFiles {
+            id: id("top"),
+            revision: String::new(),
+            block: Loaded {
+                item: Err(Error::new(Code::NotFound, "no block.json")),
+                faults: Vec::new(),
+            },
+            components: BTreeMap::new(),
+            nets: [("k1", "SDA"), ("k2", "SDA"), ("k3", "en"), ("k4", "EN")]
+                .into_iter()
+                .map(|(k, n)| (id(k), net(n)))
+                .collect(),
+            instances: BTreeMap::new(),
+            unsettled: BTreeMap::new(),
+            layout: None,
+        };
+        assert_eq!(b.net("k1").unwrap().map(Id::as_str), Some("k1"));
+        assert_eq!(b.net("en").unwrap().map(Id::as_str), Some("k3"));
+        assert_eq!(b.net("EN").unwrap().map(Id::as_str), Some("k4"));
+        assert_eq!(b.net("nope").unwrap(), None);
+        let e = b.net("SDA").unwrap_err();
+        assert_eq!(e.code, Code::NetAmbiguous);
+        assert_eq!(e.details["block"], "top");
+        assert_eq!(e.details["nets"].as_array().unwrap().len(), 2);
+    }
+
     #[test]
     fn a_file_the_designs_dont_hold_is_unknown() {
         let mut files: BTreeMap<String, Vec<u8>> = Default::default();
@@ -1109,7 +1211,7 @@ pub(crate) mod tests {
         let top = c.block(&id("top")).unwrap();
         assert_eq!(top.revision.len(), 32);
         assert!(top.has("r1") && top.has("sda") && top.has("ch_a") && !top.has("x"));
-        assert_eq!(top.net("SDA"), Some(&id("sda")));
+        assert_eq!(top.net("SDA").unwrap(), Some(&id("sda")));
         assert_eq!(c.rail("3V3"), Some(&id("v3v3")));
         assert_eq!(c.reached(&id("top")), [&id("top"), &id("s")]);
         let i = top.instances[&id("ch_a")].item.as_ref().unwrap();

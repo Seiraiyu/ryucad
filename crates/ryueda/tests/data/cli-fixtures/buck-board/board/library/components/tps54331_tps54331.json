@@ -1,0 +1,16 @@
+{
+  "footprints": [
+    {
+      "footprint": {
+        "id": "hsop8_ep"
+      }
+    }
+  ],
+  "format": 1,
+  "kind": "ryueda.libcomp",
+  "prefix": "U",
+  "symbol": {
+    "id": "tps54331"
+  },
+  "value": "TPS54331"
+}

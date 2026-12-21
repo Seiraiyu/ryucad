@@ -690,3 +690,80 @@ fn kicads_1428_bodies_check_as_occt_judges_them() {
         assert_eq!(faults.len(), crossings, "{file}: {faults:?}");
     }
 }
+
+/// #585: Voron 2.4r2's molex body (representation 11774) heals, its two
+/// lumps united, and checks clean. Their glued faces' rims ended within
+/// 12 µm of each other at a spline's corner, and were clustered at the
+/// faces' widest tolerance (30 µm, at a vertex elsewhere): one 42 µm vertex
+/// where kept pieces of five faces met in two fans, refused
+/// `PiecesTouch` (ryukei 30.B). The healed body holds what the file's
+/// lumps hold, by the reference's winding number on a grid. Read from
+/// the pinned corpus (`scripts/fetch-corpus.sh`, `$RYUCAD_CORPUS`, else
+/// `target/corpus`); skipped where it isn't fetched, unless
+/// `RYUSTEP_REQUIRE_VORON=1`.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only")]
+fn vorons_molex_body_heals_and_checks() {
+    use ryukei::geom::Point3;
+    use ryukei::intersect::{Inclusion, point_in_body, winding};
+    let path = std::env::var_os("RYUCAD_CORPUS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/corpus"))
+        .join("voron/Voron_2.4r2_Assembly.step");
+    if !path.exists() {
+        assert!(
+            std::env::var_os("RYUSTEP_REQUIRE_VORON").is_none(),
+            "{} missing: run scripts/fetch-corpus.sh",
+            path.display()
+        );
+        eprintln!("skipped: {} missing", path.display());
+        return;
+    }
+    let _serial = serial();
+    let bytes = std::fs::read(&path).unwrap();
+    let opened = ryustep::open(&bytes).unwrap();
+    let opts = ReadOptions {
+        key: OpKey::from_bytes(b"ryucad.feature\0body\0body"),
+        heal: Default::default(),
+    };
+    let k = (0..opened.held.len())
+        .find(|&k| opened.held[k].representation == 11774)
+        .expect("the molex body's representation");
+    let one = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    let t = std::time::Instant::now();
+    let (body, _, _) = one
+        .install(|| opened.body(k, &opts))
+        .result
+        .unwrap_or_else(|e| panic!("#585: {e:?}"));
+    eprintln!("molex: healed in {:.1} s", t.elapsed().as_secs_f64());
+    let faults = one.install(|| check_intersections(&body));
+    assert!(faults.is_empty(), "{faults:?}");
+    let (reference, _) = opened.reference(k, &opts).result.unwrap();
+    let b = ryukei::intersect::face_box(&body, body.faces().next().unwrap());
+    let b = body
+        .faces()
+        .map(|f| ryukei::intersect::face_box(&body, f))
+        .fold(b, |x, y| x.union(&y));
+    let (lo, hi) = (b.min(), b.max());
+    let mut tried = 0;
+    for i in 0..16 {
+        for j in 0..16 {
+            for l in 0..16 {
+                let at = |n: i32, a: f64, z: f64| a + (z - a) * (f64::from(n) + 0.5123) / 16.0;
+                let p = Point3::new(at(i, lo.x, hi.x), at(j, lo.y, hi.y), at(l, lo.z, hi.z));
+                let (Ok(w), Ok(inc)) = (winding(&reference, p), point_in_body(&body, p)) else {
+                    continue;
+                };
+                if inc == Inclusion::Boundary {
+                    continue;
+                }
+                tried += 1;
+                assert_eq!(inc == Inclusion::Inside, w >= 1, "{p:?}: winding {w}");
+            }
+        }
+    }
+    assert!(tried > 3000, "{tried}");
+}

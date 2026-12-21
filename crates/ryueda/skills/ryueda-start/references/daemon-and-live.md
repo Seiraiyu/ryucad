@@ -12,6 +12,18 @@ ryueda daemon stop
 - **`--no-daemon`** (or `RYUEDA_NO_DAEMON=1`): run one command in this process instead. It is slower, and it is the way round a daemon that misbehaves.
 - **A refusal with code `daemon`:** `ryueda daemon stop`, then retry.
 
+## Many writes: a batch
+
+`ryueda batch FILE` (or `-` for stdin) runs many writes as one: an object `{"ops": [...]}`, a bare array, or one `{"method": …, "params": …}` a line. The ops run in order, each seeing the ones before it, and DRC is judged once on the end state, so a change whose middle steps fail DRC (pins moved, then their copper) goes through. The first refusal stops it with nothing written, naming the op. One history entry, one `undo`. `--dry-run`, `--allow-errors` and `--expect` apply to the whole batch, never to one op. Undo, redo, imports and library changes can't be batched.
+
+```text
+ryueda --print-request net add top OUT2 --id out2     the {method, params} a command sends, for a batch's ops
+```
+
+## A script: one session
+
+`ryueda session --stdio` reads one JSON-RPC 2.0 request a line on stdin (`{"jsonrpc":"2.0","id":1,"method":"net.add","params":{…}}`) and answers each on stdout, in order, through one daemon connection as one participant. Relative paths mean the script's folder. EOF ends it; Ctrl+C cancels a long request.
+
 ## Who you are
 
 Writes are logged under a participant name: `agent` by default. Give your own with `--as NAME` or `RYUEDA_PARTICIPANT=NAME` when several agents work on one project, so `ryueda history` and the people watching can tell you apart.

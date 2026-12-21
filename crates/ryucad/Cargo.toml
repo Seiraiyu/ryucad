@@ -34,6 +34,7 @@ ryu-math = { path = "../ryu-math" }
 ryu-session = { path = "../ryu-session" }
 ryu-standards = { path = "../ryu-standards" }
 ryucad-doc = { path = "../ryucad-doc" }
+ryufield = { path = "../ryufield" }
 ryuformats = { path = "../ryuformats" }
 ryukei = { path = "../ryukei" }
 ryumate = { path = "../ryumate" }
@@ -41,6 +42,9 @@ ryupdm = { path = "../ryupdm" }
 ryustep = { path = "../ryustep" }
 # The PCBA document ryueda writes (ryueda 9.B).
 ryu-mcad = { path = "../ryu-mcad" }
+# Catalogue fetching, a call's cancel, exact prices and dates (ryucad
+# 46.E, design 1404): ryueda's product-neutral pieces, never ryueda.
+ryueda-parts = { path = "../ryueda-parts" }
 ryusketch = { path = "../ryusketch" }
 serde = { version = "1", features = ["derive"] }
 # Correctly rounded float parsing: without it, a number read back can be

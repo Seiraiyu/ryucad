@@ -407,7 +407,12 @@ fn found(board: &Id, check: &BoardCheck, sides: &Sides, merged: &Files) -> Vec<V
             let (o, t) = (side(true), side(false));
             let message = format!(
                 "board {board}: both sides added vias of net {} within {REDUNDANT_VIA_PITCH} diameters of each other (ours {}, theirs {}): duplicate work? drop one side's",
-                vias[g[0]].net,
+                // By its name, as DRC names nets (#1757).
+                check
+                    .shapes
+                    .net_names
+                    .get(&vias[g[0]].net)
+                    .unwrap_or(&vias[g[0]].net),
                 o.len(),
                 t.len()
             );

@@ -328,9 +328,43 @@ fn plan_boards(
                 .iter()
                 .filter_map(|(c, r)| Some((class_ids.get(c)?.clone(), r.clone())))
                 .collect(),
+            scoped: b
+                .scoped
+                .iter()
+                .filter_map(|(id, x)| {
+                    let mut rule = x.rule.clone();
+                    let nets: BTreeMap<&str, String> = x
+                        .nets
+                        .iter()
+                        .map(|(n, r)| Some((n.as_str(), net_of(r)?)))
+                        .collect::<Option<_>>()?;
+                    let ok = named_ids(&mut rule.scope, &nets, &class_ids)
+                        && rule
+                            .scope2
+                            .as_mut()
+                            .is_none_or(|q| named_ids(q, &nets, &class_ids));
+                    if !ok {
+                        return None;
+                    }
+                    Some((Id::parse(id, "rule").ok()?, rule))
+                })
+                .collect(),
             waivers: BTreeMap::new(),
             ..RulesFile::default()
         };
+        for id in b.scoped.keys() {
+            if !rules.scoped.keys().any(|k| k.as_str() == id) {
+                out.notes.push(
+                    Note::warning(
+                        Code::ImportRuleDropped,
+                        &bk.key,
+                        id,
+                        "a scoped rule naming a net or class the design doesn't have: left out",
+                    )
+                    .with("reason", "no_net"),
+                );
+            }
+        }
         if rules != RulesFile::default() {
             out.writes.put(
                 join(&bf::board_dir(&bid), bf::RULES_FILE),
@@ -593,11 +627,16 @@ fn plan_design(
             .keys()
             .chain(b.nets.keys())
             .chain(b.buses.keys())
+            .chain(b.harnesses.keys())
             .chain(b.components.keys())
             .chain(b.instances.keys())
         {
             id_for(k);
         }
+    }
+    // Harness types (plan 18.C): written to the project's own library.
+    for k in d.harnesses.keys() {
+        id_for(k);
     }
     let ids = out.objects.clone();
     let of = |k: &Key| ids[k].clone();
@@ -620,6 +659,8 @@ fn plan_design(
         Ok(match t {
             To::Net(k) => Node::Net(get(k)?),
             To::Port(k) => Node::Port(get(k)?),
+            To::Bus(k) => Node::Bus(get(k)?),
+            To::Harness(k) => Node::Harness(get(k)?),
             To::Rail(r) => Node::Rail(rails.get(r).cloned().ok_or_else(|| {
                 Error::new(
                     Code::Internal,
@@ -629,6 +670,31 @@ fn plan_design(
             To::Nc => Node::Nc,
         })
     };
+    for (k, t) in &d.harnesses {
+        let id = of(k);
+        let path = format!("library/{}/{id}.json", crate::harness::FOLDER);
+        if p.library(SELF).is_ok_and(|l| l.harnesses.contains_key(&id)) {
+            return Err(taken(&id, k, &path));
+        }
+        out.writes.put(
+            path,
+            &crate::harness::Type {
+                name: t.name.clone(),
+                members: t
+                    .members
+                    .iter()
+                    .map(|m| {
+                        Ok(crate::harness::Member {
+                            name: m.name.clone(),
+                            kind: m.kind,
+                            of: m.of.as_ref().map(get).transpose()?.map(|i| i.to_string()),
+                        })
+                    })
+                    .collect::<Result<_>>()?,
+            },
+            crate::harness::KIND,
+        );
+    }
     let design_key = Key::new("design", d.name.clone());
     let design_id = design_id(name, &d.name, opts)?;
     out.objects.insert(design_key.clone(), design_id.clone());
@@ -663,16 +729,23 @@ fn plan_design(
                     .ports
                     .iter()
                     .map(|(k, x)| {
-                        (
-                            of(k),
-                            conn::Port {
-                                name: x.name.clone(),
-                                direction: x.direction,
-                                voltage: None,
-                            },
-                        )
+                        let mut port = conn::Port::net(x.name.clone(), x.direction, None);
+                        // A bus or harness port (plan 18.C): its bus or
+                        // harness, of this block.
+                        match &x.bus {
+                            Some(h) if h.kind == "harness" => {
+                                port.kind = conn::PortKind::Harness;
+                                port.harness = Some(get(h)?);
+                            }
+                            Some(b) => {
+                                port.kind = conn::PortKind::Bus;
+                                port.bus = Some(get(b)?);
+                            }
+                            None => {}
+                        }
+                        Ok((of(k), port))
                     })
-                    .collect(),
+                    .collect::<Result<_>>()?,
                 buses: b
                     .buses
                     .iter()
@@ -681,7 +754,29 @@ fn plan_design(
                             of(k),
                             conn::Bus {
                                 name: x.name.clone(),
-                                nets: x.nets.iter().map(get).collect::<Result<_>>()?,
+                                nets: x
+                                    .nets
+                                    .iter()
+                                    .map(|k| get(k).map(conn::Node::Net))
+                                    .collect::<Result<_>>()?,
+                            },
+                        ))
+                    })
+                    .collect::<Result<_>>()?,
+                harnesses: b
+                    .harnesses
+                    .iter()
+                    .map(|(k, h)| {
+                        Ok((
+                            of(k),
+                            conn::HarnessUse {
+                                name: h.name.clone(),
+                                ty: get(&h.ty)?.to_string(),
+                                bind: h
+                                    .bind
+                                    .iter()
+                                    .map(|(leaf, n)| Ok((leaf.clone(), get(n)?)))
+                                    .collect::<Result<_>>()?,
                             },
                         ))
                     })
@@ -1159,6 +1254,36 @@ fn number_placeholders(d: &model::Design, notes: &mut Vec<Note>) -> BTreeMap<(Ke
     out
 }
 
+/// A scoped rule's query with its source's net and class names as the
+/// project's IDs (ryueda 16.C): `false` when it names one the design
+/// doesn't have.
+fn named_ids(
+    q: &mut crate::query::Query,
+    nets: &BTreeMap<&str, String>,
+    classes: &BTreeMap<String, Id>,
+) -> bool {
+    use crate::query::Query;
+    match q {
+        Query::Net(n) => match nets.get(n.as_str()) {
+            Some(id) => {
+                *n = id.clone();
+                true
+            }
+            None => false,
+        },
+        Query::Class(c) => match classes.get(c.as_str()) {
+            Some(id) => {
+                *c = id.to_string();
+                true
+            }
+            None => false,
+        },
+        Query::All(v) | Query::Any(v) => v.iter_mut().all(|q| named_ids(q, nets, classes)),
+        Query::Not(q) => named_ids(q, nets, classes),
+        _ => true,
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1260,6 +1385,7 @@ pub(crate) mod tests {
         rootb.ports.insert(
             out_port.clone(),
             model::Port {
+                bus: None,
                 name: "OUT".into(),
                 direction: conn::Direction::Out,
             },
@@ -1314,6 +1440,7 @@ pub(crate) mod tests {
         chanb.ports.insert(
             in_port.clone(),
             model::Port {
+                bus: None,
                 name: "IN".into(),
                 direction: conn::Direction::In,
             },
@@ -1331,6 +1458,7 @@ pub(crate) mod tests {
             blocks: [(root, rootb), (chan, chanb)].into(),
             rails: ["GND".to_owned(), "VCC".to_owned()].into(),
             classes: BTreeMap::new(),
+            harnesses: Default::default(),
         });
         m
     }
@@ -1602,6 +1730,7 @@ pub(crate) mod tests {
             preset: crate::board::preset::by_name("jlc-2l").unwrap().clone(),
             rules: Default::default(),
             class_rules: BTreeMap::new(),
+            scoped: BTreeMap::new(),
             placements: BTreeMap::new(),
             tracks: BTreeMap::new(),
             vias: BTreeMap::new(),

@@ -1,0 +1,11 @@
+{
+  "default_unit": "mm",
+  "format": 1,
+  "kind": "ryueda.project",
+  "libraries": {
+    "passives": {
+      "path": "../passives"
+    }
+  },
+  "project": "b135f7db46bbffb7815d74f7c4c07d96"
+}

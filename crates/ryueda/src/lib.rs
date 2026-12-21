@@ -23,7 +23,9 @@ pub mod activity;
 pub mod altium;
 pub mod anchor;
 pub mod annotate;
+pub mod batch;
 pub mod board;
+pub mod busname;
 pub mod cascade;
 pub mod checks;
 pub mod clash;
@@ -51,6 +53,8 @@ pub mod fpedit;
 pub mod fplint;
 pub mod git;
 pub mod guard;
+pub mod harness;
+pub mod harnesscmd;
 pub mod import;
 pub mod ipc2581;
 pub mod kicad;
@@ -66,6 +70,7 @@ pub mod merge;
 pub mod name;
 pub mod net;
 pub mod netlist;
+pub mod netref;
 pub mod notify;
 pub mod output;
 pub mod partcmd;
@@ -83,7 +88,10 @@ pub mod proto;
 pub mod query;
 pub mod querytext;
 pub mod refs;
+pub mod rekey;
 pub mod review;
+pub mod rulecmd;
+pub mod rulelang;
 pub mod scene;
 pub mod schem;
 pub mod schemcmd;
@@ -157,6 +165,7 @@ pub const PREFERENCE_KEYS: &[&str] = &[
     "ui.board_layers",
     "ui.select_filter",
     "ui.recent_queries",
+    "lint.rules",
 ];
 
 /// The kinds the window's selection filter names (ryueda 19.C): a
@@ -237,6 +246,12 @@ impl ryu_session::prefs::Schema for Eda {
                     && a.iter()
                         .all(|q| q.as_str().is_some_and(|q| !q.is_empty() && q.len() <= 1000))
             }),
+            // A person's own schematic rules (ryueda 18.D), by ID, each a
+            // rule file's fields but `kind`, `format` and `id`; judged as
+            // they're loaded, so a bad one is a fault, never a refusal here.
+            "lint.rules" => value
+                .as_object()
+                .is_some_and(|m| m.values().all(serde_json::Value::is_object)),
             _ => false,
         }
     }
@@ -250,7 +265,7 @@ impl ryu_session::prefs::Schema for Eda {
             "ui.style" => Some(json!("drafting")),
             "ui.contrast" => Some(json!("normal")),
             "ui.notify" => Some(json!("all")),
-            "ui.layout" | "ui.keys" => Some(json!({})),
+            "ui.layout" | "ui.keys" | "lint.rules" => Some(json!({})),
             "ui.flash_changes" | "ui.follow_shows" => Some(json!(true)),
             "ui.board_layers" => Some(json!({})),
             "ui.select_filter" => Some(json!({})),

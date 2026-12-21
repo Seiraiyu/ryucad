@@ -98,7 +98,7 @@
           "findings": {
             "dwg_hole_uncalled": 3
           },
-          "pdf": "46e9145746529a3114736880ad4ec1f258dafade0135fffbe5bb0004451d331c",
+          "pdf": "f2848db6e3da47ba65eeaf3c9b35e39a8632b3e1e7d57ced7df139b15c6d26ab",
           "scores": {
             "s1": 91
           },
@@ -122,7 +122,7 @@
             "t1": "hole table of housing, 16 holes"
           },
           "findings": {},
-          "pdf": "e32a3e14ad9941687f59ff8ac83cb935a647e668a816a4751553753fc400b32c",
+          "pdf": "af67c83a37a54786081c958dbd40eeca3b75486a80b1808c3a09ff170fe8105c",
           "scores": {
             "s1": 100
           },
@@ -246,7 +246,7 @@
             "d1": "⌀24.00 H7 (+0.021/0)"
           },
           "findings": {},
-          "pdf": "eaa3e96dcbc0bb1a6ac37fa28c9412f06c613a6560efd03fc9c3a37dfaf79fb6",
+          "pdf": "0f5e380b0be7745b3c037b367591586a57142d3f9f223b683d88ea8251be8424",
           "scores": {
             "s1": 100
           },
@@ -550,6 +550,52 @@
         }
       }
     },
+    "infill-bracket": {
+      "check": {
+        "codes": {},
+        "errors": 0,
+        "warnings": 0
+      },
+      "drawings": {},
+      "parts": {
+        "bracket": {
+          "dependency_failed": 0,
+          "failed": {},
+          "features": 12,
+          "fields": {
+            "3mf": "76da310476d05f4be12f18f8bb5f02d6",
+            "bodies": [
+              {
+                "chord": 0.00002,
+                "feature": "infill",
+                "part": "bracket",
+                "resolution": 0.0002,
+                "rev": "working",
+                "triangles": 479022,
+                "unresolved": 0
+              }
+            ]
+          },
+          "kind": "part",
+          "solids": {
+            "bracket": {
+              "counts": {
+                "edges": 40,
+                "faces": 20,
+                "vertices": 32
+              },
+              "hash": "b3dc8af7ed498b64fa9731e49aed80bb",
+              "shown": "bore-4"
+            },
+            "infill": {
+              "counts": null,
+              "hash": "52865127d4fdcd36451b2f2bf663771e",
+              "shown": "infill"
+            }
+          }
+        }
+      }
+    },
     "printer-frame": {
       "check": {
         "codes": {
@@ -566,7 +612,7 @@
             "d2": "⌀5.50 THRU"
           },
           "findings": {},
-          "pdf": "a87d0a483fb6aa76c6efdd224de461cf711306d61bfe199b8ea9bc571e4b706b",
+          "pdf": "c7a6d267113f81609ea17551150daef28d62ced8ffd6be124128215556f1ac84",
           "scores": {
             "s1": 100
           },
@@ -626,7 +672,7 @@
             "dwg_hole_uncalled": 2,
             "dwg_outside": 1
           },
-          "pdf": "ab9c6d2d72d3d51ac7035348c429962fbd12854a8ead16212e3a6bdb013ebaab",
+          "pdf": "00bde4c9f52e1fc021617772146ef012e6286285c2f435d87b0828396ada7e57",
           "scores": {
             "s1": 89
           },
@@ -757,7 +803,7 @@
           "findings": {
             "drawing_view_uncertain": 4
           },
-          "pdf": "e99fd8a75642ea0e9d986e38454ce9cb644b8d752e14cb9dfa21fd3928971939",
+          "pdf": "bdc3d1151da717147ba75762188b7476b6d4c62df0014ff61e1b9ecc0959cd2b",
           "scores": {
             "s1": 100
           },
@@ -767,7 +813,7 @@
               "pieces": {
                 "hidden": 0,
                 "uncertain": 37,
-                "visible": 518
+                "visible": 517
               },
               "scale": "1:2",
               "type": "base"
@@ -777,7 +823,7 @@
               "pieces": {
                 "hidden": 0,
                 "uncertain": 17,
-                "visible": 296
+                "visible": 293
               },
               "scale": "1:2",
               "type": "projected"
@@ -786,8 +832,8 @@
               "failed": null,
               "pieces": {
                 "hidden": 0,
-                "uncertain": 51,
-                "visible": 464
+                "uncertain": 49,
+                "visible": 462
               },
               "scale": "1:2",
               "type": "projected"
@@ -824,7 +870,7 @@
           "findings": {
             "drawing_view_uncertain": 1
           },
-          "pdf": "773c1f22ade30ceeeced8405eb0932553f5136c6a4ee9024715ce22387132b8a",
+          "pdf": "607cf4c22a544cc0a8651f2d5746bb21be1ce606820d61bc5a162169ca51a502",
           "scores": {
             "s1": 100
           },
@@ -907,7 +953,7 @@
                 "faces": 140,
                 "vertices": 249
               },
-              "hash": "4cf6c3fa58cd9e34fecfa39cd8a81055",
+              "hash": "67c5e6e3f0383fa54fe917669b5610ae",
               "shown": "pad-8"
             }
           }
@@ -1105,7 +1151,7 @@
                 "faces": 57,
                 "vertices": 112
               },
-              "hash": "7f97d6b436d79cd133a8fd82c78c6345",
+              "hash": "707a392e9ca0dddb6a0d2c21fc4332c5",
               "shown": "hole-18"
             }
           }

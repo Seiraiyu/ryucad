@@ -1,0 +1,45 @@
+{
+  "format": 1,
+  "kind": "ryueda.component",
+  "of": {
+    "id": "usb_c_usb_c_2_0"
+  },
+  "pins": {
+    "A1": {
+      "rail": "gnd"
+    },
+    "A12": {
+      "rail": "gnd"
+    },
+    "A4": {
+      "rail": "vbus"
+    },
+    "A5": "n_j2_a5",
+    "A6": "usb_dp",
+    "A7": "usb_dm",
+    "A8": "nc",
+    "A9": {
+      "rail": "vbus"
+    },
+    "B1": {
+      "rail": "gnd"
+    },
+    "B12": {
+      "rail": "gnd"
+    },
+    "B4": {
+      "rail": "vbus"
+    },
+    "B5": "n_j2_b5",
+    "B6": "usb_dp",
+    "B7": "usb_dm",
+    "B8": "nc",
+    "B9": {
+      "rail": "vbus"
+    },
+    "S1": {
+      "rail": "gnd"
+    }
+  },
+  "refdes": "J2"
+}

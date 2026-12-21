@@ -126,3 +126,218 @@ pub fn spline_case(data: &[u8]) -> Option<BlendCase> {
     crate::nurbs::convert_body(&mut case.body).ok()?;
     Some(case)
 }
+
+/// A fillet past half a circle's radius (#1782): a cylinder's or a
+/// frustum's rims, one of them or both, filleted at a fraction from half
+/// to just below the smaller picked rim's radius, so each is a band of a
+/// spindle (or horn) torus. `None` where the bytes give no body.
+pub fn band_case(data: &[u8]) -> Option<BlendCase> {
+    use ryukei::geom::{Curve, Rigid};
+    let mut b = Bytes::new(data);
+    let r = [0.5, 0.8, 1.0, 1.5][b.pick(4)];
+    let h = r * [2.5, 3.0, 4.0][b.pick(3)];
+    let key = OpKey(3);
+    let body = if b.pick(2) == 0 {
+        ryukei::primitive::cylinder(key, r, h, &Rigid::IDENTITY)
+            .ok()?
+            .0
+    } else {
+        let top = r * [0.6, 0.8][b.pick(2)];
+        ryukei::primitive::frustum(key, r, top, h, &Rigid::IDENTITY)
+            .ok()?
+            .0
+    };
+    let rims: Vec<EdgeId> = body.edges().collect();
+    let picked = if b.pick(2) == 0 {
+        rims
+    } else {
+        vec![*rims.get(b.pick(rims.len()))?]
+    };
+    let radius_of = |e: EdgeId| match body.curve(body.edge(e)?.curve)? {
+        Curve::Circle(c) => Some(c.radius()),
+        _ => None,
+    };
+    let least = picked
+        .iter()
+        .map(|&e| radius_of(e))
+        .collect::<Option<Vec<f64>>>()?
+        .into_iter()
+        .fold(f64::INFINITY, f64::min);
+    let radius = least * [0.5, 0.55, 0.7, 0.9, 0.99][b.pick(5)];
+    let blends = picked
+        .iter()
+        .map(|&e| EdgeBlend {
+            edge: body.edge(e).expect("a live edge").name,
+            kind: BlendKind::Fillet { radius },
+        })
+        .collect();
+    Some(BlendCase { body, blends })
+}
+
+/// Edges kinked within a blend's reach (ryukei 32.B, #1786): a 2 × 1
+/// prism whose long side bends by a small angle halfway along it (from
+/// 1e-9 to 1e-4 rad, what a sketch's points written short leave), its top
+/// edges filleted or chamfered at a size from 0.01 to 0.3, all of them or
+/// only the kinked pair. Some kinks are within what the size takes as
+/// tangent (size times kink within the touch tolerance), some aren't and
+/// are refused. `None` where the bytes give no body.
+pub fn kink_case(data: &[u8]) -> Option<BlendCase> {
+    use ryukei::geom::{Curve2, Frame, Line2, Point2, Point3, Vector3};
+    use ryukei::sweep::{Loop, LoopKey, Profile, Segment, SegmentKey, ValidProfile, extrude};
+    let mut b = Bytes::new(data);
+    let kink = [1e-9, 1e-8, 1e-7, 1e-6, 1e-5, 1e-4][b.pick(6)];
+    let size = [0.01, 0.05, 0.1, 0.3][b.pick(4)];
+    let h = [0.5, 1.0][b.pick(2)];
+    let p = Point2::new;
+    let pts = [
+        p(0.0, 0.0),
+        p(1.0, 0.0),
+        p(2.0, kink),
+        p(2.0, 1.0),
+        p(0.0, 1.0),
+    ];
+    let segments = (0..pts.len())
+        .map(|i| {
+            let (a, c) = (pts[i], pts[(i + 1) % pts.len()]);
+            Some(Segment {
+                key: SegmentKey(i as u128 + 1),
+                curve: Curve2::Line2(Line2::through(a, c).ok()?),
+                t0: 0.0,
+                t1: a.distance(c),
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let z = Vector3::new(0.0, 0.0, 1.0);
+    let frame = Frame::new(Point3::ORIGIN, z, Vector3::new(1.0, 0.0, 0.0)).ok()?;
+    let profile = ValidProfile::new(Profile {
+        frame,
+        loops: vec![Loop {
+            key: LoopKey(1),
+            segments,
+        }],
+    })
+    .ok()?;
+    let body = extrude(OpKey(3), &profile, z, 0.0, h).ok()?.0;
+    let only_kinked = b.pick(2) == 1;
+    let top: Vec<EdgeId> = body
+        .edges()
+        .filter(|&e| {
+            let Some(x) = body.edge(e) else {
+                return false;
+            };
+            let ends = [x.start, x.end].map(|v| body.vertex(v).map(|v| v.point));
+            ends.iter()
+                .all(|q| q.is_some_and(|q| (q.z - h).abs() < 1e-9))
+                && (!only_kinked || ends.iter().all(|q| q.is_some_and(|q| q.y < 0.5)))
+        })
+        .collect();
+    let kind = match b.pick(3) {
+        0 => BlendKind::Chamfer(Chamfer::Equal { distance: size }),
+        _ => BlendKind::Fillet { radius: size },
+    };
+    let blends = top
+        .iter()
+        .map(|&e| EdgeBlend {
+            edge: body.edge(e).expect("a live edge").name,
+            kind,
+        })
+        .collect();
+    Some(BlendCase { body, blends })
+}
+
+/// Ends across a smooth run (ryukei 32.C, #1786): a 4 × 3 prism 1 tall
+/// with its corners rounded `big` (0.3 to 0.8), notched from below past
+/// x = big + δ (δ from 0.02 to 0.2) and 0.6 high, right through in y, its
+/// notch's bottom edge filleted or chamfered at a size that ends on each
+/// wall's straight run or runs on past its tangent vertex onto the corner
+/// arc's rim (up to five times δ). The notch's key varies which face the
+/// chain rails on first. `None` where the bytes give no body.
+pub fn run_case(data: &[u8]) -> Option<BlendCase> {
+    use ryukei::boolean::{BooleanOp, Tool, ToolKey};
+    use ryukei::geom::{
+        Circle2, Curve2, Frame, Frame2, Line2, Point2, Point3, Rigid, Vector2, Vector3,
+    };
+    use ryukei::sweep::{Loop, LoopKey, Profile, Segment, SegmentKey, ValidProfile, extrude};
+    use std::f64::consts::FRAC_PI_2;
+    let mut b = Bytes::new(data);
+    let big = [0.3, 0.5, 0.8][b.pick(3)];
+    let delta = [0.02, 0.05, 0.1, 0.2][b.pick(4)];
+    let size = delta * [0.5, 0.9, 1.1, 2.0, 5.0][b.pick(5)];
+    let key = 3 + b.pick(8) as u128;
+    let (w, l, h) = (4.0, 3.0, 1.0);
+    let p = Point2::new;
+    let line = |k: u128, a: Point2, c: Point2| {
+        Some(Segment {
+            key: SegmentKey(k),
+            curve: Curve2::Line2(Line2::through(a, c).ok()?),
+            t0: 0.0,
+            t1: a.distance(c),
+        })
+    };
+    let arc = |k: u128, x: f64, y: f64, t0: f64| {
+        Some(Segment {
+            key: SegmentKey(k),
+            curve: Curve2::Circle2(
+                Circle2::new(
+                    Frame2::new(p(x, y), Vector2::new(1.0, 0.0), true).ok()?,
+                    big,
+                )
+                .ok()?,
+            ),
+            t0,
+            t1: t0 + FRAC_PI_2,
+        })
+    };
+    let (a, c) = (w - big, l - big);
+    let segments = vec![
+        line(11, p(big, 0.0), p(a, 0.0))?,
+        arc(12, a, big, -FRAC_PI_2)?,
+        line(13, p(w, big), p(w, c))?,
+        arc(14, a, c, 0.0)?,
+        line(15, p(a, l), p(big, l))?,
+        arc(16, big, c, FRAC_PI_2)?,
+        line(17, p(0.0, c), p(0.0, big))?,
+        arc(18, big, big, 2.0 * FRAC_PI_2)?,
+    ];
+    let z = Vector3::new(0.0, 0.0, 1.0);
+    let frame = Frame::new(Point3::ORIGIN, z, Vector3::new(1.0, 0.0, 0.0)).ok()?;
+    let profile = ValidProfile::new(Profile {
+        frame,
+        loops: vec![Loop {
+            key: LoopKey(1),
+            segments,
+        }],
+    })
+    .ok()?;
+    let prism = extrude(OpKey(2), &profile, z, 0.0, h).ok()?.0;
+    let x0 = big + delta;
+    let notch = ryukei::primitive::block(OpKey(key), w, l + 0.2, 0.7, &Rigid::IDENTITY)
+        .ok()?
+        .0;
+    let tool = Tool {
+        key: ToolKey(1),
+        body: &notch,
+        place: Rigid::translation(Vector3::new(x0, -0.1, -0.1)),
+    };
+    let body = boolean(OpKey(1), BooleanOp::Subtract, &prism, &[tool])
+        .ok()?
+        .0;
+    let near = |u: f64, v: f64| (u - v).abs() < 1e-9;
+    let edge = body.edges().find(|&e| {
+        body.edge(e).is_some_and(|x| {
+            [x.start, x.end].iter().all(|&v| {
+                body.vertex(v)
+                    .is_some_and(|q| near(q.point.x, x0) && near(q.point.z, 0.0))
+            })
+        })
+    })?;
+    let kind = match b.pick(3) {
+        0 => BlendKind::Chamfer(Chamfer::Equal { distance: size }),
+        _ => BlendKind::Fillet { radius: size },
+    };
+    let blends = vec![EdgeBlend {
+        edge: body.edge(edge)?.name,
+        kind,
+    }];
+    Some(BlendCase { body, blends })
+}

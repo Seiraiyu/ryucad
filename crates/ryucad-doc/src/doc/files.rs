@@ -95,7 +95,9 @@ pub const THIN_WALL: f64 = 1e-5;
 /// connector's list of turns (ryucad 43.A), 31 a mirror that doesn't keep
 /// its source (ryucad 43.C), 32 a bead's ends or an offset's open_along
 /// (ryucad 45.A), 33 a coordinate system (ryucad 46.C), 34 a component or
-/// a hole's fastener part (ryucad 46.D). A
+/// a hole's fastener part (ryucad 46.D), 35 a component from a catalogue
+/// (ryucad 46.E), 36 a field (ryufield 1.B), 37 which way a hole drills: a
+/// coaxial place's face or a sketch hole's reverse (ryucad 52.B). A
 /// feature is written at the lowest format that holds it, so one with
 /// only literals stays 1.
 pub const FEATURE_FORMAT: u64 = {
@@ -124,6 +126,9 @@ pub const FEATURE_FORMAT: u64 = {
         super::form::ENDS_FORMAT,
         super::datum::SYSTEM_FORMAT,
         super::component::FORMAT,
+        super::component::CATALOGUE_FORMAT,
+        super::field::FORMAT,
+        super::hole::DIRECTION_FORMAT,
     ];
     let (mut max, mut i) = (0, 0);
     while i < all.len() {
@@ -248,6 +253,9 @@ pub enum Feature {
     BoardBlank(super::blank::BoardBlank),
     /// A bought part's generated solid (ryucad 46.D).
     Component(Box<super::component::Component>),
+    /// A tree of field nodes, founding a field body when it has a
+    /// resolution (ryufield 1.B).
+    Field(Box<super::field::FieldFeature>),
     Datum(Box<Datum>),
     /// A path or a helix.
     Path(Box<PathFeature>),
@@ -715,6 +723,13 @@ fn expression_strings(v: &mut Value) -> Vec<&mut String> {
             })),
             ("faces", g) => out.extend(super::body::expression_strings(g)),
             ("diameter", Value::String(s)) => out.push(s),
+            // A field's tree and its body's resolution (ryufield 1.B).
+            ("node", n @ Value::Object(_)) => out.extend(super::field::expression_strings(n)),
+            ("body", Value::Object(b)) => {
+                if let Some(Value::String(s)) = b.get_mut("resolution") {
+                    out.push(s);
+                }
+            }
             ("distance", Value::String(s)) => out.push(s),
             ("limits", l @ Value::Object(_)) => out.extend(super::mate::limit_strings(l)),
             ("a" | "b" | "axis" | "direction" | "direction2", c @ Value::Object(_)) => {
@@ -845,14 +860,27 @@ pub fn manifest_format(v: &Value) -> u64 {
 }
 
 /// The lowest format that holds a feature's JSON, judged from the JSON
-/// alone, as [`Feature::format`] judges a loaded feature: instances of
+/// alone, as [`Feature::format`] judges a loaded feature: a component from a catalogue is new in format
+/// 35, instances of
 /// other projects' parts are new in format 6, imports in format 5, instances, mates and instance patterns in format 4, operations on solids, booleans, fillets, chamfers,
 /// holes and patterns are new in format 3, sketches
 /// and sweeps in format 2, and a primitive needs 2 only for an
 /// expression.
 pub fn feature_format(v: &Value) -> u64 {
     let ty = v.get("type").and_then(Value::as_str);
-    // Highest first: a component, or a hole whose fastener names a
+    // Highest first: which way a hole drills is 37 (ryucad 52.B).
+    if ty == Some("hole") && super::hole::Hole::json_has_direction(v) {
+        return super::hole::DIRECTION_FORMAT;
+    }
+    // Then a field is 36 (ryufield 1.B).
+    if ty == Some("field") {
+        return super::field::FORMAT;
+    }
+    // Then a component from a catalogue is 35 (ryucad 46.E).
+    if ty == Some("component") && v.get("catalogue").is_some() {
+        return super::component::CATALOGUE_FORMAT;
+    }
+    // Then a component, or a hole whose fastener names a
     // component part, is 34 (ryucad 46.D).
     if ty == Some("component") || (ty == Some("hole") && v.pointer("/fastener/part").is_some()) {
         return super::component::FORMAT;
@@ -1242,7 +1270,7 @@ pub fn rename_in_feature(v: &mut Value, from: &str, to: &str) -> bool {
 fn unknown_type(s: &str) -> Error {
     Error::new(
         Code::UnknownFeatureType,
-        format!("unknown feature type {s:?}; known: box, cylinder, cone, sphere, torus, sketch, extrude, revolve, boolean, fillet, chamfer, hole, pattern, instance, mate, instance_pattern, import, board_blank, component, insert, delete_body, plane, axis, point, coordinate_system, path, helix, sweep, loft, planar, shell, offset, mirror, split, base_flange, flange, unfold, refold, form, fill, extract, sew, thicken, move_face, replace_face, draft, delete_face, delete_blend, resize_blend, cosmetic_thread"),
+        format!("unknown feature type {s:?}; known: box, cylinder, cone, sphere, torus, sketch, extrude, revolve, boolean, fillet, chamfer, hole, pattern, instance, mate, instance_pattern, import, board_blank, component, insert, delete_body, plane, axis, point, coordinate_system, path, helix, sweep, loft, planar, shell, offset, mirror, split, base_flange, flange, unfold, refold, form, fill, extract, sew, thicken, move_face, replace_face, draft, delete_face, delete_blend, resize_blend, cosmetic_thread, field"),
     )
     .with("type", s)
 }
@@ -1269,6 +1297,7 @@ impl Feature {
             Feature::Import(_) => "import",
             Feature::BoardBlank(_) => "board_blank",
             Feature::Component(_) => "component",
+            Feature::Field(_) => "field",
             Feature::Datum(d) => d.type_name(),
             Feature::Path(p) => p.type_name(),
             Feature::Sweep(_) => "sweep",
@@ -1331,7 +1360,21 @@ impl Feature {
 
     /// The lowest format that holds this feature.
     pub fn format(&self) -> u64 {
-        // Highest first, as `feature_format`.
+        // Highest first, as `feature_format`: which way a hole drills
+        // is 37 (ryucad 52.B).
+        if let Feature::Hole(h) = self
+            && h.has_direction()
+        {
+            return super::hole::DIRECTION_FORMAT;
+        }
+        if matches!(self, Feature::Field(_)) {
+            return super::field::FORMAT;
+        }
+        if let Feature::Component(c) = self
+            && c.catalogue.is_some()
+        {
+            return super::component::CATALOGUE_FORMAT;
+        }
         if matches!(self, Feature::Component(_)) {
             return super::component::FORMAT;
         }
@@ -1480,7 +1523,9 @@ impl Feature {
             Feature::Instance(_) | Feature::Mate(_) | Feature::InstancePattern(_) => 4,
             Feature::Import(i) => i.format(),
             Feature::BoardBlank(_) => super::blank::FORMAT,
+            Feature::Component(c) if c.catalogue.is_some() => super::component::CATALOGUE_FORMAT,
             Feature::Component(_) => super::component::FORMAT,
+            Feature::Field(_) => super::field::FORMAT,
             Feature::Insert(_) | Feature::DeleteBody(_) => super::insert::FORMAT,
             Feature::CosmeticThread(_) => super::thread::FORMAT,
             Feature::Datum(_) => super::datum::FORMAT,
@@ -1531,6 +1576,7 @@ impl Feature {
             Feature::Import(i) => i.fields(),
             Feature::BoardBlank(b) => b.fields(),
             Feature::Component(c) => c.fields(),
+            Feature::Field(f) => f.fields(),
             Feature::Datum(d) => d.fields(),
             Feature::Path(p) => p.fields(),
             Feature::Sweep(w) => w.fields(),
@@ -1617,6 +1663,9 @@ impl Feature {
             "component" => Feature::Component(Box::new(super::component::Component::from_fields(
                 &mut o, default, env,
             )?)),
+            "field" => Feature::Field(Box::new(super::field::FieldFeature::from_fields(
+                &mut o, default, env,
+            )?)),
             "delete_body" => {
                 Feature::DeleteBody(Box::new(super::body::DeleteBody::from_fields(&mut o)?))
             }
@@ -1697,6 +1746,9 @@ impl Feature {
             | Feature::DeleteFace(_)
             | Feature::DeleteBlend(_)
             | Feature::ResizeBlend(_) => None,
+            // A field body is no solid: it founds nothing a B-rep
+            // feature acts on (ryufield 1.B).
+            Feature::Field(_) => None,
         }
     }
 
@@ -1851,6 +1903,14 @@ impl Feature {
         }
     }
 
+    /// The field feature, if it is one (ryufield 1.B).
+    pub fn field(&self) -> Option<&super::field::FieldFeature> {
+        match self {
+            Feature::Field(f) => Some(f),
+            _ => None,
+        }
+    }
+
     /// The component, if it is one (ryucad 46.D).
     pub fn component(&self) -> Option<&super::component::Component> {
         match self {
@@ -1914,6 +1974,7 @@ impl Feature {
             Feature::Fillet(f) => f.references(),
             Feature::Chamfer(c) => c.references(),
             Feature::Shell(s) => s.references(),
+            Feature::Field(f) => f.references(),
             // A plane that is a face, or the faces it cuts with.
             Feature::Split(s) => s
                 .references()
@@ -2000,7 +2061,15 @@ impl Feature {
             .geometry()
             .into_iter()
             .filter_map(|(_, g)| g.feature())
-            .chain(self.references().into_iter().map(|(_, r)| &r.feature));
+            .chain(self.references().into_iter().map(|(_, r)| &r.feature))
+            // The field features a field's tree reuses (ryufield 1.B), and
+            // the solids its distances measure to (1.C).
+            .chain(self.field().into_iter().flat_map(|f| f.uses()))
+            .chain(
+                self.field()
+                    .into_iter()
+                    .flat_map(|f| f.bodies().into_iter().map(|(b, _)| b)),
+            );
         for id in named {
             if !out.contains(&id) {
                 out.push(id);
@@ -3409,6 +3478,19 @@ mod tests {
             assert!(at.iter().any(|x| x == p), "{p} in {at:?}");
         }
         assert!(feature_names(&v).contains("e"));
+    }
+
+    #[test]
+    fn a_coaxial_place_on_a_face_is_format_37() {
+        const { assert!(FEATURE_FORMAT >= super::super::hole::DIRECTION_FORMAT) };
+        let v = json!({"type": "hole", "form": "simple", "diameter": "2 mm",
+                       "depth": "through_all", "targets": ["c"],
+                       "places": {"a": {"coaxial": {"feature": "c", "name": "s"},
+                                        "face": {"feature": "c", "name": "t"}}}});
+        assert_eq!(feature_format(&v), super::super::hole::DIRECTION_FORMAT);
+        let mut bare = v.clone();
+        bare["places"]["a"].as_object_mut().unwrap().remove("face");
+        assert_eq!(feature_format(&bare), super::super::hole::PLACES_FORMAT);
     }
 
     #[test]

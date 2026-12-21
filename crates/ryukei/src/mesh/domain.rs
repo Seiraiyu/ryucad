@@ -783,6 +783,23 @@ fn fit(g: &FaceGeom, k: usize, flat: &mut [Flat]) -> Result<(), BadDomain> {
     let (Some(p), Some(s)) = (g.periods[k], g.seam(k)) else {
         return Err(BadDomain);
     };
+    // A ring along one seam line of `k` (a face closed along its own
+    // edge there, whose other loop runs the line too) goes to the side the
+    // face is on, as `strip` puts a piece along a line: by its points it
+    // would land on the seam's own copy whichever side the face is.
+    if let Some(l) = flat.first().and_then(|q| q.line[k])
+        && flat.iter().all(|q| q.line[k] == Some(l))
+    {
+        let at = l - strip(g, k, flat)?;
+        if !(0..=1).contains(&at) {
+            return Err(BadDomain);
+        }
+        for q in flat.iter_mut() {
+            q.line[k] = Some(at);
+            q.x[k] = s + at as f64 * p;
+        }
+        return Ok(());
+    }
     let lo = flat.iter().map(|q| q.x[k]).fold(f64::INFINITY, f64::min);
     let hi = flat
         .iter()
@@ -847,17 +864,22 @@ impl Domain {
                             fit(g, k, &mut flat)?;
                             pieces.extend(cut(g, 1 - k, flat, wind[1 - k])?);
                         }
-                        // A ring winding round neither way that fits
-                        // neither way's period (a disc on a torus whose
-                        // lift runs more than a turn both ways, and the
-                        // torus less it, #838) is cut at both ways' seams:
-                        // at `u`'s, and each piece at `v`'s.
-                        (false, false) if wind == [0, 0] && g.collapsed == [[false; 2]; 2] => {
-                            for (piece, closed) in cut(g, U, flat, 0)? {
+                        // A ring that fits neither period is cut at the
+                        // seam of the way it winds (`u`'s where it winds
+                        // neither), then each piece at the other way's: a
+                        // disc on a torus whose lift runs more than a turn
+                        // both ways, and the torus less it (#838), and a
+                        // ring running along a seam line, as a face closed
+                        // along its own edge there has (#1767).
+                        (false, false)
+                            if (wind[U] == 0 || wind[V] == 0) && g.collapsed == [[false; 2]; 2] =>
+                        {
+                            let k = if wind[V] != 0 { V } else { U };
+                            for (piece, closed) in cut(g, k, flat, wind[k])? {
                                 if closed {
                                     return Err(BadDomain);
                                 }
-                                pieces.extend(cut_open(g, V, piece)?);
+                                pieces.extend(cut_open(g, 1 - k, piece)?);
                             }
                         }
                         (false, false) => {
@@ -1185,11 +1207,15 @@ fn cut_open(g: &FaceGeom, d: usize, piece: Vec<Flat>) -> Result<Vec<(Vec<Flat>, 
             .filter(|p| p.line[d].is_none())
             .map(|p| p.x[d])
             .collect();
-        let at = match off[..] {
-            [] => 0.5 * (part[0].x[d] + part[part.len() - 1].x[d]),
-            _ => off.iter().sum::<f64>() / off.len() as f64,
+        // A part along one seam line goes to the side the face is on, as
+        // `strip` puts it; else by its points off the lines.
+        let m = match off[..] {
+            [] => strip(g, d, &part)?,
+            _ => {
+                let at = off.iter().sum::<f64>() / off.len() as f64;
+                ((at - seam) / period).floor() as i64
+            }
         };
-        let m = ((at - seam) / period).floor() as i64;
         for p in part.iter_mut() {
             p.x[d] -= m as f64 * period;
             match p.line[d].map(|l| l - m) {

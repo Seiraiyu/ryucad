@@ -4,7 +4,7 @@
 //! waiver survives unrelated edits. The pin-type matrix is KiCad's,
 //! built in; severities and waivers are project data (`erc.json`).
 
-use crate::conn::{Direction, exact_value};
+use crate::conn::{Direction, Node, exact_value};
 use crate::error::{Code, Result};
 use crate::fault::{self, Fault, Severity};
 use crate::id::Id;
@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// them. The testbenches' findings (`sim_*`, design 1144) are listed
 /// here so `erc.json` can set their severities and waive them, though
 /// ERC itself never runs a testbench.
-pub const CODES: [(Code, Severity); 21] = [
+pub const CODES: [(Code, Severity); 29] = [
     (Code::PinConflict, Severity::Error),
     (Code::PowerUndriven, Severity::Error),
     (Code::PinUnconnected, Severity::Warning),
@@ -42,6 +42,15 @@ pub const CODES: [(Code, Severity); 21] = [
     (Code::SimFailed, Severity::Error),
     (Code::SimModelMissing, Severity::Warning),
     (Code::WaiverUnused, Severity::Warning),
+    // Buses and harnesses through the hierarchy (plan 18.C).
+    (Code::BusMemberDuplicate, Severity::Error),
+    (Code::BusWidthMismatch, Severity::Error),
+    (Code::BusPortUnmapped, Severity::Warning),
+    (Code::BusMemberUnused, Severity::Warning),
+    (Code::HarnessTypeMismatch, Severity::Error),
+    (Code::HarnessMemberMissing, Severity::Error),
+    (Code::HarnessMemberExtra, Severity::Warning),
+    (Code::HarnessPortUnmapped, Severity::Warning),
 ];
 
 pub const KIND: &str = "ryueda.erc";
@@ -303,6 +312,7 @@ pub fn check_netlist(p: &Project, n: &Netlist) -> Vec<Finding> {
     library_checks(&mut f, p, n);
     identification_checks(&mut f, p, n);
     pair_checks(&mut f, p, n);
+    hierarchy_checks(&mut f, p, n);
     let mut out = f.out;
     out.sort_by(|a, b| {
         let at = |c: Code| CODES.iter().position(|(x, _)| *x == c);
@@ -810,6 +820,232 @@ fn identification_checks(f: &mut Found, p: &Project, n: &Netlist) {
     }
 }
 
+/// Buses' and harnesses' findings through the hierarchy (plan 18.C):
+/// every instance below the root, its bus and harness ports' mappings,
+/// and every block used, its buses' members.
+fn hierarchy_checks(f: &mut Found, p: &Project, n: &Netlist) {
+    use crate::conn::{Block, PortKind};
+    let block = |id: &Id| -> Option<&Block> {
+        p.conn
+            .blocks
+            .get(id)
+            .and_then(|b| b.block.item.as_ref().ok())
+    };
+    // Each block the design uses, once: an instance's mapping is its
+    // block's, the same at every occurrence.
+    let mut used: BTreeSet<Id> = BTreeSet::new();
+    let mut unmapped: BTreeMap<(Id, Id), Vec<String>> = BTreeMap::new();
+    let mut stack: Vec<Id> = vec![n.root.clone()];
+    while let Some(bid) = stack.pop() {
+        if !used.insert(bid.clone()) {
+            continue;
+        }
+        let (Some(files), Some(parent)) = (p.conn.blocks.get(&bid), block(&bid)) else {
+            continue;
+        };
+        for (iid, i) in &files.instances {
+            let Ok(i) = &i.item else { continue };
+            stack.push(i.of.clone());
+            let Some(child) = block(&i.of) else { continue };
+            for (pid, port) in &child.ports {
+                if port.kind == PortKind::Net {
+                    continue;
+                }
+                let inst = format!("{bid}/{iid}");
+                match i.ports.get(pid) {
+                    None | Some(Node::Nc) => {
+                        unmapped
+                            .entry((i.of.clone(), pid.clone()))
+                            .or_default()
+                            .push(inst);
+                    }
+                    Some(Node::Bus(pb)) if port.kind == PortKind::Bus => {
+                        let pw = port
+                            .bus
+                            .as_ref()
+                            .and_then(|b| child.buses.get(b))
+                            .map_or(0, |x| x.nets.len());
+                        let Some(theirs) = parent.buses.get(pb) else {
+                            continue;
+                        };
+                        let bw = theirs.nets.len();
+                        if pw != bw {
+                            f.add(
+                                Code::BusWidthMismatch,
+                                None,
+                                vec![inst.clone()],
+                                format!(
+                                    "instance {inst}: bus port {} has {pw} members, bus {} has {bw}: members match by position, so the widths must agree",
+                                    port.name, theirs.name
+                                ),
+                                json!({"instance": inst, "port": port.name, "port_width": pw,
+                                       "bus": theirs.name, "bus_width": bw}),
+                            );
+                        }
+                    }
+                    Some(Node::Harness(ph)) if port.kind == PortKind::Harness => {
+                        harness_mapping(f, p, (&i.of, child, port), (&bid, parent, ph), &inst);
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+    }
+    for ((bid, pid), instances) in unmapped {
+        let Some(port) = block(&bid).and_then(|b| b.ports.get(&pid)) else {
+            continue;
+        };
+        let (code, what) = match port.kind {
+            PortKind::Harness => (Code::HarnessPortUnmapped, "harness"),
+            _ => (Code::BusPortUnmapped, "bus"),
+        };
+        f.add(
+            code,
+            None,
+            vec![format!("{bid}/port:{pid}")],
+            format!(
+                "block {bid}: {what} port {} is mapped by no parent ({}): map it with instance edit --port {}={what}:<{what}>",
+                port.name,
+                instances.join(", "),
+                port.name
+            ),
+            json!({"block": bid, "port": port.name, "instances": instances}),
+        );
+    }
+    harness_bindings(f, p, &used);
+    for bid in &used {
+        let (Some(files), Some(b)) = (p.conn.blocks.get(bid), block(bid)) else {
+            continue;
+        };
+        let on_pin = |id: &Id| {
+            files.components.values().any(|c| {
+                c.item.as_ref().is_ok_and(|c| {
+                    c.pins
+                        .values()
+                        .any(|x| matches!(x, Node::Net(m) if m == id))
+                })
+            }) || files.instances.values().any(|i| {
+                i.item.as_ref().is_ok_and(|i| {
+                    i.ports
+                        .values()
+                        .any(|x| matches!(x, Node::Net(m) if m == id))
+                })
+            })
+        };
+        for (bus_id, bus) in &b.buses {
+            let ported = b.ports.values().any(|x| x.bus.as_ref() == Some(bus_id))
+                || files.instances.values().any(|i| {
+                    i.item
+                        .as_ref()
+                        .is_ok_and(|i| i.ports.values().any(|x| x == &Node::Bus(bus_id.clone())))
+                });
+            for m in bus.net_ids() {
+                if ported || on_pin(m) {
+                    continue;
+                }
+                let name = files
+                    .nets
+                    .get(m)
+                    .and_then(|x| x.item.as_ref().ok())
+                    .map_or_else(|| m.to_string(), |x| x.name.clone());
+                f.add(
+                    Code::BusMemberUnused,
+                    None,
+                    vec![format!("{bid}/{m}")],
+                    format!(
+                        "block {bid}: {name}, a member of bus {}, has no pin and no port",
+                        bus.name
+                    ),
+                    json!({"block": bid, "bus": bus.name, "net": name}),
+                );
+            }
+        }
+    }
+}
+
+/// A harness port's mapping judged (plan 18.C): the parent's harness of
+/// the port's own type, compared as resolved keys (a library's type is
+/// never the project's of the same name).
+fn harness_mapping(
+    f: &mut Found,
+    p: &Project,
+    child: (&Id, &crate::conn::Block, &crate::conn::Port),
+    parent: (&Id, &crate::conn::Block, &Id),
+    inst: &str,
+) {
+    let (cid, cb, port) = child;
+    let (pid, pb, ph) = parent;
+    let (Some(mine), Some(theirs)) = (
+        port.harness.as_ref().and_then(|h| cb.harnesses.get(h)),
+        pb.harnesses.get(ph),
+    ) else {
+        return;
+    };
+    let a = crate::harness::type_key(p, cid, &mine.ty);
+    let b = crate::harness::type_key(p, pid, &theirs.ty);
+    if a != b {
+        f.add(
+            Code::HarnessTypeMismatch,
+            None,
+            vec![inst.to_owned()],
+            format!(
+                "instance {inst}: harness port {} is a {}, harness {} a {}: a harness port maps a harness of its own type",
+                port.name, mine.ty, theirs.name, theirs.ty
+            ),
+            json!({"instance": inst, "port": port.name, "port_type": mine.ty,
+                   "harness": theirs.name, "harness_type": theirs.ty}),
+        );
+    }
+}
+
+/// Each used block's harnesses against their types (plan 18.C): a leaf
+/// bound to no net of the block, and a binding of no leaf (the type lost
+/// a member since).
+fn harness_bindings(f: &mut Found, p: &Project, used: &BTreeSet<Id>) {
+    let types = crate::harness::types_of(p);
+    for bid in used {
+        let Some(files) = p.conn.blocks.get(bid) else {
+            continue;
+        };
+        let Ok(b) = &files.block.item else { continue };
+        for (hid, h) in &b.harnesses {
+            let key = crate::harness::type_key(p, bid, &h.ty);
+            // A type that doesn't read is the library's fault, `check`'s.
+            let Ok(leaves) = crate::harness::leaves(&types, &key) else {
+                continue;
+            };
+            for leaf in &leaves {
+                let bound = h.bind.get(leaf).is_some_and(|n| files.nets.contains_key(n));
+                if bound {
+                    continue;
+                }
+                f.add(
+                    Code::HarnessMemberMissing,
+                    None,
+                    vec![format!("{bid}/harness:{hid}")],
+                    format!(
+                        "block {bid}: harness {}'s {leaf} is no net of the block: bind it with block edit",
+                        h.name
+                    ),
+                    json!({"block": bid, "harness": h.name, "member": leaf}),
+                );
+            }
+            for m in h.bind.keys().filter(|m| !leaves.contains(m)) {
+                f.add(
+                    Code::HarnessMemberExtra,
+                    None,
+                    vec![format!("{bid}/harness:{hid}")],
+                    format!(
+                        "block {bid}: harness {} binds {m}, which {} has no longer",
+                        h.name, h.ty
+                    ),
+                    json!({"block": bid, "harness": h.name, "binding": m}),
+                );
+            }
+        }
+    }
+}
+
 fn pair_checks(f: &mut Found, p: &Project, n: &Netlist) {
     let ids: BTreeMap<&str, &FlatNet> = n.nets.iter().map(|x| (x.id.as_str(), x)).collect();
     for net in &n.nets {
@@ -989,6 +1225,17 @@ fn finding_ids(p: &Project) -> Result<BTreeMap<String, Finding>> {
         out.extend(found.into_iter().map(|f| (f.id.clone(), f)));
     }
     Ok(out)
+}
+
+/// Every design's findings now, waived or not; a design that can't
+/// flatten has none (ryueda 15.B's rekeys, which move waivers with them).
+pub(crate) fn findings_now(p: &Project) -> Vec<Finding> {
+    p.conn
+        .designs
+        .keys()
+        .filter_map(|d| flatten(p, d).ok())
+        .flat_map(|n| check_netlist(p, &n))
+        .collect()
 }
 
 /// Writes `c` as `erc.json`, or deletes it when it holds nothing.
@@ -1197,7 +1444,10 @@ pub fn schematic_warnings(p: &Project) -> Vec<Fault> {
             }
             out.push(fault);
         }
+        // The rules' findings (ryueda 18.D), never a person's.
+        out.extend(crate::rulelang::check_faults(p, b, &laid, &path));
     }
+    out.extend(crate::rulelang::project_faults(p));
     out
 }
 
@@ -1214,6 +1464,7 @@ pub fn check(
     release: &[Value],
     deps: &[Value],
     bom: &[Value],
+    documents: &[Fault],
     sims: Option<&[Value]>,
 ) -> Result<Value> {
     let p = Project::load(root)?;
@@ -1230,7 +1481,7 @@ pub fn check(
         })
         .map(crate::doctor::Issue::fault)
         .collect();
-    check_project(&p, cats, &doctor, release, deps, bom, sims)
+    check_project(&p, cats, &doctor, release, deps, bom, Some(documents), sims)
 }
 
 /// `check` of a loaded project, with doctor's issues `doctor`: the working
@@ -1244,6 +1495,10 @@ pub fn check(
 /// (`crate::sim::run::all`, 12.C), is a `sims` section, each run's
 /// unwaived errors and warnings counted, and a testbench that didn't
 /// run an error; `None` leaves the report as it was before testbenches.
+/// `documents`, the board documents' build and lint findings
+/// (`board::document::lint::faults`, 20.E), are a `documents` section
+/// when some board has a document; `None`, when they weren't linted (a
+/// revision's check), leaves the section out.
 #[allow(clippy::too_many_arguments)]
 pub fn check_project(
     p: &Project,
@@ -1252,8 +1507,11 @@ pub fn check_project(
     release: &[Value],
     deps: &[Value],
     bom: &[Value],
+    documents: Option<&[Fault]>,
     sims: Option<&[Value]>,
 ) -> Result<Value> {
+    let linted = documents;
+    let documents = documents.unwrap_or_default();
     let faults = p.faults();
     let erc = erc(p, None)?;
     let schematic = schematic_warnings(p);
@@ -1302,6 +1560,7 @@ pub fn check_project(
         + bom_errors
         + board_errors
         + sim_errors
+        + documents.iter().filter(|f| f.is_error()).count() as u64
         + review.iter().filter(|f| f.is_error()).count() as u64;
     let warnings = faults.iter().filter(|f| !f.is_error()).count() as u64
         + erc["warnings"].as_u64().unwrap_or(0)
@@ -1315,6 +1574,7 @@ pub fn check_project(
         + (bom.len() as u64 - bom_errors)
         + board_warnings
         + sim_warnings
+        + documents.iter().filter(|f| !f.is_error()).count() as u64
         + review.iter().filter(|f| !f.is_error()).count() as u64
         + comments.len() as u64;
     let mut report = json!({
@@ -1343,6 +1603,13 @@ pub fn check_project(
     }
     if let Some(s) = sims {
         report["sims"] = json!(s);
+    }
+    if linted.is_some() && p.boards.values().any(|b| !b.documents.is_empty()) {
+        report["documents"] = json!({
+            "errors": documents.iter().filter(|f| f.is_error()).count(),
+            "warnings": documents.iter().filter(|f| !f.is_error()).count(),
+            "findings": fault::list(documents),
+        });
     }
     if !review.is_empty() {
         report["review"] = json!(fault::list(&review));

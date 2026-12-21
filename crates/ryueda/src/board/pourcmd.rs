@@ -5,7 +5,7 @@
 use super::cmd::board_of;
 use super::file::{POUR_KIND, POURS, route_path};
 use super::pour::{Connect, Islands, Pour, ThermalRule};
-use super::route::{answer, field, named_layer, net_of, nets, positive, start};
+use super::route::{answer, begin, field, named_layer, net_of, nets, positive};
 use crate::error::{Code, Error, Result};
 use crate::id::Id;
 use crate::session::Session;
@@ -49,6 +49,12 @@ fn parsed<T: serde::de::DeserializeOwned>(a: &Value, key: &str, one_of: &str) ->
         .transpose()
 }
 
+/// A whole number given as a number or as text (`--spokes 2`, `"spokes": 2`).
+fn whole_of(v: &Value) -> Option<i64> {
+    v.as_i64()
+        .or_else(|| v.as_str().and_then(|t| t.trim().parse().ok()))
+}
+
 /// The optional settings an ask gives, laid over `p`.
 fn settle(p: &mut Pour, a: &Value, unit: Unit, rules: &super::rules::Rules) -> Result<()> {
     if let Some(v) = field(a, "priority") {
@@ -62,11 +68,24 @@ fn settle(p: &mut Pour, a: &Value, unit: Unit, rules: &super::rules::Rules) -> R
     if let Some(v) = field(a, "min_width") {
         p.min_width_nm = Some(positive(v, unit, "min-width")?);
     }
-    if let Some(c) = parsed::<Connect>(a, "connect", "thermal or solid")? {
+    if let Some(c) = parsed::<Connect>(a, "connect", "thermal, solid or none")? {
         p.connect = c;
     }
     if let Some(i) = parsed::<Islands>(a, "islands", "remove or keep")? {
         p.islands = i;
+    }
+    // ryueda 16.C: the spokes kept and wanted, and their angle.
+    if let Some(v) = field(a, "spokes") {
+        let n = whole_of(v)
+            .filter(|n| (2..=4).contains(n))
+            .ok_or_else(|| invalid(format!("--spokes is 2, 3 or 4, not {v}"), "spokes"))?;
+        p.spokes = Some(n as u8);
+    }
+    if let Some(v) = field(a, "spoke_angle") {
+        let n = whole_of(v)
+            .filter(|n| *n == 0 || *n == 45)
+            .ok_or_else(|| invalid(format!("--spoke-angle is 0 or 45, not {v}"), "spoke_angle"))?;
+        p.spoke_angle = Some(n as u16);
     }
     let gap = field(a, "thermal_gap")
         .map(|v| positive(v, unit, "thermal-gap"))
@@ -96,7 +115,7 @@ pub fn add(
     asks: Vec<Value>,
     expected: Option<&str>,
 ) -> Result<Value> {
-    let (id, before) = start(session, board, expected)?;
+    let (id, before) = begin(session, board, expected)?;
     if asks.is_empty() {
         return Err(invalid(
             "give --net, --layer and --whole, --rect or --contour, or --ops",
@@ -107,7 +126,7 @@ pub fn add(
     let unit = p.manifest.default_unit;
     let b = &p.boards[&id];
     let file = board_of(b)?;
-    let n = super::stackup::copper_count(file);
+    let n = super::stackup::copper_count(&p.presets, file);
     let rules = super::rules::of(p, b)?;
     let nets = nets(p, &file.design)?;
     let mut taken: std::collections::BTreeSet<String> =
@@ -154,7 +173,7 @@ pub fn edit(
     a: &Value,
     expected: Option<&str>,
 ) -> Result<Value> {
-    let (id, before) = start(session, board, expected)?;
+    let (id, before) = begin(session, board, expected)?;
     let p = session.project();
     let unit = p.manifest.default_unit;
     let b = &p.boards[&id];
@@ -169,8 +188,11 @@ pub fn edit(
         .ok_or_else(|| {
             Error::new(Code::NotFound, format!("board {id} has no pour {pour}")).with("pour", pour)
         })?;
+    if let Some(n) = field(a, "net").and_then(Value::as_str) {
+        x.net = net_of(&nets(p, &file.design)?, &file.design, n)?;
+    }
     if let Some(l) = field(a, "layer").and_then(Value::as_str) {
-        x.layer = named_layer(l, super::stackup::copper_count(file), "layer")?;
+        x.layer = named_layer(l, super::stackup::copper_count(&p.presets, file), "layer")?;
     }
     match boundary_of(a, unit)? {
         Some(None) => {

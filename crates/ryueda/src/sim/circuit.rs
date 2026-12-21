@@ -289,6 +289,9 @@ struct Builder<'a> {
     probed: BTreeMap<Id, String>,
     /// The nets of parts left out, by the net's index, with the part.
     left_out: Vec<(usize, LeftOut)>,
+    /// The netlist's nets as every command names them, read once a
+    /// circuit (#1757).
+    index: crate::netref::Index,
 }
 
 impl Builder<'_> {
@@ -310,7 +313,11 @@ impl Builder<'_> {
 
     /// The node of net reference `text` (judged to resolve already).
     fn net(&mut self, n: &Netlist, text: &str) -> Result<String> {
-        let local = crate::board::occ::local(self.design, text);
+        // By ID, else by name as every command reads a net (ryueda 18.B).
+        let local = match self.index.find(text)? {
+            Some(r) => r.local.clone(),
+            None => crate::board::occ::local(self.design, text),
+        };
         let i = n
             .nets
             .iter()
@@ -415,6 +422,10 @@ pub fn build(p: &Project, n: &Netlist, id: &Id, b: &Bench) -> Result<Built> {
         pin_probes: BTreeMap::new(),
         probed: BTreeMap::new(),
         left_out: Vec::new(),
+        index: {
+            let _s = crate::profile::stage("sim.net_index");
+            crate::netref::Index::of(n)
+        },
     };
     let ground = crate::board::occ::local(&b.design, &b.ground);
     me.ground = n

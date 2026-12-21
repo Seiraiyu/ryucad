@@ -411,7 +411,7 @@ pub(crate) fn build_pattern(
                 seed,
                 h,
                 sizes,
-                crate::hole::Drill::of_sketch(solved)?,
+                crate::hole::Drill::of_sketch(solved, h.reverse)?,
                 &target_bodies,
                 before,
             )?,

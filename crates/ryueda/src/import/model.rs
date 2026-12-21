@@ -85,6 +85,35 @@ pub struct Design {
     pub rails: BTreeSet<String>,
     /// By name: the class's description.
     pub classes: BTreeMap<String, String>,
+    /// Harness types the source defines (plan 18.C), written to the
+    /// project's own library.
+    pub harnesses: BTreeMap<Key, HarnessType>,
+}
+
+/// A harness type: its name and members in order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HarnessType {
+    pub name: String,
+    pub members: Vec<HarnessMember>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct HarnessMember {
+    /// A net's name, a bus's notation (`D[0..7]`), or a nested type's
+    /// member name.
+    pub name: String,
+    pub kind: crate::harness::MemberKind,
+    /// A harness member's type, of the design's `harnesses`.
+    pub of: Option<Key>,
+}
+
+/// A harness of a block: its type and each leaf's net (`SPI.SCK` → a
+/// net of the block).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Harness {
+    pub name: String,
+    pub ty: Key,
+    pub bind: BTreeMap<String, Key>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -93,6 +122,8 @@ pub struct Block {
     pub ports: BTreeMap<Key, Port>,
     pub nets: BTreeMap<Key, Net>,
     pub buses: BTreeMap<Key, Bus>,
+    /// Its harnesses (plan 18.C).
+    pub harnesses: BTreeMap<Key, Harness>,
     pub components: BTreeMap<Key, Component>,
     pub instances: BTreeMap<Key, Instance>,
     pub drawing: Option<Drawing>,
@@ -105,6 +136,10 @@ pub struct Block {
 pub struct Port {
     pub name: String,
     pub direction: Direction,
+    /// A bus port's bus, or a harness port's harness, of the same block
+    /// (plan 18.C): the key's kind (`bus`, `harness`) says which; `None`
+    /// for a port of one net.
+    pub bus: Option<Key>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -129,6 +164,10 @@ pub enum To {
     /// A rail, by name.
     Rail(String),
     Port(Key),
+    /// A bus of the block, for an instance's bus port (plan 18.C).
+    Bus(Key),
+    /// A harness of the block, for an instance's harness port.
+    Harness(Key),
     Nc,
 }
 
@@ -192,6 +231,9 @@ pub struct Board {
     /// The board's rule defaults, and each class's by its name.
     pub rules: crate::board::rules::RuleSet,
     pub class_rules: BTreeMap<String, crate::board::rules::RuleSet>,
+    /// Rules scoped by query (ryueda 16.C, #1549: Altium's compound
+    /// scopes), by ID; the writer turns their nets and classes into IDs.
+    pub scoped: BTreeMap<String, ScopedRule>,
     /// By occurrence: the model keys of its instances from the root, then
     /// its component.
     pub placements: BTreeMap<Vec<Key>, crate::board::file::Placement>,
@@ -202,6 +244,15 @@ pub struct Board {
     pub pours: BTreeMap<Key, (NetRef, crate::board::pour::Pour)>,
     pub keepouts: BTreeMap<Key, crate::board::keepout::Keepout>,
     pub drawings: BTreeMap<Key, crate::footprint::Graphic>,
+}
+
+/// A rule scoped by query as a source said it (ryueda 16.C): its
+/// queries name nets and classes by the source's names; `nets` gives each
+/// net name's reference, which the writer turns into the net's ID.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScopedRule {
+    pub rule: crate::board::rules::Scoped,
+    pub nets: BTreeMap<String, NetRef>,
 }
 
 /// The net a track, via or pour is on: a pad's (by its occurrence and

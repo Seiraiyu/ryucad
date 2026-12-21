@@ -1,0 +1,110 @@
+{
+  "format": 1,
+  "graphics": {
+    "g1": {
+      "end": [
+        5080000,
+        -12700000
+      ],
+      "fill": "body",
+      "start": [
+        -5080000,
+        12700000
+      ],
+      "type": "rect"
+    }
+  },
+  "kind": "ryueda.symbol",
+  "name": "BME280",
+  "pins": {
+    "1": {
+      "at": [
+        -2540000,
+        -15240000
+      ],
+      "length_nm": 2540000,
+      "name": "GND",
+      "shape": "line",
+      "side": "down",
+      "type": "power_in"
+    },
+    "2": {
+      "at": [
+        -7620000,
+        2540000
+      ],
+      "length_nm": 2540000,
+      "name": "CSB",
+      "shape": "line",
+      "side": "left",
+      "type": "input"
+    },
+    "3": {
+      "at": [
+        -7620000,
+        -2540000
+      ],
+      "length_nm": 2540000,
+      "name": "SDI",
+      "shape": "line",
+      "side": "left",
+      "type": "bidirectional"
+    },
+    "4": {
+      "at": [
+        -7620000,
+        0
+      ],
+      "length_nm": 2540000,
+      "name": "SCK",
+      "shape": "line",
+      "side": "left",
+      "type": "input"
+    },
+    "5": {
+      "at": [
+        -7620000,
+        -5080000
+      ],
+      "length_nm": 2540000,
+      "name": "SDO",
+      "shape": "line",
+      "side": "left",
+      "type": "bidirectional"
+    },
+    "6": {
+      "at": [
+        2540000,
+        15240000
+      ],
+      "length_nm": 2540000,
+      "name": "VDDIO",
+      "shape": "line",
+      "side": "up",
+      "type": "power_in"
+    },
+    "7": {
+      "at": [
+        2540000,
+        -15240000
+      ],
+      "length_nm": 2540000,
+      "name": "GND",
+      "shape": "line",
+      "side": "down",
+      "type": "power_in"
+    },
+    "8": {
+      "at": [
+        -2540000,
+        15240000
+      ],
+      "length_nm": 2540000,
+      "name": "VDD",
+      "shape": "line",
+      "side": "up",
+      "type": "power_in"
+    }
+  },
+  "units": 1
+}

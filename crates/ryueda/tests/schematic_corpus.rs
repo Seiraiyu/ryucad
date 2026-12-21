@@ -606,9 +606,118 @@ fn a_net_asked_for_as_wires_is_wired() {
     assert!(wired, "{out}");
 }
 
-/// Plan 3.A: the front end's root block scores 100 once its three
-/// untitled regions are titled, so its fall to 94 is design 519's
-/// sch_region_untitled alone, not a worse drawing. Release only.
+/// #1586 on the RP2040: GND grouped draws a ground symbol at each group
+/// of parts, wired locally; a label asked at a wired pin and one asked
+/// on a sheet stand on the net's wires and hold; laid out again nothing
+/// moves; releasing the net drops its labels' instructions (plan 18.B).
+/// Release only (the RP2040 laid out several times).
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn ground_grouped_and_labels_by_instruction_on_the_rp2040() {
+    let dir = tempfile::tempdir().unwrap();
+    let (board, _) = fresh(dir.path(), "rp2040");
+    let before = layout_of(&board, "mitayi");
+    let pins = before["labels"]["rail:gnd"].as_array().unwrap().len();
+    let out = ryueda(&board, 1, &["place", "mitayi", "net GND grouped"]);
+    let after = layout_of(&board, "mitayi");
+    let gnd = after["labels"]["rail:gnd"].as_array().unwrap();
+    let on_wires = gnd
+        .iter()
+        .filter(|l| l["on"].as_str().unwrap().starts_with("wire:"))
+        .count();
+    assert!(on_wires >= 1, "no ground symbol on a wire: {out}");
+    assert!(gnd.len() < pins, "{} symbols, {pins} before", gnd.len());
+    assert!(after["routes"].get("rail:gnd").is_some());
+    assert_eq!(
+        after["placed"], before["placed"],
+        "grouping GND moved parts"
+    );
+    // A label at a pin, and one on a sheet.
+    let sheet = after["sheets"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    let out = ryueda(
+        &board,
+        1,
+        &[
+            "place",
+            "mitayi",
+            "label GND at U3.GND",
+            &format!("label QSPI_SS in {sheet}"),
+        ],
+    );
+    assert!(
+        out["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|n| n["code"] != "label_unplaced"),
+        "{out}"
+    );
+    let instructions = out["instructions"].as_array().unwrap();
+    assert!(
+        instructions.iter().all(|i| i["holds"] != false),
+        "{instructions:?}"
+    );
+    // Laid out again: the same file, at format 6.
+    let path = board.join("blocks/mitayi/layout.json");
+    let text = std::fs::read(&path).unwrap();
+    ryueda(&board, 1, &["layout", "--block", "mitayi"]);
+    assert_eq!(std::fs::read(&path).unwrap(), text);
+    let file: Value = serde_json::from_slice(&text).unwrap();
+    assert_eq!(file["format"], 6);
+    // Released, the net's label instruction goes.
+    ryueda(&board, 1, &["place", "mitayi", "release net:QSPI_SS"]);
+    let l = layout_of(&board, "mitayi");
+    let left: Vec<&Value> = l["instructions"]
+        .as_object()
+        .unwrap()
+        .values()
+        .filter(|i| i["op"] == "label" && i["net"] != "rail:gnd")
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+/// #1586's names: a schematic net and a rail taken by name, in any case,
+/// and a net laid out by its name (plan 18.B). Board commands are
+/// `cli.rs`'s `board_commands_take_nets_by_name`.
+#[test]
+fn nets_are_named_by_name_in_every_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = circuit(dir.path(), "breakout");
+    ryueda(&board, 1, &["tag", "rail:GND", "--add", "power"]);
+    ryueda(
+        &board,
+        1,
+        &["tag", "SDA", "--block", "breakout", "--add", "bus"],
+    );
+    ryueda(
+        &board,
+        1,
+        &["tag", "sda", "--block", "breakout", "--remove", "bus"],
+    );
+    let out = ryueda(
+        &board,
+        1,
+        &["place", "breakout", "--dry-run", "net SDA label"],
+    );
+    assert!(
+        out["instructions"][0]["holds"] != false,
+        "{}",
+        out["instructions"]
+    );
+}
+
+/// Plan 3.A: titling the front end's three untitled regions gives back
+/// exactly design 519's sch_region_untitled points, so that fall is the
+/// titles alone, not a worse drawing. Since ryueda 18.B's readable IDs
+/// order its nets by name, IV_L_N's wires jog once (`sch_jog`, 2 points):
+/// 92 untitled, 98 titled, and the jog the only finding left. Release
+/// only.
 #[test]
 #[cfg_attr(debug_assertions, ignore)]
 fn amp_titled_scores_full() {
@@ -616,7 +725,7 @@ fn amp_titled_scores_full() {
     let (board, _) = fresh(dir.path(), "frontend");
     let d = ryueda(&board, 1, &["describe", "--block", "amp"]);
     let sheet = &d["blocks"][0]["sheets"][0];
-    assert_eq!(sheet["score"], 94, "{}", sheet["findings"]);
+    assert_eq!(sheet["score"], 92, "{}", sheet["findings"]);
     let untitled: Vec<String> = sheet["regions"]
         .as_array()
         .unwrap()
@@ -634,7 +743,14 @@ fn amp_titled_scores_full() {
     ryueda(&board, 1, &args);
     let d = ryueda(&board, 1, &["describe", "--block", "amp"]);
     let sheet = &d["blocks"][0]["sheets"][0];
-    assert_eq!(sheet["score"], 100, "{}", sheet["findings"]);
+    assert_eq!(sheet["score"], 98, "{}", sheet["findings"]);
+    let left: Vec<&str> = sheet["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(left, ["sch_jog"], "{}", sheet["findings"]);
 }
 
 /// `v` without its revisions, at any depth.
@@ -2080,6 +2196,45 @@ fn the_qspi_bus_and_a_note_change_only_what_they_name() {
     assert_eq!(after["notes"].as_object().map(|n| n.len()), Some(1));
     unchanged(&before, &after, &[], &[], "a note added");
     assert_eq!(before["placed"], after["placed"]);
+}
+
+/// `net N bus BUS` (ryueda 18.C): a net in two buses is drawn in the one
+/// named, and the layout is format 7.
+#[test]
+fn a_net_in_two_buses_is_drawn_in_the_one_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = circuit(dir.path(), "rp2040");
+    ryueda(
+        &board,
+        1,
+        &[
+            "block",
+            "edit",
+            "mitayi",
+            "--add-bus",
+            "PAIR=qspi_sd0,qspi_sd1",
+        ],
+    );
+    ryueda(&board, 1, &["layout"]);
+    ryueda(&board, 1, &["place", "mitayi", "net QSPI_SD0 bus QSPI_SD"]);
+    let after = layout_of(&board, "mitayi");
+    let drawn = after["buses"]
+        .as_object()
+        .unwrap()
+        .values()
+        .flat_map(|by| by.as_object().unwrap().values())
+        .flat_map(|d| d["entries"].as_array().unwrap())
+        .filter(|e| e["net"] == "qspi_sd0")
+        .count();
+    assert!(drawn > 0, "QSPI_SD0 is drawn in a bus: {after}");
+    let raw: Value =
+        serde_json::from_slice(&std::fs::read(board.join("blocks/mitayi/layout.json")).unwrap())
+            .unwrap();
+    assert_eq!(raw["format"], 7);
+    // A net that isn't the bus's member is refused.
+    let out = ryueda_envelope(&board, &["place", "mitayi", "net GND bus PAIR"]);
+    assert_eq!(out["ok"], false, "{out}");
+    assert!(out.to_string().contains("member"), "{out}");
 }
 
 /// Copies a project folder.
@@ -3712,4 +3867,65 @@ fn corpus_board_branches_merge_by_their_first_repairs() {
     gitrepo::git(&top, &["add", "-A"]);
     let (committed, said) = gitrepo::git_try(&top, &[], &["commit", "-q", "-m", "merge"]);
     assert!(committed, "{said}");
+}
+
+/// ryueda 18.D: a rule file merges by value through ryueda's driver. One
+/// branch sets `project:x`'s weight, the other its fix; the merge takes
+/// both with no conflict, and `check` reads the merged rule.
+#[test]
+fn two_branches_edit_one_rule_by_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let top = dir.path().join("repo");
+    std::fs::create_dir_all(&top).unwrap();
+    gitrepo::git(&top, &["init", "-q"]);
+    let board = circuit(&top, "breakout");
+    ryueda(
+        &board,
+        1,
+        &[
+            "lint",
+            "rule",
+            "add",
+            "--json",
+            r#"{"id":"x","what":"Every net named","select":{"kind":"net"},"require":{"name":"*"}}"#,
+        ],
+    );
+    let out = gitrepo::git_command(&top)
+        .args(["check-attr", "merge", "--", "breakout/rules/x.json"])
+        .output()
+        .unwrap();
+    let attr = String::from_utf8_lossy(&out.stdout);
+    assert!(attr.trim_end().ends_with("merge: ryueda"), "{attr}");
+    let commit = |m: &str| {
+        gitrepo::git(&top, &["add", "-A"]);
+        gitrepo::git(&top, &["commit", "-q", "-m", m]);
+    };
+    commit("base");
+    gitrepo::git(&top, &["checkout", "-q", "-b", "theirs"]);
+    ryueda(
+        &board,
+        1,
+        &["lint", "rule", "edit", "project:x", "--weight", "3"],
+    );
+    commit("theirs");
+    gitrepo::git(&top, &["checkout", "-q", "main"]);
+    ryueda(
+        &board,
+        1,
+        &["lint", "rule", "edit", "project:x", "--fix", "Name it"],
+    );
+    commit("ours");
+    gitrepo::git(&top, &["merge", "-q", "--no-edit", "theirs"]);
+    let text = std::fs::read_to_string(board.join("rules/x.json")).unwrap();
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        (v["weight"].clone(), v["fix"].clone()),
+        (3.into(), "Name it".into()),
+        "{text}"
+    );
+    assert_eq!(text, ryueda::canonical::to_string(&v), "merged canonical");
+    let shown = ryueda(&board, 1, &["lint", "rule", "show", "project:x"]);
+    assert_eq!(shown["effective"]["weight"], 3, "{shown}");
+    let checked = ryueda(&board, 1, &["check"]);
+    assert!(!checked.to_string().contains("rules/x.json"), "{checked}");
 }

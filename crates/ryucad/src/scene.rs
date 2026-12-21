@@ -44,11 +44,13 @@ pub fn meshes_of(
 ) -> Result<Vec<(Id, Result<mesh::Meshed>)>> {
     let p = session.project().part(part)?;
     let solids = Solids::of(p);
+    // Field bodies are meshed beside the solids (ryufield 1.B).
+    let founders = crate::field::founders(p);
     for f in only.into_iter().flatten() {
         // An inserted solid's key names no feature of its own: its
         // insert's family holds it (design 521).
         let sketch = !f.is_path() && feature(p, f)?.sketch().is_some();
-        if !sketch && !solids.is_solid(f) {
+        if !sketch && !solids.is_solid(f) && !founders.contains(f) {
             return Err(rebuild::not_a_solid(p, &solids, f, "feature", f));
         }
     }
@@ -73,6 +75,12 @@ pub fn meshes_of(
             (s.solid.clone(), r)
         })
         .collect();
+    let fields: Vec<(Id, Result<std::sync::Arc<crate::field::FieldBuilt>>)> =
+        crate::field::bodies(&founders, result)
+            .into_iter()
+            .filter(|(id, _)| only.is_none_or(|o| o.contains(*id)))
+            .map(|(id, b)| (id.clone(), b.cloned().map_err(Clone::clone)))
+            .collect();
     let ok: Vec<(&Feature, &crate::rebuild::Built)> = built
         .iter()
         .filter_map(|(_, b)| {
@@ -86,6 +94,13 @@ pub fn meshes_of(
         .meshes_mut()
         .get_all_for(&ok, quality, budget, &job)?
         .into_iter();
+    let fields: Vec<(Id, Result<mesh::Meshed>)> = fields
+        .into_iter()
+        .map(|(id, b)| {
+            let m = b.and_then(|b| crate::field::meshed(part, &id, &b, &job));
+            (id, m)
+        })
+        .collect();
     Ok(built
         .into_iter()
         .map(|(id, b)| {
@@ -94,6 +109,7 @@ pub fn meshes_of(
                 let warning = mesh::unmeshed_warning(part, &id, &b, &mesh);
                 let shape = mesh::shape_of(&b);
                 mesh::Meshed {
+                    field: None,
                     body: b.body,
                     hash: b.hash,
                     mesh,
@@ -103,6 +119,7 @@ pub fn meshes_of(
             });
             (id, r)
         })
+        .chain(fields)
         .collect())
 }
 
@@ -148,6 +165,7 @@ pub fn mesh_before(
     let warning = mesh::unmeshed_warning(part, solid, &b, &mesh);
     let shape = mesh::shape_of(&b);
     Ok(mesh::Meshed {
+        field: None,
         body: b.body,
         hash: b.hash,
         mesh,
@@ -231,6 +249,11 @@ pub fn model_points(session: &mut Session, refs: &[EntityRef]) -> Result<Vec<[f6
         for (_, m) in meshes(session, &r.part, Some(&r.feature), coarse)? {
             let Ok(m) = m else { continue };
             let Ok(mesh) = &m.mesh.mesh else { continue };
+            // A field body's one name is all of it (ryufield 1.B).
+            if m.field.is_some_and(|n| n.to_string() == r.name) {
+                mesh.positions.iter().for_each(&mut grow);
+                continue;
+            }
             named_points(&m.body, mesh, &r.name, &mut grow);
         }
     }
@@ -305,6 +328,9 @@ pub(crate) struct RenderAsk {
     pub(crate) compare: Option<String>,
     /// What to leave out: occurrences and solids, at the leaves.
     pub(crate) hidden: std::collections::BTreeSet<String>,
+    /// The participant whose window `hidden` came from (id, name), when
+    /// the request gave none: a render says what that left out (#1457).
+    pub(crate) hidden_from: Option<(String, String)>,
     /// Draw the origin's axes and planes.
     pub(crate) origin: bool,
     /// Draw each face in its appearance, else the fixed theme.
@@ -356,6 +382,7 @@ impl RenderAsk {
             frame: Vec::new(),
             compare: None,
             hidden,
+            hidden_from: None,
             origin: false,
             appearance: false,
             sections,
@@ -548,6 +575,7 @@ fn occurrences_at(session: &mut Session, rev: &str, part: &Id) -> Result<Occurre
                 continue;
             }
             let m = mesh::Meshed {
+                field: None,
                 body: sol.built.body.clone(),
                 hash: sol.built.hash.clone(),
                 mesh: m,
@@ -571,6 +599,48 @@ fn render_parts(session: &Session, part: Option<&str>) -> Result<Vec<Id>> {
         }
         None => crate::assembly::shown_parts(session.project()),
     })
+}
+
+/// The most hidden references `render_window_hides` names.
+const HIDES_NAMED: usize = 20;
+
+/// `render_window_hides` (#1457): what of `parts` the window of
+/// participant `id` (`name`) hides, when a render took its hidden set
+/// from that window rather than the request. `None` when it hides
+/// nothing these parts draw.
+pub(crate) fn window_hides(
+    hidden: &std::collections::BTreeSet<String>,
+    parts: &[Id],
+    id: &str,
+    name: &str,
+) -> Option<Value> {
+    let prefixes: Vec<String> = parts.iter().map(|p| format!("{p}/")).collect();
+    let refs: Vec<&str> = hidden
+        .iter()
+        .filter(|r| prefixes.iter().any(|p| r.starts_with(p.as_str())))
+        .map(String::as_str)
+        .collect();
+    if refs.is_empty() {
+        return None;
+    }
+    let named = &refs[..refs.len().min(HIDES_NAMED)];
+    let more = refs.len() - named.len();
+    let mut list = named.join(", ");
+    if more > 0 {
+        list.push_str(&format!(" and {more} more"));
+    }
+    let mut w = json!({
+        "code": "render_window_hides",
+        "participant": id,
+        "refs": named,
+        "message": format!(
+            "left out what {name}'s window hides: {list}; render with --hidden '' to draw everything"
+        ),
+    });
+    if more > 0 {
+        w["more"] = json!(more);
+    }
+    Some(w)
 }
 
 /// `render_too_large` for a render of `part` whose geometry passed
@@ -612,6 +682,7 @@ pub(crate) fn render_for_package(session: &mut Session, part: &Id, commit: &str)
         frame: Vec::new(),
         compare: None,
         hidden: Default::default(),
+        hidden_from: None,
         origin: false,
         appearance: true,
         sections: Vec::new(),
@@ -749,6 +820,11 @@ pub(crate) fn render_scene(
     // The explode drawn, by its assembly: where it moves each occurrence,
     // and the lines it leaves.
     let mut warnings: Vec<Value> = Vec::new();
+    // What a window's hides left out, said: the request asked for none
+    // of it (#1457).
+    if let Some((id, name)) = &ask.hidden_from {
+        warnings.extend(window_hides(&ask.hidden, &parts, id, name));
+    }
     let exploded: Option<Exploded> = match &ask.explode {
         None => None,
         // A window's explode of an assembly not drawn draws nothing.
@@ -891,6 +967,7 @@ pub(crate) fn render_scene(
                 let made = occurrence_meshes(session, &solids, mesh::Quality::Normal)?;
                 for (s, m) in solids.iter().zip(made) {
                     let m = mesh::Meshed {
+                        field: None,
                         body: s.built.body.clone(),
                         hash: s.built.hash.clone(),
                         mesh: m,
@@ -1328,6 +1405,7 @@ pub(crate) fn flat_meshed(f: &crate::sheet_metal::flat::FlatOf) -> mesh::Meshed 
         })
         .clone();
     mesh::Meshed {
+        field: None,
         body: f.body.body.clone(),
         hash: f.body.hash.clone(),
         mesh,
@@ -1379,6 +1457,31 @@ pub(crate) fn draw_body(
             let text = text.clone().unwrap_or_else(|| name[..8].to_owned());
             g.labels.push(Label { at, text });
         };
+    // A field body (ryufield 1.B): one face, every triangle, by its name,
+    // opaque, with no edges or vertices.
+    if let Some(n) = m.field {
+        let name = n.to_string();
+        let mark = marks.get(&key(name.clone()));
+        let color = mark.map(|(c, _)| *c).or(whole).unwrap_or(r::SURFACE);
+        let start = g.triangles.len();
+        for t in &mesh.triangles {
+            let c = t.map(|i| mesh.corners[i as usize]);
+            g.triangles.push(Triangle {
+                p: c.map(|c| base + c.position),
+                n: c.map(|c| {
+                    let n = c.normal.get();
+                    let n = if moved { pose.apply_vector(n) } else { n };
+                    [n.x as f32, n.y as f32, n.z as f32]
+                }),
+                color,
+            });
+        }
+        if let Some(t) = g.tags.as_mut() {
+            let id = t.name(&key(name.clone()));
+            t.triangles.push((start..g.triangles.len(), id));
+        }
+        return;
+    }
     // Translucent faces by ID, with their opacities: their edges fade
     // with them.
     let mut glass: BTreeMap<ryukei::topo::FaceId, f32> = BTreeMap::new();

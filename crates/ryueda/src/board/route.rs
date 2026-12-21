@@ -27,74 +27,65 @@ pub(crate) fn field<'a>(a: &'a Value, k: &str) -> Option<&'a Value> {
     a.get(k).filter(|v| !v.is_null())
 }
 
-/// The design's nets as the board names them, and the names an agent may
-/// give them by: a rail's name (`rail:GND`, `rail:+5V`, any case) and a
-/// net's own name, where no other net has it (ryueda 11.F: an imported
-/// project's rails and nets have derived IDs, and round gate-kicad-1
-/// had to find `rail:i5wsvrhnoy` for `rail:+5V`).
-#[derive(Clone, Debug, Default)]
-pub struct Nets {
-    ids: BTreeSet<String>,
-    /// Lower-cased name to ID; `None` where two nets share the name.
-    names: std::collections::BTreeMap<String, Option<String>>,
-}
-
-impl Nets {
-    /// The nets `(id, name, rail?)` give, IDs as the board names them.
-    pub fn new<'a>(nets: impl IntoIterator<Item = (String, &'a str, bool)>) -> Nets {
-        let mut out = Nets::default();
-        for (id, name, rail) in nets {
-            let key = if rail {
-                format!("rail:{}", name.to_lowercase())
-            } else {
-                name.to_lowercase()
-            };
-            out.names
-                .entry(key)
-                .and_modify(|e| {
-                    if e.as_deref() != Some(id.as_str()) {
-                        *e = None;
-                    }
-                })
-                .or_insert_with(|| Some(id.clone()));
-            out.ids.insert(id);
-        }
-        out
-    }
-
-    pub fn contains(&self, id: &str) -> bool {
-        self.ids.contains(id)
-    }
-}
+/// The design's nets as boards name them: [`crate::netref`]'s index
+/// (ryueda 18.B), its IDs local (less `<design>:`). A rail by its name
+/// (`rail:GND`, `rail:+5V` or `GND`, any case) and a net by its own name
+/// where no other net has it (ryueda 11.F: an imported project's rails
+/// and nets have derived IDs).
+pub type Nets = crate::netref::Index;
 
 /// The design's nets as the board names them.
 pub fn nets(p: &Project, design: &Id) -> Result<Nets> {
-    let n = crate::netlist::flatten(p, design)?;
-    Ok(Nets::new(n.nets.iter().map(|x| {
-        (
-            super::occ::local(design, &x.id),
-            x.name.as_str(),
-            x.rail.is_some(),
-        )
-    })))
+    let _s = crate::profile::stage("board.nets");
+    Ok(crate::netref::Index::of(&crate::netlist::flatten(
+        p, design,
+    )?))
 }
 
-/// The net `text` names, as `net_of` takes it: `None` when it names
-/// none, refused when it names more than one.
-pub fn net_named(nets: &Nets, design: &Id, text: &str) -> Result<Option<String>> {
-    let local = super::occ::local(design, text);
-    if nets.contains(&local) {
-        return Ok(Some(local));
+/// The net `text` names, as boards store it: `None` when it names none,
+/// `net_ambiguous` when it names more than one.
+pub fn net_named(nets: &Nets, _design: &Id, text: &str) -> Result<Option<String>> {
+    Ok(nets.find(text)?.map(|n| n.local.clone()))
+}
+
+/// Each of `texts` read as `net_of` reads it, for commands that take a
+/// list of nets (ryueda 18.B); none given, none read.
+pub fn nets_named(p: &Project, design: &Id, texts: &[String]) -> Result<Vec<String>> {
+    if texts.is_empty() {
+        return Ok(Vec::new());
     }
-    match nets.names.get(&local.to_lowercase()) {
-        Some(Some(id)) => Ok(Some(id.clone())),
-        Some(None) => Err(Error::new(
-            Code::BoardNetNotFound,
-            format!("design {design} has more than one net named {text}: give its ID; `ryueda netlist` lists them"),
-        )
-        .with("net", text)),
-        None => Ok(None),
+    let n = nets(p, design)?;
+    net_list(&n, design, texts)
+}
+
+/// A board reference with its net read as `net_of` reads it (ryueda
+/// 18.B): `net:<text>` and `<board>:net:<text>` name the net by its ID
+/// after; any other reference is itself.
+pub fn net_ref(p: &Project, design: &Id, board: &str, r: &str) -> Result<String> {
+    Ok(net_refs(p, design, board, &[r])?.remove(0))
+}
+
+/// [`net_ref`] of each of `refs`, the design's nets read once, and only
+/// when one of them names a net (#1757).
+pub fn net_refs(p: &Project, design: &Id, board: &str, refs: &[&str]) -> Result<Vec<String>> {
+    let mut nets_read: Option<Nets> = None;
+    let mut out = Vec::with_capacity(refs.len());
+    for r in refs {
+        let (head, text) = if let Some(t) = r.strip_prefix("net:") {
+            ("net:".to_owned(), t)
+        } else if let Some(t) = r.strip_prefix(board).and_then(|x| x.strip_prefix(":net:")) {
+            (format!("{board}:net:"), t)
+        } else {
+            out.push((*r).to_owned());
+            continue;
+        };
+        if nets_read.is_none() {
+            nets_read = Some(nets(p, design)?);
+        }
+        let n = nets_read.as_ref().expect("read above");
+        out.push(format!("{head}{}", net_of(n, design, text)?));
     }
+    Ok(out)
 }
 
 /// The net `text` names: its ID (with or without the design's prefix),
@@ -105,9 +96,41 @@ pub fn net_of(nets: &Nets, design: &Id, text: &str) -> Result<String> {
     }
     Err(Error::new(
         Code::BoardNetNotFound,
-        format!("design {design} has no net {text}; `ryueda netlist` lists its nets (a rail by `rail:<name>` or `rail:<id>`) and `ryueda board show B --pads` each pad's"),
+        format!("design {design} has no net {text}; `ryueda netlist` lists its nets (a rail by its name, `rail:<name>` or `rail:<id>`) and `ryueda board show B --pads` each pad's"),
     )
     .with("net", text))
+}
+
+/// Each of `texts` read as `net_of` reads it, but a text that names no
+/// net and holds commas is read as a list (#1706): `--net rail:gnd,SDA`
+/// as two repeats. A whole text naming a net is that net, so a net whose
+/// name holds a comma still works; a part of a list that names none is
+/// refused by its own name.
+pub fn net_list(nets: &Nets, design: &Id, texts: &[String]) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    for t in texts {
+        if let Some(id) = net_named(nets, design, t)? {
+            out.push(id);
+            continue;
+        }
+        if !t.contains(',') {
+            out.push(net_of(nets, design, t)?);
+            continue;
+        }
+        for part in t.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            match net_named(nets, design, part)? {
+                Some(id) => out.push(id),
+                None => {
+                    return Err(Error::new(
+                        Code::BoardNetNotFound,
+                        format!("design {design} has no net {part} (in the list {t}); `ryueda netlist` lists its nets, and a net whose name holds a comma takes a --net of its own"),
+                    )
+                    .with("net", part));
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn layer_of(v: Option<&Value>, n: usize) -> Result<CopperLayer> {
@@ -290,6 +313,24 @@ pub(crate) fn start(
     Ok((id, before))
 }
 
+/// [`start`] for a write whose `before` only feeds its answer's delta:
+/// none in a batch's op ([`super::drc::before`]). The route family's
+/// certifications need the findings, and keep [`start`].
+pub(crate) fn begin(
+    session: &mut Session,
+    board: &str,
+    expected: Option<&str>,
+) -> Result<(Id, Before)> {
+    let b = find(session.project(), board)?;
+    check_revision(&format!("board {}", b.id), &b.revision, expected)?;
+    let id = b.id.clone();
+    let before = {
+        let _s = crate::profile::stage("before");
+        super::drc::before(session, &id)
+    };
+    Ok((id, before))
+}
+
 /// A write's answer: the board, its revision, what the write made and
 /// what it did to the board's findings.
 pub(crate) fn answer(session: &mut Session, id: &Id, made: Value, before: Before) -> Value {
@@ -310,7 +351,7 @@ pub fn track_add(
     asks: Vec<Value>,
     expected: Option<&str>,
 ) -> Result<Value> {
-    let (id, before) = start(session, board, expected)?;
+    let (id, before) = begin(session, board, expected)?;
     if asks.is_empty() {
         return Err(invalid("give --net, --layer and --path, or --ops", "ops"));
     }
@@ -333,7 +374,10 @@ pub fn track_add(
             .and_then(Value::as_str)
             .ok_or_else(|| invalid(format!("track {i} needs a net"), "net"))?;
         let net = net_of(&nets, &file.design, net)?;
-        let layer = layer_of(field(a, "layer"), super::stackup::copper_count(file))?;
+        let layer = layer_of(
+            field(a, "layer"),
+            super::stackup::copper_count(&p.presets, file),
+        )?;
         let width = match field(a, "width") {
             None => rules.track_width_default(Some(net.as_str())).value,
             Some(v) => positive(v, unit, "width")?,
@@ -384,7 +428,7 @@ pub fn track_edit(
     lock: Option<bool>,
     expected: Option<&str>,
 ) -> Result<Value> {
-    let (id, before) = start(session, board, expected)?;
+    let (id, before) = begin(session, board, expected)?;
     let refs = path
         .and_then(Value::as_array)
         .is_some_and(|l| l.iter().any(Value::is_string));
@@ -411,7 +455,10 @@ pub fn track_edit(
         t.net = net_of(&nets(p, &file.design)?, &file.design, n)?;
     }
     if let Some(l) = layer {
-        t.layer = layer_of(Some(&json!(l)), super::stackup::copper_count(file))?;
+        t.layer = layer_of(
+            Some(&json!(l)),
+            super::stackup::copper_count(&p.presets, file),
+        )?;
     }
     if let Some(wd) = width {
         t.width_nm = positive(&json!(wd), unit, "width")?;
@@ -455,7 +502,7 @@ pub(crate) fn delete(
     ids: &[String],
     expected: Option<&str>,
 ) -> Result<Value> {
-    let (id, before) = start(session, board, expected)?;
+    let (id, before) = begin(session, board, expected)?;
     if ids.is_empty() {
         return Err(invalid(format!("name the {what}s to delete"), what));
     }
@@ -470,6 +517,7 @@ pub(crate) fn delete(
             DRAWINGS => b.drawings.contains_key(&rid),
             super::file::POURS => b.pours.contains_key(&rid),
             crate::si::channel::CHANNELS => b.channels.contains_key(&rid),
+            crate::board::document::DOCUMENTS => b.documents.contains_key(&rid),
             _ => b.holes.contains_key(&rid),
         };
         if !held {
@@ -523,16 +571,17 @@ pub fn via_edit(
     session: &mut Session,
     board: &str,
     via: &str,
+    net: Option<&str>,
     lock: Option<bool>,
     diameter_on: &[String],
     unused: Option<&str>,
     expected: Option<&str>,
 ) -> Result<Value> {
-    let (id, before) = start(session, board, expected)?;
+    let (id, before) = begin(session, board, expected)?;
     let p = session.project();
     let unit = p.manifest.default_unit;
     let b = &p.boards[&id];
-    let n = super::stackup::copper_count(board_of(b)?);
+    let n = super::stackup::copper_count(&p.presets, board_of(b)?);
     let vid = Id::parse(via, "via")?;
     let mut v = b
         .vias
@@ -543,11 +592,15 @@ pub fn via_edit(
         .item
         .clone()?;
     let unused = unused_of(unused)?;
-    if lock.is_none() && diameter_on.is_empty() && unused.is_none() {
+    if net.is_none() && lock.is_none() && diameter_on.is_empty() && unused.is_none() {
         return Err(invalid(
-            "give --lock, --unlock, --diameter-on or --unused",
+            "give --net, --lock, --unlock, --diameter-on or --unused",
             "lock",
         ));
+    }
+    if let Some(n) = net {
+        let file = board_of(b)?;
+        v.net = net_of(&nets(p, &file.design)?, &file.design, n)?;
     }
     if let Some(l) = lock {
         v.locked = l;
@@ -589,7 +642,7 @@ pub fn via_add(
     asks: Vec<Value>,
     expected: Option<&str>,
 ) -> Result<Value> {
-    let (id, before) = start(session, board, expected)?;
+    let (id, before) = begin(session, board, expected)?;
     if asks.is_empty() {
         return Err(invalid("give --net and --at, or --ops", "ops"));
     }
@@ -631,7 +684,7 @@ pub fn via_add(
             taken.contains(s)
         })?;
         taken.insert(vid.to_string());
-        let n = super::stackup::copper_count(file);
+        let n = super::stackup::copper_count(&p.presets, file);
         let end = |param: &str| -> Result<Option<CopperLayer>> {
             field(a, param)
                 .map(|v| {
@@ -677,7 +730,7 @@ pub fn hole_add(
     asks: Vec<Value>,
     expected: Option<&str>,
 ) -> Result<Value> {
-    let (id, before) = start(session, board, expected)?;
+    let (id, before) = begin(session, board, expected)?;
     if asks.is_empty() {
         return Err(invalid("give --at and --drill, or --ops", "ops"));
     }
@@ -788,13 +841,18 @@ mod net_tests {
     use super::*;
 
     fn nets() -> Nets {
-        Nets::new([
-            ("rail:i5wsvrhnoy".to_owned(), "+5V", true),
-            ("rail:vutgvrxr72".to_owned(), "GND", true),
-            ("j6qwo25f7w".to_owned(), "A0", false),
-            ("s1/k2".to_owned(), "SDA", false),
-            ("s2/k2".to_owned(), "SDA", false),
-        ])
+        let rail = |s: &str| Some(Id::parse(s, "rail").unwrap());
+        crate::netref::Index::from_nets(
+            "ch7buwfeyl",
+            [
+                ("rail:i5wsvrhnoy", "+5V", rail("i5wsvrhnoy")),
+                ("rail:vutgvrxr72", "GND", rail("vutgvrxr72")),
+                ("j6qwo25f7w", "A0", None),
+                ("s1/k2", "SDA", None),
+                ("s2/k2", "SDA", None),
+            ]
+            .map(|(id, name, r)| (format!("ch7buwfeyl:{id}"), name.to_owned(), r)),
+        )
     }
 
     #[test]
@@ -813,24 +871,48 @@ mod net_tests {
             "rail:vutgvrxr72"
         );
         assert_eq!(net_of(&n, &d, "a0").unwrap(), "j6qwo25f7w");
-        // A rail's name isn't a net's, nor a net's a rail's.
-        assert!(net_of(&n, &d, "GND").is_err());
+        // A rail by its bare name too (ryueda 18.B); a net's name isn't
+        // a rail's.
+        assert_eq!(net_of(&n, &d, "GND").unwrap(), "rail:vutgvrxr72");
         assert!(net_of(&n, &d, "rail:A0").is_err());
+    }
+
+    /// #1706: a list's text that names no net is read as nets by commas;
+    /// a whole text naming a net is that net; a missing part is named.
+    #[test]
+    fn a_net_list_reads_commas() {
+        let d = Id::parse("ch7buwfeyl", "design").unwrap();
+        let n = nets();
+        assert_eq!(
+            net_list(&n, &d, &["a0,rail:gnd".into()]).unwrap(),
+            [
+                net_of(&n, &d, "a0").unwrap(),
+                net_of(&n, &d, "rail:gnd").unwrap()
+            ]
+        );
+        assert_eq!(
+            net_list(&n, &d, &["a0".into(), "rail:gnd".into()]).unwrap(),
+            net_list(&n, &d, &["a0, rail:gnd".into()]).unwrap()
+        );
+        let e = net_list(&n, &d, &["a0,nope".into()]).unwrap_err();
+        assert_eq!(e.code, Code::BoardNetNotFound);
+        assert_eq!(e.details["net"], "nope");
+        assert!(e.message.contains("--net"), "{}", e.message);
     }
 
     #[test]
     fn a_name_two_nets_share_is_refused_by_name() {
         let d = Id::parse("ch7buwfeyl", "design").unwrap();
         let e = net_of(&nets(), &d, "SDA").unwrap_err();
-        assert_eq!(e.code, Code::BoardNetNotFound);
-        assert!(e.message.contains("more than one"), "{}", e.message);
+        assert_eq!(e.code, Code::NetAmbiguous);
+        assert_eq!(e.details["nets"].as_array().unwrap().len(), 2);
         assert_eq!(net_of(&nets(), &d, "s1/k2").unwrap(), "s1/k2");
         // As `board render --net` takes it: unknown is None (its own
         // refusal follows), a shared name refused (review of PR #1598).
         assert_eq!(net_named(&nets(), &d, "nope").unwrap(), None);
         assert_eq!(
             net_named(&nets(), &d, "SDA").unwrap_err().code,
-            Code::BoardNetNotFound
+            Code::NetAmbiguous
         );
         assert_eq!(
             net_named(&nets(), &d, "rail:gnd").unwrap().as_deref(),

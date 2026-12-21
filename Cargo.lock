@@ -4997,6 +4997,7 @@ name = "ryu-session"
 version = "0.0.0"
 dependencies = [
  "blake3",
+ "ctrlc",
  "inotify",
  "interprocess",
  "libc",
@@ -5066,6 +5067,8 @@ dependencies = [
  "ryu-session",
  "ryu-standards",
  "ryucad-doc",
+ "ryueda-parts",
+ "ryufield",
  "ryuformats",
  "ryukei",
  "ryukei-testkit",
@@ -5108,6 +5111,7 @@ dependencies = [
  "ryu-app",
  "ryu-math",
  "ryucad",
+ "ryucad-app",
  "ryupdm",
  "serde_json",
  "tempfile",
@@ -5168,12 +5172,14 @@ dependencies = [
  "divan",
  "getrandom 0.3.4",
  "gix",
+ "libc",
  "mimalloc",
  "miniz_oxide 0.8.9",
  "pdf-writer",
  "png",
  "proptest",
  "rayon",
+ "regex-lite",
  "resvg",
  "roxmltree 0.21.2",
  "ryu-board",
@@ -5257,6 +5263,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ryufield"
+version = "0.0.0"
+dependencies = [
+ "divan",
+ "rayon",
+ "ryufield",
+ "ryukei",
+ "ryukei-testkit",
+]
+
+[[package]]
 name = "ryuformats"
 version = "0.0.0"
 dependencies = [
@@ -5291,6 +5308,7 @@ dependencies = [
  "divan",
  "rayon",
  "ryucad",
+ "ryufield",
  "ryuformats",
  "ryukei",
  "ryukei-testkit",

@@ -10,7 +10,7 @@ use ryu_app::layout::{Dir, Home, Node, Spec, tabs};
 use ryu_app::shell::Pane;
 use std::time::Instant;
 
-const TILES: [(&str, &str); 11] = [
+const TILES: [(&str, &str); 12] = [
     ("navigator", "Navigator"),
     ("canvas", "Sheet"),
     ("board", "Board"),
@@ -22,6 +22,8 @@ const TILES: [(&str, &str); 11] = [
     ("history", "History"),
     ("conflicts", "Conflicts"),
     ("comments", "Comments"),
+    // Apart from a board's rules: the schematic lint's (ryueda 18.D).
+    ("lint_rules", "Lint rules"),
 ];
 
 fn home(id: &str) -> Home {
@@ -102,6 +104,7 @@ impl egui_tiles::Behavior<Pane> for Behavior<'_> {
                 "history" => history(ui, self.w, self.copy),
                 "conflicts" => conflicts(ui, self.w, self.local, self.copy),
                 "comments" => crate::ui::comments::show(ui, self.w),
+                "lint_rules" => crate::ui::lintrules::show(ui, self.w, self.copy),
                 _ => {}
             });
         egui_tiles::UiResponse::None
@@ -454,6 +457,21 @@ fn properties(ui: &mut egui::Ui, w: &mut Window, copy: &mut Option<String>) {
             });
         }
     }
+    // A harness's members (plan 18.C): selecting one lights every line
+    // and connector carrying it, and its net.
+    if !p.members.is_empty() {
+        ui.separator();
+        ui.strong("Members");
+        let mut go = None;
+        for (name, r) in &p.members {
+            if ui.selectable_label(w.selection.contains(r), name).clicked() {
+                go = Some(r.clone());
+            }
+        }
+        if let Some(r) = go {
+            w.pick(Some(r), false);
+        }
+    }
     if !p.naming.is_empty() {
         ui.separator();
         ui.strong("Instructions naming it");
@@ -707,6 +725,10 @@ fn findings(ui: &mut egui::Ui, w: &mut Window) {
                         show_button(ui, w, &refs, &f.code);
                         ui.strong(format!("{} {}", f.severity, f.code));
                         ui.label(&f.message);
+                        if let Some(rule) = &f.rule {
+                            ui.weak(egui::RichText::new(rule).monospace())
+                                .on_hover_text("A user rule's: the Lint rules tile lists it");
+                        }
                     });
                     if !f.what.is_empty() {
                         ui.collapsing("What, why, fix", |ui| {

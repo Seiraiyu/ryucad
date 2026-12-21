@@ -24,13 +24,20 @@ pub struct BoardDelta {
 /// whose key the write moved), with its delta, in board order. Empty
 /// outside a dry run.
 pub fn boards(session: &mut Session) -> Vec<BoardDelta> {
-    let befores: Vec<(crate::id::Id, Vec<Finding>)> = match session.dry_before() {
+    let mut befores: Vec<(crate::id::Id, Vec<Finding>)> = match session.dry_before() {
         Some((_, lives)) => lives
             .into_iter()
-            .map(|(i, f)| (i.clone(), f.to_vec()))
+            .map(|(i, f)| (i.clone(), f.iter().map(|x| (**x).clone()).collect()))
             .collect(),
         None => return Vec::new(),
     };
+    // A board only documents were written under kept its state: what it
+    // finds now it found before (ryueda 20.E), so its delta is empty.
+    for id in session.dry_same() {
+        if let Some(now) = drc::now(session, &id) {
+            befores.push((id, now));
+        }
+    }
     let mut out = Vec::new();
     for (id, before) in befores {
         // A board the write deleted has nothing to say.
@@ -38,11 +45,15 @@ pub fn boards(session: &mut Session) -> Vec<BoardDelta> {
             continue;
         }
         let was: BTreeSet<String> = before.iter().map(|f| f.id.clone()).collect();
-        let added: Vec<Finding> = drc::now(session, &id)
+        let mut added: Vec<Finding> = drc::now(session, &id)
             .unwrap_or_default()
             .into_iter()
             .filter(|f| !was.contains(&f.id))
             .collect();
+        // ryueda 16.B: the guard's refusal shows these, fixes and all.
+        if let Ok(c) = session.board_check(&id) {
+            drc::with_fixes(&c, id.as_str(), &mut added);
+        }
         let revision = session
             .project()
             .boards

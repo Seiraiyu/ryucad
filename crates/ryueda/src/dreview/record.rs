@@ -176,6 +176,37 @@ pub fn unresolved<'a>(p: &Project, design: &Id, refs: &'a [String]) -> Vec<&'a S
         .collect()
 }
 
+/// `refs` with each net named by text a board or `ryueda resolve` doesn't
+/// read stored by its flattened ID (ryueda 18.B); a name two nets share
+/// is `net_ambiguous`.
+fn normalised(p: &Project, design: &Id, refs: &[String]) -> Result<Vec<String>> {
+    let mut index: Option<crate::netref::Index> = None;
+    refs.iter()
+        .map(|r| {
+            // A block's net, by name or ID, is kept by ID (#1757): a
+            // rename leaves it naming the same net.
+            if let Ok(x) = crate::refs::resolve(p, r) {
+                return Ok(match x.kind {
+                    crate::refs::Kind::Net => x.owner,
+                    _ => (*r).clone(),
+                });
+            }
+            if on_board(p, r) || crate::erc::placed_libcomp(p, r).is_some() {
+                return Ok(r.clone());
+            }
+            if index.is_none() {
+                index = crate::netlist::flatten(p, design)
+                    .ok()
+                    .map(|nl| crate::netref::Index::of(&nl));
+            }
+            Ok(match index.as_ref() {
+                Some(x) => x.find(r)?.map_or_else(|| r.clone(), |n| n.id.clone()),
+                None => r.clone(),
+            })
+        })
+        .collect()
+}
+
 /// Whether `r` names an object a board of the project holds, as the
 /// board's findings name it (ryueda 12.F's round): `<board>:outline`, a
 /// part of its design by its reference designator or occurrence
@@ -340,7 +371,11 @@ pub fn finding(session: &mut Session, review: &str, n: &New) -> Result<Value> {
         )
         .with("param", "ref"));
     }
-    if let Some(r) = unresolved(p, &before.design, n.refs).first() {
+    // A net named by its name is recorded by its flattened ID (ryueda
+    // 18.B), so the finding keeps naming it after a rename.
+    let refs = normalised(p, &before.design, n.refs)?;
+    let refs = refs.as_slice();
+    if let Some(r) = unresolved(p, &before.design, refs).first() {
         // Refused as `ryueda resolve` refuses it, with its closest names.
         crate::refs::resolve(p, r)?;
     }
@@ -353,7 +388,7 @@ pub fn finding(session: &mut Session, review: &str, n: &New) -> Result<Value> {
     }
     let fid = match n.id {
         Some(i) => Id::parse(i, "finding")?.to_string(),
-        None => crate::erc::finding_id(code, &before.design, n.refs),
+        None => crate::erc::finding_id(code, &before.design, refs),
     };
     if before.findings.contains_key(&fid) {
         return Err(Error::new(
@@ -368,7 +403,7 @@ pub fn finding(session: &mut Session, review: &str, n: &New) -> Result<Value> {
         Recorded {
             code,
             severity,
-            refs: n.refs.to_vec(),
+            refs: refs.to_vec(),
             message: n.message.trim().to_owned(),
             status: Status::Open,
             reason: None,

@@ -240,6 +240,7 @@ fn seeded_boards_parse_back_as_written() {
                 diameter: 300_000 + 100_000 * next(4) as i64,
                 plated: next(2) == 0,
                 via: false,
+                capped: false,
             })
             .collect();
         b.bom[0].refdes = b.components.iter().map(|c| c.refdes.clone()).collect();

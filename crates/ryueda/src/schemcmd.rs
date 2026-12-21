@@ -44,8 +44,12 @@ pub(crate) fn blocks<'a>(
 /// A block's summary after a layout: sheets with their scores, notes,
 /// findings and whether its file was stale or invalid.
 fn summary(p: &Project, b: &BlockFiles, laid: &Laid) -> Value {
-    let (findings, scores) =
+    let (findings, _) =
         ryusch::lint::lint_with(&laid.built.input, &laid.outcome, &crate::lint::prefs(p));
+    // The rules' findings count, and cost their sheets, beside the lint's
+    // (ryueda 18.D).
+    let personal = crate::rulelang::layers::personal();
+    let (rules, scores) = crate::rulelang::block_findings(p, b, laid, personal.as_ref());
     let sheets: Vec<Value> = laid
         .outcome
         .layout
@@ -62,7 +66,7 @@ fn summary(p: &Project, b: &BlockFiles, laid: &Laid) -> Value {
     let mut v = json!({
         "block": b.id,
         "sheets": sheets,
-        "findings": findings.len(),
+        "findings": findings.len() + rules.len(),
         "notes": laid.outcome.notes,
     });
     if laid.stale {
@@ -358,9 +362,12 @@ pub fn place(
                         .filter(|(id, ins)| match r {
                             Released::Part(k) => crate::vocab::names(ins, k),
                             Released::Id(i) => *id == i,
-                            Released::Net(n) => {
-                                matches!(ins, Instruction::Net { net, .. } if net == n)
-                            }
+                            // A net's style and its asked labels (plan 18.B).
+                            Released::Net(n) => matches!(
+                                ins,
+                                Instruction::Net { net, .. } | Instruction::Label { net, .. }
+                                    if net == n
+                            ),
                         })
                         .map(|(id, _)| id.clone())
                         .collect();
@@ -579,8 +586,12 @@ pub fn place(
     // findings that grew (round 1, F5: moves scattered what they touched).
     if let Ok(was) = schem::lay(p, b, None, &[], Relayout::None) {
         let prefs = crate::lint::prefs(p);
-        let (f0, s0) = ryusch::lint::lint_with(&was.built.input, &was.outcome, &prefs);
-        let (f1, s1) = ryusch::lint::lint_with(&laid.built.input, &laid.outcome, &prefs);
+        let (f0, _) = ryusch::lint::lint_with(&was.built.input, &was.outcome, &prefs);
+        let (f1, _) = ryusch::lint::lint_with(&laid.built.input, &laid.outcome, &prefs);
+        // Scores with the rules' findings, whose points count too.
+        let rules = crate::rulelang::Layers::of(p, crate::rulelang::layers::personal().as_ref());
+        let (r0, s0) = crate::rulelang::block_findings_with(p, b, &was, &rules);
+        let (r1, s1) = crate::rulelang::block_findings_with(p, b, &laid, &rules);
         for after in &s1 {
             let Some(before) = s0.iter().find(|x| x.sheet == after.sheet) else {
                 continue;
@@ -594,16 +605,33 @@ pub fn place(
                     .map(|x| x.points)
                     .sum()
             };
+            let rule_points = |f: &[crate::rulelang::Found], code: &str| -> i64 {
+                f.iter()
+                    .filter(|x| {
+                        x.sheet == after.sheet
+                            && x.code == code
+                            && x.severity != crate::rulelang::rule::Severity::Preference
+                    })
+                    .map(|x| x.points)
+                    .sum()
+            };
             let mut codes: Vec<&str> = f1.iter().map(|x| x.code).collect();
             codes.sort_unstable();
             codes.dedup();
-            let grew: Vec<String> = codes
+            let mut grew: Vec<String> = codes
                 .into_iter()
                 .filter_map(|c| {
                     let (a, z) = (points(&f0, c), points(&f1, c));
                     (z > a).then(|| format!("{c} {a} -> {z}"))
                 })
                 .collect();
+            let mut user: Vec<&str> = r1.iter().map(|x| x.code.as_str()).collect();
+            user.sort_unstable();
+            user.dedup();
+            grew.extend(user.into_iter().filter_map(|c| {
+                let (a, z) = (rule_points(&r0, c), rule_points(&r1, c));
+                (z > a).then(|| format!("{c} {a} -> {z}"))
+            }));
             if let Some(a) = notes.as_array_mut() {
                 a.push(json!({
                     "code": "move_costly",
@@ -794,7 +822,9 @@ fn block_description(
 ) -> Result<Value> {
     let (layers, shown) = show_layer(p, b, laid, None)?;
     let prefs = crate::lint::prefs(p);
-    let (_, scores) = ryusch::lint::lint_with(&laid.built.input, &laid.outcome, &prefs);
+    // The rules' findings and the scores with them (ryueda 18.D).
+    let personal = crate::rulelang::layers::personal();
+    let (rules, scores) = crate::rulelang::block_findings(p, b, laid, personal.as_ref());
     // Every fix tried by a dry run first: those that don't hold aren't
     // offered.
     let (findings, checked, withheld) = schem::checked_findings(laid, &prefs);
@@ -822,6 +852,20 @@ fn block_description(
     if let Some(sheets) = d["sheets"].as_array_mut() {
         for s in sheets {
             let sid = s["sheet"].as_str().unwrap_or_default().to_owned();
+            if let Some(found) = s["findings"].as_array_mut() {
+                for r in rules.iter().filter(|r| r.sheet == sid) {
+                    let mut v = crate::rulelang::finding_json(r);
+                    if !r.fixes.is_empty() {
+                        v["fixes"] = json!(names.fixes(&r.fixes));
+                    }
+                    if let Ok(i) = serde_json::from_value::<ryusch::layout::Instruction>(
+                        r.details["instruction"].clone(),
+                    ) {
+                        v["details"]["instruction"] = json!(names.text(&i));
+                    }
+                    found.push(v);
+                }
+            }
             if let Some(found) = s["findings"].as_array_mut() {
                 for f in found {
                     let past = unchecked.iter().any(|(code, sheet, refs)| {
@@ -1418,14 +1462,34 @@ pub fn keep_current(
         let Ok(now) = schem::build(after, b) else {
             continue;
         };
-        let changed = match before.conn.blocks.get(id) {
-            Some(old) => schem::build(before, old).map_or(true, |x| x.input != now.input),
-            None => true,
-        };
-        if !changed {
+        let old = before
+            .conn
+            .blocks
+            .get(id)
+            .and_then(|old| schem::build(before, old).ok());
+        if old.as_ref().is_some_and(|x| x.input == now.input) {
             continue;
         }
-        let Ok(laid) = schem::lay(after, b, None, &[], Relayout::None) else {
+        // Parts a rule now steers (ryueda 18.D: instructions derived anew)
+        // are placed again; everything else is kept.
+        let steered: Vec<String> = old
+            .map(|old| {
+                now.input
+                    .derived
+                    .iter()
+                    .filter(|d| !old.input.derived.contains(d))
+                    .flat_map(|d| d.instruction.parts().iter().cloned())
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let relayout = if steered.is_empty() {
+            Relayout::None
+        } else {
+            Relayout::Parts(steered)
+        };
+        let Ok(laid) = schem::lay(after, b, None, &[], relayout) else {
             continue;
         };
         // A layout that read as broken is written once the lay-out keeps

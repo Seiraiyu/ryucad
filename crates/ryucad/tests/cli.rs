@@ -1645,10 +1645,16 @@ fn every_protocol_method_has_a_command() {
         ("components.place", &["components", "place"]),
         ("components.update", &["components", "update"]),
         ("components.families", &["components", "families"]),
+        ("components.sync", &["components", "sync"]),
+        ("components.sources", &["components", "sources"]),
+        ("components.search", &["components", "search"]),
+        ("components.show", &["components", "show"]),
         ("standards.list", &["standards"]),
         ("holes.list", &["holes"]),
         ("forms.list", &["forms"]),
         ("holes.check", &["holes"]),
+        ("fasteners.list", &["fasteners"]),
+        ("fasteners.check", &["fasteners", "check"]),
         ("mass", &["mass"]),
         ("sheet.get", &["sheet"]),
         ("envelope", &["envelope"]),
@@ -1780,6 +1786,63 @@ fn every_protocol_method_has_a_command() {
 
 /// `feature types`: the registry read back, the same in process and
 /// through the daemon; `feature add --help` names every type (design 541).
+#[test]
+fn a_gyroid_block_from_the_cli() {
+    let p = Pair::new();
+    p.ok(&["init"]);
+    p.ok(&["part", "create", "p"]);
+    let tree = r#"{"node": "intersect", "of": [
+        {"node": "sheet", "thickness": "1 mm", "of": {"node": "tpms", "kind": "gyroid", "cell": "8 mm"}},
+        {"node": "box", "size": ["16 mm", "16 mm", "8 mm"]}]}"#;
+    p.ok(&[
+        "feature",
+        "add",
+        "p",
+        "field",
+        "--id",
+        "infill",
+        "--node",
+        tree,
+        "--resolution",
+        "0.5mm",
+    ]);
+    let types = p.ok(&["feature", "types", "field"]);
+    let t = &types["types"][0];
+    assert_eq!(t["fields"], json!(["node", "resolution"]));
+    let nodes: Vec<&str> = t["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["node"].as_str().unwrap())
+        .collect();
+    assert_eq!(nodes.len(), 15);
+    assert!(nodes.contains(&"tpms") && nodes.contains(&"field") && nodes.contains(&"distance"));
+    p.fails(
+        &[
+            "feature", "add", "p", "field", "--id", "bad", "--node", "[1]",
+        ],
+        "usage",
+        2,
+    );
+    p.fails(
+        &[
+            "feature",
+            "add",
+            "p",
+            "field",
+            "--id",
+            "g",
+            "--resolution",
+            "1mm",
+            "--node",
+            r#"{"node": "tpms", "kind": "gyroid", "cell": "8 mm"}"#,
+        ],
+        "field_unbounded",
+        1,
+    );
+    p.ok(&["feature", "edit", "p", "infill", "--resolution", ""]);
+}
+
 #[test]
 fn feature_types_lists_what_each_type_takes() {
     let p = Pair::new();
@@ -12034,7 +12097,7 @@ fn skills_install_where_asked_and_list_their_state() {
     };
     let (_, v) = run(&["skills", "list"]);
     let states = v["result"]["installed"].as_array().unwrap();
-    assert_eq!(states.len(), 5, "{v}");
+    assert_eq!(states.len(), 6, "{v}");
     assert!(states.iter().all(|s| s["state"] == "missing"), "{v}");
     // A foreign folder of a shipped name is left alone, with a warning.
     let skills = claude.join("skills");
@@ -12055,7 +12118,7 @@ fn skills_install_where_asked_and_list_their_state() {
     // Into --dir (relative to the folder it runs in): every skill, stamped
     // and marked.
     let (_, v) = run(&["skills", "install", "--dir", "other"]);
-    assert_eq!(v["result"]["installed"].as_array().unwrap().len(), 5, "{v}");
+    assert_eq!(v["result"]["installed"].as_array().unwrap().len(), 6, "{v}");
     let other = dir.path().join("other");
     let md = fs::read_to_string(other.join("ryucad-start/SKILL.md")).unwrap();
     assert!(
@@ -12177,7 +12240,369 @@ fn init_writes_agents_md_and_keeps_what_is_there() {
     assert!(!s.direct.join("CLAUDE.md").exists());
 }
 
+/// The committed JLCMC fixture pages, served at a local address for the
+/// length of the test (ryucad 46.E).
+fn jlcmc_site() -> String {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/jlcmc");
+    let file = |n: &str| std::fs::read(dir.join(n)).unwrap();
+    let products = String::from_utf8(file("products-sitemap1.xml")).unwrap();
+    // A slug's path as the site takes it: `/` in a slug as %2F.
+    let mut pages: Vec<(String, String, Vec<u8>)> = vec![
+        (
+            "GET".into(),
+            "/sitemap-index.xml".into(),
+            file("sitemap-index.xml"),
+        ),
+        (
+            "GET".into(),
+            "/products/sitemap1.xml".into(),
+            file("products-sitemap1.xml"),
+        ),
+        (
+            "POST".into(),
+            "/api/overseasFaPlatform/product/serial/attr/option/list".into(),
+            file("edla-page2.json"),
+        ),
+    ];
+    for (code, name) in [
+        ("EDLA", "edla.html"),
+        ("HGYG", "hgyg.html"),
+        ("TPAA", "tpaa.html"),
+    ] {
+        let loc = products
+            .split("<loc>")
+            .find(|l| l.contains(&format!("/{code}/")))
+            .unwrap();
+        let loc = &loc[..loc.find("</loc>").unwrap()];
+        let rest = loc.strip_prefix("https://jlcmc.com/product/s/").unwrap();
+        let mut parts = rest.splitn(3, '/');
+        let (cat, c, slug) = (
+            parts.next().unwrap(),
+            parts.next().unwrap(),
+            parts.next().unwrap(),
+        );
+        let slug: String = slug
+            .bytes()
+            .map(|b| {
+                if b.is_ascii_alphanumeric() || b"-._~()+,!*'".contains(&b) {
+                    (b as char).to_string()
+                } else {
+                    format!("%{b:02X}")
+                }
+            })
+            .collect();
+        pages.push((
+            "GET".into(),
+            format!("/product/s/{cat}/{c}/{slug}"),
+            file(name),
+        ));
+    }
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut line = String::new();
+            let _ = r.read_line(&mut line);
+            let mut w = line.split_whitespace();
+            let (m, p) = (
+                w.next().unwrap_or("").to_owned(),
+                w.next().unwrap_or("").to_owned(),
+            );
+            let mut n = 0usize;
+            loop {
+                let mut h = String::new();
+                if r.read_line(&mut h).is_err() || h.trim().is_empty() {
+                    break;
+                }
+                if let Some((k, v)) = h.split_once(':')
+                    && k.eq_ignore_ascii_case("content-length")
+                {
+                    n = v.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut body = vec![0; n];
+            let _ = r.read_exact(&mut body);
+            let found = pages
+                .iter()
+                .find(|(pm, pp, _)| *pm == m && *pp == p)
+                .map(|x| x.2.clone());
+            let (status, body) = match found {
+                Some(b) => ("200 OK", b),
+                None => ("404 Not Found", b"no".to_vec()),
+            };
+            let _ = write!(
+                s,
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = s.write_all(&body);
+        }
+    });
+    base
+}
+
+/// ryucad 46.E: the catalogue from the CLI, the same in process and
+/// through the daemon: sync (from the fixture site), sources, search, show.
+#[test]
+fn the_catalogue_is_synced_searched_and_shown_from_the_cli() {
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    let base = jlcmc_site();
+    let v = p.ok(&[
+        "components",
+        "sync",
+        "--from",
+        &base,
+        "--series",
+        "HGYG",
+        "--series",
+        "EDLA",
+    ]);
+    assert_eq!(v["synced"].as_array().unwrap().len(), 2, "{v}");
+    // Series never synced here (EDLG, EDLJ, TPAA, EMJM) are warned of,
+    // as messages in the answer's warnings.
+    let warned = |args: &[&str]| -> Value {
+        let (code, v) = p.both_from("", args);
+        assert_eq!((code, &v["ok"]), (0, &json!(true)), "{args:?}: {v}");
+        let w = v["warnings"].as_array().unwrap();
+        assert!(
+            w.iter()
+                .any(|m| m.as_str().unwrap().contains("ryucad components sync")),
+            "{v}"
+        );
+        v["result"].clone()
+    };
+    let v = warned(&["components", "sources"]);
+    assert_eq!(
+        v["sources"][0]["synced"].as_array().unwrap().len(),
+        2,
+        "{v}"
+    );
+    let v = warned(&["components", "search", "--family", "rubber_mount"]);
+    assert_eq!(v["hits"][0]["mpn"], "HGYG-Z-2015-M6-L18");
+    assert_eq!(v["hits"][0]["price"]["breaks"][0]["unit"], "0.3122");
+    let v = warned(&["components", "search", "--thread", "M3", "--length", "10mm"]);
+    assert_eq!(v["hits"][0]["mpn"], "EDLA-S1-M3-L10");
+    let v = warned(&[
+        "components",
+        "search",
+        "length>=8mm",
+        "series=EDLA",
+        "--limit",
+        "2",
+    ]);
+    assert_eq!(
+        (v["total"].as_u64(), v["hits"].as_array().unwrap().len()),
+        (Some(4), 2)
+    );
+    // A synced series alone: no warning.
+    let v = p.ok(&["components", "show", "HGYG-Z-2015-M6-L18"]);
+    assert_eq!(v["missing"], json!(["bore_depth"]));
+    p.fails(&["components", "search", "thread>M3"], "invalid_param", 1);
+    p.fails(&["components", "show", "DSBA-12-50"], "not_found", 1);
+    // The address is hidden in help: tests and mirrors only.
+    let out = Command::cargo_bin("ryucad")
+        .unwrap()
+        .args(["components", "sync", "--help"])
+        .output()
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("--from"));
+}
+
+/// ryucad 46.E's acceptance (design 1404): sync, search, place three by
+/// part number, the BOM priced; the cache deleted, the project rebuilds
+/// and checks the same and its BOM is unchanged.
+#[test]
+fn the_catalogue_acceptance_runs_offline() {
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    p.write(
+        "components.json",
+        r#"{"format":1,"kind":"ryucad.components","series":{
+            "EDLA":{"family":"socket_head_screw","sizes":{"M3":{"head_diameter":"5.5 mm","head_height":"3 mm","socket_across_flats":"2.5 mm","socket_depth":"1.3 mm"}}},
+            "TPAA":{"family":"slot_t_nut","sizes":{"N-6-M3":{"width":"10 mm","length":"10 mm","height":"4 mm","shoulder_width":"6 mm","shoulder_height":"1.5 mm"}}},
+            "HGYG":{"family":"rubber_mount","sizes":{"2015-M6":{"bore_depth":"6 mm"}}}}}"#,
+    );
+    // A component part's properties give the project an ID: one for
+    // both, so the two ways answer alike.
+    p.write(
+        "ryucad.json",
+        "{\n  \"default_unit\": \"mm\",\n  \"format\": 2,\n  \"kind\": \"ryucad.project\",\n  \"project\": \"0123456789abcdef0123456789abcdef\"\n}\n",
+    );
+    p.ok(&["part", "create", "frame", "--assembly"]);
+    let base = jlcmc_site();
+    p.ok(&[
+        "components",
+        "sync",
+        "--from",
+        &base,
+        "--series",
+        "EDLA",
+        "--series",
+        "TPAA",
+        "--series",
+        "HGYG",
+    ]);
+    let (_, found) = p.both_from(
+        "",
+        &[
+            "components",
+            "search",
+            "--family",
+            "rubber_mount",
+            "--diameter",
+            "20mm",
+        ],
+    );
+    assert_eq!(
+        found["result"]["hits"][0]["mpn"], "HGYG-Z-2015-M6-L18",
+        "{found}"
+    );
+    for (mpn, x) in [
+        ("EDLA-S1-M3-L8", "0"),
+        ("TPAA-N-6-M3", "20mm"),
+        ("HGYG-Z-2015-M6-L18", "40mm"),
+    ] {
+        p.ok(&[
+            "components",
+            "place",
+            mpn,
+            "--into",
+            "frame",
+            "--origin",
+            &format!("{x},0,0"),
+        ]);
+    }
+    let priced = p.ok(&["bom", "frame", "--flat", "--prices"]);
+    let mpns: Vec<&str> = priced["flat"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["mpn"].as_str())
+        .collect();
+    assert_eq!(mpns.len(), 3, "{priced}");
+    assert!(
+        priced["flat"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["mpn"].is_string())
+            .all(|r| r["supplier"] == "JLCMC")
+    );
+    assert_eq!(priced["prices"]["total"], json!({"USD": "0.3341"}));
+    let before = p.ok(&["bom", "frame", "--flat"]);
+    p.ok(&["rebuild"]);
+    // The cache gone (both machines'): the project needs none of it.
+    for root in [&p.direct, &p.daemon] {
+        let _ = fs::remove_dir_all(root.with_extension("cache").join("components"));
+    }
+    p.ok(&["rebuild"]);
+    let (code, checked) = p.both_from("", &["check"]);
+    assert_eq!(code, 0, "{checked}");
+    assert_eq!(p.ok(&["bom", "frame", "--flat"]), before);
+    let unpriced = p.ok(&["bom", "frame", "--flat", "--prices"]);
+    assert_eq!(unpriced["prices"]["missing"], 3);
+}
+
+/// ryucad 46.E against the live site: one series synced into a cache of
+/// its own, searched and shown. Ignored unless RYUCAD_COMPONENTS_LIVE=1:
+/// it reaches jlcmc.com (two sitemaps and one page, a second apart).
+#[test]
+#[ignore]
+fn the_catalogue_reads_jlcmc_live() {
+    if std::env::var("RYUCAD_COMPONENTS_LIVE").as_deref() != Ok("1") {
+        eprintln!("RYUCAD_COMPONENTS_LIVE=1 to run it");
+        return;
+    }
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    let (code, v) = p.run_in(&p.direct, "", &["components", "sync", "--series", "HGYG"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(
+        v["result"]["synced"][0]["models"].as_u64().unwrap() >= 2,
+        "{v}"
+    );
+    let (_, v) = p.run_in(&p.direct, "", &["components", "show", "HGYG-Z-2015-M6-L18"]);
+    assert_eq!(v["result"]["family"], "rubber_mount", "{v}");
+    assert!(v["result"]["price"]["breaks"][0]["unit"].is_string(), "{v}");
+}
+
 /// ryucad 46.D: bought parts placed, updated and listed from the CLI.
+#[test]
+fn fastener_joints_and_their_check_from_the_cli() {
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    for (id, z, spec) in [
+        ("top", "5", "CBORE ISO4762 M3 THRU"),
+        ("base", "10", "M3x0.5-6H 6 DEEP, DRILL 8 DEEP 118DEG"),
+    ] {
+        p.ok(&["part", "create", id]);
+        p.ok(&[
+            "feature",
+            "add",
+            id,
+            "box",
+            "--id",
+            "b",
+            "--param",
+            "x=20",
+            "--param",
+            "y=20",
+            "--param",
+            &format!("z={z}"),
+        ]);
+        p.ok(&[
+            "feature",
+            "add",
+            id,
+            "point",
+            "--id",
+            "c",
+            "--by",
+            "coordinates",
+            "--coordinates",
+            &format!("10mm,10mm,{z}mm"),
+        ]);
+        p.ok(&[
+            "feature",
+            "add",
+            id,
+            "hole",
+            "--id",
+            "h",
+            "--spec",
+            spec,
+            "--target",
+            "b",
+            "--at",
+            &format!("{id}/c"),
+        ]);
+    }
+    p.ok(&["part", "create", "frame", "--assembly"]);
+    p.ok(&[
+        "feature", "add", "frame", "instance", "--id", "b", "--of", "base", "--fixed",
+    ]);
+    p.ok(&[
+        "feature", "add", "frame", "instance", "--id", "t", "--of", "top", "--origin", "0,0,10",
+    ]);
+    let v = p.ok(&["fasteners", "frame"]);
+    assert_eq!(v["count"], 1, "{v}");
+    assert_eq!(v["joints"][0]["id"], "frame/t/top/h/a");
+    let v = p.ok(&["fasteners", "check", "frame"]);
+    assert_eq!(v["findings"][0]["code"], "hole_unfastened", "{v}");
+    let v = p.ok(&["check", "--fasteners"]);
+    assert!(v.to_string().contains("hole_unfastened"), "{v}");
+    p.fails(&["fasteners", "top"], "wrong_part_kind", 1);
+    p.fails(
+        &["fasteners", "frame", "--protrusion", "0"],
+        "invalid_param",
+        1,
+    );
+}
+
 #[test]
 fn components_are_placed_from_the_cli() {
     let p = Pair::new();
@@ -12209,9 +12634,9 @@ fn components_are_placed_from_the_cli() {
     );
     assert_eq!(e["details"]["reason"], "needs_component_data");
     assert_eq!(e["details"]["file"], "components.json");
-    // A bare part number: both ways named.
+    // A part number no decoder reads: both ways named.
     p.fails(
-        &["components", "place", "EDLA-S1-M3-L8", "--into", "frame"],
+        &["components", "place", "DSBA-12-50", "--into", "frame"],
         "component_series_unsupported",
         1,
     );

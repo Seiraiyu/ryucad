@@ -6,7 +6,7 @@
 //! drove says so.
 
 use crate::engine::Outcome;
-use crate::geom::{GRID, Nm, Place, Rect, Side};
+use crate::geom::{GRID, Nm, Place, Point, Rect, Side};
 use crate::input::{Block, Flow, NetKind, PartKind};
 use crate::label;
 use crate::layout::{Axis, IdiomChoice, IdiomKind, Instruction, LabelKind, NetStyle};
@@ -138,6 +138,15 @@ pub const RULES: &[Rule] = &[
         evidence: "Round 1's sessions asked for wires between neighbours and found the request dropped (findings F6 to F8); labels are for what travels (see sch_long_wire). In round 2's blind review (plan 1.D, three judges a pair), the judges' labels-against-wires score rose with the buck's local wiring (+1.3 of 5), but also on the Ethernet PHY, where the label rules' points rose from 52 to 72 (+1.0).",
     },
     Rule {
+        code: "sch_label_crowded",
+        weight: 2,
+        unit: "a label",
+        what: "Two labels of one net stand closer than 16 grid steps on one wire.",
+        why: "A label names its wire; a second one beside it on the same wire says nothing new and takes the room another net's label needs.",
+        fix: "Release one of the label instructions (release ID), or ask for the label in another region (label N in REGION).",
+        evidence: "A drafting convention: references put one label on a wire and repeat it only where the wire reaches another group of parts; #1586 asked for several labels a net, not a wire. The reach is the engine's LOCAL_REACH, which wires a net's pins locally before labels.",
+    },
+    Rule {
         code: "sch_wire_where_label",
         weight: 2,
         unit: "a net",
@@ -264,6 +273,15 @@ pub const RULES: &[Rule] = &[
         evidence: "Design 348's grammar (figure 5): a bus of four members or more between two regions or parts is drawn as a bus wire with entries, as KiCad's buses and the hand-drawn references' data buses are. A drafting convention; no round has judged it yet. In round 3's blind review (plan 2.G, three judges a pair), no session's sheets drew a bus, so the rule had nothing to judge.",
     },
     Rule {
+        code: "sch_harness_unbundled",
+        weight: 2,
+        unit: "a member",
+        what: "Two or more leaves of a harness run between the same two parts on a sheet, wire by wire or label by label, where the harness has no line on that sheet.",
+        why: "A harness is one interface between two blocks or connectors; drawn member by member it reads as unrelated signals and costs a wire or a label each.",
+        fix: "Map the parts' harness ports to the harness, or put a harness connector of it beside each part, so it is drawn as one line.",
+        evidence: "Design 1362 (ryueda 18, #1585): an owner's harness of SPI and LEDs between two blocks was drawn as separate nets. A drafting convention, as sch_bus_unbundled is; no round has judged it yet.",
+    },
+    Rule {
         code: "sch_off_sheet_local",
         weight: OFF_SHEET_LOCAL,
         unit: "a net",
@@ -388,6 +406,9 @@ pub enum LocalNets {
     Wires,
     /// Labels: no part floats, and no labels want a wire.
     Labels,
+    /// Wires within a region, labels between (plan 18.B): labels a wire
+    /// would replace are judged within a region only.
+    Grouped,
 }
 
 /// The styles a project prefers.
@@ -477,6 +498,9 @@ fn units(f: &Finding) -> i64 {
         "sch_bends" => f.details["extra"].as_i64().unwrap_or(1),
         "sch_jog" => f.details["jogs"].as_i64().unwrap_or(1),
         "sch_bus_unbundled" => f.details["members"].as_i64().unwrap_or(1),
+        "sch_harness_unbundled" => f.details["members"]
+            .as_array()
+            .map_or(1, |m| m.len() as i64),
         "sch_density" => (f.details["per_mille"].as_i64().unwrap_or(DENSITY) - DENSITY).max(0) / 10,
         _ => 1,
     }
@@ -795,6 +819,7 @@ pub fn lint_with(block: &Block, out: &Outcome, prefs: &Prefs) -> (Vec<Finding>, 
                     .fixed(vec![vec![Instruction::Net {
                         net: (*key).to_owned(),
                         style: NetStyle::Label,
+                        bus: None,
                     }]]),
                 );
             }
@@ -835,6 +860,7 @@ pub fn lint_with(block: &Block, out: &Outcome, prefs: &Prefs) -> (Vec<Finding>, 
                     .fixed(vec![vec![Instruction::Net {
                         net: (*key).to_owned(),
                         style: NetStyle::Label,
+                        bus: None,
                     }]]),
                 );
             }
@@ -852,25 +878,112 @@ pub fn lint_with(block: &Block, out: &Outcome, prefs: &Prefs) -> (Vec<Finding>, 
             if here.len() < 2 {
                 continue;
             }
-            let pts: Vec<_> = here.iter().map(|l| l.at).collect();
-            let span = spanning(&pts);
-            if span < SHORT_NET {
-                found.push(
-                    f(
-                        "sch_label_where_wire",
+            // Labels an instruction asked for (plan 18.B) are the agent's.
+            let asked = block.instructions.values().any(|i| match i {
+                Instruction::Label { net, .. } => net == key,
+                Instruction::Net {
+                    net,
+                    style: NetStyle::Grouped,
+                    bus: None,
+                } => net == key,
+                _ => false,
+            });
+            if asked {
+                continue;
+            }
+            // `local_nets = grouped`: judged within each region (or the
+            // whole sheet where it has none).
+            let groups: Vec<Vec<Point>> = if prefs.prefer.local_nets == LocalNets::Grouped {
+                let mut by: BTreeMap<Option<&str>, Vec<Point>> = BTreeMap::new();
+                for l in &here {
+                    let r = layout
+                        .regions
+                        .iter()
+                        .find(|(_, r)| {
+                            &r.sheet == sid && r.frame_on_sheet().contains(&Rect::new(l.at, l.at))
+                        })
+                        .map(|(id, _)| id.as_str());
+                    by.entry(r).or_default().push(l.at);
+                }
+                by.into_values().filter(|v| v.len() >= 2).collect()
+            } else {
+                vec![here.iter().map(|l| l.at).collect()]
+            };
+            // A net found in two regions is still one finding.
+            let Some(span) = groups
+                .iter()
+                .map(|pts| spanning(pts))
+                .find(|span| *span < SHORT_NET)
+            else {
+                continue;
+            };
+            found.push(
+                f(
+                    "sch_label_where_wire",
+                    format!(
+                        "{}'s labels are {} mm apart; a wire would read better",
+                        net_shown(block, key),
+                        span / 1_000_000
+                    ),
+                    vec![key.clone()],
+                    json!({"span_nm": span, "threshold_nm": SHORT_NET}),
+                )
+                .fixed(vec![vec![Instruction::Net {
+                    net: key.clone(),
+                    style: NetStyle::Wire,
+                    bus: None,
+                }]]),
+            );
+        }
+        // Two labels of one wire within the local reach (plan 18.B).
+        for (key, list) in &layout.labels {
+            let Some(runs) = layout.routes.get(key).and_then(|by| by.get(sid)) else {
+                continue;
+            };
+            let comps: Vec<BTreeSet<route::Node>> = {
+                let sets: Vec<BTreeSet<route::Node>> = runs
+                    .iter()
+                    .map(|r| route::expand(r).into_iter().collect())
+                    .collect();
+                let mut out: Vec<BTreeSet<route::Node>> = Vec::new();
+                for s in sets {
+                    let (join, keep): (Vec<_>, Vec<_>) =
+                        out.into_iter().partition(|c| !c.is_disjoint(&s));
+                    let mut merged = s;
+                    for c in join {
+                        merged.extend(c);
+                    }
+                    out = keep;
+                    out.push(merged);
+                }
+                out
+            };
+            let mut seen: Vec<(usize, Point)> = Vec::new();
+            let mut here: Vec<&crate::layout::Label> =
+                list.iter().filter(|l| &l.sheet == sid).collect();
+            here.sort_by(|a, b| a.on.cmp(&b.on));
+            for l in here {
+                let Some(c) = comps.iter().position(|c| c.contains(&route::node_of(l.at))) else {
+                    continue;
+                };
+                let apart = |p: &Point| (p[0] - l.at[0]).abs() + (p[1] - l.at[1]).abs();
+                let close = seen
+                    .iter()
+                    .find(|(d, p)| *d == c && apart(p) < crate::engine::LOCAL_REACH);
+                if let Some((_, p)) = close {
+                    let d = apart(p);
+                    found.push(f(
+                        "sch_label_crowded",
                         format!(
-                            "{}'s labels are {} mm apart; a wire would read better",
+                            "{} has two labels {} mm apart on one wire",
                             net_shown(block, key),
-                            span / 1_000_000
+                            d / 1_000_000
                         ),
-                        vec![key.clone()],
-                        json!({"span_nm": span, "threshold_nm": SHORT_NET}),
-                    )
-                    .fixed(vec![vec![Instruction::Net {
-                        net: key.clone(),
-                        style: NetStyle::Wire,
-                    }]]),
-                );
+                        vec![key.clone(), l.on.clone()],
+                        json!({"distance_nm": d, "threshold_nm": crate::engine::LOCAL_REACH}),
+                    ));
+                }
+                seen.push((c, l.at));
             }
         }
         // Ports and labels the way they read best: supplies up, ground
@@ -1002,7 +1115,8 @@ pub fn lint_with(block: &Block, out: &Outcome, prefs: &Prefs) -> (Vec<Finding>, 
                             if l.on == on {
                                 wired = true;
                             }
-                            (l.kind == LabelKind::OffSheet).then(|| route::node_of(l.at))
+                            (l.kind == LabelKind::OffSheet || l.on_wire())
+                                .then(|| route::node_of(l.at))
                         })
                         .collect();
                     wired |= wired_to_another(runs, route::node_of(sh.pins[k].end), &labels);
@@ -1036,6 +1150,7 @@ pub fn lint_with(block: &Block, out: &Outcome, prefs: &Prefs) -> (Vec<Finding>, 
         off_sheet_local(block, &out.idioms, layout, sid, &shapes, &mut found, &f);
         // Buses whose members could be one bundle here, drawn apart.
         bus_unbundled(block, layout, sid, &shapes, &mut found, &f);
+        harness_unbundled(block, layout, sid, &shapes, &mut found, &f);
         // A two-pin part standing upside down against its rail: ground up,
         // or a supply down.
         for (p, sh) in &shapes {
@@ -1795,6 +1910,14 @@ pub fn lint_with(block: &Block, out: &Outcome, prefs: &Prefs) -> (Vec<Finding>, 
                     x.prefs.push("prefer.local_nets = wires".into());
                 }
             }
+            LocalNets::Grouped => {
+                for x in found
+                    .iter_mut()
+                    .filter(|x| x.code == "sch_label_where_wire")
+                {
+                    x.prefs.push("prefer.local_nets = grouped".into());
+                }
+            }
             LocalNets::Labels => {
                 let before = found.len();
                 found.retain(|x| !matches!(x.code, "sch_floating" | "sch_label_where_wire"));
@@ -1873,7 +1996,16 @@ fn bus_unbundled(
         {
             continue;
         }
-        let Some(bundle) = crate::bus::bundle_with(block, i, &here, &leaves, &side_of) else {
+        let bus_pins = crate::bus::bus_pins_on(block, &parts, i);
+        let Some(bundle) = crate::bus::bundle_with(
+            block,
+            i,
+            &here,
+            &bus_pins,
+            &leaves,
+            &side_of,
+            crate::bus::MIN_MEMBERS,
+        ) else {
             continue;
         };
         let name = crate::bus::name(block, i, &bundle.members);
@@ -1892,8 +2024,72 @@ fn bus_unbundled(
             .fixed(vec![vec![Instruction::Net {
                 net: bus.key.clone(),
                 style: NetStyle::Bus,
+                bus: None,
             }]]),
         );
+    }
+}
+
+/// `sch_harness_unbundled` on sheet `sid` (plan 18.C): each harness with
+/// no line here, whose leaves include two or more each on pins of the same
+/// two parts here and of no other, its points two a member.
+fn harness_unbundled(
+    block: &Block,
+    layout: &crate::layout::Layout,
+    sid: &str,
+    shapes: &BTreeMap<usize, Shape>,
+    found: &mut Vec<Finding>,
+    f: &dyn Fn(&'static str, String, Vec<String>, Value) -> Finding,
+) {
+    for h in &block.harnesses {
+        if layout
+            .harnesses
+            .get(&h.key)
+            .is_some_and(|d| d.contains_key(sid))
+        {
+            continue;
+        }
+        // Each leaf's net by the two parts here whose pins carry it.
+        let mut pairs: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
+        for (li, &(_, n)) in h.leaves.iter().enumerate() {
+            let on: BTreeSet<usize> = shapes
+                .keys()
+                .copied()
+                .filter(|&p| block.parts[p].pins.iter().any(|x| x.drawn_net() == Some(n)))
+                .collect();
+            if let [a, b] = on.iter().copied().collect::<Vec<_>>()[..] {
+                pairs.entry((a, b)).or_default().push(li);
+            }
+        }
+        for ((a, b), leaves) in pairs {
+            if leaves.len() < 2 {
+                continue;
+            }
+            let members: Vec<&str> = leaves.iter().map(|&i| h.leaves[i].0.as_str()).collect();
+            let mut refs = vec![
+                h.key.clone(),
+                block.parts[a].key.clone(),
+                block.parts[b].key.clone(),
+            ];
+            refs.extend(
+                leaves
+                    .iter()
+                    .map(|&i| block.nets[h.leaves[i].1].key.clone()),
+            );
+            found.push(f(
+                "sch_harness_unbundled",
+                format!(
+                    "{}'s {} members ({}) run between {} and {} but are drawn apart",
+                    h.name,
+                    members.len(),
+                    members.join(", "),
+                    block.parts[a].refdes,
+                    block.parts[b].refdes,
+                ),
+                refs,
+                json!({"harness": h.key, "members": members}),
+            ));
+        }
     }
 }
 
@@ -1939,6 +2135,7 @@ fn off_sheet_local(
                     .fixed(vec![vec![Instruction::Net {
                         net: key.clone(),
                         style: NetStyle::Wire,
+                        bus: None,
                     }]]),
                 );
             }
@@ -3185,13 +3382,9 @@ mod tests {
             .iter()
             .find(|f| f.code == "sch_off_sheet_local" && f.refs.contains(&k))
             .expect("found");
-        assert!(
-            stays
-                .fixes
-                .iter()
-                .flatten()
-                .any(|i| matches!(i, Instruction::Net { net, style: NetStyle::Wire } if *net == k))
-        );
+        assert!(stays.fixes.iter().flatten().any(
+            |i| matches!(i, Instruction::Net { net, style: NetStyle::Wire, .. } if *net == k)
+        ));
         // A leaving net's region with no connector: found.
         let mut bad = out.clone();
         for l in bad.layout.labels.get_mut("sig").unwrap() {
@@ -3213,6 +3406,46 @@ mod tests {
     }
 
     #[test]
+    fn a_harness_drawn_as_nets_is_found() {
+        use crate::input::PinKind::Bidirectional as Bd;
+        // Two parts joined by two of a harness's leaves, with no harness
+        // pins: the leaves are drawn as nets.
+        let mut b = crate::testing::harness_sheet();
+        b.parts.clear();
+        b.parts.push(crate::testing::ic(
+            "u1",
+            "U1",
+            "MCU",
+            &[],
+            &[("SCK", Bd, Some(0)), ("MOSI", Bd, Some(1))],
+        ));
+        b.parts.push(crate::testing::ic(
+            "u2",
+            "U2",
+            "FLASH",
+            &[("SCK", Bd, Some(0)), ("MOSI", Bd, Some(1))],
+            &[],
+        ));
+        let out = crate::engine::lay_out(&b).unwrap();
+        let (found, _) = lint(&b, &out);
+        let f = found
+            .iter()
+            .find(|f| f.code == "sch_harness_unbundled")
+            .expect("found");
+        assert_eq!(f.points, 2 * 2, "two a member");
+        assert!(f.refs.iter().any(|r| r == "harness:io"));
+        // Drawn as one harness line, not found.
+        let b = crate::testing::harness_sheet();
+        let out = crate::engine::lay_out(&b).unwrap();
+        assert!(
+            !lint(&b, &out)
+                .0
+                .iter()
+                .any(|f| f.code == "sch_harness_unbundled")
+        );
+    }
+
+    #[test]
     fn a_bus_drawn_as_labels_is_found() {
         let mut b = crate::testing::bus_block();
         b.instructions.insert(
@@ -3220,6 +3453,7 @@ mod tests {
             Instruction::Net {
                 net: "bus:q".into(),
                 style: NetStyle::Label,
+                bus: None,
             },
         );
         let out = crate::engine::lay_out(&b).unwrap();
@@ -3232,7 +3466,7 @@ mod tests {
         assert_eq!(f.points, 8, "two a member");
         // Its fix asks for the bus.
         assert!(f.fixes.iter().flatten().any(
-            |i| matches!(i, Instruction::Net { net, style: NetStyle::Bus } if net == "bus:q")
+            |i| matches!(i, Instruction::Net { net, style: NetStyle::Bus, .. } if net == "bus:q")
         ));
         // Drawn as a bus, not found.
         b.instructions.clear();
@@ -3243,5 +3477,63 @@ mod tests {
                 .iter()
                 .any(|f| f.code == "sch_bus_unbundled")
         );
+    }
+
+    /// Labels an instruction asked for aren't judged as labels a wire
+    /// would replace; two labels of one wire within the local reach
+    /// are crowded; `local_nets = grouped` reads and writes (plan 18.B).
+    #[test]
+    fn asked_labels_crowded_labels_and_grouped_preference() {
+        use crate::layout::{Instruction, Label, NetStyle, wire_anchor};
+        let mut b = crate::testing::seeded(3, 3);
+        b.instructions.insert(
+            "i1".into(),
+            Instruction::Net {
+                net: "rail:gnd".into(),
+                style: NetStyle::Grouped,
+                bus: None,
+            },
+        );
+        let mut out = crate::engine::lay_out(&b).unwrap();
+        let (found, _) = lint(&b, &out);
+        assert!(
+            !found
+                .iter()
+                .any(|f| f.code == "sch_label_where_wire" && f.refs[0] == "rail:gnd")
+        );
+        assert!(
+            !found.iter().any(|f| f.code == "sch_label_crowded"),
+            "{found:?}"
+        );
+        // A second ground symbol a step along the first one's wire.
+        let first = out.layout.labels["rail:gnd"]
+            .iter()
+            .find(|l| l.on_wire())
+            .unwrap()
+            .clone();
+        let runs = &out.layout.routes["rail:gnd"][&first.sheet];
+        let next = runs
+            .iter()
+            .flat_map(|r| crate::route::expand(r))
+            .map(crate::route::point_of)
+            .find(|p| {
+                *p != first.at
+                    && (p[0] - first.at[0]).abs() + (p[1] - first.at[1]).abs() <= 2 * GRID
+            })
+            .unwrap();
+        out.layout.labels.get_mut("rail:gnd").unwrap().push(Label {
+            at: next,
+            on: wire_anchor(&first.sheet, next),
+            ..first.clone()
+        });
+        let (found, _) = lint(&b, &out);
+        let crowded: Vec<_> = found
+            .iter()
+            .filter(|f| f.code == "sch_label_crowded")
+            .collect();
+        assert_eq!(crowded.len(), 1, "{found:?}");
+        assert_eq!(crowded[0].refs[0], "rail:gnd");
+        // The preference reads and writes as `grouped`.
+        assert_eq!(serde_json::to_value(LocalNets::Grouped).unwrap(), "grouped");
     }
 }

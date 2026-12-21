@@ -127,6 +127,26 @@ pub(crate) fn check(
                 _ => None,
             })
             .collect();
+        // At a switch (see [`Chain::switches`]) the rail face's rail of the
+        // segment before ends on the smooth edge.
+        let switched: Vec<EdgeId> = chain
+            .switches()
+            .into_iter()
+            .filter_map(|vi| match plan.joints[vi] {
+                Joint::SmoothJoin { smooth, .. } => Some(smooth),
+                _ => None,
+            })
+            .collect();
+        // Where the rail face's cut ran on (#1786 item 2), its rail may
+        // pass the cut it ran on from.
+        let ran: Vec<EdgeId> = plan
+            .joints
+            .iter()
+            .filter_map(|j| match j {
+                Joint::Fan { run: Some(r), .. } => Some(r.cut),
+                _ => None,
+            })
+            .collect();
         // A trimmed blend's rails may end on the sharp edge there.
         let sharp: Vec<EdgeId> = trims
             .iter()
@@ -140,6 +160,9 @@ pub(crate) fn check(
                 allowed.extend(&sharp);
                 if side == 1 {
                     allowed.extend(&smooth);
+                } else {
+                    allowed.extend(&switched);
+                    allowed.extend(&ran);
                 }
                 let rail = &seg.rails[side];
                 items.push(Item {
@@ -167,17 +190,59 @@ pub(crate) fn check(
             };
             let edge = specs[chain.edges[seg.edges[0]].0].name;
             match &plan.joints[*vi] {
-                Joint::End { face, curve, .. } => items.push(Item {
-                    face: *face,
-                    curve: &curve.curve,
-                    interval: curve.interval,
-                    pcurve: (&curve.pcurves[1].0, curve.pcurves[1].1),
-                    tolerance: curve.tolerance,
-                    allowed: cuts.to_vec(),
-                    edge,
-                    chain: ci,
-                    strip: Vec::new(),
-                }),
+                Joint::End {
+                    face,
+                    curve,
+                    crossings,
+                } => {
+                    // A capped end's cut carried on past its vertex (#1758)
+                    // must stay inside the rail's face: the end face's
+                    // extension crosses nothing there.
+                    let v = body.vertices[chain.vertices[*vi]].point;
+                    for (side, x) in crossings.iter().enumerate() {
+                        if !x.capped {
+                            continue;
+                        }
+                        let e = &body.edges[x.cut];
+                        let c = &body.curves[e.curve];
+                        let [t0, t1] = e.interval;
+                        let tv = if c.point(t0).distance(v) <= c.point(t1).distance(v) {
+                            t0
+                        } else {
+                            t1
+                        };
+                        let f = seg.faces[side];
+                        let Some(pc) = body
+                            .edge_fins(x.cut)
+                            .find(|&g| body.loops[body.fins[g].loop_].face == f)
+                            .and_then(|g| body.fins[g].pcurve)
+                        else {
+                            return Err(BlendError::Uncertain { at: edge }.into());
+                        };
+                        items.push(Item {
+                            face: f,
+                            curve: c,
+                            interval: [tv.min(x.at), tv.max(x.at)],
+                            pcurve: (&body.curves2[pc.curve], pc.map),
+                            tolerance: e.tolerance.get(),
+                            allowed: vec![x.cut],
+                            edge,
+                            chain: ci,
+                            strip: Vec::new(),
+                        });
+                    }
+                    items.push(Item {
+                        face: *face,
+                        curve: &curve.curve,
+                        interval: curve.interval,
+                        pcurve: (&curve.pcurves[1].0, curve.pcurves[1].1),
+                        tolerance: curve.tolerance,
+                        allowed: cuts.to_vec(),
+                        edge,
+                        chain: ci,
+                        strip: Vec::new(),
+                    });
+                }
                 Joint::Fan {
                     faces,
                     edges,

@@ -1,0 +1,10 @@
+{
+  "classes": {
+    "power": {
+      "clearance_nm": 200000,
+      "track_width_nm": 1000000
+    }
+  },
+  "format": 1,
+  "kind": "ryueda.board-rules"
+}

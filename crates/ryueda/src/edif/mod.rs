@@ -120,7 +120,8 @@ fn pin_design_nets(
                 To::Net(n) => Some(format!("{path:?}/{n:?}")),
                 To::Rail(r) => Some(format!("rail {r}")),
                 To::Port(p) => ports.get(p).cloned().flatten(),
-                To::Nc => None,
+                // EDIF makes no bus ports (plan 18.C): a bus is no one net.
+                To::Bus(_) | To::Harness(_) | To::Nc => None,
             }
         };
         for (ck, c) in &b.components {

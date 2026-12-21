@@ -2,8 +2,9 @@
 //! a status or `view.show` names, resolved against the project's blocks.
 //! `<block>/<component>`, `<block>/<component>/<pin>`, `<block>/<net>`,
 //! `<block>/rail:<id>`, `<block>/port:<id>`, `<block>/instance:<id>`,
-//! `<block>/bus:<id>`, `<block>/region:<id>`, `<block>/note:<id>` and
-//! `<block>/label:<net>@<component>/<pin>`: what `schem::ref_path`
+//! `<block>/bus:<id>`, `<block>/region:<id>`, `<block>/note:<id>`,
+//! `<block>/harness:<id>` and `<block>/harness:<id>/<leaf>` (plan 18.C)
+//! and `<block>/label:<net>@<component>/<pin>`: what `schem::ref_path`
 //! writes from a layout key, and a pin besides.
 
 use crate::design::BlockFiles;
@@ -28,6 +29,8 @@ pub enum Kind {
     Region,
     Note,
     Label,
+    /// A harness, or one leaf of it (plan 18.C).
+    Harness,
 }
 
 /// A reference that names something: its block, what it names, and the
@@ -60,9 +63,27 @@ fn kind_in(p: &Project, b: &BlockFiles, rest: &str) -> Option<Kind> {
     let block = b.block.item.as_ref().ok();
     let layout = b.layout.as_ref().and_then(|l| l.as_ref().ok());
     if let Some(l) = rest.strip_prefix("label:") {
-        let (net, on) = l.rsplit_once('@')?;
+        // The net up to the first `@`: an anchor on a wire,
+        // `wire:<sheet>@<x>,<y>`, holds one of its own (plan 18.B).
+        let (net, on) = l.split_once('@')?;
+        if on.starts_with(ryusch::layout::WIRE) {
+            return net_in(p, b, net).then_some(Kind::Label);
+        }
         let (component, _) = on.rsplit_once('/')?;
         return (net_in(p, b, net) && has(&b.components, component)).then_some(Kind::Label);
+    }
+    // A harness, a leaf of it (`harness:io/SPI.SCK`), by ID, or its
+    // connector (`harness:io#1`, plan 18.C).
+    if let Some(h) = rest.strip_prefix("harness:") {
+        let h = h.strip_suffix("#1").unwrap_or(h);
+        let (id, leaf) = match h.split_once('/') {
+            Some((id, leaf)) => (id, Some(leaf)),
+            None => (h, None),
+        };
+        let (_, x) = block?.harnesses.iter().find(|(k, _)| k.as_str() == id)?;
+        return leaf
+            .is_none_or(|l| x.bind.contains_key(l))
+            .then_some(Kind::Harness);
     }
     if let Some((component, pin)) = rest.split_once('/') {
         let (_, c) = b.components.iter().find(|(k, _)| k.as_str() == component)?;
@@ -110,10 +131,22 @@ pub fn resolve(p: &Project, r: &str) -> Result<Resolved> {
         return Err(unresolved(format!("{r}: there is no block {block}")));
     };
     let Some(kind) = kind_in(p, b, rest) else {
+        // A net by its name (ryueda 18.B): its ID's owner.
+        if !rest.contains(['/', ':'])
+            && let Some(id) = b.net(rest)?
+        {
+            return Ok(Resolved {
+                block: block.to_owned(),
+                kind: Kind::Net,
+                owner: format!("{block}/{id}"),
+            });
+        }
         return Err(unresolved(format!("{r}: block {block} has no {rest}")));
     };
     let owner = match kind {
         Kind::Pin => format!("{block}/{}", rest.split_once('/').map_or(rest, |(c, _)| c)),
+        // A harness's leaf is drawn by its harness (plan 18.C).
+        Kind::Harness => format!("{block}/{}", rest.split_once('/').map_or(rest, |(h, _)| h)),
         _ => r.to_owned(),
     };
     Ok(Resolved {
@@ -150,6 +183,7 @@ fn names(p: &Project, b: &BlockFiles) -> Vec<String> {
     if let Ok(x) = &b.block.item {
         out.extend(x.ports.keys().map(|k| format!("{id}/port:{k}")));
         out.extend(x.buses.keys().map(|k| format!("{id}/bus:{k}")));
+        out.extend(x.harnesses.keys().map(|k| format!("{id}/harness:{k}")));
     }
     if let Some(Ok(l)) = &b.layout {
         out.extend(l.regions.keys().map(|k| format!("{id}/region:{k}")));
@@ -218,6 +252,12 @@ mod tests {
             ("top/rail:gnd", Kind::Rail, "top/rail:gnd"),
             ("top/instance:ch_a", Kind::Instance, "top/instance:ch_a"),
             ("top/label:sda@r1/1", Kind::Label, "top/label:sda@r1/1"),
+            // A label on a wire, by its anchor (plan 18.B).
+            (
+                "top/label:sda@wire:s1@1270000,2540000",
+                Kind::Label,
+                "top/label:sda@wire:s1@1270000,2540000",
+            ),
         ] {
             let got = resolve(&p, r).unwrap_or_else(|e| panic!("{r}: {e:?}"));
             assert_eq!(
@@ -264,6 +304,32 @@ mod tests {
             objects(&p, &["top/r1/1".into(), "top/gone".into()]),
             vec![serde_json::json!({"ref": "top/r1/1", "kind": "pin", "block": "top"})]
         );
+    }
+
+    /// A net is referenced by its name too (ryueda 18.B), resolving to
+    /// its ID's owner.
+    #[test]
+    fn a_net_is_referenced_by_its_name_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("board");
+        manifest(&board, ProjectKind::Design, &[]);
+        library_in(&board);
+        design_in(&board);
+        let p = Project::load(&board).unwrap();
+        let name = p
+            .conn
+            .blocks
+            .values()
+            .find(|b| b.id.as_str() == "top")
+            .unwrap()
+            .nets[&Id::parse("sda", "net").unwrap()]
+            .item
+            .as_ref()
+            .unwrap()
+            .name
+            .clone();
+        let got = resolve(&p, &format!("top/{name}")).unwrap();
+        assert_eq!((got.kind, got.owner.as_str()), (Kind::Net, "top/sda"));
     }
 
     #[test]

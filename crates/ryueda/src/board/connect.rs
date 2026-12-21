@@ -2,12 +2,13 @@
 //! layout, compared with the design's own netlist (one point per pad), and
 //! for each open net the connections an agent draws next.
 
+use super::kept::{Courtyards, PadBodies};
 use super::layout::{self, Built, Key};
 use super::pour::PourInfo;
 use super::shapes::{BoardShapes, Obj, ObjShapes, Pieces};
 use rayon::prelude::*;
 use ryu_board::geom::{Point, Rect};
-use ryu_copper::connect::{Copper, IslandId, Landing, Node, Placement};
+use ryu_copper::connect::{Copper, IslandId, IslandView, Landing, Node, Placement};
 use ryu_copper::layout::{Hole, Item, NetPoint};
 use ryu_copper::measure::{Body, BodyOptions, Distance};
 use ryu_copper::netlist::{self, Open, Report};
@@ -22,6 +23,14 @@ use std::sync::{Arc, Mutex};
 pub struct Changed {
     pub keys: BTreeSet<Key>,
     pub refs: BTreeSet<String>,
+    /// The boxes the copper edit marked: every changed body's or hole's,
+    /// before and after (ryueda 21.C: the controlled nets they meet are
+    /// judged again).
+    pub marks: Vec<Rect>,
+    /// The keys the copper noted changed (re-resolved by a neighbour's
+    /// edit among them), for the pour gaps an edit keeps (plan 1478
+    /// addendum 7).
+    pub(crate) resolved: BTreeSet<Key>,
 }
 
 /// A board's copper, connected and compared.
@@ -35,6 +44,18 @@ pub struct Connectivity {
     /// Where each of the layout's points landed, in the points' order.
     pub placed: Vec<Placement<Key>>,
     pub report: Report<Key>,
+    /// The compare kept for the next edit (ryueda 21.C, #1129).
+    pub(crate) compare: netlist::Compare<Key>,
+    /// Every island, kept across edits (ryueda 21.C, #1127): what the
+    /// check's rules read instead of building `Copper::islands` again.
+    pub view: IslandView<Key>,
+    /// The open nets' measures, kept across edits (ryueda 21.C).
+    pub measured: Measured,
+    /// The pads' mask openings and surface copper as bodies, kept across
+    /// edits (ryueda 21.C).
+    pub pads: PadBodies,
+    /// The courtyards as bodies, kept across edits (ryueda 21.C).
+    pub courtyards: Courtyards,
 }
 
 /// An unrouted connection: the nearest pair of pieces between two islands
@@ -57,13 +78,26 @@ pub fn connect(board: &str, s: &BoardShapes) -> Connectivity {
         .map(|p| copper.land(p.at, p.side))
         .collect();
     let placed: Vec<Placement<Key>> = landed.iter().map(|l| copper.placement_of(l)).collect();
-    let report = netlist::compare_placed(&copper, &built.layout.points, &placed);
+    let mut compare = netlist::Compare::default();
+    let view = IslandView::new(&copper);
+    let report = compare.apply(
+        &view,
+        &copper,
+        &built.layout.points,
+        &placed,
+        &BTreeSet::new(),
+    );
     Connectivity {
         built,
         copper,
         landed,
         placed,
         report,
+        compare,
+        view,
+        measured: Measured::default(),
+        pads: PadBodies::new(&s.pads),
+        courtyards: Courtyards::new(&s.courtyards),
     }
 }
 
@@ -122,23 +156,26 @@ impl Connectivity {
         let mut holes: Diff<Hole> = BTreeMap::new();
         let mut pads_gone: Vec<(String, String)> = Vec::new();
         let mut pads_new: Vec<((String, String), String)> = Vec::new();
+        let mut pad_infos: Vec<&super::shapes::PadInfo> = Vec::new();
+        let mut yards_gone: Vec<&str> = Vec::new();
+        let mut yards_new: Vec<&super::shapes::CourtyardInfo> = Vec::new();
         let rebuilt = match delta {
             Some(d) => {
                 let (mut before, mut after) = (Part::default(), Part::default());
-                let mut objs: BTreeSet<&Obj> = BTreeSet::new();
-                for (k, (h, _)) in &d.now.by {
-                    if d.was.by.get(k).is_none_or(|(g, _)| g != h) {
-                        objs.insert(k);
-                    }
-                }
-                for k in d.was.by.keys() {
-                    if !d.now.by.contains_key(k) {
-                        objs.insert(k);
-                    }
-                }
+                // The objects whose hash moved, from the chunks the
+                // write copied (21.C): those shared hold every other.
+                let objs: BTreeSet<&Obj> = d
+                    .was
+                    .by
+                    .pairs(&d.now.by)
+                    .into_iter()
+                    .filter(|(_, a, b)| a.map(|x| &x.0) != b.map(|x| &x.0))
+                    .map(|(k, _, _)| k)
+                    .collect();
                 for o in objs {
                     if let Some((_, p)) = d.was.by.get(o) {
                         before.of_piece(n, p);
+                        yards_gone.extend(p.courtyards.iter().map(|x| x.occurrence.as_str()));
                         pads_gone.extend(
                             p.pads
                                 .iter()
@@ -147,6 +184,8 @@ impl Connectivity {
                     }
                     if let Some((_, p)) = d.now.by.get(o) {
                         after.of_piece(n, p);
+                        pad_infos.extend(&p.pads);
+                        yards_new.extend(&p.courtyards);
                         pads_new.extend(p.pads.iter().map(|pd| {
                             (
                                 (pd.occurrence.clone(), pd.pad.clone()),
@@ -166,7 +205,14 @@ impl Connectivity {
                 for id in ids {
                     let a = was.get(id).map(|&i| &d.old_pours[i]);
                     let b = now.get(id).map(|&i| &s.pours[i]);
-                    if a == b {
+                    // The same pour refilled: only the places whose
+                    // region isn't the last fill's `Arc` (21.C). Another
+                    // net or layer changes every item: put whole.
+                    if let (Some(f), Some(g)) = (a, b)
+                        && f.net == g.net
+                        && f.layer == g.layer
+                    {
+                        layout::put_pour_changed(f, g, &mut before.items, &mut after.items);
                         continue;
                     }
                     if let Some(f) = a {
@@ -270,14 +316,41 @@ impl Connectivity {
         // The layout carried over: rebuilt whole, or edited by key.
         let stage = crate::profile::stage("apply.layout");
         let old_points = match rebuilt {
-            Some(built) => std::mem::replace(&mut self.built, built).layout.points,
+            Some(built) => {
+                self.pads = PadBodies::new(&s.pads);
+                self.courtyards = Courtyards::new(&s.courtyards);
+                std::mem::replace(&mut self.built, built).layout.points
+            }
             None => {
+                self.pads.edit(&pads_gone, pad_infos);
+                self.courtyards.edit(yards_gone, yards_new);
+                // The keys whose reference may change: those edited, and
+                // the pads whose reference the pads' map renames. Out of
+                // the reference index now, back in once edited.
+                let mut renamed: BTreeSet<Key> =
+                    items.keys().chain(holes.keys()).cloned().collect();
+                for (occ, pad) in pads_gone.iter().chain(pads_new.iter().map(|(k, _)| k)) {
+                    renamed.extend(self.built.pad_keys(occ, pad));
+                }
+                for k in &renamed {
+                    self.built.unindex_key(k);
+                }
                 let l = &mut self.built.layout;
+                let used = &mut self.built.used;
+                let nl = l.layers.len();
                 for (k, (_, b)) in &items {
-                    match b {
-                        Some(it) => l.items.insert(k.clone(), it.clone()),
+                    let was = match b {
+                        Some(it) => {
+                            if let Some(i) = layout::uses(it, nl) {
+                                used[i] += 1;
+                            }
+                            l.items.insert(k.clone(), it.clone())
+                        }
                         None => l.items.remove(k),
                     };
+                    if let Some(i) = was.as_ref().and_then(|it| layout::uses(it, nl)) {
+                        used[i] -= 1;
+                    }
                 }
                 for (k, (_, b)) in &holes {
                     match b {
@@ -289,8 +362,35 @@ impl Connectivity {
                     self.built.pads.remove(k);
                 }
                 self.built.pads.extend(pads_new);
+                let renamed_board = self.built.board != board;
                 self.built.board = board.to_owned();
                 self.built.layers = names;
+                // ryueda 16.C: a pour made whole or not changes its kind.
+                self.built.planes = s
+                    .pours
+                    .iter()
+                    .filter(|f| f.whole)
+                    .map(|f| f.id.as_str().to_owned())
+                    .collect();
+                if renamed_board {
+                    // Every reference names the board.
+                    self.built.by_ref.clear();
+                    renamed = self
+                        .built
+                        .layout
+                        .items
+                        .keys()
+                        .chain(self.built.layout.holes.keys())
+                        .cloned()
+                        .collect();
+                }
+                for k in &renamed {
+                    if self.built.layout.items.contains_key(k)
+                        || self.built.layout.holes.contains_key(k)
+                    {
+                        self.built.index_key(k);
+                    }
+                }
                 std::mem::replace(
                     &mut self.built.layout.points,
                     layout::points_of(n, &s.pads, &s.holes),
@@ -300,8 +400,26 @@ impl Connectivity {
         drop(stage);
         // The copper edited as `Copper::apply_layout` does: items and
         // holes gone or changed out, then holes and items in.
+        // An item whose net alone changed (a via's or track's `edit --net`,
+        // a rekey) only has its claim set (ryueda 15.B): connectivity is
+        // geometry alone, so nothing resolves again and nothing is marked.
+        // Before, a via's re-net re-resolved every cluster its hole joined.
         let stage = crate::profile::stage("apply.copper");
         self.copper.mark_changes();
+        // The items whose claim alone was set: their islands' claims are
+        // read again by the kept view (ryueda 21.C), though the copper
+        // marks nothing.
+        let mut claimed: BTreeSet<Key> = BTreeSet::new();
+        items.retain(|k, (a, b)| match (a, b) {
+            (Some(a), Some(b)) if a.layer == b.layer && a.shape == b.shape => {
+                let set = self.copper.set_claim(k, b.net.clone());
+                if set {
+                    claimed.insert(k.clone());
+                }
+                !set
+            }
+            _ => true,
+        });
         for (k, (a, _)) in &items {
             if a.is_some() {
                 self.copper.remove_item(k);
@@ -323,6 +441,7 @@ impl Connectivity {
             }
         }
         let marks = self.copper.take_marks();
+        let changed = self.copper.take_changed();
         drop(stage);
         let stage = crate::profile::stage("apply.read");
         let new = &self.built.layout;
@@ -367,9 +486,26 @@ impl Connectivity {
         self.placed = landed.iter().map(|l| copper.placement_of(l)).collect();
         self.landed = landed;
         drop(stage);
+        let stage = crate::profile::stage("apply.view");
+        let redone = if claimed.is_empty() {
+            self.view.apply(&self.copper, &changed)
+        } else {
+            let mut redo = changed.clone();
+            redo.extend(claimed);
+            self.view.apply(&self.copper, &redo)
+        };
+        self.measured.forget(&redone);
+        drop(stage);
         let _stage = crate::profile::stage("apply.compare");
-        self.report = netlist::compare_placed(&self.copper, &new.points, &self.placed);
-        Some(Changed { keys, refs })
+        self.report =
+            self.compare
+                .apply(&self.view, &self.copper, &new.points, &self.placed, &redone);
+        Some(Changed {
+            keys,
+            refs,
+            marks,
+            resolved: changed,
+        })
     }
 
     /// Every piece of an island with its body.
@@ -418,13 +554,26 @@ type Bodies = Arc<Vec<((Key, u32), Body)>>;
 /// measures them (the lesser index first), so a shared measure is the one
 /// a fresh tree would take. Islands are numbered as they are first asked
 /// for, so a tree's rounds look pairs up by number, one lock a round.
+///
+/// Kept on [`Connectivity`] across edits (ryueda 21.C, #1127): an edit
+/// forgets the islands it changed ([`Measured::forget`]), and every other
+/// island's bodies and pairs are its very bodies and pairs again.
 #[derive(Default)]
 pub struct Measured {
     store: Mutex<Store>,
     measured: AtomicUsize,
 }
 
-#[derive(Default)]
+impl Clone for Measured {
+    fn clone(&self) -> Measured {
+        Measured {
+            store: Mutex::new(self.store.lock().unwrap().clone()),
+            measured: AtomicUsize::new(self.measured.load(Ordering::Relaxed)),
+        }
+    }
+}
+
+#[derive(Clone, Default)]
 struct Store {
     slots: HashMap<IslandId<Key>, usize>,
     bodies: Vec<Bodies>,
@@ -433,6 +582,23 @@ struct Store {
 }
 
 impl Measured {
+    /// Forgets islands an edit redid ([`IslandView::apply`]'s): their
+    /// slots and every pair holding one. Their bodies stay unreachable
+    /// until the store is cleared, when it holds four times the slots it
+    /// uses.
+    pub fn forget(&self, ids: &BTreeSet<IslandId<Key>>) {
+        let mut s = self.store.lock().unwrap();
+        let gone: std::collections::HashSet<usize> =
+            ids.iter().filter_map(|id| s.slots.remove(id)).collect();
+        if !gone.is_empty() {
+            s.pairs
+                .retain(|(a, b), _| !gone.contains(a) && !gone.contains(b));
+        }
+        if s.bodies.len() > 1024 && s.bodies.len() > 4 * s.slots.len() {
+            *s = Store::default();
+        }
+    }
+
     /// How many pairs of islands were measured, not taken from before.
     pub fn pairs_measured(&self) -> usize {
         self.measured.load(Ordering::Relaxed)

@@ -92,6 +92,10 @@ impl Names<'_> {
                 .map(|id| format!("port:{id}"))
                 .ok_or_else(|| not_found("port", p, self.b));
         }
+        // A harness's connector (plan 18.C): `harness:<name or id>`.
+        if let Some(h) = text.strip_prefix("harness:") {
+            return self.harness(h).map(|key| format!("{key}#1"));
+        }
         let iid = text.strip_prefix("instance:").unwrap_or(text);
         if let Some(id) = self.b.instances.keys().find(|k| k.as_str() == iid) {
             // A layer of a stack names the stack's one symbol.
@@ -266,7 +270,7 @@ impl Names<'_> {
         if let Some(port) = text.strip_prefix("port:") {
             return self.part(&format!("port:{port}"));
         }
-        if let Some(id) = self.b.net(text) {
+        if let Some(id) = self.b.net(text)? {
             return Ok(id.to_string());
         }
         if let Some(n) = input.nets.iter().find(|n| n.name == text) {
@@ -290,10 +294,36 @@ impl Names<'_> {
         Err(not_found("bus", text, self.b))
     }
 
-    /// How a part key reads: a designator, a unit, an instance or a port.
+    /// The harness `text` names (plan 18.C): `harness:<name or id>`, or
+    /// a harness's name: its key `harness:<id>`.
+    pub fn harness(&self, text: &str) -> Result<String> {
+        let want = text.strip_prefix("harness:").unwrap_or(text);
+        let hs = &self.built.input.harnesses;
+        if let Some(h) = hs.iter().find(|h| h.key == format!("harness:{want}")) {
+            return Ok(h.key.clone());
+        }
+        let named: Vec<&ryusch::input::Harness> = hs.iter().filter(|h| h.name == want).collect();
+        if let [one] = named.as_slice() {
+            return Ok(one.key.clone());
+        }
+        Err(not_found("harness", text, self.b))
+    }
+
+    /// How a part key reads: a designator, a unit, an instance, a port or
+    /// a harness's connector.
     pub fn part_text(&self, key: &str) -> String {
         if key.starts_with("instance:") {
             return key.to_owned();
+        }
+        if let Some(h) = key
+            .strip_prefix("harness:")
+            .and_then(|k| k.strip_suffix("#1"))
+        {
+            let key = format!("harness:{h}");
+            return match self.built.input.harnesses.iter().find(|x| x.key == key) {
+                Some(x) => format!("harness:{}", x.name),
+                None => key,
+            };
         }
         if let Some(id) = key.strip_prefix("port:") {
             let name = self
@@ -462,16 +492,63 @@ impl Names<'_> {
                 parts(l),
                 if *mirror { " mirror" } else { "" }
             ),
-            Instruction::Net { net, style } => format!(
+            Instruction::Net {
+                net, bus: Some(b), ..
+            } => format!(
+                "net {} bus {}",
+                Self::quote(&self.net_text(net)),
+                Self::quote(&self.net_text(b))
+            ),
+            Instruction::Net { net, style, .. } => format!(
                 "net {} {}",
                 Self::quote(&self.net_text(net)),
                 match style {
                     NetStyle::Wire => "wire",
                     NetStyle::Label => "label",
                     NetStyle::Port => "port",
+                    NetStyle::Grouped => "grouped",
                     NetStyle::Bus => "bus",
                 }
             ),
+            Instruction::Label {
+                net,
+                at,
+                side: s,
+                within,
+            } => {
+                let net = Self::quote(&self.net_text(net));
+                match (at, within) {
+                    (Some(pin), _) => {
+                        let pin = match pin.rsplit_once('/') {
+                            Some((k, n)) => pin_text(k, n),
+                            None => self.part_text(pin),
+                        };
+                        match s {
+                            Some(x) => {
+                                format!("label {net} at {} {}", Self::quote(&pin), side(*x))
+                            }
+                            None => format!("label {net} at {}", Self::quote(&pin)),
+                        }
+                    }
+                    (_, Some(w)) => {
+                        // A region by its title where that names it back,
+                        // as `note` writes it.
+                        let w = match w.strip_prefix("region:") {
+                            Some(id) => match &self.b.layout {
+                                Some(Ok(l)) => l
+                                    .regions
+                                    .get(id)
+                                    .filter(|r| self.region(&r.title).ok().as_deref() == Some(id))
+                                    .map_or_else(|| w.clone(), |r| r.title.clone()),
+                                _ => w.clone(),
+                            },
+                            None => w.clone(),
+                        };
+                        format!("label {net} in {}", Self::quote(&w))
+                    }
+                    _ => format!("label {net}"),
+                }
+            }
             Instruction::Idiom { parts: l, kind } => format!(
                 "idiom {} {}",
                 parts(l),
@@ -583,7 +660,9 @@ pub const FORMS: &[&str] = &[
     "edge X... left|right|top|bottom",
     "orient X... 0|90|180|270 [mirror]",
     "text X... refdes|value|both left|right|above|below",
-    "net N wire|label|port|bus (a bus by its name or bus:NAME)",
+    "net N wire|label|port|grouped|bus (grouped: wire within regions, label between; a bus by its name or bus:NAME)",
+    "net N bus BUS (a net in more than one bus: the bus it is drawn in)",
+    "label N at PIN [left|right|above|below] | label N in REGION|SHEET (any number a net; a rail's is its port)",
     "note REGION|SHEET TEXT (one line, up to 120 characters; {property} filled)",
     "idiom X... KIND|none",
     "flow X... reversed",
@@ -837,33 +916,103 @@ impl Names<'_> {
                 }
             }
             "net" => {
-                if rest.len() != 2 {
-                    return Err(usage(text, form));
-                }
-                let style = match rest[1].as_str() {
-                    "wire" => NetStyle::Wire,
-                    "label" => NetStyle::Label,
-                    "port" => NetStyle::Port,
-                    "bus" => NetStyle::Bus,
-                    _ => return Err(usage(text, form)),
-                };
-                // A net first; a bus by `bus:NAME`, or by its name where no
-                // net has it (plan 2.C).
-                let net = if rest[0].starts_with("bus:") {
-                    self.bus(&rest[0])?
+                // Plan 18.C: the bus a net in more than one is drawn in.
+                let named_bus = if rest.len() == 3 && rest[1] == "bus" {
+                    Some((self.net(&rest[0])?, self.bus(&rest[2])?))
                 } else {
-                    match self.net(&rest[0]) {
-                        Ok(n) => n,
-                        Err(e) => self.bus(&rest[0]).map_err(|_| e)?,
-                    }
+                    None
                 };
-                if style == NetStyle::Bus && !net.starts_with("bus:") {
-                    return Err(usage(
-                        text,
-                        "net BUS bus: only a bus is drawn as one (bus:NAME)",
-                    ));
+                if let Some((net, bus)) = named_bus {
+                    Instruction::Net {
+                        net,
+                        style: NetStyle::Bus,
+                        bus: Some(bus),
+                    }
+                } else {
+                    let long = ["wire", "within", "regions,", "label", "between"];
+                    let style_words: Vec<&str> = rest.iter().skip(1).map(String::as_str).collect();
+                    let style = if style_words == long {
+                        NetStyle::Grouped
+                    } else {
+                        if rest.len() != 2 {
+                            return Err(usage(text, form));
+                        }
+                        match rest[1].as_str() {
+                            "wire" => NetStyle::Wire,
+                            "label" => NetStyle::Label,
+                            "port" => NetStyle::Port,
+                            "grouped" => NetStyle::Grouped,
+                            "bus" => NetStyle::Bus,
+                            _ => return Err(usage(text, form)),
+                        }
+                    };
+                    // A net first; a bus by `bus:NAME`, or by its name where no
+                    // net has it (plan 2.C).
+                    let net = if rest[0].starts_with("bus:") {
+                        self.bus(&rest[0])?
+                    } else {
+                        match self.net(&rest[0]) {
+                            Ok(n) => n,
+                            Err(e) => self.bus(&rest[0]).map_err(|_| e)?,
+                        }
+                    };
+                    if style == NetStyle::Bus && !net.starts_with("bus:") {
+                        return Err(usage(
+                            text,
+                            "net BUS bus: only a bus is drawn as one (bus:NAME)",
+                        ));
+                    }
+                    Instruction::Net {
+                        net,
+                        style,
+                        bus: None,
+                    }
                 }
-                Instruction::Net { net, style }
+            }
+            "label" => {
+                let form = "label N at PIN [left|right|above|below] | label N in REGION|SHEET";
+                let (net, rest2) = rest.split_first().ok_or_else(|| usage(text, form))?;
+                let net = self.net(net)?;
+                match rest2 {
+                    [w, pin] | [w, pin, _] if w == "at" => {
+                        let at = self.pin(pin)?;
+                        let side = match rest2.get(2) {
+                            Some(s) => Some(side(s)?),
+                            None => None,
+                        };
+                        Instruction::Label {
+                            net,
+                            at: Some(at),
+                            side,
+                            within: None,
+                        }
+                    }
+                    [w, place] if w == "in" => {
+                        let within = if let Some(id) = place.strip_prefix("region:") {
+                            format!("region:{}", self.region(id)?)
+                        } else if let Ok(id) = self.region(place) {
+                            format!("region:{id}")
+                        } else {
+                            // A sheet by ID or name, as `note` reads one.
+                            match &self.b.layout {
+                                Some(Ok(l)) => l
+                                    .sheets
+                                    .iter()
+                                    .find(|(id, x)| *id == place || x.name == *place)
+                                    .map(|(id, _)| id.clone()),
+                                _ => None,
+                            }
+                            .unwrap_or_else(|| place.clone())
+                        };
+                        Instruction::Label {
+                            net,
+                            at: None,
+                            side: None,
+                            within: Some(within),
+                        }
+                    }
+                    _ => return Err(usage(text, form)),
+                }
             }
             "idiom" => {
                 let (x, t) = last(1)?;
@@ -928,6 +1077,7 @@ pub fn of_text(of: &Of) -> String {
         Of::Unit { component, unit } => format!("{component}:{unit}"),
         Of::Instance(i) => format!("instance:{i}"),
         Of::Port(p) => format!("port:{p}"),
+        Of::Harness(h) => format!("harness:{h}#1"),
     }
 }
 
@@ -1087,6 +1237,7 @@ mod tests {
         let bus = |key: &str, style| Instruction::Net {
             net: key.into(),
             style,
+            bus: None,
         };
         assert_eq!(read("net D bus"), bus("bus:b1", NetStyle::Bus));
         assert_eq!(read("net bus:D label"), bus("bus:b1", NetStyle::Label));
@@ -1103,5 +1254,81 @@ mod tests {
         // Written back as read.
         assert_eq!(names.text(&bus("bus:b1", NetStyle::Bus)), "net D bus");
         assert_eq!(names.text(&bus("bus:b2", NetStyle::Bus)), "net bus:SDA bus");
+    }
+
+    /// `label N at PIN [side]`, `label N in REGION|SHEET`, and `net N
+    /// grouped` (or its long form) read and write back (plan 18.B).
+    #[test]
+    fn labels_and_grouped_nets_read_and_write() {
+        let (_dir, p) = crate::netlist::tests::project(&[]);
+        let b = p
+            .conn
+            .block(&crate::id::Id::parse("top", "b").unwrap())
+            .unwrap();
+        let built = crate::schem::build(&p, b).unwrap();
+        let names = Names {
+            p: &p,
+            b,
+            built: &built,
+        };
+        let read = |t: &str| match names.read(t) {
+            Ok(Said::Do(i)) => i,
+            other => panic!("{t}: {other:?}"),
+        };
+        // A net with a pin, and that pin.
+        let input = &built.input;
+        let (n, part, pin) = input
+            .parts
+            .iter()
+            .filter(|x| !x.key.contains(':') && !x.refdes.is_empty())
+            .find_map(|x| {
+                x.pins
+                    .iter()
+                    .find_map(|q| q.net.map(|n| (n, x.key.clone(), q.number.clone())))
+            })
+            .expect("a part's pin on a net");
+        let key = input.nets[n].key.clone();
+        let name = names.net_text(&key);
+        let at = Instruction::Label {
+            net: key.clone(),
+            at: Some(format!("{part}/{pin}")),
+            side: Some(Side::Left),
+            within: None,
+        };
+        let said = names.text(&at);
+        assert!(
+            said.starts_with("label ") && said.ends_with(" left"),
+            "{said}"
+        );
+        assert_eq!(read(&said), at);
+        let within = read(&format!("label {} in s1", Names::quote(&name)));
+        assert_eq!(
+            within,
+            Instruction::Label {
+                net: key.clone(),
+                at: None,
+                side: None,
+                within: Some("s1".into())
+            }
+        );
+        assert_eq!(
+            names.text(&within),
+            format!("label {} in s1", Names::quote(&name))
+        );
+        let g = Instruction::Net {
+            net: key.clone(),
+            style: NetStyle::Grouped,
+            bus: None,
+        };
+        let q = Names::quote(&name);
+        assert_eq!(read(&format!("net {q} grouped")), g);
+        assert_eq!(
+            read(&format!("net {q} wire within regions, label between")),
+            g
+        );
+        assert_eq!(names.text(&g), format!("net {q} grouped"));
+        // An unknown word, or no pin: usage.
+        assert!(names.read(&format!("label {q} beside {part}")).is_err());
+        assert!(names.read(&format!("label {q} at")).is_err());
     }
 }

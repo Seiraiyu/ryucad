@@ -339,6 +339,7 @@ static EMPTY_STYLE: Style = Style {
         weights: BTreeMap::new(),
         severity: BTreeMap::new(),
     },
+    drawing_standard: None,
 };
 
 /// A block's objects as a style names them: each component (with every
@@ -470,6 +471,23 @@ pub fn objects(
                 component_class: None,
                 libcomp: None,
                 tags: n.tags.clone(),
+            });
+        }
+    }
+    // Harnesses (plan 18.C): the line keyed as the layout keys it.
+    if let Ok(blk) = &b.block.item {
+        for hid in blk.harnesses.keys() {
+            out.push(Object {
+                kind: Kind::Harness,
+                key: format!("harness:{hid}"),
+                id: format!("harness/{}/{hid}", b.id),
+                block: block.clone(),
+                regions: Vec::new(),
+                class: None,
+                rail: None,
+                component_class: None,
+                libcomp: None,
+                tags: Default::default(),
             });
         }
     }

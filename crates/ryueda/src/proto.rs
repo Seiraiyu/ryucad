@@ -9,7 +9,8 @@ use serde_json::{Value, json};
 pub use ryu_session::rpc::Answer;
 
 /// The protocol version. A CLI and a daemon talk only when theirs match.
-pub const PROTOCOL_VERSION: u32 = 1;
+/// 2: `batch` (ryueda 15.B).
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// What `ryueda version` reports. Its `ryueda` key is how a client tells
 /// a ryueda daemon from another product's.
@@ -67,6 +68,16 @@ impl VersionInfo {
             .iter()
             .all(|k| v.get(k) == me.get(k))
     }
+}
+
+/// One op of a `batch` (ryueda 15.B): a request by its JSON-RPC method
+/// and params, as a line of `session --stdio` would send it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BatchOp {
+    pub method: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params: Option<Value>,
 }
 
 /// One conflict settled by `merge.resolve`.
@@ -862,12 +873,19 @@ pub enum Request {
         name: Option<String>,
         #[serde(default, flatten)]
         intent: crate::topcmd::IntentArgs,
+        /// A new ID, renamed everywhere (ryueda 15.B).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
     #[serde(rename = "rail.delete")]
     RailDelete {
         rail: String,
+        /// Where everything on the rail goes first (ryueda 15.B): a rail
+        /// or `<block>/<net>`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reassign: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -1375,6 +1393,9 @@ pub enum Request {
     BoardViaEdit {
         board: String,
         via: String,
+        /// Another net to move it to (ryueda 15.B).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        net: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         lock: Option<bool>,
         /// `LAYER=SIZE`; an empty SIZE takes a layer's diameter out.
@@ -1562,6 +1583,94 @@ pub enum Request {
     BoardDrawingDelete {
         board: String,
         drawings: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// A board document (ryueda 20.D): `type` fabrication or custom.
+    #[serde(rename = "board.document.create")]
+    BoardDocumentCreate {
+        board: String,
+        #[serde(rename = "type")]
+        kind: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        orientation: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        standard: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    #[serde(rename = "board.document.list")]
+    BoardDocumentList { board: String },
+    #[serde(rename = "board.document.show")]
+    BoardDocumentShow { board: String, document: String },
+    #[serde(rename = "board.document.describe")]
+    BoardDocumentDescribe { board: String, document: String },
+    /// The drawing lint's findings and each sheet's score, for one
+    /// document or every one of the board's; with `explain`, one rule
+    /// (ryueda 20.E).
+    #[serde(rename = "board.document.lint")]
+    BoardDocumentLint {
+        board: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        document: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        explain: Option<String>,
+    },
+    /// `ops`: a list of `{op: add|remove|set|move, …}`, all or nothing.
+    #[serde(rename = "board.document.edit")]
+    BoardDocumentEdit {
+        board: String,
+        document: String,
+        ops: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    #[serde(rename = "board.document.layout")]
+    BoardDocumentLayout {
+        board: String,
+        document: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// One sheet as `png` or `svg`.
+    #[serde(rename = "board.document.render")]
+    BoardDocumentRender {
+        board: String,
+        document: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sheet: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        format: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scale: Option<f32>,
+    },
+    /// The document as `pdf`, or one sheet as `svg` or `dxf`.
+    #[serde(rename = "board.document.export")]
+    BoardDocumentExport {
+        board: String,
+        document: String,
+        format: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sheet: Option<String>,
+    },
+    #[serde(rename = "board.document.delete")]
+    BoardDocumentDelete {
+        board: String,
+        documents: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    #[serde(rename = "board.document.rename")]
+    BoardDocumentRename {
+        board: String,
+        document: String,
+        to: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -1943,6 +2052,10 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         thermal_spoke: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        spokes: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spoke_angle: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         islands: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
@@ -1956,6 +2069,9 @@ pub enum Request {
     BoardPourEdit {
         board: String,
         pour: String,
+        /// Another net to move it to (ryueda 15.B).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        net: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         layer: Option<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1978,6 +2094,10 @@ pub enum Request {
         thermal_gap: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         thermal_spoke: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spokes: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spoke_angle: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         islands: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2146,6 +2266,9 @@ pub enum Request {
         /// The IPC-2581 file's time, `YYYY-MM-DDTHH:MM:SSZ`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         time_stamp: Option<String>,
+        /// Leave the board's documents out of the package (ryueda 20.E).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_documents: bool,
     },
     /// A functional block, its ID random unless given.
     #[serde(rename = "block.create")]
@@ -2170,6 +2293,9 @@ pub enum Request {
         ports: Vec<crate::topcmd::PortOp>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         buses: Vec<crate::topcmd::BusOp>,
+        /// Harnesses added and removed (plan 18.C), before the ports.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        harnesses: Vec<crate::topcmd::HarnessOp>,
         /// Defaults for every placement: text sets, `null` removes.
         #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
         properties: serde_json::Map<String, Value>,
@@ -2276,6 +2402,9 @@ pub enum Request {
         pair_with: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         polarity: Option<crate::conn::Polarity>,
+        /// A new ID, renamed everywhere (ryueda 15.B).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -2409,6 +2538,57 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         dry_run: bool,
     },
+    /// Add a user rule (ryueda 18.D) to a layer: `project`, `org` or
+    /// `lib/<alias>`; its ID must be new there.
+    #[serde(rename = "lint.rule.add")]
+    LintRuleAdd {
+        layer: String,
+        rule: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+        /// Each laid-out sheet's score with and without it, written
+        /// nowhere.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        /// A recorded review finding the rule starts from (`<finding>` or
+        /// `<review>/<finding>`): `rule`'s fields over what it gives.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_comment: Option<String>,
+    },
+    /// Set fields of a user rule by its full ID (`null` takes one off).
+    #[serde(rename = "lint.rule.edit")]
+    LintRuleEdit {
+        full: String,
+        set: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+    },
+    /// Remove a user rule's file, by its full ID.
+    #[serde(rename = "lint.rule.remove")]
+    LintRuleRemove {
+        full: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// One user rule in effect, with its settings after the layers.
+    #[serde(rename = "lint.rule.show")]
+    LintRuleShow { full: String },
+    /// Every rule by layer, with its state and findings.
+    #[serde(rename = "lint.rule.list")]
+    LintRuleList {},
+    /// One rule, by its full ID or as JSON, judged over every laid-out
+    /// block: its findings, or its faults where it doesn't judge.
+    #[serde(rename = "lint.rule.test")]
+    LintRuleTest { rule: Value },
+    /// Each rule's test cases (`rules/<id>.test/<case>/`, named in its
+    /// examples): all file rules', or those by full ID.
+    #[serde(rename = "lint.test")]
+    LintTest {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        rules: Vec<String>,
+    },
     /// Write a title-block template into this project's own library
     /// (plan 18.A): its JSON, and logos (PNG copied beside it; SVG
     /// converted to shapes) each into a rect of a variant.
@@ -2430,6 +2610,43 @@ pub enum Request {
     /// Remove a title-block template and its logos.
     #[serde(rename = "title_block.remove")]
     TitleBlockRemove {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// A harness type in this project's own library (plan 18.C): its
+    /// members, each a net, a bus in notation or another type.
+    #[serde(rename = "harness.create")]
+    HarnessCreate {
+        id: String,
+        name: String,
+        members: Vec<crate::harness::Member>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// A harness type renamed, members removed by name and added at the
+    /// end.
+    #[serde(rename = "harness.edit")]
+    HarnessEdit {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        add: Vec<crate::harness::Member>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        remove: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// One harness type (`<id>`, `<alias>/<id>`), its leaves and users.
+    #[serde(rename = "harness.show")]
+    HarnessShow { id: String },
+    /// Every harness type the project's libraries hold.
+    #[serde(rename = "harness.list")]
+    HarnessList {},
+    /// Remove a harness type nothing names.
+    #[serde(rename = "harness.remove")]
+    HarnessRemove {
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
@@ -2832,6 +3049,18 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         before: Option<u64>,
     },
+    /// Many writes as one change (ryueda 15.B): each op a request by
+    /// method and params, run in order in one dry session, judged once on
+    /// the end state, written once, one activity entry and one undo.
+    /// `expect` is `batch::revision` of the project the batch was written
+    /// against. `dry_run`, `brief` and `allow_errors` are the batch's
+    /// preview (`Call`).
+    #[serde(rename = "batch")]
+    Batch {
+        ops: Vec<BatchOp>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect: Option<String>,
+    },
     #[serde(rename = "undo")]
     Undo {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3141,6 +3370,11 @@ impl Request {
                 | Request::BoardSiChannelDelete { .. }
                 | Request::BoardTextAdd { .. }
                 | Request::BoardDrawingAdd { .. }
+                | Request::BoardDocumentCreate { .. }
+                | Request::BoardDocumentEdit { .. }
+                | Request::BoardDocumentLayout { .. }
+                | Request::BoardDocumentDelete { .. }
+                | Request::BoardDocumentRename { .. }
                 | Request::BoardDrawingEdit { .. }
                 | Request::BoardDrawingDelete { .. }
                 | Request::BoardKeepoutEdit { .. }
@@ -3173,6 +3407,9 @@ impl Request {
                 | Request::BoardHoleDelete { .. }
                 | Request::BlockCreate { .. }
                 | Request::BlockEdit { .. }
+                | Request::HarnessCreate { .. }
+                | Request::HarnessEdit { .. }
+                | Request::HarnessRemove { .. }
                 | Request::BlockDelete { .. }
                 | Request::ComponentAdd { .. }
                 | Request::ComponentEdit { .. }
@@ -3191,6 +3428,9 @@ impl Request {
                 | Request::ErcWaive { .. }
                 | Request::ErcConfigure { .. }
                 | Request::LintConfigure { .. }
+                | Request::LintRuleAdd { .. }
+                | Request::LintRuleEdit { .. }
+                | Request::LintRuleRemove { .. }
                 | Request::StandardsSet { .. }
                 | Request::PartsConfigure { .. }
                 | Request::PdmInit { .. }
@@ -3201,6 +3441,7 @@ impl Request {
                 | Request::ReleaseObsolete { .. }
                 | Request::Layout { .. }
                 | Request::LayoutPlace { .. }
+                | Request::Batch { .. }
                 | Request::Undo { .. }
                 | Request::Redo { .. }
         )
@@ -3242,9 +3483,165 @@ pub struct Call {
     pub preview: Preview,
 }
 
+/// Every write's method (ryueda 15.B): what [`Request::mutates`] lists,
+/// by method. `batch::batchable` reads it, since a method alone can't be
+/// asked; `writes_are_the_requests_that_mutate` keeps the two the same.
+pub const WRITES: &[&str] = &[
+    "batch",
+    "lib.add",
+    "lib.pin",
+    "lib.update",
+    "doctor.repair",
+    "merge.resolve",
+    "project.edit",
+    "symbol.create",
+    "symbol.edit",
+    "symbol.delete",
+    "footprint.create",
+    "footprint.edit",
+    "harness.create",
+    "harness.edit",
+    "harness.remove",
+    "footprint.delete",
+    "libcomp.create",
+    "libcomp.edit",
+    "libcomp.sim.set",
+    "libcomp.sim.clear",
+    "libcomp.si.set",
+    "libcomp.si.clear",
+    "libcomp.delete",
+    "import.kicad",
+    "import.altium",
+    "import.forget",
+    "import.design",
+    "import.update",
+    "rail.add",
+    "rail.edit",
+    "tag",
+    "annotate",
+    "annotate.lock",
+    "annotate.unlock",
+    "style.set",
+    "style.unset",
+    "style.rule",
+    "style.palette",
+    "rail.delete",
+    "class.add",
+    "class.edit",
+    "class.delete",
+    "design.create",
+    "design.edit",
+    "design.delete",
+    "preset.create",
+    "preset.edit",
+    "preset.delete",
+    "sim.create",
+    "sim.edit",
+    "sim.delete",
+    "review.record.add",
+    "review.record.finding",
+    "review.record.close",
+    "comment.add",
+    "comment.reply",
+    "comment.claim",
+    "comment.resolve",
+    "comment.reject",
+    "comment.reopen",
+    "comment.edit",
+    "comment.delete",
+    "comment.apply",
+    "assuming",
+    "board.create",
+    "board.rules.set",
+    "board.rules.unset",
+    "board.rules.add",
+    "board.rules.edit",
+    "board.rules.remove",
+    "board.rules.severity",
+    "board.waive",
+    "board.waive_import",
+    "board.group.move",
+    "board.keepout.add",
+    "board.si.channel.add",
+    "board.si.channel.edit",
+    "board.si.channel.delete",
+    "board.text.add",
+    "board.drawing.add",
+    "board.drawing.edit",
+    "board.drawing.delete",
+    "board.document.create",
+    "board.document.edit",
+    "board.document.layout",
+    "board.document.delete",
+    "board.document.rename",
+    "board.keepout.edit",
+    "board.keepout.delete",
+    "board.pour.add",
+    "board.pour.edit",
+    "board.pour.delete",
+    "board.group.flip",
+    "board.edit",
+    "board.envelope.apply",
+    "board.envelope.detach",
+    "board.delete",
+    "board.place",
+    "board.unplace",
+    "board.route",
+    "board.pair",
+    "board.tune",
+    "board.track.drag",
+    "board.via.move",
+    "board.track.add",
+    "board.track.edit",
+    "board.track.delete",
+    "board.unroute",
+    "board.fanout",
+    "board.swap",
+    "board.via.add",
+    "board.via.edit",
+    "board.via.delete",
+    "board.hole.add",
+    "board.hole.delete",
+    "block.create",
+    "block.edit",
+    "block.delete",
+    "component.add",
+    "component.edit",
+    "component.delete",
+    "connect",
+    "disconnect",
+    "nc",
+    "net.add",
+    "net.edit",
+    "net.rename",
+    "net.join",
+    "net.delete",
+    "instance.add",
+    "instance.edit",
+    "instance.delete",
+    "erc.waive",
+    "erc.configure",
+    "lint.configure",
+    "lint.rule.add",
+    "lint.rule.edit",
+    "lint.rule.remove",
+    "standards.set",
+    "parts.configure",
+    "pdm.init",
+    "pdm.new_id",
+    "pdm.configure",
+    "props.set",
+    "release.propose",
+    "release.obsolete",
+    "layout",
+    "layout.place",
+    "undo",
+    "redo",
+];
+
 /// Requests whose own `dry_run` field is theirs (each runs its dry run
 /// itself): the key stays in their params.
-pub const OWN_DRY: [&str; 11] = [
+pub const OWN_DRY: [&str; 13] = [
     "lib.update",
     "libcomp.create",
     "release.propose",
@@ -3253,6 +3650,8 @@ pub const OWN_DRY: [&str; 11] = [
     "import.design",
     "import.update",
     "lint.configure",
+    "lint.rule.add",
+    "lint.rule.edit",
     "layout",
     "layout.place",
     "annotate",
@@ -3400,6 +3799,99 @@ impl ryu_session::client::Call for Request {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn board_document_requests_read_and_writes_mutate() {
+        let r = Request::from_rpc(
+            "board.document.create",
+            Some(serde_json::json!({"board": "b", "type": "fabrication"})),
+        )
+        .unwrap();
+        assert!(r.mutates());
+        let r = Request::from_rpc(
+            "board.document.edit",
+            Some(serde_json::json!({"board": "b", "document": "fab", "ops": []})),
+        )
+        .unwrap();
+        assert!(r.mutates());
+        let r = Request::from_rpc(
+            "board.document.show",
+            Some(serde_json::json!({"board": "b", "document": "fab"})),
+        )
+        .unwrap();
+        assert!(!r.mutates());
+        let r = Request::from_rpc(
+            "board.document.export",
+            Some(serde_json::json!({"board": "b", "document": "fab", "format": "pdf"})),
+        )
+        .unwrap();
+        assert!(!r.mutates());
+        assert!(
+            Request::from_rpc(
+                "board.document.show",
+                Some(serde_json::json!({"board": "b"}))
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn a_batch_is_a_long_write_of_protocol_two() {
+        assert_eq!(PROTOCOL_VERSION, 2);
+        let c = Call::from_rpc(
+            "batch",
+            Some(json!({
+                "ops": [{"method": "net.add", "params": {"block": "b", "name": "N"}}],
+                "expect": "abc", "dry_run": true, "allow_errors": true
+            })),
+        )
+        .unwrap();
+        assert!(c.preview.dry_run && c.preview.allow_errors);
+        match &c.req {
+            Request::Batch { ops, expect } => {
+                assert_eq!(ops.len(), 1);
+                assert_eq!(expect.as_deref(), Some("abc"));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(c.req.mutates());
+        assert!(WRITES.contains(&"batch"));
+        assert!(!crate::batch::batchable("batch"));
+        assert!(<crate::Eda as ryu_session::Serve>::LONG.contains(&"batch"));
+    }
+
+    /// Each variant `mutates()` lists, by its serde rename, is in
+    /// [`super::WRITES`], and nothing else is.
+    #[test]
+    fn writes_are_the_requests_that_mutate() {
+        let text = include_str!("proto.rs");
+        let body = text
+            .split("pub fn mutates(&self) -> bool {")
+            .nth(1)
+            .unwrap()
+            .split("pub fn mutates_ignoring_dry")
+            .next()
+            .unwrap();
+        let mut want: Vec<String> = Vec::new();
+        for s in body.split("Request::").skip(1) {
+            let v: String = s
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            let at = [" {", ",", "{"]
+                .iter()
+                .find_map(|end| text.find(&format!("\n    {v}{end}")));
+            let Some(at) = at else { continue };
+            let head = &text[..at];
+            let r = head.rfind("rename = \"").unwrap();
+            want.push(head[r + 10..].split('"').next().unwrap().to_owned());
+        }
+        want.sort();
+        want.dedup();
+        let mut got: Vec<String> = super::WRITES.iter().map(|s| (*s).to_owned()).collect();
+        got.sort();
+        assert_eq!(got, want, "WRITES must list every method mutates() does");
+    }
+
     use super::*;
 
     /// ryueda 15.A: `OWN_DRY` names exactly the requests with a `dry_run`
@@ -3529,7 +4021,8 @@ mod tests {
                 "import.check",
                 "release.package",
                 "release.package.verify",
-                "sim.run"
+                "sim.run",
+                "batch"
             ]
         );
         let r = Request::from_rpc(

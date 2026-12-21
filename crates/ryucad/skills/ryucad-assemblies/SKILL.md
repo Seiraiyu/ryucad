@@ -33,4 +33,5 @@ ryucad bom kit
 | To | Read |
 |---|---|
 | Mates, and naming the faces they join | `references/mates.md` (`ryucad docs mates`) |
-| Interference, clearance and motion checks | `references/checks.md` (`ryucad docs checks`) |
+| Interference, clearance, motion and fastener checks | `references/checks.md` (`ryucad docs checks`) |
+| Bought parts: the catalogue, search, place by part number, prices | `references/components.md` (`ryucad docs components`) |

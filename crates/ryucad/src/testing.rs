@@ -28,6 +28,58 @@ pub(crate) fn fresh() -> (tempfile::TempDir, Session) {
     (dir, s)
 }
 
+/// A local HTTP site answering `pages` (method, path, body), anything
+/// else 404, for as long as the test runs. Its base address.
+pub(crate) fn serve_site(pages: Vec<(ryueda_parts::fetch::Method, String, Vec<u8>)>) -> String {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut line = String::new();
+            if r.read_line(&mut line).is_err() {
+                continue;
+            }
+            let mut words = line.split_whitespace();
+            let (method, path) = (
+                words.next().unwrap_or("").to_owned(),
+                words.next().unwrap_or("").to_owned(),
+            );
+            let mut length = 0usize;
+            loop {
+                let mut h = String::new();
+                if r.read_line(&mut h).is_err() || h.trim().is_empty() {
+                    break;
+                }
+                if let Some((k, v)) = h.split_once(':')
+                    && k.eq_ignore_ascii_case("content-length")
+                {
+                    length = v.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut body = vec![0; length];
+            let _ = r.read_exact(&mut body);
+            let found = pages
+                .iter()
+                .find(|(m, p, _)| m.as_str() == method && *p == path)
+                .map(|(_, _, b)| b.clone());
+            let (status, body) = match found {
+                Some(b) => ("200 OK", b),
+                None => ("404 Not Found", b"not here".to_vec()),
+            };
+            let _ = write!(
+                s,
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = s.write_all(&body);
+        }
+    });
+    base
+}
+
 pub(crate) fn call(s: &mut Session, method: &str, params: Value) -> Result<Value> {
     handle(s, Request::from_rpc(method, Some(params))?)
 }

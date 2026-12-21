@@ -1303,16 +1303,22 @@ fn settle(
                             .filter_map(|x| x["id"].as_str()),
                     )
                     .collect();
-                return Err(Error::new(
-                    Code::InvalidParam,
+                // #1615: an item that offers nothing says how it settles.
+                let message = if offered.is_empty() {
+                    format!(
+                        "{} ({kind}) offers no choice or repair, so {choice:?} can't settle it: it settles when the project no longer has the fault (edit it, or settle the merge item it stems from), then `ryueda merge status` again",
+                        r.conflict
+                    )
+                } else {
                     format!(
                         "{} ({kind}) can't be settled by {choice:?}; it takes {}",
                         r.conflict,
                         offered.join(", ")
-                    ),
-                )
-                .with("conflict", &r.conflict)
-                .with("choice", choice));
+                    )
+                };
+                return Err(Error::new(Code::InvalidParam, message)
+                    .with("conflict", &r.conflict)
+                    .with("choice", choice));
             }
         }
         resolved.push(r.conflict.clone());

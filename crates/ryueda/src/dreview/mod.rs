@@ -30,7 +30,43 @@ pub fn checklists(p: &Project, d: &Id, nl: &crate::netlist::Netlist) -> (Vec<Fin
         if l.faults.iter().any(crate::fault::Fault::is_error) {
             continue;
         }
-        let (f, cov) = checklist::run(d, &m, id, c);
+        // A checklist is review rules (ryueda 18.D): the same findings.
+        let rules = crate::rulelang::review::as_rules(c);
+        let (f, cov) = crate::rulelang::review::judge_review(d, &m, id.as_str(), &rules);
+        findings.extend(f);
+        coverage.extend(cov.iter().map(|c| json!(c)));
+    }
+    // And each layer's review rules, as a checklist named by its layer
+    // (`project`, `lib/<alias>`, `org`); never a person's.
+    let layers = crate::rulelang::cache::layers(p, None);
+    let mut by_layer: std::collections::BTreeMap<String, Vec<crate::rulelang::rule::Rule>> =
+        Default::default();
+    for e in &layers.rules {
+        if e.rule.when == crate::rulelang::rule::When::Review
+            && e.severity != crate::rulelang::rule::Severity::Off
+        {
+            let mut r = (*e.rule).clone();
+            // A library's rules judge its own components and their pins.
+            if let Some(l) = &e.implied_libcomp
+                && matches!(
+                    crate::rulelang::rule::kind_of(&r.select),
+                    Some(crate::query::Kind::Component | crate::query::Kind::Pin)
+                )
+            {
+                let implied = crate::query::Query::Libcomp(l.clone());
+                r.select = match r.select {
+                    crate::query::Query::All(mut v) => {
+                        v.push(implied);
+                        crate::query::Query::All(v)
+                    }
+                    q => crate::query::Query::All(vec![q, implied]),
+                };
+            }
+            by_layer.entry(e.layer.prefix()).or_default().push(r);
+        }
+    }
+    for (layer, rules) in &by_layer {
+        let (f, cov) = crate::rulelang::review::judge_review(d, &m, layer, rules);
         findings.extend(f);
         coverage.extend(cov.iter().map(|c| json!(c)));
     }
@@ -66,5 +102,16 @@ pub fn checklist_list(p: &Project) -> Value {
             Err(e) => json!({"checklist": id, "path": checklist::path_of(id), "error": e}),
         })
         .collect();
-    json!({"builtin": builtin, "checklists": files})
+    // The layers' review rules (ryueda 18.D).
+    let layers = crate::rulelang::cache::layers(p, None);
+    let rules: Vec<Value> = layers
+        .rules
+        .iter()
+        .filter(|e| e.rule.when == crate::rulelang::rule::When::Review)
+        .map(|e| {
+            json!({"rule": e.full, "layer": e.layer.prefix(), "what": e.rule.what,
+                        "severity": e.severity.as_str(), "path": e.path})
+        })
+        .collect();
+    json!({"builtin": builtin, "checklists": files, "rules": rules})
 }

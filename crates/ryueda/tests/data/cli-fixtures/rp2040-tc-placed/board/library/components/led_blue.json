@@ -1,0 +1,16 @@
+{
+  "footprints": [
+    {
+      "footprint": {
+        "id": "led_0603"
+      }
+    }
+  ],
+  "format": 1,
+  "kind": "ryueda.libcomp",
+  "prefix": "D",
+  "symbol": {
+    "id": "led"
+  },
+  "value": "BLUE"
+}

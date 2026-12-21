@@ -1690,6 +1690,31 @@ pub fn build(session: &mut Session, part: &Id, id: &Id) -> Result<Built> {
         &mut findings,
     )?;
     let scores = lint::run(session, part, &file, &sheets, &mut findings);
+    // Field bodies: drawings show solids only (ryufield 1.B). Said after
+    // the lint, so no sheet's score moves.
+    let (mut seen, mut placed) = (
+        std::collections::BTreeSet::new(),
+        std::collections::BTreeSet::new(),
+    );
+    for (plan, _) in &plans {
+        if !seen.insert((plan.of.clone(), plan.rev.clone())) {
+            continue;
+        }
+        let model = session.model(&plan.of, &plan.rev)?;
+        for o in &model.occurrences {
+            if !placed.insert((o.part.clone(), o.rev.clone())) {
+                continue;
+            }
+            let (p, r, _) = session.node(&o.part, &o.rev)?;
+            for (fid, _) in crate::field::bodies(&crate::field::founders(&p), &r) {
+                findings.push(json!({
+                    "code": "drawing_field_not_shown", "severity": "warning",
+                    "part": o.part, "solid": fid,
+                    "message": format!("{}/{fid} is a field body: drawings show solids only", o.part),
+                }));
+            }
+        }
+    }
     Ok(Built {
         part: part.clone(),
         drawing: id.clone(),

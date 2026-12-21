@@ -52,6 +52,8 @@ mod rp2040;
 mod rp2040_board;
 #[path = "support/rp2040_parts.rs"]
 mod rp2040_parts;
+#[path = "support/rules.rs"]
+mod rules;
 #[path = "support/sallen_key.rs"]
 mod sallen_key;
 #[path = "support/usb_si.rs"]
@@ -788,6 +790,78 @@ fn an_edited_sheet_is_drawn_again_within_its_bar() {
     );
 }
 
+/// A harnessed block's write within the layout bars (plan 18.C Task 31):
+/// the RP2040 with its flash in a child block on a bus port and an SPI
+/// harness (`rp2040::harnessed`), through a warm daemon; over 21 rounds
+/// a value of the flash's U1 edited (design 1374's 500 ms for the edit)
+/// and the flash's sheet and the top's sheet with its instance drawn
+/// again (design 519's 150 ms each), ten times looser without
+/// RYUEDA_BARS=1. The times include the CLI's start.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn a_harnessed_blocks_write_is_within_the_layout_bars() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("rp2040");
+    std::fs::create_dir_all(&board).unwrap();
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["init"]);
+    for args in rp2040::script().into_iter().chain(rp2040::harnessed()) {
+        ryueda(&args.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+    ryueda(&["layout"]);
+    // The top's sheet the instance is on.
+    let top = ryueda(&["scene", "--block", "mitayi"]);
+    let sheet = top["sheets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s["sheet"].as_str())
+        .find(|s| {
+            ryueda(&["scene", "--block", "mitayi", "--sheet", s])["owners"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|o| o["kind"] == "instance")
+        })
+        .expect("the flash's instance is drawn")
+        .to_owned();
+    let (mut writes, mut draws) = (Vec::new(), Vec::new());
+    for i in 0..21 {
+        let start = Instant::now();
+        ryueda(&[
+            "component",
+            "edit",
+            "flash/u1",
+            "--value",
+            &format!("W25Q32 r{i}"),
+        ]);
+        writes.push(start.elapsed());
+        let start = Instant::now();
+        ryueda(&["scene", "--block", "flash"]);
+        let flash = start.elapsed();
+        let start = Instant::now();
+        ryueda(&["scene", "--block", "mitayi", "--sheet", &sheet]);
+        draws.push(flash.max(start.elapsed()));
+    }
+    ryueda(&["daemon", "stop"]);
+    let strict = strict();
+    let (wrote, drawn) = (judged(&writes, strict), judged(&draws, strict));
+    println!(
+        "harnessed block: the edit {wrote:?} (bar {:?}), its sheets drawn again {drawn:?} (bar {:?}); rounds {writes:?} {draws:?}",
+        bar(Duration::from_millis(500)),
+        bar(Duration::from_millis(150))
+    );
+    assert!(
+        wrote < bar(Duration::from_millis(500)),
+        "the edit: {wrote:?}"
+    );
+    assert!(drawn < bar(Duration::from_millis(150)), "drawn: {drawn:?}");
+}
+
 /// `git` in `dir` without anyone's config, a fixed identity and dates.
 fn git(dir: &Path, args: &[&str]) {
     let out = std::process::Command::new("git")
@@ -1108,6 +1182,8 @@ fn a_compare_scene_is_within_its_bar() {
 /// Design 688's bar: a 500-part block's compare scene drawn again within
 /// 150 ms of a value edit, through a warm daemon (ten times looser
 /// without RYUEDA_BARS=1). Met in ryueda 21.A (#802; see the test above).
+/// The redraw must take HEAD from the session's caches, which `daemon
+/// status` counts (#1679), on any machine.
 #[test]
 fn a_redraw_while_comparing_is_within_its_bar() {
     let dir = tempfile::tempdir().unwrap();
@@ -1131,6 +1207,7 @@ fn a_redraw_while_comparing_is_within_its_bar() {
         .unwrap()
         .to_owned();
     ryueda(&["component", "edit", &part, "--value", "22 kOhm"]);
+    let read = ryueda(&["daemon", "status"])["session"]["reads"].clone();
     let start = Instant::now();
     let after = ryueda(&[
         "scene",
@@ -1142,6 +1219,14 @@ fn a_redraw_while_comparing_is_within_its_bar() {
         "HEAD",
     ]);
     let drawn = start.elapsed();
+    // The bar's intent on any machine (#1679): HEAD came from the
+    // session's caches, neither read from Git nor laid out again; only
+    // the working block was.
+    assert_eq!(
+        ryueda(&["daemon", "status"])["session"]["reads"],
+        read,
+        "the redraw read or laid out HEAD again"
+    );
     ryueda(&["daemon", "stop"]);
     let mark = after["owners"]
         .as_array()
@@ -1152,7 +1237,58 @@ fn a_redraw_while_comparing_is_within_its_bar() {
         .clone();
     assert_eq!(mark, "changed", "{part} is marked");
     println!("{part} edited; its compare sheet drawn again in {drawn:?}");
-    assert!(drawn < bar(Duration::from_millis(150)), "{drawn:?}");
+    // Loose: twice the worst full.yml run recorded on ubuntu-24.04-arm's
+    // debug build (1.52 s in dry run 49798622519, 1.508 s in nightly run
+    // 50455984995; twenty isolated runs took 0.99-1.10 s), as #1429 did.
+    assert!(
+        drawn < bar_or(Duration::from_millis(150), Duration::from_millis(3100)),
+        "{drawn:?}"
+    );
+}
+
+/// `daemon status` counts what the compare caches read afresh (ryucad
+/// 51.D, #1679): the first compare against HEAD reads the revision from
+/// Git and lays its block out; after an edit, drawing a sheet of the
+/// compare again does neither.
+#[test]
+fn a_daemon_counts_the_revisions_it_reads_and_lays_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    generated::write(&board, 1, 20);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["layout", "--block", "ch"]);
+    git(&board, &["init", "-q"]);
+    git(&board, &["add", "."]);
+    git(&board, &["commit", "-q", "-m", "twenty"]);
+    let reads = || ryueda(&["daemon", "status"])["session"]["reads"].clone();
+    let first = ryueda(&["scene", "--block", "ch", "--compare", "HEAD"]);
+    let read = reads();
+    assert!(read["revisions"].as_u64() >= Some(1), "{read}");
+    assert!(read["lay_outs"].as_u64() >= Some(1), "{read}");
+    let part = first["owners"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["kind"] == "component")
+        .unwrap()["ref"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    ryueda(&["component", "edit", &part, "--value", "22 kOhm"]);
+    let read = reads();
+    let sheet = first["sheet"].as_str().unwrap();
+    ryueda(&[
+        "scene",
+        "--block",
+        "ch",
+        "--sheet",
+        sheet,
+        "--compare",
+        "HEAD",
+    ]);
+    assert_eq!(reads(), read, "the redraw read or laid out HEAD again");
+    ryueda(&["daemon", "stop"]);
 }
 
 /// Design 688's bar: the Changes tab's reads on the 10,000-occurrence
@@ -1445,7 +1581,8 @@ fn a_generated_board_checks_and_answers_a_write_within_its_bars() {
 }
 
 /// Design 1360's bar (ryueda 16.A): `Spec::bar()`'s board with 64 scoped
-/// rules (by part, by layer and kind, by net, and pair rules by kind),
+/// rules (by part, by layer and kind, on planes or pours since 16.C, and
+/// pair rules by kind),
 /// inert, checked cold within 1.2 times the same board without them (the
 /// best of three each), and a track write's delta through a warm daemon
 /// within 5 ms of the plain board's (the worst of five each with
@@ -1666,7 +1803,10 @@ fn a_scale_board_is_checked_and_edited_within_its_bars() {
     // Only the track writes' stages.
     std::fs::write(&profile, "").unwrap();
     for i in 0..5 {
-        let dy = (i + 1) * 100_000;
+        // ryueda 16.B: each on the pad it leaves. At 0.5 mm the fifth
+        // stopped 65 µm short of the pad's mask opening, which mask
+        // clearance now judges for copper of the pad's own net too.
+        let dy = (i + 1) * 60_000;
         let t = Instant::now();
         ryueda(&[
             "board",
@@ -1723,6 +1863,30 @@ fn a_scale_board_is_checked_and_edited_within_its_bars() {
     assert!(
         pieces < bar(Duration::from_millis(10)),
         "live.pieces {pieces:?}"
+    );
+    // Design 1374's budgets for 21.C on the same writes: the check within
+    // 30 ms, the compare within 5 ms, and the shapes concatenated and the
+    // layout's items built under 5 ms each (#1127, #1129, #1130).
+    let (check, compare) = (worst_of("live.check"), worst_of("apply.compare"));
+    let (concat, build) = (worst_of("assemble.concat"), worst_of("apply.build"));
+    println!(
+        "scale board: a track write's stages: live.check worst {check:?}, apply.compare worst {compare:?}, assemble.concat worst {concat:?}, apply.build worst {build:?}"
+    );
+    assert!(
+        check <= bar(Duration::from_millis(30)),
+        "live.check {check:?}"
+    );
+    assert!(
+        compare <= bar(Duration::from_millis(5)),
+        "apply.compare {compare:?}"
+    );
+    assert!(
+        concat < bar(Duration::from_millis(5)),
+        "assemble.concat {concat:?}"
+    );
+    assert!(
+        build < bar(Duration::from_millis(5)),
+        "apply.build {build:?}"
     );
     // Part 4, on the in1 plane's net, moved a little.
     let occ4 = spec.occurrence(4);
@@ -2046,6 +2210,8 @@ fn a_buck_write_answers_its_delta_within_its_bar() {
                 "TP3",
                 "--at",
                 &format!("{},{}", x + 0.1, y + 2.0),
+                // 16.B: TP3's designator lands on J5/2 here (silk_over_pad).
+                "--allow-errors",
             ],
         );
         time("undo", &["undo"]);
@@ -4573,4 +4739,373 @@ fn a_part_is_made_from_lcsc_under_its_bar() {
         if full { "9.0.9" } else { "fixture" }
     );
     assert!(worst < bar(Duration::from_secs(1)), "{worst:?}");
+}
+
+/// The rail migration's shape (#1592) as `n` ops on the routed breakout
+/// in `board`: a rail `mig` added, then each of the board's tracks, vias
+/// and pours on a rail re-netted to it and back, and each 3V3 pin moved
+/// to it and back, over and over until there are `n`. Every op is a real
+/// write.
+fn migration_ops(board: &Path, n: usize) -> Vec<serde_json::Value> {
+    use serde_json::json;
+    let id = breakout_board::BOARD;
+    let mut there_and_back: Vec<(serde_json::Value, serde_json::Value)> = Vec::new();
+    for kind in ["tracks", "vias", "pours"] {
+        let dir = board.join("boards").join(id).join(kind);
+        let Ok(list) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut files: Vec<_> = list.flatten().map(|e| e.path()).collect();
+        files.sort();
+        for f in files {
+            let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&f).unwrap()).unwrap();
+            let Some(net) = v["net"].as_str().filter(|n| n.starts_with("rail:")) else {
+                continue;
+            };
+            let item = f.file_stem().unwrap().to_string_lossy().into_owned();
+            let (method, key) = match kind {
+                "tracks" => ("board.track.edit", "track"),
+                "vias" => ("board.via.edit", "via"),
+                _ => ("board.pour.edit", "pour"),
+            };
+            let to =
+                |n: &str| json!({"method": method, "params": {"board": id, key: item, "net": n}});
+            there_and_back.push((to("rail:mig"), to(net)));
+        }
+    }
+    for (pin, net) in breakout::connections() {
+        if net == "rail:3V3" {
+            let to = |n: &str| json!({"method": "connect", "params": {"pin": pin, "net": n}});
+            there_and_back.push((to("rail:mig"), to(net)));
+        }
+    }
+    assert!(!there_and_back.is_empty());
+    let mut ops = vec![json!({"method": "rail.add", "params": {"name": "MIG", "id": "mig"}})];
+    let mut i = 0;
+    while ops.len() + 2 <= n {
+        let (a, b) = &there_and_back[i % there_and_back.len()];
+        ops.push(a.clone());
+        ops.push(b.clone());
+        i += 1;
+    }
+    ops
+}
+
+/// ryueda 15.B (design 1366): the rail migration's shape at scale, 1,000
+/// writes as one batch through a warm daemon, and the same as single
+/// requests through one stdio session.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn a_thousand_op_batch_and_a_thousand_request_session_are_within_their_bars() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["init"]);
+    for (path, text) in breakout::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in breakout::script()
+        .into_iter()
+        .chain(breakout_board::script())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(&args);
+    }
+    let ops = migration_ops(&board, 1000);
+    let file = dir.path().join("ops.json");
+    std::fs::write(&file, serde_json::to_vec(&json!({"ops": ops})).unwrap()).unwrap();
+    // Warm: one read answered.
+    ryueda(&["board", "status", breakout_board::BOARD]);
+    let t = Instant::now();
+    let v = ryueda(&["batch", file.to_str().unwrap(), "--allow-errors"]);
+    let batch = t.elapsed();
+    assert_eq!(v["ops"].as_array().map(Vec::len), Some(ops.len()), "{v}");
+    ryueda(&["undo"]);
+    let lines: String = ops
+        .iter()
+        .enumerate()
+        .map(|(i, o)| {
+            let mut params = o["params"].clone();
+            params["allow_errors"] = json!(true);
+            format!(
+                "{}\n",
+                json!({"jsonrpc": "2.0", "id": i, "method": o["method"], "params": params})
+            )
+        })
+        .collect();
+    let mut cmd = Command::cargo_bin("ryueda").unwrap();
+    cmd.env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+        .current_dir(&board)
+        .env("RYUEDA_RUNTIME_DIR", &run)
+        .env("RYUEDA_CONFIG_DIR", dir.path().join("config"))
+        .env("RYUEDA_IDLE_TIMEOUT", "120")
+        .env_remove("RYUEDA_NO_DAEMON");
+    let t = Instant::now();
+    let out = cmd
+        .args(["session", "--stdio"])
+        .write_stdin(lines)
+        .output()
+        .unwrap();
+    let session = t.elapsed();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8(out.stdout).unwrap();
+    let refused: Vec<&str> = text
+        .lines()
+        .filter(|l| {
+            serde_json::from_str::<serde_json::Value>(l).map_or(true, |v| v.get("error").is_some())
+        })
+        .collect();
+    assert!(refused.is_empty(), "{:?}", &refused[..refused.len().min(3)]);
+    assert_eq!(text.lines().count(), ops.len());
+    println!(
+        "#1592's migration, {} ops: one batch {batch:?}; one stdio session of single requests {session:?}",
+        ops.len()
+    );
+    assert!(
+        batch < bar(BATCH_BAR),
+        "one batch {batch:?} against {BATCH_BAR:?}"
+    );
+    if let Some(line) = session_judged(session, strict(), cfg!(target_os = "linux")) {
+        println!("{line}");
+    }
+    ryueda(&["daemon", "stop"]);
+}
+
+/// A 1,000-op batch (ryueda 15.B), asserted everywhere: the 1 s target,
+/// since twice davids-m4's worst (699 ms) passes it; cox-worker-5, quiet,
+/// measured 238 to 252 ms.
+const BATCH_BAR: Duration = Duration::from_millis(1_000);
+/// The same 1,000 as single requests through one stdio session, judged
+/// on Linux alone, at the 10 s target (the coxswain's ruling in plan
+/// 1486's addendum); cox-worker-5, quiet, measured 1.26 to 1.31 s.
+const SESSION_BAR: Duration = Duration::from_millis(10_000);
+
+/// The session bar: asserted on Linux (strict with `RYUEDA_BARS=1`, else
+/// ten times over), printed elsewhere as indicative. On macOS each write's
+/// freshness check pays ryu-session's write barrier (#1373, ryucad 47),
+/// about 23 ms a write on davids-m4 against 0.06 ms on Linux, so a session
+/// of single writes can't meet 10 ms a request there; `batch` is the bulk
+/// path. Returns the line to print, if any.
+fn session_judged(got: Duration, strict: bool, linux: bool) -> Option<String> {
+    if linux {
+        assert!(
+            got < bar_of(SESSION_BAR, strict),
+            "one stdio session {got:?} against {SESSION_BAR:?}"
+        );
+        None
+    } else {
+        Some(format!(
+            "  indicative, not asserted off Linux: one stdio session {got:?} against {SESSION_BAR:?} \
+             (ryu-session's write barrier on macOS, #1373; batch is the bulk path)"
+        ))
+    }
+}
+
+#[test]
+fn the_session_bar_is_asserted_on_linux_and_printed_elsewhere() {
+    let slow = Duration::from_secs(39);
+    assert!(
+        session_judged(slow, true, false)
+            .unwrap()
+            .contains("indicative")
+    );
+    assert_eq!(session_judged(Duration::from_secs(3), true, true), None);
+    assert!(std::panic::catch_unwind(|| session_judged(slow, true, true)).is_err());
+}
+
+/// Design 1357's bar (ryueda 20.E): the buck's default fabrication
+/// document built warm (`board document show` through a warm daemon)
+/// under 200 ms, worst of five after a first.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn the_bucks_fabrication_document_builds_warm_under_its_bar() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["init"]);
+    for (path, text) in buck_parts::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in buck::script()
+        .into_iter()
+        .chain(buck_parts::script())
+        .chain(buck_board::script())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(&args);
+    }
+    let id = buck_board::BOARD;
+    ryueda(&["board", "document", "create", id, "--type", "fabrication"]);
+    ryueda(&["board", "document", "show", id, "fab"]);
+    let rounds: Vec<Duration> = (0..5)
+        .map(|_| {
+            let t = Instant::now();
+            ryueda(&["board", "document", "show", id, "fab"]);
+            t.elapsed()
+        })
+        .collect();
+    let got = judged(&rounds, strict());
+    println!("buck: fabrication document show, warm: {got:?} ({rounds:?})");
+    assert!(got < bar(Duration::from_millis(200)), "{got:?}");
+}
+
+/// Design 1357's bars on the scale board with 10,000 parts (100 channels
+/// of 100), every fourth on the bottom, with designators (Q2128 of plan
+/// 20.E): its assembly document's first build under 2 s, a warm show
+/// under 250 ms and its PDF under 0.5 s, through a warm daemon whose
+/// board shapes `board drc` built first.
+#[test]
+#[ignore = "release, a quiet machine: cargo test -p ryueda --release --test bar -- --ignored"]
+fn the_scale_boards_assembly_document() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    let spec = board_gen::Spec {
+        channels: 100,
+        bottom_every: 4,
+        designators: true,
+        ..board_gen::Spec::scale()
+    };
+    board_gen::write(&board, &spec);
+    board_gen::age(&board);
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["board", "drc", "main"]);
+    let t = Instant::now();
+    let made = ryueda(&["board", "document", "create", "main", "--type", "assembly"]);
+    let cold = t.elapsed();
+    assert_eq!(made["document"], "asm", "{made}");
+    let time = |args: &[&str]| -> Vec<Duration> {
+        (0..5)
+            .map(|_| {
+                let t = Instant::now();
+                ryueda(args);
+                t.elapsed()
+            })
+            .collect()
+    };
+    let show = time(&["board", "document", "show", "main", "asm"]);
+    let pdf = time(&[
+        "board", "document", "export", "main", "asm", "--out", "a.pdf",
+    ]);
+    let (s, p) = (judged(&show, strict()), judged(&pdf, strict()));
+    println!(
+        "scale board ({} parts): assembly document cold {cold:?}, show {s:?} ({show:?}), pdf {p:?} ({pdf:?})",
+        spec.count()
+    );
+    assert!(cold < bar(Duration::from_secs(2)), "cold {cold:?}");
+    assert!(s < bar(Duration::from_millis(250)), "show {s:?}");
+    assert!(p < bar(Duration::from_millis(500)), "pdf {p:?}");
+}
+
+/// The blocks `ids` of `p`, each laid out as its files have it.
+fn laid_blocks(
+    p: &ryueda::project::Project,
+    ids: &[&str],
+) -> Vec<(ryueda::design::BlockFiles, ryueda::schem::Laid)> {
+    ids.iter()
+        .map(|id| {
+            let b = p.conn.blocks[&ryueda::id::Id::parse(id, "block").unwrap()].clone();
+            let l = ryueda::schem::lay(p, &b, None, &[], ryusch::input::Relayout::None).unwrap();
+            (b, l)
+        })
+        .collect()
+}
+
+/// Rule findings judged warm, as a daemon's describe and lint judge them
+/// after the first: the rules read and the netlist flattened once (the
+/// session's caches), every given block laid out once beforehand; the
+/// rounds' times, eleven of judging every block.
+fn rule_rounds(
+    p: &ryueda::project::Project,
+    laid: &[(ryueda::design::BlockFiles, ryueda::schem::Laid)],
+) -> (Vec<Duration>, usize) {
+    let judge = || {
+        laid.iter()
+            .map(|(b, l)| ryueda::rulelang::block_findings(p, b, l, None).0.len())
+            .sum::<usize>()
+    };
+    let found = judge(); // warm
+    let rounds = (0..11)
+        .map(|_| {
+            let start = Instant::now();
+            assert_eq!(judge(), found);
+            start.elapsed()
+        })
+        .collect();
+    (rounds, found)
+}
+
+/// Design 1360's (plan 18.D) first rule bar: 200 mixed rules (naming,
+/// electrical, placement and text) judged warm on the RP2040 within 50 ms.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn two_hundred_rules_judge_the_rp2040_within_the_bar() {
+    let dir = rules::project("rp2040");
+    rules::write_mixed(&dir, 200);
+    let p = ryueda::project::Project::load(&dir).unwrap();
+    assert_eq!(ryueda::rulelang::project_faults(&p), vec![]);
+    assert_eq!(ryueda::rulelang::cache::layers(&p, None).rules.len(), 200);
+    let (rounds, found) = rule_rounds(&p, &laid_blocks(&p, &["mitayi"]));
+    let got = judged(&rounds, strict());
+    println!("200 rules on the RP2040: {found} findings, judged {got:?} of {rounds:?} (bar 50 ms)");
+    assert!(found > 0);
+    assert!(got < bar(Duration::from_millis(50)), "{got:?}");
+}
+
+/// The second: 20 of the same rules over design 157's 10,000-occurrence
+/// project, both its blocks judged warm within 1 s.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn rules_judge_the_ten_thousand_occurrence_project_within_the_bar() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    generated::write(&board, 100, 100);
+    rules::write_mixed(&board, 20);
+    let p = ryueda::project::Project::load(&board).unwrap();
+    assert_eq!(ryueda::rulelang::project_faults(&p), vec![]);
+    let laid = laid_blocks(&p, &["ch", "top"]);
+    let design = ryueda::id::Id::parse("d", "design").unwrap();
+    assert_eq!(
+        ryueda::netlist::flattened(&p, &design)
+            .unwrap()
+            .occurrences
+            .len(),
+        10_000
+    );
+    let (rounds, found) = rule_rounds(&p, &laid);
+    let got = judged(&rounds, strict());
+    println!(
+        "20 rules on 10,000 occurrences: {found} findings, judged {got:?} of {rounds:?} (bar 1 s)"
+    );
+    assert!(got < bar(Duration::from_secs(1)), "{got:?}");
 }

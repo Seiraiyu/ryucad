@@ -23,6 +23,8 @@ Repeat after every few writes:
 3. **Look.** Render, then open the PNG and look at it: `ryueda render --out sheet.png` for a schematic, `ryueda board render main --out board.png` for a board. A check can pass on a picture a person would reject.
 4. **A person can watch.** `ryueda open` shows the project live in the desktop app.
 
+Many writes at once: `ryueda batch ops.jsonl` runs them as one write, judged at its end, one undo. A script: `ryueda session --stdio` takes one JSON-RPC request a line. See [daemon and live](references/daemon-and-live.md).
+
 ## A first project, end to end
 
 This assumes a KiCad library in `kicad/` (a `.kicad_sym` symbol file and a `.pretty` footprint folder). Without a library, see the `ryueda-parts` skill.

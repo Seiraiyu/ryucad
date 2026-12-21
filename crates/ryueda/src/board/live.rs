@@ -25,6 +25,8 @@ pub enum Update {
 
 pub struct Live {
     pieces: Pieces,
+    /// The pieces' chunks counted, for an edit of the shapes (21.C).
+    spans: shapes::Spans,
     /// Always set but during an update, which takes it.
     check: Option<Arc<BoardCheck>>,
     /// The hash of what, when it changes, rebuilds from nothing.
@@ -46,6 +48,7 @@ impl Live {
         let s = Arc::new(shapes::assemble(p, b, &pieces, prev)?);
         let check = Arc::new(drc::check_shapes(p, b, s)?);
         Ok(Live {
+            spans: shapes::Spans::of(&pieces),
             pieces,
             check: Some(check),
             rules_key: rules_key(p, b),
@@ -65,11 +68,16 @@ impl Live {
             findings: c.findings.clone(),
             incomplete: c.incomplete,
             raw: c.raw.clone(),
+            index: c.index.clone(),
+            gaps: c.gaps.clone(),
+            out: c.out.clone(),
             off: c.off.clone(),
             truncated: c.truncated.clone(),
+            notes: c.notes.clone(),
         };
         Live {
             pieces: self.pieces.clone(),
+            spans: self.spans.clone(),
             check: Some(Arc::new(check)),
             rules_key: self.rules_key,
             dirty: self.dirty.clone(),
@@ -122,28 +130,80 @@ impl Live {
         let stage = crate::profile::stage("live.pieces");
         let pieces = shapes::pieces(p, b, Some(&self.pieces))?;
         drop(stage);
-        if pieces.base != self.pieces.base {
+        // A net renamed in the design (ryueda 18.B) moves no piece, but
+        // every finding names nets from the shapes, and the kept check's
+        // raw findings were named with the old names: rebuild.
+        let renamed = !Arc::ptr_eq(&pieces.net_names, &self.pieces.net_names)
+            && pieces.net_names != self.pieces.net_names;
+        if pieces.base != self.pieces.base || renamed {
             let pours = self.check().shapes.pours.clone();
             let old = std::mem::replace(self, Live::build_over(p, b, &pours)?);
             return Ok((Update::Rebuilt, Some(old)));
         }
         let stage = crate::profile::stage("live.assemble");
-        let s = Arc::new(shapes::assemble(p, b, &pieces, &self.check().shapes.pours)?);
-        drop(stage);
         // A moved outline (a part's edge cut, ryueda 9.A) changes every
-        // edge finding, which are scoped: rebuild.
-        if s.outline != self.check().shapes.outline || s.edges != self.check().shapes.edges {
+        // edge finding, which are scoped: rebuild, the old state whole.
+        let (outline, edges) = shapes::outline_of(p, b, &pieces)?;
+        if outline != self.check().shapes.outline || edges != self.check().shapes.edges {
+            drop(stage);
             let pours = self.check().shapes.pours.clone();
             let old = std::mem::replace(self, Live::build_over(p, b, &pours)?);
             return Ok((Update::Rebuilt, Some(old)));
         }
-        let same = pieces.by.len() == self.pieces.by.len()
-            && pieces
-                .by
+        // The old shapes are edited into the new when nothing else holds
+        // them and neither leaves unused copper out (21.C, #1130); what
+        // reads the old ones below reads their pours, outline and edges,
+        // left in their place. Else assembled whole.
+        shapes::assemblable(p, b)?;
+        // The objects whose hash moved, from the chunks the write copied
+        // (21.C); the old shapes say whether the board flashed, the moved
+        // objects whether it does now.
+        let moved: Vec<_> = self
+            .pieces
+            .by
+            .pairs(&pieces.by)
+            .into_iter()
+            .filter(|(_, a, b)| a.map(|x| &x.0) != b.map(|x| &x.0))
+            .collect();
+        let held = moved.is_empty();
+        let edit = !flashing(&self.check().shapes)
+            && !moved
                 .iter()
-                .zip(self.pieces.by.iter())
-                .all(|((k, (h, _)), (j, (g, _)))| k == j && h == g)
-            && s.pours == self.check().shapes.pours;
+                .any(|(_, _, b)| b.is_some_and(|x| flashing_piece(&x.1)));
+        let mut next_spans = None;
+        let taken = self
+            .check
+            .as_mut()
+            .filter(|_| edit)
+            .and_then(Arc::get_mut)
+            .and_then(|c| Arc::get_mut(&mut c.shapes))
+            .map(std::mem::take);
+        let s = match taken {
+            Some(old) => {
+                let (new, pours, spans) =
+                    shapes::assemble_edit(p, b, &self.pieces, &pieces, old, &self.spans)?;
+                next_spans = Some(spans);
+                let left = super::shapes::BoardShapes {
+                    pours,
+                    outline: new.outline.clone(),
+                    edges: new.edges.clone(),
+                    copper_layers: new.copper_layers,
+                    name: new.name.clone(),
+                    id: new.id.clone(),
+                    ..Default::default()
+                };
+                let c =
+                    Arc::get_mut(self.check.as_mut().expect("taken above")).expect("held by none");
+                c.shapes = Arc::new(left);
+                Arc::new(new)
+            }
+            None => {
+                let _whole = crate::profile::stage("live.assemble_whole");
+                Arc::new(shapes::assemble(p, b, &pieces, &self.check().shapes.pours)?)
+            }
+        };
+        drop(stage);
+        let same = held && s.pours == self.check().shapes.pours;
         if same {
             // The copper and the shapes held, but the whole-board rules
             // read the design too (unplaced parts, constraints): they run
@@ -152,27 +212,65 @@ impl Live {
             // to the schematic left `board_unplaced` stale).
             let _stage = crate::profile::stage("live.recheck");
             let old = self.check().clone();
-            let dirty = drc::Dirty::default();
-            let c = drc::check_with(
+            // The copper held: nothing changed, every pour gap stands.
+            let dirty = drc::Dirty {
+                moved: Some(Default::default()),
+                ..drc::Dirty::default()
+            };
+            let c = drc::check_edit(
                 p,
                 b,
-                old.shapes.clone(),
+                s.clone(),
                 old.conn.clone(),
-                Some((old.raw.as_slice(), &dirty)),
+                Some((
+                    (old.raw.clone(), old.index.clone(), old.gaps.clone()),
+                    &dirty,
+                )),
+                Some((old.preset.clone(), old.rules.clone())),
+                None,
             )?;
             let moved = c.findings != old.findings;
             self.check = Some(Arc::new(c));
+            self.spans = match next_spans {
+                Some(sp) => sp,
+                None => self.spans.carried(&self.pieces, &pieces),
+            };
             self.pieces = pieces;
             self.dirty = Some(dirty);
             return Ok((if moved { Update::Edited } else { Update::Same }, None));
         }
         let board = b.id.to_string();
         let old_shapes = self.check().shapes.clone();
-        // The copper is edited in place only when nothing else holds it.
+        // The copper is edited in place when nothing else holds it, else
+        // a copy of it (ryueda 21.C: a dry run edits the kept state, and a
+        // caller may still hold its check; never a rebuild for that).
         let old = self.check.take().expect("a live board has its check");
-        let taken = Arc::try_unwrap(old).ok().and_then(|c| {
-            let raw = c.raw;
-            Arc::try_unwrap(c.conn).ok().map(|conn| (conn, raw))
+        let taken = Some(match Arc::try_unwrap(old) {
+            Ok(c) => {
+                let conn = Arc::try_unwrap(c.conn).unwrap_or_else(|shared| {
+                    let _s = crate::profile::stage("live.copy");
+                    (*shared).clone()
+                });
+                (
+                    conn,
+                    (c.raw, c.index, c.gaps),
+                    (c.preset, c.rules),
+                    Some((c.out, c.findings)),
+                )
+            }
+            Err(shared) => {
+                let _s = crate::profile::stage("live.copy");
+                (
+                    (*shared.conn).clone(),
+                    (
+                        shared.raw.clone(),
+                        shared.index.clone(),
+                        shared.gaps.clone(),
+                    ),
+                    (shared.preset.clone(), shared.rules.clone()),
+                    None,
+                )
+            }
         });
         let stage = crate::profile::stage("live.apply");
         let delta = super::connect::Delta {
@@ -185,15 +283,15 @@ impl Live {
         // a track's edit can flash another object's copper, and the
         // pieces hold it before `flash`.
         let delta = (!flashing(&s) && !flashing(&old_shapes)).then_some(&delta);
-        let applied = taken.and_then(|(mut conn, raw)| {
+        let applied = taken.and_then(|(mut conn, raw, held, given)| {
             conn.apply_delta(&board, &s, delta)
-                .map(|ch| (conn, raw, ch))
+                .map(|ch| (conn, raw, held, given, ch))
         });
         match applied {
-            Some((conn, raw, changed)) => {
+            Some((conn, raw, held, given, changed)) => {
                 drop(stage);
                 let stage = crate::profile::stage("live.dirty");
-                let dirty = dirty_of(
+                let mut dirty = dirty_of(
                     &board,
                     &conn.built,
                     &self.pieces,
@@ -202,13 +300,26 @@ impl Live {
                     &s,
                     changed,
                 );
+                // The scoped rules find the dirty objects in the pieces
+                // where the shapes are theirs (ryueda 21.C, #1127).
+                dirty.pieces = (!flashing(&s)).then(|| pieces.clone());
                 // An edit that dirties most of the board is judged whole:
                 // no slower, and the edit path stays for small edits.
                 let most = 2 * dirty.objs.len() > pieces.by.len().max(1);
-                let prev = (!most).then_some((raw.as_slice(), &dirty));
+                let prev = (!most).then_some((raw, &dirty));
                 drop(stage);
                 let _stage = crate::profile::stage("live.check");
-                self.check = Some(Arc::new(drc::check_with(p, b, s, Arc::new(conn), prev)?));
+                self.check = Some(Arc::new(drc::check_edit(
+                    p,
+                    b,
+                    s,
+                    Arc::new(conn),
+                    prev,
+                    Some(held),
+                    given,
+                )?));
+                // Assembled whole: counted again by the next edit, if any.
+                self.spans = next_spans.unwrap_or_default();
                 self.pieces = pieces;
                 self.dirty = Some(dirty);
                 Ok((Update::Edited, None))
@@ -234,59 +345,71 @@ fn dirty_of(
     changed: super::connect::Changed,
 ) -> drc::Dirty {
     use super::shapes::Obj;
+    // What the edit changed, before the widening below (plan 1478
+    // addendum 7).
+    let mut moved = changed.keys.clone();
+    moved.extend(changed.resolved);
     let mut d = drc::Dirty {
         keys: changed.keys,
         refs: changed.refs,
+        marks: changed.marks,
+        moved: Some(moved),
         ..drc::Dirty::default()
     };
-    for (k, (h, _)) in &now.by {
-        if was.by.get(k).is_none_or(|(g, _)| g != h) {
+    // The objects whose hash moved, from the chunks the write copied
+    // (21.C): those shared hold every other.
+    for (k, a, b) in was.by.pairs(&now.by) {
+        if a.map(|x| &x.0) != b.map(|x| &x.0) {
             d.objs.insert(k.clone());
         }
     }
-    for k in was.by.keys() {
-        if !now.by.contains_key(k) {
-            d.objs.insert(k.clone());
-        }
-    }
-    for s in [old, new] {
+    // Each dirty object's references, from its pieces old and new (the
+    // shapes concatenate them; the old shapes may be edited by now).
+    for ps in [was, now] {
         for o in &d.objs {
             match o {
                 Obj::Placement(r) => {
+                    // The part by its occurrence: a finding names it so
+                    // where a merge gave two parts one label (#1615).
+                    d.refs.insert(format!("{board}:{r}"));
+                    let Some((_, x)) = ps.by.get(o) else { continue };
                     d.refs.extend(
-                        s.pads
+                        x.pads
                             .iter()
                             .filter(|x| &x.occurrence == r)
                             .map(|x| x.reference.clone()),
                     );
                     d.refs.extend(
-                        s.courtyards
+                        x.courtyards
                             .iter()
                             .filter(|x| &x.occurrence == r)
                             .map(|x| x.owner.clone()),
                     );
                     d.refs.extend(
-                        s.keepouts
+                        x.keepouts
                             .iter()
                             .filter(|x| x.part.as_deref() == Some(r.as_str()))
                             .map(|x| x.reference.clone()),
                     );
                     d.refs.extend(
-                        s.copper_graphics
+                        x.copper_graphics
                             .iter()
                             .filter(|x| &x.occurrence == r)
                             .map(|x| x.reference.clone()),
                     );
-                    d.refs.extend(s.holes.iter().filter(|x| matches!(&x.of, super::shapes::HoleOf::Pad { occ, .. } if occ == r)).map(|x| x.owner.clone()));
+                    d.refs.extend(x.holes.iter().filter(|x| matches!(&x.of, super::shapes::HoleOf::Pad { occ, .. } if occ == r)).map(|x| x.owner.clone()));
                 }
                 Obj::Track(_) | Obj::Via(_) | Obj::Hole(_) | Obj::Drawing(_) => {}
                 Obj::Keepout(id) => {
-                    d.refs.extend(
-                        s.keepouts
-                            .iter()
-                            .filter(|x| x.reference.ends_with(&format!(":keepout/{id}")))
-                            .map(|x| x.reference.clone()),
-                    );
+                    let end = format!(":keepout/{id}");
+                    for (_, x) in ps.by.values() {
+                        d.refs.extend(
+                            x.keepouts
+                                .iter()
+                                .filter(|x| x.reference.ends_with(&end))
+                                .map(|x| x.reference.clone()),
+                        );
+                    }
                 }
             }
         }
@@ -323,13 +446,13 @@ fn dirty_of(
     // Every layout key a dirty reference names: a pair rule asks the
     // copper about all of a reference's keys (a pad on each layer, a via
     // on each of its span).
-    let scope = drc::Scope::Dirty(&d);
-    let widen: Vec<super::layout::Key> = built
-        .layout
-        .items
-        .keys()
-        .chain(built.layout.holes.keys())
-        .filter(|k| !d.keys.contains(*k) && scope.reference(&built.reference(k)))
+    // Found by reference (ryueda 21.C): `keys_named` holds each key under
+    // its reference and its `#` owner, as `Scope::reference` matches them.
+    let widen: Vec<super::layout::Key> = d
+        .refs
+        .iter()
+        .flat_map(|r| built.keys_named(r))
+        .filter(|k| !d.keys.contains(*k))
         .cloned()
         .collect();
     d.keys.extend(widen);
@@ -337,6 +460,12 @@ fn dirty_of(
 }
 
 /// Whether a board leaves some via's or pad's unused copper out.
+/// Whether a piece leaves unused copper out: [`flashing`] of the shapes
+/// holding it.
+fn flashing_piece(x: &super::shapes::ObjShapes) -> bool {
+    x.vias.iter().any(|v| !v.unused.is_keep()) || x.pads.iter().any(|p| !p.unused.is_keep())
+}
+
 fn flashing(s: &super::shapes::BoardShapes) -> bool {
     s.vias.iter().any(|v| !v.unused.is_keep()) || s.pads.iter().any(|p| !p.unused.is_keep())
 }
@@ -354,9 +483,19 @@ fn rules_key(p: &Project, b: &BoardFiles) -> [u8; 32] {
         if let Some(pr) = super::preset::resolve(p, &f.preset) {
             h.update(serde_json::to_string(&*pr).unwrap_or_default().as_bytes());
         }
+        // What `Rules::new` reads of the nets, as it reads them (its
+        // classes, pairs and impedance targets): a term it gains is hashed
+        // here with it.
         if let Ok(n) = crate::netlist::flattened(p, &f.design) {
-            for x in &n.nets {
-                h.update(format!("{}={:?};", x.id, x.class).as_bytes());
+            h.update(format!("{:?}", super::rules::NetTerms::of(&n)).as_bytes());
+        }
+        // What `Rules::with_parts` reads (ryueda 16.A's part and footprint
+        // terms).
+        if let Ok((_, occs)) = super::occ::occurrences(p, &f.design) {
+            for o in &occs {
+                h.update(
+                    format!("{}={:?}/{:?};", o.reference, o.refdes, o.footprint_ref).as_bytes(),
+                );
             }
         }
     }
@@ -390,7 +529,8 @@ pub fn said(c: &BoardCheck) -> String {
     format!(
         "{}\n{:?}\n{:?}\n{}",
         serde_json::to_string(&c.findings).unwrap_or_default(),
-        c.conn.copper.islands(),
+        // The carried view, which a rebuild builds afresh (ryueda 21.C).
+        c.conn.view.iter().map(|i| &**i).collect::<Vec<_>>(),
         c.conn.copper.uncertain(),
         fills.join("\n")
     )
@@ -472,6 +612,154 @@ mod tests {
         );
     }
 
+    /// #1615 under 21.C: two parts a merge gave one label, whose
+    /// courtyards' finding names their occurrences, moved together and
+    /// apart: each edit says what a rebuild says, the overlap gone too.
+    #[test]
+    fn parts_of_one_label_moved_check_as_a_rebuild() {
+        let at = |path: &str, x: i64| {
+            let pl = crate::board::file::Placement {
+                at: [x, 10_000_000],
+                side: crate::board::file::PlacementSide::Top,
+                ..crate::board::file::Placement::default()
+            };
+            (
+                format!("boards/b/placements/{path}.json"),
+                crate::doc::to_string(&pl, crate::board::PLACEMENT_KIND, 1),
+            )
+        };
+        let board = |x9: i64| {
+            let (dir, p) = crate::netlist::tests::project(&[(
+                "blocks/top/components/r9.json",
+                serde_json::json!({"kind": crate::conn::COMPONENT_KIND, "format": 1,
+                    "of": {"id": "r_100k"}, "refdes": "R1",
+                    "pins": {"1": "sda", "2": {"rail": "v3v3"}}}),
+            )]);
+            let r1 = crate::board::file::placement_name("r1");
+            let r9 = crate::board::file::placement_name("r9");
+            crate::board::shapes::tests::placed_in(dir, p, 2, &[at(&r1, 30_000_000), at(&r9, x9)])
+        };
+        let (_d, p, id) = board(40_000_000);
+        let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+        let overlap = |c: &BoardCheck| {
+            c.findings
+                .iter()
+                .filter(|f| f.code == crate::error::Code::DrcCourtyardOverlap)
+                .count()
+        };
+        assert_eq!(overlap(live.check()), 0);
+        for x9 in [30_300_000, 30_400_000, 40_000_000] {
+            let (_d2, p2, _) = board(x9);
+            assert_eq!(live.update(&p2, &p2.boards[&id]).unwrap(), Update::Edited);
+            let fresh = crate::board::drc::check(&p2, &p2.boards[&id]).unwrap();
+            assert_eq!(said(live.check()), said(&fresh), "r9 at {x9}");
+            if x9 < 40_000_000 {
+                assert_eq!(overlap(&fresh), 1, "r9 at {x9}: {:?}", fresh.findings);
+            }
+        }
+    }
+
+    /// The review of 21.C: three parts of one label, the two clean ones'
+    /// courtyards overlapping, while the third moves. The clean pair's
+    /// finding is kept, not judged again beside itself.
+    #[test]
+    fn a_clean_pair_of_one_label_stands_while_a_third_moves() {
+        let at = |path: &str, x: i64| {
+            let pl = crate::board::file::Placement {
+                at: [x, 10_000_000],
+                side: crate::board::file::PlacementSide::Top,
+                ..crate::board::file::Placement::default()
+            };
+            (
+                format!("boards/b/placements/{path}.json"),
+                crate::doc::to_string(&pl, crate::board::PLACEMENT_KIND, 1),
+            )
+        };
+        let r1_like = |name: &str| {
+            (
+                name.to_owned(),
+                serde_json::json!({"kind": crate::conn::COMPONENT_KIND, "format": 1,
+                    "of": {"id": "r_100k"}, "refdes": "R1",
+                    "pins": {"1": "sda", "2": {"rail": "v3v3"}}}),
+            )
+        };
+        let board = |x1: i64| {
+            let extra = [
+                r1_like("blocks/top/components/r9.json"),
+                r1_like("blocks/top/components/r12.json"),
+            ];
+            let extra: Vec<(&str, serde_json::Value)> =
+                extra.iter().map(|(p, v)| (p.as_str(), v.clone())).collect();
+            let (dir, p) = crate::netlist::tests::project(&extra);
+            crate::board::shapes::tests::placed_in(
+                dir,
+                p,
+                2,
+                &[at("r1", x1), at("r9", 40_000_000), at("r12", 40_300_000)],
+            )
+        };
+        let overlap = |c: &BoardCheck| {
+            c.findings
+                .iter()
+                .filter(|f| f.code == crate::error::Code::DrcCourtyardOverlap)
+                .count()
+        };
+        let (_d, p, id) = board(30_000_000);
+        let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+        assert_eq!(overlap(live.check()), 1, "{:?}", live.check().findings);
+        for x1 in [31_000_000, 32_000_000] {
+            let (_d2, p2, _) = board(x1);
+            assert_eq!(live.update(&p2, &p2.boards[&id]).unwrap(), Update::Edited);
+            let fresh = crate::board::drc::check(&p2, &p2.boards[&id]).unwrap();
+            assert_eq!(said(live.check()), said(&fresh), "r1 at {x1}");
+        }
+    }
+
+    /// The review of 21.C: a track off centre at a via on each end, one
+    /// via moved and still touching. The track's findings share an ID, so
+    /// a kept one beside one judged again would fold in another order
+    /// than a rebuild's.
+    #[test]
+    fn a_track_off_centre_at_both_ends_keeps_a_rebuilds_order() {
+        let (_d, p, id) = placed();
+        let net = crate::board::shapes::tests::a_net(&p);
+        let via = |x: i64| {
+            format!(
+                r#"{{"format":1,"kind":"ryueda.via","net":"{net}","at":[{x},30000000],"drill_nm":300000,"diameter_nm":600000}}"#
+            )
+        };
+        let track = format!(
+            r#"{{"format":1,"kind":"ryueda.track","layer":"top","net":"{net}","points":[[20150000,30000000],[25850000,30000000]],"width_nm":200000}}"#
+        );
+        let files = |x2: i64| {
+            placed_with(&[
+                ("boards/b/vias/v1.json".into(), via(20_000_000)),
+                ("boards/b/vias/v2.json".into(), via(x2)),
+                ("boards/b/tracks/t1.json".into(), track.clone()),
+            ])
+        };
+        let off = |c: &BoardCheck| -> Vec<String> {
+            c.findings
+                .iter()
+                .filter(|f| f.code == crate::error::Code::DrcConnectOffCentre)
+                .map(|f| f.details.to_string())
+                .collect()
+        };
+        let (_d1, p1, _) = files(26_000_000);
+        let mut live = Live::build(&p1, &p1.boards[&id]).unwrap();
+        let first = off(live.check());
+        assert_eq!(first.len(), 1, "{first:?}");
+        assert!(first[0].contains("also"), "both ends: {first:?}");
+        for x2 in [26_050_000, 26_100_000] {
+            let (_d2, p2, _) = files(x2);
+            assert_eq!(live.update(&p2, &p2.boards[&id]).unwrap(), Update::Edited);
+            let fresh = crate::board::drc::check(&p2, &p2.boards[&id]).unwrap();
+            assert_eq!(off(live.check()), off(&fresh), "v2 at {x2}");
+            assert_eq!(said(live.check()), said(&fresh), "v2 at {x2}");
+        }
+        let _ = p;
+    }
+
     #[test]
     fn a_fork_updated_leaves_the_original_as_it_was() {
         let (_d, p, id) = placed();
@@ -495,6 +783,646 @@ mod tests {
 
     /// #1475: a via in its own surface pad stays a finding after an edit
     /// elsewhere, as a rebuild says (its code is a scoped rule's).
+    /// Seeded edits of tracks and vias on every layer, some on pads and
+    /// some leaving a layer empty: after each, the live check equals a
+    /// fresh one, the scoped rules found the dirty objects in the pieces,
+    /// and the layout's kept layer counts equal a count of its items
+    /// (ryueda 21.C, #1127).
+    #[test]
+    fn seeded_edits_check_as_a_rebuild_from_the_pieces() {
+        use crate::board::shapes::tests::placed_on;
+        let (_d0, p0, id) = placed_on(4, &[]);
+        let base = drc::check(&p0, &p0.boards[&id]).unwrap();
+        let pads: Vec<(i64, i64, String)> = base
+            .shapes
+            .pads
+            .iter()
+            .filter_map(|p| Some((p.at.x, p.at.y, p.net.clone()?)))
+            .collect();
+        assert!(!pads.is_empty());
+        let net = crate::board::shapes::tests::a_net(&p0);
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move |m: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % m as u64) as usize
+        };
+        let mut files: std::collections::BTreeMap<String, String> = Default::default();
+        let mut live = Live::build(&p0, &p0.boards[&id]).unwrap();
+        let (mut found, mut edited) = (0, 0);
+        for step in 0..48 {
+            let on_pad = next(2) == 0;
+            let (x, y, n) = if on_pad {
+                let p = &pads[next(pads.len())];
+                (p.0, p.1, p.2.clone())
+            } else {
+                (
+                    1_000_000 + next(40) as i64 * 500_000,
+                    1_000_000 + next(40) as i64 * 500_000,
+                    net.clone(),
+                )
+            };
+            match next(6) {
+                0 | 1 => {
+                    let layer = ["top", "in1", "in2", "bottom"][next(4)];
+                    files.insert(
+                        format!("boards/b/tracks/t{}.json", next(6)),
+                        format!(
+                            r#"{{"format":1,"kind":"ryueda.track","layer":"{layer}","net":"{n}","points":[[{x},{y}],[{},{y}]],"width_nm":{}}}"#,
+                            x + 400_000,
+                            [80_000, 250_000][next(2)]
+                        ),
+                    );
+                }
+                2 | 3 => {
+                    files.insert(
+                        format!("boards/b/vias/v{}.json", next(4)),
+                        format!(
+                            r#"{{"format":1,"kind":"ryueda.via","net":"{n}","at":[{x},{y}],"drill_nm":{},"diameter_nm":600000}}"#,
+                            [150_000, 300_000][next(2)]
+                        ),
+                    );
+                }
+                _ => {
+                    if !files.is_empty() {
+                        let k = files.keys().nth(next(files.len())).cloned().unwrap();
+                        files.remove(&k);
+                    }
+                }
+            }
+            let list: Vec<(String, String)> = files.clone().into_iter().collect();
+            let (_d, p, _) = placed_on(4, &list);
+            let b = &p.boards[&id];
+            edited += usize::from(live.update(&p, b).unwrap() == Update::Edited);
+            let fresh = drc::check(&p, b).unwrap();
+            assert_eq!(said(live.check()), said(&fresh), "step {step}");
+            let c = live.check();
+            assert_eq!(
+                c.conn.built.used,
+                crate::board::layout::used_of(&c.conn.built.layout),
+                "step {step}"
+            );
+            if let Some(d) = &live.dirty {
+                found += usize::from(
+                    drc::Find::new(&c.conn.built, &c.shapes, drc::Scope::Dirty(d)).in_pieces(),
+                );
+            }
+        }
+        assert!(edited > 24 && found > 24, "edited {edited}, found {found}");
+    }
+
+    /// Seeded edits about two whole pours (top and in1, of two nets):
+    /// tracks of either net on either layer, which join, cut and split
+    /// the pours' islands, vias inside them, and deletes. After each the
+    /// live check equals a fresh one, and edits took the pour gaps of the
+    /// pieces they didn't change from the last check (plan 1478 addendum
+    /// 7).
+    /// ryueda 16.C under 21.C: `drc_reference_split` and `pour_neck` judge
+    /// the whole board in every check, so an edit that makes or clears
+    /// either says what a rebuild says.
+    #[test]
+    fn splits_and_necks_after_an_edit_check_as_a_rebuild() {
+        use crate::board::file::{Contour, CopperLayer, Op};
+        use crate::board::shapes::tests::placed_on;
+        use crate::error::Code;
+        let (_d0, p0, id) = placed_on(4, &[]);
+        let a = crate::board::shapes::tests::a_net(&p0);
+        let b = drc::check(&p0, &p0.boards[&id])
+            .unwrap()
+            .shapes
+            .pads
+            .iter()
+            .filter_map(|p| p.net.clone())
+            .find(|n| *n != a)
+            .expect("two nets");
+        const MM: i64 = 1_000_000;
+        // Two pours of different nets on in1, side by side, clear of the
+        // parts, with a 2 mm split between them under top.
+        let pour = |net: &str, x0: i64| {
+            let mut c = Contour::rect(20 * MM, 20 * MM);
+            c.start = [c.start[0] + x0, c.start[1] + 20 * MM];
+            for e in &mut c.edges {
+                if let Op::Line { to } = e {
+                    *to = [to[0] + x0, to[1] + 20 * MM];
+                }
+            }
+            let p = crate::board::pour::Pour {
+                whole: false,
+                contour: Some(c),
+                ..crate::board::pour::Pour::whole(net, CopperLayer::Inner(1))
+            };
+            crate::doc::to_string(&p, crate::board::file::POUR_KIND, 1)
+        };
+        let via = |net: &str, x: i64, y: i64| {
+            format!(
+                r#"{{"format":1,"kind":"ryueda.via","net":"{net}","at":[{x},{y}],"drill_nm":300000,"diameter_nm":600000}}"#
+            )
+        };
+        let track = |net: &str, layer: &str, from: (i64, i64), to: (i64, i64), w: i64| {
+            format!(
+                r#"{{"format":1,"kind":"ryueda.track","layer":"{layer}","net":"{net}","points":[[{},{}],[{},{}]],"width_nm":{w}}}"#,
+                from.0, from.1, to.0, to.1
+            )
+        };
+        let mut files: std::collections::BTreeMap<String, String> = [
+            ("boards/b/pours/pa.json".to_owned(), pour(&a, 0)),
+            ("boards/b/pours/pb.json".to_owned(), pour(&b, 22 * MM)),
+            // Each pour's own vias either side of where it is pinched
+            // below, so no half is an island.
+            ("boards/b/vias/a1.json".to_owned(), via(&a, 4 * MM, 30 * MM)),
+            ("boards/b/vias/a2.json".to_owned(), via(&a, 16 * MM, 30 * MM)),
+            ("boards/b/vias/b1.json".to_owned(), via(&b, 32 * MM, 30 * MM)),
+            (
+                "boards/b/rules.json".to_owned(),
+                r#"{"defaults":{"plane_neck_min_nm":2000000},"format":1,"kind":"ryueda.board-rules"}"#
+                    .to_owned(),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let list: Vec<(String, String)> = files.clone().into_iter().collect();
+        let (_d1, p1, _) = placed_on(4, &list);
+        let mut live = Live::build(&p1, &p1.boards[&id]).unwrap();
+        let codes =
+            |c: &BoardCheck, code: Code| c.findings.iter().filter(|f| f.code == code).count();
+        assert_eq!(codes(live.check(), Code::DrcReferenceSplit), 0);
+        assert_eq!(codes(live.check(), Code::PourNeck), 0);
+        let split = "boards/b/tracks/s.json".to_owned();
+        let pinch = [
+            "boards/b/tracks/n1.json".to_owned(),
+            "boards/b/tracks/n2.json".to_owned(),
+        ];
+        // A top track across the split; then another net's two tracks on
+        // in1 pinching pour a to about a millimetre at x = 10 mm; then each
+        // taken away again.
+        // Each step: the files it writes (or, with None, removes), and the
+        // splits and necks a check then finds.
+        type Step = (Vec<(String, Option<String>)>, usize, usize);
+        let steps: Vec<Step> = vec![
+            (
+                vec![(
+                    split.clone(),
+                    Some(track(
+                        &a,
+                        "top",
+                        (15 * MM, 35 * MM),
+                        (27 * MM, 35 * MM),
+                        200_000,
+                    )),
+                )],
+                1,
+                0,
+            ),
+            (
+                vec![
+                    (
+                        pinch[0].clone(),
+                        Some(track(&b, "in1", (10 * MM, 19 * MM), (10 * MM, 29 * MM), MM)),
+                    ),
+                    (
+                        pinch[1].clone(),
+                        Some(track(&b, "in1", (10 * MM, 31 * MM), (10 * MM, 41 * MM), MM)),
+                    ),
+                ],
+                1,
+                1,
+            ),
+            (vec![(split.clone(), None)], 0, 1),
+            (
+                vec![(pinch[0].clone(), None), (pinch[1].clone(), None)],
+                0,
+                0,
+            ),
+        ];
+        for (i, (edits, splits, necks)) in steps.into_iter().enumerate() {
+            for (k, v) in edits {
+                match v {
+                    Some(v) => files.insert(k, v),
+                    None => files.remove(&k),
+                };
+            }
+            let list: Vec<(String, String)> = files.clone().into_iter().collect();
+            let (_d, p, _) = placed_on(4, &list);
+            let bf = &p.boards[&id];
+            assert_eq!(live.update(&p, bf).unwrap(), Update::Edited, "step {i}");
+            let fresh = drc::check(&p, bf).unwrap();
+            assert_eq!(said(live.check()), said(&fresh), "step {i}");
+            assert_eq!(
+                (
+                    codes(&fresh, Code::DrcReferenceSplit),
+                    codes(&fresh, Code::PourNeck)
+                ),
+                (splits, necks),
+                "step {i}: {:#?}",
+                fresh
+                    .findings
+                    .iter()
+                    .filter(|f| matches!(f.code, Code::DrcReferenceSplit | Code::PourNeck))
+                    .map(|f| &f.message)
+                    .collect::<Vec<_>>()
+            );
+        }
+        // Then seeded edits on the same board: the split and the pinch put
+        // back and taken away, tracks of either net on top or in1, vias,
+        // and deletes. Each says what a rebuild says, and some find splits
+        // and necks.
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move |m: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % m as u64) as usize
+        };
+        let (mut saw_split, mut saw_neck) = (0, 0);
+        for step in 0..24 {
+            let net = [&a, &b][next(2)].clone();
+            let x = (2 + next(38) as i64) * MM;
+            let y = (21 + next(18) as i64) * MM;
+            match next(7) {
+                // The split and the pinch above, put back or taken away.
+                5 => {
+                    if files.remove(&split).is_none() {
+                        files.insert(
+                            split.clone(),
+                            track(&a, "top", (15 * MM, 35 * MM), (27 * MM, 35 * MM), 200_000),
+                        );
+                    }
+                }
+                6 => {
+                    if files.remove(&pinch[0]).is_none() {
+                        files.insert(
+                            pinch[0].clone(),
+                            track(&b, "in1", (10 * MM, 19 * MM), (10 * MM, 29 * MM), MM),
+                        );
+                    }
+                    if files.remove(&pinch[1]).is_none() {
+                        files.insert(
+                            pinch[1].clone(),
+                            track(&b, "in1", (10 * MM, 31 * MM), (10 * MM, 41 * MM), MM),
+                        );
+                    }
+                }
+                0 | 1 => {
+                    let layer = ["top", "in1"][next(2)];
+                    let (to, w) = if next(2) == 0 {
+                        ((x + [3, 12][next(2)] * MM, y), 200_000)
+                    } else {
+                        ((x, y + [3, 8][next(2)] * MM), MM)
+                    };
+                    files.insert(
+                        format!("boards/b/tracks/r{}.json", next(6)),
+                        track(&net, layer, (x, y), to, w),
+                    );
+                }
+                2 => {
+                    files.insert(format!("boards/b/vias/r{}.json", next(4)), via(&net, x, y));
+                }
+                _ => {
+                    let edits: Vec<String> = files
+                        .keys()
+                        .filter(|k| k.contains("/tracks/r") || k.contains("/vias/r"))
+                        .cloned()
+                        .collect();
+                    if !edits.is_empty() {
+                        files.remove(&edits[next(edits.len())]);
+                    }
+                }
+            }
+            let list: Vec<(String, String)> = files.clone().into_iter().collect();
+            let (_d, p, _) = placed_on(4, &list);
+            let bf = &p.boards[&id];
+            live.update(&p, bf).unwrap();
+            let fresh = drc::check(&p, bf).unwrap();
+            assert_eq!(said(live.check()), said(&fresh), "seeded step {step}");
+            saw_split += codes(&fresh, Code::DrcReferenceSplit);
+            saw_neck += codes(&fresh, Code::PourNeck);
+        }
+        assert!(
+            saw_split > 0 && saw_neck > 0,
+            "splits {saw_split}, necks {saw_neck}"
+        );
+    }
+
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "release only: seeded edits about pours")]
+    fn seeded_edits_about_pours_check_as_a_rebuild() {
+        use crate::board::file::CopperLayer;
+        use crate::board::shapes::tests::placed_on;
+        let (_d0, p0, id) = placed_on(4, &[]);
+        let base = drc::check(&p0, &p0.boards[&id]).unwrap();
+        let pads: Vec<(i64, i64, String)> = base
+            .shapes
+            .pads
+            .iter()
+            .filter_map(|p| Some((p.at.x, p.at.y, p.net.clone()?)))
+            .collect();
+        let a = crate::board::shapes::tests::a_net(&p0);
+        let b = pads
+            .iter()
+            .map(|p| p.2.clone())
+            .find(|n| *n != a)
+            .expect("two nets");
+        let pour = |net: &str, layer| {
+            // Under the rules' clearance, so the fills come close
+            // enough to other copper for gaps to judge.
+            let mut p = crate::board::pour::Pour::whole(net, layer);
+            p.clearance_nm = Some(60_000);
+            crate::doc::to_string(&p, crate::board::file::POUR_KIND, 1)
+        };
+        let mut files: std::collections::BTreeMap<String, String> = [
+            (
+                "boards/b/pours/p1.json".to_owned(),
+                pour(&a, CopperLayer::Top),
+            ),
+            (
+                "boards/b/pours/p2.json".to_owned(),
+                pour(&b, CopperLayer::Inner(1)),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        // A grid of vias of either net through both pours, clear of the
+        // parts: hole gaps on every pour (never deleted below).
+        for i in 0..8i64 {
+            let (x, y, net) = (
+                5_000_000 + (i % 4) * 10_000_000,
+                25_000_000 + (i / 4) * 12_000_000,
+                [&a, &b][(i % 2) as usize],
+            );
+            files.insert(
+                format!("boards/b/vias/g{i}.json"),
+                format!(
+                    r#"{{"format":1,"kind":"ryueda.via","net":"{net}","at":[{x},{y}],"drill_nm":300000,"diameter_nm":600000}}"#
+                ),
+            );
+        }
+        let list: Vec<(String, String)> = files.clone().into_iter().collect();
+        let (_d1, p1, _) = placed_on(4, &list);
+        let mut live = Live::build(&p1, &p1.boards[&id]).unwrap();
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move |m: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % m as u64) as usize
+        };
+        let (mut edited, mut reusing, mut gaps) = (0, 0, 0);
+        for step in 0..30 {
+            let n = [&a, &b][next(2)].clone();
+            let (x, y) = if next(2) == 0 {
+                let p = &pads[next(pads.len())];
+                (p.0, p.1)
+            } else {
+                (
+                    2_000_000 + next(20) as i64 * 2_000_000,
+                    2_000_000 + next(20) as i64 * 2_000_000,
+                )
+            };
+            match next(6) {
+                0 | 1 => {
+                    let layer = ["top", "in1", "bottom"][next(3)];
+                    files.insert(
+                        format!("boards/b/tracks/t{}.json", next(5)),
+                        format!(
+                            r#"{{"format":1,"kind":"ryueda.track","layer":"{layer}","net":"{n}","points":[[{x},{y}],[{},{y}]],"width_nm":{}}}"#,
+                            x + [600_000, 6_000_000][next(2)],
+                            [150_000, 400_000][next(2)]
+                        ),
+                    );
+                }
+                2 | 3 => {
+                    files.insert(
+                        format!("boards/b/vias/v{}.json", next(8)),
+                        format!(
+                            r#"{{"format":1,"kind":"ryueda.via","net":"{n}","at":[{x},{y}],"drill_nm":300000,"diameter_nm":600000}}"#
+                        ),
+                    );
+                }
+                _ => {
+                    let edits: Vec<String> = files
+                        .keys()
+                        .filter(|k| !k.contains("/pours/") && !k.contains("/vias/g"))
+                        .cloned()
+                        .collect();
+                    if !edits.is_empty() {
+                        files.remove(&edits[next(edits.len())]);
+                    }
+                }
+            }
+            let list: Vec<(String, String)> = files.clone().into_iter().collect();
+            let (_d, p, _) = placed_on(4, &list);
+            let bf = &p.boards[&id];
+            edited += usize::from(live.update(&p, bf).unwrap() == Update::Edited);
+            let fresh = drc::check(&p, bf).unwrap();
+            assert_eq!(said(live.check()), said(&fresh), "step {step}");
+            // The held gaps are a rebuild's, island by island.
+            let held = &live.check().gaps;
+            assert!(held.entries() > 0, "step {step}: no pour gaps held");
+            if let Some(what) = held.differs_from(&fresh.gaps) {
+                panic!("step {step}: {what} aren't a rebuild's");
+            }
+            reusing += usize::from(live.check().gaps.reused > 0);
+            gaps += live.check().gaps.reused;
+        }
+        assert!(
+            edited > 20 && reusing >= 5 && gaps > 40,
+            "edited {edited}, reusing {reusing}, gaps {gaps}"
+        );
+    }
+
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "a rebuild a step; run in release")]
+    fn edits_after_a_large_cached_state_walk_only_what_they_change() {
+        use crate::board::file::CopperLayer;
+        use crate::board::shapes::tests::placed_on;
+        let (_d0, p0, id) = placed_on(4, &[]);
+        let a = crate::board::shapes::tests::a_net(&p0);
+        let base = drc::check(&p0, &p0.boards[&id]).unwrap();
+        let b = base
+            .shapes
+            .pads
+            .iter()
+            .filter_map(|p| p.net.clone())
+            .find(|n| *n != a)
+            .expect("two nets");
+        let pour = |net: &str, layer| {
+            let mut p = crate::board::pour::Pour::whole(net, layer);
+            p.clearance_nm = Some(60_000);
+            crate::doc::to_string(&p, crate::board::file::POUR_KIND, 1)
+        };
+        let mut files: std::collections::BTreeMap<String, String> = [
+            (
+                "boards/b/pours/p1.json".to_owned(),
+                pour(&a, CopperLayer::Top),
+            ),
+            (
+                "boards/b/pours/p2.json".to_owned(),
+                pour(&b, CopperLayer::Inner(1)),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        // 84 vias of either net through both pours, clear of the parts:
+        // a held state many times what one edit changes.
+        for i in 0..84i64 {
+            let (x, y, net) = (
+                3_000_000 + (i % 12) * 4_000_000,
+                20_000_000 + (i / 12) * 4_000_000,
+                [&a, &b][(i % 2) as usize],
+            );
+            files.insert(
+                format!("boards/b/vias/g{i}.json"),
+                format!(
+                    r#"{{"format":1,"kind":"ryueda.via","net":"{net}","at":[{x},{y}],"drill_nm":300000,"diameter_nm":600000}}"#
+                ),
+            );
+        }
+        let list: Vec<(String, String)> = files.clone().into_iter().collect();
+        let (_d1, p1, _) = placed_on(4, &list);
+        let mut live = Live::build(&p1, &p1.boards[&id]).unwrap();
+        let held = live.check().gaps.gaps();
+        assert!(held > 100, "{held} gaps held");
+        let mut reused = 0;
+        for step in 0..8i64 {
+            // A short track on the top layer between the parts and the
+            // grid: nothing on the inner layer changes.
+            let (x, net) = (3_000_000 + step * 5_000_000, [&a, &b][(step % 2) as usize]);
+            files.insert(
+                format!("boards/b/tracks/t{}.json", step % 3),
+                format!(
+                    r#"{{"format":1,"kind":"ryueda.track","layer":"top","net":"{net}","points":[[{x},16000000],[{},16000000]],"width_nm":150000}}"#,
+                    x + 2_000_000
+                ),
+            );
+            let last = live.check().gaps.clone();
+            let list: Vec<(String, String)> = files.clone().into_iter().collect();
+            let (_d, p, _) = placed_on(4, &list);
+            let bf = &p.boards[&id];
+            assert!(
+                live.update(&p, bf).unwrap() == Update::Edited,
+                "step {step}"
+            );
+            let fresh = drc::check(&p, bf).unwrap();
+            assert_eq!(said(live.check()), said(&fresh), "step {step}");
+            let now = &live.check().gaps;
+            if let Some(what) = now.differs_from(&fresh.gaps) {
+                panic!("step {step}: {what} aren't a rebuild's");
+            }
+            assert_eq!(now.entries(), fresh.gaps.entries(), "step {step}");
+            // The inner layer's entries are the last check's, unwalked.
+            assert!(
+                now.shared_with(&last) > 0,
+                "step {step}: every entry walked"
+            );
+            reused += now.reused;
+        }
+        assert!(reused > 8 * 20, "{reused} gaps reused over 8 edits");
+    }
+
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "a rebuild a step; run in release")]
+    fn a_pours_first_gaps_are_held() {
+        use crate::board::file::CopperLayer;
+        use crate::board::shapes::tests::placed_on;
+        let (_d0, p0, id) = placed_on(4, &[]);
+        let a = crate::board::shapes::tests::a_net(&p0);
+        let base = drc::check(&p0, &p0.boards[&id]).unwrap();
+        let b = base
+            .shapes
+            .pads
+            .iter()
+            .filter_map(|p| p.net.clone())
+            .find(|n| *n != a)
+            .expect("two nets");
+        let pour = |net: &str, layer| {
+            let mut p = crate::board::pour::Pour::whole(net, layer);
+            p.clearance_nm = Some(60_000);
+            crate::doc::to_string(&p, crate::board::file::POUR_KIND, 1)
+        };
+        let mut files: std::collections::BTreeMap<String, String> = [
+            (
+                "boards/b/pours/p1.json".to_owned(),
+                pour(&a, CopperLayer::Top),
+            ),
+            (
+                "boards/b/pours/p2.json".to_owned(),
+                pour(&b, CopperLayer::Inner(1)),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let list: Vec<(String, String)> = files.clone().into_iter().collect();
+        let (_d1, p1, _) = placed_on(4, &list);
+        let mut live = Live::build(&p1, &p1.boards[&id]).unwrap();
+        let empty = live.check().gaps.empty();
+        let before = live.check().gaps.summary();
+        assert!(empty > 0, "every entry holds a gap already: {before}");
+        // The inner pour has nothing of its net to join until a via of
+        // its net comes: its fill, and the top pour's cut about the via,
+        // give entries their first gaps. A track then edits beside them.
+        let edits = [
+            (
+                "boards/b/vias/v1.json",
+                format!(
+                    r#"{{"format":1,"kind":"ryueda.via","net":"{b}","at":[25000000,30000000],"drill_nm":300000,"diameter_nm":600000}}"#
+                ),
+            ),
+            (
+                "boards/b/tracks/t1.json",
+                format!(
+                    r#"{{"format":1,"kind":"ryueda.track","layer":"top","net":"{a}","points":[[5000000,40000000],[9000000,40000000]],"width_nm":150000}}"#
+                ),
+            ),
+        ];
+        for (step, (path, text)) in edits.into_iter().enumerate() {
+            files.insert(path.to_owned(), text);
+            let list: Vec<(String, String)> = files.clone().into_iter().collect();
+            let (_d, p, _) = placed_on(4, &list);
+            let bf = &p.boards[&id];
+            assert!(
+                live.update(&p, bf).unwrap() == Update::Edited,
+                "step {step}"
+            );
+            let fresh = drc::check(&p, bf).unwrap();
+            assert_eq!(said(live.check()), said(&fresh), "step {step}");
+            if let Some(what) = live.check().gaps.differs_from(&fresh.gaps) {
+                panic!("step {step}: {what} aren't a rebuild's");
+            }
+        }
+        assert!(
+            live.check().gaps.empty() < empty,
+            "no entry got its first gap: {before}; now {}",
+            live.check().gaps.summary()
+        );
+    }
+
+    /// Every rule runs, in a check built whole and in an edit's (plan 1478
+    /// addendum 8): main's merge grew the rules past their profile names,
+    /// and the five beyond them ran in neither, so nothing compared told.
+    #[test]
+    fn every_rule_runs_whole_and_in_an_edit() {
+        let (_d, p, id) = placed();
+        let all = drc::RULES_LEN;
+        drc::check(&p, &p.boards[&id]).unwrap();
+        assert_eq!(drc::RULES_RAN.get(), all, "a rebuild");
+        let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+        let base = drc::check(&p, &p.boards[&id]).unwrap();
+        let pad = base.shapes.pads.iter().find(|x| x.net.is_some()).unwrap();
+        let track = format!(
+            r#"{{"format":1,"kind":"ryueda.track","layer":"top","net":"{}","points":[[{},{}],[{},{}]],"width_nm":150000}}"#,
+            pad.net.as_deref().unwrap(),
+            pad.at.x,
+            pad.at.y,
+            pad.at.x + 2_000_000,
+            pad.at.y
+        );
+        let (_d1, p1, _) = placed_with(&[("boards/b/tracks/e1.json".into(), track)]);
+        drc::RULES_RAN.set(0);
+        assert!(live.update(&p1, &p1.boards[&id]).unwrap() == Update::Edited);
+        assert_eq!(drc::RULES_RAN.get(), all, "an edit");
+    }
+
     #[test]
     fn a_via_in_pad_is_kept_by_an_edit_elsewhere() {
         let (_d, p, id) = placed();
@@ -529,9 +1457,114 @@ mod tests {
             ("boards/b/vias/v1.json".into(), via),
             ("boards/b/tracks/t1.json".into(), track),
         ]);
+        let before: Vec<Arc<crate::board::drc::Finding>> = live
+            .check()
+            .raw
+            .iter()
+            .filter(|f| f.code == crate::error::Code::DrcViaInPad)
+            .cloned()
+            .collect();
+        assert!(!before.is_empty());
+        // The public findings' own buffers, to see them moved, not copied.
+        let bufs = |c: &drc::BoardCheck| -> Vec<usize> {
+            c.findings
+                .iter()
+                .filter(|f| f.code == crate::error::Code::DrcViaInPad)
+                .map(|f| f.message.as_ptr() as usize)
+                .collect()
+        };
+        let was_bufs = bufs(live.check());
+        let was_out: Vec<Arc<drc::Finding>> = live
+            .check()
+            .out
+            .iter()
+            .filter(|f| f.code == crate::error::Code::DrcViaInPad)
+            .cloned()
+            .collect();
         assert_eq!(live.update(&p2, &p2.boards[&id]).unwrap(), Update::Edited);
+        assert_eq!(bufs(live.check()), was_bufs, "kept findings were copied");
+        let now_out: Vec<&Arc<drc::Finding>> = live
+            .check()
+            .out
+            .iter()
+            .filter(|f| f.code == crate::error::Code::DrcViaInPad)
+            .collect();
+        assert_eq!(now_out.len(), was_out.len());
+        assert!(now_out.iter().zip(&was_out).all(|(a, b)| Arc::ptr_eq(a, b)));
+        let by_ptr: Vec<drc::Finding> = live.check().out.iter().map(|f| (**f).clone()).collect();
+        assert!(live.check().findings == by_ptr);
         let fresh = crate::board::drc::check(&p2, &p2.boards[&id]).unwrap();
         assert_eq!(said(live.check()), said(&fresh));
+        // Kept, not copied: the very findings the last check held (21.C).
+        let after: Vec<&Arc<crate::board::drc::Finding>> = live
+            .check()
+            .raw
+            .iter()
+            .filter(|f| f.code == crate::error::Code::DrcViaInPad)
+            .collect();
+        assert_eq!(after.len(), before.len());
+        for (a, b) in after.iter().zip(&before) {
+            assert!(Arc::ptr_eq(a, b), "{a:?} was made again");
+        }
+    }
+
+    /// ryueda 15.B: a via's net changed alone sets its pads' claims and
+    /// resolves nothing again, and says what a rebuild says, there and
+    /// back.
+    #[test]
+    fn a_via_whose_net_alone_changed_is_a_rebuild() {
+        let (_d, p, id) = placed();
+        let base = crate::board::drc::check(&p, &p.boards[&id]).unwrap();
+        let pad = base.shapes.pads.iter().find(|x| x.net.is_some()).unwrap();
+        let (net, at) = (pad.net.clone().unwrap(), pad.at);
+        let other = base
+            .shapes
+            .pads
+            .iter()
+            .filter_map(|x| x.net.clone())
+            .find(|n| *n != net)
+            .unwrap();
+        // A via on the pad, so its hole joins the pad's copper.
+        let via = |n: &str| {
+            format!(
+                r#"{{"format":1,"kind":"ryueda.via","net":"{n}","at":[{},{}],"drill_nm":300000,"diameter_nm":600000}}"#,
+                at.x, at.y
+            )
+        };
+        // A stub wholly inside the hole makes it hard, so the via's pads
+        // resolve: a re-net that edited them would resolve them again.
+        let stub = format!(
+            r#"{{"format":1,"kind":"ryueda.track","layer":"bottom","net":"{net}","points":[[{},{}],[{},{}]],"width_nm":40000}}"#,
+            at.x,
+            at.y,
+            at.x + 50_000,
+            at.y
+        );
+        let (_d1, p1, _) = placed_with(&[
+            ("boards/b/vias/v1.json".into(), via(&net)),
+            ("boards/b/tracks/s1.json".into(), stub.clone()),
+        ]);
+        let (_d2, p2, _) = placed_with(&[
+            ("boards/b/vias/v1.json".into(), via(&other)),
+            ("boards/b/tracks/s1.json".into(), stub),
+        ]);
+        let mut live = Live::build(&p1, &p1.boards[&id]).unwrap();
+        let c = &live.check().conn.copper;
+        assert!(
+            (0..c.layers().len()).any(|l| !c.hard_holes(l).is_empty()),
+            "no hard hole"
+        );
+        let resolves = c.resolves();
+        for q in [&p2, &p1] {
+            assert_eq!(live.update(q, &q.boards[&id]).unwrap(), Update::Edited);
+            let fresh = crate::board::drc::check(q, &q.boards[&id]).unwrap();
+            assert_eq!(said(live.check()), said(&fresh));
+        }
+        assert_eq!(
+            live.check().conn.copper.resolves(),
+            resolves,
+            "a net changed resolved copper again"
+        );
     }
 
     #[test]

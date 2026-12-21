@@ -158,3 +158,32 @@ fn layouts_laid_out_over_themselves_are_the_same() {
         ryusch::testing::check_fixpoint(&sweep_input(seed));
     }
 }
+
+/// Plan 18.B: two instructions from the bytes past the 128th, GND
+/// grouped and a label asked in the first region.
+#[test]
+fn labels_and_a_grouped_net_from_bytes() {
+    let mut data = vec![0u8; 140];
+    data[128..134].copy_from_slice(&[2, 0, 2, 5, 1, 0]);
+    let block = ryusch::testing::block_of(&data);
+    assert!(
+        block.instructions.keys().any(|k| k.starts_with('l')),
+        "no label instructions drawn"
+    );
+    check_bytes(&data);
+    ryusch::testing::check_fixpoint(&data);
+}
+
+/// Plan 18.C: a harness case from the bytes past the 165th, each shape
+/// (leaves, nesting, ends, a connector) through the fuzz target's check.
+#[test]
+fn a_harness_from_bytes() {
+    for case in [[0, 0, 0, 1], [4, 2, 1, 1], [2, 1, 0, 0], [3, 2, 1, 0]] {
+        let mut data = vec![0u8; 170];
+        data[0..3].copy_from_slice(&[0, 7, 1]);
+        data[165..169].copy_from_slice(&case);
+        let block = ryusch::testing::block_of(&data);
+        assert_eq!(block.harnesses.len(), 1, "{case:?}");
+        check_bytes(&data);
+    }
+}

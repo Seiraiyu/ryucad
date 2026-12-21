@@ -1,0 +1,121 @@
+{
+  "fields": {
+    "reference": {
+      "at": [
+        0,
+        2400000
+      ],
+      "layer": "silk.top",
+      "size_nm": [
+        1000000,
+        1000000
+      ],
+      "thickness_nm": 150000
+    }
+  },
+  "format": 1,
+  "graphics": {
+    "g1": {
+      "end": [
+        2050000,
+        -1700000
+      ],
+      "layer": "courtyard.top",
+      "start": [
+        -2050000,
+        1700000
+      ],
+      "type": "rect",
+      "width_nm": 50000
+    }
+  },
+  "kind": "ryueda.footprint",
+  "mount": "smd",
+  "name": "Crystal_SMD_3225-4Pin_3.2x2.5mm",
+  "pads": {
+    "p1": {
+      "at": [
+        -1100000,
+        -850000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "1",
+      "shape": {
+        "ratio_ppm": 208333,
+        "type": "roundrect"
+      },
+      "size": [
+        1400000,
+        1200000
+      ]
+    },
+    "p2": {
+      "at": [
+        1100000,
+        -850000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "2",
+      "shape": {
+        "ratio_ppm": 208333,
+        "type": "roundrect"
+      },
+      "size": [
+        1400000,
+        1200000
+      ]
+    },
+    "p3": {
+      "at": [
+        1100000,
+        850000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "3",
+      "shape": {
+        "ratio_ppm": 208333,
+        "type": "roundrect"
+      },
+      "size": [
+        1400000,
+        1200000
+      ]
+    },
+    "p4": {
+      "at": [
+        -1100000,
+        850000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "4",
+      "shape": {
+        "ratio_ppm": 208333,
+        "type": "roundrect"
+      },
+      "size": [
+        1400000,
+        1200000
+      ]
+    }
+  }
+}

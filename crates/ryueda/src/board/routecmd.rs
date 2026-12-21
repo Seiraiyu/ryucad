@@ -400,13 +400,24 @@ pub fn route(
     ask: &Value,
     expected: Option<&str>,
 ) -> Result<Value> {
+    // Its refusals name nets by name, as DRC's findings do (#1757).
+    route_by_id(session, board, ask, expected)
+        .map_err(|e| super::drc::error_named_on(session, board, e))
+}
+
+fn route_by_id(
+    session: &mut Session,
+    board: &str,
+    ask: &Value,
+    expected: Option<&str>,
+) -> Result<Value> {
     let (id, before) = start(session, board, expected)?;
     let check = session.board_check(&id)?;
     let p = session.project();
     let unit = p.manifest.default_unit;
     let b = &p.boards[&id];
     let file = board_of(b)?;
-    let n = super::stackup::copper_count(file);
+    let n = super::stackup::copper_count(&p.presets, file);
     let board_s = id.to_string();
     let given = match field(ask, "net").and_then(Value::as_str) {
         Some(t) => Some(net_of(&nets(p, &file.design)?, &file.design, t)?),
@@ -1246,7 +1257,7 @@ fn fixed(
 /// Findings a route, pair, tune, drag or via move doesn't settle by
 /// itself (design 1036: "pairs and length rules aren't legality"): they
 /// show in the answer's delta, and the agent tunes.
-pub(crate) const NOT_LEGALITY: [Code; 8] = [
+pub(crate) const NOT_LEGALITY: [Code; 9] = [
     Code::NetOpen,
     Code::CopperDangling,
     Code::DrcLength,
@@ -1255,6 +1266,7 @@ pub(crate) const NOT_LEGALITY: [Code; 8] = [
     Code::DrcPairGap,
     Code::DrcImpedance,
     Code::DrcReferenceVoid,
+    Code::DrcReferenceSplit,
 ];
 
 /// Connectivity errors a write causes by joining copper: refused when

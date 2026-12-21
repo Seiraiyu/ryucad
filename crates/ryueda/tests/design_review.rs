@@ -5,8 +5,16 @@
 
 #[path = "support/breakout.rs"]
 mod breakout;
+#[path = "support/buck.rs"]
+mod buck;
+#[path = "support/buck_board.rs"]
+mod buck_board;
+#[path = "support/buck_parts.rs"]
+mod buck_parts;
 #[path = "support/draw.rs"]
 mod draw;
+#[path = "support/projects.rs"]
+mod projects;
 #[path = "support/review_round.rs"]
 mod review_round;
 #[path = "support/rp2040.rs"]
@@ -58,29 +66,18 @@ fn run(dir: &Path, script: Vec<Vec<String>>) {
 
 /// The RP2040 routed, its channels, and its review data.
 fn rp2040_project(dir: &Path) -> std::path::PathBuf {
-    let rp = dir.join("rp2040");
-    std::fs::create_dir_all(&rp).unwrap();
-    ryueda(&rp, &["init"]);
-    for (path, text) in rp2040_parts::footprints()
-        .into_iter()
-        .chain(usb_si::files())
-    {
-        let at = rp.join(path);
-        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-        std::fs::write(at, text).unwrap();
-    }
     let id = rp2040_board::BOARD;
-    run(
-        &rp,
-        rp2040::script()
+    projects::make_rp2040(
+        dir,
+        &|d, a| {
+            ryueda(d, a);
+        },
+        usb_si::files(),
+        usb_si::script(id)
             .into_iter()
-            .chain(rp2040_parts::script())
-            .chain(rp2040_board::script())
-            .chain(usb_si::script(id))
             .chain(review_round::rp2040(id))
             .collect(),
-    );
-    rp
+    )
 }
 
 /// Each finding's code, and what it names (its message's first word).
@@ -215,6 +212,38 @@ fn the_rp2040s_review_round_finds_every_seeded_fault() {
     // As DRC's and ERC's findings name them too (the round's second
     // agent): an unplaced part on the board (R20 is the I²C fault's) and
     // a library component.
+    // A net by its name (ryueda 18.B), recorded by its flattened ID.
+    let f = finding(&["I2C0_SCL"]);
+    assert_eq!(f["ok"], true, "{f}");
+    let fid = f["result"]["finding"].as_str().unwrap();
+    let refs = &f["result"]["record"]["findings"][fid]["refs"];
+    let stored = refs[0].as_str().unwrap();
+    assert!(stored.starts_with(&format!("{design}:")), "{f}");
+    let nl = ryueda::netlist::flatten(&p, &design).unwrap();
+    assert!(
+        nl.nets
+            .iter()
+            .any(|n| n.id == stored && n.name == "I2C0_SCL"),
+        "{f}"
+    );
+    // A block's net by its name, `<block>/<NAME>`, is recorded by its ID
+    // too, so a rename keeps it (#1757).
+    let (bid, nid) = p
+        .conn
+        .blocks
+        .iter()
+        .find_map(|(bid, b)| {
+            b.net("I2C0_SCL")
+                .ok()
+                .flatten()
+                .map(|n| (bid.to_string(), n.to_string()))
+        })
+        .unwrap();
+    let f = finding(&[&format!("{bid}/I2C0_SCL")]);
+    assert_eq!(f["ok"], true, "{f}");
+    let fid = f["result"]["finding"].as_str().unwrap();
+    let stored = &f["result"]["record"]["findings"][fid]["refs"][0];
+    assert_eq!(stored, &json!(format!("{bid}/{nid}")), "{f}");
     let unplaced = format!("{id}:R20");
     let f = finding(&[&unplaced, "lib/self/libcomp/c_0_1uf"]);
     assert_eq!(f["ok"], true, "{f}");

@@ -22,6 +22,13 @@ pub type Nm = i64;
 /// The largest coordinate magnitude on a board: 2^40 nm, about 1.1 km.
 pub const COORD_LIMIT: Nm = 1 << 40;
 
+/// The widest one feature or symbol may be, either way: 2^31 nm, about
+/// 2.1 m, past any board or panel. Copper cuts an arc into chords by its
+/// radius, so a drill symbol a file sizes at 110 m (#1441's `r4313671`)
+/// took 21 s and 4.9 GB to build; at 2 m it takes under a second and
+/// 180 MB.
+pub const MAX_SPAN: Nm = 1 << 31;
+
 /// Integer millidegrees, counterclockwise, in `[0, 360000)`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Mdeg(i32);
