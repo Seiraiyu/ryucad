@@ -1,0 +1,66 @@
+# Temporary (ryucad 53 design): Windows' ci build with its target dir on a
+# ReFS Dev Drive, paired with today's (target on D:) on one runner (base,
+# variant, base, cold each time); and what Defender is doing. Never merged.
+name: build cost probe devdrive
+on:
+  push:
+    branches: ["scratch/ryucad-53-devdrive"]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld
+jobs:
+  probe:
+    name: windows-latest (devdrive, pair ${{ matrix.pair }})
+    runs-on: windows-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        pair: [1, 2]
+    steps:
+      - name: Defender and the disks
+        shell: pwsh
+        run: |
+          Get-MpComputerStatus | Select-Object AMServiceEnabled,AntivirusEnabled,RealTimeProtectionEnabled,OnAccessProtectionEnabled | Format-List
+          Get-MpPreference | Select-Object -ExpandProperty ExclusionPath
+          Get-PSDrive -PSProvider FileSystem | Format-Table
+          [System.Environment]::OSVersion
+      - name: a Dev Drive
+        shell: pwsh
+        run: |
+          $v = New-VHD -Path C:\devdrive.vhdx -SizeBytes 60GB -Dynamic | Mount-VHD -Passthru | Initialize-Disk -Passthru | New-Partition -AssignDriveLetter -UseMaximumSize
+          try { $v | Format-Volume -DevDrive -Confirm:$false -Force } catch { echo "no -DevDrive: $_"; $v | Format-Volume -FileSystem ReFS -Confirm:$false -Force }
+          $l = $v.DriveLetter
+          fsutil devdrv query "${l}:"
+          echo "DEVDRIVE=${l}:" >> $env:GITHUB_ENV
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - name: base, variant, base
+        shell: bash
+        run: |
+          set -u
+          mkdir -p probe
+          one() {
+            cargo clean
+            start=$(date +%s)
+            cargo test --no-run --profile ci --workspace --lib --bins --test determinism --timings || exit 1
+            build=$(( $(date +%s) - start ))
+            td=${CARGO_TARGET_DIR:-target}
+            cp "$td/cargo-timings/cargo-timing.html" "probe/$1.html"
+            work=$(python3 -I scripts/cargo-chain.py "probe/$1.html" --top 0 | sed -n 's/^every unit.s time over [0-9]* slots: \([0-9]*\) s.*/\1/p')
+            echo "PROBE windows pair ${{ matrix.pair }} $1 (target ${CARGO_TARGET_DIR:-target}): build $build s, work $work s" | tee -a probe/summary.txt
+          }
+          one base1
+          export CARGO_TARGET_DIR="$DEVDRIVE/target"
+          one variant
+          unset CARGO_TARGET_DIR
+          one base2
+          cat probe/summary.txt
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: probe-devdrive-${{ matrix.pair }}
+          path: probe/
+          retention-days: 7
