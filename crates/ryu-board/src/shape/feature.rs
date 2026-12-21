@@ -3,7 +3,7 @@
 
 use super::stroke::{arc_outline, line_outline};
 use super::{Part, Piece, Shape, ShapeError, symbol_shape, text_shape};
-use crate::geom::{Edge, Pen, Stroke};
+use crate::geom::{Edge, MAX_SPAN, Pen, Stroke};
 use crate::model::{FeatureKind, Features, Library, Polarity, Symbol};
 use crate::symbol::StandardSymbol;
 
@@ -139,10 +139,13 @@ fn build(features: &Features, index: usize, lib: &Library) -> Result<Shape, Shap
             ..Shape::default()
         },
     };
-    if let Some(b) = shape.bounds()
-        && !(b.min.in_range() && b.max.in_range())
-    {
-        return Err(ShapeError::OutOfRange);
+    if let Some(b) = shape.bounds() {
+        if !(b.min.in_range() && b.max.in_range()) {
+            return Err(ShapeError::OutOfRange);
+        }
+        if b.max.x - b.min.x > MAX_SPAN || b.max.y - b.min.y > MAX_SPAN {
+            return Err(ShapeError::TooLarge);
+        }
     }
     Ok(shape)
 }
@@ -337,6 +340,25 @@ mod tests {
         assert!(matches!(piece(1), Piece::Swept { .. }));
         assert!(matches!(piece(2), Piece::Stroke(_)));
         assert!(matches!(piece(3), Piece::Stroke(_)));
+    }
+
+    /// One feature past `MAX_SPAN` either way is `TooLarge` (#1441).
+    #[test]
+    fn a_feature_wider_than_any_board_is_too_large() {
+        let line = |to: i64| {
+            (
+                FeatureKind::Line {
+                    a: Point::ORIGIN,
+                    b: Point::new(0, to),
+                    symbol: 0,
+                },
+                Polarity::Positive,
+            )
+        };
+        let f = table(vec![round(200)], vec![line(MAX_SPAN - 200), line(MAX_SPAN)]);
+        let lib = Library::default();
+        assert!(feature_shape(&f, 0, &lib).is_ok());
+        assert_eq!(feature_shape(&f, 1, &lib), &Err(ShapeError::TooLarge));
     }
 
     #[test]

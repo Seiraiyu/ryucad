@@ -536,6 +536,53 @@ fn default_balloons_keep_clear_of_the_views_lines() {
     assert!(over.is_empty(), "{over:?}");
 }
 
+/// #1610: a balloon's automatic place moves with its instance, never by a
+/// jump: the plate at a pose and at the pose rounded by about 2e-15 m
+/// gives the same anchor.
+#[test]
+fn a_balloons_place_holds_under_a_poses_float_noise() {
+    let place = |origin: Value| -> Value {
+        let (d, mut s) = plate();
+        must(
+            &mut s,
+            "part.create",
+            json!({"part": "asm", "kind": "assembly"}),
+        );
+        must(
+            &mut s,
+            "feature.add",
+            json!({"part": "asm", "type": "instance", "id": "a", "of": "p", "fixed": true,
+                "placement": {"origin": origin}}),
+        );
+        must(
+            &mut s,
+            "drawing.create",
+            json!({"part": "asm", "drawing": "d", "name": "Rig"}),
+        );
+        must(
+            &mut s,
+            "drawing.edit",
+            json!({"part": "asm", "drawing": "d", "ops": [
+            {"op": "set", "id": "s1", "fields": {"scale": "1:1"}},
+            {"op": "add", "kind": "view", "value": {"type": "base", "sheet": "s1", "orient": "front_top_right"}},
+            {"op": "add", "kind": "annotation", "value": {"type": "balloon", "view": "v1", "of": "a"}}]}),
+        );
+        let file: Value = serde_json::from_str(
+            &std::fs::read_to_string(d.path().join("parts/asm/drawings/d.json")).unwrap(),
+        )
+        .unwrap();
+        file["annotations"]["b1"]["at"].clone()
+    };
+    let exact = place(json!([20, 1, 20]));
+    assert!(exact.is_array(), "no place written: {exact}");
+    for noisy in [
+        json!([19.999999999998, 0.9999999999999, 19.999999999998]),
+        json!([20.000000000002, 1.0000000000001, 20.000000000002]),
+    ] {
+        assert_eq!(place(noisy.clone()), exact, "{noisy}");
+    }
+}
+
 /// The plate placed twice in assembly `asm` (instances `a` and `b`), and
 /// a drawing `d` of it at 1:1 with a front view `v1`.
 fn rig(s: &mut Session) {

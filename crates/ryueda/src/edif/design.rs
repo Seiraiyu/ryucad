@@ -347,6 +347,7 @@ impl Cx<'_, '_> {
                         b.ports.insert(
                             Key::new("port", n.text.clone()),
                             crate::import::model::Port {
+                                bus: None,
                                 name: n.text.clone(),
                                 direction: dir,
                             },
@@ -1050,6 +1051,7 @@ pub fn build(edif: &Sexpr, cells: &Cells, source: &str, notes: &mut Vec<Note>) -
             blocks,
             rails: cx.rails,
             classes: BTreeMap::new(),
+            harnesses: Default::default(),
         }),
         symbols: cx.symbols,
         components: cx.components,

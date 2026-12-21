@@ -1701,6 +1701,24 @@ fn note(
     })
 }
 
+/// The middle of the path a balloon's leader ends on (#1610): of
+/// `candidates` (each a drawn path's extent in model metres and its
+/// middle on the sheet), in the order the view names them (source solid,
+/// entity name, then path), the first whose extent is within the linear
+/// resolution of the longest. A strict "longer than" broke ties between
+/// equal edges (a box's parallel ones) by their extents' last bits, so a
+/// pose rounded by 2e-15 m moved a balloon 16 mm on the sheet.
+fn longest(candidates: &[(f64, P)]) -> Option<P> {
+    let max = candidates
+        .iter()
+        .map(|c| c.0)
+        .fold(f64::NEG_INFINITY, f64::max);
+    candidates
+        .iter()
+        .find(|c| c.0 >= max - ryukei::tol::LINEAR_RESOLUTION)
+        .map(|c| c.1)
+}
+
 /// A balloon: the item number its occurrence's part has in the assembly
 /// placing it, in a circle, with a leader ending in a dot on the part.
 #[allow(clippy::too_many_arguments)]
@@ -1729,7 +1747,7 @@ fn balloon(
         .with("role", "of")
         .with("reference", of));
     }
-    let mut best: Option<(f64, P)> = None;
+    let mut candidates: Vec<(f64, P)> = Vec::new();
     if let Some(d) = ctx.drawn[ctx
         .plans
         .iter()
@@ -1743,13 +1761,11 @@ fn balloon(
             for p in &n.paths {
                 let bx = p.bounds();
                 let l = ryu_math::hypot(bx[1][0] - bx[0][0], bx[1][1] - bx[0][1]);
-                if best.is_none_or(|(x, _)| l > x) {
-                    best = Some((l, m.sheet_of(addp(p.middle(), m.centre))));
-                }
+                candidates.push((l, m.sheet_of(addp(p.middle(), m.centre))));
             }
         }
     }
-    let Some((_, tip)) = best else {
+    let Some(tip) = longest(&candidates) else {
         return Err(Error::new(
             Code::DrawingReferenceNotShown,
             format!("view {} draws nothing of {of}", vb.key),
@@ -2448,5 +2464,32 @@ mod tests {
     fn csv_reads_quoted_cells() {
         let r = parse_csv("a,b\n1,\"x, \"\"y\"\"\"\n");
         assert_eq!(r, vec![vec!["a", "b"], vec!["1", "x, \"y\""]]);
+    }
+}
+
+#[cfg(test)]
+mod tip_tests {
+    use super::longest;
+
+    /// #1610: two paths of the same extent, differing in their last bit
+    /// either way round, give the first; one longer by more than the
+    /// resolution wins wherever it is.
+    #[test]
+    fn a_balloons_tip_is_the_first_of_the_longest_within_resolution() {
+        let l = 0.04_f64;
+        let up = f64::from_bits(l.to_bits() + 1);
+        assert_eq!(
+            longest(&[(l, [1.0, 0.0]), (up, [2.0, 0.0])]),
+            Some([1.0, 0.0])
+        );
+        assert_eq!(
+            longest(&[(up, [1.0, 0.0]), (l, [2.0, 0.0])]),
+            Some([1.0, 0.0])
+        );
+        assert_eq!(
+            longest(&[(l, [1.0, 0.0]), (l + 1e-6, [2.0, 0.0])]),
+            Some([2.0, 0.0])
+        );
+        assert_eq!(longest(&[]), None);
     }
 }

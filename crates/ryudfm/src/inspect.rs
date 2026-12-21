@@ -211,6 +211,7 @@ fn shape_error(e: &ShapeError) -> String {
         ShapeError::SymbolCycle(c) => format!("a symbol cycle: {}", c.join(" -> ")),
         ShapeError::UnknownFont(f) => format!("unknown font {f}"),
         ShapeError::OutOfRange => "a coordinate past 2^40 nm".into(),
+        ShapeError::TooLarge => "wider or taller than 2^31 nm".into(),
     }
 }
 

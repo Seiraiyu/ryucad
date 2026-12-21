@@ -16,6 +16,25 @@ pub const DEFAULT_SIZE: u32 = 1600;
 pub const BACKGROUND: [u8; 3] = [16, 20, 24];
 const MARGIN_NM: i64 = 1_000_000;
 
+/// Whether `name` names a layer a board document's `layers` view can
+/// draw (ryueda 20.E): one of [`LAYERS`], `outline`, `drill`, an inner
+/// copper layer (`copper.in<k>`) or a footprint's own layer (whatever
+/// `BoardShapes.layers` may hold: lower case, dotted).
+pub(crate) fn layer_name_ok(name: &str) -> bool {
+    LAYERS.contains(&name)
+        || name == "outline"
+        || name == "drill"
+        || name
+            .strip_prefix("copper.in")
+            .is_some_and(|n| n.parse::<u32>().is_ok_and(|n| n >= 1))
+        || (name.contains('.')
+            && !name.starts_with('.')
+            && !name.ends_with('.')
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'_'))
+}
+
 /// Every layer `board render` knows.
 pub const LAYERS: [&str; 15] = [
     "copper.top",
@@ -430,7 +449,7 @@ pub fn default_window(s: &BoardShapes) -> Rect {
     let b = s
         .outline
         .bounds()
-        .or_else(|| render::bounds(s.layers.values().flatten().map(|(_, sh)| sh)));
+        .or_else(|| render::bounds(s.layers.values().flatten().map(|(_, sh)| &**sh)));
     let b = b.unwrap_or(Rect::new(
         ryu_board::geom::Point::ORIGIN,
         ryu_board::geom::Point::new(1_000_000, 1_000_000),
@@ -515,12 +534,12 @@ pub fn render(board: &str, s: &BoardShapes, ask: &Ask) -> Result<(Value, &'stati
         s.pours
             .iter()
             .filter(|f| f.net == net && f.layer == i)
-            .flat_map(|f| f.regions.iter())
+            .flat_map(|f| f.regions.iter().map(|r| &**r))
             .chain(
                 s.tracks
                     .iter()
                     .filter(|t| t.net == net && t.layer.index(n) == Some(i))
-                    .map(|t| &t.shape),
+                    .map(|t| &*t.shape),
             )
             .chain(
                 s.pads
@@ -570,7 +589,7 @@ pub fn render(board: &str, s: &BoardShapes, ask: &Ask) -> Result<(Value, &'stati
             other => s
                 .layers
                 .get(other)
-                .map(|v| v.iter().map(|(_, sh)| sh).collect())
+                .map(|v| v.iter().map(|(_, sh)| &**sh).collect())
                 .unwrap_or_default(),
         };
         let copper = l.starts_with("copper.");
@@ -1046,7 +1065,7 @@ mod tests {
         });
         s.layers.entry("comments".into()).or_default().push((
             "b:drawing/d1".into(),
-            rect(ryu_board::geom::Point::new(2 * MM, 2 * MM), MM, MM),
+            std::sync::Arc::new(rect(ryu_board::geom::Point::new(2 * MM, 2 * MM), MM, MM)),
         ));
         let ask = |l: &str| {
             let layers = vec![l.to_owned()];

@@ -25,6 +25,12 @@ pub enum Subject {
     Component(String),
     /// `net.show`: `<block>/<net>`.
     Net(String),
+    /// A harness (plan 18.C), `<block>/harness:<id>`, and the member a
+    /// reference to one names: the scene lists its members.
+    Harness {
+        harness: String,
+        member: Option<String>,
+    },
     /// Nothing more than the reference and the instructions naming it.
     Other,
 }
@@ -39,6 +45,19 @@ pub fn subject(reference: &str, kind: &str) -> Subject {
         )),
         "component" => Subject::Component(reference.to_owned()),
         "net" | "bus" => Subject::Net(reference.to_owned()),
+        "harness" => {
+            let (h, member) = match rest
+                .strip_prefix("harness:")
+                .and_then(|r| r.split_once('/'))
+            {
+                Some((id, leaf)) => (format!("{block}/harness:{id}"), Some(leaf.to_owned())),
+                None => (
+                    reference.strip_suffix("#1").unwrap_or(reference).to_owned(),
+                    None,
+                ),
+            };
+            Subject::Harness { harness: h, member }
+        }
         "label" => rest
             .strip_prefix("label:")
             .and_then(|r| r.rsplit_once('@'))
@@ -71,6 +90,8 @@ pub struct Properties {
     pub pins: Vec<(String, String)>,
     /// The texts of the block's instructions that name it.
     pub naming: Vec<String>,
+    /// A harness's members (plan 18.C), each a reference to highlight.
+    pub members: Vec<(String, String)>,
 }
 
 impl Properties {
@@ -664,6 +685,20 @@ mod tests {
             Subject::Net("top/sda".into())
         );
         assert_eq!(subject("top/sda", "net"), Subject::Net("top/sda".into()));
+        assert_eq!(
+            subject("top/harness:io/SPI.SCK", "harness"),
+            Subject::Harness {
+                harness: "top/harness:io".into(),
+                member: Some("SPI.SCK".into())
+            }
+        );
+        assert_eq!(
+            subject("top/harness:io#1", "harness"),
+            Subject::Harness {
+                harness: "top/harness:io".into(),
+                member: None
+            }
+        );
         assert_eq!(subject("top/region:power", "region"), Subject::Other);
         let mut p = Properties::new("top/r1");
         p.component(&json!({"reference": "top/r1", "component": {"of": {"id": "r_100k"}, "refdes": "R1", "value": "100k",

@@ -524,10 +524,9 @@ pub fn measure(
     let (a, b) = {
         let p = session.project();
         let design = board_of(&p.boards[&id])?.design.clone();
-        (
-            super::route::net_ref(p, &design, id.as_str(), a)?,
-            super::route::net_ref(p, &design, id.as_str(), b)?,
-        )
+        let mut both = super::route::net_refs(p, &design, id.as_str(), &[a, b])?;
+        let b = both.pop().expect("two");
+        (both.pop().expect("two"), b)
     };
     let (a, b) = (a.as_str(), b.as_str());
     let c = session.board_check(&id)?;
@@ -1502,7 +1501,7 @@ pub fn pours_json(s: &super::shapes::BoardShapes, b: &BoardFiles) -> Value {
             "regions": (0..f.regions.len()).map(|k| format!("{id}:pour/{}#{k}", f.id)).collect::<Vec<_>>(),
             "area_nm2": (f.polygons.area2() / 2).to_string(),
             "islands_removed": f.islands_removed,
-            "thermals": f.thermals.iter().map(|(p, k)| json!({"pad": p, "spokes": k})).collect::<Vec<_>>(),
+            "thermals": f.thermals.iter().map(|t| json!({"pad": t.pad, "spokes": t.kept})).collect::<Vec<_>>(),
             "rules": {"clearance_nm": f.rules.clearance, "min_width_nm": f.rules.min_width,
                       "thermal_gap_nm": f.rules.gap, "thermal_spoke_nm": f.rules.spoke}}))
         .collect::<Vec<_>>())

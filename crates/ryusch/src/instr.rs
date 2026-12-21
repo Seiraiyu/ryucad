@@ -46,6 +46,9 @@ pub struct Resolved {
     pub styles: BTreeMap<usize, NetStyle>,
     /// How each bus is asked to be drawn, by bus index (plan 2.C).
     pub bus_styles: BTreeMap<usize, NetStyle>,
+    /// The bus each net is drawn in, where `net N bus BUS` names one
+    /// (plan 18.C): by net index, the bus's index.
+    pub net_bus: BTreeMap<usize, usize>,
     pub idiom: BTreeMap<usize, IdiomChoice>,
     pub flow: BTreeSet<usize>,
     /// Parts a move of this batch places: held where they go.
@@ -240,6 +243,9 @@ pub fn resolve(block: &Block) -> Result<Resolved, Refusal> {
                 if block.net(net).is_none() && block.bus(net).is_none() =>
             {
                 missing.push(net.clone())
+            }
+            Instruction::Net { bus: Some(b), .. } if block.bus(b).is_none() => {
+                missing.push(b.clone())
             }
             Instruction::Label { net, at, .. } => {
                 if block.net(net).is_none() {
@@ -574,7 +580,31 @@ pub fn resolve(block: &Block) -> Result<Resolved, Refusal> {
                 }
                 r.groups.push(parts.clone());
             }
-            Instruction::Net { net, style } if block.net(net).is_none() => {
+            Instruction::Net {
+                net, bus: Some(bk), ..
+            } => {
+                let b = block.bus(bk).expect("resolved");
+                let Some(n) = block.net(net) else {
+                    return Err(rule(
+                        &id,
+                        "bus",
+                        format!("{net} is a bus, not a member of {bk}"),
+                    ));
+                };
+                if !block.buses[b].members.contains(&n) {
+                    return Err(rule(
+                        &id,
+                        "bus",
+                        format!("{net} isn't a member of {}", block.buses[b].name),
+                    ));
+                }
+                if let Some(was) = r.net_bus.insert(n, b)
+                    && was != b
+                {
+                    return Err(rule(&id, "bus", format!("{net} is drawn in two buses")));
+                }
+            }
+            Instruction::Net { net, style, .. } if block.net(net).is_none() => {
                 let b = block.bus(net).expect("resolved");
                 if !matches!(style, NetStyle::Bus | NetStyle::Label) {
                     return Err(rule(
@@ -585,7 +615,7 @@ pub fn resolve(block: &Block) -> Result<Resolved, Refusal> {
                 }
                 r.bus_styles.insert(b, *style);
             }
-            Instruction::Net { net, style } => {
+            Instruction::Net { net, style, .. } => {
                 let n = block.net(net).expect("resolved");
                 if *style == NetStyle::Port && block.nets[n].kind == NetKind::Signal {
                     return Err(rule(
@@ -958,7 +988,21 @@ pub fn judge(block: &Block, layout: &Layout, ins: &Instruction) -> Result<(), St
                 _ => format!("{n} has no label"),
             })
         }
-        Instruction::Net { net, style } => {
+        Instruction::Net {
+            net, bus: Some(bk), ..
+        } => {
+            if achieved(block, layout, ins) {
+                return Ok(());
+            }
+            let n = block
+                .net(net)
+                .map_or(net.clone(), |n| block.nets[n].name.clone());
+            let b = block
+                .bus(bk)
+                .map_or(bk.clone(), |b| block.buses[b].name.clone());
+            Err(format!("{n} isn't drawn in bus {b}"))
+        }
+        Instruction::Net { net, style, .. } => {
             if achieved(block, layout, ins) {
                 return Ok(());
             }
@@ -1402,11 +1446,18 @@ pub fn achieved(block: &Block, layout: &Layout, ins: &Instruction) -> bool {
         }
         // A move: done once it is applied.
         Instruction::Shift { .. } => true,
-        Instruction::Net { net, style } if block.bus(net).is_some() => match style {
+        // Plan 18.C: done once the bus's drawing has the net's entries.
+        Instruction::Net {
+            net, bus: Some(bk), ..
+        } => layout
+            .buses
+            .get(bk)
+            .is_some_and(|by| by.values().any(|d| d.entries.iter().any(|e| &e.net == net))),
+        Instruction::Net { net, style, .. } if block.bus(net).is_some() => match style {
             NetStyle::Bus => layout.buses.get(net).is_some_and(|b| !b.is_empty()),
             _ => !layout.buses.contains_key(net),
         },
-        Instruction::Net { net, style } => {
+        Instruction::Net { net, style, .. } => {
             let labelled = layout.labels.contains_key(net);
             let wired = layout.routes.contains_key(net) && !labelled;
             match style {
@@ -1548,6 +1599,7 @@ mod tests {
         b.moves = vec![Instruction::Net {
             net: "in0_0".into(),
             style: NetStyle::Port,
+            bus: None,
         }];
         assert_eq!(resolve(&b).unwrap_err().code, "layout_rule");
     }
@@ -1785,6 +1837,7 @@ mod tests {
             Instruction::Net {
                 net: "rail:gnd".into(),
                 style: NetStyle::Grouped,
+                bus: None,
             },
         );
         let r = resolve(&b).unwrap();

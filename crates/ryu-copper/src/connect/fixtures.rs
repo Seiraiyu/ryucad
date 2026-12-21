@@ -37,7 +37,7 @@ pub(crate) fn board(n: usize) -> Layout<&'static str> {
 pub(crate) fn trace(layer: usize, a: Point, b: Point, w: Nm, net: Option<&str>) -> Item {
     Item {
         layer,
-        shape: Shape {
+        shape: std::sync::Arc::new(Shape {
             parts: vec![Part {
                 polarity: Polarity::Positive,
                 piece: Piece::Stroke(Stroke {
@@ -46,7 +46,7 @@ pub(crate) fn trace(layer: usize, a: Point, b: Point, w: Nm, net: Option<&str>) 
                 }),
             }],
             ..Shape::default()
-        },
+        }),
         net: net.map(String::from),
     }
 }
@@ -55,7 +55,10 @@ pub(crate) fn trace(layer: usize, a: Point, b: Point, w: Nm, net: Option<&str>) 
 pub(crate) fn pad(layer: usize, c: Point, r: Nm, net: Option<&str>) -> Item {
     Item {
         layer,
-        shape: Shape::regions(Polarity::Positive, [Region::solid(circle(c, r).unwrap())]),
+        shape: std::sync::Arc::new(Shape::regions(
+            Polarity::Positive,
+            [Region::solid(circle(c, r).unwrap())],
+        )),
         net: net.map(String::from),
     }
 }
@@ -64,7 +67,10 @@ pub(crate) fn pad(layer: usize, c: Point, r: Nm, net: Option<&str>) -> Item {
 pub(crate) fn blot(layer: usize, c: Point, r: Nm) -> Item {
     Item {
         layer,
-        shape: Shape::regions(Polarity::Negative, [Region::solid(circle(c, r).unwrap())]),
+        shape: std::sync::Arc::new(Shape::regions(
+            Polarity::Negative,
+            [Region::solid(circle(c, r).unwrap())],
+        )),
         net: None,
     }
 }
@@ -78,7 +84,7 @@ pub(crate) fn square(x0: i64, y0: i64, x1: i64, y1: i64) -> Region {
 pub(crate) fn block(layer: usize, x0: i64, y0: i64, x1: i64, y1: i64, polarity: Polarity) -> Item {
     Item {
         layer,
-        shape: Shape::regions(polarity, [square(x0, y0, x1, y1)]),
+        shape: std::sync::Arc::new(Shape::regions(polarity, [square(x0, y0, x1, y1)])),
         net: None,
     }
 }

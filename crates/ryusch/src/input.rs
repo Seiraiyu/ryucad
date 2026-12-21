@@ -16,6 +16,19 @@ pub struct Bus {
     pub members: Vec<usize>,
 }
 
+/// A block's harness (plan 18.C): the nets it carries, each by its leaf
+/// path (`SPI.SCK`); its line runs between the pins that carry it whole
+/// (`Pin::harness`): block symbols' harness pins, a harness port's flag,
+/// its connectors.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Harness {
+    /// `harness:<id>`: what a layout keys it by.
+    pub key: String,
+    pub name: String,
+    /// Each leaf's path and net, by index into the block's nets.
+    pub leaves: Vec<(String, usize)>,
+}
+
 /// One block to lay out.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Block {
@@ -32,6 +45,8 @@ pub struct Block {
     pub nets: Vec<Net>,
     /// The block's buses (plan 2.C).
     pub buses: Vec<Bus>,
+    /// Harnesses (plan 18.C), in the block file's order.
+    pub harnesses: Vec<Harness>,
     /// The lasting instructions, by ID.
     pub instructions: BTreeMap<String, Instruction>,
     /// Each note instruction's text as drawn, by its ID (plan 2.C:
@@ -234,6 +249,11 @@ pub struct Pin {
     /// put it on, in layer order (`net` is the front layer's); empty on
     /// any other pin.
     pub layers: Vec<Option<usize>>,
+    /// A bus pin's bus, by index into the block's buses (plan 18.C): a
+    /// block symbol's bus port, drawn as one thick pin; `net` is `None`.
+    pub bus: Option<usize>,
+    /// A harness pin's harness, by index into the block's harnesses.
+    pub harness: Option<usize>,
 }
 
 impl Pin {
@@ -246,7 +266,7 @@ impl Pin {
     /// The net it is drawn on: none if marked not connected; on a stacked
     /// pin the first layer's net there is (its label names the rest).
     pub fn drawn_net(&self) -> Option<usize> {
-        if self.nc {
+        if self.nc || self.bus.is_some() || self.harness.is_some() {
             return None;
         }
         self.net

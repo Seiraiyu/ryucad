@@ -145,3 +145,7 @@ The design is document 1362 in the Coxswain planning project `ryucad-ryukei`; pl
 
 - **`library/title_blocks/`** holds title-block templates (`<id>.json`) and their PNG logos (`[a-z0-9_-].png`), loaded into `Library::title_blocks` and `title_images` and hashed into the library's revision like every file. See `ryueda-schematic.md`'s Paper and names.
 - **Active low.** The standards' `active_low` (`overline`, `suffix_n`, `suffix_hash`, `prefix_n`) says how active-low pins are written. `sym_active_low` holds names to it; a pin name's `~{…}` is drawn with a bar.
+
+## Harness types in libraries (decided in ryueda 18.C)
+
+- A library's `library/harnesses/<id>.json` (kind `ryueda.harness`, format 1) is a harness type, read with the library's other kinds (`Library.harnesses`) and checked by `harness::Type::check` (names one line of 1 to 60 characters with no dot; a bus member's notation may hold dots). A block names a type as `<id>` (its own library's) or `<alias>/<id>`; `harness::types_of` keys every type `<alias>/<id>`, `self/<id>` for the project's own. What harnesses do in blocks and on sheets is `ryueda-schematic.md`'s "Buses and harnesses".

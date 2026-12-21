@@ -490,6 +490,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "board_document"
+path = "fuzz_targets/board_document.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "ipc2581_read"
 path = "fuzz_targets/ipc2581_read.rs"
 test = false
@@ -516,3 +522,13 @@ path = "fuzz_targets/nuxt.rs"
 test = false
 doc = false
 bench = false
+
+# ryueda's ASan build without debug info. With cargo-fuzz's line tables
+# its rustc peaked at 14.7 GB on ubuntu-latest's 15.7 GB and lost the
+# runner (#1760, #1819-#1823); without them at 10.7 GB, the runner at
+# 11.6 GB with nothing swapped (probe run 50686769955, ryucad 51.E). A
+# crash report's ryueda frames keep their function names but lose their
+# line numbers. The compiler didn't regress: nightly-2026-12-03 peaked at
+# the same 14.7 GB.
+[profile.release.package.ryueda]
+debug = false

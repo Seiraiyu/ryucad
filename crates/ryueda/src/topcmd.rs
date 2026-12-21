@@ -4,7 +4,8 @@
 //! project's.
 
 use crate::conn::{
-    self, BLOCKS, Block, Bus, CLASSES, Class, DESIGNS, Design, Direction, Node, Port, RAILS, Rail,
+    self, BLOCKS, Block, Bus, CLASSES, Class, DESIGNS, Design, Direction, Node, Port, PortKind,
+    RAILS, Rail,
 };
 use crate::design::{BlockFiles, Part, block_path, part_path, top_path};
 use crate::error::{Code, Error, Result};
@@ -472,6 +473,10 @@ pub fn design_list(p: &Project) -> Value {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PortOp {
+    /// A port; `kind: bus` makes a bus port, its name in bus notation
+    /// (`D[0..7]`) making the bus and its member nets (plan 18.C);
+    /// `kind: harness` a harness port of `harness`, a harness of the
+    /// block.
     Add {
         name: String,
         direction: Direction,
@@ -479,6 +484,10 @@ pub enum PortOp {
         voltage: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
+        #[serde(default, skip_serializing_if = "PortKind::is_net")]
+        kind: PortKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        harness: Option<String>,
     },
     /// An empty voltage clears it.
     Set {
@@ -499,12 +508,17 @@ pub enum PortOp {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum BusOp {
+    /// A bus of `nets`; with `expand`, `name` is bus notation
+    /// (`D[0..7]`, `I2C{SDA SCL}`) and the bus is its members, nets the
+    /// block has used and the others made (plan 18.C).
     Add {
         name: String,
         #[serde(default)]
         nets: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        expand: bool,
     },
     Set {
         bus: String,
@@ -516,6 +530,26 @@ pub enum BusOp {
     Remove {
         bus: String,
     },
+}
+
+/// An op on a block's harnesses (plan 18.C).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum HarnessOp {
+    /// A harness of type `ty` (`<id>` or `<alias>/<id>`): each leaf in
+    /// `bind` the block's net named (by name or ID), every other a net
+    /// made, named `<name>.<leaf>`.
+    Add {
+        name: String,
+        #[serde(rename = "type")]
+        ty: String,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        bind: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
+    /// A harness no port carries, its nets kept.
+    Remove { harness: String },
 }
 
 /// A block's answer: its file, what it holds, its faults and revision.
@@ -584,6 +618,7 @@ pub fn block_create(
         ports: BTreeMap::new(),
         buses: BTreeMap::new(),
         properties: BTreeMap::new(),
+        harnesses: BTreeMap::new(),
     };
     let mut w = Writes::default();
     w.put(block_path(&id), &b, conn::BLOCK_KIND);
@@ -625,6 +660,7 @@ pub struct BlockChanges<'a> {
     pub description: Option<&'a str>,
     pub ports: &'a [PortOp],
     pub buses: &'a [BusOp],
+    pub harnesses: &'a [HarnessOp],
     /// Text sets, `null` removes.
     pub properties: &'a serde_json::Map<String, Value>,
 }
@@ -642,6 +678,7 @@ pub fn block_edit(
         description,
         ports,
         buses,
+        harnesses,
         properties,
     } = changes;
     let p = session.project();
@@ -659,6 +696,32 @@ pub fn block_edit(
     if let Some(d) = description {
         b.description = d.to_owned();
     }
+    // Nets a bus in notation or a harness made (plan 18.C), written with
+    // the block.
+    let mut made: Vec<(Id, conn::Net)> = Vec::new();
+    // Harnesses before ports: a harness port may carry one added here.
+    for (i, op) in harnesses.iter().enumerate() {
+        let at = |e: Error| e.with("pointer", format!("/harnesses/{i}"));
+        match op {
+            HarnessOp::Add { name, ty, bind, id } => {
+                add_harness(p, files, &mut b, &mut made, name, ty, bind, id.as_deref())
+                    .map_err(at)?;
+            }
+            HarnessOp::Remove { harness } => {
+                let hid = harness_of(&b, &bid, harness).map_err(at)?;
+                let carried: Vec<String> = b
+                    .ports
+                    .iter()
+                    .filter(|(_, x)| x.harness.as_ref() == Some(&hid))
+                    .map(|(id, _)| format!("{bid}/port:{id}"))
+                    .collect();
+                if !carried.is_empty() {
+                    return Err(at(has_dependents(&format!("harness {hid}"), &carried)));
+                }
+                b.harnesses.remove(&hid);
+            }
+        }
+    }
     for (i, op) in ports.iter().enumerate() {
         let at = |e: Error| e.with("pointer", format!("/ports/{i}"));
         match op {
@@ -667,19 +730,31 @@ pub fn block_edit(
                 direction,
                 voltage,
                 id,
+                kind,
+                harness,
             } => {
                 let id = crate::write::new_named_id(id.as_deref(), Some(name), "port", |s| {
                     b.ports.keys().any(|k| k.as_str() == s)
                 })
                 .map_err(at)?;
-                b.ports.insert(
-                    id,
-                    Port {
-                        name: name.clone(),
-                        direction: *direction,
-                        voltage: voltage.clone().filter(|v| !v.is_empty()),
-                    },
+                let mut port = Port::net(
+                    name.clone(),
+                    *direction,
+                    voltage.clone().filter(|v| !v.is_empty()),
                 );
+                port.kind = *kind;
+                match kind {
+                    PortKind::Net => {}
+                    PortKind::Bus => {
+                        port.bus =
+                            Some(expand_bus(files, &mut b, &mut made, name, None).map_err(at)?);
+                    }
+                    PortKind::Harness => {
+                        let h = harness.as_deref().unwrap_or(name);
+                        port.harness = Some(harness_of(&b, &bid, h).map_err(at)?);
+                    }
+                }
+                b.ports.insert(id, port);
             }
             PortOp::Set {
                 port,
@@ -728,16 +803,25 @@ pub fn block_edit(
                 .cloned()
         };
         match op {
-            BusOp::Add { name, nets, id } => {
+            BusOp::Add {
+                name,
+                id,
+                expand: true,
+                ..
+            } => {
+                expand_bus(files, &mut b, &mut made, name, id.as_deref()).map_err(at)?;
+            }
+            BusOp::Add { name, nets, id, .. } => {
                 let id = crate::write::new_named_id(id.as_deref(), Some(name), "bus", |s| {
                     b.buses.keys().any(|k| k.as_str() == s)
                 })
                 .map_err(at)?;
-                let nets = nets
+                let nets: Vec<Node> = nets
                     .iter()
-                    .map(|n| net(n))
+                    .map(|n| net(n).map(Node::Net))
                     .collect::<Result<_>>()
                     .map_err(at)?;
+                duplicate_refused(&bid, name, &nets).map_err(at)?;
                 b.buses.insert(
                     id,
                     Bus {
@@ -753,11 +837,19 @@ pub fn block_edit(
                         format!("block {bid} has no bus {bus}"),
                     ))
                 })?;
-                let nets: Option<Vec<Id>> = nets
+                let nets: Option<Vec<Node>> = nets
                     .as_ref()
-                    .map(|n| n.iter().map(|x| net(x)).collect::<Result<_>>())
+                    .map(|n| {
+                        n.iter()
+                            .map(|x| net(x).map(Node::Net))
+                            .collect::<Result<_>>()
+                    })
                     .transpose()
                     .map_err(at)?;
+                if let Some(n) = &nets {
+                    let shown = name.as_deref().unwrap_or(&b.buses[&id].name).to_owned();
+                    duplicate_refused(&bid, &shown, n).map_err(at)?;
+                }
                 let x = b.buses.get_mut(&id).expect("found");
                 if let Some(n) = name {
                     x.name = n.clone();
@@ -779,6 +871,9 @@ pub fn block_edit(
     }
     crate::props::apply(&mut b.properties, properties)?;
     let mut w = Writes::default();
+    for (id, n) in &made {
+        w.put(part_path(&bid, Part::Net, id), n, conn::NET_KIND);
+    }
     w.put(block_path(&bid), &b, conn::BLOCK_KIND);
     commit(session, &format!("block {bid}"), w)?;
     Ok(block_json(session.project().conn.block(&bid)?))
@@ -904,4 +999,218 @@ pub fn block_delete(session: &mut Session, block: &str, expected: Option<&str>) 
     w.delete(block_path(&bid));
     commit(session, &format!("block {bid}"), w)?;
     Ok(json!({"deleted": bid, "path": format!("{BLOCKS}/{bid}")}))
+}
+
+/// `bus_member_duplicate` when bus `name` of block `bid` would list a
+/// member twice (plan 18.C).
+fn duplicate_refused(bid: &Id, name: &str, nets: &[Node]) -> Result<()> {
+    match conn::duplicate_member(nets) {
+        None => Ok(()),
+        Some(m) => {
+            let m = conn::node_text(m);
+            Err(Error::new(
+                Code::BusMemberDuplicate,
+                format!("block {bid}: bus {name} lists {m} twice; a member is in a bus once"),
+            )
+            .with("block", bid.as_str())
+            .with("bus", name)
+            .with("member", m))
+        }
+    }
+}
+
+/// The bus bus notation `text` names in block `b`, made (plan 18.C): its
+/// members are the block's nets of those names, and nets made with
+/// readable IDs (pushed on `made`) for names it lacks. Its ID.
+fn expand_bus(
+    files: &BlockFiles,
+    b: &mut Block,
+    made: &mut Vec<(Id, conn::Net)>,
+    text: &str,
+    id: Option<&str>,
+) -> Result<Id> {
+    let members = crate::busname::members(text, &BTreeMap::new()).ok_or_else(|| {
+        Error::new(
+            Code::InvalidParam,
+            format!(
+                "{text} isn't a bus in notation: D[0..7], {{SDA SCL}} or I2C{{SDA SCL}}, a range of at most {} members",
+                crate::busname::MAX
+            ),
+        )
+        .with("param", "bus")
+    })?;
+    let mut nets = Vec::with_capacity(members.len());
+    for m in &members {
+        let have = files
+            .nets
+            .iter()
+            .find(|(_, n)| n.item.as_ref().is_ok_and(|n| &n.name == m))
+            .map(|(id, _)| id.clone())
+            .or_else(|| {
+                made.iter()
+                    .find(|(_, n)| &n.name == m)
+                    .map(|(id, _)| id.clone())
+            });
+        let nid = match have {
+            Some(id) => id,
+            None => {
+                let nid = write::new_named_id(None, Some(m), "net", |s| {
+                    files.has(s) || made.iter().any(|(k, _)| k.as_str() == s)
+                })?;
+                made.push((
+                    nid.clone(),
+                    conn::Net {
+                        name: m.clone(),
+                        class: None,
+                        voltage: None,
+                        current: None,
+                        impedance: None,
+                        pair: None,
+                        tags: Default::default(),
+                    },
+                ));
+                nid
+            }
+        };
+        nets.push(Node::Net(nid));
+    }
+    let name = crate::busname::base(text);
+    let name = if name.is_empty() { text } else { name };
+    duplicate_refused(&files.id, name, &nets)?;
+    let bus = write::new_named_id(id, Some(name), "bus", |s| {
+        b.buses.keys().any(|k| k.as_str() == s)
+    })?;
+    b.buses.insert(
+        bus.clone(),
+        Bus {
+            name: name.to_owned(),
+            nets,
+        },
+    );
+    Ok(bus)
+}
+
+/// The harness `text` names in block `b`, by ID or name.
+/// Adds harness `name` of type `ty` to block `b` (plan 18.C): its leaves
+/// from the type, those in `bind` the block's nets named, the others nets
+/// made into `made`. Refuses a binding of no leaf (`harness_member_extra`)
+/// and a type that isn't there or doesn't read.
+#[allow(clippy::too_many_arguments)]
+fn add_harness(
+    p: &Project,
+    files: &BlockFiles,
+    b: &mut Block,
+    made: &mut Vec<(Id, conn::Net)>,
+    name: &str,
+    ty: &str,
+    bind: &BTreeMap<String, String>,
+    id: Option<&str>,
+) -> Result<Id> {
+    let bid = &files.id;
+    let types = crate::harness::types_of(p);
+    let key = crate::harness::type_key(p, bid, ty);
+    if !types.contains_key(&key) {
+        return Err(Error::new(
+            Code::NotFound,
+            format!("no harness type {ty}; harness create makes one"),
+        )
+        .with("harness", ty));
+    }
+    let leaves = crate::harness::leaves(&types, &key)?;
+    for m in bind.keys() {
+        if !leaves.contains(m) {
+            return Err(Error::new(
+                Code::HarnessMemberExtra,
+                format!(
+                    "{m} isn't a member of {ty}: its members are {}",
+                    leaves.join(", ")
+                ),
+            )
+            .with("block", bid)
+            .with("harness", name)
+            .with("binding", m));
+        }
+    }
+    if b.harnesses.values().any(|h| h.name == name) {
+        return Err(Error::new(
+            Code::InvalidParam,
+            format!("block {bid} has a harness {name} already"),
+        )
+        .with("param", "name")
+        .with("harness", name));
+    }
+    let hid = write::new_named_id(id, Some(name), "harness", |s| {
+        b.harnesses.keys().any(|k| k.as_str() == s)
+    })?;
+    let mut out = BTreeMap::new();
+    for leaf in &leaves {
+        let nid = match bind.get(leaf) {
+            Some(text) => files.net(text)?.cloned().ok_or_else(|| {
+                Error::new(Code::NetNotFound, format!("block {bid} has no net {text}"))
+                    .with("net", text)
+            })?,
+            // A net of the leaf's name already (a harness of that name
+            // removed and added again, its nets kept): that net.
+            None if files
+                .net(&format!("{name}.{leaf}"))
+                .ok()
+                .flatten()
+                .is_some() =>
+            {
+                files
+                    .net(&format!("{name}.{leaf}"))?
+                    .cloned()
+                    .expect("found above")
+            }
+            None => {
+                let shown = format!("{name}.{leaf}");
+                let nid = write::new_named_id(None, Some(&shown), "net", |s| {
+                    files.has(s) || made.iter().any(|(k, _)| k.as_str() == s)
+                })?;
+                made.push((
+                    nid.clone(),
+                    conn::Net {
+                        name: shown,
+                        class: None,
+                        voltage: None,
+                        current: None,
+                        impedance: None,
+                        pair: None,
+                        tags: Default::default(),
+                    },
+                ));
+                nid
+            }
+        };
+        out.insert(leaf.clone(), nid);
+    }
+    b.harnesses.insert(
+        hid.clone(),
+        conn::HarnessUse {
+            name: name.to_owned(),
+            ty: ty.to_owned(),
+            bind: out,
+        },
+    );
+    Ok(hid)
+}
+
+fn harness_of(b: &Block, bid: &Id, text: &str) -> Result<Id> {
+    b.harnesses
+        .keys()
+        .find(|k| k.as_str() == text)
+        .or_else(|| {
+            b.harnesses
+                .iter()
+                .find(|(_, h)| h.name == text)
+                .map(|(k, _)| k)
+        })
+        .cloned()
+        .ok_or_else(|| {
+            Error::new(
+                Code::NotFound,
+                format!("block {bid} has no harness {text}; block edit --add-harness adds one"),
+            )
+            .with("harness", text)
+        })
 }

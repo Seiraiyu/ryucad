@@ -1600,6 +1600,17 @@ pub enum Request {
     BoardDocumentShow { board: String, document: String },
     #[serde(rename = "board.document.describe")]
     BoardDocumentDescribe { board: String, document: String },
+    /// The drawing lint's findings and each sheet's score, for one
+    /// document or every one of the board's; with `explain`, one rule
+    /// (ryueda 20.E).
+    #[serde(rename = "board.document.lint")]
+    BoardDocumentLint {
+        board: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        document: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        explain: Option<String>,
+    },
     /// `ops`: a list of `{op: add|remove|set|move, …}`, all or nothing.
     #[serde(rename = "board.document.edit")]
     BoardDocumentEdit {
@@ -2030,6 +2041,10 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         thermal_spoke: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        spokes: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spoke_angle: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         islands: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
@@ -2068,6 +2083,10 @@ pub enum Request {
         thermal_gap: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         thermal_spoke: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spokes: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spoke_angle: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         islands: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2236,6 +2255,9 @@ pub enum Request {
         /// The IPC-2581 file's time, `YYYY-MM-DDTHH:MM:SSZ`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         time_stamp: Option<String>,
+        /// Leave the board's documents out of the package (ryueda 20.E).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_documents: bool,
     },
     /// A functional block, its ID random unless given.
     #[serde(rename = "block.create")]
@@ -2260,6 +2282,9 @@ pub enum Request {
         ports: Vec<crate::topcmd::PortOp>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         buses: Vec<crate::topcmd::BusOp>,
+        /// Harnesses added and removed (plan 18.C), before the ports.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        harnesses: Vec<crate::topcmd::HarnessOp>,
         /// Defaults for every placement: text sets, `null` removes.
         #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
         properties: serde_json::Map<String, Value>,
@@ -2523,6 +2548,43 @@ pub enum Request {
     /// Remove a title-block template and its logos.
     #[serde(rename = "title_block.remove")]
     TitleBlockRemove {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// A harness type in this project's own library (plan 18.C): its
+    /// members, each a net, a bus in notation or another type.
+    #[serde(rename = "harness.create")]
+    HarnessCreate {
+        id: String,
+        name: String,
+        members: Vec<crate::harness::Member>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// A harness type renamed, members removed by name and added at the
+    /// end.
+    #[serde(rename = "harness.edit")]
+    HarnessEdit {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        add: Vec<crate::harness::Member>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        remove: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// One harness type (`<id>`, `<alias>/<id>`), its leaves and users.
+    #[serde(rename = "harness.show")]
+    HarnessShow { id: String },
+    /// Every harness type the project's libraries hold.
+    #[serde(rename = "harness.list")]
+    HarnessList {},
+    /// Remove a harness type nothing names.
+    #[serde(rename = "harness.remove")]
+    HarnessRemove {
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
@@ -3283,6 +3345,9 @@ impl Request {
                 | Request::BoardHoleDelete { .. }
                 | Request::BlockCreate { .. }
                 | Request::BlockEdit { .. }
+                | Request::HarnessCreate { .. }
+                | Request::HarnessEdit { .. }
+                | Request::HarnessRemove { .. }
                 | Request::BlockDelete { .. }
                 | Request::ComponentAdd { .. }
                 | Request::ComponentEdit { .. }
@@ -3369,6 +3434,9 @@ pub const WRITES: &[&str] = &[
     "symbol.delete",
     "footprint.create",
     "footprint.edit",
+    "harness.create",
+    "harness.edit",
+    "harness.remove",
     "footprint.delete",
     "libcomp.create",
     "libcomp.edit",

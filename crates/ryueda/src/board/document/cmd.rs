@@ -154,10 +154,11 @@ pub fn create(
     let taken = |s: &str| b.documents.keys().any(|k| k.as_str() == s);
     let base = match ask.kind {
         "fabrication" => "fab",
+        "assembly" => "asm",
         "custom" => "doc",
         k => {
             return Err(invalid(
-                format!("{k:?} isn't fabrication or custom (assembly arrives with ryueda 20.E)"),
+                format!("{k:?} isn't fabrication, assembly or custom"),
                 "type",
             ));
         }
@@ -184,11 +185,12 @@ pub fn create(
     let inp = inputs(session, &bid, &did)?;
     let name = ask.name.map_or_else(
         || {
-            if ask.kind == "fabrication" {
-                "Fabrication".to_owned()
-            } else {
-                "Document".to_owned()
+            match ask.kind {
+                "fabrication" => "Fabrication",
+                "assembly" => "Assembly",
+                _ => "Document",
             }
+            .to_owned()
         },
         str::to_owned,
     );
@@ -199,6 +201,13 @@ pub fn create(
             orientation,
             standard,
             !inp.impedance.is_empty(),
+        ),
+        "assembly" => super::defaults::assembly(
+            &name,
+            size,
+            orientation,
+            standard,
+            inp.parts.iter().any(|p| p.bottom),
         ),
         _ => super::defaults::custom(&name, size, orientation, standard),
     };
@@ -227,8 +236,31 @@ pub fn list(session: &mut Session, board: &str) -> Result<Value> {
     Ok(json!({"board": format!("board/{}", b.id), "documents": docs}))
 }
 
+/// `board.document.lint` (20.E): one document's or every one's findings
+/// and each sheet's score.
+pub fn lint(session: &mut Session, board: &str, document: Option<&str>) -> Result<Value> {
+    let b = crate::board::cmd::find(session.project(), board)?;
+    let bid = b.id.clone();
+    let ids: Vec<String> = match document {
+        Some(d) => vec![find(b, d)?.0.to_string()],
+        None => b.documents.keys().map(ToString::to_string).collect(),
+    };
+    let prefs = crate::lint::prefs(session.project());
+    let mut docs = Vec::new();
+    for d in ids {
+        let (_, did, doc, inp, built) = built(session, bid.as_str(), &d)?;
+        let l = super::lint::run(did.as_str(), &doc, &inp, &built, &prefs);
+        docs.push(json!({
+            "document": did,
+            "findings": l.findings.iter().map(crate::fault::Fault::to_json).collect::<Vec<_>>(),
+            "scores": l.scores,
+        }));
+    }
+    Ok(json!({"board": format!("board/{bid}"), "documents": docs}))
+}
+
 /// A document and what it builds into.
-pub(crate) fn built(
+pub fn built(
     session: &mut Session,
     board: &str,
     document: &str,
@@ -267,8 +299,19 @@ pub fn describe(session: &mut Session, board: &str, document: &str) -> Result<Va
             }
         );
         for (vk, v) in doc.views.iter().filter(|(_, v)| v.sheet == *sk) {
+            let what = match &v.content {
+                super::Content::Fabrication => "fabrication".to_owned(),
+                super::Content::Assembly => format!(
+                    "assembly ({} parts)",
+                    inp.parts
+                        .iter()
+                        .filter(|p| p.bottom == (v.side == super::Side::Bottom))
+                        .count()
+                ),
+                super::Content::Layers(l) => format!("layers {}", l.join(", ")),
+            };
             text += &format!(
-                "  view {vk}: fabrication, {}, scale {}.\n",
+                "  view {vk}: {what}, {}, scale {}.\n",
                 if v.side == super::Side::Bottom {
                     "bottom (seen from below)"
                 } else {
@@ -490,6 +533,28 @@ fn apply(v: &mut Value, op: &Value, i: usize, unit: crate::units::Unit) -> Resul
     Ok(())
 }
 
+/// `ops` applied to `doc` in order, all or nothing, read back and judged:
+/// what `edit` writes, before layout, without the session (ryueda 20.E's
+/// fuzz target drives it).
+pub fn edited(doc: &Document, ops: &[Value], unit: crate::units::Unit) -> Result<Document> {
+    if ops.is_empty() {
+        return Err(invalid("--ops is a JSON list of one or more ops", "ops"));
+    }
+    let mut v = serde_json::to_value(doc).expect("serialises");
+    for (i, op) in ops.iter().enumerate() {
+        apply(&mut v, op, i, unit)?;
+    }
+    let doc: Document = serde_json::from_value(v)
+        .map_err(|e| invalid(format!("the edited document doesn't read: {e}"), "ops"))?;
+    if let Some(f) = super::judge(&doc)
+        .into_iter()
+        .find(|f| f.severity == crate::fault::Severity::Error)
+    {
+        return Err(f.error.with("param", "ops"));
+    }
+    Ok(doc)
+}
+
 /// `board.document.edit`: `ops` applied in order to the document, read
 /// back, judged, laid out and built, then written; any refusal refuses
 /// the batch. A reference that doesn't resolve in what the batch adds or
@@ -505,21 +570,7 @@ pub fn edit(
     let unit = session.project().manifest.default_unit;
     let (did, doc) = find(&session.project().boards[&bid], document)?;
     let before = doc.clone();
-    if ops.is_empty() {
-        return Err(invalid("--ops is a JSON list of one or more ops", "ops"));
-    }
-    let mut v = serde_json::to_value(&before).expect("serialises");
-    for (i, op) in ops.iter().enumerate() {
-        apply(&mut v, op, i, unit)?;
-    }
-    let doc: Document = serde_json::from_value(v)
-        .map_err(|e| invalid(format!("the edited document doesn't read: {e}"), "ops"))?;
-    if let Some(f) = super::judge(&doc)
-        .into_iter()
-        .find(|f| f.severity == crate::fault::Severity::Error)
-    {
-        return Err(f.error.with("param", "ops"));
-    }
+    let doc = edited(&before, ops, unit)?;
     let inp = inputs(session, &bid, &did)?;
     let doc = layout::place(&doc, &inp);
     let built = build(&doc, &inp);
@@ -705,13 +756,216 @@ pub fn export(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_documents_write_keeps_the_boards_check() {
+        let (_dir, mut s) = session_with_board();
+        let b = crate::id::Id::parse("b", "board").unwrap();
+        let before = s.board_check(&b).unwrap();
+        create(
+            &mut s,
+            "b",
+            &CreateAsk {
+                kind: "fabrication",
+                ..CreateAsk::default()
+            },
+            None,
+        )
+        .unwrap();
+        let after = s.board_check(&b).unwrap();
+        assert!(
+            std::sync::Arc::ptr_eq(&before, &after),
+            "a document's write checked the board again"
+        );
+    }
+
+    /// A document's writes through the server (ryueda 20.E): their
+    /// answers, `checks` and all, are the ones recorded in
+    /// `tests/golden/document_writes.txt` before such writes stopped
+    /// forking the board's state, and the board's check is never built
+    /// again. `UPDATE_GOLDEN=1` writes the file again.
+    #[test]
+    fn a_documents_writes_answer_as_they_did_without_forking_the_board() {
+        use crate::proto::Request;
+        let (dir, s) = session_with_board();
+        let root = dir.path().join("board");
+        let b = crate::id::Id::parse("b", "board").unwrap();
+        let mut slot = Some(s);
+        let before = slot.as_mut().unwrap().board_check(&b).unwrap();
+        assert!(
+            !before.findings.is_empty(),
+            "the board has findings to keep"
+        );
+        let mut ask = |req| {
+            let a = crate::server::handle_safely(&mut slot, None, None, &root, req).unwrap();
+            crate::canonical::to_string(&a.result)
+        };
+        let mut out = String::new();
+        out += &ask(Request::BoardDocumentCreate {
+            board: "b".into(),
+            kind: "fabrication".into(),
+            name: None,
+            size: None,
+            orientation: None,
+            standard: None,
+            id: None,
+            expected_revision: None,
+        });
+        out += "\n";
+        out += &ask(Request::BoardDocumentEdit {
+            board: "b".into(),
+            document: "fab".into(),
+            ops: serde_json::json!([{"op": "set", "fields": {"fields": {"finish": "ENIG"}}}]),
+            expected_revision: None,
+        });
+        out += "\n";
+        out += &ask(Request::BoardDocumentDelete {
+            board: "b".into(),
+            documents: vec!["fab".into()],
+            expected_revision: None,
+        });
+        out += "\n";
+        let after = slot.as_mut().unwrap().board_check(&b).unwrap();
+        let golden = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/golden/document_writes.txt");
+        if std::env::var_os("UPDATE_GOLDEN").is_some() {
+            std::fs::write(&golden, &out).unwrap();
+        }
+        assert_eq!(out, std::fs::read_to_string(&golden).unwrap());
+        assert!(
+            std::sync::Arc::ptr_eq(&before, &after),
+            "a document's write built the board's check again"
+        );
+    }
+
+    /// `check` says what it linted (20.E review): with the documents'
+    /// findings a board with documents has a `documents` section; at a
+    /// revision, where nothing is linted, the section is left out.
+    #[test]
+    fn checks_documents_section_is_there_only_when_they_were_linted() {
+        let (_dir, mut s) = session_with_board();
+        let ask = CreateAsk {
+            kind: "fabrication",
+            ..CreateAsk::default()
+        };
+        create(&mut s, "b", &ask, None).unwrap();
+        let cats = s.catalogues().unwrap();
+        let faults = crate::board::document::lint::faults(&mut s);
+        // The fixture's board has errors: the report is the refusal's.
+        let check =
+            |d| match crate::erc::check_project(s.project(), &cats, &[], &[], &[], &[], d, None) {
+                Ok(v) => v,
+                Err(e) => e.details["report"].clone(),
+            };
+        let linted = check(Some(&faults[..]));
+        assert_eq!(
+            linted["documents"]["warnings"],
+            faults.iter().filter(|f| !f.is_error()).count()
+        );
+        assert!(check(None).get("documents").is_none(), "nothing was linted");
+    }
+
+    #[test]
+    fn edited_is_edits_pure_part() {
+        let (_dir, mut s) = session_with_board();
+        create(
+            &mut s,
+            "b",
+            &CreateAsk {
+                kind: "fabrication",
+                ..CreateAsk::default()
+            },
+            None,
+        )
+        .unwrap();
+        let (_, _, doc, _, _) = built(&mut s, "b", "fab").unwrap();
+        let mm = crate::units::Unit::Mm;
+        let ops = [serde_json::json!({"op": "set", "fields": {"fields": {"finish": "ENIG"}}})];
+        let d = edited(&doc, &ops, mm).unwrap();
+        assert_eq!(d.fields["finish"], "ENIG");
+        assert_eq!(
+            doc.fields.get("finish"),
+            None,
+            "the document asked about is kept"
+        );
+        let bad = [serde_json::json!({"op": "remove", "id": "d99"})];
+        assert_eq!(edited(&doc, &bad, mm).unwrap_err().code, Code::InvalidParam);
+        assert_eq!(edited(&doc, &[], mm).unwrap_err().code, Code::InvalidParam);
+    }
 
     /// A session on a project holding board `b` (a via in a pour), and
     /// the folder it lives in.
     pub(crate) fn session_with_board() -> (tempfile::TempDir, Session) {
         crate::board::shapes::tests::session_with_via_in_pour()
+    }
+
+    #[test]
+    fn lint_answers_each_documents_findings_and_scores() {
+        let (_dir, mut s) = session_with_board();
+        for kind in ["fabrication", "assembly"] {
+            let ask = CreateAsk {
+                kind,
+                ..CreateAsk::default()
+            };
+            create(&mut s, "b", &ask, None).unwrap();
+        }
+        let all = lint(&mut s, "b", None).unwrap();
+        let docs = all["documents"].as_array().unwrap();
+        assert_eq!(docs.len(), 2);
+        for d in docs {
+            assert!(d["scores"]["s1"].as_i64().unwrap() <= 100);
+            for f in d["findings"].as_array().unwrap() {
+                assert!(f["code"].as_str().unwrap().starts_with("dwg_"), "{f}");
+                assert_eq!(f["details"]["lint"], true);
+            }
+        }
+        // The default fabrication document misses only its fields.
+        let fab = lint(&mut s, "b", Some("fab")).unwrap();
+        let codes: std::collections::BTreeSet<&str> = fab["documents"][0]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["code"].as_str().unwrap())
+            .collect();
+        assert_eq!(codes.into_iter().collect::<Vec<_>>(), ["dwg_field_missing"]);
+        assert_eq!(
+            lint(&mut s, "b", Some("nope")).unwrap_err().code,
+            Code::BoardDocumentNotFound
+        );
+    }
+
+    #[test]
+    fn create_writes_an_assembly_document() {
+        let (_dir, mut s) = session_with_board();
+        let ask = CreateAsk {
+            kind: "assembly",
+            ..CreateAsk::default()
+        };
+        let made = create(&mut s, "b", &ask, None).unwrap();
+        assert_eq!(made["document"], "asm");
+        let b = &s.project().boards[&crate::id::Id::parse("b", "board").unwrap()];
+        let (_, d) = super::super::find(b, "asm").unwrap();
+        assert_eq!(d.kind, super::super::DocType::Assembly);
+        assert!(d.views.values().all(|v| v.at.is_some()));
+        let text = describe(&mut s, "b", "asm").unwrap()["text"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(text.contains("view v1: assembly"), "{text}");
+        assert_eq!(create(&mut s, "b", &ask, None).unwrap()["document"], "asm2");
+        let e = create(
+            &mut s,
+            "b",
+            &CreateAsk {
+                kind: "pcba",
+                ..CreateAsk::default()
+            },
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam);
     }
 
     #[test]

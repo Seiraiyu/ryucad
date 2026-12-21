@@ -165,6 +165,74 @@ fn spacing_faults_give_exactly_their_findings() {
     }
 }
 
+/// ryueda 16.C: a split under a track, a neck in a plane and starved
+/// spokes, each seeded on a four-layer board with planes, give exactly
+/// their code beyond the clean board's findings, on one thread and eight.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: seeded boards checked")]
+fn plane_faults_give_exactly_their_findings() {
+    let on = |spec: &Spec, threads: usize| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| check(spec))
+    };
+    for seed in 0..8u64 {
+        // The planes' nets are connections 0 (through vias), 4 (by
+        // `in1`) and 8 (by the bottom): six columns and every fourth
+        // connection by vias, as the scale board has them.
+        let seeded = board_gen::seeded(seed);
+        let base = Spec {
+            layers: 4,
+            planes: true,
+            cols: 6,
+            via_every: 4,
+            parts: seeded.parts.max(12),
+            ..seeded
+        };
+        let clean = check(&base);
+        assert!(clean.is_empty(), "seed {seed}: {clean:#?}");
+        let mut cases = vec![
+            (Fault::Neck, Code::PourNeck),
+            (Fault::Starved, Code::PourThermalStarved),
+        ];
+        // A split is a change of the reference's net (review of 16.C):
+        // not connection 0, whose net is `in2`'s plane.
+        let n = (1..base.count() - 1)
+            .find(|&n| base.by_vias(n) && !base.inner(n))
+            .expect("a connection by vias off the inner layers");
+        cases.push((Fault::SplitRef(n), Code::DrcReferenceSplit));
+        for (fault, code) in cases {
+            let spec = Spec {
+                fault: Some(fault),
+                ..base.clone()
+            };
+            for threads in [1, 8] {
+                let f = on(&spec, threads);
+                assert!(!f.is_empty(), "seed {seed}, {fault:?}: nothing found");
+                let mut c = codes(&f);
+                c.dedup();
+                assert_eq!(
+                    c,
+                    &[code][..],
+                    "seed {seed}, {fault:?}, {threads} threads: {f:#?}"
+                );
+                for x in f.iter().filter(|x| x.code == code) {
+                    match fault {
+                        Fault::Starved => assert_eq!(x.details["wanted"], 4, "{x:?}"),
+                        Fault::Neck => {
+                            assert_eq!(x.details["rule_nm"], 500_000, "{x:?}");
+                            assert!(x.details["width_nm"].as_i64().unwrap() < 500_000, "{x:?}");
+                        }
+                        _ => assert_eq!(x.details["reference"], "in2", "{x:?}"),
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// ryueda 16.B: mask, paste and designator faults on seeded boards each
 /// give exactly their code, on one thread and eight.
 #[test]
@@ -1113,10 +1181,16 @@ fn live_equals_a_rebuild_after_every_edit() {
         let spec = board_gen::Spec {
             scoped: seed % 2 == 1,
             designators: seed % 3 == 0,
-            rules: (seed % 3 == 0).then(|| {
-                serde_json::json!({"defaults": {
-                "mask": {"expansion_nm": 20000}, "via_mask": "untented", "silk_to_silk_nm": 100000}})
-            }),
+            // And every third but one under 16.C's plane rules: stated
+            // spokes, a plane clearance, a least neck and a return path.
+            rules: match seed % 3 {
+                0 => Some(serde_json::json!({"defaults": {
+                "mask": {"expansion_nm": 20000}, "via_mask": "untented", "silk_to_silk_nm": 100000}})),
+                1 => Some(serde_json::json!({"defaults": {
+                "connect": {"spokes": 3, "angle": 45}, "plane_clearance_nm": 250000,
+                "plane_neck_min_nm": 200000, "return_path": "warning"}})),
+                _ => None,
+            },
             ..board_gen::seeded_multilayer(seed)
         };
         let d = tempfile::tempdir().unwrap();
@@ -1173,11 +1247,12 @@ fn live_equals_a_rebuild_after_every_edit() {
             }
             let before = files.clone();
             // Kinds 8 and 9 are what a shove, a drag and a via move write
-            // (ryueda 8.B).
+            // (ryueda 8.B); 12 and 13 move a pour's islands and open a net
+            // (ryueda 21.C: the kept view, compare and measures).
             // Kind 11 renames a net (ryueda 18.B): the carried pieces
             // must not keep the old names in the findings.
             let mut renamed = false;
-            match board_gen::next(&mut r) % 12 {
+            match board_gen::next(&mut r) % 14 {
                 10 if history.len() > 1 => {
                     history.pop();
                     files = history.last().unwrap().clone();
@@ -1188,7 +1263,8 @@ fn live_equals_a_rebuild_after_every_edit() {
                     renamed = true;
                 }
                 k => {
-                    board_gen::edit(&mut files, &spec, k.min(9), &mut r);
+                    let kind = if k >= 12 { k } else { k.min(9) };
+                    board_gen::edit(&mut files, &spec, kind, &mut r);
                     history.push(files.clone());
                 }
             }
@@ -2462,8 +2538,8 @@ fn with_writes_equals_load_from() {
                     // board's folder that is none of its kinds.
                     next.insert("boards/notes.txt".into(), b"x".to_vec());
                     next.insert("boards/main/tracks/Bad Name.json".into(), b"{}".to_vec());
-                    // And a track naming a net its design lacks, then
-                    // that track fixed: its fault comes and goes alone.
+                    // And a track naming a net its design lacks: its
+                    // fault comes with it, carried as a load reads it.
                     let bad = |net: &str| {
                         format!(
                             r#"{{"format":1,"kind":"ryueda.track","layer":"top","net":"{net}","points":[[1000000,1000000],[2000000,1000000]],"width_nm":250000}}"#
@@ -2472,14 +2548,14 @@ fn with_writes_equals_load_from() {
                     };
                     let key = format!("boards/main/tracks/zz{step}.json");
                     next.insert(key.clone(), bad("no-such-net"));
-                    let fixed = carry(&p, &files, &next, &written);
+                    let bad_net = carry(&p, &files, &next, &written);
                     assert_eq!(
-                        format!("{fixed:#?}"),
+                        format!("{bad_net:#?}"),
                         format!("{:#?}", load(&next)),
                         "seed {seed} step {step}: a bad net"
                     );
                     assert!(
-                        fixed
+                        bad_net
                             .board_faults
                             .iter()
                             .any(|f| f.error.code == ryueda::error::Code::BoardNetNotFound),
