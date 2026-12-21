@@ -1488,6 +1488,32 @@ pub enum Code {
     /// than its rule's least neck, so opening it by that width splits it
     /// (ryueda 16.C).
     PourNeck,
+    /// ryueda DRC finding (a warning): a track end, or a via, that touches
+    /// nothing of its net but its own track: a stub left by an edit
+    /// (ryueda 16.D).
+    CopperAntenna,
+    /// ryueda DRC finding (a warning): two pieces of copper of one net
+    /// meeting at an angle below the rule's least, where acid traps
+    /// (ryueda 16.D).
+    CopperAcuteAngle,
+    /// ryueda DRC finding (a warning): a piece of a net's merged copper
+    /// narrower than the rule's least sliver (ryueda 16.D).
+    CopperSliver,
+    /// ryueda DRC finding (an error): a via spanning two layers that the
+    /// board's layer pairs don't list (ryueda 16.D).
+    DrcLayerPair,
+    /// ryueda DRC finding (a warning): a track leaving an SMD pad that
+    /// bends before its straight run is long enough (ryueda 16.D).
+    SmdToCorner,
+    /// ryueda DRC finding (a warning): a track wider, as a share of its
+    /// SMD pad's narrower side, than the neck rule allows (ryueda 16.D).
+    SmdNeck,
+    /// ryueda DRC finding (a warning): a track entering an SMD pad by a
+    /// side, a corner or an angle its entry rule forbids (ryueda 16.D).
+    SmdEntry,
+    /// ryueda DRC finding (a warning): an SMD pad farther along its copper
+    /// from a via into its net's plane than the rule allows (ryueda 16.D).
+    SmdToPlane,
     /// `board route` (ryueda 8.A) found no legal path: an obstacle it
     /// can't go round (`details.by`), or DRC's own findings against the
     /// would-be route (`details.findings`).
@@ -2548,6 +2574,14 @@ impl Code {
         Code::PourEmpty,
         Code::PourThermalStarved,
         Code::PourNeck,
+        Code::CopperAntenna,
+        Code::CopperAcuteAngle,
+        Code::CopperSliver,
+        Code::DrcLayerPair,
+        Code::SmdToCorner,
+        Code::SmdNeck,
+        Code::SmdEntry,
+        Code::SmdToPlane,
         Code::RouteBlocked,
         Code::RouteAmbiguous,
         Code::RouteNoRoom,
@@ -3214,6 +3248,29 @@ mod tests {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);
             assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+        }
+    }
+
+    fn copper_codes() -> Vec<(Code, &'static str)> {
+        vec![
+            (Code::CopperAntenna, "copper_antenna"),
+            (Code::CopperAcuteAngle, "copper_acute_angle"),
+            (Code::CopperSliver, "copper_sliver"),
+            (Code::DrcLayerPair, "drc_layer_pair"),
+            (Code::SmdToCorner, "smd_to_corner"),
+            (Code::SmdNeck, "smd_neck"),
+            (Code::SmdEntry, "smd_entry"),
+            (Code::SmdToPlane, "smd_to_plane"),
+        ]
+    }
+
+    #[test]
+    fn copper_and_smt_codes_are_named_findings_with_details() {
+        for (c, name) in copper_codes() {
+            assert_eq!(serde_json::to_value(c).unwrap(), serde_json::json!(name));
+            assert_eq!(c.exit_code(), 1, "{name}");
+            assert!(Code::ALL.contains(&c), "{name}");
+            assert!(c.keys().is_some(), "{name} declares its details");
         }
     }
 

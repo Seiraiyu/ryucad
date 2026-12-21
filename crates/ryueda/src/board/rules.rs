@@ -2757,6 +2757,13 @@ pub fn measurement(code: Code, details: &serde_json::Value) -> Option<(i64, bool
         Code::PlacementConstraintUnmet => Some((get("distance_nm")?, true)),
         // 12.E's: a longer decoupling loop is worse.
         Code::PiDecouplingFar => Some((get("loop_nm")?, true)),
+        // 16.D's: a longer stub or plane path, a wider neck, a sharper
+        // angle, a thinner sliver or a shorter exit is worse.
+        Code::CopperAntenna | Code::SmdToPlane => Some((get("length_nm")?, true)),
+        Code::CopperAcuteAngle => Some((get("angle_mdeg")?, false)),
+        Code::CopperSliver => Some((get("width_nm")?, false)),
+        Code::SmdToCorner => Some((get("length_nm")?, false)),
+        Code::SmdNeck => Some((get("share_ppm")?, true)),
         Code::DrcDrill => {
             let d = get("drill_nm")?;
             Some((d, get("max_nm").is_some_and(|m| d > m)))
@@ -2947,6 +2954,38 @@ impl Rules {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn copper_and_smt_codes_waive_by_their_measurement() {
+        use serde_json::json;
+        let at = |c, d| measurement(c, &d);
+        assert_eq!(
+            at(Code::CopperAntenna, json!({"length_nm": 400000})),
+            Some((400_000, true))
+        );
+        assert_eq!(
+            at(Code::CopperAcuteAngle, json!({"angle_mdeg": 45000})),
+            Some((45_000, false))
+        );
+        assert_eq!(
+            at(Code::CopperSliver, json!({"width_nm": 80000})),
+            Some((80_000, false))
+        );
+        assert_eq!(
+            at(Code::SmdToCorner, json!({"length_nm": 100000})),
+            Some((100_000, false))
+        );
+        assert_eq!(
+            at(Code::SmdNeck, json!({"share_ppm": 1200000})),
+            Some((1_200_000, true))
+        );
+        assert_eq!(
+            at(Code::SmdToPlane, json!({"length_nm": 3000000})),
+            Some((3_000_000, true))
+        );
+        assert_eq!(at(Code::SmdEntry, json!({})), None);
+        assert_eq!(at(Code::DrcLayerPair, json!({})), None);
+    }
+
     #[test]
     fn silk_rules_resolve_by_scope_and_from_the_preset() {
         use super::*;

@@ -4968,8 +4968,11 @@ pub const RAISES: &[Code] = &[
     Code::BoardPlacementOrphan,
     Code::BoardTextMissingGlyph,
     Code::BoardUnplaced,
+    Code::CopperAcuteAngle,
+    Code::CopperAntenna,
     Code::CopperContactUncertain,
     Code::CopperDangling,
+    Code::CopperSliver,
     Code::DesignatorUnderPart,
     Code::DesignatorUnreadable,
     Code::DrcAnnularRing,
@@ -4984,6 +4987,7 @@ pub const RAISES: &[Code] = &[
     Code::DrcImpedance,
     Code::DrcKeepout,
     Code::DrcKeepoutHeight,
+    Code::DrcLayerPair,
     Code::DrcLength,
     Code::DrcMaskClearance,
     Code::DrcMaskOnPad,
@@ -5015,6 +5019,10 @@ pub const RAISES: &[Code] = &[
     Code::SilkOverlap,
     Code::SilkRefOverlap,
     Code::SilkTextSmall,
+    Code::SmdEntry,
+    Code::SmdNeck,
+    Code::SmdToCorner,
+    Code::SmdToPlane,
 ];
 
 /// Findings that name nets by their local IDs, named by their flattened
