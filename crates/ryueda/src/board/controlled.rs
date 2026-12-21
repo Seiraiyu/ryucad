@@ -17,6 +17,7 @@ use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::drc::{Finding, finding};
+use super::grid::{self, Grid};
 use super::layout::Key;
 use super::pairs::edges;
 use super::rules::{Rules, Solved};
@@ -377,51 +378,6 @@ pub struct Split {
 /// that is a reference void, judged on controlled nets. A sample on a
 /// pour's own edge is passed over; one on a seam between its tiles is
 /// over it.
-/// A layer's pour pieces by cell (2 mm square), each piece in every cell
-/// its box, grown by its bound, meets; [`Grid::near`] gives the pieces of
-/// the cells a box meets, in order, once each.
-struct Grid {
-    cell: i64,
-    cells: BTreeMap<(i64, i64), Vec<usize>>,
-}
-
-impl Grid {
-    const CELL: i64 = 2_000_000;
-
-    fn span(&self, lo: i64, hi: i64) -> std::ops::RangeInclusive<i64> {
-        lo.div_euclid(self.cell)..=hi.div_euclid(self.cell)
-    }
-
-    fn of(all: &[(Rect, usize, &poly::Polygon, i64)]) -> Grid {
-        let mut g = Grid {
-            cell: Grid::CELL,
-            cells: BTreeMap::new(),
-        };
-        for (i, (b, _, _, bound)) in all.iter().enumerate() {
-            for x in g.span(b.min.x - bound, b.max.x + bound) {
-                for y in g.span(b.min.y - bound, b.max.y + bound) {
-                    g.cells.entry((x, y)).or_default().push(i);
-                }
-            }
-        }
-        g
-    }
-
-    fn near(&self, b: &Rect) -> Vec<usize> {
-        let mut out = Vec::new();
-        for x in self.span(b.min.x, b.max.x) {
-            for y in self.span(b.min.y, b.max.y) {
-                if let Some(v) = self.cells.get(&(x, y)) {
-                    out.extend_from_slice(v);
-                }
-            }
-        }
-        out.sort_unstable();
-        out.dedup();
-        out
-    }
-}
-
 pub fn split(s: &BoardShapes) -> Vec<Split> {
     let n = s.n();
     // Each reference layer's pour pieces, with their boxes: a sample asks
@@ -446,7 +402,15 @@ pub fn split(s: &BoardShapes) -> Vec<Split> {
     }
     // Each layer's pieces in a grid of cells by box, so a track asks only
     // the cells its box meets, not every piece of the layer.
-    let grids: BTreeMap<usize, Grid> = pieces.iter().map(|(l, all)| (*l, Grid::of(all))).collect();
+    let grids: BTreeMap<usize, Grid> = pieces
+        .iter()
+        .map(|(l, all)| {
+            (
+                *l,
+                Grid::of(all.iter().map(|(b, _, _, bound)| grid::grown(b, *bound))),
+            )
+        })
+        .collect();
     let mut out = Vec::new();
     for t in &s.tracks {
         let Some(l) = t.layer.index(n) else { continue };
