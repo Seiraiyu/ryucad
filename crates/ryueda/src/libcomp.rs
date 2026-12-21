@@ -261,8 +261,9 @@ impl PinData {
     }
 }
 
-/// `pin_data`'s faults, each at its JSON pointer: a voltage that doesn't
-/// read as one.
+/// The correctness rules' data's faults, each at its JSON pointer: a
+/// `pin_data` voltage that doesn't read as one, a `decoupling` parameter
+/// that doesn't read as a count of capacitors.
 pub fn pin_data_faults(c: &LibComp) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for (pin, d) in &c.pin_data {
@@ -282,6 +283,14 @@ pub fn pin_data_faults(c: &LibComp) -> Vec<(String, String)> {
                 ));
             }
         }
+    }
+    if let Some(t) = c.parameters.get("decoupling")
+        && crate::correct::rules::Spec::read(t).is_none()
+    {
+        out.push((
+            "/parameters/decoupling".into(),
+            format!("decoupling {t:?} isn't a count of capacitors (write it as 2x100nF+1x4.7uF)"),
+        ));
     }
     out
 }

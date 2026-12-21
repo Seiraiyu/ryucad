@@ -271,7 +271,6 @@ pub fn pin_supply(
     i: usize,
 ) -> Option<(f64, String)> {
     let occ = &occs[o];
-    let pin = &occ.pins[i];
     let who = occ.refdes.as_deref().unwrap_or(&occ.reference);
     let data = pin_data(p, occ, i);
     if let Some(domain) = data.and_then(|d| d.domain)

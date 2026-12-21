@@ -3,6 +3,7 @@
 use super::{Cx, Hit};
 use crate::netlist::drives;
 use crate::symbol::PinType;
+use ryu_doc::units::Dim;
 use ryueda_parts::category::Category;
 use ryusch::lint::Rule;
 use serde_json::json;
@@ -11,6 +12,7 @@ use serde_json::json;
 pub fn all(cx: &Cx) -> Vec<Hit> {
     let mut out = Vec::new();
     input_floating(cx, &mut out);
+    decoupling_missing(cx, &mut out);
     out
 }
 
@@ -133,6 +135,105 @@ fn input_floating(cx: &Cx, out: &mut Vec<Hit>) {
     }
 }
 
+/// A `decoupling` parameter: `2x100nF+1x4.7uF`, capacitors per supply
+/// net of the part, each at least its value (less 20%).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spec(pub Vec<(usize, f64)>);
+
+impl Spec {
+    pub fn read(text: &str) -> Option<Spec> {
+        let mut v = Vec::new();
+        for term in text.split('+') {
+            let (n, val) = term.trim().split_once(['x', '×'])?;
+            let n: usize = n.trim().parse().ok()?;
+            let f = crate::si::channel::quantity(val.trim(), Dim::CAPACITANCE)?;
+            if n == 0 || !(f > 0.0) {
+                return None;
+            }
+            v.push((n, f));
+        }
+        (!v.is_empty()).then_some(Spec(v))
+    }
+
+    /// Whether `caps` (farads) meet it: the largest wants matched first,
+    /// each by a capacitor of at least 80% of its value.
+    pub fn met(&self, caps: &[f64]) -> bool {
+        let mut left: Vec<f64> = caps.to_vec();
+        left.sort_by(|a, b| b.total_cmp(a));
+        let mut want: Vec<f64> = self
+            .0
+            .iter()
+            .flat_map(|(n, f)| std::iter::repeat_n(*f, *n))
+            .collect();
+        want.sort_by(|a, b| b.total_cmp(a));
+        for w in want {
+            // The smallest capacitor that meets it, so larger ones are
+            // left for larger wants.
+            let Some(k) = left.iter().rposition(|c| *c >= w * 0.8) else {
+                return false;
+            };
+            left.remove(k);
+        }
+        true
+    }
+}
+
+/// Each non-ground supply net of an IC or regulator: its capacitors to
+/// ground, against its `decoupling` (else one per supply pin on that net,
+/// of any value). By connection, not by where they are drawn: layouts
+/// and people draw bypass capacitors on a power sheet apart from their
+/// part (the RP2040's nine on +3V3 are), and the board, not the drawing,
+/// says how near they sit.
+fn decoupling_missing(cx: &Cx, out: &mut Vec<Hit>) {
+    for (o, occ) in cx.nl.occurrences.iter().enumerate() {
+        if !cx.subject(o) || !matches!(cat(cx, o), Some(Category::Ic | Category::Regulator)) {
+            continue;
+        }
+        let spec_text = cx.m.comps[o].params.get("decoupling");
+        let spec = spec_text.and_then(|t| Spec::read(t));
+        let mut by_net: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
+        for (i, pin) in occ.pins.iter().enumerate() {
+            if pin.ty == Some(PinType::PowerIn)
+                && let Some(n) = pin.net
+                && !cx.m.nets[n].ground
+            {
+                by_net.entry(n).or_default().push(i);
+            }
+        }
+        for (n, pins) in by_net {
+            let caps: Vec<f64> =
+                cx.m.across(n, Category::Capacitor)
+                    .iter()
+                    .filter(|(c, other)| cx.subject(*c) && cx.m.nets[*other].ground)
+                    .map(|(c, _)| {
+                        cx.m.quantity(*c, Dim::CAPACITANCE, "capacitance")
+                            .unwrap_or(0.0)
+                    })
+                    .collect();
+            let (ok, want) = match (&spec, spec_text) {
+                (Some(s), Some(t)) => (s.met(&caps), t.clone()),
+                _ => (caps.len() >= pins.len(), format!("{}x any", pins.len())),
+            };
+            if ok {
+                continue;
+            }
+            out.push(Hit {
+                code: "sch_decoupling_missing",
+                occ: o,
+                pins,
+                also: Vec::new(),
+                message: format!(
+                    "{}'s supply {} has {} capacitor(s) to ground; it wants {want}",
+                    cx.m.comps[o].refdes,
+                    cx.nl.nets[n].name,
+                    caps.len()
+                ),
+                details: json!({"want": want, "found": format!("{}", caps.len())}),
+            });
+        }
+    }
+}
+
 pub const RULES: [Rule; 12] = [
     Rule {
         code: "sch_input_floating",
@@ -149,7 +250,7 @@ pub const RULES: [Rule; 12] = [
         unit: "a part",
         what: "A part's supply pins have fewer bypass capacitors between their rail and ground than its decoupling parameter asks for (one per supply rail when it has none).",
         why: "Without local bypassing a digital part's switching current comes through the rail's inductance: its supply rings, its outputs jitter and it may reset.",
-        fix: "Add a capacitor (100 nF unless the datasheet says otherwise) from each supply rail of the part to ground, drawn beside it.",
+        fix: "Add a capacitor (100 nF unless the datasheet says otherwise) from each supply rail of the part to ground, placed beside its pins on the board.",
         evidence: "Every digital IC's datasheet asks for a bypass capacitor at each supply pin (the RP2040 datasheet §2.9 asks for 100 nF on each IOVDD).",
     },
     Rule {
@@ -243,3 +344,24 @@ pub const RULES: [Rule; 12] = [
         evidence: "The parts cache's distributor data (stock and lifecycle); ERC's part_unsourced and the supply codes say the same for check.",
     },
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_spec_reads_and_matches_largest_first() {
+        let s = Spec::read("2x100nF+1x4.7uF").unwrap();
+        assert_eq!(s.0.len(), 2);
+        assert_eq!(s.0[0].0, 2);
+        assert!((s.0[0].1 - 1e-7).abs() < 1e-12);
+        assert!((s.0[1].1 - 4.7e-6).abs() < 1e-12);
+        assert!(s.met(&[4.7e-6, 1e-7, 1e-7]));
+        assert!(!s.met(&[1e-7, 1e-7, 1e-7]));
+        // A larger capacitor can stand in for a smaller want.
+        assert!(Spec::read("1x100nF").unwrap().met(&[1e-6]));
+        assert_eq!(Spec::read("lots"), None);
+        assert_eq!(Spec::read("0x100nF"), None);
+        assert_eq!(Spec::read(""), None);
+    }
+}

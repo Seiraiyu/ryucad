@@ -25448,3 +25448,49 @@ fn a_floating_input_is_found() {
     assert_eq!(in_check.len(), 2, "A and C: B's no net is ERC's: {e}");
     assert_eq!(in_check[0]["severity"], "error");
 }
+
+/// ryueda 18.E Task 11: a supply pin's capacitors to ground, near it,
+/// counted against the library component's `decoupling` (default one per
+/// supply pin on the net).
+#[test]
+fn decoupling_is_counted_against_the_parts_spec() {
+    let p = Pair::rp2040();
+    p.ok(&["layout"]);
+    let before = findings_of(&p, "mitayi", "sch_decoupling_missing").len();
+    p.ok(&[
+        "libcomp",
+        "edit",
+        "rp2040_rp2040",
+        "--param",
+        "decoupling=40x100nF+2x47uF",
+    ]);
+    p.ok(&["layout"]);
+    let f = findings_of(&p, "mitayi", "sch_decoupling_missing");
+    assert!(f.len() > before, "{f:?}");
+    let on_3v3 = f
+        .iter()
+        .find(|x| {
+            x["details"]["want"]
+                .as_str()
+                .is_some_and(|w| w.contains("40x100nF"))
+        })
+        .unwrap_or_else(|| panic!("{f:?}"));
+    assert!(
+        on_3v3["refs"][0].as_str().unwrap().starts_with("u3"),
+        "{on_3v3}"
+    );
+    assert!(on_3v3["details"]["found"].as_str().is_some(), "{on_3v3}");
+    // A spec that doesn't read is the library component's fault, not a
+    // finding.
+    p.fails(
+        &[
+            "libcomp",
+            "edit",
+            "rp2040_rp2040",
+            "--param",
+            "decoupling=lots",
+        ],
+        "parameter_invalid",
+        1,
+    );
+}
