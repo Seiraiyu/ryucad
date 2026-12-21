@@ -429,9 +429,17 @@ fn name_prefix(path: &[Id]) -> String {
     path.iter().map(|i| format!("{i}/")).collect()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many designs this thread flattened (a test's count).
+    pub(crate) static FLATTENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Flattens design `design`. Refused (with the first fault's code and
 /// every fault in the details) when any file it reads has an error.
 pub fn flatten(p: &Project, design: &Id) -> Result<Netlist> {
+    #[cfg(test)]
+    FLATTENS.with(|c| c.set(c.get() + 1));
     design_root(p, design)?;
     let errors = faults(p, design);
     if !errors.is_empty() {

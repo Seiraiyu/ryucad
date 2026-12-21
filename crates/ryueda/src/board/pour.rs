@@ -1974,6 +1974,54 @@ mod tests {
         );
     }
 
+    /// A via added through two planes refills, on each, only the tiles
+    /// whose windows meet it, and equals a fill from nothing (ryueda
+    /// 21.D, #1277: design 1374's third via item). One via's pad, with the
+    /// fill's reach, meets at most a 2 by 2 block of 8 mm tiles; with
+    /// their neighbours' windows, 3 by 3. A via of the plane's own net
+    /// changes nothing there.
+    #[test]
+    fn a_vias_planes_refill_only_its_tiles() {
+        for (net, at) in [("sig", (20 * MM, 10 * MM)), ("gnd", (24 * MM, 8 * MM))] {
+            let mut s = board(40 * MM, 20 * MM);
+            s.smd("r1", "1", (5 * MM, 5 * MM), (MM, MM), Some("gnd"))
+                .smd("r1", "2", (35 * MM, 15 * MM), (MM, MM), Some("sig"));
+            let pours = vec![
+                (Id::parse("p1", "pour").unwrap(), plane("gnd")),
+                (
+                    Id::parse("p2", "pour").unwrap(),
+                    Pour::whole("gnd", CopperLayer::Bottom),
+                ),
+            ];
+            let first = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
+            s.via("v1", net, at, 300 * UM, 600 * UM);
+            let again = fill_all(&pours, &s, &rules(), &JLC_2L, &first);
+            assert_eq!(again, fill_all(&pours, &s, &rules(), &JLC_2L, &[]), "{net}");
+            for (was, now) in first.iter().zip(&again) {
+                let changed = now
+                    .tiled
+                    .tiles
+                    .iter()
+                    .filter(|t| {
+                        was.tiled
+                            .tiles
+                            .iter()
+                            .find(|u| u.at == t.at)
+                            .is_none_or(|u| u.key != t.key)
+                    })
+                    .count();
+                // A via of the plane's own net, connected solid, leaves the
+                // plane as it was; another net's via clears a hole in it.
+                let least = usize::from(net != "gnd");
+                assert!(
+                    (least..=9).contains(&changed),
+                    "{net}: {changed} of {} tiles refilled for one via",
+                    now.tiled.tiles.len()
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_refill_keeps_the_regions_of_tiles_it_reused() {
         let mut s = board(40 * MM, 20 * MM);

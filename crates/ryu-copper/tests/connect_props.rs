@@ -957,3 +957,180 @@ fn the_carried_compare_is_the_compare() {
         "{kept_total} islands kept, {redone_total} redone"
     );
 }
+
+/// A seeded plane of 3 mm tiles on both layers (30 mm square, each tile
+/// touching its neighbours, as a tiled pour's pieces do), 1,000 plated
+/// through vias at grid points 0.8 mm apart with 0.6 mm pads on both
+/// layers, and 40 negative notches.
+fn plane_of_vias(g: &mut Lcg, vias: usize) -> Layout<u32> {
+    let mut l = Layout {
+        layers: layers(2),
+        ..Layout::default()
+    };
+    const TILE: i64 = 3_000_000;
+    for layer in 0..2 {
+        for i in 0..10 {
+            for j in 0..10 {
+                let k = (layer * 100 + i * 10 + j) as u32;
+                let (x, y) = (i as i64 * TILE, j as i64 * TILE);
+                l.items.insert(
+                    k,
+                    Item {
+                        layer,
+                        shape: std::sync::Arc::new(block(
+                            x,
+                            y,
+                            x + TILE,
+                            y + TILE,
+                            Polarity::Positive,
+                        )),
+                        net: None,
+                    },
+                );
+            }
+        }
+    }
+    let mut spots: Vec<(i64, i64)> = (0..37).flat_map(|i| (0..37).map(move |j| (i, j))).collect();
+    for n in 0..vias {
+        let at = spots.swap_remove(g.range(0, spots.len() as i64 - 1) as usize);
+        put_via(
+            &mut l,
+            n as u32,
+            Point::new(400_000 + at.0 * 800_000, 400_000 + at.1 * 800_000),
+            (0, 1),
+        );
+    }
+    for n in 0..40u32 {
+        notch(&mut l, g, n);
+    }
+    l
+}
+
+/// A via `n`: its drill (keyed from 10,000) and its pads on the layers it
+/// spans (from 20,000, two a via).
+fn put_via(l: &mut Layout<u32>, n: u32, at: Point, span: (usize, usize)) {
+    l.holes.insert(
+        10_000 + n,
+        Hole {
+            shape: HoleShape::Round { at, d: 300_000 },
+            span,
+            plated: true,
+            backdrilled: Vec::new(),
+        },
+    );
+    for layer in span.0..=span.1 {
+        l.items.insert(
+            20_000 + 2 * n + layer as u32,
+            Item {
+                layer,
+                shape: std::sync::Arc::new(stroke(at, at, 600_000)),
+                net: None,
+            },
+        );
+    }
+}
+
+fn take_via(l: &mut Layout<u32>, n: u32) {
+    l.holes.remove(&(10_000 + n));
+    l.items.remove(&(20_000 + 2 * n));
+    l.items.remove(&(20_000 + 2 * n + 1));
+}
+
+/// A negative notch `n` (keyed from 5,000) at a seeded place.
+fn notch(l: &mut Layout<u32>, g: &mut Lcg, n: u32) {
+    let (x, y) = (g.range(0, 29_500_000), g.range(0, 29_500_000));
+    let w = g.range(100_000, 500_000);
+    l.items.insert(
+        5_000 + n,
+        Item {
+            layer: g.range(0, 1) as usize,
+            shape: std::sync::Arc::new(block(x, y, x + w, y + w, Polarity::Negative)),
+            net: None,
+        },
+    );
+}
+
+/// One seeded edit of the plane: a via added (through, or blind on one
+/// layer), removed or moved; a notch added or removed; a trace from one
+/// via to another added or removed.
+fn seeded_edit(g: &mut Lcg, l: &mut Layout<u32>) {
+    let vias: Vec<u32> = l.holes.keys().map(|k| k - 10_000).collect();
+    let pick = |g: &mut Lcg, v: &[u32]| v[g.range(0, v.len() as i64 - 1) as usize];
+    let somewhere = |g: &mut Lcg| Point::new(g.range(0, 30_000_000), g.range(0, 30_000_000));
+    match g.range(0, 5) {
+        0 => {
+            let n = 1_000 + g.range(0, 400) as u32;
+            let span = [(0, 1), (0, 0), (1, 1)][g.range(0, 2) as usize];
+            take_via(l, n);
+            put_via(l, n, somewhere(g), span);
+        }
+        1 => take_via(l, pick(g, &vias)),
+        2 => {
+            let n = pick(g, &vias);
+            let span = l.holes[&(10_000 + n)].span;
+            take_via(l, n);
+            put_via(l, n, somewhere(g), span);
+        }
+        3 => {
+            let n = g.range(0, 60) as u32;
+            notch(l, g, n);
+        }
+        4 => {
+            let k = 5_000 + g.range(0, 60) as u32;
+            l.items.remove(&k);
+        }
+        _ => {
+            let k = 7_000 + g.range(0, 30) as u32;
+            if l.items.remove(&k).is_none() {
+                let centre = |n: u32| match &l.holes[&(10_000 + n)].shape {
+                    HoleShape::Round { at, .. } => *at,
+                    HoleShape::Slot { a, .. } => *a,
+                };
+                let (a, b) = (centre(pick(g, &vias)), centre(pick(g, &vias)));
+                l.items.insert(
+                    k,
+                    Item {
+                        layer: g.range(0, 1) as usize,
+                        shape: std::sync::Arc::new(stroke(a, b, 150_000)),
+                        net: None,
+                    },
+                );
+            }
+        }
+    }
+}
+
+/// ryueda 21.D (#1277): vias on and off a plane of 1,000 vias, with
+/// notches and traces among them, edit by edit equal to a rebuild: its
+/// islands, uncertain contacts, hard holes, resolved items and pieces.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: a rebuild an edit")]
+fn vias_on_a_plane_of_a_thousand_equal_a_rebuild() {
+    let mut g = Lcg::new(0x21d0_0008);
+    let mut l = plane_of_vias(&mut g, 1_000);
+    let mut c = Copper::new(&l, BodyOptions::default());
+    for step in 0..200 {
+        let mut next = l.clone();
+        seeded_edit(&mut g, &mut next);
+        c.apply_layout(&l, &next);
+        l = next;
+        let fresh = Copper::new(&l, BodyOptions::default());
+        assert_eq!(c.islands(), fresh.islands(), "step {step}");
+        assert_eq!(c.uncertain(), fresh.uncertain(), "step {step}");
+        for k in l.items.keys() {
+            assert_eq!(
+                c.is_resolved(k),
+                fresh.is_resolved(k),
+                "step {step}: item {k}"
+            );
+            assert_eq!(c.pieces(k), fresh.pieces(k), "step {step}: item {k}");
+        }
+        for layer in 0..2 {
+            assert_eq!(
+                c.hard_holes(layer),
+                fresh.hard_holes(layer),
+                "step {step}: layer {layer}"
+            );
+        }
+    }
+}
