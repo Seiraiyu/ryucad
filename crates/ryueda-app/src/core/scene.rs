@@ -200,6 +200,10 @@ pub struct Finding {
     pub severity: String,
     pub message: String,
     pub refs: Vec<String>,
+    /// A user rule's finding (ryueda 18.D): the rule's full ID, and its
+    /// own what, why and fix.
+    pub rule: Option<String>,
+    pub words: Option<(String, String, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -461,6 +465,11 @@ impl Scene {
                 severity: text(&f["severity"]).unwrap_or_default(),
                 message: text(&f["message"]).unwrap_or_default(),
                 refs: ryu_app::people::strings(&f["refs"]),
+                rule: text(&f["details"]["rule"]),
+                words: (f["source"] == "rule").then(|| {
+                    let t = |k: &str| text(&f[k]).unwrap_or_default();
+                    (t("what"), t("why"), t("fix"))
+                }),
             })
             .collect();
         let p = &v["paper"];

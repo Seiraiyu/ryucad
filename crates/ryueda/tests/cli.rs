@@ -24093,6 +24093,49 @@ fn lint_test_runs_each_rules_fixtures() {
     p.fails(&["lint", "test", "project:nope"], "not_found", 1);
 }
 
+/// ryueda 18.D Task 28: `lint rule list` on the breakout with an
+/// organisation (a rule it locks), a project rule and a person's: the
+/// app's Lint rules tile reads this answer in its tests
+/// (`crates/ryueda-app/tests/data/lint_rule_list.json`, written with
+/// `UPDATE_GOLDEN=1`).
+#[test]
+fn lint_rule_list_golden() {
+    let p = Pair::breakout_with_org_rules();
+    p.write(
+        "passives/style.json",
+        r#"{"kind": "ryueda.style", "format": 1, "locks": ["lint.rules.org:upper"]}"#,
+    );
+    p.personal_rules(
+        r#"{"bus_straight":{"what":"Buses drawn straight","select":{"kind":"bus"},"require":{"drawn_as":"bus"}}}"#,
+    );
+    p.ok(&["layout"]);
+    let mut l = p.ok(&["lint", "rule", "list"]);
+    l["revision"] = json!("-");
+    let text = format!("{}\n", serde_json::to_string_pretty(&l).unwrap());
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../ryueda-app/tests/data/lint_rule_list.json");
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, &text).unwrap();
+    }
+    assert_eq!(
+        fs::read_to_string(&path)
+            .unwrap_or_default()
+            .replace("\r\n", "\n"),
+        text,
+        "the app's lint rule list fixture: UPDATE_GOLDEN=1 cargo test -p ryueda --test cli lint_rule_list_golden"
+    );
+    let layers: Vec<&str> = l["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["layer"].as_str().unwrap())
+        .collect();
+    assert_eq!(layers, ["builtin", "org", "project", "me"]);
+    assert_eq!(l["layers"][1]["rules"][0]["state"], "locked", "{l}");
+    assert_eq!(l["layers"][3]["rules"][0]["full"], "me:bus_straight", "{l}");
+}
+
 /// ryueda 18.D Task 23: `lint rule add`, `edit`, `remove` and `show` in
 /// the project's, a library's, the organisation's and a person's layer;
 /// a file write is one logged change, undone as one; a bad rule is
