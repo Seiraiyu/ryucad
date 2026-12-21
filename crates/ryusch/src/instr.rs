@@ -178,20 +178,484 @@ fn set<T: Clone + PartialEq>(
     Ok(())
 }
 
+/// What `resolve` has seen so far: who said what of which part.
+#[derive(Clone, Default)]
+struct Seen {
+    by: BTreeMap<(&'static str, usize), String>,
+    grouped: BTreeMap<usize, String>,
+    // Edge, beside and near each say where a part goes: one at most.
+    placed_by: BTreeMap<usize, String>,
+    // Each part's `region` instruction, and `region none`'s.
+    region_by: BTreeMap<usize, String>,
+    none_by: BTreeMap<usize, String>,
+    // Each region's title by ID, and the instruction giving it (plan 3.A).
+    titled: BTreeMap<String, (String, String)>,
+    by_paper: BTreeMap<String, String>,
+}
+
+/// Applies one instruction (`id`; a move when `is_move`) to `r`.
+fn apply(
+    block: &Block,
+    r: &mut Resolved,
+    s: &mut Seen,
+    id: &str,
+    ins: &Instruction,
+    is_move: bool,
+) -> Result<(), Refusal> {
+    let id = id.to_owned();
+    let Seen {
+        by,
+        grouped,
+        placed_by,
+        region_by,
+        none_by,
+        titled,
+        by_paper,
+    } = s;
+    // Each subject must name something; one that doesn't is noted and
+    // the instruction set aside.
+    let mut missing = Vec::new();
+    let mut parts: Vec<usize> = Vec::new();
+    let mut gone_regions = Vec::new();
+    for s in ins.parts() {
+        let found = parts_named(block, s);
+        if found.is_empty() {
+            match s.strip_prefix("region:") {
+                Some(region) => gone_regions.push(region.to_owned()),
+                None => missing.push(s.clone()),
+            }
+        }
+        parts.extend(found);
+    }
+    if !gone_regions.is_empty() {
+        for g in &gone_regions {
+            r.notes.push(Note {
+                code: "region_unresolved".into(),
+                message: format!("region {g} is gone: the instruction is kept"),
+                details: json!({"instruction": id, "region": g}),
+            });
+        }
+        return Ok(());
+    }
+    match ins {
+        Instruction::Beside { of, .. } if parts_named(block, of).is_empty() => {
+            missing.push(of.clone())
+        }
+        Instruction::Near { to, .. }
+            if pin_named(block, to).is_none() && parts_named(block, to).is_empty() =>
+        {
+            missing.push(to.clone())
+        }
+        Instruction::Net { net, .. } if block.net(net).is_none() && block.bus(net).is_none() => {
+            missing.push(net.clone())
+        }
+        Instruction::Net { bus: Some(b), .. } if block.bus(b).is_none() => missing.push(b.clone()),
+        Instruction::Label { net, at, .. } => {
+            if block.net(net).is_none() {
+                missing.push(net.clone());
+            }
+            if let Some(pin) = at
+                && pin_named(block, pin).is_none()
+            {
+                missing.push(pin.clone());
+            }
+        }
+        _ => {}
+    }
+    if !missing.is_empty() {
+        r.notes.push(Note {
+            code: "instruction_unresolved".into(),
+            message: format!(
+                "{id} names {} which the block no longer has; it is kept until released",
+                missing.join(", ")
+            ),
+            details: json!({"instruction": id, "missing": missing}),
+        });
+        return Ok(());
+    }
+    if is_move {
+        r.moved.extend(parts.iter().copied());
+    }
+    if matches!(
+        ins,
+        Instruction::Edge { .. } | Instruction::Beside { .. } | Instruction::Near { .. }
+    ) {
+        for &p in &parts {
+            if let Some(other) = placed_by.get(&p) {
+                return Err(conflict(
+                    other,
+                    &id,
+                    &format!("both say where {} goes", block.parts[p].key),
+                ));
+            }
+            placed_by.insert(p, id.clone());
+        }
+    }
+    match ins {
+        Instruction::Title { region, title } => {
+            if title.trim().is_empty()
+                || title.chars().count() > crate::layout::TITLE_MAX
+                || title.contains(['\n', '\r'])
+            {
+                return Err(rule(
+                    &id,
+                    "region_title",
+                    format!(
+                        "a region's title is one line of 1 to {} characters",
+                        crate::layout::TITLE_MAX
+                    ),
+                ));
+            }
+            match titled.get(region) {
+                Some((other, t)) if t != title => {
+                    return Err(conflict(
+                        other,
+                        &id,
+                        &format!("region {region} can't have two titles"),
+                    ));
+                }
+                Some(_) => {}
+                None => {
+                    titled.insert(region.clone(), (id.clone(), title.clone()));
+                }
+            }
+        }
+        Instruction::Label {
+            net,
+            at,
+            side,
+            within,
+        } => {
+            let n = block.net(net).expect("resolved");
+            let ask = match (at, within) {
+                (Some(pin), None) => {
+                    let (p, k) = pin_named(block, pin).expect("resolved");
+                    if !block.parts[p].pins[k].nets().contains(&n) {
+                        return Err(rule(
+                            &id,
+                            "label",
+                            format!("{pin} isn't on {}", block.nets[n].name),
+                        ));
+                    }
+                    LabelAsk::At {
+                        pin: (p, k),
+                        side: *side,
+                    }
+                }
+                (None, Some(w)) => LabelAsk::Within(w.clone()),
+                _ => {
+                    return Err(rule(
+                        &id,
+                        "label",
+                        "a label is asked at a pin, or in a region or sheet: one of them".into(),
+                    ));
+                }
+            };
+            if !r.labels.iter().any(|(_, m, a)| *m == n && *a == ask) {
+                r.labels.push((id.clone(), n, ask));
+            }
+        }
+        Instruction::Note { on, text } => {
+            if text.trim().is_empty()
+                || text.chars().count() > crate::layout::NOTE_MAX
+                || text.contains(['\n', '\r'])
+            {
+                return Err(rule(
+                    &id,
+                    "note",
+                    format!(
+                        "a note is one line of 1 to {} characters",
+                        crate::layout::NOTE_MAX
+                    ),
+                ));
+            }
+            // On a region or a sheet the previous layout has (from
+            // nothing every region is new: the note waits for its
+            // region's ID, kept).
+            if let Some(prev) = &block.previous {
+                let known = match on.strip_prefix("region:") {
+                    Some(r) => prev.regions.contains_key(r),
+                    None => {
+                        prev.sheets.contains_key(on) || prev.sheets.values().any(|s| &s.name == on)
+                    }
+                };
+                if !known {
+                    r.notes.push(Note {
+                        code: "instruction_unresolved".into(),
+                        message: format!(
+                            "{id} names {on} which the layout no longer has; it is kept until released"
+                        ),
+                        details: json!({"instruction": id, "missing": [on]}),
+                    });
+                }
+            }
+        }
+        Instruction::Orient {
+            rotation, mirror, ..
+        } => {
+            if rotation % 90 != 0 {
+                return Err(rule(
+                    &id,
+                    "upright",
+                    format!("{rotation}° isn't a quarter turn"),
+                ));
+            }
+            set(
+                &mut r.orient,
+                by,
+                "orientation",
+                &parts,
+                (rotation % 360, *mirror),
+                &id,
+                block,
+            )?;
+        }
+        Instruction::Sheet { sheet, .. } => {
+            set(&mut r.sheet, by, "sheet", &parts, sheet.clone(), &id, block)?;
+        }
+        Instruction::Edge { side, .. } => {
+            set(&mut r.edge, by, "place", &parts, *side, &id, block)?;
+        }
+        Instruction::Beside { of, side, .. } => {
+            let of_parts = parts_named(block, of);
+            if parts.iter().any(|p| of_parts.contains(p)) {
+                return Err(rule(
+                    &id,
+                    "overlap",
+                    format!("{of} can't sit beside itself"),
+                ));
+            }
+            set(
+                &mut r.beside,
+                by,
+                "place",
+                &parts,
+                (of_parts[0], *side),
+                &id,
+                block,
+            )?;
+        }
+        Instruction::Near { to, .. } => {
+            let target = match pin_named(block, to) {
+                Some((p, k)) => (p, Some(k)),
+                None => (parts_named(block, to)[0], None),
+            };
+            if parts.contains(&target.0) {
+                return Err(rule(&id, "overlap", format!("{to} can't sit near itself")));
+            }
+            match target {
+                // Several parts near a pin of a part of three pins or
+                // more: one network off it.
+                (p, Some(k)) if parts.len() >= 2 && block.parts[p].pins.len() >= 3 => {
+                    r.networks.push((parts.clone(), (p, k)))
+                }
+                // A port's flag near a pin: on its row.
+                (p, Some(k))
+                    if matches!(
+                        block.parts[parts[0]].kind,
+                        crate::input::PartKind::Port { .. }
+                    ) =>
+                {
+                    set(&mut r.near, by, "place", &parts, target, &id, block)?;
+                    r.near.remove(&parts[0]);
+                    r.port_rows.insert(parts[0], (p, k));
+                }
+                _ => set(&mut r.near, by, "place", &parts, target, &id, block)?,
+            }
+        }
+        Instruction::Align {
+            axis,
+            parts: subjects,
+        } => {
+            // A pin subject lines up by that pin; a component's units
+            // each by their bodies.
+            let mut list: Vec<(usize, Option<usize>)> = Vec::new();
+            for s in subjects {
+                match pin_named(block, s) {
+                    Some((p, k)) => list.push((p, Some(k))),
+                    None => list.extend(parts_named(block, s).into_iter().map(|p| (p, None))),
+                }
+            }
+            if list.len() >= 2 {
+                r.align.push((list, *axis));
+            }
+        }
+        Instruction::Shift { side, steps, .. } => {
+            if !is_move {
+                return Err(rule(
+                    &id,
+                    "shift",
+                    "shift is a move: a lasting one would nudge again on every layout".into(),
+                ));
+            }
+            if *steps == 0 || *steps > 40 {
+                return Err(rule(
+                    &id,
+                    "shift",
+                    format!("{steps} isn't 1 to 40 grid steps"),
+                ));
+            }
+            r.shift.push((parts.clone(), *side, *steps));
+        }
+        Instruction::Region { title, .. } => {
+            for &p in &parts {
+                if let Some(other) = region_by.get(&p).or(none_by.get(&p)) {
+                    return Err(Refusal {
+                        code: "instruction_conflict",
+                        message: format!(
+                            "{} is in two regions: {other} and {id}",
+                            block.parts[p].key
+                        ),
+                        details: json!({"instructions": [other, id]}),
+                    });
+                }
+                region_by.insert(p, id.clone());
+            }
+            r.regions
+                .push((title.clone(), parts.iter().copied().collect()));
+        }
+        Instruction::RegionNone { .. } => {
+            for &p in &parts {
+                if let Some(other) = region_by.get(&p) {
+                    return Err(Refusal {
+                        code: "instruction_conflict",
+                        message: format!(
+                            "{} is in two regions: {other} and {id}",
+                            block.parts[p].key
+                        ),
+                        details: json!({"instructions": [other, id]}),
+                    });
+                }
+                none_by.insert(p, id.clone());
+            }
+            r.no_region.extend(parts.iter().copied());
+        }
+        Instruction::Paper {
+            sheet,
+            size,
+            orientation,
+        } => {
+            let sizes: Vec<&str> = block.papers.iter().map(|p| p.size.as_str()).collect();
+            if !sizes.is_empty() && !sizes.contains(&size.as_str()) {
+                return Err(Refusal {
+                    code: "layout_rule",
+                    message: format!(
+                        "paper {size} isn't one of this project's sizes: {}",
+                        sizes.join(", ")
+                    ),
+                    details: json!({"instructions": [id], "rule": "paper", "sizes": sizes}),
+                });
+            }
+            let v = (size.clone(), *orientation);
+            if let Some(old) = r.papers.get(sheet)
+                && *old != v
+            {
+                let other = by_paper[sheet].clone();
+                return Err(conflict(
+                    &other,
+                    &id,
+                    &format!("they say different things of sheet {sheet}'s paper"),
+                ));
+            }
+            by_paper.insert(sheet.clone(), id.clone());
+            r.papers.insert(sheet.clone(), v);
+        }
+        Instruction::Group { .. } => {
+            for &p in &parts {
+                if let Some(other) = grouped.get(&p) {
+                    return Err(conflict(
+                        other,
+                        &id,
+                        &format!("{} can't be in two groups", block.parts[p].key),
+                    ));
+                }
+                grouped.insert(p, id.clone());
+            }
+            r.groups.push(parts.clone());
+        }
+        Instruction::Net {
+            net, bus: Some(bk), ..
+        } => {
+            let b = block.bus(bk).expect("resolved");
+            let Some(n) = block.net(net) else {
+                return Err(rule(
+                    &id,
+                    "bus",
+                    format!("{net} is a bus, not a member of {bk}"),
+                ));
+            };
+            if !block.buses[b].members.contains(&n) {
+                return Err(rule(
+                    &id,
+                    "bus",
+                    format!("{net} isn't a member of {}", block.buses[b].name),
+                ));
+            }
+            if let Some(was) = r.net_bus.insert(n, b)
+                && was != b
+            {
+                return Err(rule(&id, "bus", format!("{net} is drawn in two buses")));
+            }
+        }
+        Instruction::Net { net, style, .. } if block.net(net).is_none() => {
+            let b = block.bus(net).expect("resolved");
+            if !matches!(style, NetStyle::Bus | NetStyle::Label) {
+                return Err(rule(
+                    &id,
+                    "bus",
+                    format!("{net} is a bus: it is drawn as one (bus) or by labels (label)"),
+                ));
+            }
+            r.bus_styles.insert(b, *style);
+        }
+        Instruction::Net { net, style, .. } => {
+            let n = block.net(net).expect("resolved");
+            if *style == NetStyle::Port && block.nets[n].kind == NetKind::Signal {
+                return Err(rule(
+                    &id,
+                    "ports",
+                    format!("{net} is a signal; power ports draw rails"),
+                ));
+            }
+            set(&mut r.styles, by, "style", &[n], *style, &id, block)?;
+        }
+        Instruction::Text { field, side, .. } => {
+            for &p in &parts {
+                let list = r.text.entry(p).or_default();
+                for (f, s) in list.iter() {
+                    let overlaps = *f == *field
+                        || *f == crate::layout::TextField::Both
+                        || *field == crate::layout::TextField::Both;
+                    if overlaps && s != side {
+                        let other = by.get(&("text", p)).cloned().unwrap_or_else(|| id.clone());
+                        return Err(conflict(
+                            &other,
+                            &id,
+                            &format!("both say where {}'s text goes", block.parts[p].key),
+                        ));
+                    }
+                }
+                list.push((*field, *side));
+                by.insert(("text", p), id.clone());
+            }
+        }
+        Instruction::Idiom { kind, .. } => {
+            set(&mut r.idiom, by, "idiom", &parts, *kind, &id, block)?;
+        }
+        Instruction::Flow { .. } => {
+            r.flow.extend(parts.iter().copied());
+        }
+    }
+    Ok(())
+}
+
 /// Resolves the block's lasting instructions (by ID) and moves (`move 1`,
-/// `move 2`, …), in that order.
+/// `move 2`, …), in that order, then the derived ones
+/// (`d:{n}`), each dropped with a `rule_overridden` note where it can't
+/// hold beside what came before it.
 pub fn resolve(block: &Block) -> Result<Resolved, Refusal> {
     let mut r = Resolved::default();
-    let mut by: BTreeMap<(&'static str, usize), String> = BTreeMap::new();
-    let mut grouped: BTreeMap<usize, String> = BTreeMap::new();
-    // Edge, beside and near each say where a part goes: one at most.
-    let mut placed_by: BTreeMap<usize, String> = BTreeMap::new();
-    // Each part's `region` instruction, and `region none`'s.
-    let mut region_by: BTreeMap<usize, String> = BTreeMap::new();
-    let mut none_by: BTreeMap<usize, String> = BTreeMap::new();
-    // Each region's title by ID, and the instruction giving it (plan 3.A).
-    let mut titled: BTreeMap<String, (String, String)> = BTreeMap::new();
-    let mut by_paper: BTreeMap<String, String> = BTreeMap::new();
+    let mut seen = Seen::default();
     let all: Vec<(String, &Instruction, bool)> = block
         .instructions
         .iter()
@@ -205,455 +669,46 @@ pub fn resolve(block: &Block) -> Result<Resolved, Refusal> {
         )
         .collect();
     for (id, ins, is_move) in all {
-        // Each subject must name something; one that doesn't is noted and
-        // the instruction set aside.
-        let mut missing = Vec::new();
-        let mut parts: Vec<usize> = Vec::new();
-        let mut gone_regions = Vec::new();
-        for s in ins.parts() {
-            let found = parts_named(block, s);
-            if found.is_empty() {
-                match s.strip_prefix("region:") {
-                    Some(region) => gone_regions.push(region.to_owned()),
-                    None => missing.push(s.clone()),
-                }
-            }
-            parts.extend(found);
-        }
-        if !gone_regions.is_empty() {
-            for g in &gone_regions {
-                r.notes.push(Note {
-                    code: "region_unresolved".into(),
-                    message: format!("region {g} is gone: the instruction is kept"),
-                    details: json!({"instruction": id, "region": g}),
-                });
-            }
-            continue;
-        }
-        match ins {
-            Instruction::Beside { of, .. } if parts_named(block, of).is_empty() => {
-                missing.push(of.clone())
-            }
-            Instruction::Near { to, .. }
-                if pin_named(block, to).is_none() && parts_named(block, to).is_empty() =>
-            {
-                missing.push(to.clone())
-            }
-            Instruction::Net { net, .. }
-                if block.net(net).is_none() && block.bus(net).is_none() =>
-            {
-                missing.push(net.clone())
-            }
-            Instruction::Net { bus: Some(b), .. } if block.bus(b).is_none() => {
-                missing.push(b.clone())
-            }
-            Instruction::Label { net, at, .. } => {
-                if block.net(net).is_none() {
-                    missing.push(net.clone());
-                }
-                if let Some(pin) = at
-                    && pin_named(block, pin).is_none()
-                {
-                    missing.push(pin.clone());
-                }
-            }
-            _ => {}
-        }
-        if !missing.is_empty() {
-            r.notes.push(Note {
-                code: "instruction_unresolved".into(),
-                message: format!(
-                    "{id} names {} which the block no longer has; it is kept until released",
-                    missing.join(", ")
-                ),
-                details: json!({"instruction": id, "missing": missing}),
-            });
-            continue;
-        }
-        if is_move {
-            r.moved.extend(parts.iter().copied());
-        }
-        if matches!(
-            ins,
-            Instruction::Edge { .. } | Instruction::Beside { .. } | Instruction::Near { .. }
-        ) {
-            for &p in &parts {
-                if let Some(other) = placed_by.get(&p) {
-                    return Err(conflict(
-                        other,
-                        &id,
-                        &format!("both say where {} goes", block.parts[p].key),
-                    ));
-                }
-                placed_by.insert(p, id.clone());
-            }
-        }
-        match ins {
-            Instruction::Title { region, title } => {
-                if title.trim().is_empty()
-                    || title.chars().count() > crate::layout::TITLE_MAX
-                    || title.contains(['\n', '\r'])
-                {
-                    return Err(rule(
-                        &id,
-                        "region_title",
-                        format!(
-                            "a region's title is one line of 1 to {} characters",
-                            crate::layout::TITLE_MAX
-                        ),
-                    ));
-                }
-                match titled.get(region) {
-                    Some((other, t)) if t != title => {
-                        return Err(conflict(
-                            other,
-                            &id,
-                            &format!("region {region} can't have two titles"),
-                        ));
-                    }
-                    Some(_) => {}
-                    None => {
-                        titled.insert(region.clone(), (id.clone(), title.clone()));
-                    }
-                }
-            }
-            Instruction::Label {
-                net,
-                at,
-                side,
-                within,
-            } => {
-                let n = block.net(net).expect("resolved");
-                let ask = match (at, within) {
-                    (Some(pin), None) => {
-                        let (p, k) = pin_named(block, pin).expect("resolved");
-                        if !block.parts[p].pins[k].nets().contains(&n) {
-                            return Err(rule(
-                                &id,
-                                "label",
-                                format!("{pin} isn't on {}", block.nets[n].name),
-                            ));
-                        }
-                        LabelAsk::At {
-                            pin: (p, k),
-                            side: *side,
-                        }
-                    }
-                    (None, Some(w)) => LabelAsk::Within(w.clone()),
-                    _ => {
-                        return Err(rule(
-                            &id,
-                            "label",
-                            "a label is asked at a pin, or in a region or sheet: one of them"
-                                .into(),
-                        ));
-                    }
-                };
-                if !r.labels.iter().any(|(_, m, a)| *m == n && *a == ask) {
-                    r.labels.push((id.clone(), n, ask));
-                }
-            }
-            Instruction::Note { on, text } => {
-                if text.trim().is_empty()
-                    || text.chars().count() > crate::layout::NOTE_MAX
-                    || text.contains(['\n', '\r'])
-                {
-                    return Err(rule(
-                        &id,
-                        "note",
-                        format!(
-                            "a note is one line of 1 to {} characters",
-                            crate::layout::NOTE_MAX
-                        ),
-                    ));
-                }
-                // On a region or a sheet the previous layout has (from
-                // nothing every region is new: the note waits for its
-                // region's ID, kept).
-                if let Some(prev) = &block.previous {
-                    let known = match on.strip_prefix("region:") {
-                        Some(r) => prev.regions.contains_key(r),
-                        None => {
-                            prev.sheets.contains_key(on)
-                                || prev.sheets.values().any(|s| &s.name == on)
-                        }
-                    };
-                    if !known {
-                        r.notes.push(Note {
-                            code: "instruction_unresolved".into(),
-                            message: format!(
-                                "{id} names {on} which the layout no longer has; it is kept until released"
-                            ),
-                            details: json!({"instruction": id, "missing": [on]}),
-                        });
-                    }
-                }
-            }
-            Instruction::Orient {
-                rotation, mirror, ..
-            } => {
-                if rotation % 90 != 0 {
-                    return Err(rule(
-                        &id,
-                        "upright",
-                        format!("{rotation}° isn't a quarter turn"),
-                    ));
-                }
-                set(
-                    &mut r.orient,
-                    &mut by,
-                    "orientation",
-                    &parts,
-                    (rotation % 360, *mirror),
-                    &id,
-                    block,
-                )?;
-            }
-            Instruction::Sheet { sheet, .. } => {
-                set(
-                    &mut r.sheet,
-                    &mut by,
-                    "sheet",
-                    &parts,
-                    sheet.clone(),
-                    &id,
-                    block,
-                )?;
-            }
-            Instruction::Edge { side, .. } => {
-                set(&mut r.edge, &mut by, "place", &parts, *side, &id, block)?;
-            }
-            Instruction::Beside { of, side, .. } => {
-                let of_parts = parts_named(block, of);
-                if parts.iter().any(|p| of_parts.contains(p)) {
-                    return Err(rule(
-                        &id,
-                        "overlap",
-                        format!("{of} can't sit beside itself"),
-                    ));
-                }
-                set(
-                    &mut r.beside,
-                    &mut by,
-                    "place",
-                    &parts,
-                    (of_parts[0], *side),
-                    &id,
-                    block,
-                )?;
-            }
-            Instruction::Near { to, .. } => {
-                let target = match pin_named(block, to) {
-                    Some((p, k)) => (p, Some(k)),
-                    None => (parts_named(block, to)[0], None),
-                };
-                if parts.contains(&target.0) {
-                    return Err(rule(&id, "overlap", format!("{to} can't sit near itself")));
-                }
-                match target {
-                    // Several parts near a pin of a part of three pins or
-                    // more: one network off it.
-                    (p, Some(k)) if parts.len() >= 2 && block.parts[p].pins.len() >= 3 => {
-                        r.networks.push((parts.clone(), (p, k)))
-                    }
-                    // A port's flag near a pin: on its row.
-                    (p, Some(k))
-                        if matches!(
-                            block.parts[parts[0]].kind,
-                            crate::input::PartKind::Port { .. }
-                        ) =>
-                    {
-                        set(&mut r.near, &mut by, "place", &parts, target, &id, block)?;
-                        r.near.remove(&parts[0]);
-                        r.port_rows.insert(parts[0], (p, k));
-                    }
-                    _ => set(&mut r.near, &mut by, "place", &parts, target, &id, block)?,
-                }
-            }
-            Instruction::Align {
-                axis,
-                parts: subjects,
-            } => {
-                // A pin subject lines up by that pin; a component's units
-                // each by their bodies.
-                let mut list: Vec<(usize, Option<usize>)> = Vec::new();
-                for s in subjects {
-                    match pin_named(block, s) {
-                        Some((p, k)) => list.push((p, Some(k))),
-                        None => list.extend(parts_named(block, s).into_iter().map(|p| (p, None))),
-                    }
-                }
-                if list.len() >= 2 {
-                    r.align.push((list, *axis));
-                }
-            }
-            Instruction::Shift { side, steps, .. } => {
-                if !is_move {
-                    return Err(rule(
-                        &id,
-                        "shift",
-                        "shift is a move: a lasting one would nudge again on every layout".into(),
-                    ));
-                }
-                if *steps == 0 || *steps > 40 {
-                    return Err(rule(
-                        &id,
-                        "shift",
-                        format!("{steps} isn't 1 to 40 grid steps"),
-                    ));
-                }
-                r.shift.push((parts.clone(), *side, *steps));
-            }
-            Instruction::Region { title, .. } => {
-                for &p in &parts {
-                    if let Some(other) = region_by.get(&p).or(none_by.get(&p)) {
-                        return Err(Refusal {
-                            code: "instruction_conflict",
-                            message: format!(
-                                "{} is in two regions: {other} and {id}",
-                                block.parts[p].key
-                            ),
-                            details: json!({"instructions": [other, id]}),
-                        });
-                    }
-                    region_by.insert(p, id.clone());
-                }
-                r.regions
-                    .push((title.clone(), parts.iter().copied().collect()));
-            }
-            Instruction::RegionNone { .. } => {
-                for &p in &parts {
-                    if let Some(other) = region_by.get(&p) {
-                        return Err(Refusal {
-                            code: "instruction_conflict",
-                            message: format!(
-                                "{} is in two regions: {other} and {id}",
-                                block.parts[p].key
-                            ),
-                            details: json!({"instructions": [other, id]}),
-                        });
-                    }
-                    none_by.insert(p, id.clone());
-                }
-                r.no_region.extend(parts.iter().copied());
-            }
-            Instruction::Paper {
-                sheet,
-                size,
-                orientation,
-            } => {
-                let sizes: Vec<&str> = block.papers.iter().map(|p| p.size.as_str()).collect();
-                if !sizes.is_empty() && !sizes.contains(&size.as_str()) {
-                    return Err(Refusal {
-                        code: "layout_rule",
-                        message: format!(
-                            "paper {size} isn't one of this project's sizes: {}",
-                            sizes.join(", ")
-                        ),
-                        details: json!({"instructions": [id], "rule": "paper", "sizes": sizes}),
-                    });
-                }
-                let v = (size.clone(), *orientation);
-                if let Some(old) = r.papers.get(sheet)
-                    && *old != v
-                {
-                    let other = by_paper[sheet].clone();
-                    return Err(conflict(
-                        &other,
-                        &id,
-                        &format!("they say different things of sheet {sheet}'s paper"),
-                    ));
-                }
-                by_paper.insert(sheet.clone(), id.clone());
-                r.papers.insert(sheet.clone(), v);
-            }
-            Instruction::Group { .. } => {
-                for &p in &parts {
-                    if let Some(other) = grouped.get(&p) {
-                        return Err(conflict(
-                            other,
-                            &id,
-                            &format!("{} can't be in two groups", block.parts[p].key),
-                        ));
-                    }
-                    grouped.insert(p, id.clone());
-                }
-                r.groups.push(parts.clone());
-            }
-            Instruction::Net {
-                net, bus: Some(bk), ..
-            } => {
-                let b = block.bus(bk).expect("resolved");
-                let Some(n) = block.net(net) else {
-                    return Err(rule(
-                        &id,
-                        "bus",
-                        format!("{net} is a bus, not a member of {bk}"),
-                    ));
-                };
-                if !block.buses[b].members.contains(&n) {
-                    return Err(rule(
-                        &id,
-                        "bus",
-                        format!("{net} isn't a member of {}", block.buses[b].name),
-                    ));
-                }
-                if let Some(was) = r.net_bus.insert(n, b)
-                    && was != b
-                {
-                    return Err(rule(&id, "bus", format!("{net} is drawn in two buses")));
-                }
-            }
-            Instruction::Net { net, style, .. } if block.net(net).is_none() => {
-                let b = block.bus(net).expect("resolved");
-                if !matches!(style, NetStyle::Bus | NetStyle::Label) {
-                    return Err(rule(
-                        &id,
-                        "bus",
-                        format!("{net} is a bus: it is drawn as one (bus) or by labels (label)"),
-                    ));
-                }
-                r.bus_styles.insert(b, *style);
-            }
-            Instruction::Net { net, style, .. } => {
-                let n = block.net(net).expect("resolved");
-                if *style == NetStyle::Port && block.nets[n].kind == NetKind::Signal {
-                    return Err(rule(
-                        &id,
-                        "ports",
-                        format!("{net} is a signal; power ports draw rails"),
-                    ));
-                }
-                set(&mut r.styles, &mut by, "style", &[n], *style, &id, block)?;
-            }
-            Instruction::Text { field, side, .. } => {
-                for &p in &parts {
-                    let list = r.text.entry(p).or_default();
-                    for (f, s) in list.iter() {
-                        let overlaps = *f == *field
-                            || *f == crate::layout::TextField::Both
-                            || *field == crate::layout::TextField::Both;
-                        if overlaps && s != side {
-                            let other = by.get(&("text", p)).cloned().unwrap_or_else(|| id.clone());
-                            return Err(conflict(
-                                &other,
-                                &id,
-                                &format!("both say where {}'s text goes", block.parts[p].key),
-                            ));
-                        }
-                    }
-                    list.push((*field, *side));
-                    by.insert(("text", p), id.clone());
-                }
-            }
-            Instruction::Idiom { kind, .. } => {
-                set(&mut r.idiom, &mut by, "idiom", &parts, *kind, &id, block)?;
-            }
-            Instruction::Flow { .. } => {
-                r.flow.extend(parts.iter().copied());
-            }
-        }
+        apply(block, &mut r, &mut seen, &id, ins, is_move)?;
     }
+    // Rules' instructions (ryueda 18.D) after the written ones, each on a
+    // copy: one that can't hold gives way, noted, and is never stored.
+    for (n, d) in block.derived.iter().enumerate() {
+        let id = format!("d:{n}");
+        let (was, saw) = (r.clone(), seen.clone());
+        let notes = r.notes.len();
+        let held = apply(block, &mut r, &mut seen, &id, &d.instruction, false);
+        let unresolved = r.notes[notes..]
+            .iter()
+            .any(|x| x.code.ends_with("_unresolved"));
+        if held.is_ok() && !unresolved {
+            continue;
+        }
+        let other = held.err().and_then(|e| {
+            e.details["instructions"]
+                .as_array()
+                .and_then(|l| l.iter().filter_map(Value::as_str).find(|x| *x != id))
+                .map(str::to_owned)
+        });
+        (r, seen) = (was, saw);
+        let text = serde_json::to_string(&d.instruction).unwrap_or_default();
+        // An earlier derived instruction is named by its rule.
+        let by = other.map(
+            |o| match o.strip_prefix("d:").and_then(|k| k.parse::<usize>().ok()) {
+                Some(k) => block.derived[k].rule.clone(),
+                None => o,
+            },
+        );
+        r.notes.push(Note {
+            code: "rule_overridden".into(),
+            message: match &by {
+                Some(b) => format!("{}'s {text} gives way to {b}", d.rule),
+                None => format!("{}'s {text} can't hold here", d.rule),
+            },
+            details: json!({"rule": d.rule, "instruction": text, "by": by}),
+        });
+    }
+    let grouped = &seen.grouped;
     // Grouped and oriented parts draw no idiom (its shape would place and
     // turn them), unless an instruction asks for one.
     // An amplifier turned 0 or 180 degrees keeps its op-amp stage, whose
@@ -1550,6 +1605,92 @@ pub fn text_sides(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A rule's derived instruction gives way to a written one, noted, a
+    /// second one holds, and neither reaches the layout (ryueda 18.D).
+    #[test]
+    fn a_derived_instruction_gives_way_to_a_written_one() {
+        use crate::input::Derived;
+        let mut b = crate::testing::seeded(1, 1);
+        let (a, c) = (b.parts[0].key.clone(), b.parts[1].key.clone());
+        b.instructions.insert(
+            "i1".into(),
+            Instruction::Orient {
+                parts: vec![a.clone()],
+                rotation: 90,
+                mirror: false,
+            },
+        );
+        b.derived = vec![
+            Derived {
+                rule: "project:r_flat".into(),
+                instruction: Instruction::Orient {
+                    parts: vec![a.clone()],
+                    rotation: 0,
+                    mirror: false,
+                },
+            },
+            Derived {
+                rule: "project:c_left".into(),
+                instruction: Instruction::Beside {
+                    parts: vec![c],
+                    of: a,
+                    side: Side::Left,
+                },
+            },
+        ];
+        let r = resolve(&b).unwrap();
+        let over: Vec<_> = r
+            .notes
+            .iter()
+            .filter(|n| n.code == "rule_overridden")
+            .collect();
+        assert_eq!(over.len(), 1, "{:?}", r.notes);
+        assert_eq!(over[0].details["rule"], "project:r_flat");
+        assert_eq!(over[0].details["by"], "i1");
+        assert_eq!(r.orient.values().next(), Some(&(90, false)));
+        let out = crate::engine::lay_out(&b).unwrap();
+        assert_eq!(
+            out.layout.instructions.keys().collect::<Vec<_>>(),
+            ["i1"],
+            "derived never stored"
+        );
+        assert!(out.notes.iter().any(|n| n.code == "rule_overridden"));
+        assert_eq!(judge(&b, &out.layout, &b.derived[1].instruction), Ok(()));
+    }
+
+    /// Two rules saying where one part goes: the first holds, the second
+    /// gives way to it by its rule.
+    #[test]
+    fn a_later_derived_instruction_gives_way_to_an_earlier_rule() {
+        use crate::input::Derived;
+        let mut b = crate::testing::seeded(1, 1);
+        let (a, c) = (b.parts[0].key.clone(), b.parts[1].key.clone());
+        let beside = |side| Instruction::Beside {
+            parts: vec![c.clone()],
+            of: a.clone(),
+            side,
+        };
+        b.derived = vec![
+            Derived {
+                rule: "org:left".into(),
+                instruction: beside(Side::Left),
+            },
+            Derived {
+                rule: "project:right".into(),
+                instruction: beside(Side::Right),
+            },
+        ];
+        let r = resolve(&b).unwrap();
+        let n = r
+            .notes
+            .iter()
+            .find(|n| n.code == "rule_overridden")
+            .unwrap();
+        assert_eq!(n.details["rule"], "project:right");
+        assert_eq!(n.details["by"], "org:left");
+        assert_eq!(r.beside.values().next().map(|x| x.1), Some(Side::Left));
+    }
 
     /// Two `text` instructions saying different sides for one part's field
     /// conflict; `text` holds where the field's box lies on that side.
