@@ -1,0 +1,67 @@
+# Temporary (ryucad 53 design): report 1542's recommendation 3, ryueda
+# and ryucad at opt-level 0 with ryukei kept at 1, paired with today's
+# build on one Windows runner (base, variant, base, cold each time),
+# build and tests both timed. Never merged.
+name: build cost probe 53
+on:
+  push:
+    branches: ["scratch/ryucad-53-opt0"]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld
+  PROPTEST_RNG_SEED: "7275"
+jobs:
+  probe:
+    name: ${{ matrix.os }} (opt0 eda+cad, pair ${{ matrix.pair }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest]
+        pair: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.154
+      - name: base, variant, base
+        shell: bash
+        run: |
+          set -u
+          mkdir -p probe
+          apply() {
+            for c in ryueda ryucad; do
+              printf '\n[profile.ci.package.%s]\nopt-level = 0\n' "$c" >> Cargo.toml
+            done
+          }
+          one() {
+            cargo clean
+            start=$(date +%s)
+            cargo test --no-run --profile ci --workspace --lib --bins --test determinism --timings || exit 1
+            build=$(( $(date +%s) - start ))
+            cp target/cargo-timings/cargo-timing.html "probe/$1.html"
+            work=$(python3 -I scripts/cargo-chain.py "probe/$1.html" --top 0 | sed -n 's/^every unit.s time over [0-9]* slots: \([0-9]*\) s.*/\1/p')
+            start=$(date +%s)
+            cargo nextest run --cargo-profile ci --profile ci --workspace --lib --bins --test determinism
+            rc=$?
+            tests=$(( $(date +%s) - start ))
+            cp target/nextest/ci/junit.xml "probe/$1-junit.xml" || true
+            twork=$(python3 -I -c "import re,sys;print(round(sum(float(x) for x in re.findall(r'<testcase [^>]*time=\"([0-9.]+)\"',open(sys.argv[1]).read()))))" "probe/$1-junit.xml" 2>/dev/null || echo -)
+            echo "PROBE ${{ matrix.os }} pair ${{ matrix.pair }} $1: build $build s, work $work s, tests $tests s (rc $rc), test work $twork s" | tee -a probe/summary.txt
+          }
+          one base1
+          apply && git diff --stat
+          one variant
+          git checkout -- Cargo.toml
+          one base2
+          cat probe/summary.txt
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.os }}-${{ matrix.pair }}
+          path: probe/
+          retention-days: 7
