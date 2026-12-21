@@ -2,6 +2,7 @@
 //! loaded with the project, their shapes built through `ryu-board`, and
 //! the `board.*` commands.
 
+pub mod angle;
 pub mod assembly;
 pub mod clash;
 pub mod cmd;
