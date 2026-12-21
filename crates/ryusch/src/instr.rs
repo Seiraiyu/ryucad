@@ -1065,6 +1065,19 @@ fn subjects(block: &Block, ins: &Instruction) -> Vec<usize> {
 }
 
 /// The gap between two boxes, 0 where they overlap.
+/// The gap between the bodies of the parts `a` and `b` name (their first
+/// parts) as `layout` places them, when both are placed on one sheet:
+/// what a rule's `within_steps` bounds (ryueda 18.D).
+pub fn gap_of(block: &Block, layout: &Layout, a: &str, b: &str) -> Option<crate::geom::Nm> {
+    let (pa, pb) = (
+        *parts_named(block, a).first()?,
+        *parts_named(block, b).first()?,
+    );
+    let (sa, ea) = shape_of(block, layout, pa)?;
+    let (sb, eb) = shape_of(block, layout, pb)?;
+    (sa == sb).then(|| gap(&ea.extent, &eb.extent))
+}
+
 fn gap(a: &crate::geom::Rect, b: &crate::geom::Rect) -> crate::geom::Nm {
     let dx = (b.min[0] - a.max[0]).max(a.min[0] - b.max[0]).max(0);
     let dy = (b.min[1] - a.max[1]).max(a.min[1] - b.max[1]).max(0);

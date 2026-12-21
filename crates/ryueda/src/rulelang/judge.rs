@@ -5,13 +5,14 @@
 
 use super::found::{self, Found};
 use super::layers::Effective;
-use super::require::{Convention, Require};
+use super::require::{Convention, Drawn, Require};
 use super::rule;
 use super::subjects::{Item, Subjects};
 use crate::dreview::checklist::{part_on_net, pulled_to, value_within};
 use crate::dreview::model::Model;
 use crate::query::{Kind, Query, Subject};
 use crate::standards::ActiveLow;
+use ryusch::layout::Instruction;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -160,6 +161,70 @@ fn occurrence(s: &Subjects, first: Option<usize>, o: Option<usize>) -> Value {
     }
 }
 
+/// A derived instruction batch that would make `req` hold for `item`.
+fn fixes(item: &Item, req: &Require, s: &Subjects) -> Vec<Vec<Instruction>> {
+    super::derive::instructions(item, req, s)
+        .into_iter()
+        .take(1)
+        .map(|i| vec![i])
+        .collect()
+}
+
+/// A placement or drawing requirement judged on the layout: its first
+/// instruction that doesn't hold (for `aligned`, when no axis does), as a
+/// finding with the instruction and why.
+fn drawing(s: &Subjects, e: &Effective, item: &Item) -> Option<Found> {
+    let ins = super::derive::instructions(item, &e.rule.require, s);
+    if ins.is_empty() {
+        return None;
+    }
+    let input = &s.laid.built.input;
+    let layout = &s.laid.outcome.layout;
+    let judged: Vec<Result<(), String>> = ins
+        .iter()
+        .map(|i| ryusch::instr::judge(input, layout, i))
+        .collect();
+    let either = matches!(e.rule.require, Require::Aligned { .. });
+    let failed = if either {
+        if judged.iter().any(Result::is_ok) {
+            None
+        } else {
+            Some(0)
+        }
+    } else {
+        judged.iter().position(Result::is_err)
+    };
+    let why = match failed {
+        Some(i) => judged[i].clone().err().unwrap_or_default(),
+        None => {
+            // `within_steps`: beside, and no further than that many steps.
+            let Require::Position {
+                within_steps: Some(n),
+                ..
+            } = &e.rule.require
+            else {
+                return None;
+            };
+            let Instruction::Beside { of, .. } = &ins[0] else {
+                return None;
+            };
+            let gap = ryusch::instr::gap_of(input, layout, &item.key, of)?;
+            if gap <= i64::from(*n) * ryusch::geom::GRID {
+                return None;
+            }
+            format!(
+                "{} is {:.2} mm from it; the rule allows {n} steps",
+                item.name,
+                gap as f64 / 1e6
+            )
+        }
+    };
+    let at = failed.unwrap_or(0);
+    let mut f = found::on(e, item, json!({"instruction": ins[at], "why": why}));
+    f.fixes = vec![vec![ins[at].clone()]];
+    Some(f)
+}
+
 /// `e` judged on the subjects `s`, with the design's model `m`.
 pub fn judge_in(s: &Subjects, cx: &Cx, e: &Effective) -> Vec<Found> {
     let m = &cx.m;
@@ -228,6 +293,57 @@ pub fn judge_in(s: &Subjects, cx: &Cx, e: &Effective) -> Vec<Found> {
                         item,
                         json!({"name": item.name, "pattern": pat}),
                     ));
+                }
+            }
+            Require::DrawnAs(Drawn::Harness) => {
+                if item.kind != Some(Kind::Harness) || !super::derive::harness_drawn(item, s) {
+                    out.push(found::on(
+                        e,
+                        item,
+                        json!({"why": format!("{} isn't drawn as a harness line", item.name)}),
+                    ));
+                }
+            }
+            Require::InRegion(pat) => {
+                if !item
+                    .region
+                    .as_deref()
+                    .is_some_and(|r| super::pattern::matches(pat, r))
+                {
+                    let why = match &item.region {
+                        Some(r) => format!("{} is in region {r:?}", item.name),
+                        None => format!("{} is in no region", item.name),
+                    };
+                    let mut f = found::on(e, item, json!({"why": why}));
+                    f.fixes = fixes(item, &e.rule.require, s);
+                    out.push(f);
+                }
+            }
+            Require::OnSheet(pat) => {
+                let name = item
+                    .sheet
+                    .as_ref()
+                    .and_then(|id| s.laid.outcome.layout.sheets.get(id))
+                    .map(|x| x.name.clone());
+                if !name
+                    .as_deref()
+                    .is_some_and(|n| super::pattern::matches(pat, n))
+                {
+                    let why = match &name {
+                        Some(n) => format!("{} is on {n}", item.name),
+                        None => format!("{} isn't placed", item.name),
+                    };
+                    let mut f = found::on(e, item, json!({"why": why}));
+                    f.fixes = fixes(item, &e.rule.require, s);
+                    out.push(f);
+                }
+            }
+            Require::Position { .. }
+            | Require::Aligned { .. }
+            | Require::Orient { .. }
+            | Require::DrawnAs(_) => {
+                if let Some(f) = drawing(s, e, item) {
+                    out.push(f);
                 }
             }
             Require::Naming(Convention::ActiveLow) => {

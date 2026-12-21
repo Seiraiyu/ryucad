@@ -4,6 +4,7 @@
 //! while a design is drawn, and checklists as review rules.
 
 pub mod cmp;
+pub mod derive;
 pub mod found;
 pub mod judge;
 pub mod layers;

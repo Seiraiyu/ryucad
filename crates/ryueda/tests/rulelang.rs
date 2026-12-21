@@ -234,3 +234,41 @@ fn an_active_low_name_is_held_to_the_standards_form() {
     assert!(active_low_fault("QSPI_SS", ActiveLow::Overline).is_some());
     assert_eq!(active_low_fault("SDA", ActiveLow::Overline), None);
 }
+
+#[test]
+fn a_decoupling_left_of_its_ic_rule_judges_the_layout() {
+    use ryueda::rulelang::{Effective, judge_one};
+    let (p, b, laid, nl) = fixture::rp2040_laid("mitayi");
+    let r = |req| {
+        Effective::project(rule(json!({"id": "dec", "what": "w",
+            "select": {"all": [{"kind": "component"}, {"idiom": "decoupling"}]}, "require": req})))
+    };
+    let decoupling = laid.outcome.idioms.len();
+    assert!(decoupling > 0);
+    for side in ["left", "right", "above", "below"] {
+        let got = judge_one(
+            &p,
+            &b,
+            &laid,
+            &nl,
+            &r(json!({"position": {"of": {"name": "U3"}, "side": side}})),
+        );
+        for f in &got {
+            assert_eq!(f.details["instruction"]["op"], "beside", "{f:?}");
+            assert!(f.details["why"].is_string(), "{f:?}");
+            // The finding's instruction is one the layout really breaks.
+            let ins: ryusch::layout::Instruction =
+                serde_json::from_value(f.details["instruction"].clone()).unwrap();
+            assert!(ryusch::instr::judge(&laid.built.input, &laid.outcome.layout, &ins).is_err());
+            assert_eq!(f.fixes, vec![vec![ins]]);
+        }
+    }
+    // A part is turned as the layout turned it, and on its own sheet.
+    let orient = judge_one(&p, &b, &laid, &nl, &r(json!({"orient": {"rotation": 0}})));
+    let turned = judge_one(&p, &b, &laid, &nl, &r(json!({"orient": {"rotation": 270}})));
+    assert!(orient.len() + turned.len() > 0);
+    let sheet = judge_one(&p, &b, &laid, &nl, &r(json!({"on_sheet": "*"})));
+    assert!(sheet.is_empty(), "{sheet:?}");
+    let nowhere = judge_one(&p, &b, &laid, &nl, &r(json!({"on_sheet": "nowhere"})));
+    assert!(!nowhere.is_empty() && nowhere.iter().all(|f| f.fixes.is_empty()));
+}
