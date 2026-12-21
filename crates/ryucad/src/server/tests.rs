@@ -28,18 +28,12 @@ use crate::testing::{
 /// mesh answer, JSON, binary and compact alike, a part's and an
 /// assembly's.
 #[test]
-#[cfg_attr(
-    debug_assertions,
-    ignore = "a large file: tests/step.rs reads it in release"
-)]
 fn every_mesh_answer_warns_of_a_references_unmeshed_faces() {
-    // #676: NIST FTC 07 kept as a reference has faces that don't mesh;
-    // the JSON answer warned of them, binary and compact (`--out`) didn't.
+    // #676: the JSON answer warned of them, binary and compact (`--out`)
+    // didn't. #1779: kernel work made FTC 07 mesh whole, so a fault is put
+    // into the held mesh of a small reference instead.
     let (_dir, mut s) = fresh();
-    let file = format!(
-        "{}/../ryustep/tests/corpus/nist_ftc_07_asme1_rd.stp",
-        env!("CARGO_MANIFEST_DIR")
-    );
+    let file = crate::import::tests::occt_path("box_ap214.stp");
     call(&mut s, "import", json!({"path": file, "part": "f"})).unwrap();
     let unmeshed = |v: &Value| -> Vec<Value> {
         v["warnings"]
@@ -50,11 +44,27 @@ fn every_mesh_answer_warns_of_a_references_unmeshed_faces() {
             .cloned()
             .collect()
     };
+    // Whole, it warns of nothing; then one of its faces is left out.
+    let first = call(&mut s, "mesh.get", json!({"part": "f"})).unwrap();
+    assert!(unmeshed(&first).is_empty(), "{first}");
+    let part = Id::parse("f", "part").unwrap();
+    let rebuilt = s.rebuilt(&part).unwrap();
+    let b = rebuilt
+        .features
+        .iter()
+        .find_map(|(_, o)| {
+            o.as_ref()
+                .ok()?
+                .solids()
+                .first()
+                .map(|(_, b)| std::sync::Arc::clone(b))
+        })
+        .unwrap();
+    assert!(b.reference, "the import keeps its file as a reference");
+    let face = b.body.faces().next().unwrap();
+    s.caches_mut().meshes_mut().fault_face(&b.hash, face);
     let want = unmeshed(&call(&mut s, "mesh.get", json!({"part": "f"})).unwrap());
-    assert!(
-        !want.is_empty(),
-        "FTC 07's reference meshes whole now: pick another file"
-    );
+    assert_eq!(want.len(), 1, "{want:?}");
     for transfer in ["binary", "compact"] {
         let req = Request::from_rpc("mesh.get", Some(json!({"part": "f", "transfer": transfer})))
             .unwrap();
