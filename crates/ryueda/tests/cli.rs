@@ -202,6 +202,16 @@ impl Pair {
         v["error"].clone()
     }
 
+    /// The person's own rules (ryueda 18.D): `rules` as the `lint.rules`
+    /// preference, in the preferences every command of the pair reads.
+    fn personal_rules(&self, rules: &str) {
+        let dir = self.run.with_file_name("config");
+        fs::create_dir_all(&dir).unwrap();
+        let v = json!({"kind": "ryueda.preferences", "format": 1,
+            "values": {"lint.rules": serde_json::from_str::<Value>(rules).unwrap()}});
+        fs::write(dir.join("preferences.json"), v.to_string()).unwrap();
+    }
+
     fn write(&self, rel: &str, text: &str) {
         for top in [&self.direct, &self.daemon] {
             let p = top.join(rel);
@@ -23732,4 +23742,58 @@ fn a_project_rule_is_judged_in_describe_place_scene_and_lint() {
         (rules[0]["weight"].clone(), rules[0]["layer"].clone()),
         (json!(2), json!("project"))
     );
+}
+
+/// ryueda 18.D: `check` reports a rule's findings as `lint_rule` (an
+/// error rule's as errors), a lint.json setting turns it off, and a
+/// person's own rules never fail it.
+#[test]
+fn check_carries_rule_findings_as_lint_rule_and_never_personal_ones() {
+    let p = Pair::breakout();
+    p.ok(&["layout"]);
+    p.ok(&["check"]);
+    p.write(
+        "board/rules/caps.json",
+        r#"{"kind":"ryueda.rule","format":1,"id":"caps","what":"Nets are named NOPE",
+        "severity":"error","select":{"kind":"net"},"require":{"name":"NOPE"}}"#,
+    );
+    let e = p.fails(&["check"], "check_failed", 1);
+    let schematic = e["details"]["report"]["schematic"].as_array().unwrap();
+    let f = schematic.iter().find(|f| f["code"] == "lint_rule").unwrap();
+    assert_eq!(f["severity"], "error");
+    assert_eq!(f["details"]["rule"], "project:caps");
+    assert_eq!(f["details"]["code"], "user_caps");
+    assert_eq!(f["details"]["layer"], "project");
+    p.ok(&["lint", "configure", "--severity", "project:caps=off"]);
+    p.ok(&["check"]);
+    // A bad rule file is rule_invalid at its pointer.
+    p.write(
+        "board/rules/bad.json",
+        r#"{"kind":"ryueda.rule","format":1,"id":"bad","what":"w",
+        "select":{"kind":"track"},"require":{"name":"*"}}"#,
+    );
+    let e = p.fails(&["check"], "check_failed", 1);
+    let schematic = e["details"]["report"]["schematic"].as_array().unwrap();
+    let f = schematic
+        .iter()
+        .find(|f| f["code"] == "rule_invalid")
+        .unwrap();
+    assert_eq!(
+        (
+            f["details"]["path"].clone(),
+            f["details"]["pointer"].clone()
+        ),
+        (json!("rules/bad.json"), json!("/select"))
+    );
+    fs::remove_file(p.direct.join("board/rules/bad.json")).unwrap();
+    fs::remove_file(p.daemon.join("board/rules/bad.json")).unwrap();
+    // A person's rule finds the same, and check never reads it.
+    p.personal_rules(
+        r#"{"mine": {"what": "w", "severity": "error",
+        "select": {"kind": "net"}, "require": {"name": "NOPE"}}}"#,
+    );
+    p.ok(&["check"]);
+    let d = p.ok(&["describe", "--block", "breakout"]);
+    assert!(d.to_string().contains("user_mine"), "{d}");
+    assert!(d.to_string().contains(r#""severity":"preference""#), "{d}");
 }

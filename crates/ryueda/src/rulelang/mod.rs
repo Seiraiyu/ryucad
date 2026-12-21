@@ -3,6 +3,7 @@
 //! each a `select` (a [`crate::query`] query) and a `require`, judged
 //! while a design is drawn, and checklists as review rules.
 
+pub mod cache;
 pub mod cmp;
 pub mod derive;
 pub mod found;
@@ -90,7 +91,7 @@ pub fn block_findings(
     laid: &crate::schem::Laid,
     personal: Option<&serde_json::Value>,
 ) -> (Vec<Found>, Vec<ryusch::lint::Score>) {
-    let layers = Layers::of(p, personal);
+    let layers = cache::layers(p, personal);
     block_findings_with(p, b, laid, &layers)
 }
 
@@ -129,4 +130,50 @@ pub fn finding_json(f: &Found) -> serde_json::Value {
     let mut v = serde_json::to_value(f).unwrap_or_default();
     v["source"] = serde_json::json!("rule");
     v
+}
+
+/// Block `b`'s rule findings as `check` reports them: an error rule's
+/// finding is an error, a mandatory rule's always one (`lint_mandatory`),
+/// others `lint_rule` warnings; never a person's rules.
+pub fn check_faults(
+    p: &Project,
+    b: &crate::design::BlockFiles,
+    laid: &crate::schem::Laid,
+    path: &str,
+) -> Vec<crate::fault::Fault> {
+    use crate::error::Code;
+    use crate::fault::Fault;
+    let layers = cache::layers(p, None);
+    let (found, _) = block_findings_with(p, b, laid, &layers);
+    found
+        .into_iter()
+        .map(|f| {
+            let full = f.details["rule"].as_str().unwrap_or_default().to_owned();
+            let mandatory = layers.get(&full).is_some_and(|e| {
+                e.rule.mandatory && matches!(e.layer, Layer::Org | Layer::Library(_))
+            });
+            let fault = match (mandatory, f.severity) {
+                (true, _) => Fault::error(Code::LintMandatory, f.message.clone()),
+                (false, rule::Severity::Error) => Fault::error(Code::LintRule, f.message.clone()),
+                _ => Fault::warning(Code::LintRule, f.message.clone()),
+            };
+            fault
+                .with("path", path)
+                .with("rule", &full)
+                .with("layer", &f.details["layer"])
+                .with("code", &f.code)
+                .with("refs", &f.refs)
+                .with("block", &b.id)
+                .with("sheet", &f.sheet)
+        })
+        .collect()
+}
+
+/// The faults of the rules in effect (`rule_invalid`, and settings
+/// `lint.json` can't make) and of files in `rules/` that aren't rules:
+/// `check`'s, once per project.
+pub fn project_faults(p: &Project) -> Vec<crate::fault::Fault> {
+    let mut out = p.rule_faults.clone();
+    out.extend(cache::layers(p, None).faults.iter().cloned());
+    out
 }

@@ -1444,7 +1444,10 @@ pub fn schematic_warnings(p: &Project) -> Vec<Fault> {
             }
             out.push(fault);
         }
+        // The rules' findings (ryueda 18.D), never a person's.
+        out.extend(crate::rulelang::check_faults(p, b, &laid, &path));
     }
+    out.extend(crate::rulelang::project_faults(p));
     out
 }
 
