@@ -347,10 +347,12 @@ fn from_edges(
     }
 }
 
-/// A place on the axis `of` gives, drilling along it (`reverse` turns
-/// it): from the first, along it, of a face's circular edges' centres,
-/// a circular edge's own centre, or where any other axis first enters
-/// the targets. Never flush.
+/// A place on the axis `of` gives, drilling into its targets (#1633):
+/// from the first of a face's circular edges' centres or a circular
+/// edge's own centre, the way along the axis whose first step enters a
+/// target, else the axis's own; `reverse` drills against the axis, as
+/// it always has. With no circle, from where the axis first enters the
+/// targets. Never flush.
 #[allow(clippy::too_many_arguments)]
 fn coaxial(
     at: &At<'_>,
@@ -362,10 +364,7 @@ fn coaxial(
     work: &ryukei::work::Work,
 ) -> Result<Mouth> {
     let line = one(at, &role("coaxial"), of, Want::Axis)?.axis();
-    let (o, mut down) = (line.origin, line.dir.get());
-    if reverse {
-        down = -down;
-    }
+    let (o, axis) = (line.origin, line.dir.get());
     // Centres on the axis of the entity's circles: a face's rims, or a
     // circular edge itself.
     let mut centres: Vec<Point3> = Vec::new();
@@ -396,12 +395,32 @@ fn coaxial(
             }
         }
     }
-    let first = centres
-        .into_iter()
-        .map(|c| ((c - o).dot(down), c))
-        .min_by(|a, b| a.0.total_cmp(&b.0));
-    let at_p = match first {
-        Some((_, c)) => c,
+    // The first centre along `d`.
+    let first_along = |d: Vector3| {
+        centres
+            .iter()
+            .map(|c| ((*c - o).dot(d), *c))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, c)| c)
+    };
+    // Into the targets (#1633): from the first centre along the axis, the
+    // way whose first step enters a target; the axis's own way when both
+    // or neither do. Reverse drills against the axis, as it always has
+    // (ryucad 52.B), so a file that drilled into its material keeps its
+    // meaning.
+    let down = if reverse {
+        -axis
+    } else {
+        match first_along(axis) {
+            Some(m) => {
+                let (ahead, behind) = sides(at, key, m, axis, targets, work)?;
+                if behind && !ahead { -axis } else { axis }
+            }
+            None => axis,
+        }
+    };
+    let at_p = match first_along(down) {
+        Some(c) => c,
         None => {
             // Where the axis first enters the targets, along `down`.
             let mut best: Option<f64> = None;
@@ -439,6 +458,38 @@ fn coaxial(
         down,
         flush: false,
     })
+}
+
+/// Whether a target's material lies just ahead of `m` along `d`, and
+/// just behind it: from `exits`' stretches of the line through `m`, the
+/// certified classification, within `ON` of the mouth.
+fn sides(
+    at: &At<'_>,
+    key: &Id,
+    m: Point3,
+    d: Vector3,
+    targets: &[&Built],
+    work: &ryukei::work::Work,
+) -> Result<(bool, bool)> {
+    let (mut ahead, mut behind) = (false, false);
+    for t in targets {
+        let s = super::exits::exits(&t.body, m, d, work).map_err(|_| {
+            Error::new(
+                Code::RebuildFailed,
+                format!(
+                    "hole {}: which side of place {key}'s mouth its targets lie is uncertain",
+                    at.owner
+                ),
+            )
+            .with("feature", at.owner)
+            .with("place", key)
+        })?;
+        for [a, b] in s {
+            ahead |= a <= ON && b > ON;
+            behind |= a < -ON && b >= -ON;
+        }
+    }
+    Ok((ahead, behind))
 }
 
 #[cfg(test)]
