@@ -109,39 +109,44 @@ pub fn acute_joins(s: &BoardShapes, board: &str, rules: &Rules, scope: &Scope) -
             .map(|x| x.trim_start_matches("copper.").to_owned())
             .unwrap_or_default()
     };
-    let paths: Vec<Vec<Edge>> = s.tracks.iter().map(super::pairs::edges).collect();
-    // Each track's box: its edges' ends, where every joint lies.
-    let boxes: Vec<Rect> = paths
-        .iter()
-        .map(|path| {
-            let mut pts = path.iter().flat_map(|e| [e.start(), e.end()]);
-            // A track with no edge sits at the origin, where it meets nothing.
-            let first = pts.next().unwrap_or(Point::new(0, 0));
-            pts.fold(Rect::of_point(first), Rect::with)
-        })
-        .collect();
     // In an edit's check a finding names a dirty track, and every track at
     // one of its joints meets that track's box there: only those tracks
     // are judged, and each such joint still sees all its spokes (ryueda
     // 16.D's bars; the whole board's joints cost a scale board's edit
-    // tens of milliseconds).
+    // tens of milliseconds). A track's shape's box holds its every joint.
     let judged: Vec<bool> = match scope {
         Scope::All => vec![true; s.tracks.len()],
         Scope::Dirty(_) => {
             let dirty: Vec<Rect> = s
                 .tracks
                 .iter()
-                .zip(&boxes)
-                .filter(|(t, _)| scope.reference(&format!("{board}:track/{}", t.id)))
-                .map(|(_, b)| *b)
+                .filter(|t| scope.reference(&format!("{board}:track/{}", t.id)))
+                .filter_map(|t| t.shape.bounds())
                 .collect();
             let near = Grid::of(dirty.iter().copied());
-            boxes
+            s.tracks
                 .iter()
-                .map(|b| near.near(b).into_iter().any(|i| meets(&dirty[i], b)))
+                .map(|t| {
+                    t.shape
+                        .bounds()
+                        .is_some_and(|b| near.near(&b).into_iter().any(|i| meets(&dirty[i], &b)))
+                })
                 .collect()
         }
     };
+    // The judged tracks' paths; the others' are never read.
+    let paths: Vec<Vec<Edge>> = s
+        .tracks
+        .iter()
+        .zip(&judged)
+        .map(|(t, &j)| {
+            if j {
+                super::pairs::edges(t)
+            } else {
+                Vec::new()
+            }
+        })
+        .collect();
     // Every joint's spokes, by layer, net and point.
     let mut joints: Joints = BTreeMap::new();
     for (k, t) in s.tracks.iter().enumerate() {
@@ -173,8 +178,10 @@ pub fn acute_joins(s: &BoardShapes, board: &str, rules: &Rules, scope: &Scope) -
     // Only the tracks whose straight edges' cells hold the end can have it
     // on a side: indexed, not scanned whole for every end (ryueda 16.D's
     // bars; a scale board's live check spent a second here).
-    let sides: Vec<Rect> = paths
+    let sided: Vec<usize> = (0..s.tracks.len()).filter(|&k| judged[k]).collect();
+    let sides: Vec<Rect> = sided
         .iter()
+        .map(|&k| &paths[k])
         .map(|path| {
             let mut pts = path.iter().filter_map(|e| match e {
                 Edge::Segment(g) => Some([g.a, g.b]),
@@ -189,9 +196,9 @@ pub fn acute_joins(s: &BoardShapes, board: &str, rules: &Rules, scope: &Scope) -
     let index = Grid::of(sides.iter().copied());
     for (l, net, (x, y)) in ends {
         let p = Point::new(x, y);
-        for k in index.near(&Rect::new(p, p)) {
+        for k in index.near(&Rect::new(p, p)).into_iter().map(|i| sided[i]) {
             let t = &s.tracks[k];
-            if !judged[k] || t.net != net || t.layer.index(n) != Some(l) {
+            if t.net != net || t.layer.index(n) != Some(l) {
                 continue;
             }
             for e in &paths[k] {

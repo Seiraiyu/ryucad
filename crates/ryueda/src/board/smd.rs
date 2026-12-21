@@ -17,8 +17,15 @@ pub fn judge(s: &BoardShapes, board: &str, rules: &Rules, scope: &Scope) -> Vec<
     // A track enters a pad only from an end inside it (`pad_frame::entry`),
     // so each pad asks only the tracks with an end in its cells: indexed by
     // their two ends, not scanned whole for every pad (ryueda 16.D's bars).
-    let index = super::grid::Grid::of(s.tracks.iter().flat_map(|t| {
-        let path = super::pairs::edges(t);
+    // A pair is judged only when its track or its pad is dirty: in an
+    // edit's check the index holds only the dirty tracks, and a dirty pad
+    // asks every track instead.
+    let all = matches!(scope, Scope::All);
+    let indexed: Vec<usize> = (0..s.tracks.len())
+        .filter(|&k| all || scope.reference(&format!("{board}:track/{}", s.tracks[k].id)))
+        .collect();
+    let index = super::grid::Grid::of(indexed.iter().flat_map(|&k| {
+        let path = super::pairs::edges(&s.tracks[k]);
         let (a, b) = match (path.first(), path.last()) {
             (Some(f), Some(l)) => (f.start(), l.end()),
             _ => (Point::new(0, 0), Point::new(0, 0)),
@@ -40,7 +47,11 @@ pub fn judge(s: &BoardShapes, board: &str, rules: &Rules, scope: &Scope) -> Vec<
             Point::new(pd.at.x - r, pd.at.y - r),
             Point::new(pd.at.x + r, pd.at.y + r),
         ));
-        let mut ks: Vec<usize> = near.into_iter().map(|i| i / 2).collect();
+        let mut ks: Vec<usize> = if !all && scope.reference(&pd.reference) {
+            (0..s.tracks.len()).collect()
+        } else {
+            near.into_iter().map(|i| indexed[i / 2]).collect()
+        };
         ks.dedup();
         for t in ks
             .into_iter()

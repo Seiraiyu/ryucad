@@ -97,7 +97,7 @@ fn half_diagonal(b: &Rect) -> i64 {
 /// `copper_sliver_min` (ryueda 16.D, Q2184: the preset's least track
 /// width by default; 0 is off). Warnings, judged where `scope`'s edit
 /// reaches them.
-pub fn slivers(s: &BoardShapes, board: &str, rules: &Rules, scope: &Scope) -> Vec<Finding> {
+pub fn slivers<'s>(s: &'s BoardShapes, board: &str, rules: &Rules, scope: &Scope) -> Vec<Finding> {
     let n = s.n();
     let names = super::stackup::names(n);
     let lname = |l: usize| {
@@ -106,9 +106,58 @@ pub fn slivers(s: &BoardShapes, board: &str, rules: &Rules, scope: &Scope) -> Ve
             .map(|x| x.trim_start_matches("copper.").to_owned())
             .unwrap_or_default()
     };
-    // Every layer's parts.
+    // Each net's least on each layer, asked once.
+    let least_of = |l: usize, net: &str| {
+        let layer = lname(l);
+        let mut sub = rules.subject_net(Some(net));
+        sub.layer = Some(layer.as_str());
+        sub.kind = Some(crate::query::Kind::Track);
+        rules.copper_sliver_min_of(&sub)
+    };
+    let mut leasts: BTreeMap<(usize, &'s str), i64> = BTreeMap::new();
+    let mut narrow = |l: usize, net: &'s str, across: Option<i64>| -> bool {
+        let r = *leasts
+            .entry((l, net))
+            .or_insert_with(|| least_of(l, net).value);
+        r > 0 && across.is_none_or(|a| a < r - SLACK)
+    };
+    // Only a part narrower than its least is judged below, so a layer
+    // with none builds nothing: the same findings, and an edit's check on
+    // a board of wide copper costs next to nothing (ryueda 16.D's bars).
+    let mut judged = vec![false; n];
+    for (l, j) in judged.iter_mut().enumerate() {
+        // The cheap test first: a pad's width is its size's.
+        *j = s.pads.iter().any(|p| {
+            p.net.as_deref().is_some_and(|net| {
+                narrow(l, net, Some(p.size[0].min(p.size[1])))
+                    && p.copper_on(l, n).and_then(|c| c.bounds()).is_some()
+            })
+        }) || s.vias.iter().any(|v| {
+            v.copper_on(l, n)
+                .and_then(|c| c.bounds())
+                .is_some_and(|b| narrow(l, v.net.as_str(), Some(b.max.x - b.min.x)))
+        });
+    }
+    for t in &s.tracks {
+        if let Some(l) = t.layer.index(n)
+            && !judged[l]
+            && narrow(l, t.net.as_str(), Some(t.width_nm))
+            && t.shape.bounds().is_some()
+        {
+            judged[l] = true;
+        }
+    }
+    // A graphic has no width of its own (`across: None`): any layer with
+    // one is judged.
+    for g in s.copper_graphics.iter().filter(|g| g.layer < n) {
+        judged[g.layer] = true;
+    }
+    // Every judged layer's parts.
     let mut parts: Vec<Vec<Part>> = (0..n).map(|_| Vec::new()).collect();
     for (l, at) in parts.iter_mut().enumerate() {
+        if !judged[l] {
+            continue;
+        }
         for p in &s.pads {
             let (Some(net), Some(c)) = (p.net.as_deref(), p.copper_on(l, n)) else {
                 continue;
@@ -138,7 +187,9 @@ pub fn slivers(s: &BoardShapes, board: &str, rules: &Rules, scope: &Scope) -> Ve
         }
     }
     for t in &s.tracks {
-        if let (Some(l), Some(b)) = (t.layer.index(n), t.shape.bounds()) {
+        if let (Some(l), Some(b)) = (t.layer.index(n), t.shape.bounds())
+            && judged[l]
+        {
             parts[l].push(Part {
                 net: t.net.as_str(),
                 reference: format!("{board}:track/{}", t.id),
@@ -148,7 +199,7 @@ pub fn slivers(s: &BoardShapes, board: &str, rules: &Rules, scope: &Scope) -> Ve
             });
         }
     }
-    for f in s.pours.iter().filter(|f| f.layer < n) {
+    for f in s.pours.iter().filter(|f| f.layer < n && judged[f.layer]) {
         for (k, p) in f.polygons.polygons.iter().enumerate() {
             parts[f.layer].push(Part {
                 net: f.net.as_str(),

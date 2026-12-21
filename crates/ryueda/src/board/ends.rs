@@ -190,13 +190,23 @@ impl<'a> Index<'a> {
 /// may have changed them ([`Scope::judges`], reaching the stub and the
 /// track's half width). Ordered by track id, then by point.
 pub fn open_ends(s: &BoardShapes, board: &str, scope: &Scope) -> Vec<OpenEnd> {
+    let wanted = wanted_ends(s, board, scope);
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let ix = Index::of(s, region(scope, wanted_boxes(s, &wanted)).as_deref());
+    judge_ends(s, board, scope, wanted, &ix)
+}
+
+/// A track to judge the ends of: its index, layer, two ends and path.
+type Wanted = (usize, usize, [Point; 2], Vec<Edge>);
+
+/// The tracks whose ends an edit may have changed, by id: before
+/// anything is built, so a live check far from every track costs nothing.
+fn wanted_ends(s: &BoardShapes, board: &str, scope: &Scope) -> Vec<Wanted> {
     let n = s.n();
-    let mut order: Vec<usize> = (0..s.tracks.len()).collect();
-    order.sort_by_key(|&k| s.tracks[k].id.to_string());
-    // The ends to judge, before anything is built: a live check far from
-    // every track costs nothing.
-    let mut wanted: Vec<(usize, usize, [Point; 2], Vec<Edge>)> = Vec::new();
-    for &k in &order {
+    let mut wanted: Vec<Wanted> = Vec::new();
+    for k in 0..s.tracks.len() {
         let t = &s.tracks[k];
         let Some(l) = t.layer.index(n) else { continue };
         let path = edges(t);
@@ -210,29 +220,48 @@ pub fn open_ends(s: &BoardShapes, board: &str, scope: &Scope) -> Vec<OpenEnd> {
         }
         // The stub is at most the whole track: an end farther from every
         // mark than that, its track clean, stands as it was.
-        let me = [format!("{board}:track/{}", t.id)];
+        // (`Scope::judges`, its reference named only when no end is near.)
         let whole: i64 = path.iter().map(length).sum();
         if ends
             .iter()
-            .any(|&at| scope.judges(&me, at, whole + t.width_nm / 2))
+            .any(|&at| scope.near(at, whole + t.width_nm / 2))
+            || scope.reference(&format!("{board}:track/{}", t.id))
         {
             wanted.push((k, l, ends, path));
         }
     }
-    if wanted.is_empty() {
-        return Vec::new();
-    }
-    // Every query below is about a wanted track's box, grown by one.
-    let region: Option<Vec<Rect>> = match scope {
+    // In id order (the findings' order): only the wanted are sorted.
+    wanted.sort_by_cached_key(|w| s.tracks[w.0].id.to_string());
+    wanted
+}
+
+/// The boxes `judge_ends` asks the index about: each wanted track's,
+/// grown by one.
+fn wanted_boxes(s: &BoardShapes, wanted: &[Wanted]) -> Vec<Rect> {
+    wanted
+        .iter()
+        .filter_map(|(k, ..)| s.tracks[*k].shape.bounds().map(|b| grown(&b, 1)))
+        .collect()
+}
+
+/// An index's region: the boxes in an edit's check, the whole board in a
+/// whole one.
+fn region(scope: &Scope, boxes: Vec<Rect>) -> Option<Vec<Rect>> {
+    match scope {
         Scope::All => None,
-        Scope::Dirty(_) => Some(
-            wanted
-                .iter()
-                .filter_map(|(k, ..)| s.tracks[*k].shape.bounds().map(|b| grown(&b, 1)))
-                .collect(),
-        ),
-    };
-    let ix = Index::of(s, region.as_deref());
+        Scope::Dirty(_) => Some(boxes),
+    }
+}
+
+/// The wanted tracks' open ends, against an index holding at least the
+/// copper meeting [`wanted_boxes`]. Ordered by track id, then by point.
+fn judge_ends(
+    s: &BoardShapes,
+    board: &str,
+    scope: &Scope,
+    wanted: Vec<Wanted>,
+    ix: &Index,
+) -> Vec<OpenEnd> {
     let mut out = Vec::new();
     for (k, l, ends, path) in wanted {
         let t = &s.tracks[k];
@@ -308,7 +337,28 @@ pub fn antennae(s: &BoardShapes, board: &str, scope: &Scope) -> Vec<Finding> {
             .unwrap_or_default()
     };
     let mm = crate::textconv::mm;
-    let mut out: Vec<Finding> = open_ends(s, board, scope)
+    let ends = wanted_ends(s, board, scope);
+    // Vias joined on one layer only: a stub through the board.
+    let vias: Vec<usize> = (0..s.vias.len())
+        .filter(|&k| {
+            let v = &s.vias[k];
+            v.to > v.from
+                && scope.judges(&[format!("{board}:via/{}", v.id)], v.at, v.diameter_nm / 2)
+        })
+        .collect();
+    if ends.is_empty() && vias.is_empty() {
+        return Vec::new();
+    }
+    // One index for both, holding the copper every query below can see:
+    // each wanted track's box, and each wanted via's copper, grown by one.
+    let mut boxes = wanted_boxes(s, &ends);
+    boxes.extend(vias.iter().flat_map(|&k| {
+        let v = &s.vias[k];
+        (v.from..=v.to.min(n.saturating_sub(1)))
+            .filter_map(move |l| v.copper_on(l, n)?.bounds().map(|b| grown(&b, 1)))
+    }));
+    let ix = Index::of(s, region(scope, boxes).as_deref());
+    let mut out: Vec<Finding> = judge_ends(s, board, scope, ends, &ix)
         .into_iter()
         .map(|e| {
             // Each end its own finding: the track, and which end.
@@ -332,34 +382,8 @@ pub fn antennae(s: &BoardShapes, board: &str, scope: &Scope) -> Vec<Finding> {
             )
         })
         .collect();
-    // Vias joined on one layer only: a stub through the board.
-    let wanted: Vec<usize> = (0..s.vias.len())
-        .filter(|&k| {
-            let v = &s.vias[k];
-            v.to > v.from
-                && scope.judges(&[format!("{board}:via/{}", v.id)], v.at, v.diameter_nm / 2)
-        })
-        .collect();
-    if wanted.is_empty() {
-        return out;
-    }
-    // Every query below is about a wanted via's copper, grown by one.
-    let region: Option<Vec<Rect>> = match scope {
-        Scope::All => None,
-        Scope::Dirty(_) => Some(
-            wanted
-                .iter()
-                .flat_map(|&k| {
-                    let v = &s.vias[k];
-                    (v.from..=v.to.min(n.saturating_sub(1)))
-                        .filter_map(move |l| v.copper_on(l, n)?.bounds().map(|b| grown(&b, 1)))
-                })
-                .collect(),
-        ),
-    };
-    let ix = Index::of(s, region.as_deref());
     let opts = BodyOptions::default();
-    let mut order = wanted;
+    let mut order = vias;
     order.sort_by_key(|&k| s.vias[k].id.to_string());
     for k in order {
         let v = &s.vias[k];

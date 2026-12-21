@@ -1266,6 +1266,9 @@ fn live_equals_a_rebuild_after_every_edit() {
     use ryueda::board::live::{Live, Update, said};
     let mut how = std::collections::BTreeMap::new();
     let mut renames_named = 0;
+    // How often each of 16.D's edit-judged codes stood after an edit: the
+    // property proves their live scoping only where they come up.
+    let mut seen_16d = std::collections::BTreeMap::new();
     let id = ryueda::id::Id::parse("main", "board").unwrap();
     for seed in 0..16u64 {
         // Half the seeds under inert scoped rules (ryueda 16.A), so live
@@ -1381,6 +1384,22 @@ fn live_equals_a_rebuild_after_every_edit() {
             *how.entry(format!("{:?}", live.update(&p, b).unwrap()))
                 .or_insert(0) += 1;
             let fresh = ryueda::board::drc::check(&p, b).unwrap();
+            for f in &fresh.findings {
+                let code = serde_json::to_value(f.code).unwrap();
+                let code = code.as_str().unwrap().to_owned();
+                if [
+                    "copper_acute_angle",
+                    "copper_antenna",
+                    "copper_sliver",
+                    "smd_to_corner",
+                    "smd_entry",
+                    "smd_neck",
+                ]
+                .contains(&code.as_str())
+                {
+                    *seen_16d.entry(code).or_insert(0) += 1;
+                }
+            }
             let now = said(&fresh);
             assert_eq!(said(live.check()), now, "seed {seed} step {step}");
             // A rename moves no copper, so what the check says moves
@@ -1417,6 +1436,19 @@ fn live_equals_a_rebuild_after_every_edit() {
     // Some rename must reach a finding's message, or the step proves
     // nothing about the names carried.
     assert!(renames_named > 0, "no renamed net named by a finding");
+    println!("16.D codes after edits: {seen_16d:?}");
+    for code in ["copper_acute_angle", "copper_antenna", "copper_sliver"] {
+        assert!(
+            seen_16d.contains_key(code),
+            "no {code} after an edit: {seen_16d:?}"
+        );
+    }
+    assert!(
+        ["smd_to_corner", "smd_entry", "smd_neck"]
+            .iter()
+            .any(|c| seen_16d.contains_key(*c)),
+        "no SMD pad finding after an edit: {seen_16d:?}"
+    );
     // The property is of the edit path: most steps must take it.
     let edited = how
         .get(&format!("{:?}", Update::Edited))

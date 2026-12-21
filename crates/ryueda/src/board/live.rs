@@ -1212,6 +1212,68 @@ mod tests {
         );
     }
 
+    /// ryueda 16.D's SMD rules after an edit that moves a pad but not the
+    /// clean track entering it: the pad is dirty, so its entry, corner and
+    /// neck are judged again against every track, not only the dirty ones
+    /// (the bars' prefilter, which a seeded edit alone didn't reach).
+    #[test]
+    fn a_moved_pad_judges_its_clean_track_again() {
+        use crate::board::shapes::tests::placed_on;
+        use crate::error::Code;
+        let (_d0, p0, id) = placed_on(2, &[]);
+        let base = drc::check(&p0, &p0.boards[&id]).unwrap();
+        let pd = base
+            .shapes
+            .pads
+            .iter()
+            .find(|p| p.net.is_some() && p.top != p.bottom && !p.inner)
+            .expect("an SMD pad with a net")
+            .clone();
+        let net = pd.net.clone().unwrap();
+        let layer = if pd.top { "top" } else { "bottom" };
+        // A track from the pad's centre out at 45 degrees: it enters off
+        // the pad's axis, so smd_entry has something to say.
+        let track = format!(
+            r#"{{"format":1,"kind":"ryueda.track","layer":"{layer}","net":"{net}","points":[[{},{}],[{},{}]],"width_nm":150000}}"#,
+            pd.at.x,
+            pd.at.y,
+            pd.at.x + 3_000_000,
+            pd.at.y + 3_000_000
+        );
+        let name = crate::board::file::placement_name(&pd.occurrence);
+        let placed = p0.boards[&id].placements[&pd.occurrence]
+            .item
+            .clone()
+            .unwrap();
+        let moved = |dx: i64| {
+            let mut pl = placed.clone();
+            pl.at = [pl.at[0] + dx, pl.at[1]];
+            crate::doc::to_string(&pl, super::super::PLACEMENT_KIND, 1)
+        };
+        let smd = |c: &BoardCheck| {
+            c.findings
+                .iter()
+                .filter(|f| matches!(f.code, Code::SmdEntry | Code::SmdToCorner | Code::SmdNeck))
+                .count()
+        };
+        let mut files = vec![("boards/b/tracks/t.json".to_owned(), track)];
+        let (_d1, p1, _) = placed_on(2, &files);
+        let mut live = Live::build(&p1, &p1.boards[&id]).unwrap();
+        assert!(smd(live.check()) > 0, "{:#?}", live.check().findings);
+        // The part moved a little (the track still enters its pad), far
+        // away (it no longer does), and back.
+        for (i, dx) in [40_000, 6_000_000, 0].into_iter().enumerate() {
+            files.retain(|(k, _)| !k.contains("/placements/"));
+            files.push((format!("boards/b/placements/{name}.json"), moved(dx)));
+            let (_d, p, _) = placed_on(2, &files);
+            let bf = &p.boards[&id];
+            assert_eq!(live.update(&p, bf).unwrap(), Update::Edited, "step {i}");
+            let fresh = drc::check(&p, bf).unwrap();
+            assert_eq!(said(live.check()), said(&fresh), "step {i}");
+            assert_eq!(smd(&fresh) > 0, dx != 6_000_000, "step {i}");
+        }
+    }
+
     #[test]
     #[cfg_attr(debug_assertions, ignore = "release only: seeded edits about pours")]
     fn seeded_edits_about_pours_check_as_a_rebuild() {
