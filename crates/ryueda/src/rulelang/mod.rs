@@ -11,6 +11,7 @@ pub mod judge;
 pub mod layers;
 pub mod pattern;
 pub mod require;
+pub mod review;
 pub mod rule;
 pub mod subjects;
 

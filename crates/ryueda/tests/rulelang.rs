@@ -374,3 +374,99 @@ fn findings_carry_their_rule_and_cost_their_sheet() {
     me.rules[0].severity = ryueda::rulelang::rule::Severity::Off;
     assert!(judge_block(&p, &b, &laid, &nl, &me).0.is_empty());
 }
+
+/// A checklist as review rules finds what the checklist did: the same
+/// codes, IDs, references and messages.
+#[test]
+fn a_checklist_is_review_rules_with_the_same_findings() {
+    use ryueda::dreview::{checklist, model::Model};
+    use ryueda::rulelang::review::{as_rules, judge_review};
+    let dir = fixture::project("rp2040");
+    fixture::write(
+        &dir,
+        "review/checklists/power.json",
+        &json!({"kind": "ryueda.checklist", "format": 1, "name": "Power", "checks": [
+            {"id": "iovdd", "message": "IOVDD wants 100 nF", "select": {"pin_name": "IOVDD"},
+             "require": {"part_on_net": {"category": "capacitor", "to": "ground", "min": "100nF"}}},
+            {"id": "huge", "message": "VDD wants 1 F", "select": {"pin_type": "power_in"},
+             "require": {"part_on_net": {"category": "capacitor", "to": "ground", "min": "1F"}}},
+            {"id": "run", "message": "RUN pulled to 3V3", "select": {"pin_name": "RUN"},
+             "require": {"pulled_to": {"rail": "3V3"}}},
+            {"id": "caps", "message": "Caps under 10 uF", "select": {"category": "capacitor", "refdes": "C1*"},
+             "require": {"value": {"param": "value", "max": "4.7uF"}}},
+            {"id": "qspi", "message": "QSPI nets pulled", "select": {"net_class": "qspi"},
+             "require": {"pulled_to": {"rail": "3V3"}}}]}),
+    );
+    let p = ryueda::project::Project::load(&dir).unwrap();
+    let d = p.conn.designs.keys().next().unwrap().clone();
+    let nl = ryueda::netlist::flatten(&p, &d).unwrap();
+    let m = Model::new(&p, &nl);
+    let (id, l) = p.checklists.iter().next().unwrap();
+    let c = l.item.as_ref().unwrap();
+    let (before, cov0) = checklist::run(&d, &m, id, c);
+    let rules = as_rules(c);
+    assert!(
+        rules
+            .iter()
+            .all(|r| r.when == ryueda::rulelang::rule::When::Review)
+    );
+    assert!(
+        rules
+            .iter()
+            .all(|r| ryueda::rulelang::rule::judge(r).is_empty()),
+        "{rules:?}"
+    );
+    let (after, cov1) = judge_review(&d, &m, id.as_str(), &rules);
+    assert!(!before.is_empty());
+    assert_eq!(before, after, "the same codes, IDs, refs and messages");
+    assert_eq!(cov0, cov1);
+}
+
+/// A library's review rule is a checklist named by its layer, judging
+/// only that library's components.
+#[test]
+fn a_librarys_review_rule_lists_and_finds_in_review() {
+    let dir = fixture::with_layers();
+    fixture::write(
+        &dir,
+        "../parts/library/rules/big_caps.json",
+        &fixture::rule(
+            "big_caps",
+            json!({"what": "Caps are 1 F", "when": "review",
+            "select": {"all": [{"kind": "component"}, {"category": "capacitor"}]},
+            "require": {"value": {"param": "value", "min": "1F"}}}),
+        ),
+    );
+    fixture::write(
+        &dir,
+        "rules/big_caps.json",
+        &fixture::rule(
+            "big_caps",
+            json!({"what": "Caps are 1 F", "when": "review",
+            "select": {"all": [{"kind": "component"}, {"category": "capacitor"}]},
+            "require": {"value": {"param": "value", "min": "1F"}}}),
+        ),
+    );
+    let p = ryueda::project::Project::load(&dir).unwrap();
+    let d = p.conn.designs.keys().next().unwrap().clone();
+    let nl = ryueda::netlist::flatten(&p, &d).unwrap();
+    let (found, _) = ryueda::dreview::checklists(&p, &d, &nl);
+    let of = |layer: &str| {
+        found
+            .iter()
+            .filter(|f| f.details["checklist"] == layer)
+            .count()
+    };
+    // The breakout's capacitors are the project's own: the library's
+    // rule judges none of them.
+    assert!(of("project") > 0, "{found:?}");
+    assert_eq!(of("lib/parts"), 0);
+    let listed = ryueda::dreview::checklist_list(&p);
+    let rules: Vec<&str> = listed["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["rule"].as_str().unwrap())
+        .collect();
+    assert_eq!(rules, ["lib/parts:big_caps", "project:big_caps"]);
+}
