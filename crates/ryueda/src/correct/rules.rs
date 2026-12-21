@@ -13,6 +13,7 @@ pub fn all(cx: &Cx) -> Vec<Hit> {
     let mut out = Vec::new();
     input_floating(cx, &mut out);
     decoupling_missing(cx, &mut out);
+    pull_missing(cx, &mut out);
     out
 }
 
@@ -230,6 +231,93 @@ fn decoupling_missing(cx: &Cx, out: &mut Vec<Hit>) {
                 ),
                 details: json!({"want": want, "found": format!("{}", caps.len())}),
             });
+        }
+    }
+}
+
+/// Names of reset, enable and boot pins, matched whole (normalised: case
+/// and punctuation aside, an active-low `N` before or after).
+const ROLE_NAMES: [&str; 7] = ["RESET", "RST", "RUN", "EN", "ENABLE", "BOOT", "BOOTSEL"];
+
+/// Whether pin `i` of occurrence `o` is a reset, enable or boot pin: by
+/// its pin_data's role, else by its name.
+pub fn role_pin(cx: &Cx, o: usize, i: usize) -> bool {
+    if let Some(r) = crate::netlist::pin_data(cx.p, &cx.nl.occurrences[o], i).and_then(|d| d.role) {
+        return matches!(
+            r,
+            crate::libcomp::PinRole::Reset
+                | crate::libcomp::PinRole::Enable
+                | crate::libcomp::PinRole::Boot
+        );
+    }
+    let pin = &cx.nl.occurrences[o].pins[i];
+    let Some(name) = pin.text.as_deref().or(pin.name.as_deref()) else {
+        return false;
+    };
+    let name = crate::dreview::model::norm(name);
+    let forms = [
+        Some(name.as_str()),
+        name.strip_prefix('N'),
+        name.strip_suffix('N'),
+        name.strip_suffix('B'),
+    ];
+    forms.into_iter().flatten().any(|f| ROLE_NAMES.contains(&f))
+}
+
+/// Open-collector (open-drain) nets with no pull-up; reset, enable and
+/// boot inputs on a net that nothing sets. An input with no net is
+/// `sch_input_floating`'s.
+fn pull_missing(cx: &Cx, out: &mut Vec<Hit>) {
+    for (n, net) in cx.nl.nets.iter().enumerate() {
+        if rail(cx, n) {
+            continue;
+        }
+        let ocs: Vec<(usize, usize)> = on(cx, n)
+            .filter(|(o, i)| {
+                cx.subject(*o) && cx.nl.occurrences[*o].pins[*i].ty == Some(PinType::OpenCollector)
+            })
+            .collect();
+        if let Some(&(o, i)) = ocs.first()
+            && !pulled(cx, n)
+            && !on(cx, n).any(|(c, _)| cat(cx, c) == Some(Category::Connector))
+        {
+            out.push(Hit {
+                code: "sch_pull_missing",
+                occ: o,
+                pins: vec![i],
+                also: ocs.iter().skip(1).map(|(o, _)| *o).collect(),
+                message: format!(
+                    "{} is open collector ({}) with no pull-up to a rail",
+                    net.name,
+                    pin_text(cx, o, i)
+                ),
+                details: json!({"net": net.name}),
+            });
+        }
+    }
+    for (o, occ) in cx.nl.occurrences.iter().enumerate() {
+        if !cx.subject(o) {
+            continue;
+        }
+        for (i, pin) in occ.pins.iter().enumerate() {
+            if pin.ty != Some(PinType::Input) || !role_pin(cx, o, i) {
+                continue;
+            }
+            let Some(n) = pin.net else { continue };
+            if !set(cx, n) {
+                out.push(Hit {
+                    code: "sch_pull_missing",
+                    occ: o,
+                    pins: vec![i],
+                    also: Vec::new(),
+                    message: format!(
+                        "{} has neither a pull nor a driver on {}",
+                        pin_text(cx, o, i),
+                        cx.nl.nets[n].name
+                    ),
+                    details: json!({"net": cx.nl.nets[n].name}),
+                });
+            }
         }
     }
 }

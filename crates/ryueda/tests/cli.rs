@@ -25494,3 +25494,75 @@ fn decoupling_is_counted_against_the_parts_spec() {
         1,
     );
 }
+
+/// ryueda 18.E Task 12: an open-collector net with no pull-up, and a
+/// reset pin (by pin_data's role, else by name) with neither pull nor
+/// driver.
+#[test]
+fn a_missing_pull_is_found() {
+    let p = Pair::rp2040();
+    add_part(
+        &p,
+        "oc1",
+        "U91",
+        &[
+            ("1", "INT", "open_collector", "right"),
+            ("2", "NRST", "input", "left"),
+            ("3", "VCC", "power_in", "left"),
+            ("4", "GND", "power_in", "left"),
+        ],
+        "ic",
+        json!({}),
+    );
+    p.ok(&["connect", "mitayi/u91/3", "rail:v3v3"]);
+    p.ok(&["connect", "mitayi/u91/4", "rail:gnd"]);
+    p.ok(&[
+        "component",
+        "add",
+        "mitayi",
+        "--of",
+        "c_0_1uf",
+        "--id",
+        "c91",
+        "--refdes",
+        "C91",
+    ]);
+    net_of(&p, "INT", &["u91/1"]);
+    net_of(&p, "NRST", &["u91/2", "c91/1"]);
+    p.ok(&["connect", "mitayi/c91/2", "rail:gnd"]);
+    p.ok(&["layout"]);
+    let f = findings_of(&p, "mitayi", "sch_pull_missing");
+    let msgs: Vec<&str> = f.iter().map(|x| x["message"].as_str().unwrap()).collect();
+    assert!(
+        msgs.iter()
+            .any(|m| m.contains("INT") && m.contains("pull-up")),
+        "{msgs:?}"
+    );
+    assert!(msgs.iter().any(|m| m.contains("NRST")), "{msgs:?}");
+    // A pull-up clears INT.
+    p.ok(&[
+        "component",
+        "add",
+        "mitayi",
+        "--of",
+        "r_10k",
+        "--id",
+        "r91",
+        "--refdes",
+        "R91",
+    ]);
+    p.ok(&["connect", "mitayi/r91/1", "INT"]);
+    p.ok(&["connect", "mitayi/r91/2", "rail:v3v3"]);
+    p.ok(&["layout"]);
+    let f = findings_of(&p, "mitayi", "sch_pull_missing");
+    assert!(
+        !f.iter()
+            .any(|x| x["message"].as_str().unwrap().contains("INT")),
+        "{f:?}"
+    );
+    assert!(
+        f.iter()
+            .any(|x| x["message"].as_str().unwrap().contains("NRST")),
+        "{f:?}"
+    );
+}
