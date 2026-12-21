@@ -1061,6 +1061,9 @@ pub fn build(p: &Project, b: &BlockFiles) -> Result<Built> {
         stacks,
     };
     style_inputs(p, b, &mut built);
+    // What the rules in effect ask of the drawing (ryueda 18.D): steers
+    // the layout, gives way to written instructions, never stored.
+    built.input.derived = crate::rulelang::derive::for_block(p, b, &built);
     Ok(built)
 }
 

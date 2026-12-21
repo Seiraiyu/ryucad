@@ -23744,6 +23744,31 @@ fn a_project_rule_is_judged_in_describe_place_scene_and_lint() {
     );
 }
 
+/// ryueda 18.D Task 21: a placement rule steers the layout (its finding
+/// gone once laid out), its instructions are never stored, and a written
+/// instruction saying otherwise wins, `rule_overridden` noted.
+#[test]
+fn a_decoupling_left_rule_steers_the_layout_and_a_written_instruction_wins() {
+    let p = Pair::rp2040();
+    p.write(
+        "board/rules/dec_left.json",
+        r#"{"kind":"ryueda.rule","format":1,"id":"dec_left","what":"Decoupling left of its IC",
+        "select":{"all":[{"kind":"component"},{"idiom":"decoupling"},{"name":"C9"}]},
+        "require":{"position":{"of":{"name":"U3"},"side":"left"}}}"#,
+    );
+    p.ok(&["layout", "--relayout", "mitayi"]);
+    let d = p.ok(&["describe", "--block", "mitayi"]);
+    assert!(!d.to_string().contains("user_dec_left"), "{d}");
+    let lay = fs::read_to_string(p.direct.join("board/blocks/mitayi/layout.json")).unwrap();
+    assert!(
+        !lay.contains("dec_left") && !lay.contains("\"d:"),
+        "derived instructions aren't stored"
+    );
+    let placed = p.ok(&["place", "mitayi", "beside C9 U3 right"]);
+    assert!(placed.to_string().contains("rule_overridden"), "{placed}");
+    assert!(placed.to_string().contains("project:dec_left"), "{placed}");
+}
+
 /// ryueda 18.D: `check` reports a rule's findings as `lint_rule` (an
 /// error rule's as errors), a lint.json setting turns it off, and a
 /// person's own rules never fail it.
