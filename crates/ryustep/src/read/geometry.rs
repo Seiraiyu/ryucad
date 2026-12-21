@@ -30,6 +30,12 @@ use ryukei::geom::{
 };
 use std::sync::Arc;
 
+/// How long a chain of bases (a trimmed curve's, an offset's, a
+/// rectangular trimmed surface's) may be before it is taken for a cycle:
+/// `#81=OFFSET_SURFACE('',#81,1.,.F.)` would otherwise recurse until the
+/// stack overflows (#1650).
+const DEPTH: usize = 64;
+
 /// Converts geometry of one representation context.
 pub(crate) struct Geo<'a> {
     pub(crate) e: &'a Entities,
@@ -172,6 +178,14 @@ impl Geo<'_> {
 
     /// A curve in three dimensions.
     pub(crate) fn curve(&self, id: Id) -> Result<Curve, ImportError> {
+        self.curve_at(id, 0)
+    }
+
+    /// [`Geo::curve`], `depth` bases along a chain.
+    fn curve_at(&self, id: Id, depth: usize) -> Result<Curve, ImportError> {
+        if depth > DEPTH {
+            return Err(ImportError::ReferenceCycle { instance: id });
+        }
         let fail = |e| invalid(id, e);
         match self.e.curve(id, id)? {
             SCurve::Line { point, vector } => {
@@ -205,18 +219,18 @@ impl Geo<'_> {
                 Ellipse::new(f, a, b).map(Curve::Ellipse).map_err(fail)
             }
             SCurve::BSpline(b) => self.nurbs_curve(id, b).map(|n| Curve::Nurbs(Arc::new(n))),
-            SCurve::Trimmed { basis, .. } => self.curve(*basis),
-            SCurve::OnSurface { curve, .. } => self.curve(*curve),
+            SCurve::Trimmed { basis, .. } => self.curve_at(*basis, depth + 1),
+            SCurve::OnSurface { curve, .. } => self.curve_at(*curve, depth + 1),
             SCurve::Composite { segments } if segments.len() == 1 => {
                 let (_, parent) = self.e.segment(id, segments[0])?;
-                self.curve(parent)
+                self.curve_at(parent, depth + 1)
             }
             SCurve::Polyline { points } => self.polyline(id, points),
             SCurve::Offset {
                 basis,
                 distance,
                 ref_direction: Some(r),
-            } => self.offset_curve(id, *basis, self.len(*distance), *r),
+            } => self.offset_curve(id, *basis, self.len(*distance), *r, depth),
             SCurve::Offset { .. } => Err(ImportError::NotBounded { instance: id }),
             _ => Err(unsupported(self.e, id)),
         }
@@ -244,10 +258,17 @@ impl Geo<'_> {
 
     /// `OFFSET_CURVE_3D`: the curve moved `d` along `T × ref`, exact for
     /// a line and for a circle about `ref` (or against it).
-    fn offset_curve(&self, id: Id, basis: Id, d: f64, r: Id) -> Result<Curve, ImportError> {
+    fn offset_curve(
+        &self,
+        id: Id,
+        basis: Id,
+        d: f64,
+        r: Id,
+        depth: usize,
+    ) -> Result<Curve, ImportError> {
         let fail = |e| invalid(id, e);
         let r = self.unit(r)?;
-        match self.curve(basis)? {
+        match self.curve_at(basis, depth + 1)? {
             Curve::Line(l) => {
                 let side = l.dir().get().cross(r.get());
                 let side = side
@@ -390,6 +411,14 @@ impl Geo<'_> {
 
     /// A surface.
     pub(crate) fn surface(&self, id: Id) -> Result<Surface, ImportError> {
+        self.surface_at(id, 0)
+    }
+
+    /// [`Geo::surface`], `depth` bases along a chain.
+    fn surface_at(&self, id: Id, depth: usize) -> Result<Surface, ImportError> {
+        if depth > DEPTH {
+            return Err(ImportError::ReferenceCycle { instance: id });
+        }
         let fail = |e| invalid(id, e);
         match self.e.surface(id, id)? {
             SSurface::Plane { position } => Ok(Surface::Plane(Plane::new(
@@ -516,7 +545,7 @@ impl Geo<'_> {
                 distance,
                 crosses,
             } => {
-                let base = self.surface(*basis)?;
+                let base = self.surface_at(*basis, depth + 1)?;
                 // STEP offsets along `σ_u × σ_v`; a surface of revolution
                 // runs on its curve first, the reverse of ryukei's, so its
                 // normal is the reverse too. A spline's, an extrusion's or a
@@ -539,7 +568,7 @@ impl Geo<'_> {
                     None => Err(ImportError::NotBounded { instance: id }),
                 }
             }
-            SSurface::RectangularTrimmed { basis, .. } => self.surface(*basis),
+            SSurface::RectangularTrimmed { basis, .. } => self.surface_at(*basis, depth + 1),
             _ => Err(unsupported(self.e, id)),
         }
     }
@@ -548,6 +577,19 @@ impl Geo<'_> {
     /// `None` where a circle or an ellipse would be scaled unevenly (the
     /// pcurve is then found another way).
     pub(crate) fn curve2(&self, id: Id, scale: [f64; 2]) -> Result<Option<Curve2>, ImportError> {
+        self.curve2_at(id, scale, 0)
+    }
+
+    /// [`Geo::curve2`], `depth` bases along a chain.
+    fn curve2_at(
+        &self,
+        id: Id,
+        scale: [f64; 2],
+        depth: usize,
+    ) -> Result<Option<Curve2>, ImportError> {
+        if depth > DEPTH {
+            return Err(ImportError::ReferenceCycle { instance: id });
+        }
         let fail = |e| invalid(id, e);
         let even = scale[0] == scale[1];
         let point2 = |p: Id| -> Result<Point2, ImportError> {
@@ -628,7 +670,7 @@ impl Geo<'_> {
                         .map_err(fail)?,
                 )))
             }
-            SCurve::Trimmed { basis, .. } => self.curve2(*basis, scale)?,
+            SCurve::Trimmed { basis, .. } => self.curve2_at(*basis, scale, depth + 1)?,
             _ => None,
         })
     }
@@ -1078,6 +1120,35 @@ mod tests {
         assert!(matches!(g.surface(5).unwrap(), Surface::Torus(_)));
         assert!(matches!(g.surface(6).unwrap(), Surface::Plane(_)));
         assert_eq!(g.surface(7).unwrap(), g.surface(4).unwrap());
+    }
+
+    /// A basis that leads back to itself is a cycle, not a stack overflow
+    /// (#1650: the fuzzer's `#81=OFFSET_SURFACE('',#81,1.,.F.)`).
+    #[test]
+    fn bases_on_a_cycle_are_refused() {
+        let e = mm("#1=OFFSET_SURFACE('',#1,1.,.F.);\
+             #2=RECTANGULAR_TRIMMED_SURFACE('',#3,0.,1.,0.,1.,.T.,.T.);\
+             #3=OFFSET_SURFACE('',#2,1.,.F.);\
+             #4=TRIMMED_CURVE('',#4,(PARAMETER_VALUE(0.)),(PARAMETER_VALUE(1.)),.T.,.PARAMETER.);\
+             #7=TRIMMED_CURVE('',#7,(PARAMETER_VALUE(0.)),(PARAMETER_VALUE(1.)),.T.,.PARAMETER.);");
+        let g = geo(&e);
+        for id in [1, 2, 3] {
+            let s = g.surface(id);
+            assert!(
+                matches!(s, Err(ImportError::ReferenceCycle { .. })),
+                "#{id}: {s:?}"
+            );
+        }
+        let c = g.curve(4);
+        assert!(
+            matches!(c, Err(ImportError::ReferenceCycle { .. })),
+            "{c:?}"
+        );
+        let c = g.curve2(7, [1.0, 1.0]);
+        assert!(
+            matches!(c, Err(ImportError::ReferenceCycle { .. })),
+            "{c:?}"
+        );
     }
 
     #[test]
