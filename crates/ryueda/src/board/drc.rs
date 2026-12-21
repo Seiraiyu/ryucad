@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 /// One finding on a board.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Debug, PartialEq, Serialize)]
 pub struct Finding {
     pub id: String,
     pub code: Code,
@@ -48,6 +48,31 @@ pub struct Finding {
     /// The recorded measurement of a carried finding that got worse.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub was: Option<i64>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many findings this thread cloned (a test's count, ryueda 21.D).
+    pub(crate) static CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl Clone for Finding {
+    fn clone(&self) -> Finding {
+        #[cfg(test)]
+        CLONES.with(|c| c.set(c.get() + 1));
+        Finding {
+            id: self.id.clone(),
+            code: self.code,
+            severity: self.severity,
+            board: self.board.clone(),
+            refs: self.refs.clone(),
+            message: self.message.clone(),
+            details: self.details.clone(),
+            waived: self.waived.clone(),
+            from_source: self.from_source,
+            was: self.was,
+        }
+    }
 }
 
 impl Finding {
@@ -5478,7 +5503,19 @@ pub fn delta(
     if !session.brief {
         with_fixes(&after, id.as_str(), &mut added);
     }
-    let removed: Vec<&String> = was.iter().filter(|i| !is.contains(i.as_str())).collect();
+    let removed: Vec<&str> = was
+        .iter()
+        .map(String::as_str)
+        .filter(|i| !is.contains(i))
+        .collect();
+    delta_json(&after, &added, &removed, session.brief)
+}
+
+/// [`delta`]'s answer from the findings a write added and the IDs it
+/// removed, `cut` to counts and the first five when the answer is brief
+/// (ryueda 21.D: factored out so the guard's deltas build it the same
+/// way, without the findings cloned).
+pub fn delta_json(after: &BoardCheck, added: &[Finding], removed: &[&str], cut: bool) -> Value {
     let v = json!({
         "added": added,
         "removed": removed,
@@ -5488,7 +5525,7 @@ pub fn delta(
     // ryueda 8.A (#1170): counts and the first five, when asked. By code,
     // every finding the totals count, not only those this write added: a
     // part still unplaced is an error the write didn't add (#1363).
-    if session.brief {
+    if cut {
         let mut b = brief(&v);
         b["by_code"] = super::cmd::counts(&after.findings);
         b
