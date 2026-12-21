@@ -2198,6 +2198,45 @@ fn the_qspi_bus_and_a_note_change_only_what_they_name() {
     assert_eq!(before["placed"], after["placed"]);
 }
 
+/// `net N bus BUS` (ryueda 18.C): a net in two buses is drawn in the one
+/// named, and the layout is format 7.
+#[test]
+fn a_net_in_two_buses_is_drawn_in_the_one_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = circuit(dir.path(), "rp2040");
+    ryueda(
+        &board,
+        1,
+        &[
+            "block",
+            "edit",
+            "mitayi",
+            "--add-bus",
+            "PAIR=qspi_sd0,qspi_sd1",
+        ],
+    );
+    ryueda(&board, 1, &["layout"]);
+    ryueda(&board, 1, &["place", "mitayi", "net QSPI_SD0 bus QSPI_SD"]);
+    let after = layout_of(&board, "mitayi");
+    let drawn = after["buses"]
+        .as_object()
+        .unwrap()
+        .values()
+        .flat_map(|by| by.as_object().unwrap().values())
+        .flat_map(|d| d["entries"].as_array().unwrap())
+        .filter(|e| e["net"] == "qspi_sd0")
+        .count();
+    assert!(drawn > 0, "QSPI_SD0 is drawn in a bus: {after}");
+    let raw: Value =
+        serde_json::from_slice(&std::fs::read(board.join("blocks/mitayi/layout.json")).unwrap())
+            .unwrap();
+    assert_eq!(raw["format"], 7);
+    // A net that isn't the bus's member is refused.
+    let out = ryueda_envelope(&board, &["place", "mitayi", "net GND bus PAIR"]);
+    assert_eq!(out["ok"], false, "{out}");
+    assert!(out.to_string().contains("member"), "{out}");
+}
+
 /// Copies a project folder.
 fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();

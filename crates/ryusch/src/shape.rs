@@ -139,6 +139,30 @@ pub fn block_symbol(
     stack_symbol(key, name, &ports)
 }
 
+/// A harness connector (plan 18.C): a box named by the harness, an entry
+/// pin on the left for each of `entries` (`(name, net)`, a nested member
+/// by its first leaf's net) and the harness pin on the right, carrying
+/// harness `harness`. Drawn as a block symbol is, so it is placed, ruled
+/// and linted as a part.
+pub fn harness_connector(
+    key: &str,
+    name: &str,
+    entries: &[(String, Option<usize>)],
+    harness: usize,
+) -> Part {
+    let mut ports: Vec<(String, String, Flow, Option<usize>)> = entries
+        .iter()
+        .enumerate()
+        .map(|(i, (n, net))| ((i + 1).to_string(), n.clone(), Flow::In, *net))
+        .collect();
+    ports.push(("H".into(), String::new(), Flow::Out, None));
+    let mut part = block_symbol(key, name, &ports);
+    if let Some(pin) = part.pins.iter_mut().find(|p| p.number == "H") {
+        pin.harness = Some(harness);
+    }
+    part
+}
+
 /// A stack's symbol: a block placed several times by one parent, drawn
 /// once with copies behind it, offset down and to the right, and a badge
 /// saying how many. `ports` are `(number, name, flow, nets)`, `nets` the
@@ -202,6 +226,8 @@ pub fn stack_symbol(
         net: nets.first().copied().flatten(),
         nc: false,
         show_number: false,
+        bus: None,
+        harness: None,
         layers: nets.iter().skip(1).copied().collect(),
     };
     // The box spans x 0..w, y -h..0; rows start two steps below the top
@@ -341,6 +367,8 @@ pub fn port_symbol(key: &str, name: &str, flow: Flow, net: Option<usize>) -> Par
             net,
             nc: false,
             show_number: false,
+            bus: None,
+            harness: None,
             layers: Vec::new(),
         }],
     }
@@ -374,6 +402,8 @@ mod tests {
                     net: None,
                     nc: false,
                     show_number: false,
+                    bus: None,
+                    harness: None,
                     layers: Vec::new(),
                 },
                 Pin {
@@ -386,6 +416,8 @@ mod tests {
                     net: None,
                     nc: false,
                     show_number: false,
+                    bus: None,
+                    harness: None,
                     layers: Vec::new(),
                 },
             ],

@@ -1160,6 +1160,111 @@ fn components_section(golden: &mut Golden) {
     }
 }
 
+/// Fastener joints (ryucad 50.A): a plate counterbored for ISO 4762 M3 on
+/// one tapped M3 6 deep, ten holes each in a row 10 mm apart, and three
+/// screws: one beside its seat, one 0.3 mm out of line, one high above
+/// its joint; `fasteners.list` with lone holes and `fasteners.check`,
+/// canonical, at one thread and four.
+fn fasteners_section(golden: &mut Golden) {
+    use serde_json::json;
+    let mut s = golden.section("fasteners");
+    let call = |s: &mut ryucad::session::Session, m: &str, p: serde_json::Value| {
+        ryucad::server::handle(s, ryucad::proto::Request::from_rpc(m, Some(p)).unwrap())
+            .unwrap_or_else(|e| panic!("{m}: {e}"))
+    };
+    let build = || {
+        let dir = tempfile::tempdir().unwrap();
+        ryucad::server::init(dir.path(), None).unwrap();
+        let mut ses = ryucad::session::Session::open(dir.path()).unwrap();
+        for (id, z, spec) in [
+            ("top", 5, "CBORE ISO4762 M3 THRU"),
+            ("base", 10, "M3x0.5-6H 6 DEEP, DRILL 8 DEEP 118DEG"),
+        ] {
+            call(&mut ses, "part.create", json!({"part": id}));
+            call(
+                &mut ses,
+                "feature.add",
+                json!({"part": id, "type": "box", "id": "b", "params": {"x": 120, "y": 20, "z": z}}),
+            );
+            call(
+                &mut ses,
+                "feature.add",
+                json!({"part": id, "type": "point", "id": "c", "by": "coordinates",
+                       "coordinates": [10, 10, z]}),
+            );
+            call(
+                &mut ses,
+                "feature.add",
+                json!({"part": id, "type": "hole", "id": "h", "spec": spec,
+                       "targets": ["b"], "places": {"a": {"at": format!("{id}/c")}}}),
+            );
+            call(
+                &mut ses,
+                "feature.add",
+                json!({"part": id, "type": "pattern", "id": "row", "features": ["h"],
+                       "direction": "x", "spacing": 10, "count": 10}),
+            );
+        }
+        call(&mut ses, "part.create", json!({"part": "screw"}));
+        call(
+            &mut ses,
+            "feature.add",
+            json!({"part": "screw", "type": "component", "id": "component",
+                   "family": "socket_head_screw", "thread": "iso_metric:M3",
+                   "dimensions": {"length": "8 mm", "head_diameter": "5.5 mm", "head_height": "3 mm",
+                                  "socket_across_flats": "2.5 mm", "socket_depth": "1.3 mm"}}),
+        );
+        call(
+            &mut ses,
+            "part.create",
+            json!({"part": "frame", "kind": "assembly"}),
+        );
+        call(
+            &mut ses,
+            "feature.add",
+            json!({"part": "frame", "type": "instance", "id": "b", "of": "base", "fixed": true}),
+        );
+        call(
+            &mut ses,
+            "feature.add",
+            json!({"part": "frame", "type": "instance", "id": "t", "of": "top",
+                   "placement": {"origin": [0, 0, 10]}}),
+        );
+        for (id, x, z) in [("s1", 10.0, 12.0), ("s2", 20.3, 12.0), ("s3", 30.0, 20.0)] {
+            call(
+                &mut ses,
+                "feature.add",
+                json!({"part": "frame", "type": "instance", "id": id, "of": "screw",
+                       "placement": {"origin": [x, 10.0, z]}}),
+            );
+        }
+        let list = call(
+            &mut ses,
+            "fasteners.list",
+            json!({"part": "frame", "holes": true}),
+        );
+        let check = call(&mut ses, "fasteners.check", json!({"part": "frame"}));
+        (
+            ryucad::doc::canonical::to_string(&list),
+            ryucad::doc::canonical::to_string(&check),
+        )
+    };
+    let answers: Vec<_> = [1, 4]
+        .into_iter()
+        .map(|n| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(n)
+                .stack_size(64 << 20)
+                .build()
+                .unwrap()
+                .install(build)
+        })
+        .collect();
+    assert_eq!(answers[0], answers[1], "one thread and four");
+    s.str(&answers[0].0);
+    s.str(&answers[0].1);
+}
+
 /// Paths and helices (plan 13.B): a filleted box's rim from one edge
 /// propagated, a path of sketch curves across two sketches, helices right
 /// and left, tapered and from a start point, a path along one, and datums
@@ -8584,6 +8689,7 @@ sections! {
     datums => datums_section(&mut golden),
     coordinate_systems => coordinate_systems_section(&mut golden),
     components => components_section(&mut golden),
+    fasteners => fasteners_section(&mut golden),
     fields => fields_section(&mut golden),
     paths => paths_section(&mut golden),
     sweeps_along => sweeps_along_section(&mut golden),

@@ -14,7 +14,7 @@ use super::junction::{
 };
 use crate::Error;
 use crate::circuit::{ModelParams, Node};
-use crate::core::{AcLoad, C64, Device, Init, Load, Mode, Trunc, Var};
+use crate::core::{AcLoad, C64, Conv, Device, Init, Load, Mode, Trunc, Var};
 
 /// A Gummel-Poon model's parameters (SPICE3's names and defaults),
 /// checked. An infinite `vaf`, `var`, `ikf`, `ikr` or `vtf` (not given,
@@ -228,7 +228,10 @@ const QBE: usize = 12;
 const QBC: usize = 14;
 const QCS: usize = 16;
 const QBX: usize = 18;
-const STATES: usize = 20;
+/// The static collector and base currents.
+const CC: usize = 20;
+const CB: usize = 21;
+const STATES: usize = 22;
 
 /// A Gummel-Poon transistor: collector, base, emitter and substrate
 /// (ground when not given), and its inner collector, base and emitter
@@ -401,6 +404,48 @@ impl Bjt {
         }
     }
 
+    /// The static currents and conductances at `vbe`, `vbc` (polarity
+    /// removed): `BJTload`'s junctions, base charge and terminal
+    /// currents, before any charge.
+    fn statics(&self, vbe: f64, vbc: f64, gmin: f64) -> Statics {
+        let csat = self.csat;
+        let [cbe, gbe, cben, gben] =
+            Bjt::junction(vbe, csat, self.vt * self.nf, self.c2, self.vte, gmin);
+        let [cbc, gbc, cbcn, gbcn] =
+            Bjt::junction(vbc, csat, self.vt * self.nr, self.c4, self.vtc, gmin);
+        let q1 = 1.0 / (1.0 - self.inv_vaf * vbc - self.inv_var * vbe);
+        let (qb, dqbdve, dqbdvc) = if self.oik == 0.0 && self.oikr == 0.0 {
+            (q1, q1 * q1 * self.inv_var, q1 * q1 * self.inv_vaf)
+        } else {
+            let q2 = self.oik * cbe + self.oikr * cbc;
+            let arg = (1.0 + 4.0 * q2).max(0.0);
+            let sqarg = if arg != 0.0 { ryu_math::sqrt(arg) } else { 1.0 };
+            let qb = q1 * (1.0 + sqarg) / 2.0;
+            (
+                qb,
+                q1 * (qb * self.inv_var + self.oik * gbe / sqarg),
+                q1 * (qb * self.inv_vaf + self.oikr * gbc / sqarg),
+            )
+        };
+        let (cex, gex) = (cbe, gbe);
+        let go = (gbc + (cex - cbc) * dqbdvc / qb) / qb;
+        Statics {
+            cbe,
+            gbe,
+            cbc,
+            gbc,
+            qb,
+            dqbdve,
+            dqbdvc,
+            cc: (cex - cbc) / qb - cbc / self.br - cbcn,
+            cb: cbe / self.bf + cben + cbc / self.br + cbcn,
+            gpi: gbe / self.bf + gben,
+            gmu: gbc / self.br + gbcn,
+            go,
+            gm: (gex - (cex - cbc) * dqbdve / qb) / qb - go,
+        }
+    }
+
     /// A junction's ideal and leakage currents and conductances at `v`:
     /// `(c, g, cn, gn)` for saturation current `csat` with thermal
     /// voltage `vtn`, leakage `cl` with `vtl`, gmin across the ideal one
@@ -421,6 +466,24 @@ impl Bjt {
             [g * v, g, gn * v, gn]
         }
     }
+}
+
+/// A transistor's static currents and conductances at its junction
+/// voltages.
+struct Statics {
+    cbe: f64,
+    gbe: f64,
+    cbc: f64,
+    gbc: f64,
+    qb: f64,
+    dqbdve: f64,
+    dqbdvc: f64,
+    cc: f64,
+    cb: f64,
+    gpi: f64,
+    gmu: f64,
+    go: f64,
+    gm: f64,
 }
 
 impl Device for Bjt {
@@ -472,33 +535,22 @@ impl Device for Bjt {
         if limited {
             ctx.unconverged(&self.name);
         }
-        let csat = self.csat;
-        let [cbe, gbe, cben, gben] =
-            Bjt::junction(vbe, csat, self.vt * self.nf, self.c2, self.vte, gmin);
-        let [cbc, gbc, cbcn, gbcn] =
-            Bjt::junction(vbc, csat, self.vt * self.nr, self.c4, self.vtc, gmin);
-
-        // The base charge qb (normalised): the Early effect in q1, the
-        // knees in q2.
-        let q1 = 1.0 / (1.0 - self.inv_vaf * vbc - self.inv_var * vbe);
-        let (qb, dqbdve, dqbdvc) = if self.oik == 0.0 && self.oikr == 0.0 {
-            (q1, q1 * q1 * self.inv_var, q1 * q1 * self.inv_vaf)
-        } else {
-            let q2 = self.oik * cbe + self.oikr * cbc;
-            let arg = (1.0 + 4.0 * q2).max(0.0);
-            let sqarg = if arg != 0.0 { ryu_math::sqrt(arg) } else { 1.0 };
-            let qb = q1 * (1.0 + sqarg) / 2.0;
-            (
-                qb,
-                q1 * (qb * self.inv_var + self.oik * gbe / sqarg),
-                q1 * (qb * self.inv_vaf + self.oikr * gbc / sqarg),
-            )
-        };
-
-        // The terminal currents and their conductances.
-        let (cex, gex) = (cbe, gbe);
-        let mut cc = (cex - cbc) / qb - cbc / self.br - cbcn;
-        let mut cb = cbe / self.bf + cben + cbc / self.br + cbcn;
+        let Statics {
+            cbe,
+            gbe,
+            cbc,
+            gbc,
+            qb,
+            dqbdve,
+            dqbdvc,
+            cc,
+            cb,
+            gpi,
+            gmu,
+            go,
+            gm,
+        } = self.statics(vbe, vbc, gmin);
+        let (mut cc, mut cb) = (cc, cb);
         let gx = if self.has_base_resistance() {
             let mut rx = self.rbpr + self.rbpi / qb;
             if self.xjrb != 0.0 {
@@ -512,11 +564,7 @@ impl Device for Bjt {
         } else {
             0.0
         };
-        let mut gpi = gbe / self.bf + gben;
-        let mut gmu = gbc / self.br + gbcn;
-        let go = (gbc + (cex - cbc) * dqbdvc / qb) / qb;
-        let gm = (gex - (cex - cbc) * dqbdve / qb) / qb - go;
-
+        let (mut gpi, mut gmu) = (gpi, gmu);
         // The charges: diffusion (tf modulated by xtf, vtf, itf) and
         // depletion, and the substrate's.
         let (mut cbe_q, mut gbe_q, mut geqcb) = (cbe, gbe, 0.0);
@@ -567,6 +615,8 @@ impl Device for Bjt {
         s0[GM] = gm;
         s0[GO] = go;
         s0[GX] = gx;
+        s0[CC] = cc;
+        s0[CB] = cb;
         s0[GEQCB] = geqcb;
         s0[CAPBE] = capbe;
         s0[CAPBC] = capbc;
@@ -632,6 +682,22 @@ impl Device for Bjt {
         ctx.add(s, cp, -gccs);
         ctx.add(b, cp, -geqbx);
         ctx.add(cp, b, -geqbx);
+    }
+
+    /// `BJTconvTest`'s comparison, at the new solution: the collector
+    /// and base currents there against `cc + (gm + go)·Δvbe −
+    /// (go + gmu)·Δvbc` and `cb + gpi·Δvbe + gmu·Δvbc`.
+    fn conv_test(&self, ctx: &Conv) -> bool {
+        let s0 = &ctx.state0[self.st..];
+        let ty = self.polarity;
+        let vbe = ty * ctx.vd(self.bp, self.ep);
+        let vbc = ty * ctx.vd(self.bp, self.cp);
+        let (dbe, dbc) = (vbe - s0[VBE], vbc - s0[VBC]);
+        let (gpi, gmu, gm, go) = (s0[GPI], s0[GMU], s0[GM], s0[GO]);
+        let cchat = s0[CC] + (gm + go) * dbe - (go + gmu) * dbc;
+        let cbhat = s0[CB] + gpi * dbe + gmu * dbc;
+        let now = self.statics(vbe, vbc, ctx.gmin);
+        ctx.current(cchat, now.cc) && ctx.current(cbhat, now.cb)
     }
 
     fn ac_load(&self, ctx: &mut AcLoad) {
@@ -755,5 +821,18 @@ mod tests {
         assert!((b.is - want).abs() < 1e-15 * want);
         let bf = 100.0 * ryu_math::exp(1.5 * ryu_math::ln(t / REFTEMP));
         assert!((b.bf - bf).abs() < 1e-13 * bf);
+    }
+    /// `BJTconvTest`'s comparison by hand: an NPN at vbe 0.7 V, vce
+    /// 5 V. Its collector and base currents are exponential in vbe, so
+    /// 0.5 mV on the base passes and 2 mV fails, as the diode's does.
+    #[test]
+    fn the_current_test_compares_collector_and_base() {
+        use crate::dev::testing::{conv, settle};
+        let q = Bjt::new("q1", [1, 2, 0, 0], &model("npn", &[]), 1.0, false, ROOM).unwrap();
+        let x = [0.0, 5.0, 0.7];
+        let states = settle(&q, &x);
+        assert!(conv(&q, &x, &states));
+        assert!(conv(&q, &[0.0, 5.0, 0.7005], &states));
+        assert!(!conv(&q, &[0.0, 5.0, 0.702], &states));
     }
 }

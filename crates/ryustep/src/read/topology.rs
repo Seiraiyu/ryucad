@@ -254,6 +254,9 @@ impl Builder<'_, '_> {
                 }
             }
         };
+        let surface = self
+            .bounded_offset(surface, &loops)
+            .map_err(|e| invalid(surface_id, e))?;
         let sense = if same_sense ^ flip {
             Sense::Forward
         } else {
@@ -489,6 +492,77 @@ impl Builder<'_, '_> {
             }
         }
         Some(Ok(()))
+    }
+
+    /// #1689: an offset built over its basis's whole domain that reaches
+    /// past the size box (an extrusion's, whose domain runs the size box
+    /// along its direction) is built again over the domain its face uses:
+    /// in each direction that isn't periodic, the span of the face's
+    /// vertices and edge points on the basis, widened by a thousandth of
+    /// it and the resolution, within the basis's domain. That surface is
+    /// the face's own; other faces on the same entity keep theirs. Any
+    /// other surface, or an offset passing its focal surface, is `k`.
+    fn bounded_offset(&mut self, k: usize, loops: &[Loop]) -> Result<usize, ryukei::Error> {
+        let Surface::Offset(o) = &self.s.surfaces[k] else {
+            return Ok(k);
+        };
+        let b = self.s.surfaces[k].bounds();
+        let h = ryukei::tol::SIZE_BOX_HALF;
+        let inside = [b.min(), b.max()]
+            .iter()
+            .all(|p| [p.x, p.y, p.z].iter().all(|c| c.abs() <= h));
+        if inside || o.turned() {
+            return Ok(k);
+        }
+        let (base, d) = (o.base().clone(), o.distance());
+        let mut at = Vec::new();
+        for l in loops {
+            match l {
+                Loop::Edges(uses) => {
+                    for u in uses {
+                        let edge = &self.s.edges[u.edge];
+                        at.push(self.s.vertices[edge.start].point);
+                        at.push(self.s.vertices[edge.end].point);
+                        let [t0, t1] = edge.interval;
+                        let curve = &self.s.curves[edge.curve];
+                        for i in 1..8 {
+                            at.push(curve.point(t0 + (t1 - t0) * f64::from(i) / 8.0));
+                        }
+                    }
+                }
+                Loop::Vertex(v) => at.push(self.s.vertices[*v].point),
+            }
+        }
+        if at.is_empty() {
+            return Ok(k);
+        }
+        let params: Vec<[f64; 2]> = at
+            .iter()
+            .map(|p| {
+                let (u, v) = base.project(*p).param;
+                [u, v]
+            })
+            .collect();
+        let whole = base.domain();
+        let (pu, pv) = base.periods();
+        let mut domain = whole;
+        for (i, periodic) in [pu.is_some(), pv.is_some()].into_iter().enumerate() {
+            if periodic {
+                continue;
+            }
+            let lo = params.iter().map(|q| q[i]).fold(f64::INFINITY, f64::min);
+            let hi = params
+                .iter()
+                .map(|q| q[i])
+                .fold(f64::NEG_INFINITY, f64::max);
+            let pad = (hi - lo) * 1e-3 + ryukei::tol::LINEAR_RESOLUTION;
+            domain[i] = [(lo - pad).max(whole[i][0]), (hi + pad).min(whole[i][1])];
+        }
+        let Some(s) = base.offset_within(d, domain) else {
+            return Ok(k);
+        };
+        self.s.surfaces.push(s?);
+        Ok(self.s.surfaces.len() - 1)
     }
 
     fn surface(&mut self, id: Id) -> Result<usize, ImportError> {

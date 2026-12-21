@@ -400,6 +400,17 @@ pub fn route(
     ask: &Value,
     expected: Option<&str>,
 ) -> Result<Value> {
+    // Its refusals name nets by name, as DRC's findings do (#1757).
+    route_by_id(session, board, ask, expected)
+        .map_err(|e| super::drc::error_named_on(session, board, e))
+}
+
+fn route_by_id(
+    session: &mut Session,
+    board: &str,
+    ask: &Value,
+    expected: Option<&str>,
+) -> Result<Value> {
     let (id, before) = start(session, board, expected)?;
     let check = session.board_check(&id)?;
     let p = session.project();

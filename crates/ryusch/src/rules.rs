@@ -445,6 +445,33 @@ pub fn check(block: &Block, layout: &Layout) -> Vec<Violation> {
         for (part, shape, port) in &shapes {
             let pk = block.part(part).expect("placed parts are the block's");
             for (k, pin) in block.parts[pk].pins.iter().enumerate() {
+                // A bus or harness pin (plan 18.C) where its bus or harness
+                // is drawn on the sheet: one of the drawing's pins, on a
+                // run of its trunk.
+                let whole = match (pin.bus, pin.harness) {
+                    (Some(b), _) => block.buses.get(b).and_then(|x| {
+                        let d = layout.buses.get(&x.key)?.get(sid)?;
+                        Some((&x.key, &d.pins, &d.trunk))
+                    }),
+                    (_, Some(h)) => block.harnesses.get(h).and_then(|x| {
+                        let d = layout.harnesses.get(&x.key)?.get(sid)?;
+                        Some((&x.key, &d.pins, &d.trunk))
+                    }),
+                    _ => None,
+                };
+                if let Some((key, pins, trunk)) = whole {
+                    let on = format!("{part}/{}", pin.number);
+                    let node = route::node_of(shape.pins[k].end);
+                    let listed = pins.iter().any(|e| e.on == on && e.at == shape.pins[k].end);
+                    let reached = trunk.iter().any(|run| route::expand(run).contains(&node));
+                    if !listed || !reached {
+                        out.push(v(
+                            "connected",
+                            format!("{on} carries {key} but isn't joined to its line"),
+                            vec![on.clone(), key.clone()],
+                        ));
+                    }
+                }
                 let Some(n) = pin.drawn_net() else {
                     continue;
                 };
@@ -787,6 +814,7 @@ mod tests {
             Instruction::Net {
                 net: "rail:gnd".into(),
                 style: NetStyle::Grouped,
+                bus: None,
             },
         );
         let l = crate::engine::lay_out(&b).unwrap().layout;

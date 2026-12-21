@@ -1348,6 +1348,42 @@ fn blends_section(golden: &mut Golden) {
     }
 }
 
+/// ryukei 32.A (#1782): fillets past half an arc's radius, each a band
+/// of a spindle torus: a cylinder's rims at 0.6 and 0.9 of its radius, at
+/// the origin and placed far off askew. The body, its journal's length
+/// and its mesh.
+fn fillet_fixes_section(golden: &mut Golden) {
+    use ryukei::blend::{BlendKind, EdgeBlend, blend};
+    let mut s = golden.section("fillet_fixes");
+    let axis = Vector3::new(1.0, -2.0, 0.5).normalize().unwrap();
+    let far = Rigid::translation(Vector3::new(12.5, -3.25, 100.0))
+        .then_after(&Rigid::rotation(axis, 2.5));
+    let key = OpKey(0x3241);
+    for place in [Rigid::IDENTITY, far] {
+        let c = primitive::cylinder(key, 1.0, 3.0, &place).unwrap().0;
+        for radius in [0.6, 0.9] {
+            let blends: Vec<EdgeBlend> = c
+                .edges()
+                .map(|e| EdgeBlend {
+                    edge: c.edge(e).unwrap().name,
+                    kind: BlendKind::Fillet { radius },
+                })
+                .collect();
+            match blend(key, &c, &blends) {
+                Ok((r, journal)) => {
+                    s.str(&r.dump());
+                    s.u64(journal.events().len() as u64);
+                    hash_mesh(
+                        &mut s,
+                        &tessellate(&r, &MeshParams::new(2e-2, 0.5)).unwrap(),
+                    );
+                }
+                Err(e) => s.str(&format!("{e:?}")),
+            }
+        }
+    }
+}
+
 fn corners_section(golden: &mut Golden) {
     use FaceRole::*;
     use ryukei::blend::{BlendKind, Chamfer, EdgeBlend, blend};
@@ -4130,6 +4166,7 @@ sections! {
     booleans => booleans_section,
     pipes => pipes_section,
     blends => blends_section,
+    fillet_fixes => fillet_fixes_section,
     corners => corners_section,
     blend_booleans => blend_booleans_section,
     heal => heal_section,

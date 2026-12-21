@@ -64,6 +64,12 @@ jobs:
       # minutes rather than 16-24, the run still about an hour since every
       # target builds at once. (cargo-fuzz sets the release profile's debug
       # to line-tables-only by --config, which no environment overrides.)
+      # By 2026-12-20 ryueda alone peaked at 14.7 GB under those line
+      # tables and lost the runner again (#1760, #1819-#1823), so
+      # fuzz/Cargo.toml builds ryueda without debug info: 10.7 GB, the
+      # runner at 11.6 GB with nothing swapped (probe run 50686769955,
+      # ryucad 51.E). A build fits at 12,000 MB or less with under 1 GB
+      # swapped; this step's resources lines say how close it is.
       - name: Build
         id: build
         working-directory: fuzz

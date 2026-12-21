@@ -300,6 +300,32 @@ pub(crate) fn dispatch(
             min_engagement,
             rev.as_deref(),
         ),
+        Request::FastenersList {
+            part,
+            instance,
+            holes,
+            min_engagement,
+            protrusion,
+            rev,
+        } => crate::fasteners::Options::new(min_engagement, protrusion).and_then(|o| {
+            crate::fasteners::request(
+                session,
+                &part,
+                instance.as_deref(),
+                holes,
+                rev.as_deref(),
+                o,
+            )
+        }),
+        Request::FastenersCheck {
+            part,
+            instance,
+            min_engagement,
+            protrusion,
+            rev,
+        } => crate::fasteners::Options::new(min_engagement, protrusion).and_then(|o| {
+            crate::fasteners::check::request(session, &part, instance.as_deref(), rev.as_deref(), o)
+        }),
         Request::FormsList {
             part,
             solid,
@@ -774,6 +800,7 @@ pub(crate) fn dispatch(
             holes,
             edge_factor,
             min_engagement,
+            fasteners,
         } => holes
             .then(|| crate::hole::check::Options::new(edge_factor, min_engagement))
             .transpose()
@@ -785,6 +812,7 @@ pub(crate) fn dispatch(
                     results,
                     interference,
                     holes,
+                    fasteners.then(crate::fasteners::Options::default),
                 )
             }),
         Request::Diff {

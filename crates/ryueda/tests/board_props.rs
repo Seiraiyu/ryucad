@@ -1173,11 +1173,12 @@ fn live_equals_a_rebuild_after_every_edit() {
             }
             let before = files.clone();
             // Kinds 8 and 9 are what a shove, a drag and a via move write
-            // (ryueda 8.B).
+            // (ryueda 8.B); 12 and 13 move a pour's islands and open a net
+            // (ryueda 21.C: the kept view, compare and measures).
             // Kind 11 renames a net (ryueda 18.B): the carried pieces
             // must not keep the old names in the findings.
             let mut renamed = false;
-            match board_gen::next(&mut r) % 12 {
+            match board_gen::next(&mut r) % 14 {
                 10 if history.len() > 1 => {
                     history.pop();
                     files = history.last().unwrap().clone();
@@ -1188,7 +1189,8 @@ fn live_equals_a_rebuild_after_every_edit() {
                     renamed = true;
                 }
                 k => {
-                    board_gen::edit(&mut files, &spec, k.min(9), &mut r);
+                    let kind = if k >= 12 { k } else { k.min(9) };
+                    board_gen::edit(&mut files, &spec, kind, &mut r);
                     history.push(files.clone());
                 }
             }
@@ -2462,8 +2464,8 @@ fn with_writes_equals_load_from() {
                     // board's folder that is none of its kinds.
                     next.insert("boards/notes.txt".into(), b"x".to_vec());
                     next.insert("boards/main/tracks/Bad Name.json".into(), b"{}".to_vec());
-                    // And a track naming a net its design lacks, then
-                    // that track fixed: its fault comes and goes alone.
+                    // And a track naming a net its design lacks: its
+                    // fault comes with it, carried as a load reads it.
                     let bad = |net: &str| {
                         format!(
                             r#"{{"format":1,"kind":"ryueda.track","layer":"top","net":"{net}","points":[[1000000,1000000],[2000000,1000000]],"width_nm":250000}}"#
@@ -2472,14 +2474,14 @@ fn with_writes_equals_load_from() {
                     };
                     let key = format!("boards/main/tracks/zz{step}.json");
                     next.insert(key.clone(), bad("no-such-net"));
-                    let fixed = carry(&p, &files, &next, &written);
+                    let bad_net = carry(&p, &files, &next, &written);
                     assert_eq!(
-                        format!("{fixed:#?}"),
+                        format!("{bad_net:#?}"),
                         format!("{:#?}", load(&next)),
                         "seed {seed} step {step}: a bad net"
                     );
                     assert!(
-                        fixed
+                        bad_net
                             .board_faults
                             .iter()
                             .any(|f| f.error.code == ryueda::error::Code::BoardNetNotFound),
