@@ -1,11 +1,11 @@
-# Temporary (ryucad 53 design): report 1542's recommendation 3, ryueda
-# and ryucad at opt-level 0 with ryukei kept at 1, paired with today's
+# Temporary (ryucad 53 design): codegen-units = 4 in the ci profile
+# (today rustc's default for a non-incremental build, 16), paired with today's
 # build on one Windows runner (base, variant, base, cold each time),
 # build and tests both timed. Never merged.
 name: build cost probe 53
 on:
   push:
-    branches: ["scratch/ryucad-53-opt0"]
+    branches: ["scratch/ryucad-53-cgu4"]
 permissions:
   contents: read
 env:
@@ -14,7 +14,7 @@ env:
   PROPTEST_RNG_SEED: "7275"
 jobs:
   probe:
-    name: ${{ matrix.os }} (opt0 eda+cad, pair ${{ matrix.pair }})
+    name: ${{ matrix.os }} (cgu4, pair ${{ matrix.pair }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 330
     strategy:
@@ -34,9 +34,8 @@ jobs:
           set -u
           mkdir -p probe
           apply() {
-            for c in ryueda ryucad; do
-              printf '\n[profile.ci.package.%s]\nopt-level = 0\n' "$c" >> Cargo.toml
-            done
+            sed -i 's/^incremental = false$/incremental = false\ncodegen-units = 4/' Cargo.toml
+            grep -n -A5 '^\[profile.ci\]' Cargo.toml
           }
           one() {
             cargo clean
