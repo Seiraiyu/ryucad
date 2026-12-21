@@ -179,57 +179,101 @@ impl Spec {
     }
 }
 
-/// Each non-ground supply net of an IC or regulator: its capacitors to
-/// ground, against its `decoupling` (else one per supply pin on that net,
-/// of any value). By connection, not by where they are drawn: layouts
-/// and people draw bypass capacitors on a power sheet apart from their
-/// part (the RP2040's nine on +3V3 are), and the board, not the drawing,
-/// says how near they sit.
+/// Each non-ground supply net of the ICs and regulators: its capacitors
+/// to ground, pooled, against the sum of what the parts on it want (each
+/// part's `decoupling`, else one per supply pin on that net, of any
+/// value). A capacitor counts once: the wants are matched largest first,
+/// each by the smallest capacitor left that meets it, and a part with a
+/// want left unmet is the finding.
+///
+/// By connection, not by where they are drawn: layouts and people draw
+/// bypass capacitors on a power sheet apart from their part (the
+/// RP2040's nine on +3V3 are), and the board, not the drawing, says how
+/// near they sit.
 fn decoupling_missing(cx: &Cx, out: &mut Vec<Hit>) {
+    use std::collections::BTreeMap;
+    // Net -> part -> its supply pins on the net.
+    let mut parts: BTreeMap<usize, BTreeMap<usize, Vec<usize>>> = BTreeMap::new();
     for (o, occ) in cx.nl.occurrences.iter().enumerate() {
         if !cx.subject(o) || !matches!(cat(cx, o), Some(Category::Ic | Category::Regulator)) {
             continue;
         }
-        let spec_text = cx.m.comps[o].params.get("decoupling");
-        let spec = spec_text.and_then(|t| Spec::read(t));
-        let mut by_net: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
         for (i, pin) in occ.pins.iter().enumerate() {
             if pin.ty == Some(PinType::PowerIn)
                 && let Some(n) = pin.net
                 && !cx.m.nets[n].ground
             {
-                by_net.entry(n).or_default().push(i);
+                parts.entry(n).or_default().entry(o).or_default().push(i);
             }
         }
-        for (n, pins) in by_net {
-            let caps: Vec<f64> =
-                cx.m.across(n, Category::Capacitor)
-                    .iter()
-                    .filter(|(c, other)| cx.subject(*c) && cx.m.nets[*other].ground)
-                    .map(|(c, _)| {
-                        cx.m.quantity(*c, Dim::CAPACITANCE, "capacitance")
-                            .unwrap_or(0.0)
-                    })
-                    .collect();
-            let (ok, want) = match (&spec, spec_text) {
-                (Some(s), Some(t)) => (s.met(&caps), t.clone()),
-                _ => (caps.len() >= pins.len(), format!("{}x any", pins.len())),
-            };
-            if ok {
-                continue;
+    }
+    for (n, on_net) in parts {
+        let caps: Vec<f64> =
+            cx.m.across(n, Category::Capacitor)
+                .iter()
+                .filter(|(c, other)| cx.subject(*c) && cx.m.nets[*other].ground)
+                .map(|(c, _)| {
+                    cx.m.quantity(*c, Dim::CAPACITANCE, "capacitance")
+                        .unwrap_or(0.0)
+                })
+                .collect();
+        // Every part's wants: (farads, 0 for any; part), largest first.
+        let mut wants: Vec<(f64, usize)> = Vec::new();
+        let mut want_text: BTreeMap<usize, String> = BTreeMap::new();
+        for (&o, pins) in &on_net {
+            let text = cx.m.comps[o].params.get("decoupling");
+            match text.and_then(|t| Spec::read(t)) {
+                Some(s) => {
+                    for (k, f) in &s.0 {
+                        wants.extend(std::iter::repeat_n((*f, o), *k));
+                    }
+                    want_text.insert(o, text.cloned().unwrap_or_default());
+                }
+                None => {
+                    wants.extend(std::iter::repeat_n((0.0, o), pins.len()));
+                    want_text.insert(o, format!("{}x any", pins.len()));
+                }
+            }
+        }
+        wants.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        let mut left = caps.clone();
+        left.sort_by(|a, b| b.total_cmp(a));
+        let mut got: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut short: BTreeMap<usize, usize> = BTreeMap::new();
+        for (w, o) in wants {
+            match left.iter().rposition(|c| *c >= w * 0.8) {
+                Some(k) => {
+                    left.remove(k);
+                    *got.entry(o).or_default() += 1;
+                }
+                None => *short.entry(o).or_default() += 1,
+            }
+        }
+        let shared = on_net.len() > 1;
+        for (o, missing) in short {
+            let want = &want_text[&o];
+            let found = got.get(&o).copied().unwrap_or(0);
+            let mut message = format!(
+                "{}'s supply {} has {found} capacitor(s) to ground for it; it wants {want}",
+                cx.m.comps[o].refdes, cx.nl.nets[n].name
+            );
+            if shared {
+                message.push_str(&format!(
+                    " (the net's {} capacitor(s) are shared by {} parts)",
+                    caps.len(),
+                    on_net.len()
+                ));
             }
             out.push(Hit {
                 code: "sch_decoupling_missing",
                 occ: o,
-                pins,
-                also: Vec::new(),
-                message: format!(
-                    "{}'s supply {} has {} capacitor(s) to ground; it wants {want}",
-                    cx.m.comps[o].refdes,
-                    cx.nl.nets[n].name,
-                    caps.len()
-                ),
-                details: json!({"want": want, "found": format!("{}", caps.len())}),
+                pins: on_net[&o].clone(),
+                also: on_net.keys().copied().filter(|k| *k != o).collect(),
+                message,
+                details: json!({
+                    "want": want,
+                    "found": format!("{found} of {}", found + missing),
+                }),
             });
         }
     }

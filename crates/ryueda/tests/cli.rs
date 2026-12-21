@@ -25566,3 +25566,69 @@ fn a_missing_pull_is_found() {
         "{f:?}"
     );
 }
+
+/// ryueda 18.E (Task 11, the coxswain's review): a net's capacitors are
+/// pooled among the parts it supplies, and each counts once: two ICs on
+/// one net with one capacitor between them is one finding.
+#[test]
+fn decoupling_is_pooled_per_net() {
+    let p = Pair::rp2040();
+    for r in ["U92", "U93"] {
+        add_part(
+            &p,
+            &format!("ic_{}", r.to_lowercase()),
+            r,
+            &[
+                ("1", "VCC", "power_in", "left"),
+                ("2", "GND", "power_in", "left"),
+            ],
+            "ic",
+            json!({}),
+        );
+        p.ok(&[
+            "connect",
+            &format!("mitayi/{}/2", r.to_lowercase()),
+            "rail:gnd",
+        ]);
+    }
+    p.ok(&[
+        "component",
+        "add",
+        "mitayi",
+        "--of",
+        "c_0_1uf",
+        "--id",
+        "c92",
+        "--refdes",
+        "C92",
+    ]);
+    net_of(&p, "VX", &["u92/1", "u93/1", "c92/1"]);
+    p.ok(&["connect", "mitayi/c92/2", "rail:gnd"]);
+    p.ok(&["layout"]);
+    let on_vx = |p: &Pair| -> Vec<Value> {
+        findings_of(p, "mitayi", "sch_decoupling_missing")
+            .into_iter()
+            .filter(|f| f["message"].as_str().unwrap().contains("VX"))
+            .collect()
+    };
+    let f = on_vx(&p);
+    assert_eq!(f.len(), 1, "one capacitor for two parts: {f:?}");
+    assert_eq!(f[0]["refs"][0], "u93", "{f:?}");
+    assert_eq!(f[0]["details"]["found"], "0 of 1", "{f:?}");
+    // A second capacitor covers both.
+    p.ok(&[
+        "component",
+        "add",
+        "mitayi",
+        "--of",
+        "c_0_1uf",
+        "--id",
+        "c93",
+        "--refdes",
+        "C93",
+    ]);
+    p.ok(&["connect", "mitayi/c93/1", "VX"]);
+    p.ok(&["connect", "mitayi/c93/2", "rail:gnd"]);
+    p.ok(&["layout"]);
+    assert!(on_vx(&p).is_empty());
+}
