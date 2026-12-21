@@ -401,3 +401,112 @@ fn a_squircles_rim_written_to_four_decimals_is_filleted() {
         near(got, a * (len - 2.0 * PI * d), 2.0 * chord_bound(r, len));
     }
 }
+
+/// A 40 × 30 × 10 mm prism with R5 corners notched from below at its
+/// y = 0 side (x from 10 to 20 mm, 10 mm deep, `high` mm high), the
+/// notch's edges along y filleted 3 mm: the bottom one at x = 10, or with
+/// `all` its four. #1786 item 4's ground in small: a fillet's end curve on
+/// the y = 0 wall runs on, tangent, into the wall's bottom edge, and the
+/// rim round the prism's foot runs on from there through its corners.
+fn notched_prism(high: f64, all: bool) -> Body {
+    use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
+    let prism = rounded_prism(40.0 * MM, 30.0 * MM, 5.0 * MM, 10.0 * MM, &Rigid::IDENTITY);
+    let notch = primitive::block(
+        OpKey(3),
+        10.0 * MM,
+        11.0 * MM,
+        (high + 1.0) * MM,
+        &Rigid::IDENTITY,
+    )
+    .unwrap()
+    .0;
+    let tool = Tool {
+        key: ToolKey(1),
+        body: &notch,
+        place: Rigid::translation(Vector3::new(10.0 * MM, -MM, -MM)),
+    };
+    let b = boolean(OpKey(4), BooleanOp::Subtract, &prism, &[tool])
+        .unwrap()
+        .0;
+    let along = edges_where(&b, &Rigid::IDENTITY, |p, q| {
+        let x = |v: f64| at(p[0], v * MM) && at(q[0], v * MM);
+        let z = |v: f64| at(p[2], v * MM) && at(q[2], v * MM);
+        (x(10.0) && z(0.0)) || (all && (x(20.0) || x(10.0)) && (z(0.0) || z(high)))
+    });
+    assert_eq!(along.len(), if all { 4 } else { 1 });
+    let blends: Vec<_> = along.iter().map(|&e| fillet(e, 3.0 * MM)).collect();
+    blended(&b, &blends)
+}
+
+/// #1786 item 4 in small: after the notch's 3 mm fillet, a 1 mm pass
+/// along the notch's upright edge, down that fillet's end curve and on
+/// round the prism's foot to the notch's other side. The first stretch
+/// rails on the wall (the joins there share it), the rest on the
+/// underside (its corners' joins share that): the chain changes its rail
+/// face where the wall's bottom edge meets the first corner arc. Against
+/// Pappus: one section swept along the centroids' path.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn a_pass_round_an_earlier_fillets_end_changes_its_rail_face() {
+    let b = notched_prism(5.0, false);
+    let mm = |v: f64| v * MM;
+    let on_wall = |p: [f64; 3]| at(p[1], 0.0) && p[0] > mm(6.0) && p[0] <= mm(10.0) + 1e-9;
+    let chain = edges_where(&b, &Rigid::IDENTITY, |p, q| {
+        let rim = at(p[2], 0.0) && at(q[2], 0.0);
+        let in_notch = |s: [f64; 3]| s[1] > mm(0.5) && s[0] > mm(6.0) && s[0] < mm(21.0);
+        (rim && !in_notch(p) && !in_notch(q))
+            || (on_wall(p) && on_wall(q) && (p[2] > 1e-9 || q[2] > 1e-9))
+    });
+    // The upright edge, the end curve, and the foot's nine edges.
+    assert_eq!(chain.len(), 11, "{chain:?}");
+    let r = 1.0;
+    let blends: Vec<_> = chain.iter().map(|&e| fillet(e, mm(r))).collect();
+    let f = blended(&b, &blends);
+    let (a, d) = corner(r);
+    let quarter = PI / 2.0;
+    let path =
+        2.0 + quarter * (3.0 - d) + 2.0 + 4.0 * quarter * (5.0 - d) + 20.0 + 30.0 + 20.0 + 15.0;
+    let mm3 = MM * MM * MM;
+    let got = (volume(&b, 2e-7) - volume(&f, 2e-7)) / mm3;
+    near(got, a * path, 2.0 * chord_bound(r, path));
+}
+
+/// A closed chain whose rail face changes twice: after the notch's four
+/// 3 mm fillets, a 1 mm pass round the notch's mouth on the y = 0 wall
+/// (its uprights, the four fillets' end curves, its ceiling) and round the
+/// prism's foot. The mouth's joins share the wall, the foot's corners the
+/// underside: the rail face switches where the wall's bottom edges meet
+/// the first corner arcs. Against Pappus.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn a_closed_pass_round_a_notchs_mouth_switches_twice() {
+    let (high, r) = (8.0, 1.0);
+    let b = notched_prism(high, true);
+    let mm = |v: f64| v * MM;
+    let in_mouth = |p: [f64; 3]| at(p[1], 0.0) && p[0] > mm(6.0) && p[0] < mm(24.0);
+    let chain = edges_where(&b, &Rigid::IDENTITY, |p, q| {
+        let rim = at(p[2], 0.0) && at(q[2], 0.0);
+        let in_notch = |s: [f64; 3]| s[1] > mm(0.5) && s[0] > mm(6.0) && s[0] < mm(24.0);
+        let mouth = in_mouth(p) && in_mouth(q) && (p[2] > 1e-9 || q[2] > 1e-9);
+        (rim && !in_notch(p) && !in_notch(q)) || mouth
+    });
+    // Two uprights, four end curves, the ceiling, and the foot's nine.
+    assert_eq!(chain.len(), 16, "{chain:?}");
+    let blends: Vec<_> = chain.iter().map(|&e| fillet(e, mm(r))).collect();
+    let f = blended(&b, &blends);
+    let (a, d) = corner(r);
+    let quarter = PI / 2.0;
+    let upright = high - 6.0;
+    let mouth = 2.0 * upright + 4.0 * quarter * (3.0 - d) + 4.0;
+    let foot = 2.0 + 4.0 * quarter * (5.0 - d) + 20.0 + 30.0 + 20.0 + 12.0;
+    let path = mouth + foot;
+    let mm3 = MM * MM * MM;
+    let got = (volume(&b, 2e-7) - volume(&f, 2e-7)) / mm3;
+    near(got, a * path, 2.0 * chord_bound(r, path));
+}
