@@ -1274,6 +1274,115 @@ mod tests {
         }
     }
 
+    /// ryueda 16.D's sliver prefilter: a layer is judged when any part on
+    /// it is under its least. Two boards where only one kind of part is:
+    /// pads (the least raised between a pad's sides, no tracks), and a
+    /// footprint's 80 µm copper finger, out past its pad (a sliver) or
+    /// wholly inside it (none: the pad's copper is judged with it). A part moved by an
+    /// edit says what a rebuild says, and the slivers are found.
+    fn sliver_after_a_move(pad: bool, graphic: Option<[i64; 2]>, found: bool) {
+        use crate::board::shapes::tests::{placed_on, with_graphic};
+        use crate::error::Code;
+        let build = |files: &[(String, String)]| {
+            let (d, mut p, id) = placed_on(2, files);
+            if let Some([from, to]) = graphic {
+                // Along the footprint's x axis, over its pad at +x (its
+                // copper from 0.24 to 0.78 mm).
+                with_graphic(
+                    &mut p,
+                    "copper.top",
+                    serde_json::json!({"type": "line", "start": [from, 0], "end": [to, 0], "width_nm": 80_000}),
+                );
+            }
+            (d, p, id)
+        };
+        let mut files: Vec<(String, String)> = Vec::new();
+        if pad {
+            // The least between a top pad's sides: under its short side,
+            // so the opening takes it all, and over its long one, so what
+            // it takes is a sliver, not a corner's remnant
+            // (`ryu_copper::fill::slivers`).
+            let (_d, p, id) = build(&files);
+            let c = drc::check(&p, &p.boards[&id]).unwrap();
+            let pd = c
+                .shapes
+                .pads
+                .iter()
+                .filter(|p| p.net.is_some() && p.top && !p.bottom)
+                .max_by_key(|p| (p.size[0] - p.size[1]).abs())
+                .expect("a top pad with a net");
+            let (short, long) = (pd.size[0].min(pd.size[1]), pd.size[0].max(pd.size[1]));
+            assert!(long - short > 20_000, "{:?}", pd.size);
+            let least = short + (long - short) / 2;
+            files.push((
+                "boards/b/rules.json".to_owned(),
+                format!(
+                    r#"{{"defaults":{{"copper_sliver_min_nm":{least}}},"format":1,"kind":"ryueda.board-rules"}}"#
+                ),
+            ));
+        }
+        let (_d0, p0, id) = build(&files);
+        let base = drc::check(&p0, &p0.boards[&id]).unwrap();
+        // No track or via: only the pads, or the graphic, are under the
+        // least.
+        assert!(base.shapes.tracks.is_empty() && base.shapes.vias.is_empty());
+        let slivers = |c: &BoardCheck| {
+            c.findings
+                .iter()
+                .filter(|f| f.code == Code::CopperSliver)
+                .count()
+        };
+        assert_eq!(slivers(&base) > 0, found, "{:#?}", base.findings);
+        // The part the sliver is on.
+        let at: Vec<i64> = base
+            .findings
+            .iter()
+            .find(|f| f.code == Code::CopperSliver)
+            .map_or(vec![0, 0], |f| {
+                serde_json::from_value(f.details["at"].clone()).unwrap()
+            });
+        let occ = base
+            .shapes
+            .pads
+            .iter()
+            .min_by_key(|p| (p.at.x - at[0]).abs() + (p.at.y - at[1]).abs())
+            .unwrap()
+            .occurrence
+            .clone();
+        let name = crate::board::file::placement_name(&occ);
+        let placed = p0.boards[&id].placements[&occ].item.clone().unwrap();
+        let mut live = Live::build(&p0, &p0.boards[&id]).unwrap();
+        for (i, dx) in [40_000, -30_000, 0].into_iter().enumerate() {
+            let mut pl = placed.clone();
+            pl.at = [pl.at[0] + dx, pl.at[1]];
+            files.retain(|(k, _)| !k.contains("/placements/"));
+            files.push((
+                format!("boards/b/placements/{name}.json"),
+                crate::doc::to_string(&pl, super::super::PLACEMENT_KIND, 1),
+            ));
+            let (_d, p, _) = build(&files);
+            let bf = &p.boards[&id];
+            assert_eq!(live.update(&p, bf).unwrap(), Update::Edited, "step {i}");
+            let fresh = drc::check(&p, bf).unwrap();
+            assert_eq!(said(live.check()), said(&fresh), "step {i}");
+            assert_eq!(slivers(&fresh) > 0, found, "step {i}");
+        }
+    }
+
+    #[test]
+    fn a_layer_whose_only_narrow_parts_are_pads_is_judged() {
+        sliver_after_a_move(true, None, true);
+    }
+
+    #[test]
+    fn a_layer_whose_only_narrow_part_is_a_graphic_is_judged() {
+        // Out from the origin past the pad: a sliver beside it.
+        sliver_after_a_move(false, Some([0, 600_000]), true);
+        // Wholly inside the pad: the pad's copper holds it, so none. A
+        // layer left unjudged would see the finger alone.
+        sliver_after_a_move(false, Some([400_000, 620_000]), false);
+    }
+
     #[test]
     #[cfg_attr(debug_assertions, ignore = "release only: seeded edits about pours")]
     fn seeded_edits_about_pours_check_as_a_rebuild() {

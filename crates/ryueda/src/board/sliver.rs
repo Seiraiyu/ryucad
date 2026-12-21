@@ -115,7 +115,13 @@ pub fn slivers<'s>(s: &'s BoardShapes, board: &str, rules: &Rules, scope: &Scope
         rules.copper_sliver_min_of(&sub)
     };
     let mut leasts: BTreeMap<(usize, &'s str), i64> = BTreeMap::new();
+    // No least is above this: copper as wide is never narrow, and isn't
+    // looked up by net.
+    let most = rules.copper_sliver_min_max();
     let mut narrow = |l: usize, net: &'s str, across: Option<i64>| -> bool {
+        if across.is_some_and(|a| a >= most - SLACK) {
+            return false;
+        }
         let r = *leasts
             .entry((l, net))
             .or_insert_with(|| least_of(l, net).value);

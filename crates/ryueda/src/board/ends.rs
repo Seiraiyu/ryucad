@@ -98,66 +98,62 @@ impl<'a> Index<'a> {
     fn of(s: &'a BoardShapes, region: Option<&[Rect]>) -> Index<'a> {
         let n = s.n();
         let mut items: Vec<Vec<Item>> = (0..n).map(|_| Vec::new()).collect();
-        let item = |net, shape, track, via| Item {
-            net,
-            shape,
-            track,
-            via,
-            body: OnceCell::new(),
-            core: OnceCell::new(),
+        let mut boxes: Vec<Vec<Option<Rect>>> = (0..n).map(|_| Vec::new()).collect();
+        // Each item's box is tested as it is met, so copper outside the
+        // region is never stored (the same items, in the same order).
+        let g = region.map(|r| Grid::of(r.iter().copied()));
+        // The region's own box first: most items lie outside it, and are
+        // left without asking the grid (which allocates).
+        let hull = region.and_then(|r| r.iter().copied().reduce(|a, b| a.union(b)));
+        let meets = |r: &Rect, b: &Rect| {
+            r.min.x <= b.max.x && b.min.x <= r.max.x && r.min.y <= b.max.y && b.min.y <= r.max.y
         };
-        for (l, at) in items.iter_mut().enumerate() {
+        let keep = |b: Option<Rect>| match (region, &g) {
+            (Some(region), Some(g)) => b.is_some_and(|b| {
+                hull.is_some_and(|h| meets(&h, &b))
+                    && g.near(&b).into_iter().any(|i| meets(&region[i], &b))
+            }),
+            _ => true,
+        };
+        let mut push = |l: usize, net, shape: &'a Shape, track, via| {
+            let b = shape.bounds();
+            if keep(b) {
+                items[l].push(Item {
+                    net,
+                    shape,
+                    track,
+                    via,
+                    body: OnceCell::new(),
+                    core: OnceCell::new(),
+                });
+                boxes[l].push(b);
+            }
+        };
+        for l in 0..n {
             for p in &s.pads {
                 if let Some(c) = p.copper_on(l, n) {
-                    at.push(item(p.net.as_deref(), c, None, None));
+                    push(l, p.net.as_deref(), c, None, None);
                 }
             }
             for (k, v) in s.vias.iter().enumerate() {
                 if let Some(c) = v.copper_on(l, n) {
-                    at.push(item(Some(v.net.as_str()), c, None, Some(k)));
+                    push(l, Some(v.net.as_str()), c, None, Some(k));
                 }
             }
         }
         for p in &s.pours {
             if p.layer < n {
                 for r in &p.regions {
-                    items[p.layer].push(item(Some(p.net.as_str()), r, None, None));
+                    push(p.layer, Some(p.net.as_str()), r, None, None);
                 }
             }
         }
-        for g in s.copper_graphics.iter().filter(|g| g.layer < n) {
-            items[g.layer].push(item(None, &g.shape, None, None));
+        for gr in s.copper_graphics.iter().filter(|g| g.layer < n) {
+            push(gr.layer, None, &gr.shape, None, None);
         }
         for (k, t) in s.tracks.iter().enumerate() {
             if let Some(l) = t.layer.index(n) {
-                items[l].push(item(Some(t.net.as_str()), &t.shape, Some(k), None));
-            }
-        }
-        let mut boxes: Vec<Vec<Option<Rect>>> = items
-            .iter()
-            .map(|on| on.iter().map(|i| i.shape.bounds()).collect())
-            .collect();
-        if let Some(region) = region {
-            let g = Grid::of(region.iter().copied());
-            for (on, bs) in items.iter_mut().zip(boxes.iter_mut()) {
-                let keep: Vec<bool> = bs
-                    .iter()
-                    .map(|b| {
-                        b.is_some_and(|b| {
-                            g.near(&b).into_iter().any(|i| {
-                                let r = &region[i];
-                                r.min.x <= b.max.x
-                                    && b.min.x <= r.max.x
-                                    && r.min.y <= b.max.y
-                                    && b.min.y <= r.max.y
-                            })
-                        })
-                    })
-                    .collect();
-                let mut k = keep.iter();
-                on.retain(|_| *k.next().expect("a box per item"));
-                let mut k = keep.iter();
-                bs.retain(|_| *k.next().expect("a box per item"));
+                push(l, Some(t.net.as_str()), &t.shape, Some(k), None);
             }
         }
         let grids = boxes
@@ -206,11 +202,30 @@ type Wanted = (usize, usize, [Point; 2], Vec<Edge>);
 fn wanted_ends(s: &BoardShapes, board: &str, scope: &Scope) -> Vec<Wanted> {
     let n = s.n();
     let mut wanted: Vec<Wanted> = Vec::new();
+    // The dirty tracks' IDs, read once: a track is asked by ID, not by a
+    // reference made for every track (`Scope::reference`; a track's has
+    // no `#`).
+    let track = format!("{board}:track/");
+    let dirty: std::collections::BTreeSet<&str> = match scope {
+        Scope::All => Default::default(),
+        Scope::Dirty(d) => d
+            .refs
+            .iter()
+            .filter_map(|r| r.strip_prefix(track.as_str()))
+            .collect(),
+    };
     for k in 0..s.tracks.len() {
         let t = &s.tracks[k];
         let Some(l) = t.layer.index(n) else { continue };
-        let path = edges(t);
-        let (Some(first), Some(last)) = (path.first(), path.last()) else {
+        // The path read in place: only a wanted track's is copied (ryueda
+        // 16.D's bars; the same edges `edges` collects).
+        let path = || {
+            t.shape.parts.iter().filter_map(|p| match &p.piece {
+                ryu_board::shape::Piece::Stroke(s) => Some(s.path.iter()),
+                _ => None,
+            })
+        };
+        let (Some(first), Some(last)) = (path().flatten().next(), path().flatten().last()) else {
             continue;
         };
         let ends = [first.start(), last.end()];
@@ -221,13 +236,17 @@ fn wanted_ends(s: &BoardShapes, board: &str, scope: &Scope) -> Vec<Wanted> {
         // The stub is at most the whole track: an end farther from every
         // mark than that, its track clean, stands as it was.
         // (`Scope::judges`, its reference named only when no end is near.)
-        let whole: i64 = path.iter().map(length).sum();
-        if ends
-            .iter()
-            .any(|&at| scope.near(at, whole + t.width_nm / 2))
-            || scope.reference(&format!("{board}:track/{}", t.id))
-        {
-            wanted.push((k, l, ends, path));
+        let wanted_here = match scope {
+            Scope::All => true,
+            Scope::Dirty(_) => {
+                let whole: i64 = path().flatten().map(length).sum();
+                ends.iter()
+                    .any(|&at| scope.near(at, whole + t.width_nm / 2))
+                    || dirty.contains(t.id.as_str())
+            }
+        };
+        if wanted_here {
+            wanted.push((k, l, ends, edges(t)));
         }
     }
     // In id order (the findings' order): only the wanted are sorted.
@@ -339,11 +358,27 @@ pub fn antennae(s: &BoardShapes, board: &str, scope: &Scope) -> Vec<Finding> {
     let mm = crate::textconv::mm;
     let ends = wanted_ends(s, board, scope);
     // Vias joined on one layer only: a stub through the board.
+    // `Scope::judges` on each via's reference, its dirty IDs read once
+    // rather than a reference made for every via (a via's has no `#`).
+    let via_ref = format!("{board}:via/");
+    let dirty_vias: std::collections::BTreeSet<&str> = match scope {
+        Scope::All => Default::default(),
+        Scope::Dirty(d) => d
+            .refs
+            .iter()
+            .filter_map(|r| r.strip_prefix(via_ref.as_str()))
+            .collect(),
+    };
     let vias: Vec<usize> = (0..s.vias.len())
         .filter(|&k| {
             let v = &s.vias[k];
             v.to > v.from
-                && scope.judges(&[format!("{board}:via/{}", v.id)], v.at, v.diameter_nm / 2)
+                && match scope {
+                    Scope::All => true,
+                    Scope::Dirty(d) => {
+                        d.near(v.at, v.diameter_nm / 2) || dirty_vias.contains(v.id.as_str())
+                    }
+                }
         })
         .collect();
     if ends.is_empty() && vias.is_empty() {

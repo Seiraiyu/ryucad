@@ -2559,6 +2559,18 @@ impl Rules {
         )
     }
 
+    /// The largest least [`Rules::copper_sliver_min_of`] can give any
+    /// subject: the preset's, the board's, every class's and every scoped
+    /// rule's. Copper at least this wide (less the slack) is never a
+    /// sliver, whatever its net or layer (ryueda 16.D's bars).
+    pub fn copper_sliver_min_max(&self) -> i64 {
+        std::iter::once(&self.file.defaults)
+            .chain(self.file.classes.values())
+            .chain(self.order.iter().map(|(_, r)| &r.set))
+            .filter_map(|x| x.copper_sliver_min_nm)
+            .fold(self.preset.track_width_min_nm, i64::max)
+    }
+
     /// A track's least straight run out of an SMD pad (ryueda 16.D,
     /// Q2185): the level's, else 0.2 mm from ryueda; `None` is off (0).
     pub fn smd_to_corner_of(&self, s: &crate::query::Subject) -> Option<Resolved> {
