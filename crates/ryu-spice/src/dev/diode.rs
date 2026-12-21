@@ -12,7 +12,7 @@ use super::junction::{
 };
 use crate::Error;
 use crate::circuit::{ModelParams, Node};
-use crate::core::{AcLoad, Device, Init, Load, Mode, Trunc, Var};
+use crate::core::{AcLoad, Conv, Device, Init, Load, Mode, Trunc, Var};
 
 /// A diode model's parameters (SPICE3's names and defaults), checked.
 #[derive(Clone, Debug, PartialEq)]
@@ -334,6 +334,18 @@ impl Device for Diode {
         ctx.admittance(self.inner, self.k, gd, cap);
     }
 
+    /// `DIOconvTest`'s comparison, at the new solution: the junction's
+    /// current there against the one its last linearisation predicts,
+    /// `cd(VD) + gd(VD)·(vd − VD)` (the charge's current, linear in the
+    /// companion, is left out of both).
+    fn conv_test(&self, ctx: &Conv) -> bool {
+        let old = ctx.state0[self.s + VD];
+        let vd = ctx.vd(self.inner, self.k);
+        let (c0, g0) = self.current(old, ctx.gmin);
+        let (c, _) = self.current(vd, ctx.gmin);
+        ctx.current(c0 + g0 * (vd - old), c)
+    }
+
     fn trunc(&self, ctx: &Trunc) -> f64 {
         if self.has_charge() {
             ctx.terr(self.s + Q)
@@ -421,5 +433,21 @@ mod tests {
         let i = 1e-14 * (ryu_math::exp((5.0 - xbv) / vt) - 1.0 + xbv / vt);
         assert!((i - 1e-3).abs() <= 1e-6, "{i}");
         assert!(xbv < 5.0 && xbv > 4.0, "{xbv}");
+    }
+    /// `DIOconvTest`'s comparison, worked by hand. The junction is
+    /// linearised at 0.65 V. Its current's error at `0.65 + Δ` is about
+    /// `(Δ/vt)²/2` of it, so 0.5 mV is 1.9e-4 (passes reltol 1e-3) and
+    /// 2 mV is 2.8e-3 (fails); at the same voltage the prediction is
+    /// exact.
+    #[test]
+    fn the_current_test_compares_with_the_linearisation() {
+        use crate::dev::testing::{conv, settle};
+        let d = Diode::new("d1", 1, 0, &model(&[]), 1.0, false, None, ROOM).unwrap();
+        let states = settle(&d, &[0.0, 0.65]);
+        assert_eq!(states[VD], 0.65);
+        assert!(conv(&d, &[0.0, 0.65], &states));
+        assert!(conv(&d, &[0.0, 0.6505], &states));
+        assert!(!conv(&d, &[0.0, 0.652], &states));
+        assert!(!conv(&d, &[0.0, 0.648], &states));
     }
 }
