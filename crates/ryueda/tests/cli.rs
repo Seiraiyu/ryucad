@@ -26110,3 +26110,21 @@ fn single_source_parts_are_found_while_designing() {
     let f = findings_of(&p, "mitayi", "sch_part_sourcing");
     assert!(f.iter().all(|x| x["details"]["libcomp"] != lc), "{f:?}");
 }
+
+/// ryueda 18.E Task 22: review's four built-in checks answer to the
+/// correctness rules; --explain names the review code each answers to.
+#[test]
+fn the_review_checks_answer_to_the_correctness_rules() {
+    let p = Pair::rp2040();
+    for (sch, review) in [
+        ("sch_decoupling_missing", "review_regulator_caps"),
+        ("sch_connector_unprotected", "review_connector_esd"),
+        ("sch_input_floating", "review_unused_input"),
+        ("sch_pull_missing", "review_bus_pullup"),
+    ] {
+        let e = p.ok(&["lint", "--explain", sch]);
+        assert_eq!(e["rule"]["review"], json!([review]), "{e}");
+    }
+    let e = p.ok(&["lint", "--explain", "sch_level_mismatch"]);
+    assert!(e["rule"].get("review").is_none(), "{e}");
+}

@@ -227,8 +227,13 @@ pub fn get(p: &Project, explain: Option<&str>) -> Result<Value> {
             prefs.weight(rule.code).0
         };
         let severity = severity_of(&prefs, rule.code);
+        let mut rule_v = json!(rule);
+        let review = crate::correct::review_codes(rule.code);
+        if !review.is_empty() {
+            rule_v["review"] = json!(review);
+        }
         let mut v = json!({
-            "rule": rule,
+            "rule": rule_v,
             "weight_now": weight,
             "severity_now": severity.word(),
             "revision": p.revision,

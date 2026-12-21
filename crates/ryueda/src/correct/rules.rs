@@ -41,6 +41,29 @@ pub fn on<'c>(cx: &'c Cx, n: usize) -> impl Iterator<Item = (usize, usize)> + 'c
     cx.m.on[n].iter().copied().filter(|(o, _)| !cx.absent[*o])
 }
 
+/// Resistors from net `n` to a rail with a voltage above zero.
+pub(crate) fn pullups(m: &crate::dreview::model::Model, n: usize) -> Vec<usize> {
+    m.across(n, Category::Resistor)
+        .into_iter()
+        .filter(|(_, other)| m.supply(*other))
+        .map(|(r, _)| r)
+        .collect()
+}
+
+/// Whether a diode joins net `n` to a rail: review's `connector_esd`
+/// protection, and half of [`protected`]'s.
+pub(crate) fn diode_to_rail(m: &crate::dreview::model::Model, n: usize) -> bool {
+    m.across(n, Category::Diode)
+        .iter()
+        .any(|(_, other)| m.nets[*other].rail)
+}
+
+/// An input on no net and not marked not connected: review's
+/// `unused_input`, and [`input_floating`]'s no-net half.
+pub(crate) fn open_input(pin: &crate::netlist::PinOcc) -> bool {
+    pin.ty == Some(PinType::Input) && pin.net.is_none() && !pin.nc
+}
+
 /// Whether a present two-terminal part of one of `cats` joins net `n`
 /// to a rail.
 pub fn to_rail(cx: &Cx, n: usize, cats: &[Category]) -> bool {
@@ -116,7 +139,7 @@ fn input_floating(cx: &Cx, out: &mut Vec<Hit>) {
                 continue;
             }
             let (floating, no_net) = match pin.net {
-                None => (true, true),
+                None => (open_input(pin), true),
                 // A capacitor to a rail holds a pin its pin_data calls
                 // analog, bypass or reference (a regulator's BP), never
                 // a logic input.
@@ -649,7 +672,7 @@ fn protected(cx: &Cx, n: usize) -> bool {
             .iter()
             .any(|(_, other)| cx.m.nets[*other].rail)
     };
-    if to_rail(Category::Tvs) || to_rail(Category::Diode) {
+    if to_rail(Category::Tvs) || diode_to_rail(cx.m, n) {
         return true;
     }
     // Series: no active (IC, regulator) pin on the net itself, and a

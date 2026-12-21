@@ -4,7 +4,8 @@
 //! and its coverage says what it skipped and why. Every finding is a
 //! warning: a reviewer records what they agree with (`review record`).
 
-use super::model::{Model, words};
+use super::model::Model;
+use crate::correct::review;
 use crate::erc::{Finding, finding_id};
 use crate::error::Code;
 use crate::fault::Severity;
@@ -35,7 +36,7 @@ const RESETS: &[&str] = &[
 ];
 /// A regulator's input and output pins' names.
 pub(crate) const INPUTS: &[&str] = &["VIN", "IN", "VI", "PVIN", "AVIN"];
-const OUTPUTS: &[&str] = &["VOUT", "OUT", "VO"];
+pub(crate) const OUTPUTS: &[&str] = &["VOUT", "OUT", "VO"];
 /// A regulator's feedback pins' names.
 const FEEDBACK: &[&str] = &["FB", "ADJ", "VSNS", "VSENSE", "SENSE", "VFB"];
 /// Pin names that make a connector USB's (normalised).
@@ -56,14 +57,14 @@ pub struct Ran {
     pub coverage: Vec<Coverage>,
 }
 
-struct Out<'a> {
-    design: &'a Id,
-    findings: Vec<Finding>,
-    coverage: Vec<Coverage>,
+pub(crate) struct Out<'a> {
+    pub(crate) design: &'a Id,
+    pub(crate) findings: Vec<Finding>,
+    pub(crate) coverage: Vec<Coverage>,
 }
 
 impl Out<'_> {
-    fn add(&mut self, code: Code, refs: Vec<String>, message: String, details: Value) {
+    pub(crate) fn add(&mut self, code: Code, refs: Vec<String>, message: String, details: Value) {
         self.findings.push(Finding {
             id: finding_id(code, self.design, &refs),
             code,
@@ -76,7 +77,7 @@ impl Out<'_> {
         });
     }
 
-    fn cover(&mut self, code: Code) -> usize {
+    pub(crate) fn cover(&mut self, code: Code) -> usize {
         self.coverage.push(Coverage {
             code: json!(code).as_str().unwrap_or_default().to_owned(),
             ..Coverage::default()
@@ -92,13 +93,15 @@ pub fn run(design: &Id, m: &Model) -> Ran {
         findings: Vec::new(),
         coverage: Vec::new(),
     };
-    bus_pullup(&mut o, m);
+    // Four checks live beside the correctness rules they answer to
+    // (ryueda 18.E), in their order here, under their review codes.
+    review::bus_pullup(&mut o, m);
     reset_floating(&mut o, m);
-    regulator_caps(&mut o, m);
+    review::regulator_caps(&mut o, m);
     crystal_load(&mut o, m);
     usb_c_cc(&mut o, m);
-    connector_esd(&mut o, m);
-    unused_input(&mut o, m);
+    review::connector_esd(&mut o, m);
+    review::unused_input(&mut o, m);
     led_current(&mut o, m);
     divider_ratio(&mut o, m);
     o.findings
@@ -109,63 +112,8 @@ pub fn run(design: &Id, m: &Model) -> Ran {
     }
 }
 
-fn is(c: &Model, i: usize, cat: Category) -> bool {
+pub(crate) fn is(c: &Model, i: usize, cat: Category) -> bool {
     c.comps[i].category == Some(cat) && !c.comps[i].dnp
-}
-
-/// Resistors from net `n` to a rail with a voltage above zero.
-fn pullups(m: &Model, n: usize) -> Vec<usize> {
-    m.across(n, Category::Resistor)
-        .into_iter()
-        .filter(|(_, other)| m.supply(*other))
-        .map(|(r, _)| r)
-        .collect()
-}
-
-/// I²C lines: nets whose name, or a pin's name on them, has the word SDA
-/// or SCL.
-fn bus_pullup(o: &mut Out, m: &Model) {
-    let k = o.cover(Code::ReviewBusPullup);
-    for (n, net) in m.nets.iter().enumerate() {
-        if net.rail {
-            continue;
-        }
-        let i2c = |s: &str| words(s).iter().any(|w| w == "SDA" || w == "SCL");
-        let named = i2c(&net.name)
-            || m.on[n].iter().any(|(c, i)| {
-                m.nl.occurrences[*c].pins[*i]
-                    .name
-                    .as_deref()
-                    .is_some_and(i2c)
-            });
-        if !named {
-            continue;
-        }
-        o.coverage[k].judged += 1;
-        let ups = pullups(m, n);
-        let names: Vec<&str> = ups.iter().map(|r| m.comps[*r].refdes.as_str()).collect();
-        let reason = match ups.len() {
-            0 => "missing",
-            1 => continue,
-            _ => "two_sets",
-        };
-        let mut refs = vec![m.nl.nets[n].id.clone()];
-        refs.extend(ups.iter().map(|r| m.comp_ref(*r)));
-        o.add(
-            Code::ReviewBusPullup,
-            refs,
-            match reason {
-                "missing" => format!("I²C line {} has no pull-up to a rail", net.name),
-                _ => format!(
-                    "I²C line {} has {} pull-ups ({}): two sets load the bus",
-                    net.name,
-                    names.len(),
-                    names.join(", ")
-                ),
-            },
-            json!({"net": net.name, "reason": reason, "pullups": names}),
-        );
-    }
 }
 
 /// Two-terminal parts that conduct at DC (a resistor, a 0 Ω jumper, an
@@ -267,59 +215,6 @@ fn reset_floating(o: &mut Out, m: &Model) {
                     json!({"pin": label, "net": net}),
                 );
             }
-        }
-    }
-}
-
-/// A capacitor of at least [`REGULATOR_CAP_F`] (its value known) from net
-/// `n` to ground.
-fn decoupled(m: &Model, n: usize) -> bool {
-    m.across(n, Category::Capacitor).iter().any(|(c, other)| {
-        m.nets[*other].ground
-            && m.quantity(*c, Dim::CAPACITANCE, "capacitance")
-                .is_some_and(|f| f >= REGULATOR_CAP_F * (1.0 - 1e-9))
-    })
-}
-
-/// Regulators' input and output pins (by name) with no capacitor to
-/// ground.
-fn regulator_caps(o: &mut Out, m: &Model) {
-    let k = o.cover(Code::ReviewRegulatorCaps);
-    for (c, occ) in m.nl.occurrences.iter().enumerate() {
-        if !is(m, c, Category::Regulator) {
-            continue;
-        }
-        let mut sides = 0;
-        for (i, pin) in occ.pins.iter().enumerate() {
-            let name = m.pin_name(c, i);
-            let side = if INPUTS.contains(&name.as_str()) {
-                "input"
-            } else if OUTPUTS.contains(&name.as_str()) {
-                "output"
-            } else {
-                continue;
-            };
-            sides += 1;
-            let label = m.pin_label(c, i);
-            if pin.net.is_some_and(|n| decoupled(m, n)) {
-                continue;
-            }
-            o.add(
-                Code::ReviewRegulatorCaps,
-                vec![m.pin_ref(c, i)],
-                format!(
-                    "{}'s {side} ({label}) has no capacitor of 1 µF or more to ground",
-                    m.comps[c].refdes
-                ),
-                json!({"regulator": m.comps[c].refdes, "side": side, "pin": label,
-                       "net": pin.net.map(|n| m.nets[n].name.clone())}),
-            );
-        }
-        if sides == 0 {
-            o.coverage[k].skipped.push(json!({"ref": m.comp_ref(c),
-                "reason": "no pin named as an input or an output (VIN, IN, VOUT, OUT)"}));
-        } else {
-            o.coverage[k].judged += 1;
         }
     }
 }
@@ -442,76 +337,6 @@ fn usb_c_cc(o: &mut Out, m: &Model) {
                        "net": pin.net.map(|n| m.nets[n].name.clone()), "reason": reason,
                        "ohms": ohms.map(round)}),
             );
-        }
-    }
-}
-
-/// External connectors (tagged `external`, or USB's by their pins'
-/// names): each signal net with no diode to a rail or ground.
-fn connector_esd(o: &mut Out, m: &Model) {
-    let k = o.cover(Code::ReviewConnectorEsd);
-    for (c, occ) in m.nl.occurrences.iter().enumerate() {
-        if !is(m, c, Category::Connector) {
-            continue;
-        }
-        let usb = (0..occ.pins.len()).any(|i| USB_PINS.contains(&m.pin_name(c, i).as_str()));
-        if !usb && !m.comps[c].tags.iter().any(|t| t == "external") {
-            continue;
-        }
-        let mut nets: Vec<usize> = occ
-            .pins
-            .iter()
-            .filter_map(|p| p.net)
-            .filter(|n| !m.nets[*n].rail)
-            .collect();
-        nets.sort();
-        nets.dedup();
-        for n in nets {
-            o.coverage[k].judged += 1;
-            let protected = m
-                .across(n, Category::Diode)
-                .iter()
-                .any(|(_, other)| m.nets[*other].rail);
-            if protected {
-                continue;
-            }
-            let pins: Vec<usize> = (0..occ.pins.len())
-                .filter(|i| occ.pins[*i].net == Some(n))
-                .collect();
-            let labels: Vec<String> = pins.iter().map(|i| m.pin_label(c, *i)).collect();
-            o.add(
-                Code::ReviewConnectorEsd,
-                pins.iter().map(|i| m.pin_ref(c, *i)).collect(),
-                format!(
-                    "{} leaves the board at {} with no protection diode",
-                    m.nets[n].name,
-                    labels.join(", ")
-                ),
-                json!({"connector": m.comps[c].refdes, "pin": labels[0], "net": m.nets[n].name}),
-            );
-        }
-    }
-}
-
-/// ICs' and regulators' input pins on no net and not marked NC.
-fn unused_input(o: &mut Out, m: &Model) {
-    use crate::symbol::PinType;
-    let k = o.cover(Code::ReviewUnusedInput);
-    for (c, occ) in m.nl.occurrences.iter().enumerate() {
-        if !(is(m, c, Category::Ic) || is(m, c, Category::Regulator)) {
-            continue;
-        }
-        o.coverage[k].judged += 1;
-        for (i, pin) in occ.pins.iter().enumerate() {
-            if pin.ty == Some(PinType::Input) && pin.net.is_none() && !pin.nc {
-                let label = m.pin_label(c, i);
-                o.add(
-                    Code::ReviewUnusedInput,
-                    vec![m.pin_ref(c, i)],
-                    format!("{label} is an input left open: tie it or mark it no-connect"),
-                    json!({"pin": label}),
-                );
-            }
         }
     }
 }

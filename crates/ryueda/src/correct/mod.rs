@@ -5,6 +5,7 @@
 //! sets them by code as it does ryusch's. Every rule skips DNP and
 //! footprint-only parts as subjects.
 
+pub mod review;
 pub mod rules;
 
 use crate::dreview::model::Model;
@@ -27,6 +28,25 @@ pub const CAP_RATING_FACTOR: f64 = 1.5;
 pub const RESISTOR_POWER_FACTOR: f64 = 0.5;
 
 pub const RULES: [Rule; 12] = rules::RULES;
+
+/// Review's built-in checks each correctness rule answers for: the
+/// review brief reports them under these codes (design 1362), so a
+/// recorded review's finding IDs stay what they were.
+pub const REVIEW_ALIASES: [(&str, &str); 4] = [
+    ("sch_decoupling_missing", "review_regulator_caps"),
+    ("sch_connector_unprotected", "review_connector_esd"),
+    ("sch_input_floating", "review_unused_input"),
+    ("sch_pull_missing", "review_bus_pullup"),
+];
+
+/// The review codes correctness rule `code` answers for.
+pub fn review_codes(code: &str) -> Vec<&'static str> {
+    REVIEW_ALIASES
+        .iter()
+        .filter(|(c, _)| *c == code)
+        .map(|(_, r)| *r)
+        .collect()
+}
 
 /// The rules whose default severity isn't warning.
 pub const DEFAULTS: [(&str, Severity); 4] = [
