@@ -597,7 +597,7 @@ pub(crate) mod tests {
         let d = placed("d1").unwrap();
         assert_eq!(d.offset, Some(-20.0));
         let n = d.normal.unwrap();
-        assert!((n[0].hypot(n[1]) - 1.0).abs() < 1e-12);
+        assert!((ryu_math::hypot(n[0], n[1]) - 1.0).abs() < 1e-12);
         assert_eq!(placed("d2"), None, "d2 didn't resolve, so isn't drawn");
     }
 

@@ -436,6 +436,18 @@ fn lengths(v: &mut Value, i: usize, unit: crate::units::Unit) -> Result<()> {
             json!(crate::coord::point(&p, unit).map_err(at_op(i, "origin"))?),
         );
     }
+    // A dimension's tolerance (ryueda 20.F): board lengths, in the
+    // project's unit where they name none.
+    if let Some(t) = o.get_mut("tolerance").and_then(Value::as_object_mut) {
+        let len = |x: &Value| crate::coord::nm(x, unit).map_err(at_op(i, "tolerance"));
+        if let Some(x) = t.get("symmetric").cloned() {
+            t.insert("symmetric".into(), json!(len(&x)?));
+        }
+        if let Some(Value::Array(pair)) = t.get("deviation").cloned() {
+            let pair: Vec<i64> = pair.iter().map(len).collect::<Result<_>>()?;
+            t.insert("deviation".into(), json!(pair));
+        }
+    }
     Ok(())
 }
 
@@ -950,6 +962,69 @@ pub(crate) mod tests {
         assert_eq!(edited(&doc, &[], mm).unwrap_err().code, Code::InvalidParam);
     }
 
+    #[test]
+    fn a_dimensions_text_and_tolerance_are_set_in_millimetres_and_kept_in_nanometres() {
+        let (_dir, mut s) = session_with_board();
+        create(
+            &mut s,
+            "b",
+            &CreateAsk {
+                kind: "fabrication",
+                ..CreateAsk::default()
+            },
+            None,
+        )
+        .unwrap();
+        let (_, _, doc, _, _) = built(&mut s, "b", "fab").unwrap();
+        let (k, _) = doc
+            .annotations
+            .iter()
+            .find(|(_, a)| a.kind == super::super::AnnType::Linear)
+            .expect("a fabrication document has a linear dimension");
+        let id = k.to_string();
+        let mm = crate::units::Unit::Mm;
+        let set = |fields: serde_json::Value| {
+            [serde_json::json!({"op": "set", "id": id, "fields": fields})]
+        };
+        let d = edited(
+            &doc,
+            &set(serde_json::json!({"text": "<> TYP", "tolerance": {"deviation": ["0.1mm", "-0.05mm"]}})),
+            mm,
+        )
+        .unwrap();
+        let a = &d.annotations[k];
+        assert_eq!(a.text.as_deref(), Some("<> TYP"));
+        assert_eq!(
+            a.tolerance,
+            Some(super::super::DimTolerance::Deviation([100_000, -50_000]))
+        );
+        let d = edited(
+            &d,
+            &set(serde_json::json!({"tolerance": {"symmetric": "0.02mm"}})),
+            mm,
+        )
+        .unwrap();
+        assert_eq!(
+            d.annotations[k].tolerance,
+            Some(super::super::DimTolerance::Symmetric(20_000))
+        );
+        let d = edited(
+            &d,
+            &set(serde_json::json!({"tolerance": null, "text": null})),
+            mm,
+        )
+        .unwrap();
+        assert_eq!(
+            (d.annotations[k].tolerance, d.annotations[k].text.as_deref()),
+            (None, None)
+        );
+        let bad = set(serde_json::json!({"text": "no value"}));
+        assert_eq!(
+            edited(&doc, &bad, mm).unwrap_err().code,
+            Code::InvalidDocument
+        );
+    }
+
     /// A session on a project holding board `b` (a via in a pour), and
     /// the folder it lives in.
     pub(crate) fn session_with_board() -> (tempfile::TempDir, Session) {
@@ -1083,7 +1158,7 @@ pub(crate) mod tests {
         assert_eq!(d["view"], "v1");
         assert!(d["placed"]["offset_mm"].is_number());
         let nrm = &d["placed"]["normal"];
-        let len = (nrm[0].as_f64().unwrap().powi(2) + nrm[1].as_f64().unwrap().powi(2)).sqrt();
+        let len = ryu_math::hypot(nrm[0].as_f64().unwrap(), nrm[1].as_f64().unwrap());
         assert!((len - 1.0).abs() < 1e-9, "{nrm}");
         // The frame and title block are the sheet's own: owned by none.
         assert!(owned.iter().any(|o| !o));

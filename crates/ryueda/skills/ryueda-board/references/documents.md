@@ -33,6 +33,7 @@ ryueda board document layout main fab
 
 - **Places.** On a sheet, `at` is from its lower left corner in millimetres; on a view, a dimension's `at` is from the view's centre. `layout` chooses whatever has no place and writes it back; `layout` again chooses everything afresh.
 - **References** name the board: `outline` (with `--extent x|y` for the overall size), `outline/e<k>`, `cutout/c<k>`, `hole/<id>`, `via/<id>`, `pad/<ref>/<n>`, `part/<ref>`, `datum/g1`. Counting starts at 1. One that isn't on the board is refused with `candidates`.
+- **A dimension's text and tolerance.** `set` a dimension's `text` (with `<>` once, where its value goes: `"<> TYP"`), its `tolerance` (`{"symmetric":"0.1mm"}`, `{"deviation":["0.1mm","-0.05mm"]}`, `"basic"` for a linear one, `"reference"`) and its `precision`; `null` clears each.
 
 ## Look, then export
 
