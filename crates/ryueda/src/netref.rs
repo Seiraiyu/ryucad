@@ -1,7 +1,7 @@
 //! One reading of the net text every command takes (ryueda 18.B, design
 //! 1362): a flattened net's ID, with or without `<design>:` (`sda`,
-//! `ch_a/sda`, `rail:vutgvrxr72`); `rail:` and a rail's ID or name, in
-//! any case (`rail:GND`); or a flattened name, a rail's included (`GND`,
+//! `ch_a/sda`, `rail:vutgvrxr72`); `rail:` and a rail's ID, its exact
+//! name, or its name in any case, in that order (`rail:GND`); or a flattened name, a rail's included (`GND`,
 //! `ch_a/SDA`), exact case first, then any case. A name more than one
 //! net has is `net_ambiguous`, listing each; text naming none is
 //! `None`, which each command refuses with its own code (boards
@@ -34,8 +34,12 @@ pub struct Index {
     by_local: BTreeMap<String, usize>,
     exact: BTreeMap<String, Vec<usize>>,
     folded: BTreeMap<String, Vec<usize>>,
-    /// A rail's ID and its lower-cased name, to its net.
-    rails: BTreeMap<String, Vec<usize>>,
+    /// A rail's ID, to its net.
+    rail_ids: BTreeMap<String, usize>,
+    /// A rail's name, exactly, to its nets.
+    rail_names: BTreeMap<String, Vec<usize>>,
+    /// A rail's lower-cased name, to its nets.
+    rail_folded: BTreeMap<String, Vec<usize>>,
 }
 
 fn push(map: &mut BTreeMap<String, Vec<usize>>, k: String, i: usize) {
@@ -71,8 +75,9 @@ impl Index {
             let local = id.strip_prefix(&prefix).unwrap_or(&id).to_owned();
             out.by_local.insert(local.clone(), i);
             if let Some(r) = &rail {
-                push(&mut out.rails, r.as_str().to_owned(), i);
-                push(&mut out.rails, name.to_lowercase(), i);
+                out.rail_ids.insert(r.as_str().to_owned(), i);
+                push(&mut out.rail_names, name.clone(), i);
+                push(&mut out.rail_folded, name.to_lowercase(), i);
             }
             push(&mut out.exact, name.clone(), i);
             push(&mut out.folded, name.to_lowercase(), i);
@@ -103,12 +108,17 @@ impl Index {
         if let Some(&i) = self.by_local.get(local) {
             return Ok(Some(&self.nets[i]));
         }
+        // A rail's ID, then its exact name, then its name in any case,
+        // each its own map: an ID and a folded name never collide (#1757).
         if let Some(r) = local.strip_prefix("rail:") {
-            let hits = self
-                .rails
-                .get(r)
-                .or_else(|| self.rails.get(&r.to_lowercase()));
-            return self.one(text, hits.map_or(&[][..], Vec::as_slice));
+            if let Some(&i) = self.rail_ids.get(r) {
+                return Ok(Some(&self.nets[i]));
+            }
+            if let Some(v) = self.rail_names.get(r) {
+                return self.one(text, v);
+            }
+            let v = self.rail_folded.get(&r.to_lowercase());
+            return self.one(text, v.map_or(&[][..], Vec::as_slice));
         }
         if let Some(v) = self.exact.get(local) {
             return self.one(text, v);
@@ -221,6 +231,25 @@ mod tests {
         assert_eq!(id("rail:A0"), None);
         assert_eq!(x.name_of("k1"), Some("SDA"));
         assert_eq!(x.name_of("d:k1"), Some("SDA"));
+    }
+
+    #[test]
+    fn a_rail_named_like_another_rails_id_is_found_by_name() {
+        // Rail "GND" (ID gnd) renamed "AGND", then a new rail "GND" (ID
+        // gnd-2): `rail:GND` is the new one, not ambiguous (#1757).
+        let r = |s: &str| Some(Id::parse(s, "rail").unwrap());
+        let x = Index::from_nets(
+            "d",
+            [
+                ("d:rail:gnd".into(), "AGND".into(), r("gnd")),
+                ("d:rail:gnd-2".into(), "GND".into(), r("gnd-2")),
+            ],
+        );
+        let id = |t: &str| x.find(t).unwrap().map(|n| n.local.clone());
+        assert_eq!(id("rail:GND").as_deref(), Some("rail:gnd-2"));
+        assert_eq!(id("rail:gnd").as_deref(), Some("rail:gnd"), "an ID first");
+        assert_eq!(id("rail:agnd").as_deref(), Some("rail:gnd"), "names fold");
+        assert_eq!(id("rail:Gnd").as_deref(), Some("rail:gnd-2"));
     }
 
     #[test]

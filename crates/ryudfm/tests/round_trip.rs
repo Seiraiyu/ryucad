@@ -151,10 +151,11 @@ fn every_standard_symbol_but_the_trapezoid_has_a_name() {
 
 /// A name the reader didn't know in mils may be a standard symbol in
 /// microns; written into a millimetre file it keeps its mils (fuzz odb,
-/// ryucad plan 30.A).
+/// ryucad plan 30.A). Its 459,267 is 0.46 m in microns and 11.7 m in
+/// mils, past `MAX_SPAN` (ryucad plan 51.E).
 #[test]
 fn a_name_unknown_in_mils_is_written_in_mils() {
-    let name = "rect106.2992x459267717";
+    let name = "rect106.2992x459267";
     assert!(StandardSymbol::parse(name, Units::Inch.names()).is_none());
     assert!(StandardSymbol::parse(name, Units::Mm.names()).is_some());
     let f = Features::new(vec![Symbol::Unknown(name.into())], Vec::new());

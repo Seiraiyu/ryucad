@@ -2,7 +2,7 @@
 
 use super::{CornerSet, Corners, Plating, StandardSymbol, Thermal, ThermalForm};
 use crate::geom::decimal::{self, Unit};
-use crate::geom::{Mdeg, Nm};
+use crate::geom::{MAX_SPAN, Mdeg, Nm};
 
 /// The units of the numbers in a symbol's name: mils in an inch file,
 /// microns in a millimetre one.
@@ -66,7 +66,8 @@ impl Fields<'_> {
         let v = decimal::nm(self.tokens.get(i)?, self.units.unit())
             .ok()?
             .value;
-        (v >= 0).then_some(v)
+        // Past [`MAX_SPAN`] a name is no standard symbol (#1441).
+        (0..=MAX_SPAN).contains(&v).then_some(v)
     }
 
     fn angle(&self, i: usize) -> Option<Mdeg> {
@@ -340,6 +341,17 @@ mod tests {
 
     fn um(name: &str) -> Option<StandardSymbol> {
         parse(name, NameUnits::Micron)
+    }
+
+    /// A dimension past `MAX_SPAN` makes no standard symbol (#1441).
+    #[test]
+    fn a_round_wider_than_any_board_is_no_standard_symbol() {
+        assert_eq!(mil("r4313671"), None);
+        assert_eq!(
+            um("r2147483"),
+            Some(StandardSymbol::Round { d: 2_147_483_000 })
+        );
+        assert_eq!(um("r2147484"), None);
     }
 
     #[test]

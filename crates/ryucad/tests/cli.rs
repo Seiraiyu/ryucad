@@ -1653,6 +1653,8 @@ fn every_protocol_method_has_a_command() {
         ("holes.list", &["holes"]),
         ("forms.list", &["forms"]),
         ("holes.check", &["holes"]),
+        ("fasteners.list", &["fasteners"]),
+        ("fasteners.check", &["fasteners", "check"]),
         ("mass", &["mass"]),
         ("sheet.get", &["sheet"]),
         ("envelope", &["envelope"]),
@@ -12529,6 +12531,78 @@ fn the_catalogue_reads_jlcmc_live() {
 }
 
 /// ryucad 46.D: bought parts placed, updated and listed from the CLI.
+#[test]
+fn fastener_joints_and_their_check_from_the_cli() {
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    for (id, z, spec) in [
+        ("top", "5", "CBORE ISO4762 M3 THRU"),
+        ("base", "10", "M3x0.5-6H 6 DEEP, DRILL 8 DEEP 118DEG"),
+    ] {
+        p.ok(&["part", "create", id]);
+        p.ok(&[
+            "feature",
+            "add",
+            id,
+            "box",
+            "--id",
+            "b",
+            "--param",
+            "x=20",
+            "--param",
+            "y=20",
+            "--param",
+            &format!("z={z}"),
+        ]);
+        p.ok(&[
+            "feature",
+            "add",
+            id,
+            "point",
+            "--id",
+            "c",
+            "--by",
+            "coordinates",
+            "--coordinates",
+            &format!("10mm,10mm,{z}mm"),
+        ]);
+        p.ok(&[
+            "feature",
+            "add",
+            id,
+            "hole",
+            "--id",
+            "h",
+            "--spec",
+            spec,
+            "--target",
+            "b",
+            "--at",
+            &format!("{id}/c"),
+        ]);
+    }
+    p.ok(&["part", "create", "frame", "--assembly"]);
+    p.ok(&[
+        "feature", "add", "frame", "instance", "--id", "b", "--of", "base", "--fixed",
+    ]);
+    p.ok(&[
+        "feature", "add", "frame", "instance", "--id", "t", "--of", "top", "--origin", "0,0,10",
+    ]);
+    let v = p.ok(&["fasteners", "frame"]);
+    assert_eq!(v["count"], 1, "{v}");
+    assert_eq!(v["joints"][0]["id"], "frame/t/top/h/a");
+    let v = p.ok(&["fasteners", "check", "frame"]);
+    assert_eq!(v["findings"][0]["code"], "hole_unfastened", "{v}");
+    let v = p.ok(&["check", "--fasteners"]);
+    assert!(v.to_string().contains("hole_unfastened"), "{v}");
+    p.fails(&["fasteners", "top"], "wrong_part_kind", 1);
+    p.fails(
+        &["fasteners", "frame", "--protrusion", "0"],
+        "invalid_param",
+        1,
+    );
+}
+
 #[test]
 fn components_are_placed_from_the_cli() {
     let p = Pair::new();

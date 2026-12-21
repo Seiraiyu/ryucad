@@ -156,6 +156,16 @@ fn ryueda_out(dir: &Path, threads: usize, args: &[&str], env: &[(&str, &str)]) -
     serde_json::from_slice(&out.stdout).unwrap()
 }
 
+/// An exported text as the unstamped workspace writes it (#1669): a
+/// release stamps its version into Gerber's `GenerationSoftware`
+/// (`ryueda,<version>`), so the files a probe holds byte for byte, which
+/// JLC's viewer opens as they are, keep the 0.0.0 an unstamped build
+/// writes, as `ryueda.json`'s hashes below do.
+fn unstamped(text: String) -> String {
+    let v = env!("CARGO_PKG_VERSION");
+    text.replace(&format!("ryueda,{v}"), "ryueda,0.0.0")
+}
+
 /// An exported file's hash with ryueda's version (which releases stamp
 /// in) written as `VERSION`; the manifest's without its revisions and
 /// version, nor each file's `blake3` and `bytes`: they hash the files as
@@ -3705,7 +3715,7 @@ fn bottom_probe(golden: &mut Golden, at: &Path) {
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|n| keep(n))
         .map(|n| {
-            let t = std::fs::read_to_string(out.join(&n)).unwrap();
+            let t = unstamped(std::fs::read_to_string(out.join(&n)).unwrap());
             (n, t)
         })
         .collect();
@@ -3993,7 +4003,7 @@ fn polar_probe(golden: &mut Golden, at: &Path) {
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|n| keep(n))
         .map(|n| {
-            let t = std::fs::read_to_string(out.join(&n)).unwrap();
+            let t = unstamped(std::fs::read_to_string(out.join(&n)).unwrap());
             (n, t)
         })
         .collect();

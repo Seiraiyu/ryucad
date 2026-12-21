@@ -3340,6 +3340,62 @@ pub(crate) fn named(mut found: Vec<Finding>, s: &super::shapes::BoardShapes) -> 
 }
 
 /// `message` with each whole `net <id>` read `net <name>`.
+/// A refusal naming nets by their local IDs (`net <id>`) named by their
+/// flattened names, as [`named`] names findings (#1757): its message reads
+/// `net <name>`, and a `net` detail gains `net_name`.
+pub(crate) fn error_named(
+    mut e: crate::error::Error,
+    names: &BTreeMap<String, String>,
+) -> crate::error::Error {
+    let ids: Vec<String> = {
+        let mut out = Vec::new();
+        let mut rest = e.message.as_str();
+        while let Some(i) = rest.find("net ") {
+            let after = &rest[i + 4..];
+            let len = after
+                .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '/' | ':' | '.')))
+                .unwrap_or(after.len());
+            let id = after[..len].trim_end_matches(['.', ':']);
+            if names.contains_key(id) {
+                out.push(id.to_owned());
+            }
+            rest = after;
+        }
+        out.sort();
+        out.dedup();
+        out
+    };
+    for id in &ids {
+        e.message = renamed(&e.message, id, &names[id]);
+    }
+    if let Some(n) = e
+        .details
+        .get("net")
+        .and_then(Value::as_str)
+        .and_then(|id| names.get(id))
+        .cloned()
+    {
+        e.details["net_name"] = json!(n);
+    }
+    e
+}
+
+/// [`error_named`] with board `board`'s net names, when its check can be
+/// had; else `e` as it is.
+pub(crate) fn error_named_on(
+    session: &mut crate::session::Session,
+    board: &str,
+    e: crate::error::Error,
+) -> crate::error::Error {
+    let Ok(id) = super::cmd::find(session.project(), board).map(|b| b.id.clone()) else {
+        return e;
+    };
+    match session.board_check(&id) {
+        Ok(c) => error_named(e, &c.shapes.net_names),
+        Err(_) => e,
+    }
+}
+
 fn renamed(message: &str, id: &str, name: &str) -> String {
     let want = format!("net {id}");
     let mut out = String::new();

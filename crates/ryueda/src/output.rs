@@ -806,7 +806,7 @@ fn net_key(n: &crate::conn::Node) -> Option<String> {
         crate::conn::Node::Net(id) => Some(id.to_string()),
         crate::conn::Node::Rail(id) => Some(format!("rail:{id}")),
         crate::conn::Node::Port(id) => Some(format!("port:{id}")),
-        crate::conn::Node::Nc => None,
+        crate::conn::Node::Nc | crate::conn::Node::Bus(_) | crate::conn::Node::Harness(_) => None,
     }
 }
 

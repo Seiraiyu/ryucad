@@ -665,6 +665,7 @@ mod tests {
             blocks: [(Key::new("block", "/"), b)].into(),
             rails: Default::default(),
             classes: Default::default(),
+            harnesses: Default::default(),
         }
     }
 

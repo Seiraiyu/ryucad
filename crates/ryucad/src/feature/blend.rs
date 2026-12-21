@@ -578,7 +578,48 @@ fn blend_error(
             laminar_hint(&format!("{}/{solid}/{at}", part.id), solid),
         );
     }
+    if let ryukei::Error::InvalidBlend(B::RadiusTooLarge { edge }) = &e
+        && let Some(hint) = arc_hint(built, listed, *edge)
+    {
+        err = err.with("hint", format!("{}/{solid}/{edge}: {hint}", part.id));
+    }
     err
+}
+
+/// Within how much of an arc's radius a fillet along it is refused
+/// (`ryukei::blend`'s band keeps `100 × LINEAR_RESOLUTION` off the arc's
+/// axis).
+const ARC_CLEARANCE: f64 = 1e-6;
+
+/// What to say of a fillet refused as too large on `edge`, an arc no
+/// larger than the fillet's radius plus [`ARC_CLEARANCE`] (#1782): a
+/// fillet along an arc builds up to the arc's radius less that, and one
+/// of the arc's own radius (a sphere) isn't built yet. `None` for any
+/// other edge.
+fn arc_hint(
+    built: &Built,
+    listed: &[(ryukei::blend::EdgeBlend, &str)],
+    edge: Name,
+) -> Option<String> {
+    let Some(EntityId::Edge(x)) = built.body.by_name(edge) else {
+        return None;
+    };
+    let Some(ryukei::geom::Curve::Circle(c)) = built.body.curve(built.body.edge(x)?.curve) else {
+        return None;
+    };
+    let (b, _) = listed.iter().find(|(b, _)| b.edge == edge)?;
+    let ryukei::blend::BlendKind::Fillet { radius } = b.kind else {
+        return None;
+    };
+    (radius + ARC_CLEARANCE >= c.radius()).then(|| {
+        format!(
+            "the fillet's radius ({} mm) reaches this arc's ({} mm): a fillet along an arc \
+             builds up to the arc's radius less 0.001 mm, and one of the arc's own radius \
+             (a sphere) isn't built yet",
+            radius * 1e3,
+            c.radius() * 1e3
+        )
+    })
 }
 
 /// What to say of boundary (laminar) edge `reference` of sheet `solid`

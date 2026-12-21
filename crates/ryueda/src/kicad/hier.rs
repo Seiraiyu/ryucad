@@ -96,97 +96,21 @@ fn direction(shape: Option<&str>) -> Direction {
     }
 }
 
-/// Where a group bus's member list opens: the first `{` that isn't
-/// KiCad's text formatting (`_{…}`, `^{…}`, `~{…}`), whose match ends the
-/// text. `JTAG_{IN}{JTAG}` opens at its second brace; `V_{IN}` and
-/// `~{CS0}` are no buses.
-fn group_open(text: &str) -> Option<usize> {
-    let b = text.as_bytes();
-    let mut fmt = 0usize;
-    let mut open = None;
-    for i in 0..b.len() {
-        match b[i] {
-            b'{' if i > 0 && matches!(b[i - 1], b'_' | b'^' | b'~') => fmt += 1,
-            b'{' if fmt == 0 => {
-                open = Some(i);
-                break;
-            }
-            b'{' => fmt += 1,
-            b'}' => fmt = fmt.saturating_sub(1),
-            _ => {}
-        }
-    }
-    let open = open?;
-    let mut depth = 0usize;
-    for (i, &c) in b.iter().enumerate().skip(open) {
-        match c {
-            b'{' => depth += 1,
-            b'}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return (i + 1 == b.len()).then_some(open);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
+/// The most members a KiCad bus range may have: the import's reading
+/// before plan 18.C (`|a - b| <= 1024`), past ryueda's native
+/// [`crate::busname::MAX`], so no KiCad project imports differently.
+const KICAD_MAX: usize = 1025;
+
+/// A bus label's members, read as `ryueda::busname` reads them with
+/// KiCad's range limit.
+pub(crate) fn bus_members(
+    text: &str,
+    aliases: &BTreeMap<String, Vec<String>>,
+) -> Option<Vec<String>> {
+    crate::busname::members_up_to(text, aliases, KICAD_MAX)
 }
 
-/// A group bus member's name within its group: `I2C.SCL` of `I2C{SCL
-/// SDA}` is `SCL`; any other member is its own.
-fn member_local<'a>(group: &str, member: &'a str) -> &'a str {
-    match group_open(group) {
-        Some(open) if open > 0 => member
-            .strip_prefix(&group[..open])
-            .and_then(|r| r.strip_prefix('.'))
-            .unwrap_or(member),
-        _ => member,
-    }
-}
-
-/// A bus label's members: `D[0..3]` is `D0`…`D3`; `{SDA SCL}` is `SDA`,
-/// `SCL`; `I2C{SDA SCL}` is `I2C.SDA`, `I2C.SCL`; an alias its members;
-/// anything else none. Formatting braces (`JTAG_{IN}`, `~{CS0}`) are a
-/// name's text, never a group.
-pub fn bus_members(text: &str, aliases: &BTreeMap<String, Vec<String>>) -> Option<Vec<String>> {
-    if let Some(open) = text.find('[')
-        && let Some(close) = text.rfind(']')
-        && close > open
-    {
-        let prefix = &text[..open];
-        let (a, b) = text[open + 1..close].split_once("..")?;
-        let (a, b): (i64, i64) = (a.trim().parse().ok()?, b.trim().parse().ok()?);
-        if (a - b).abs() > 1024 {
-            return None;
-        }
-        let range: Vec<i64> = if a <= b {
-            (a..=b).collect()
-        } else {
-            (b..=a).rev().collect()
-        };
-        return Some(range.into_iter().map(|i| format!("{prefix}{i}")).collect());
-    }
-    if let Some(open) = group_open(text) {
-        let prefix = &text[..open];
-        let mut out = Vec::new();
-        for m in text[open + 1..text.len() - 1].split_whitespace() {
-            let members = match aliases.get(m) {
-                Some(list) => list.clone(),
-                None => bus_members(m, aliases).unwrap_or_else(|| vec![m.to_owned()]),
-            };
-            for x in members {
-                out.push(if prefix.is_empty() {
-                    x
-                } else {
-                    format!("{prefix}.{x}")
-                });
-            }
-        }
-        return Some(out);
-    }
-    aliases.get(text).cloned()
-}
+use crate::busname::member_local;
 
 /// A global power pin: a power input that is hidden, or any power input
 /// of a power symbol (KiCad's rule).
@@ -312,6 +236,141 @@ fn bus_groups(
         .enumerate()
         .map(|(k, (key, _))| (*key, find(&mut up, n + k)))
         .collect()
+}
+
+/// Block `bk`'s (of `file`) hierarchical bus label `text`, its members'
+/// ports `members`, made one bus port where it can be (plan 18.C): the
+/// members are its ports only, named apart from its nets, each in order,
+/// and every instance of it maps each member to a net. Then the child's
+/// members are nets of a bus, its port that bus's, and each instance
+/// maps it to a bus of the parent's member nets: a bus over the same nets
+/// already, else a new one. The netlist is the same: a bus port joins
+/// member by member, in order.
+fn bus_port(
+    design: &mut model::Design,
+    bk: &Key,
+    file: &str,
+    text: &str,
+    members: &[String],
+    dir: Direction,
+) {
+    let port_of = |m: &str| Key::new("port", format!("{file}:{m}"));
+    let unique: BTreeSet<&String> = members.iter().collect();
+    if members.len() < 2 || unique.len() != members.len() {
+        return;
+    }
+    let Some(child) = design.blocks.get(bk) else {
+        return;
+    };
+    let bus_key = Key::new("port", format!("{file}:{text}"));
+    if members.iter().any(|m| m == text)
+        || child.ports.contains_key(&bus_key)
+        || members
+            .iter()
+            .any(|m| !child.ports.contains_key(&port_of(m)))
+        || child.nets.values().any(|n| unique.contains(&n.name))
+    {
+        return;
+    }
+    // Every instance maps every member to a net of its block.
+    let mut uses: Vec<(Key, Key, Vec<Key>)> = Vec::new();
+    for (pk, pb) in &design.blocks {
+        for (ik, i) in &pb.instances {
+            if &i.of != bk {
+                continue;
+            }
+            let mut nets = Vec::new();
+            for m in members {
+                match i.ports.get(&port_of(m)) {
+                    Some(To::Net(n)) if !nets.contains(n) => nets.push(n.clone()),
+                    _ => return,
+                }
+            }
+            uses.push((pk.clone(), ik.clone(), nets));
+        }
+    }
+    if uses.is_empty() {
+        return;
+    }
+    let child = design.blocks.get_mut(bk).expect("found above");
+    let mut nets = Vec::new();
+    let mut to: BTreeMap<Key, To> = BTreeMap::new();
+    for m in members {
+        let pk = port_of(m);
+        child.ports.remove(&pk);
+        let nk = Key::new("net", format!("{file}:bus_port:{m}"));
+        child.nets.insert(
+            nk.clone(),
+            model::Net {
+                name: m.clone(),
+                ..Default::default()
+            },
+        );
+        to.insert(pk, To::Net(nk.clone()));
+        nets.push(nk);
+    }
+    let swap = |t: &mut To| {
+        if let To::Port(k) = t
+            && let Some(n) = to.get(k)
+        {
+            *t = n.clone();
+        }
+    };
+    for c in child.components.values_mut() {
+        c.pins.values_mut().for_each(swap);
+    }
+    for i in child.instances.values_mut() {
+        i.ports.values_mut().for_each(swap);
+    }
+    let name = crate::busname::base(text).to_owned();
+    let name = if name.is_empty() {
+        text.to_owned()
+    } else {
+        name
+    };
+    let bus = Key::new("bus", format!("{file}:bus_port:{text}"));
+    child.buses.insert(
+        bus.clone(),
+        model::Bus {
+            name: name.clone(),
+            nets,
+        },
+    );
+    child.ports.insert(
+        bus_key.clone(),
+        model::Port {
+            name: text.to_owned(),
+            direction: dir,
+            bus: Some(bus),
+        },
+    );
+    for (pk, ik, nets) in uses {
+        let pb = design.blocks.get_mut(&pk).expect("found above");
+        let found = pb
+            .buses
+            .iter()
+            .find(|(_, b)| b.nets == nets)
+            .map(|(k, _)| k.clone());
+        let bus = match found {
+            Some(k) => k,
+            None => {
+                let k = Key::new("bus", format!("{}:{}:{text}", pk.key, ik.key));
+                let mut named = name.clone();
+                let mut n = 2;
+                while pb.buses.values().any(|b| b.name == named) {
+                    named = format!("{name}_{n}");
+                    n += 1;
+                }
+                pb.buses.insert(k.clone(), model::Bus { name: named, nets });
+                k
+            }
+        };
+        let i = pb.instances.get_mut(&ik).expect("found above");
+        for m in members {
+            i.ports.remove(&port_of(m));
+        }
+        i.ports.insert(bus_key.clone(), To::Bus(bus));
+    }
 }
 
 fn instance_key(file: &str, uuid: &str) -> Key {
@@ -948,6 +1007,7 @@ pub fn build(f: &Files) -> Result<Built> {
         blocks: BTreeMap::new(),
         rails: rail_names.clone(),
         classes: BTreeMap::new(),
+        harnesses: Default::default(),
     };
     for file in &files {
         let s = &f.sheets[file];
@@ -982,6 +1042,7 @@ pub fn build(f: &Files) -> Result<Built> {
                     .ports
                     .entry(Key::new("port", format!("{file}:{m}")))
                     .or_insert(model::Port {
+                        bus: None,
                         name: m,
                         direction: direction(l.shape.as_deref()),
                     });
@@ -1003,6 +1064,7 @@ pub fn build(f: &Files) -> Result<Built> {
                 block.ports.insert(
                     carried_key(file, n),
                     model::Port {
+                        bus: None,
                         name: n.clone(),
                         direction: Direction::Bidirectional,
                     },
@@ -1483,6 +1545,33 @@ pub fn build(f: &Files) -> Result<Built> {
             .and_then(|b| b.instances.get_mut(outer))
         {
             i.overrides.insert(path, r);
+        }
+    }
+    // Plan 18.C: a hierarchical bus label is one bus port, its members
+    // the child's nets, which every parent maps to a bus of its own nets
+    // in the same order; else (a member a port or rail somewhere, or named
+    // apart) the members stay ports one by one, as before.
+    for file in &files {
+        if *file == f.root {
+            continue;
+        }
+        let bk = block_key(file);
+        let mut done: BTreeSet<String> = BTreeSet::new();
+        for l in &f.sheets[file].labels {
+            if l.kind != LabelKind::Hierarchical || !done.insert(l.text.clone()) {
+                continue;
+            }
+            let Some(members) = bus_members(&l.text, &all_aliases) else {
+                continue;
+            };
+            bus_port(
+                &mut design,
+                &bk,
+                file,
+                &l.text,
+                &members,
+                direction(l.shape.as_deref()),
+            );
         }
     }
     // Each block's drawing: its file's sheet, each part where the file
@@ -1998,37 +2087,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn bus_members_expand() {
-        let none = BTreeMap::new();
-        assert_eq!(
-            bus_members("D[0..3]", &none).unwrap(),
-            ["D0", "D1", "D2", "D3"]
-        );
-        assert_eq!(bus_members("{SDA SCL}", &none).unwrap(), ["SDA", "SCL"]);
-        assert_eq!(
-            bus_members("I2C{SDA SCL}", &none).unwrap(),
-            ["I2C.SDA", "I2C.SCL"]
-        );
-        assert!(bus_members("SDA", &none).is_none());
-        // KiCad's formatting is a name's text, not a group (osm-l-bmc-som).
-        assert!(bus_members("V_{IN}", &none).is_none());
-        assert!(bus_members("~{CS0}", &none).is_none());
-        let jtag: BTreeMap<String, Vec<String>> = [(
-            "JTAG".to_owned(),
-            vec!["TCK".to_owned(), "~{TRST}".to_owned()],
-        )]
-        .into();
-        assert_eq!(
-            bus_members("JTAG_{IN}{JTAG}", &jtag).unwrap(),
-            ["JTAG_{IN}.TCK", "JTAG_{IN}.~{TRST}"]
-        );
-        assert_eq!(
-            bus_members("Q{~{CS0} CLK}", &none).unwrap(),
-            ["Q.~{CS0}", "Q.CLK"]
-        );
-    }
-
-    #[test]
     fn a_bus_alias_declared_in_the_root_serves_its_children() {
         // osm-l-bmc-som declares `I2C` in its root sheet and uses
         // `I2C_3V3_2{I2C}` in its children's hierarchical labels.
@@ -2062,18 +2120,100 @@ pub(crate) mod tests {
             ("chan.kicad_sch", chan),
         ]))
         .unwrap();
+        // Plan 18.C: the hierarchical label is one bus port over X.SCL and
+        // X.SDA.
         let blk = &built.design.blocks[&Key::new("block", "chan.kicad_sch")];
-        let names: BTreeSet<&str> = blk.ports.values().map(|p| p.name.as_str()).collect();
-        assert_eq!(names, ["X.SCL", "X.SDA"].into(), "{names:?}");
+        let names: Vec<&str> = blk.ports.values().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["X{I2C}"], "{names:?}");
+        let port = blk.ports.values().next().unwrap();
+        let members: Vec<&str> = blk.buses[port.bus.as_ref().unwrap()]
+            .nets
+            .iter()
+            .map(|n| blk.nets[n].name.as_str())
+            .collect();
+        assert_eq!(members, ["X.SCL", "X.SDA"]);
         // The bus between the two sheet pins joins each member by name,
-        // though no label in the root names one.
+        // though no label in the root names one: both instances carry the
+        // port to one bus, whose first member is X.SCL.
         let root = &built.design.blocks[&built.design.root];
-        let scl = Key::new("port", "chan.kicad_sch:X.SCL");
-        let to: Vec<&To> = root.instances.values().map(|i| &i.ports[&scl]).collect();
+        let pk = blk.ports.keys().next().unwrap();
+        let to: Vec<&To> = root.instances.values().map(|i| &i.ports[pk]).collect();
         assert_eq!(to.len(), 2);
         assert_eq!(to[0], to[1]);
-        let To::Net(k) = to[0] else { panic!("{to:?}") };
-        assert_eq!(root.nets[k].name, "X.SCL");
+        let To::Bus(b) = to[0] else { panic!("{to:?}") };
+        assert_eq!(root.nets[&root.buses[b].nets[0]].name, "X.SCL");
+    }
+
+    /// Plan 18.C (Task 18): a child's hierarchical bus label is one bus
+    /// port over its member nets, each parent's sheet pin a bus of the
+    /// parent's member nets, and the flattened nets are those of the
+    /// members one by one.
+    #[test]
+    fn a_hierarchical_bus_label_is_a_bus_port() {
+        let root = format!(
+            r#"(kicad_sch (version 20250114) (uuid "r") {LIB} {r1} {r2}
+              (sheet (at 100 40) (size 20 10) (uuid "sa")
+                (property "Sheetname" "A" (at 0 0 0)) (property "Sheetfile" "chan.kicad_sch" (at 0 0 0))
+                (pin "D[0..1]" bidirectional (at 100 45 180)))
+              (bus (pts (xy 100 45) (xy 90 45)))
+              (label "D[0..1]" (at 95 45 0))
+              (label "D0" (at 50 16.19 0))
+              (label "D1" (at 60 16.19 0)))"#,
+            r1 = res("R1", "u1", 50.0, 20.0, &[("/r", "R1")]),
+            r2 = res("R2", "u2", 60.0, 20.0, &[("/r", "R2")]),
+        );
+        let chan = format!(
+            r#"(kicad_sch (version 20250114) (uuid "c") {LIB} {r10} {r11}
+              (hierarchical_label "D[0..1]" (shape bidirectional) (at 10 10 0))
+              (label "D0" (at 20 16.19 0))
+              (label "D1" (at 30 16.19 0)))"#,
+            r10 = res("R10", "u10", 20.0, 20.0, &[("/r/sa", "R10")]),
+            r11 = res("R11", "u11", 30.0, 20.0, &[("/r/sa", "R11")]),
+        );
+        let built = build(&files(&[
+            ("demo.kicad_sch", root),
+            ("chan.kicad_sch", chan),
+        ]))
+        .unwrap();
+        let blk = &built.design.blocks[&Key::new("block", "chan.kicad_sch")];
+        let ports: Vec<(&str, bool)> = blk
+            .ports
+            .values()
+            .map(|p| (p.name.as_str(), p.bus.is_some()))
+            .collect();
+        assert_eq!(ports, [("D[0..1]", true)], "{ports:?}");
+        let root = &built.design.blocks[&built.design.root];
+        let port = blk.ports.keys().next().unwrap();
+        let i = root.instances.values().next().unwrap();
+        let Some(To::Bus(pb)) = i.ports.get(port) else {
+            panic!("{:?}", i.ports)
+        };
+        let names: Vec<&str> = root.buses[pb]
+            .nets
+            .iter()
+            .map(|n| root.nets[n].name.as_str())
+            .collect();
+        assert_eq!(names, ["D0", "D1"]);
+        // Flattened, each member joins its parent's net, as before.
+        let m = as_import(&built);
+        let dir = tempfile::tempdir().unwrap();
+        let dir_root = dir.path().join("p");
+        crate::project::tests::manifest(&dir_root, crate::project::ProjectKind::Design, &[]);
+        let mut s = crate::session::Session::open(&dir_root).unwrap();
+        let name = crate::id::Id::parse("demo", "import").unwrap();
+        let p = crate::import::write::plan(&s, &name, &m, &Default::default()).unwrap();
+        crate::write::commit(&mut s, "t", p.writes).unwrap();
+        let design = crate::import::ident::derived("demo", "design", "demo");
+        let nl = crate::netlist::flatten(s.project(), &design).unwrap();
+        let sets = crate::import::write::tests::pin_sets(&nl);
+        assert!(
+            sets.contains(&set(&[("R1", "1"), ("R10", "1")])),
+            "{sets:?}"
+        );
+        assert!(
+            sets.contains(&set(&[("R2", "1"), ("R11", "1")])),
+            "{sets:?}"
+        );
     }
 
     #[test]
@@ -2120,6 +2260,39 @@ pub(crate) mod tests {
         assert_eq!(root.nets[k].name, "IN");
     }
 
+    /// What sheet file `file`'s member `m` meets in the root, through
+    /// the root's first instance of it: its port's mapping, or, for a
+    /// member of a bus port (plan 18.C), the root bus's member in its place.
+    fn member_at_root(built: &Built, file: &str, m: &str) -> To {
+        let d = &built.design;
+        let root = &d.blocks[&d.root];
+        let bk = Key::new("block", file);
+        let i = root
+            .instances
+            .values()
+            .find(|i| i.of == bk)
+            .expect("placed");
+        if let Some(t) = i.ports.get(&Key::new("port", format!("{file}:{m}"))) {
+            return t.clone();
+        }
+        let child = &d.blocks[&bk];
+        for (pk, port) in &child.ports {
+            let Some(b) = &port.bus else { continue };
+            let Some(j) = child.buses[b]
+                .nets
+                .iter()
+                .position(|n| child.nets[n].name == m)
+            else {
+                continue;
+            };
+            let Some(To::Bus(pb)) = i.ports.get(pk) else {
+                panic!("{pk:?} isn't carried to a bus")
+            };
+            return To::Net(root.buses[pb].nets[j].clone());
+        }
+        panic!("{file}'s {m} meets nothing")
+    }
+
     #[test]
     fn group_buses_of_two_names_join_by_member() {
         // osm-l-bmc-som's `JTAG_{IN}{JTAG}` and `OSM_JTAG{JTAG}` on one bus.
@@ -2151,14 +2324,7 @@ pub(crate) mod tests {
             ("b.kicad_sch", b),
         ]))
         .unwrap();
-        let root = &built.design.blocks[&built.design.root];
-        let port = |file: &str, m: &str| {
-            root.instances
-                .values()
-                .find_map(|i| i.ports.get(&Key::new("port", format!("{file}:{m}"))))
-                .unwrap()
-                .clone()
-        };
+        let port = |file: &str, m: &str| member_at_root(&built, file, m);
         assert_eq!(
             port("a.kicad_sch", "J_{IN}.TCK"),
             port("b.kicad_sch", "OSM.TCK")

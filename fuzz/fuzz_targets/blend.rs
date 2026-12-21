@@ -1,6 +1,8 @@
 //! Blends from bytes ([`ryukei_testkit::blend_bytes`]): an odd first byte
-//! takes the rest as a case on spline faces (`spline_case`), an even one
-//! as a case on the body as it is made (`blend_case`). Every result must
+//! takes the rest as a case on spline faces (`spline_case`), one that is
+//! 2 modulo 4 as a fillet past half a rim's radius (`band_case`, #1782),
+//! and one that is 0 modulo 4 as a case on the body as it is made
+//! (`blend_case`). Every result must
 //! be a typed refusal ([`Error::InvalidBlend`]), or a body that passes the
 //! checker, doesn't cross or overlap itself, and meshes with no faults.
 //! The blend, its checks and its mesh share one
@@ -16,16 +18,16 @@ use ryukei::blend::blend_with;
 use ryukei::check::{Fault, check, check_intersections_with};
 use ryukei::mesh::{MeshParams, check_mesh, tessellate_with};
 use ryukei::name::OpKey;
-use ryukei_testkit::blend_bytes::{blend_case, spline_case};
+use ryukei_testkit::blend_bytes::{band_case, blend_case, spline_case};
 
 fuzz_target!(|data: &[u8]| {
     let Some((&first, rest)) = data.split_first() else {
         return;
     };
-    let case = if first % 2 == 1 {
-        spline_case(rest)
-    } else {
-        blend_case(rest)
+    let case = match first % 4 {
+        1 | 3 => spline_case(rest),
+        2 => band_case(rest),
+        _ => blend_case(rest),
     };
     let Some(case) = case else {
         return;

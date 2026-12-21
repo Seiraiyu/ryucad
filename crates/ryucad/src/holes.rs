@@ -218,8 +218,8 @@ pub fn list(session: &mut Session, part: &Id, rev: Option<&str>) -> Result<Arc<H
     // The rows read the features' own fields (a spec, a thread's depth)
     // as well as the bodies, and an edit may leave every body as it was
     // (a through bore made through_all): the key holds both.
+    let hash = key(session, part)?;
     let p = session.project().part(part)?.clone();
-    let hash = format!("{}:{}", session.rebuilt(part)?.hash, inputs(&p));
     if let Some((h, holes)) = session.store().holes.get(part)
         && *h == hash
     {
@@ -230,6 +230,13 @@ pub fn list(session: &mut Session, part: &Id, rev: Option<&str>) -> Result<Arc<H
     let holes = Arc::new(build(&p, result, unit)?);
     session.put_holes(part.clone(), hash, Arc::clone(&holes));
     Ok(holes)
+}
+
+/// What `list` caches `part`'s working holes by: its rebuild's hash and
+/// its features' inputs.
+pub(crate) fn key(session: &mut Session, part: &Id) -> Result<String> {
+    let p = session.project().part(part)?.clone();
+    Ok(format!("{}:{}", session.rebuilt(part)?.hash, inputs(&p)))
 }
 
 /// BLAKE3 of the part's feature list and each feature's file, canonical.
