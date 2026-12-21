@@ -6,7 +6,7 @@ use super::rules::Rules;
 use super::shapes::{BoardShapes, PadInfo, TrackInfo};
 use crate::error::Code;
 use crate::fault::Severity;
-use ryu_board::geom::{Edge, Point, V};
+use ryu_board::geom::{Edge, Point, Rect, V};
 use serde_json::json;
 use std::collections::BTreeSet;
 
@@ -14,6 +14,17 @@ use std::collections::BTreeSet;
 /// tracks that leaves it, where the scope holds the pad or the track.
 pub fn judge(s: &BoardShapes, board: &str, rules: &Rules, scope: &Scope) -> Vec<Finding> {
     let drilled: BTreeSet<&str> = s.holes.iter().map(|h| h.owner.as_str()).collect();
+    // A track enters a pad only from an end inside it (`pad_frame::entry`),
+    // so each pad asks only the tracks with an end in its cells: indexed by
+    // their two ends, not scanned whole for every pad (ryueda 16.D's bars).
+    let index = super::grid::Grid::of(s.tracks.iter().flat_map(|t| {
+        let path = super::pairs::edges(t);
+        let (a, b) = match (path.first(), path.last()) {
+            (Some(f), Some(l)) => (f.start(), l.end()),
+            _ => (Point::new(0, 0), Point::new(0, 0)),
+        };
+        [Rect::of_point(a), Rect::of_point(b)]
+    }));
     let mut out = Vec::new();
     for pd in &s.pads {
         let Some(net) = pd.net.as_deref() else {
@@ -22,7 +33,20 @@ pub fn judge(s: &BoardShapes, board: &str, rules: &Rules, scope: &Scope) -> Vec<
         if drilled.contains(pd.reference.as_str()) || pd.inner || (pd.top && pd.bottom) {
             continue;
         }
-        for t in s.tracks.iter().filter(|t| t.net == net) {
+        // The frame's every point lies within its half sides' sum of its
+        // centre (one more for `to_own`'s rounding).
+        let r = pd.size[0] / 2 + pd.size[1] / 2 + 2;
+        let near = index.near(&Rect::new(
+            Point::new(pd.at.x - r, pd.at.y - r),
+            Point::new(pd.at.x + r, pd.at.y + r),
+        ));
+        let mut ks: Vec<usize> = near.into_iter().map(|i| i / 2).collect();
+        ks.dedup();
+        for t in ks
+            .into_iter()
+            .map(|k| &s.tracks[k])
+            .filter(|t| t.net == net)
+        {
             let on = if pd.top {
                 t.layer == super::file::CopperLayer::Top
             } else {

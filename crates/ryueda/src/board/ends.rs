@@ -91,7 +91,11 @@ struct Index<'a> {
 }
 
 impl<'a> Index<'a> {
-    fn of(s: &'a BoardShapes) -> Index<'a> {
+    /// The board's copper by layer; with `region`, only the copper whose
+    /// box meets one of its boxes, all a query inside them can see (an
+    /// edit's live check asks about a few places, not the whole board:
+    /// ryueda 16.D's bars).
+    fn of(s: &'a BoardShapes, region: Option<&[Rect]>) -> Index<'a> {
         let n = s.n();
         let mut items: Vec<Vec<Item>> = (0..n).map(|_| Vec::new()).collect();
         let item = |net, shape, track, via| Item {
@@ -129,10 +133,33 @@ impl<'a> Index<'a> {
                 items[l].push(item(Some(t.net.as_str()), &t.shape, Some(k), None));
             }
         }
-        let boxes: Vec<Vec<Option<Rect>>> = items
+        let mut boxes: Vec<Vec<Option<Rect>>> = items
             .iter()
             .map(|on| on.iter().map(|i| i.shape.bounds()).collect())
             .collect();
+        if let Some(region) = region {
+            let g = Grid::of(region.iter().copied());
+            for (on, bs) in items.iter_mut().zip(boxes.iter_mut()) {
+                let keep: Vec<bool> = bs
+                    .iter()
+                    .map(|b| {
+                        b.is_some_and(|b| {
+                            g.near(&b).into_iter().any(|i| {
+                                let r = &region[i];
+                                r.min.x <= b.max.x
+                                    && b.min.x <= r.max.x
+                                    && r.min.y <= b.max.y
+                                    && b.min.y <= r.max.y
+                            })
+                        })
+                    })
+                    .collect();
+                let mut k = keep.iter();
+                on.retain(|_| *k.next().expect("a box per item"));
+                let mut k = keep.iter();
+                bs.retain(|_| *k.next().expect("a box per item"));
+            }
+        }
         let grids = boxes
             .iter()
             .map(|on| {
@@ -195,7 +222,17 @@ pub fn open_ends(s: &BoardShapes, board: &str, scope: &Scope) -> Vec<OpenEnd> {
     if wanted.is_empty() {
         return Vec::new();
     }
-    let ix = Index::of(s);
+    // Every query below is about a wanted track's box, grown by one.
+    let region: Option<Vec<Rect>> = match scope {
+        Scope::All => None,
+        Scope::Dirty(_) => Some(
+            wanted
+                .iter()
+                .filter_map(|(k, ..)| s.tracks[*k].shape.bounds().map(|b| grown(&b, 1)))
+                .collect(),
+        ),
+    };
+    let ix = Index::of(s, region.as_deref());
     let mut out = Vec::new();
     for (k, l, ends, path) in wanted {
         let t = &s.tracks[k];
@@ -306,7 +343,21 @@ pub fn antennae(s: &BoardShapes, board: &str, scope: &Scope) -> Vec<Finding> {
     if wanted.is_empty() {
         return out;
     }
-    let ix = Index::of(s);
+    // Every query below is about a wanted via's copper, grown by one.
+    let region: Option<Vec<Rect>> = match scope {
+        Scope::All => None,
+        Scope::Dirty(_) => Some(
+            wanted
+                .iter()
+                .flat_map(|&k| {
+                    let v = &s.vias[k];
+                    (v.from..=v.to.min(n.saturating_sub(1)))
+                        .filter_map(move |l| v.copper_on(l, n)?.bounds().map(|b| grown(&b, 1)))
+                })
+                .collect(),
+        ),
+    };
+    let ix = Index::of(s, region.as_deref());
     let opts = BodyOptions::default();
     let mut order = wanted;
     order.sort_by_key(|&k| s.vias[k].id.to_string());

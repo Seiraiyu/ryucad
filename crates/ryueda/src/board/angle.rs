@@ -1,11 +1,12 @@
 //! Angles between directions, judged exactly (ryueda 16.D).
 
 use super::drc::{Finding, Scope, finding};
+use super::grid::Grid;
 use super::rules::Rules;
 use super::shapes::BoardShapes;
 use crate::error::Code;
 use crate::fault::Severity;
-use ryu_board::geom::{Dir, Edge, Point, V};
+use ryu_board::geom::{Dir, Edge, Point, Rect, V};
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -108,11 +109,46 @@ pub fn acute_joins(s: &BoardShapes, board: &str, rules: &Rules, scope: &Scope) -
             .map(|x| x.trim_start_matches("copper.").to_owned())
             .unwrap_or_default()
     };
+    let paths: Vec<Vec<Edge>> = s.tracks.iter().map(super::pairs::edges).collect();
+    // Each track's box: its edges' ends, where every joint lies.
+    let boxes: Vec<Rect> = paths
+        .iter()
+        .map(|path| {
+            let mut pts = path.iter().flat_map(|e| [e.start(), e.end()]);
+            // A track with no edge sits at the origin, where it meets nothing.
+            let first = pts.next().unwrap_or(Point::new(0, 0));
+            pts.fold(Rect::of_point(first), Rect::with)
+        })
+        .collect();
+    // In an edit's check a finding names a dirty track, and every track at
+    // one of its joints meets that track's box there: only those tracks
+    // are judged, and each such joint still sees all its spokes (ryueda
+    // 16.D's bars; the whole board's joints cost a scale board's edit
+    // tens of milliseconds).
+    let judged: Vec<bool> = match scope {
+        Scope::All => vec![true; s.tracks.len()],
+        Scope::Dirty(_) => {
+            let dirty: Vec<Rect> = s
+                .tracks
+                .iter()
+                .zip(&boxes)
+                .filter(|(t, _)| scope.reference(&format!("{board}:track/{}", t.id)))
+                .map(|(_, b)| *b)
+                .collect();
+            let near = Grid::of(dirty.iter().copied());
+            boxes
+                .iter()
+                .map(|b| near.near(b).into_iter().any(|i| meets(&dirty[i], b)))
+                .collect()
+        }
+    };
     // Every joint's spokes, by layer, net and point.
     let mut joints: Joints = BTreeMap::new();
-    let mut paths: Vec<Vec<Edge>> = Vec::with_capacity(s.tracks.len());
     for (k, t) in s.tracks.iter().enumerate() {
-        let path = super::pairs::edges(t);
+        if !judged[k] {
+            continue;
+        }
+        let path = &paths[k];
         if let Some(l) = t.layer.index(n) {
             let mut put = |p: Point, dir: V| {
                 if !dir.is_zero() {
@@ -122,12 +158,11 @@ pub fn acute_joins(s: &BoardShapes, board: &str, rules: &Rules, scope: &Scope) -
                         .push(Spoke { track: k, dir });
                 }
             };
-            for e in &path {
+            for e in path {
                 put(e.start(), leaving(e));
                 put(e.end(), arriving(e));
             }
         }
-        paths.push(path);
     }
     // An end on another track's side: that track's two ways there.
     let ends: Vec<(usize, &str, (i64, i64))> = joints
@@ -135,10 +170,28 @@ pub fn acute_joins(s: &BoardShapes, board: &str, rules: &Rules, scope: &Scope) -
         .filter(|(_, v)| v.len() == 1)
         .map(|(k, _)| *k)
         .collect();
+    // Only the tracks whose straight edges' cells hold the end can have it
+    // on a side: indexed, not scanned whole for every end (ryueda 16.D's
+    // bars; a scale board's live check spent a second here).
+    let sides: Vec<Rect> = paths
+        .iter()
+        .map(|path| {
+            let mut pts = path.iter().filter_map(|e| match e {
+                Edge::Segment(g) => Some([g.a, g.b]),
+                _ => None,
+            });
+            // A track with no straight edge sits in its origin's cell, where
+            // its edges then match nothing.
+            let first = pts.next().unwrap_or([Point::new(0, 0); 2]);
+            pts.fold(Rect::new(first[0], first[1]), |r, [a, b]| r.with(a).with(b))
+        })
+        .collect();
+    let index = Grid::of(sides.iter().copied());
     for (l, net, (x, y)) in ends {
         let p = Point::new(x, y);
-        for (k, t) in s.tracks.iter().enumerate() {
-            if t.net != net || t.layer.index(n) != Some(l) {
+        for k in index.near(&Rect::new(p, p)) {
+            let t = &s.tracks[k];
+            if !judged[k] || t.net != net || t.layer.index(n) != Some(l) {
                 continue;
             }
             for e in &paths[k] {
@@ -233,6 +286,11 @@ pub fn acute_joins(s: &BoardShapes, board: &str, rules: &Rules, scope: &Scope) -
         }
     }
     out
+}
+
+/// Whether two boxes share a point.
+fn meets(a: &Rect, b: &Rect) -> bool {
+    a.min.x <= b.max.x && b.min.x <= a.max.x && a.min.y <= b.max.y && b.min.y <= a.max.y
 }
 
 /// Millidegrees as degrees, to three places at most.
