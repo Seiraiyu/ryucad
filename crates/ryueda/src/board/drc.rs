@@ -2877,6 +2877,21 @@ pub struct Dirty {
     pub(crate) moved: Option<BTreeSet<Key>>,
 }
 
+impl Dirty {
+    /// Whether `at` lies within `reach` of a box the edit marked (ryueda
+    /// 16.D's regional rules): every item whose copper changed is marked,
+    /// before and after, so a place beyond them all sees the same copper.
+    pub fn near(&self, at: ryu_board::geom::Point, reach: i64) -> bool {
+        let r = reach.max(0).saturating_add(1);
+        self.marks.iter().any(|m| {
+            at.x >= m.min.x.saturating_sub(r)
+                && at.x <= m.max.x.saturating_add(r)
+                && at.y >= m.min.y.saturating_sub(r)
+                && at.y <= m.max.y.saturating_add(r)
+        })
+    }
+}
+
 impl Clone for Dirty {
     fn clone(&self) -> Dirty {
         Dirty {
@@ -3088,6 +3103,15 @@ pub enum Scope<'a> {
 }
 
 impl Scope<'_> {
+    /// Whether a regional rule judges a place (ryueda 16.D): everywhere
+    /// in a whole check; in an edit's, within `reach` of a mark.
+    pub fn near(&self, at: ryu_board::geom::Point, reach: i64) -> bool {
+        match self {
+            Scope::All => true,
+            Scope::Dirty(d) => d.near(at, reach),
+        }
+    }
+
     pub fn key(&self, k: &Key) -> bool {
         match self {
             Scope::All => true,
@@ -3950,6 +3974,27 @@ const SCOPED: &[Code] = &[
     Code::DrcConnectOffCentre,
 ];
 
+/// The codes the regional rules make (ryueda 16.D): their verdicts turn
+/// on any copper near a place, not only on what they name. An edit keeps
+/// such a finding while nothing it names is dirty and its `details.at`
+/// lies beyond every mark grown by its `details.reach_nm`; the rule
+/// judges again exactly those places ([`Scope::near`]).
+pub(crate) const REGIONAL: &[Code] = &[Code::CopperAntenna, Code::CopperSliver];
+
+/// Whether a regional finding stands after an edit: see [`REGIONAL`]. A
+/// finding with no place never does.
+fn kept_regional(f: &Finding, dirty: &DirtyRefs, d: &Dirty) -> bool {
+    let at = match f.details["at"].as_array().map(|a| a.as_slice()) {
+        Some([x, y]) => match (x.as_i64(), y.as_i64()) {
+            (Some(x), Some(y)) => ryu_board::geom::Point::new(x, y),
+            _ => return false,
+        },
+        _ => return false,
+    };
+    let reach = f.details["reach_nm"].as_i64().unwrap_or(0);
+    !dirty.any(&f.refs) && !d.near(at, reach)
+}
+
 /// The tracks touching a dirty via or pad, by ID: [`connect_off_centre`]
 /// judges each again at every via and pad it touches, and the merge drops
 /// their last findings (21.C's review).
@@ -4368,6 +4413,8 @@ impl PourCache {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Kept {
     scoped: bool,
+    /// A regional rule's finding (ryueda 16.D): never `scoped`.
+    regional: bool,
     /// How many of `h` hold; [`Kept::OVER`] when the finding has more.
     n: u8,
     h: [u64; 3],
@@ -4379,6 +4426,7 @@ impl Kept {
     fn of(f: &Finding) -> Kept {
         let mut k = Kept {
             scoped: SCOPED.contains(&f.code),
+            regional: REGIONAL.contains(&f.code),
             n: 0,
             h: [0; 3],
         };
@@ -4411,7 +4459,16 @@ impl Kept {
     }
 
     /// [`kept_exact`], reading the finding only when it must.
-    fn keeps(&self, f: &Finding, dirty: &DirtyRefs, impedance: Option<&BTreeSet<String>>) -> bool {
+    fn keeps(
+        &self,
+        f: &Finding,
+        dirty: &DirtyRefs,
+        impedance: Option<&BTreeSet<String>>,
+        d: &Dirty,
+    ) -> bool {
+        if self.regional {
+            return kept_regional(f, dirty, d);
+        }
         if self.scoped
             && self.n != Kept::OVER
             && self.h[..self.n as usize].iter().all(|h| !dirty.hashed(*h))
@@ -5353,7 +5410,7 @@ pub(crate) fn check_edit(
                 .into_iter()
                 .zip(old_index)
                 .filter(|(f, k)| {
-                    k.keeps(f, &dirty, impedance)
+                    k.keeps(f, &dirty, impedance, d)
                         && (touched.is_empty()
                             || f.code != Code::DrcConnectOffCentre
                             || !f.refs.first().is_some_and(|r| touched.contains(r)))
@@ -5887,6 +5944,59 @@ mod tests {
             ],
             "{f:#?}"
         );
+    }
+
+    /// ryueda 16.D: a regional finding (an antenna, a sliver) stands
+    /// while nothing it names is dirty and its place lies beyond every
+    /// mark of the edit, grown by its reach.
+    #[test]
+    fn a_regional_finding_stands_only_away_from_the_marks() {
+        use ryu_board::geom::{Point, Rect};
+        let f = finding(
+            Code::CopperAntenna,
+            Severity::Warning,
+            "b",
+            vec!["b:track/t1".into()],
+            "x".into(),
+            serde_json::json!({"at": [5_000_000, 5_000_000], "net": "a", "length_nm": 1, "reach_nm": 100_000}),
+        );
+        let k = Kept::of(&f);
+        let mut d = Dirty::default();
+        d.marks.push(Rect::new(
+            Point::new(0, 0),
+            Point::new(1_000_000, 1_000_000),
+        ));
+        assert!(
+            k.keeps(&f, &DirtyRefs::new(&d), None, &d),
+            "far from the mark"
+        );
+        // A mark 50 µm off, within its 100 µm reach: judged again.
+        d.marks.push(Rect::new(
+            Point::new(4_800_000, 4_800_000),
+            Point::new(4_950_000, 4_950_000),
+        ));
+        assert!(
+            !k.keeps(&f, &DirtyRefs::new(&d), None, &d),
+            "within its reach"
+        );
+        // Its own track dirty, far from any mark: judged again.
+        let mut d = Dirty::default();
+        d.refs.insert("b:track/t1".into());
+        assert!(
+            !k.keeps(&f, &DirtyRefs::new(&d), None, &d),
+            "its track dirty"
+        );
+        // A finding with no place is never kept.
+        let g = finding(
+            Code::CopperSliver,
+            Severity::Warning,
+            "b",
+            vec!["b:track/t2".into()],
+            "x".into(),
+            serde_json::json!({}),
+        );
+        let d = Dirty::default();
+        assert!(!Kept::of(&g).keeps(&g, &DirtyRefs::new(&d), None, &d));
     }
 
     /// ryueda 16.D: a pad's subject carries its part's category, from
@@ -8825,7 +8935,7 @@ mod tests {
                 over += usize::from(k.n == Kept::OVER);
                 let want = kept_exact(&f, &dirty, impedance);
                 assert_eq!(
-                    k.keeps(&f, &dirty, impedance),
+                    k.keeps(&f, &dirty, impedance, &d),
                     want,
                     "{f:?} in {:?}",
                     d.refs
