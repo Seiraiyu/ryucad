@@ -1,9 +1,9 @@
 //! Track ends and what touches them (ryueda 16.D's antennae).
 //!
-//! An end is held when other copper of its track's net covers its point
-//! on its layer: a pad, a via, a pour's fill, another track (a tee onto a
-//! track's side too), or a copper graphic (graphics carry no net, so any
-//! one holds). An uncertain cover counts as held, so no end is guessed
+//! An end is held when other copper covers its point on its layer: a
+//! pad, a via, a pour's fill, another track (a tee onto a track's side
+//! too), or a copper graphic. Copper of another net holds it too: that
+//! is a short, `net_short`'s to say, not a stub. An uncertain cover counts as held, so no end is guessed
 //! open. A track's stub runs from an open end along its centreline to
 //! the first point anything else of its net meets: another track's
 //! centreline, or the copper of anything else.
@@ -21,7 +21,7 @@ use ryu_copper::measure::{self, Body, BodyOptions, Verdict};
 use serde_json::json;
 use std::cell::OnceCell;
 
-/// A track end no copper of its net holds but its own track.
+/// A track end no copper holds but its own track.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenEnd {
     pub track: String,
@@ -200,16 +200,23 @@ pub fn open_ends(s: &BoardShapes, board: &str, scope: &Scope) -> Vec<OpenEnd> {
     for (k, l, ends, path) in wanted {
         let t = &s.tracks[k];
         let half = t.width_nm / 2;
-        // What else of its net lies near the track.
+        // What else lies near the track: any net's copper holds an end
+        // (another net's is a short, net_short's to say, not a stub);
+        // its own net's measures the stub.
         let Some(tb) = t.shape.bounds() else { continue };
-        let near: Vec<&Item> = ix
+        let around: Vec<&Item> = ix
             .near(l, &grown(&tb, 1))
-            .filter(|i| i.track != Some(k) && i.net.is_none_or(|net| net == t.net))
+            .filter(|i| i.track != Some(k))
+            .collect();
+        let near: Vec<&Item> = around
+            .iter()
+            .copied()
+            .filter(|i| i.net.is_none_or(|net| net == t.net))
             .collect();
         let mut found: Vec<OpenEnd> = Vec::new();
         for (e, at) in ends.into_iter().enumerate() {
             let pin = Rect::of_point(at);
-            let held = near.iter().any(|i| {
+            let held = around.iter().any(|i| {
                 i.shape
                     .bounds()
                     .is_some_and(|b| grown(&b, 1).contains(pin.min))
