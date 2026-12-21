@@ -335,14 +335,23 @@ fn net_levels(p: &Project, occs: &[Occurrence], nets: &mut [FlatNet]) {
     let found: Vec<Option<Level>> = (0..nets.len())
         .map(|n| {
             if nets[n].rail.is_some() {
-                return rail_volts(nets, n).map(|(v, _)| Level {
-                    volts: v,
-                    text: nets[n]
-                        .voltages
-                        .first()
-                        .map_or_else(|| volts_text(v), |(t, _)| t.clone()),
-                    from: "rail".into(),
-                });
+                // A ground rail needn't say its voltage: it is 0 V.
+                return rail_volts(nets, n)
+                    .map(|(v, _)| Level {
+                        volts: v,
+                        text: nets[n]
+                            .voltages
+                            .first()
+                            .map_or_else(|| volts_text(v), |(t, _)| t.clone()),
+                        from: "rail".into(),
+                    })
+                    .or_else(|| {
+                        crate::board::pi::is_ground(&nets[n].name, None).then(|| Level {
+                            volts: 0.0,
+                            text: volts_text(0.0),
+                            from: "ground".into(),
+                        })
+                    });
             }
             let mut by: Vec<(f64, String)> = Vec::new();
             for &(o, i) in &nets[n].members {

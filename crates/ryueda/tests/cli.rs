@@ -25728,3 +25728,73 @@ fn an_input_above_its_limit_is_found() {
     p.ok(&["layout"]);
     assert!(findings_of(&p, "mitayi", "sch_input_overvoltage").is_empty());
 }
+
+/// ryueda 18.E Task 15: a capacitor rated under 1.5x the voltage across
+/// it, and a resistor between two rails dissipating more than half its
+/// rating. Parts with no rating aren't judged.
+#[test]
+fn ratings_are_held_to_their_margins() {
+    let p = Pair::rp2040();
+    p.ok(&["layout"]);
+    assert!(findings_of(&p, "mitayi", "sch_cap_rating").is_empty());
+    assert!(findings_of(&p, "mitayi", "sch_resistor_power").is_empty());
+    let two = [
+        ("1", "1", "passive", "left"),
+        ("2", "2", "passive", "right"),
+    ];
+    add_part(
+        &p,
+        "c63v",
+        "C91",
+        &two,
+        "capacitor",
+        json!({"capacitance": "10 uF", "voltage_rating": "6.3 V"}),
+    );
+    add_part(
+        &p,
+        "c16v",
+        "C92",
+        &two,
+        "capacitor",
+        json!({"capacitance": "10 uF", "voltage_rating": "16 V"}),
+    );
+    add_part(
+        &p,
+        "r100",
+        "R91",
+        &two,
+        "resistor",
+        json!({"resistance": "100 Ohm", "power_rating": "62.5 mW"}),
+    );
+    add_part(
+        &p,
+        "r10k2",
+        "R92",
+        &two,
+        "resistor",
+        json!({"resistance": "10 kOhm", "power_rating": "62.5 mW"}),
+    );
+    for r in ["c91", "c92", "r91", "r92"] {
+        p.ok(&["connect", &format!("mitayi/{r}/1"), "rail:vbus"]);
+        p.ok(&["connect", &format!("mitayi/{r}/2"), "rail:gnd"]);
+    }
+    p.ok(&["layout"]);
+    let c = findings_of(&p, "mitayi", "sch_cap_rating");
+    assert_eq!(c.len(), 1, "{c:?}");
+    assert_eq!(c[0]["refs"][0], "c91", "{c:?}");
+    assert_eq!(
+        (
+            c[0]["details"]["across"].as_str(),
+            c[0]["details"]["rating"].as_str()
+        ),
+        (Some("5 V"), Some("6.3 V"))
+    );
+    let r = findings_of(&p, "mitayi", "sch_resistor_power");
+    assert_eq!(r.len(), 1, "{r:?}");
+    assert_eq!(r[0]["refs"][0], "r91", "{r:?}");
+    assert_eq!(
+        r[0]["details"]["dissipates"].as_str(),
+        Some("250 mW"),
+        "{r:?}"
+    );
+}

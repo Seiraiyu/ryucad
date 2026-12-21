@@ -16,6 +16,8 @@ pub fn all(cx: &Cx) -> Vec<Hit> {
     pull_missing(cx, &mut out);
     level_mismatch(cx, &mut out);
     input_overvoltage(cx, &mut out);
+    cap_rating(cx, &mut out);
+    resistor_power(cx, &mut out);
     out
 }
 
@@ -486,6 +488,114 @@ fn input_overvoltage(cx: &Cx, out: &mut Vec<Hit>) {
     }
 }
 
+/// A power as messages give it: `250 mW`, `1.5 W`.
+fn watts_text(w: f64) -> String {
+    let r = |x: f64| (x * 1000.0).round() / 1000.0;
+    if w < 1.0 {
+        format!("{} mW", r(w * 1e3))
+    } else {
+        format!("{} W", r(w))
+    }
+}
+
+/// Both ends' levels of a two-ended part, when both are known.
+fn ends_levels(cx: &Cx, o: usize) -> Option<(f64, f64)> {
+    let (a, b) = cx.m.ends(o)?;
+    let la = cx.nl.nets[a].level.as_ref()?.volts;
+    let lb = cx.nl.nets[b].level.as_ref()?.volts;
+    Some((la, lb))
+}
+
+/// A capacitor whose `voltage_rating` is under CAP_RATING_FACTOR times
+/// the voltage across it.
+fn cap_rating(cx: &Cx, out: &mut Vec<Hit>) {
+    for o in 0..cx.nl.occurrences.len() {
+        if !cx.subject(o) || cat(cx, o) != Some(Category::Capacitor) {
+            continue;
+        }
+        let Some(rating) = cx.m.param(o, "voltage_rating", Dim::VOLTAGE) else {
+            continue;
+        };
+        let Some((a, b)) = ends_levels(cx, o) else {
+            continue;
+        };
+        let across = (a - b).abs();
+        if rating + 1e-9 < super::CAP_RATING_FACTOR * across {
+            out.push(Hit {
+                code: "sch_cap_rating",
+                occ: o,
+                pins: Vec::new(),
+                also: Vec::new(),
+                message: format!(
+                    "{} is rated {} with {} across it; it wants {} or more",
+                    cx.m.comps[o].refdes,
+                    volts_text(rating),
+                    volts_text(across),
+                    volts_text(super::CAP_RATING_FACTOR * across)
+                ),
+                details: json!({
+                    "rating": volts_text(rating),
+                    "across": volts_text(across),
+                    "factor": super::CAP_RATING_FACTOR,
+                }),
+            });
+        }
+    }
+}
+
+/// A resistor straight between two rails dissipating more than
+/// RESISTOR_POWER_FACTOR of its `power_rating`. A signal net's level is
+/// its driver's high level, not a steady voltage, so only rails count.
+fn resistor_power(cx: &Cx, out: &mut Vec<Hit>) {
+    for o in 0..cx.nl.occurrences.len() {
+        if !cx.subject(o) || cat(cx, o) != Some(Category::Resistor) {
+            continue;
+        }
+        let Some((na, nb)) = cx.m.ends(o) else {
+            continue;
+        };
+        if !(rail(cx, na) && rail(cx, nb)) {
+            continue;
+        }
+        let (Some(r), Some(rating)) = (
+            cx.m.quantity(o, Dim::RESISTANCE, "resistance"),
+            cx.m.param(o, "power_rating", Dim::POWER),
+        ) else {
+            continue;
+        };
+        let Some((a, b)) = ends_levels(cx, o) else {
+            continue;
+        };
+        if r <= 0.0 {
+            continue;
+        }
+        let v = (a - b).abs();
+        let w = v * v / r;
+        if w > rating * super::RESISTOR_POWER_FACTOR + 1e-12 {
+            out.push(Hit {
+                code: "sch_resistor_power",
+                occ: o,
+                pins: Vec::new(),
+                also: Vec::new(),
+                message: format!(
+                    "{} dissipates {} between {} and {}; rated {}, it wants at most {}",
+                    cx.m.comps[o].refdes,
+                    watts_text(w),
+                    cx.nl.nets[na].name,
+                    cx.nl.nets[nb].name,
+                    watts_text(rating),
+                    watts_text(rating * super::RESISTOR_POWER_FACTOR)
+                ),
+                details: json!({
+                    "dissipates": watts_text(w),
+                    "rating": watts_text(rating),
+                    "factor": super::RESISTOR_POWER_FACTOR,
+                }),
+            });
+        }
+    }
+}
+
 pub const RULES: [Rule; 12] = [
     Rule {
         code: "sch_input_floating",
@@ -545,7 +655,7 @@ pub const RULES: [Rule; 12] = [
         code: "sch_resistor_power",
         weight: 5,
         unit: "a resistor",
-        what: "A resistor between two nets of known level dissipates more than half its power rating.",
+        what: "A resistor straight between two rails dissipates more than half its power rating.",
         why: "A resistor run near its rating runs hot, drifts and shortens its life; its neighbours on the board heat with it.",
         fix: "Choose a larger package or a resistor with a higher power_rating, or raise its resistance.",
         evidence: "Resistor manufacturers' derating curves (Vishay, Yageo) and IPC-9592 put resistors at 50% of rated power.",

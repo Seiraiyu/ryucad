@@ -458,7 +458,7 @@
           "severity": "warning",
           "state": "on",
           "weight": 5,
-          "what": "A resistor between two nets of known level dissipates more than half its power rating."
+          "what": "A resistor straight between two rails dissipates more than half its power rating."
         },
         {
           "findings": 0,
