@@ -1,0 +1,62 @@
+# Temporary (ryucad 53.A, Task 8): the branch's Cargo.toml (variant)
+# paired with ryueda and ryucad back at opt-level 1 (base) on one Windows
+# runner: base, variant, base, cold each time, the tests after each. Never
+# merged.
+name: build cost probe 53a
+on:
+  push:
+    branches: ["scratch/ryucad-53a-probe"]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld
+  PROPTEST_RNG_SEED: "7275"
+jobs:
+  probe:
+    name: windows-latest (53.A, pair ${{ matrix.pair }})
+    runs-on: windows-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        pair: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.154
+      - name: base, variant, base
+        shell: bash
+        run: |
+          set -u
+          mkdir -p probe
+          cp Cargo.toml probe/variant.toml
+          python3 -I -c "import re,sys;s=open('Cargo.toml').read();s=re.sub(r'\n\[profile\.ci\.package\.(ryueda|ryucad)\]\nopt-level = 0\n','\n',s);open('probe/base.toml','w').write(s)"
+          ! grep -q 'profile.ci.package.ryueda' probe/base.toml
+          one() {
+            cp "probe/$2.toml" Cargo.toml
+            cargo clean
+            start=$(date +%s)
+            cargo test --no-run --profile ci --workspace --lib --bins --test determinism --timings || exit 1
+            build=$(( $(date +%s) - start ))
+            cp target/cargo-timings/cargo-timing.html "probe/$1.html"
+            work=$(python3 -I scripts/cargo-chain.py "probe/$1.html" --top 0 | sed -n 's/^every unit.s time over [0-9]* slots: \([0-9]*\) s.*/\1/p')
+            start=$(date +%s)
+            cargo nextest run --cargo-profile ci --profile ci --workspace --lib --bins --test determinism
+            rc=$?
+            tests=$(( $(date +%s) - start ))
+            echo "PROBE pair ${{ matrix.pair }} $1: build $build s, work $work s, tests $tests s (rc $rc)" | tee -a probe/summary.txt
+          }
+          one base1 base
+          one variant variant
+          one base2 base
+          cp probe/variant.toml Cargo.toml
+          cat probe/summary.txt
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: probe-53a-${{ matrix.pair }}
+          path: probe/
+          retention-days: 7
