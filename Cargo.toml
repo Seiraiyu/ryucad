@@ -51,9 +51,10 @@ debug = false
 incremental = false
 
 # ryucad is much of CI's build work and little of its test work (ryucad
-# 53.A, design 1573), and most of its build is codegen. ryueda was tried at 0 too, but its CLI tests took 1.86 times as long on Linux
-# (PR #1893's first run), so it stays at 1 with ryukei and every other
-# crate, where the tests' time is spent. The bits are the same at every
-# level; the goldens run on this build.
+# 53.A, design 1573), and most of its build is codegen. ryueda was tried
+# at 0 too, but its CLI tests took 1.86 times as long on Linux (PR #1893's
+# first run), so it stays at 1 with ryukei and every other crate, where
+# the tests' time is spent. The bits are the same at every level; the
+# goldens run on this build.
 [profile.ci.package.ryucad]
 opt-level = 0
