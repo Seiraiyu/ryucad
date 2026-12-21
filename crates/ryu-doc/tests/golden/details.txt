@@ -551,6 +551,95 @@ board_document_not_found exit 1 "Board document not found"
   document str The document ID asked for.
   documents arr The documents the board has, by ID.
 
+dwg_view_overlap exit 1 "Dwg view overlap"
+  board str The board the document is of.
+  document str The board document.
+  sheet str The sheet, by key.
+  views arr The two views, by key.
+  lint bool Always true: a drawing lint finding.
+  points num What the finding takes from its sheet's score.
+  fixes arr Op batches for `board document edit` that each fix it.
+
+dwg_outside exit 1 "Dwg outside"
+  board str The board the document is of.
+  document str The board document.
+  sheet str The sheet, by key.
+  annotation str The annotation or view past the drawing area, by key.
+  lint bool Always true: a drawing lint finding.
+  points num What the finding takes from its sheet's score.
+  fixes arr Op batches for `board document edit` that each fix it.
+
+dwg_text_overlap exit 1 "Dwg text overlap"
+  board str The board the document is of.
+  document str The board document.
+  sheet str The sheet, by key.
+  annotations arr The two annotations, by key.
+  lint bool Always true: a drawing lint finding.
+  points num What the finding takes from its sheet's score.
+  fixes arr Op batches for `board document edit` that each fix it.
+
+dwg_dimension_crossing exit 1 "Dwg dimension crossing"
+  board str The board the document is of.
+  document str The board document.
+  sheet str The sheet, by key.
+  annotations arr The two dimensions, by key.
+  lint bool Always true: a drawing lint finding.
+  points num What the finding takes from its sheet's score.
+  fixes arr Op batches for `board document edit` that each fix it.
+
+dwg_overall_undimensioned exit 1 "Dwg overall undimensioned"
+  board str The board the document is of.
+  document str The board document.
+  sheet str The sheet, by key.
+  extent str The extent with no dimension: x or y.
+  lint bool Always true: a drawing lint finding.
+  points num What the finding takes from its sheet's score.
+  fixes arr Op batches for `board document edit` that each fix it.
+
+dwg_drill_table_missing exit 1 "Dwg drill table missing"
+  board str The board the document is of.
+  document str The board document.
+  sheet str The sheet, by key.
+  lint bool Always true: a drawing lint finding.
+  points num What the finding takes from its sheet's score.
+  fixes arr Op batches for `board document edit` that each fix it.
+
+dwg_stackup_missing exit 1 "Dwg stackup missing"
+  board str The board the document is of.
+  document str The board document.
+  sheet str The sheet, by key.
+  layers num The board's copper layers.
+  lint bool Always true: a drawing lint finding.
+  points num What the finding takes from its sheet's score.
+  fixes arr Op batches for `board document edit` that each fix it.
+
+dwg_bottom_view_missing exit 1 "Dwg bottom view missing"
+  board str The board the document is of.
+  document str The board document.
+  sheet str The sheet, by key.
+  parts num The parts placed on the bottom.
+  lint bool Always true: a drawing lint finding.
+  points num What the finding takes from its sheet's score.
+  fixes arr Op batches for `board document edit` that each fix it.
+
+dwg_bom_missing exit 1 "Dwg BOM missing"
+  board str The board the document is of.
+  document str The board document.
+  sheet str The sheet, by key.
+  lint bool Always true: a drawing lint finding.
+  points num What the finding takes from its sheet's score.
+  fixes arr Op batches for `board document edit` that each fix it.
+
+dwg_field_missing exit 1 "Dwg field missing"
+  board str The board the document is of.
+  document str The board document.
+  sheet str The sheet, by key.
+  field str The field a note asks for.
+  annotation str The note, by key.
+  lint bool Always true: a drawing lint finding.
+  points num What the finding takes from its sheet's score.
+  fixes arr Op batches for `board document edit` that each fix it.
+
 sym_pin_inward exit 1 "Sym pin inward"
   at arr The pin's connection point, [x, y] nm in the symbol's frame.
   side str The side it points to now, back across its body.
@@ -837,7 +926,17 @@ pour_empty exit 1 "Pour empty"
 
 pour_thermal_starved exit 1 "Pour thermal starved"
   spokes num The thermal spokes that reach the pad.
-  wanted num The spokes wanted: 2.
+  wanted num The spokes wanted: the connection's resolved count, else 2 (ryueda 16.C).
+  rule str Where the wanted count came from: `pad`, `rule:<id>`, `pour`, `class:<id>`, `board` or `ryueda`.
+
+pour_neck exit 1 "Pour neck"
+  net str The pour's net.
+  layer str The copper layer.
+  at arr Where the neck is: `[x, y]`, nanometres.
+  width_nm num The fill's narrowest neck there, to 1 µm below.
+  rule_nm num The least neck the rule asks, in nanometres.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `plane_neck_min`.
 
 route_blocked exit 1 "Route blocked"
   by str What blocked the route, by its board reference.
@@ -1003,6 +1102,17 @@ drc_reference_void exit 1 "DRC reference void"
   layer str The track's layer.
   reference str The reference layer that doesn't cover it.
   uncertain bool Whether the cover is within the fill's error bound.
+
+drc_reference_split exit 1 "DRC reference split"
+  track str The track, by ID.
+  net str The track's net.
+  layer str The track's copper layer.
+  reference str The reference layer the split is on.
+  pours arr The pours it lies over, by ID, in the order the track meets them: the first of each net, two or more.
+  nets arr The nets the reference changes between, one per pour in `pours`.
+  at arr The last sample over the first pour before the next: `[x, y]`, nanometres.
+  rule str Where the severity came from: `rule:<id>`, `class:<id>`, `board`, or `ryueda`.
+  rule_kind str `return_path`.
 
 impedance_unreachable exit 1 "Impedance unreachable"
   net str The net.

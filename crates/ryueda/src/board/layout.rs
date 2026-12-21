@@ -69,6 +69,8 @@ pub struct Built {
     pub(crate) used: Vec<usize>,
     /// Each net's flattened name by its local ID (ryueda 18.B).
     pub net_names: std::sync::Arc<BTreeMap<String, String>>,
+    /// The whole pours' IDs: planes to rule scopes (ryueda 16.C).
+    pub planes: std::collections::BTreeSet<String>,
 }
 
 /// Whether `it` puts copper on a layer of `n`: what [`Built::used`]
@@ -462,6 +464,12 @@ pub fn build(board: &str, s: &BoardShapes) -> Built {
         by_ref: Default::default(),
         used: Vec::new(),
         net_names: s.net_names.clone(),
+        planes: s
+            .pours
+            .iter()
+            .filter(|f| f.whole)
+            .map(|f| f.id.as_str().to_owned())
+            .collect(),
     };
     b.used = used_of(&b.layout);
     let keys: Vec<Key> = b

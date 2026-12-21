@@ -1,0 +1,70 @@
+{
+  "buck": {
+    "asm": {
+      "annotations": 3,
+      "bookmarks": [
+        "Sheet s1"
+      ],
+      "findings": {
+        "dwg_field_missing": 1
+      },
+      "pages": 1,
+      "pdf": "8f1365a9f0ee76a439f00f9adacd76aa646618130fdeb7c5818d66aa87d0d393",
+      "points": 2,
+      "scores": {
+        "s1": 98
+      },
+      "views": 1
+    },
+    "fab": {
+      "annotations": 7,
+      "bookmarks": [
+        "Sheet s1"
+      ],
+      "findings": {
+        "dwg_field_missing": 5
+      },
+      "pages": 1,
+      "pdf": "22e5417e0780c2ec0eea3d7059021c9d696518ce79753e11da608e81b5d7dbca",
+      "points": 10,
+      "scores": {
+        "s1": 90
+      },
+      "views": 1
+    }
+  },
+  "rp2040": {
+    "asm": {
+      "annotations": 3,
+      "bookmarks": [
+        "Sheet s1"
+      ],
+      "findings": {
+        "dwg_field_missing": 1
+      },
+      "pages": 1,
+      "pdf": "ef1d5d474ab90aa08428de40aea01ea844b7d7426b911582f7a116ab7483d0cd",
+      "points": 2,
+      "scores": {
+        "s1": 98
+      },
+      "views": 2
+    },
+    "fab": {
+      "annotations": 8,
+      "bookmarks": [
+        "Sheet s1"
+      ],
+      "findings": {
+        "dwg_field_missing": 5
+      },
+      "pages": 1,
+      "pdf": "e1d6b0d38c5f718cfadd72fa7dcc8bde290051e73f62e936e481d36b01a5e199",
+      "points": 10,
+      "scores": {
+        "s1": 90
+      },
+      "views": 1
+    }
+  }
+}

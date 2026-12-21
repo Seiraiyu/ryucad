@@ -770,6 +770,8 @@ impl Session {
                 }
                 o.unheld.extend(i.unheld);
                 o.writes.extend(i.writes);
+                let more = same_new(&o.same, i.same);
+                o.same.extend(more);
                 // The inner run took the session's befores (none, the
                 // outer holds them); the outer's stand.
                 Some(Some(o))
@@ -792,6 +794,27 @@ impl Session {
         ))
     }
 
+    /// In a dry run, the boards only documents were written under and
+    /// that no other write touched: their findings before are their
+    /// findings now (ryueda 20.E). A board another write touched has its
+    /// findings before in `checks` (or none kept, in `unheld`), on 21.C's
+    /// kept-check model, and a state a rebuild replaced is in `lives`.
+    pub(crate) fn dry_same(&self) -> Vec<crate::id::Id> {
+        match &self.dry {
+            Some(Some(d)) => d
+                .same
+                .iter()
+                .filter(|b| {
+                    !d.checks.iter().any(|(i, _)| i == *b)
+                        && !d.unheld.contains(b.as_str())
+                        && !d.lives.iter().any(|(i, _, _)| i == *b)
+                })
+                .cloned()
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// The writes a dry run has judged so far, in order (none outside
     /// one): what [`crate::write::proposed_with`] lays over the files, so
     /// a second commit in one dry request builds on the first's (ryueda
@@ -812,11 +835,22 @@ impl Session {
     /// ([`Session::board_check`]), and [`Session::end_dry`] puts it back.
     /// An edited state is carried back by the next check, as an undo is.
     pub(crate) fn preview(&mut self, after: Project, written: &[String], writes: DryWrites) {
-        let mut touched: std::collections::BTreeSet<String> = written
-            .iter()
-            .filter_map(|p| p.strip_prefix("boards/")?.split('/').next())
-            .map(str::to_owned)
-            .collect();
+        // A board only its documents were written under keeps its state
+        // (ryueda 20.E): no check, shape or owner reads a document, and
+        // its key leaves them out. It is not forked, only named, so
+        // `checks` still reports it from the state it keeps.
+        let mut touched = std::collections::BTreeSet::new();
+        let mut documents = std::collections::BTreeSet::new();
+        for p in written {
+            let Some((b, rest)) = p.strip_prefix("boards/").and_then(|r| r.split_once('/')) else {
+                continue;
+            };
+            if rest.starts_with("documents/") {
+                documents.insert(b.to_owned());
+            } else {
+                touched.insert(b.to_owned());
+            }
+        }
         // Boards whose key the write moves (a footprint, block or library
         // they read changed) are touched too, so `dry_before` knows their
         // findings before (ryueda 15.A).
@@ -825,6 +859,14 @@ impl Session {
                 touched.insert(b.to_string());
             }
         }
+        let same_now: Vec<crate::id::Id> = self
+            .project
+            .boards
+            .keys()
+            .filter(|b| documents.contains(b.as_str()) && !touched.contains(b.as_str()))
+            .filter(|b| after.boards.contains_key(*b))
+            .cloned()
+            .collect();
         let already: std::collections::BTreeSet<String> = match &self.dry {
             Some(Some(d)) => d.checks.iter().map(|(i, _)| i.to_string()).collect(),
             _ => Default::default(),
@@ -886,13 +928,15 @@ impl Session {
         let unheld: std::collections::BTreeSet<String> =
             touched.difference(&held).cloned().collect();
         // A second commit in one dry request keeps the first's originals.
-        let (project, lives, mut all_checks, mut all_unheld, writes, befores) =
+        let (project, lives, mut all_checks, mut all_unheld, writes, befores, mut same) =
             match self.dry.take() {
                 Some(Some(d)) => {
                     let mut all = d.writes;
                     all.extend(writes);
                     self.project = after;
-                    (d.project, d.lives, d.checks, d.unheld, all, d.befores)
+                    (
+                        d.project, d.lives, d.checks, d.unheld, all, d.befores, d.same,
+                    )
                 }
                 // The states kept for undo are put aside with the rest: a
                 // board checked in the dry run keeps its state before in
@@ -904,10 +948,13 @@ impl Session {
                     Default::default(),
                     writes,
                     std::mem::take(&mut self.befores),
+                    Vec::new(),
                 ),
             };
         all_checks.extend(checks);
         all_unheld.extend(unheld);
+        let more = same_new(&same, same_now);
+        same.extend(more);
         self.netlists.clear();
         self.dry = Some(Some(Dry {
             project,
@@ -916,6 +963,7 @@ impl Session {
             unheld: all_unheld,
             writes,
             befores,
+            same,
         }));
     }
 
@@ -1143,7 +1191,9 @@ fn board_key_of(p: &Project, board: &crate::id::Id) -> Option<String> {
     let mut h = blake3::Hasher::new();
     h.update(b"ryueda.board-shapes.1");
     crate::design::piece(&mut h, board.as_str().as_bytes());
-    crate::design::piece(&mut h, b.revision.as_bytes());
+    // The board's files but its documents (ryueda 20.E): a document's
+    // write leaves its check, shapes and owners kept.
+    h.update(&crate::board::load::digest_without_documents(b));
     for (k, v) in crate::server::revisions(p) {
         if k == "project" || k.starts_with("lib/") || k.starts_with("block/") {
             crate::design::piece(&mut h, k.as_bytes());
@@ -1182,6 +1232,14 @@ pub(crate) struct Dry {
     writes: Vec<(String, Option<std::sync::Arc<[u8]>>)>,
     /// The session's states before, as the dry run found them.
     befores: Vec<(crate::id::Id, String, crate::board::live::Live)>,
+    /// Boards only documents were written under: their state is kept,
+    /// not put aside, and is theirs before as after (ryueda 20.E).
+    same: Vec<crate::id::Id>,
+}
+
+/// The boards of `now` not already in `same`.
+fn same_new(same: &[crate::id::Id], now: Vec<crate::id::Id>) -> Vec<crate::id::Id> {
+    now.into_iter().filter(|b| !same.contains(b)).collect()
 }
 
 /// The project from the stamps' bytes, its aliases resolved on disk.
@@ -1212,6 +1270,106 @@ pub fn current(root: &Path) -> Result<Files> {
 
 #[cfg(test)]
 mod tests {
+    /// ryueda 20.E: a dry write under `boards/<b>/documents/` leaves the
+    /// board's state where it is, named for `checks` but not touched; one
+    /// anywhere else under `boards/<b>/` still touches it: its findings
+    /// before are kept, and its check is edited in place (ryueda 21.C).
+    #[test]
+    fn only_a_documents_write_leaves_the_board_unforked() {
+        let (dir, mut s) = crate::board::shapes::tests::session_with_via_in_pour();
+        let b = crate::id::Id::parse("b", "board").unwrap();
+        let before = s.board_check(&b).unwrap();
+        let via = std::fs::read(dir.path().join("board/boards/b/vias/v1.json")).unwrap();
+        let mut moved: serde_json::Value = serde_json::from_slice(&via).unwrap();
+        moved["at"][0] = serde_json::json!(moved["at"][0].as_i64().unwrap() + 1_000_000);
+        let doc = crate::canonical::to_string(&serde_json::json!({
+            "format": 1, "kind": "ryueda.board-document", "type": "custom",
+            "name": "Notes", "sheets": {"s1": {"size": "iso_a4"}},
+        }));
+        for (path, bytes, forked) in [
+            ("boards/b/documents/notes.json", doc, false),
+            (
+                "boards/b/vias/v1.json",
+                crate::canonical::to_string(&moved),
+                true,
+            ),
+        ] {
+            s.begin_dry();
+            let mut w = crate::write::Writes::default();
+            w.0.push((path.into(), Some(bytes)));
+            crate::write::commit(&mut s, "w", w).unwrap();
+            let aside = s.dry_before().unwrap().1.iter().any(|(i, _)| **i == b);
+            assert_eq!(aside, forked, "{path}: put aside");
+            assert_eq!(s.dry_same().contains(&b), !forked, "{path}: kept");
+            let deltas = crate::checks::boards(&mut s);
+            assert_eq!(deltas.len(), 1, "{path}: the board is reported");
+            let ids = |f: &[crate::board::drc::Finding]| -> Vec<String> {
+                f.iter().map(|f| f.id.clone()).collect()
+            };
+            assert_eq!(
+                deltas[0]
+                    .before
+                    .iter()
+                    .map(|f| f.id.clone())
+                    .collect::<Vec<_>>(),
+                ids(&before.findings),
+                "{path}: its findings before"
+            );
+            let now = s.board_check(&b).unwrap();
+            assert_eq!(std::sync::Arc::ptr_eq(&before, &now), !forked, "{path}");
+            s.end_dry();
+            // A documents write never touched the state, so its check is
+            // the very one before; an edit in place (ryueda 21.C) is
+            // carried back by the next check, which finds what it did.
+            let back = s.board_check(&b).unwrap();
+            if !forked {
+                assert!(std::sync::Arc::ptr_eq(&before, &back), "{path}: kept");
+            }
+            assert_eq!(ids(&back.findings), ids(&before.findings), "{path}: back");
+        }
+    }
+
+    /// ryueda 20.E on 21.C's kept checks: a documents write and then a
+    /// via's in one dry run report the board once, from the check the
+    /// via's write kept, not as one only documents were written under.
+    #[test]
+    fn a_documents_write_then_a_vias_reports_the_board_from_its_kept_check() {
+        let (dir, mut s) = crate::board::shapes::tests::session_with_via_in_pour();
+        let b = crate::id::Id::parse("b", "board").unwrap();
+        let before = s.board_check(&b).unwrap();
+        let via = std::fs::read(dir.path().join("board/boards/b/vias/v1.json")).unwrap();
+        let mut moved: serde_json::Value = serde_json::from_slice(&via).unwrap();
+        moved["at"][0] = serde_json::json!(moved["at"][0].as_i64().unwrap() + 1_000_000);
+        let doc = crate::canonical::to_string(&serde_json::json!({
+            "format": 1, "kind": "ryueda.board-document", "type": "custom",
+            "name": "Notes", "sheets": {"s1": {"size": "iso_a4"}},
+        }));
+        s.begin_dry();
+        for (path, bytes) in [
+            ("boards/b/documents/notes.json", doc),
+            ("boards/b/vias/v1.json", crate::canonical::to_string(&moved)),
+        ] {
+            let mut w = crate::write::Writes::default();
+            w.0.push((path.into(), Some(bytes)));
+            crate::write::commit(&mut s, "w", w).unwrap();
+        }
+        assert!(!s.dry_same().contains(&b), "touched by the via's write");
+        let deltas = crate::checks::boards(&mut s);
+        assert_eq!(deltas.len(), 1, "the board once");
+        let ids = |f: &[crate::board::drc::Finding]| -> Vec<String> {
+            f.iter().map(|f| f.id.clone()).collect()
+        };
+        assert_eq!(
+            deltas[0]
+                .before
+                .iter()
+                .map(|f| f.id.clone())
+                .collect::<Vec<_>>(),
+            ids(&before.findings)
+        );
+        s.end_dry();
+    }
+
     /// ryueda 15.A: a dry write that moves a board's key (the project's
     /// revision) puts the board aside: its findings before are known, and
     /// the dry run leaves its state and the undo states as they were.

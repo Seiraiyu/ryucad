@@ -29,13 +29,20 @@ pub struct BoardDelta {
 /// 112-117 ms of a scale-board write).
 pub fn boards(session: &mut Session) -> Vec<BoardDelta> {
     let _s = crate::profile::stage("checks.boards");
-    let befores: Vec<(crate::id::Id, Vec<Arc<Finding>>)> = match session.dry_before() {
+    let mut befores: Vec<(crate::id::Id, Vec<Arc<Finding>>)> = match session.dry_before() {
         Some((_, lives)) => lives
             .into_iter()
             .map(|(i, f)| (i.clone(), f.to_vec()))
             .collect(),
         None => return Vec::new(),
     };
+    // A board only documents were written under kept its state: what it
+    // finds now it found before (ryueda 20.E), so its delta is empty.
+    for id in session.dry_same() {
+        if let Some(now) = drc::now(session, &id) {
+            befores.push((id, now.into_iter().map(Arc::new).collect()));
+        }
+    }
     let mut out = Vec::new();
     for (id, before) in befores {
         // A board the write deleted has nothing to say.

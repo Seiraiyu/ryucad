@@ -150,6 +150,7 @@ pub fn build_board(
         preset: crate::board::preset::base_for(copper_count),
         rules: Default::default(),
         class_rules: BTreeMap::new(),
+        scoped: BTreeMap::new(),
         placements: BTreeMap::new(),
         tracks: BTreeMap::new(),
         vias: BTreeMap::new(),

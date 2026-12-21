@@ -699,7 +699,7 @@ pub(crate) mod tests {
             "Polygons6/Data",
             &props_data(&[
                 &format!("|LAYER=TOP|NET=1|POLYGONTYPE=Polygon|HATCHSTYLE=Solid|POURINDEX=46|REMOVEDEAD=FALSE|MINPRIMLENGTH=3mil|UNIQUEID=PA{square}"),
-                &format!("|LAYER=TOP|NET=0|POLYGONTYPE=Polygon|HATCHSTYLE=Solid|POURINDEX=45|UNIQUEID=PB{square}"),
+                &format!("|LAYER=TOP|NET=0|POLYGONTYPE=Polygon|HATCHSTYLE=Solid|POURINDEX=45|REMOVENECKS=TRUE|NECKWIDTHTHRESHOLD=5mil|MINPRIMLENGTH=3mil|UNIQUEID=PB{square}"),
                 &format!("|LAYER=TOPSOLDER|NET=1|POLYGONTYPE=Polygon|UNIQUEID=PC{square}"),
             ]),
         );
@@ -796,6 +796,8 @@ pub(crate) mod tests {
         assert!(pb.1.priority > pa.1.priority);
         assert_eq!(pa.1.islands, crate::board::pour::Islands::Keep);
         assert_eq!(pa.1.min_width_nm, Some(76_200));
+        // Necks removed under their threshold (gbpp, #1549): the larger.
+        assert_eq!(pb.1.min_width_nm, Some(127_000));
         assert_eq!(pa.1.contour.as_ref().unwrap().edges.len(), 4);
         assert_eq!(b.pours.len(), 2);
         assert!(

@@ -170,29 +170,44 @@ impl Polygons {
     /// when `p` lies within the bound of an edge, where the figure's own
     /// outline may run either side of it.
     pub fn contains(&self, p: Point) -> Verdict {
-        let reach = i128::from(self.bound);
         let mut inside = false;
         for poly in &self.polygons {
-            let b = poly.bounds();
-            if p.x < b.min.x - self.bound
-                || p.x > b.max.x + self.bound
-                || p.y < b.min.y - self.bound
-                || p.y > b.max.y + self.bound
-            {
-                continue;
-            }
-            for r in poly.rings() {
-                for k in 0..r.len() {
-                    if seg_dist2_within(r[k], r[(k + 1) % r.len()], p, reach) {
-                        return Verdict::Uncertain;
-                    }
-                }
-            }
-            if winding(&poly.outer, p) != 0 && poly.holes.iter().all(|h| winding(h, p) == 0) {
-                inside = true;
+            match poly.holds(p, self.bound) {
+                Verdict::Uncertain => return Verdict::Uncertain,
+                Verdict::Yes => inside = true,
+                Verdict::No => {}
             }
         }
         if inside { Verdict::Yes } else { Verdict::No }
+    }
+}
+
+impl Polygon {
+    /// Whether this one polygon holds `p`, as [`Polygons::contains`] judges
+    /// it with its set's `bound` (ryueda 16.C's split check keeps each
+    /// piece's box and asks only the pieces whose box holds a sample).
+    pub fn holds(&self, p: Point, bound: Nm) -> Verdict {
+        let b = self.bounds();
+        if p.x < b.min.x - bound
+            || p.x > b.max.x + bound
+            || p.y < b.min.y - bound
+            || p.y > b.max.y + bound
+        {
+            return Verdict::No;
+        }
+        let reach = i128::from(bound);
+        for r in self.rings() {
+            for k in 0..r.len() {
+                if seg_dist2_within(r[k], r[(k + 1) % r.len()], p, reach) {
+                    return Verdict::Uncertain;
+                }
+            }
+        }
+        if winding(&self.outer, p) != 0 && self.holes.iter().all(|h| winding(h, p) == 0) {
+            Verdict::Yes
+        } else {
+            Verdict::No
+        }
     }
 }
 

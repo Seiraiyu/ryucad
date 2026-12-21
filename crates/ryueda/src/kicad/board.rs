@@ -326,6 +326,7 @@ pub fn map(
         preset: crate::board::preset::base_for(2),
         rules: Default::default(),
         class_rules: BTreeMap::new(),
+        scoped: BTreeMap::new(),
         placements: BTreeMap::new(),
         tracks: BTreeMap::new(),
         vias: BTreeMap::new(),
@@ -1183,6 +1184,8 @@ fn zone(
                     min_width_nm: z.min_thickness,
                     connect,
                     thermal,
+                    spokes: None,
+                    spoke_angle: None,
                     islands: if z.island_removal == Some(1) {
                         Islands::Keep
                     } else {

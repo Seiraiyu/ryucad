@@ -195,6 +195,8 @@ fuzz_target!(|data: &[u8]| {
             half: [scale, 2 * scale],
             gap: scale,
             spoke: scale,
+            spokes: 4,
+            angle_mdeg: 0,
         }],
         min_width: byte(5) % 4 * scale / 2,
         own: vec![area.body()],

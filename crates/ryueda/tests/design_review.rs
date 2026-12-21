@@ -5,8 +5,16 @@
 
 #[path = "support/breakout.rs"]
 mod breakout;
+#[path = "support/buck.rs"]
+mod buck;
+#[path = "support/buck_board.rs"]
+mod buck_board;
+#[path = "support/buck_parts.rs"]
+mod buck_parts;
 #[path = "support/draw.rs"]
 mod draw;
+#[path = "support/projects.rs"]
+mod projects;
 #[path = "support/review_round.rs"]
 mod review_round;
 #[path = "support/rp2040.rs"]
@@ -58,29 +66,18 @@ fn run(dir: &Path, script: Vec<Vec<String>>) {
 
 /// The RP2040 routed, its channels, and its review data.
 fn rp2040_project(dir: &Path) -> std::path::PathBuf {
-    let rp = dir.join("rp2040");
-    std::fs::create_dir_all(&rp).unwrap();
-    ryueda(&rp, &["init"]);
-    for (path, text) in rp2040_parts::footprints()
-        .into_iter()
-        .chain(usb_si::files())
-    {
-        let at = rp.join(path);
-        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-        std::fs::write(at, text).unwrap();
-    }
     let id = rp2040_board::BOARD;
-    run(
-        &rp,
-        rp2040::script()
+    projects::make_rp2040(
+        dir,
+        &|d, a| {
+            ryueda(d, a);
+        },
+        usb_si::files(),
+        usb_si::script(id)
             .into_iter()
-            .chain(rp2040_parts::script())
-            .chain(rp2040_board::script())
-            .chain(usb_si::script(id))
             .chain(review_round::rp2040(id))
             .collect(),
-    );
-    rp
+    )
 }
 
 /// Each finding's code, and what it names (its message's first word).

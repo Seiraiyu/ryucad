@@ -375,6 +375,16 @@ class Code(str, Enum):
     DRAWING_REFERENCE_UNRESOLVED = "drawing_reference_unresolved"
     DRAWING_REFERENCE_NOT_SHOWN = "drawing_reference_not_shown"
     TEMPLATE_NOT_FOUND = "template_not_found"
+    DWG_VIEW_OVERLAP = "dwg_view_overlap"
+    DWG_OUTSIDE = "dwg_outside"
+    DWG_TEXT_OVERLAP = "dwg_text_overlap"
+    DWG_DIMENSION_CROSSING = "dwg_dimension_crossing"
+    DWG_OVERALL_UNDIMENSIONED = "dwg_overall_undimensioned"
+    DWG_DRILL_TABLE_MISSING = "dwg_drill_table_missing"
+    DWG_STACKUP_MISSING = "dwg_stackup_missing"
+    DWG_BOTTOM_VIEW_MISSING = "dwg_bottom_view_missing"
+    DWG_BOM_MISSING = "dwg_bom_missing"
+    DWG_FIELD_MISSING = "dwg_field_missing"
     PACKAGES_FORMAT_UNKNOWN = "packages_format_unknown"
     PACKAGE_FAILED = "package_failed"
     PACKAGE_INVALID = "package_invalid"
@@ -497,6 +507,7 @@ class Code(str, Enum):
     BOARD_CONTOUR_INVALID = "board_contour_invalid"
     POUR_EMPTY = "pour_empty"
     POUR_THERMAL_STARVED = "pour_thermal_starved"
+    POUR_NECK = "pour_neck"
     ROUTE_BLOCKED = "route_blocked"
     ROUTE_AMBIGUOUS = "route_ambiguous"
     ROUTE_NO_ROOM = "route_no_room"
@@ -520,6 +531,7 @@ class Code(str, Enum):
     DRC_LENGTH = "drc_length"
     DRC_IMPEDANCE = "drc_impedance"
     DRC_REFERENCE_VOID = "drc_reference_void"
+    DRC_REFERENCE_SPLIT = "drc_reference_split"
     IMPEDANCE_UNREACHABLE = "impedance_unreachable"
     IMPEDANCE_NO_DATA = "impedance_no_data"
     IMPEDANCE_OUT_OF_RANGE = "impedance_out_of_range"
@@ -1027,6 +1039,16 @@ EXIT: dict[Code, int] = {
     Code.DRAWING_REFERENCE_UNRESOLVED: 1,
     Code.DRAWING_REFERENCE_NOT_SHOWN: 1,
     Code.TEMPLATE_NOT_FOUND: 1,
+    Code.DWG_VIEW_OVERLAP: 1,
+    Code.DWG_OUTSIDE: 1,
+    Code.DWG_TEXT_OVERLAP: 1,
+    Code.DWG_DIMENSION_CROSSING: 1,
+    Code.DWG_OVERALL_UNDIMENSIONED: 1,
+    Code.DWG_DRILL_TABLE_MISSING: 1,
+    Code.DWG_STACKUP_MISSING: 1,
+    Code.DWG_BOTTOM_VIEW_MISSING: 1,
+    Code.DWG_BOM_MISSING: 1,
+    Code.DWG_FIELD_MISSING: 1,
     Code.PACKAGES_FORMAT_UNKNOWN: 1,
     Code.PACKAGE_FAILED: 1,
     Code.PACKAGE_INVALID: 1,
@@ -1149,6 +1171,7 @@ EXIT: dict[Code, int] = {
     Code.BOARD_CONTOUR_INVALID: 1,
     Code.POUR_EMPTY: 1,
     Code.POUR_THERMAL_STARVED: 1,
+    Code.POUR_NECK: 1,
     Code.ROUTE_BLOCKED: 1,
     Code.ROUTE_AMBIGUOUS: 1,
     Code.ROUTE_NO_ROOM: 1,
@@ -1172,6 +1195,7 @@ EXIT: dict[Code, int] = {
     Code.DRC_LENGTH: 1,
     Code.DRC_IMPEDANCE: 1,
     Code.DRC_REFERENCE_VOID: 1,
+    Code.DRC_REFERENCE_SPLIT: 1,
     Code.IMPEDANCE_UNREACHABLE: 1,
     Code.IMPEDANCE_NO_DATA: 1,
     Code.IMPEDANCE_OUT_OF_RANGE: 1,

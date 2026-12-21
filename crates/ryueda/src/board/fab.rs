@@ -220,12 +220,62 @@ fn hole_free(mut item: Item, layer: &str) -> Result<Item> {
     Ok(item)
 }
 
+/// A package layer's row: function, extension, copper index, [`LAYERS`]
+/// name, X2 file function, negative.
+type Row = (String, String, Option<usize>, String, String, bool);
+
+#[cfg(test)]
+thread_local! {
+    /// How many times [`layers`] built geometry on this thread (ryueda
+    /// 20.E: a document's inputs never should).
+    pub(crate) static BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The package's Gerber layers' functions and extensions on `n` copper
+/// layers, in [`layers`]' order, without building any of them (ryueda
+/// 20.E: a document's files table names them).
+pub fn layer_names(n: usize) -> Vec<(String, String)> {
+    table(n).into_iter().map(|r| (r.0, r.1)).collect()
+}
+
 /// The package's Gerber layers: every copper layer in stack order, then
 /// [`LAYERS`]' others; every one, even when empty, so a package always
 /// has the full set.
 pub fn layers(board: &str, s: &BoardShapes) -> Result<Vec<LayerFile>> {
-    let n = s.n();
-    let mut table: Vec<(String, String, Option<usize>, String, String, bool)> = Vec::new();
+    #[cfg(test)]
+    BUILT.with(|b| b.set(b.get() + 1));
+    table(s.n())
+        .into_iter()
+        .map(|(function, ext, copper_at, name, x2, negative)| {
+            let items = match (copper_at, name.as_str()) {
+                (Some(l), _) => copper(board, s, l),
+                (None, "outline") => vec![Item {
+                    shape: super::render::outline_drawn(s),
+                    function: Some("Profile".into()),
+                    ..Item::default()
+                }],
+                (None, other) => plain(s, other),
+            };
+            let items = items
+                .into_iter()
+                .map(|i| hole_free(i, &function))
+                .collect::<Result<Vec<_>>>()?;
+            Ok(LayerFile {
+                function,
+                ext,
+                layer: Layer {
+                    function: x2,
+                    negative,
+                    items,
+                },
+            })
+        })
+        .collect()
+}
+
+/// [`layers`]' rows on `n` copper layers.
+fn table(n: usize) -> Vec<Row> {
+    let mut table: Vec<Row> = Vec::new();
     for l in 0..n {
         let (function, ext, x2) = match CopperLayer::at(l, n) {
             CopperLayer::Top => (
@@ -257,32 +307,6 @@ pub fn layers(board: &str, s: &BoardShapes) -> Result<Vec<LayerFile>> {
         ));
     }
     table
-        .into_iter()
-        .map(|(function, ext, copper_at, name, x2, negative)| {
-            let items = match (copper_at, name.as_str()) {
-                (Some(l), _) => copper(board, s, l),
-                (None, "outline") => vec![Item {
-                    shape: super::render::outline_drawn(s),
-                    function: Some("Profile".into()),
-                    ..Item::default()
-                }],
-                (None, other) => plain(s, other),
-            };
-            let items = items
-                .into_iter()
-                .map(|i| hole_free(i, &function))
-                .collect::<Result<Vec<_>>>()?;
-            Ok(LayerFile {
-                function,
-                ext,
-                layer: Layer {
-                    function: x2,
-                    negative,
-                    items,
-                },
-            })
-        })
-        .collect()
 }
 
 /// The drill files by name (`pth`, `pth-l1-l2`, `npth`): the plated
