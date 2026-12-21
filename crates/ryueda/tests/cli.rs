@@ -11960,8 +11960,27 @@ fn the_rp2040_board_is_routed_clean_and_exports() {
         })
         .collect();
     found.sort();
-    assert_eq!(found, RP2040_OFF_CENTRE, "{d}");
-    assert_eq!(s["warnings"], RP2040_OFF_CENTRE.len(), "{s}");
+    let (off, routed): (Vec<String>, Vec<String>) = found
+        .into_iter()
+        .partition(|f| f.starts_with("drc_connect_off_centre "));
+    assert_eq!(off, RP2040_OFF_CENTRE, "{d}");
+    // ryueda 16.D's copper and SMT pad rules, on by default, find these
+    // warnings in round 8.D's routing (the coxswain's Task 22 ruling: no
+    // waiver, they stay in `board drc`). 16.F's router is to route them
+    // clear (#1883): then this list is empty.
+    let mut by_code: std::collections::BTreeMap<String, usize> = Default::default();
+    for f in &routed {
+        *by_code
+            .entry(f.split(' ').next().unwrap().to_owned())
+            .or_default() += 1;
+    }
+    let by_code: Vec<(&str, usize)> = by_code.iter().map(|(c, n)| (c.as_str(), *n)).collect();
+    assert_eq!(by_code, RP2040_16D, "{d}");
+    assert_eq!(
+        s["warnings"],
+        RP2040_OFF_CENTRE.len() + RP2040_16D.iter().map(|(_, n)| n).sum::<usize>(),
+        "{s}"
+    );
     // And no waiver: the EP's nine thermal vias, waived as drc_via_in_pad
     // under #1475, lie wholly in a pad jlc-4l fills (ryueda 16.A).
     assert_eq!(s.get("waived"), None, "{s}");
@@ -12028,6 +12047,16 @@ fn the_rp2040_board_is_routed_clean_and_exports() {
 }
 
 /// The four warnings 8.D's routed RP2040 carries since ryueda 22.B added
+/// The RP2040's warnings under ryueda 16.D's default rules, by code: what
+/// 16.F's router is to clear (#1883).
+const RP2040_16D: &[(&str, usize)] = &[
+    ("copper_acute_angle", 9),
+    ("smd_entry", 39),
+    ("smd_neck", 2),
+    ("smd_to_corner", 27),
+    ("smd_to_plane", 4),
+];
+
 /// `drc_connect_off_centre` (#1664): each by its message, sorted.
 const RP2040_OFF_CENTRE: [&str; 4] = [
     "drc_connect_off_centre track r112-0 touches vdosv2vn6l:J7/1 on bottom 762 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
