@@ -1233,7 +1233,7 @@ impl Reader<'_> {
         commands: bool,
     ) -> Result<(), Error> {
         let n = l.number;
-        let rest = l.text[toks[0].text.len()..].trim();
+        let rest = l.text[toks[0].at + toks[0].text.len()..].trim();
         let inside = self.frames.len() > 1;
         let place = if inside {
             "a subcircuit"
@@ -2191,6 +2191,17 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    /// A command after a separator (a comma, or whitespace) reads as
+    /// though it began the line, and never slices the line inside a
+    /// character (#1846: the fuzz target's `,.incó` panicked).
+    #[test]
+    fn a_command_after_a_separator_reads_its_own_rest() {
+        let after = read("t\n, .temp 50\nR1 1 0 1k\n").unwrap();
+        let plain = read("t\n.temp 50\nR1 1 0 1k\n").unwrap();
+        assert_eq!(after, plain);
+        assert!(read("t\n,.inc\u{f3}\n").is_err());
     }
 
     #[test]

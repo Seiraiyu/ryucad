@@ -354,7 +354,12 @@ fn load_block(src: &dyn Source, id: Id, faults: &mut Vec<Fault>) -> Result<Optio
     }
     let path = block_path(&id);
     let block = match file {
-        Some(bytes) => match doc::read::<Block>(&bytes, &path, conn::BLOCK_KIND, conn::FORMAT_2) {
+        Some(bytes) => match doc::read::<Block>(
+            &bytes,
+            &path,
+            conn::BLOCK_KIND,
+            conn::newest(conn::BLOCK_KIND),
+        ) {
             Ok(b) => Loaded {
                 faults: b
                     .check()
@@ -736,7 +741,36 @@ impl Connectivity {
                 }
             }
             for (bus, x) in &block.buses {
+                if let Some(m) = conn::duplicate_member(&x.nets) {
+                    b.block.faults.push(
+                        fault(
+                            Code::BusMemberDuplicate,
+                            format!("/buses/{bus}/nets"),
+                            format!("bus {} lists {} twice", x.name, conn::node_text(m)),
+                        )
+                        .with("path", &path),
+                    );
+                }
                 for (i, n) in x.nets.iter().enumerate() {
+                    let n = match n {
+                        conn::Node::Net(n) => n,
+                        // A rail is the design's, read where rails are.
+                        conn::Node::Rail(_) => continue,
+                        other => {
+                            b.block.faults.push(
+                                fault(
+                                    Code::InvalidParam,
+                                    format!("/buses/{bus}/nets/{i}"),
+                                    format!(
+                                        "a bus member is a net or a rail, not {}",
+                                        conn::node_text(other)
+                                    ),
+                                )
+                                .with("path", &path),
+                            );
+                            continue;
+                        }
+                    };
                     if !b.nets.contains_key(n) {
                         b.block.faults.push(
                             fault(

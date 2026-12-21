@@ -572,11 +572,19 @@ fn spline_domes_offset_either_way() {
         let (o, _) = offset_body(OFF, &d, &by(-by_)).unwrap();
         near(volume(&o, 1e-3), dome_shrunk(0.3, by_), 5e-4);
     }
-    // Grown, its rim's pipe fill meshes `BadDomain` (#1717: the fill's
-    // rings start a residue off its seam), so it is checked, not meshed.
-    let (o, _) = offset_body(OFF, &d, &by(0.05)).unwrap();
-    assert_eq!(check(&o), []);
-    assert_eq!(check_intersections(&o), []);
+    // Grown (Steiner's formula for a convex body: the cap's mean
+    // curvature `2πr` and the rim's right angle `π² r / 2` give its
+    // quadratic term). Its rim's edge starts `1.7e-16` into its periodic
+    // curve's domain, and the fill took a clamped part of the rim, so
+    // its rings ran round a direction with no period and it meshed
+    // `BadDomain` (#1717).
+    let (r, g) = (0.3, 0.05);
+    let (o, _) = offset_body(OFF, &d, &by(g)).unwrap();
+    let want = 2.0 / 3.0 * PI * r * r * r
+        + 3.0 * PI * r * r * g
+        + (2.0 * PI * r + PI * PI * r / 2.0) * g * g
+        + 4.0 / 3.0 * PI * g * g * g;
+    near(volume(&o, 1e-3), want, 5e-4);
 }
 
 /// Design 1448's bar case: a spline torus shell (major 3, minor 1, its
@@ -674,5 +682,33 @@ fn a_one_piece_egg_offset_through_both_poles() {
     for d in [0.1, -0.2] {
         let (o, _) = offset_body(OFF, &b, &by(d)).unwrap_or_else(|e| panic!("{d}: {e:?}"));
         near(volume(&o, 1e-3), turned_volume(&c, d), 1e-3);
+    }
+}
+
+/// #1687: a cylinder shrunk by every hundredth of its radius builds,
+/// checks clean and meshes, to the cylinder its shrink gives. Shrinks of
+/// a third to two thirds of the radius left a rim circle's interval one
+/// ulp long, `[2π − ulp, 2π]`, and refused `Uncertain`.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn a_cylinder_shrunk_by_every_hundredth_of_its_radius() {
+    let mut cases: Vec<(f64, f64, f64)> = Vec::new();
+    for h in [1.0, 3.0] {
+        for i in 1..50 {
+            cases.push((0.5, h, i as f64 / 100.0));
+        }
+    }
+    for d in [0.1, 0.15] {
+        cases.push((0.3, 0.5, d));
+    }
+    for (r, h, d) in cases {
+        let (c, _) = primitive::cylinder(K, r, h, &Rigid::IDENTITY).unwrap();
+        let (o, _) = offset_body(OFF, &c, &by(-d))
+            .unwrap_or_else(|e| panic!("r {r}, h {h}, by -{d}: {e:?}"));
+        let want = PI * (r - d) * (r - d) * (h - 2.0 * d);
+        near(volume(&o, 2e-4), want, 1e-3);
     }
 }

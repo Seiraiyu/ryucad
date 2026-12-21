@@ -1,0 +1,48 @@
+name: Nightly
+
+# full.yml, the release gate, on main every night (ryucad 51.D, design
+# 1504): a regression in the release suites, the release-only tests,
+# the devcontainer's references and corpora or the installers is seen by
+# the next morning, not at the next release. The same jobs at the same
+# fixed PROPTEST_RNG_SEED, so a red night means what a red release gate
+# would. A red night files one issue per red job, `nightly: <job> red`,
+# labelled nightly and bug, and a later red night comments on it
+# (scripts/nightly-issues.sh); off main it only prints them.
+on:
+  schedule:
+    - cron: "7 1 * * *"
+  workflow_dispatch:
+  # So a workflow on a branch can run it before it reaches main.
+  workflow_call:
+
+# A slow night is never cancelled by the next.
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  full:
+    name: full tests
+    uses: ./.github/workflows/full.yml
+
+  issues:
+    name: file issues for red jobs
+    needs: full
+    if: always() && needs.full.result == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: One open issue per red job
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NIGHTLY_DRY_RUN: ${{ github.ref != 'refs/heads/main' && '1' || '' }}
+        run: sh scripts/nightly-issues.sh "$GITHUB_RUN_ID"

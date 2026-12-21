@@ -126,3 +126,50 @@ pub fn spline_case(data: &[u8]) -> Option<BlendCase> {
     crate::nurbs::convert_body(&mut case.body).ok()?;
     Some(case)
 }
+
+/// A fillet past half a circle's radius (#1782): a cylinder's or a
+/// frustum's rims, one of them or both, filleted at a fraction from half
+/// to just below the smaller picked rim's radius, so each is a band of a
+/// spindle (or horn) torus. `None` where the bytes give no body.
+pub fn band_case(data: &[u8]) -> Option<BlendCase> {
+    use ryukei::geom::{Curve, Rigid};
+    let mut b = Bytes::new(data);
+    let r = [0.5, 0.8, 1.0, 1.5][b.pick(4)];
+    let h = r * [2.5, 3.0, 4.0][b.pick(3)];
+    let key = OpKey(3);
+    let body = if b.pick(2) == 0 {
+        ryukei::primitive::cylinder(key, r, h, &Rigid::IDENTITY)
+            .ok()?
+            .0
+    } else {
+        let top = r * [0.6, 0.8][b.pick(2)];
+        ryukei::primitive::frustum(key, r, top, h, &Rigid::IDENTITY)
+            .ok()?
+            .0
+    };
+    let rims: Vec<EdgeId> = body.edges().collect();
+    let picked = if b.pick(2) == 0 {
+        rims
+    } else {
+        vec![*rims.get(b.pick(rims.len()))?]
+    };
+    let radius_of = |e: EdgeId| match body.curve(body.edge(e)?.curve)? {
+        Curve::Circle(c) => Some(c.radius()),
+        _ => None,
+    };
+    let least = picked
+        .iter()
+        .map(|&e| radius_of(e))
+        .collect::<Option<Vec<f64>>>()?
+        .into_iter()
+        .fold(f64::INFINITY, f64::min);
+    let radius = least * [0.5, 0.55, 0.7, 0.9, 0.99][b.pick(5)];
+    let blends = picked
+        .iter()
+        .map(|&e| EdgeBlend {
+            edge: body.edge(e).expect("a live edge").name,
+            kind: BlendKind::Fillet { radius },
+        })
+        .collect();
+    Some(BlendCase { body, blends })
+}

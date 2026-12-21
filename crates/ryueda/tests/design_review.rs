@@ -229,6 +229,24 @@ fn the_rp2040s_review_round_finds_every_seeded_fault() {
             .any(|n| n.id == stored && n.name == "I2C0_SCL"),
         "{f}"
     );
+    // A block's net by its name, `<block>/<NAME>`, is recorded by its ID
+    // too, so a rename keeps it (#1757).
+    let (bid, nid) = p
+        .conn
+        .blocks
+        .iter()
+        .find_map(|(bid, b)| {
+            b.net("I2C0_SCL")
+                .ok()
+                .flatten()
+                .map(|n| (bid.to_string(), n.to_string()))
+        })
+        .unwrap();
+    let f = finding(&[&format!("{bid}/I2C0_SCL")]);
+    assert_eq!(f["ok"], true, "{f}");
+    let fid = f["result"]["finding"].as_str().unwrap();
+    let stored = &f["result"]["record"]["findings"][fid]["refs"][0];
+    assert_eq!(stored, &json!(format!("{bid}/{nid}")), "{f}");
     let unplaced = format!("{id}:R20");
     let f = finding(&[&unplaced, "lib/self/libcomp/c_0_1uf"]);
     assert_eq!(f["ok"], true, "{f}");

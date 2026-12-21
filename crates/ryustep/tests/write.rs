@@ -1165,3 +1165,50 @@ fn banded_pipes_are_written() {
     }
     assert!(!one(&o, &opts(LengthUnit::Meter)).is_empty());
 }
+
+/// #1689's grown spline cylinders: the body `r` grown by `d` (its side
+/// an offset of an extrusion, its rims pipe fills about spline circles),
+/// written in metres and in millimetres, comes back clean, within 1e-3
+/// of the written body's mesh volume. The reader built an extrusion's
+/// offset over the extrusion's whole domain, the size box along its
+/// direction, so the offset reached past it and healing refused
+/// `OutsideSizeBox`.
+fn grown_spline_cylinder_comes_back(r: f64, d: f64) {
+    use ryukei::offset::{OffsetSpec, offset_body};
+    let c = ryukei_testkit::prisms::spline_cylinder(OpKey(1), r, 0.5).unwrap();
+    let spec = OffsetSpec {
+        distance: d,
+        faces: Vec::new(),
+    };
+    let (o, _) = offset_body(OpKey(2), &c, &spec).unwrap();
+    let want = volume(&o);
+    for unit in [LengthUnit::Meter, LengthUnit::Millimeter] {
+        let got = volume(&back(&one(&o, &opts(unit))));
+        assert!(
+            (got - want).abs() <= 1e-3 * want,
+            "r {r} by {d} in {unit:?}: {got} against {want}"
+        );
+    }
+}
+
+/// #1689: the issue's first body, 0.04 grown 0.03 (10 MB files, about
+/// 30 s in release).
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn a_grown_spline_cylinder_comes_back() {
+    grown_spline_cylinder_comes_back(0.04, 0.03);
+}
+
+/// #1689: all four of the issue's bodies, the banded ones too (files of
+/// 10 to 32 MB, their pipe fills 113k to 336k control points; about ten
+/// minutes in release).
+#[test]
+#[ignore = "about ten minutes: run by hand (plan 30.C)"]
+fn grown_spline_cylinders_come_back() {
+    for (r, d) in [(0.04, 0.03), (0.5, 0.3), (0.04, 0.05), (0.5, 0.6)] {
+        grown_spline_cylinder_comes_back(r, d);
+    }
+}

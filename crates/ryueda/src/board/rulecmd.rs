@@ -985,9 +985,8 @@ pub fn explain(session: &mut Session, board: &str, refs: &[String]) -> Result<Va
     let refs: Vec<String> = {
         let p = session.project();
         let design = crate::board::cmd::board_of(&p.boards[&id])?.design.clone();
-        refs.iter()
-            .map(|r| super::route::net_ref(p, &design, id.as_str(), r))
-            .collect::<Result<_>>()?
+        let refs: Vec<&str> = refs.iter().map(String::as_str).collect();
+        super::route::net_refs(p, &design, id.as_str(), &refs)?
     };
     let shapes = session.board_shapes(&id)?;
     let p = session.project();
