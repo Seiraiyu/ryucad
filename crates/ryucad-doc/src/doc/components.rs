@@ -246,7 +246,10 @@ mod tests {
                 "inner_diameter": "3.2 mm", "outer_diameter": "7 mm", "thickness": "0.5 mm",
                 "thread": "iso_metric:M3"}}}}}))
         .unwrap();
-        assert_eq!(w.series["EPDA"].thread_of("J-M3").as_deref(), Some("iso_metric:M3"));
+        assert_eq!(
+            w.series["EPDA"].thread_of("J-M3").as_deref(),
+            Some("iso_metric:M3")
+        );
     }
 
     #[test]

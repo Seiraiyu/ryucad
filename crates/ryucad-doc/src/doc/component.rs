@@ -708,14 +708,19 @@ mod tests {
         assert_eq!(nut.threaded, Threaded::Internal);
         assert_eq!(nut.fastener, None);
         let w = family("washer").unwrap();
-        assert_eq!(w.required, ["inner_diameter", "outer_diameter", "thickness"]);
+        assert_eq!(
+            w.required,
+            ["inner_diameter", "outer_diameter", "thickness"]
+        );
         assert_eq!(w.threaded, Threaded::Fits);
         assert!(Component::takes_thread(w, None));
         // A washer records the thread it fits, as any threaded family does.
-        let f = read(&json!({"format": 34, "kind": "ryucad.feature", "type": "component",
+        let f = read(
+            &json!({"format": 34, "kind": "ryucad.feature", "type": "component",
             "family": "washer", "thread": {"standard": "iso_metric", "size": "M3"},
             "dimensions": {"inner_diameter": "3.2 mm", "outer_diameter": "7 mm",
-                           "thickness": "0.5 mm"}}))
+                           "thickness": "0.5 mm"}}),
+        )
         .unwrap();
         let c = f.component().unwrap();
         assert_eq!(c.thread.as_ref().unwrap().text(), "iso_metric:M3");

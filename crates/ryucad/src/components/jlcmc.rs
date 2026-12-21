@@ -353,7 +353,9 @@ pub const CONNECTOR: super::Connector = super::Connector {
     name: "jlcmc",
     supplier: "JLCMC",
     site: SITE,
-    decoded: &["EDLA", "EDLG", "EDLJ", "TPAA", "EMJM", "HGYG", "EMLA", "EPDA"],
+    decoded: &[
+        "EDLA", "EDLG", "EDLJ", "TPAA", "EMJM", "HGYG", "EMLA", "EPDA",
+    ],
     decode,
     datasheet,
     index,

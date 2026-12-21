@@ -713,7 +713,9 @@ mod tests {
         assert!(decode("DSBA-12-50").is_none());
         assert_eq!(
             connector("jlcmc").unwrap().decoded,
-            ["EDLA", "EDLG", "EDLJ", "TPAA", "EMJM", "HGYG", "EMLA", "EPDA"]
+            [
+                "EDLA", "EDLG", "EDLJ", "TPAA", "EMJM", "HGYG", "EMLA", "EPDA"
+            ]
         );
         assert!(connector("misumi").is_none());
         assert_eq!(by_supplier("jlcmc").unwrap().name, "jlcmc");

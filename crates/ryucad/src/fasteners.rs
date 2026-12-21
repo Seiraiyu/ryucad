@@ -89,6 +89,8 @@ pub struct Member {
     pub form: Form,
     /// The hole's fastener intent `(standard, size)`.
     pub fastener: Option<(String, String)>,
+    /// The component part its intent names (`hole --fastener-part`).
+    pub fastener_part: Option<Id>,
 }
 
 /// `p`'s fastener intent for hole feature `fid`.
@@ -98,6 +100,18 @@ fn intent(p: &Part, fid: &Id) -> Option<(String, String)> {
             .fastener
             .as_ref()
             .map(|f| (f.standard.clone(), f.size.clone())),
+        _ => None,
+    }
+}
+
+/// The component part hole `fid` of `p` names for its fastener.
+fn intent_part(p: &Part, fid: &Id) -> Option<Id> {
+    match p.features.get(fid) {
+        Some(Ok(Feature::Hole(h))) => h
+            .fastener
+            .as_ref()
+            .and_then(|f| f.part.as_ref())
+            .and_then(|f| Id::parse(&f.part, "part").ok()),
         _ => None,
     }
 }
@@ -139,6 +153,7 @@ fn hole_member(o: &Occurrence, p: &Part, r: &Row) -> Option<Member> {
         thread,
         form,
         fastener: intent(p, &r.feature),
+        fastener_part: intent_part(p, &r.feature),
     })
 }
 
@@ -198,6 +213,7 @@ fn threads_of(o: &Occurrence, p: &Part, holes: &Holes) -> (Vec<Member>, Vec<Scre
                 thread: Some(of),
                 form: Form::Plain,
                 fastener: None,
+                fastener_part: None,
             });
             continue;
         }
@@ -410,6 +426,7 @@ fn washer_member(o: &Occurrence, p: &Part) -> Option<Member> {
         thread: None,
         form: Form::Plain,
         fastener: None,
+        fastener_part: None,
     })
 }
 
@@ -1168,6 +1185,51 @@ impl Joint {
         v
     }
 
+    /// An `either` joint from its other end: the last member's far end
+    /// is the origin, the axis turned round, the members in reverse,
+    /// measured again (its reach cast again through `obstacles`). Its ID
+    /// stays its own.
+    pub(crate) fn reversed(&self, o: Options, obstacles: &[Obstacle]) -> Joint {
+        let far = self.members.last().map_or(0.0, |m| m.far);
+        let flip = |m: &InJoint| InJoint {
+            near: far - m.far,
+            far: far - m.near,
+            ..m.clone()
+        };
+        let mut members: Vec<InJoint> = self.members.iter().rev().map(flip).collect();
+        let n = members.len();
+        for (i, m) in members.iter_mut().enumerate() {
+            m.role = if i == 0 {
+                Role::Head
+            } else if i + 1 == n {
+                Role::NutSide
+            } else {
+                Role::Pass
+            };
+        }
+        let mut washers: Vec<InJoint> = self.washers.iter().rev().map(flip).collect();
+        washers.sort_by(|a, b| a.near.total_cmp(&b.near));
+        let mut j = Joint {
+            origin: self.origin + self.axis * far,
+            axis: neg(self.axis),
+            members,
+            washers,
+            screws: Vec::new(),
+            seat: None,
+            grip_end: None,
+            thread_end: None,
+            thread_len: None,
+            free: None,
+            lengths: None,
+            uncertain: false,
+            ..self.clone()
+        };
+        j.measure();
+        j.reach(obstacles, &ryu_session::job::Job::default());
+        j.lengths_by(o);
+        j
+    }
+
     /// Whether any member or screw lies under instance path `under`.
     pub(crate) fn under(&self, under: &[Id]) -> bool {
         self.members
@@ -1404,7 +1466,12 @@ pub(crate) mod tests {
     /// on it.
     pub(crate) fn through_pair(s: &mut Session) {
         plate(s, "a", [20.0, 20.0, 5.0], [10.0, 10.0], "DIA 3.4 THRU");
-        call(s, "part.create", json!({"part": "frame", "kind": "assembly"})).unwrap();
+        call(
+            s,
+            "part.create",
+            json!({"part": "frame", "kind": "assembly"}),
+        )
+        .unwrap();
         place(s, "x", "a", [0.0, 0.0, 0.0], true);
         place(s, "y", "a", [0.0, 0.0, 5.0], false);
     }
@@ -1463,6 +1530,26 @@ pub(crate) mod tests {
             "{:?}",
             joint.grip()
         );
+    }
+
+    #[test]
+    fn an_either_joint_reversed_runs_from_its_other_end() {
+        let (_dir, mut s) = fresh();
+        through_pair(&mut s);
+        let j = joints(&mut s, &frame(), None, Options::default()).unwrap();
+        let a = &j.joints[0];
+        assert_eq!(a.direction, "either");
+        let model = s.model(&frame(), &Rev::Working).unwrap();
+        let b = a.reversed(Options::default(), &obstacles(&model));
+        assert!((a.axis + b.axis).length() < 1e-12);
+        assert_eq!(
+            b.members[0].member.occurrence,
+            a.members.last().unwrap().member.occurrence
+        );
+        assert_eq!(b.members[0].role, Role::Head);
+        assert_eq!(b.members.last().unwrap().role, Role::NutSide);
+        assert!((a.grip().unwrap() - b.grip().unwrap()).abs() < 1e-12);
+        assert_eq!(b.id, a.id, "the joint keeps its ID");
     }
 
     #[test]

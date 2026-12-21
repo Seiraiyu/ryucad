@@ -915,7 +915,10 @@ pub(crate) mod tests {
         close(volume(&b), want);
         // Its seat is on the origin and its body above it.
         let bx = crate::interference::world_box(&b.body, &Rigid::IDENTITY).unwrap();
-        assert!(bx.min().z.abs() < 1e-8 && (bx.max().z - 0.0024).abs() < 1e-8, "{bx:?}");
+        assert!(
+            bx.min().z.abs() < 1e-8 && (bx.max().z - 0.0024).abs() < 1e-8,
+            "{bx:?}"
+        );
         // Its tapped bore is one internal run, up +z from the seat, and
         // its faces are the bore's.
         assert_eq!(runs(&c), vec![("bore", true, true)]);
@@ -936,15 +939,25 @@ pub(crate) mod tests {
                            "thickness": "0.5 mm"},
             "thread": {"standard": "iso_metric", "size": "M3"}}));
         let b = build(&p, &f, &c).unwrap();
-        close(volume(&b), PI * (0.0035 * 0.0035 - 0.0016 * 0.0016) * 0.0005);
+        close(
+            volume(&b),
+            PI * (0.0035 * 0.0035 - 0.0016 * 0.0016) * 0.0005,
+        );
         let bx = crate::interference::world_box(&b.body, &Rigid::IDENTITY).unwrap();
-        assert!(bx.min().z.abs() < 1e-8 && (bx.max().z - 0.0005).abs() < 1e-8, "{bx:?}");
+        assert!(
+            bx.min().z.abs() < 1e-8 && (bx.max().z - 0.0005).abs() < 1e-8,
+            "{bx:?}"
+        );
         // It fits M3 but has no threaded run.
         assert!(runs(&c).is_empty());
-        let e = build(&p, &f, &component(json!({"family": "washer",
+        let e = build(
+            &p,
+            &f,
+            &component(json!({"family": "washer",
             "dimensions": {"inner_diameter": "7 mm", "outer_diameter": "7 mm",
                            "thickness": "0.5 mm"},
-            "thread": {"standard": "iso_metric", "size": "M3"}})))
+            "thread": {"standard": "iso_metric", "size": "M3"}})),
+        )
         .unwrap_err();
         assert_eq!(e.details["pointer"], "/dimensions/outer_diameter");
     }
