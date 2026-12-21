@@ -1549,7 +1549,7 @@ pub(crate) mod tests {
         );
         // Through all from a sketch on the box's bottom: a hole drills
         // against its sketch's normal, so the refusal says what a hole can
-        // do about it (#92).
+        // do about it (#92): since 52.B, reverse it.
         call(
             &mut s,
             "feature.edit",
@@ -1567,7 +1567,7 @@ pub(crate) mod tests {
             (Code::InvalidExtent, Some("/depth")),
             "{e}"
         );
-        assert!(!e.message.contains("reverse"), "{e}");
+        assert!(e.message.contains("reverse the hole"), "{e}");
     }
 
     #[test]

@@ -571,16 +571,17 @@ fn a_place_drilled_away_from_its_targets_is_refused_when_written() {
     ryucad::server::init(dir.path(), None).unwrap();
     let mut s = Session::open(dir.path()).unwrap();
     must(&mut s, "part.create", json!({"part": "p"}));
-    must(
-        &mut s,
-        "feature.add",
-        json!({"part": "p", "type": "box", "id": "b", "params": {"x": 20, "y": 10, "z": 5}}),
-    );
+    // The point first, so the box is the last feature `volume` reads.
     must(
         &mut s,
         "feature.add",
         json!({"part": "p", "type": "point", "id": "pt", "by": "coordinates",
                "coordinates": ["5 mm", "5 mm", "5 mm"]}),
+    );
+    must(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "box", "id": "b", "params": {"x": 20, "y": 10, "z": 5}}),
     );
     let e = call(
         &mut s,

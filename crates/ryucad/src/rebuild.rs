@@ -842,7 +842,7 @@ pub(crate) fn through_all(
     if hi <= ryukei::tol::LINEAR_RESOLUTION {
         let (why, pointer) = if ty == "hole" {
             (
-                "a hole drills against its sketch's normal; put the sketch on the face it enters, or turn the sketch over",
+                "a hole at a sketch drills against its sketch's normal; put the sketch on the face it enters, or reverse the hole",
                 "/depth",
             )
         } else {

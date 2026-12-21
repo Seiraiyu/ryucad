@@ -45,7 +45,9 @@ pub fn mouth(
         }
         PlaceKind::Edges { face, from } => from_edges(at, key, &role, face, from)?,
         PlaceKind::Coaxial { of } => {
-            return coaxial(at, key, &role, of, p.reverse, targets, work);
+            let m = coaxial(at, key, &role, of, p.reverse, targets, work)?;
+            away(at, key, &m, targets)?;
+            return Ok(m);
         }
     };
     let mut down = match &p.direction {
@@ -56,11 +58,38 @@ pub fn mouth(
         down = -down;
     }
     let along = down.cross(m.down).length() <= ANGULAR_RESOLUTION && down.dot(m.down) > 0.0;
-    Ok(Mouth {
+    let m = Mouth {
         at: m.at,
         down,
         flush: m.flush && along,
-    })
+    };
+    away(at, key, &m, targets)?;
+    Ok(m)
+}
+
+/// Refuses a mouth whose targets all lie behind it along the way it
+/// drills (ryucad 52.B): a mouth that isn't flush reaches back past its
+/// targets, so its tool would cut back through them, never into air.
+/// By the targets' boxes, which hold them: a hole that would cut is
+/// never refused.
+fn away(at: &At<'_>, key: &Id, m: &Mouth, targets: &[&Built]) -> Result<()> {
+    if targets.is_empty() {
+        return Ok(());
+    }
+    let (_, hi) = crate::rebuild::span(m.at, m.down, targets);
+    if hi > LINEAR_RESOLUTION {
+        return Ok(());
+    }
+    Err(Error::new(
+        Code::InvalidExtent,
+        format!(
+            "hole {}: place {key} drills away from its targets: everything it would cut lies behind its mouth; turn it with reverse",
+            at.owner
+        ),
+    )
+    .with("feature", at.owner)
+    .with("place", key)
+    .with("pointer", format!("/places/{key}")))
 }
 
 pub(crate) fn off_face(at: &At<'_>, key: &Id, msg: String, distance: Option<f64>) -> Error {
