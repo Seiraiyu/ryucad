@@ -669,7 +669,7 @@ fn a_fillet_whose_rail_runs_past_its_cut_ends_across_the_run() {
     // The notch's key decides which face the rail takes: with 3 the
     // underside, whose cut runs on; with 4 the notch's side, so the chain
     // rails on the underside instead.
-    for (key, r) in [(3, 0.5), (3, 2.0), (3, 4.0)] {
+    for (key, r) in [(3, 0.5), (3, 2.0), (3, 4.0), (4, 2.0), (4, 4.0)] {
         let (b, f) = notched_corner_filleted(r, key);
         let mm3 = 1e-9;
         let taken = (volume(&b, 2e-7) - volume(&f, 2e-7)) / mm3;

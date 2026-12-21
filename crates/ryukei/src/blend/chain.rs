@@ -150,6 +150,25 @@ impl Chain {
         usize::from(specs[k].faces[1] == self.rail_faces[p])
     }
 
+    /// The chain railed on its edges' other faces, where it is free to:
+    /// open, one face's edges only (no join between its edges but plain
+    /// ones), and ending at ends. `None` otherwise.
+    pub(crate) fn flipped(&self, specs: &[Spec]) -> Option<Chain> {
+        let n = self.edges.len();
+        let free = !self.closed
+            && matches!(self.classes.first(), Some(Class::End { .. }))
+            && matches!(self.classes.last(), Some(Class::End { .. }))
+            && self.classes[1..n].iter().all(|c| matches!(c, Class::Join));
+        if !free {
+            return None;
+        }
+        let mut c = self.clone();
+        for (p, &(k, _)) in self.edges.iter().enumerate() {
+            c.rail_faces[p] = specs[k].faces[1 - self.rail_side(specs, k)];
+        }
+        Some(c)
+    }
+
     /// The vertices (by place along the chain) where the rail face
     /// changes: smooth joins whose edge before (round a closed chain, the
     /// last edge before the first) rails on another face than the one the
