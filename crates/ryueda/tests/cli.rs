@@ -26058,3 +26058,55 @@ fn names_are_held_to_the_standard() {
     let f = findings_of(&p, "mitayi", "sch_name_convention");
     assert!(f.iter().all(|x| x["details"]["kind"] != "rail"), "{f:?}");
 }
+
+/// ryueda 18.E Task 21: a part with one maker's part and no alternates is
+/// single source; a generic part (no mpn) isn't judged; `check` doesn't
+/// carry the code (supply's own findings are in its supply section).
+#[test]
+fn single_source_parts_are_found_while_designing() {
+    let p = Pair::rp2040();
+    p.ok(&["layout"]);
+    add_part(
+        &p,
+        "flash2",
+        "U97",
+        &[
+            ("1", "VCC", "power_in", "left"),
+            ("2", "GND", "power_in", "left"),
+        ],
+        "ic",
+        json!({}),
+    );
+    p.ok(&[
+        "libcomp",
+        "edit",
+        "flash2",
+        "--manufacturer",
+        "Winbond",
+        "--mpn",
+        "W25Q16JVSSIQ",
+    ]);
+    p.ok(&["connect", "mitayi/u97/1", "rail:v3v3"]);
+    p.ok(&["connect", "mitayi/u97/2", "rail:gnd"]);
+    p.ok(&["layout"]);
+    let lc = "lib/self/libcomp/flash2";
+    let f = findings_of(&p, "mitayi", "sch_part_sourcing");
+    let ours: Vec<_> = f.iter().filter(|x| x["details"]["libcomp"] == lc).collect();
+    assert_eq!(ours.len(), 1, "{f:?}");
+    assert_eq!(ours[0]["details"]["kind"], "single_source");
+    let (_, check) = p.both_in("board", &["check"]);
+    assert!(
+        !check.to_string().contains("sch_part_sourcing"),
+        "check doesn't carry sch_part_sourcing"
+    );
+    p.ok(&[
+        "libcomp",
+        "edit",
+        "flash2",
+        "--alternate",
+        "GigaDevice:GD25Q16CSIG",
+    ]);
+    p.ok(&["layout"]);
+    let f = findings_of(&p, "mitayi", "sch_part_sourcing");
+    assert!(f.iter().all(|x| x["details"]["libcomp"] != lc), "{f:?}");
+}

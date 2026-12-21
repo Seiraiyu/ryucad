@@ -22,6 +22,7 @@ pub fn all(cx: &Cx) -> Vec<Hit> {
     connector_unprotected(cx, &mut out);
     testpoint_missing(cx, &mut out);
     name_convention(cx, &mut out);
+    part_sourcing(cx, &mut out);
     out
 }
 
@@ -878,6 +879,65 @@ fn name_convention(cx: &Cx, out: &mut Vec<Hit>) {
     }
 }
 
+/// Supply's codes carried while designing (no data, out of stock,
+/// lifecycle, extended, a mismatch), and single source: a part with an
+/// mpn and no alternates. Each on every subject occurrence of the library
+/// component it is about, keyed as supply keys it (`lib/<alias>/libcomp/<id>`).
+fn part_sourcing(cx: &Cx, out: &mut Vec<Hit>) {
+    use std::collections::BTreeMap;
+    let mut of: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (o, occ) in cx.nl.occurrences.iter().enumerate() {
+        if cx.subject(o) {
+            of.entry(occ.of.as_str()).or_default().push(o);
+        }
+    }
+    let mut push = |lc: &str, kind: &str, message: String, extra: serde_json::Value| {
+        for &o in of.get(lc).into_iter().flatten() {
+            let mut details = json!({"libcomp": lc, "kind": kind});
+            if let (Some(d), Some(e)) = (details.as_object_mut(), extra.as_object()) {
+                d.extend(e.clone());
+            }
+            out.push(Hit {
+                code: "sch_part_sourcing",
+                occ: o,
+                pins: Vec::new(),
+                also: Vec::new(),
+                message: message.clone(),
+                details,
+            });
+        }
+    };
+    let ids: Vec<String> = of.keys().map(|k| (*k).to_owned()).collect();
+    for id in &ids {
+        let Some(lc) = crate::erc::placed_libcomp(cx.p, id).and_then(|l| l.item.as_ref().ok())
+        else {
+            continue;
+        };
+        if !lc.mpn.is_empty() && lc.alternates.is_empty() {
+            push(
+                id,
+                "single_source",
+                format!(
+                    "{id} has one source ({} {}) and no alternates",
+                    lc.manufacturer, lc.mpn
+                ),
+                json!({"mpn": lc.mpn}),
+            );
+        }
+    }
+    for f in &cx.supply {
+        let (Some(code), Some(lc)) = (f["code"].as_str(), f["details"]["libcomp"].as_str()) else {
+            continue;
+        };
+        push(
+            lc,
+            code,
+            f["message"].as_str().unwrap_or_default().to_owned(),
+            json!({"supply_code": code}),
+        );
+    }
+}
+
 pub const RULES: [Rule; 12] = [
     Rule {
         code: "sch_input_floating",
@@ -982,7 +1042,7 @@ pub const RULES: [Rule; 12] = [
         code: "sch_part_sourcing",
         weight: 2,
         unit: "a part",
-        what: "A part's library component has no MPN, or the parts cache says it is out of stock, at end of life or not recommended.",
+        what: "A part's library component has one maker's part number and no alternates (single source), or the parts cache this machine keeps says it is out of stock, at end of life, extended or without data.",
         why: "A part that can't be bought stops the build when it is ordered, not when it is drawn.",
         fix: "Give the library component a buyable MPN, or choose an alternate (parts refresh, then libcomp edit).",
         evidence: "The parts cache's distributor data (stock and lifecycle); ERC's part_unsourced and the supply codes say the same for check.",

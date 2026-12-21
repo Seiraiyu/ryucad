@@ -87,6 +87,9 @@ pub struct Cx<'a> {
     /// The standards this project's names are held to (its own library's,
     /// else the organisation's, else the built-in ones).
     pub standards: crate::standards::Standards,
+    /// Supply's findings from what this machine has kept (no fetching),
+    /// read only while `sch_part_sourcing` is on.
+    pub supply: Vec<Value>,
 }
 
 impl<'a> Cx<'a> {
@@ -110,6 +113,13 @@ impl<'a> Cx<'a> {
             .standards_for(crate::project::SELF)
             .map(|(s, _)| s)
             .unwrap_or_default();
+        let supply = if severity(&crate::lint::prefs(p), "sch_part_sourcing") == Severity::Off {
+            Vec::new()
+        } else {
+            crate::parts::Catalogues::here()
+                .and_then(|cats| crate::supply::findings(p, &cats))
+                .unwrap_or_default()
+        };
         Cx {
             p,
             nl,
@@ -118,6 +128,7 @@ impl<'a> Cx<'a> {
             absent,
             footprint_only,
             standards,
+            supply,
         }
     }
 
