@@ -1,11 +1,17 @@
 //! `rules/<id>.json`, kind `ryueda.rule`, format 1 (ryueda 18.D).
 
 use super::require::Require;
+use crate::error::{Code, Result};
+use crate::fault::Fault as Found;
+use crate::id::Id;
+use crate::library::Loaded;
 use crate::query::{Kind, Query};
+use crate::source::{Kind as Entry, Source, join};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 pub const KIND: &str = "ryueda.rule";
-pub const FORMAT: u32 = 1;
+pub const FORMAT: u64 = 1;
 /// The folder rules live in, in a project and in a library project.
 pub const DIR: &str = "rules";
 
@@ -142,6 +148,80 @@ pub fn judge(r: &Rule) -> Vec<Fault> {
         message: m,
     }));
     out
+}
+
+/// [`judge`]'s faults as `rule_invalid` errors, and one at `/id` when
+/// the file's stem isn't the rule's ID.
+pub fn faults(r: &Rule, stem: Option<&str>) -> Vec<Found> {
+    let mut out: Vec<Found> = judge(r)
+        .into_iter()
+        .map(|f| Found::error(Code::RuleInvalid, f.message).with("pointer", f.pointer))
+        .collect();
+    if let Some(stem) = stem.filter(|s| *s != r.id) {
+        out.push(
+            Found::error(
+                Code::RuleInvalid,
+                format!(
+                    "{stem}.json holds rule {:?}; a rule's file is named by its ID",
+                    r.id
+                ),
+            )
+            .with("pointer", "/id"),
+        );
+    }
+    for f in &mut out {
+        f.error = f.error.clone().with("rule", &r.id);
+    }
+    out
+}
+
+/// A rule file read and judged: the library's reader.
+pub fn read(bytes: &[u8], path: &str) -> Result<(Rule, Vec<Found>)> {
+    let r: Rule = crate::doc::read(bytes, path, KIND, FORMAT)?;
+    let stem = path
+        .rsplit('/')
+        .next()
+        .and_then(|f| f.strip_suffix(".json"));
+    let faults = faults(&r, stem);
+    Ok((r, faults))
+}
+
+/// The rules in `dir` (a project's `rules/`), by ID, each with its
+/// faults; and the faults of files there that aren't rules.
+pub fn load(src: &dyn Source, dir: &str) -> Result<(BTreeMap<Id, Loaded<Rule>>, Vec<Found>)> {
+    let mut out = BTreeMap::new();
+    let mut faults = Vec::new();
+    for (file, kind) in src.list(dir)? {
+        let path = join(dir, &file);
+        let id = file
+            .strip_suffix(".json")
+            .and_then(|s| Id::parse(s, "rule").ok());
+        let (Entry::File, Some(id)) = (kind, id) else {
+            faults.push(
+                Found::warning(
+                    Code::UnknownFile,
+                    format!("{path} isn't a rule ({dir}/<id>.json)"),
+                )
+                .with("path", &path),
+            );
+            continue;
+        };
+        let Some(bytes) = src.read(&path)? else {
+            continue;
+        };
+        let loaded = match read(&bytes, &path) {
+            Ok((r, f)) => Loaded {
+                item: Ok(r),
+                faults: f.into_iter().map(|f| f.with("path", &path)).collect(),
+            },
+            Err(e) => Loaded {
+                item: Err(e.with("path", &path)),
+                faults: Vec::new(),
+            },
+        };
+        out.insert(id, loaded);
+    }
+    Ok((out, faults))
 }
 
 #[cfg(test)]

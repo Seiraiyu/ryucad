@@ -586,6 +586,11 @@ pub struct Project {
     pub comments: BTreeMap<Id, Loaded<crate::comment::Comment>>,
     /// The faults of files in `comments/` that aren't comments.
     pub comment_faults: Vec<Fault>,
+    /// The project's schematic rules (ryueda 18.D), `rules/<id>.json`,
+    /// by ID, each with its own faults; `project:` in effect.
+    pub rules: BTreeMap<Id, Loaded<crate::rulelang::rule::Rule>>,
+    /// The faults of files in `rules/` that aren't rules.
+    pub rule_faults: Vec<Fault>,
     /// [`Project::board_faults`] in its parts, so a board write re-judges
     /// only its board (ryueda 21.B).
     pub(crate) board_parts: BoardFaultParts,
@@ -808,6 +813,7 @@ impl Project {
         review_faults.extend(record_faults);
         // Comments (ryueda 19.A) are read, never hashed into the revision.
         let (comments, comment_faults) = crate::comment::load(src)?;
+        let (rules, rule_faults) = crate::rulelang::rule::load(src, crate::rulelang::rule::DIR)?;
         let mut h = blake3::Hasher::new();
         h.update(b"ryueda.project.1");
         design::piece(&mut h, &bytes);
@@ -1040,6 +1046,8 @@ impl Project {
             review_faults,
             comments,
             comment_faults,
+            rules,
+            rule_faults,
             board_parts: BoardFaultParts::default(),
             memo: Memo::default(),
         };

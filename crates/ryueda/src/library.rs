@@ -27,6 +27,8 @@ pub const MODELS: &str = "models";
 pub const TITLE_BLOCKS: &str = crate::title_block::FOLDER;
 /// Harness types (plan 18.C).
 pub const HARNESSES: &str = crate::harness::FOLDER;
+/// A library's schematic rules (ryueda 18.D), `lib/<alias>:` in effect.
+pub const RULES: &str = crate::rulelang::rule::DIR;
 /// SPICE model files (ryueda 12.A), flat, named as their authors name them.
 pub const SPICE: &str = "spice";
 
@@ -223,6 +225,9 @@ pub struct Library {
     /// Harness types (plan 18.C), each with its own faults; the faults of
     /// nesting (cycles, types not there) are `check`'s, across libraries.
     pub harnesses: BTreeMap<Id, Loaded<crate::harness::Type>>,
+    /// Schematic rules (ryueda 18.D), each with its own faults: a rule
+    /// with an error is left out of the layers.
+    pub rules: BTreeMap<Id, Loaded<crate::rulelang::rule::Rule>>,
     /// Files in the library that are none of these: a bad name, or a
     /// folder or file ryueda doesn't know.
     pub faults: Vec<Fault>,
@@ -287,6 +292,7 @@ pub fn load(src: &dyn Source, alias: &str, base: &str) -> Result<Library> {
             TOUCHSTONE,
             TITLE_BLOCKS,
             HARNESSES,
+            RULES,
         ]
         .into_iter()
         .find(|f| *f == name);
@@ -447,6 +453,13 @@ pub fn load(src: &dyn Source, alias: &str, base: &str) -> Result<Library> {
         let faults = t.check();
         Ok((t, faults))
     });
+    let rules = read_all(
+        &take(RULES),
+        &dir,
+        RULES,
+        &mut faults,
+        crate::rulelang::rule::read,
+    );
     // A logo named but not there, or not a PNG within the limits.
     for (id, l) in title_blocks.iter_mut() {
         let Ok(t) = &l.item else { continue };
@@ -484,6 +497,7 @@ pub fn load(src: &dyn Source, alias: &str, base: &str) -> Result<Library> {
         title_blocks,
         title_images,
         harnesses,
+        rules,
         faults,
     })
 }

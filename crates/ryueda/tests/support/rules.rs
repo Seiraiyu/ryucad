@@ -1,0 +1,126 @@
+//! The projects ryueda 18.D's rule tests judge: the committed CLI
+//! fixtures (`tests/data/cli-fixtures`) copied into a folder of their
+//! own, with rules in each of the four layers where a test needs them.
+
+#![allow(dead_code)]
+
+use serde_json::{Value, json};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn copy(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for e in fs::read_dir(from).unwrap().flatten() {
+        let (p, at) = (e.path(), to.join(e.file_name()));
+        if p.is_dir() {
+            copy(&p, &at);
+        } else {
+            fs::copy(&p, &at).unwrap();
+        }
+    }
+}
+
+/// The committed fixture `name` in a new folder that outlives the test,
+/// a repository's root; its `board` project's folder.
+pub fn project(name: &str) -> PathBuf {
+    let dir = tempfile::tempdir().unwrap().keep();
+    let from = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/cli-fixtures")
+        .join(name);
+    copy(&from, &dir);
+    fs::create_dir_all(dir.join(".git")).unwrap();
+    dir.join("board").canonicalize().unwrap()
+}
+
+/// `v` written canonically at `dir/rel`.
+pub fn write(dir: &Path, rel: &str, v: &Value) {
+    let at = dir.join(rel);
+    fs::create_dir_all(at.parent().unwrap()).unwrap();
+    fs::write(at, ryueda::canonical::to_string(v)).unwrap();
+}
+
+/// A rule file's JSON: `fields` with its kind, format and `id`.
+pub fn rule(id: &str, mut fields: Value) -> Value {
+    let o = fields.as_object_mut().unwrap();
+    o.insert("kind".into(), json!("ryueda.rule"));
+    o.insert("format".into(), json!(1));
+    o.insert("id".into(), json!(id));
+    fields
+}
+
+/// A library project at `../<name>` beside `board`, named `name` in its
+/// manifest; its folder.
+pub fn library(board: &Path, name: &str, project: &str) -> PathBuf {
+    let dir = board.parent().unwrap().join(name);
+    write(
+        &dir,
+        "ryueda.json",
+        &json!({"kind": "ryueda.project", "format": 1, "default_unit": "mm",
+            "project": project, "project_kind": "library"}),
+    );
+    let m = board.join("ryueda.json");
+    let mut v: Value = serde_json::from_slice(&fs::read(&m).unwrap()).unwrap();
+    v["libraries"][name] = json!({"path": format!("../{name}")});
+    fs::write(&m, ryueda::canonical::to_string(&v)).unwrap();
+    dir
+}
+
+/// The breakout with a rule in each layer but the person's: the
+/// organisation's `active_low_n` (the library project `org`, named by
+/// `schematic.style_from`), the library `parts`' `vdd_decoupling`, and
+/// the project's `led_left`.
+pub fn with_layers() -> PathBuf {
+    let board = project("breakout");
+    let org = library(&board, "org", "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f");
+    write(
+        &org,
+        "style.json",
+        &json!({"kind": "ryueda.style", "format": 1}),
+    );
+    write(
+        &org,
+        "library/rules/active_low_n.json",
+        &rule(
+            "active_low_n",
+            json!({"what": "Active-low nets end in _N",
+                "select": {"all": [{"kind": "net"}, {"name": "~{*}"}]},
+                "require": {"name": "*_N"}}),
+        ),
+    );
+    let parts = library(&board, "parts", "1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e");
+    write(
+        &parts,
+        "library/rules/vdd_decoupling.json",
+        &rule(
+            "vdd_decoupling",
+            json!({"what": "Every VDD pin has a capacitor to ground",
+                "select": {"all": [{"kind": "pin"}, {"pin_name": "VDD*"}]},
+                "require": {"part_on_net": {"category": "capacitor", "to": "ground"}}}),
+        ),
+    );
+    write(
+        &board,
+        "rules/led_left.json",
+        &rule(
+            "led_left",
+            json!({"what": "R1 left of U2",
+                "select": {"all": [{"kind": "component"}, {"name": "R1"}]},
+                "require": {"position": {"of": {"name": "U2"}, "side": "left"}}}),
+        ),
+    );
+    let m = board.join("ryueda.json");
+    let mut v: Value = serde_json::from_slice(&fs::read(&m).unwrap()).unwrap();
+    v["schematic"] = json!({"style_from": "org"});
+    fs::write(&m, ryueda::canonical::to_string(&v)).unwrap();
+    board
+}
+
+/// The organisation's `style.json` with `locks`.
+pub fn lock_org(board: &Path, locks: &[&str]) {
+    let org = board.parent().unwrap().join("org");
+    write(
+        &org,
+        "style.json",
+        &json!({"kind": "ryueda.style", "format": 1, "locks": locks}),
+    );
+}

@@ -4,6 +4,9 @@
 //! while a design is drawn, and checklists as review rules.
 
 pub mod cmp;
+pub mod layers;
 pub mod pattern;
 pub mod require;
 pub mod rule;
+
+pub use layers::{Effective, Layer, Layers};
