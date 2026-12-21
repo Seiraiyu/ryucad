@@ -1174,6 +1174,37 @@ const WRITES: &[(&str, Dry)] = &[
         "lint.configure",
         Dry::Run(&["lint", "configure", "--prefer", "resistor=iec"]),
     ),
+    (
+        "lint.rule.add",
+        Dry::Run(&[
+            "lint",
+            "rule",
+            "add",
+            "--id",
+            "dry",
+            "--what",
+            "w",
+            "--select",
+            "kind=net",
+            "--require",
+            r#"{"name":"*"}"#,
+        ]),
+    ),
+    (
+        "lint.rule.edit",
+        Dry::Run(&[
+            "lint",
+            "rule",
+            "edit",
+            "project:spare_rule",
+            "--weight",
+            "3",
+        ]),
+    ),
+    (
+        "lint.rule.remove",
+        Dry::Run(&["lint", "rule", "remove", "project:spare_rule"]),
+    ),
     ("standards.set", Dry::Run(&["standards", "set", "{}"])),
     (
         "parts.configure",
@@ -1278,6 +1309,19 @@ fn every_write_dry_runs() {
     ]);
     ok(&["board", "place", "main", "R1", "--at", "10,10"]);
     ok(&["board", "place", "main", "R2", "--at", "20,10"]);
+    ok(&[
+        "lint",
+        "rule",
+        "add",
+        "--id",
+        "spare_rule",
+        "--what",
+        "w",
+        "--select",
+        "kind=net",
+        "--require",
+        r#"{"name":"*"}"#,
+    ]);
     let pads = ok(&["board", "show", "main", "--pads"])["pads"].clone();
     let net = pads
         .as_array()
@@ -3099,6 +3143,10 @@ fn every_protocol_method_has_a_command() {
         ("erc.configure", &["erc", "configure"]),
         ("lint.get", &["lint"]),
         ("lint.configure", &["lint", "configure"]),
+        ("lint.rule.add", &["lint", "rule", "add"]),
+        ("lint.rule.edit", &["lint", "rule", "edit"]),
+        ("lint.rule.remove", &["lint", "rule", "remove"]),
+        ("lint.rule.show", &["lint", "rule", "show"]),
         ("lib.check", &["lib", "check"]),
         ("style.get", &["style"]),
         ("style.explain", &["style", "explain"]),
@@ -23767,6 +23815,130 @@ fn a_decoupling_left_rule_steers_the_layout_and_a_written_instruction_wins() {
     let placed = p.ok(&["place", "mitayi", "beside C9 U3 right"]);
     assert!(placed.to_string().contains("rule_overridden"), "{placed}");
     assert!(placed.to_string().contains("project:dec_left"), "{placed}");
+}
+
+/// ryueda 18.D Task 23: `lint rule add`, `edit`, `remove` and `show` in
+/// the project's, a library's, the organisation's and a person's layer;
+/// a file write is one logged change, undone as one; a bad rule is
+/// `rule_invalid` at its pointer.
+#[test]
+fn lint_rule_writes_in_each_layer() {
+    let p = Pair::breakout();
+    let exists = |rel: &str| {
+        let (a, b) = (p.direct.join(rel).is_file(), p.daemon.join(rel).is_file());
+        assert_eq!(a, b, "{rel}: in process vs daemon");
+        a
+    };
+    let added = p.ok(&[
+        "lint",
+        "rule",
+        "add",
+        "--project",
+        "--select",
+        "kind=net",
+        "--require",
+        r#"{"name":"*"}"#,
+        "--what",
+        "Every net named",
+        "--id",
+        "named",
+    ]);
+    assert_eq!(added["full"], "project:named", "{added}");
+    assert!(exists("board/rules/named.json"));
+    let shown = p.ok(&["lint", "rule", "show", "project:named"]);
+    assert_eq!(shown["rule"]["what"], "Every net named");
+    assert_eq!(shown["layer"], "project");
+    p.ok(&["lint", "rule", "edit", "project:named", "--weight", "4"]);
+    let shown = p.ok(&["lint", "rule", "show", "project:named"]);
+    assert_eq!(shown["effective"]["weight"], 4, "{shown}");
+    p.fails(
+        &[
+            "lint",
+            "rule",
+            "add",
+            "--json",
+            r#"{"id":"named","what":"w","select":{"kind":"net"},"require":{"name":"*"}}"#,
+        ],
+        "duplicate_id",
+        1,
+    );
+    // A library's layer: its library project's rules/.
+    let lib = p.ok(&[
+        "lint",
+        "rule",
+        "add",
+        "--library",
+        "passives",
+        "--json",
+        r#"{"id":"r2","what":"w","select":{"kind":"component"},"require":{"value_format":"rkm"}}"#,
+    ]);
+    assert_eq!(lib["full"], "lib/passives:r2", "{lib}");
+    assert!(exists("passives/library/rules/r2.json"));
+    p.ok(&["lint", "rule", "remove", "lib/passives:r2"]);
+    assert!(!exists("passives/library/rules/r2.json"));
+    let e = p.fails(
+        &[
+            "lint",
+            "rule",
+            "add",
+            "--project",
+            "--json",
+            r#"{"id":"bad","what":"w","select":{"kind":"via"},"require":{"name":"*"}}"#,
+        ],
+        "rule_invalid",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/select", "{e}");
+    p.fails(&["lint", "rule", "show", "project:nope"], "not_found", 1);
+    // A person's: their preferences, never the project's files.
+    let mine = p.ok(&[
+        "lint",
+        "rule",
+        "add",
+        "--personal",
+        "--json",
+        r#"{"id":"mine","what":"w","select":{"kind":"bus"},"require":{"drawn_as":"bus"}}"#,
+    ]);
+    assert_eq!(mine["full"], "me:mine", "{mine}");
+    let shown = p.ok(&["lint", "rule", "show", "me:mine"]);
+    assert_eq!(shown["effective"]["severity"], "preference", "{shown}");
+    assert!(!exists("board/rules/mine.json"));
+    // A remove is one logged change; undo (the daemon's) puts it back.
+    p.ok(&["lint", "rule", "remove", "project:named"]);
+    assert!(!exists("board/rules/named.json"));
+    let (code, u) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{u}");
+    assert!(p.daemon.join("board/rules/named.json").is_file());
+}
+
+/// ryueda 18.D Task 23: with an organisation, `--org` writes its
+/// library's rules; that library is no longer a library layer.
+#[test]
+fn lint_rule_add_writes_the_organisations_rules() {
+    let p = Pair::breakout_with_org_rules();
+    let org = p.ok(&[
+        "lint",
+        "rule",
+        "add",
+        "--org",
+        "--json",
+        r#"{"id":"r3","what":"w","select":{"kind":"net"},"require":{"name":"*"}}"#,
+    ]);
+    assert_eq!(org["full"], "org:r3", "{org}");
+    assert!(p.direct.join("passives/library/rules/r3.json").is_file());
+    p.fails(
+        &[
+            "lint",
+            "rule",
+            "add",
+            "--library",
+            "passives",
+            "--json",
+            r#"{"id":"r4","what":"w","select":{"kind":"net"},"require":{"name":"*"}}"#,
+        ],
+        "usage",
+        2,
+    );
 }
 
 /// ryueda 18.D: `check` reports a rule's findings as `lint_rule` (an

@@ -2505,6 +2505,33 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         dry_run: bool,
     },
+    /// Add a user rule (ryueda 18.D) to a layer: `project`, `org` or
+    /// `lib/<alias>`; its ID must be new there.
+    #[serde(rename = "lint.rule.add")]
+    LintRuleAdd {
+        layer: String,
+        rule: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// Set fields of a user rule by its full ID (`null` takes one off).
+    #[serde(rename = "lint.rule.edit")]
+    LintRuleEdit {
+        full: String,
+        set: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// Remove a user rule's file, by its full ID.
+    #[serde(rename = "lint.rule.remove")]
+    LintRuleRemove {
+        full: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// One user rule in effect, with its settings after the layers.
+    #[serde(rename = "lint.rule.show")]
+    LintRuleShow { full: String },
     /// Write a title-block template into this project's own library
     /// (plan 18.A): its JSON, and logos (PNG copied beside it; SVG
     /// converted to shapes) each into a rect of a variant.
@@ -3344,6 +3371,9 @@ impl Request {
                 | Request::ErcWaive { .. }
                 | Request::ErcConfigure { .. }
                 | Request::LintConfigure { .. }
+                | Request::LintRuleAdd { .. }
+                | Request::LintRuleEdit { .. }
+                | Request::LintRuleRemove { .. }
                 | Request::StandardsSet { .. }
                 | Request::PartsConfigure { .. }
                 | Request::PdmInit { .. }
@@ -3535,6 +3565,9 @@ pub const WRITES: &[&str] = &[
     "erc.waive",
     "erc.configure",
     "lint.configure",
+    "lint.rule.add",
+    "lint.rule.edit",
+    "lint.rule.remove",
     "standards.set",
     "parts.configure",
     "pdm.init",

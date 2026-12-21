@@ -143,6 +143,7 @@ duplicate_id exit 1 "Duplicate ID"
   class str The class taken.
   board str The board taken.
   dependency str The dependency taken.
+  rule str The user rule's full layered ID taken (ryueda 18.D).
   project str The project ID taken.
   view str The view taken.
 
@@ -167,6 +168,8 @@ not_found exit 1 "Not found"
   layers arr The layers there are.
   board str The board asked for.
   boards arr The boards there are.
+  rule str The user rule asked for, by its full layered ID (ryueda 18.D).
+  rules arr The user rules in effect, by full ID.
   after str The feature to insert after.
   before str The feature to insert before.
   finding str The finding asked for.

@@ -3834,6 +3834,21 @@ fn dispatch(
             expected_revision.as_deref(),
             dry_run,
         ),
+        Request::LintRuleAdd {
+            layer,
+            rule,
+            expected_revision,
+        } => crate::rulecmd::add(session, &layer, &rule, expected_revision.as_deref()),
+        Request::LintRuleEdit {
+            full,
+            set,
+            expected_revision,
+        } => crate::rulecmd::edit(session, &full, &set, expected_revision.as_deref()),
+        Request::LintRuleRemove {
+            full,
+            expected_revision,
+        } => crate::rulecmd::remove(session, &full, expected_revision.as_deref()),
+        Request::LintRuleShow { full } => crate::rulecmd::show(session.project(), &full),
         Request::TitleBlockPut {
             id,
             template,

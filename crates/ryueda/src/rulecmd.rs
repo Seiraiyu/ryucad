@@ -1,0 +1,320 @@
+//! `lint rule`: user rules written, shown and listed in their layers
+//! (ryueda 18.D). A project rule is `rules/<id>.json`; an organisation's
+//! or a library's is that library project's `library/rules/<id>.json`,
+//! written from here as an import `--into` writes; a person's is the
+//! `lint.rules.<id>` preference, written on this machine and never
+//! through a session or its log.
+
+use crate::error::{Code, Error, Result};
+use crate::project::{Project, SELF};
+use crate::rulelang::rule::{self, Rule};
+use crate::rulelang::{Layer, layers};
+use crate::session::Session;
+use crate::source::join;
+use serde_json::{Value, json};
+
+/// Where a rule is written: a layer's folder (relative to the project)
+/// and the revision that guards it.
+struct Home {
+    layer: Layer,
+    dir: String,
+    revision: String,
+    what: String,
+}
+
+fn usage(m: impl Into<String>) -> Error {
+    Error::new(Code::Usage, m)
+}
+
+/// The layer `name` names: `project`, `org` or `lib/<alias>`.
+fn home(p: &Project, name: &str) -> Result<Home> {
+    let lib_home = |layer: Layer, alias: &str| -> Result<Home> {
+        let lib = p.library(alias)?;
+        Ok(Home {
+            what: format!("library {alias}"),
+            dir: join(&join(&lib.base, crate::library::DIR), rule::DIR),
+            revision: lib.revision.clone(),
+            layer,
+        })
+    };
+    match name {
+        "project" => Ok(Home {
+            layer: Layer::Project,
+            dir: rule::DIR.to_owned(),
+            revision: p.revision.clone(),
+            what: "the project".into(),
+        }),
+        "org" => {
+            let alias = p
+                .manifest
+                .schematic
+                .style_from
+                .as_ref()
+                .map(|a| a.as_str().to_owned())
+                .ok_or_else(|| {
+                    usage("the project has no organisation: schematic.style_from names its library")
+                })?;
+            lib_home(Layer::Org, &alias)
+        }
+        other => match other.strip_prefix("lib/") {
+            Some(SELF) => Err(usage(
+                "this project's own rules are the project layer's: --project",
+            )),
+            Some(alias) => {
+                let org = p.manifest.schematic.style_from.as_ref().map(|a| a.as_str());
+                if org == Some(alias) {
+                    return Err(usage(format!(
+                        "{alias} is the organisation's library: its rules are the org layer's (--org)"
+                    )));
+                }
+                lib_home(Layer::Library(alias.to_owned()), alias)
+            }
+            None => Err(usage(format!(
+                "{other:?} isn't a layer: project, org, lib/<alias>, or (on this machine) me"
+            ))),
+        },
+    }
+}
+
+/// `rule` read and judged as a rule of `id` (when given), or
+/// `rule_invalid` at the first fault's pointer.
+pub fn judged(v: &Value) -> Result<Rule> {
+    let mut v = v.clone();
+    if let Value::Object(o) = &mut v {
+        o.remove("kind");
+        o.remove("format");
+    }
+    let r: Rule = serde_json::from_value(v).map_err(|e| {
+        Error::new(Code::RuleInvalid, format!("the rule doesn't read: {e}")).with("pointer", "")
+    })?;
+    if let Some(f) = rule::faults(&r, None).into_iter().next() {
+        return Err(f.error);
+    }
+    Ok(r)
+}
+
+/// A rule's file text.
+fn text(r: &Rule) -> String {
+    crate::doc::to_string(r, rule::KIND, rule::FORMAT)
+}
+
+/// The answer to a write: the rule as it now stands.
+fn answer(session: &Session, full: &str, path: &str, r: Option<&Rule>) -> Value {
+    json!({
+        "full": full,
+        "path": path,
+        "rule": r,
+        "revision": session.project().revision,
+    })
+}
+
+/// `lint.rule.add`: rule `v` written into layer `layer`; its ID must be
+/// new there.
+pub fn add(session: &mut Session, layer: &str, v: &Value, expected: Option<&str>) -> Result<Value> {
+    let p = session.project();
+    let h = home(p, layer)?;
+    crate::server::check_revision(&h.what, &h.revision, expected)?;
+    let r = judged(v)?;
+    let full = h.layer.full(&r.id);
+    let path = join(&h.dir, &format!("{}.json", r.id));
+    if layers::Layers::of(p, None).get(&full).is_some()
+        || crate::source::Source::read(&*session.files(), &path)?.is_some()
+    {
+        return Err(Error::new(
+            Code::DuplicateId,
+            format!("{full} is a rule already: edit it"),
+        )
+        .with("rule", &full)
+        .with("path", &path));
+    }
+    let mut w = crate::write::Writes::default();
+    w.0.push((path.clone(), Some(text(&r))));
+    crate::write::commit(session, &format!("rule {full}"), w)?;
+    Ok(answer(session, &full, &path, Some(&r)))
+}
+
+/// A file rule in effect by its full ID, or `not_found` listing them.
+fn found(p: &Project, full: &str) -> Result<crate::rulelang::Effective> {
+    let l = layers::Layers::of(p, None);
+    l.get(full).cloned().ok_or_else(|| {
+        let known: Vec<&str> = l.rules.iter().map(|r| r.full.as_str()).collect();
+        Error::new(
+            Code::NotFound,
+            format!(
+                "{full} isn't a rule in effect: {}",
+                if known.is_empty() {
+                    "there are none".to_owned()
+                } else {
+                    known.join(", ")
+                }
+            ),
+        )
+        .with("rule", full)
+        .with("rules", &known)
+    })
+}
+
+/// The revision guarding a rule's layer.
+fn guard(p: &Project, layer: &Layer) -> Result<(String, String)> {
+    match layer {
+        Layer::Project => home(p, "project"),
+        Layer::Org => home(p, "org"),
+        Layer::Library(a) => home(p, &format!("lib/{a}")),
+        Layer::Person => Err(usage("a person's rules are written on their machine")),
+    }
+    .map(|h| (h.what, h.revision))
+}
+
+/// `patch`'s keys over `v`'s: `null` takes a key off.
+pub fn merged(mut v: Value, patch: &Value) -> Result<Value> {
+    let Value::Object(patch) = patch else {
+        return Err(usage("an edit is a JSON object of the rule's fields"));
+    };
+    let o = v.as_object_mut().expect("a rule is an object");
+    for (k, x) in patch {
+        if k == "id" && x.as_str() != o.get("id").and_then(Value::as_str) {
+            return Err(usage(
+                "a rule's ID names its file: remove it and add it again under the new one",
+            ));
+        }
+        if x.is_null() {
+            o.remove(k);
+        } else {
+            o.insert(k.clone(), x.clone());
+        }
+    }
+    Ok(v)
+}
+
+/// `lint.rule.edit`: `patch`'s fields over rule `full`'s.
+pub fn edit(
+    session: &mut Session,
+    full: &str,
+    patch: &Value,
+    expected: Option<&str>,
+) -> Result<Value> {
+    let p = session.project();
+    let e = found(p, full)?;
+    let (what, revision) = guard(p, &e.layer)?;
+    crate::server::check_revision(&what, &revision, expected)?;
+    let v = serde_json::to_value(&*e.rule).expect("rules serialize");
+    let r = judged(&merged(v, patch)?)?;
+    let mut w = crate::write::Writes::default();
+    w.0.push((e.path.clone(), Some(text(&r))));
+    crate::write::commit(session, &format!("rule {full}"), w)?;
+    Ok(answer(session, full, &e.path, Some(&r)))
+}
+
+/// `lint.rule.remove`: rule `full`'s file deleted.
+pub fn remove(session: &mut Session, full: &str, expected: Option<&str>) -> Result<Value> {
+    let p = session.project();
+    let e = found(p, full)?;
+    let (what, revision) = guard(p, &e.layer)?;
+    crate::server::check_revision(&what, &revision, expected)?;
+    let mut w = crate::write::Writes::default();
+    w.delete(e.path.clone());
+    crate::write::commit(session, &format!("rule {full}"), w)?;
+    Ok(answer(session, full, &e.path, None))
+}
+
+/// `lint.rule.show`: one rule in effect, a person's too, with what the
+/// layers make of it.
+pub fn show(p: &Project, full: &str) -> Result<Value> {
+    let l = crate::rulelang::cache::layers(p, layers::personal().as_ref());
+    let e = l.get(full).ok_or_else(|| {
+        let known: Vec<&str> = l.rules.iter().map(|r| r.full.as_str()).collect();
+        Error::new(
+            Code::NotFound,
+            format!("{full} isn't a rule in effect: {}", known.join(", ")),
+        )
+        .with("rule", full)
+        .with("rules", &known)
+    })?;
+    Ok(json!({
+        "full": e.full,
+        "layer": e.full.split_once(':').map_or("", |(l, _)| l),
+        "path": e.path,
+        "rule": &*e.rule,
+        "effective": {
+            "severity": e.severity.as_str(),
+            "weight": e.weight,
+            "locked": e.locked,
+            "mandatory": e.rule.mandatory && matches!(e.layer, Layer::Org | Layer::Library(_)),
+        },
+    }))
+}
+
+/// The person's rules as the preference holds them.
+fn personal_map() -> serde_json::Map<String, Value> {
+    match layers::personal() {
+        Some(Value::Object(m)) => m,
+        _ => serde_json::Map::new(),
+    }
+}
+
+fn personal_answer(id: &str, r: Option<&Rule>, set: Value) -> Value {
+    json!({
+        "full": Layer::Person.full(id),
+        "path": format!("preferences:{}.{id}", layers::PREF),
+        "rule": r,
+        "preferences": set["path"],
+    })
+}
+
+/// The preference's value for rule `r`: the rule without its ID (the
+/// key holds it).
+fn pref_value(r: &Rule) -> Value {
+    let mut v = serde_json::to_value(r).expect("rules serialize");
+    if let Value::Object(o) = &mut v {
+        o.remove("id");
+    }
+    v
+}
+
+/// `lint rule add --personal`: rule `v` put into the person's
+/// preferences (one already there under its ID is replaced).
+pub fn personal_add(v: &Value) -> Result<Value> {
+    let r = judged(v)?;
+    let mut m = personal_map();
+    m.insert(r.id.clone(), pref_value(&r));
+    let set = crate::config::set(layers::PREF, Value::Object(m))?;
+    Ok(personal_answer(&r.id, Some(&r), set))
+}
+
+/// The person's rule `id` (from `me:<id>`) as stored, its ID put back.
+fn personal_rule(m: &serde_json::Map<String, Value>, full: &str) -> Result<(String, Value)> {
+    let id = full
+        .strip_prefix("me:")
+        .ok_or_else(|| usage(format!("{full} isn't a person's rule (me:<id>)")))?;
+    let mut v = m.get(id).cloned().ok_or_else(|| {
+        Error::new(Code::NotFound, format!("{full} isn't one of your rules"))
+            .with("rule", full)
+            .with(
+                "rules",
+                m.keys().map(|k| format!("me:{k}")).collect::<Vec<_>>(),
+            )
+    })?;
+    if let Value::Object(o) = &mut v {
+        o.insert("id".into(), json!(id));
+    }
+    Ok((id.to_owned(), v))
+}
+
+/// `lint rule edit me:<id>`.
+pub fn personal_edit(full: &str, patch: &Value) -> Result<Value> {
+    let mut m = personal_map();
+    let (id, v) = personal_rule(&m, full)?;
+    let r = judged(&merged(v, patch)?)?;
+    m.insert(id.clone(), pref_value(&r));
+    let set = crate::config::set(layers::PREF, Value::Object(m))?;
+    Ok(personal_answer(&id, Some(&r), set))
+}
+
+/// `lint rule remove me:<id>`.
+pub fn personal_remove(full: &str) -> Result<Value> {
+    let mut m = personal_map();
+    let (id, _) = personal_rule(&m, full)?;
+    m.remove(&id);
+    let set = crate::config::set(layers::PREF, Value::Object(m))?;
+    Ok(personal_answer(&id, None, set))
+}
