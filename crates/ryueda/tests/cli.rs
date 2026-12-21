@@ -18163,6 +18163,45 @@ fn an_ipc2581_boards_capped_vias_let_filled_vias_into_pads() {
     );
 }
 
+/// An IPC-2581 board carries no via-in-pad rule (ryueda 23.C, #1709 part
+/// 2, Q2109 and Q2218): its via already in R1's pad is waived at import,
+/// with the reason, marked as the source's; the note says so.
+#[test]
+fn an_import_waives_the_vias_in_pads_its_source_never_judged() {
+    let p = with_via_in_pad_fixture("VIA");
+    let a = p.ok(&["import", "design", "../src/via-in-pad.xml"]);
+    let board = a["boards"][0].as_str().unwrap().to_owned();
+    let note = a["notes"]["list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["code"] == "import_via_in_pad")
+        .unwrap_or_else(|| panic!("no import_via_in_pad note: {a}"))
+        .clone();
+    assert_eq!(note["details"]["waived"], 1, "{note}");
+    assert_eq!(
+        note["details"]["why"],
+        "an IPC-2581 file carries no via-in-pad rule"
+    );
+    let d = p.ok(&["board", "drc", &board]);
+    let f: Vec<&Value> = d["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["code"] == "drc_via_in_pad")
+        .collect();
+    assert_eq!(f.len(), 1, "{d}");
+    assert_eq!(
+        f[0]["waived"]["reason"],
+        "imported from via-in-pad.xml: an IPC-2581 file carries no via-in-pad rule",
+        "{d}"
+    );
+    assert_eq!(f[0]["waived"]["by"], "ryueda import");
+    assert_eq!(f[0]["from_source"], true, "{d}");
+    let name = a["name"].as_str().unwrap();
+    assert_eq!(p.ok(&["import", "check", name])["ok"], true);
+}
+
 #[test]
 fn an_ipc2581_board_imports_as_a_board_only_design() {
     let p = with_ipc2581_fixture();

@@ -324,6 +324,10 @@ pub fn design_with(
         let _s = crate::profile::stage("import.plan");
         super::write::plan(session, &name, &model, &opts)?
     };
+    {
+        let _s = crate::profile::stage("import.via_in_pad");
+        super::carried::via_in_pad(session, &name, &model, &opts, &mut planned)?;
+    }
     let root = session.root().to_path_buf();
     if let Some(text) = super::write::models_line(
         session
