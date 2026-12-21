@@ -1480,9 +1480,14 @@ pub enum Code {
     BoardContourInvalid,
     /// ryueda DRC finding (a warning): a pour whose fill is nothing.
     PourEmpty,
-    /// ryueda DRC finding (a warning): a pad a pour reaches by fewer than
-    /// two thermal spokes (`details.spokes`).
+    /// ryueda DRC finding (a warning): a pad a pour reaches by fewer
+    /// thermal spokes than its connection wants (`details.spokes`,
+    /// `details.wanted`; ryueda 16.C: the resolved count).
     PourThermalStarved,
+    /// ryueda DRC finding (a warning): a pour's fill narrower somewhere
+    /// than its rule's least neck, so opening it by that width splits it
+    /// (ryueda 16.C).
+    PourNeck,
     /// `board route` (ryueda 8.A) found no legal path: an obstacle it
     /// can't go round (`details.by`), or DRC's own findings against the
     /// would-be route (`details.findings`).
@@ -1555,6 +1560,11 @@ pub enum Code {
     /// ryueda DRC finding: a controlled track's reference copper doesn't
     /// cover it (`details.reference`).
     DrcReferenceVoid,
+    /// ryueda DRC finding: a track whose reference layer's pour changes
+    /// under it, so its return current has no path across the split
+    /// (ryueda 16.C). An error on a controlled-impedance net, a warning
+    /// else, by the `return_path` rule.
+    DrcReferenceSplit,
     /// ryueda DRC finding (a warning): no width or gap on a layer meets
     /// a net's impedance target (`details.closest_mohm`).
     ImpedanceUnreachable,
@@ -2537,6 +2547,7 @@ impl Code {
         Code::BoardContourInvalid,
         Code::PourEmpty,
         Code::PourThermalStarved,
+        Code::PourNeck,
         Code::RouteBlocked,
         Code::RouteAmbiguous,
         Code::RouteNoRoom,
@@ -2560,6 +2571,7 @@ impl Code {
         Code::DrcLength,
         Code::DrcImpedance,
         Code::DrcReferenceVoid,
+        Code::DrcReferenceSplit,
         Code::ImpedanceUnreachable,
         Code::ImpedanceNoData,
         Code::ImpedanceOutOfRange,
@@ -3197,6 +3209,7 @@ mod tests {
         for (c, s) in [
             (Code::PourEmpty, "pour_empty"),
             (Code::PourThermalStarved, "pour_thermal_starved"),
+            (Code::PourNeck, "pour_neck"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);
@@ -3423,6 +3436,7 @@ mod tests {
             (Code::DrcLength, "drc_length"),
             (Code::DrcImpedance, "drc_impedance"),
             (Code::DrcReferenceVoid, "drc_reference_void"),
+            (Code::DrcReferenceSplit, "drc_reference_split"),
             (Code::ImpedanceUnreachable, "impedance_unreachable"),
             (Code::ImpedanceNoData, "impedance_no_data"),
             (Code::ImpedanceOutOfRange, "impedance_out_of_range"),

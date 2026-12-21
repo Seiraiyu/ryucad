@@ -1579,7 +1579,8 @@ fn a_generated_board_checks_and_answers_a_write_within_its_bars() {
 }
 
 /// Design 1360's bar (ryueda 16.A): `Spec::bar()`'s board with 64 scoped
-/// rules (by part, by layer and kind, by net, and pair rules by kind),
+/// rules (by part, by layer and kind, on planes or pours since 16.C, and
+/// pair rules by kind),
 /// inert, checked cold within 1.2 times the same board without them (the
 /// best of three each), and a track write's delta through a warm daemon
 /// within 5 ms of the plain board's (the worst of five each with

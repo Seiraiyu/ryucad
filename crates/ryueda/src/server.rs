@@ -3410,6 +3410,8 @@ fn dispatch(
             connect,
             thermal_gap,
             thermal_spoke,
+            spokes,
+            spoke_angle,
             islands,
             id,
             ops,
@@ -3417,7 +3419,7 @@ fn dispatch(
         } => {
             let one = json!({"net": net, "layer": layer, "whole": whole, "rect": rect, "contour": contour,
                 "priority": priority, "clearance": clearance, "min_width": min_width, "connect": connect,
-                "thermal_gap": thermal_gap, "thermal_spoke": thermal_spoke, "islands": islands, "id": id});
+                "thermal_gap": thermal_gap, "thermal_spoke": thermal_spoke, "spokes": spokes, "spoke_angle": spoke_angle, "islands": islands, "id": id});
             crate::board::pourcmd::add(
                 session,
                 &board,
@@ -3440,12 +3442,14 @@ fn dispatch(
             connect,
             thermal_gap,
             thermal_spoke,
+            spokes,
+            spoke_angle,
             islands,
             expected_revision,
         } => {
             let a = json!({"net": net, "layer": layer, "whole": whole, "rect": rect, "contour": contour, "cutouts": cutouts,
                 "priority": priority, "clearance": clearance, "min_width": min_width, "connect": connect,
-                "thermal_gap": thermal_gap, "thermal_spoke": thermal_spoke, "islands": islands});
+                "thermal_gap": thermal_gap, "thermal_spoke": thermal_spoke, "spokes": spokes, "spoke_angle": spoke_angle, "islands": islands});
             crate::board::pourcmd::edit(session, &board, &pour, &a, expected_revision.as_deref())
         }
         Request::BoardPourDelete {
