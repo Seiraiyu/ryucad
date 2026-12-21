@@ -519,6 +519,31 @@ fn compound_scopes_are_scoped_rules() {
     assert_eq!(shown["ok"], true, "{shown}");
 }
 
+/// Altium (ryueda 23.C, #1709): the generator's fixture states no
+/// ViasUnderSMD rule, so the note says Altium never judged vias in pads,
+/// and how many already in pads were waived.
+#[test]
+fn altium_imports_say_how_vias_in_pads_are_judged() {
+    let (_dir, root) = project();
+    let src = tempfile::tempdir().unwrap();
+    let (p, _) = altium_project::write(src.path(), &FIXTURE);
+    let v = ryueda(&root, &["import", "design", p.to_str().unwrap()]);
+    assert_eq!(v["ok"], true, "{v}");
+    let notes: Vec<&serde_json::Value> = v["result"]["notes"]["list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["code"] == "import_via_in_pad")
+        .collect();
+    assert_eq!(notes.len(), 1, "{v}");
+    let n = &notes[0]["details"];
+    assert_eq!(
+        n["why"], "Altium Designer doesn't check via-in-pad without a ViasUnderSMD rule",
+        "{n}"
+    );
+    assert!(n["waived"].is_u64(), "{n}");
+}
+
 /// gbpp's polygon rules (#1549): `InPolygon`, `OnTop` and `OnBottom` are
 /// queries, and a connect rule's second scope is the polygon's.
 #[test]
