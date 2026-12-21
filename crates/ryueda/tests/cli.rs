@@ -14142,16 +14142,19 @@ fn the_buck_board_is_four_layers_clean_and_exports() {
     let s = p.ok(&["board", "status", id]);
     assert_eq!(s["unplaced"], 0, "{s}");
     assert_eq!(s["nets"]["open"], 0, "{s}");
-    // One track on a via 1 mm off its centre (ryueda 22.B's warning).
+    // No finding at all. 22.B's off-centre warning went with the 1 mm GND
+    // track 16.D deleted (U1/7's neck; the top pour joins U1/7), and
+    // the_rp2040_board_is_routed_clean_and_exports and the breakout's
+    // test still give it end to end.
     assert_eq!(
         (&s["errors"], &s["warnings"]),
-        (&json!(0), &json!(1)),
+        (&json!(0), &json!(0)),
         "{s}"
     );
     let d = p.ok(&["board", "drc", id]);
     assert_eq!(
         codes(&unwaived(&d["findings"])),
-        ["drc_connect_off_centre"],
+        Vec::<String>::new(),
         "{d}"
     );
     assert_eq!(d["incomplete"], false, "{d}");
@@ -19556,10 +19559,11 @@ fn the_bucks_bodies_keep_it_clean_and_model_it() {
     let p = Pair::buck_bodies();
     let id = buck_board::BOARD;
     let drc = p.ok(&["board", "drc", id]);
-    // Clean but for its one track off a via's centre (ryueda 22.B).
+    // Clean: 22.B's off-centre track went in 16.D (the buck's GND
+    // track from U1/7, redundant with the top pour).
     assert_eq!(
         codes(&unwaived(&drc["findings"])),
-        ["drc_connect_off_centre"],
+        Vec::<String>::new(),
         "{drc}"
     );
     let m = p.ok(&["board", "mcad", id, "--out", "m"]);
@@ -19599,10 +19603,11 @@ fn the_buck_fits_its_enclosure() {
     }
     let id = enclosure_board::BOARD;
     let drc = p.ok(&["board", "drc", id]);
-    // Clean but for the buck's one track off a via's centre (ryueda 22.B).
+    // Clean: 22.B's off-centre track went in 16.D (the buck's GND
+    // track from U1/7, redundant with the top pour).
     assert_eq!(
         codes(&unwaived(&drc["findings"])),
-        ["drc_connect_off_centre"],
+        Vec::<String>::new(),
         "{drc}"
     );
     let check = p.ok(&["board", "envelope", "apply", id, &envelope, "--check"]);

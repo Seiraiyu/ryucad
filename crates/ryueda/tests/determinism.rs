@@ -5629,7 +5629,9 @@ const FOUR_OFF_CENTRE: &[(&str, &str)] = &[
     ("track/gnd_in1", "via/g_stack"),
     ("track/v33_main", "C1/1"),
 ];
-const BUCK_OFF_CENTRE: &[(&str, &str)] = &[("track/onzvuzygf4", "via/cuf6bddyt2")];
+/// None since 16.D deleted the buck's 1 mm GND track from U1/7, which
+/// the top pour joins already (its smd_neck); the RP2040's still are.
+const BUCK_OFF_CENTRE: &[(&str, &str)] = &[];
 const RP2040_OFF_CENTRE: &[(&str, &str)] = &[
     ("track/r112-0", "J7/1"),
     ("track/r114-0", "C13/1"),
