@@ -35,6 +35,13 @@ pub const GEOMETRY_FORMAT: u64 = 25;
 /// next free number; nothing else names it.
 pub const PLACES_FORMAT: u64 = 26;
 
+/// The feature format that holds which way a hole drills (ryucad 52.B): a
+/// coaxial place's `face` and a sketch hole's `reverse`. Every other hole
+/// stays at its format. Taken in the order stages merge: if another stage
+/// holds 37 when this merges, move this to the next free number; nothing
+/// else names it.
+pub const DIRECTION_FORMAT: u64 = 37;
+
 /// A hole at each of a sketch's points, or at each of its places.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hole {
@@ -611,8 +618,9 @@ pub enum PlaceKind {
         from: [(GeomRef, Quantity); 2],
     },
     /// On the axis of a cylindrical or conical face, a circular edge or
-    /// any axis.
-    Coaxial { of: GeomRef },
+    /// any axis. With a planar `face`, it starts flush on the face where
+    /// the axis crosses it, drilled along its inward normal (52.B).
+    Coaxial { of: GeomRef, face: Option<GeomRef> },
 }
 
 impl Place {
@@ -633,7 +641,12 @@ impl Place {
                         .collect::<Vec<_>>()
                 );
             }
-            PlaceKind::Coaxial { of } => v["coaxial"] = of.to_json(),
+            PlaceKind::Coaxial { of, face } => {
+                v["coaxial"] = of.to_json();
+                if let Some(f) = face {
+                    v["face"] = f.to_json();
+                }
+            }
         }
         if let Some(d) = &self.direction {
             v["direction"] = d.to_json();
@@ -671,23 +684,17 @@ impl Place {
         if kinds.iter().filter(|k| **k).count() != 1 {
             return Err(invalid(
                 at,
-                "a place is one of {at, face?}, {face, from: [two edges]} or {coaxial}",
+                "a place is one of {at, face?}, {face, from: [two edges]} or {coaxial, face?}",
             ));
         }
         let kind = if let Some(of) = coaxial {
-            if face.is_some() {
-                return Err(invalid(
-                    &format!("{at}/face"),
-                    "a coaxial place takes no face",
-                ));
-            }
             if direction.is_some() {
                 return Err(invalid(
                     &format!("{at}/direction"),
                     "a coaxial place drills along its axis: give reverse, not a direction",
                 ));
             }
-            PlaceKind::Coaxial { of }
+            PlaceKind::Coaxial { of, face }
         } else if let Some(from) = from {
             let face = face.ok_or_else(|| {
                 invalid(
@@ -745,7 +752,12 @@ impl Place {
                 out.push((r("from.0"), &from[0].0));
                 out.push((r("from.1"), &from[1].0));
             }
-            PlaceKind::Coaxial { of } => out.push((r("coaxial"), of)),
+            PlaceKind::Coaxial { of, face } => {
+                out.push((r("coaxial"), of));
+                if let Some(f) = face {
+                    out.push((r("face"), f));
+                }
+            }
         }
         if let Some(d) = &self.direction {
             out.push((r("direction"), d));
@@ -1252,6 +1264,23 @@ impl Hole {
                 .is_some_and(|d| d == "through_next" || d.get("tip").is_some())
             || v.get("bottom").is_some_and(|b| b == "ball")
             || v.pointer("/thread/wall").is_some()
+    }
+
+    /// Whether it holds anything written at `DIRECTION_FORMAT`: a coaxial
+    /// place's face or a sketch hole's reverse.
+    pub fn has_direction(&self) -> bool {
+        self.places
+            .values()
+            .any(|p| matches!(p.kind, PlaceKind::Coaxial { face: Some(_), .. }))
+    }
+
+    /// Whether its JSON holds anything [`Hole::has_direction`] counts.
+    pub fn json_has_direction(v: &Value) -> bool {
+        v.get("reverse") == Some(&Value::Bool(true))
+            || v.get("places").and_then(Value::as_object).is_some_and(|m| {
+                m.values()
+                    .any(|p| p.get("coaxial").is_some() && p.get("face").is_some())
+            })
     }
 
     #[doc(hidden)]

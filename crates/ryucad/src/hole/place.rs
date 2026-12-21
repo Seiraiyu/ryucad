@@ -44,7 +44,7 @@ pub fn mouth(
             at_point(at, key, &role, point, face.as_ref(), targets)?
         }
         PlaceKind::Edges { face, from } => from_edges(at, key, &role, face, from)?,
-        PlaceKind::Coaxial { of } => {
+        PlaceKind::Coaxial { of, face: _ } => {
             let m = coaxial(at, key, &role, of, p.reverse, targets, work)?;
             away(at, key, &m, targets)?;
             return Ok(m);
