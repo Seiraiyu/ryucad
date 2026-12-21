@@ -688,3 +688,127 @@ fn a_fillet_whose_rail_runs_past_its_cut_ends_across_the_run() {
         );
     }
 }
+
+/// #1786's pedestal in the kernel: the outer squircle (45.5 mm half
+/// across, R200 sides, R19.25 corners) 38 mm tall, its bore (38.5, R193,
+/// R11.26) 35 mm deep from below, and the opening, `w` mm wide from y =
+/// 30 mm, 22 mm high: the opening's two bottom edges, each filleted `r`.
+fn pedestal_feet(w: f64, r: f64) -> (Body, Body) {
+    use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
+    let outer = arc_prism(&squircle(45.5, 200.0, 19.25, None), 38.0);
+    let bore = arc_prism(&squircle(38.5, 193.0, 11.26, None), 35.0);
+    let opening = primitive::block(OpKey(3), w * MM, 30.0 * MM, 23.0 * MM, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let tools = [
+        Tool {
+            key: ToolKey(1),
+            body: &bore,
+            place: Rigid::translation(Vector3::new(0.0, 0.0, -MM)),
+        },
+        Tool {
+            key: ToolKey(2),
+            body: &opening,
+            place: Rigid::translation(Vector3::new(-w / 2.0 * MM, 30.0 * MM, -MM)),
+        },
+    ];
+    let b = boolean(OpKey(4), BooleanOp::Subtract, &outer, &tools)
+        .unwrap()
+        .0;
+    let feet = edges_where(&b, &Rigid::IDENTITY, |p, q| {
+        let x = |s: [f64; 3]| at(s[0].abs(), w / 2.0 * MM);
+        x(p) && x(q) && at(p[2], 0.0) && at(q[2], 0.0)
+    });
+    assert_eq!(feet.len(), 2, "{feet:?}");
+    let blends: Vec<_> = feet.iter().map(|&e| fillet(e, r * MM)).collect();
+    let f = blended(&b, &blends);
+    (b, f)
+}
+
+/// What the pedestal's two feet of `r` mm take, in mm³: each corner's
+/// height above the underside at x (`u = r sin θ` in from the opening's
+/// side), times the wall's thickness there, from the bore's +y boundary
+/// to the outer wall's (each its side arc out to its tangent point, then
+/// its corner arc), by Simpson's rule over θ, split where either
+/// boundary changes arc.
+fn pedestal_feet_taken(w: f64, r: f64) -> f64 {
+    let edge = |half: f64, big: f64, small: f64| {
+        let a = half - big;
+        let d = big - small;
+        let c = (2.0 * a + (4.0 * a * a - 8.0 * (a * a - d * d)).sqrt()) / 4.0;
+        let tx = big * c / d;
+        (a, c, tx, big, small)
+    };
+    let y = |(a, c, tx, big, small): (f64, f64, f64, f64, f64), x: f64| {
+        if x <= tx {
+            a + math::sqrt(big * big - x * x)
+        } else {
+            c + math::sqrt(small * small - (x - c) * (x - c))
+        }
+    };
+    let (outer, bore) = (edge(45.5, 200.0, 19.25), edge(38.5, 193.0, 11.26));
+    let x0 = w / 2.0;
+    let x_of = |t: f64| x0 + r - r * math::sin(t);
+    let f = |t: f64| {
+        let x = x_of(t);
+        r * (1.0 - math::cos(t)) * (y(outer, x) - y(bore, x)) * r * math::cos(t)
+    };
+    let simpson = |a: f64, b: f64| {
+        let n = 4000;
+        let h = (b - a) / f64::from(n);
+        (0..=n)
+            .map(|i| {
+                let k = if i == 0 || i == n {
+                    1.0
+                } else if i % 2 == 1 {
+                    4.0
+                } else {
+                    2.0
+                };
+                k * f(a + h * f64::from(i))
+            })
+            .sum::<f64>()
+            * h
+            / 3.0
+    };
+    // θ where x reaches each tangent point, in order.
+    let mut cuts: Vec<f64> = [outer.2, bore.2]
+        .iter()
+        .map(|&tx| (x0 + r - tx) / r)
+        .filter(|s| *s > 0.0 && *s < 1.0)
+        .map(math::asin)
+        .collect();
+    cuts.sort_by(f64::total_cmp);
+    let mut ends = vec![0.0];
+    ends.extend(cuts);
+    ends.push(PI / 2.0);
+    2.0 * ends.windows(2).map(|p| simpson(p[0], p[1])).sum::<f64>()
+}
+
+/// #1786 item 2: the pedestal's feet at 2.5, 3 and 4 mm with the opening
+/// 50 mm wide. Past r = 27.026 − w/2 (2.03 mm) the rail on the underside
+/// runs past the bore's side arc onto its corner arc, and past 2.19 mm
+/// past the outer wall's too: each end lies across a smooth run.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn the_pedestals_feet_end_across_its_walls_smooth_runs() {
+    for (w, r) in [
+        (50.0, 1.0),
+        (50.0, 2.5),
+        (50.0, 3.0),
+        (50.0, 4.0),
+        (46.0, 4.5),
+    ] {
+        let (b, f) = pedestal_feet(w, r);
+        let mm3 = 1e-9;
+        let taken = (volume(&b, 2e-7) - volume(&f, 2e-7)) / mm3;
+        near(
+            taken,
+            pedestal_feet_taken(w, r),
+            2.0 * chord_bound(r, 2.0 * 8.0),
+        );
+    }
+}
