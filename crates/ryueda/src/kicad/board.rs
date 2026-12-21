@@ -895,6 +895,16 @@ pub fn map(
             design.classes.entry(c.clone()).or_default();
         }
     }
+    // Via protection (ryueda 23.C, #1709, plan 1561 Decision 4, Q2219):
+    // the setup's, or every via's own, filling and capping lets filled
+    // vias into pads; a `.kicad_dru` rule about vias in pads wins.
+    let every = !b.vias.is_empty()
+        && b.vias
+            .iter()
+            .all(|v| v.protected.unwrap_or(b.via_protected));
+    if defaults.via_in_pad.is_none() && (b.via_protected || every) {
+        defaults.via_in_pad = Some(crate::board::rules::ViaInPad::Filled);
+    }
     narrower_tracks(
         design,
         &drawn,
@@ -1909,5 +1919,26 @@ mod tests {
         let (b, _, _, notes) = map_items(&one_sheet(), items).unwrap();
         assert!(b.drawings.is_empty());
         assert_eq!(reasons(&notes, "e0"), ["empty_text"]);
+    }
+
+    #[test]
+    fn filled_and_capped_vias_let_filled_vias_into_pads() {
+        // ryueda 23.C (#1709, plan 1561 Decision 4, Q2219): the setup's
+        // filling and capping, or every via's own, is `filled`.
+        use crate::board::rules::ViaInPad;
+        let edges = r#"(gr_rect (start 0 0) (end 40 20) (layer "Edge.Cuts"))"#;
+        let via = |extra: &str| {
+            format!(
+                r#"(via (at 5 5) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") {extra} (net 1) (uuid "v1"))"#
+            )
+        };
+        let setup = r#"(setup (capping yes) (filling yes))"#;
+        let (b, ..) = map_edged(&one_sheet(), edges, &format!("{setup} {}", via(""))).unwrap();
+        assert_eq!(b.rules.via_in_pad, Some(ViaInPad::Filled));
+        let (b, ..) = map_edged(&one_sheet(), edges, &via("(capping yes) (filling yes)")).unwrap();
+        assert_eq!(b.rules.via_in_pad, Some(ViaInPad::Filled));
+        let setup = r#"(setup (capping no) (filling yes))"#;
+        let (b, ..) = map_edged(&one_sheet(), edges, &format!("{setup} {}", via(""))).unwrap();
+        assert_eq!(b.rules.via_in_pad, None);
     }
 }
