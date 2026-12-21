@@ -70,10 +70,12 @@ pub enum Role {
     DiffChanged,
     /// What a compare ghosts: gone since the revision.
     DiffRemoved,
+    /// A harness's line (plan 18.C).
+    Harness,
 }
 
 impl Role {
-    pub const ALL: [Role; 15] = [
+    pub const ALL: [Role; 16] = [
         Role::Paper,
         Role::Canvas,
         Role::Ink,
@@ -89,6 +91,7 @@ impl Role {
         Role::DiffAdded,
         Role::DiffChanged,
         Role::DiffRemoved,
+        Role::Harness,
     ];
 
     /// Its palette name.
@@ -109,6 +112,7 @@ impl Role {
             Role::DiffAdded => "diff_added",
             Role::DiffChanged => "diff_changed",
             Role::DiffRemoved => "diff_removed",
+            Role::Harness => "harness",
         }
     }
 
@@ -122,11 +126,11 @@ impl Role {
 /// colour. The diff roles are blue, orange and magenta (#921), picked with
 /// ryu-session's participant palette to stay apart for colour-blind eyes
 /// (ryueda-app's `core::palette_search`); on white they are dark, so
-/// eleven marks clear CIEDE2000 10 under every vision. The fifteen roles, then the colours the built-in style's tag
+/// eleven marks clear CIEDE2000 10 under every vision. A harness's line is indigo, apart from the wires' blue (plan 18.C). The sixteen roles, then the colours the built-in style's tag
 /// rules use. Every colour drawn on paper is at least 3:1 against it in
 /// its theme, and every colour drawn over a body or a port's flag at
 /// least 3:1 against that fill (ryueda's `sch_contrast` holds it so).
-pub const RYU: [(&str, Rgb, Rgb); 18] = [
+pub const RYU: [(&str, Rgb, Rgb); 19] = [
     ("paper", Rgb(0xff, 0xff, 0xff), Rgb(0x1d, 0x20, 0x25)),
     ("canvas", Rgb(0xe6, 0xe8, 0xeb), Rgb(0x12, 0x14, 0x18)),
     ("ink", Rgb(0x3a, 0x3f, 0x47), Rgb(0xc3, 0xc9, 0xd2)),
@@ -142,6 +146,7 @@ pub const RYU: [(&str, Rgb, Rgb); 18] = [
     ("diff_added", Rgb(0x18, 0x30, 0x6e), Rgb(0x6a, 0x83, 0xe8)),
     ("diff_changed", Rgb(0x5f, 0x3c, 0x00), Rgb(0xc0, 0x7f, 0x02)),
     ("diff_removed", Rgb(0x84, 0x10, 0x48), Rgb(0xff, 0x70, 0xb6)),
+    ("harness", Rgb(0x3b, 0x2a, 0x8f), Rgb(0xa8, 0x98, 0xff)),
     ("hv", Rgb(0xc0, 0x26, 0x1c), Rgb(0xff, 0x6a, 0x5c)),
     ("critical", Rgb(0xa8, 0x56, 0x0f), Rgb(0xf0, 0xa2, 0x54)),
     ("dim", Rgb(0x86, 0x8c, 0x95), Rgb(0x7b, 0x82, 0x8c)),

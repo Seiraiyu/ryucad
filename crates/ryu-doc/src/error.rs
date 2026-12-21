@@ -415,6 +415,29 @@ pub enum Code {
     /// ryueda: net text that names more than one net (a name two nets
     /// share); `nets` lists each with its ID (plan 18.B).
     NetAmbiguous,
+    /// ryueda: a bus lists one member twice (plan 18.C).
+    BusMemberDuplicate,
+    /// ryueda: a bus port mapped to a bus of another width: members match by
+    /// position, so the widths must agree (plan 18.C).
+    BusWidthMismatch,
+    /// ryueda: a bus port no parent maps, outside a root's edge (plan 18.C).
+    BusPortUnmapped,
+    /// ryueda: a bus member net with no pin in its block and no port (plan 18.C).
+    BusMemberUnused,
+    /// ryueda: a harness type that can't be read: a cycle, a duplicate member,
+    /// a member whose `of` names nothing; `pointer` says where (plan 18.C).
+    HarnessInvalid,
+    /// ryueda: a harness port mapped to a harness of another type (plan 18.C).
+    HarnessTypeMismatch,
+    /// ryueda: a harness type's leaf member bound to no net of its block (plan 18.C).
+    HarnessMemberMissing,
+    /// ryueda: a harness binding naming no member of its type (plan 18.C).
+    HarnessMemberExtra,
+    /// ryueda: a harness port no parent maps, outside a root's edge (plan 18.C).
+    HarnessPortUnmapped,
+    /// ryueda's schematic lint: a harness's members drawn as separate nets
+    /// where a harness line could carry them (plan 18.C).
+    SchHarnessUnbundled,
     /// Two nets, or a net and a port, of one block share a name, or a
     /// block's net takes a rail's name.
     NetNameDuplicate,
@@ -2139,6 +2162,16 @@ impl Code {
         Code::PortNotFound,
         Code::NetNotFound,
         Code::NetAmbiguous,
+        Code::BusMemberDuplicate,
+        Code::BusWidthMismatch,
+        Code::BusPortUnmapped,
+        Code::BusMemberUnused,
+        Code::HarnessInvalid,
+        Code::HarnessTypeMismatch,
+        Code::HarnessMemberMissing,
+        Code::HarnessMemberExtra,
+        Code::HarnessPortUnmapped,
+        Code::SchHarnessUnbundled,
         Code::NetNameDuplicate,
         Code::NetHasPins,
         Code::PinConflict,
@@ -3847,6 +3880,26 @@ mod tests {
         assert_eq!(Code::SweepFailed.exit_code(), 1);
         assert_eq!(json!(Code::LoftFailed), json!("loft_failed"));
         assert_eq!(Code::LoftFailed.exit_code(), 1);
+    }
+
+    #[test]
+    fn ryuedas_bus_and_harness_codes_read_as_snake_case() {
+        for (c, s) in [
+            (Code::BusMemberDuplicate, "bus_member_duplicate"),
+            (Code::BusWidthMismatch, "bus_width_mismatch"),
+            (Code::BusPortUnmapped, "bus_port_unmapped"),
+            (Code::BusMemberUnused, "bus_member_unused"),
+            (Code::HarnessInvalid, "harness_invalid"),
+            (Code::HarnessTypeMismatch, "harness_type_mismatch"),
+            (Code::HarnessMemberMissing, "harness_member_missing"),
+            (Code::HarnessMemberExtra, "harness_member_extra"),
+            (Code::HarnessPortUnmapped, "harness_port_unmapped"),
+            (Code::SchHarnessUnbundled, "sch_harness_unbundled"),
+        ] {
+            assert_eq!(json!(c), json!(s));
+            assert!(Code::ALL.contains(&c), "{c:?} isn't in Code::ALL");
+            assert_eq!(c.exit_code(), 1);
+        }
     }
 
     #[test]

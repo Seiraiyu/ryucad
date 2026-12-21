@@ -218,3 +218,9 @@ The design is document 1361 in the Coxswain planning project `ryucad-ryukei`; th
 - **Boxes** follow Altium: left to right holds what is wholly inside, right to left what touches; Shift adds, Ctrl/Cmd removes. Boards test polygons on visible layers exactly (`i128`); sheets test owners' boxes and pins' two points. Arming a comment's area wins over a box.
 - **Find** (Mod+F) asks `query` as the text changes (once per text, a late answer for older text dropped) over the active canvas: the board when the Board tile is the active tab, else the shown sheet's block. Enter selects through `selection.set {query}`, so the answer's 10,000 cap never limits it; the query joins `ui.recent_queries` (20).
 - **Acting:** Delete (tracks, vias, drawings, keepouts: one write a board and kind), Set width (one `board.track.edit` a track) and Set net class (one `net.edit` a sheet net; board nets are set on their sheet). Until stage 15's `batch`, a chain of writes is sent one at a time, each guarded by the revision the last answered, and the toast says how many undo steps it made; a refusal stops the chain and says how far it got.
+
+## Harnesses in the window (decided in ryueda 18.C)
+
+- **Picking.** A harness line and its connector are owners of kind `harness` (`pick` ranks them 3, beside buses). A pick of `<block>/harness:<id>/<leaf>` is the harness's (`window::kind_of`).
+- **Expanding.** The Properties tile lists a picked harness's `members` (`Subject::Harness`); each is a selectable label that picks that leaf. Picking a leaf lights what carries it (`Scene::lit_by`: the harness line, its connector, the leaf's net), chained into `paint::owners_of`.
+- **Testing.** `core::scene`'s `picking_a_member_lights_what_carries_it_and_its_net`, `pick`'s rank test, `lists`' harness tests.

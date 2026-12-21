@@ -11,7 +11,7 @@ project vna-se-probe
   notes import_dropped=6 import_ignored=3 import_rounded=1 import_symbol_differs=1
   board-check errors 11 warnings 10
 project osm-l-bmc-som
-  written blocks/*=34 blocks/*/components=372 blocks/*/instances=19 blocks/*/nets=833 boards/*=2 boards/*/drawings=252 boards/*/keepouts=9 boards/*/placements=384 boards/*/pours=83 boards/*/tracks=7768 boards/*/vias=1761 classes=6 designs=1 library/components=64 library/footprints=219 library/symbols=64 presets=1 rails=11
+  written blocks/*=34 blocks/*/components=372 blocks/*/instances=19 blocks/*/nets=1365 boards/*=2 boards/*/drawings=252 boards/*/keepouts=9 boards/*/placements=384 boards/*/pours=83 boards/*/tracks=7768 boards/*/vias=1761 classes=6 designs=1 library/components=64 library/footprints=219 library/symbols=64 presets=1 rails=11
   notes import_dropped=61 import_ignored=23 import_part_moved=34 import_rounded=1 import_rule_dropped=34 import_symbol_differs=186
   board-check errors 841 warnings 1173
 project lpddr4-test-board

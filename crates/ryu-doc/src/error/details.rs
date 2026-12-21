@@ -1038,6 +1038,61 @@ details! {
         key("design", Str, "The design whose nets were searched, for a design's net."),
         key("block", Str, "The block whose nets were searched, for a block's net."),
     ],
+    BusMemberDuplicate => [
+        key("block", Str, "The block holding the bus."),
+        key("bus", Str, "The bus, by its name."),
+        key("member", Str, "The member listed twice."),
+    ],
+    BusWidthMismatch => [
+        key("instance", Str, "The instance whose port is mapped."),
+        key("port", Str, "The bus port, by its name."),
+        key("port_width", Num, "How many members the port's bus has."),
+        key("bus", Str, "The parent's bus it is mapped to, by its name."),
+        key("bus_width", Num, "How many members that bus has."),
+        key("param", Str, "The request parameter that mapped it, for a write refused."),
+    ],
+    BusPortUnmapped => [
+        key("block", Str, "The block whose bus port it is."),
+        key("port", Str, "The bus port, by its name."),
+        key("instances", Arr, "The instances that leave it unmapped."),
+    ],
+    BusMemberUnused => [
+        key("block", Str, "The block holding the bus."),
+        key("bus", Str, "The bus, by its name."),
+        key("net", Str, "The member net no pin or port uses, by its name."),
+    ],
+    HarnessInvalid => [
+        key("harness", Str, "The harness type, by its reference."),
+        key("cycle", Arr, "For a cycle, the types it passes through, the first again last."),
+    ],
+    HarnessTypeMismatch => [
+        key("instance", Str, "The instance whose port is mapped."),
+        key("port", Str, "The harness port, by its name."),
+        key("port_type", Str, "The port's harness type, by its reference."),
+        key("harness", Str, "The parent's harness it is mapped to, by its name."),
+        key("harness_type", Str, "That harness's type, by its reference."),
+        key("param", Str, "The request parameter that mapped it, for a write refused."),
+    ],
+    HarnessMemberMissing => [
+        key("block", Str, "The block holding the harness."),
+        key("harness", Str, "The harness, by its name."),
+        key("member", Str, "The leaf member bound to no net (`SPI.SCK`)."),
+    ],
+    HarnessMemberExtra => [
+        key("block", Str, "The block holding the harness."),
+        key("harness", Str, "The harness, by its name."),
+        key("binding", Str, "The binding naming no member of the type."),
+    ],
+    HarnessPortUnmapped => [
+        key("block", Str, "The block whose harness port it is."),
+        key("port", Str, "The harness port, by its name."),
+        key("instances", Arr, "The instances that leave it unmapped."),
+    ],
+    SchHarnessUnbundled => [
+        key("sheet", Str, "The sheet, by its block."),
+        key("harness", Str, "The harness, by its name."),
+        key("members", Arr, "Its members drawn as separate nets."),
+    ],
     SchLabelCrowded => [
         key("distance_nm", Num, "How far apart the two labels stand."),
         key("threshold_nm", Num, "The reach under which two labels of one wire crowd it."),

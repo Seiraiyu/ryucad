@@ -340,6 +340,61 @@ net_ambiguous exit 1 "Net ambiguous"
   design str The design whose nets were searched, for a design's net.
   block str The block whose nets were searched, for a block's net.
 
+bus_member_duplicate exit 1 "Bus member duplicate"
+  block str The block holding the bus.
+  bus str The bus, by its name.
+  member str The member listed twice.
+
+bus_width_mismatch exit 1 "Bus width mismatch"
+  instance str The instance whose port is mapped.
+  port str The bus port, by its name.
+  port_width num How many members the port's bus has.
+  bus str The parent's bus it is mapped to, by its name.
+  bus_width num How many members that bus has.
+  param str The request parameter that mapped it, for a write refused.
+
+bus_port_unmapped exit 1 "Bus port unmapped"
+  block str The block whose bus port it is.
+  port str The bus port, by its name.
+  instances arr The instances that leave it unmapped.
+
+bus_member_unused exit 1 "Bus member unused"
+  block str The block holding the bus.
+  bus str The bus, by its name.
+  net str The member net no pin or port uses, by its name.
+
+harness_invalid exit 1 "Harness invalid"
+  harness str The harness type, by its reference.
+  cycle arr For a cycle, the types it passes through, the first again last.
+
+harness_type_mismatch exit 1 "Harness type mismatch"
+  instance str The instance whose port is mapped.
+  port str The harness port, by its name.
+  port_type str The port's harness type, by its reference.
+  harness str The parent's harness it is mapped to, by its name.
+  harness_type str That harness's type, by its reference.
+  param str The request parameter that mapped it, for a write refused.
+
+harness_member_missing exit 1 "Harness member missing"
+  block str The block holding the harness.
+  harness str The harness, by its name.
+  member str The leaf member bound to no net (`SPI.SCK`).
+
+harness_member_extra exit 1 "Harness member extra"
+  block str The block holding the harness.
+  harness str The harness, by its name.
+  binding str The binding naming no member of the type.
+
+harness_port_unmapped exit 1 "Harness port unmapped"
+  block str The block whose harness port it is.
+  port str The harness port, by its name.
+  instances arr The instances that leave it unmapped.
+
+sch_harness_unbundled exit 1 "Sch harness unbundled"
+  sheet str The sheet, by its block.
+  harness str The harness, by its name.
+  members arr Its members drawn as separate nets.
+
 import_exists exit 1 "Import exists"
   name str The import's name, as `imports/<name>.json` records it.
 

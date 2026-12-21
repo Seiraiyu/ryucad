@@ -213,10 +213,12 @@ const KNOWN_ALTIUM: &[(&str, usize, &str)] = &[
     ),
     (
         "titan",
-        64,
+        57,
         "Automatic, resolved hierarchical (22.B: the top sheet's symbols carry 34 sheet \
-         entries; read as Flat, 284 pins differ), and the rest are pins only harnesses reach: \
-         harness ports' members are in .Harness files (#1396, 18.C)",
+         entries; read as Flat, 284 pins differ). 18.C read its .Harness files and the first \
+         connector's entries (no OwnerIndex): 64 to 57. Left: the DDR3 data groups' DB[0..7] \
+         entries meet buses whose members no label names (32 pins), the FPGA side of DDR3_CLK, \
+         and a few GPIO_EXPANSION and decoupling pins",
     ),
 ];
 
@@ -395,7 +397,11 @@ fn pinned_altium_projects_import_check_and_update_clean() {
             let differs = netlist_differs(&sn, &bn);
             if std::env::var_os("RYUEDA_DETAIL").is_some() {
                 let (a, b) = (partition(&sn), partition(&bn));
-                for p in differs.iter().take(8) {
+                let n = std::env::var("RYUEDA_DETAIL")
+                    .ok()
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or(8);
+                for p in differs.iter().take(n) {
                     println!("  {p}: ours {:?}\n      board {:?}", a.get(p), b.get(p));
                 }
             }
@@ -1007,12 +1013,17 @@ fn summary(m: &ryueda::import::model::Import) -> Summary {
         nets: &mut BTreeMap<String, BTreeSet<String>>,
     ) {
         let b = &d.blocks[block];
+        // `ports` also holds a bus port's member nets (plan 18.C), each by
+        // its net's key: what the parent's bus member in its place is.
         let node = |to: &To| -> Option<String> {
             match to {
-                To::Net(k) => Some(format!("{path:?}/{k:?}")),
+                To::Net(k) => ports
+                    .get(k)
+                    .cloned()
+                    .unwrap_or_else(|| Some(format!("{path:?}/{k:?}"))),
                 To::Rail(r) => Some(format!("rail {r}")),
                 To::Port(p) => ports.get(p).cloned().flatten(),
-                To::Nc => None,
+                To::Bus(_) | To::Harness(_) | To::Nc => None,
             }
         };
         for (k, c) in &b.components {
@@ -1032,11 +1043,31 @@ fn summary(m: &ryueda::import::model::Import) -> Summary {
         for (k, i) in &b.instances {
             let mut full = path.to_vec();
             full.push(k.clone());
-            let inner = i
+            let mut inner: BTreeMap<_, _> = i
                 .ports
                 .iter()
                 .map(|(p, to)| (p.clone(), node(to)))
                 .collect();
+            let child = &d.blocks[&i.of];
+            for (p, to) in &i.ports {
+                if let (To::Bus(pb), Some(cb)) =
+                    (to, child.ports.get(p).and_then(|x| x.bus.as_ref()))
+                {
+                    for (cn, pn) in child.buses[cb].nets.iter().zip(&b.buses[pb].nets) {
+                        inner.insert(cn.clone(), node(&To::Net(pn.clone())));
+                    }
+                }
+                // A harness port's leaves likewise, by leaf.
+                if let (To::Harness(ph), Some(ch)) =
+                    (to, child.ports.get(p).and_then(|x| x.bus.as_ref()))
+                {
+                    for (leaf, cn) in &child.harnesses[ch].bind {
+                        if let Some(pn) = b.harnesses[ph].bind.get(leaf) {
+                            inner.insert(cn.clone(), node(&To::Net(pn.clone())));
+                        }
+                    }
+                }
+            }
             let mut o = overrides.to_vec();
             o.push((full.len(), &i.overrides));
             walk(d, &i.of, &full, &inner, &o, refdes, nets);

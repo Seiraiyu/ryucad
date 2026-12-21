@@ -1670,6 +1670,28 @@ impl Project {
                     out.extend(faults.iter().cloned());
                 }
             }
+            // Harness types (plan 18.C), in ID order.
+            for l in lib.harnesses.values() {
+                if let Err(e) = &l.item {
+                    out.push(Fault {
+                        severity: Severity::Error,
+                        error: e.clone(),
+                    });
+                }
+                out.extend(l.faults.iter().cloned());
+            }
+        }
+        // How harness types nest, across libraries.
+        for (key, f) in crate::harness::check_all(&crate::harness::types_of(self)) {
+            // At the type's file, as the library's load names it.
+            let (alias, id) = key.split_once('/').unwrap_or((SELF, &key));
+            let base = match self.libraries.get(alias) {
+                Some(Ok(lib)) => lib.base.clone(),
+                _ => String::new(),
+            };
+            let dir = crate::source::join(&base, crate::library::DIR);
+            let path = format!("{dir}/{}/{id}.json", crate::harness::FOLDER);
+            out.push(f.with("path", path).with("alias", alias));
         }
         if let Err(e) = &self.erc.item {
             out.push(Fault {

@@ -158,6 +158,16 @@ class Code(str, Enum):
     PORT_NOT_FOUND = "port_not_found"
     NET_NOT_FOUND = "net_not_found"
     NET_AMBIGUOUS = "net_ambiguous"
+    BUS_MEMBER_DUPLICATE = "bus_member_duplicate"
+    BUS_WIDTH_MISMATCH = "bus_width_mismatch"
+    BUS_PORT_UNMAPPED = "bus_port_unmapped"
+    BUS_MEMBER_UNUSED = "bus_member_unused"
+    HARNESS_INVALID = "harness_invalid"
+    HARNESS_TYPE_MISMATCH = "harness_type_mismatch"
+    HARNESS_MEMBER_MISSING = "harness_member_missing"
+    HARNESS_MEMBER_EXTRA = "harness_member_extra"
+    HARNESS_PORT_UNMAPPED = "harness_port_unmapped"
+    SCH_HARNESS_UNBUNDLED = "sch_harness_unbundled"
     NET_NAME_DUPLICATE = "net_name_duplicate"
     NET_HAS_PINS = "net_has_pins"
     PIN_CONFLICT = "pin_conflict"
@@ -800,6 +810,16 @@ EXIT: dict[Code, int] = {
     Code.PORT_NOT_FOUND: 1,
     Code.NET_NOT_FOUND: 1,
     Code.NET_AMBIGUOUS: 1,
+    Code.BUS_MEMBER_DUPLICATE: 1,
+    Code.BUS_WIDTH_MISMATCH: 1,
+    Code.BUS_PORT_UNMAPPED: 1,
+    Code.BUS_MEMBER_UNUSED: 1,
+    Code.HARNESS_INVALID: 1,
+    Code.HARNESS_TYPE_MISMATCH: 1,
+    Code.HARNESS_MEMBER_MISSING: 1,
+    Code.HARNESS_MEMBER_EXTRA: 1,
+    Code.HARNESS_PORT_UNMAPPED: 1,
+    Code.SCH_HARNESS_UNBUNDLED: 1,
     Code.NET_NAME_DUPLICATE: 1,
     Code.NET_HAS_PINS: 1,
     Code.PIN_CONFLICT: 1,

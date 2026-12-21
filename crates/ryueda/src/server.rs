@@ -3560,6 +3560,7 @@ fn dispatch(
             description,
             ports,
             buses,
+            harnesses,
             properties,
             expected_revision,
         } => topcmd::block_edit(
@@ -3570,6 +3571,7 @@ fn dispatch(
                 description: description.as_deref(),
                 ports: &ports,
                 buses: &buses,
+                harnesses: &harnesses,
                 properties: &properties,
             },
             expected_revision.as_deref(),
@@ -3844,6 +3846,32 @@ fn dispatch(
             id,
             expected_revision,
         } => crate::title_cmd::remove(session, &id, expected_revision.as_deref()),
+        Request::HarnessCreate {
+            id,
+            name,
+            members,
+            expected_revision,
+        } => crate::harnesscmd::create(session, &id, &name, members, expected_revision.as_deref()),
+        Request::HarnessEdit {
+            id,
+            name,
+            add,
+            remove,
+            expected_revision,
+        } => crate::harnesscmd::edit(
+            session,
+            &id,
+            name.as_deref(),
+            add,
+            &remove,
+            expected_revision.as_deref(),
+        ),
+        Request::HarnessShow { id } => crate::harnesscmd::show(session.project(), &id),
+        Request::HarnessList {} => Ok(crate::harnesscmd::list(session.project())),
+        Request::HarnessRemove {
+            id,
+            expected_revision,
+        } => crate::harnesscmd::remove(session, &id, expected_revision.as_deref()),
         Request::StyleGet {} => crate::style::get(session.project()),
         Request::StyleTitleBlock {} => crate::style::title_block(session.project()),
         Request::StyleTitleBlockSet {
