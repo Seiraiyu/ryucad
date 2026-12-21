@@ -395,24 +395,60 @@ pub fn split(s: &BoardShapes) -> Vec<Split> {
     let mut out = Vec::new();
     for t in &s.tracks {
         let Some(l) = t.layer.index(n) else { continue };
+        // The track's samples once, and their box: a sample is over a
+        // piece only inside the piece's box, so the pieces whose boxes
+        // miss the track's can't hold any of them (the pair bar's cost,
+        // 16.C: every sample was tried against every piece of the layer).
+        let pts: Vec<Vec<Point>> = edges(t).iter().map(samples).collect();
+        let Some(first) = pts.iter().flatten().next() else {
+            continue;
+        };
+        let mut tb = Rect {
+            min: *first,
+            max: *first,
+        };
+        for p in pts.iter().flatten() {
+            tb.min.x = tb.min.x.min(p.x);
+            tb.min.y = tb.min.y.min(p.y);
+            tb.max.x = tb.max.x.max(p.x);
+            tb.max.y = tb.max.y.max(p.y);
+        }
         for r in reference_layers(l, n) {
-            let Some(layer) = pieces.get(&r) else {
+            let Some(all) = pieces.get(&r) else {
                 continue;
             };
+            let layer: Vec<&(Rect, usize, &poly::Polygon, i64)> = all
+                .iter()
+                .filter(|(b, _, _, bound)| {
+                    tb.max.x >= b.min.x - bound
+                        && tb.min.x <= b.max.x + bound
+                        && tb.max.y >= b.min.y - bound
+                        && tb.min.y <= b.max.y + bound
+                })
+                .collect();
+            // A split is a change of net: pieces of one net alone can't
+            // make one.
+            let mut nets = layer.iter().map(|(_, k, _, _)| &s.pours[*k].net);
+            let Some(one) = nets.next() else {
+                continue;
+            };
+            if nets.all(|x| x == one) {
+                continue;
+            }
             // The pours whose net the reference changes to, one per net:
             // a split is a change of net, not of pour (review of 16.C), so
             // two pours of one net abutting are continuous copper.
             let mut seen: Vec<usize> = Vec::new();
             let mut at = None;
             let mut last = None;
-            for e in edges(t) {
-                for p in samples(&e) {
+            for e in &pts {
+                for &p in e {
                     // Over a pour when one of its pieces holds the
                     // sample, or two of them hold it uncertainly: it lies
                     // on a seam between tiles, inside their union. One
                     // uncertain piece alone is the fill's own edge.
                     let mut votes: BTreeMap<usize, (bool, u32)> = BTreeMap::new();
-                    for (b, k, q, bound) in layer {
+                    for &(b, k, q, bound) in &layer {
                         if p.x < b.min.x - bound
                             || p.x > b.max.x + bound
                             || p.y < b.min.y - bound
