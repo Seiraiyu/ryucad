@@ -407,8 +407,9 @@ fn a_request_longer_than_the_idle_timeout_is_answered() {
             "round {round}: the daemon exited after answering"
         );
     }
-    // Idle after the last answer, it still goes.
-    assert!(exited(&mut d, Duration::from_secs(10)));
+    // Idle after the last answer, it still goes: within 30 s, as above,
+    // since a loaded box's fsyncs at exit took over 10 s once in 100 runs.
+    assert!(exited(&mut d, Duration::from_secs(30)));
 }
 
 #[test]
