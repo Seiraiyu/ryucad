@@ -12676,5 +12676,5 @@ fn components_are_placed_from_the_cli() {
     ]);
     assert_eq!(u["changed"], serde_json::json!(["length"]));
     let f = p.ok(&["components", "families"]);
-    assert_eq!(f["families"].as_array().unwrap().len(), 6);
+    assert_eq!(f["families"].as_array().unwrap().len(), 8);
 }
