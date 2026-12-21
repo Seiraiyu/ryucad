@@ -12331,8 +12331,15 @@ fn the_tag_connect_crowds_the_qspi_escape() {
         .as_array()
         .unwrap_or_else(|| panic!("{d}"));
     assert!(!findings.is_empty(), "{d}");
+    // Open nets, and (ryueda 16.D) `smd_to_plane` warnings: with no
+    // copper yet, no decoupling capacitor's pad reaches a via into its
+    // plane.
     for f in findings {
-        assert_eq!(f["code"], "net_open", "only open nets: {f}");
+        let code = f["code"].as_str().unwrap();
+        assert!(
+            code == "net_open" || (code == "smd_to_plane" && f["severity"] == "warning"),
+            "only open nets: {f}"
+        );
     }
     let show = p.ok(&["board", "show", id]);
     let j11 = show["occurrences"]
@@ -13231,9 +13238,10 @@ fn a_route_that_shorts_two_nets_is_refused() {
     }
     assert_eq!(
         s["error"]["details"]["report"]["by_code"],
-        // The stub runs through a pad off its centre (ryueda 22.B's
-        // warning): Allegro would leave it dangling as well.
-        json!({"copper_dangling": 1, "drc_connect_off_centre": 1}),
+        // Its two open ends are 16.D's antennae, warnings beside the
+        // dangling error. (The off-centre warning this once counted was the
+        // buck's GND track from U1/7, which 16.D deleted.)
+        json!({"copper_antenna": 2, "copper_dangling": 1}),
         "{s}"
     );
 }
@@ -21428,10 +21436,18 @@ fn board_swap_keeps_locked_copper_and_names_it_stranded() {
     let stub = format!("{id}:track/stubsabcde");
     assert_eq!(v["removed"]["tracks"], json!([]), "{v}");
     assert_eq!(v["stranded"]["tracks"], json!([stub]), "{v}");
-    // #1682: and says why.
+    // #1682: and says why. 16.D's via in C4/1's pad (the buck's
+    // smd_to_plane repair) stays too: the ground pours hold it.
     assert_eq!(
         v["stranded_why"],
-        json!([{"ref": stub, "why": "locked"}]),
+        json!([
+            {"ref": stub, "why": "locked"},
+            {
+                "ref": format!("{id}:via/c4padvia"),
+                "why": "pour",
+                "by": [format!("{id}:pour/gnd_in1"), format!("{id}:pour/gnd_top")],
+            },
+        ]),
         "{v}"
     );
 }
@@ -22295,14 +22311,16 @@ fn a_schdot_becomes_a_title_block() {
 /// its own copper only when named; a class fans out its signals; the
 /// write is one change, done once and undone.
 /// A fanout's DRC delta: nothing but `silk_over_via` warnings (ryueda
-/// 16.B). Its vias don't keep clear of silk yet: one by U3 lies under
-/// its outline art, one under C8's designator; the fabricator prints
-/// silk over a tented via unevenly, a warning.
+/// 16.B) and `smd_to_corner` ones (16.D). Its vias don't keep clear of
+/// silk yet: one by U3 lies under its outline art, one under C8's
+/// designator; the fabricator prints silk over a tented via unevenly, a
+/// warning. And its stubs don't keep their first bend 0.2 mm out yet
+/// (U3/49's bends 0.17 mm out): #1883, for 16.F.
 fn adds_only_silk_over_via(v: &Value) {
     for f in v["drc"]["added"].as_array().unwrap() {
-        assert_eq!(
-            (&f["code"], &f["severity"]),
-            (&json!("silk_over_via"), &json!("warning")),
+        assert!(
+            ["silk_over_via", "smd_to_corner"].contains(&f["code"].as_str().unwrap())
+                && f["severity"] == "warning",
             "{v}"
         );
     }
@@ -22542,6 +22560,9 @@ fn board_fanout_refuses_typed_and_keeps_its_rule() {
         1,
     );
     p.ok(&["board", "unroute", id, "C4"]);
+    // 16.D's via in C4/1's pad (the buck's smd_to_plane repair) would
+    // leave C4/1 no fanout to need; the unroute leaves it, so delete it.
+    p.ok(&["board", "via", "delete", id, "c4padvia"]);
     p.ok(&["board", "rules", "set", id, "fanout.stub_max=0.1mm"]);
     let e = p.fails(&["board", "fanout", id, "C4"], "fanout_none", 1);
     assert_eq!(e["details"]["left"][0]["pad"], "C4/1", "{e}");
@@ -22693,8 +22714,8 @@ fn an_import_records_the_findings_its_source_carried() {
     assert_eq!(ids, sorted, "sorted, each once");
     // An unchanged update writes nothing, the record included.
     assert_eq!(p.ok(&["import", "update", &name])["changed"], json!([]));
-    // The demo as drawn: only 16.B's silk warnings, two designators on
-    // tented vias and TP1's own art by its pad.
+    // The demo as drawn: 16.B's silk warnings, two designators on tented
+    // vias and TP1's own art by its pad, and 16.D's one-layer blind via.
     let q = with_kicad_demo();
     let a = q.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
     let rec = record_of(&q, a["name"].as_str().unwrap());
@@ -22702,7 +22723,9 @@ fn an_import_records_the_findings_its_source_carried() {
 }
 
 /// The KiCad demo with 16.B's three silk warnings drawn out of it at the
-/// source: R12's and TP1's designators hidden, TP1's own silk line gone.
+/// source: R12's and TP1's designators hidden, TP1's own silk line gone;
+/// and 16.D's antenna: the blind via on N_R12_1, which joins only top
+/// where its two segments meet anyway, gone.
 fn with_kicad_demo_clean() -> Pair {
     let p = with_kicad_demo();
     let path = "src/ryu_demo.kicad_pcb";
@@ -22717,6 +22740,9 @@ fn with_kicad_demo_clean() -> Pair {
     let line = "(fp_line (start -0.15 -0.38) (end 0.15 -0.38) (stroke (width 0.12) (type solid)) (layer \"F.SilkS\") (uuid \"9db3eacd-90cf-5bb6-8728-5d123b6b8a91\"))";
     assert_eq!(pcb.matches(line).count(), 1, "TP1's silk line");
     pcb = pcb.replace(line, "");
+    let via = "\t(via blind (at 137.5 112.5) (size 0.6) (drill 0.3) (layers \"F.Cu\" \"In2.Cu\") (net 10) (uuid \"c44d1927-c2a2-50bc-ac08-b24579d40057\"))\n";
+    assert_eq!(pcb.matches(via).count(), 1, "N_R12_1's blind via");
+    pcb = pcb.replace(via, "");
     p.write(path, &pcb);
     p
 }
@@ -22736,8 +22762,12 @@ fn a_clean_sources_import_carries_nothing() {
     assert_eq!(c["findings"]["new"], json!([]), "{c}");
 }
 
-/// What the KiCad demo as drawn carries since 16.B: silk warnings only.
-const DEMO_CARRIED: [(&str, &str); 3] = [
+/// What the KiCad demo as drawn carries since 16.B: silk warnings, and
+/// since 16.D its one-layer blind via.
+const DEMO_CARRIED: [(&str, &str); 4] = [
+    // 16.D: the demo's blind via on N_R12_1 (top to in2) joins its net
+    // only on top, a stub through the board (copper_antenna).
+    ("copper_antenna", "via/dminrcmquo"),
     ("silk_over_pad", "TP1"),
     ("silk_over_via", "R12"),
     ("silk_over_via", "TP1"),
@@ -22818,14 +22848,14 @@ fn board_drc_says_which_findings_the_source_carried() {
             .any(|f| f["from_source"] == true),
         "{brief}"
     );
-    // The demo as drawn carries only 16.B's silk warnings: counted, never
-    // errors.
+    // The demo as drawn carries only warnings, 16.B's silk and 16.D's
+    // blind via: counted, never errors.
     let q = with_kicad_demo();
     let a = q.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
     let demo = a["name"].as_str().unwrap().to_owned();
     let drawn = report_of(&q, &["board", "drc", &only_board(&q)]);
     assert_eq!(drawn["errors"], 0, "{drawn}");
-    assert_eq!(drawn["from_source"][&demo]["count"], 3, "{drawn}");
+    assert_eq!(drawn["from_source"][&demo]["count"], 4, "{drawn}");
     // A board of no import: no field at all.
     let l = q.ok(&["board", "list"]);
     let design = l["boards"][0]["design"]
