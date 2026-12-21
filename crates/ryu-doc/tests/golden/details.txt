@@ -658,6 +658,83 @@ title_block_image_unsupported exit 1 "Title block image unsupported"
   source str The source file, as the import names it.
   item str The source item left out of the title block.
 
+sch_input_floating exit 1 "Sch input floating"
+  occurrence str The occurrence the finding is about, by its flattened reference.
+  block str The block that draws it.
+  no_net bool Whether the input is on no net (lint only: ERC's pin_unconnected says it in check).
+
+sch_decoupling_missing exit 1 "Sch decoupling missing"
+  occurrence str The occurrence the finding is about, by its flattened reference.
+  block str The block that draws it.
+  want str What the part's decoupling asks for (`2x100nF+1x4.7uF`).
+  found str The capacitors to ground found near the pin.
+
+sch_pull_missing exit 1 "Sch pull missing"
+  occurrence str The occurrence the finding is about, by its flattened reference.
+  block str The block that draws it.
+  net str The net, by its flattened name.
+
+sch_level_mismatch exit 1 "Sch level mismatch"
+  occurrence str The occurrence the finding is about, by its flattened reference.
+  block str The block that draws it.
+  driver str Where the driver's level comes from (its domain rail).
+  driver_level str The driver's level (`3.3 V`).
+  input_level str The input's working voltage (`5 V`).
+
+sch_input_overvoltage exit 1 "Sch input overvoltage"
+  occurrence str The occurrence the finding is about, by its flattened reference.
+  block str The block that draws it.
+  level str The net's level.
+  limit str The most the input takes.
+  limit_from str Where the limit comes from: its pin data's tolerance, or its working voltage plus 0.3 V.
+
+sch_cap_rating exit 1 "Sch cap rating"
+  occurrence str The occurrence the finding is about, by its flattened reference.
+  block str The block that draws it.
+  rating str The capacitor's voltage_rating.
+  across str The voltage across it.
+  factor num The margin asked for, times the voltage across it.
+
+sch_resistor_power exit 1 "Sch resistor power"
+  occurrence str The occurrence the finding is about, by its flattened reference.
+  block str The block that draws it.
+  dissipates str What it dissipates between its two rails.
+  rating str Its power_rating.
+  factor num The share of its rating it may dissipate.
+
+sch_regulator_input exit 1 "Sch regulator input"
+  occurrence str The occurrence the finding is about, by its flattened reference.
+  block str The block that draws it.
+  level str The input rail's level.
+  max str The regulator's max_input_voltage.
+
+sch_connector_unprotected exit 1 "Sch connector unprotected"
+  occurrence str The occurrence the finding is about, by its flattened reference.
+  block str The block that draws it.
+  connector str The connector, by designator.
+  pin str The connector's pin the net leaves by.
+  net str The net, by its flattened name.
+
+sch_testpoint_missing exit 1 "Sch testpoint missing"
+  occurrence str The occurrence the finding is about, by its flattened reference.
+  block str The block that draws it.
+  net str The net, by its flattened name.
+
+sch_name_convention exit 1 "Sch name convention"
+  occurrence str The occurrence the finding is about, by its flattened reference.
+  block str The block that draws it.
+  kind str Which convention: `active_low`, `rail` or `prefix`.
+  name str The name as written.
+  want str What the standards ask for.
+
+sch_part_sourcing exit 1 "Sch part sourcing"
+  occurrence str The occurrence the finding is about, by its flattened reference.
+  block str The block that draws it.
+  libcomp str The library component, by its reference.
+  kind str `single_source`, or the supply code carried.
+  mpn str Its manufacturer part number.
+  supply_code str The supply finding's code, when one is carried.
+
 board_clash exit 1 "Board clash"
   board str The board, by ID.
   finding obj The merged board's DRC finding neither side had.

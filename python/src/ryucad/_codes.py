@@ -407,6 +407,18 @@ class Code(str, Enum):
     TITLE_BLOCK_IMAGE_UNSUPPORTED = "title_block_image_unsupported"
     SCH_CONTRAST = "sch_contrast"
     SCH_OVERRIDE_UNUSED = "sch_override_unused"
+    SCH_INPUT_FLOATING = "sch_input_floating"
+    SCH_DECOUPLING_MISSING = "sch_decoupling_missing"
+    SCH_PULL_MISSING = "sch_pull_missing"
+    SCH_LEVEL_MISMATCH = "sch_level_mismatch"
+    SCH_INPUT_OVERVOLTAGE = "sch_input_overvoltage"
+    SCH_CAP_RATING = "sch_cap_rating"
+    SCH_RESISTOR_POWER = "sch_resistor_power"
+    SCH_REGULATOR_INPUT = "sch_regulator_input"
+    SCH_CONNECTOR_UNPROTECTED = "sch_connector_unprotected"
+    SCH_TESTPOINT_MISSING = "sch_testpoint_missing"
+    SCH_NAME_CONVENTION = "sch_name_convention"
+    SCH_PART_SOURCING = "sch_part_sourcing"
     ANNOTATE_CONFLICT = "annotate_conflict"
     GITATTRIBUTES_MISSING = "gitattributes_missing"
     GIT_DRIVERS_MISSING = "git_drivers_missing"
@@ -1071,6 +1083,18 @@ EXIT: dict[Code, int] = {
     Code.TITLE_BLOCK_IMAGE_UNSUPPORTED: 1,
     Code.SCH_CONTRAST: 1,
     Code.SCH_OVERRIDE_UNUSED: 1,
+    Code.SCH_INPUT_FLOATING: 1,
+    Code.SCH_DECOUPLING_MISSING: 1,
+    Code.SCH_PULL_MISSING: 1,
+    Code.SCH_LEVEL_MISMATCH: 1,
+    Code.SCH_INPUT_OVERVOLTAGE: 1,
+    Code.SCH_CAP_RATING: 1,
+    Code.SCH_RESISTOR_POWER: 1,
+    Code.SCH_REGULATOR_INPUT: 1,
+    Code.SCH_CONNECTOR_UNPROTECTED: 1,
+    Code.SCH_TESTPOINT_MISSING: 1,
+    Code.SCH_NAME_CONVENTION: 1,
+    Code.SCH_PART_SOURCING: 1,
     Code.ANNOTATE_CONFLICT: 1,
     Code.GITATTRIBUTES_MISSING: 1,
     Code.GIT_DRIVERS_MISSING: 1,
