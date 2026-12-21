@@ -510,3 +510,42 @@ fn a_closed_pass_round_a_notchs_mouth_switches_twice() {
     let got = (volume(&b, 2e-7) - volume(&f, 2e-7)) / mm3;
     near(got, a * path, 2.0 * chord_bound(r, path));
 }
+
+/// The fuzz target's kinked prisms (`blend_bytes::kink_case`), every
+/// kink, size, blend and choice of edges: each builds clean or is a typed
+/// refusal, and a fillet or chamfer whose size times the kink is within
+/// the touch tolerance builds, its kinked pair one chain.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+#[allow(clippy::needless_range_loop)] // the indices are the case's bytes
+fn kinked_prisms_build_within_their_blends_reach() {
+    use ryukei_testkit::blend_bytes::kink_case;
+    let kinks = [1e-9, 1e-8, 1e-7, 1e-6, 1e-5, 1e-4];
+    let sizes = [0.01, 0.05, 0.1, 0.3];
+    for k in 0..kinks.len() {
+        for s in 0..sizes.len() {
+            for only in 0..2u8 {
+                for kind in [0u8, 1] {
+                    let bytes = [k as u8, s as u8, 0, only, kind];
+                    let case = kink_case(&bytes).expect("a body");
+                    let within = sizes[s] * kinks[k] <= ryukei::tol::TOUCH_TOLERANCE;
+                    match blend(K, &case.body, &case.blends) {
+                        Ok((r, _)) => {
+                            assert_eq!(check(&r), [], "{bytes:?}");
+                            assert_eq!(check_intersections(&r), [], "{bytes:?}");
+                            let m = tessellate(&r, &MeshParams::new(1e-3, 0.1)).unwrap();
+                            assert!(m.faults.is_empty(), "{bytes:?} {:?}", m.faults);
+                        }
+                        Err(Error::InvalidBlend(e)) => {
+                            assert!(!within, "{bytes:?} refused: {e:?}");
+                        }
+                        Err(e) => panic!("{bytes:?}: {e:?}"),
+                    }
+                }
+            }
+        }
+    }
+}

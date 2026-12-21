@@ -173,3 +173,74 @@ pub fn band_case(data: &[u8]) -> Option<BlendCase> {
         .collect();
     Some(BlendCase { body, blends })
 }
+
+/// Edges kinked within a blend's reach (ryukei 32.B, #1786): a 2 × 1
+/// prism whose long side bends by a small angle halfway along it (from
+/// 1e-9 to 1e-4 rad, what a sketch's points written short leave), its top
+/// edges filleted or chamfered at a size from 0.01 to 0.3, all of them or
+/// only the kinked pair. Some kinks are within what the size takes as
+/// tangent (size times kink within the touch tolerance), some aren't and
+/// are refused. `None` where the bytes give no body.
+pub fn kink_case(data: &[u8]) -> Option<BlendCase> {
+    use ryukei::geom::{Curve2, Frame, Line2, Point2, Point3, Vector3};
+    use ryukei::sweep::{Loop, LoopKey, Profile, Segment, SegmentKey, ValidProfile, extrude};
+    let mut b = Bytes::new(data);
+    let kink = [1e-9, 1e-8, 1e-7, 1e-6, 1e-5, 1e-4][b.pick(6)];
+    let size = [0.01, 0.05, 0.1, 0.3][b.pick(4)];
+    let h = [0.5, 1.0][b.pick(2)];
+    let p = Point2::new;
+    let pts = [
+        p(0.0, 0.0),
+        p(1.0, 0.0),
+        p(2.0, kink),
+        p(2.0, 1.0),
+        p(0.0, 1.0),
+    ];
+    let segments = (0..pts.len())
+        .map(|i| {
+            let (a, c) = (pts[i], pts[(i + 1) % pts.len()]);
+            Some(Segment {
+                key: SegmentKey(i as u128 + 1),
+                curve: Curve2::Line2(Line2::through(a, c).ok()?),
+                t0: 0.0,
+                t1: a.distance(c),
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let z = Vector3::new(0.0, 0.0, 1.0);
+    let frame = Frame::new(Point3::ORIGIN, z, Vector3::new(1.0, 0.0, 0.0)).ok()?;
+    let profile = ValidProfile::new(Profile {
+        frame,
+        loops: vec![Loop {
+            key: LoopKey(1),
+            segments,
+        }],
+    })
+    .ok()?;
+    let body = extrude(OpKey(3), &profile, z, 0.0, h).ok()?.0;
+    let only_kinked = b.pick(2) == 1;
+    let top: Vec<EdgeId> = body
+        .edges()
+        .filter(|&e| {
+            let Some(x) = body.edge(e) else {
+                return false;
+            };
+            let ends = [x.start, x.end].map(|v| body.vertex(v).map(|v| v.point));
+            ends.iter()
+                .all(|q| q.is_some_and(|q| (q.z - h).abs() < 1e-9))
+                && (!only_kinked || ends.iter().all(|q| q.is_some_and(|q| q.y < 0.5)))
+        })
+        .collect();
+    let kind = match b.pick(3) {
+        0 => BlendKind::Chamfer(Chamfer::Equal { distance: size }),
+        _ => BlendKind::Fillet { radius: size },
+    };
+    let blends = top
+        .iter()
+        .map(|&e| EdgeBlend {
+            edge: body.edge(e).expect("a live edge").name,
+            kind,
+        })
+        .collect();
+    Some(BlendCase { body, blends })
+}
