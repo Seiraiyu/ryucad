@@ -1498,6 +1498,7 @@ details! {
         key("angle_mdeg", Num, "Its angle off the edge's normal, in millidegrees."),
         key("at", Arr, "Where it enters: `[x, y]`, nanometres."),
         key("wanted", Obj, "The rule's `sides`, `corners` and `angle`."),
+        key("broken", Arr, "Which of them the entry breaks: `sides`, `corner`, `angle`."),
         key(
             "rule",
             Str,

@@ -998,6 +998,7 @@ smd_entry exit 1 "Track entering a pad where it shouldn't"
   angle_mdeg num Its angle off the edge's normal, in millidegrees.
   at arr Where it enters: `[x, y]`, nanometres.
   wanted obj The rule's `sides`, `corners` and `angle`.
+  broken arr Which of them the entry breaks: `sides`, `corner`, `angle`.
   rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
   rule_kind str `smd_entry`.
 
