@@ -1167,6 +1167,21 @@ pub enum Code {
     /// the organisation's style locks; the `lock` and the organisation's
     /// `path` are in the details.
     StyleLocked,
+    /// ryueda: a user rule's finding in `check` (ryueda 18.D):
+    /// `details.rule` is its full layered ID, `details.code` its
+    /// `user_<id>`.
+    LintRule,
+    /// ryueda: a mandatory user rule's finding, an error a project can't
+    /// lower (ryueda 18.D).
+    LintMandatory,
+    /// ryueda: a rule file (or a personal rule) whose values its checks
+    /// refuse; its `path` and a JSON `pointer` are in the details
+    /// (ryueda 18.D).
+    RuleInvalid,
+    /// ryueda: a note, a rule's derived instruction dropped for an
+    /// instruction the agent wrote, or a more specific rule's (ryueda
+    /// 18.D).
+    RuleOverridden,
     /// ryueda: a title-block template (`library/title_blocks/<id>.json`)
     /// whose values its checks refuse, or an image it names that
     /// doesn't read; its `path` and a JSON `pointer` are in the details
@@ -2397,6 +2412,10 @@ impl Code {
         Code::SymActiveLow,
         Code::StyleInvalid,
         Code::StyleLocked,
+        Code::LintRule,
+        Code::LintMandatory,
+        Code::RuleInvalid,
+        Code::RuleOverridden,
         Code::TitleBlockInvalid,
         Code::TitleBlockImageUnsupported,
         Code::SchContrast,
@@ -3895,6 +3914,20 @@ mod tests {
             (Code::HarnessMemberExtra, "harness_member_extra"),
             (Code::HarnessPortUnmapped, "harness_port_unmapped"),
             (Code::SchHarnessUnbundled, "sch_harness_unbundled"),
+        ] {
+            assert_eq!(json!(c), json!(s));
+            assert!(Code::ALL.contains(&c), "{c:?} isn't in Code::ALL");
+            assert_eq!(c.exit_code(), 1);
+        }
+    }
+
+    #[test]
+    fn ryuedas_rule_codes_read_as_snake_case() {
+        for (c, s) in [
+            (Code::LintRule, "lint_rule"),
+            (Code::LintMandatory, "lint_mandatory"),
+            (Code::RuleInvalid, "rule_invalid"),
+            (Code::RuleOverridden, "rule_overridden"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert!(Code::ALL.contains(&c), "{c:?} isn't in Code::ALL");

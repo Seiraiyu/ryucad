@@ -1061,6 +1061,30 @@ details! {
         key("bus", Str, "The bus, by its name."),
         key("net", Str, "The member net no pin or port uses, by its name."),
     ],
+    LintRule => [
+        key("rule", Str, "The rule's full layered ID (`org:active_low_n`, `lib/parts:vdd_decoupling`, `project:led_left`)."),
+        key("layer", Str, "The rule's layer: `org`, `lib/<alias>` or `project`."),
+        key("code", Str, "The finding's lint code, `user_<id>`."),
+        key("refs", Arr, "What the finding names, by key."),
+        key("block", Str, "The block it was judged in."),
+        key("sheet", Str, "The sheet it is bound to."),
+    ],
+    LintMandatory => [
+        key("rule", Str, "The rule's full layered ID."),
+        key("layer", Str, "The rule's layer: `org` or `lib/<alias>`."),
+        key("code", Str, "The finding's lint code, `user_<id>`."),
+        key("refs", Arr, "What the finding names, by key."),
+        key("block", Str, "The block it was judged in."),
+        key("sheet", Str, "The sheet it is bound to."),
+    ],
+    RuleInvalid => [
+        key("rule", Str, "The rule's full layered ID, when its file names one."),
+    ],
+    RuleOverridden => [
+        key("rule", Str, "The rule whose derived instruction gave way."),
+        key("instruction", Str, "That instruction, in the agent's words."),
+        key("by", Any, "The instruction it gave way to, by ID; null where it couldn't hold at all."),
+    ],
     HarnessInvalid => [
         key("harness", Str, "The harness type, by its reference."),
         key("cycle", Arr, "For a cycle, the types it passes through, the first again last."),

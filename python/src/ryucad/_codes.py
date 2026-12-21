@@ -393,6 +393,10 @@ class Code(str, Enum):
     SYM_ACTIVE_LOW = "sym_active_low"
     STYLE_INVALID = "style_invalid"
     STYLE_LOCKED = "style_locked"
+    LINT_RULE = "lint_rule"
+    LINT_MANDATORY = "lint_mandatory"
+    RULE_INVALID = "rule_invalid"
+    RULE_OVERRIDDEN = "rule_overridden"
     TITLE_BLOCK_INVALID = "title_block_invalid"
     TITLE_BLOCK_IMAGE_UNSUPPORTED = "title_block_image_unsupported"
     SCH_CONTRAST = "sch_contrast"
@@ -1045,6 +1049,10 @@ EXIT: dict[Code, int] = {
     Code.SYM_ACTIVE_LOW: 1,
     Code.STYLE_INVALID: 1,
     Code.STYLE_LOCKED: 1,
+    Code.LINT_RULE: 1,
+    Code.LINT_MANDATORY: 1,
+    Code.RULE_INVALID: 1,
+    Code.RULE_OVERRIDDEN: 1,
     Code.TITLE_BLOCK_INVALID: 1,
     Code.TITLE_BLOCK_IMAGE_UNSUPPORTED: 1,
     Code.SCH_CONTRAST: 1,
