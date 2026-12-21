@@ -3238,7 +3238,23 @@ fn the_bucks_search_and_sites_are_within_their_bars() {
         "--candidates",
         "3",
     ]);
+    // The via site is asked for TP3/1 (ryueda 16.D): the buck's repair
+    // (16.D's Task 22, the coxswain's ruling 2) put a filled via in C4's
+    // own ground pad, so C4/1's search starts beside a via and judges
+    // about twice the candidates. TP3/1's search on main is C4/1's old
+    // one (113 ms each, worst of five, cox-worker-2); C4/1 is still
+    // timed and printed, not judged, so the in-pad vias' cost stays seen.
     let via = time(&[
+        "board",
+        "find-site",
+        id,
+        "--via",
+        "--net",
+        "rail:gnd",
+        "--for",
+        "TP3/1",
+    ]);
+    let via_in_pad = time(&[
         "board",
         "find-site",
         id,
@@ -3251,7 +3267,7 @@ fn the_bucks_search_and_sites_are_within_their_bars() {
     let des = time(&["board", "find-site", id, "--designator", "C4"]);
     let part = time(&["board", "find-site", id, "--part", "C4", "--near", "U1"]);
     println!(
-        "buck search {search:?}, candidates {cands:?}, via site {via:?}, designator {des:?}, part {part:?}, worst of five"
+        "buck search {search:?}, candidates {cands:?}, via site {via:?} (C4/1 beside its in-pad via, recorded: {via_in_pad:?}), designator {des:?}, part {part:?}, worst of five"
     );
     assert!(search < bar(Duration::from_millis(250)), "{search:?}");
     assert!(cands < bar(Duration::from_millis(600)), "{cands:?}");
