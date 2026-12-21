@@ -199,8 +199,14 @@ pub fn entry(p: &PadInfo, t: &TrackInfo) -> Option<Entry> {
             }
         };
         let half_w = t.width_nm / 2;
-        let corner =
-            !f.round && (hx - c.x.abs()).abs() <= half_w && (hy - c.y.abs()).abs() <= half_w;
+        // Within the half width of a corner, and not covering the face's
+        // other corner too: a track as wide as the face it enters squarely
+        // covers both, and enters by the face, not a corner.
+        let corner = !f.round
+            && (hx - c.x.abs()).abs() <= half_w
+            && (hy - c.y.abs()).abs() <= half_w
+            && hx + c.x.abs() > half_w
+            && hy + c.y.abs() > half_w;
         let out = {
             let q = from_own(&f, ob);
             let o = from_own(&f, oa);
@@ -224,6 +230,39 @@ mod tests {
     use super::*;
     use crate::board::file::CopperLayer;
     use crate::board::testing::{MM, UM, board};
+
+    #[test]
+    fn a_track_as_wide_as_its_face_enters_by_the_face_not_a_corner() {
+        // A 0.2 × 0.8 mm QFN-like pad, entered squarely on its 0.2 mm end
+        // by a 0.2 mm track (covering both its corners), and by a 0.1 mm
+        // one at the corner.
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd(
+            "u1",
+            "1",
+            (10 * MM, 5 * MM),
+            (200 * UM, 800 * UM),
+            Some("a"),
+        )
+        .track(
+            "t1",
+            "a",
+            CopperLayer::Top,
+            200 * UM,
+            &[(10 * MM, 7 * MM), (10 * MM, 5 * MM)],
+        )
+        .track(
+            "t2",
+            "a",
+            CopperLayer::Top,
+            100 * UM,
+            &[(10_100_000, 7 * MM), (10_100_000, 5 * MM)],
+        );
+        s.id = "b".into();
+        let pad = &s.pads[0];
+        assert!(!entry(pad, &s.tracks[0]).unwrap().corner);
+        assert!(entry(pad, &s.tracks[1]).unwrap().corner);
+    }
 
     #[test]
     fn an_entry_is_read_in_the_pads_own_frame() {
