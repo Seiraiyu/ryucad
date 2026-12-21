@@ -35,6 +35,7 @@ pub mod compare;
 pub mod config;
 pub mod conn;
 pub mod coord;
+pub mod correct;
 pub mod daemon;
 pub mod design;
 pub mod diff;

@@ -403,6 +403,102 @@
           "state": "on",
           "weight": 2,
           "what": "A note's {field} the document doesn't fill."
+        },
+        {
+          "findings": 0,
+          "full": "sch_input_floating",
+          "severity": "error",
+          "state": "on",
+          "weight": 10,
+          "what": "An input pin is on no net, or on a net that nothing drives: no output, no rail, no pull resistor, no connector pin."
+        },
+        {
+          "findings": 0,
+          "full": "sch_decoupling_missing",
+          "severity": "warning",
+          "state": "on",
+          "weight": 5,
+          "what": "A part's supply pins have fewer bypass capacitors between their rail and ground than its decoupling parameter asks for (one per supply rail when it has none)."
+        },
+        {
+          "findings": 0,
+          "full": "sch_pull_missing",
+          "severity": "warning",
+          "state": "on",
+          "weight": 5,
+          "what": "An open-drain or open-collector output, or a reset, enable or boot pin, is on a net with no pull resistor to a rail."
+        },
+        {
+          "findings": 0,
+          "full": "sch_level_mismatch",
+          "severity": "warning",
+          "state": "on",
+          "weight": 8,
+          "what": "An input's high threshold is above, or within ten percent under, the level of the output that drives its net."
+        },
+        {
+          "findings": 0,
+          "full": "sch_input_overvoltage",
+          "severity": "error",
+          "state": "on",
+          "weight": 10,
+          "what": "A pin's net sits more than 0.3 V above the pin's limit: its tolerant voltage, or its domain's supply when it has none."
+        },
+        {
+          "findings": 0,
+          "full": "sch_cap_rating",
+          "severity": "warning",
+          "state": "on",
+          "weight": 5,
+          "what": "A capacitor's voltage rating is under 1.5 times the voltage across it, from its two nets' levels."
+        },
+        {
+          "findings": 0,
+          "full": "sch_resistor_power",
+          "severity": "warning",
+          "state": "on",
+          "weight": 5,
+          "what": "A resistor between two nets of known level dissipates more than half its power rating."
+        },
+        {
+          "findings": 0,
+          "full": "sch_regulator_input",
+          "severity": "error",
+          "state": "on",
+          "weight": 10,
+          "what": "A regulator's input pin is on a net whose level is above the regulator's max_input_voltage."
+        },
+        {
+          "findings": 0,
+          "full": "sch_connector_unprotected",
+          "severity": "warning",
+          "state": "on",
+          "weight": 3,
+          "what": "A connector's signal pin is on a net with no TVS or ESD diode to a rail or ground."
+        },
+        {
+          "findings": 0,
+          "full": "sch_testpoint_missing",
+          "severity": "off",
+          "state": "off",
+          "weight": 1,
+          "what": "A rail, or a net a debug or programming connector reaches, has no test point on it."
+        },
+        {
+          "findings": 0,
+          "full": "sch_name_convention",
+          "severity": "warning",
+          "state": "on",
+          "weight": 2,
+          "what": "A net's, rail's or component's name doesn't follow the project's naming convention in standards.json."
+        },
+        {
+          "findings": 0,
+          "full": "sch_part_sourcing",
+          "severity": "warning",
+          "state": "on",
+          "weight": 2,
+          "what": "A part's library component has no MPN, or the parts cache says it is out of stock, at end of life or not recommended."
         }
       ]
     },

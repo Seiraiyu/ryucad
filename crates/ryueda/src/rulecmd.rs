@@ -402,6 +402,10 @@ fn counts(
         }
         let (found, _) = crate::rulelang::block_findings_with(p, b, &laid, &all);
         for f in found {
+            if crate::correct::rule(&f.code).is_some() {
+                *builtin.entry(f.code.clone()).or_insert(0) += 1;
+                continue;
+            }
             let full = f.details["rule"].as_str().unwrap_or_default().to_owned();
             *user.entry(full).or_insert(0) += 1;
         }
@@ -421,7 +425,7 @@ pub fn list(p: &Project) -> Result<Value> {
     let own = p.lint.item.as_ref().ok();
     let builtin: Vec<Value> = crate::lint::builtin()
         .map(|r| {
-            let (severity, _) = prefs.severity(r.code);
+            let severity = crate::lint::severity_of(&prefs, r.code);
             let locked = cascade.locked(&format!("lint.severity.{}", r.code))
                 || cascade.locked(&format!("lint.weights.{}", r.code));
             let set = own
@@ -439,7 +443,11 @@ pub fn list(p: &Project) -> Result<Value> {
                 "full": r.code,
                 "what": r.what,
                 "severity": severity.word(),
-                "weight": prefs.weights.get(r.code).copied().unwrap_or(r.weight),
+                "weight": if crate::correct::rule(r.code).is_some() {
+                    crate::correct::weight(&prefs, r.code)
+                } else {
+                    prefs.weights.get(r.code).copied().unwrap_or(r.weight)
+                },
                 "state": state,
                 "findings": by_code.get(r.code).copied().unwrap_or(0),
             })

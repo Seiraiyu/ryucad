@@ -25250,3 +25250,53 @@ fn a_rule_change_moves_its_layers_revision() {
     assert_ne!(r1["lib/passives"], r2["lib/passives"]);
     assert_eq!(r1["project"], r2["project"]);
 }
+
+/// The findings of `code` on block `block`, from `describe` (ryueda 18.E's
+/// rule tests).
+fn findings_of(p: &Pair, block: &str, code: &str) -> Vec<Value> {
+    let d = p.ok(&["describe", "--block", block]);
+    d["blocks"][0]["sheets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|s| s["findings"].as_array().cloned().unwrap_or_default())
+        .filter(|f| f["code"] == code)
+        .collect()
+}
+
+/// ryueda 18.E Task 9: the twelve correctness rules are built-ins,
+/// explained and listed with their default severities.
+#[test]
+fn the_correctness_rules_are_built_ins() {
+    let p = Pair::rp2040();
+    let e = p.ok(&["lint", "--explain", "sch_input_floating"]);
+    assert_eq!(e["severity_now"], "error", "{e}");
+    assert!(e["rule"]["evidence"].as_str().unwrap().len() > 20);
+    let e = p.ok(&["lint", "--explain", "sch_testpoint_missing"]);
+    assert_eq!(e["severity_now"], "off");
+    let list = p.ok(&["lint", "rule", "list"]);
+    let builtin = &list["layers"][0]["rules"];
+    let row = |c: &str| {
+        builtin
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["full"] == c)
+            .cloned()
+    };
+    assert_eq!(
+        row("sch_testpoint_missing").unwrap()["state"],
+        "off",
+        "{list}"
+    );
+    assert_eq!(row("sch_level_mismatch").unwrap()["severity"], "warning");
+    p.ok(&[
+        "lint",
+        "configure",
+        "--severity",
+        "sch_testpoint_missing=warning",
+    ]);
+    let e = p.ok(&["lint", "--explain", "sch_testpoint_missing"]);
+    assert_eq!(e["severity_now"], "warning");
+    let _ = findings_of;
+}
