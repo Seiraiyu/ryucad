@@ -1595,6 +1595,110 @@ fn fillet_ends_section(golden: &mut Golden) {
     }
 }
 
+fn fillet_trims_section(golden: &mut Golden) {
+    use ryukei::blend::{BlendKind, EdgeBlend, blend};
+    use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
+    use ryukei::name::{Journal, Name};
+    use ryukei::topo::Body;
+    let mut s = golden.section("fillet_trims");
+    let key = OpKey(0x3244);
+    let record =
+        |s: &mut ryukei_testkit::Section, r: Result<(Body, Journal), ryukei::Error>| match r {
+            Ok((r, journal)) => {
+                s.str(&r.dump());
+                s.u64(journal.events().len() as u64);
+                hash_mesh(s, &tessellate(&r, &MeshParams::new(2e-4, 0.5)).unwrap());
+            }
+            Err(e) => s.str(&format!("{e:?}")),
+        };
+    // #1816's gusset: a 60 × 40 × 5 mm plate, a 5 mm upright along its
+    // left edge, and a 6 mm triangle between them with legs 40 and 35 mm;
+    // its six concave edges as one closed loop, the tips at 2 and 0.5 mm.
+    let mm = 1e-3;
+    let p = Point2::new;
+    let line = |k: u128, a: Point2, b: Point2| Segment {
+        key: SegmentKey(k),
+        curve: Curve2::Line2(Line2::through(a, b).unwrap()),
+        t0: 0.0,
+        t1: a.distance(b),
+    };
+    let rib = ValidProfile::new(Profile {
+        frame: Frame::new(
+            Point3::new(0.0, 17.0 * mm, 0.0),
+            Vector3::new(0.0, -1.0, 0.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+        loops: vec![Loop {
+            key: LoopKey(1),
+            segments: vec![
+                line(11, p(5.0 * mm, 5.0 * mm), p(45.0 * mm, 5.0 * mm)),
+                line(12, p(45.0 * mm, 5.0 * mm), p(5.0 * mm, 40.0 * mm)),
+                line(13, p(5.0 * mm, 40.0 * mm), p(5.0 * mm, 5.0 * mm)),
+            ],
+        }],
+    })
+    .unwrap();
+    let rib = extrude(OpKey(5), &rib, Vector3::new(0.0, 1.0, 0.0), 0.0, 6.0 * mm)
+        .unwrap()
+        .0;
+    let block = |k: u128, x: f64, y: f64, z: f64| {
+        primitive::block(OpKey(k), x * mm, y * mm, z * mm, &Rigid::IDENTITY)
+            .unwrap()
+            .0
+    };
+    let (plate, upright) = (block(1, 60.0, 40.0, 5.0), block(2, 5.0, 40.0, 55.0));
+    let tools = [
+        Tool {
+            key: ToolKey(1),
+            body: &upright,
+            place: Rigid::translation(Vector3::new(0.0, 0.0, 5.0 * mm)),
+        },
+        Tool {
+            key: ToolKey(2),
+            body: &rib,
+            place: Rigid::IDENTITY,
+        },
+    ];
+    let gusset = boolean(OpKey(6), BooleanOp::Unite, &plate, &tools)
+        .unwrap()
+        .0;
+    // The concave edges on the gusset's sides: every line edge with both
+    // ends on them, off the plate's and the upright's outer edges.
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    let side = |y: f64| (17.0 * mm - 1e-9..=23.0 * mm + 1e-9).contains(&y);
+    let (mut longs, mut tips): (Vec<Name>, Vec<Name>) = (Vec::new(), Vec::new());
+    for e in gusset.edges() {
+        let x = gusset.edge(e).unwrap();
+        let [a, b] = [x.start, x.end].map(|v| gusset.vertex(v).unwrap().point);
+        if !(side(a.y) && side(b.y)) {
+            continue;
+        }
+        let on_plate = near(a.z, 5.0 * mm) && near(b.z, 5.0 * mm);
+        let on_upright = near(a.x, 5.0 * mm) && near(b.x, 5.0 * mm);
+        if (on_plate || on_upright) && near(a.y, b.y) && a.distance(b) > mm {
+            longs.push(x.name);
+        } else if (on_plate && near(a.x, 45.0 * mm) && near(b.x, 45.0 * mm))
+            || (on_upright && near(a.z, 40.0 * mm) && near(b.z, 40.0 * mm))
+        {
+            tips.push(x.name);
+        }
+    }
+    assert_eq!((longs.len(), tips.len()), (4, 2));
+    let fillet = |edge: Name, radius: f64| EdgeBlend {
+        edge,
+        kind: BlendKind::Fillet { radius },
+    };
+    for tip in [2.0 * mm, 0.5 * mm] {
+        let blends: Vec<EdgeBlend> = longs
+            .iter()
+            .map(|&e| fillet(e, 2.0 * mm))
+            .chain(tips.iter().map(|&e| fillet(e, tip)))
+            .collect();
+        record(&mut s, blend(key, &gusset, &blends));
+    }
+}
+
 fn corners_section(golden: &mut Golden) {
     use FaceRole::*;
     use ryukei::blend::{BlendKind, Chamfer, EdgeBlend, blend};
@@ -4380,6 +4484,7 @@ sections! {
     fillet_fixes => fillet_fixes_section,
     fillet_runs => fillet_runs_section,
     fillet_ends => fillet_ends_section,
+    fillet_trims => fillet_trims_section,
     corners => corners_section,
     blend_booleans => blend_booleans_section,
     heal => heal_section,

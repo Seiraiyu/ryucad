@@ -299,9 +299,18 @@ pub(crate) fn build(
         work.blend_faces.insert(built.last().expect("built").face);
     }
     let mut cut: Vec<TrimBuilt> = Vec::with_capacity(trims.len());
+    // A sharp edge between two trims (a gusset's side, #1816) is split by
+    // the first: the second takes the piece it left, under its old name.
+    let mut sharps: BTreeMap<EdgeId, (EdgeId, Name)> = BTreeMap::new();
     for t in trims {
         cut.push(trim_build(
-            body, &mut keys, &mut specs, &other, t, &mut made,
+            body,
+            &mut keys,
+            &mut specs,
+            &other,
+            t,
+            &mut sharps,
+            &mut made,
         )?);
     }
     let mut mitred: Vec<MitreBuilt> = Vec::with_capacity(near.mitres.len());
@@ -1131,9 +1140,14 @@ fn trim_build(
     specs: &mut [Spec],
     other: &BTreeMap<usize, FaceId>,
     t: &Trim,
+    sharps: &mut BTreeMap<EdgeId, (EdgeId, Name)>,
     made: &mut Made,
 ) -> Result<TrimBuilt, Error> {
     let [n, w] = &t.ends;
+    let (sharp, sharp_name) = sharps
+        .get(&t.sharp)
+        .copied()
+        .unwrap_or((t.sharp, body.edges[t.sharp].name));
     let rail = |k: usize| -> FaceId {
         let f = specs[k].faces;
         if f[0] == other[&k] { f[1] } else { f[0] }
@@ -1153,14 +1167,15 @@ fn trim_build(
         attach: vec![
             (specs[n.spec].edge, at(n.spec, 1), None),
             (specs[w.spec].edge, at(w.spec, last), None),
-            (t.sharp, last, Some(t.at)),
+            (sharp, last, Some(t.at)),
         ],
     };
-    let sharp_name = body.edges[t.sharp].name;
     let name = body.vertices[t.vertex].name;
     let g = grow(body, keys, t.vertex, &tree)?;
     remap(body, &mut specs[n.spec], g.moved[0])?;
     remap(body, &mut specs[w.spec], g.moved[1])?;
+    sharps.insert(t.sharp, (g.moved[2], sharp_name));
+    made.keep.retain(|&(e, _)| e != EntityId::Edge(sharp));
     made.keep.push((EntityId::Edge(g.moved[2]), sharp_name));
     made.modified.insert(EntityId::Edge(g.moved[2]));
     let stop = |r: FaceId, far: usize| g.vertices[if r == t.shared { 0 } else { far }];
