@@ -1045,7 +1045,8 @@ pub enum Request {
     /// whole parameters file (left out: left alone), its whole ordered
     /// feature list (each with its `id`; a sketch's `sketch.edit` ops as
     /// `ops`; one left out is deleted) and, given, its properties, writing
-    /// only what differs. Usually one op of a `batch`.
+    /// only what differs. Usually one op of a `batch`. An empty `features`
+    /// for a part that has some is refused unless `empty` is true.
     #[serde(rename = "part.ensure")]
     PartEnsure {
         part: String,
@@ -1054,6 +1055,11 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         params: Option<Map<String, Value>>,
         features: Vec<Value>,
+        /// With an empty `features`, that the part is meant to lose every
+        /// feature it has (#1639); without it such an ensure is refused
+        /// `ensure_empties_part`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        empty: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         props: Option<Map<String, Value>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3662,6 +3668,7 @@ mod tests {
             features,
             props,
             expected_revision,
+            ..
         } = &r
         else {
             panic!("{r:?}")
