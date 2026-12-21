@@ -24202,3 +24202,24 @@ fn a_footprint_only_part_is_placed_but_never_bought() {
     assert!(shown["libcomp"].get("footprint_only").is_none(), "{shown}");
     assert!(names_j10(&p.ok(&["bom"])), "bought again");
 }
+
+/// ryueda 18.E: `net show` and `describe` give a net's level and how it
+/// was found.
+#[test]
+fn net_show_and_describe_give_a_nets_level() {
+    let p = Pair::rp2040();
+    let shown = p.ok(&["net", "show", "mitayi/gpio25"]);
+    assert_eq!(shown["level"]["text"], "3.3 V", "{shown}");
+    assert_eq!(shown["level"]["from"], "supply U3 (+3V3, its highest)");
+    p.ok(&["layout"]);
+    let d = p.ok(&["describe", "--block", "mitayi"]);
+    let nets: Vec<&Value> = d["blocks"][0]["sheets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|s| s["nets"].as_array().unwrap())
+        .collect();
+    let of = |key: &str| nets.iter().find(|n| n["net"] == key).copied().unwrap();
+    assert_eq!(of("rail:v3v3")["level"]["from"], "rail", "{d}");
+    assert_eq!(of("gpio25")["level"]["text"], "3.3 V");
+}

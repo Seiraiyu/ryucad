@@ -284,6 +284,40 @@ pub fn pin_supply(
         .map(|(v, rail)| (v, format!("supply {who} ({rail}, its highest)")))
 }
 
+/// The levels of block `block`'s nets (by net ID) and of every rail
+/// (`rail:<id>`), over each design that flattens (ryueda 18.E): one per
+/// distinct level, as the block's occurrences give them.
+pub fn block_levels(p: &Project, block: &Id) -> BTreeMap<String, Vec<Level>> {
+    let mut out: BTreeMap<String, Vec<Level>> = BTreeMap::new();
+    for d in p.conn.designs.keys() {
+        let Ok(nl) = flatten(p, d) else { continue };
+        for n in nl.nets {
+            let key = match (&n.rail, &n.net) {
+                (Some(r), _) => format!("rail:{r}"),
+                (None, Some((b, id))) if b == block => id.to_string(),
+                _ => continue,
+            };
+            if let Some(l) = n.level {
+                let have = out.entry(key).or_default();
+                if !have.contains(&l) {
+                    have.push(l);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Levels as an answer's fields: `level` for one, `levels` for several.
+pub fn level_fields(v: &mut serde_json::Value, levels: &[Level]) {
+    let one = |l: &Level| serde_json::json!({"text": l.text, "volts": l.volts, "from": l.from});
+    match levels {
+        [] => {}
+        [l] => v["level"] = one(l),
+        many => v["levels"] = serde_json::Value::Array(many.iter().map(one).collect()),
+    }
+}
+
 /// A voltage as text: `3.3 V`.
 pub fn volts_text(v: f64) -> String {
     format!("{} V", (v * 1000.0).round() / 1000.0)
