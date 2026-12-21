@@ -638,6 +638,70 @@ fn a_reversed_sketch_hole_drills_along_its_sketch() {
     must(&mut s, "feature.delete", json!({"part": "p", "id": "h"}));
     must(&mut s, "feature.add", hole(true));
     near(volume(&mut s), 40.0 * 30.0 * 10.0 - PI * 4.0 * 10.0);
+    // An edit's reverse is the add's (writes don't rebuild sketch holes,
+    // so the unreversed add succeeds).
+    must(&mut s, "feature.delete", json!({"part": "p", "id": "h"}));
+    must(&mut s, "feature.add", hole(false));
+    must(
+        &mut s,
+        "feature.edit",
+        json!({"part": "p", "id": "h", "reverse": true}),
+    );
+    near(volume(&mut s), 40.0 * 30.0 * 10.0 - PI * 4.0 * 10.0);
+}
+
+#[test]
+fn a_hole_edited_with_reverse_is_the_hole_added_with_it() {
+    // #1635: on a coaxial place (the drum's side face: from the bottom rim
+    // up, reversed from the top down), every place or the one place
+    // names; each edit's file and volume are the add's.
+    let (dir, mut s, _, _) = drum();
+    let body = must(&mut s, "inspect", json!({"part": "p", "feature": "b"}))["bodies"][0].clone();
+    let side = body["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["surface"]["type"] == "cylinder")
+        .map(|f| format!("p/b/{}", f["name"].as_str().unwrap()))
+        .unwrap();
+    let file = |dir: &tempfile::TempDir| {
+        std::fs::read_to_string(dir.path().join("parts/p/features/h.json")).unwrap()
+    };
+    let hole = |reverse: bool| {
+        json!({"part": "p", "type": "hole", "id": "h", "diameter": 10, "depth": {"blind": 5},
+               "places": {"a": {"coaxial": side, "reverse": reverse}}})
+    };
+    must(&mut s, "feature.add", hole(true));
+    let (added, v_added) = (file(&dir), volume(&mut s));
+    must(&mut s, "feature.delete", json!({"part": "p", "id": "h"}));
+    must(&mut s, "feature.add", hole(false));
+    must(
+        &mut s,
+        "feature.edit",
+        json!({"part": "p", "id": "h", "reverse": true}),
+    );
+    assert_eq!(file(&dir), added);
+    near(volume(&mut s), v_added);
+    must(
+        &mut s,
+        "feature.edit",
+        json!({"part": "p", "id": "h", "reverse": false, "place": "a"}),
+    );
+    assert!(!file(&dir).contains("reverse"), "{}", file(&dir));
+    let e = call(
+        &mut s,
+        "feature.edit",
+        json!({"part": "p", "id": "h", "reverse": true, "place": "z"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.details["param"], json!("place"), "{e}");
+    let e = call(
+        &mut s,
+        "feature.edit",
+        json!({"part": "p", "id": "h", "place": "a"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.details["param"], json!("place"), "{e}");
 }
 
 #[test]

@@ -3946,6 +3946,9 @@ struct FieldArgs {
     /// that planar face, flush. --reverse drills against the axis's own way.
     #[arg(long, value_name = "REFERENCE", conflicts_with_all = ["at", "from_edge"])]
     coaxial: Option<String>,
+    /// The place of a hole --reverse turns on an edit; every place when left out.
+    #[arg(long, value_name = "KEY", requires = "reverse")]
+    place: Option<String>,
     /// A plane a midplane or a planes axis is between, or what an intersection point
     /// meets; repeat for the second.
     #[arg(long = "between", value_name = "REFERENCE")]
@@ -4729,6 +4732,7 @@ impl FieldArgs {
             },
             extent: (!extent.is_empty()).then_some(Value::Object(extent)),
             reverse: if built { None } else { self.reverse },
+            place: self.place.clone(),
             surface: self.surface,
             axis: self.axis.clone(),
             angle: self.angle.clone().map(Value::String),

@@ -123,7 +123,7 @@ fn error_json(e: &Error) -> Value {
     v
 }
 
-pub(crate) const HOLE: [&str; 30] = [
+pub(crate) const HOLE: [&str; 31] = [
     "sketch",
     "points",
     "places",
@@ -154,6 +154,7 @@ pub(crate) const HOLE: [&str; 30] = [
     "thread_depth",
     "tap_drill",
     "reverse",
+    "place",
 ];
 
 /// A hole whose sizes don't derive is refused when written: a project
@@ -520,12 +521,32 @@ pub(crate) fn hole_from(
     if let Some(t) = &f.targets {
         o.insert("targets".into(), json!(t));
     }
-    // Reverse turns every place, or a sketch hole whole (#1635).
+    // Reverse turns every place, or the one `place` names; a sketch hole
+    // whole (#1635).
+    if f.place.is_some() && f.reverse.is_none() {
+        return Err(Error::new(
+            Code::InvalidParam,
+            "place names the place reverse turns: give reverse too",
+        )
+        .with("param", "place"));
+    }
     if let Some(r) = f.reverse {
         match o.get_mut("places") {
             Some(Value::Object(places)) => {
-                for p in places.values_mut() {
-                    let p = p.as_object_mut().expect("a place is an object");
+                let keys: Vec<String> = match &f.place {
+                    Some(k) if places.contains_key(k) => vec![k.clone()],
+                    Some(k) => {
+                        return Err(Error::new(
+                            Code::NotFound,
+                            format!("the hole has no place {k}"),
+                        )
+                        .with("param", "place")
+                        .with("places", json!(places.keys().collect::<Vec<_>>())));
+                    }
+                    None => places.keys().cloned().collect(),
+                };
+                for k in keys {
+                    let p = places[&k].as_object_mut().expect("a place is an object");
                     if r {
                         p.insert("reverse".into(), json!(true));
                     } else {
@@ -534,6 +555,13 @@ pub(crate) fn hole_from(
                 }
             }
             _ => {
+                if f.place.is_some() {
+                    return Err(Error::new(
+                        Code::InvalidParam,
+                        "a hole at a sketch has no places: give reverse alone",
+                    )
+                    .with("param", "place"));
+                }
                 if r {
                     o.insert("reverse".into(), json!(true));
                 } else {
