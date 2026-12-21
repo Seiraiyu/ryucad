@@ -25976,3 +25976,28 @@ fn an_untagged_non_usb_connector_is_not_judged() {
         .collect();
     assert_eq!(conns, ["J2"].into_iter().collect(), "{f:?}");
 }
+
+/// ryueda 18.E Task 19: naming.rail and naming.prefixes in
+/// standards.json, set by `standards set` and refused when they don't
+/// read; a file using them is format 2.
+#[test]
+fn naming_is_part_of_the_standards() {
+    let p = Pair::rp2040();
+    let s = p.ok(&["standards"]);
+    assert_eq!(s["standards"]["naming"]["rail"], r"^\+?\d+V\d*$", "{s}");
+    assert_eq!(s["standards"]["naming"]["prefixes"]["resistor"], "R");
+    p.ok(&["standards", "set", r#"{"naming":{"rail":"^VCC_.*$"}}"#]);
+    let s = p.ok(&["standards"]);
+    assert_eq!(s["standards"]["naming"]["rail"], "^VCC_.*$");
+    assert_eq!(
+        s["standards"]["naming"]["prefixes"]["capacitor"], "C",
+        "a field left out keeps its default"
+    );
+    let file = fs::read_to_string(p.direct.join("board/library/standards.json")).unwrap();
+    assert!(file.contains("\"format\": 2"), "{file}");
+    p.fails(
+        &["standards", "set", r#"{"naming":{"rail":"("}}"#],
+        "standards_invalid",
+        1,
+    );
+}

@@ -474,7 +474,7 @@
           "severity": "warning",
           "state": "on",
           "weight": 3,
-          "what": "A connector's signal pin is on a net with no TVS or ESD diode to a rail or ground."
+          "what": "An external connector's signal pin (a USB connector, or one tagged external) is on a net with no TVS or diode to a rail and no series resistor, ferrite or inductor before the parts behind it."
         },
         {
           "findings": 0,
@@ -482,7 +482,7 @@
           "severity": "off",
           "state": "off",
           "weight": 1,
-          "what": "A rail, or a net a debug or programming connector reaches, has no test point on it."
+          "what": "A rail (not ground), or a reset or debug net (RESET, RUN, SWCLK, SWDIO, TCK and the like), has no test point on it: a test_point part or a footprint-only one."
         },
         {
           "findings": 0,
