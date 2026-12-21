@@ -274,9 +274,64 @@ pub fn built(
     Ok((bid, did, doc, inp, built))
 }
 
-pub fn show(session: &mut Session, board: &str, document: &str) -> Result<Value> {
+pub fn show(session: &mut Session, board: &str, document: &str, items: bool) -> Result<Value> {
     let (bid, did, doc, inp, built) = built(session, board, document)?;
-    Ok(answer(session, &bid, &did, summary(&doc, &inp, &built)))
+    let mut v = summary(&doc, &inp, &built);
+    if items {
+        drawn(&doc, &built, &mut v);
+    }
+    Ok(answer(session, &bid, &did, v))
+}
+
+/// Each sheet's items and who drew them (ryueda 20.F's `show --items`):
+/// the items as `ryu_draw::json` writes them; each view's ranges into
+/// them and where it stands (`placed`); and each annotation the sheet
+/// drew, its type, view, ranges and where it stands.
+fn drawn(doc: &Document, built: &Built, v: &mut Value) {
+    let ranges = |s: &super::build::SheetBuilt, k: super::Key| -> Value {
+        json!(
+            s.ranges_of(k)
+                .iter()
+                .map(|r| json!([r.start, r.end]))
+                .collect::<Vec<_>>()
+        )
+    };
+    let placed = |s: &super::build::SheetBuilt, k: super::Key| -> Value {
+        let p = s
+            .placed
+            .iter()
+            .find(|(q, _)| *q == k)
+            .map(|(_, p)| *p)
+            .unwrap_or_default();
+        json!({"at_mm": p.at, "offset_mm": p.offset, "normal": p.normal})
+    };
+    let Some(sheets) = v["sheets"].as_array_mut() else {
+        return;
+    };
+    for (s, out) in built.sheets.iter().zip(sheets.iter_mut()) {
+        out["items"] = json!(s.items.iter().map(ryu_draw::json::item).collect::<Vec<_>>());
+        if let Some(views) = out["views"].as_array_mut() {
+            for (w, (k, _)) in views.iter_mut().zip(&s.views) {
+                w["items"] = ranges(s, *k);
+                w["placed"] = placed(s, *k);
+            }
+        }
+        let annotations: Vec<Value> = doc
+            .annotations
+            .iter()
+            .filter(|(k, _)| s.owners.iter().any(|(o, _)| o == *k))
+            .map(|(k, a)| {
+                json!({
+                    "annotation": k.to_string(),
+                    "type": a.kind,
+                    "view": a.view.map(|x| x.to_string()),
+                    "items": ranges(s, *k),
+                    "placed": placed(s, *k),
+                })
+            })
+            .collect();
+        out["annotations"] = json!(annotations);
+    }
 }
 
 /// Each sheet in words: its paper, its views, then its annotations with
@@ -968,6 +1023,72 @@ pub(crate) mod tests {
         assert_eq!(e.code, Code::InvalidParam);
     }
 
+    /// `show --items` (ryueda 20.F): every item of the sheet once, each
+    /// view's and annotation's ranges inside the list and apart, a view
+    /// standing where its file says, a table where it was laid out, and a
+    /// linear dimension's offset along its normal; without `items`, none.
+    #[test]
+    fn show_with_items_gives_each_view_and_annotation_its_items_and_place() {
+        let (_dir, mut s) = session_with_board();
+        create(
+            &mut s,
+            "b",
+            &CreateAsk {
+                kind: "fabrication",
+                ..CreateAsk::default()
+            },
+            None,
+        )
+        .unwrap();
+        let plain = show(&mut s, "b", "fab", false).unwrap();
+        assert!(plain["sheets"][0].get("items").is_none());
+        let v = show(&mut s, "b", "fab", true).unwrap();
+        let sheet = &v["sheets"][0];
+        let n = sheet["items"].as_array().unwrap().len();
+        assert!(n > 0);
+        let mut owned = vec![false; n];
+        let mut take = |ranges: &Value, who: &str| {
+            let ranges = ranges.as_array().unwrap();
+            assert!(!ranges.is_empty(), "{who} drew nothing");
+            for r in ranges {
+                let (a, b) = (
+                    r[0].as_u64().unwrap() as usize,
+                    r[1].as_u64().unwrap() as usize,
+                );
+                assert!(a <= b && b <= n, "{who}: {a}..{b} of {n}");
+                for o in &mut owned[a..b] {
+                    assert!(!*o, "{who} shares an item");
+                    *o = true;
+                }
+            }
+        };
+        let file = &v["file"];
+        for w in sheet["views"].as_array().unwrap() {
+            let k = w["view"].as_str().unwrap();
+            take(&w["items"], k);
+            let at = &file["views"][k]["at"];
+            assert_eq!(
+                w["placed"]["at_mm"],
+                serde_json::json!([at[0].as_f64().unwrap() / 1e6, at[1].as_f64().unwrap() / 1e6]),
+                "{k}"
+            );
+        }
+        let anns = sheet["annotations"].as_array().unwrap();
+        for a in anns {
+            take(&a["items"], a["annotation"].as_str().unwrap());
+        }
+        let of_type = |t: &str| anns.iter().find(|a| a["type"] == t).unwrap();
+        assert!(of_type("table")["placed"]["at_mm"].is_array());
+        let d = of_type("linear");
+        assert_eq!(d["view"], "v1");
+        assert!(d["placed"]["offset_mm"].is_number());
+        let nrm = &d["placed"]["normal"];
+        let len = (nrm[0].as_f64().unwrap().powi(2) + nrm[1].as_f64().unwrap().powi(2)).sqrt();
+        assert!((len - 1.0).abs() < 1e-9, "{nrm}");
+        // The frame and title block are the sheet's own: owned by none.
+        assert!(owned.iter().any(|o| !o));
+    }
+
     #[test]
     fn create_writes_a_laid_out_document_that_show_and_describe_read() {
         let (_dir, mut s) = session_with_board();
@@ -1016,7 +1137,7 @@ pub(crate) mod tests {
         )
         .unwrap_err();
         assert_eq!(e.code, Code::DuplicateId);
-        let shown = show(&mut s, "b", "fab").unwrap();
+        let shown = show(&mut s, "b", "fab", false).unwrap();
         assert_eq!(shown["tables"]["t1"]["kind"], "drill");
         assert!(
             shown["missing_fields"]
@@ -1032,7 +1153,7 @@ pub(crate) mod tests {
             .unwrap()
             .to_owned();
         assert!(text.contains("view v1: fabrication, top"), "{text}");
-        let e = show(&mut s, "b", "nope").unwrap_err();
+        let e = show(&mut s, "b", "nope", false).unwrap_err();
         assert_eq!(e.code, Code::BoardDocumentNotFound);
         assert_eq!(e.details["documents"], serde_json::json!(["fab", "fab2"]));
     }
@@ -1152,7 +1273,7 @@ pub(crate) mod tests {
             serde_json::json!([150_000_000, 140_000_000])
         );
         rename(&mut s, "b", "fab", "fab-main", None).unwrap();
-        assert!(show(&mut s, "b", "fab").is_err());
+        assert!(show(&mut s, "b", "fab", false).is_err());
         delete(&mut s, "b", &["fab-main".into()], None).unwrap();
         assert!(
             list(&mut s, "b").unwrap()["documents"]

@@ -3264,7 +3264,7 @@ fn dispatch(
         ),
         Request::BoardDocumentList { board } => crate::board::document::cmd::list(session, &board),
         Request::BoardDocumentShow { board, document } => {
-            crate::board::document::cmd::show(session, &board, &document)
+            crate::board::document::cmd::show(session, &board, &document, false)
         }
         Request::BoardDocumentDescribe { board, document } => {
             crate::board::document::cmd::describe(session, &board, &document)

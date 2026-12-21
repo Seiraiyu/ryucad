@@ -30,7 +30,7 @@ ryusch = { path = "../ryusch" }
 resvg = { version = "0.49", default-features = false, features = ["text"] }
 # The output job's PDF, written through the drawings every ryu product
 # shares (design 417), and the bundled font.
-ryu-draw = { path = "../ryu-draw" }
+ryu-draw = { path = "../ryu-draw", features = ["json"] }
 # Line caps and joins on the PDF's canvas.
 pdf-writer = "0.15"
 # The PDF's arcs: sines and tangents with the same bits everywhere.
