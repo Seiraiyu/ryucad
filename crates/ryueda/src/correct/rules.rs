@@ -21,6 +21,7 @@ pub fn all(cx: &Cx) -> Vec<Hit> {
     regulator_input(cx, &mut out);
     connector_unprotected(cx, &mut out);
     testpoint_missing(cx, &mut out);
+    name_convention(cx, &mut out);
     out
 }
 
@@ -787,6 +788,93 @@ fn testpoint_missing(cx: &Cx, out: &mut Vec<Hit>) {
             message: format!("{} has no test point", cx.nl.nets[n].name),
             details: json!({"net": cx.nl.nets[n].name}),
         });
+    }
+}
+
+/// Names against the standards: each net with an active-low stem in
+/// another form than `active_low`'s; each rail (not ground) whose name
+/// doesn't match `naming.rail` whole; each subject whose designator's
+/// letters aren't its category's prefix. A net's finding is on the first
+/// subject occurrence on it.
+fn name_convention(cx: &Cx, out: &mut Vec<Hit>) {
+    let st = &cx.standards;
+    let rail_re = regex_lite::Regex::new(&st.naming.rail).ok();
+    for n in 0..cx.nl.nets.len() {
+        let name = &cx.nl.nets[n].name;
+        let Some(o) = cx.m.on[n]
+            .iter()
+            .map(|(c, _)| *c)
+            .filter(|&c| cx.subject(c))
+            .min()
+        else {
+            continue;
+        };
+        let pin: Vec<usize> = cx.nl.occurrences[o]
+            .pins
+            .iter()
+            .position(|p| p.net == Some(n))
+            .into_iter()
+            .collect();
+        if let Some((stem, form)) = crate::standards::ActiveLow::read(name)
+            && form != st.active_low
+        {
+            let want = st.active_low.write(&stem);
+            out.push(Hit {
+                code: "sch_name_convention",
+                occ: o,
+                pins: pin.clone(),
+                also: Vec::new(),
+                message: format!(
+                    "{name} is written active low another way; the standard writes {want}"
+                ),
+                details: json!({"kind": "active_low", "name": name, "want": want}),
+            });
+        }
+        let net = &cx.m.nets[n];
+        let ground = net.ground
+            || st
+                .ground
+                .iter()
+                .any(|g| crate::standards::matches_whole(g, name));
+        if net.rail && !ground && rail_re.as_ref().is_some_and(|re| !re.is_match(name)) {
+            out.push(Hit {
+                code: "sch_name_convention",
+                occ: o,
+                pins: pin,
+                also: Vec::new(),
+                message: format!(
+                    "rail {name} doesn't match the standard's {}",
+                    st.naming.rail
+                ),
+                details: json!({"kind": "rail", "name": name, "want": st.naming.rail}),
+            });
+        }
+    }
+    for o in 0..cx.nl.occurrences.len() {
+        if !cx.subject(o) {
+            continue;
+        }
+        let Some(c) = cx.m.comps[o].category else {
+            continue;
+        };
+        let Some(want) = st.naming.prefixes.get(&c) else {
+            continue;
+        };
+        let refdes = &cx.m.comps[o].refdes;
+        let letters: String = refdes
+            .chars()
+            .take_while(|ch| ch.is_ascii_alphabetic())
+            .collect();
+        if letters != *want {
+            out.push(Hit {
+                code: "sch_name_convention",
+                occ: o,
+                pins: Vec::new(),
+                also: Vec::new(),
+                message: format!("{refdes} is a {} whose designators are {want}…", c.as_str()),
+                details: json!({"kind": "prefix", "name": refdes, "want": want}),
+            });
+        }
     }
 }
 

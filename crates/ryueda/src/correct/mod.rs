@@ -84,6 +84,9 @@ pub struct Cx<'a> {
     pub absent: Vec<bool>,
     /// Each occurrence's footprint-only mark.
     pub footprint_only: Vec<bool>,
+    /// The standards this project's names are held to (its own library's,
+    /// else the organisation's, else the built-in ones).
+    pub standards: crate::standards::Standards,
 }
 
 impl<'a> Cx<'a> {
@@ -103,6 +106,10 @@ impl<'a> Cx<'a> {
             .iter()
             .map(|o| crate::conn::footprint_only(p, o))
             .collect();
+        let standards = p
+            .standards_for(crate::project::SELF)
+            .map(|(s, _)| s)
+            .unwrap_or_default();
         Cx {
             p,
             nl,
@@ -110,6 +117,7 @@ impl<'a> Cx<'a> {
             laid,
             absent,
             footprint_only,
+            standards,
         }
     }
 

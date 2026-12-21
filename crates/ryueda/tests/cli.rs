@@ -26001,3 +26001,60 @@ fn naming_is_part_of_the_standards() {
         1,
     );
 }
+
+/// ryueda 18.E Task 20: an active-low name not in the standard's form, a
+/// rail not matching naming.rail, a designator prefix not its category's.
+#[test]
+fn names_are_held_to_the_standard() {
+    let p = Pair::rp2040();
+    p.ok(&["layout"]);
+    let base = findings_of(&p, "mitayi", "sch_name_convention");
+    // A resistor called X91, and a net written RESET_N where the standard
+    // is overline.
+    add_part(
+        &p,
+        "r10k3",
+        "X91",
+        &[
+            ("1", "1", "passive", "left"),
+            ("2", "2", "passive", "right"),
+        ],
+        "resistor",
+        json!({"resistance": "10 kOhm"}),
+    );
+    p.ok(&["connect", "mitayi/x91/1", "rail:v3v3"]);
+    net_of(&p, "RESET_N", &["x91/2"]);
+    p.ok(&["layout"]);
+    let f = findings_of(&p, "mitayi", "sch_name_convention");
+    let kinds: Vec<&str> = f
+        .iter()
+        .filter_map(|x| x["details"]["kind"].as_str())
+        .collect();
+    assert!(
+        f.iter()
+            .any(|x| x["details"]["kind"] == "prefix" && x["details"]["want"] == "R"),
+        "{f:?}"
+    );
+    assert!(
+        f.iter()
+            .any(|x| x["details"]["kind"] == "active_low" && x["details"]["want"] == "~{RESET}"),
+        "{f:?}"
+    );
+    assert_eq!(f.len(), base.len() + 2, "{kinds:?}");
+    // The fixture's rails (+3V3, +1V1, VBUS, VSYS, GND): VBUS and VSYS
+    // don't match the default naming.rail; a project's standard admits
+    // them.
+    assert!(
+        base.iter()
+            .any(|x| x["details"]["kind"] == "rail" && x["details"]["name"] == "VBUS"),
+        "{base:?}"
+    );
+    p.ok(&[
+        "standards",
+        "set",
+        r#"{"naming":{"rail":"^(\\+?\\d+V\\d*|VBUS|VSYS)$"}}"#,
+    ]);
+    p.ok(&["layout"]);
+    let f = findings_of(&p, "mitayi", "sch_name_convention");
+    assert!(f.iter().all(|x| x["details"]["kind"] != "rail"), "{f:?}");
+}
