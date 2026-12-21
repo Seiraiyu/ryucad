@@ -25662,6 +25662,9 @@ fn ws2812(p: &Pair) {
 #[test]
 fn a_level_mismatch_is_found_where_both_levels_are_known() {
     let p = Pair::rp2040();
+    // Laid out first, so the next layout places only the LED: the RP2040
+    // laid out whole with it takes the engine a minute in a debug build.
+    p.ok(&["layout"]);
     ws2812(&p);
     p.ok(&["layout"]);
     let f = findings_of(&p, "mitayi", "sch_level_mismatch");
@@ -25683,4 +25686,45 @@ fn a_level_mismatch_is_found_where_both_levels_are_known() {
     p.ok(&["connect", "mitayi/d90/1", "rail:v3v3"]);
     p.ok(&["layout"]);
     assert!(findings_of(&p, "mitayi", "sch_level_mismatch").is_empty());
+}
+
+/// ryueda 18.E Task 14: a net's level above an input's tolerance
+/// (pin_data) or its domain's voltage plus 0.3 V; a 5 V tolerant pin is
+/// fine.
+#[test]
+fn an_input_above_its_limit_is_found() {
+    let p = Pair::rp2040();
+    p.ok(&["layout"]);
+    let clean = findings_of(&p, "mitayi", "sch_input_overvoltage");
+    assert!(clean.is_empty(), "the RP2040 is clean: {clean:?}");
+    add_part(
+        &p,
+        "buf2",
+        "U94",
+        &[
+            ("1", "A", "input", "left"),
+            ("2", "VCC", "power_in", "left"),
+            ("3", "GND", "power_in", "left"),
+        ],
+        "ic",
+        json!({}),
+    );
+    p.ok(&["connect", "mitayi/u94/2", "rail:v3v3"]);
+    p.ok(&["connect", "mitayi/u94/3", "rail:gnd"]);
+    p.ok(&["connect", "mitayi/u94/1", "rail:vbus"]);
+    p.ok(&["layout"]);
+    let f = findings_of(&p, "mitayi", "sch_input_overvoltage");
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!(
+        (
+            f[0]["details"]["level"].as_str(),
+            f[0]["details"]["limit"].as_str()
+        ),
+        (Some("5 V"), Some("3.6 V")),
+        "{f:?}"
+    );
+    assert_eq!(f[0]["refs"][1], "u94/1", "{f:?}");
+    p.ok(&["libcomp", "edit", "buf2", "--pin-data", "A=tolerant:5.5V"]);
+    p.ok(&["layout"]);
+    assert!(findings_of(&p, "mitayi", "sch_input_overvoltage").is_empty());
 }

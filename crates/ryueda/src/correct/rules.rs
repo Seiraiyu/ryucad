@@ -15,6 +15,7 @@ pub fn all(cx: &Cx) -> Vec<Hit> {
     decoupling_missing(cx, &mut out);
     pull_missing(cx, &mut out);
     level_mismatch(cx, &mut out);
+    input_overvoltage(cx, &mut out);
     out
 }
 
@@ -432,6 +433,55 @@ fn level_mismatch(cx: &Cx, out: &mut Vec<Hit>) {
                     "input_level": input_level,
                 }),
             });
+        }
+    }
+}
+
+/// An input or bidirectional pin on a net whose level is above what it
+/// takes: its `tolerant`, else its working voltage + OVERVOLTAGE_MARGIN_V.
+fn input_overvoltage(cx: &Cx, out: &mut Vec<Hit>) {
+    for (o, occ) in cx.nl.occurrences.iter().enumerate() {
+        if !cx.subject(o) {
+            continue;
+        }
+        for (i, pin) in occ.pins.iter().enumerate() {
+            if !matches!(pin.ty, Some(PinType::Input | PinType::Bidirectional)) {
+                continue;
+            }
+            let Some(level) = pin.net.and_then(|n| cx.nl.nets[n].level.as_ref()) else {
+                continue;
+            };
+            let tolerant = crate::netlist::pin_data(cx.p, occ, i).and_then(|d| d.tolerant_v());
+            let (limit, limit_from) = match tolerant {
+                Some(t) => (t, "pin_data tolerant".to_owned()),
+                None => match pin_v(cx, o, i) {
+                    Some((v, from)) => (
+                        v + super::OVERVOLTAGE_MARGIN_V,
+                        format!("{from} + {}", volts_text(super::OVERVOLTAGE_MARGIN_V)),
+                    ),
+                    None => continue,
+                },
+            };
+            if level.volts > limit + 1e-9 {
+                out.push(Hit {
+                    code: "sch_input_overvoltage",
+                    occ: o,
+                    pins: vec![i],
+                    also: Vec::new(),
+                    message: format!(
+                        "{} sees {} ({}); it takes at most {} ({limit_from})",
+                        pin_text(cx, o, i),
+                        volts_text(level.volts),
+                        level.from,
+                        volts_text(limit)
+                    ),
+                    details: json!({
+                        "level": volts_text(level.volts),
+                        "limit": volts_text(limit),
+                        "limit_from": limit_from,
+                    }),
+                });
+            }
         }
     }
 }
