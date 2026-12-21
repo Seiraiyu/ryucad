@@ -2265,6 +2265,15 @@ impl Rules {
             .any(|s| s.edge_clearance_nm.is_some())
     }
 
+    /// Whether any level sets `edge_clearance_by` (ryueda 16.D): then
+    /// every item's edge clearance is resolved by its kind.
+    pub fn has_edge_by(&self) -> bool {
+        std::iter::once(&self.file.defaults)
+            .chain(self.file.classes.values())
+            .chain(self.order.iter().map(|(_, r)| &r.set))
+            .any(|s| s.edge_clearance_by.is_some())
+    }
+
     fn set_json(&self, net: Option<&str>) -> serde_json::Value {
         let (via, via_source) = self.via_default(net);
         let mut v = serde_json::json!({
@@ -2695,6 +2704,17 @@ impl Rules {
     }
 
     pub fn silk_to_edge_of(&self, owner: &crate::query::Subject) -> Resolved {
+        // An `edge_clearance_by.silk` entry, where a level sets one (ryueda
+        // 16.D), else the silk rule's.
+        if let Some(((value, name), source)) = self.level_of(owner, |x| {
+            x.edge_clearance_by
+                .and_then(|e| e.of(crate::query::Kind::Silk))
+        }) {
+            return Resolved {
+                value,
+                source: format!("{source} edge_clearance_by.{name}"),
+            };
+        }
         self.pick_for(owner, |s| s.silk_to_edge_nm, 0, 0)
     }
 

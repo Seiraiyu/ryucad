@@ -2643,7 +2643,9 @@ pub fn edges(c: &Connectivity, s: &BoardShapes, rules: &Rules, scope: Scope) -> 
     };
     let mut things: BTreeMap<String, (std::borrow::Cow<Body>, super::rules::Resolved)> =
         BTreeMap::new();
-    let by_subject = rules.by_subject();
+    // Each item by its kind where a level sets `edge_clearance_by`
+    // (ryueda 16.D).
+    let by_subject = rules.by_subject() || rules.has_edge_by();
     // `details.rule` and `rule_kind` where a rule of this kind exists, as
     // on clearance findings (plan 1368 Task 8).
     let has_rules = by_subject || rules.has_edge_rules();
@@ -2661,7 +2663,13 @@ pub fn edges(c: &Connectivity, s: &BoardShapes, rules: &Rules, scope: Scope) -> 
                 .or_insert_with(|| (std::borrow::Cow::Borrowed(b), rule));
         }
     }
-    let hole_rule = rules.edge_clearance(None);
+    let hole_rule = if by_subject {
+        let mut h = rules.subject_net(None);
+        h.kind = Some(crate::query::Kind::Hole);
+        rules.edge_clearance_for(&h)
+    } else {
+        rules.edge_clearance(None)
+    };
     for h in &s.holes {
         // A through pad's drill shares its pad's reference: `#hole` keeps
         // the two findings' IDs apart.
@@ -2703,14 +2711,27 @@ pub fn edges(c: &Connectivity, s: &BoardShapes, rules: &Rules, scope: Scope) -> 
                 {
                     let mut x = json!({"distance_nm": d, "outside": outside, "hole": r.ends_with("#hole"), "uncertain": v == Verdict::Uncertain, "rule_nm": rule});
                     if has_rules {
-                        x["rule"] = json!(source);
-                        x["rule_kind"] = json!("edge_clearance");
+                        // `<level> edge_clearance_by.<kind>` where the entry
+                        // decided (ryueda 16.D).
+                        let (level, kind) = edge_rule_kind(source);
+                        x["rule"] = json!(level);
+                        x["rule_kind"] = json!(kind);
                     }
                     x
                 },
             ))
         })
         .collect()
+}
+
+/// A resolved edge rule's level and kind: `rule:x edge_clearance_by.via`
+/// is `rule:x` by `edge_clearance_by.via`; anything else is the plain
+/// `edge_clearance`.
+fn edge_rule_kind(source: &str) -> (&str, &str) {
+    match source.split_once(" edge_clearance_by.") {
+        Some((level, _)) => (level, &source[level.len() + 1..]),
+        None => (source, "edge_clearance"),
+    }
 }
 
 /// Courtyards touching, and courtyards judged by their box.
@@ -3798,10 +3819,18 @@ pub fn silk_edges(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -> 
                 board,
                 vec![owner.clone()],
                 format!("{owner}'s silk on {layer} {what} {}", s.name),
-                json!({"layer": layer, "outside": wholly,
-                       "uncertain": uncertain,
-                       "rule_nm": need.value, "rule": need.source,
-                       "rule_kind": "silk_to_edge"}),
+                {
+                    // An `edge_clearance_by.silk` entry names itself (ryueda
+                    // 16.D); otherwise the silk rule's own kind.
+                    let (rule, kind) = match edge_rule_kind(&need.source) {
+                        (level, "edge_clearance") => (level, "silk_to_edge"),
+                        x => x,
+                    };
+                    json!({"layer": layer, "outside": wholly,
+                           "uncertain": uncertain,
+                           "rule_nm": need.value, "rule": rule,
+                           "rule_kind": kind})
+                },
             ))
         })
         .collect()
@@ -7451,6 +7480,14 @@ mod tests {
         assert_eq!(f[0].code, Code::SilkOffBoard);
         assert_eq!(f[0].details["rule_nm"], 300_000);
         assert_eq!(f[0].details["outside"], false);
+        // ryueda 16.D: an `edge_clearance_by.silk` entry holds silk too.
+        let file: crate::board::rules::RulesFile =
+            serde_json::from_str(r#"{"defaults":{"edge_clearance_by":{"silk":300000}}}"#).unwrap();
+        let f = silk_edges(&s, "b", &rules_with(file, &[]), Scope::All);
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].details["rule_nm"], 300_000);
+        assert_eq!(f[0].details["rule_kind"], "edge_clearance_by.silk");
+        assert_eq!(f[0].details["rule"], "board");
     }
 
     #[test]
@@ -8673,6 +8710,54 @@ mod tests {
         );
         assert_eq!(codes(&f), [Code::DrcEdgeClearance]);
         assert_eq!(f[0].refs, ["b:hole/h1#hole"]);
+    }
+
+    /// ryueda 16.D: `edge_clearance_by` holds each kind of object to its
+    /// own entry; a kind it doesn't name keeps `edge_clearance_nm`.
+    #[test]
+    fn edge_clearance_takes_its_objects_entry() {
+        let mut s = board(20 * MM, 10 * MM);
+        // A via ring, a track's side and a hole's side each 450 µm (the
+        // hole 299 µm) inside the left edge.
+        s.via("v1", "a", (750 * UM, 2 * MM), 300 * UM, 600 * UM);
+        s.track(
+            "t1",
+            "b",
+            CopperLayer::Top,
+            200 * UM,
+            &[(550 * UM, 4 * MM), (550 * UM, 6 * MM)],
+        );
+        s.hole("h1", (500 * UM + 299 * UM, 8 * MM), 1000 * UM);
+        let judged = |json: &str| {
+            let file: crate::board::rules::RulesFile = serde_json::from_str(json).unwrap();
+            let mut f = edges(
+                &connect::connect("b", &s),
+                &s,
+                &rules_with(file, &[]),
+                super::Scope::All,
+            );
+            f.sort_by(|a, b| a.refs.cmp(&b.refs));
+            f
+        };
+        let f = judged(
+            r#"{"defaults":{"edge_clearance_nm":300000,
+                "edge_clearance_by":{"via":600000,"pour":500000}}}"#,
+        );
+        let refs: Vec<&str> = f.iter().map(|x| x.refs[0].as_str()).collect();
+        assert_eq!(refs, ["b:hole/h1#hole", "b:via/v1"], "{f:#?}");
+        assert_eq!(f[1].details["rule_nm"], 600_000);
+        assert_eq!(f[1].details["rule_kind"], "edge_clearance_by.via");
+        assert_eq!(f[1].details["rule"], "board");
+        assert_eq!(f[0].details["rule_nm"], 300_000);
+        assert_eq!(f[0].details["rule_kind"], "edge_clearance");
+        let f = judged(r#"{"defaults":{"edge_clearance_nm":300000}}"#);
+        let refs: Vec<&str> = f.iter().map(|x| x.refs[0].as_str()).collect();
+        assert_eq!(refs, ["b:hole/h1#hole"], "{f:#?}");
+        // A hole entry holds the hole too.
+        let f = judged(
+            r#"{"defaults":{"edge_clearance_nm":300000,"edge_clearance_by":{"hole":200000}}}"#,
+        );
+        assert!(f.is_empty(), "{f:#?}");
     }
 
     #[test]
