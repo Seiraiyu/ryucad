@@ -598,8 +598,9 @@ details! {
         key("assembly", Str, "The assembly."),
         key("joint", Str, "The joint."),
         key("fastener", Str, "The screw's occurrence."),
-        key("reason", Str, "`thread`, `clearance` or `head`."),
+        key("reason", Str, "`thread`, `clearance` or `head` (a check finding), or `screw` (a placing refusal: the screw named isn't the joint's size)."),
         key("member", Str, "The member that doesn't take it, where one does."),
+        key("size", Str, "A placing refusal's: the joint's size."),
         key("screw", Any, "The screw's size."),
         key("hole", Any, "The member's size."),
     ],
@@ -615,6 +616,22 @@ details! {
     FastenerCannotCheck => [
         key("assembly", Str, "The assembly."),
         key("joint", Str, "The joint."),
+    ],
+    FastenerNoLength => [
+        key("assembly", Str, "The assembly."),
+        key("joint", Str, "The joint."),
+        key("series", Str, "The screw series whose lengths were looked at."),
+        key("size", Str, "Its size."),
+        key("min_mm", Num, "The shortest screw the rule asks, with its washers and nut."),
+        key("max_mm", Any, "The longest the free reach allows, or null when nothing limits it."),
+        key("on_sale_mm", Arr, "The lengths on sale in that size."),
+        key("source", Str, "`catalogue`, `components.json` or `part`, where they were read."),
+    ],
+    FastenerNeedsNut => [
+        key("assembly", Str, "The assembly."),
+        key("joint", Str, "The joint."),
+        key("size", Str, "The thread a nut must take."),
+        key("series", Arr, "The hex nut series components.json or the cache holds in that size."),
     ],
     AmlComponentMissing => [
         key("item", Str, "The item whose AML lacks it."),
