@@ -1214,8 +1214,7 @@ pub(crate) fn acid_traps(fill: &Polygons, least: i64) -> Vec<(Point, i64)> {
                     .find(|q| q.minus(b).len2() >= D * D)
             };
             let mut hits: Vec<(usize, i64)> = Vec::new();
-            for i in 0..m {
-                let b = ring[i];
+            for (i, &b) in ring.iter().enumerate() {
                 let (Some(a), Some(c)) = (far(i, -1), far(i, 1)) else {
                     continue;
                 };

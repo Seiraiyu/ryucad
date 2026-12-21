@@ -108,13 +108,13 @@ pub fn slivers(s: &BoardShapes, board: &str, rules: &Rules, scope: &Scope) -> Ve
     };
     // Every layer's parts.
     let mut parts: Vec<Vec<Part>> = (0..n).map(|_| Vec::new()).collect();
-    for l in 0..n {
+    for (l, at) in parts.iter_mut().enumerate() {
         for p in &s.pads {
             let (Some(net), Some(c)) = (p.net.as_deref(), p.copper_on(l, n)) else {
                 continue;
             };
             if let Some(b) = c.bounds() {
-                parts[l].push(Part {
+                at.push(Part {
                     net,
                     reference: p.reference.clone(),
                     copper: Copper::Shape(c),
@@ -127,7 +127,7 @@ pub fn slivers(s: &BoardShapes, board: &str, rules: &Rules, scope: &Scope) -> Ve
             if let Some(c) = v.copper_on(l, n)
                 && let Some(b) = c.bounds()
             {
-                parts[l].push(Part {
+                at.push(Part {
                     net: v.net.as_str(),
                     reference: format!("{board}:via/{}", v.id),
                     copper: Copper::Shape(c),

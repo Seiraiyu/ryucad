@@ -1106,7 +1106,11 @@ pub fn edit(files: &mut BTreeMap<String, Vec<u8>>, s: &Spec, kind: u64, r: &mut 
             let Some(pts) = v["points"].as_array().cloned() else {
                 return;
             };
-            let k = if next(r) % 2 == 0 { 0 } else { pts.len() - 1 };
+            let k = if next(r).is_multiple_of(2) {
+                0
+            } else {
+                pts.len() - 1
+            };
             let at = (pts[k][0].as_i64().unwrap(), pts[k][1].as_i64().unwrap());
             const DIRS: [(i64, i64); 8] = [
                 (1000, 0),
@@ -1119,7 +1123,7 @@ pub fn edit(files: &mut BTreeMap<String, Vec<u8>>, s: &Spec, kind: u64, r: &mut 
                 (866, -500),
             ];
             let (ux, uy) = DIRS[(next(r) % 8) as usize];
-            let sign = if next(r) % 2 == 0 { 1 } else { -1 };
+            let sign = if next(r).is_multiple_of(2) { 1 } else { -1 };
             let len = 300 * UM + (next(r) % 1_200) as i64 * UM;
             let end = (at.0 + sign * ux * len / 1000, at.1 + sign * uy * len / 1000);
             let id = format!("s{}", next(r) % 100_000);

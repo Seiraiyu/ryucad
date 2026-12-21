@@ -70,6 +70,9 @@ struct Spoke {
     dir: V,
 }
 
+/// Every joint's spokes, by layer, net and point.
+type Joints<'a> = BTreeMap<(usize, &'a str, (i64, i64)), Vec<Spoke>>;
+
 /// Where an edge leaves its start: the segment's way, or the arc's
 /// tangent in its sense.
 fn leaving(e: &Edge) -> V {
@@ -106,7 +109,7 @@ pub fn acute_joins(s: &BoardShapes, board: &str, rules: &Rules, scope: &Scope) -
             .unwrap_or_default()
     };
     // Every joint's spokes, by layer, net and point.
-    let mut joints: BTreeMap<(usize, &str, (i64, i64)), Vec<Spoke>> = BTreeMap::new();
+    let mut joints: Joints = BTreeMap::new();
     let mut paths: Vec<Vec<Edge>> = Vec::with_capacity(s.tracks.len());
     for (k, t) in s.tracks.iter().enumerate() {
         let path = super::pairs::edges(t);

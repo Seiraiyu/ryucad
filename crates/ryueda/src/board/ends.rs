@@ -102,15 +102,15 @@ impl<'a> Index<'a> {
             body: OnceCell::new(),
             core: OnceCell::new(),
         };
-        for l in 0..n {
+        for (l, at) in items.iter_mut().enumerate() {
             for p in &s.pads {
                 if let Some(c) = p.copper_on(l, n) {
-                    items[l].push(item(p.net.as_deref(), c, None, None));
+                    at.push(item(p.net.as_deref(), c, None, None));
                 }
             }
             for (k, v) in s.vias.iter().enumerate() {
                 if let Some(c) = v.copper_on(l, n) {
-                    items[l].push(item(Some(v.net.as_str()), c, None, Some(k)));
+                    at.push(item(Some(v.net.as_str()), c, None, Some(k)));
                 }
             }
         }
