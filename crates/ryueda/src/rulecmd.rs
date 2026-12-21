@@ -327,3 +327,161 @@ pub fn personal_remove(full: &str) -> Result<Value> {
     let set = crate::config::set(layers::PREF, Value::Object(m))?;
     Ok(personal_answer(&id, None, set))
 }
+
+/// A user rule's state in `list`: `mandatory` and `locked` (the
+/// organisation's say), `off`, `overridden` (`lint.json` sets its weight
+/// or severity), else `on`.
+fn state(p: &Project, e: &crate::rulelang::Effective) -> &'static str {
+    let own = p.lint.item.as_ref().ok();
+    let set =
+        own.is_some_and(|l| l.weights.contains_key(&e.full) || l.severity.contains_key(&e.full));
+    if e.rule.mandatory && matches!(e.layer, Layer::Org | Layer::Library(_)) {
+        "mandatory"
+    } else if e.locked {
+        "locked"
+    } else if e.severity == rule::Severity::Off {
+        "off"
+    } else if set {
+        "overridden"
+    } else {
+        "on"
+    }
+}
+
+/// Every laid-out block's findings, built-in and user rules', counted by
+/// code and by full ID: each block laid out and judged once, every rule
+/// judged, an `off` one too.
+fn counts(
+    p: &Project,
+    l: &layers::Layers,
+) -> (
+    std::collections::BTreeMap<String, u64>,
+    std::collections::BTreeMap<String, u64>,
+) {
+    let mut all = l.clone();
+    for e in &mut all.rules {
+        if e.severity == rule::Severity::Off {
+            e.severity = rule::Severity::Warning;
+        }
+    }
+    let prefs = crate::lint::prefs(p);
+    let mut builtin = std::collections::BTreeMap::new();
+    let mut user = std::collections::BTreeMap::new();
+    for b in p.conn.blocks.values() {
+        let Some(Ok(_)) = &b.layout else { continue };
+        let Ok(laid) = crate::schem::lay(p, b, None, &[], ryusch::input::Relayout::None) else {
+            continue;
+        };
+        let (found, _) = ryusch::lint::lint_with(&laid.built.input, &laid.outcome, &prefs);
+        for f in found {
+            *builtin.entry(f.code.to_string()).or_insert(0) += 1;
+        }
+        let (found, _) = crate::rulelang::block_findings_with(p, b, &laid, &all);
+        for f in found {
+            let full = f.details["rule"].as_str().unwrap_or_default().to_owned();
+            *user.entry(full).or_insert(0) += 1;
+        }
+    }
+    (builtin, user)
+}
+
+/// `lint.rule.list`: the rules by layer (built-in, the organisation's,
+/// each library's, the project's, the person's), each with its settings
+/// after the layers, its state and its findings over every laid-out
+/// block.
+pub fn list(p: &Project) -> Result<Value> {
+    let l = crate::rulelang::cache::layers(p, layers::personal().as_ref());
+    let (by_code, by_rule) = counts(p, &l);
+    let prefs = crate::lint::prefs(p);
+    let cascade = crate::cascade::Layers::of(p);
+    let own = p.lint.item.as_ref().ok();
+    let builtin: Vec<Value> = crate::lint::builtin()
+        .map(|r| {
+            let (severity, _) = prefs.severity(r.code);
+            let locked = cascade.locked(&format!("lint.severity.{}", r.code))
+                || cascade.locked(&format!("lint.weights.{}", r.code));
+            let set = own
+                .is_some_and(|o| o.weights.contains_key(r.code) || o.severity.contains_key(r.code));
+            let state = if locked {
+                "locked"
+            } else if severity == ryusch::lint::Severity::Off {
+                "off"
+            } else if set {
+                "overridden"
+            } else {
+                "on"
+            };
+            json!({
+                "full": r.code,
+                "what": r.what,
+                "severity": severity.word(),
+                "weight": prefs.weights.get(r.code).copied().unwrap_or(r.weight),
+                "state": state,
+                "findings": by_code.get(r.code).copied().unwrap_or(0),
+            })
+        })
+        .collect();
+    let mut layers_out = vec![json!({"layer": "builtin", "rules": builtin})];
+    let mut names: Vec<String> = Vec::new();
+    if p.manifest.schematic.style_from.is_some() {
+        names.push("org".into());
+    }
+    let org = p.manifest.schematic.style_from.as_ref().map(|a| a.as_str());
+    for (alias, lib) in p.libraries.iter() {
+        if alias != SELF && Some(alias.as_str()) != org && lib.is_ok() {
+            names.push(format!("lib/{alias}"));
+        }
+    }
+    names.push("project".into());
+    names.push("me".into());
+    for name in names {
+        let rules: Vec<Value> = l
+            .rules
+            .iter()
+            .filter(|e| e.full.rsplit_once(':').is_some_and(|(x, _)| x == name))
+            .map(|e| {
+                json!({
+                    "full": e.full,
+                    "what": e.rule.what,
+                    "severity": e.severity.as_str(),
+                    "weight": e.weight,
+                    "state": state(p, e),
+                    "findings": by_rule.get(&e.full).copied().unwrap_or(0),
+                    "path": e.path,
+                })
+            })
+            .collect();
+        layers_out.push(json!({"layer": name, "rules": rules}));
+    }
+    Ok(json!({
+        "layers": layers_out,
+        "faults": crate::fault::list(&l.faults),
+        "revision": p.revision,
+    }))
+}
+
+/// `lint --explain <full ID>`: a user rule, a person's too, with the
+/// project's weight and severity for it and who decides them.
+pub fn explain(p: &Project, full: &str) -> Result<Value> {
+    let l = crate::rulelang::cache::layers(p, layers::personal().as_ref());
+    let e = l.get(full).ok_or_else(|| {
+        let known: Vec<&str> = l.rules.iter().map(|r| r.full.as_str()).collect();
+        Error::new(
+            Code::NotFound,
+            format!("{full} isn't a rule in effect: {}", known.join(", ")),
+        )
+        .with("rule", full)
+        .with("rules", &known)
+    })?;
+    Ok(json!({
+        "rule": &*e.rule,
+        "full": e.full,
+        "layer": e.full.rsplit_once(':').map_or("", |(l, _)| l),
+        "path": e.path,
+        "weight_now": e.weight,
+        "severity_now": e.severity.as_str(),
+        "locked": e.locked,
+        "mandatory": e.rule.mandatory && matches!(e.layer, Layer::Org | Layer::Library(_)),
+        "revision": p.revision,
+    }))
+}

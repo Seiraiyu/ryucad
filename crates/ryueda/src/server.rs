@@ -3849,6 +3849,7 @@ fn dispatch(
             expected_revision,
         } => crate::rulecmd::remove(session, &full, expected_revision.as_deref()),
         Request::LintRuleShow { full } => crate::rulecmd::show(session.project(), &full),
+        Request::LintRuleList {} => crate::rulecmd::list(session.project()),
         Request::TitleBlockPut {
             id,
             template,

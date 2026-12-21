@@ -34,6 +34,11 @@ fn rule(name: &str) -> bool {
 }
 
 /// Every rule: the sheet lint's, the symbol lint's, then the look's.
+/// Every built-in rule: the layout's, symbols' and the style's.
+pub fn builtin() -> impl Iterator<Item = &'static ryusch::lint::Rule> {
+    all_rules()
+}
+
 fn all_rules() -> impl Iterator<Item = &'static ryusch::lint::Rule> {
     ryusch::lint::RULES
         .iter()
@@ -186,6 +191,10 @@ pub fn user_rules(l: &crate::rulelang::Layers) -> Value {
 pub fn get(p: &Project, explain: Option<&str>) -> Result<Value> {
     p.lint.item.as_ref().map_err(|e| e.clone())?;
     if let Some(code) = explain {
+        // A user rule's full ID (ryueda 18.D): `org:…`, `project:…`.
+        if code.contains(':') {
+            return crate::rulecmd::explain(p, code);
+        }
         let Some(rule) = all_rules().find(|r| r.code == canonical(code)) else {
             return Err(
                 Error::new(Code::NotFound, format!("{code} isn't a lint rule"))

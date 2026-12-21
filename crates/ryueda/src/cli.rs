@@ -4968,6 +4968,9 @@ enum LintRuleCmd {
     /// One rule in effect by its full ID, with its settings after the
     /// layers.
     Show { full: String },
+    /// Every rule by layer (built-in, org, each library's, project, me),
+    /// with its state and its findings over the laid-out blocks.
+    List,
 }
 
 impl LintRuleCmd {
@@ -4979,7 +4982,7 @@ impl LintRuleCmd {
             LintRuleCmd::Edit { full, .. } | LintRuleCmd::Remove { full, .. } => {
                 full.starts_with("me:")
             }
-            LintRuleCmd::Show { .. } => false,
+            LintRuleCmd::Show { .. } | LintRuleCmd::List => false,
         }
     }
 }
@@ -6989,6 +6992,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 expected_revision: expect.expect.clone(),
             },
             LintRuleCmd::Show { full } => Request::LintRuleShow { full: full.clone() },
+            LintRuleCmd::List => Request::LintRuleList {},
         },
         Command::TitleBlock {
             cmd:
@@ -9150,7 +9154,7 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
                 ryueda::rulecmd::personal_edit(full, &body.value()?)
             }
             LintRuleCmd::Remove { full, .. } => ryueda::rulecmd::personal_remove(full),
-            LintRuleCmd::Show { .. } => unreachable!("show is a request"),
+            LintRuleCmd::Show { .. } | LintRuleCmd::List => unreachable!("a request"),
         },
         // This machine's preferences file, under its lock: never through a
         // daemon or the log.

@@ -2532,6 +2532,9 @@ pub enum Request {
     /// One user rule in effect, with its settings after the layers.
     #[serde(rename = "lint.rule.show")]
     LintRuleShow { full: String },
+    /// Every rule by layer, with its state and findings.
+    #[serde(rename = "lint.rule.list")]
+    LintRuleList {},
     /// Write a title-block template into this project's own library
     /// (plan 18.A): its JSON, and logos (PNG copied beside it; SVG
     /// converted to shapes) each into a rect of a variant.

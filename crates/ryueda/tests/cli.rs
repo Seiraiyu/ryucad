@@ -3147,6 +3147,7 @@ fn every_protocol_method_has_a_command() {
         ("lint.rule.edit", &["lint", "rule", "edit"]),
         ("lint.rule.remove", &["lint", "rule", "remove"]),
         ("lint.rule.show", &["lint", "rule", "show"]),
+        ("lint.rule.list", &["lint", "rule", "list"]),
         ("lib.check", &["lib", "check"]),
         ("style.get", &["style"]),
         ("style.explain", &["style", "explain"]),
@@ -23845,6 +23846,62 @@ fn a_rule_write_lays_its_blocks_out_again_in_the_same_change() {
     assert_eq!(code, 0, "{u}");
     assert_eq!(before, read(&p.daemon), "one logged change");
     assert!(!p.daemon.join("board/rules/dec_left.json").exists());
+}
+
+/// ryueda 18.D Task 24: `lint rule list` groups the rules by layer, each
+/// with its state and its findings, and `lint --explain` takes a user
+/// rule's full ID.
+#[test]
+fn lint_rule_list_groups_by_layer_with_state_and_counts() {
+    let p = Pair::breakout_with_org_rules();
+    p.ok(&["layout"]);
+    p.ok(&["lint", "configure", "--severity", "project:r1_left=off"]);
+    p.write(
+        "board/rules/no_nets.json",
+        r#"{"kind":"ryueda.rule","format":1,"id":"no_nets","what":"Nets are named NOPE",
+        "severity":"off","select":{"kind":"net"},"require":{"name":"NOPE"}}"#,
+    );
+    let l = p.ok(&["lint", "rule", "list"]);
+    let layers: Vec<&str> = l["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["layer"].as_str().unwrap())
+        .collect();
+    assert_eq!(layers, ["builtin", "org", "project", "me"], "{l}");
+    assert!(!l["layers"][0]["rules"].as_array().unwrap().is_empty());
+    // An off rule is still counted: what turning it on would find.
+    let nope = &l["layers"][2]["rules"][0];
+    assert_eq!(nope["full"], "project:no_nets");
+    assert_eq!(nope["state"], "off", "{l}");
+    assert!(nope["findings"].as_u64().unwrap() > 0, "{l}");
+    let r1 = &l["layers"][2]["rules"][1];
+    assert_eq!(r1["full"], "project:r1_left");
+    assert_eq!(r1["state"], "off", "{l}");
+    assert!(r1["findings"].is_u64(), "{l}");
+    let upper = &l["layers"][1]["rules"][0];
+    assert_eq!(
+        (upper["full"].as_str(), upper["state"].as_str()),
+        (Some("org:upper"), Some("on"))
+    );
+    let e = p.ok(&["lint", "--explain", "org:upper"]);
+    assert_eq!(e["rule"]["what"], "Nets are in capitals");
+    assert_eq!(e["locked"], false);
+    assert_eq!(e["severity_now"], "warning");
+    let e = p.fails(&["lint", "--explain", "org:nope"], "not_found", 1);
+    assert_eq!(
+        e["details"]["rules"],
+        json!(["org:upper", "project:no_nets", "project:r1_left"])
+    );
+    // Without an organisation, passives is a library's layer.
+    let l = Pair::breakout().ok(&["lint", "rule", "list"]);
+    let layers: Vec<&str> = l["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["layer"].as_str().unwrap())
+        .collect();
+    assert_eq!(layers, ["builtin", "lib/passives", "project", "me"]);
 }
 
 /// ryueda 18.D Task 23: `lint rule add`, `edit`, `remove` and `show` in
