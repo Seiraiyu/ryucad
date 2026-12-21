@@ -297,7 +297,7 @@ pub fn apply(
     let drop = |p: &Props, notes: &mut Vec<Note>, reason: &str| {
         notes.push(rule_note(p, source, reason));
     };
-    const KINDS: [&str; 17] = [
+    const KINDS: [&str; 18] = [
         "Clearance",
         "Width",
         "RoutingVias",
@@ -316,6 +316,7 @@ pub fn apply(
         // ryueda 23.C (#1763).
         "SilkToSilkClearance",
         "MinimumSolderMaskSliver",
+        "SilkToSolderMaskClearance",
     ];
     let two_scopes = |k: &str| {
         matches!(
@@ -336,7 +337,19 @@ pub fn apply(
         };
         // A scope the simple forms can't say: a query, if it says it
         // (ryueda 16.C, #1549), a scoped rule after the rest.
-        let e1 = p.get("SCOPE1EXPRESSION").unwrap_or("All");
+        // Silk to mask (ryueda 23.C, plan 1561 Decision 2): Altium's first
+        // object is the mask opening, every one of which ryueda judges;
+        // the rule is scoped by its silk, the second.
+        let e1 = if *k == "SilkToSolderMaskClearance" {
+            let first = p.get("SCOPE1EXPRESSION").unwrap_or("All").trim();
+            if !first.eq_ignore_ascii_case("All") && !first.eq_ignore_ascii_case("IsPad") {
+                drop(p, notes, "scope");
+                continue;
+            }
+            p.get("SCOPE2EXPRESSION").unwrap_or("All")
+        } else {
+            p.get("SCOPE1EXPRESSION").unwrap_or("All")
+        };
         let e2 = two_scopes(k).then(|| p.get("SCOPE2EXPRESSION").unwrap_or("All"));
         if scope(e1).is_none() || e2.is_some_and(|e| scope(e).is_none()) {
             match (
@@ -597,6 +610,10 @@ pub fn apply(
                 Some(v) => set.mask_sliver_min_nm = Some(v),
                 None => drop(p, notes, "constraint"),
             },
+            "SilkToSolderMaskClearance" => match len(p, "MINSILKSCREENTOMASKGAP", r) {
+                Some(v) => set.silk_to_mask_nm = Some(v),
+                None => drop(p, notes, "constraint"),
+            },
             "PlaneConnect" | "PlaneClearance" => {}
             _ => drop(p, notes, "scope"),
         }
@@ -726,6 +743,9 @@ fn scoped_set(kind: &str, p: &Props, r: &mut Rounding) -> Option<RuleSet> {
         "SilkToSilkClearance" => set.silk_to_silk_nm = Some(len(p, "SILKTOSILKCLEARANCE", r)?),
         "MinimumSolderMaskSliver" => {
             set.mask_sliver_min_nm = Some(len(p, "MINSOLDERMASKWIDTH", r)?);
+        }
+        "SilkToSolderMaskClearance" => {
+            set.silk_to_mask_nm = Some(len(p, "MINSILKSCREENTOMASKGAP", r)?);
         }
         _ => return None,
     }
@@ -1585,5 +1605,45 @@ mod tests {
             })
             .collect();
         assert_eq!(reasons, [("MSX", "lower_priority")], "{notes:?}");
+    }
+
+    #[test]
+    fn silk_to_mask_is_scoped_by_its_silk_side() {
+        // ryueda 23.C (#1763, plan 1561 Decision 2): the first object is
+        // the mask opening; `IsPad` or `All` there is every opening, and
+        // the second scope is the silk's.
+        let rule = |name: &str, s1: &str, s2: &str, gap: &str| {
+            props(&format!(
+                "|RULEKIND=SilkToSolderMaskClearance|NAME={name}|PRIORITY=1|SCOPE1EXPRESSION={s1}|SCOPE2EXPRESSION={s2}|MINSILKSCREENTOMASKGAP={gap}|CLEARANCETOEXPOSEDCOPPER=TRUE"
+            ))
+        };
+        let doc = PcbDoc {
+            rules: vec![
+                rule("SM", "IsPad", "All", "10mil"),
+                rule("SMU", "IsPad", "InComponent('U1')", "4mil"),
+                rule("SMV", "IsVia", "All", "2mil"),
+            ],
+            ..PcbDoc::default()
+        };
+        let mut b = board();
+        let mut notes = Vec::new();
+        apply(
+            &doc,
+            &mut design(),
+            &mut b,
+            &BTreeMap::new(),
+            "b",
+            &mut notes,
+            &mut Rounding::default(),
+        );
+        assert_eq!(b.rules.silk_to_mask_nm, Some(254_000));
+        let u1 = &b.scoped["altium-smu"].rule;
+        assert_eq!(u1.set.silk_to_mask_nm, Some(101_600));
+        assert_eq!(u1.scope, crate::query::Query::Part("U1".into()));
+        let dropped: Vec<&str> = notes
+            .iter()
+            .map(|n| n.0.error.details["item"].as_str().unwrap_or(""))
+            .collect();
+        assert_eq!(dropped, ["SMV"], "{notes:?}");
     }
 }
