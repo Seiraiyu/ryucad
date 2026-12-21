@@ -1327,6 +1327,29 @@ fn renumbering(
     vec![repair.to_json()]
 }
 
+/// Brings the session up to what Git last wrote while it merges (#1804).
+/// Git writes a conflicted file and ryucad's driver rewrites it, and an
+/// event for each may come after the merge's status is read: a status
+/// read from Git's markers is a `merge_unparsed` conflict, which a window
+/// shows until the next event. So once per move of Git's merge stamp,
+/// every file the project depends on is stat'ed again, as after a
+/// `branch.switch` (`Session::rescan`). Outside a merge it reads nothing.
+pub fn catch_up(session: &mut Session) -> Result<()> {
+    let Ok(Some(repo)) = Repo::open(session.root()) else {
+        return Ok(());
+    };
+    if !matches!(repo.merge_state(), Ok(Some(_))) {
+        return Ok(());
+    }
+    let stamp = repo.merge_stamp();
+    if session.caches().merge_scanned() == Some(stamp.as_str()) {
+        return Ok(());
+    }
+    session.rescan()?;
+    session.caches_mut().set_merge_scanned(stamp);
+    Ok(())
+}
+
 /// What a merge status is computed from: the merge (its step and
 /// commits), the index (what is staged) and the working files. `None` when
 /// Git is in no merge, or the project in no repository.
@@ -1361,6 +1384,7 @@ pub fn retry_stamp(session: &Session) -> String {
 /// `merge.status`: what the merge in progress leaves to settle. Kept by
 /// [`key`], so asking again about the same state costs nothing.
 pub fn status(session: &mut Session) -> Result<Value> {
+    catch_up(session)?;
     let key = key(session);
     if let Some(k) = &key
         && let Some(v) = session.caches().merge_status(k)
@@ -4143,6 +4167,54 @@ pub(crate) mod tests {
         assert_eq!(told(&mut live, &mut m).len(), 1);
         m.git(&["merge", "--abort"]);
         assert_eq!(told(&mut live, &mut m), [json!({"merging": false})]);
+    }
+
+    /// #1804: Git leaves its markers, the session reads them, and the
+    /// driver's rewrite lands before any event says so. The merge's
+    /// status is still the driver's: each field's conflict, not one
+    /// `merge_unparsed` under the file.
+    #[test]
+    fn a_merge_status_reads_what_git_last_wrote() {
+        use crate::notify::Topic;
+        let mut m = boxed();
+        both_edit(&mut m, json!({"x": 15, "y": 1}), json!({"x": 12, "y": 2}));
+        let mut live = crate::live::Live::new();
+        crate::server::publish(&mut live, &mut m.session);
+        let sub = live.hub.subscribe("p-x", &[Topic::Merge]);
+        try_git(m.root(), &["merge", "--no-commit", "--no-ff", "theirs"]);
+        // The session hears of Git's markers.
+        m.session.reload().unwrap();
+        // The driver's rewrite, unheard.
+        let repo = Repo::open(m.root()).unwrap().unwrap();
+        for (path, u) in repo.unmerged().unwrap() {
+            if let (Some(o), Some(t)) = (&u.ours, &u.theirs) {
+                let b = u.base.clone().unwrap_or_default();
+                let (out, _) = crate::merge::bytes(&b, o, t);
+                std::fs::write(m.root().join(&path), out).unwrap();
+            }
+        }
+        crate::server::publish(&mut live, &mut m.session);
+        let told: Vec<Value> = sub
+            .drain()
+            .iter()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap()["params"].clone())
+            .collect();
+        let ids: Vec<&str> = told.last().unwrap()["status"]["conflicts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                "parts/p/features/b.json#/params/x",
+                "parts/p/features/b.json#/params/y"
+            ]
+        );
+        // And `merge.status` reads the same.
+        let s = m.call("merge.status", json!({})).unwrap();
+        assert_eq!(s["conflicts"].as_array().unwrap().len(), 2, "{s}");
     }
 
     #[test]

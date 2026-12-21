@@ -877,6 +877,232 @@ mod tests {
     /// live check equals a fresh one, and edits took the pour gaps of the
     /// pieces they didn't change from the last check (plan 1478 addendum
     /// 7).
+    /// ryueda 16.C under 21.C: `drc_reference_split` and `pour_neck` judge
+    /// the whole board in every check, so an edit that makes or clears
+    /// either says what a rebuild says.
+    #[test]
+    fn splits_and_necks_after_an_edit_check_as_a_rebuild() {
+        use crate::board::file::{Contour, CopperLayer, Op};
+        use crate::board::shapes::tests::placed_on;
+        use crate::error::Code;
+        let (_d0, p0, id) = placed_on(4, &[]);
+        let a = crate::board::shapes::tests::a_net(&p0);
+        let b = drc::check(&p0, &p0.boards[&id])
+            .unwrap()
+            .shapes
+            .pads
+            .iter()
+            .filter_map(|p| p.net.clone())
+            .find(|n| *n != a)
+            .expect("two nets");
+        const MM: i64 = 1_000_000;
+        // Two pours of different nets on in1, side by side, clear of the
+        // parts, with a 2 mm split between them under top.
+        let pour = |net: &str, x0: i64| {
+            let mut c = Contour::rect(20 * MM, 20 * MM);
+            c.start = [c.start[0] + x0, c.start[1] + 20 * MM];
+            for e in &mut c.edges {
+                if let Op::Line { to } = e {
+                    *to = [to[0] + x0, to[1] + 20 * MM];
+                }
+            }
+            let p = crate::board::pour::Pour {
+                whole: false,
+                contour: Some(c),
+                ..crate::board::pour::Pour::whole(net, CopperLayer::Inner(1))
+            };
+            crate::doc::to_string(&p, crate::board::file::POUR_KIND, 1)
+        };
+        let via = |net: &str, x: i64, y: i64| {
+            format!(
+                r#"{{"format":1,"kind":"ryueda.via","net":"{net}","at":[{x},{y}],"drill_nm":300000,"diameter_nm":600000}}"#
+            )
+        };
+        let track = |net: &str, layer: &str, from: (i64, i64), to: (i64, i64), w: i64| {
+            format!(
+                r#"{{"format":1,"kind":"ryueda.track","layer":"{layer}","net":"{net}","points":[[{},{}],[{},{}]],"width_nm":{w}}}"#,
+                from.0, from.1, to.0, to.1
+            )
+        };
+        let mut files: std::collections::BTreeMap<String, String> = [
+            ("boards/b/pours/pa.json".to_owned(), pour(&a, 0)),
+            ("boards/b/pours/pb.json".to_owned(), pour(&b, 22 * MM)),
+            // Each pour's own vias either side of where it is pinched
+            // below, so no half is an island.
+            ("boards/b/vias/a1.json".to_owned(), via(&a, 4 * MM, 30 * MM)),
+            ("boards/b/vias/a2.json".to_owned(), via(&a, 16 * MM, 30 * MM)),
+            ("boards/b/vias/b1.json".to_owned(), via(&b, 32 * MM, 30 * MM)),
+            (
+                "boards/b/rules.json".to_owned(),
+                r#"{"defaults":{"plane_neck_min_nm":2000000},"format":1,"kind":"ryueda.board-rules"}"#
+                    .to_owned(),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let list: Vec<(String, String)> = files.clone().into_iter().collect();
+        let (_d1, p1, _) = placed_on(4, &list);
+        let mut live = Live::build(&p1, &p1.boards[&id]).unwrap();
+        let codes =
+            |c: &BoardCheck, code: Code| c.findings.iter().filter(|f| f.code == code).count();
+        assert_eq!(codes(live.check(), Code::DrcReferenceSplit), 0);
+        assert_eq!(codes(live.check(), Code::PourNeck), 0);
+        let split = "boards/b/tracks/s.json".to_owned();
+        let pinch = [
+            "boards/b/tracks/n1.json".to_owned(),
+            "boards/b/tracks/n2.json".to_owned(),
+        ];
+        // A top track across the split; then another net's two tracks on
+        // in1 pinching pour a to about a millimetre at x = 10 mm; then each
+        // taken away again.
+        // Each step: the files it writes (or, with None, removes), and the
+        // splits and necks a check then finds.
+        type Step = (Vec<(String, Option<String>)>, usize, usize);
+        let steps: Vec<Step> = vec![
+            (
+                vec![(
+                    split.clone(),
+                    Some(track(
+                        &a,
+                        "top",
+                        (15 * MM, 35 * MM),
+                        (27 * MM, 35 * MM),
+                        200_000,
+                    )),
+                )],
+                1,
+                0,
+            ),
+            (
+                vec![
+                    (
+                        pinch[0].clone(),
+                        Some(track(&b, "in1", (10 * MM, 19 * MM), (10 * MM, 29 * MM), MM)),
+                    ),
+                    (
+                        pinch[1].clone(),
+                        Some(track(&b, "in1", (10 * MM, 31 * MM), (10 * MM, 41 * MM), MM)),
+                    ),
+                ],
+                1,
+                1,
+            ),
+            (vec![(split.clone(), None)], 0, 1),
+            (
+                vec![(pinch[0].clone(), None), (pinch[1].clone(), None)],
+                0,
+                0,
+            ),
+        ];
+        for (i, (edits, splits, necks)) in steps.into_iter().enumerate() {
+            for (k, v) in edits {
+                match v {
+                    Some(v) => files.insert(k, v),
+                    None => files.remove(&k),
+                };
+            }
+            let list: Vec<(String, String)> = files.clone().into_iter().collect();
+            let (_d, p, _) = placed_on(4, &list);
+            let bf = &p.boards[&id];
+            assert_eq!(live.update(&p, bf).unwrap(), Update::Edited, "step {i}");
+            let fresh = drc::check(&p, bf).unwrap();
+            assert_eq!(said(live.check()), said(&fresh), "step {i}");
+            assert_eq!(
+                (
+                    codes(&fresh, Code::DrcReferenceSplit),
+                    codes(&fresh, Code::PourNeck)
+                ),
+                (splits, necks),
+                "step {i}: {:#?}",
+                fresh
+                    .findings
+                    .iter()
+                    .filter(|f| matches!(f.code, Code::DrcReferenceSplit | Code::PourNeck))
+                    .map(|f| &f.message)
+                    .collect::<Vec<_>>()
+            );
+        }
+        // Then seeded edits on the same board: the split and the pinch put
+        // back and taken away, tracks of either net on top or in1, vias,
+        // and deletes. Each says what a rebuild says, and some find splits
+        // and necks.
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move |m: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % m as u64) as usize
+        };
+        let (mut saw_split, mut saw_neck) = (0, 0);
+        for step in 0..24 {
+            let net = [&a, &b][next(2)].clone();
+            let x = (2 + next(38) as i64) * MM;
+            let y = (21 + next(18) as i64) * MM;
+            match next(7) {
+                // The split and the pinch above, put back or taken away.
+                5 => {
+                    if files.remove(&split).is_none() {
+                        files.insert(
+                            split.clone(),
+                            track(&a, "top", (15 * MM, 35 * MM), (27 * MM, 35 * MM), 200_000),
+                        );
+                    }
+                }
+                6 => {
+                    if files.remove(&pinch[0]).is_none() {
+                        files.insert(
+                            pinch[0].clone(),
+                            track(&b, "in1", (10 * MM, 19 * MM), (10 * MM, 29 * MM), MM),
+                        );
+                    }
+                    if files.remove(&pinch[1]).is_none() {
+                        files.insert(
+                            pinch[1].clone(),
+                            track(&b, "in1", (10 * MM, 31 * MM), (10 * MM, 41 * MM), MM),
+                        );
+                    }
+                }
+                0 | 1 => {
+                    let layer = ["top", "in1"][next(2)];
+                    let (to, w) = if next(2) == 0 {
+                        ((x + [3, 12][next(2)] * MM, y), 200_000)
+                    } else {
+                        ((x, y + [3, 8][next(2)] * MM), MM)
+                    };
+                    files.insert(
+                        format!("boards/b/tracks/r{}.json", next(6)),
+                        track(&net, layer, (x, y), to, w),
+                    );
+                }
+                2 => {
+                    files.insert(format!("boards/b/vias/r{}.json", next(4)), via(&net, x, y));
+                }
+                _ => {
+                    let edits: Vec<String> = files
+                        .keys()
+                        .filter(|k| k.contains("/tracks/r") || k.contains("/vias/r"))
+                        .cloned()
+                        .collect();
+                    if !edits.is_empty() {
+                        files.remove(&edits[next(edits.len())]);
+                    }
+                }
+            }
+            let list: Vec<(String, String)> = files.clone().into_iter().collect();
+            let (_d, p, _) = placed_on(4, &list);
+            let bf = &p.boards[&id];
+            live.update(&p, bf).unwrap();
+            let fresh = drc::check(&p, bf).unwrap();
+            assert_eq!(said(live.check()), said(&fresh), "seeded step {step}");
+            saw_split += codes(&fresh, Code::DrcReferenceSplit);
+            saw_neck += codes(&fresh, Code::PourNeck);
+        }
+        assert!(
+            saw_split > 0 && saw_neck > 0,
+            "splits {saw_split}, necks {saw_neck}"
+        );
+    }
+
     #[test]
     #[cfg_attr(debug_assertions, ignore = "release only: seeded edits about pours")]
     fn seeded_edits_about_pours_check_as_a_rebuild() {

@@ -18,6 +18,7 @@ use rayon::prelude::*;
 use ryu_gerber::Software;
 use ryu_gerber::excellon::SlotForm;
 use serde_json::{Value, json};
+use std::borrow::Cow;
 
 /// The manifest's file name in `--out`.
 pub const MANIFEST: &str = "manifest.json";
@@ -45,16 +46,55 @@ pub fn slots_name() -> &'static str {
     }
 }
 
-/// One file of the package.
+/// One file of the package: text, or bytes (a drawing's PDF).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct File {
     pub name: String,
     pub function: String,
     pub text: String,
+    /// Set for a binary file, whose `text` is empty.
+    pub bytes: Option<Vec<u8>>,
+    /// A drawing's document ID and type.
+    pub document: Option<(String, crate::board::document::DocType)>,
 }
 
-fn hash(text: &str) -> String {
-    blake3::hash(text.as_bytes()).to_hex()[..32].to_owned()
+impl File {
+    /// A text file.
+    pub fn text(name: String, function: String, text: String) -> File {
+        File {
+            name,
+            function,
+            text,
+            bytes: None,
+            document: None,
+        }
+    }
+
+    /// What the file holds.
+    pub fn content(&self) -> &[u8] {
+        self.bytes.as_deref().unwrap_or(self.text.as_bytes())
+    }
+}
+
+/// Each file of a package answer and its content: `text`, or its slice
+/// of `blob` when it has an `offset`.
+pub fn contents<'a>(answer: &'a Value, blob: &'a [u8]) -> Vec<(&'a Value, Cow<'a, [u8]>)> {
+    answer["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|f| {
+            let c = match (f["offset"].as_u64(), f["bytes"].as_u64()) {
+                (Some(o), Some(n)) => blob.get(o as usize..(o + n) as usize).unwrap_or_default(),
+                _ => f["text"].as_str().unwrap_or_default().as_bytes(),
+            };
+            (f, Cow::Borrowed(c))
+        })
+        .collect()
+}
+
+fn hash(bytes: &[u8]) -> String {
+    blake3::hash(bytes).to_hex()[..32].to_owned()
 }
 
 /// A writer's refusal as ryueda's: past the formats' range is
@@ -87,11 +127,7 @@ pub fn fabrication(board: &str, stem: &str, s: &BoardShapes, version: &str) -> R
             let name = format!("{stem}-{}.{}", lf.function, lf.ext);
             let text =
                 ryu_gerber::gerber::write(&lf.layer, &sw).map_err(|e| gerber_error(e, &name))?;
-            Ok(File {
-                name,
-                function: lf.function.clone(),
-                text,
-            })
+            Ok(File::text(name, lf.function.clone(), text))
         })
         .collect::<Result<_>>()?;
     for (function, d) in fab::drills(s) {
@@ -101,11 +137,7 @@ pub fn fabrication(board: &str, stem: &str, s: &BoardShapes, version: &str) -> R
         let name = format!("{stem}-{function}.drl");
         let text =
             ryu_gerber::excellon::write(&d, &sw, SLOTS).map_err(|e| gerber_error(e, &name))?;
-        out.push(File {
-            name,
-            function,
-            text,
-        });
+        out.push(File::text(name, function, text));
     }
     Ok(out)
 }
@@ -118,6 +150,8 @@ pub struct Ask<'a> {
     pub formats: &'a [String],
     /// The IPC-2581 file's time.
     pub time_stamp: Option<&'a str>,
+    /// Leave the board's documents out (`--no-documents`).
+    pub no_documents: bool,
 }
 
 /// The formats an export can write.
@@ -226,8 +260,14 @@ pub fn file_time(session: &mut Session, id: &crate::id::Id, asked: Option<&str>)
     Ok(utc(now()))
 }
 
-/// `board.export`: the package, every file's text in the answer.
-pub fn package(session: &mut Session, board: &str, ask: &Ask, version: &str) -> Result<Value> {
+/// `board.export`: the package, every text file's text in the answer
+/// and every binary file's bytes in the blob, at its `offset`.
+pub fn package(
+    session: &mut Session,
+    board: &str,
+    ask: &Ask,
+    version: &str,
+) -> Result<(Value, Vec<u8>)> {
     let allow_errors = ask.allow_errors;
     let formats: Vec<&str> = if ask.formats.is_empty() {
         vec!["gerber"]
@@ -274,6 +314,25 @@ pub fn package(session: &mut Session, board: &str, ask: &Ask, version: &str) -> 
             json!({"board": format!("board/{id}"), "findings": check.findings, "drc": drc}),
         ));
     }
+    // ryueda 20.E: each of the board's documents as a PDF, built while
+    // the session is still the caller's to borrow.
+    let mut drawings: Vec<File> = Vec::new();
+    if formats.contains(&"gerber") && !ask.no_documents {
+        let ids: Vec<String> = session.project().boards[&id]
+            .documents
+            .keys()
+            .map(ToString::to_string)
+            .collect();
+        for d in ids {
+            let (_, did, doc, _, built) = super::document::cmd::built(session, id.as_str(), &d)
+                .map_err(|e| e.with("document", d.as_str()))?;
+            drawings.push(File {
+                bytes: Some(super::document::output::pdf(&built, &doc.name)),
+                document: Some((did.to_string(), doc.kind)),
+                ..File::text(String::new(), "drawing".into(), String::new())
+            });
+        }
+    }
     let session: &Session = session;
     let p = session.project();
     let b = &p.boards[&id];
@@ -293,28 +352,32 @@ pub fn package(session: &mut Session, board: &str, ask: &Ask, version: &str) -> 
     if gerber {
         files = fabrication(id.as_str(), &stem, &check.shapes, version)?;
         let config = ryupdm::config::Config::read_in(&*session.files(), crate::pdm::NAME)?;
-        files.push(File {
-            name: format!("{stem}-bom.csv"),
-            function: "bom".into(),
-            text: ryupdm::lines::csv(&lines, &config, &COLUMNS),
-        });
-        files.push(File {
-            name: format!("{stem}-pos.csv"),
-            function: "pick-and-place".into(),
-            text: assembly::pos_csv(&rows),
-        });
+        files.push(File::text(
+            format!("{stem}-bom.csv"),
+            "bom".into(),
+            ryupdm::lines::csv(&lines, &config, &COLUMNS),
+        ));
+        files.push(File::text(
+            format!("{stem}-pos.csv"),
+            "pick-and-place".into(),
+            assembly::pos_csv(&rows),
+        ));
     }
     if let Some(form) = preset.assembly.as_ref().filter(|_| gerber) {
-        files.push(File {
-            name: format!("{stem}-bom-{}.csv", form.name),
-            function: format!("bom-{}", form.name),
-            text: assembly::bom_form(&lines, form),
-        });
-        files.push(File {
-            name: format!("{stem}-pos-{}.csv", form.name),
-            function: format!("pick-and-place-{}", form.name),
-            text: assembly::pos_form(&rows, form),
-        });
+        files.push(File::text(
+            format!("{stem}-bom-{}.csv", form.name),
+            format!("bom-{}", form.name),
+            assembly::bom_form(&lines, form),
+        ));
+        files.push(File::text(
+            format!("{stem}-pos-{}.csv", form.name),
+            format!("pick-and-place-{}", form.name),
+            assembly::pos_form(&rows, form),
+        ));
+    }
+    for mut f in drawings {
+        f.name = format!("{stem}-{}.pdf", f.document.as_ref().expect("a drawing").0);
+        files.push(f);
     }
     if let Some(time) = &time {
         // ryueda 16.B: capped vias, by tenting or in a filled pad (16.A's).
@@ -347,11 +410,7 @@ pub fn package(session: &mut Session, board: &str, ask: &Ask, version: &str) -> 
         let text = ryu_ipc2581::write(&board, &ipc_software(version)).map_err(|e| {
             Error::new(Code::Internal, format!("{name} can't be written: {e}")).with("file", &name)
         })?;
-        files.push(File {
-            name,
-            function: "ipc2581".into(),
-            text,
-        });
+        files.push(File::text(name, "ipc2581".into(), text));
     }
     // ryueda 8.A: a copper file of an empty layer says so, only then.
     let empty: std::collections::BTreeSet<String> =
@@ -360,9 +419,13 @@ pub fn package(session: &mut Session, board: &str, ask: &Ask, version: &str) -> 
             .filter_map(|f| f.details["layer"].as_str().map(|l| format!("copper-{l}")))
             .collect();
     let listed = |f: &File| {
-        let mut v = json!({"name": f.name, "function": f.function, "blake3": hash(&f.text), "bytes": f.text.len()});
+        let mut v = json!({"name": f.name, "function": f.function, "blake3": hash(f.content()), "bytes": f.content().len()});
         if empty.contains(&f.function) {
             v["empty"] = json!(true);
+        }
+        if let Some((d, kind)) = &f.document {
+            v["document"] = json!(d);
+            v["type"] = serde_json::to_value(kind).expect("serialises");
         }
         v
     };
@@ -371,7 +434,7 @@ pub fn package(session: &mut Session, board: &str, ask: &Ask, version: &str) -> 
         "board": format!("board/{id}"),
         "board_revision": b.revision,
         "design": format!("design/{}", file.design),
-        "design_netlist": hash(&crate::canonical::to_string(&n.to_json())),
+        "design_netlist": hash(crate::canonical::to_string(&n.to_json()).as_bytes()),
         "project_revision": p.revision,
         "preset": preset.name,
         "slots": slots_name(),
@@ -414,16 +477,25 @@ pub fn package(session: &mut Session, board: &str, ask: &Ask, version: &str) -> 
     if let Some(v) = via_masks(&check.shapes, id.as_str()) {
         manifest["via_mask"] = v;
     }
-    files.push(File {
-        name: MANIFEST.to_owned(),
-        function: "manifest".into(),
-        text: crate::canonical::to_string(&manifest),
-    });
+    files.push(File::text(
+        MANIFEST.to_owned(),
+        "manifest".into(),
+        crate::canonical::to_string(&manifest),
+    ));
+    let mut blob = Vec::new();
+    let mut offsets = std::collections::BTreeMap::new();
+    for f in files.iter().filter(|f| f.bytes.is_some()) {
+        offsets.insert(f.name.clone(), blob.len());
+        blob.extend_from_slice(f.content());
+    }
     let answered: Vec<Value> = files
         .iter()
         .map(|f| {
             let mut v = listed(f);
-            v["text"] = json!(f.text);
+            match offsets.get(&f.name) {
+                Some(o) => v["offset"] = json!(o),
+                None => v["text"] = json!(f.text),
+            }
             v
         })
         .collect();
@@ -446,7 +518,7 @@ pub fn package(session: &mut Session, board: &str, ask: &Ask, version: &str) -> 
             "verified": preset::bottom_verified(&form.name),
         });
     }
-    Ok(v)
+    Ok((v, blob))
 }
 
 /// The manifest's `vias_in_pad`: each via the rules let wholly into a
@@ -483,6 +555,96 @@ fn via_masks(s: &BoardShapes, board: &str) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_export_writes_each_documents_pdf_unless_asked_not_to() {
+        let (_dir, mut s) = crate::board::document::cmd::tests::session_with_board();
+        let gerber = ["gerber".to_owned()];
+        let ask = |no_documents| Ask {
+            allow_errors: true,
+            formats: &gerber,
+            time_stamp: None,
+            no_documents,
+        };
+        let (before, blob) = package(&mut s, "b", &ask(false), "0.0.0").unwrap();
+        assert!(blob.is_empty(), "no documents, no bytes");
+        crate::board::document::cmd::create(
+            &mut s,
+            "b",
+            &crate::board::document::cmd::CreateAsk {
+                kind: "fabrication",
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        let (v, blob) = package(&mut s, "b", &ask(false), "0.0.0").unwrap();
+        let pdf = v["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["function"] == "drawing")
+            .unwrap();
+        assert!(pdf["name"].as_str().unwrap().ends_with("-fab.pdf"), "{pdf}");
+        assert_eq!(pdf["type"], "fabrication");
+        assert_eq!(pdf["document"], "fab");
+        assert!(pdf.get("text").is_none(), "{pdf}");
+        let o = pdf["offset"].as_u64().unwrap() as usize;
+        assert_eq!(&blob[o..o + 4], b"%PDF");
+        assert_eq!(blob.len() as u64, pdf["bytes"].as_u64().unwrap());
+        // The manifest lists it with its hash, by its bytes.
+        let manifest = v["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["function"] == "manifest")
+            .unwrap();
+        let m: Value = serde_json::from_str(manifest["text"].as_str().unwrap()).unwrap();
+        let listed = m["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["function"] == "drawing")
+            .unwrap();
+        assert_eq!(listed["blake3"], json!(hash(&blob)));
+        // --no-documents is the package without them, file for file.
+        let (none, blob) = package(&mut s, "b", &ask(true), "0.0.0").unwrap();
+        assert!(blob.is_empty());
+        let names = |v: &Value| -> Vec<String> {
+            v["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| f["name"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(names(&none), names(&before));
+    }
+
+    #[test]
+    fn a_binary_file_is_hashed_by_its_bytes_and_answered_by_its_offset() {
+        let f = File {
+            bytes: Some(vec![0x25, 0x50, 0x44, 0x46, 0xff]),
+            ..File::text("b-fab.pdf".into(), "drawing".into(), String::new())
+        };
+        assert_eq!(f.content(), b"%PDF\xff");
+        let answer = json!({"files": [
+            {"name": "b-bom.csv", "text": "a,b\n"},
+            {"name": "b-fab.pdf", "offset": 0, "bytes": 5},
+        ]});
+        let blob = f.content().to_vec();
+        let got: Vec<(String, Vec<u8>)> = contents(&answer, &blob)
+            .into_iter()
+            .map(|(v, c)| (v["name"].as_str().unwrap().to_owned(), c.into_owned()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("b-bom.csv".to_owned(), b"a,b\n".to_vec()),
+                ("b-fab.pdf".to_owned(), b"%PDF\xff".to_vec())
+            ]
+        );
+    }
 
     #[test]
     fn a_manifest_lists_filled_vias_in_pads_only_when_there_are_any() {

@@ -1820,13 +1820,23 @@ fn pours(
                     whole: false,
                     priority,
                     clearance_nm: None,
-                    min_width_nm: p
-                        .get("MINPRIMLENGTH")
-                        .and_then(pcb::length)
+                    // Its least primitive, or its neck threshold where
+                    // it removes necks (gbpp, #1549): the larger.
+                    min_width_nm: ["MINPRIMLENGTH", "NECKWIDTHTHRESHOLD"]
+                        .iter()
+                        .filter(|k| {
+                            **k == "MINPRIMLENGTH"
+                                || p.get("REMOVENECKS")
+                                    .is_some_and(|v| v.eq_ignore_ascii_case("TRUE"))
+                        })
+                        .filter_map(|k| p.get(k).and_then(pcb::length))
                         .map(|v| units::nm(v, r))
-                        .filter(|v| *v > 0),
+                        .filter(|v| *v > 0)
+                        .max(),
                     connect: Connect::Thermal,
                     thermal: None,
+                    spokes: None,
+                    spoke_angle: None,
                     islands: if p
                         .get("REMOVEDEAD")
                         .is_none_or(|v| v.eq_ignore_ascii_case("TRUE"))
@@ -2322,6 +2332,8 @@ fn free_pour(
         min_width_nm: None,
         connect: Connect::Solid,
         thermal: None,
+        spokes: None,
+        spoke_angle: None,
         islands: Islands::Keep,
     }
 }
@@ -2521,6 +2533,7 @@ pub fn map(
         preset: crate::board::preset::base_for(copper),
         rules: Default::default(),
         class_rules: BTreeMap::new(),
+        scoped: BTreeMap::new(),
         placements: BTreeMap::new(),
         tracks: BTreeMap::new(),
         vias: BTreeMap::new(),
@@ -3235,6 +3248,7 @@ mod tests {
             preset: crate::board::preset::base_for(2),
             rules: Default::default(),
             class_rules: BTreeMap::new(),
+            scoped: BTreeMap::new(),
             placements: BTreeMap::new(),
             tracks: BTreeMap::new(),
             vias: BTreeMap::new(),

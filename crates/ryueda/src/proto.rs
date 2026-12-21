@@ -1600,6 +1600,17 @@ pub enum Request {
     BoardDocumentShow { board: String, document: String },
     #[serde(rename = "board.document.describe")]
     BoardDocumentDescribe { board: String, document: String },
+    /// The drawing lint's findings and each sheet's score, for one
+    /// document or every one of the board's; with `explain`, one rule
+    /// (ryueda 20.E).
+    #[serde(rename = "board.document.lint")]
+    BoardDocumentLint {
+        board: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        document: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        explain: Option<String>,
+    },
     /// `ops`: a list of `{op: add|remove|set|move, …}`, all or nothing.
     #[serde(rename = "board.document.edit")]
     BoardDocumentEdit {
@@ -2030,6 +2041,10 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         thermal_spoke: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        spokes: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spoke_angle: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         islands: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
@@ -2068,6 +2083,10 @@ pub enum Request {
         thermal_gap: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         thermal_spoke: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spokes: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spoke_angle: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         islands: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2236,6 +2255,9 @@ pub enum Request {
         /// The IPC-2581 file's time, `YYYY-MM-DDTHH:MM:SSZ`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         time_stamp: Option<String>,
+        /// Leave the board's documents out of the package (ryueda 20.E).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_documents: bool,
     },
     /// A functional block, its ID random unless given.
     #[serde(rename = "block.create")]

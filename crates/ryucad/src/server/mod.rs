@@ -955,6 +955,9 @@ pub fn publish(live: &mut Live, session: &mut Session) {
     // A status that failed is said again once what it read moves, though
     // its key reads the same: else one read while Git was still writing
     // would stand until the merge's state next changed.
+    // What Git last wrote, before the merge's key reads the files (#1804).
+    // A rescan that fails leaves them as events had them, as before.
+    let _ = crate::validate::catch_up(session);
     let merge = crate::validate::key(session);
     let retry = live
         .seen

@@ -440,6 +440,21 @@ fn xor(d: &mut [u8; 32], e: &[u8; 32]) {
     }
 }
 
+/// The board's [`digest_of`] without its documents' entries (ryueda
+/// 20.E): what its shapes and check are built from, so writing a
+/// document keeps the session's check. Documents are few, so their
+/// entries are XORed back out rather than the rest hashed again.
+pub fn digest_without_documents(b: &BoardFiles) -> [u8; 32] {
+    let mut d = b.digest;
+    let docs = digest_of(
+        b.hashes
+            .iter()
+            .filter(|(path, _)| path.starts_with("documents/")),
+    );
+    xor(&mut d, &docs);
+    d
+}
+
 /// A board's revision from its files' [`digest_of`] and their count.
 pub fn revision_of(digest: &[u8; 32], files: usize) -> String {
     let mut h = blake3::Hasher::new();

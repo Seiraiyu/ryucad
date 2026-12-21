@@ -42,6 +42,27 @@ pub struct ThermalPad {
     pub half: [Nm; 2],
     pub gap: Nm,
     pub spoke: Nm,
+    /// How many spokes are kept at most, opposite ones first (2 to 4;
+    /// ryueda 16.C).
+    pub spokes: u8,
+    /// Their turn off the pad's axes, millidegrees (0 or 45°; ryueda 16.C).
+    pub angle_mdeg: i64,
+}
+
+/// The order spokes are taken in when fewer than four are kept: opposite
+/// ones first (ryueda 16.C).
+const ORDER: [usize; 4] = [0, 2, 1, 3];
+
+/// Of the candidates `kept` (a bit each), the first `n` in [`ORDER`].
+fn limit(kept: u8, n: u8) -> u8 {
+    let mut out = 0u8;
+    for k in ORDER {
+        if out.count_ones() as u8 >= n {
+            break;
+        }
+        out |= kept & (1 << k);
+    }
+    out
 }
 
 /// What to fill.
@@ -90,16 +111,23 @@ pub fn union_all(ps: &[Polygons]) -> Polygons {
     poly::simplify(&all_rings(ps), FillRule::Positive)
 }
 
-/// A thermal pad's four spokes, along its axes from its centre out past
-/// its gap by the least width.
+/// A thermal pad's four candidate spokes, along its axes (turned by its
+/// angle) from its centre out past its gap by the least width; a
+/// diagonal one from its corner (ryueda 16.C).
 fn spokes(t: &ThermalPad, min_width: Nm) -> Vec<Polygons> {
     let w = t.spoke / 2;
+    let diagonal = t.angle_mdeg.rem_euclid(90_000) != 0;
+    let corner = ryu_board::geom::ceil_sqrt(
+        i128::from(t.half[0]) * i128::from(t.half[0])
+            + i128::from(t.half[1]) * i128::from(t.half[1]),
+    ) as Nm;
     (0..4)
         .map(|k| {
-            let length = t.half[k % 2] + t.gap + min_width.max(t.spoke);
+            let reach = if diagonal { corner } else { t.half[k % 2] };
+            let length = reach + t.gap + min_width.max(t.spoke);
             let place = Place {
                 at: t.at,
-                rot: Mdeg::new(t.rotation_mdeg + 90_000 * k as i64),
+                rot: Mdeg::new(t.rotation_mdeg + t.angle_mdeg + 90_000 * k as i64),
                 mirror: false,
                 scale: None,
             };
@@ -198,6 +226,75 @@ fn spoke_kept(s: &Polygons, opened: &Rings, blocked: &[(&Polygons, Option<Rect>)
             .all(|(o, _)| poly::intersection(s, o).is_empty())
 }
 
+/// A place a fill narrows below a width (ryueda 16.C's `pour_neck`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Neck {
+    /// A point of the narrow piece.
+    pub at: Point,
+    /// Its width, to 1 µm below: the widest opening that keeps any of it.
+    pub width: Nm,
+}
+
+/// The necks of `fill` narrower than `width`: the pieces the opening by
+/// `width` removes that touch two or more of the pieces it keeps, so that
+/// current crossing them passes through less than `width` of copper.
+/// Corners the opening rounds touch one kept piece and aren't necks. A
+/// passage shorter than `width` isn't one either: the copper either side
+/// reaches across it. A tiled fill's pieces are merged first. Ordered by point, so the answer is the same everywhere.
+pub fn necks(fill: &Polygons, width: Nm) -> Vec<Neck> {
+    let o = opts();
+    // A tiled fill's pieces meet at the seams: one figure first.
+    let fill = &poly::simplify(&fill.rings(), FillRule::NonZero);
+    let opened = poly::open(fill, width / 2, &o);
+    let lost = poly::difference(fill, &opened);
+    let touch = opened.bound + lost.bound + 2;
+    let kept: Vec<Polygons> = opened
+        .polygons
+        .iter()
+        .map(|p| Polygons {
+            polygons: vec![p.clone()],
+            bound: opened.bound,
+        })
+        .collect();
+    let mut out = Vec::new();
+    for p in &lost.polygons {
+        let piece = Polygons {
+            polygons: vec![p.clone()],
+            bound: lost.bound,
+        };
+        let near = poly::grow(&piece, touch, &o);
+        let Some(nb) = near.bounds() else { continue };
+        let touches = kept
+            .iter()
+            .filter(|k| k.bounds().is_some_and(|kb| tree::meets(&kb, &nb)))
+            .filter(|k| !poly::intersection(&near, k).is_empty())
+            .count();
+        if touches < 2 {
+            continue;
+        }
+        // The widest opening that keeps any of it, to 1 µm.
+        let (mut lo, mut hi) = (0, width);
+        while hi - lo > 1_000 {
+            let mid = lo + (hi - lo) / 2;
+            if poly::open(&piece, mid / 2, &o).is_empty() {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        let b = p.bounds();
+        let c = Point::new(b.min.x / 2 + b.max.x / 2, b.min.y / 2 + b.max.y / 2);
+        let at = if piece.contains(c) == Verdict::Yes {
+            c
+        } else {
+            p.outer[0]
+        };
+        out.push(Neck { at, width: lo });
+    }
+    out.sort_by_key(|n| (n.at.x, n.at.y, n.width));
+    out
+}
+
 /// The fill.
 pub fn fill(ask: &Ask) -> Fill {
     let obstacles: Vec<&Polygons> = ask.obstacles.iter().map(|o| &**o).collect();
@@ -211,16 +308,22 @@ pub fn fill(ask: &Ask) -> Fill {
     let mut kept = opened_rings.clone();
     let mut counts = Vec::with_capacity(ask.thermals.len());
     for t in &ask.thermals {
-        let mut n = 0u8;
-        for s in spokes(t, ask.min_width) {
-            if spoke_kept(&s, &opened_rings, &blocked) {
+        let all = spokes(t, ask.min_width);
+        let mut bits = 0u8;
+        for (k, s) in all.iter().enumerate() {
+            if spoke_kept(s, &opened_rings, &blocked) {
+                bits |= 1 << k;
+            }
+        }
+        let bits = limit(bits, t.spokes);
+        for (k, s) in all.iter().enumerate() {
+            if bits & (1 << k) != 0 {
                 let r = s.rings();
                 kept.bound = kept.bound.max(r.bound);
                 kept.rings.extend(r.rings);
-                n += 1;
             }
         }
-        counts.push(n);
+        counts.push(bits.count_ones() as u8);
     }
     // The fill and its spokes joined and clipped to the area in one
     // boolean: the opening's grow and the spokes may reach past it (by a
@@ -489,6 +592,8 @@ fn thermal_hash(t: &ThermalPad) -> [u8; 16] {
         t.half[1],
         t.gap,
         t.spoke,
+        i64::from(t.spokes),
+        t.angle_mdeg,
     ] {
         h.int(v);
     }
@@ -698,7 +803,10 @@ pub fn fill_tiled_counted(ask: &Ask, side: Nm, prev: Option<&Tiled>) -> (Tiled, 
     let mut counts = Vec::with_capacity(ask.thermals.len());
     let mut kept_spokes: Vec<(Polygons, Rect)> = Vec::new();
     for th in &ask.thermals {
-        let bits = chosen.get(&thermal_hash(th)).copied().unwrap_or(0);
+        let bits = limit(
+            chosen.get(&thermal_hash(th)).copied().unwrap_or(0),
+            th.spokes,
+        );
         counts.push(bits.count_ones() as u8);
         for (k, s) in spokes(th, ask.min_width).into_iter().enumerate() {
             if bits & (1 << k) != 0
@@ -988,6 +1096,71 @@ pub(crate) mod tests {
         );
         assert!(fill(&ask(Polygons::default())).polygons.is_empty());
     }
+    /// ryueda 16.C: a pad in an open fill keeps the spokes it is allowed,
+    /// opposite ones first, tiled or not; at 45° each spoke reaches past
+    /// the pad's corner grown by the gap.
+    #[test]
+    fn spokes_by_count_and_angle() {
+        let pad = |spokes: u8, angle_mdeg: i64| ThermalPad {
+            at: Point::new(0, 0),
+            rotation_mdeg: 0,
+            half: [MM / 2, 3 * MM / 10],
+            gap: MM / 4,
+            spoke: MM / 5,
+            spokes,
+            angle_mdeg,
+        };
+        let body = rect(-MM / 2, -3 * MM / 10, MM / 2, 3 * MM / 10);
+        for (n, angle) in [(4, 0), (3, 0), (2, 0), (4, 45_000), (2, 45_000)] {
+            let mut a = ask(rect(-5 * MM, -5 * MM, 5 * MM, 5 * MM));
+            a.obstacles.push(poly::grow(&body, MM / 4, &opts()).into());
+            a.thermals.push(pad(n, angle));
+            a.min_width = MM / 10;
+            assert_eq!(fill(&a).spokes, [n], "{n} at {angle}");
+            assert_eq!(
+                fill_tiled(&a, 2 * MM, None).spokes,
+                [n],
+                "tiled, {n} at {angle}"
+            );
+        }
+        // Two spokes are opposite: along the pad's x axis, both ways.
+        assert_eq!(limit(0b1111, 2), 0b0101);
+        assert_eq!(limit(0b1111, 3), 0b0111);
+        assert_eq!(limit(0b1110, 2), 0b0110);
+        let d = spokes(&pad(4, 45_000), MM / 10);
+        let corner = ryu_board::geom::ceil_sqrt(
+            i128::from(MM / 2) * i128::from(MM / 2)
+                + i128::from(3 * MM / 10) * i128::from(3 * MM / 10),
+        );
+        let b = d[0].bounds().unwrap();
+        let far = i128::from(b.max.x).pow(2) + i128::from(b.max.y).pow(2);
+        assert!(far > (corner + i128::from(MM / 4)).pow(2), "{b:?}");
+        // At 0°, spoke 0 runs along +x past the half width and gap.
+        let s0 = spokes(&pad(4, 0), MM / 10)[0].bounds().unwrap();
+        assert!(s0.max.x > MM / 2 + MM / 4, "{s0:?}");
+    }
+
+    /// ryueda 16.C: two plates joined by a 0.3 mm bridge have one neck at
+    /// the bridge, 0.3 mm wide; under 0.2 mm least there is none, and a
+    /// plain plate has none.
+    #[test]
+    fn a_bridge_is_a_neck() {
+        let plate = union_all(&[
+            rect(-5 * MM, -2 * MM, -MM / 2, 2 * MM),
+            rect(MM / 2, -2 * MM, 5 * MM, 2 * MM),
+            rect(-MM / 2 - 1, -150_000, MM / 2 + 1, 150_000),
+        ]);
+        let n = necks(&plate, MM / 2);
+        assert_eq!(n.len(), 1, "{n:?}");
+        assert!(
+            n[0].at.x.abs() <= MM / 2 && n[0].at.y.abs() <= 150_000,
+            "{n:?}"
+        );
+        assert!((n[0].width - 300_000).abs() <= 2_000, "{n:?}");
+        assert!(necks(&plate, MM / 5).is_empty());
+        assert!(necks(&rect(0, 0, 4 * MM, 4 * MM), MM).is_empty());
+    }
+
     #[test]
     fn necks_under_the_least_width_go() {
         // Two 4 mm squares joined by a 0.1 mm neck.
@@ -1013,6 +1186,8 @@ pub(crate) mod tests {
             half: [MM / 2, MM / 2],
             gap: MM / 2,
             spoke: MM / 4,
+            spokes: 4,
+            angle_mdeg: 0,
         }
     }
 
@@ -1075,6 +1250,8 @@ pub(crate) mod tests {
             half: [s, 2 * s],
             gap: s,
             spoke: s,
+            spokes: 4,
+            angle_mdeg: 0,
         }];
         x.min_width = s;
         x.own = vec![area.body()];
@@ -1107,6 +1284,8 @@ pub(crate) mod tests {
             half: [s, 2 * s],
             gap: s,
             spoke: s,
+            spokes: 4,
+            angle_mdeg: 0,
         }];
         x.min_width = s;
         x.own = vec![area.body()];

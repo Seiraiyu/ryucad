@@ -83,6 +83,8 @@ pub fn seeded(seed: u64) -> Seeded {
             half,
             gap: clearance.max(MM / 2),
             spoke: min_width.max(MM / 2),
+            spokes: 4,
+            angle_mdeg: 0,
         };
         ask.obstacles
             .push(poly::grow(&pad, t.gap, &fill::opts()).into());

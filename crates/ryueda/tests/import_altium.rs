@@ -429,6 +429,126 @@ fn minimal_clean_matches_its_odb() {
     assert_eq!(ours, odb_layers);
 }
 
+/// ryueda 16.C (#1549): Altium rules with compound scopes are imported as
+/// scoped rules, by query, in Altium's priority order, their nets by the
+/// project's IDs.
+#[test]
+fn compound_scopes_are_scoped_rules() {
+    let (_dir, root) = project();
+    let src = tempfile::tempdir().unwrap();
+    let (p, _) = altium_project::write(src.path(), &FIXTURE);
+    let v = ryueda(&root, &["import", "design", p.to_str().unwrap()]);
+    assert_eq!(v["ok"], true, "{v}");
+    let board = v["result"]["boards"][0]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            let ls = std::fs::read_dir(root.join("boards")).unwrap();
+            ls.map(|e| e.unwrap().file_name().into_string().unwrap())
+                .next()
+                .unwrap()
+        });
+    let rules: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(root.join("boards").join(&board).join("rules.json")).unwrap(),
+    )
+    .unwrap();
+    let scoped = rules["scoped"].as_object().expect("scoped rules");
+    let via = &scoped["altium-gndviaclear"];
+    let gnd = via["scope"]["all"][0]["net"].as_str().unwrap();
+    assert!(gnd.starts_with("rail:"), "{rules}");
+    assert_eq!(
+        via["scope"],
+        serde_json::json!({"all": [{"net": gnd}, {"kind": "via"}]})
+    );
+    assert_eq!(via["set"]["clearance_nm"], 304_800);
+    let pad = &scoped["altium-gndpadssolid"];
+    assert_eq!(pad["set"]["connect"]["style"], "solid", "{rules}");
+    // Altium's priority 1 above its 2.
+    assert!(
+        via["priority"].as_i64() > pad["priority"].as_i64(),
+        "{rules}"
+    );
+    // The import's record no longer says they were dropped.
+    let rec = std::fs::read_to_string(root.join("imports/gen.json")).unwrap();
+    assert!(
+        !rec.contains("GndViaClear") && !rec.contains("GndPadsSolid"),
+        "{rec}"
+    );
+    // And the board's rules hold: the scoped clearance is the via's.
+    let shown = ryueda(&root, &["board", "rules", "show", &board]);
+    assert_eq!(shown["ok"], true, "{shown}");
+}
+
+/// gbpp's polygon rules (#1549): `InPolygon`, `OnTop` and `OnBottom` are
+/// queries, and a connect rule's second scope is the polygon's.
+#[test]
+fn polygon_layer_scopes_are_scoped_rules() {
+    let (_dir, root) = project();
+    let src = tempfile::tempdir().unwrap();
+    let (p, _) = altium_project::write(src.path(), &FIXTURE);
+    let v = ryueda(&root, &["import", "design", p.to_str().unwrap()]);
+    assert_eq!(v["ok"], true, "{v}");
+    let board = v["result"]["boards"][0].as_str().unwrap().to_owned();
+    let rules: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(root.join("boards").join(&board).join("rules.json")).unwrap(),
+    )
+    .unwrap();
+    let scoped = rules["scoped"].as_object().expect("scoped rules");
+    let outer = serde_json::json!({"any": [{"layer": ["bottom"]}, {"layer": ["top"]}]});
+    let clear = &scoped["altium-polyclearouter"];
+    assert_eq!(
+        clear["scope"],
+        serde_json::json!({"all": [{"kind": "pour"}, outer]}),
+        "{rules}"
+    );
+    assert_eq!(clear["set"]["clearance_nm"], 254_000);
+    let vias = &scoped["altium-viastoouter"];
+    assert_eq!(vias["scope"], serde_json::json!({"kind": "via"}), "{rules}");
+    assert_eq!(vias["scope2"], outer, "{rules}");
+    assert_eq!(vias["set"]["connect"]["style"], "solid");
+    let rec = std::fs::read_to_string(root.join("imports/gen.json")).unwrap();
+    assert!(
+        !rec.contains("PolyClearOuter") && !rec.contains("ViasToOuter"),
+        "{rec}"
+    );
+}
+
+/// ryueda 16.C: Altium's relief entries and angle become the spokes and
+/// angle the rules state, and a plane's connect rule a scoped rule on
+/// planes alone.
+#[test]
+fn relief_entries_and_angle_are_imported() {
+    let (_dir, root) = project();
+    let src = tempfile::tempdir().unwrap();
+    let (p, _) = altium_project::write(src.path(), &FIXTURE);
+    let v = ryueda(&root, &["import", "design", p.to_str().unwrap()]);
+    assert_eq!(v["ok"], true, "{v}");
+    let board = std::fs::read_dir(root.join("boards"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .next()
+        .unwrap();
+    let rules: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(root.join("boards").join(&board).join("rules.json")).unwrap(),
+    )
+    .unwrap();
+    let c = &rules["defaults"]["connect"];
+    assert_eq!(
+        (&c["spokes"], &c["angle"]),
+        (&serde_json::json!(4), &serde_json::json!(45)),
+        "{rules}"
+    );
+    let plane = rules["scoped"]
+        .as_object()
+        .unwrap()
+        .values()
+        .find(|s| s["scope"] == serde_json::json!({"kind": "plane"}))
+        .expect("the plane connect rule");
+    assert_eq!(plane["set"]["connect"]["spokes"], 2, "{rules}");
+    assert_eq!(plane["set"]["connect"]["style"], "thermal", "{rules}");
+    assert_eq!(plane["set"]["connect"]["gap_nm"], 254_000, "{rules}");
+}
+
 /// Each net's members as `designator.pin`, of `ryueda netlist`'s result.
 fn nets_of(nl: &serde_json::Value) -> BTreeSet<BTreeSet<String>> {
     nl["result"]["nets"]

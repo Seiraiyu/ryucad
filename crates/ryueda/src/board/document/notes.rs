@@ -16,10 +16,19 @@ pub const FAB_NOTES: &str = "NOTES:
 5. REMOVE ALL BURRS AND SHARP EDGES.
 6. DIMENSIONS ARE IN {unit_name}. DO NOT SCALE DRAWING.";
 
-/// A built-in note by name; 20.E adds `assembly-notes`.
+/// The assembly notes (IPC-A-610, J-STD-001; ryueda 20.E).
+pub const ASSEMBLY_NOTES: &str = "NOTES:
+1. ASSEMBLE TO IPC-A-610 CLASS {class}. SOLDER TO J-STD-001 CLASS {class}.
+2. DO NOT POPULATE PARTS MARKED DNP; THEIR PADS STAY UNSOLDERED.
+3. PIN 1 IS MARKED WITH A DOT, A CATHODE WITH A BAR, A POSITIVE TERMINAL WITH +.
+4. PARTS ARE ON BOTH SIDES WHERE A VIEW FROM BOTTOM IS SHOWN.
+5. DIMENSIONS ARE IN {unit_name}. DO NOT SCALE DRAWING.";
+
+/// A built-in note by name.
 pub fn template(name: &str) -> Option<&'static str> {
     match name {
         "fab-notes" => Some(FAB_NOTES),
+        "assembly-notes" => Some(ASSEMBLY_NOTES),
         _ => None,
     }
 }
@@ -142,6 +151,23 @@ mod tests {
             ["class", "mask_colour", "material", "silk_colour"]
         );
         assert_eq!(template("fab-notes"), Some(FAB_NOTES));
-        assert_eq!(template("assembly-notes"), None);
+        assert_eq!(template("assembly-notes"), Some(ASSEMBLY_NOTES));
+        assert_eq!(template("nope"), None);
+    }
+
+    #[test]
+    fn the_assembly_notes_ask_for_the_class_alone() {
+        let lines = fill(
+            ASSEMBLY_NOTES,
+            &BTreeMap::new(),
+            &builtins("Buck", crate::board::document::DocUnit::Mm),
+        );
+        let missing: std::collections::BTreeSet<&str> = lines
+            .iter()
+            .flat_map(|l| l.missing.iter().map(String::as_str))
+            .collect();
+        assert_eq!(missing.into_iter().collect::<Vec<_>>(), ["class"]);
+        assert!(lines.iter().any(|l| l.text.contains("IPC-A-610")));
+        assert!(lines.iter().any(|l| l.text.contains("DNP")));
     }
 }

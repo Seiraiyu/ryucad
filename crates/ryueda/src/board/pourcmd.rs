@@ -49,6 +49,12 @@ fn parsed<T: serde::de::DeserializeOwned>(a: &Value, key: &str, one_of: &str) ->
         .transpose()
 }
 
+/// A whole number given as a number or as text (`--spokes 2`, `"spokes": 2`).
+fn whole_of(v: &Value) -> Option<i64> {
+    v.as_i64()
+        .or_else(|| v.as_str().and_then(|t| t.trim().parse().ok()))
+}
+
 /// The optional settings an ask gives, laid over `p`.
 fn settle(p: &mut Pour, a: &Value, unit: Unit, rules: &super::rules::Rules) -> Result<()> {
     if let Some(v) = field(a, "priority") {
@@ -62,11 +68,24 @@ fn settle(p: &mut Pour, a: &Value, unit: Unit, rules: &super::rules::Rules) -> R
     if let Some(v) = field(a, "min_width") {
         p.min_width_nm = Some(positive(v, unit, "min-width")?);
     }
-    if let Some(c) = parsed::<Connect>(a, "connect", "thermal or solid")? {
+    if let Some(c) = parsed::<Connect>(a, "connect", "thermal, solid or none")? {
         p.connect = c;
     }
     if let Some(i) = parsed::<Islands>(a, "islands", "remove or keep")? {
         p.islands = i;
+    }
+    // ryueda 16.C: the spokes kept and wanted, and their angle.
+    if let Some(v) = field(a, "spokes") {
+        let n = whole_of(v)
+            .filter(|n| (2..=4).contains(n))
+            .ok_or_else(|| invalid(format!("--spokes is 2, 3 or 4, not {v}"), "spokes"))?;
+        p.spokes = Some(n as u8);
+    }
+    if let Some(v) = field(a, "spoke_angle") {
+        let n = whole_of(v)
+            .filter(|n| *n == 0 || *n == 45)
+            .ok_or_else(|| invalid(format!("--spoke-angle is 0 or 45, not {v}"), "spoke_angle"))?;
+        p.spoke_angle = Some(n as u16);
     }
     let gap = field(a, "thermal_gap")
         .map(|v| positive(v, unit, "thermal-gap"))
