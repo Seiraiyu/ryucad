@@ -26128,3 +26128,65 @@ fn the_review_checks_answer_to_the_correctness_rules() {
     let e = p.ok(&["lint", "--explain", "sch_level_mismatch"]);
     assert!(e["rule"].get("review").is_none(), "{e}");
 }
+
+/// #1589's case end to end: the RP2040's GPIO into a 5 V WS2812's DIN is
+/// a level mismatch; a 74AHCT1G125 between them on 5 V answers it; the
+/// same shifter DNP'd doesn't (one DNP: the tag, the parameter alike).
+#[test]
+fn the_ws2812_case() {
+    let p = Pair::rp2040();
+    // Laid out first: the engine lays the RP2040 out whole in a minute in
+    // a debug build (as a_level_mismatch_is_found_where_both_levels_are_known).
+    p.ok(&["layout"]);
+    ws2812(&p);
+    p.ok(&["layout"]);
+    let f = findings_of(&p, "mitayi", "sch_level_mismatch");
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!(f[0]["details"]["driver_level"], "3.3 V");
+    assert_eq!(f[0]["details"]["input_level"], "5 V");
+    // A shifter: A on LED_DATA from GPIO2, Y into DIN, powered from VBUS.
+    add_part(
+        &p,
+        "ahct125",
+        "U97",
+        &[
+            ("1", "A", "input", "left"),
+            ("2", "Y", "output", "right"),
+            ("3", "VCC", "power_in", "left"),
+            ("4", "GND", "power_in", "left"),
+            ("5", "~{OE}", "input", "left"),
+        ],
+        "ic",
+        json!({}),
+    );
+    p.ok(&[
+        "libcomp",
+        "edit",
+        "ahct125",
+        "--pin-data",
+        "A=tolerant:5.5V,vih:2V",
+        "--pin-data",
+        "Y=domain:VCC",
+    ]);
+    p.ok(&["disconnect", "mitayi/d90/4"]);
+    p.ok(&["connect", "mitayi/u97/1", "LED_DATA"]);
+    net_of(&p, "LED_5V", &["u97/2", "d90/4"]);
+    p.ok(&["connect", "mitayi/u97/3", "rail:vbus"]);
+    p.ok(&["connect", "mitayi/u97/4", "rail:gnd"]);
+    p.ok(&["connect", "mitayi/u97/5", "rail:gnd"]);
+    p.ok(&["layout"]);
+    let f = findings_of(&p, "mitayi", "sch_level_mismatch");
+    assert!(f.is_empty(), "the shifter answers it: {f:?}");
+    p.ok(&["tag", "U97", "--block", "mitayi", "--add", "dnp"]);
+    p.ok(&["layout"]);
+    // The DNP'd shifter is never electrically present: LED_5V has no
+    // driver, so DIN is floating, not mismatched.
+    let floating = findings_of(&p, "mitayi", "sch_input_floating");
+    assert_eq!(
+        floating.iter().filter(|f| f["refs"][0] == "d90").count(),
+        1,
+        "{floating:?}"
+    );
+    let f = findings_of(&p, "mitayi", "sch_level_mismatch");
+    assert!(f.is_empty(), "{f:?}");
+}
