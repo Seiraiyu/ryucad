@@ -23693,3 +23693,43 @@ fn the_rp2040_gains_a_bus_port_and_an_spi_harness() {
     assert!(kinds["harness"].contains("flash/s1"), "{kinds:?}");
     assert!(kinds["bus"].contains("flash/s1"), "{kinds:?}");
 }
+
+/// ryueda 18.D: a project rule's findings appear wherever the lint's do,
+/// both ways: describe, a layout's summary, place's description, the
+/// scene, and `lint`'s list of rules in effect.
+#[test]
+fn a_project_rule_is_judged_in_describe_place_scene_and_lint() {
+    let p = Pair::breakout();
+    p.ok(&["layout"]);
+    p.write(
+        "board/rules/no_nets.json",
+        r#"{"kind":"ryueda.rule","format":1,"id":"no_nets","what":"Nets are named NOPE",
+        "weight":2,"select":{"kind":"net"},"require":{"name":"NOPE"}}"#,
+    );
+    let d = p.ok(&["describe", "--block", "breakout"]);
+    let found: Vec<&Value> = d["blocks"][0]["sheets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|s| s["findings"].as_array().unwrap())
+        .filter(|f| f["code"] == "user_no_nets")
+        .collect();
+    assert!(!found.is_empty(), "{d}");
+    assert!(found.iter().all(|f| f["source"] == "rule"
+        && f["points"] == 2
+        && f["details"]["rule"] == "project:no_nets"));
+    let placed = p.ok(&["place", "breakout", "--dry-run", "orient R1 90"]);
+    assert!(
+        placed["description"].to_string().contains("user_no_nets"),
+        "{placed}"
+    );
+    let s = p.ok(&["scene", "--block", "breakout"]);
+    assert!(s["findings"].to_string().contains("user_no_nets"), "{s}");
+    let l = p.ok(&["lint"]);
+    let rules = &l["user_rules"]["rules"];
+    assert_eq!(rules[0]["full"], "project:no_nets", "{l}");
+    assert_eq!(
+        (rules[0]["weight"].clone(), rules[0]["layer"].clone()),
+        (json!(2), json!("project"))
+    );
+}

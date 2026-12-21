@@ -1844,6 +1844,7 @@ impl Project {
             crate::sim::bench::SIMS,
             crate::dreview::record::REVIEW,
             crate::comment::COMMENTS,
+            crate::rulelang::rule::DIR,
         ] {
             out.extend(files_of(root, folder));
         }

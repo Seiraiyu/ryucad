@@ -205,6 +205,8 @@ pub fn tracks(rel: &str) -> bool {
     use crate::comment::COMMENTS;
     use crate::dreview::checklist::CHECKLISTS_DIR;
     use crate::dreview::record::REVIEW;
+    // Schematic rules (ryueda 18.D).
+    use crate::rulelang::rule::DIR as RULES;
     let p: Vec<&str> = rel.split('/').collect();
     if p.iter().any(|s| s.is_empty() || *s == "..") {
         return false;
@@ -213,7 +215,7 @@ pub fn tracks(rel: &str) -> bool {
         [f] => crate::project::ROOT_FILES.contains(f),
         [d, _] => [
             DESIGNS, RAILS, CLASSES, PRESETS, IMPORTS, SIMS, PROPERTIES, LIBRARY, BLOCKS, BOARDS,
-            REVIEW, COMMENTS,
+            REVIEW, COMMENTS, RULES,
         ]
         .contains(d),
         [d, c, _] if *d == REVIEW => *c == CHECKLISTS_DIR,

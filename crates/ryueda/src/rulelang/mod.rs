@@ -70,3 +70,63 @@ pub fn judge_block(
     }
     (found, scores)
 }
+
+/// The design a block is judged in: the first, by ID, whose root reaches
+/// it.
+pub fn design_of(p: &Project, b: &crate::id::Id) -> Option<crate::id::Id> {
+    p.conn.designs.iter().find_map(|(id, d)| {
+        let root = &d.item.as_ref().ok()?.root;
+        p.conn.reached(root).contains(&b).then(|| id.clone())
+    })
+}
+
+/// Block `b`'s rule findings and its sheets' scores with them (see
+/// [`judge_block`]), judged in the design that reaches it (with no
+/// netlist, and so no electrical findings, when none does or it doesn't
+/// flatten); `personal` is the person's rules (`None` for `check`).
+pub fn block_findings(
+    p: &Project,
+    b: &crate::design::BlockFiles,
+    laid: &crate::schem::Laid,
+    personal: Option<&serde_json::Value>,
+) -> (Vec<Found>, Vec<ryusch::lint::Score>) {
+    let layers = Layers::of(p, personal);
+    block_findings_with(p, b, laid, &layers)
+}
+
+/// [`block_findings`] under rules already read.
+pub fn block_findings_with(
+    p: &Project,
+    b: &crate::design::BlockFiles,
+    laid: &crate::schem::Laid,
+    layers: &Layers,
+) -> (Vec<Found>, Vec<ryusch::lint::Score>) {
+    if layers.rules.is_empty() {
+        let (_, scores) =
+            ryusch::lint::lint_with(&laid.built.input, &laid.outcome, &crate::lint::prefs(p));
+        return (Vec::new(), scores);
+    }
+    let nl = design_of(p, &b.id).and_then(|d| crate::netlist::flattened(p, &d).ok());
+    let empty;
+    let nl = match &nl {
+        Some(n) => n.as_ref(),
+        None => {
+            empty = crate::netlist::Netlist {
+                design: b.id.clone(),
+                root: b.id.clone(),
+                occurrences: Vec::new(),
+                nets: Vec::new(),
+            };
+            &empty
+        }
+    };
+    judge_block(p, b, laid, nl, layers)
+}
+
+/// A finding as describe, scene and the layout answers list it, beside
+/// the lint's: `source: rule`.
+pub fn finding_json(f: &Found) -> serde_json::Value {
+    let mut v = serde_json::to_value(f).unwrap_or_default();
+    v["source"] = serde_json::json!("rule");
+    v
+}

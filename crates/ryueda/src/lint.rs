@@ -156,6 +156,29 @@ fn save(session: &mut crate::session::Session, prefs: &Prefs) -> Result<()> {
     crate::write::commit(session, "lint.json", w)
 }
 
+/// The user rules in effect (ryueda 18.D) as `lint.get` lists them, and
+/// the faults of those left out.
+pub fn user_rules(l: &crate::rulelang::Layers) -> Value {
+    let list: Vec<Value> = l
+        .rules
+        .iter()
+        .map(|r| {
+            json!({
+                "full": r.full,
+                "layer": r.layer.name(),
+                "what": r.rule.what,
+                "severity": r.severity.as_str(),
+                "weight": r.weight,
+                "locked": r.locked,
+                "mandatory": r.rule.mandatory,
+                "when": r.rule.when,
+                "path": r.path,
+            })
+        })
+        .collect();
+    json!({"rules": list, "faults": crate::fault::list(&l.faults)})
+}
+
 /// `lint.get`: the project's preferences, the rules (default weights,
 /// what each finds, why, how to fix it, its evidence), and the project's
 /// revision; with `explain`, one rule and the project's weight and
@@ -190,10 +213,12 @@ pub fn get(p: &Project, explain: Option<&str>) -> Result<Value> {
         }
         return Ok(v);
     }
+    let users = crate::rulelang::Layers::of(p, crate::rulelang::layers::personal().as_ref());
     Ok(json!({
         "prefs": prefs(p),
         "own": p.lint.item.clone().unwrap_or_default(),
         "rules": rules(),
+        "user_rules": user_rules(&users),
         "revision": p.revision,
     }))
 }
