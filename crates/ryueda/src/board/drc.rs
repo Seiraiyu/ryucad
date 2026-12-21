@@ -4443,8 +4443,11 @@ impl Kept {
     const OVER: u8 = u8::MAX;
 
     fn of(f: &Finding) -> Kept {
+        // A pour's acute corners are judged whole, as its necks are; only
+        // track joins are scoped (ryueda 16.D).
+        let whole = f.code == Code::CopperAcuteAngle && f.details["with"] == "pour";
         let mut k = Kept {
-            scoped: SCOPED.contains(&f.code),
+            scoped: SCOPED.contains(&f.code) && !whole,
             regional: REGIONAL.contains(&f.code),
             n: 0,
             h: [0; 3],

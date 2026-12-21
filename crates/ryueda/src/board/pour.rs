@@ -1167,6 +1167,77 @@ pub fn fill_in_order(
 }
 
 /// `pour_empty`, `pour_thermal_starved`, `pour_neck` (ryueda 16.C) and
+/// The corners of a fill where the gap between its copper is sharper
+/// than `least` millidegrees (ryueda 16.D's acid traps): each vertex
+/// where the copper turns more than a half turn, judged against the
+/// points at least 10 µm along each side of it (so a corner the fill
+/// rounded is one corner), one per run of such vertices, the sharpest.
+/// Tiled pieces are merged first. Ordered by point.
+pub(crate) fn acid_traps(fill: &Polygons, least: i64) -> Vec<(Point, i64)> {
+    const D: i128 = 10_000;
+    let merged = poly::simplify(&fill.rings(), poly::FillRule::NonZero);
+    let mut out = Vec::new();
+    for p in &merged.polygons {
+        for (k, ring) in std::iter::once(&p.outer).chain(&p.holes).enumerate() {
+            let m = ring.len();
+            if m < 3 {
+                continue;
+            }
+            let area: i128 = (0..m)
+                .map(|i| {
+                    let (a, b) = (ring[i], ring[(i + 1) % m]);
+                    i128::from(a.x) * i128::from(b.y) - i128::from(b.x) * i128::from(a.y)
+                })
+                .sum();
+            // Copper lies left of an outer ring wound counterclockwise and
+            // right of a hole wound so; `side` is +1 where copper is left.
+            let side = if (area > 0) == (k == 0) { 1 } else { -1 };
+            let far = |i: usize, step: isize| -> Option<Point> {
+                let b = ring[i];
+                (1..m)
+                    .map(|j| ring[(i as isize + step * j as isize).rem_euclid(m as isize) as usize])
+                    .find(|q| q.minus(b).len2() >= D * D)
+            };
+            let mut hits: Vec<(usize, i64)> = Vec::new();
+            for i in 0..m {
+                let b = ring[i];
+                let (Some(a), Some(c)) = (far(i, -1), far(i, 1)) else {
+                    continue;
+                };
+                // Turning against the copper: the gap is the narrow side.
+                if ryu_board::geom::orient(a, b, c).signum() * side >= 0 {
+                    continue;
+                }
+                let (u, v) = (a.minus(b), c.minus(b));
+                if super::angle::below(u, v, least) {
+                    hits.push((i, super::angle::mdeg(u, v)));
+                }
+            }
+            // One a run of neighbours: the sharpest.
+            let mut run: Option<(usize, usize, i64)> = None;
+            let flush = |r: Option<(usize, usize, i64)>, out: &mut Vec<(Point, i64)>| {
+                if let Some((_, best, angle)) = r {
+                    out.push((ring[best], angle));
+                }
+            };
+            for (i, angle) in hits {
+                run = match run {
+                    Some((last, best, a)) if i == last + 1 => {
+                        Some((i, if angle < a { i } else { best }, a.min(angle)))
+                    }
+                    r => {
+                        flush(r, &mut out);
+                        Some((i, i, angle))
+                    }
+                };
+            }
+            flush(run, &mut out);
+        }
+    }
+    out.sort_by_key(|(p, _)| (p.x, p.y));
+    out
+}
+
 /// `copper_contact_uncertain` of each fill (a DRC rule).
 pub fn findings(s: &BoardShapes, board: &str, rules: &Rules) -> Vec<super::drc::Finding> {
     use crate::fault::Severity;
@@ -1201,6 +1272,37 @@ pub fn findings(s: &BoardShapes, board: &str, rules: &Rules) -> Vec<super::drc::
                         json!({"net": f.net, "layer": lname, "at": [k.at.x, k.at.y],
                                "width_nm": k.width, "rule_nm": least.value,
                                "rule": least.source, "rule_kind": "plane_neck_min"}),
+                    ));
+                }
+            }
+        }
+        // Acid traps: a gap in the copper narrower than the least angle
+        // at a corner (ryueda 16.D), whole-board as necks are.
+        {
+            let mut subject = rules.subject_net(Some(f.net.as_str()));
+            subject.kind = Some(if f.whole { Kind::Plane } else { Kind::Pour });
+            subject.layer = Some(lname.as_str());
+            let least = rules.acute_angle_min_of(&subject);
+            if least.value > 0 {
+                for (at, angle) in acid_traps(&f.polygons, least.value) {
+                    out.push(super::drc::finding(
+                        Code::CopperAcuteAngle,
+                        Severity::Warning,
+                        board,
+                        vec![format!("{me}#corner/{},{}", at.x, at.y)],
+                        format!(
+                            "{me}'s copper meets at {}° round a gap at ({}, {}), under the {}° \
+                             {} asks: an acid trap; move what cuts it, or set acute_angle_min",
+                            super::angle::deg(angle),
+                            crate::textconv::mm(at.x),
+                            crate::textconv::mm(at.y),
+                            super::angle::deg(least.value),
+                            least.source
+                        ),
+                        json!({"net": f.net, "layer": lname, "at": [at.x, at.y],
+                               "angle_mdeg": angle, "rule_mdeg": least.value,
+                               "rule": least.source, "rule_kind": "acute_angle_min",
+                               "with": "pour"}),
                     ));
                 }
             }
@@ -1587,6 +1689,56 @@ mod tests {
             seen += 1;
         }
         assert!(seen >= 3, "{seen}");
+    }
+
+    /// ryueda 16.D: a keepout's 30° point cutting into a plane leaves a
+    /// 30° gap in its copper, an acid trap: `copper_acute_angle` with
+    /// `with: "pour"` at the point; none without the keepout.
+    #[test]
+    fn an_acid_trap_in_a_fill_is_an_acute_angle() {
+        use ryu_board::geom::{Point, Region};
+        use ryu_board::model::Polarity;
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("r1", "1", (3 * MM, 5 * MM), (MM, MM), Some("gnd"));
+        s.id = "b".into();
+        let pours = vec![(Id::parse("p1", "pour").unwrap(), plane("gnd"))];
+        let acute = |s: &BoardShapes| -> Vec<serde_json::Value> {
+            let mut s = s.clone();
+            s.pours = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
+            findings(&s, "b", &rules())
+                .into_iter()
+                .filter(|f| f.code == Code::CopperAcuteAngle)
+                .map(|f| f.details)
+                .collect()
+        };
+        assert!(acute(&s).is_empty(), "{:?}", acute(&s));
+        // A 30° point at (10, 5), opening to the right past the board.
+        let t = 3_215_390; // 12 mm · tan 15°
+        let tri = ryu_board::shape::polygon(&[
+            Point::new(10 * MM, 5 * MM),
+            Point::new(22 * MM, 5 * MM - t),
+            Point::new(22 * MM, 5 * MM + t),
+        ])
+        .unwrap();
+        s.keepouts.push(crate::board::shapes::KeepoutInfo {
+            reference: "b:keepout/k1".into(),
+            part: None,
+            layers: vec![0],
+            keeps: vec![crate::footprint::Keep::Pours],
+            shape: Shape::regions(Polarity::Positive, [Region::solid(tri)]),
+            max_height_nm: None,
+            side: None,
+        });
+        let got = acute(&s);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0]["with"], "pour");
+        let (x, y) = (
+            got[0]["at"][0].as_i64().unwrap() - 10 * MM,
+            got[0]["at"][1].as_i64().unwrap() - 5 * MM,
+        );
+        assert!(x * x + y * y < (MM / 2) * (MM / 2), "{got:?}");
+        let a = got[0]["angle_mdeg"].as_i64().unwrap();
+        assert!((29_000..31_000).contains(&a), "{got:?}");
     }
 
     /// ryueda 16.C: a plane pinched between two other nets' pads is

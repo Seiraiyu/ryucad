@@ -233,7 +233,7 @@ pub fn acute_joins(s: &BoardShapes, board: &str, rules: &Rules, scope: &Scope) -
 }
 
 /// Millidegrees as degrees, to three places at most.
-fn deg(m: i64) -> String {
+pub(crate) fn deg(m: i64) -> String {
     let t = format!("{}.{:03}", m / 1000, (m % 1000).abs());
     t.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
