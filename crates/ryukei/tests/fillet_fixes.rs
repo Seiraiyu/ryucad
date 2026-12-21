@@ -392,7 +392,22 @@ fn a_squircles_rim_written_to_four_decimals_is_filleted() {
         });
         assert_eq!(top.len(), 8);
         let blends: Vec<_> = top.iter().map(|&e| fillet(e, r * MM)).collect();
-        let f = blended(&b, &blends);
+        // release/0.12 only (release 12p4, the owner's option 1): this
+        // line's self-intersection check can't settle the pairs where the
+        // corner arcs' fillets meet the side arcs' at the rim's eight
+        // tangent vertices at 1 mm, written to four decimals or not, and
+        // leaves them `CannotCheck`. ryukei 30.A's tangent-vertex cover
+        // (#1713) settles them on main, where this test asserts no fault
+        // at all (`blended`). Any other fault, or another count, fails.
+        let (f, _) = blend(K, &b, &blends).unwrap();
+        let faults = check_intersections(&f);
+        assert!(
+            faults
+                .iter()
+                .all(|x| matches!(x, ryukei::check::Fault::CannotCheck { .. })),
+            "{faults:?}"
+        );
+        assert_eq!(faults.len(), if r < 2.0 { 8 } else { 0 }, "{faults:?}");
         // What the fillet takes, against the prism's own mesh: the walls'
         // chords cancel.
         let (a, d) = corner(r);
