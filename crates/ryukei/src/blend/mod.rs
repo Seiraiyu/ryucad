@@ -279,6 +279,26 @@ fn once(
             .expect("taken once");
         plan::finish(body, specs, c, *ci, parts, &near, meter)
     });
+    // A chain free to rail on either face whose rail ran off one end, the
+    // other face's cut running on there (#1786 item 2), rails on the other
+    // face instead: tried only where it failed, so nothing that builds
+    // changes.
+    let mut chains: Vec<chain::Chain> = chains.to_vec();
+    let mut plans = plans;
+    for (ci, p) in plans.iter_mut().enumerate() {
+        let Err(Error::InvalidBlend(BlendError::Overflow { .. })) = p else {
+            continue;
+        };
+        let Some(flipped) = chains[ci].flipped(specs) else {
+            continue;
+        };
+        let parts = plan::partials(body, specs, &flipped, meter)?;
+        if let Ok(q) = plan::finish(body, specs, &flipped, ci, parts, &near, meter) {
+            *p = Ok(q);
+            chains[ci] = flipped;
+        }
+    }
+    let chains = &chains[..];
     let plans = plans.into_iter().collect::<Result<Vec<_>, _>>()?;
     overflow::check(body, specs, chains, &plans, &near)?;
     let mut out = body.clone();

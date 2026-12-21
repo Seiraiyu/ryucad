@@ -1500,6 +1500,101 @@ fn fillet_runs_section(golden: &mut Golden) {
     record(&mut s, blend(key, &first, &fillets(&pass, mm)));
 }
 
+fn fillet_ends_section(golden: &mut Golden) {
+    use ryukei::blend::{BlendKind, Chamfer, EdgeBlend, blend};
+    use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
+    use ryukei::name::{Journal, Name};
+    use ryukei::topo::Body;
+    let mut s = golden.section("fillet_ends");
+    let key = OpKey(0x3243);
+    let record =
+        |s: &mut ryukei_testkit::Section, r: Result<(Body, Journal), ryukei::Error>| match r {
+            Ok((r, journal)) => {
+                s.str(&r.dump());
+                s.u64(journal.events().len() as u64);
+                hash_mesh(s, &tessellate(&r, &MeshParams::new(2e-4, 0.5)).unwrap());
+            }
+            Err(e) => s.str(&format!("{e:?}")),
+        };
+    // A 40 × 30 × 10 mm prism with R5 corners, notched from below past
+    // x = 6 mm: the notch's bottom edge ends on each wall just past its
+    // straight run's tangent vertex.
+    let mm = 1e-3;
+    let p = Point2::new;
+    let line = |k: u128, a: Point2, b: Point2| Segment {
+        key: SegmentKey(k),
+        curve: Curve2::Line2(Line2::through(a, b).unwrap()),
+        t0: 0.0,
+        t1: a.distance(b),
+    };
+    let big = 5.0 * mm;
+    let arc = |k: u128, x: f64, y: f64, t0: f64| Segment {
+        key: SegmentKey(k),
+        curve: Curve2::Circle2(
+            Circle2::new(
+                Frame2::new(p(x, y), Vector2::new(1.0, 0.0), true).unwrap(),
+                big,
+            )
+            .unwrap(),
+        ),
+        t0,
+        t1: t0 + core::f64::consts::FRAC_PI_2,
+    };
+    let (w, l) = (40.0 * mm, 30.0 * mm);
+    let (a, b) = (w - big, l - big);
+    let half = core::f64::consts::FRAC_PI_2;
+    let z = Vector3::new(0.0, 0.0, 1.0);
+    let base = ValidProfile::new(Profile {
+        frame: Frame::new(Point3::ORIGIN, z, Vector3::new(1.0, 0.0, 0.0)).unwrap(),
+        loops: vec![Loop {
+            key: LoopKey(1),
+            segments: vec![
+                line(11, p(big, 0.0), p(a, 0.0)),
+                arc(12, a, big, -half),
+                line(13, p(w, big), p(w, b)),
+                arc(14, a, b, 0.0),
+                line(15, p(a, l), p(big, l)),
+                arc(16, big, b, half),
+                line(17, p(0.0, b), p(0.0, big)),
+                arc(18, big, big, 2.0 * half),
+            ],
+        }],
+    })
+    .unwrap();
+    let rounded = extrude(key, &base, z, 0.0, 10.0 * mm).unwrap().0;
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    // The notch's key picks the rail face: 3 the underside, 7 the notch's
+    // side (railed on the underside again, its other face, #1786).
+    for (k, kind) in [
+        (3, BlendKind::Fillet { radius: 2.0 * mm }),
+        (7, BlendKind::Fillet { radius: 2.0 * mm }),
+        (3, BlendKind::Chamfer(Chamfer::Equal { distance: 2.0 * mm })),
+    ] {
+        let notch = primitive::block(OpKey(k), 35.0 * mm, 32.0 * mm, 7.0 * mm, &Rigid::IDENTITY)
+            .unwrap()
+            .0;
+        let tool = Tool {
+            key: ToolKey(1),
+            body: &notch,
+            place: Rigid::translation(Vector3::new(6.0 * mm, -mm, -mm)),
+        };
+        let notched = boolean(OpKey(5), BooleanOp::Subtract, &rounded, &[tool])
+            .unwrap()
+            .0;
+        let edge: Vec<Name> = notched
+            .edges()
+            .filter(|&e| {
+                let x = notched.edge(e).unwrap();
+                let [p, q] = [x.start, x.end].map(|v| notched.vertex(v).unwrap().point);
+                near(p.x, 6.0 * mm) && near(q.x, 6.0 * mm) && near(p.z, 0.0) && near(q.z, 0.0)
+            })
+            .map(|e| notched.edge(e).unwrap().name)
+            .collect();
+        let blends: Vec<EdgeBlend> = edge.iter().map(|&edge| EdgeBlend { edge, kind }).collect();
+        record(&mut s, blend(key, &notched, &blends));
+    }
+}
+
 fn corners_section(golden: &mut Golden) {
     use FaceRole::*;
     use ryukei::blend::{BlendKind, Chamfer, EdgeBlend, blend};
@@ -4284,6 +4379,7 @@ sections! {
     blends => blends_section,
     fillet_fixes => fillet_fixes_section,
     fillet_runs => fillet_runs_section,
+    fillet_ends => fillet_ends_section,
     corners => corners_section,
     blend_booleans => blend_booleans_section,
     heal => heal_section,

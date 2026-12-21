@@ -84,6 +84,31 @@ The design is document 94 in the Coxswain planning project `ryucad-ryukei`; this
   - NIST FTC 07's creased join (#378), whose crease `tangent_along` doesn't certify;
   - a fillet past half the curvature radius of a non-circular edge, such as #1786 item 3's rolled corner at 1 + 2 mm, which is a pipe and is `RadiusTooLarge`.
 
+## Ends across a smooth run (decided in ryukei 32.C, #1786)
+
+- **Why.** #1786's pedestal's opening feet at 2.5 mm and more (W = 50) were refused `Overflow`. The rail on the underside, at x = W/2 + r, passed the bore's smooth vertex, where its side arc turns into its corner arc, so it crossed the corner arc's rim edge and not the cut that `end::crossing` looks at.
+- **The rule.** Where a rail misses its cut (`EndFail::Overflow`), `chain::run_on` looks at the cut's far end w. If three edges meet there, and the cut runs on into `next` (tangent for the blend's size, `next_tangent`), an edge between the rail face and another face F, and the third edge `smooth` between the end face and F is smooth for the blend (its bend, or `tangent_along` within `TOUCH_TOLERANCE / s`), the rail's crossing is taken on `next` against F's surface. This comes before 31.B's `capped_crossing`. One run per end: runs on both sides stay `Overflow`.
+- **The end.** A run end is a `Joint::Fan` of [F, the end face] with `run: Some(Run)`. `build::run_build` starts it:
+  1. SEMV splits `next` at the rail's crossing and `smooth` at the blend's.
+  2. MEF and KEF move the triangle between them from F into the rail face.
+  3. MEF and KEF move the corner at w from the rail face into the end face.
+  4. KEV removes `smooth`'s stub and w.
+
+  The fan then builds as any fan. w is journalled `Replaced` by the blend's faces. The overflow check lets the rail pass the run's cut.
+- **Flips.** `finish` takes a run on side 0. Where a free chain's plan fails `Overflow`, `once` plans it again railed on its edges' other faces (`Chain::flipped`). A free chain is open, ends at both ends, and has only plain joins between. This is tried only after a failure, so nothing that built changes.
+- **Tied end curves.** A chamfer's plane through a corner arc's cylinder meets it twice inside the strip, so `end_curve`'s two candidate arcs tie. The arc whose middle keeps within `reach` (the ball's diameter) of the crossings and the vertex is taken, where only one does; otherwise the result is `Uncertain` as before.
+- **Testing and limits.** `tests/fillet_fixes.rs` (release only) covers:
+  - a notched R5 prism's fillets and chamfers on both rail faces against an exact integral;
+  - the pedestal's feet against the walls' exact thickness;
+  - the fuzz target's run cases (`blend_bytes::run_case`, a first byte of 8 modulo 16) over two notch keys. The self-intersection check runs under 2^21 units. Only #1840's class (a fillet ending across a corner cylinder, 10.8M units to certify clear) may go unchecked, and one of that class per corner is checked in full.
+
+  The `fillet_ends` golden section covers the new paths. Still refused:
+  - a rail that runs past more than one vertex;
+  - runs on both sides of one end;
+  - `resize_blend` and `delete_blend` of the pedestal's feet, `HealAmbiguous` in the local re-trim as on v0.12.3 (#1836).
+
+  Open cost: #1840, `crossing_beside` on a fillet ending across a cylinder.
+
 ## Tangency within the resolution (decided in release 0.8.1)
 
 Issues #265 and #379, from the NIST corpus.

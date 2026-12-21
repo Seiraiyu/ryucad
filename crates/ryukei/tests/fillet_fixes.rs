@@ -549,3 +549,387 @@ fn kinked_prisms_build_within_their_blends_reach() {
         }
     }
 }
+
+/// #1786 item 2 in small: a 40 × 30 × 10 mm prism with R5 corners,
+/// notched from below beyond x = 6 mm (6 mm high, right through in y), so
+/// the notch's bottom edge at x = 6 runs from the wall y = 0 to y = 30
+/// just past where each wall's straight run turns into its corner arc
+/// (x = 5). Filleted `r`, the rail on the underside, at x = 6 − r, misses
+/// the straight rim from r = 1 and crosses the corner arc's instead: the
+/// cut runs on past the smooth vertex. The ends are the vertical walls,
+/// so the fillet takes its corner's section at x, times the prism's
+/// length there. `key` is the notch's.
+fn notched_corner_filleted(r: f64, key: u128) -> (Body, Body) {
+    notched_corner_blended(key, fillet_or(r, false))
+}
+
+/// A fillet of `r` mm, or with `chamfer` an equal chamfer of `r` mm, as a
+/// function of the edge.
+fn fillet_or(r: f64, chamfer: bool) -> impl Fn(Name) -> EdgeBlend {
+    move |edge| {
+        if chamfer {
+            EdgeBlend {
+                edge,
+                kind: BlendKind::Chamfer(ryukei::blend::Chamfer::Equal { distance: r * MM }),
+            }
+        } else {
+            fillet(edge, r * MM)
+        }
+    }
+}
+
+/// The notched prism of [`notched_corner_filleted`] with `blend` of its
+/// notch's bottom edge.
+fn notched_corner_blended(key: u128, blend: impl Fn(Name) -> EdgeBlend) -> (Body, Body) {
+    use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
+    let prism = rounded_prism(40.0 * MM, 30.0 * MM, 5.0 * MM, 10.0 * MM, &Rigid::IDENTITY);
+    let notch = primitive::block(OpKey(key), 35.0 * MM, 32.0 * MM, 7.0 * MM, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let tool = Tool {
+        key: ToolKey(1),
+        body: &notch,
+        place: Rigid::translation(Vector3::new(6.0 * MM, -MM, -MM)),
+    };
+    let b = boolean(OpKey(4), BooleanOp::Subtract, &prism, &[tool])
+        .unwrap()
+        .0;
+    let edge = edges_where(&b, &Rigid::IDENTITY, |p, q| {
+        at(p[0], 6.0 * MM) && at(q[0], 6.0 * MM) && at(p[2], 0.0) && at(q[2], 0.0)
+    });
+    assert_eq!(edge.len(), 1);
+    let f = blended(&b, &[blend(edge[0])]);
+    (b, f)
+}
+
+/// What the notch's fillet of `r` mm takes, in mm³: its corner's height
+/// above the underside at each x (`u = r sin θ` past its axis), times the
+/// prism's length there (30 mm less the corner arcs' bites below x = 5),
+/// by Simpson's rule over θ, split where x = 5.
+fn notched_corner_taken(r: f64) -> f64 {
+    notched_corner_taken_by(r, false)
+}
+
+/// As [`notched_corner_taken`], or with `chamfer` for an equal chamfer of
+/// `r` mm: its corner's height at `u = r sin θ` past the chamfer's foot is
+/// `u`.
+fn notched_corner_taken_by(r: f64, chamfer: bool) -> f64 {
+    let x0 = 6.0;
+    let length = |x: f64| {
+        if x < 5.0 {
+            30.0 - 2.0 * (5.0 - math::sqrt(25.0 - (5.0 - x) * (5.0 - x)))
+        } else {
+            30.0
+        }
+    };
+    let f = |t: f64| {
+        let x = x0 - r + r * math::sin(t);
+        let height = if chamfer {
+            r * math::sin(t)
+        } else {
+            r * (1.0 - math::cos(t))
+        };
+        height * length(x) * r * math::cos(t)
+    };
+    let simpson = |a: f64, b: f64| {
+        let n = 4000;
+        let h = (b - a) / f64::from(n);
+        (0..=n)
+            .map(|i| {
+                let w = if i == 0 || i == n {
+                    1.0
+                } else if i % 2 == 1 {
+                    4.0
+                } else {
+                    2.0
+                };
+                w * f(a + h * f64::from(i))
+            })
+            .sum::<f64>()
+            * h
+            / 3.0
+    };
+    let s = (5.0 - x0 + r) / r;
+    if s > 0.0 && s < 1.0 {
+        let t5 = math::asin(s);
+        simpson(0.0, t5) + simpson(t5, PI / 2.0)
+    } else {
+        simpson(0.0, PI / 2.0)
+    }
+}
+
+/// #1786 item 2: a fillet whose rail runs past its cut's smooth end onto
+/// the next rim edge, its end curve over both end faces.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn a_fillet_whose_rail_runs_past_its_cut_ends_across_the_run() {
+    // The notch's key decides which face the rail takes: with 3 the
+    // underside, whose cut runs on; with 4 the notch's side, so the chain
+    // rails on the underside instead.
+    for (key, r) in [(3, 0.5), (3, 2.0), (3, 4.0), (4, 2.0), (4, 4.0)] {
+        let (b, f) = notched_corner_filleted(r, key);
+        let mm3 = 1e-9;
+        let taken = (volume(&b, 2e-7) - volume(&f, 2e-7)) / mm3;
+        near(taken, notched_corner_taken(r), 2.0 * chord_bound(r, 30.0));
+    }
+    // Chamfers end the same way; their faces are planes, so only the
+    // walls' arcs are meshed.
+    for (key, d) in [(3, 0.5), (3, 2.0), (4, 2.0)] {
+        let (b, f) = notched_corner_blended(key, fillet_or(d, true));
+        let mm3 = 1e-9;
+        let taken = (volume(&b, 2e-7) - volume(&f, 2e-7)) / mm3;
+        near(
+            taken,
+            notched_corner_taken_by(d, true),
+            2.0 * chord_bound(d, 30.0),
+        );
+    }
+}
+
+/// #1786's pedestal in the kernel: the outer squircle (45.5 mm half
+/// across, R200 sides, R19.25 corners) 38 mm tall, its bore (38.5, R193,
+/// R11.26) 35 mm deep from below, and the opening, `w` mm wide from y =
+/// 30 mm, 22 mm high: the opening's two bottom edges, each filleted `r`.
+fn pedestal_feet(w: f64, r: f64) -> (Body, Body) {
+    use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
+    let outer = arc_prism(&squircle(45.5, 200.0, 19.25, None), 38.0);
+    let bore = arc_prism(&squircle(38.5, 193.0, 11.26, None), 35.0);
+    let opening = primitive::block(OpKey(3), w * MM, 30.0 * MM, 23.0 * MM, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let tools = [
+        Tool {
+            key: ToolKey(1),
+            body: &bore,
+            place: Rigid::translation(Vector3::new(0.0, 0.0, -MM)),
+        },
+        Tool {
+            key: ToolKey(2),
+            body: &opening,
+            place: Rigid::translation(Vector3::new(-w / 2.0 * MM, 30.0 * MM, -MM)),
+        },
+    ];
+    let b = boolean(OpKey(4), BooleanOp::Subtract, &outer, &tools)
+        .unwrap()
+        .0;
+    let feet = edges_where(&b, &Rigid::IDENTITY, |p, q| {
+        let x = |s: [f64; 3]| at(s[0].abs(), w / 2.0 * MM);
+        x(p) && x(q) && at(p[2], 0.0) && at(q[2], 0.0)
+    });
+    assert_eq!(feet.len(), 2, "{feet:?}");
+    let blends: Vec<_> = feet.iter().map(|&e| fillet(e, r * MM)).collect();
+    let f = blended(&b, &blends);
+    (b, f)
+}
+
+/// What the pedestal's two feet of `r` mm take, in mm³: each corner's
+/// height above the underside at x (`u = r sin θ` in from the opening's
+/// side), times the wall's thickness there, from the bore's +y boundary
+/// to the outer wall's (each its side arc out to its tangent point, then
+/// its corner arc), by Simpson's rule over θ, split where either
+/// boundary changes arc.
+fn pedestal_feet_taken(w: f64, r: f64) -> f64 {
+    let edge = |half: f64, big: f64, small: f64| {
+        let a = half - big;
+        let d = big - small;
+        let c = (2.0 * a + (4.0 * a * a - 8.0 * (a * a - d * d)).sqrt()) / 4.0;
+        let tx = big * c / d;
+        (a, c, tx, big, small)
+    };
+    let y = |(a, c, tx, big, small): (f64, f64, f64, f64, f64), x: f64| {
+        if x <= tx {
+            a + math::sqrt(big * big - x * x)
+        } else {
+            c + math::sqrt(small * small - (x - c) * (x - c))
+        }
+    };
+    let (outer, bore) = (edge(45.5, 200.0, 19.25), edge(38.5, 193.0, 11.26));
+    let x0 = w / 2.0;
+    let x_of = |t: f64| x0 + r - r * math::sin(t);
+    let f = |t: f64| {
+        let x = x_of(t);
+        r * (1.0 - math::cos(t)) * (y(outer, x) - y(bore, x)) * r * math::cos(t)
+    };
+    let simpson = |a: f64, b: f64| {
+        let n = 4000;
+        let h = (b - a) / f64::from(n);
+        (0..=n)
+            .map(|i| {
+                let k = if i == 0 || i == n {
+                    1.0
+                } else if i % 2 == 1 {
+                    4.0
+                } else {
+                    2.0
+                };
+                k * f(a + h * f64::from(i))
+            })
+            .sum::<f64>()
+            * h
+            / 3.0
+    };
+    // θ where x reaches each tangent point, in order.
+    let mut cuts: Vec<f64> = [outer.2, bore.2]
+        .iter()
+        .map(|&tx| (x0 + r - tx) / r)
+        .filter(|s| *s > 0.0 && *s < 1.0)
+        .map(math::asin)
+        .collect();
+    cuts.sort_by(f64::total_cmp);
+    let mut ends = vec![0.0];
+    ends.extend(cuts);
+    ends.push(PI / 2.0);
+    2.0 * ends.windows(2).map(|p| simpson(p[0], p[1])).sum::<f64>()
+}
+
+/// #1786 item 2: the pedestal's feet at 2.5, 3 and 4 mm with the opening
+/// 50 mm wide. Past r = 27.026 − w/2 (2.03 mm) the rail on the underside
+/// runs past the bore's side arc onto its corner arc, and past 2.19 mm
+/// past the outer wall's too: each end lies across a smooth run.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn the_pedestals_feet_end_across_its_walls_smooth_runs() {
+    for (w, r) in [
+        (50.0, 1.0),
+        (50.0, 2.5),
+        (50.0, 3.0),
+        (50.0, 4.0),
+        (46.0, 4.5),
+    ] {
+        let (b, f) = pedestal_feet(w, r);
+        let mm3 = 1e-9;
+        let taken = (volume(&b, 2e-7) - volume(&f, 2e-7)) / mm3;
+        near(
+            taken,
+            pedestal_feet_taken(w, r),
+            2.0 * chord_bound(r, 2.0 * 8.0),
+        );
+    }
+}
+
+/// The fuzz target's runs (`blend_bytes::run_case`), every corner, notch
+/// and size over two notch keys: a rounded prism notched just past its
+/// corner arcs' tangent vertices, its notch's foot blended across them or
+/// not. Every blend that stays on the notch's side (below its 0.6 height)
+/// and inside the corner arc builds, checks clean and meshes.
+///
+/// A fillet whose rail runs onto the corner arc (larger than δ), ending
+/// across its cylinder, can cost about 10.8M units (9.6 s) in
+/// `crossing_beside` to certify clear, against under 2M for every other
+/// case (#1840). Here those cases are built and meshed but not checked,
+/// and counted; one per corner is checked in full.
+/// [`notched_prisms_checked_under_a_budget`] checks them all.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn notched_prisms_end_across_their_runs() {
+    let (built, checked, unchecked) = run_cases(false);
+    eprintln!(
+        "run cases: {built} built, {checked} checked, {} of #1840's class left unchecked",
+        unchecked.len()
+    );
+    assert_eq!(unchecked.len(), RUN_SLOW_CLASS, "{unchecked:?}");
+    assert!(checked > 0);
+    // #1840's class checked in full, one per corner: the 2δ fillet at
+    // δ 0.02 (10.8M units at big 0.3).
+    for g in 0..3u8 {
+        let slow = [0, g, 0, 0, 0, 3, 0, 1, 0, 1];
+        let case = ryukei_testkit::blend_bytes::run_case(&slow).expect("a body");
+        let (r, _) = blend(K, &case.body, &case.blends).unwrap();
+        assert_eq!(check_intersections(&r), [], "{slow:?}");
+    }
+}
+
+/// [`notched_prisms_end_across_their_runs`]'s cases with #1840's class
+/// checked too, each under [`RUN_CHECK_BUDGET`]: only that class may pass
+/// it, at most [`RUN_UNCHECKED`] cases. About 15 minutes (893 s on an
+/// Apple M4): the budget is noticed only after `crossing_beside` returns.
+#[test]
+#[ignore = "15 minutes: #1840's checks, run by hand (ryukei 32.C Task 9)"]
+fn notched_prisms_checked_under_a_budget() {
+    let (built, checked, unchecked) = run_cases(true);
+    eprintln!(
+        "run cases: {built} built, {checked} checked, {} unchecked past the budget (#1840): \
+         {unchecked:?}",
+        unchecked.len()
+    );
+    assert!(unchecked.len() <= RUN_UNCHECKED, "{unchecked:?}");
+    assert!(checked > 0);
+}
+
+/// The run cases, over two notch keys: how many built, how many were
+/// checked clean, and those of #1840's class (a fillet larger than δ)
+/// left unchecked, every case if `all`, under [`RUN_CHECK_BUDGET`] (and
+/// past it), or else without a check.
+#[allow(clippy::needless_range_loop)] // the indices are the case's bytes
+fn run_cases(all: bool) -> (usize, usize, Vec<[u8; 10]>) {
+    use ryukei_testkit::blend_bytes::run_case;
+    let bigs = [0.3, 0.5, 0.8];
+    let deltas = [0.02, 0.05, 0.1, 0.2];
+    let times = [0.5, 0.9, 1.1, 2.0, 5.0];
+    let (mut built, mut checked, mut unchecked) = (0, 0, Vec::new());
+    for g in 0..bigs.len() {
+        for d in 0..deltas.len() {
+            for t in 0..times.len() {
+                for key in 0..2u8 {
+                    for kind in 0..2u8 {
+                        let bytes = [0, g as u8, 0, d as u8, 0, t as u8, 0, key, 0, kind];
+                        let case = run_case(&bytes).expect("a body");
+                        let size = deltas[d] * times[t];
+                        let inside = size < 0.5 && size < bigs[g];
+                        let slow = kind == 1 && size > deltas[d];
+                        match blend(K, &case.body, &case.blends) {
+                            Ok((r, _)) => {
+                                assert_eq!(check(&r), [], "{bytes:?}");
+                                if slow && !all {
+                                    unchecked.push(bytes);
+                                } else {
+                                    let work = ryukei::work::Work::unlimited()
+                                        .with_budget(RUN_CHECK_BUDGET);
+                                    match ryukei::check::check_intersections_with(&r, &work) {
+                                        Ok(faults) => {
+                                            assert_eq!(faults, [], "{bytes:?}");
+                                            checked += 1;
+                                        }
+                                        Err(Error::BudgetExceeded { .. }) => {
+                                            assert!(slow, "{bytes:?} past the budget, not #1840's");
+                                            unchecked.push(bytes);
+                                        }
+                                        Err(e) => panic!("{bytes:?}: {e:?}"),
+                                    }
+                                }
+                                let m = tessellate(&r, &MeshParams::new(1e-3, 0.1)).unwrap();
+                                assert!(m.faults.is_empty(), "{bytes:?} {:?}", m.faults);
+                                built += 1;
+                            }
+                            Err(Error::InvalidBlend(e)) => {
+                                assert!(!inside, "{bytes:?} refused: {e:?}");
+                            }
+                            Err(e) => panic!("{bytes:?}: {e:?}"),
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (built, checked, unchecked)
+}
+
+/// The run cases' budget for a self-intersection check: above the most a
+/// case outside #1840's class spends (1.8M units).
+const RUN_CHECK_BUDGET: u64 = 1 << 21;
+
+/// How many run cases may pass that budget: #1840's, 44 when counted.
+const RUN_UNCHECKED: usize = 44;
+
+/// How many run cases are #1840's class (a fillet larger than δ) and
+/// build: 64 when counted.
+const RUN_SLOW_CLASS: usize = 64;
