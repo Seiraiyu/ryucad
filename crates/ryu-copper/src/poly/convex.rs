@@ -125,6 +125,67 @@ pub(crate) fn one_ring(a: &Rings, rule_a: FillRule, b: &Rings, op: Op) -> Option
     })
 }
 
+/// The ring's box when it is an axis-aligned rectangle as booleans and
+/// `rect_polys` give it: counterclockwise from its least corner, with
+/// area.
+fn as_rect(r: &[Point]) -> Option<ryu_board::geom::Rect> {
+    let [p0, p1, p2, p3] = r else {
+        return None;
+    };
+    let ok =
+        p0.x < p2.x && p0.y < p2.y && p1.x == p2.x && p1.y == p0.y && p3.x == p0.x && p3.y == p2.y;
+    ok.then(|| ryu_board::geom::Rect::new(*p0, *p2))
+}
+
+/// The general boolean's answer for two operands it needs no sweep for:
+/// both without rings (nothing), an intersection with an operand without
+/// rings (nothing), or two axis-aligned rectangles intersected (their
+/// boxes' intersection: every vertex and crossing is an integer point,
+/// so snap rounding moves nothing and splits edges only where they meet).
+pub(crate) fn two_rings(
+    a: &Rings,
+    rule_a: FillRule,
+    b: &Rings,
+    rule_b: FillRule,
+    op: Op,
+) -> Option<Polygons> {
+    let bound = a.bound.max(b.bound) + 1;
+    let none = || Polygons {
+        polygons: Vec::new(),
+        bound,
+    };
+    if a.rings.is_empty() && b.rings.is_empty() {
+        return Some(none());
+    }
+    if op != Op::Intersection {
+        return None;
+    }
+    if a.rings.is_empty() || b.rings.is_empty() {
+        return Some(none());
+    }
+    let ([ra], [rb]) = (a.rings.as_slice(), b.rings.as_slice()) else {
+        return None;
+    };
+    if !rule_a.inside(1) || rule_a.inside(0) || !rule_b.inside(1) || rule_b.inside(0) {
+        return None;
+    }
+    let (x, y) = (as_rect(ra)?, as_rect(rb)?);
+    let (min, max) = (
+        Point::new(x.min.x.max(y.min.x), x.min.y.max(y.min.y)),
+        Point::new(x.max.x.min(y.max.x), x.max.y.min(y.max.y)),
+    );
+    if min.x >= max.x || min.y >= max.y {
+        return Some(none());
+    }
+    Some(Polygons {
+        polygons: vec![Polygon {
+            outer: vec![min, Point::new(max.x, min.y), max, Point::new(min.x, max.y)],
+            holes: Vec::new(),
+        }],
+        bound,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,6 +328,83 @@ mod tests {
             }
         }
         assert!(taken > 2000, "only {taken} seeded hulls took the fast path");
+    }
+
+    fn rect(x0: i64, y0: i64, x1: i64, y1: i64) -> Vec<Point> {
+        vec![p(x0, y0), p(x1, y0), p(x1, y1), p(x0, y1)]
+    }
+
+    fn same_two(a: Rings, b: Rings, op: Op) -> bool {
+        match two_rings(&a, FillRule::NonZero, &b, FillRule::NonZero, op) {
+            Some(fast) => {
+                assert_eq!(
+                    fast,
+                    general(&a, FillRule::NonZero, &b, FillRule::NonZero, op),
+                    "{a:?} {b:?}"
+                );
+                true
+            }
+            None => false,
+        }
+    }
+
+    #[test]
+    fn rectangles_and_empty_operands_are_the_general_paths() {
+        let r = |x0, y0, x1, y1| Rings::new(vec![rect(x0, y0, x1, y1)], 1);
+        let none = Rings::default();
+        assert!(same_two(none.clone(), none.clone(), Op::Union));
+        assert!(same_two(r(0, 0, 9, 9), none.clone(), Op::Intersection));
+        assert!(same_two(none.clone(), r(0, 0, 9, 9), Op::Intersection));
+        // Overlapping, nested, sharing an edge, touching at a corner or a
+        // side, apart, and 2 nm apart as a tile's window and an area are.
+        assert!(same_two(r(0, 0, 10, 10), r(5, 5, 15, 15), Op::Intersection));
+        assert!(same_two(r(0, 0, 10, 10), r(2, 2, 8, 8), Op::Intersection));
+        assert!(same_two(r(0, 0, 10, 10), r(0, 0, 10, 4), Op::Intersection));
+        assert!(same_two(
+            r(0, 0, 10, 10),
+            r(10, 10, 20, 20),
+            Op::Intersection
+        ));
+        assert!(same_two(
+            r(0, 0, 10, 10),
+            r(10, 0, 20, 10),
+            Op::Intersection
+        ));
+        assert!(same_two(
+            r(0, 0, 10, 10),
+            r(30, 30, 40, 40),
+            Op::Intersection
+        ));
+        assert!(same_two(
+            r(8_480_000, 2_750_000, 9_760_000, 3_250_000),
+            r(9_760_002, 2_749_998, 9_800_000, 3_250_002),
+            Op::Intersection
+        ));
+        // Not this path's: a union of rectangles, a clockwise one, three rings.
+        assert!(!same_two(r(0, 0, 10, 10), r(5, 5, 15, 15), Op::Union));
+        let cw = Rings::new(vec![vec![p(0, 0), p(0, 10), p(10, 10), p(10, 0)]], 1);
+        assert!(!same_two(cw, r(5, 5, 15, 15), Op::Intersection));
+        // Four corners on a box's sides that aren't its rectangle: the
+        // first edge tilts up to (10, 3).
+        let tilted = Rings::new(vec![vec![p(0, 0), p(10, 3), p(10, 10), p(0, 10)]], 1);
+        assert!(!same_two(tilted, r(5, 0, 15, 15), Op::Intersection));
+        let two = Rings::new(vec![rect(0, 0, 4, 4), rect(6, 6, 9, 9)], 1);
+        assert!(!same_two(two, r(0, 0, 10, 10), Op::Intersection));
+    }
+
+    #[test]
+    fn seeded_rectangles_are_the_general_paths() {
+        let mut g = Lcg::new(0x21d0_0002);
+        for k in 0..4000 {
+            let reach = [4, 30, 1_000, 8_000_000][k % 4];
+            let mut one = || {
+                let (x0, y0) = (g.range(0, reach), g.range(0, reach));
+                let (x1, y1) = (x0 + g.range(1, reach), y0 + g.range(1, reach));
+                Rings::new(vec![rect(x0, y0, x1, y1)], g.range(0, 3))
+            };
+            let (a, b) = (one(), one());
+            assert!(same_two(a, b, Op::Intersection));
+        }
     }
 
     /// The convex hull, counterclockwise from the least point, with the
