@@ -6,6 +6,7 @@ pub mod board;
 pub mod board_tile;
 pub mod canvas;
 pub mod comments;
+pub mod documents;
 pub mod filter;
 pub mod find;
 pub mod platform;
