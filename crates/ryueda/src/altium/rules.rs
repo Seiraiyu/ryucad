@@ -1016,6 +1016,10 @@ fn preset(b: &mut Board, _r: &mut Rounding) {
         if let Some(e) = s.edge_clearance_nm {
             p.edge_clearance_nm = p.edge_clearance_nm.min(e);
         }
+        // The source's mask sliver rule (ryueda 23.C, #1763): gbpp's is 0.
+        if let Some(m) = s.mask_sliver_min_nm {
+            p.mask_bridge_nm = p.mask_bridge_nm.min(m);
+        }
     }
     for (_, t) in b.tracks.values() {
         p.track_width_min_nm = p.track_width_min_nm.min(t.width_nm);
@@ -1701,5 +1705,31 @@ mod tests {
         );
         assert_eq!(b.rules.via_in_pad, None);
         assert!(b.scoped.values().all(|s| s.rule.set.via_in_pad.is_none()));
+    }
+
+    #[test]
+    fn the_preset_is_no_stricter_than_the_sources_sliver_rule() {
+        // ryueda 23.C (#1763): gbpp states a 0 mil sliver; the board's
+        // own preset's floor comes down to it, as for clearances, so the
+        // rule isn't a fault under the preset.
+        let doc = PcbDoc {
+            rules: vec![props(
+                "|RULEKIND=MinimumSolderMaskSliver|NAME=MS|PRIORITY=1|SCOPE1EXPRESSION=All|MINSOLDERMASKWIDTH=0mil",
+            )],
+            ..PcbDoc::default()
+        };
+        let mut b = board();
+        assert!(b.preset.mask_bridge_nm > 0);
+        apply(
+            &doc,
+            &mut design(),
+            &mut b,
+            &BTreeMap::new(),
+            "b",
+            &mut Vec::new(),
+            &mut Rounding::default(),
+        );
+        assert_eq!(b.rules.mask_sliver_min_nm, Some(0));
+        assert_eq!(b.preset.mask_bridge_nm, 0);
     }
 }
