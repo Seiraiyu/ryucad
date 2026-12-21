@@ -15,6 +15,10 @@
 //!                                       "socket_depth": "1.3 mm"}}}}}
 //! ```
 //!
+//! At format 2 (ryucad 50.B) a size may list `"lengths": ["6 mm", "8 mm"]`,
+//! the lengths on sale for a series outside the catalogue, which
+//! `fasteners place` chooses from.
+//!
 //! A size's thread is its `thread` (`STANDARD:SIZE`), else the series'
 //! `thread_standard` (`iso_metric` when none) with the size's key.
 
@@ -26,7 +30,9 @@ use std::collections::BTreeMap;
 
 pub const COMPONENTS: &str = "components.json";
 pub const KIND: &str = "ryucad.components";
-pub const FORMAT: u64 = 1;
+/// Format 2 (ryucad 50.B) adds a size's `lengths`; a file without them
+/// stays format 1 and keeps its bytes.
+pub const FORMAT: u64 = 2;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SizeEntry {
@@ -36,6 +42,9 @@ pub struct SizeEntry {
     pub thread: Option<String>,
     pub ends: Option<Vec<String>>,
     pub note: Option<String>,
+    /// The lengths a series outside the catalogue sells this size in, as
+    /// written: quantities' text or numbers (format 2, ryucad 50.B).
+    pub lengths: Option<Vec<Value>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -85,6 +94,7 @@ fn text(v: Value, at: &str, what: &str) -> Result<String> {
 /// A table from its JSON, every key checked against its series' family.
 pub fn from_json(v: &Value) -> Result<Components> {
     let mut o = header(v, KIND, FORMAT)?;
+    let format = v["format"].as_u64().unwrap_or(1);
     let mut out = Components::default();
     let all = o.take_opt("series").unwrap_or_else(|| json!({}));
     let all = all
@@ -146,6 +156,26 @@ pub fn from_json(v: &Value) -> Result<Components> {
                         entry.ends = Some(ends.filter(|e| e.len() == 2).ok_or_else(|| {
                             invalid(&kat, "ends is [bottom, top], each stud, bore or none")
                         })?);
+                    }
+                    "lengths" => {
+                        if format < 2 {
+                            return Err(invalid(
+                                &kat,
+                                "lengths is format 2's: write \"format\": 2 to list a size's lengths",
+                            )
+                            .with("reason", "lengths_need_format_2"));
+                        }
+                        let list = x
+                            .as_array()
+                            .filter(|a| !a.is_empty())
+                            .filter(|a| a.iter().all(|l| l.is_string() || l.is_number()))
+                            .ok_or_else(|| {
+                                invalid(
+                                    &kat,
+                                    "lengths is a list of quantities: [\"6 mm\", \"8 mm\"]",
+                                )
+                            })?;
+                        entry.lengths = Some(list.clone());
                     }
                     d if fam.required.contains(&d) || fam.optional.contains(&d) => {
                         if !(x.is_string() || x.is_number()) {
@@ -220,6 +250,36 @@ mod tests {
     }
 
     #[test]
+    fn a_size_lists_its_lengths_on_sale_at_format_2() {
+        let mut v = json!({"format": 2, "kind": "ryucad.components",
+            "series": {"ACME": {"family": "socket_head_screw", "supplier": "Acme",
+                "sizes": {"M3": {"head_diameter": "5.5 mm", "head_height": "3 mm",
+                                 "socket_across_flats": "2.5 mm", "socket_depth": "1.3 mm",
+                                 "lengths": ["6 mm", "8 mm", 10]}}}}});
+        let t = from_json(&v).unwrap();
+        assert_eq!(
+            t.series["ACME"].sizes["M3"].lengths,
+            Some(vec![json!("6 mm"), json!("8 mm"), json!(10)])
+        );
+        // At format 1, lengths is refused, naming the format it needs.
+        v["format"] = json!(1);
+        let e = from_json(&v).unwrap_err();
+        assert_eq!(e.details["reason"], "lengths_need_format_2");
+        assert_eq!(e.details["pointer"], "/series/ACME/sizes/M3/lengths");
+        // An empty list, or a length that isn't a quantity, is refused.
+        v["format"] = json!(2);
+        v["series"]["ACME"]["sizes"]["M3"]["lengths"] = json!([]);
+        assert!(from_json(&v).is_err());
+        v["series"]["ACME"]["sizes"]["M3"]["lengths"] = json!([true]);
+        assert!(from_json(&v).is_err());
+        // Format 1 without lengths reads as it always has.
+        assert_eq!(
+            from_json(&table()).unwrap().series["EDLA"].sizes["M3"].lengths,
+            None
+        );
+    }
+
+    #[test]
     fn a_table_refuses_what_its_family_doesnt_have() {
         let mut v = table();
         v["series"]["EDLA"]["sizes"]["M3"]["shoe_size"] = json!("9 mm");
@@ -232,7 +292,7 @@ mod tests {
             "unknown_family"
         );
         let mut v = table();
-        v["format"] = json!(2);
+        v["format"] = json!(3);
         assert!(from_json(&v).is_err(), "too new");
     }
 
