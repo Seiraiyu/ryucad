@@ -1,0 +1,274 @@
+//! ryukei 32's fillet fixes from field use (design 1531), against exact
+//! volumes: every result passes the checker and the self-intersection
+//! check, meshes without faults, and encloses what Pappus says. Its own
+//! helpers, so each plan cherry-picks onto `release/0.12` alone. The
+//! cases are slow in a debug build: full.yml runs this file in release.
+
+use ryukei::blend::{BlendKind, EdgeBlend, blend};
+use ryukei::check::{check, check_intersections};
+use ryukei::geom::{Rigid, Vector3};
+use ryukei::mesh::{MeshParams, check_mesh, tessellate};
+use ryukei::name::{Name, OpKey};
+use ryukei::primitive;
+use ryukei::topo::Body;
+use ryukei::{BlendError, Error};
+use ryukei_testkit::Lcg;
+use std::f64::consts::PI;
+
+const K: OpKey = OpKey(0x32);
+const MM: f64 = 1e-3;
+
+/// The volume a sound body's mesh at `chord` encloses.
+fn volume(b: &Body, chord: f64) -> f64 {
+    assert_eq!(check(b), []);
+    let m = tessellate(b, &MeshParams::new(chord, 0.1)).unwrap();
+    assert!(m.faults.is_empty(), "{:?}", m.faults);
+    check_mesh(b, &m).unwrap();
+    m.welded_triangles()
+        .map(|t| {
+            let [a, b, c] = t.map(|i| m.positions[i as usize].to_vector());
+            a.dot(b.cross(c)) / 6.0
+        })
+        .sum()
+}
+
+fn near(got: f64, want: f64, tol: f64) {
+    assert!((got - want).abs() <= tol, "{got} against {want}");
+}
+
+fn fillet(edge: Name, radius: f64) -> EdgeBlend {
+    EdgeBlend {
+        edge,
+        kind: BlendKind::Fillet { radius },
+    }
+}
+
+/// The area of the corner a fillet of radius `r` takes from a square
+/// edge, and how far its centroid is from the edge along each face.
+fn corner(r: f64) -> (f64, f64) {
+    (
+        (1.0 - PI / 4.0) * r * r,
+        r * (10.0 - 3.0 * PI) / (12.0 - 3.0 * PI),
+    )
+}
+
+/// The blended body, checked clean.
+fn blended(b: &Body, blends: &[EdgeBlend]) -> Body {
+    let (r, _) = blend(K, b, blends).unwrap();
+    assert_eq!(check_intersections(&r), []);
+    r
+}
+
+/// The refusal of a blend that should be refused.
+fn refused(r: Result<(Body, ryukei::name::Journal), Error>) -> BlendError {
+    match r {
+        Err(Error::InvalidBlend(e)) => e,
+        Ok(_) => panic!("built"),
+        Err(e) => panic!("{e:?}"),
+    }
+}
+
+/// A `w` × `l` rectangle with its corners rounded `big`, from the origin
+/// in the xy plane, extruded `h` along z, all placed by `at`.
+fn rounded_prism(w: f64, l: f64, big: f64, h: f64, at: &Rigid) -> Body {
+    use ryukei::geom::{Circle2, Curve2, Frame, Frame2, Line2, Point2, Point3, Vector2};
+    use ryukei::sweep::{Loop, LoopKey, Profile, Segment, SegmentKey, ValidProfile, extrude};
+    use std::f64::consts::FRAC_PI_2;
+    let p = Point2::new;
+    let line = |key: u128, a: Point2, b: Point2| Segment {
+        key: SegmentKey(key),
+        curve: Curve2::Line2(Line2::through(a, b).unwrap()),
+        t0: 0.0,
+        t1: a.distance(b),
+    };
+    // A quarter circle of radius `big` about (x, y), counterclockwise
+    // from `t0`.
+    let arc = |key: u128, x: f64, y: f64, t0: f64| {
+        let f = Frame2::new(p(x, y), Vector2::new(1.0, 0.0), true).unwrap();
+        Segment {
+            key: SegmentKey(key),
+            curve: Curve2::Circle2(Circle2::new(f, big).unwrap()),
+            t0,
+            t1: t0 + FRAC_PI_2,
+        }
+    };
+    let (a, b) = (w - big, l - big);
+    let up = at.apply_vector(Vector3::new(0.0, 0.0, 1.0));
+    let frame = Frame::new(
+        at.apply_point(Point3::ORIGIN),
+        up,
+        at.apply_vector(Vector3::new(1.0, 0.0, 0.0)),
+    )
+    .unwrap();
+    let profile = ValidProfile::new(Profile {
+        frame,
+        loops: vec![Loop {
+            key: LoopKey(1),
+            segments: vec![
+                line(11, p(big, 0.0), p(a, 0.0)),
+                arc(12, a, big, -FRAC_PI_2),
+                line(13, p(w, big), p(w, b)),
+                arc(14, a, b, 0.0),
+                line(15, p(a, l), p(big, l)),
+                arc(16, big, b, FRAC_PI_2),
+                line(17, p(0.0, b), p(0.0, big)),
+                arc(18, big, big, PI),
+            ],
+        }],
+    })
+    .unwrap();
+    extrude(OpKey(2), &profile, up, 0.0, h).unwrap().0
+}
+
+/// The names of the edges whose two ends pass `f`, read in the frame
+/// `at` placed the body by.
+fn edges_where(b: &Body, at: &Rigid, f: impl Fn([f64; 3], [f64; 3]) -> bool) -> Vec<Name> {
+    let back = at.inverse();
+    let local = |v| {
+        let p = back.apply_point(b.vertex(v).unwrap().point);
+        [p.x, p.y, p.z]
+    };
+    b.edges()
+        .filter(|&e| {
+            let x = b.edge(e).unwrap();
+            f(local(x.start), local(x.end))
+        })
+        .map(|e| b.edge(e).unwrap().name)
+        .collect()
+}
+
+fn at(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-9
+}
+
+/// A rounded prism's volume with its top edges filleted at `r` (Pappus):
+/// each straight run takes the corner's area along its length, each
+/// rounded corner that area turned a quarter about its axis at the
+/// centroid's radius, `big − d`.
+fn rounded_prism_filleted(w: f64, l: f64, big: f64, h: f64, r: f64) -> f64 {
+    let prism = (w * l - (4.0 - PI) * big * big) * h;
+    let (area, d) = corner(r);
+    let runs = 2.0 * (w - 2.0 * big) + 2.0 * (l - 2.0 * big);
+    prism - area * (runs + 2.0 * PI * (big - d))
+}
+
+/// How far a mesh at a 1 µm chord may miss a fillet's volume in mm³: the
+/// chord along its arc, along `len` mm.
+fn chord_bound(r: f64, len: f64) -> f64 {
+    1e-3 * PI / 2.0 * r * len
+}
+
+/// #1782's plate, 40 × 20 × 5 mm with R3 corners drawn in the sketch: its
+/// top edges filleted past half the corners' radius (each corner a band
+/// of a spindle torus), up to just below it, against Pappus and the
+/// issue's two values (3937.0259 mm³ at r = 1, SOLIDWORKS's 3865.1935 at
+/// r = 2); at the corners' own radius refused, naming a corner arc.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn a_rounded_plates_top_is_filleted_past_half_its_corners() {
+    let (w, l, big, h) = (40.0, 20.0, 3.0, 5.0);
+    let b = rounded_prism(w * MM, l * MM, big * MM, h * MM, &Rigid::IDENTITY);
+    let top = edges_where(&b, &Rigid::IDENTITY, |p, q| {
+        at(p[2], h * MM) && at(q[2], h * MM)
+    });
+    assert_eq!(top.len(), 8);
+    near(rounded_prism_filleted(w, l, big, h, 1.0), 3937.0259, 1e-4);
+    near(rounded_prism_filleted(w, l, big, h, 2.0), 3865.1935, 1e-4);
+    for r in [1.0, 1.4, 1.5, 2.0, 2.9, 2.99, 2.998] {
+        let blends: Vec<EdgeBlend> = top.iter().map(|&e| fillet(e, r * MM)).collect();
+        let got = volume(&blended(&b, &blends), 1e-6) / (MM * MM * MM);
+        near(
+            got,
+            rounded_prism_filleted(w, l, big, h, r),
+            chord_bound(r, 120.0),
+        );
+    }
+    let blends: Vec<EdgeBlend> = top.iter().map(|&e| fillet(e, big * MM)).collect();
+    let err = refused(blend(K, &b, &blends));
+    assert!(
+        matches!(err, BlendError::RadiusTooLarge { edge } if top.contains(&edge)),
+        "{err:?}"
+    );
+}
+
+/// #1782's second case: a 20 mm cube with R3 on one vertical edge, then
+/// the top edge chain that runs round it (line, R3 arc, line) filleted
+/// past half the arc's radius.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn a_chain_round_an_earlier_fillet_past_half_its_radius() {
+    let id = Rigid::IDENTITY;
+    let s = 20.0 * MM;
+    let cube = primitive::block(OpKey(1), s, s, s, &id).unwrap().0;
+    let upright = edges_where(&cube, &id, |p, q| {
+        at(p[0], s) && at(q[0], s) && at(p[1], s) && at(q[1], s)
+    });
+    assert_eq!(upright.len(), 1);
+    let b = blended(&cube, &[fillet(upright[0], 3.0 * MM)]);
+    let chain = edges_where(&b, &id, |p, q| {
+        let side = |p: [f64; 3]| at(p[0], s) || at(p[1], s);
+        at(p[2], s) && at(q[2], s) && side(p) && side(q)
+    });
+    assert_eq!(chain.len(), 3, "line, arc, line");
+    let (area3, _) = corner(3.0);
+    for r in [1.0, 2.0, 2.99] {
+        let (area, d) = corner(r);
+        // The issue's value at r = 1 is 7953.139 mm³.
+        let want = 8000.0 - area3 * 20.0 - area * (34.0 + PI / 2.0 * (3.0 - d));
+        let blends: Vec<EdgeBlend> = chain.iter().map(|&e| fillet(e, r * MM)).collect();
+        let got = volume(&blended(&b, &blends), 1e-6) / (MM * MM * MM);
+        near(got, want, chord_bound(r, 40.0));
+    }
+}
+
+/// #1782 on seeded rounded prisms placed anywhere: the top rim filleted
+/// from half to 0.95 of the corners' radius against Pappus. Every one
+/// builds and checks clean.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn rounded_prisms_filleted_past_half_their_corners() {
+    let mut g = Lcg::new(0x3241_6261_6e64);
+    for case in 0..16 {
+        let axis = loop {
+            let v = Vector3::new(
+                g.next_f64(-1.0, 1.0),
+                g.next_f64(-1.0, 1.0),
+                g.next_f64(-1.0, 1.0),
+            );
+            if v.length() > 0.2 {
+                break v.normalize().unwrap();
+            }
+        };
+        let t = Vector3::new(
+            g.next_f64(-3.0, 3.0),
+            g.next_f64(-3.0, 3.0),
+            g.next_f64(-3.0, 3.0),
+        );
+        let place = Rigid::translation(t).then_after(&Rigid::rotation(axis, g.next_f64(0.0, PI)));
+        let big = g.next_f64(0.2, 0.6);
+        let (w, l) = (g.next_f64(1.5, 3.0), g.next_f64(1.5, 3.0));
+        let h = g.next_f64(1.0, 2.0);
+        let r = big * g.next_f64(0.5, 0.95);
+        let b = rounded_prism(w, l, big, h, &place);
+        let top = edges_where(&b, &place, |p, q| at(p[2], h) && at(q[2], h));
+        assert_eq!(top.len(), 8, "case {case}");
+        let blends: Vec<EdgeBlend> = top.iter().map(|&e| fillet(e, r)).collect();
+        let (out, _) = blend(K, &b, &blends).unwrap_or_else(|e| panic!("case {case}: {e:?}"));
+        assert_eq!(check_intersections(&out), [], "case {case}");
+        let want = rounded_prism_filleted(w, l, big, h, r);
+        let got = volume(&out, 1e-4);
+        assert!(
+            (got - want).abs() <= 1e-4 * want,
+            "case {case}: {got} against {want}"
+        );
+    }
+}

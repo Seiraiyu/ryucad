@@ -114,3 +114,31 @@ fn a_symbol_index_past_the_file_is_refused() {
         }
     }
 }
+
+/// #1441: the corpus's `job` with its drill and copper rounds mutated to
+/// `r4313671`, 110 m across, built its copper in 21 s and 4.9 GB and ran
+/// the `odb` target out of memory. Past `MAX_SPAN` a name is no standard
+/// symbol, so those two drills and four pads are left out, and the copper
+/// builds in milliseconds.
+#[test]
+fn a_round_wider_than_any_board_is_left_out() {
+    use ryudfm::odb::{Job, Limits, ReadOptions, read};
+    let copper = |data: &[u8]| {
+        let limits = Limits {
+            entries: 10_000,
+            bytes: 64 << 20,
+            file_bytes: 16 << 20,
+        };
+        let job = Job::from_archive("fuzz", &data[1..], limits).expect("the archive opens");
+        let b = read(&job, &ReadOptions::default()).expect("the job reads");
+        ryudfm::copper::CopperBoard::new(std::sync::Arc::new(b))
+    };
+    let counts =
+        |c: &ryudfm::copper::CopperBoard| (c.built.left_out.len(), c.built.layout.holes.len());
+    let wide = copper(include_bytes!(
+        "../../../fuzz/corpus/odb/oom-e37ae657e904ed30f0510ac734c02cd4c7156bc8"
+    ));
+    let clean = copper(include_bytes!("../../../fuzz/corpus/odb/job"));
+    assert_eq!(counts(&clean), (0, 4));
+    assert_eq!(counts(&wide), (6, 2));
+}
