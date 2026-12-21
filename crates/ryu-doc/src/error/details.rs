@@ -1327,6 +1327,33 @@ details! {
         key("reference", Str, "The reference layer that doesn't cover it."),
         key("uncertain", Bool, "Whether the cover is within the fill's error bound."),
     ],
+    DrcReferenceSplit => [
+        key("track", Str, "The track, by ID."),
+        key("net", Str, "The track's net."),
+        key("layer", Str, "The track's copper layer."),
+        key("reference", Str, "The reference layer the split is on."),
+        key(
+            "pours",
+            Arr,
+            "The pours it lies over, by ID, in the order the track meets them: the first of each net, two or more.",
+        ),
+        key(
+            "nets",
+            Arr,
+            "The nets the reference changes between, one per pour in `pours`.",
+        ),
+        key(
+            "at",
+            Arr,
+            "The last sample over the first pour before the next: `[x, y]`, nanometres.",
+        ),
+        key(
+            "rule",
+            Str,
+            "Where the severity came from: `rule:<id>`, `class:<id>`, `board`, or `ryueda`.",
+        ),
+        key("rule_kind", Str, "`return_path`."),
+    ],
     ImpedanceUnreachable => [
         key("net", Str, "The net."),
         key("layer", Str, "The layer."),
@@ -1359,7 +1386,29 @@ details! {
     ],
     PourThermalStarved => [
         key("spokes", Num, "The thermal spokes that reach the pad."),
-        key("wanted", Num, "The spokes wanted: 2."),
+        key(
+            "wanted",
+            Num,
+            "The spokes wanted: the connection's resolved count, else 2 (ryueda 16.C).",
+        ),
+        key(
+            "rule",
+            Str,
+            "Where the wanted count came from: `pad`, `rule:<id>`, `pour`, `class:<id>`, `board` or `ryueda`.",
+        ),
+    ],
+    PourNeck => [
+        key("net", Str, "The pour's net."),
+        key("layer", Str, "The copper layer."),
+        key("at", Arr, "Where the neck is: `[x, y]`, nanometres."),
+        key("width_nm", Num, "The fill's narrowest neck there, to 1 µm below."),
+        key("rule_nm", Num, "The least neck the rule asks, in nanometres."),
+        key(
+            "rule",
+            Str,
+            "Where that came from: `rule:<id>`, `class:<id>` or `board`.",
+        ),
+        key("rule_kind", Str, "`plane_neck_min`."),
     ],
     FootprintPadsOverlap => [
         key("pads", Arr, "The two pads, by ID."),

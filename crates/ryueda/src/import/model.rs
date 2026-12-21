@@ -231,6 +231,9 @@ pub struct Board {
     /// The board's rule defaults, and each class's by its name.
     pub rules: crate::board::rules::RuleSet,
     pub class_rules: BTreeMap<String, crate::board::rules::RuleSet>,
+    /// Rules scoped by query (ryueda 16.C, #1549: Altium's compound
+    /// scopes), by ID; the writer turns their nets and classes into IDs.
+    pub scoped: BTreeMap<String, ScopedRule>,
     /// By occurrence: the model keys of its instances from the root, then
     /// its component.
     pub placements: BTreeMap<Vec<Key>, crate::board::file::Placement>,
@@ -240,6 +243,15 @@ pub struct Board {
     pub pours: BTreeMap<Key, (NetRef, crate::board::pour::Pour)>,
     pub keepouts: BTreeMap<Key, crate::board::keepout::Keepout>,
     pub drawings: BTreeMap<Key, crate::footprint::Graphic>,
+}
+
+/// A rule scoped by query as a source said it (ryueda 16.C): its
+/// queries name nets and classes by the source's names; `nets` gives each
+/// net name's reference, which the writer turns into the net's ID.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScopedRule {
+    pub rule: crate::board::rules::Scoped,
+    pub nets: BTreeMap<String, NetRef>,
 }
 
 /// The net a track, via or pour is on: a pad's (by its occurrence and

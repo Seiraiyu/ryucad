@@ -926,7 +926,17 @@ pour_empty exit 1 "Pour empty"
 
 pour_thermal_starved exit 1 "Pour thermal starved"
   spokes num The thermal spokes that reach the pad.
-  wanted num The spokes wanted: 2.
+  wanted num The spokes wanted: the connection's resolved count, else 2 (ryueda 16.C).
+  rule str Where the wanted count came from: `pad`, `rule:<id>`, `pour`, `class:<id>`, `board` or `ryueda`.
+
+pour_neck exit 1 "Pour neck"
+  net str The pour's net.
+  layer str The copper layer.
+  at arr Where the neck is: `[x, y]`, nanometres.
+  width_nm num The fill's narrowest neck there, to 1 µm below.
+  rule_nm num The least neck the rule asks, in nanometres.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `plane_neck_min`.
 
 route_blocked exit 1 "Route blocked"
   by str What blocked the route, by its board reference.
@@ -1092,6 +1102,17 @@ drc_reference_void exit 1 "DRC reference void"
   layer str The track's layer.
   reference str The reference layer that doesn't cover it.
   uncertain bool Whether the cover is within the fill's error bound.
+
+drc_reference_split exit 1 "DRC reference split"
+  track str The track, by ID.
+  net str The track's net.
+  layer str The track's copper layer.
+  reference str The reference layer the split is on.
+  pours arr The pours it lies over, by ID, in the order the track meets them: the first of each net, two or more.
+  nets arr The nets the reference changes between, one per pour in `pours`.
+  at arr The last sample over the first pour before the next: `[x, y]`, nanometres.
+  rule str Where the severity came from: `rule:<id>`, `class:<id>`, `board`, or `ryueda`.
+  rule_kind str `return_path`.
 
 impedance_unreachable exit 1 "Impedance unreachable"
   net str The net.

@@ -324,6 +324,301 @@ impl<'a> Flat<'a> {
     }
 }
 
+/// The copper layers next to layer `l` of `n` (ryueda 16.C): where a
+/// signal's return current runs. Outer layers have one, inner ones two;
+/// a one-layer board has none. [`references`] keeps the impedance
+/// model's choice; the split check judges every track by position.
+pub fn reference_layers(l: usize, n: usize) -> Vec<usize> {
+    let mut out = Vec::new();
+    if l > 0 && l < n {
+        out.push(l - 1);
+    }
+    if l + 1 < n {
+        out.push(l + 1);
+    }
+    out
+}
+
+/// The points an edge is judged at: along its chord every
+/// [`VOID_SAMPLE_NM`], ends included ([`void_share`]'s walk, shared with
+/// [`split`]).
+fn samples(e: &Edge) -> Vec<Point> {
+    let (a, b) = (e.start(), e.end());
+    let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+    let len = ryu_math::sqrt(dx * dx + dy * dy);
+    let k = ((len / VOID_SAMPLE_NM as f64).ceil() as i64).max(1);
+    (0..=k)
+        .map(|i| {
+            let f = i as f64 / k as f64;
+            Point::new(a.x + (dx * f).round() as i64, a.y + (dy * f).round() as i64)
+        })
+        .collect()
+}
+
+/// A track crossing a split in the copper next to it (ryueda 16.C).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Split {
+    pub track: String,
+    pub net: String,
+    pub layer: usize,
+    pub reference: usize,
+    /// The pours its samples lie over, in the order it meets them, the
+    /// first of each net: two or more, of as many nets.
+    pub pours: Vec<String>,
+    /// The pours' nets, in the same order.
+    pub nets: Vec<String>,
+    /// The last sample over the first pour before the next one.
+    pub at: Point,
+}
+
+/// Every track whose samples lie over two or more pours of a layer next
+/// to it (ryueda 16.C): its return current must jump the gap between
+/// them. A gap inside one pour (a via's antipad, a slot) isn't a split:
+/// that is a reference void, judged on controlled nets. A sample on a
+/// pour's own edge is passed over; one on a seam between its tiles is
+/// over it.
+/// A layer's pour pieces by cell (2 mm square), each piece in every cell
+/// its box, grown by its bound, meets; [`Grid::near`] gives the pieces of
+/// the cells a box meets, in order, once each.
+struct Grid {
+    cell: i64,
+    cells: BTreeMap<(i64, i64), Vec<usize>>,
+}
+
+impl Grid {
+    const CELL: i64 = 2_000_000;
+
+    fn span(&self, lo: i64, hi: i64) -> std::ops::RangeInclusive<i64> {
+        lo.div_euclid(self.cell)..=hi.div_euclid(self.cell)
+    }
+
+    fn of(all: &[(Rect, usize, &poly::Polygon, i64)]) -> Grid {
+        let mut g = Grid {
+            cell: Grid::CELL,
+            cells: BTreeMap::new(),
+        };
+        for (i, (b, _, _, bound)) in all.iter().enumerate() {
+            for x in g.span(b.min.x - bound, b.max.x + bound) {
+                for y in g.span(b.min.y - bound, b.max.y + bound) {
+                    g.cells.entry((x, y)).or_default().push(i);
+                }
+            }
+        }
+        g
+    }
+
+    fn near(&self, b: &Rect) -> Vec<usize> {
+        let mut out = Vec::new();
+        for x in self.span(b.min.x, b.max.x) {
+            for y in self.span(b.min.y, b.max.y) {
+                if let Some(v) = self.cells.get(&(x, y)) {
+                    out.extend_from_slice(v);
+                }
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+}
+
+pub fn split(s: &BoardShapes) -> Vec<Split> {
+    let n = s.n();
+    // Each reference layer's pour pieces, with their boxes: a sample asks
+    // only the pieces whose box holds it.
+    let mut pieces: BTreeMap<usize, Vec<(Rect, usize, &poly::Polygon, i64)>> = BTreeMap::new();
+    for (k, p) in s.pours.iter().enumerate() {
+        for q in &p.polygons.polygons {
+            pieces
+                .entry(p.layer)
+                .or_default()
+                .push((q.bounds(), k, q, p.polygons.bound));
+        }
+    }
+    // A layer whose pieces are all of one net can't hold a split (the
+    // scale board's live check, 16.C: its planes are one net a layer).
+    pieces.retain(|_, all| {
+        let net = &s.pours[all[0].1].net;
+        all.iter().any(|(_, k, _, _)| &s.pours[*k].net != net)
+    });
+    if pieces.is_empty() {
+        return Vec::new();
+    }
+    // Each layer's pieces in a grid of cells by box, so a track asks only
+    // the cells its box meets, not every piece of the layer.
+    let grids: BTreeMap<usize, Grid> = pieces.iter().map(|(l, all)| (*l, Grid::of(all))).collect();
+    let mut out = Vec::new();
+    for t in &s.tracks {
+        let Some(l) = t.layer.index(n) else { continue };
+        // The track's box, which holds every sample on it: a sample is
+        // over a piece only inside the piece's box, so the pieces whose
+        // boxes miss it can't hold any (the pair bar's cost, 16.C). The
+        // samples are made only for a track some layer below can split.
+        let Some(tb) = t.shape.bounds() else { continue };
+        let mut pts: Option<Vec<Vec<Point>>> = None;
+        for r in reference_layers(l, n) {
+            let (Some(all), Some(grid)) = (pieces.get(&r), grids.get(&r)) else {
+                continue;
+            };
+            let layer: Vec<&(Rect, usize, &poly::Polygon, i64)> = grid
+                .near(&tb)
+                .into_iter()
+                .map(|i| &all[i])
+                .filter(|(b, _, _, bound)| {
+                    tb.max.x >= b.min.x - bound
+                        && tb.min.x <= b.max.x + bound
+                        && tb.max.y >= b.min.y - bound
+                        && tb.min.y <= b.max.y + bound
+                })
+                .collect();
+            // A split is a change of net: pieces of one net alone can't
+            // make one.
+            let mut nets = layer.iter().map(|(_, k, _, _)| &s.pours[*k].net);
+            let Some(one) = nets.next() else {
+                continue;
+            };
+            if nets.all(|x| x == one) {
+                continue;
+            }
+            // The pours whose net the reference changes to, one per net:
+            // a split is a change of net, not of pour (review of 16.C), so
+            // two pours of one net abutting are continuous copper.
+            let pts = pts.get_or_insert_with(|| edges(t).iter().map(samples).collect());
+            let mut seen: Vec<usize> = Vec::new();
+            let mut at = None;
+            let mut last = None;
+            for e in pts.iter() {
+                for &p in e {
+                    // Over a pour when one of its pieces holds the
+                    // sample, or two of them hold it uncertainly: it lies
+                    // on a seam between tiles, inside their union. One
+                    // uncertain piece alone is the fill's own edge.
+                    let mut votes: BTreeMap<usize, (bool, u32)> = BTreeMap::new();
+                    for &(b, k, q, bound) in &layer {
+                        if p.x < b.min.x - bound
+                            || p.x > b.max.x + bound
+                            || p.y < b.min.y - bound
+                            || p.y > b.max.y + bound
+                        {
+                            continue;
+                        }
+                        let v = votes.entry(*k).or_default();
+                        match q.holds(p, *bound) {
+                            Verdict::Yes => v.0 = true,
+                            Verdict::Uncertain => v.1 += 1,
+                            Verdict::No => {}
+                        }
+                    }
+                    let over = votes.iter().find(|(_, (yes, unsure))| *yes || *unsure >= 2);
+                    if let Some((k, _)) = over {
+                        let net = &s.pours[*k].net;
+                        if !seen.iter().any(|j| &s.pours[*j].net == net) {
+                            if seen.len() == 1 && at.is_none() {
+                                at = last;
+                            }
+                            seen.push(*k);
+                        }
+                        if seen.len() == 1 {
+                            last = Some(p);
+                        }
+                    }
+                }
+            }
+            if seen.len() >= 2 {
+                out.push(Split {
+                    track: t.id.to_string(),
+                    net: t.net.clone(),
+                    layer: l,
+                    reference: r,
+                    pours: seen.iter().map(|k| s.pours[*k].id.to_string()).collect(),
+                    nets: seen.iter().map(|k| s.pours[*k].net.clone()).collect(),
+                    at: at.unwrap_or_default(),
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| (&a.track, a.reference).cmp(&(&b.track, b.reference)));
+    out
+}
+
+/// Whether a capacitor joins nets `a` and `b` within `reach` of `at`
+/// (ryueda 16.C, Q2102: a stitched crossing raises nothing): a part
+/// whose designator is `C` and digits, with a pad on each net, both
+/// within `reach`.
+pub fn stitched(s: &BoardShapes, a: &str, b: &str, at: Point, reach: i64) -> bool {
+    let near = |p: Point| {
+        let (dx, dy) = (i128::from(p.x - at.x), i128::from(p.y - at.y));
+        dx * dx + dy * dy <= i128::from(reach) * i128::from(reach)
+    };
+    let cap = |occ: &str| {
+        s.pads
+            .iter()
+            .find(|p| p.occurrence == occ)
+            .is_some_and(|p| {
+                let label = p.reference.split_once(':').map_or("", |(_, r)| r);
+                let refdes = label.split_once('/').map_or(label, |(r, _)| r);
+                refdes
+                    .strip_prefix('C')
+                    .is_some_and(|d| !d.is_empty() && d.bytes().all(|x| x.is_ascii_digit()))
+            })
+    };
+    let on = |net: &str, occ: &str| {
+        s.pads
+            .iter()
+            .any(|p| p.occurrence == occ && p.net.as_deref() == Some(net) && near(p.at))
+    };
+    let occs: std::collections::BTreeSet<&str> =
+        s.pads.iter().map(|p| p.occurrence.as_str()).collect();
+    occs.into_iter().any(|o| cap(o) && on(a, o) && on(b, o))
+}
+
+/// The split findings of a board (ryueda 16.C): each track over two or
+/// more pours of a layer next to it, at its net's `return_path`
+/// severity, unless a capacitor stitches the first two pours' nets near
+/// the crossing.
+pub fn splits(s: &BoardShapes, board: &str, rules: &Rules) -> Vec<Finding> {
+    let n = s.n();
+    let mut out = Vec::new();
+    for x in split(s) {
+        let reach = rules.return_stitch_max_of(&x.net);
+        let Some((sev, source)) = rules.return_path_of(&x.net) else {
+            continue;
+        };
+        if stitched(s, &x.nets[0], &x.nets[1], x.at, reach) {
+            continue;
+        }
+        let name = |l: usize| super::file::CopperLayer::at(l, n).short();
+        out.push(finding(
+            Code::DrcReferenceSplit,
+            sev,
+            board,
+            vec![format!("{board}:track/{}", x.track)],
+            format!(
+                "track {} on {} crosses a split in {} (pours {}): its return current has no \
+                 path across; route it over one pour, join the pours, or stitch their nets \
+                 with a capacitor within {}",
+                x.track,
+                name(x.layer),
+                name(x.reference),
+                x.pours.join(", "),
+                crate::textconv::mm(reach)
+            ),
+            json!({
+                "track": x.track,
+                "net": x.net,
+                "layer": name(x.layer),
+                "reference": name(x.reference),
+                "pours": x.pours,
+                "nets": x.nets,
+                "at": [x.at.x, x.at.y],
+                "rule": source,
+                "rule_kind": "return_path",
+            }),
+        ));
+    }
+    out
+}
+
 /// How far apart [`void_share`]'s samples are: 100 µm.
 pub const VOID_SAMPLE_NM: i64 = 100_000;
 
@@ -345,13 +640,7 @@ pub(crate) fn void_share(
     for (e, region) in edges(t).iter().zip(grown(t, 0.0)) {
         let holes = own_via_holes(s, rules, &t.net, r, n, &region);
         let cover = copper_near(layout, r, &region, &holes);
-        let (a, b) = (e.start(), e.end());
-        let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
-        let len = ryu_math::sqrt(dx * dx + dy * dy);
-        let k = ((len / VOID_SAMPLE_NM as f64).ceil() as i64).max(1);
-        for i in 0..=k {
-            let f = i as f64 / k as f64;
-            let p = Point::new(a.x + (dx * f).round() as i64, a.y + (dy * f).round() as i64);
+        for p in samples(e) {
             total += 1;
             if cover.contains(p) == Verdict::No {
                 void += 1;
@@ -710,6 +999,19 @@ fn unreachable_message(
 
 #[cfg(test)]
 pub(crate) mod tests {
+    /// ryueda 16.C: the layers next to a signal layer, by position: the
+    /// outer layers have one, an inner layer two.
+    #[test]
+    fn reference_layers_by_position() {
+        assert_eq!(super::reference_layers(0, 2), vec![1]);
+        assert_eq!(super::reference_layers(1, 2), vec![0]);
+        assert_eq!(super::reference_layers(0, 4), vec![1]);
+        assert_eq!(super::reference_layers(3, 4), vec![2]);
+        assert_eq!(super::reference_layers(1, 4), vec![0, 2]);
+        assert_eq!(super::reference_layers(2, 6), vec![1, 3]);
+        assert!(super::reference_layers(0, 1).is_empty());
+    }
+
     use super::*;
     use crate::board::pairs::tests::track;
     use ryu_board::model::Side;

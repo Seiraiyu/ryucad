@@ -2348,7 +2348,7 @@ enum PresetCmd {
 enum RulesCmd {
     /// The rules as written and as resolved, each value with where it came from.
     Show { board: String },
-    /// Set rules: KEY=VALUE (clearance, track_width, via=DRILL,DIAMETER, hole_clearance, edge_clearance, courtyard_clearance, placement_grid, pour.clearance, pour.min_width, pour.thermal_gap, pour.thermal_spoke, pair.gap, pair.width, pair.uncoupled_max, pair.skew_max, pair.via_pitch, length.min, length.max, length.match, tune.amplitude, tune.spacing, layer.<L>.track_width, layer.<L>.pair.gap, layer.<L>.pair.width, layer.<top|bottom>.fanout.<field>, pi.sources, pi.loads, pi.drop_max, pi.rise_max, pi.temperature, pi.decoupling_loop_max, fanout.direction, fanout.stub_max, fanout.pads), lengths; impedance_tolerance and pi.drop_max as 10% or ppm; pi.rise_max and pi.temperature in °C; pi.sources and pi.loads as REF/PAD lists (a load REF/PAD=CURRENT). clearance_by.<A>/<B> and same_net.<A>/<B> take two kinds (track, smd_pad, th_pad, via, pour, graphic; same_net: smd_pad/smd_pad, smd_pad/track, smd_pad/via, th_pad/via, track/via, via/via); via_in_pad=forbidden|filled|allowed. mask.expansion, paste.margin and mask_sliver_min are lengths (a negative change shrinks); mask.none and paste.none true|false; paste.ratio as -10% or ppm; via_mask=tented|untented|plugged|filled. silk_to_mask, silk_to_via, silk_to_silk, silk_to_edge, silk_text.height_min and silk_text.stroke_min are lengths; designator_orientation=two|four|any. length.* and layer.* are a class's: give --class. With --class, that net class's.
+    /// Set rules: KEY=VALUE (clearance, track_width, via=DRILL,DIAMETER, hole_clearance, edge_clearance, courtyard_clearance, placement_grid, pour.clearance, pour.min_width, pour.thermal_gap, pour.thermal_spoke, pair.gap, pair.width, pair.uncoupled_max, pair.skew_max, pair.via_pitch, length.min, length.max, length.match, tune.amplitude, tune.spacing, layer.<L>.track_width, layer.<L>.pair.gap, layer.<L>.pair.width, layer.<top|bottom>.fanout.<field>, pi.sources, pi.loads, pi.drop_max, pi.rise_max, pi.temperature, pi.decoupling_loop_max, fanout.direction, fanout.stub_max, fanout.pads), lengths; impedance_tolerance and pi.drop_max as 10% or ppm; pi.rise_max and pi.temperature in °C; pi.sources and pi.loads as REF/PAD lists (a load REF/PAD=CURRENT). clearance_by.<A>/<B> and same_net.<A>/<B> take two kinds (track, smd_pad, th_pad, via, pour, graphic; same_net: smd_pad/smd_pad, smd_pad/track, smd_pad/via, th_pad/via, track/via, via/via); via_in_pad=forbidden|filled|allowed. mask.expansion, paste.margin and mask_sliver_min are lengths (a negative change shrinks); mask.none and paste.none true|false; paste.ratio as -10% or ppm; via_mask=tented|untented|plugged|filled. silk_to_mask, silk_to_via, silk_to_silk, silk_to_edge, silk_text.height_min and silk_text.stroke_min are lengths; designator_orientation=two|four|any. connect.style=thermal|solid|none, connect.spokes=2|3|4, connect.angle=0|45, connect.spoke, connect.gap, plane_clearance, plane_neck_min and return_stitch_max are lengths; return_path=error|warning|off. length.* and layer.* are a class's: give --class. With --class, that net class's.
     Set {
         board: String,
         #[arg(long)]
@@ -4081,13 +4081,21 @@ enum PourCmd {
         /// No neck narrower than this is left (a length).
         #[arg(long)]
         min_width: Option<String>,
-        /// How it meets its net's pads: thermal (the default) or solid.
+        /// How it meets its net's pads and vias: thermal (the default),
+        /// solid or none.
         #[arg(long)]
         connect: Option<String>,
         #[arg(long)]
         thermal_gap: Option<String>,
         #[arg(long)]
         thermal_spoke: Option<String>,
+        /// The spokes each pad keeps at most and wants: 2, 3 or 4 (ryueda
+        /// 16.C).
+        #[arg(long)]
+        spokes: Option<String>,
+        /// The spokes' turn off the pads' axes: 0 or 45 (degrees).
+        #[arg(long)]
+        spoke_angle: Option<String>,
         /// What it does with copper its net doesn't reach: remove (the
         /// default) or keep.
         #[arg(long)]
@@ -4138,13 +4146,21 @@ enum PourCmd {
         /// No neck narrower than this is left (a length).
         #[arg(long)]
         min_width: Option<String>,
-        /// How it meets its net's pads: thermal (the default) or solid.
+        /// How it meets its net's pads and vias: thermal (the default),
+        /// solid or none.
         #[arg(long)]
         connect: Option<String>,
         #[arg(long)]
         thermal_gap: Option<String>,
         #[arg(long)]
         thermal_spoke: Option<String>,
+        /// The spokes each pad keeps at most and wants: 2, 3 or 4 (ryueda
+        /// 16.C).
+        #[arg(long)]
+        spokes: Option<String>,
+        /// The spokes' turn off the pads' axes: 0 or 45 (degrees).
+        #[arg(long)]
+        spoke_angle: Option<String>,
         /// What it does with copper its net doesn't reach: remove (the
         /// default) or keep.
         #[arg(long)]
@@ -8509,6 +8525,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             connect,
             thermal_gap,
             thermal_spoke,
+            spokes,
+            spoke_angle,
             islands,
             id,
             ops,
@@ -8526,6 +8544,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             connect: connect.clone(),
             thermal_gap: thermal_gap.clone(),
             thermal_spoke: thermal_spoke.clone(),
+            spokes: spokes.clone(),
+            spoke_angle: spoke_angle.clone(),
             islands: islands.clone(),
             id: id.clone(),
             ops: ops.as_deref().map(|o| json_arg("--ops", o)).transpose()?,
@@ -8546,6 +8566,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             connect,
             thermal_gap,
             thermal_spoke,
+            spokes,
+            spoke_angle,
             islands,
             expect,
         })) => Request::BoardPourEdit {
@@ -8563,6 +8585,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             connect: connect.clone(),
             thermal_gap: thermal_gap.clone(),
             thermal_spoke: thermal_spoke.clone(),
+            spokes: spokes.clone(),
+            spoke_angle: spoke_angle.clone(),
             islands: islands.clone(),
             expected_revision: expect.expect.clone(),
         },

@@ -330,6 +330,68 @@ fuzz_target!(|data: &[u8]| {
             let code = SEVERE[b.next() % SEVERE.len()];
             rules["severity"][code] = json!(["error", "warning", "off", "loud"][b.next() % 4]);
         }
+        // ryueda 16.C: connections, planes and return paths, at the
+        // board's level, a class's and a scoped rule's on planes; drawn
+        // last, so older inputs read as they did.
+        let connect = |b: &mut Bytes| -> Value {
+            let mut c = json!({});
+            if b.next() % 2 == 0 {
+                c["style"] = json!(["thermal", "solid", "none"][b.next() % 3]);
+            }
+            if b.next() % 2 == 0 {
+                c["spokes"] = json!(1 + b.next() % 5);
+            }
+            if b.next() % 2 == 0 {
+                c["spoke_nm"] = json!((b.next() as i64) * 4_000);
+            }
+            if b.next() % 2 == 0 {
+                c["gap_nm"] = json!((b.next() as i64) * 4_000);
+            }
+            if b.next() % 2 == 0 {
+                c["angle"] = json!([0, 45, 30][b.next() % 3]);
+            }
+            c
+        };
+        let planes = |b: &mut Bytes, set: &mut Value| {
+            if b.next() % 2 == 0 {
+                set["connect"] = connect(b);
+            }
+            if b.next() % 3 == 0 {
+                set["plane_clearance_nm"] = json!((b.next() as i64) * 8_000);
+            }
+            if b.next() % 3 == 0 {
+                set["plane_neck_min_nm"] = json!((b.next() as i64) * 8_000);
+            }
+            if b.next() % 3 == 0 {
+                set["return_path"] = json!(["error", "warning", "off", "loud"][b.next() % 4]);
+            }
+        };
+        if b.next() % 2 == 0 {
+            let mut set = rules["defaults"].take();
+            planes(&mut b, &mut set);
+            if b.next() % 3 == 0 {
+                set["return_stitch_max_nm"] = json!((b.next() as i64) * 16_000);
+            }
+            rules["defaults"] = set;
+        }
+        if b.next() % 3 == 0 {
+            let mut set = rules["classes"]["power"].take();
+            if set.is_null() {
+                set = json!({});
+            }
+            planes(&mut b, &mut set);
+            rules["classes"]["power"] = set;
+        }
+        if b.next() % 3 == 0 {
+            let mut set = json!({});
+            planes(&mut b, &mut set);
+            let scope = if b.next() % 2 == 0 {
+                json!({"kind": "plane"})
+            } else {
+                json!({"all": [{"kind": "pad"}, {"net": "GND"}]})
+            };
+            rules["scoped"]["planes"] = json!({"priority": b.next() as i64, "scope": scope, "set": set});
+        }
         put(&mut files, "boards/f/rules.json", "ryueda.board-rules", rules);
     }
     // Keepouts and drawings (ryueda 7.C).
@@ -396,6 +458,17 @@ fuzz_target!(|data: &[u8]| {
         }
         if b.next() % 3 == 0 {
             pour["islands"] = json!("keep");
+        }
+        // ryueda 16.C: spokes, their angle and `connect none`, out of
+        // range too (judged, never a panic).
+        if b.next() % 3 == 0 {
+            pour["spokes"] = json!(1 + b.next() % 5);
+        }
+        if b.next() % 3 == 0 {
+            pour["spoke_angle"] = json!([0, 45, 90][b.next() % 3]);
+        }
+        if b.next() % 4 == 0 {
+            pour["connect"] = json!("none");
         }
         put(&mut files, &format!("boards/f/pours/p{i}.json"), "ryueda.pour", pour);
     }

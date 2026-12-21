@@ -49,6 +49,8 @@ impl Kind {
     pub fn takes(self, item: Kind) -> bool {
         self == item
             || (self == Kind::Pad && matches!(item, Kind::SmdPad | Kind::ThPad))
+            // ryueda 16.C: a whole pour is a plane, and a pour too.
+            || (self == Kind::Pour && item == Kind::Plane)
             || (self == Kind::Wire && item == Kind::Net)
     }
 
@@ -478,6 +480,13 @@ mod tests {
         serde_json::from_value(v).unwrap()
     }
 
+    /// ryueda 16.C: `pour` takes a plane (a whole pour), `plane` only that.
+    #[test]
+    fn a_pour_query_takes_a_plane() {
+        assert!(Kind::Pour.takes(Kind::Plane));
+        assert!(Kind::Plane.takes(Kind::Plane));
+        assert!(!Kind::Plane.takes(Kind::Pour));
+    }
     #[test]
     fn queries_read_as_one_key_objects_and_write_back() {
         for v in [

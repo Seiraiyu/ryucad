@@ -365,6 +365,13 @@ impl Connectivity {
                 let renamed_board = self.built.board != board;
                 self.built.board = board.to_owned();
                 self.built.layers = names;
+                // ryueda 16.C: a pour made whole or not changes its kind.
+                self.built.planes = s
+                    .pours
+                    .iter()
+                    .filter(|f| f.whole)
+                    .map(|f| f.id.as_str().to_owned())
+                    .collect();
                 if renamed_board {
                     // Every reference names the board.
                     self.built.by_ref.clear();
