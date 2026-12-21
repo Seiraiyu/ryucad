@@ -1575,6 +1575,29 @@ pub enum Code {
     /// A warning: a catalogue series asked of the machine's cache isn't
     /// there, or is older than `components.max_age`.
     ComponentsCacheStale,
+    /// ryucad fastener check finding (a warning, ryucad 50.A): a joint of
+    /// an assembly (aligned holes across two or more occurrences) with no
+    /// fastener in it.
+    HoleUnfastened,
+    /// ryucad fastener check finding (a warning): a screw whose shank
+    /// lies in no hole.
+    FastenerUnholed,
+    /// ryucad fastener check finding (a warning): a screw that engages
+    /// its thread less than the rule asks, or has nothing to thread into.
+    FastenerShort,
+    /// ryucad fastener check finding (a warning): a screw whose tip
+    /// passes the joint's free reach (it bottoms or meets material).
+    FastenerLong,
+    /// ryucad fastener check finding (a warning): a screw whose thread
+    /// isn't its joint's, a clearance drill narrower than it, or a head
+    /// its counterbore or countersink doesn't take.
+    FastenerSizeMismatch,
+    /// ryucad fastener check finding (a warning): a joint's bores overlap
+    /// but its screw doesn't pass through every one, or doesn't seat.
+    FastenerMisaligned,
+    /// ryucad fastener check finding (a warning): the material along a
+    /// joint couldn't be found for certain, so its reach isn't checked.
+    FastenerCannotCheck,
     /// ryuplm check finding (a warning): lines of an item's
     /// representations name parts no item links; `details.unlinked` lists
     /// them.
@@ -2491,6 +2514,13 @@ impl Code {
         Code::ComponentsSourceUnreachable,
         Code::ComponentsSourceRefused,
         Code::ComponentsCacheStale,
+        Code::HoleUnfastened,
+        Code::FastenerUnholed,
+        Code::FastenerShort,
+        Code::FastenerLong,
+        Code::FastenerSizeMismatch,
+        Code::FastenerMisaligned,
+        Code::FastenerCannotCheck,
         Code::BomUnlinked,
         Code::BomLineTwice,
         Code::BomCycle,
@@ -2699,6 +2729,24 @@ mod tests {
             assert_eq!(json!(c), json!(name));
             assert_eq!(c.exit_code(), 1);
             assert!(Code::ALL.contains(&c));
+        }
+    }
+
+    #[test]
+    fn fastener_check_codes_are_declared() {
+        for (c, name) in [
+            (Code::HoleUnfastened, "hole_unfastened"),
+            (Code::FastenerUnholed, "fastener_unholed"),
+            (Code::FastenerShort, "fastener_short"),
+            (Code::FastenerLong, "fastener_long"),
+            (Code::FastenerSizeMismatch, "fastener_size_mismatch"),
+            (Code::FastenerMisaligned, "fastener_misaligned"),
+            (Code::FastenerCannotCheck, "fastener_cannot_check"),
+        ] {
+            assert_eq!(json!(c), json!(name));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c));
+            assert!(c.keys().is_some(), "{name} declares its details");
         }
     }
 
