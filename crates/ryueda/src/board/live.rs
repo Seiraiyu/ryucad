@@ -1022,6 +1022,85 @@ mod tests {
                     .collect::<Vec<_>>()
             );
         }
+        // Then seeded edits on the same board: the split and the pinch put
+        // back and taken away, tracks of either net on top or in1, vias,
+        // and deletes. Each says what a rebuild says, and some find splits
+        // and necks.
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move |m: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % m as u64) as usize
+        };
+        let (mut saw_split, mut saw_neck) = (0, 0);
+        for step in 0..24 {
+            let net = [&a, &b][next(2)].clone();
+            let x = (2 + next(38) as i64) * MM;
+            let y = (21 + next(18) as i64) * MM;
+            match next(7) {
+                // The split and the pinch above, put back or taken away.
+                5 => {
+                    if files.remove(&split).is_none() {
+                        files.insert(
+                            split.clone(),
+                            track(&a, "top", (15 * MM, 35 * MM), (27 * MM, 35 * MM), 200_000),
+                        );
+                    }
+                }
+                6 => {
+                    if files.remove(&pinch[0]).is_none() {
+                        files.insert(
+                            pinch[0].clone(),
+                            track(&b, "in1", (10 * MM, 19 * MM), (10 * MM, 29 * MM), MM),
+                        );
+                    }
+                    if files.remove(&pinch[1]).is_none() {
+                        files.insert(
+                            pinch[1].clone(),
+                            track(&b, "in1", (10 * MM, 31 * MM), (10 * MM, 41 * MM), MM),
+                        );
+                    }
+                }
+                0 | 1 => {
+                    let layer = ["top", "in1"][next(2)];
+                    let (to, w) = if next(2) == 0 {
+                        ((x + [3, 12][next(2)] * MM, y), 200_000)
+                    } else {
+                        ((x, y + [3, 8][next(2)] * MM), MM)
+                    };
+                    files.insert(
+                        format!("boards/b/tracks/r{}.json", next(6)),
+                        track(&net, layer, (x, y), to, w),
+                    );
+                }
+                2 => {
+                    files.insert(format!("boards/b/vias/r{}.json", next(4)), via(&net, x, y));
+                }
+                _ => {
+                    let edits: Vec<String> = files
+                        .keys()
+                        .filter(|k| k.contains("/tracks/r") || k.contains("/vias/r"))
+                        .cloned()
+                        .collect();
+                    if !edits.is_empty() {
+                        files.remove(&edits[next(edits.len())]);
+                    }
+                }
+            }
+            let list: Vec<(String, String)> = files.clone().into_iter().collect();
+            let (_d, p, _) = placed_on(4, &list);
+            let bf = &p.boards[&id];
+            live.update(&p, bf).unwrap();
+            let fresh = drc::check(&p, bf).unwrap();
+            assert_eq!(said(live.check()), said(&fresh), "seeded step {step}");
+            saw_split += codes(&fresh, Code::DrcReferenceSplit);
+            saw_neck += codes(&fresh, Code::PourNeck);
+        }
+        assert!(
+            saw_split > 0 && saw_neck > 0,
+            "splits {saw_split}, necks {saw_neck}"
+        );
     }
 
     #[test]

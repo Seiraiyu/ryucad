@@ -377,6 +377,51 @@ pub struct Split {
 /// that is a reference void, judged on controlled nets. A sample on a
 /// pour's own edge is passed over; one on a seam between its tiles is
 /// over it.
+/// A layer's pour pieces by cell (2 mm square), each piece in every cell
+/// its box, grown by its bound, meets; [`Grid::near`] gives the pieces of
+/// the cells a box meets, in order, once each.
+struct Grid {
+    cell: i64,
+    cells: BTreeMap<(i64, i64), Vec<usize>>,
+}
+
+impl Grid {
+    const CELL: i64 = 2_000_000;
+
+    fn span(&self, lo: i64, hi: i64) -> std::ops::RangeInclusive<i64> {
+        lo.div_euclid(self.cell)..=hi.div_euclid(self.cell)
+    }
+
+    fn of(all: &[(Rect, usize, &poly::Polygon, i64)]) -> Grid {
+        let mut g = Grid {
+            cell: Grid::CELL,
+            cells: BTreeMap::new(),
+        };
+        for (i, (b, _, _, bound)) in all.iter().enumerate() {
+            for x in g.span(b.min.x - bound, b.max.x + bound) {
+                for y in g.span(b.min.y - bound, b.max.y + bound) {
+                    g.cells.entry((x, y)).or_default().push(i);
+                }
+            }
+        }
+        g
+    }
+
+    fn near(&self, b: &Rect) -> Vec<usize> {
+        let mut out = Vec::new();
+        for x in self.span(b.min.x, b.max.x) {
+            for y in self.span(b.min.y, b.max.y) {
+                if let Some(v) = self.cells.get(&(x, y)) {
+                    out.extend_from_slice(v);
+                }
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+}
+
 pub fn split(s: &BoardShapes) -> Vec<Split> {
     let n = s.n();
     // Each reference layer's pour pieces, with their boxes: a sample asks
@@ -390,36 +435,35 @@ pub fn split(s: &BoardShapes) -> Vec<Split> {
                 .push((q.bounds(), k, q, p.polygons.bound));
         }
     }
+    // A layer whose pieces are all of one net can't hold a split (the
+    // scale board's live check, 16.C: its planes are one net a layer).
+    pieces.retain(|_, all| {
+        let net = &s.pours[all[0].1].net;
+        all.iter().any(|(_, k, _, _)| &s.pours[*k].net != net)
+    });
     if pieces.is_empty() {
         return Vec::new();
     }
+    // Each layer's pieces in a grid of cells by box, so a track asks only
+    // the cells its box meets, not every piece of the layer.
+    let grids: BTreeMap<usize, Grid> = pieces.iter().map(|(l, all)| (*l, Grid::of(all))).collect();
     let mut out = Vec::new();
     for t in &s.tracks {
         let Some(l) = t.layer.index(n) else { continue };
-        // The track's samples once, and their box: a sample is over a
-        // piece only inside the piece's box, so the pieces whose boxes
-        // miss the track's can't hold any of them (the pair bar's cost,
-        // 16.C: every sample was tried against every piece of the layer).
-        let pts: Vec<Vec<Point>> = edges(t).iter().map(samples).collect();
-        let Some(first) = pts.iter().flatten().next() else {
-            continue;
-        };
-        let mut tb = Rect {
-            min: *first,
-            max: *first,
-        };
-        for p in pts.iter().flatten() {
-            tb.min.x = tb.min.x.min(p.x);
-            tb.min.y = tb.min.y.min(p.y);
-            tb.max.x = tb.max.x.max(p.x);
-            tb.max.y = tb.max.y.max(p.y);
-        }
+        // The track's box, which holds every sample on it: a sample is
+        // over a piece only inside the piece's box, so the pieces whose
+        // boxes miss it can't hold any (the pair bar's cost, 16.C). The
+        // samples are made only for a track some layer below can split.
+        let Some(tb) = t.shape.bounds() else { continue };
+        let mut pts: Option<Vec<Vec<Point>>> = None;
         for r in reference_layers(l, n) {
-            let Some(all) = pieces.get(&r) else {
+            let (Some(all), Some(grid)) = (pieces.get(&r), grids.get(&r)) else {
                 continue;
             };
-            let layer: Vec<&(Rect, usize, &poly::Polygon, i64)> = all
-                .iter()
+            let layer: Vec<&(Rect, usize, &poly::Polygon, i64)> = grid
+                .near(&tb)
+                .into_iter()
+                .map(|i| &all[i])
                 .filter(|(b, _, _, bound)| {
                     tb.max.x >= b.min.x - bound
                         && tb.min.x <= b.max.x + bound
@@ -439,10 +483,11 @@ pub fn split(s: &BoardShapes) -> Vec<Split> {
             // The pours whose net the reference changes to, one per net:
             // a split is a change of net, not of pour (review of 16.C), so
             // two pours of one net abutting are continuous copper.
+            let pts = pts.get_or_insert_with(|| edges(t).iter().map(samples).collect());
             let mut seen: Vec<usize> = Vec::new();
             let mut at = None;
             let mut last = None;
-            for e in &pts {
+            for e in pts.iter() {
                 for &p in e {
                     // Over a pour when one of its pieces holds the
                     // sample, or two of them hold it uncertainly: it lies
