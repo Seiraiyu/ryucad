@@ -1,11 +1,11 @@
 # Temporary (ryucad 53.A, Task 8): the branch's Cargo.toml (variant)
-# paired with ryueda and ryucad back at opt-level 1 (base) on one Windows
+# paired with ryucad back at opt-level 1 (base) on one Windows
 # runner: base, variant, base, cold each time, the tests after each. Never
 # merged.
-name: build cost probe 53a
+name: build cost probe 53a (ryucad only)
 on:
   push:
-    branches: ["scratch/ryucad-53a-probe"]
+    branches: ["scratch/ryucad-53a-probe2"]
 permissions:
   contents: read
 env:
