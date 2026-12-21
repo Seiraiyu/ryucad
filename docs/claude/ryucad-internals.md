@@ -77,3 +77,18 @@ The design is document 541 in the Coxswain planning project `ryucad-ryukei`: ryu
 - **Every golden under a stamped version.** The golden hashes job's stamped-version step tests every crate with a `tests/determinism.rs`, and `release_only.rs` checks it does. #1669: the JLC probes' Gerbers held `ryueda,0.0.0` and failed ryueda's release builds. A probe now holds what it exports as the unstamped build writes it.
 - **The compare redraw's bar (#1679)** failed in full.yml's debug build (dev profile, no optimisation) on arm: 1.52 s against ten times 150 ms. Twenty isolated debug runs there took 0.99-1.10 s, but the nightly's run beside the rest of the workspace took 1.508 s, so the loose bar is twice the worst recorded, 3.1 s (`bar_or`, as #1429 did); the strict bar is still 150 ms. `daemon status` reports `session.reads` (the revisions read from Git and the lay-outs made afresh), and the test asserts a redraw after an edit adds none: the bar's intent, on any machine.
 - **The import corpus's manifests** are checked only by full.yml's devcontainer job, after the fetch. The nightly sees their drift by the next morning (#1771). A change that moves them re-records them with `UPDATE_MANIFEST=1` and explains each moved row.
+
+## The build's cost measured (decided in ryucad phase 51.F)
+
+- **The split was measured, not built.** Splitting Windows' build into a cad half and an eda half (`scripts/ci-split.py`, on the never-merged probe branch `cox/ryucad-51f-probe`) took 1,811 s and 1,613 s cold, against 1,713 s for the workspace (run 50710176575).
+- **The build is bound by total compile work, not by a chain.** In cargo's `--timings` (run 50716791868), every unit's time divided by the runner's cores is within 3% of the wall time: Windows 10,082 s / 4 = 2,520 s against 2,589 s, and macOS 5,169 s / 3 = 1,723 s against 1,766 s. Splitting the build doesn't change the total work, so it doesn't speed the build up.
+- **Where the work is.** ryueda, ryucad and ryukei, each compiled twice (the library, and the library again as its unit tests), are half of it. Codegen is 90-93% of each at the `ci` profile's opt-level 1. Report 1542 holds the units and the probes.
+- **The tools.**
+  - `scripts/cargo-chain.py <cargo-timing.html> --jobs N` prints a build's longest units with their waits, its chain and work floors, and its wall time.
+  - `sh scripts/ci-times.sh [since] [until]` prints main's CI times over a week as medians and p90s: Windows' build and test jobs, macOS's job, and the run's wall time.
+- **How a build change is judged.**
+  - On Windows, in pairs (base, variant, base on one runner), by the sum of unit times. It holds to about ±4% within a job.
+  - macOS runners vary by about ±25% even within one job, and the same cold build varies by about ±30% between runners, so macOS and wall times are judged over a week of runs, never one.
+- **opt-level 0 for the three crates was dropped** (run 50723964734). It halves their build, but the tests take 2.7-3.7 times as long (`ryukei codec::tests::bytes_cut_short_or_added_to_are_refused` passes nextest's 300 s), so build + tests is 13-33% slower.
+- **Not compiling them twice is kept for a fix plan.** Without the three `lib (test)` units, 0.66-0.73 of the work would remain on every base build measured. That is a bound: moving unit tests into `tests/` costs some of it back, so the fix measures each crate as it goes.
+- **`[lib] test = false` doesn't skip a library's test build when `--lib` is named.** cargo builds it anyway, so a probe of a build without unit tests must leave those packages out of the `--lib` selection.
