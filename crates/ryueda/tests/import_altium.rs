@@ -345,6 +345,46 @@ fn the_owners_altium_projects_import() {
     );
 }
 
+/// The owner's minimal-clean states 10 mil silk-to-silk, silk-to-mask
+/// (`IsPad`, `All`) and mask sliver rules (#1763, ryueda 23.C): its
+/// board's rules are those, and the import no longer says it dropped them.
+#[test]
+fn minimal_clean_carries_its_silk_and_sliver_rules() {
+    let dir = owner().join("minimal-clean");
+    let (_tmp, root) = project();
+    let a = ryueda(
+        &root,
+        &[
+            "import",
+            "design",
+            dir.join("minimal-clean.PrjPcb").to_str().unwrap(),
+        ],
+    );
+    assert_eq!(a["ok"], true, "{a}");
+    let board = a["result"]["boards"][0].as_str().unwrap().to_owned();
+    let rules: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(root.join("boards").join(&board).join("rules.json")).unwrap(),
+    )
+    .unwrap();
+    for key in ["silk_to_silk_nm", "silk_to_mask_nm", "mask_sliver_min_nm"] {
+        assert_eq!(rules["defaults"][key], 254_000, "{key}: {rules}");
+    }
+    let dropped: Vec<&str> = a["result"]["notes"]["list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["code"] == "import_rule_dropped")
+        .filter_map(|n| n["details"]["item"].as_str())
+        .collect();
+    for name in [
+        "SilkToSilkClearance",
+        "SilkToSolderMaskClearance",
+        "MinimumSolderMaskSliver",
+    ] {
+        assert!(!dropped.contains(&name), "{name}: {dropped:?}");
+    }
+}
+
 /// The owner's minimal-clean against ryudfm's reading of Altium's own
 /// ODB++ export of it (`minimal-clean.odb.txt`, written by ryudfm's
 /// `minimal_clean_reference_for_ryueda`; neither crate depends on the
