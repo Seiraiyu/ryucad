@@ -823,6 +823,32 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_place_that_drills_away_from_its_targets_is_refused() {
+        // pt (5, 5, 5) mm is on box b's top face: reversed, it drills up,
+        // and everything it would cut lies behind its mouth (52.B).
+        let (_dir, mut s, _) = part();
+        let e = mouth_of(
+            &mut s,
+            json!({"at": {"feature": "pt"}, "reverse": true}),
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(
+            (
+                e.code,
+                e.details["place"].as_str(),
+                e.details["pointer"].as_str()
+            ),
+            (Code::InvalidExtent, Some("a"), Some("/places/a")),
+            "{e}"
+        );
+        // A coaxial place on cylinder c's top rim, reversed: against the
+        // circle's normal, which is down into c, so it is not refused.
+        let of = json!({"feature": "c", "name": rim(&mut s, 0.010)});
+        assert!(mouth_of(&mut s, json!({"coaxial": of, "reverse": true}), true).is_ok());
+    }
+
+    #[test]
     fn coaxial_with_an_axis_starts_where_it_enters_the_targets() {
         let (_dir, mut s, _) = part();
         // A datum axis from pt (5, 5, 5) to mid (5, 5, 2) mm: it has no

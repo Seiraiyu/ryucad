@@ -563,6 +563,38 @@ fn a_coaxial_hole_on_a_rim_drills_into_the_material() {
 }
 
 #[test]
+fn a_place_drilled_away_from_its_targets_is_refused_when_written() {
+    // A blind ⌀2 hole 2 mm deep at a point on a 5 mm box's top face,
+    // reversed: its tool reached back through the whole box and removed
+    // π·1²·5 mm³ (52.B). Now the write is refused.
+    let dir = tempfile::tempdir().unwrap();
+    ryucad::server::init(dir.path(), None).unwrap();
+    let mut s = Session::open(dir.path()).unwrap();
+    must(&mut s, "part.create", json!({"part": "p"}));
+    must(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "box", "id": "b", "params": {"x": 20, "y": 10, "z": 5}}),
+    );
+    must(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "point", "id": "pt", "by": "coordinates",
+               "coordinates": ["5 mm", "5 mm", "5 mm"]}),
+    );
+    let e = call(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "hole", "id": "h", "diameter": 2, "depth": {"blind": 2},
+               "places": {"a": {"at": "p/pt", "reverse": true}}}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ryucad::error::Code::InvalidExtent, "{e}");
+    assert_eq!(e.details["pointer"], json!("/places/a"));
+    near(volume(&mut s), 1000.0);
+}
+
+#[test]
 fn a_radial_hole_in_a_tube() {
     let dir = tempfile::tempdir().unwrap();
     ryucad::server::init(dir.path(), None).unwrap();
