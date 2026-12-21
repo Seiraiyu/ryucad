@@ -18202,6 +18202,63 @@ fn an_import_waives_the_vias_in_pads_its_source_never_judged() {
     assert_eq!(p.ok(&["import", "check", name])["ok"], true);
 }
 
+/// The import's waivers are its own files' content (ryueda 23.C): an
+/// update from the unchanged source changes nothing, and a via the user
+/// adds in another pad afterwards is judged.
+#[test]
+fn an_update_keeps_the_import_waivers_and_judges_new_vias() {
+    let p = with_via_in_pad_fixture("VIA");
+    let a = p.ok(&["import", "design", "../src/via-in-pad.xml"]);
+    let name = a["name"].as_str().unwrap().to_owned();
+    let board = a["boards"][0].as_str().unwrap().to_owned();
+    let u = p.ok(&["import", "update", &name]);
+    assert!(u["changed"].as_array().unwrap().is_empty(), "{u}");
+    // R1's pad as the waived finding names it, then R2's (its GND pad).
+    let d = p.ok(&["board", "drc", &board]);
+    let waived = d["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["code"] == "drc_via_in_pad")
+        .unwrap_or_else(|| panic!("{d}"))
+        .clone();
+    let r1 = waived["refs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .find(|r| r.contains("R1"))
+        .unwrap_or_else(|| panic!("{waived}"))
+        .to_owned();
+    let r2 = r1.replace("R1", "R2");
+    let v = p.ok(&[
+        "board",
+        "via",
+        "add",
+        &board,
+        "--net",
+        "GND",
+        "--at",
+        &r2,
+        "--allow-errors",
+    ]);
+    // An error now, so `board drc` fails with its report.
+    let (code, out) = p.run_in(&p.direct, "board", &["board", "drc", &board]);
+    assert_eq!(code, 1, "{out}");
+    let d = &out["error"]["details"]["report"];
+    let open: Vec<&Value> = d["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["code"] == "drc_via_in_pad" && f["waived"].is_null())
+        .collect();
+    assert_eq!(open.len(), 1, "{v} {d}");
+    assert!(
+        open[0]["refs"].as_array().unwrap().iter().any(|r| r == &r2),
+        "{d}"
+    );
+}
+
 #[test]
 fn an_ipc2581_board_imports_as_a_board_only_design() {
     let p = with_ipc2581_fixture();

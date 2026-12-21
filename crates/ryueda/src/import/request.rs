@@ -520,8 +520,14 @@ pub fn update_with(
     let Again {
         model,
         files,
-        planned,
+        mut planned,
     } = again(session, &id, &r, job, read)?;
+    // The same waivers the import wrote (ryueda 23.C), before the source's
+    // files are compared with ours.
+    {
+        let _s = crate::profile::stage("import.via_in_pad");
+        super::carried::via_in_pad(session, &id, &model, &r.options, &mut planned)?;
+    }
     let attrs = crate::project::ATTRIBUTES;
     // What the source plans now: texts (the baseline's deletes dropped),
     // and models' bytes apart. `.gitattributes` isn't the import's to
