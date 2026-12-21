@@ -217,7 +217,7 @@ pub fn screw_for(
     j: &Joint,
     given: Option<&str>,
 ) -> Result<Screwing> {
-    let size = size_of(j).ok_or_else(|| {
+    let no_size = || {
         Error::new(
             Code::InvalidParam,
             format!(
@@ -229,9 +229,9 @@ pub fn screw_for(
         .with("joint", &j.id)
         .with(
             "hint",
-            "tap the thread, or give the head hole a fastener (`hole --fastener`)",
+            "tap the thread, give the head hole a fastener (`hole --fastener`), or give --screw a part or MPN",
         )
-    })?;
+    };
     let head = j
         .members
         .first()
@@ -306,18 +306,22 @@ pub fn screw_for(
         }
         Pick::Series { .. } => None,
     };
-    if let Some(t) = fixed
-        && t != size
-    {
-        return Err(Error::new(
-            Code::FastenerSizeMismatch,
-            format!("joint {} is {size}; the screw picked is {t}", j.id),
-        )
-        .with("reason", "screw")
-        .with("joint", &j.id)
-        .with("size", &size)
-        .with("screw", t));
-    }
+    // The joint's size, else the picked screw's own (a plain through
+    // hole has neither thread nor intent).
+    let size = match (size_of(j), fixed) {
+        (Some(size), Some(t)) if t != size => {
+            return Err(Error::new(
+                Code::FastenerSizeMismatch,
+                format!("joint {} is {size}; the screw picked is {t}", j.id),
+            )
+            .with("reason", "screw")
+            .with("joint", &j.id)
+            .with("size", &size)
+            .with("screw", t));
+        }
+        (Some(size), _) | (None, Some(size)) => size,
+        (None, None) => return Err(no_size()),
+    };
     Ok(Screwing { pick, size })
 }
 
@@ -538,7 +542,7 @@ pub fn stack_piece(
     }
     let thickness = metres(&r.fields["dimensions"][dim]).unwrap_or(0.0);
     let part = part_of(&r, &series, size)?;
-    let made = session.project().part(&part).is_err();
+    let made = to_make(session, &part, &r)?;
     Ok(Piece {
         role,
         part,
@@ -547,6 +551,32 @@ pub fn stack_piece(
         made,
         thickness,
     })
+}
+
+/// Whether part `part` is still to be made for `r`: not if it exists as
+/// that component (the same family and MPN), refused if it exists as
+/// anything else.
+fn to_make(session: &Session, part: &Id, r: &crate::components::Resolved) -> Result<bool> {
+    let Ok(p) = session.project().part(part) else {
+        return Ok(true);
+    };
+    let same = crate::components::component_of(p).is_some_and(|(_, c)| {
+        r.fields["family"] == json!(c.family)
+            && r.mpn.as_deref() == c.supplier.as_ref().map(|s| s.mpn.as_str())
+    });
+    if same {
+        return Ok(false);
+    }
+    Err(Error::new(
+        Code::InvalidParam,
+        format!("part {part} exists and isn't this component"),
+    )
+    .with("reason", "part_taken")
+    .with("part", part)
+    .with(
+        "hint",
+        format!("rename or remove {part}, or give --screw {part}"),
+    ))
 }
 
 /// The one cached model of catalogue series `series` (and `code`) whose
@@ -759,6 +789,23 @@ pub fn stack_for(
             (piece, l, "catalogue")
         }
         Pick::Series { series, code } => {
+            if let Some(e) = table.and_then(|t| t.series.get(series))
+                && !e.sizes.contains_key(&sw.size)
+            {
+                return Err(Error::new(
+                    Code::FastenerSizeMismatch,
+                    format!(
+                        "joint {} is {}; {series} has no {} entry",
+                        j.id, sw.size, sw.size
+                    ),
+                )
+                .with("assembly", asm)
+                .with("reason", "series")
+                .with("joint", &j.id)
+                .with("size", &sw.size)
+                .with("series", series)
+                .with("sizes", json!(e.sizes.keys().collect::<Vec<_>>())));
+            }
             let sale = on_sale(cache, table, series, &sw.size, code.as_deref())?.unwrap_or(Sale {
                 series: series.clone(),
                 size: sw.size.clone(),
@@ -805,7 +852,7 @@ fn screw_piece(
     }
     let r = resolve(table, source, dimensions)?;
     let part = screw_part(series, size, chosen)?;
-    let made = session.project().part(&part).is_err();
+    let made = to_make(session, &part, &r)?;
     Ok(Piece {
         role: "screw",
         part,
@@ -1577,6 +1624,24 @@ pub(crate) mod tests {
         let e = screw_for(&s, Some(&one), &j.joints[0], Some("EDLA-S1-M4-L8")).unwrap_err();
         assert_eq!(e.code, Code::FastenerSizeMismatch);
         assert_eq!(e.details["reason"], "screw");
+    }
+
+    #[test]
+    fn a_plain_through_hole_takes_its_size_from_the_screw_picked() {
+        let (_dir, mut s) = fresh();
+        crate::fasteners::tests::through_pair(&mut s);
+        screw(&mut s, "mine", 16.0);
+        let j = joints_of(&mut s);
+        // A series names no size, and the holes none either.
+        let one = table(json!({"format": 1, "kind": "ryucad.components",
+            "series": {"ACME": {"family": "socket_head_screw", "sizes": {}}}}));
+        let e = screw_for(&s, Some(&one), &j.joints[0], Some("ACME")).unwrap_err();
+        assert_eq!(e.details["reason"], "joint_unsized");
+        // A part or an MPN does.
+        let sw = screw_for(&s, Some(&one), &j.joints[0], Some("mine")).unwrap();
+        assert_eq!(sw.size, "M3");
+        let sw = screw_for(&s, None, &j.joints[0], Some("EDLA-S1-M4-L8")).unwrap();
+        assert_eq!(sw.size, "M4");
     }
 
     fn lengths(min: f64, max: Option<f64>) -> crate::fasteners::Lengths {

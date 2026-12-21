@@ -1104,11 +1104,13 @@ fastener_size_mismatch exit 1 "Fastener size mismatch"
   assembly str The assembly.
   joint str The joint.
   fastener str The screw's occurrence.
-  reason str `thread`, `clearance` or `head` (a check finding), or `screw` (a placing refusal: the screw named isn't the joint's size).
+  reason str `thread`, `clearance` or `head` (a check finding), or `screw` or `series` (a placing refusal: the screw named isn't the joint's size, or its series has no entry of that size).
   member str The member that doesn't take it, where one does.
   size str A placing refusal's: the joint's size.
   screw any The screw's size.
   hole any The member's size.
+  series str A `series` refusal's: the series named.
+  sizes arr A `series` refusal's: the sizes the series has.
 
 fastener_misaligned exit 1 "Fastener misaligned"
   assembly str The assembly.
