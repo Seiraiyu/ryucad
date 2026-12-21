@@ -259,6 +259,12 @@ enum Why {
     Comments,
     /// A comment's write: its failure toasts; posted, the draft goes.
     Comment(&'static str),
+    /// `board.document.list` of this board (ryueda 20.F).
+    DocList(String),
+    /// `board.document.show --items` of this board's document.
+    DocShow(String, String),
+    /// `board.document.lint` of this board's document.
+    DocLint(String, String),
     Quiet,
 }
 
@@ -387,6 +393,12 @@ pub struct Window {
     /// A comment was chosen or made: the app opens the Comments tile
     /// ([`Window::take_open_comments`]).
     open_comments: bool,
+    /// The Documents tile's board, document, sheet and forms (ryueda
+    /// 20.F).
+    pub documents: crate::core::documents::Documents,
+    /// Documents were opened: the app opens the Documents tile
+    /// ([`Window::take_open_documents`]).
+    open_documents: bool,
     /// What a headless test's detached link was sent.
     #[cfg(test)]
     test: Option<tests::Line>,
@@ -545,6 +557,8 @@ impl Window {
             board_active: false,
             comments: Default::default(),
             open_comments: false,
+            documents: Default::default(),
+            open_documents: false,
             #[cfg(test)]
             test: None,
         }
@@ -1096,6 +1110,92 @@ impl Window {
     /// Board tile.
     pub fn take_open_board(&mut self) -> bool {
         std::mem::take(&mut self.open_board)
+    }
+
+    /// Shows board `id`'s documents in the Documents tile, which opens
+    /// (ryueda 20.F): their list is asked, and the chosen one's sheet and
+    /// findings. Another board's start afresh.
+    pub fn show_documents(&mut self, id: &str) {
+        if self.documents.board.as_deref() != Some(id) {
+            self.documents = crate::core::documents::Documents {
+                board: Some(id.to_owned()),
+                ..Default::default()
+            };
+        }
+        self.ask_documents();
+        self.open_documents = true;
+    }
+
+    /// View > Documents: the Board tile's board's, else the first board
+    /// listed; a note when the project has none.
+    pub fn open_documents(&mut self) {
+        let id = self
+            .documents
+            .board
+            .clone()
+            .or_else(|| self.board.as_ref().map(|b| b.id.clone()))
+            .or_else(|| self.nav.boards.first().map(|b| b.0.clone()));
+        match id {
+            Some(id) => self.show_documents(&id),
+            None => self
+                .toasts
+                .note("Documents: the project has no board", true, Instant::now()),
+        }
+    }
+
+    /// Whether documents were opened since the last call: the app opens
+    /// the Documents tile.
+    pub fn take_open_documents(&mut self) -> bool {
+        std::mem::take(&mut self.open_documents)
+    }
+
+    /// Asks the shown board's documents, and the chosen one's.
+    pub fn ask_documents(&mut self) {
+        let Some(b) = self.documents.board.clone() else {
+            return;
+        };
+        self.send(
+            req("board.document.list", json!({"board": b})),
+            Why::DocList(b),
+        );
+        self.ask_document();
+    }
+
+    /// Asks the chosen document's sheet (with its items) and findings.
+    pub fn ask_document(&mut self) {
+        let (Some(b), Some(d)) = (self.documents.board.clone(), self.documents.chosen.clone())
+        else {
+            return;
+        };
+        self.send(
+            req(
+                "board.document.show",
+                json!({"board": b, "document": d, "items": true}),
+            ),
+            Why::DocShow(b.clone(), d.clone()),
+        );
+        self.send(
+            req("board.document.lint", json!({"board": b, "document": d})),
+            Why::DocLint(b, d),
+        );
+    }
+
+    /// Chooses document `id` of the shown board: its first sheet is asked.
+    pub fn choose_document(&mut self, id: &str) {
+        let d = &mut self.documents;
+        d.chosen = Some(id.to_owned());
+        d.want_sheet = None;
+        d.sheet = None;
+        d.camera = None;
+        d.selected = None;
+        self.ask_document();
+    }
+
+    /// Chooses sheet `key` of the chosen document.
+    pub fn choose_document_sheet(&mut self, key: &str) {
+        self.documents.want_sheet = Some(key.to_owned());
+        self.documents.camera = None;
+        self.ask_document();
     }
 
     /// Asks the shown board's scene, if a board is shown: its polygons
@@ -1927,6 +2027,12 @@ impl Window {
                         self.scene_error = Some(e);
                     }
                     Why::Write(title) | Why::Comment(title) => self.toasts.error(title, &e, 0, now),
+                    Why::DocShow(b, d)
+                        if self.documents.board.as_deref() == Some(b.as_str())
+                            && self.documents.chosen.as_deref() == Some(d.as_str()) =>
+                    {
+                        self.documents.error = Some(e);
+                    }
                     Why::Find(t) => self.find.answered(&t, Err(e)),
                     Why::FindSelect => self.toasts.error("Find", &e, 0, now),
                     Why::Act => self.chain_refused(&e),
@@ -2075,6 +2181,28 @@ impl Window {
             }
             Why::Activity => self.activity = lists::activity(&v),
             Why::Comments => self.comments.read(&v),
+            Why::DocList(b) if self.documents.board.as_deref() == Some(b.as_str()) => {
+                let was = self.documents.chosen.clone();
+                self.documents.listed(&v);
+                if self.documents.chosen != was {
+                    self.ask_document();
+                }
+            }
+            Why::DocShow(b, d)
+                if self.documents.board.as_deref() == Some(b.as_str())
+                    && self.documents.chosen.as_deref() == Some(d.as_str()) =>
+            {
+                self.documents.shown(&v);
+            }
+            Why::DocLint(b, d)
+                if self.documents.board.as_deref() == Some(b.as_str())
+                    && self.documents.chosen.as_deref() == Some(d.as_str()) =>
+            {
+                (self.documents.findings, self.documents.scores) =
+                    crate::core::documents::findings(&v, &d);
+            }
+            // For a board or document no longer shown.
+            Why::DocList(_) | Why::DocShow(..) | Why::DocLint(..) => {}
             Why::Comment(title) => {
                 // Posted: the draft goes and the new comment is chosen.
                 if title == "Comment" {
@@ -2221,6 +2349,16 @@ impl Window {
                 }
                 if self.scene.as_ref().is_some_and(|s| s.moved_by(changed)) {
                     self.ask_scene();
+                }
+                // The Documents tile's board: its documents read again.
+                if let Some(id) = self.documents.board.as_ref().map(|b| format!("board/{b}"))
+                    && changed
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|k| k.as_str() == Some(id.as_str()))
+                {
+                    self.ask_documents();
                 }
                 self.send(req("design.list", json!({})), Why::Designs);
                 self.send(req("erc", json!({})), Why::Erc);
@@ -2881,6 +3019,57 @@ pub(crate) mod tests {
         );
     }
 
+    /// The Documents tile's asks (ryueda 20.F): a board's list, then the
+    /// chosen document's sheet with its items and its lint, each read
+    /// back; a project change naming the board asks them again.
+    #[test]
+    fn documents_are_listed_shown_and_linted_and_asked_again_on_a_change() {
+        let mut w = Window::for_test();
+        w.sent_for_test();
+        w.show_documents("buck");
+        assert!(w.take_open_documents(), "the tile opens");
+        let sent = w.sent_for_test();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].method, "board.document.list");
+        assert_eq!(sent[0].params, json!({"board": "buck"}));
+        w.answer_for_test(
+            "board.document.list",
+            json!({"board": "board/buck", "documents": [{"id": "fab", "name": "Fab", "type": "fabrication", "sheets": 1}]}),
+        );
+        let sent = w.sent_for_test();
+        let methods: Vec<&str> = sent.iter().map(|a| a.method.as_str()).collect();
+        assert_eq!(methods, ["board.document.show", "board.document.lint"]);
+        assert_eq!(sent[0].params["items"], true);
+        w.answer_for_test(
+            "board.document.show",
+            crate::core::documents::tests::answer(),
+        );
+        w.answer_for_test(
+            "board.document.lint",
+            json!({"documents": [{"document": "fab", "scores": {"s1": 92}, "findings": []}]}),
+        );
+        let sh = w.documents.sheet.as_ref().expect("the sheet is read");
+        assert_eq!(
+            (sh.document.as_str(), sh.revision.as_deref()),
+            ("fab", Some("r1"))
+        );
+        assert_eq!(w.documents.scores.get("s1"), Some(&92), "by sheet");
+        // Another board's change asks nothing; this board's asks again.
+        w.note_for_test("project.changed", json!({"changed": ["board/other"]}));
+        let docs = |sent: Vec<Asked>| {
+            sent.into_iter()
+                .filter(|a| a.method.starts_with("board.document."))
+                .count()
+        };
+        assert_eq!(docs(w.sent_for_test()), 0);
+        w.note_for_test("project.changed", json!({"changed": ["board/buck"]}));
+        let methods: Vec<String> = w.sent_for_test().into_iter().map(|a| a.method).collect();
+        assert!(
+            methods.contains(&"board.document.list".to_owned()),
+            "{methods:?}"
+        );
+    }
+
     #[test]
     fn every_request_the_window_sends_parses() {
         for (m, p) in [
@@ -2917,6 +3106,25 @@ pub(crate) mod tests {
                 json!({"board": "b", "tracks": ["t1"], "expected_revision": "r"}),
             ),
             ("board.via.delete", json!({"board": "b", "vias": ["v1"]})),
+            // ryueda 20.F: the Documents tile.
+            ("board.document.list", json!({"board": "b"})),
+            (
+                "board.document.show",
+                json!({"board": "b", "document": "fab", "items": true}),
+            ),
+            (
+                "board.document.lint",
+                json!({"board": "b", "document": "fab"}),
+            ),
+            (
+                "board.document.edit",
+                json!({"board": "b", "document": "fab", "expected_revision": "r1",
+                       "ops": [{"op": "move", "id": "t1", "at": ["290mm", "200mm"]}]}),
+            ),
+            (
+                "board.document.export",
+                json!({"board": "b", "document": "fab", "format": "pdf"}),
+            ),
             (
                 "board.drawing.delete",
                 json!({"board": "b", "drawings": ["d"]}),
