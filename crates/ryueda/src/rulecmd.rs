@@ -99,11 +99,20 @@ fn text(r: &Rule) -> String {
 }
 
 /// The answer to a write: the rule as it now stands.
-fn answer(session: &Session, full: &str, path: &str, r: Option<&Rule>) -> Value {
+/// The answer to a write: the rule as it now stands, and the blocks laid
+/// out again in the same change because what the rules derive moved.
+fn answer(
+    session: &Session,
+    full: &str,
+    path: &str,
+    r: Option<&Rule>,
+    laid_out: &[String],
+) -> Value {
     json!({
         "full": full,
         "path": path,
         "rule": r,
+        "laid_out": laid_out,
         "revision": session.project().revision,
     })
 }
@@ -129,8 +138,8 @@ pub fn add(session: &mut Session, layer: &str, v: &Value, expected: Option<&str>
     }
     let mut w = crate::write::Writes::default();
     w.0.push((path.clone(), Some(text(&r))));
-    crate::write::commit(session, &format!("rule {full}"), w)?;
-    Ok(answer(session, &full, &path, Some(&r)))
+    let laid = crate::write::commit_laying(session, &format!("rule {full}"), w)?;
+    Ok(answer(session, &full, &path, Some(&r), &laid))
 }
 
 /// A file rule in effect by its full ID, or `not_found` listing them.
@@ -201,8 +210,8 @@ pub fn edit(
     let r = judged(&merged(v, patch)?)?;
     let mut w = crate::write::Writes::default();
     w.0.push((e.path.clone(), Some(text(&r))));
-    crate::write::commit(session, &format!("rule {full}"), w)?;
-    Ok(answer(session, full, &e.path, Some(&r)))
+    let laid = crate::write::commit_laying(session, &format!("rule {full}"), w)?;
+    Ok(answer(session, full, &e.path, Some(&r), &laid))
 }
 
 /// `lint.rule.remove`: rule `full`'s file deleted.
@@ -213,8 +222,8 @@ pub fn remove(session: &mut Session, full: &str, expected: Option<&str>) -> Resu
     crate::server::check_revision(&what, &revision, expected)?;
     let mut w = crate::write::Writes::default();
     w.delete(e.path.clone());
-    crate::write::commit(session, &format!("rule {full}"), w)?;
-    Ok(answer(session, full, &e.path, None))
+    let laid = crate::write::commit_laying(session, &format!("rule {full}"), w)?;
+    Ok(answer(session, full, &e.path, None, &laid))
 }
 
 /// `lint.rule.show`: one rule in effect, a person's too, with what the

@@ -23817,6 +23817,36 @@ fn a_decoupling_left_rule_steers_the_layout_and_a_written_instruction_wins() {
     assert!(placed.to_string().contains("project:dec_left"), "{placed}");
 }
 
+/// ryueda 18.D Task 22: a rule write whose derived instructions change a
+/// laid-out block's drawing lays that block out again, in the same
+/// logged change (one undo puts both back).
+#[test]
+fn a_rule_write_lays_its_blocks_out_again_in_the_same_change() {
+    let p = Pair::rp2040();
+    p.ok(&["layout"]);
+    let file = "board/blocks/mitayi/layout.json";
+    let read = |top: &std::path::Path| fs::read_to_string(top.join(file)).unwrap();
+    let before = read(&p.daemon);
+    let out = p.ok(&[
+        "lint",
+        "rule",
+        "add",
+        "--project",
+        "--json",
+        r#"{"id":"dec_left","what":"w","select":{"all":[{"kind":"component"},{"name":"C9"}]},
+        "require":{"position":{"of":{"name":"U3"},"side":"left"}}}"#,
+    ]);
+    assert_eq!(out["laid_out"], json!(["mitayi"]), "{out}");
+    assert_ne!(before, read(&p.daemon));
+    assert_eq!(read(&p.direct), read(&p.daemon));
+    let d = p.ok(&["describe", "--block", "mitayi"]);
+    assert!(!d.to_string().contains("user_dec_left"), "{d}");
+    let (code, u) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{u}");
+    assert_eq!(before, read(&p.daemon), "one logged change");
+    assert!(!p.daemon.join("board/rules/dec_left.json").exists());
+}
+
 /// ryueda 18.D Task 23: `lint rule add`, `edit`, `remove` and `show` in
 /// the project's, a library's, the organisation's and a person's layer;
 /// a file write is one logged change, undone as one; a bad rule is

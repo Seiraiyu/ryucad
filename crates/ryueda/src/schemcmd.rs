@@ -1462,14 +1462,34 @@ pub fn keep_current(
         let Ok(now) = schem::build(after, b) else {
             continue;
         };
-        let changed = match before.conn.blocks.get(id) {
-            Some(old) => schem::build(before, old).map_or(true, |x| x.input != now.input),
-            None => true,
-        };
-        if !changed {
+        let old = before
+            .conn
+            .blocks
+            .get(id)
+            .and_then(|old| schem::build(before, old).ok());
+        if old.as_ref().is_some_and(|x| x.input == now.input) {
             continue;
         }
-        let Ok(laid) = schem::lay(after, b, None, &[], Relayout::None) else {
+        // Parts a rule now steers (ryueda 18.D: instructions derived anew)
+        // are placed again; everything else is kept.
+        let steered: Vec<String> = old
+            .map(|old| {
+                now.input
+                    .derived
+                    .iter()
+                    .filter(|d| !old.input.derived.contains(d))
+                    .flat_map(|d| d.instruction.parts().iter().cloned())
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let relayout = if steered.is_empty() {
+            Relayout::None
+        } else {
+            Relayout::Parts(steered)
+        };
+        let Ok(laid) = schem::lay(after, b, None, &[], relayout) else {
             continue;
         };
         // A layout that read as broken is written once the lay-out keeps
