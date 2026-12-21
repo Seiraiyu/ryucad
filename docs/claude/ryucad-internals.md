@@ -95,13 +95,13 @@ The design is document 541 in the Coxswain planning project `ryucad-ryukei`: ryu
 
 ## Less build work (decided in ryucad phase 53.A)
 
-- **ryueda and ryucad build at opt-level 0 in `[profile.ci]`; ryukei and every other crate at 1.** Paired on Windows (run 50852089686), the build took 0.62-0.67 of the work and the tests 1.01-1.02 of the time: those two crates are most of the build's codegen and little of the tests' time, which is spent in ryukei and the board crates. Putting ryukei at 0 too is what report 1542 dropped (tests 2.7-3.7 times as long).
+- **ryucad builds at opt-level 0 in `[profile.ci]`; ryueda, ryukei and every other crate at 1.** ryucad is much of the build's codegen and little of the tests' time, which is spent in ryukei, ryueda and the board crates. Putting ryueda at 0 as well took Windows' build to 0.62-0.67 of the work (run 50852089686), but on Linux x64 ryueda's tests took 1.51 times as long (`ryueda::cli` 868 -> 1,616 test-seconds, PR #1893's first run), past the design's 1.10 bar on the whole, so ryueda went back to 1. Putting ryukei at 0 too is what report 1542 dropped (tests 2.7-3.7 times as long).
 - **Quality holds because:**
   - the goldens run on this build on all four platforms, and the bits don't depend on the level (libm, no fast-math, FMA only where written);
   - release builds are tested where they always were, in full.yml's release suites every night and before every release;
   - debug assertions and overflow checks are on at 0 as at 1.
 
-  An optimiser-only fault in ryueda or ryucad shows in the night's full.yml instead of on the pull request, which was never at the shipped level (ci is 1, release 3).
+  An optimiser-only fault in ryucad shows in the night's full.yml instead of on the pull request, which was never at the shipped level (ci is 1, release 3).
 - **The dev profile keeps line tables only** (`debug = "line-tables-only"`, Q2235): backtraces keep files and lines, a debugger loses variables. It roughly halves members' dev test builds and shrinks the test binaries about threefold.
 - **Measured and not adopted:**
   - `codegen-units = 4` in `[profile.ci]`: 3-5% of Windows' work, run 50858253850.

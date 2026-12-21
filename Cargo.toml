@@ -50,14 +50,10 @@ opt-level = 1
 debug = false
 incremental = false
 
-# ryueda and ryucad are most of CI's build work and little of its test
-# work (ryucad 53.A, design 1573): unoptimised, Windows' build takes
-# 0.62-0.67 of the work and the tests 1.01-1.02 of the time (run
-# 50852089686). ryukei and every other crate stay at 1: the tests' time is
-# spent there, and at 0 they take 2.7-3.7 times as long (report 1542). The
-# bits are the same at every level; the goldens run on this build.
-[profile.ci.package.ryueda]
-opt-level = 0
-
+# ryucad is much of CI's build work and little of its test work (ryucad
+# 53.A, design 1573), and most of its build is codegen. ryueda was tried at 0 too, but its CLI tests took 1.86 times as long on Linux
+# (PR #1893's first run), so it stays at 1 with ryukei and every other
+# crate, where the tests' time is spent. The bits are the same at every
+# level; the goldens run on this build.
 [profile.ci.package.ryucad]
 opt-level = 0
