@@ -25940,3 +25940,39 @@ fn test_points_are_asked_for_when_the_rule_is_on() {
     let f = findings_of(&p, "mitayi", "sch_testpoint_missing");
     assert!(f.iter().all(|x| x["details"]["net"] != "+3V3"), "{f:?}");
 }
+
+/// ryueda 18.E Task 17's scope (the coxswain's review): a connector that
+/// is neither USB nor tagged external is never judged, however bare its
+/// signal net; review's connector_esd reads the same scope.
+#[test]
+fn an_untagged_non_usb_connector_is_not_judged() {
+    let p = Pair::rp2040();
+    p.ok(&["layout"]);
+    add_part(
+        &p,
+        "hdr3",
+        "J92",
+        &[
+            ("1", "SIG", "passive", "left"),
+            ("2", "GND", "passive", "left"),
+        ],
+        "connector",
+        json!({}),
+    );
+    p.ok(&["connect", "mitayi/j92/2", "rail:gnd"]);
+    p.ok(&["disconnect", "mitayi/u3/11"]);
+    net_of(&p, "J92_SIG", &["u3/11", "j92/1"]);
+    p.ok(&["layout"]);
+    let f = findings_of(&p, "mitayi", "sch_connector_unprotected");
+    assert!(
+        f.iter().all(|x| x["details"]["connector"] != "J92"),
+        "{f:?}"
+    );
+    // The RP2040's own headers (J1, J3, J4, J5) aren't either: only J2's
+    // CC pins, USB, are found.
+    let conns: std::collections::BTreeSet<&str> = f
+        .iter()
+        .filter_map(|x| x["details"]["connector"].as_str())
+        .collect();
+    assert_eq!(conns, ["J2"].into_iter().collect(), "{f:?}");
+}
