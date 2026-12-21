@@ -1416,6 +1416,11 @@ details! {
         key("at", Arr, "The open end: `[x, y]`, nanometres."),
         key("length_nm", Num, "The stub's length from its last junction, in nanometres."),
         key("via", Str, "The via, by ID, when the antenna is a via."),
+        key(
+            "reach_nm",
+            Num,
+            "How far from `at` the finding looks, in nanometres: an edit nearer judges it again.",
+        ),
     ],
     CopperAcuteAngle => [
         key("net", Str, "The net."),
@@ -1443,6 +1448,11 @@ details! {
             "Where that came from: `rule:<id>`, `class:<id>` or `board`.",
         ),
         key("rule_kind", Str, "`copper_sliver_min`."),
+        key(
+            "reach_nm",
+            Num,
+            "How far from `at` the finding looks, in nanometres: an edit nearer judges it again.",
+        ),
     ],
     DrcLayerPair => [
         key("from", Str, "The via's first layer."),

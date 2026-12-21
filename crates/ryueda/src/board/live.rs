@@ -873,6 +873,70 @@ mod tests {
         assert!(edited > 24 && found > 24, "edited {edited}, found {found}");
     }
 
+    /// ryueda 16.D under 21.C: `copper_antenna` is regional, its last
+    /// findings kept away from an edit's marks, so a via landing on a
+    /// lone track's end, and going again, says what a rebuild says.
+    #[test]
+    fn a_regional_finding_goes_when_copper_lands_near_it() {
+        use crate::board::shapes::tests::placed_on;
+        use crate::error::Code;
+        let (_d0, p0, id) = placed_on(4, &[]);
+        let a = crate::board::shapes::tests::a_net(&p0);
+        const MM: i64 = 1_000_000;
+        let t1 = format!(
+            r#"{{"format":1,"kind":"ryueda.track","layer":"top","net":"{a}","points":[[{},{}],[{},{}]],"width_nm":200000}}"#,
+            2 * MM,
+            30 * MM,
+            6 * MM,
+            30 * MM
+        );
+        let v1 = format!(
+            r#"{{"format":1,"kind":"ryueda.via","net":"{a}","at":[{},{}],"drill_nm":300000,"diameter_nm":600000}}"#,
+            6 * MM,
+            30 * MM
+        );
+        let mut files: std::collections::BTreeMap<String, String> =
+            [("boards/b/tracks/t1.json".to_owned(), t1)]
+                .into_iter()
+                .collect();
+        let list: Vec<(String, String)> = files.clone().into_iter().collect();
+        let (_d1, p1, _) = placed_on(4, &list);
+        let mut live = Live::build(&p1, &p1.boards[&id]).unwrap();
+        // Each antenna's first reference and where it is.
+        let antennae = |c: &BoardCheck| {
+            let mut v: Vec<(String, serde_json::Value)> = c
+                .findings
+                .iter()
+                .filter(|f| f.code == Code::CopperAntenna)
+                .map(|f| (f.refs[0].clone(), f.details["at"].clone()))
+                .collect();
+            v.sort_by_key(|(r, at)| (r.clone(), at.to_string()));
+            v
+        };
+        let at = |x: i64| serde_json::json!([x * MM, 30 * MM]);
+        let t1 = format!("{id}:track/t1");
+        let (start, end) = (format!("{t1}#start"), format!("{t1}#end"));
+        let both = vec![(end.clone(), at(6)), (start.clone(), at(2))];
+        assert_eq!(antennae(live.check()), both);
+        // The via holds t1's end, and is joined on top alone: an antenna
+        // of its own.
+        let held = vec![(start.clone(), at(2)), (format!("{id}:via/v1"), at(6))];
+        for (i, (via, want)) in [(true, held), (false, both)].into_iter().enumerate() {
+            if via {
+                files.insert("boards/b/vias/v1.json".to_owned(), v1.clone());
+            } else {
+                files.remove("boards/b/vias/v1.json");
+            }
+            let list: Vec<(String, String)> = files.clone().into_iter().collect();
+            let (_d, p, _) = placed_on(4, &list);
+            let bf = &p.boards[&id];
+            assert_eq!(live.update(&p, bf).unwrap(), Update::Edited, "step {i}");
+            let fresh = drc::check(&p, bf).unwrap();
+            assert_eq!(said(live.check()), said(&fresh), "step {i}");
+            assert_eq!(antennae(&fresh), want, "step {i}");
+        }
+    }
+
     /// Seeded edits about two whole pours (top and in1, of two nets):
     /// tracks of either net on either layer, which join, cut and split
     /// the pours' islands, vias inside them, and deletes. After each the

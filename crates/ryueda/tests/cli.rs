@@ -23190,6 +23190,77 @@ fn splits_of(p: &Pair) -> Vec<Value> {
         .collect()
 }
 
+/// The findings of `code` in the routed breakout's DRC.
+fn breakout_findings(p: &Pair, code: &str) -> Vec<Value> {
+    let drc = p
+        .run_in(&p.direct, "board", &["board", "drc", breakout_board::BOARD])
+        .1;
+    let report = if drc["ok"] == true {
+        drc["result"].clone()
+    } else {
+        drc["error"]["details"]["report"].clone()
+    };
+    report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["code"] == code)
+        .cloned()
+        .collect()
+}
+
+/// The routed breakout: [`Pair::breakout`] with its board's script.
+fn routed_breakout() -> Pair {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    p
+}
+
+/// ryueda 16.D: a via deleted under a track leaves its end touching
+/// nothing, `copper_antenna`, a warning naming the track, its stub from
+/// the open end to U2/2's pad; deleting the track clears it.
+#[test]
+fn a_stub_left_by_a_deleted_via_is_an_antenna() {
+    let p = routed_breakout();
+    let id = breakout_board::BOARD;
+    assert!(breakout_findings(&p, "copper_antenna").is_empty());
+    // g_u2 joins gnd_u2 on top; the bottom bus runs through it.
+    p.ok(&["board", "via", "delete", id, "g_u2", "--allow-errors"]);
+    let found = breakout_findings(&p, "copper_antenna");
+    assert_eq!(found.len(), 1, "{found:#?}");
+    let f = &found[0];
+    assert_eq!(f["severity"], "warning", "{f}");
+    // gnd_u2 runs from U2/2 to the via: its last point is open.
+    assert_eq!(f["refs"], json!([format!("{id}:track/gnd_u2#end")]), "{f}");
+    assert_eq!(f["details"]["at"], json!([4_850_000, 2_000_000]), "{f}");
+    assert_eq!(f["details"]["layer"], "top", "{f}");
+    assert_eq!(f["details"]["net"], "rail:gnd", "{f}");
+    // The stub stops at U2/2's copper, short of its centre.
+    let pads = p.ok(&["board", "show", id, "--pads"])["pads"].clone();
+    let u2 = pads
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["reference"] == format!("{id}:U2/2"))
+        .unwrap()
+        .clone();
+    let (x, y) = (
+        u2["at"][0].as_i64().unwrap() - 4_850_000,
+        u2["at"][1].as_i64().unwrap() - 2_000_000,
+    );
+    let centre = ((x * x + y * y) as f64).sqrt();
+    let len = f["details"]["length_nm"].as_i64().unwrap();
+    assert!(
+        len > 0 && (len as f64) < centre,
+        "{len} against {centre}: {f}"
+    );
+    p.ok(&["board", "track", "delete", id, "gnd_u2", "--allow-errors"]);
+    assert!(breakout_findings(&p, "copper_antenna").is_empty());
+}
+
 /// ryueda 16.C: a track over a split in the layer next to it is
 /// `drc_reference_split`, a warning on a net with no impedance target,
 /// naming both pours in the order it meets them; `return_path=off`

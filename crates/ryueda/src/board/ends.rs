@@ -8,14 +8,17 @@
 //! the first point anything else of its net meets: another track's
 //! centreline, or the copper of anything else.
 
-use super::drc::Scope;
+use super::drc::{Finding, Scope, finding};
 use super::grid::{Grid, grown};
 use super::pairs::edges;
 use super::shapes::BoardShapes;
+use crate::error::Code;
+use crate::fault::Severity;
 use ryu_board::geom::{Arc, Dir, Edge, Pen, Point, Rect, Stroke};
 use ryu_board::model::Polarity;
 use ryu_board::shape::{Part, Piece, Shape};
 use ryu_copper::measure::{self, Body, BodyOptions, Verdict};
+use serde_json::json;
 use std::cell::OnceCell;
 
 /// A track end no copper of its net holds but its own track.
@@ -25,6 +28,8 @@ pub struct OpenEnd {
     pub net: String,
     pub layer: usize,
     pub at: Point,
+    /// Whether it is the track's last point, not its first.
+    pub last: bool,
     /// From the end, along the track, to the nearest point anything else
     /// of its net touches; the whole track where nothing does.
     pub stub_nm: i64,
@@ -38,6 +43,7 @@ struct Item<'a> {
     net: Option<&'a str>,
     shape: &'a Shape,
     track: Option<usize>,
+    via: Option<usize>,
     body: OnceCell<Body>,
     core: OnceCell<Body>,
 }
@@ -77,9 +83,86 @@ fn yes(v: Verdict) -> bool {
     v != Verdict::No
 }
 
-/// The open ends of the board's tracks, judged only near `scope`'s edit.
-/// Ordered by track id, then by point.
-pub fn open_ends(s: &BoardShapes, scope: &Scope) -> Vec<OpenEnd> {
+/// Every layer's copper, indexed by box.
+struct Index<'a> {
+    items: Vec<Vec<Item<'a>>>,
+    boxes: Vec<Vec<Option<Rect>>>,
+    grids: Vec<Grid>,
+}
+
+impl<'a> Index<'a> {
+    fn of(s: &'a BoardShapes) -> Index<'a> {
+        let n = s.n();
+        let mut items: Vec<Vec<Item>> = (0..n).map(|_| Vec::new()).collect();
+        let item = |net, shape, track, via| Item {
+            net,
+            shape,
+            track,
+            via,
+            body: OnceCell::new(),
+            core: OnceCell::new(),
+        };
+        for l in 0..n {
+            for p in &s.pads {
+                if let Some(c) = p.copper_on(l, n) {
+                    items[l].push(item(p.net.as_deref(), c, None, None));
+                }
+            }
+            for (k, v) in s.vias.iter().enumerate() {
+                if let Some(c) = v.copper_on(l, n) {
+                    items[l].push(item(Some(v.net.as_str()), c, None, Some(k)));
+                }
+            }
+        }
+        for p in &s.pours {
+            if p.layer < n {
+                for r in &p.regions {
+                    items[p.layer].push(item(Some(p.net.as_str()), r, None, None));
+                }
+            }
+        }
+        for g in s.copper_graphics.iter().filter(|g| g.layer < n) {
+            items[g.layer].push(item(None, &g.shape, None, None));
+        }
+        for (k, t) in s.tracks.iter().enumerate() {
+            if let Some(l) = t.layer.index(n) {
+                items[l].push(item(Some(t.net.as_str()), &t.shape, Some(k), None));
+            }
+        }
+        let boxes: Vec<Vec<Option<Rect>>> = items
+            .iter()
+            .map(|on| on.iter().map(|i| i.shape.bounds()).collect())
+            .collect();
+        let grids = boxes
+            .iter()
+            .map(|on| {
+                Grid::of(
+                    on.iter()
+                        .map(|b| b.unwrap_or(Rect::of_point(Point::new(0, 0)))),
+                )
+            })
+            .collect();
+        Index {
+            items,
+            boxes,
+            grids,
+        }
+    }
+
+    /// The copper on layer `l` whose box may meet `r`.
+    fn near(&self, l: usize, r: &Rect) -> impl Iterator<Item = &Item<'a>> {
+        self.grids[l]
+            .near(r)
+            .into_iter()
+            .filter(move |&i| self.boxes[l][i].is_some())
+            .map(move |i| &self.items[l][i])
+    }
+}
+
+/// The open ends of the board's tracks, judged only where `scope`'s edit
+/// may have changed them ([`Scope::judges`], reaching the stub and the
+/// track's half width). Ordered by track id, then by point.
+pub fn open_ends(s: &BoardShapes, board: &str, scope: &Scope) -> Vec<OpenEnd> {
     let n = s.n();
     let mut order: Vec<usize> = (0..s.tracks.len()).collect();
     order.sort_by_key(|&k| s.tracks[k].id.to_string());
@@ -98,80 +181,33 @@ pub fn open_ends(s: &BoardShapes, scope: &Scope) -> Vec<OpenEnd> {
         if ends[0] == ends[1] {
             continue;
         }
-        if ends.iter().any(|&at| scope.near(at, t.width_nm / 2)) {
+        // The stub is at most the whole track: an end farther from every
+        // mark than that, its track clean, stands as it was.
+        let me = [format!("{board}:track/{}", t.id)];
+        let whole: i64 = path.iter().map(length).sum();
+        if ends
+            .iter()
+            .any(|&at| scope.judges(&me, at, whole + t.width_nm / 2))
+        {
             wanted.push((k, l, ends, path));
         }
     }
     if wanted.is_empty() {
         return Vec::new();
     }
-    // Every layer's copper, indexed by box.
-    let mut items: Vec<Vec<Item>> = (0..n).map(|_| Vec::new()).collect();
-    let item = |net, shape, track| Item {
-        net,
-        shape,
-        track,
-        body: OnceCell::new(),
-        core: OnceCell::new(),
-    };
-    for l in 0..n {
-        for p in &s.pads {
-            if let Some(c) = p.copper_on(l, n) {
-                items[l].push(item(p.net.as_deref(), c, None));
-            }
-        }
-        for v in &s.vias {
-            if let Some(c) = v.copper_on(l, n) {
-                items[l].push(item(Some(v.net.as_str()), c, None));
-            }
-        }
-    }
-    for p in &s.pours {
-        if p.layer < n {
-            for r in &p.regions {
-                items[p.layer].push(item(Some(p.net.as_str()), r, None));
-            }
-        }
-    }
-    for g in s.copper_graphics.iter().filter(|g| g.layer < n) {
-        items[g.layer].push(item(None, &g.shape, None));
-    }
-    for (k, t) in s.tracks.iter().enumerate() {
-        if let Some(l) = t.layer.index(n) {
-            items[l].push(item(Some(t.net.as_str()), &t.shape, Some(k)));
-        }
-    }
-    let boxes: Vec<Vec<Option<Rect>>> = items
-        .iter()
-        .map(|on| on.iter().map(|i| i.shape.bounds()).collect())
-        .collect();
-    let grids: Vec<Grid> = boxes
-        .iter()
-        .map(|on| {
-            Grid::of(
-                on.iter()
-                    .map(|b| b.unwrap_or(Rect::of_point(Point::new(0, 0)))),
-            )
-        })
-        .collect();
+    let ix = Index::of(s);
     let mut out = Vec::new();
     for (k, l, ends, path) in wanted {
         let t = &s.tracks[k];
         let half = t.width_nm / 2;
         // What else of its net lies near the track.
         let Some(tb) = t.shape.bounds() else { continue };
-        let near: Vec<&Item> = grids[l]
-            .near(&grown(&tb, 1))
-            .into_iter()
-            .filter(|&i| boxes[l][i].is_some())
-            .map(|i| &items[l][i])
+        let near: Vec<&Item> = ix
+            .near(l, &grown(&tb, 1))
             .filter(|i| i.track != Some(k) && i.net.is_none_or(|net| net == t.net))
             .collect();
         let mut found: Vec<OpenEnd> = Vec::new();
         for (e, at) in ends.into_iter().enumerate() {
-            if !scope.near(at, half) {
-                continue;
-            }
             let pin = Rect::of_point(at);
             let held = near.iter().any(|i| {
                 i.shape
@@ -196,17 +232,112 @@ pub fn open_ends(s: &BoardShapes, scope: &Scope) -> Vec<OpenEnd> {
                 })
                 .min()
                 .unwrap_or_else(|| walk.iter().map(length).sum());
+            if !scope.judges(&[format!("{board}:track/{}", t.id)], at, stub + half) {
+                continue;
+            }
             found.push(OpenEnd {
                 track: t.id.to_string(),
                 net: t.net.clone(),
                 layer: l,
                 at,
+                last: e == 1,
                 stub_nm: stub,
                 half_nm: half,
             });
         }
         found.sort_by_key(|o| (o.at.x, o.at.y));
         out.extend(found);
+    }
+    out
+}
+
+/// The board's antennae (ryueda 16.D): each open track end, its stub
+/// from the end to its last junction, and each via only one layer's
+/// copper of its net touches. Warnings; judged near `scope`'s edit.
+pub fn antennae(s: &BoardShapes, board: &str, scope: &Scope) -> Vec<Finding> {
+    let n = s.n();
+    let names = super::stackup::names(n);
+    let lname = |l: usize| {
+        names
+            .get(l)
+            .map(|x| x.trim_start_matches("copper.").to_owned())
+            .unwrap_or_default()
+    };
+    let mm = crate::textconv::mm;
+    let mut out: Vec<Finding> = open_ends(s, board, scope)
+        .into_iter()
+        .map(|e| {
+            // Each end its own finding: the track, and which end.
+            let me = format!("{board}:track/{}", e.track);
+            let end = format!("{me}#{}", if e.last { "end" } else { "start" });
+            finding(
+                Code::CopperAntenna,
+                Severity::Warning,
+                board,
+                vec![end],
+                format!(
+                    "{me}'s end at ({}, {}) on {} touches nothing: a stub {} long; remove it, \
+                     or route it on to what it should reach",
+                    mm(e.at.x),
+                    mm(e.at.y),
+                    lname(e.layer),
+                    mm(e.stub_nm)
+                ),
+                json!({"net": e.net, "layer": lname(e.layer), "at": [e.at.x, e.at.y],
+                       "length_nm": e.stub_nm, "reach_nm": e.stub_nm + e.half_nm}),
+            )
+        })
+        .collect();
+    // Vias joined on one layer only: a stub through the board.
+    let wanted: Vec<usize> = (0..s.vias.len())
+        .filter(|&k| {
+            let v = &s.vias[k];
+            v.to > v.from
+                && scope.judges(&[format!("{board}:via/{}", v.id)], v.at, v.diameter_nm / 2)
+        })
+        .collect();
+    if wanted.is_empty() {
+        return out;
+    }
+    let ix = Index::of(s);
+    let opts = BodyOptions::default();
+    let mut order = wanted;
+    order.sort_by_key(|&k| s.vias[k].id.to_string());
+    for k in order {
+        let v = &s.vias[k];
+        let joined: Vec<usize> = (v.from..=v.to.min(n.saturating_sub(1)))
+            .filter(|&l| {
+                let Some(c) = v.copper_on(l, n) else {
+                    return false;
+                };
+                let (Some(b), body) = (c.bounds(), Body::of_shape(c, &opts)) else {
+                    return false;
+                };
+                ix.near(l, &grown(&b, 1)).any(|i| {
+                    i.via != Some(k)
+                        && i.net.is_none_or(|net| net == v.net)
+                        && yes(measure::touches(i.body(), &body))
+                })
+            })
+            .collect();
+        if let [l] = joined[..] {
+            let me = format!("{board}:via/{}", v.id);
+            out.push(finding(
+                Code::CopperAntenna,
+                Severity::Warning,
+                board,
+                vec![me.clone()],
+                format!(
+                    "{me} at ({}, {}) joins its net only on {}: a stub through the board; \
+                     remove it, or connect it on another layer",
+                    mm(v.at.x),
+                    mm(v.at.y),
+                    lname(l)
+                ),
+                json!({"net": v.net, "layer": lname(l), "at": [v.at.x, v.at.y],
+                       "via": v.id.to_string(), "reach_nm": v.diameter_nm / 2}),
+            ));
+        }
     }
     out
 }
@@ -321,7 +452,7 @@ mod tests {
                 &[(12 * MM, 5 * MM), (14 * MM, 5 * MM)],
             );
         s.id = "b".into();
-        let open = open_ends(&s, &Scope::All);
+        let open = open_ends(&s, "b", &Scope::All);
         // t1's start is in r1/1 and its end meets t2; t2's far end and both
         // of t3's ends are open.
         let got: Vec<(String, [i64; 2])> = open

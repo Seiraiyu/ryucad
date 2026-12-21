@@ -486,6 +486,15 @@ impl Connectivity {
         self.placed = landed.iter().map(|l| copper.placement_of(l)).collect();
         self.landed = landed;
         drop(stage);
+        // The items whose net alone changed, marked for what judges places
+        // (ryueda 16.D's regional rules: a re-netted via may leave a track
+        // end open), though their copper didn't move.
+        let mut marks = marks;
+        marks.extend(
+            claimed
+                .iter()
+                .filter_map(|k| new.items.get(k).and_then(|it| it.shape.bounds())),
+        );
         let stage = crate::profile::stage("apply.view");
         let redone = if claimed.is_empty() {
             self.view.apply(&self.copper, &changed)

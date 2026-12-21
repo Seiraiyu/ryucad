@@ -3112,6 +3112,24 @@ impl Scope<'_> {
         }
     }
 
+    /// Whether a regional rule emits a finding of `refs` at `at` looking
+    /// `reach` around: everywhere in a whole check; in an edit's, where one
+    /// of its references is dirty or it lies within `reach` of a mark. The
+    /// complement of [`kept_regional`], so a live check neither keeps a
+    /// finding it judges again nor loses one it doesn't.
+    pub fn judges(&self, refs: &[String], at: ryu_board::geom::Point, reach: i64) -> bool {
+        match self {
+            Scope::All => true,
+            Scope::Dirty(d) => {
+                d.near(at, reach)
+                    || refs.iter().any(|r| {
+                        d.refs.contains(r)
+                            || r.split_once('#').is_some_and(|(a, _)| d.refs.contains(a))
+                    })
+            }
+        }
+    }
+
     pub fn key(&self, k: &Key) -> bool {
         match self {
             Scope::All => true,
@@ -4946,7 +4964,7 @@ thread_local! {
 #[cfg(test)]
 pub(crate) const RULES_LEN: usize = RULES.len();
 
-const RULES: [Rule; 30] = [
+const RULES: [Rule; 31] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance_by(c.conn, c.rules, c.scope, Some(&c.pours)),
@@ -5005,6 +5023,7 @@ const RULES: [Rule; 30] = [
             c.shapes,
         )
     },
+    |c| named(super::ends::antennae(c.shapes, c.board, &c.scope), c.shapes),
     |c| {
         named(
             super::length::judge(c.shapes, &c.stackup, c.board, c.rules),
@@ -5365,6 +5384,7 @@ pub(crate) fn check_edit(
         "rule.pairs",
         "rule.controlled",
         "rule.splits",
+        "rule.antennae",
         "rule.length",
         "rule.off_centre",
     ];
