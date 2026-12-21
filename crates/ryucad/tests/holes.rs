@@ -563,6 +563,41 @@ fn a_coaxial_hole_on_a_rim_drills_into_the_material() {
 }
 
 #[test]
+fn a_coaxial_counterbore_from_a_face_seats_at_the_top() {
+    // #1634: coaxial with the drum's side face, from its top face: flush
+    // there, so the ⌀47 counterbore is at the top, and a hole listed with
+    // its mouth at (0, 0, 40) mm drilling down.
+    let (dir, mut s, _, _) = drum();
+    let body = must(&mut s, "inspect", json!({"part": "p", "feature": "b"}))["bodies"][0].clone();
+    let side = body["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["surface"]["type"] == "cylinder")
+        .map(|f| format!("p/b/{}", f["name"].as_str().unwrap()))
+        .unwrap();
+    let top = format!("p/b/{}", face(&body, 1.0));
+    must(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "hole", "id": "seat", "form": "counterbore",
+               "diameter": 30, "counterbore": {"diameter": 47, "depth": 14},
+               "depth": "through_all", "places": {"a": {"coaxial": side, "face": top}}}),
+    );
+    near(
+        volume(&mut s),
+        PI * 900.0 * 40.0 - PI * 225.0 * 40.0 - PI * (23.5 * 23.5 - 225.0) * 14.0,
+    );
+    let rows = must(&mut s, "holes.list", json!({"part": "p"}));
+    let row = &rows["holes"][0];
+    assert_eq!(row["ref"], json!("p/seat/a"), "{rows}");
+    let at = &row["position"]["m"];
+    assert!((at[2].as_f64().unwrap() - 0.04).abs() < 1e-9, "{row}");
+    let f = std::fs::read_to_string(dir.path().join("parts/p/features/seat.json")).unwrap();
+    assert!(f.contains("\"format\": 37"), "{f}");
+}
+
+#[test]
 fn a_place_drilled_away_from_its_targets_is_refused_when_written() {
     // A blind ⌀2 hole 2 mm deep at a point on a 5 mm box's top face,
     // reversed: its tool reached back through the whole box and removed
