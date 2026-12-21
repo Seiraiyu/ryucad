@@ -467,7 +467,7 @@ mod tests {
     fn trace(layer: usize, y: i64, net: &str) -> Item {
         Item {
             layer,
-            shape: Shape {
+            shape: std::sync::Arc::new(Shape {
                 parts: vec![Part {
                     polarity: Polarity::Positive,
                     piece: Piece::Stroke(Stroke {
@@ -479,7 +479,7 @@ mod tests {
                     }),
                 }],
                 ..Shape::default()
-            },
+            }),
             net: Some(net.into()),
         }
     }
@@ -511,10 +511,10 @@ mod tests {
             "vp",
             Item {
                 layer: 0,
-                shape: Shape::regions(
+                shape: std::sync::Arc::new(Shape::regions(
                     Polarity::Positive,
                     [Region::solid(circle(Point::new(0, 0), 300_000).unwrap())],
-                ),
+                )),
                 net: Some("A".into()),
             },
         );
@@ -526,7 +526,7 @@ mod tests {
         l.holes.insert("n", via(Point::new(10_000_000, 0), false));
         l.items.insert("c", {
             let mut t = trace(1, 260_000, "C");
-            t.shape = Shape {
+            t.shape = std::sync::Arc::new(Shape {
                 parts: vec![Part {
                     polarity: Polarity::Positive,
                     piece: Piece::Stroke(Stroke {
@@ -538,7 +538,7 @@ mod tests {
                     }),
                 }],
                 ..Shape::default()
-            };
+            });
             t
         });
         let c = Copper::new(&l, BodyOptions::default());
