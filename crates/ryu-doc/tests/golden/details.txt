@@ -1939,3 +1939,7 @@ export_field_unsupported exit 1 "Export field unsupported"
   part str The part exported.
   format str The format asked for.
   fields arr Each field body, with its part and feature.
+
+ensure_empties_part exit 1 "Ensure empties part"
+  part str The part the ensure names.
+  features num How many features it holds, which the ensure would delete.
