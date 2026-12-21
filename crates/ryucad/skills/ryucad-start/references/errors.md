@@ -12,6 +12,7 @@ These are the ones you will meet first.
 | `rebuild_failed` | The feature was written but doesn't build. | Read `details.parts[].features[]`: the failing feature's `error`. Edit it or `ryucad undo`. |
 | `rebuild_failed`, whose feature error is `invalid_extent` | A hole or extrude would cut nothing: it points away from the solid; a hole's place that drills away from its targets is refused when written. | For a hole at a sketch, put the sketch on the face it enters or give it `--reverse`; for a place, turn it with `--reverse`. See `ryucad docs holes`. |
 | `conflict` | `--expect` was given and the part changed since. | Read the part again, then write with the new `revision`. |
+| `ensure_empties_part` | A `part.ensure` lists no features for a part that has some. | List the features to keep, or send `empty: true` to clear the part. |
 | `no_live_session` | `undo` and live views need the project's daemon. | Drop `--no-daemon` (and `RYUCAD_NO_DAEMON`). |
 | `usage` | Bad arguments. | `ryucad <command> --help`. A negative list needs `=`: `--origin=-40,-40,0`. |
 

@@ -82,8 +82,9 @@ with ryucad.connect(".") as cad:
   `top_face` has found it, the same name works for every rebuild. Pick faces
   and edges by what `inspect` says of them (type, normal, position), never by
   a name copied from another project.
-- **Always send the whole feature list.** An empty `features` deletes the part
-  (#1639).
+- **Always send the whole feature list.** One left out is deleted. An empty
+  `features` over a part that has features is refused `ensure_empties_part`;
+  pass `empty=True` to clear a part on purpose.
 - **Check `answer["rebuild"]["failed"]`.** A batch can be written and still
   fail to build a feature.
 - Each feature's fields are `feature add`'s, by their file names: `ryucad
