@@ -519,6 +519,10 @@ pub enum Code {
     /// Import: a source rule whose condition or constraint ryueda's rule
     /// set can't say, left out (a warning).
     ImportRuleDropped,
+    /// Import: how a board's vias in pads are judged: the via-in-pad rule
+    /// its source said, or the vias already in pads waived where the
+    /// source's DRC never judged them (a warning; ryueda 23.C, #1709).
+    ImportViaInPad,
     /// Import: an embedded symbol or footprint that differs from the one
     /// the library holds under its name, imported under its own ID (a
     /// warning).
@@ -2254,6 +2258,7 @@ impl Code {
         Code::ImportUnsupported,
         Code::ImportDropped,
         Code::ImportRuleDropped,
+        Code::ImportViaInPad,
         Code::ImportSymbolDiffers,
         Code::ImportSimModelDropped,
         Code::ImportPartMoved,
@@ -4119,6 +4124,7 @@ mod tests {
             (Code::ImportUnsupported, "import_unsupported"),
             (Code::ImportDropped, "import_dropped"),
             (Code::ImportRuleDropped, "import_rule_dropped"),
+            (Code::ImportViaInPad, "import_via_in_pad"),
             (Code::ImportSymbolDiffers, "import_symbol_differs"),
             (Code::ImportSimModelDropped, "import_sim_model_dropped"),
             (Code::ImportPartMoved, "import_part_moved"),
