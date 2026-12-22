@@ -5703,6 +5703,14 @@ fn pdm_settings_and_properties_answer_alike_in_process_and_through_the_daemon() 
     assert_eq!(e["details"]["pointer"], "/properties/finish/type", "{e}");
     p.fails(&["pdm", "configure", "--property", "finish"], "usage", 2);
     p.ok(&["pdm", "configure", "--remove-property", "pitch"]);
+    // --approvals is an object: anything else is refused at its pointer
+    // (a usage error before 15.C).
+    let e = p.fails(
+        &["pdm", "configure", "--approvals", "[1]"],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/approvals", "{e}");
 }
 
 #[test]

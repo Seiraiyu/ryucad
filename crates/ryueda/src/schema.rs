@@ -410,6 +410,16 @@ pub const FLAGS: &[Flag] = &[
         ryupdm::config::Declaration,
         {"type": "quantity", "dim": "length"}
     ),
+    Flag {
+        command: "pdm configure",
+        long: "approvals",
+        at: "/approvals",
+        schema: crate::pdm::cmd::approvals_schema,
+        example: || serde_json::json!({"rules": [{"count": 1, "from": ["alice", "bob"], "parts": ["*"]}]}),
+        check: |v| {
+            ryupdm::approvals::Approvals::from_json_in(&v, "/approvals", crate::pdm::NAME).map(drop)
+        },
+    },
 ];
 
 /// The flag `--long` of `command`.

@@ -1561,8 +1561,8 @@ enum PdmCmd {
         /// Who must approve releases, as ryupdm.json holds it:
         /// '{"rules":[{"count":1,"from":["alice","bob"],"parts":["*"]}]}'.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "JSON", value_parser = json_object, conflicts_with = "no_approvals")]
-        approvals: Option<Value>,
+        #[arg(long, value_name = "JSON", conflicts_with = "no_approvals")]
+        approvals: Option<String>,
         /// Remove the approval rules.
         #[arg(long)]
         no_approvals: bool,
@@ -5127,13 +5127,6 @@ fn json_value(s: &str) -> std::result::Result<Value, String> {
     serde_json::from_str(&json_text(s)?).map_err(|e| format!("not JSON: {e}"))
 }
 
-fn json_object(s: &str) -> core::result::Result<Value, String> {
-    match serde_json::from_str::<Value>(&json_text(s)?) {
-        Ok(v @ Value::Object(_)) => Ok(v),
-        _ => Err("expected a JSON object".to_owned()),
-    }
-}
-
 fn pair(s: &str) -> core::result::Result<(String, String), String> {
     s.split_once('=')
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
@@ -6039,7 +6032,14 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             approvals: if *no_approvals {
                 Some(Value::Bool(false))
             } else {
-                approvals.clone()
+                // An object, read whole by ryupdm (`approvals_schema`).
+                approvals
+                    .as_deref()
+                    .map(|a| {
+                        json_typed::<serde_json::Map<String, Value>>("--approvals", "/approvals", a)
+                            .map(Value::Object)
+                    })
+                    .transpose()?
             },
             bump: bump.clone(),
             force: *force,

@@ -154,6 +154,53 @@ pub struct Change {
     pub force: bool,
 }
 
+/// `--approvals`' schema (ryueda 15.C). The value stays JSON for ryupdm's
+/// own reader (`Approvals::from_json_in`), which ryucad and ryuplm share
+/// and whose faults are `approval_rule_invalid` at their pointer; `false`
+/// on the wire removes the rules. ECO rules' `priority` and `self` are a
+/// ryuplm catalogue's, so they aren't offered here.
+pub fn approvals_schema() -> schemars::Schema {
+    schemars::json_schema!({
+        "description": "Who must approve releases, as ryupdm.json holds it: rules of count, from (GitHub logins, or @organization/team) and parts (part ID patterns with * and ?); keys are the review service's Ed25519 public keys by key ID.",
+        "type": "object",
+        "required": ["rules"],
+        "properties": {
+            "rules": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                    "type": "object",
+                    "required": ["count", "from", "parts"],
+                    "properties": {
+                        "count": {"type": "integer", "minimum": 1},
+                        "from": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+                        "parts": {"type": "array", "minItems": 1, "items": {"type": "string"}}
+                    },
+                    "additionalProperties": false
+                }
+            },
+            "keys": {
+                "type": "object",
+                "additionalProperties": {
+                    "oneOf": [
+                        {"type": "string", "description": "64 hex digits"},
+                        {
+                            "type": "object",
+                            "required": ["key", "revoked"],
+                            "properties": {
+                                "key": {"type": "string", "description": "64 hex digits"},
+                                "revoked": {"type": "string", "description": "YYYY-MM-DD"}
+                            },
+                            "additionalProperties": false
+                        }
+                    ]
+                }
+            }
+        },
+        "additionalProperties": false
+    })
+}
+
 /// `pdm.configure`: changes the settings, guarded by the PDM revision.
 pub fn configure(session: &mut Session, change: Change, expected: Option<&str>) -> Result<Value> {
     check_revision(session, expected)?;
@@ -556,5 +603,24 @@ pub(crate) mod tests {
         )
         .unwrap_err();
         assert_eq!(e.details["pointer"], "/properties/finish/values");
+    }
+
+    /// ryueda 15.C: `--approvals` stays ryupdm's to read; its schema says the
+    /// shape, and its example passes ryupdm's own reader.
+    #[test]
+    fn the_approvals_schema_and_example_agree_with_ryupdm() {
+        let s = approvals_schema().to_value();
+        assert_eq!(s["type"], "object", "{s}");
+        assert_eq!(s["required"], json!(["rules"]), "{s}");
+        let example = json!({"rules": [{"count": 1, "from": ["alice", "bob"], "parts": ["*"]}]});
+        ryupdm::approvals::Approvals::from_json_in(&example, "/approvals", crate::pdm::NAME)
+            .unwrap();
+        let e = ryupdm::approvals::Approvals::from_json_in(
+            &json!({"rules": [{"count": 0, "from": ["alice"], "parts": ["*"]}]}),
+            "/approvals",
+            crate::pdm::NAME,
+        )
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/approvals/rules/0/count");
     }
 }
