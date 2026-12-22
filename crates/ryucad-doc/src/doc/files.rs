@@ -1955,6 +1955,29 @@ impl Feature {
         }
     }
 
+    /// The project font files (`fonts/…`) its sketch's texts read, each
+    /// once, in path order (design 1529, plan 55.B).
+    pub fn fonts_read(&self) -> Vec<&str> {
+        use super::sketch::{FontRef, Geometry};
+        let Feature::Sketch(s) = self else {
+            return Vec::new();
+        };
+        let mut out: Vec<&str> = s
+            .entities
+            .values()
+            .filter_map(|e| match &e.geometry {
+                Geometry::Text(t) => match &t.font {
+                    FontRef::File { path, .. } => Some(path.as_str()),
+                    FontRef::Bundled(_) => None,
+                },
+                _ => None,
+            })
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
     /// The file under `imports/` it reads: an import's STEP file, a board
     /// blank's PCBA document (ryueda 9.B).
     pub fn read_file(&self) -> Option<&super::import::FileRef> {
