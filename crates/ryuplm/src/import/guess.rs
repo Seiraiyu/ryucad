@@ -295,6 +295,7 @@ pub fn propose(
         bom,
         history: None,
         numbers,
+        incomplete: Default::default(),
     };
     (m, verdicts)
 }
