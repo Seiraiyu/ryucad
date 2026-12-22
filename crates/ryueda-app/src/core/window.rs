@@ -1918,6 +1918,13 @@ impl Window {
     /// nothing (the same one again, something else picked between) still
     /// selects. `block:` places open a block's first sheet.
     pub fn go_to(&mut self, reference: &str) {
+        // A library object (a comment pinned to one, ryueda 19.E) is shown
+        // on the Library tile's page.
+        if let Some(kind) = crate::core::library::Kind::of_reference(reference) {
+            self.open_library();
+            self.library_choose(kind, reference);
+            return;
+        }
         if let Some(b) = reference.strip_prefix("block:") {
             self.show(Some(b.to_owned()), None, None);
             return;
