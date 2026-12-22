@@ -1357,16 +1357,34 @@ fn doctor_keeps_and_restores_the_style_pin() {
 /// bytes, and `board mcad` writes them; the design project has no copy.
 #[test]
 fn a_pinned_librarys_models_go_into_the_pcba() {
+    let model = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/models/box_1x2x3.step"),
+    )
+    .unwrap();
+    pinned_models_go_into_the_pcba(model);
+}
+
+/// Review of #1477: a pinned model whose bytes aren't UTF-8 (real STEP
+/// files carry Latin-1 names) is written byte for byte, not dropped.
+#[test]
+fn a_pinned_latin_1_model_goes_into_the_pcba() {
+    let mut model = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/models/box_1x2x3.step"),
+    )
+    .unwrap();
+    let at = model.windows(10).position(|w| w == b"FILE_NAME(").unwrap() + 11;
+    model.splice(at..at, *b"caf\xe9 ");
+    assert!(std::str::from_utf8(&model).is_err());
+    pinned_models_go_into_the_pcba(model);
+}
+
+fn pinned_models_go_into_the_pcba(model: Vec<u8>) {
     let d = tempfile::tempdir().unwrap();
     let run = d.path().join("run");
     let libs = d.path().join("libs");
     std::fs::create_dir_all(&libs).unwrap();
     let (lib, parts) = library(&libs, &run, false);
     let comp = parts.iter().find(|p| p.starts_with("r_")).unwrap().clone();
-    let model = std::fs::read(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/models/box_1x2x3.step"),
-    )
-    .unwrap();
     std::fs::create_dir_all(lib.join("library/models")).unwrap();
     std::fs::write(lib.join("library/models/box_1x2x3.step"), &model).unwrap();
     let c: Value = serde_json::from_slice(

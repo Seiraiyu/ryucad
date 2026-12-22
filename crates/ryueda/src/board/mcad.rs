@@ -298,20 +298,20 @@ pub fn run(
     }
     let stem = super::file_stem(&file.name, &id, &super::other_stems(p, &id));
     // Each model: a working tree's file by its path, a pinned snapshot's
-    // by its text (#1477: Part 21 is text), and one in neither a
+    // by its text (#1477: Part 21 is text), or by its bytes in hex when
+    // they aren't UTF-8 (a Latin-1 name), and one in neither a
     // `pcba_model_missing` finding naming its part, footprint and model,
     // not an I/O error when the CLI copies it.
     let mut models: Vec<serde_json::Value> = Vec::new();
     let mut findings: Vec<serde_json::Value> = Vec::new();
     for m in &files {
         let at = p.root.join(&m.path);
-        let text = m
-            .bytes
-            .as_ref()
-            .and_then(|b| std::str::from_utf8(b).ok().map(str::to_owned));
-        if let Some(t) = text {
-            models.push(json!({"path": m.path, "blake3": m.blake3, "text": t}));
-        } else if m.bytes.is_none() && at.is_file() {
+        if let Some(b) = &m.bytes {
+            models.push(match std::str::from_utf8(b) {
+                Ok(t) => json!({"path": m.path, "blake3": m.blake3, "text": t}),
+                Err(_) => json!({"path": m.path, "blake3": m.blake3, "hex": hex(b)}),
+            });
+        } else if at.is_file() {
             models.push(json!({"path": m.path, "blake3": m.blake3,
                                "source": at.to_string_lossy()}));
         } else {
@@ -348,6 +348,34 @@ pub fn run(
             "left_out": doc.left_out.len(),
         },
     }))
+}
+
+/// `b` in lowercase hex, two digits a byte.
+pub fn hex(b: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut s = String::with_capacity(2 * b.len());
+    for &x in b {
+        s.push(char::from(DIGITS[usize::from(x >> 4)]));
+        s.push(char::from(DIGITS[usize::from(x & 15)]));
+    }
+    s
+}
+
+/// [`hex`]'s bytes again, `None` when `s` isn't pairs of hex digits.
+pub fn unhex(s: &str) -> Option<Vec<u8>> {
+    let d = |c: u8| {
+        char::from(c)
+            .to_digit(16)
+            .and_then(|v| u8::try_from(v).ok())
+    };
+    let (pairs, rest) = s.as_bytes().as_chunks::<2>();
+    if !rest.is_empty() {
+        return None;
+    }
+    pairs
+        .iter()
+        .map(|[a, b]| Some((d(*a)? << 4) | d(*b)?))
+        .collect()
 }
 
 /// The JSON pointers where `a` and `b` differ, at most 16.

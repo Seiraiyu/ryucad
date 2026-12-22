@@ -6527,10 +6527,16 @@ fn write_mcad(dir: &std::path::Path, result: &mut Value) -> Result<()> {
             continue;
         };
         let to = format!("{b3}.step");
-        // A pinned library's model comes as its text (#1477), dropped from
-        // the printed answer; a working tree's by its path.
-        let bytes = match m.as_object_mut().and_then(|o| o.remove("text")) {
-            Some(Value::String(t)) => t.into_bytes(),
+        // A pinned library's model comes as its text (#1477), or its bytes
+        // in hex when they aren't UTF-8, dropped from the printed answer;
+        // a working tree's by its path.
+        let text = m.as_object_mut().and_then(|o| o.remove("text"));
+        let hex = m.as_object_mut().and_then(|o| o.remove("hex"));
+        let bytes = match (text, hex) {
+            (Some(Value::String(t)), _) => t.into_bytes(),
+            (_, Some(Value::String(h))) => ryueda::board::mcad::unhex(&h).ok_or_else(|| {
+                Error::new(Code::Internal, format!("model {b3}'s bytes aren't hex"))
+            })?,
             _ => {
                 let Some(src) = m["source"].as_str() else {
                     continue;
