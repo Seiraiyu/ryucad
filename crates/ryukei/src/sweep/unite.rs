@@ -256,6 +256,79 @@ pub(super) fn cut(segs: &[&Segment], cuts: &[Vec<f64>]) -> Vec<Piece> {
     out
 }
 
+/// Each piece's start and end vertex.
+pub(super) fn vertices(pieces: &[Piece]) -> Vec<[usize; 2]> {
+    let pts: Vec<Point2> = pieces
+        .iter()
+        .flat_map(|p| [p.segment.start(), p.segment.end()])
+        .collect();
+    let mut parent: Vec<usize> = (0..pts.len()).collect();
+    fn root(p: &mut [usize], mut i: usize) -> usize {
+        while p[i] != i {
+            p[i] = p[p[i]];
+            i = p[i];
+        }
+        i
+    }
+    let mut order: Vec<usize> = (0..pts.len()).collect();
+    order.sort_by(|&a, &b| pts[a].x.total_cmp(&pts[b].x).then(a.cmp(&b)));
+    for (k, &i) in order.iter().enumerate() {
+        for &j in &order[k + 1..] {
+            if pts[j].x - pts[i].x > CUT_GAP {
+                break;
+            }
+            if pts[i].distance(pts[j]) <= CUT_GAP {
+                let (a, b) = (root(&mut parent, i), root(&mut parent, j));
+                if a != b {
+                    parent[a.max(b)] = a.min(b);
+                }
+            }
+        }
+    }
+    (0..pieces.len())
+        .map(|k| [root(&mut parent, 2 * k), root(&mut parent, 2 * k + 1)])
+        .collect()
+}
+
+/// Pieces that are one stretch of curve, each group in input order; a
+/// piece apart from every other is a group of one.
+pub(super) fn stretches(
+    pieces: &[Piece],
+    ends: &[[usize; 2]],
+    overlaps: &[Overlap],
+) -> Vec<Vec<usize>> {
+    let mut group: Vec<usize> = (0..pieces.len()).collect();
+    let pairs: std::collections::BTreeSet<(usize, usize)> = overlaps
+        .iter()
+        .map(|o| (o.a.min(o.b), o.a.max(o.b)))
+        .collect();
+    let mid = |p: &Piece| p.segment.curve.point((p.segment.t0 + p.segment.t1) / 2.0);
+    for i in 0..pieces.len() {
+        for j in i + 1..pieces.len() {
+            let (si, sj) = (pieces[i].seg, pieces[j].seg);
+            if !pairs.contains(&(si.min(sj), si.max(sj))) {
+                continue;
+            }
+            let (a, b) = (ends[i], ends[j]);
+            let same = a == b || a == [b[1], b[0]];
+            if same && mid(&pieces[i]).distance(mid(&pieces[j])) <= CUT_GAP {
+                let g = group[i].min(group[j]);
+                let (gi, gj) = (group[i], group[j]);
+                for x in group.iter_mut() {
+                    if *x == gi || *x == gj {
+                        *x = g;
+                    }
+                }
+            }
+        }
+    }
+    let mut out: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (i, g) in group.into_iter().enumerate() {
+        out.entry(g).or_default().push(i);
+    }
+    out.into_values().collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -410,5 +483,24 @@ mod tests {
             let (lo, hi) = (s.t0.min(s.t1), s.t0.max(s.t1));
             assert!(p.segment.t0 >= lo && p.segment.t1 <= hi);
         }
+    }
+
+    #[test]
+    fn shared_edges_are_one_stretch() {
+        // Two unit squares side by side, sharing the edge x = 1.
+        let loops = vec![
+            square(1, 0.0, 0.0, 1.0, true),
+            square(2, 1.0, 0.0, 1.0, true),
+        ];
+        let segs: Vec<&Segment> = loops.iter().flat_map(|l| &l.segments).collect();
+        let (cuts, overlaps) = cuts_of(&segs, &Meter::free()).unwrap();
+        assert_eq!(overlaps.len(), 1);
+        let pieces = cut(&segs, &cuts);
+        let ends = vertices(&pieces);
+        let groups = stretches(&pieces, &ends, &overlaps);
+        let shared: Vec<_> = groups.iter().filter(|g| g.len() == 2).collect();
+        assert_eq!(shared.len(), 1);
+        let distinct: std::collections::BTreeSet<_> = ends.iter().flatten().collect();
+        assert_eq!(distinct.len(), 6, "the two squares' six corners");
     }
 }
