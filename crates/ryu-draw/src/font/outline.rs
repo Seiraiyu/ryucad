@@ -8,6 +8,8 @@
 //! ryucad turns runs into ryukei's curves and drawings may read them too.
 
 use super::Face;
+use ttf_parser::gpos::{PairAdjustment, PositioningSubtable};
+use ttf_parser::{GlyphId, Tag};
 
 /// The faces ryucad's sketches may name without a file, by an ID that
 /// names one exact file and is never reused (design 1529, Q2152).
@@ -94,6 +96,7 @@ impl FontError {
 pub struct Font<'a> {
     face: ttf_parser::Face<'a>,
     cap: f64,
+    kern_lookups: Vec<u16>,
 }
 
 impl<'a> Font<'a> {
@@ -122,7 +125,12 @@ impl<'a> Font<'a> {
                 (b.y_max > 0).then_some(f64::from(b.y_max))
             })
             .ok_or(FontError::NoCapHeight)?;
-        Ok(Font { face, cap })
+        let kern_lookups = kern_lookups(&face);
+        Ok(Font {
+            face,
+            cap,
+            kern_lookups,
+        })
     }
 }
 
@@ -267,7 +275,12 @@ impl Run {
     pub fn map(&self, f: impl Fn(P) -> P) -> Run {
         match self {
             Run::Line([a, b]) => Run::Line([f(*a), f(*b)]),
-            Run::Spline { degree, points, knots, mults } => Run::Spline {
+            Run::Spline {
+                degree,
+                points,
+                knots,
+                mults,
+            } => Run::Spline {
                 degree: *degree,
                 points: points.iter().map(|p| f(*p)).collect(),
                 knots: knots.clone(),
@@ -309,7 +322,12 @@ fn spline(pieces: &[Piece]) -> Run {
     let mut mults = vec![degree; n + 1];
     mults[0] = degree + 1;
     mults[n] = degree + 1;
-    Run::Spline { degree, points, knots, mults }
+    Run::Spline {
+        degree,
+        points,
+        knots,
+        mults,
+    }
 }
 
 fn run_of(pieces: &[Piece]) -> Run {
@@ -343,7 +361,10 @@ fn runs(pieces: &[Piece]) -> Contour {
         bounds.insert(1, n / 2);
     }
     Contour {
-        runs: bounds.windows(2).map(|w| run_of(&rotated[w[0]..w[1]])).collect(),
+        runs: bounds
+            .windows(2)
+            .map(|w| run_of(&rotated[w[0]..w[1]]))
+            .collect(),
     }
 }
 
@@ -381,6 +402,83 @@ impl Font<'_> {
     }
 }
 
+/// The GPOS lookups of every `kern` feature, deduplicated, in order.
+fn kern_lookups(face: &ttf_parser::Face<'_>) -> Vec<u16> {
+    let Some(gpos) = face.tables().gpos else {
+        return Vec::new();
+    };
+    let kern = Tag::from_bytes(b"kern");
+    let mut out: Vec<u16> = gpos
+        .features
+        .into_iter()
+        .filter(|f| f.tag == kern)
+        .flat_map(|f| f.lookup_indices.into_iter())
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// A pair subtable's first value's advance for `(l, r)`, if it holds them.
+fn pair_advance(p: &PairAdjustment<'_>, l: GlyphId, r: GlyphId) -> Option<i16> {
+    match p {
+        PairAdjustment::Format1 { coverage, sets } => {
+            let i = coverage.get(l)?;
+            let (v, _) = sets.get(i)?.get(r)?;
+            Some(v.x_advance)
+        }
+        PairAdjustment::Format2 {
+            coverage,
+            classes,
+            matrix,
+        } => {
+            coverage.get(l)?;
+            let (v, _) = matrix.get((classes.0.get(l), classes.1.get(r)))?;
+            Some(v.x_advance)
+        }
+    }
+}
+
+impl Font<'_> {
+    /// The kerning between two glyphs in font units (Q2151: pairs only).
+    pub fn kerning(&self, left: u16, right: u16) -> f64 {
+        let (l, r) = (GlyphId(left), GlyphId(right));
+        if let Some(gpos) = self
+            .face
+            .tables()
+            .gpos
+            .filter(|_| !self.kern_lookups.is_empty())
+        {
+            let mut sum = 0i32;
+            for &li in &self.kern_lookups {
+                let Some(lookup) = gpos.lookups.get(li) else {
+                    continue;
+                };
+                for sub in lookup.subtables.into_iter::<PositioningSubtable>() {
+                    if let PositioningSubtable::Pair(p) = sub
+                        && let Some(v) = pair_advance(&p, l, r)
+                    {
+                        sum += i32::from(v);
+                        break;
+                    }
+                }
+            }
+            return f64::from(sum);
+        }
+        let Some(kern) = self.face.tables().kern else {
+            return 0.0;
+        };
+        let sum: i32 = kern
+            .subtables
+            .into_iter()
+            .filter(|s| s.horizontal && !s.variable && !s.has_cross_stream)
+            .filter_map(|s| s.glyphs_kerning(l, r))
+            .map(i32::from)
+            .sum();
+        f64::from(sum)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -396,15 +494,27 @@ mod tests {
             assert!(Font::from_bytes(b.bytes()).is_ok());
         }
         assert_eq!(Bundled::from_name("Inter"), Some(Bundled::InterRegular));
-        assert_eq!(Bundled::from_name("inter regular"), Some(Bundled::InterRegular));
-        assert_eq!(Bundled::from_name("Inter SemiBold"), Some(Bundled::InterSemiBold));
-        assert_eq!(Bundled::from_name("inter-4.1-semibold"), Some(Bundled::InterSemiBold));
+        assert_eq!(
+            Bundled::from_name("inter regular"),
+            Some(Bundled::InterRegular)
+        );
+        assert_eq!(
+            Bundled::from_name("Inter SemiBold"),
+            Some(Bundled::InterSemiBold)
+        );
+        assert_eq!(
+            Bundled::from_name("inter-4.1-semibold"),
+            Some(Bundled::InterSemiBold)
+        );
         assert_eq!(Bundled::from_name("Arial Black"), None);
     }
 
     #[test]
     fn what_is_not_a_single_outline_face_is_refused() {
-        assert_eq!(Font::from_bytes(b"not a font").err(), Some(FontError::Unreadable));
+        assert_eq!(
+            Font::from_bytes(b"not a font").err(),
+            Some(FontError::Unreadable)
+        );
         assert_eq!(Font::from_bytes(&[]).err(), Some(FontError::Unreadable));
         // A collection header ("ttcf", version 1, one face at offset 16).
         let mut ttc = b"ttcf".to_vec();
@@ -433,7 +543,9 @@ mod tests {
         // Inter's O: an outer contour and a counter, quadratics only.
         assert_eq!(pieces.len(), 2);
         let mut raw = Raw::default();
-        f.face.outline_glyph(ttf_parser::GlyphId(g), &mut raw).unwrap();
+        f.face
+            .outline_glyph(ttf_parser::GlyphId(g), &mut raw)
+            .unwrap();
         let ours: Vec<Piece> = pieces.iter().flatten().cloned().collect();
         assert_eq!(ours, raw.0, "every control point, bit for bit");
         for c in &pieces {
@@ -455,7 +567,11 @@ mod tests {
         b.line_to(10.0, 10.0);
         b.close();
         assert_eq!(b.contours.len(), 1);
-        assert_eq!(b.contours[0].len(), 3, "the zero line dropped, the closing line added");
+        assert_eq!(
+            b.contours[0].len(),
+            3,
+            "the zero line dropped, the closing line added"
+        );
     }
 
     /// The reader's outline as it comes, closing lines added where a
@@ -507,7 +623,13 @@ mod tests {
                 assert_eq!(back, rotated, "{c}");
                 assert!(runs.runs.len() >= 2, "{c}: a loop needs two runs at least");
                 for r in &runs.runs {
-                    if let Run::Spline { degree, points, knots, mults } = r {
+                    if let Run::Spline {
+                        degree,
+                        points,
+                        knots,
+                        mults,
+                    } = r
+                    {
                         assert_eq!(mults.iter().sum::<usize>() - degree - 1, points.len());
                         assert_eq!(knots.len(), mults.len());
                     }
@@ -519,7 +641,10 @@ mod tests {
         assert!(o.iter().all(|c| c.runs.len() == 2));
         // Its H is all corners: lines only.
         let h = f.contours(f.glyph('H').unwrap());
-        assert!(h.iter().all(|c| c.runs.iter().all(|r| matches!(r, Run::Line(_)))));
+        assert!(
+            h.iter()
+                .all(|c| c.runs.iter().all(|r| matches!(r, Run::Line(_))))
+        );
     }
 
     #[test]
@@ -527,8 +652,28 @@ mod tests {
         let f = inter();
         assert_eq!(f.units_per_em(), 2048.0);
         assert_eq!(f.cap_height(), 1490.0, "Inter 4.1's OS/2 sCapHeight");
-        assert_eq!(f.line_height(), 1984.0 + 494.0 + f64::from(f.face.line_gap()));
+        assert_eq!(
+            f.line_height(),
+            1984.0 + 494.0 + f64::from(f.face.line_gap())
+        );
         let g = f.glyph('M').unwrap();
-        assert_eq!(f.advance(g), f64::from(f.face.glyph_hor_advance(ttf_parser::GlyphId(g)).unwrap()));
+        assert_eq!(
+            f.advance(g),
+            f64::from(f.face.glyph_hor_advance(ttf_parser::GlyphId(g)).unwrap())
+        );
+    }
+
+    #[test]
+    fn pairs_are_kerned_from_gpos() {
+        let f = inter();
+        let k = |a: char, b: char| f.kerning(f.glyph(a).unwrap(), f.glyph(b).unwrap());
+        assert!(k('A', 'V') < 0.0, "AV kerns in: {}", k('A', 'V'));
+        assert!(k('T', 'o') < 0.0, "To kerns in: {}", k('T', 'o'));
+        assert_eq!(k('H', 'H'), 0.0);
+        assert_eq!(k('A', 'V').fract(), 0.0, "whole font units");
+        assert!(
+            !f.kern_lookups.is_empty(),
+            "Inter kerns through GPOS, with no kern table"
+        );
     }
 }
