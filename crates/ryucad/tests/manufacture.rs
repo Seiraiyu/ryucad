@@ -735,3 +735,107 @@ fn a_flat_plate_asked_as_sheet_metal_packages_with_its_flat_dxf() {
     let b = ryucad::manufacture::build(&mut s, &ask("plate", "jlccnc"), "0.0.0").unwrap();
     assert_eq!(b.summary["process"], "sheet_metal");
 }
+
+fn codes(w: &[Value]) -> Vec<&str> {
+    w.iter().map(|w| w["code"].as_str().unwrap()).collect()
+}
+
+#[test]
+fn packages_warn_and_refuse_in_the_agents_terms() {
+    let (dir, mut s) = project();
+    block(&mut s);
+    housing(&mut s);
+    frame(&mut s);
+    // Working files are always marked; the block has a material and a
+    // drawing, so nothing else is said.
+    let b = ryucad::manufacture::build(&mut s, &ask("block", "jlccnc"), "0.0.0").unwrap();
+    assert_eq!(codes(&b.warnings), ["manufacture_unreleased"]);
+    assert_eq!(b.warnings[0]["state"], "in_work");
+    // The housing names no material.
+    let b = ryucad::manufacture::build(&mut s, &ask("housing", "jlc3dp"), "0.0.0").unwrap();
+    assert_eq!(
+        codes(&b.warnings),
+        ["manufacture_unreleased", "manufacture_no_material"]
+    );
+    // A tapped part with no drawing, made by CNC.
+    must(&mut s, "part.create", json!({"part": "tapped"}));
+    add(
+        &mut s,
+        "tapped",
+        json!({"type": "box", "id": "b", "params": {"x": 20, "y": 20, "z": 10}}),
+    );
+    add(
+        &mut s,
+        "tapped",
+        json!({"type": "point", "id": "c", "by": "coordinates", "coordinates": [10, 10, 10]}),
+    );
+    add(
+        &mut s,
+        "tapped",
+        json!({"type": "hole", "id": "h", "spec": "M4x0.7-6H THRU", "targets": ["b"],
+                                 "places": {"a": {"at": "tapped/c"}}}),
+    );
+    must(
+        &mut s,
+        "manufacture.set",
+        json!({"part": "tapped", "material": "Steel"}),
+    );
+    let b = ryucad::manufacture::build(&mut s, &ask("tapped", "jlccnc"), "0.0.0").unwrap();
+    assert_eq!(
+        codes(&b.warnings),
+        ["manufacture_unreleased", "manufacture_needs_drawing"]
+    );
+    assert_eq!(
+        (&b.warnings[1]["threads"], &b.warnings[1]["fits"]),
+        (&json!(1), &json!(0))
+    );
+    // Refusals.
+    let refused = |s: &mut Session, a: ryucad::manufacture::Ask| {
+        json!(ryucad::manufacture::build(s, &a, "0.0.0").unwrap_err().code)
+    };
+    // A plate with a boss is no sheet at all: sheet_metal is refused. (The
+    // block, a flat sheet to the recognizer, is taken as one: Task 14's
+    // flat plate test.)
+    must(&mut s, "part.create", json!({"part": "bossed"}));
+    add(
+        &mut s,
+        "bossed",
+        json!({"type": "box", "id": "blk", "params": {"x": 40, "y": 30, "z": 2}}),
+    );
+    add(
+        &mut s,
+        "bossed",
+        json!({"type": "cylinder", "id": "boss", "params": {"radius": 3, "height": 10},
+                                 "placement": {"origin": [20, 15, 0]}, "operation": "join",
+                                 "targets": ["blk"]}),
+    );
+    let sheet = ryucad::manufacture::Ask {
+        process: Some("sheet_metal".into()),
+        ..ask("bossed", "jlccnc")
+    };
+    assert_eq!(refused(&mut s, sheet), json!("manufacture_not_sheet"));
+    let print = ryucad::manufacture::Ask {
+        process: Some("cnc".into()),
+        ..ask("housing", "jlc3dp")
+    };
+    assert_eq!(refused(&mut s, print), json!("invalid_param"));
+    assert_eq!(
+        refused(&mut s, ask("frame", "jlccnc")),
+        json!("invalid_param")
+    );
+    assert_eq!(
+        refused(&mut s, ask("block", "pcbway")),
+        json!("invalid_param")
+    );
+    let none = ryucad::manufacture::Ask {
+        quantity: Some(0),
+        ..ask("block", "jlccnc")
+    };
+    assert_eq!(refused(&mut s, none), json!("invalid_param"));
+    // A drawing that doesn't read fails the whole package, naming it.
+    std::fs::write(dir.path().join("parts/block/drawings/d.json"), "{ nope").unwrap();
+    s.reload().unwrap();
+    let e = ryucad::manufacture::build(&mut s, &ask("block", "jlccnc"), "0.0.0").unwrap_err();
+    assert_eq!(json!(e.code), json!("package_failed"));
+    assert_eq!(e.details["failures"][0]["file"], "drawings/d.pdf");
+}

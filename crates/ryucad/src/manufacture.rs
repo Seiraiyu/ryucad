@@ -613,6 +613,15 @@ pub fn build(session: &mut Session, ask: &Ask, version: &str) -> Result<Built> {
         &read.as_ref().map(bent).map_err(Clone::clone),
     )?;
     let mut warnings = Vec::new();
+    if !rev.released {
+        let state = crate::release::state_of(session, &part);
+        warnings.push(json!({
+            "code": Code::ManufactureUnreleased,
+            "message": format!("{part} is packaged from its working files, not a release: --rev <label> orders a release"),
+            "part": part,
+            "state": state["state"],
+        }));
+    }
     let mut summary = what(session, &part, &rev)?;
     summary["kind"] = json!(SUMMARY_KIND);
     summary["format"] = json!(SUMMARY_FORMAT);
@@ -632,12 +641,36 @@ pub fn build(session: &mut Session, ask: &Ask, version: &str) -> Result<Built> {
     if let Some(m) = summary.as_object_mut() {
         m.retain(|_, v| !v.is_null());
     }
+    if summary["material"].is_null() {
+        warnings.push(json!({
+            "code": Code::ManufactureNoMaterial,
+            "message": format!("{part} names no material: `ryucad manufacture set {part} --material <TEXT>`, or its PDM material"),
+            "part": part,
+        }));
+    }
     let number = summary["number"].as_str().expect("a number").to_owned();
     let stem = crate::package::file_safe(&number);
     let drawings: Vec<Id> = {
         let (_, s) = session.at(at.as_deref())?;
         s.project().part(&part)?.drawings.keys().cloned().collect()
     };
+    let (tapped, fitted) = (
+        summary["threads"].as_array().map_or(0, |t| {
+            t.iter().filter_map(|x| x["count"].as_u64()).sum::<u64>()
+        }),
+        summary["fits"].as_array().map_or(0, |t| {
+            t.iter().filter_map(|x| x["count"].as_u64()).sum::<u64>()
+        }),
+    );
+    if process.name == "cnc" && drawings.is_empty() && tapped + fitted > 0 {
+        warnings.push(json!({
+            "code": Code::ManufactureNeedsDrawing,
+            "message": format!("{part} has {tapped} tapped and {fitted} fitted holes and no drawing: a shop quotes threads and tolerances from the drawing (`ryucad drawing create {part} d --views standard`)"),
+            "part": part,
+            "threads": tapped,
+            "fits": fitted,
+        }));
+    }
     let count: usize = process
         .files
         .iter()
