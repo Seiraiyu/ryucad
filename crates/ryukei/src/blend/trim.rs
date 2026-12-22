@@ -121,26 +121,15 @@ fn surface_of(
 /// heading most nearly towards the vertex `vp`, ahead of the next by a
 /// clear margin, and its branch from `q`
 /// ([`intersect::from_double_point`]). `Ok(None)` where either can't be
-/// had; the meter's own failures pass through.
+/// had; the intersector's own failures pass through, for the trim to
+/// refuse at its vertex ([`refusal`]).
 fn double_start(
     surfaces: &[Surface; 2],
     q: Point3,
     vp: Point3,
     region: &Box3,
     meter: &crate::work::Meter,
-) -> Result<Option<Vec<intersect::Branch>>, Error> {
-    let fail = |f: Failure| -> Error {
-        match f {
-            Failure::Unsupported => BlendError::Unsupported {
-                at: crate::name::Name::from_u128(0),
-            }
-            .into(),
-            Failure::Uncertain => BlendError::Uncertain {
-                at: crate::name::Name::from_u128(0),
-            }
-            .into(),
-        }
-    };
+) -> Result<Option<intersect::Branch>, Failure> {
     let Some(toward) = (vp - q).normalize() else {
         return Ok(None);
     };
@@ -162,10 +151,14 @@ fn double_start(
         return Ok(None);
     }
     let ray = rays[cos[0].1];
-    match intersect::from_double_point(&surfaces[0], &surfaces[1], q, ray, region, meter) {
-        Ok(Some(b)) => Ok(Some(vec![b])),
-        Ok(None) | Err(Failure::Uncertain) => Ok(None),
-        Err(f) => Err(fail(f)),
+    intersect::from_double_point(&surfaces[0], &surfaces[1], q, ray, region, meter)
+}
+
+/// A trim's refusal at its vertex `at`, for an intersector's failure.
+fn refusal(f: Failure, at: crate::name::Name) -> Error {
+    match f {
+        Failure::Unsupported => BlendError::Unsupported { at }.into(),
+        Failure::Uncertain => BlendError::Uncertain { at }.into(),
     }
 }
 
@@ -234,9 +227,11 @@ fn trim(
         Ok(SurfaceHit::Coincident { .. }) | Err(Failure::Unsupported) => {
             return Err(unsupported());
         }
-        Err(Failure::Uncertain) => {
-            double_start(&surfaces, q, vp, &region, meter)?.ok_or_else(uncertain)?
-        }
+        Err(Failure::Uncertain) => match double_start(&surfaces, q, vp, &region, meter) {
+            Ok(Some(b)) => vec![b],
+            Ok(None) => return Err(uncertain()),
+            Err(f) => return Err(refusal(f, at)),
+        },
     };
     // Both surfaces touch the shared face where their rails cross, so two
     // branches cross there (or one passes twice): the trim curve leaves
@@ -491,4 +486,25 @@ pub(crate) fn rails_cross(
         }
     }
     best.map(|b| b.1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A trim refused from its double point names its own vertex, never a
+    /// placeholder (#1955's review: `double_start` named `from_u128(0)`).
+    #[test]
+    fn a_double_point_refusal_names_the_trim_vertex() {
+        let at = crate::name::Name::from_u128(0x1882);
+        for (f, want) in [
+            (Failure::Unsupported, BlendError::Unsupported { at }),
+            (Failure::Uncertain, BlendError::Uncertain { at }),
+        ] {
+            assert_eq!(
+                format!("{:?}", refusal(f, at)),
+                format!("{:?}", Error::from(want))
+            );
+        }
+    }
 }
