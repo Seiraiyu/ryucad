@@ -3724,19 +3724,69 @@ fn dfa(golden: &mut Golden, at: &Path) {
         for args in [
             &["board", "rules", "set", id, "component_spacing=0.6mm"][..],
             &[
-                "board", "rules", "add", id, "upright", "--scope", r#"{"part_class":"passives"}"#,
-                "--priority", "10", "orientations=0,180",
+                "board",
+                "rules",
+                "add",
+                id,
+                "upright",
+                "--scope",
+                r#"{"part_class":"passives"}"#,
+                "--priority",
+                "10",
+                "orientations=0,180",
             ][..],
             &[
-                "board", "rules", "add", id, "u1-bottom", "--scope", r#"{"part":"U1"}"#,
-                "--priority", "11", "sides=bottom",
+                "board",
+                "rules",
+                "add",
+                id,
+                "u1-bottom",
+                "--scope",
+                r#"{"part":"U1"}"#,
+                "--priority",
+                "11",
+                "sides=bottom",
             ][..],
             // R2 belongs in a room it isn't in; a strict room round R1 lets
             // in only U*.
-            &["board", "room", "add", id, "--rect", "0.5,0.5,1.5,1.5", "--parts", r#"{"part":"R2"}"#, "--id", "away"][..],
-            &["board", "room", "add", id, "--rect", "8,7,10,8.6", "--parts", r#"{"part":"U*"}"#, "--strict", "--id", "strict"][..],
+            &[
+                "board",
+                "room",
+                "add",
+                id,
+                "--rect",
+                "0.5,0.5,1.5,1.5",
+                "--parts",
+                r#"{"part":"R2"}"#,
+                "--id",
+                "away",
+            ][..],
+            &[
+                "board",
+                "room",
+                "add",
+                id,
+                "--rect",
+                "8,7,10,8.6",
+                "--parts",
+                r#"{"part":"U*"}"#,
+                "--strict",
+                "--id",
+                "strict",
+            ][..],
             // An SDA via in the middle of U2, which has no SDA pad.
-            &["board", "via", "add", id, "--net", "sda", "--at", "7,2", "--id", "dfa_under"][..],
+            &[
+                "board",
+                "via",
+                "add",
+                id,
+                "--net",
+                "sda",
+                "--at",
+                "7,2",
+                "--id",
+                "dfa_under",
+            ][..],
         ] {
             ryueda(&board, threads, args);
         }
@@ -3744,7 +3794,8 @@ fn dfa(golden: &mut Golden, at: &Path) {
         let rooms: Value = ["away", "strict"]
             .iter()
             .map(|r| {
-                let t = std::fs::read_to_string(board.join(format!("boards/{id}/rooms/{r}.json"))).unwrap();
+                let t = std::fs::read_to_string(board.join(format!("boards/{id}/rooms/{r}.json")))
+                    .unwrap();
                 serde_json::from_str::<Value>(&t).unwrap()
             })
             .collect();
@@ -3757,10 +3808,19 @@ fn dfa(golden: &mut Golden, at: &Path) {
         }
         // Its resistors made bridged solder jumpers: the netlist ties their
         // nets.
-        ryueda(&board, threads, &[
-            "libcomp", "edit", "r_4k7", "--category", "jumper", "--jumper",
-            r#"{"kind":"solder","default":"bridged"}"#,
-        ]);
+        ryueda(
+            &board,
+            threads,
+            &[
+                "libcomp",
+                "edit",
+                "r_4k7",
+                "--category",
+                "jumper",
+                "--jumper",
+                r#"{"kind":"solder","default":"bridged"}"#,
+            ],
+        );
         let netlist = ryueda(&board, threads, &["netlist", "board"]);
         let got = (rules, rooms, drc, netlist);
         match &first {
@@ -3769,7 +3829,11 @@ fn dfa(golden: &mut Golden, at: &Path) {
         }
     }
     let (rules, rooms, drc, netlist) = first.unwrap();
-    let report = if drc["ok"] == true { &drc["result"] } else { &drc["error"]["details"]["report"] };
+    let report = if drc["ok"] == true {
+        &drc["result"]
+    } else {
+        &drc["error"]["details"]["report"]
+    };
     let mut codes: Vec<&str> = report["findings"]
         .as_array()
         .unwrap_or_else(|| panic!("{drc}"))

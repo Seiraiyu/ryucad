@@ -12267,12 +12267,17 @@ fn the_rp2040_board_is_routed_clean_and_exports() {
     for f in unwaived(&d["findings"]).as_array().unwrap() {
         if f["code"] == "drc_under_part" {
             let part = f["details"]["part"].as_str().unwrap();
-            *by_part.entry(part.rsplit(':').next().unwrap().to_owned()).or_default() += 1;
+            *by_part
+                .entry(part.rsplit(':').next().unwrap().to_owned())
+                .or_default() += 1;
         }
     }
     let by_part: Vec<(&str, usize)> = by_part.iter().map(|(c, n)| (c.as_str(), *n)).collect();
     assert_eq!(by_part, RP2040_UNDER_PART, "{d}");
-    assert_eq!(under.len(), RP2040_UNDER_PART.iter().map(|(_, n)| n).sum::<usize>());
+    assert_eq!(
+        under.len(),
+        RP2040_UNDER_PART.iter().map(|(_, n)| n).sum::<usize>()
+    );
     // ryueda 16.D's copper and SMT pad rules, on by default, find these
     // warnings in round 8.D's routing (the coxswain's Task 22 ruling: no
     // waiver, they stay in `board drc`). 16.F's router is to route them

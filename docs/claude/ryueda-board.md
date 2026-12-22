@@ -1031,3 +1031,46 @@ Design 1360's phases 6-7 (#1568, #1569): DRC judges the copper's own shape and h
   - `full.yml` needed no change: the new tests run in the default jobs.
   - The buck's 1 mm GND track from U1/7 was deleted (the top pour joins U1/7), so `BUCK_OFF_CENTRE` is empty; off-centre coverage is the breakout's and the RP2040's CLI tests.
   - The RP2040 keeps its 16.D warnings as an expected list (`RP2040_16D`) until 16.F's router clears them (#1883).
+
+## Placement, assembly and jumpers (decided in ryueda 16.E)
+
+Design 1360's phases 9-10 (#1571, #1566, #1556). Plan 1584 decides where parts may go, what may run under them, and how solder jumpers tie nets. Each rule is a board key and a scoped rule's field, resolved like 16.A's. Scoped rules now take `part_class` terms (classes from `rules.json`'s `part_classes`) and region terms (`{"region": ID}`, `{"touching": ID}`).
+
+- **A part's body is its courtyard, else its pads' copper** (`place::part_body_shape`). ryueda evaluates no model geometry, so model outlines are a follow-up issue (Q2255, #1937).
+- **The rules and their defaults** (design 1360's Defaults groups):
+  - `component_spacing`: a matrix by facing (`end_end`, `side_side`, `side_end`) and an optional `vertical_nm`. Two bodies nearer than the facing's figure give `drc_component_spacing`, an error. It is **off until set** (Q2259), since a spacing needs the designer's intent. `courtyard_clearance` stays the spacing a board has by default. Bodies that touch give only `drc_courtyard_overlap`, so no pair carries two findings.
+  - **Facing.** A two-pin part's axis runs through its pads' centres; any other part's axis is its courtyard box's longer side, and a square one is `side_end` to everything. Two parts face end to end when each lies in the other's end band, side to side when each lies in the other's side band, else `side_end`. The distance is always exact.
+  - **Heights.** Each part spans `[standoff_nm or 0, height_nm]`, where `standoff_nm` is a new optional footprint field (Q2258). A pair whose height spans are separated by `vertical_nm` or more passes in plan.
+  - `orientations` (`any`) and `polarised_same`: a part turned to an angle the rule doesn't list is `placement_orientation`, a warning. `sides` (both): a part on a side its rule doesn't permit is `placement_side`, an error, and the legaliser keeps each part on a permitted side.
+  - **Rooms** exist only where drawn: `boards/<id>/rooms/<room>.json`, made with `board room add|edit|delete`. A room's part not wholly inside it is `room_outside`; a foreign part in a strict room is `room_intruder`. The legaliser keeps a room's parts inside.
+  - `under_parts` (`warn`): a track or via of a net with no pad on a part, across that part's courtyard on its own copper side (inner layers never), is `drc_under_part`. Its details give the length inside the courtyard, or `via: true`. `forbid` makes it an error; `allow` turns it off. Footprint keepouts that keep tracks stay `drc_keepout`, and they gain `max_height`, so a keepout can let low parts sit over it.
+- **`rule:ryueda-fine-pitch`** is a built-in scoped rule: scope `{part_class: "ryueda-fine-pitch"}` (parts whose least pad pitch on one side is under 0.8 mm), setting `under_parts: forbid`. A board's own `part_classes` entry of that name replaces the class. It sits below the board's own defaults, so `allow` set at any level turns it off. `board rules show --builtin` lists it.
+- **The router goes round foreign parts.** When the board has a part under `warn` or `forbid`, a route search keeps off foreign courtyards, and retries without that cost when it is refused. A crossing is reported only where a route actually crosses a courtyard.
+- **Jumpers.**
+  - `Category::Jumper` is inferred from the `JP` and `SJ` prefixes.
+  - A library component's `jumper` field holds `kind`, `default` and `groups` (libcomp format 5), set with `libcomp edit --jumper`.
+  - A component's `jumper_state` (component format 3) is set with `component edit <block>/<component> --jumper-state` (Q2257: no bare-designator form).
+  - KiCad's solder jumpers and `net_tie_pad_groups` are imported.
+  - A bridged jumper's groups are `ties` in the flattened netlist, and ERC and review read nets through them.
+  - An open jumper gets no paste across its gap.
+  - The BOM and pick and place leave solder jumpers out: the BOM's `left_out` lists them with why `jumper`, while header shunts and wire links stay parts. The brief's `jumpers` lists each jumper with its state.
+- **A tie excuses a short only where the jumper's own copper made it** (Q2256). A short is excused when its nets are exactly the tie's pads' nets and, with the jumper's own copper graphics taken out, no piece of the island left joins items of two nets: the bridge alone joins them. Tracks may sit on the jumper's pads. Jumpers in series (`own_ties`) are excused together when every bridging tie's nets are among the short's. Any other copper between tied nets is still `net_short`. An open jumper whose own copper joins its pads is `jumper_state_mismatch`, an error. That check is whole-board and runs again on every edit, as `net_short` does.
+- **The catalogue.**
+  - `rules kinds` gains rows for the placement keys.
+  - Allegro's "Pin-to-pin spacing (DFA)" is covered by `clearance_by` between two `part_class` scopes.
+  - "Nets to Ignore" is covered by `component_spacing`, as a `{not: {net: …}}` term in the scope.
+  - `part_classes`, rooms and `keepout_height` are `NOT_SET`: no `rules set` key writes them.
+- **Live checks equal a rebuild.** The placement, room and under-part codes are SCOPED (kept across edits by their refs), and the seeded live property in `board_props` draws rooms and edits placement rules to check it.
+- **Departures from plan 1584**, each with a test:
+  - `{"touching": ID}` is a term of its own, not `{region: ID, touching: true}`.
+  - Rooms render at half alpha rather than as a dashed, labelled outline.
+  - Footprint keepouts are edited by `footprint edit --ops`, whose keepout ops gain `max_height`: there is no `footprint keepout` command.
+  - KiCad's net-tie footprints give a jumper only when their name states its state (`_Bridged`, `_Open`).
+  - PI and SI are unchanged: they read copper by net key, so a bridged jumper's copper is the board's tie, not the netlist's.
+  - `jumper_state_mismatch` isn't SCOPED (above).
+  - The seeded faults follow 16.D's pattern. UnderPart is a courtyard finger over the next row's tracks, LegsKeepout a 0.5 mm part under a 0.3 mm keepout, and OpenJumperBridged one shared open jumper bridged by a footprint line.
+- **Fixtures**, repaired by command:
+  - The breakout's via `g_u1_1` moved off R1's courtyard.
+  - The RP2040's `v3led` is now a 0.45 mm via at 15.65, clear of J6, a fine-pitch part.
+  - The RP2040 keeps its `drc_under_part` warnings as the expected list `RP2040_UNDER_PART`, and its corners rise to 29 (r40 and r207).
+  - The review round's seeded fault tracks r168 and r169 run under U3, so they now also raise fine-pitch `drc_under_part` errors, left on purpose.

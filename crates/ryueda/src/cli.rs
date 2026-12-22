@@ -4042,6 +4042,8 @@ enum RoomCmd {
     Edit {
         board: String,
         room: String,
+        /// The room's new contour as JSON: {start, edges}, as an outline is
+        /// written. @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "JSON", conflicts_with = "rect")]
         contour: Option<String>,
         #[arg(long, value_name = "X0,Y0,X1,Y1", allow_hyphen_values = true)]
