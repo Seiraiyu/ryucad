@@ -2247,6 +2247,18 @@ fn strictly_in_convex(
     // The corners alone, a straight run's middle points dropped, so the
     // fan from the first corner splits the ring into wedges a point is
     // found in by halving.
+    // A straight bend that turns back on itself (a spike, a slit or a
+    // repeated point) isn't a straight run: dropping it would hand the
+    // halving a ring the edges don't bound, so the boolean decides.
+    let back = |k: usize| {
+        let (p, q, r) = (ring[(k + n - 1) % n], ring[k], ring[(k + 1) % n]);
+        let dot =
+            (q.x - p.x) as i128 * (r.x - q.x) as i128 + (q.y - p.y) as i128 * (r.y - q.y) as i128;
+        orient(p, q, r) == 0 && dot <= 0
+    };
+    if (0..n).any(back) {
+        return false;
+    }
     let hull: Vec<Point> = (0..n)
         .filter(|&k| orient(ring[(k + n - 1) % n], ring[k], ring[(k + 1) % n]) != 0)
         .map(|k| ring[k])
@@ -5921,6 +5933,35 @@ pub fn section(p: &Project) -> Vec<Value> {
 
 #[cfg(test)]
 mod tests {
+    /// A ring that turns back on itself along a line passes the bends'
+    /// test, but dropping its straight bends would leave a ring its edges
+    /// don't bound: the shortcut leaves such rings to the boolean
+    /// (ryueda 16.D's review: the first ring's point is outside, at
+    /// winding 0, and the halving alone said it was in).
+    #[test]
+    fn a_ring_that_turns_back_on_itself_is_left_to_the_boolean() {
+        use ryu_board::geom::Point;
+        let ring = |pts: &[(i64, i64)]| {
+            vec![(
+                Polarity::Positive,
+                poly::Rings {
+                    rings: vec![pts.iter().map(|&(x, y)| Point::new(x, y)).collect()],
+                    bound: 0,
+                },
+            )]
+        };
+        let spike = ring(&[(4, 5), (-5, 5), (-5, -5), (-2, 1), (-5, 1), (2, 1)]);
+        assert!(!strictly_in_convex(&ring(&[(-3, -2)]), &spike));
+        // A slit into a square, and a repeated corner.
+        let slit = ring(&[(0, 0), (10, 0), (10, 10), (5, 10), (5, 4), (5, 10), (0, 10)]);
+        assert!(!strictly_in_convex(&ring(&[(2, 2)]), &slit));
+        let twice = ring(&[(0, 0), (10, 0), (10, 0), (10, 10), (0, 10)]);
+        assert!(!strictly_in_convex(&ring(&[(2, 2)]), &twice));
+        // A straight run's middle point still takes the shortcut.
+        let run = ring(&[(0, 0), (5, 0), (10, 0), (10, 10), (0, 10)]);
+        assert!(strictly_in_convex(&ring(&[(2, 2)]), &run));
+    }
+
     /// The convex shortcut says `true` only where the boolean does, over
     /// discs swept across sharp, rounded and L-shaped pads: inside, on an
     /// edge, across it and outside (ryueda 16.D).
