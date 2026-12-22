@@ -862,7 +862,23 @@ pub fn list(session: &mut Session, part: Option<&str>) -> Result<Value> {
         v["inherited"] = json!(show(inherited));
         v["forked_from"] = json!(f);
     }
+    if let Some(m) = repo
+        .as_ref()
+        .and_then(|repo| branch_finding(&files, repo, &releases))
+    {
+        v["findings"] = json!([m]);
+    }
     Ok(v)
+}
+
+/// `release_branch_missing` (#1473): ryupdm's warning, as ryuplm gives it,
+/// naming ryueda's settings command.
+fn branch_finding(
+    files: &dyn ryu_doc::source::Source,
+    repo: &crate::git::Repo,
+    releases: &Releases,
+) -> Option<Value> {
+    ryupdm::release::branch_finding(files, NAME, "ryueda pdm configure", repo, releases)
 }
 
 /// The release findings for the project (`schema: 1` each, with
@@ -871,8 +887,10 @@ pub fn list(session: &mut Session, part: Option<&str>) -> Result<Value> {
 pub fn findings(session: &mut Session, again: bool) -> Result<Vec<Value>> {
     let files = session.snapshot();
     let root = session.root().to_path_buf();
+    let mut missing = None;
     let found = match super::history(session) {
         Ok((repo, releases)) => {
+            missing = branch_finding(&files, &repo, &releases);
             let h = ryupdm::check::History {
                 repo: repo.gix(),
                 prefix: repo.prefix(),
@@ -891,14 +909,16 @@ pub fn findings(session: &mut Session, again: bool) -> Result<Vec<Value>> {
         }
         Err(e) => return Err(e),
     };
-    Ok(found
+    let mut out: Vec<Value> = found
         .iter()
         .map(|f| {
             let mut v = f.to_json();
             v["source"] = json!("release");
             v
         })
-        .collect())
+        .collect();
+    out.extend(missing);
+    Ok(out)
 }
 
 /// `release.check`: the release checks alone, reported as `check`
@@ -928,7 +948,11 @@ pub fn check(session: &mut Session, again: bool) -> Result<Value> {
 /// Records under approval rules are left to the hosted service.
 pub fn sync(session: &mut Session) -> Result<Value> {
     let (repo, releases) = super::history(session)?;
-    ryupdm::release::sync(repo.gix(), &releases, NAME)
+    let mut v = ryupdm::release::sync(repo.gix(), &releases, NAME)?;
+    if let Some(m) = branch_finding(&session.snapshot(), &repo, &releases) {
+        v["findings"] = json!([m]);
+    }
+    Ok(v)
 }
 
 /// What parts' release states and tags move with: the PDM revision and

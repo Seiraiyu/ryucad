@@ -406,6 +406,62 @@ fn components_release_with_all_become_official_tag_and_go_modified() {
     }
 }
 
+/// #1473: records on a branch that isn't the release branch. `release
+/// list`, `check` and `sync` warn `release_branch_missing`, naming the
+/// branch checked out, ryueda's own settings command and the branches the
+/// repository has; naming the branch there is quiets them.
+#[test]
+fn a_missing_release_branch_is_a_warning() {
+    for daemon in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let (top, run) = (d.path().join("repo"), d.path().join("run"));
+        std::fs::create_dir_all(&top).unwrap();
+        let (lib, _) = library(&top, &run, daemon);
+        ok(&lib, &run, daemon, &["release", "propose", "--all"]);
+        git(&top, &["add", "-A"]);
+        git(&top, &["commit", "-q", "-m", "release A"]);
+        git(&top, &["branch", "-m", "master"]);
+        for args in [
+            &["release", "list"][..],
+            &["release", "check"],
+            &["release", "sync"],
+        ] {
+            let v = ok(&lib, &run, daemon, args);
+            let f = &v["findings"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{args:?}: {v}"))[0];
+            assert_eq!(f["code"], "release_branch_missing", "{args:?}: {v}");
+            assert_eq!(f["severity"], "warning", "{v}");
+            assert_eq!(f["details"]["release_branch"], "main", "{v}");
+            assert_eq!(f["details"]["current"], "master", "{v}");
+            assert_eq!(f["details"]["branches"], json!(["master"]), "{v}");
+            let m = f["message"].as_str().unwrap();
+            assert!(
+                m.contains("`ryueda pdm configure --release-branch master`"),
+                "{m}"
+            );
+        }
+        ok(
+            &lib,
+            &run,
+            daemon,
+            &["pdm", "configure", "--release-branch", "master"],
+        );
+        let v = ok(&lib, &run, daemon, &["release", "check"]);
+        assert!(
+            v["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|f| f["code"] != "release_branch_missing"),
+            "{v}"
+        );
+        if daemon {
+            ok(&lib, &run, true, &["daemon", "stop"]);
+        }
+    }
+}
+
 #[test]
 fn approvals_are_verified_offline_from_the_services_tags() {
     use ryupdm::attest::{TEST_SEED, hex, public_key, test_key_id};
