@@ -3246,7 +3246,7 @@ fn the_bucks_search_and_sites_are_within_their_bars() {
         "--net",
         "rail:gnd",
         "--for",
-        "C4/1",
+        "TP3/1",
     ]);
     let des = time(&["board", "find-site", id, "--designator", "C4"]);
     let part = time(&["board", "find-site", id, "--part", "C4", "--near", "U1"]);
