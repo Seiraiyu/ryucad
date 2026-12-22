@@ -1001,6 +1001,7 @@ fn e2e_tests_what_was_published() {
         "RYUCAD_SMOKE_RELEASE=1",
         "scripts/e2e/",
         "record.tsv",
+        ".e2e-tools/scripts/e2e-skills.sh check",
     ] {
         assert!(legs.contains(want), "e2e.yml's legs lack {want}");
     }
@@ -1012,6 +1013,10 @@ fn e2e_tests_what_was_published() {
     for prefix in ["ryueda-v*)", "ryudfm-v*)", "v[0-9]*)"] {
         assert!(resolve.contains(prefix), "resolve doesn't read {prefix}");
     }
+    assert!(
+        resolve.contains("scripts/e2e-skills.sh applies"),
+        "resolve doesn't ask the release's installer whether skills apply"
+    );
     assert!(
         job(&e2e, "summary").contains("scripts/e2e-summary.sh"),
         "the summary isn't e2e-summary.sh's"

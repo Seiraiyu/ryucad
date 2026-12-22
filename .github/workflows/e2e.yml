@@ -35,6 +35,10 @@ jobs:
       targets: ${{ steps.r.outputs.targets }}
       any: ${{ steps.r.outputs.any }}
     steps:
+      # This workflow's own helpers (main's, or the PR's), never a tag's.
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
       - id: r
         shell: bash
         env:
@@ -73,8 +77,8 @@ jobs:
             fi
             # Skills only where the release's own installer writes them (ryucad
             # 49, ryueda 15.F); earlier releases' installers don't.
-            skills=false
-            if gh release download "$tag" -R "$GITHUB_REPOSITORY" -p "$installer.sh" -O - | grep -q 'skills install'; then skills=true; fi
+            gh release download "$tag" -R "$GITHUB_REPOSITORY" -p "$installer.sh" -O "$RUNNER_TEMP/$tag-installer.sh"
+            skills=$(sh scripts/e2e-skills.sh applies "$RUNNER_TEMP/$tag-installer.sh")
             sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" -q .sha)
             run=$(gh run list -R "$GITHUB_REPOSITORY" -w "$workflow" -b "$tag" -e push -L 1 \
               --json databaseId,url,conclusion -q '.[0] // {}')
@@ -127,6 +131,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ matrix.target.sha }}
+      # This workflow's own helpers (main's, or the PR's), which a tag cut
+      # before them doesn't have.
+      - uses: actions/checkout@v4
+        with:
+          path: .e2e-tools
+          sparse-checkout: scripts
       - if: runner.os == 'Linux'
         # lavapipe, so the app's smoke frame can draw.
         name: lavapipe
@@ -186,10 +196,7 @@ jobs:
         id: skills
         name: the installed skills carry the version
         shell: bash
-        run: |
-          f="$USERHOME/.claude/skills/$PRODUCT-start/SKILL.md"
-          grep -q "^  $PRODUCT-version: \"$VERSION\"" "$f" || { echo "::error::$f isn't stamped $VERSION"; exit 1; }
-          echo "$f is stamped $VERSION"
+        run: sh .e2e-tools/scripts/e2e-skills.sh check "$USERHOME" "$PRODUCT" "$VERSION"
       - if: ${{ !cancelled() }}
         id: smoke
         name: the smoke script against the installed binaries

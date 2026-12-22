@@ -825,8 +825,9 @@ jobs:
           shellcheck install-ryudfm.sh scripts/test-install-ryudfm.sh scripts/smoke-ryudfm.sh
           shellcheck install-ryuplm.sh scripts/test-install-ryuplm.sh scripts/smoke-ryuplm.sh
           shellcheck scripts/e2e/*/*.sh
-          shellcheck scripts/e2e-summary.sh scripts/test-e2e-summary.sh
+          shellcheck scripts/e2e-summary.sh scripts/test-e2e-summary.sh scripts/e2e-skills.sh scripts/test-e2e-skills.sh
           sh scripts/test-e2e-summary.sh
+          sh scripts/test-e2e-skills.sh
       - if: runner.os == 'Linux'
         name: the desktop entry and MIME type the installer registers
         run: |
