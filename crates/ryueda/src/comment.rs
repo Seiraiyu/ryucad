@@ -427,6 +427,20 @@ fn occurrence_of(p: &Project, board: &Id, reference: &str) -> Option<String> {
     names.get(part).filter(|o| o.as_str() != part).cloned()
 }
 
+/// A library object's reference (ryueda 19.E): `lib/<alias>/<kind>/<id>`,
+/// as `libcomp list` and `symbol list` name them, split into its alias,
+/// kind and ID; `None` for anything else.
+pub fn library_object(r: &str) -> Option<(String, crate::library::ObjKind, String)> {
+    match r.split('/').collect::<Vec<_>>().as_slice() {
+        ["lib", alias, kind, id] if !alias.is_empty() && !id.is_empty() => Some((
+            (*alias).to_owned(),
+            crate::library::ObjKind::parse(kind)?,
+            (*id).to_owned(),
+        )),
+        _ => None,
+    }
+}
+
 /// Where a pin is drawn now: `{ref, stands: true, kind, board, side, box}`
 /// on a board, `{ref, stands: true, kind, block, sheet, box}` on a sheet
 /// (`sheet` and `box` null for what no sheet draws), an area as it was
@@ -463,6 +477,18 @@ fn place_of(p: &Project, owners: &Owners, pin: &Pin) -> Value {
         return json!({"stands": false, "why": "no_pin"});
     };
     let gone = |why: &str| json!({"ref": r, "stands": false, "why": why});
+    // A library's symbol, footprint or component (ryueda 19.E): it stands
+    // while its library holds it, and no sheet or board draws it.
+    if let Some((alias, kind, id)) = library_object(r) {
+        return match p.library(&alias) {
+            Ok(l) if l.has(kind, &id) => json!({
+                "ref": r, "stands": true, "kind": kind.as_str(), "library": alias,
+                "block": null, "sheet": null, "box": null,
+            }),
+            Ok(_) => gone("gone"),
+            Err(_) => gone("library_gone"),
+        };
+    }
     match board_of(p, r) {
         Ok(Some((board, reference))) => {
             match on_board(p, owners, &board, &reference, pin.occurrence.as_deref()) {
@@ -552,6 +578,24 @@ pub fn pin_now(p: &Project, owners: &Owners, asked: &Asked) -> Result<Pin> {
         )
         .with("param", "ref"));
     };
+    if let Some((alias, kind, id)) = library_object(r) {
+        let l = p.library(&alias)?;
+        if !l.has(kind, &id) {
+            return Err(Error::new(
+                Code::RefUnresolved,
+                format!("{r}: library {alias} has no {} {id}", kind.as_str()),
+            )
+            .with("ref", r)
+            .with("closest", json!([])));
+        }
+        return Ok(Pin {
+            reference: Some(r.to_owned()),
+            occurrence: None,
+            was: None,
+            area: None,
+            field: asked.field.clone(),
+        });
+    }
     let (reference, occurrence, board) = match board_of(p, r)? {
         Some((board, reference)) => {
             let occurrence = occurrence_of(p, &board, &reference);

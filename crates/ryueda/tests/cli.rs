@@ -27111,3 +27111,44 @@ fn a_symbol_render_both_ways() {
         fs::read(p.daemon.join("board/u.png")).unwrap()
     );
 }
+
+/// A request pinned to a library object (ryueda 19.E: the Library
+/// tile's Request…), alike both ways: it stands while its library holds
+/// the object, says which library, and a pin to an object the library
+/// hasn't is refused.
+#[test]
+fn a_request_pins_a_library_object_both_ways() {
+    let p = Pair::buck_board_with_env(&[("RYUEDA_NOW", "1765800000"), ("RYUEDA_ID_SEED", "19e")]);
+    p.ok(&[
+        "comment",
+        "add",
+        "lib/self/libcomp/r_47k",
+        "--request",
+        "--text",
+        "is this the 1% part?",
+        "--id",
+        "q1",
+    ]);
+    let l = p.ok(&["comments"]);
+    let first = &l["comments"][0];
+    assert_eq!(first["pins"][0]["ref"], "lib/self/libcomp/r_47k", "{l}");
+    assert_eq!(
+        first["at_now"][0],
+        json!({"ref": "lib/self/libcomp/r_47k", "stands": true, "kind": "libcomp",
+               "library": "self", "block": null, "sheet": null, "box": null}),
+        "{l}"
+    );
+    let e = p.fails(
+        &[
+            "comment",
+            "add",
+            "lib/self/libcomp/nope",
+            "--request",
+            "--text",
+            "x",
+        ],
+        "ref_unresolved",
+        1,
+    );
+    assert!(e["message"].as_str().unwrap().contains("nope"), "{e}");
+}
