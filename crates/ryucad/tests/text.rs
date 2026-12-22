@@ -313,3 +313,61 @@ fn a_width_fits_the_widest_line() {
     assert!((g["entities"]["t1"]["advance"].as_f64().unwrap() - 0.04).abs() <= 1e-12);
     assert!(g["entities"]["t1"]["height"].as_f64().unwrap() < 0.05);
 }
+
+/// The warnings of part `p`'s rebuild.
+fn warnings(s: &mut Session) -> Vec<Value> {
+    let part = Id::parse("p", "part").unwrap();
+    s.rebuilt(&part).unwrap().warnings(&part)
+}
+
+/// Solids of the plate's body as feature `f` left it.
+fn lumps(s: &mut Session, f: &str) -> usize {
+    let out = output(s, f);
+    ryucad::body::lumps(
+        &out.solid(&Id::parse("plate", "feature").unwrap())
+            .expect("the plate")
+            .body,
+    )
+}
+
+#[test]
+fn a_cut_through_leaves_counters_as_islands_and_says_so() {
+    let (_dir, mut s) = plate("ROAD", "0 mm");
+    add(
+        &mut s,
+        json!({"type": "extrude", "id": "cut", "sketch": "s", "operation": "cut",
+                       "targets": ["plate"], "reverse": true, "extent": {"type": "through_all"}}),
+    );
+    // R, O, A and D each have one counter: four islands beside the plate.
+    assert_eq!(lumps(&mut s, "cut"), 5);
+    let w = warnings(&mut s);
+    let w = w
+        .iter()
+        .find(|w| w["code"] == "text_islands")
+        .expect("text_islands");
+    assert_eq!(w["feature"], "cut");
+    assert_eq!(w["entities"], json!(["t1"]));
+    assert_eq!(
+        (w["lumps_before"].as_u64(), w["lumps_after"].as_u64()),
+        (Some(1), Some(5))
+    );
+    // check reports it as a warning.
+    let c = must(&mut s, "check", json!({"part": "p"}));
+    assert!(
+        c["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "text_islands" && f["severity"] == "warning"),
+        "{c}"
+    );
+    // A blind engrave leaves one lump and no warning.
+    must(&mut s, "feature.delete", json!({"part": "p", "id": "cut"}));
+    add(
+        &mut s,
+        json!({"type": "extrude", "id": "cut", "sketch": "s", "operation": "cut",
+                       "targets": ["plate"], "reverse": true, "extent": {"type": "blind", "length": "1 mm"}}),
+    );
+    assert_eq!(lumps(&mut s, "cut"), 1);
+    assert!(warnings(&mut s).iter().all(|w| w["code"] != "text_islands"));
+}

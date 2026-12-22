@@ -2399,6 +2399,14 @@ details! {
         key("chars", Arr, "The characters it has no glyph for, in order of first use."),
         key("entity", Str, "The text at fault."),
     ],
+    TextIslands => [
+        key("part", Str, "The part."),
+        key("feature", Str, "The cut."),
+        key("target", Str, "The solid it cut."),
+        key("entities", Arr, "The text entities in its profile."),
+        key("lumps_before", Num, "The target's lumps before the cut."),
+        key("lumps_after", Num, "Its lumps after it."),
+    ],
 }
 
 /// Words written their own way in titles.

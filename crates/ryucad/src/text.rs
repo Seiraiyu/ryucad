@@ -447,6 +447,29 @@ pub fn place_all(
     Ok(out)
 }
 
+/// The non-construction texts an extrude or revolve's profile takes: its
+/// sketch's, narrowed by its `loops` where they name entities (a text
+/// named there, or every text when `loops` is empty).
+pub fn profile_texts(part: &crate::doc::project::Part, f: &crate::doc::files::Feature) -> Vec<Id> {
+    use crate::doc::files::Feature;
+    let chosen: &[Id] = match f {
+        Feature::Extrude(e) => &e.loops,
+        Feature::Revolve(r) => &r.loops,
+        _ => return Vec::new(),
+    };
+    let Some(sketch) = f.profiles().first().copied() else {
+        return Vec::new();
+    };
+    let Some(Ok(Feature::Sketch(s))) = part.features.get(sketch) else {
+        return Vec::new();
+    };
+    s.texts()
+        .filter(|(id, _)| !s.entities[*id].construction)
+        .filter(|(id, _)| chosen.is_empty() || chosen.contains(id))
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

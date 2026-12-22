@@ -1467,6 +1467,31 @@ fn build_body(
             .collect(),
         ..Made::new(solids)
     });
+    // A cut whose profile holds text may leave the letters' counters as
+    // islands: say so (ryucad 55.B, Q2331), and build it anyway.
+    let made = match (operation, made) {
+        (Operation::Cut, Ok(mut m)) => {
+            let texts = crate::text::profile_texts(part, f);
+            for (t, was) in targets.iter().filter(|_| !texts.is_empty()) {
+                let Some((_, now)) = m.solids.iter().find(|(s, _)| s == *t) else {
+                    continue;
+                };
+                let (b, a) = (crate::body::lumps(&was.body), crate::body::lumps(&now.body));
+                if a > b {
+                    let named: Vec<&str> = texts.iter().map(Id::as_str).collect();
+                    m.warnings.push(json!({
+                        "code": Code::TextIslands, "part": part.id, "feature": id,
+                        "target": t, "entities": texts, "lumps_before": b, "lumps_after": a,
+                        "message": format!(
+                            "{id} cut {t} into {a} lumps where it had {b}: the counters of {} are islands; engrave blind, or use a stencil font, to keep one",
+                            named.join(", ")),
+                    }));
+                }
+            }
+            Ok(m)
+        }
+        (_, made) => made,
+    };
     // An exit-dependent hole's tools are as many as its exits, and a hole
     // at places' depend on its references: none goes to the tool cache.
     (made, (!exit_dependent && !at_places).then_some(own))

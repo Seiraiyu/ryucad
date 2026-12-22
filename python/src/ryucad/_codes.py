@@ -706,6 +706,7 @@ class Code(str, Enum):
     FONT_MISMATCH = "font_mismatch"
     FONT_UNSUPPORTED = "font_unsupported"
     GLYPH_MISSING = "glyph_missing"
+    TEXT_ISLANDS = "text_islands"
 
 
 #: Each code's exit class.
@@ -1405,4 +1406,5 @@ EXIT: dict[Code, int] = {
     Code.FONT_MISMATCH: 1,
     Code.FONT_UNSUPPORTED: 1,
     Code.GLYPH_MISSING: 1,
+    Code.TEXT_ISLANDS: 1,
 }

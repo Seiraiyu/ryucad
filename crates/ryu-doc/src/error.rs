@@ -2151,6 +2151,10 @@ pub enum Code {
     /// ryucad: characters of a text its font has no glyph for, every one
     /// in order of first use (`details.chars`, ryucad 55.B).
     GlyphMissing,
+    /// ryucad: a cut whose profile holds text left more lumps of a target
+    /// than it had: the letters' counters are islands. A warning, never an
+    /// error: the cut builds as asked (ryucad 55.B, Q2331).
+    TextIslands,
 }
 
 impl Code {
@@ -2854,6 +2858,7 @@ impl Code {
         Code::FontMismatch,
         Code::FontUnsupported,
         Code::GlyphMissing,
+        Code::TextIslands,
     ];
 
     /// The CLI's exit code: 1 the agent can fix it, 2 usage, 3 not a
@@ -2971,6 +2976,7 @@ mod tests {
             (Code::FontMismatch, "font_mismatch"),
             (Code::FontUnsupported, "font_unsupported"),
             (Code::GlyphMissing, "glyph_missing"),
+            (Code::TextIslands, "text_islands"),
         ] {
             assert_eq!(json!(c), json!(name));
             assert_eq!(c.exit_code(), 1);

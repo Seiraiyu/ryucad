@@ -2156,3 +2156,11 @@ glyph_missing exit 1 "Glyph missing"
   font str The font: a bundled ID or a project file's path.
   chars arr The characters it has no glyph for, in order of first use.
   entity str The text at fault.
+
+text_islands exit 1 "Text islands"
+  part str The part.
+  feature str The cut.
+  target str The solid it cut.
+  entities arr The text entities in its profile.
+  lumps_before num The target's lumps before the cut.
+  lumps_after num Its lumps after it.
