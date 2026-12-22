@@ -873,13 +873,14 @@ impl Project {
                 .map(|f| f.with("path", &o.path))
                 .collect();
         }
+        let own_layer = crate::style::own_layer(&p);
         if let Ok(s) = &p.style.item {
             p.style.faults = s
-                .check(crate::style::Layer::Project, &known)
+                .check(own_layer, &known)
                 .into_iter()
                 .map(|f| f.with("path", STYLE))
                 .collect();
-        }
+        };
         p.judge_components();
         conn.judge(&|r| p.libcomp(SELF, r).map(drop));
         if p.manifest.project_kind == ProjectKind::Library {

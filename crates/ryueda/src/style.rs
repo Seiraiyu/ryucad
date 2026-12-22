@@ -451,6 +451,18 @@ pub fn override_key_ok(key: &str) -> bool {
     }
 }
 
+/// The layer a project's own `style.json` is: a library project's is an
+/// organisation's (its `locks`, `standards` and `lint` are what the
+/// projects naming it in `schematic.style_from` read), any other a
+/// project's.
+pub fn own_layer(p: &crate::project::Project) -> Layer {
+    if p.manifest.project_kind == crate::project::ProjectKind::Library {
+        Layer::Organisation
+    } else {
+        Layer::Project
+    }
+}
+
 /// Whether `lock` is one a style can hold.
 pub fn lock_ok(lock: &str) -> bool {
     PROPERTIES.contains(&lock)

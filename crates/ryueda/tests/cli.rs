@@ -4756,6 +4756,9 @@ fn an_organisations_locks_refuse_a_projects_writes() {
             "lint": {"severity": {"sch_jog": "error"}}}"#,
     );
     p.ok(&["project", "edit", "--style-from", "passives"]);
+    // #1467: the library project's own style holds locks without a fault.
+    let (_, c) = p.both_in("passives", &["check"]);
+    assert!(!c.to_string().contains("style_invalid"), "{c}");
     let block = "top";
     let e = p.fails(
         &["style", "set", "R1", "colour=hv", "--block", block],
