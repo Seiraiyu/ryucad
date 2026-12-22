@@ -95,3 +95,98 @@ jobs:
           echo "targets=$targets" >> "$GITHUB_OUTPUT"
           if [ "$targets" = '[]' ]; then echo "any=false" >> "$GITHUB_OUTPUT"; else echo "any=true" >> "$GITHUB_OUTPUT"; fi
           jq . <<<"$targets"
+
+  e2e:
+    # One leg per target and runner: the release installed as a user
+    # installs it, then checked. Every check after the install runs
+    # whatever happened before it, so one failure hides none of the rest.
+    name: ${{ matrix.target.tag }} on ${{ matrix.os }}
+    needs: resolve
+    if: needs.resolve.outputs.any == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.resolve.outputs.targets) }}
+        os: [macos-latest, ubuntu-latest, ubuntu-24.04-arm, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PRODUCT: ${{ matrix.target.product }}
+      UPPER: ${{ matrix.target.upper }}
+      TAG: ${{ matrix.target.tag }}
+      VERSION: ${{ matrix.target.version }}
+      SHA: ${{ matrix.target.sha }}
+      INSTALLER: ${{ matrix.target.installer }}
+      APP: ${{ matrix.target.app }}
+      SKILLS: ${{ matrix.target.skills }}
+      LOGS: e2e-logs
+    steps:
+      # The tag's scripts and data (the PCBA, the KiCad files, the
+      # corpus), so they match the binaries (report 1586, erratum 1).
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.target.sha }}
+      - if: runner.os == 'Linux'
+        # lavapipe, so the app's smoke frame can draw.
+        name: lavapipe
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      - if: runner.os != 'Windows'
+        id: install_unix
+        name: the release's installer
+        shell: bash
+        run: |
+          mkdir -p "$LOGS"
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p "$INSTALLER.sh" -O - | env "${UPPER}_VERSION=$TAG" sh
+      - if: runner.os == 'Windows'
+        id: install_windows
+        name: the release's installer
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force $env:LOGS | Out-Null
+          gh release download $env:TAG -R $env:GITHUB_REPOSITORY -p "$($env:INSTALLER).ps1" -O "$env:RUNNER_TEMP\installer.ps1"
+          if ($LASTEXITCODE) { throw "gh release download failed" }
+          [Environment]::SetEnvironmentVariable("$($env:UPPER)_VERSION", $env:TAG, 'Process')
+          Get-Content -Raw "$env:RUNNER_TEMP\installer.ps1" | Invoke-Expression
+      - if: ${{ !cancelled() }}
+        name: where it was installed
+        shell: bash
+        run: |
+          home=$HOME x=""
+          if [ "$RUNNER_OS" = Windows ]; then home=$(cygpath "$USERPROFILE"); x=.exe; fi
+          app=""
+          [ "$APP" = true ] && app="$home/.$PRODUCT/bin/$PRODUCT-app$x"
+          { echo "USERHOME=$home"; echo "EXE=$home/.$PRODUCT/bin/$PRODUCT$x"; echo "APPEXE=$app"; } >> "$GITHUB_ENV"
+      - if: ${{ !cancelled() && runner.os != 'Windows' }}
+        id: shell_unix
+        name: fresh shells find the tag's version
+        shell: bash
+        run: |
+          check() {
+            echo "$2: $1"
+            case $1 in *"\"$PRODUCT\":\"$VERSION\""*) ;; *) echo "::error::$2 finds no $PRODUCT $VERSION"; return 1 ;; esac
+            case $1 in *'"commit":'*)
+              case $1 in *"\"commit\":\"${SHA::12}\""*) ;; *) echo "::error::$2 runs another commit than ${SHA::12}"; return 1 ;; esac ;;
+            esac
+          }
+          check "$(bash -lc "$PRODUCT version")" "a login bash"
+          if command -v zsh >/dev/null; then check "$(zsh -c "$PRODUCT version")" zsh; fi
+      - if: ${{ !cancelled() && runner.os == 'Windows' }}
+        id: shell_windows
+        name: a fresh shell finds the tag's version
+        shell: pwsh
+        run: |
+          $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+          $out = powershell -NoProfile -Command "`$env:Path = '$userPath;' + `$env:Path; $env:PRODUCT version"
+          $out
+          if ($out -notmatch "`"$($env:PRODUCT)`":`"$([regex]::Escape($env:VERSION))`"") { throw "a fresh shell finds no $env:PRODUCT $env:VERSION" }
+          $sha12 = $env:SHA.Substring(0, 12)
+          if ($out -match '"commit":' -and $out -notmatch "`"commit`":`"$sha12`"") { throw "a fresh shell runs another commit than $sha12" }
+      - if: ${{ !cancelled() && matrix.target.skills == 'true' }}
+        id: skills
+        name: the installed skills carry the version
+        shell: bash
+        run: |
+          f="$USERHOME/.claude/skills/$PRODUCT-start/SKILL.md"
+          grep -q "^  $PRODUCT-version: \"$VERSION\"" "$f" || { echo "::error::$f isn't stamped $VERSION"; exit 1; }
+          echo "$f is stamped $VERSION"
