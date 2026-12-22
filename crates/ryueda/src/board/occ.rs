@@ -31,6 +31,9 @@ pub struct OccData {
     /// A jumper's state and its bridged groups by pad number, empty for
     /// every pad (ryueda 16.E).
     pub jumper: Option<(crate::libcomp::JumperState, Vec<Vec<String>>)>,
+    /// How its jumper is made: a solder jumper is copper, not a part to
+    /// place or buy (ryueda 16.E).
+    pub jumper_kind: Option<crate::libcomp::JumperKind>,
 }
 
 /// One occurrence of the board's design: its data, shared with the
@@ -174,6 +177,7 @@ impl Held {
                         .collect();
                     (*state, groups)
                 }),
+                jumper_kind: o.jumper.as_ref().map(|(_, j)| j.kind),
             };
             occs.push((Arc::new(data), fp));
         }

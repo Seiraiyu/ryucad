@@ -5679,6 +5679,56 @@ fn a_component_overrides_its_jumpers_state() {
 }
 
 #[test]
+fn the_brief_lists_each_jumper_with_its_state() {
+    // ryueda 16.E: the brief's `jumpers`, and each jumper component's
+    // `jumper` entry.
+    let p = Pair::with_resistor();
+    p.ok(&[
+        "libcomp",
+        "create",
+        "SJ",
+        "--symbol",
+        "r",
+        "--prefix",
+        "SJ",
+        "--jumper",
+        r#"{"kind":"solder","default":"open"}"#,
+    ]);
+    p.ok(&["block", "create", "Main", "--id", "main"]);
+    p.ok(&["design", "create", "Main", "--root", "main", "--id", "main"]);
+    p.ok(&["component", "add", "main", "--of", "sj", "--id", "sj1"]);
+    p.ok(&["net", "add", "main", "A", "--id", "a"]);
+    p.ok(&["net", "add", "main", "B", "--id", "b"]);
+    p.ok(&["connect", "main/sj1/1", "a"]);
+    p.ok(&["connect", "main/sj1/2", "b"]);
+    p.ok(&["component", "edit", "main/sj1", "--jumper-state", "bridged"]);
+    let v = p.ok(&["review", "brief"]);
+    assert_eq!(
+        v["jumpers"],
+        json!([{"refdes": "SJ1", "kind": "solder", "state": "bridged", "from": "component", "nets": ["A", "B"]}]),
+        "{}",
+        v["jumpers"]
+    );
+    let c = v["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["refdes"] == "SJ1")
+        .unwrap();
+    assert_eq!(
+        c["jumper"],
+        json!({"state": "bridged", "from": "component"})
+    );
+    // Open, from its library component: its pins' nets.
+    p.ok(&["component", "edit", "main/sj1", "--jumper-state", "default"]);
+    let v = p.ok(&["review", "brief"]);
+    assert_eq!(
+        v["jumpers"],
+        json!([{"refdes": "SJ1", "kind": "solder", "state": "open", "from": "libcomp", "nets": ["A", "B"]}])
+    );
+}
+
+#[test]
 fn components_and_connections_from_the_cli() {
     let p = Pair::with_resistor();
     p.ok(&["block", "create", "Top", "--id", "top"]);

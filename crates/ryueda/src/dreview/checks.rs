@@ -817,6 +817,7 @@ mod tests {
                     footprint_unlisted: false,
                     file: String::new(),
                     jumper: None,
+                    jumper_from: None,
                 })
                 .collect(),
             nets: names

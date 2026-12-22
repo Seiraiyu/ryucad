@@ -159,6 +159,10 @@ pub struct Occurrence {
     /// A jumper's state and its library component's jumper (ryueda 16.E).
     #[serde(skip)]
     pub jumper: Option<(crate::libcomp::JumperState, crate::libcomp::Jumper)>,
+    /// Where that state came from: the component's own, or its library
+    /// component's default.
+    #[serde(skip)]
+    pub jumper_from: Option<crate::conn::JumperFrom>,
 }
 
 /// Nets a bridged jumper joins (ryueda 16.E): one net for ERC, review
@@ -862,6 +866,7 @@ fn component(
         Ok(r) => (r, None),
         Err(e) => (None, Some(e)),
     };
+    let jumper = crate::conn::jumper_state_of(p, c);
     let occurrence = Occurrence {
         reference,
         block: occ.files.id.clone(),
@@ -876,7 +881,8 @@ fn component(
         libcomp_faults,
         footprint_unlisted: c.footprint.is_some() && chosen.is_none(),
         file: crate::design::part_path(&occ.files.id, crate::design::Part::Component, cid),
-        jumper: crate::conn::jumper_state_of(p, c).map(|(s, _, j)| (s, j)),
+        jumper: jumper.as_ref().map(|(s, _, j)| (*s, j.clone())),
+        jumper_from: jumper.map(|(_, f, _)| f),
     };
     (occurrence, keys)
 }

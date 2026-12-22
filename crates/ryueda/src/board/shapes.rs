@@ -1215,6 +1215,7 @@ pub fn footprint_alone(f: &Footprint) -> BoardShapes {
             nets: BTreeMap::new(),
             dnp: false,
             jumper: None,
+            jumper_kind: None,
         },
         Some(f),
     );
@@ -4131,6 +4132,7 @@ pub(crate) mod tests {
                     nets: BTreeMap::new(),
                     dnp: false,
                     jumper: None,
+                    jumper_kind: None,
                 },
                 Some(&f),
             );

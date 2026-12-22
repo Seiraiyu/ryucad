@@ -758,6 +758,7 @@ mod tests {
                 .collect(),
                 dnp: false,
                 jumper: None,
+                jumper_kind: None,
             },
             Some(fp),
         )
