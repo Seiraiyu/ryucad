@@ -9,11 +9,12 @@
 
 use crate::doc::files::Feature;
 use crate::doc::id::Id;
-use crate::doc::project::Part;
+use crate::doc::project::{ImportFile, Part};
 use crate::doc::reference::Reference;
 use crate::doc::sketch::{
-    ConstraintType, ENTITY_FIELDS, Entity, Geometry, Index, OnFace, Plane, Sketch, clean,
-    constraint_fault, constraint_from_json, entity_fault, no_entity, si,
+    ConstraintType, DEFAULT_FONT, ENTITY_FIELDS, Entity, FontRef, Geometry, Index, OnFace, Plane,
+    Sketch, Text, TextAlign, TextVAlign, clean, constraint_fault, constraint_from_json,
+    entity_fault, no_entity, si,
 };
 use crate::doc::sweep::RevolveAxis;
 use crate::error::{Code, Error, Result};
@@ -906,8 +907,17 @@ pub struct Applied {
     pub moved: Vec<Id>,
 }
 
-/// Applies a batch of edits to a sketch of `part`, in order.
-pub fn apply(s: &mut Sketch, part: &Id, ops: &[Value], unit: Unit, env: &Env) -> Result<Applied> {
+/// Applies a batch of edits to a sketch of `part`, in order. `fonts` are
+/// the project's `fonts/` files, by path: a text naming one records its
+/// BLAKE3.
+pub fn apply(
+    s: &mut Sketch,
+    part: &Id,
+    ops: &[Value],
+    unit: Unit,
+    env: &Env,
+    fonts: &BTreeMap<String, ImportFile>,
+) -> Result<Applied> {
     let mut added = Vec::new();
     let mut moved = Vec::new();
     // Every entity the sketch has held during the batch, and the op that
@@ -923,7 +933,7 @@ pub fn apply(s: &mut Sketch, part: &Id, ops: &[Value], unit: Unit, env: &Env) ->
             )
         })?;
         match o.get("op").and_then(Value::as_str) {
-            Some("add") => add(s, o, i, part, unit, env, &mut added)?,
+            Some("add") => add(s, o, i, part, unit, env, fonts, &mut added)?,
             Some("remove") => {
                 only(o, i, &["op", "id"])?;
                 let id = named(s, o, i)?;
@@ -1038,9 +1048,10 @@ fn point_of(
 }
 
 /// The entity types `add` takes.
-const ENTITIES: [&str; 4] = ["point", "line", "arc", "circle"];
+const ENTITIES: [&str; 5] = ["point", "line", "arc", "circle", "text"];
 
 /// Adds an entity or a constraint, and records what it added.
+#[allow(clippy::too_many_arguments)]
 fn add(
     s: &mut Sketch,
     o: &Map<String, Value>,
@@ -1048,6 +1059,7 @@ fn add(
     part: &Id,
     unit: Unit,
     env: &Env,
+    fonts: &BTreeMap<String, ImportFile>,
     added: &mut Vec<Id>,
 ) -> Result<()> {
     let ty = o
@@ -1100,6 +1112,13 @@ fn add(
         }
     };
     let auto = projected.is_some();
+    if ty == "text" && auto {
+        return Err(op_error(
+            i,
+            "projected",
+            "a text isn't projected; project its anchor point".into(),
+        ));
+    }
     let mut point = |s: &mut Sketch, f: &str| point_of(s, o, (i, ty, f), auto, added);
     let geometry = match ty {
         "point" => {
@@ -1179,6 +1198,69 @@ fn add(
                 r_m,
             })
         }
+        "text" => {
+            only(
+                o,
+                i,
+                &[
+                    "op",
+                    "id",
+                    "type",
+                    "text",
+                    "font",
+                    "height",
+                    "width",
+                    "at",
+                    "align",
+                    "valign",
+                    "angle",
+                    "spacing",
+                    "line_spacing",
+                    "construction",
+                ],
+            )?;
+            let at = match o.get("at") {
+                Some(Value::String(p)) => {
+                    Id::parse(p, "entity").map_err(|e| e.with("pointer", format!("/ops/{i}/at")))?
+                }
+                Some(v) => {
+                    // A position: a new point there, before the text.
+                    let m = rough(v, i, unit, env)?;
+                    let p = fresh(s, "p");
+                    s.entities.insert(
+                        p.clone(),
+                        Entity {
+                            geometry: Geometry::Point { m },
+                            construction: false,
+                            projected: None,
+                        },
+                    );
+                    added.push(p.clone());
+                    p
+                }
+                None => {
+                    return Err(op_error(
+                        i,
+                        "at",
+                        "a text needs at: a point's ID, or [x, y] for a new point".into(),
+                    ));
+                }
+            };
+            let mut t = Text {
+                text: String::new(),
+                font: FontRef::Bundled(DEFAULT_FONT.to_owned()),
+                height: None,
+                at,
+                align: TextAlign::Start,
+                valign: TextVAlign::Baseline,
+                angle: None,
+                spacing: None,
+                line_spacing: None,
+                width: None,
+            };
+            text_from_op(&mut t, o, i, unit, env, fonts)?;
+            Some(Geometry::Text(Box::new(t)))
+        }
         _ => None,
     };
     match geometry {
@@ -1225,6 +1307,115 @@ fn add(
     }
     added.push(id);
     Ok(())
+}
+
+/// The text fields an op sets, onto `t`: a field given as null goes back
+/// to its default (an optional quantity left out, start, baseline, the
+/// default font).
+fn text_from_op(
+    t: &mut Text,
+    o: &Map<String, Value>,
+    i: usize,
+    unit: Unit,
+    env: &Env,
+    fonts: &BTreeMap<String, ImportFile>,
+) -> Result<()> {
+    if let Some(v) = o.get("text") {
+        t.text = v
+            .as_str()
+            .ok_or_else(|| op_error(i, "text", "text is a string; \\n breaks a line".into()))?
+            .to_owned();
+    }
+    if let Some(v) = o.get("font") {
+        t.font = match v {
+            Value::Null => FontRef::Bundled(DEFAULT_FONT.to_owned()),
+            v => font_ref(v, i, fonts)?,
+        };
+    }
+    let length = Field::Length(unit);
+    for (k, field, slot) in [
+        ("height", length, &mut t.height),
+        ("width", length, &mut t.width),
+        ("spacing", length, &mut t.spacing),
+        ("line_spacing", length, &mut t.line_spacing),
+        ("angle", Field::Angle, &mut t.angle),
+    ] {
+        if let Some(v) = o.get(k) {
+            *slot = quantity_field(v, field, i, k, env)?;
+        }
+    }
+    if let Some(v) = o.get("align") {
+        t.align = match v.as_str() {
+            None if v.is_null() => TextAlign::Start,
+            Some("start") => TextAlign::Start,
+            Some("center") => TextAlign::Center,
+            Some("end") => TextAlign::End,
+            _ => return Err(op_error(i, "align", "align is start, center or end".into())),
+        };
+    }
+    if let Some(v) = o.get("valign") {
+        t.valign = match v.as_str() {
+            None if v.is_null() => TextVAlign::Baseline,
+            Some("baseline") => TextVAlign::Baseline,
+            Some("middle") => TextVAlign::Middle,
+            Some("top") => TextVAlign::Top,
+            Some("bottom") => TextVAlign::Bottom,
+            _ => {
+                return Err(op_error(
+                    i,
+                    "valign",
+                    "valign is baseline, middle, top or bottom".into(),
+                ));
+            }
+        };
+    }
+    Ok(())
+}
+
+/// An optional quantity of a text, evaluated now (as a dimension's is):
+/// null leaves it out.
+fn quantity_field(
+    v: &Value,
+    field: Field,
+    i: usize,
+    k: &str,
+    env: &Env,
+) -> Result<Option<Quantity>> {
+    if v.is_null() {
+        return Ok(None);
+    }
+    Quantity::from_json_as(v, field, &|n| env.get(n))
+        .map(Some)
+        .map_err(|e| e.with("pointer", format!("/ops/{i}/{k}")))
+}
+
+/// A text's font as an op names it: a project font file `fonts/<name>`,
+/// whose BLAKE3 it records, or a bundled face by ID or name (any case),
+/// written by its ID. A font that can't be found is Task 9's
+/// `font_missing`, so the write and the rebuild say the same thing.
+fn font_ref(v: &Value, i: usize, fonts: &BTreeMap<String, ImportFile>) -> Result<FontRef> {
+    let name = v.as_str().ok_or_else(|| {
+        op_error(
+            i,
+            "font",
+            "font is a bundled face's name or ID, or fonts/<file>".into(),
+        )
+    })?;
+    let named = if name.starts_with("fonts/") {
+        FontRef::File {
+            path: name.to_owned(),
+            blake3: fonts
+                .get(name)
+                .map_or_else(String::new, |f| f.blake3.clone()),
+        }
+    } else {
+        FontRef::Bundled(name.to_owned())
+    };
+    match crate::text::resolve(&named, fonts) {
+        Ok(crate::text::Face::Bundled(b)) => Ok(FontRef::Bundled(b.id().to_owned())),
+        Ok(_) => Ok(named),
+        Err(e) => Err(e.with("pointer", format!("/ops/{i}/font"))),
+    }
 }
 
 fn set(
@@ -1308,7 +1499,8 @@ pub fn edit(
     let list = crate::part::order(p)?;
     let env = p.env.clone();
     let mut s = sketch_of(session, &pid, &fid)?;
-    let applied = apply(&mut s, &pid, ops, unit, &env)?;
+    let fonts = session.project().fonts.clone();
+    let applied = apply(&mut s, &pid, ops, unit, &env, &fonts)?;
     // What sweeps and holes name must stay.
     for f in crate::part::sweeps_of(p, &fid) {
         let names = match p.features[&f].as_ref().expect("a loaded sweep") {
@@ -1367,6 +1559,9 @@ pub fn edit(
         .with("feature", &fid)
         .with("report", report.to_json()));
     }
+    // Each text laid out as the rebuild will, so its font's and layout's
+    // faults come back from this write.
+    crate::text::place_all(&pid, &fid, &solved, &fonts)?;
     // Whether the solve moved anything.
     let changed = solved != s;
     let f = Feature::Sketch(solved);
@@ -1402,9 +1597,11 @@ pub fn solve_request(
     let unit = session.project().manifest.default_unit;
     let env = session.project().part(&pid)?.env.clone();
     let mut s = sketch_of(session, &pid, &fid)?;
-    let applied = apply(&mut s, &pid, ops, unit, &env)?;
+    let fonts = session.project().fonts.clone();
+    let applied = apply(&mut s, &pid, ops, unit, &env, &fonts)?;
     let ctx = context_now(session, &pid, &fid, &s)?;
     let (solved, report) = solve_edited(&fid, &s, &applied.moved, &ctx)?;
+    let _placed = crate::text::place_all(&pid, &fid, &solved, &fonts)?;
     Ok(
         json!({"feature": fid, "added": applied.added, "changed": solved != s,
               "report": report.to_json(), "entities": solved.fields()["entities"]}),
@@ -1893,25 +2090,57 @@ pub(crate) mod tests {
     fn a_curve_on_a_point_never_there_is_not_found() {
         let env = Env::new(&BTreeMap::new());
         let line = json!({"op": "add", "type": "line", "id": "l9", "start": "p1", "end": "p99"});
-        let e = apply(&mut rectangle(), &id("p"), &[line], Unit::Mm, &env).unwrap_err();
+        let e = apply(
+            &mut rectangle(),
+            &id("p"),
+            &[line],
+            Unit::Mm,
+            &env,
+            &BTreeMap::new(),
+        )
+        .unwrap_err();
         assert_eq!(e.code, Code::NotFound, "{e:?}");
         assert_eq!(e.details["pointer"], "/ops/0/end");
         assert_eq!(e.details["entity"], "p99");
         let circle = json!({"op": "add", "type": "circle", "center": "p9", "r": "3 mm"});
-        let e = apply(&mut rectangle(), &id("p"), &[circle], Unit::Mm, &env).unwrap_err();
+        let e = apply(
+            &mut rectangle(),
+            &id("p"),
+            &[circle],
+            Unit::Mm,
+            &env,
+            &BTreeMap::new(),
+        )
+        .unwrap_err();
         assert_eq!(e.code, Code::NotFound, "{e:?}");
         assert_eq!(e.details["pointer"], "/ops/0/center");
         // A point that was there and is removed is still has_dependents,
         // and so is one an earlier op added and a later one removed.
         let remove = json!({"op": "remove", "id": "p1"});
-        let e = apply(&mut rectangle(), &id("p"), &[remove], Unit::Mm, &env).unwrap_err();
+        let e = apply(
+            &mut rectangle(),
+            &id("p"),
+            &[remove],
+            Unit::Mm,
+            &env,
+            &BTreeMap::new(),
+        )
+        .unwrap_err();
         assert_eq!(e.code, Code::HasDependents, "{e:?}");
         let ops = [
             json!({"op": "add", "type": "point", "id": "p50", "at": [0, 0]}),
             json!({"op": "add", "type": "line", "id": "l50", "start": "p50", "end": "p1"}),
             json!({"op": "remove", "id": "p50"}),
         ];
-        let e = apply(&mut rectangle(), &id("p"), &ops, Unit::Mm, &env).unwrap_err();
+        let e = apply(
+            &mut rectangle(),
+            &id("p"),
+            &ops,
+            Unit::Mm,
+            &env,
+            &BTreeMap::new(),
+        )
+        .unwrap_err();
         assert_eq!(e.code, Code::HasDependents, "{e:?}");
     }
 
@@ -2072,6 +2301,111 @@ pub(crate) mod tests {
         assert_eq!(r["changed"], true);
         let show = call(&mut s, "feature.show", json!({"part": "p", "id": "s"})).unwrap();
         near(&show, "p4", [0.0, 0.025]);
+    }
+
+    /// A text added in one op: at a position (a new point), with every
+    /// field, written with its defaults left out, and laid out by the
+    /// write, so the font's and the layout's faults come back from it.
+    #[test]
+    fn a_text_is_added_in_one_op() {
+        let (dir, mut s) = with_sketch();
+        let file = |dir: &tempfile::TempDir| -> Value {
+            serde_json::from_str(
+                &std::fs::read_to_string(dir.path().join("parts/p/features/s.json")).unwrap(),
+            )
+            .unwrap()
+        };
+        let r = edit(
+            &mut s,
+            json!([{"op": "add", "type": "text", "text": "MERRY", "height": "7 mm",
+                    "at": [10, 5], "align": "center", "valign": "middle",
+                    "angle": "15 deg", "spacing": "0.5 mm"}]),
+        )
+        .unwrap();
+        // The anchor is made first, then the text: t1, at p1.
+        assert_eq!(r["added"], json!(["p1", "t1"]), "{r}");
+        assert_eq!(
+            file(&dir)["entities"]["t1"],
+            json!({"type": "text", "text": "MERRY", "height": "7 mm", "at": "p1",
+                   "align": "center", "valign": "middle", "angle": "15 deg",
+                   "spacing": "0.5 mm"}),
+            "the default font, start/baseline and zero angle are left out"
+        );
+        assert_eq!(file(&dir)["entities"]["p1"]["m"], json!([0.01, 0.005]));
+        // At an existing point; a bundled face by name is written by its ID.
+        let r = edit(
+            &mut s,
+            json!([{"op": "add", "type": "text", "id": "t9", "text": "R", "font": "Inter SemiBold",
+                    "width": "5 mm", "at": "p1", "construction": true}]),
+        )
+        .unwrap();
+        assert_eq!(r["added"], json!(["t9"]));
+        assert_eq!(
+            file(&dir)["entities"]["t9"]["font"],
+            json!({"bundled": "inter-4.1-semibold"})
+        );
+        assert_eq!(file(&dir)["entities"]["t9"]["construction"], true);
+        // Refused, each by its code, before anything is written.
+        let before = std::fs::read(dir.path().join("parts/p/features/s.json")).unwrap();
+        for (op, code) in [
+            (
+                json!({"op": "add", "type": "text", "text": "A", "at": "p1"}),
+                Code::InvalidParam,
+            ),
+            (
+                json!({"op": "add", "type": "text", "text": "A", "height": 3, "at": "p1",
+                    "r": 2}),
+                Code::InvalidParam,
+            ),
+            (
+                json!({"op": "add", "type": "text", "text": "A", "height": 3}),
+                Code::InvalidParam,
+            ),
+            (
+                json!({"op": "add", "type": "text", "text": "A", "height": 3, "at": "p1",
+                    "font": "Comic Sans"}),
+                Code::FontMissing,
+            ),
+            (
+                json!({"op": "add", "type": "text", "text": "A", "height": 3, "at": "p1",
+                    "font": "fonts/absent.ttf"}),
+                Code::FontMissing,
+            ),
+            (
+                json!({"op": "add", "type": "text", "text": "A\u{F0000}", "height": 3,
+                    "at": "p1"}),
+                Code::GlyphMissing,
+            ),
+            (
+                json!({"op": "add", "type": "text", "text": "A", "height": "3 deg",
+                    "at": "p1"}),
+                Code::UnitMismatch,
+            ),
+            (
+                json!({"op": "add", "type": "text", "text": "A", "height": 3, "at": "p1",
+                    "align": "left"}),
+                Code::InvalidParam,
+            ),
+            (
+                json!({"op": "add", "type": "text", "text": "A", "height": 3,
+                    "at": "p1", "projected": "p/b/f1"}),
+                Code::InvalidParam,
+            ),
+        ] {
+            let e = edit(&mut s, json!([op.clone()])).unwrap_err();
+            assert_eq!(e.code, code, "{op}: {e}");
+        }
+        let e = edit(
+            &mut s,
+            json!([{"op": "add", "type": "text", "text": "A\u{F0000}", "height": 3, "at": "p1"}]),
+        )
+        .unwrap_err();
+        assert_eq!(e.details["chars"], json!(["\u{F0000}"]), "{e:?}");
+        assert_eq!(e.details["entity"], "t10");
+        assert_eq!(
+            std::fs::read(dir.path().join("parts/p/features/s.json")).unwrap(),
+            before
+        );
     }
 
     #[test]

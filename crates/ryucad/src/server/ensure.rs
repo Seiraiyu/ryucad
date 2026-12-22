@@ -358,7 +358,15 @@ fn predicted(session: &mut Session, pid: &Id, prefix: &[Id], e: &Entry) -> Optio
     };
     let unit = session.project().manifest.default_unit;
     let env = session.project().part(pid).ok()?.env.clone();
-    let applied = crate::sketch::apply(&mut s, pid, ops, unit, &env).ok()?;
+    let applied = crate::sketch::apply(
+        &mut s,
+        pid,
+        ops,
+        unit,
+        &env,
+        &session.project().fonts.clone(),
+    )
+    .ok()?;
     let ctx = crate::sketch::context_now(session, pid, &e.id, &s).ok()?;
     let (solved, report) = crate::sketch::solve_edited(&e.id, &s, &applied.moved, &ctx).ok()?;
     (report.converged && report.state != ryusketch::State::Over).then_some(Feature::Sketch(solved))
