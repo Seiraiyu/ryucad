@@ -25,6 +25,7 @@ pub fn board(
     id: &str,
     name: &str,
     file: &super::file::Board,
+    presets: &super::preset::Presets,
     b: &BoardFiles,
     s: &BoardShapes,
     occs: &[Occ],
@@ -109,7 +110,7 @@ pub fn board(
         time: time.to_owned(),
         profile,
         layers,
-        stackup: stackup(&super::stackup::of(file), &names),
+        stackup: stackup(&super::stackup::of(presets, file), &names),
         packages: packages(&placed),
         components: components(&placed, &mpn),
         bom: bom(lines),
@@ -319,7 +320,7 @@ fn stackup(st: &super::stackup::Stackup, names: &[String]) -> Vec<ipc::StackLaye
     st.layers
         .iter()
         .map(|l| match l {
-            super::stackup::StackLayer::Copper { thickness_nm } => ipc::StackLayer::Copper {
+            super::stackup::StackLayer::Copper { thickness_nm, .. } => ipc::StackLayer::Copper {
                 layer: copper.next().cloned().unwrap_or_default(),
                 thickness: *thickness_nm,
             },
@@ -402,6 +403,7 @@ mod tests {
             id.as_str(),
             &file.name,
             file,
+            &p.presets,
             b,
             &s,
             &occs,
@@ -457,6 +459,7 @@ mod tests {
             id.as_str(),
             &file.name,
             file,
+            &p.presets,
             b,
             &s,
             &occs,

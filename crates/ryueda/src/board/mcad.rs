@@ -163,7 +163,7 @@ pub fn document(
         board: mcad::Bare {
             outline,
             cutouts,
-            thickness_nm: super::stackup::of(file).thickness(),
+            thickness_nm: super::stackup::of(&p.presets, file).thickness(),
             holes,
             vias,
         },

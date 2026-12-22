@@ -126,7 +126,7 @@ pub struct Ctx<'a> {
 }
 
 pub fn build(cx: &Ctx, ch: &Channel) -> std::result::Result<Built, NotBuilt> {
-    let st = stackup::of(cx.file);
+    let st = stackup::of(&cx.p.presets, cx.file);
     let nets = crate::board::route::nets(cx.p, &cx.file.design)?;
     let net = crate::board::route::net_of(&nets, &cx.file.design, ch.net_name())?;
     let pair = if ch.is_pair() {
@@ -494,13 +494,13 @@ fn far_line(
         st.layers.iter().rev().collect()
     };
     let t = match layers.first()? {
-        StackLayer::Copper { thickness_nm } => *thickness_nm as f64,
+        StackLayer::Copper { thickness_nm, .. } => *thickness_nm as f64,
         _ => return None,
     };
     let (mut h, mut er_h, mut d) = (0.0, 0.0, 0.0);
     for x in &layers[1..4.min(layers.len())] {
         match x {
-            StackLayer::Copper { thickness_nm } => h += *thickness_nm as f64,
+            StackLayer::Copper { thickness_nm, .. } => h += *thickness_nm as f64,
             StackLayer::Dielectric {
                 thickness_nm,
                 er_ppm,

@@ -21,7 +21,7 @@ pub fn length(
     let check = session.board_check(&id)?;
     let p = session.project();
     let file = super::cmd::board_of(&p.boards[&id])?;
-    let stackup = super::stackup::of(file);
+    let stackup = super::stackup::of(&p.presets, file);
     let rules = &check.rules;
     let nets: Vec<String> = match (net, class) {
         (Some(n), _) => vec![super::route::net_of(

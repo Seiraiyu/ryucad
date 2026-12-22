@@ -300,9 +300,18 @@ pub(crate) fn build(
         work.blend_faces.insert(built.last().expect("built").face);
     }
     let mut cut: Vec<TrimBuilt> = Vec::with_capacity(trims.len());
+    // A sharp edge between two trims (a gusset's side, #1816) is split by
+    // the first: the second takes the piece it left, under its old name.
+    let mut sharps: BTreeMap<EdgeId, (EdgeId, Name)> = BTreeMap::new();
     for t in trims {
         cut.push(trim_build(
-            body, &mut keys, &mut specs, &other, t, &mut made,
+            body,
+            &mut keys,
+            &mut specs,
+            &other,
+            t,
+            &mut sharps,
+            &mut made,
         )?);
     }
     let mut mitred: Vec<MitreBuilt> = Vec::with_capacity(near.mitres.len());
@@ -320,7 +329,7 @@ pub(crate) fn build(
             names: &names,
         };
         chain_build(
-            body, &mut keys, &specs, chain, plan, &ready, &mut made, &mut work,
+            body, &mut keys, &mut specs, chain, plan, &ready, &mut made, &mut work,
         )?;
     }
     for (t, c) in trims.iter().zip(&cut) {
@@ -346,7 +355,7 @@ pub(crate) fn build(
 fn chain_build(
     body: &mut Body,
     keys: &mut Keys,
-    specs: &[Spec],
+    specs: &mut [Spec],
     chain: &Chain,
     plan: &Plan,
     near: &Ready,
@@ -356,6 +365,42 @@ fn chain_build(
     let corners = near.corners;
     let n = chain.edges.len();
     let first_seg = made.segments.len();
+    // At a switch the rail face changes (see [`Chain::switches`]): the
+    // edge before is split near the vertex (SEMV), at the corner of the
+    // section where the ball touches the face the two edges share. The
+    // short piece is left as the section between the two segments, the
+    // path before ends at the vertex and the one after starts at the
+    // corner.
+    let mut switched: BTreeMap<usize, (VertexId, EdgeId)> = BTreeMap::new();
+    for vi in chain.switches() {
+        let Joint::SmoothJoin { section, .. } = &plan.joints[vi] else {
+            return Err(inconsistent());
+        };
+        let (k, _) = chain.edges[(vi + n - 1) % n];
+        let v = chain.vertices[vi];
+        let e = specs[k].edge;
+        let (at_start, [t0, t1]) = (body.edges[e].start == v, body.edges[e].interval);
+        let t = if at_start {
+            t0 + (t1 - t0) * 1e-3
+        } else {
+            t1 - (t1 - t0) * 1e-3
+        };
+        let corner = section.curve.point(section.interval[0]);
+        let (sv, _) = euler::semv(body, keys.next(), e, t, corner)?;
+        let piece = if at_start {
+            // The edge kept the short piece: the blend goes on with the
+            // rest.
+            let fins = specs[k].fins.map(|f| partner(body, f));
+            specs[k].edge = sv.edge;
+            specs[k].fins = fins;
+            e
+        } else {
+            sv.edge
+        };
+        switched.insert(vi, (sv.vertex, piece));
+        work.vertices.insert(sv.vertex);
+    }
+    let specs: &[Spec] = specs;
     // Each chain edge's fins on the rail face and on its other face.
     let fins: Vec<[FinId; 2]> = (0..n)
         .map(|p| {
@@ -366,7 +411,11 @@ fn chain_build(
         .collect();
     // The faces' names before the blend, by the faces the edges were
     // resolved on.
-    let rail_name = near.names[&chain.rail_face];
+    let rail_names: Vec<Name> = plan
+        .segments
+        .iter()
+        .map(|s| near.names[&chain.rail_faces[s.edges[0]]])
+        .collect();
     let other_names: Vec<Name> = plan
         .segments
         .iter()
@@ -380,10 +429,13 @@ fn chain_build(
     let mut end_edges: Vec<Option<(EdgeId, VertexId)>> = vec![None; chain.vertices.len()];
     let mut path_ends: Vec<Option<VertexId>> = vec![None; chain.vertices.len()];
     let mut fan_edges: Vec<Vec<(EdgeId, VertexId)>> = vec![Vec::new(); chain.vertices.len()];
+    // The names of the vertices runs took away (#1786 item 2).
+    let mut ran: Vec<Option<Name>> = vec![None; chain.vertices.len()];
     for (vi, joint) in plan.joints.iter().enumerate() {
         if let Joint::Corner { corner, .. } = joint {
             let c = &corners[*corner];
-            path_ends[vi] = Some(c.points[&chain.rail_face]);
+            let p = if vi == 0 { 0 } else { n - 1 };
+            path_ends[vi] = Some(c.points[&chain.rail_faces[p]]);
             continue;
         }
         if let Joint::Trim { trim } = joint {
@@ -400,11 +452,18 @@ fn chain_build(
             edges,
             crossings,
             inner,
+            run,
             ..
         } = joint
         {
             let v = chain.vertices[vi];
-            let (w0, ends) = fan_build(body, keys, made, v, faces, edges, crossings, inner)?;
+            let (w0, ends) = match run {
+                Some(r) => {
+                    ran[vi] = Some(body.vertices[r.vertex].name);
+                    run_build(body, keys, made, v, r, faces, crossings, inner)?
+                }
+                None => fan_build(body, keys, made, v, faces, edges, crossings, inner)?,
+            };
             path_ends[vi] = Some(w0);
             fan_edges[vi] = ends;
             continue;
@@ -456,10 +515,10 @@ fn chain_build(
         work.vertices.insert(s.vertex);
     }
     // The rail path on the rail face.
-    let path = if chain.closed {
+    let path = if chain.closed && switched.is_empty() {
         closed_path(body, keys, chain, plan, &fins)?
     } else {
-        open_path(body, keys, plan, &fins, &path_ends)?
+        runs_path(body, keys, chain, plan, &fins, &path_ends, &switched)?
     };
     for (k, &(edge, map)) in path.rails.iter().enumerate() {
         let seg = &plan.segments[k];
@@ -561,7 +620,7 @@ fn chain_build(
                 let c = &corners[*corner];
                 let p = if vi == 0 { 0 } else { n - 1 };
                 let edge = c.sections[&chain.edges[p].0];
-                let from = c.points[&chain.rail_face];
+                let from = c.points[&chain.rail_faces[p]];
                 let along = body.edges[edge].start == from;
                 let (curve, interval, _) = oriented(&section.curve, section.interval, along);
                 let id = body.add_curve(curve);
@@ -592,6 +651,10 @@ fn chain_build(
         }
         made.replaced
             .push((old, segs.iter().map(|s| first_seg + s).collect()));
+        if let Some(w) = ran[vi] {
+            made.replaced
+                .push((w, segs.iter().map(|s| first_seg + s).collect()));
+        }
         work.vertices.insert(v);
     }
     // Sections split the strip between segments.
@@ -601,6 +664,23 @@ fn chain_build(
         };
         let v = chain.vertices[vi];
         let old = body.vertices[v].name;
+        if let Some(&(corner, piece)) = switched.get(&vi) {
+            // The split's short piece, from the corner to the vertex,
+            // becomes the section; its old pcurves go, and the blend faces
+            // get theirs.
+            let along = body.edges[piece].start == corner;
+            let (curve, interval, _) = oriented(&section.curve, section.interval, along);
+            let c = body.add_curve(curve);
+            euler::set_curve(body, piece, c, interval)?;
+            for f in body.edge_fins(piece).collect::<Vec<_>>() {
+                euler::set_pcurve(body, f, None)?;
+            }
+            let segs = segments_at(plan, chain, vi);
+            made.sections
+                .push((piece, [first_seg + segs[0], first_seg + segs[1]], old));
+            work.vertices.insert(corner);
+            continue;
+        }
         let corner = path.corners[vi].ok_or_else(inconsistent)?;
         let before = (vi + n - 1) % n;
         let face = face_of(body, fins[before][0]);
@@ -645,7 +725,7 @@ fn chain_build(
                 .map(|&p| specs[chain.edges[p].0].name)
                 .collect(),
             rails: [vec![path.rails[k].0], others[k].clone()],
-            faces: [rail_name, other_names[k]],
+            faces: [rail_names[k], other_names[k]],
         });
     }
     Ok(())
@@ -1061,9 +1141,14 @@ fn trim_build(
     specs: &mut [Spec],
     other: &BTreeMap<usize, FaceId>,
     t: &Trim,
+    sharps: &mut BTreeMap<EdgeId, (EdgeId, Name)>,
     made: &mut Made,
 ) -> Result<TrimBuilt, Error> {
     let [n, w] = &t.ends;
+    let (sharp, sharp_name) = sharps
+        .get(&t.sharp)
+        .copied()
+        .unwrap_or((t.sharp, body.edges[t.sharp].name));
     let rail = |k: usize| -> FaceId {
         let f = specs[k].faces;
         if f[0] == other[&k] { f[1] } else { f[0] }
@@ -1083,14 +1168,15 @@ fn trim_build(
         attach: vec![
             (specs[n.spec].edge, at(n.spec, 1), None),
             (specs[w.spec].edge, at(w.spec, last), None),
-            (t.sharp, last, Some(t.at)),
+            (sharp, last, Some(t.at)),
         ],
     };
-    let sharp_name = body.edges[t.sharp].name;
     let name = body.vertices[t.vertex].name;
     let g = grow(body, keys, t.vertex, &tree)?;
     remap(body, &mut specs[n.spec], g.moved[0])?;
     remap(body, &mut specs[w.spec], g.moved[1])?;
+    sharps.insert(t.sharp, (g.moved[2], sharp_name));
+    made.keep.retain(|&(e, _)| e != EntityId::Edge(sharp));
     made.keep.push((EntityId::Edge(g.moved[2]), sharp_name));
     made.modified.insert(EntityId::Edge(g.moved[2]));
     let stop = |r: FaceId, far: usize| g.vertices[if r == t.shared { 0 } else { far }];
@@ -1345,6 +1431,114 @@ fn fan_build(
     Ok((ws[0], ends))
 }
 
+/// The start of a fan whose rail face's cut ran on past its far end
+/// (#1786 item 2): the end faces are `faces`, the face past the run and
+/// the end face, and the vertex between them goes. Splits the edge the
+/// cut ran on into where the rail crosses it, and the smooth edge where
+/// the blend crosses it (SEMV); cuts the triangle between them off the
+/// face past the run (MEF) and merges it into the rail face (KEF); then
+/// cuts the run's vertex off the rail face from the vertex to the smooth
+/// edge's split (MEF), merges that into the end face (KEF), and takes the
+/// smooth edge's stub and the run's vertex away (KEV). So the rail face
+/// reaches both end faces from the vertex, as at a fan. Returns what
+/// [`fan_build`] does.
+#[allow(clippy::too_many_arguments)]
+fn run_build(
+    body: &mut Body,
+    keys: &mut Keys,
+    made: &mut Made,
+    v: VertexId,
+    run: &super::chain::Run,
+    faces: &[FaceId],
+    crossings: &[super::end::Crossing; 2],
+    inner: &[(f64, Point3)],
+) -> Result<(VertexId, Vec<(EdgeId, VertexId)>), Error> {
+    let w = run.vertex;
+    let [(tp, p)] = inner[..] else {
+        return Err(inconsistent());
+    };
+    let mut split = |body: &mut Body, made: &mut Made, g: EdgeId, t: f64, at: Point3| {
+        let old = made
+            .keep
+            .iter()
+            .find(|(x, _)| *x == EntityId::Edge(g))
+            .map_or(body.edges[g].name, |&(_, n)| n);
+        let starts_here = body.edges[g].start == w;
+        let (s, _) = euler::semv(body, keys.next(), g, t, at)?;
+        let (stub, rest) = if starts_here {
+            (g, s.edge)
+        } else {
+            (s.edge, g)
+        };
+        made.keep.push((EntityId::Edge(rest), old));
+        made.modified.insert(EntityId::Edge(rest));
+        Ok::<_, Error>((stub, rest, s.vertex))
+    };
+    let (next_stub, next_rest, x0) =
+        split(body, made, run.next, crossings[0].at, crossings[0].point)?;
+    let (smooth_stub, _, pv) = split(body, made, run.smooth, tp, p)?;
+    let line = |body: &mut Body, a: VertexId, b: VertexId| -> Result<(CurveId, f64), Error> {
+        let (p, q) = (body.vertices[a].point, body.vertices[b].point);
+        Ok((
+            body.add_curve(Curve::Line(Line::through(p, q)?)),
+            p.distance(q),
+        ))
+    };
+    // The triangle off the face past the run, into the rail face.
+    let past = faces[0];
+    let old = body.faces[past].name;
+    let keep = body
+        .edge_fins(next_rest)
+        .find(|&f| face_of(body, f) == past)
+        .ok_or_else(inconsistent)?;
+    euler::start_loop_at(body, keep)?;
+    let a = starting_in(body, past, x0)?;
+    let b = starting_in(body, past, pv)?;
+    let (c, len) = line(body, x0, pv)?;
+    let (across, _) = euler::mef(
+        body,
+        keys.next(),
+        Corner::Before(a),
+        Corner::Before(b),
+        c,
+        [0.0, len],
+    )?;
+    made.keep.push((EntityId::Face(past), old));
+    let rail = body
+        .edge_fins(next_stub)
+        .map(|f| face_of(body, f))
+        .find(|&f| f != past && f != across.face)
+        .ok_or_else(inconsistent)?;
+    let rail_old = body.faces[rail].name;
+    euler::kef(body, keys.next(), next_stub)?;
+    made.keep.push((EntityId::Face(rail), rail_old));
+    // The run's vertex off the rail face, into the end face.
+    let end = faces[1];
+    let end_old = body.faces[end].name;
+    let keep = body
+        .edge_fins(across.edge)
+        .find(|&f| face_of(body, f) != past)
+        .ok_or_else(inconsistent)?;
+    euler::start_loop_at(body, keep)?;
+    let rail = face_of(body, keep);
+    let a = starting_in(body, rail, v)?;
+    let b = starting_in(body, rail, pv)?;
+    let (c, len) = line(body, v, pv)?;
+    let (last, _) = euler::mef(
+        body,
+        keys.next(),
+        Corner::Before(a),
+        Corner::Before(b),
+        c,
+        [0.0, len],
+    )?;
+    made.keep.push((EntityId::Face(rail), rail_old));
+    euler::kef(body, keys.next(), run.cut)?;
+    made.keep.push((EntityId::Face(end), end_old));
+    euler::kev(body, smooth_stub, w)?;
+    Ok((x0, vec![(across.edge, x0), (last.edge, pv)]))
+}
+
 /// The segments meeting at chain vertex `vi`: the one before it and the
 /// one after (one when they are the same, or at an end).
 fn segments_at(plan: &Plan, chain: &Chain, vi: usize) -> Vec<usize> {
@@ -1383,28 +1577,93 @@ struct Path {
     corners: Vec<Option<VertexId>>,
 }
 
-/// An open chain's path, from the crossing at its first end to the one at
-/// its last.
+/// The path of a chain whose rail face changes, or of an open one: one
+/// open path a run of segments sharing a rail face, each on that face.
+/// A run starts at the chain's first end or a switch's corner and ends at
+/// the next switch's vertex or the chain's last end; round a closed chain
+/// the runs go from switch to switch.
+fn runs_path(
+    body: &mut Body,
+    keys: &mut Keys,
+    chain: &Chain,
+    plan: &Plan,
+    fins: &[[FinId; 2]],
+    path_ends: &[Option<VertexId>],
+    switched: &BTreeMap<usize, (VertexId, EdgeId)>,
+) -> Result<Path, Error> {
+    let nseg = plan.segments.len();
+    let at_switch: Vec<usize> = switched
+        .keys()
+        .map(|&vi| {
+            plan.segments
+                .iter()
+                .position(|s| s.edges[0] == vi)
+                .ok_or_else(inconsistent)
+        })
+        .collect::<Result<_, _>>()?;
+    let mut starts = at_switch.clone();
+    if !chain.closed && starts.first() != Some(&0) {
+        starts.insert(0, 0);
+    }
+    let mut rails: Vec<Option<(EdgeId, [f64; 2])>> = vec![None; nseg];
+    let mut corners = vec![None; chain.vertices.len()];
+    for (r, &first) in starts.iter().enumerate() {
+        let next = starts.get(r + 1).copied();
+        let count = match (next, chain.closed) {
+            (Some(g), _) => g - first,
+            (None, false) => nseg - first,
+            (None, true) => nseg - first + starts[0],
+        };
+        let segs: Vec<usize> = (0..count).map(|i| (first + i) % nseg).collect();
+        let vertex_of = |s: usize| plan.segments[s].edges[0];
+        let from = if !chain.closed && first == 0 {
+            path_ends[0]
+        } else {
+            Some(switched[&vertex_of(first)].0)
+        };
+        let to = match (next, chain.closed) {
+            (None, false) => path_ends[chain.vertices.len() - 1],
+            (Some(g), _) => Some(chain.vertices[vertex_of(g)]),
+            (None, true) => Some(chain.vertices[vertex_of(starts[0])]),
+        };
+        let made = open_path(body, keys, plan, &segs, fins, [from, to], &mut corners)?;
+        for (&s, rail) in segs.iter().zip(made) {
+            rails[s] = Some(rail);
+        }
+    }
+    let rails = rails
+        .into_iter()
+        .map(|r| r.ok_or_else(inconsistent))
+        .collect::<Result<_, _>>()?;
+    Ok(Path { rails, corners })
+}
+
+/// An open chain's path over the run of segments `segs`, which share a
+/// rail face: from `ends[0]` (the crossing at the chain's first end, or a
+/// switch's corner) to `ends[1]` (the crossing at its last, or the next
+/// switch's vertex). Each path vertex between segments goes in
+/// `corners`, by the chain vertex the next segment starts at.
 fn open_path(
     body: &mut Body,
     keys: &mut Keys,
     plan: &Plan,
+    segs: &[usize],
     fins: &[[FinId; 2]],
-    ends: &[Option<VertexId>],
-) -> Result<Path, Error> {
-    let nv = ends.len();
+    ends: [Option<VertexId>; 2],
+    corners: &mut [Option<VertexId>],
+) -> Result<Vec<(EdgeId, [f64; 2])>, Error> {
     let start = ends[0].ok_or_else(inconsistent)?;
-    let stop = ends[nv - 1].ok_or_else(inconsistent)?;
-    let l = body.fins[fins[0][0]].loop_;
+    let stop = ends[1].ok_or_else(inconsistent)?;
+    let strip = fins[plan.segments[segs[0]].edges[0]][0];
+    let l = body.fins[strip].loop_;
     let mut at = Corner::Before(starting(body, l, start)?);
-    let mut corners = vec![None; nv];
     let mut rails = Vec::new();
-    let last = plan.segments.len() - 1;
-    for (k, seg) in plan.segments.iter().enumerate() {
+    for (i, &k) in segs.iter().enumerate() {
+        let seg = &plan.segments[k];
         let rail = &seg.rails[0];
         let c = body.add_curve(rail.curve.clone());
         let interval = seg.intervals[0];
-        if k == last {
+        if i + 1 == segs.len() {
             let l = match at {
                 Corner::Before(f) => body.fins[f].loop_,
                 Corner::Lone(l) => l,
@@ -1415,7 +1674,6 @@ fn open_path(
             let Corner::Before(from) = at else {
                 return Err(inconsistent());
             };
-            let strip = fins[0][0];
             let far = if ring(body, into, from).contains(&strip) {
                 from
             } else {
@@ -1429,11 +1687,11 @@ fn open_path(
             let p = rail.curve.point(interval[1]);
             let (m, _) = euler::mev(body, keys.next(), at, p, c, interval)?;
             rails.push((m.edge, [0.0, 1.0]));
-            corners[plan.segments[k + 1].edges[0]] = Some(m.vertex);
+            corners[plan.segments[segs[i + 1]].edges[0]] = Some(m.vertex);
             at = Corner::Before(m.fins[1]);
         }
     }
-    Ok(Path { rails, corners })
+    Ok(rails)
 }
 
 /// A closed chain's path, round the blended edges' loop on the rail face.

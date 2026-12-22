@@ -141,6 +141,13 @@ pub enum SweepRole {
     /// stand-in and `0` (the start) or `1` (the end). See
     /// [`crate::sweep::ValidProfile::surface`].
     ChainEnd,
+    /// A piece of a segment a union of overlapping loops cut
+    /// ([`crate::sweep::unite_loops`]); its parents are the segment's
+    /// stand-in and the piece's place along it.
+    UnitedPiece,
+    /// A loop a union made that is no input loop; its parent is its least
+    /// segment's key.
+    UnitedLoop,
 }
 
 /// The entities of a bounded surface (see [`crate::sheet::from_surface`]).
@@ -401,6 +408,8 @@ impl fmt::Display for Role {
                 SweepRole::Section => "section",
                 SweepRole::JointVertex => "joint-vertex",
                 SweepRole::ChainEnd => "chain-end",
+                SweepRole::UnitedPiece => "united-piece",
+                SweepRole::UnitedLoop => "united-loop",
             }),
             Self::Boolean(r) => f.write_str(match r {
                 BooleanRole::Tool => "tool",
@@ -660,6 +669,8 @@ mod tests {
             SweepRole::Section,
             SweepRole::JointVertex,
             SweepRole::ChainEnd,
+            SweepRole::UnitedPiece,
+            SweepRole::UnitedLoop,
         ] {
             roles.push(Role::Sweep(r));
         }

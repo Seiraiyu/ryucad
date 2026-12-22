@@ -5,25 +5,75 @@
 use crate::error::{Code, Error, Result};
 use crate::footprint::Footprint;
 use crate::id::Id;
+use crate::libcomp::LibRef;
 use crate::netlist::{Netlist, Occurrence};
+use crate::project::DesignToken;
 use crate::project::{Project, SELF};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-/// One occurrence of the board's design.
+/// What a board reads of one occurrence of its design, but its
+/// footprint: all the design decides, so a project that holds the design
+/// keeps it (ryueda 21.C).
 #[derive(Clone, Debug)]
-pub struct Occ<'a> {
+pub struct OccData {
     /// `s1/u1`.
     pub reference: String,
     pub refdes: Option<String>,
     pub value: Option<String>,
     /// `lib/<alias>/footprint/<id>`, when it has one.
     pub footprint_ref: Option<String>,
-    pub footprint: Option<&'a Footprint>,
     /// Why its footprint can't be read, when it names one.
     pub footprint_error: Option<Error>,
     /// Each pad number's net, as the board names nets.
     pub nets: BTreeMap<String, String>,
     pub dnp: bool,
+}
+
+/// One occurrence of the board's design: its data, shared with the
+/// project's memo, and its footprint, borrowed from the project.
+#[derive(Clone)]
+pub struct Occ<'a> {
+    data: Arc<OccData>,
+    pub footprint: Option<&'a Footprint>,
+}
+
+impl<'a> Occ<'a> {
+    pub fn new(data: OccData, footprint: Option<&'a Footprint>) -> Occ<'a> {
+        Occ {
+            data: Arc::new(data),
+            footprint,
+        }
+    }
+}
+
+impl std::ops::Deref for Occ<'_> {
+    type Target = OccData;
+    fn deref(&self) -> &OccData {
+        &self.data
+    }
+}
+
+/// A change to one occurrence copies its data: the memo's stays.
+impl std::ops::DerefMut for Occ<'_> {
+    fn deref_mut(&mut self) -> &mut OccData {
+        Arc::make_mut(&mut self.data)
+    }
+}
+
+impl std::fmt::Debug for Occ<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Occ")
+            .field("reference", &self.reference)
+            .field("refdes", &self.refdes)
+            .field("value", &self.value)
+            .field("footprint_ref", &self.footprint_ref)
+            .field("footprint", &self.footprint)
+            .field("footprint_error", &self.footprint_error)
+            .field("nets", &self.nets)
+            .field("dnp", &self.dnp)
+            .finish()
+    }
 }
 
 impl Occ<'_> {
@@ -44,7 +94,9 @@ pub fn local(design: &Id, reference: &str) -> String {
 
 /// The footprint an occurrence places, chosen as `netlist` chose it: the
 /// component's named one among its library component's, else the first.
-fn footprint_of<'a>(p: &'a Project, o: &Occurrence) -> Option<Result<&'a Footprint>> {
+/// As the placed component and the footprint it names, which
+/// [`Project::placed_footprint`] reads.
+fn footprint_key(p: &Project, o: &Occurrence) -> Option<(LibRef, LibRef)> {
     o.footprint.as_ref()?;
     let c = p
         .conn
@@ -60,45 +112,94 @@ fn footprint_of<'a>(p: &'a Project, o: &Occurrence) -> Option<Result<&'a Footpri
         Some(f) => lc.footprints.iter().find(|u| &u.footprint == f),
         None => lc.footprints.first(),
     }?;
-    Some(p.placed_footprint(&c.of, &chosen.footprint))
+    Some((c.of.clone(), chosen.footprint.clone()))
+}
+
+/// A design's occurrences as [`occurrences`] reads them, kept in the
+/// project's memo while the project holds the design (ryueda 21.C): each
+/// one's data, and the index of its footprint among `keys`.
+pub(crate) struct Held {
+    token: DesignToken,
+    netlist: Arc<Netlist>,
+    keys: Vec<(LibRef, LibRef)>,
+    occs: Vec<(Arc<OccData>, Option<usize>)>,
+}
+
+impl Held {
+    fn of(p: &Project, design: &Id, n: Arc<Netlist>) -> Held {
+        let _s = crate::profile::stage("occ.held");
+        let mut keys: Vec<(LibRef, LibRef)> = Vec::new();
+        let mut at: BTreeMap<(LibRef, LibRef), usize> = BTreeMap::new();
+        let mut errors: Vec<Option<Error>> = Vec::new();
+        let mut occs = Vec::with_capacity(n.occurrences.len());
+        for o in &n.occurrences {
+            let mut nets = BTreeMap::new();
+            for pin in &o.pins {
+                if let Some(i) = pin.net {
+                    for pad in &pin.pads {
+                        nets.insert(pad.clone(), local(design, &n.nets[i].id));
+                    }
+                }
+            }
+            let fp = footprint_key(p, o).map(|k| {
+                *at.entry(k.clone()).or_insert_with(|| {
+                    errors.push(p.placed_footprint(&k.0, &k.1).err());
+                    keys.push(k);
+                    keys.len() - 1
+                })
+            });
+            let data = OccData {
+                reference: local(design, &o.reference),
+                refdes: o.refdes.clone(),
+                value: o.value.clone(),
+                footprint_ref: o.footprint.clone(),
+                footprint_error: fp.and_then(|i| errors[i].clone()),
+                nets,
+                dnp: crate::conn::dnp(p, o),
+            };
+            occs.push((Arc::new(data), fp));
+        }
+        occs.sort_by(|a, b| a.0.reference.cmp(&b.0.reference));
+        Held {
+            token: DesignToken::of(p),
+            netlist: n,
+            keys,
+            occs,
+        }
+    }
+
+    /// The occurrences, their footprints read from `p`, which holds the
+    /// design they were read from.
+    fn occs<'a>(&self, p: &'a Project) -> Vec<Occ<'a>> {
+        let fps: Vec<Option<&'a Footprint>> = self
+            .keys
+            .iter()
+            .map(|(of, r)| p.placed_footprint(of, r).ok())
+            .collect();
+        self.occs
+            .iter()
+            .map(|(data, fp)| Occ {
+                data: Arc::clone(data),
+                footprint: fp.and_then(|i| fps[i]),
+            })
+            .collect()
+    }
 }
 
 /// The design flattened and each occurrence as the board sees it, sorted
 /// by reference. A design that doesn't flatten refuses with its faults,
 /// as `netlist` does.
-pub fn occurrences<'a>(
-    p: &'a Project,
-    design: &Id,
-) -> Result<(std::sync::Arc<Netlist>, Vec<Occ<'a>>)> {
+pub fn occurrences<'a>(p: &'a Project, design: &Id) -> Result<(Arc<Netlist>, Vec<Occ<'a>>)> {
     let n = crate::netlist::flattened(p, design)?;
-    let mut out = Vec::with_capacity(n.occurrences.len());
-    for o in &n.occurrences {
-        let mut nets = BTreeMap::new();
-        for pin in &o.pins {
-            if let Some(i) = pin.net {
-                for pad in &pin.pads {
-                    nets.insert(pad.clone(), local(design, &n.nets[i].id));
-                }
-            }
+    let held = match p.memo.occs(design) {
+        Some(h) if h.token.holds(p) && Arc::ptr_eq(&h.netlist, &n) => h,
+        _ => {
+            let h = Arc::new(Held::of(p, design, n.clone()));
+            p.memo.put_occs(design, h.clone());
+            h
         }
-        let (footprint, footprint_error) = match footprint_of(p, o) {
-            Some(Ok(f)) => (Some(f), None),
-            Some(Err(e)) => (None, Some(e)),
-            None => (None, None),
-        };
-        out.push(Occ {
-            reference: local(design, &o.reference),
-            refdes: o.refdes.clone(),
-            value: o.value.clone(),
-            footprint_ref: o.footprint.clone(),
-            footprint,
-            footprint_error,
-            nets,
-            dnp: crate::erc::occurrence_dnp(p, o),
-        });
-    }
-    out.sort_by(|a, b| a.reference.cmp(&b.reference));
-    Ok((n, out))
+    };
+    Ok((n, held.occs(p)))
 }
 
 /// The occurrence `text` names: an occurrence reference (`s1/u1`, or with
@@ -188,5 +289,39 @@ mod tests {
             resolve(&twins, &design, &label).unwrap_err().code,
             Code::BoardRefAmbiguous
         );
+    }
+
+    /// The occurrences a project holds equal those a fresh load reads,
+    /// are shared by every read while the design holds, and are dropped
+    /// when the design moves: a schematic edit is read, even with the old
+    /// project's held occurrences and netlist planted in its memo, since
+    /// the design token no longer holds (ryueda 21.C).
+    #[test]
+    fn occurrences_are_held_while_the_design_holds() {
+        let (dir, p) = crate::netlist::tests::project(&[]);
+        let design = crate::netlist::one_design(&p, None).unwrap();
+        let (n, a) = occurrences(&p, &design).unwrap();
+        let (_, b) = occurrences(&p, &design).unwrap();
+        assert_eq!(a.len(), b.len());
+        for (x, y) in a.iter().zip(&b) {
+            assert!(Arc::ptr_eq(&x.data, &y.data), "{x:?} read again");
+            assert_eq!(
+                x.footprint.map(std::ptr::from_ref),
+                y.footprint.map(std::ptr::from_ref)
+            );
+        }
+        let fresh = Project::load(&dir.path().join("board")).unwrap();
+        let (_, c) = occurrences(&fresh, &design).unwrap();
+        assert_eq!(format!("{a:?}"), format!("{c:?}"));
+        let r1 = |occs: &[Occ]| occs.iter().find(|o| o.reference == "r1").unwrap().dnp;
+        assert!(!r1(&a));
+        let q = crate::netlist::tests::tag(dir.path(), "r1", "dnp");
+        q.memo.put(&design, Ok(n));
+        q.memo.put_occs(&design, p.memo.occs(&design).unwrap());
+        let (_, d) = occurrences(&q, &design).unwrap();
+        assert!(r1(&d), "the held occurrences outlived the design");
+        let fresh = Project::load(&dir.path().join("board")).unwrap();
+        let (_, e) = occurrences(&fresh, &design).unwrap();
+        assert_eq!(format!("{d:?}"), format!("{e:?}"));
     }
 }

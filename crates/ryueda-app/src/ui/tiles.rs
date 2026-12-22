@@ -10,7 +10,7 @@ use ryu_app::layout::{Dir, Home, Node, Spec, tabs};
 use ryu_app::shell::Pane;
 use std::time::Instant;
 
-const TILES: [(&str, &str); 11] = [
+const TILES: [(&str, &str); 15] = [
     ("navigator", "Navigator"),
     ("canvas", "Sheet"),
     ("board", "Board"),
@@ -22,13 +22,18 @@ const TILES: [(&str, &str); 11] = [
     ("history", "History"),
     ("conflicts", "Conflicts"),
     ("comments", "Comments"),
+    ("rules", "Rules"),
+    ("stackup", "Stackup"),
+    ("documents", "Documents"),
+    // Apart from a board's rules: the schematic lint's (ryueda 18.D).
+    ("lint_rules", "Lint rules"),
 ];
 
 fn home(id: &str) -> Home {
     match id {
         "navigator" => Home::Left,
-        "canvas" | "board" => Home::Centre,
-        "properties" | "conflicts" | "comments" => Home::Right,
+        "canvas" | "board" | "documents" => Home::Centre,
+        "properties" | "conflicts" | "comments" | "rules" | "stackup" => Home::Right,
         _ => Home::Bottom,
     }
 }
@@ -102,6 +107,10 @@ impl egui_tiles::Behavior<Pane> for Behavior<'_> {
                 "history" => history(ui, self.w, self.copy),
                 "conflicts" => conflicts(ui, self.w, self.local, self.copy),
                 "comments" => crate::ui::comments::show(ui, self.w),
+                "rules" => crate::ui::rules::show(ui, self.w),
+                "stackup" => crate::ui::stackup::show(ui, self.w),
+                "documents" => crate::ui::documents::show(ui, self.w),
+                "lint_rules" => crate::ui::lintrules::show(ui, self.w, self.copy),
                 _ => {}
             });
         egui_tiles::UiResponse::None
@@ -404,12 +413,21 @@ fn boards(ui: &mut egui::Ui, w: &mut Window, design: &str) {
     for (id, name) in rows {
         let here = w.board.as_ref().is_some_and(|b| b.id == id);
         ui.indent(("board", &id), |ui| {
-            if ui
-                .selectable_label(here, format!("Board: {name}"))
-                .clicked()
-            {
-                w.show_board(&id);
-            }
+            ui.horizontal(|ui| {
+                if ui
+                    .selectable_label(here, format!("Board: {name}"))
+                    .clicked()
+                {
+                    w.show_board(&id);
+                }
+                if ui
+                    .small_button("Documents")
+                    .on_hover_text(format!("{name}'s fabrication and assembly documents"))
+                    .clicked()
+                {
+                    w.show_documents(&id);
+                }
+            });
         });
     }
 }
@@ -452,6 +470,21 @@ fn properties(ui: &mut egui::Ui, w: &mut Window, copy: &mut Option<String>) {
             } else {
                 format!("{pin} → {net}")
             });
+        }
+    }
+    // A harness's members (plan 18.C): selecting one lights every line
+    // and connector carrying it, and its net.
+    if !p.members.is_empty() {
+        ui.separator();
+        ui.strong("Members");
+        let mut go = None;
+        for (name, r) in &p.members {
+            if ui.selectable_label(w.selection.contains(r), name).clicked() {
+                go = Some(r.clone());
+            }
+        }
+        if let Some(r) = go {
+            w.pick(Some(r), false);
         }
     }
     if !p.naming.is_empty() {
@@ -692,6 +725,15 @@ fn findings(ui: &mut egui::Ui, w: &mut Window) {
                                 if b.on_hover_text(&f.code).clicked() {
                                     w.show_board_finding(f);
                                 }
+                                // The rule that judged it (ryueda 19.D).
+                                if f.rule.is_some()
+                                    && ui
+                                        .add(egui::Button::new("Rule").small())
+                                        .on_hover_text("Open the rule that judged it")
+                                        .clicked()
+                                {
+                                    w.show_rule_of(f);
+                                }
                                 ui.strong(head);
                                 ui.label(&f.message);
                             });
@@ -707,6 +749,10 @@ fn findings(ui: &mut egui::Ui, w: &mut Window) {
                         show_button(ui, w, &refs, &f.code);
                         ui.strong(format!("{} {}", f.severity, f.code));
                         ui.label(&f.message);
+                        if let Some(rule) = &f.rule {
+                            ui.weak(egui::RichText::new(rule).monospace())
+                                .on_hover_text("A user rule's: the Lint rules tile lists it");
+                        }
                     });
                     if !f.what.is_empty() {
                         ui.collapsing("What, why, fix", |ui| {
@@ -1012,6 +1058,13 @@ fn finish(ui: &mut egui::Ui, m: &crate::core::merge::Merge, copy: &mut Option<St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Documents tile (ryueda 20.F) opens beside the sheet.
+    #[test]
+    fn documents_is_a_tile_beside_the_sheet() {
+        assert_eq!(SPEC.title("documents"), Some("Documents"));
+        assert_eq!(home("documents"), Home::Centre);
+    }
 
     #[test]
     fn the_default_layout_has_every_tile_once_round_its_canvas() {

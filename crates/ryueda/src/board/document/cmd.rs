@@ -154,10 +154,11 @@ pub fn create(
     let taken = |s: &str| b.documents.keys().any(|k| k.as_str() == s);
     let base = match ask.kind {
         "fabrication" => "fab",
+        "assembly" => "asm",
         "custom" => "doc",
         k => {
             return Err(invalid(
-                format!("{k:?} isn't fabrication or custom (assembly arrives with ryueda 20.E)"),
+                format!("{k:?} isn't fabrication, assembly or custom"),
                 "type",
             ));
         }
@@ -184,11 +185,12 @@ pub fn create(
     let inp = inputs(session, &bid, &did)?;
     let name = ask.name.map_or_else(
         || {
-            if ask.kind == "fabrication" {
-                "Fabrication".to_owned()
-            } else {
-                "Document".to_owned()
+            match ask.kind {
+                "fabrication" => "Fabrication",
+                "assembly" => "Assembly",
+                _ => "Document",
             }
+            .to_owned()
         },
         str::to_owned,
     );
@@ -199,6 +201,13 @@ pub fn create(
             orientation,
             standard,
             !inp.impedance.is_empty(),
+        ),
+        "assembly" => super::defaults::assembly(
+            &name,
+            size,
+            orientation,
+            standard,
+            inp.parts.iter().any(|p| p.bottom),
         ),
         _ => super::defaults::custom(&name, size, orientation, standard),
     };
@@ -227,8 +236,31 @@ pub fn list(session: &mut Session, board: &str) -> Result<Value> {
     Ok(json!({"board": format!("board/{}", b.id), "documents": docs}))
 }
 
+/// `board.document.lint` (20.E): one document's or every one's findings
+/// and each sheet's score.
+pub fn lint(session: &mut Session, board: &str, document: Option<&str>) -> Result<Value> {
+    let b = crate::board::cmd::find(session.project(), board)?;
+    let bid = b.id.clone();
+    let ids: Vec<String> = match document {
+        Some(d) => vec![find(b, d)?.0.to_string()],
+        None => b.documents.keys().map(ToString::to_string).collect(),
+    };
+    let prefs = crate::lint::prefs(session.project());
+    let mut docs = Vec::new();
+    for d in ids {
+        let (_, did, doc, inp, built) = built(session, bid.as_str(), &d)?;
+        let l = super::lint::run(did.as_str(), &doc, &inp, &built, &prefs);
+        docs.push(json!({
+            "document": did,
+            "findings": l.findings.iter().map(crate::fault::Fault::to_json).collect::<Vec<_>>(),
+            "scores": l.scores,
+        }));
+    }
+    Ok(json!({"board": format!("board/{bid}"), "documents": docs}))
+}
+
 /// A document and what it builds into.
-pub(crate) fn built(
+pub fn built(
     session: &mut Session,
     board: &str,
     document: &str,
@@ -242,9 +274,64 @@ pub(crate) fn built(
     Ok((bid, did, doc, inp, built))
 }
 
-pub fn show(session: &mut Session, board: &str, document: &str) -> Result<Value> {
+pub fn show(session: &mut Session, board: &str, document: &str, items: bool) -> Result<Value> {
     let (bid, did, doc, inp, built) = built(session, board, document)?;
-    Ok(answer(session, &bid, &did, summary(&doc, &inp, &built)))
+    let mut v = summary(&doc, &inp, &built);
+    if items {
+        drawn(&doc, &built, &mut v);
+    }
+    Ok(answer(session, &bid, &did, v))
+}
+
+/// Each sheet's items and who drew them (ryueda 20.F's `show --items`):
+/// the items as `ryu_draw::json` writes them; each view's ranges into
+/// them and where it stands (`placed`); and each annotation the sheet
+/// drew, its type, view, ranges and where it stands.
+fn drawn(doc: &Document, built: &Built, v: &mut Value) {
+    let ranges = |s: &super::build::SheetBuilt, k: super::Key| -> Value {
+        json!(
+            s.ranges_of(k)
+                .iter()
+                .map(|r| json!([r.start, r.end]))
+                .collect::<Vec<_>>()
+        )
+    };
+    let placed = |s: &super::build::SheetBuilt, k: super::Key| -> Value {
+        let p = s
+            .placed
+            .iter()
+            .find(|(q, _)| *q == k)
+            .map(|(_, p)| *p)
+            .unwrap_or_default();
+        json!({"at_mm": p.at, "offset_mm": p.offset, "normal": p.normal})
+    };
+    let Some(sheets) = v["sheets"].as_array_mut() else {
+        return;
+    };
+    for (s, out) in built.sheets.iter().zip(sheets.iter_mut()) {
+        out["items"] = json!(s.items.iter().map(ryu_draw::json::item).collect::<Vec<_>>());
+        if let Some(views) = out["views"].as_array_mut() {
+            for (w, (k, _)) in views.iter_mut().zip(&s.views) {
+                w["items"] = ranges(s, *k);
+                w["placed"] = placed(s, *k);
+            }
+        }
+        let annotations: Vec<Value> = doc
+            .annotations
+            .iter()
+            .filter(|(k, _)| s.owners.iter().any(|(o, _)| o == *k))
+            .map(|(k, a)| {
+                json!({
+                    "annotation": k.to_string(),
+                    "type": a.kind,
+                    "view": a.view.map(|x| x.to_string()),
+                    "items": ranges(s, *k),
+                    "placed": placed(s, *k),
+                })
+            })
+            .collect();
+        out["annotations"] = json!(annotations);
+    }
 }
 
 /// Each sheet in words: its paper, its views, then its annotations with
@@ -267,8 +354,19 @@ pub fn describe(session: &mut Session, board: &str, document: &str) -> Result<Va
             }
         );
         for (vk, v) in doc.views.iter().filter(|(_, v)| v.sheet == *sk) {
+            let what = match &v.content {
+                super::Content::Fabrication => "fabrication".to_owned(),
+                super::Content::Assembly => format!(
+                    "assembly ({} parts)",
+                    inp.parts
+                        .iter()
+                        .filter(|p| p.bottom == (v.side == super::Side::Bottom))
+                        .count()
+                ),
+                super::Content::Layers(l) => format!("layers {}", l.join(", ")),
+            };
             text += &format!(
-                "  view {vk}: fabrication, {}, scale {}.\n",
+                "  view {vk}: {what}, {}, scale {}.\n",
                 if v.side == super::Side::Bottom {
                     "bottom (seen from below)"
                 } else {
@@ -337,6 +435,18 @@ fn lengths(v: &mut Value, i: usize, unit: crate::units::Unit) -> Result<()> {
             "origin".into(),
             json!(crate::coord::point(&p, unit).map_err(at_op(i, "origin"))?),
         );
+    }
+    // A dimension's tolerance (ryueda 20.F): board lengths, in the
+    // project's unit where they name none.
+    if let Some(t) = o.get_mut("tolerance").and_then(Value::as_object_mut) {
+        let len = |x: &Value| crate::coord::nm(x, unit).map_err(at_op(i, "tolerance"));
+        if let Some(x) = t.get("symmetric").cloned() {
+            t.insert("symmetric".into(), json!(len(&x)?));
+        }
+        if let Some(Value::Array(pair)) = t.get("deviation").cloned() {
+            let pair: Vec<i64> = pair.iter().map(len).collect::<Result<_>>()?;
+            t.insert("deviation".into(), json!(pair));
+        }
     }
     Ok(())
 }
@@ -490,6 +600,28 @@ fn apply(v: &mut Value, op: &Value, i: usize, unit: crate::units::Unit) -> Resul
     Ok(())
 }
 
+/// `ops` applied to `doc` in order, all or nothing, read back and judged:
+/// what `edit` writes, before layout, without the session (ryueda 20.E's
+/// fuzz target drives it).
+pub fn edited(doc: &Document, ops: &[Value], unit: crate::units::Unit) -> Result<Document> {
+    if ops.is_empty() {
+        return Err(invalid("--ops is a JSON list of one or more ops", "ops"));
+    }
+    let mut v = serde_json::to_value(doc).expect("serialises");
+    for (i, op) in ops.iter().enumerate() {
+        apply(&mut v, op, i, unit)?;
+    }
+    let doc: Document = serde_json::from_value(v)
+        .map_err(|e| invalid(format!("the edited document doesn't read: {e}"), "ops"))?;
+    if let Some(f) = super::judge(&doc)
+        .into_iter()
+        .find(|f| f.severity == crate::fault::Severity::Error)
+    {
+        return Err(f.error.with("param", "ops"));
+    }
+    Ok(doc)
+}
+
 /// `board.document.edit`: `ops` applied in order to the document, read
 /// back, judged, laid out and built, then written; any refusal refuses
 /// the batch. A reference that doesn't resolve in what the batch adds or
@@ -505,21 +637,7 @@ pub fn edit(
     let unit = session.project().manifest.default_unit;
     let (did, doc) = find(&session.project().boards[&bid], document)?;
     let before = doc.clone();
-    if ops.is_empty() {
-        return Err(invalid("--ops is a JSON list of one or more ops", "ops"));
-    }
-    let mut v = serde_json::to_value(&before).expect("serialises");
-    for (i, op) in ops.iter().enumerate() {
-        apply(&mut v, op, i, unit)?;
-    }
-    let doc: Document = serde_json::from_value(v)
-        .map_err(|e| invalid(format!("the edited document doesn't read: {e}"), "ops"))?;
-    if let Some(f) = super::judge(&doc)
-        .into_iter()
-        .find(|f| f.severity == crate::fault::Severity::Error)
-    {
-        return Err(f.error.with("param", "ops"));
-    }
+    let doc = edited(&before, ops, unit)?;
     let inp = inputs(session, &bid, &did)?;
     let doc = layout::place(&doc, &inp);
     let built = build(&doc, &inp);
@@ -705,13 +823,345 @@ pub fn export(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_documents_write_keeps_the_boards_check() {
+        let (_dir, mut s) = session_with_board();
+        let b = crate::id::Id::parse("b", "board").unwrap();
+        let before = s.board_check(&b).unwrap();
+        create(
+            &mut s,
+            "b",
+            &CreateAsk {
+                kind: "fabrication",
+                ..CreateAsk::default()
+            },
+            None,
+        )
+        .unwrap();
+        let after = s.board_check(&b).unwrap();
+        assert!(
+            std::sync::Arc::ptr_eq(&before, &after),
+            "a document's write checked the board again"
+        );
+    }
+
+    /// A document's writes through the server (ryueda 20.E): their
+    /// answers, `checks` and all, are the ones recorded in
+    /// `tests/golden/document_writes.txt` before such writes stopped
+    /// forking the board's state, and the board's check is never built
+    /// again. `UPDATE_GOLDEN=1` writes the file again.
+    #[test]
+    fn a_documents_writes_answer_as_they_did_without_forking_the_board() {
+        use crate::proto::Request;
+        let (dir, s) = session_with_board();
+        let root = dir.path().join("board");
+        let b = crate::id::Id::parse("b", "board").unwrap();
+        let mut slot = Some(s);
+        let before = slot.as_mut().unwrap().board_check(&b).unwrap();
+        assert!(
+            !before.findings.is_empty(),
+            "the board has findings to keep"
+        );
+        let mut ask = |req| {
+            let a = crate::server::handle_safely(&mut slot, None, None, &root, req).unwrap();
+            crate::canonical::to_string(&a.result)
+        };
+        let mut out = String::new();
+        out += &ask(Request::BoardDocumentCreate {
+            board: "b".into(),
+            kind: "fabrication".into(),
+            name: None,
+            size: None,
+            orientation: None,
+            standard: None,
+            id: None,
+            expected_revision: None,
+        });
+        out += "\n";
+        out += &ask(Request::BoardDocumentEdit {
+            board: "b".into(),
+            document: "fab".into(),
+            ops: serde_json::json!([{"op": "set", "fields": {"fields": {"finish": "ENIG"}}}]),
+            expected_revision: None,
+        });
+        out += "\n";
+        out += &ask(Request::BoardDocumentDelete {
+            board: "b".into(),
+            documents: vec!["fab".into()],
+            expected_revision: None,
+        });
+        out += "\n";
+        let after = slot.as_mut().unwrap().board_check(&b).unwrap();
+        let golden = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/golden/document_writes.txt");
+        if std::env::var_os("UPDATE_GOLDEN").is_some() {
+            std::fs::write(&golden, &out).unwrap();
+        }
+        assert_eq!(out, std::fs::read_to_string(&golden).unwrap());
+        assert!(
+            std::sync::Arc::ptr_eq(&before, &after),
+            "a document's write built the board's check again"
+        );
+    }
+
+    /// `check` says what it linted (20.E review): with the documents'
+    /// findings a board with documents has a `documents` section; at a
+    /// revision, where nothing is linted, the section is left out.
+    #[test]
+    fn checks_documents_section_is_there_only_when_they_were_linted() {
+        let (_dir, mut s) = session_with_board();
+        let ask = CreateAsk {
+            kind: "fabrication",
+            ..CreateAsk::default()
+        };
+        create(&mut s, "b", &ask, None).unwrap();
+        let cats = s.catalogues().unwrap();
+        let faults = crate::board::document::lint::faults(&mut s);
+        // The fixture's board has errors: the report is the refusal's.
+        let check =
+            |d| match crate::erc::check_project(s.project(), &cats, &[], &[], &[], &[], d, None) {
+                Ok(v) => v,
+                Err(e) => e.details["report"].clone(),
+            };
+        let linted = check(Some(&faults[..]));
+        assert_eq!(
+            linted["documents"]["warnings"],
+            faults.iter().filter(|f| !f.is_error()).count()
+        );
+        assert!(check(None).get("documents").is_none(), "nothing was linted");
+    }
+
+    #[test]
+    fn edited_is_edits_pure_part() {
+        let (_dir, mut s) = session_with_board();
+        create(
+            &mut s,
+            "b",
+            &CreateAsk {
+                kind: "fabrication",
+                ..CreateAsk::default()
+            },
+            None,
+        )
+        .unwrap();
+        let (_, _, doc, _, _) = built(&mut s, "b", "fab").unwrap();
+        let mm = crate::units::Unit::Mm;
+        let ops = [serde_json::json!({"op": "set", "fields": {"fields": {"finish": "ENIG"}}})];
+        let d = edited(&doc, &ops, mm).unwrap();
+        assert_eq!(d.fields["finish"], "ENIG");
+        assert_eq!(
+            doc.fields.get("finish"),
+            None,
+            "the document asked about is kept"
+        );
+        let bad = [serde_json::json!({"op": "remove", "id": "d99"})];
+        assert_eq!(edited(&doc, &bad, mm).unwrap_err().code, Code::InvalidParam);
+        assert_eq!(edited(&doc, &[], mm).unwrap_err().code, Code::InvalidParam);
+    }
+
+    #[test]
+    fn a_dimensions_text_and_tolerance_are_set_in_millimetres_and_kept_in_nanometres() {
+        let (_dir, mut s) = session_with_board();
+        create(
+            &mut s,
+            "b",
+            &CreateAsk {
+                kind: "fabrication",
+                ..CreateAsk::default()
+            },
+            None,
+        )
+        .unwrap();
+        let (_, _, doc, _, _) = built(&mut s, "b", "fab").unwrap();
+        let (k, _) = doc
+            .annotations
+            .iter()
+            .find(|(_, a)| a.kind == super::super::AnnType::Linear)
+            .expect("a fabrication document has a linear dimension");
+        let id = k.to_string();
+        let mm = crate::units::Unit::Mm;
+        let set = |fields: serde_json::Value| {
+            [serde_json::json!({"op": "set", "id": id, "fields": fields})]
+        };
+        let d = edited(
+            &doc,
+            &set(serde_json::json!({"text": "<> TYP", "tolerance": {"deviation": ["0.1mm", "-0.05mm"]}})),
+            mm,
+        )
+        .unwrap();
+        let a = &d.annotations[k];
+        assert_eq!(a.text.as_deref(), Some("<> TYP"));
+        assert_eq!(
+            a.tolerance,
+            Some(super::super::DimTolerance::Deviation([100_000, -50_000]))
+        );
+        let d = edited(
+            &d,
+            &set(serde_json::json!({"tolerance": {"symmetric": "0.02mm"}})),
+            mm,
+        )
+        .unwrap();
+        assert_eq!(
+            d.annotations[k].tolerance,
+            Some(super::super::DimTolerance::Symmetric(20_000))
+        );
+        let d = edited(
+            &d,
+            &set(serde_json::json!({"tolerance": null, "text": null})),
+            mm,
+        )
+        .unwrap();
+        assert_eq!(
+            (d.annotations[k].tolerance, d.annotations[k].text.as_deref()),
+            (None, None)
+        );
+        let bad = set(serde_json::json!({"text": "no value"}));
+        assert_eq!(
+            edited(&doc, &bad, mm).unwrap_err().code,
+            Code::InvalidDocument
+        );
+    }
 
     /// A session on a project holding board `b` (a via in a pour), and
     /// the folder it lives in.
     pub(crate) fn session_with_board() -> (tempfile::TempDir, Session) {
         crate::board::shapes::tests::session_with_via_in_pour()
+    }
+
+    #[test]
+    fn lint_answers_each_documents_findings_and_scores() {
+        let (_dir, mut s) = session_with_board();
+        for kind in ["fabrication", "assembly"] {
+            let ask = CreateAsk {
+                kind,
+                ..CreateAsk::default()
+            };
+            create(&mut s, "b", &ask, None).unwrap();
+        }
+        let all = lint(&mut s, "b", None).unwrap();
+        let docs = all["documents"].as_array().unwrap();
+        assert_eq!(docs.len(), 2);
+        for d in docs {
+            assert!(d["scores"]["s1"].as_i64().unwrap() <= 100);
+            for f in d["findings"].as_array().unwrap() {
+                assert!(f["code"].as_str().unwrap().starts_with("dwg_"), "{f}");
+                assert_eq!(f["details"]["lint"], true);
+            }
+        }
+        // The default fabrication document misses only its fields.
+        let fab = lint(&mut s, "b", Some("fab")).unwrap();
+        let codes: std::collections::BTreeSet<&str> = fab["documents"][0]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["code"].as_str().unwrap())
+            .collect();
+        assert_eq!(codes.into_iter().collect::<Vec<_>>(), ["dwg_field_missing"]);
+        assert_eq!(
+            lint(&mut s, "b", Some("nope")).unwrap_err().code,
+            Code::BoardDocumentNotFound
+        );
+    }
+
+    #[test]
+    fn create_writes_an_assembly_document() {
+        let (_dir, mut s) = session_with_board();
+        let ask = CreateAsk {
+            kind: "assembly",
+            ..CreateAsk::default()
+        };
+        let made = create(&mut s, "b", &ask, None).unwrap();
+        assert_eq!(made["document"], "asm");
+        let b = &s.project().boards[&crate::id::Id::parse("b", "board").unwrap()];
+        let (_, d) = super::super::find(b, "asm").unwrap();
+        assert_eq!(d.kind, super::super::DocType::Assembly);
+        assert!(d.views.values().all(|v| v.at.is_some()));
+        let text = describe(&mut s, "b", "asm").unwrap()["text"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(text.contains("view v1: assembly"), "{text}");
+        assert_eq!(create(&mut s, "b", &ask, None).unwrap()["document"], "asm2");
+        let e = create(
+            &mut s,
+            "b",
+            &CreateAsk {
+                kind: "pcba",
+                ..CreateAsk::default()
+            },
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam);
+    }
+
+    /// `show --items` (ryueda 20.F): every item of the sheet once, each
+    /// view's and annotation's ranges inside the list and apart, a view
+    /// standing where its file says, a table where it was laid out, and a
+    /// linear dimension's offset along its normal; without `items`, none.
+    #[test]
+    fn show_with_items_gives_each_view_and_annotation_its_items_and_place() {
+        let (_dir, mut s) = session_with_board();
+        create(
+            &mut s,
+            "b",
+            &CreateAsk {
+                kind: "fabrication",
+                ..CreateAsk::default()
+            },
+            None,
+        )
+        .unwrap();
+        let plain = show(&mut s, "b", "fab", false).unwrap();
+        assert!(plain["sheets"][0].get("items").is_none());
+        let v = show(&mut s, "b", "fab", true).unwrap();
+        let sheet = &v["sheets"][0];
+        let n = sheet["items"].as_array().unwrap().len();
+        assert!(n > 0);
+        let mut owned = vec![false; n];
+        let mut take = |ranges: &Value, who: &str| {
+            let ranges = ranges.as_array().unwrap();
+            assert!(!ranges.is_empty(), "{who} drew nothing");
+            for r in ranges {
+                let (a, b) = (
+                    r[0].as_u64().unwrap() as usize,
+                    r[1].as_u64().unwrap() as usize,
+                );
+                assert!(a <= b && b <= n, "{who}: {a}..{b} of {n}");
+                for o in &mut owned[a..b] {
+                    assert!(!*o, "{who} shares an item");
+                    *o = true;
+                }
+            }
+        };
+        let file = &v["file"];
+        for w in sheet["views"].as_array().unwrap() {
+            let k = w["view"].as_str().unwrap();
+            take(&w["items"], k);
+            let at = &file["views"][k]["at"];
+            assert_eq!(
+                w["placed"]["at_mm"],
+                serde_json::json!([at[0].as_f64().unwrap() / 1e6, at[1].as_f64().unwrap() / 1e6]),
+                "{k}"
+            );
+        }
+        let anns = sheet["annotations"].as_array().unwrap();
+        for a in anns {
+            take(&a["items"], a["annotation"].as_str().unwrap());
+        }
+        let of_type = |t: &str| anns.iter().find(|a| a["type"] == t).unwrap();
+        assert!(of_type("table")["placed"]["at_mm"].is_array());
+        let d = of_type("linear");
+        assert_eq!(d["view"], "v1");
+        assert!(d["placed"]["offset_mm"].is_number());
+        let nrm = &d["placed"]["normal"];
+        let len = ryu_math::hypot(nrm[0].as_f64().unwrap(), nrm[1].as_f64().unwrap());
+        assert!((len - 1.0).abs() < 1e-9, "{nrm}");
+        // The frame and title block are the sheet's own: owned by none.
+        assert!(owned.iter().any(|o| !o));
     }
 
     #[test]
@@ -762,7 +1212,7 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(e.code, Code::DuplicateId);
-        let shown = show(&mut s, "b", "fab").unwrap();
+        let shown = show(&mut s, "b", "fab", false).unwrap();
         assert_eq!(shown["tables"]["t1"]["kind"], "drill");
         assert!(
             shown["missing_fields"]
@@ -778,7 +1228,7 @@ mod tests {
             .unwrap()
             .to_owned();
         assert!(text.contains("view v1: fabrication, top"), "{text}");
-        let e = show(&mut s, "b", "nope").unwrap_err();
+        let e = show(&mut s, "b", "nope", false).unwrap_err();
         assert_eq!(e.code, Code::BoardDocumentNotFound);
         assert_eq!(e.details["documents"], serde_json::json!(["fab", "fab2"]));
     }
@@ -898,7 +1348,7 @@ mod tests {
             serde_json::json!([150_000_000, 140_000_000])
         );
         rename(&mut s, "b", "fab", "fab-main", None).unwrap();
-        assert!(show(&mut s, "b", "fab").is_err());
+        assert!(show(&mut s, "b", "fab", false).is_err());
         delete(&mut s, "b", &["fab-main".into()], None).unwrap();
         assert!(
             list(&mut s, "b").unwrap()["documents"]

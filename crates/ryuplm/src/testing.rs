@@ -68,6 +68,11 @@ pub fn catalogue(seed: &str, n: usize) -> BTreeMap<String, Vec<u8>> {
 /// k+10 by an own line (`bom_line_twice`); every fifteenth linked to
 /// ryueda design `d<k>`, whose one line places component `c<k>`, which
 /// item k+5 links. The representations' lines are held in memory.
+/// Every ninetieth item from the sixtieth (60, 150, 240) has its ryucad
+/// assembly marked a PCBA of the ryueda project and its design a design,
+/// so the assembly's lines are left out (#1659); every ninetieth from the
+/// seventy-fifth (75, 165, 255) has a design that also places the bare
+/// board `b<k>`, which item k+3 links (#1657).
 pub fn structure(seed: &str, n: usize) -> (BTreeMap<String, Vec<u8>>, crate::reps::Fixed) {
     use crate::id::Id;
     use crate::item::{ItemRef, Line, Link};
@@ -133,6 +138,15 @@ pub fn structure(seed: &str, n: usize) -> (BTreeMap<String, Vec<u8>>, crate::rep
             }
             reps.0
                 .insert(("ryucad".into(), cad.clone(), part(format!("a{k}"))), lines);
+            if k % 90 == 60 {
+                // A PCBA's assembly beside its design (item k links d<k>).
+                reps.1.insert(
+                    ("ryucad".into(), cad.clone(), part(format!("a{k}"))),
+                    crate::reps::Shape::Pcba {
+                        project: Some(eda.clone()),
+                    },
+                );
+            }
         }
         if k % 15 == 0 {
             items[k].links.push(Link {
@@ -140,17 +154,42 @@ pub fn structure(seed: &str, n: usize) -> (BTreeMap<String, Vec<u8>>, crate::rep
                 project: eda.clone(),
                 part: part(format!("d{k}")),
             });
-            reps.0.insert(
-                ("ryueda".into(), eda.clone(), part(format!("d{k}"))),
-                vec![RepLine {
-                    key: format!("self/c{k}\u{0}10k\u{0}R0603"),
+            let mut lines = vec![RepLine {
+                key: format!("self/c{k}\u{0}10k\u{0}R0603"),
+                project: Some(eda.clone()),
+                part: part(format!("c{k}")),
+                quantity: 3,
+                find: None,
+                refdes: Some("R1,R2,R3".into()),
+            }];
+            if k % 90 == 75 && k + 3 < ids.len() {
+                // The design's bare board, linked by item k+3 (#1657).
+                lines.push(RepLine {
+                    key: format!("board/b{k}\u{0}main\u{0}"),
                     project: Some(eda.clone()),
-                    part: part(format!("c{k}")),
-                    quantity: 3,
+                    part: part(format!("b{k}")),
+                    quantity: 1,
                     find: None,
-                    refdes: Some("R1,R2,R3".into()),
-                }],
-            );
+                    refdes: None,
+                });
+                items[k + 3].links.push(Link {
+                    product: "ryueda".into(),
+                    project: eda.clone(),
+                    part: part(format!("b{k}")),
+                });
+                reps.0.insert(
+                    ("ryueda".into(), eda.clone(), part(format!("b{k}"))),
+                    Vec::new(),
+                );
+            }
+            reps.0
+                .insert(("ryueda".into(), eda.clone(), part(format!("d{k}"))), lines);
+            if k % 90 == 60 {
+                reps.1.insert(
+                    ("ryueda".into(), eda.clone(), part(format!("d{k}"))),
+                    crate::reps::Shape::Design,
+                );
+            }
             if k + 5 < ids.len() {
                 items[k + 5].links.push(Link {
                     product: "ryueda".into(),
@@ -370,7 +409,7 @@ pub fn tree_mapping(
         lines: false,
     };
     t.key = name(&m.key);
-    for f in t.fields.values_mut() {
+    for f in t.fields.values_mut().filter(|f| f.value.is_none()) {
         f.from = name(&f.from);
     }
     for r in &mut t.class {

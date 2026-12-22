@@ -19,6 +19,7 @@ use ryu_board::shape::{Part, Piece, Shape};
 use ryu_copper::layout::HoleShape;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// One pad as an agent routes by it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,9 +39,9 @@ pub struct PadInfo {
     /// On every inner layer.
     pub inner: bool,
     pub net: Option<String>,
-    pub copper: Shape,
+    pub copper: Arc<Shape>,
     /// Its solder mask openings on the top and bottom, placed.
-    pub mask: [Option<Shape>; 2],
+    pub mask: [Option<Arc<Shape>>; 2],
     /// What its openings changed by, and what said so (ryueda 16.B).
     pub openings: PadOpenings,
     /// The footprint pad's own pour connection, when it sets one.
@@ -49,11 +50,15 @@ pub struct PadInfo {
     pub thermal: Option<(i64, i64)>,
     /// Its copper per copper layer, by index: `None` where it has none
     /// (not on that side, or unused copper left out), placed.
-    pub layers: Vec<Option<Shape>>,
+    pub layers: Vec<Option<Arc<Shape>>>,
     pub unused: crate::footprint::Unused,
     /// `<occurrence>#<group>` for a pad in its footprint's jumper group
     /// (ryueda 22.C): joined inside the part.
     pub joined: Option<String>,
+    /// The board hole whose ring this is, for a plated hole of no part
+    /// (#1383): its reference and occurrence are the hole's own
+    /// (`<board>:hole/<id>`), its pad name empty.
+    pub hole: Option<crate::id::Id>,
 }
 
 /// A pad's openings as built (ryueda 16.B): each side's change and source
@@ -181,7 +186,7 @@ pub struct TrackInfo {
     pub net: String,
     pub layer: super::file::CopperLayer,
     pub width_nm: i64,
-    pub shape: Shape,
+    pub shape: Arc<Shape>,
     /// Never moved by a shove (ryueda 8.B reads it).
     pub locked: bool,
 }
@@ -193,6 +198,7 @@ impl ViaInfo {
             .then(|| self.layers.get(l - self.from))
             .flatten()
             .and_then(Option::as_ref)
+            .map(|v| &**v)
     }
 
     /// Its diameter on layer `l` of its span (its own off the span).
@@ -225,12 +231,12 @@ pub struct ViaInfo {
     pub at: Point,
     pub drill_nm: i64,
     pub diameter_nm: i64,
-    pub shape: Shape,
+    pub shape: Arc<Shape>,
     /// Never moved by a shove (ryueda 8.B reads it).
     pub locked: bool,
     /// Its copper per layer of its span, by index from `from`: `None`
     /// where unused copper was left out (`flashed`), else its disc there.
-    pub layers: Vec<Option<Shape>>,
+    pub layers: Vec<Option<Arc<Shape>>>,
     /// Its diameter per layer of its span, by index from `from`.
     pub diameters: Vec<i64>,
     pub unused: crate::footprint::Unused,
@@ -276,7 +282,7 @@ pub fn disc(at: Point, d: i64) -> Shape {
 pub struct Reach {
     pub layer: usize,
     pub net: String,
-    pub shape: Shape,
+    pub shape: Arc<Shape>,
     /// The shape's box, grown by [`REACH_MARGIN_NM`]: copper outside it
     /// is never measured.
     bounds: Option<ryu_board::geom::Rect>,
@@ -287,7 +293,7 @@ pub struct Reach {
 const REACH_MARGIN_NM: i64 = 10_000;
 
 impl Reach {
-    pub fn new(layer: usize, net: String, shape: Shape) -> Reach {
+    pub fn new(layer: usize, net: String, shape: Arc<Shape>) -> Reach {
         let bounds = shape.bounds().map(|r| ryu_board::geom::Rect {
             min: r.min.offset(-REACH_MARGIN_NM, -REACH_MARGIN_NM),
             max: r.max.offset(REACH_MARGIN_NM, REACH_MARGIN_NM),
@@ -361,13 +367,78 @@ pub fn flashed(
         })
 }
 
+/// A layer's entry: the layer, its owner and the shape drawn.
+pub type LayerEntry = (String, String, Arc<Shape>);
+
+/// A board hole as drawn (#1383): its drill and, when plated with a
+/// ring, the ring as a pad of no part on every copper layer, its mask
+/// opening the ring grown by `mask` on both sides, and the layers'
+/// entries that draw them (owner `<board>:hole/<id>`).
+pub fn board_hole(
+    board: &str,
+    hid: &crate::id::Id,
+    h: &super::file::Hole,
+    mask: &super::opening::Change,
+    n: usize,
+) -> (HoleInfo, Option<PadInfo>, Vec<LayerEntry>) {
+    let owner = format!("{board}:hole/{hid}");
+    let at = Point::new(h.at[0], h.at[1]);
+    let hole = HoleInfo {
+        owner: owner.clone(),
+        shape: HoleShape::Round { at, d: h.drill_nm },
+        plated: h.plated,
+        of: HoleOf::Hole(hid.clone()),
+        span: (0, n - 1),
+    };
+    let Some(d) = h.pad_nm.filter(|_| h.plated) else {
+        return (hole, None, Vec::new());
+    };
+    let change = mask.clone();
+    let copper = Arc::new(disc(at, d));
+    let mask = Arc::new(disc(at, d + 2 * change.change_nm));
+    let mut layers: Vec<LayerEntry> = super::stackup::names(n)
+        .into_iter()
+        .map(|l| (l, owner.clone(), copper.clone()))
+        .collect();
+    for side in ["mask.top", "mask.bottom"] {
+        layers.push((side.to_owned(), owner.clone(), mask.clone()));
+    }
+    let per_layer = vec![Some(copper.clone()); n];
+    let pad = PadInfo {
+        reference: owner.clone(),
+        occurrence: owner,
+        number: None,
+        pad: String::new(),
+        at,
+        rotation_mdeg: 0,
+        size: [d, d],
+        top: true,
+        bottom: true,
+        inner: true,
+        net: h.net.clone(),
+        copper,
+        mask: [Some(mask.clone()), Some(mask)],
+        openings: PadOpenings {
+            mask: [Some(change.clone()), Some(change)],
+            ..PadOpenings::default()
+        },
+        connect: None,
+        thermal: None,
+        joined: None,
+        hole: Some(hid.clone()),
+        layers: per_layer,
+        unused: h.unused,
+    };
+    (hole, Some(pad), layers)
+}
+
 /// Everything a board draws.
 #[derive(Clone, Debug, Default)]
 pub struct BoardShapes {
     /// By layer (`copper.top`, `mask.top`, `paste.top`, `silk.top`,
     /// `fab.top`, `courtyard.top`, the same `.bottom`, and the
     /// footprints' other layers by their names), each with its owner.
-    pub layers: BTreeMap<String, Vec<(String, Shape)>>,
+    pub layers: BTreeMap<String, Vec<(String, Arc<Shape>)>>,
     pub holes: Vec<HoleInfo>,
     pub pads: Vec<PadInfo>,
     pub tracks: Vec<TrackInfo>,
@@ -417,7 +488,7 @@ impl PadInfo {
 
     /// Its copper on layer `l` of `n`, placed, if it has copper there.
     pub fn copper_on(&self, l: usize, _n: usize) -> Option<&Shape> {
-        self.layers.get(l).and_then(Option::as_ref)
+        self.layers.get(l).and_then(Option::as_ref).map(|v| &**v)
     }
 }
 
@@ -685,7 +756,7 @@ pub enum Obj {
 /// What one object adds, in the order [`build`] adds it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ObjShapes {
-    pub layers: Vec<(String, String, Shape)>,
+    pub layers: Vec<(String, String, Arc<Shape>)>,
     pub holes: Vec<HoleInfo>,
     pub pads: Vec<PadInfo>,
     pub tracks: Vec<TrackInfo>,
@@ -773,7 +844,7 @@ fn one(
             out.layers.push((
                 layer.to_owned(),
                 owner.clone(),
-                s.placed(&place, Polarity::Positive),
+                Arc::new(s.placed(&place, Polarity::Positive)),
             ));
         }
     };
@@ -939,13 +1010,14 @@ fn one(
             inner,
             net,
             joined: jumper.map(|g| format!("{}#{g}", o.reference)),
-            copper: placed,
-            mask,
+            copper: Arc::new(placed),
+            mask: mask.map(|m| m.map(Arc::new)),
             openings,
             connect: p.margins.zone_connect,
             thermal: p.thermal.as_ref().map(|t| (t.gap_nm, t.spoke_nm)),
-            layers,
+            layers: layers.into_iter().map(|l| l.map(Arc::new)).collect(),
             unused: p.unused,
+            hole: None,
         });
     }
     let refdes = o.label().to_owned();
@@ -1093,16 +1165,18 @@ pub(crate) fn part(
 /// for `footprint render` and the lint. Its reference reads `REF**` and
 /// its value its name, as KiCad shows a footprint on its own.
 pub fn footprint_alone(f: &Footprint) -> BoardShapes {
-    let o = Occ {
-        reference: "fp".into(),
-        refdes: Some("REF**".into()),
-        value: Some(f.name.clone()),
-        footprint_ref: None,
-        footprint: Some(f),
-        footprint_error: None,
-        nets: BTreeMap::new(),
-        dnp: false,
-    };
+    let o = Occ::new(
+        crate::board::occ::OccData {
+            reference: "fp".into(),
+            refdes: Some("REF**".into()),
+            value: Some(f.name.clone()),
+            footprint_ref: None,
+            footprint_error: None,
+            nets: BTreeMap::new(),
+            dnp: false,
+        },
+        Some(f),
+    );
     let place = Place {
         at: Point::ORIGIN,
         rot: Mdeg::new(0),
@@ -1192,7 +1266,7 @@ fn base_of<'a>(
             format!("preset {} isn't known", file.preset),
         )
     })?;
-    let n = super::stackup::copper_count(file);
+    let n = super::stackup::copper_count(&p.presets, file);
     Ok((file, preset, n))
 }
 
@@ -1357,6 +1431,7 @@ fn placement_piece(
 fn file_entry(
     board: &str,
     n: usize,
+    preset: &preset::Preset,
     base: &[u8; 32],
     b: &BoardFiles,
     k: &Obj,
@@ -1369,7 +1444,7 @@ fn file_entry(
         let (g, piece) = prev?.by.get(k)?;
         (g == h).then(|| piece.clone())
     };
-    let made = |h: [u8; 32], piece: ObjShapes| Some((h, std::sync::Arc::new(piece)));
+    let made = |h: [u8; 32], piece: ObjShapes| Some((h, Arc::new(piece)));
     match k {
         Obj::Placement(_) => None,
         Obj::Track(tid) => {
@@ -1382,7 +1457,7 @@ fn file_entry(
             if let Some(piece) = kept(&h) {
                 return Some((h, piece));
             }
-            let shape = track_shape(track)?;
+            let shape = Arc::new(track_shape(track)?);
             made(
                 h,
                 ObjShapes {
@@ -1430,7 +1505,10 @@ fn file_entry(
             let at = Point::new(via.at[0], via.at[1]);
             let shape = disc(at, via.diameter_nm);
             let diameters: Vec<i64> = (from..=to).map(|l| via.diameter_on(l, n)).collect();
-            let layers: Vec<Option<Shape>> = diameters.iter().map(|d| Some(disc(at, *d))).collect();
+            let layers: Vec<Option<Arc<Shape>>> = diameters
+                .iter()
+                .map(|d| Some(Arc::new(disc(at, *d))))
+                .collect();
             let mut piece = ObjShapes::default();
             for (k, layer) in super::stackup::names(n)[from..=to].iter().enumerate() {
                 if let Some(s) = &layers[k] {
@@ -1447,7 +1525,7 @@ fn file_entry(
                         piece.layers.push((
                             side.to_owned(),
                             format!("{board}:via/{vid}"),
-                            disc(at, via.diameter_on(l, n) + 2 * grow),
+                            disc(at, via.diameter_on(l, n) + 2 * grow).into(),
                         ));
                     }
                 }
@@ -1470,7 +1548,7 @@ fn file_entry(
                 at,
                 drill_nm: via.drill_nm,
                 diameter_nm: via.diameter_nm,
-                shape,
+                shape: Arc::new(shape),
                 locked: via.locked,
                 layers,
                 diameters,
@@ -1488,19 +1566,18 @@ fn file_entry(
             if let Some(piece) = kept(&h) {
                 return Some((h, piece));
             }
+            // A plated hole's ring is a pad of no part (#1383).
+            let mask = super::opening::Change {
+                change_nm: preset.mask_expansion_nm,
+                source: format!("preset:{}", preset.name),
+            };
+            let (info, ring, layers) = board_hole(board, hid, hole, &mask, n);
             made(
                 h,
                 ObjShapes {
-                    holes: vec![HoleInfo {
-                        owner: format!("{board}:hole/{hid}"),
-                        shape: HoleShape::Round {
-                            at: Point::new(hole.at[0], hole.at[1]),
-                            d: hole.drill_nm,
-                        },
-                        plated: false,
-                        of: HoleOf::Hole(hid.clone()),
-                        span: (0, n - 1),
-                    }],
+                    holes: vec![info],
+                    pads: ring.into_iter().collect(),
+                    layers,
                     ..ObjShapes::default()
                 },
             )
@@ -1557,9 +1634,11 @@ fn file_entry(
                     .with("drawing", did.as_str()),
                 );
             }
-            piece
-                .layers
-                .push((g.layer.clone(), format!("{board}:drawing/{did}"), shape));
+            piece.layers.push((
+                g.layer.clone(),
+                format!("{board}:drawing/{did}"),
+                Arc::new(shape),
+            ));
             made(h, piece)
         }
     }
@@ -1627,7 +1706,7 @@ pub fn pieces(p: &Project, b: &BoardFiles, prev: Option<&Pieces>) -> Result<Piec
         .zip(&hashed)
         .map(|((o, place, fields), h)| {
             kept(&Obj::Placement(o.reference.clone()), h).unwrap_or_else(|| {
-                std::sync::Arc::new(placement_piece(
+                Arc::new(placement_piece(
                     &board,
                     o,
                     *place,
@@ -1675,7 +1754,7 @@ pub fn pieces(p: &Project, b: &BoardFiles, prev: Option<&Pieces>) -> Result<Piec
             Obj::Placement(_) => unreachable!("files only"),
         };
         let at = file_of(b, &mut key, folder, stem);
-        if let Some(e) = file_entry(&board, n, &base, b, &k, &at, prev, open.as_ref()) {
+        if let Some(e) = file_entry(&board, n, &preset, &base, b, &k, &at, prev, open.as_ref()) {
             by.insert(k, e);
         }
     }
@@ -1740,7 +1819,7 @@ fn carried(
                         let h = placement_hash(&pr.base, o, &file, &footprint_hash(o), open);
                         let piece = match pr.by.get(&k) {
                             Some((g, piece)) if *g == h => piece.clone(),
-                            _ => std::sync::Arc::new(placement_piece(
+                            _ => Arc::new(placement_piece(
                                 board,
                                 o,
                                 place_of(pl),
@@ -1755,7 +1834,7 @@ fn carried(
                     _ => None,
                 }
             }
-            _ => file_entry(board, n, &pr.base, b, &k, &file, Some(pr), open),
+            _ => file_entry(board, n, preset, &pr.base, b, &k, &file, Some(pr), open),
         };
         match entry {
             Some(e) => {
@@ -1818,7 +1897,7 @@ fn flash_with(
             ))
         })
         .collect();
-    let mut gone: Vec<(String, String, Shape)> = Vec::new();
+    let mut gone: Vec<(String, String, Arc<Shape>)> = Vec::new();
     for v in out.vias.iter_mut().filter(|v| v.unused != Unused::Keep) {
         let (from, to) = (v.from, v.to);
         for (k, name) in names[from..=to].iter().enumerate() {
@@ -1842,11 +1921,15 @@ fn flash_with(
         }
     }
     for p in out.pads.iter_mut().filter(|p| p.unused != Unused::Keep) {
-        // Its copper sits in the layer lists under its occurrence.
-        let owner = p
-            .reference
-            .rsplit_once('/')
-            .map_or(String::new(), |(o, _)| o.to_owned());
+        // Its copper sits in the layer lists under its occurrence; a
+        // plated hole's ring under the hole (#1383).
+        let owner = if p.hole.is_some() {
+            p.reference.clone()
+        } else {
+            p.reference
+                .rsplit_once('/')
+                .map_or(String::new(), |(o, _)| o.to_owned())
+        };
         for (l, name) in names.iter().enumerate() {
             let Some(s) = p.layers[l].clone() else {
                 continue;
@@ -1889,7 +1972,7 @@ pub fn assemble(
     let mut out = BoardShapes {
         copper_layers: n,
         name: file.name.clone(),
-        id: board.clone(),
+        id: board,
         net_names: ps.net_names.clone(),
         ..BoardShapes::default()
     };
@@ -1897,10 +1980,13 @@ pub fn assemble(
     let concat = crate::profile::stage("assemble.concat");
     for (_, piece) in ps.by.values() {
         for (layer, owner, s) in &piece.layers {
-            out.layers
-                .entry(layer.clone())
-                .or_default()
-                .push((owner.clone(), s.clone()));
+            match out.layers.get_mut(layer.as_str()) {
+                Some(v) => v.push((owner.clone(), s.clone())),
+                None => {
+                    out.layers
+                        .insert(layer.clone(), vec![(owner.clone(), s.clone())]);
+                }
+            }
         }
         out.holes.extend(piece.holes.iter().cloned());
         out.pads.extend(piece.pads.iter().cloned());
@@ -1914,13 +2000,406 @@ pub fn assemble(
         notices.extend(piece.notices.iter().cloned());
     }
     drop(concat);
-    // The effective outline (ryueda 9.A), before the pours that fill it.
-    let cuts: Vec<(String, Region)> = ps
-        .by
+    finish(p, b, ps, prev_pours, file, &preset, n, out, notices)
+}
+
+/// Whether [`assemble`] can build `b`'s shapes: what it reads that can
+/// fail, read first, so a caller that gives up its old shapes to
+/// [`assemble_edit`] knows it gets new ones back.
+pub fn assemblable(p: &Project, b: &BoardFiles) -> Result<()> {
+    base_of(p, b)?;
+    if !b.pours.is_empty() {
+        super::rules::of(p, b)?;
+    }
+    Ok(())
+}
+
+/// The outline [`assemble`] would give `ps`: its region and edges.
+pub fn outline_of(p: &Project, b: &BoardFiles, ps: &Pieces) -> Result<(Shape, Shape)> {
+    let (file, _, _) = base_of(p, b)?;
+    let eff = effective(file, &cuts_of(ps));
+    Ok((eff.region, eff.edges))
+}
+
+fn cuts_of(ps: &Pieces) -> Vec<(String, Region)> {
+    ps.by
         .values()
         .flat_map(|(_, piece)| piece.cuts.iter().cloned())
+        .collect()
+}
+
+/// How many entries each piece of a chunk adds to each of the shapes'
+/// lists (21.C, #1130): a chunk kept whole moves this many of each.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Counts {
+    holes: usize,
+    pads: usize,
+    tracks: usize,
+    vias: usize,
+    courtyards: usize,
+    designators: usize,
+    keepouts: usize,
+    copper_graphics: usize,
+    notices: usize,
+    /// By layer name, in name order.
+    layers: Vec<(String, usize)>,
+}
+
+impl Counts {
+    fn of<'a>(pieces: impl Iterator<Item = &'a ObjShapes>) -> Counts {
+        let mut c = Counts::default();
+        let mut layers: BTreeMap<&str, usize> = BTreeMap::new();
+        for x in pieces {
+            c.holes += x.holes.len();
+            c.pads += x.pads.len();
+            c.tracks += x.tracks.len();
+            c.vias += x.vias.len();
+            c.courtyards += x.courtyards.len();
+            c.designators += x.designators.len();
+            c.keepouts += x.keepouts.len();
+            c.copper_graphics += x.copper_graphics.len();
+            c.notices += x.notices.len();
+            for (l, _, _) in &x.layers {
+                *layers.entry(l.as_str()).or_default() += 1;
+            }
+        }
+        c.layers = layers.into_iter().map(|(l, n)| (l.to_owned(), n)).collect();
+        c
+    }
+}
+
+type PieceChunk = crate::pmap::Chunk<Obj, ([u8; 32], Arc<ObjShapes>)>;
+
+/// The pieces' chunks with their [`Counts`] (21.C): held beside the
+/// pieces they were counted from, and read only while every chunk is
+/// that very chunk.
+#[derive(Clone, Debug, Default)]
+pub struct Spans(Vec<(PieceChunk, Counts)>);
+
+impl Spans {
+    /// Every chunk of `ps` counted.
+    pub fn of(ps: &Pieces) -> Spans {
+        Spans(
+            ps.by
+                .chunks()
+                .map(|c| {
+                    let n = Counts::of(c.values().map(|(_, x)| &**x));
+                    (c, n)
+                })
+                .collect(),
+        )
+    }
+
+    #[cfg(test)]
+    fn counts(&self) -> Vec<Counts> {
+        self.0.iter().map(|(_, n)| n.clone()).collect()
+    }
+
+    /// Whether these are `ps`'s chunks, each the same one.
+    fn fits(&self, ps: &Pieces) -> bool {
+        self.0.len() == ps.by.chunks().len()
+            && self
+                .0
+                .iter()
+                .zip(ps.by.chunks())
+                .all(|((c, _), d)| c.ptr_eq(&d))
+    }
+
+    /// These spans for `now`, whose keys and hashes are `was`'s (a write
+    /// that changed nothing a piece is built from): the same counts on
+    /// `now`'s chunks, else none.
+    pub fn carried(&self, was: &Pieces, now: &Pieces) -> Spans {
+        let chunks: Vec<PieceChunk> = now.by.chunks().collect();
+        if !self.fits(was) || chunks.len() != self.0.len() {
+            return Spans::default();
+        }
+        Spans(
+            chunks
+                .into_iter()
+                .zip(&self.0)
+                .map(|(c, (_, n))| (c, n.clone()))
+                .collect(),
+        )
+    }
+}
+
+/// What an object, or a chunk of them, adds to the old shapes and the
+/// new, in the pieces' order: kept (its hash held), dropped or added.
+enum Step<'a> {
+    /// A chunk both pieces share: this many of each list moved.
+    Chunk(&'a Counts),
+    Keep(&'a ObjShapes),
+    Drop(&'a ObjShapes),
+    Add(&'a ObjShapes),
+}
+
+/// The steps from `was` to `now`, by [`crate::pmap::PMap::walk`]: a
+/// chunk both share is one step, read from `spans` (`was`'s).
+fn steps<'a>(was: &'a Pieces, now: &'a Pieces, spans: &'a Spans) -> Vec<Step<'a>> {
+    use crate::pmap::Walk;
+    let mut out = Vec::new();
+    for w in was.by.walk(&now.by) {
+        match w {
+            Walk::Shared(i, _) => out.push(Step::Chunk(&spans.0[i].1)),
+            Walk::Entry(_, Some((g, x)), Some((h, y))) => {
+                if g == h {
+                    out.push(Step::Keep(x));
+                } else {
+                    out.push(Step::Drop(x));
+                    out.push(Step::Add(y));
+                }
+            }
+            Walk::Entry(_, Some((_, x)), None) => out.push(Step::Drop(x)),
+            Walk::Entry(_, None, Some((_, y))) => out.push(Step::Add(y)),
+            Walk::Entry(_, None, None) => {}
+        }
+    }
+    out
+}
+
+/// Edits of a concatenation, in order: where in the old one, how many
+/// old entries go, and the new ones that take their place.
+type Edits<T> = Vec<(usize, usize, Vec<T>)>;
+
+/// An edit at `at`, joined to the last when it starts where that ends (a
+/// changed object's drop and add are one edit).
+fn push_edit<T>(edits: &mut Edits<T>, at: usize, gone: usize, new: &[T])
+where
+    T: Clone,
+{
+    if gone == 0 && new.is_empty() {
+        return;
+    }
+    if let Some(last) = edits.last_mut().filter(|l| l.0 + l.1 == at) {
+        last.1 += gone;
+        last.2.extend_from_slice(new);
+        return;
+    }
+    edits.push((at, gone, new.to_vec()));
+}
+
+/// `old` cut to its first `end` entries and edited (21.C, #1130): a few
+/// edits splice it in place, from the back, so what they don't reach
+/// stays where it is; many build it again in one pass.
+fn splice_all<T>(mut old: Vec<T>, end: usize, edits: Edits<T>) -> Vec<T> {
+    old.truncate(end);
+    if edits.len() <= 16 {
+        for (at, gone, new) in edits.into_iter().rev() {
+            old.splice(at..at + gone, new);
+        }
+        return old;
+    }
+    let mut out = Vec::with_capacity(old.len());
+    let mut it = old.into_iter();
+    let mut pos = 0;
+    for (at, gone, new) in edits {
+        out.extend(it.by_ref().take(at - pos));
+        if gone > 0 {
+            it.nth(gone - 1);
+        }
+        out.extend(new);
+        pos = at + gone;
+    }
+    out.extend(it);
+    out
+}
+
+/// `old`, a concatenation of the old pieces' `field`s, edited to the new
+/// pieces': kept spans stay, dropped ones go, added ones are cloned in.
+/// What follows the last piece's span (`old`'s tail) is dropped.
+fn edit_field<T: Clone>(
+    old: Vec<T>,
+    steps: &[Step],
+    count: impl Fn(&Counts) -> usize,
+    field: impl Fn(&ObjShapes) -> &[T],
+) -> Vec<T> {
+    let mut pos = 0;
+    let mut edits: Edits<T> = Vec::new();
+    for st in steps {
+        match st {
+            Step::Chunk(c) => pos += count(c),
+            Step::Keep(x) => pos += field(x).len(),
+            Step::Drop(x) => {
+                let n = field(x).len();
+                push_edit(&mut edits, pos, n, &[]);
+                pos += n;
+            }
+            Step::Add(y) => push_edit(&mut edits, pos, 0, field(y)),
+        }
+    }
+    splice_all(old, pos, edits)
+}
+
+/// [`assemble`]`(p, b, now, &old.pours)`, built from `old`, the shapes
+/// [`assemble`] gave `was` (21.C, #1130): each chunk of pieces both
+/// share, and each object whose hash held, moves its entries over, so the
+/// cost is in what changed. `spans` are `was`'s chunks counted, made
+/// again when they aren't. Gives the old shapes' pours back too, for the
+/// caller's delta and dirty set, and `now`'s spans. Not for boards that
+/// leave unused copper out: `flash` there edits other objects' copper.
+pub fn assemble_edit(
+    p: &Project,
+    b: &BoardFiles,
+    was: &Pieces,
+    now: &Pieces,
+    mut old: BoardShapes,
+    spans: &Spans,
+) -> Result<(BoardShapes, Vec<super::pour::PourInfo>, Spans)> {
+    let (file, preset, n) = base_of(p, b)?;
+    let concat = crate::profile::stage("assemble.concat");
+    let made;
+    let spans = if spans.fits(was) {
+        spans
+    } else {
+        let _s = crate::profile::stage("assemble.spans");
+        made = Spans::of(was);
+        &made
+    };
+    let steps = steps(was, now, spans);
+    // The pours' regions lie first on their layers: off, by count.
+    let names = super::stackup::names(n);
+    let mut under: BTreeMap<&str, usize> = BTreeMap::new();
+    for f in &old.pours {
+        *under.entry(names[f.layer].as_str()).or_default() += f.regions.len();
+    }
+    for (name, k) in under {
+        if let Some(v) = old.layers.get_mut(name) {
+            v.drain(..k.min(v.len()));
+        }
+    }
+    // Each layer's list, edited where the changed pieces' entries lie.
+    struct Lane {
+        name: String,
+        old: Vec<(String, Arc<Shape>)>,
+        pos: usize,
+        edits: Edits<(String, Arc<Shape>)>,
+    }
+    let mut lanes: Vec<Lane> = std::mem::take(&mut old.layers)
+        .into_iter()
+        .map(|(name, old)| Lane {
+            name,
+            old,
+            pos: 0,
+            edits: Vec::new(),
+        })
         .collect();
-    let eff = effective(file, &cuts);
+    let lane = |lanes: &mut Vec<Lane>, name: &str| -> usize {
+        match lanes.iter().position(|l| l.name == name) {
+            Some(i) => i,
+            None => {
+                lanes.push(Lane {
+                    name: name.to_owned(),
+                    old: Vec::new(),
+                    pos: 0,
+                    edits: Vec::new(),
+                });
+                lanes.len() - 1
+            }
+        }
+    };
+    for st in &steps {
+        match st {
+            Step::Chunk(c) => {
+                for (layer, k) in &c.layers {
+                    let i = lane(&mut lanes, layer);
+                    lanes[i].pos += k;
+                }
+            }
+            Step::Keep(x) => {
+                for (layer, _, _) in &x.layers {
+                    let i = lane(&mut lanes, layer);
+                    lanes[i].pos += 1;
+                }
+            }
+            Step::Drop(x) => {
+                for (layer, _, _) in &x.layers {
+                    let i = lane(&mut lanes, layer);
+                    let l = &mut lanes[i];
+                    push_edit(&mut l.edits, l.pos, 1, &[]);
+                    l.pos += 1;
+                }
+            }
+            Step::Add(y) => {
+                for (layer, owner, s) in &y.layers {
+                    let i = lane(&mut lanes, layer);
+                    let l = &mut lanes[i];
+                    push_edit(&mut l.edits, l.pos, 0, &[(owner.clone(), s.clone())]);
+                }
+            }
+        }
+    }
+    type Lanes = Vec<(String, Vec<(String, Arc<Shape>)>)>;
+    let lanes: Lanes = lanes
+        .into_iter()
+        .map(|l| (l.name, splice_all(l.old, l.pos, l.edits)))
+        .collect();
+    let pours = std::mem::take(&mut old.pours);
+    macro_rules! edit {
+        ($f:ident) => {
+            edit_field(std::mem::take(&mut old.$f), &steps, |c| c.$f, |x| &x.$f)
+        };
+    }
+    let out = BoardShapes {
+        layers: lanes.into_iter().filter(|(_, v)| !v.is_empty()).collect(),
+        holes: edit!(holes),
+        pads: edit!(pads),
+        tracks: edit!(tracks),
+        vias: edit!(vias),
+        courtyards: edit!(courtyards),
+        designators: edit!(designators),
+        keepouts: edit!(keepouts),
+        copper_graphics: edit!(copper_graphics),
+        copper_layers: n,
+        name: file.name.clone(),
+        id: b.id.to_string(),
+        net_names: now.net_names.clone(),
+        ..BoardShapes::default()
+    };
+    // The outline's notices follow the pieces': off with the tail.
+    let notices = edit!(notices);
+    // `now`'s spans: the shared chunks' counts, the rest counted.
+    let mut shared: Vec<Option<usize>> = vec![None; now.by.chunks().len()];
+    for w in was.by.walk(&now.by) {
+        if let crate::pmap::Walk::Shared(i, j) = w {
+            shared[j] = Some(i);
+        }
+    }
+    let next = Spans(
+        now.by
+            .chunks()
+            .zip(shared)
+            .map(|(c, s)| {
+                let n = match s {
+                    Some(i) => spans.0[i].1.clone(),
+                    None => Counts::of(c.values().map(|(_, x)| &**x)),
+                };
+                (c, n)
+            })
+            .collect(),
+    );
+    drop(concat);
+    let out = finish(p, b, now, &pours, file, &preset, n, out, notices)?;
+    Ok((out, pours, next))
+}
+
+/// What [`assemble`] and [`assemble_edit`] do after the concatenation:
+/// the outline, flashed copper, the pours filled and put under, the
+/// notices.
+#[allow(clippy::too_many_arguments)]
+fn finish(
+    p: &Project,
+    b: &BoardFiles,
+    ps: &Pieces,
+    prev_pours: &[super::pour::PourInfo],
+    file: &Board,
+    preset: &Arc<preset::Preset>,
+    n: usize,
+    mut out: BoardShapes,
+    mut notices: Vec<Fault>,
+) -> Result<BoardShapes> {
+    let board = out.id.clone();
+    // The effective outline (ryueda 9.A), before the pours that fill it.
+    let eff = effective(file, &cuts_of(ps));
     out.outline = eff.region;
     out.edges = eff.edges;
     notices.extend(eff.notices);
@@ -1934,13 +2413,13 @@ pub fn assemble(
             .collect();
         let rules = super::rules::of(p, b)?;
         let stage = crate::profile::stage("assemble.pours");
-        out.pours = super::pour::fill_all(&pours, &out, &rules, &preset, prev_pours);
+        out.pours = super::pour::fill_all(&pours, &out, &rules, preset, prev_pours);
         drop(stage);
         // Each copper layer's pours go under what is on it, so the pads
         // and vias they connect show over them (#1174). Gerbers merge by
         // polarity, so the order changes no file's coverage.
         let names = super::stackup::names(n);
-        let mut under: BTreeMap<&str, Vec<(String, Shape)>> = BTreeMap::new();
+        let mut under: BTreeMap<&str, Vec<(String, Arc<Shape>)>> = BTreeMap::new();
         for f in &out.pours {
             let name = names[f.layer].as_str();
             for r in &f.regions {
@@ -2034,7 +2513,11 @@ pub(crate) mod tests {
             Reach::new(
                 layer,
                 net.to_owned(),
-                crate::board::testing::rect(Point::new(x, 5_000_000), 2_000_000, 200_000),
+                Arc::new(crate::board::testing::rect(
+                    Point::new(x, 5_000_000),
+                    2_000_000,
+                    200_000,
+                )),
             )
         };
         let tracks = vec![
@@ -2101,6 +2584,17 @@ pub(crate) mod tests {
         extra: &[(String, String)],
     ) -> (tempfile::TempDir, Project, crate::id::Id) {
         let (dir, p) = crate::netlist::tests::project(&[]);
+        placed_in(dir, p, layers, extra)
+    }
+
+    /// [`placed_on`] for the project `p` in `dir`: every part placed, and
+    /// `extra` files beside them.
+    pub(crate) fn placed_in(
+        dir: tempfile::TempDir,
+        p: Project,
+        layers: usize,
+        extra: &[(String, String)],
+    ) -> (tempfile::TempDir, Project, crate::id::Id) {
         let design = crate::netlist::one_design(&p, None).unwrap();
         let (_, occs) = occ::occurrences(&p, &design).unwrap();
         let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
@@ -2565,6 +3059,60 @@ pub(crate) mod tests {
             .sum()
     }
 
+    /// #1383: a plated hole is its drill and a ring of no part on every
+    /// layer, its mask the ring grown; an unplated one is its drill.
+    #[test]
+    fn a_plated_hole_is_a_ring_on_every_layer_and_its_mask() {
+        let h = crate::board::file::Hole {
+            at: [5_000_000, 5_000_000],
+            drill_nm: 3_200_000,
+            plated: true,
+            pad_nm: Some(6_000_000),
+            net: Some("n".into()),
+            unused: Default::default(),
+            mcad: None,
+        };
+        let id = crate::id::Id::parse("m1", "hole").unwrap();
+        let mask = super::super::opening::Change {
+            change_nm: 50_000,
+            source: "preset:jlc-2l".into(),
+        };
+        let (hole, ring, layers) = board_hole("b", &id, &h, &mask, 4);
+        assert!(hole.plated);
+        assert_eq!((hole.owner.as_str(), hole.span), ("b:hole/m1", (0, 3)));
+        let ring = ring.expect("a ring");
+        let at = Point::new(5_000_000, 5_000_000);
+        assert_eq!(ring.reference, "b:hole/m1");
+        assert_eq!(ring.net.as_deref(), Some("n"));
+        assert!((0..4).all(|l| ring.on(l, 4)));
+        assert_eq!(*ring.copper, disc(at, 6_000_000));
+        assert_eq!(
+            ring.mask.clone().map(|m| m.map(|m| (*m).clone())),
+            [Some(disc(at, 6_100_000)), Some(disc(at, 6_100_000))]
+        );
+        assert_eq!(ring.openings.mask, [Some(mask.clone()), Some(mask.clone())]);
+        let names: Vec<&str> = layers.iter().map(|(l, _, _)| l.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "copper.top",
+                "copper.in1",
+                "copper.in2",
+                "copper.bottom",
+                "mask.top",
+                "mask.bottom"
+            ]
+        );
+        let plain = crate::board::file::Hole {
+            plated: false,
+            pad_nm: None,
+            net: None,
+            ..h
+        };
+        let (hole, ring, layers) = board_hole("b", &id, &plain, &mask, 2);
+        assert!(!hole.plated && ring.is_none() && layers.is_empty());
+    }
+
     #[test]
     fn routes_are_drawn_on_their_layers_with_their_drills() {
         let (_d, p0, _) = placed();
@@ -2756,6 +3304,222 @@ pub(crate) mod tests {
         );
     }
 
+    /// Shapes edited from the old ones by the changed pieces (21.C,
+    /// #1130) are the shapes assembled whole, field for field and in
+    /// order, for each kind of edit, on a board with a pour; and the old
+    /// pours come back as they were.
+    #[test]
+    fn assembled_by_edit_equals_assembled_whole() {
+        let (_d0, p0, id) = placed();
+        let net = a_net(&p0);
+        let pour = super::super::pour::Pour::whole(&net, super::super::file::CopperLayer::Top);
+        let pour = crate::doc::to_string(&pour, super::super::file::POUR_KIND, 1);
+        let track = |at: i64| {
+            format!(
+                r#"{{"format":1,"kind":"ryueda.track","layer":"top","net":"{net}","points":[[{at},1000000],[{},1000000]],"width_nm":250000}}"#,
+                at + 1_000_000
+            )
+        };
+        let via = format!(
+            r#"{{"at":[9000000,1000000],"diameter_nm":600000,"drill_nm":300000,"format":2,"kind":"ryueda.via","net":"{net}"}}"#
+        );
+        let keepout = |x: i64| {
+            format!(
+                r#"{{"contour":{{"edges":[{{"to":[{},0],"type":"line"}},{{"to":[{},2000000],"type":"line"}},{{"to":[{x},2000000],"type":"line"}},{{"to":[{x},0],"type":"line"}}],"start":[{x},0]}},"format":1,"keeps":["vias"],"kind":"ryueda.keepout","layers":["top"]}}"#,
+                x + 2_000_000,
+                x + 2_000_000
+            )
+        };
+        let base: Vec<(String, String)> = vec![
+            ("boards/b/pours/p1.json".into(), pour.clone()),
+            ("boards/b/tracks/t1.json".into(), track(1_000_000)),
+            ("boards/b/keepouts/k1.json".into(), keepout(0)),
+        ];
+        let (_d, p, _) = placed_with(&base);
+        let b = &p.boards[&id];
+        let first = pieces(&p, b, None).unwrap();
+        let old = assemble(&p, b, &first, &[]).unwrap();
+        assert_eq!(old.pours.len(), 1);
+        let o = first
+            .by
+            .keys()
+            .find_map(|k| match k {
+                Obj::Placement(r) => Some(r.clone()),
+                _ => None,
+            })
+            .unwrap();
+        let placement = format!(
+            "boards/b/placements/{}.json",
+            super::super::file::placement_name(&o)
+        );
+        let with = |add: &[(&str, String)], drop: &[&str]| -> Vec<(String, String)> {
+            let mut v: Vec<(String, String)> = base
+                .iter()
+                .filter(|(k, _)| !drop.contains(&k.as_str()))
+                .cloned()
+                .collect();
+            for (k, t) in add {
+                v.retain(|(j, _)| j != k);
+                v.push(((*k).to_owned(), t.clone()));
+            }
+            v
+        };
+        let edits: Vec<(&str, Vec<(String, String)>)> = vec![
+            ("a track added", with(&[("boards/b/tracks/t2.json", track(5_000_000))], &[])),
+            ("a track moved", with(&[("boards/b/tracks/t1.json", track(3_000_000))], &[])),
+            ("a track deleted", with(&[], &["boards/b/tracks/t1.json"])),
+            ("a via added", with(&[("boards/b/vias/v2.json", via.clone())], &[])),
+            (
+                "a part moved",
+                with(
+                    &[(
+                        placement.as_str(),
+                        r#"{"at":[1000000,1000000],"format":1,"kind":"ryueda.placement","rotation_mdeg":0}"#.to_owned(),
+                    )],
+                    &[],
+                ),
+            ),
+            (
+                "a keepout swapped",
+                with(&[("boards/b/keepouts/k2.json", keepout(6_000_000))], &["boards/b/keepouts/k1.json"]),
+            ),
+            ("nothing", with(&[], &[])),
+        ];
+        for (what, files) in edits {
+            let (_d2, p2, _) = placed_with(&files);
+            let b2 = &p2.boards[&id];
+            let now = pieces(&p2, b2, Some(&first)).unwrap();
+            let whole = assemble(&p2, b2, &now, &old.pours).unwrap();
+            // From counted spans and from none (counted on the way): the
+            // same shapes, and `now`'s spans as counting them afresh.
+            let (again, _, _) =
+                assemble_edit(&p2, b2, &first, &now, old.clone(), &Spans::default()).unwrap();
+            let (mut edited, pours, spans) =
+                assemble_edit(&p2, b2, &first, &now, old.clone(), &Spans::of(&first)).unwrap();
+            assert!(spans.fits(&now), "{what}");
+            assert_eq!(spans.counts(), Spans::of(&now).counts(), "{what}");
+            assert!(again.pours == edited.pours, "{what}");
+            let mut again = again;
+            again.pours.clear();
+            // The pours by value (their grown obstacles are a cache in a
+            // hash map, never compared), the rest field for field.
+            assert!(edited.pours == whole.pours, "{what}");
+            let mut whole = whole;
+            edited.pours.clear();
+            whole.pours.clear();
+            assert_eq!(format!("{edited:?}"), format!("{whole:?}"), "{what}");
+            assert_eq!(format!("{again:?}"), format!("{whole:?}"), "{what}");
+            assert_eq!(pours, old.pours, "{what}");
+        }
+    }
+
+    /// On a board of several chunks of pieces, a one-track edit moves the
+    /// chunks it didn't touch whole, and gives what assembling whole gives
+    /// (21.C, #1130).
+    #[test]
+    fn chunks_kept_whole_assemble_as_a_whole_build() {
+        let (_d0, p0, id) = placed();
+        let net = a_net(&p0);
+        let track = |at: i64, y: i64| {
+            format!(
+                r#"{{"format":1,"kind":"ryueda.track","layer":"top","net":"{net}","points":[[{at},{y}],[{},{y}]],"width_nm":100000}}"#,
+                at + 200_000
+            )
+        };
+        let many: Vec<(String, String)> = (0..1_500i64)
+            .map(|i| {
+                (
+                    format!("boards/b/tracks/t{i:04}.json"),
+                    track(
+                        1_000_000 + (i % 40) * 300_000,
+                        1_000_000 + (i / 40) * 300_000,
+                    ),
+                )
+            })
+            .collect();
+        let (_d, p, _) = placed_with(&many);
+        let b = &p.boards[&id];
+        let first = pieces(&p, b, None).unwrap();
+        assert!(first.by.chunks().len() >= 2, "several chunks");
+        let old = assemble(&p, b, &first, &[]).unwrap();
+        let spans = Spans::of(&first);
+        for (what, at) in [
+            ("the first", 0usize),
+            ("a middle", 700),
+            ("the last", 1_499),
+        ] {
+            let mut files = many.clone();
+            files[at].1 = track(500_000, 500_000);
+            let (_d2, p2, _) = placed_with(&files);
+            let b2 = &p2.boards[&id];
+            // What `carried` gives a live session (the design held, so
+            // only the changed file's piece is new): two loads never
+            // share a design token, so it is put together by hand.
+            let fresh = pieces(&p2, b2, None).unwrap();
+            let moved = first.by.changed(&fresh.by);
+            assert_eq!(moved.len(), 1, "{what}: one piece moved");
+            let mut now = first.clone();
+            now.by.insert(moved[0].clone(), fresh.by[&moved[0]].clone());
+            now.files = fresh.files.clone();
+            assert_eq!(now.by, fresh.by, "{what}: carried by hand");
+            let shared = first
+                .by
+                .walk(&now.by)
+                .iter()
+                .filter(|w| matches!(w, crate::pmap::Walk::Shared(..)))
+                .count();
+            assert!(shared >= 1, "{what}: no chunk kept whole");
+            let whole = assemble(&p2, b2, &now, &old.pours).unwrap();
+            let (edited, _, next) =
+                assemble_edit(&p2, b2, &first, &now, old.clone(), &spans).unwrap();
+            assert_eq!(
+                format!("{edited:?}"),
+                format!("{whole:?}"),
+                "{what} track moved"
+            );
+            assert_eq!(next.counts(), Spans::of(&now).counts(), "{what}");
+        }
+    }
+
+    /// Edits spliced in place (few) or built again (many) give what
+    /// applying them one by one to a copy gives (21.C, #1130).
+    #[test]
+    fn spliced_edits_equal_edits_built_again() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = |m: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % m as u64) as usize
+        };
+        for round in 0..200 {
+            let len = 1 + next(300);
+            let old: Vec<usize> = (0..len).collect();
+            let end = len - next(len.min(5));
+            let mut edits: Edits<usize> = Vec::new();
+            let mut pos = 0;
+            for _ in 0..next(40) {
+                pos += next(8);
+                if pos > end {
+                    break;
+                }
+                let gone = next(3).min(end - pos);
+                let new: Vec<usize> = (0..next(3)).map(|k| 1_000 + round * 10 + k).collect();
+                push_edit(&mut edits, pos, gone, &new);
+                pos += gone;
+            }
+            let mut want: Vec<usize> = Vec::new();
+            let mut at = 0;
+            for (e, gone, new) in &edits {
+                want.extend(&old[at..*e]);
+                want.extend(new);
+                at = e + gone;
+            }
+            want.extend(&old[at..end]);
+            assert_eq!(splice_all(old, end, edits), want, "round {round}");
+        }
+    }
+
     #[test]
     fn unchanged_objects_reuse_their_pieces() {
         let (_d, p, id) = placed();
@@ -2810,7 +3574,7 @@ pub(crate) mod tests {
                 .into_iter()
                 .flatten()
                 .filter(|(w, _)| *w == owner)
-                .map(|(_, sh)| sh.clone())
+                .map(|(_, sh)| (**sh).clone())
                 .collect()
         };
         let before = silk(&build(&p0, &p0.boards[&id]).unwrap());
@@ -3297,16 +4061,18 @@ pub(crate) mod tests {
                 .get_mut(&crate::id::Id::parse("p1", "pad").unwrap())
                 .unwrap()
                 .rotation_mdeg = r;
-            let o = Occ {
-                reference: "u1".into(),
-                refdes: Some("U1".into()),
-                value: None,
-                footprint_ref: None,
-                footprint: Some(&f),
-                footprint_error: None,
-                nets: BTreeMap::new(),
-                dnp: false,
-            };
+            let o = Occ::new(
+                crate::board::occ::OccData {
+                    reference: "u1".into(),
+                    refdes: Some("U1".into()),
+                    value: None,
+                    footprint_ref: None,
+                    footprint_error: None,
+                    nets: BTreeMap::new(),
+                    dnp: false,
+                },
+                Some(&f),
+            );
             let place = Place {
                 at: Point::ORIGIN,
                 rot: Mdeg::new(place_rot),

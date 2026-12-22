@@ -474,6 +474,23 @@ pub fn objects(
             });
         }
     }
+    // Harnesses (plan 18.C): the line keyed as the layout keys it.
+    if let Ok(blk) = &b.block.item {
+        for hid in blk.harnesses.keys() {
+            out.push(Object {
+                kind: Kind::Harness,
+                key: format!("harness:{hid}"),
+                id: format!("harness/{}/{hid}", b.id),
+                block: block.clone(),
+                regions: Vec::new(),
+                class: None,
+                rail: None,
+                component_class: None,
+                libcomp: None,
+                tags: Default::default(),
+            });
+        }
+    }
     if let Some(Ok(l)) = &b.layout {
         for (rid, r) in &l.regions {
             out.push(Object {

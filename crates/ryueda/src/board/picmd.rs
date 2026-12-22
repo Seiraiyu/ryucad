@@ -414,7 +414,7 @@ fn ran(session: &mut Session, bid: &Id, only: Option<&str>, files: bool) -> Resu
     let nl = session.netlist(&design)?;
     let p = session.project();
     let file = crate::board::cmd::board_of(&p.boards[&bid])?;
-    let st = stackup::of(file);
+    let st = stackup::of(&p.presets, file);
     let s = &check.shapes;
     let rails = rail_nets(p, &design, &nl);
     // The rail as every command reads a net (ryueda 18.B): by name, ID or

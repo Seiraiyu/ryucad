@@ -108,6 +108,10 @@ pub fn lines_of(p: &Project, occs: &[&Occurrence], build: u64) -> Vec<Line> {
             continue;
         };
         let comp = *comp;
+        // Footprint-only parts are placed but never bought (ryueda 18.E).
+        if comp.is_some_and(|c| c.footprint_only) {
+            continue;
+        }
         let value = o.value.clone().unwrap_or_default();
         let footprint = o
             .footprint
@@ -168,7 +172,7 @@ pub fn lines_of(p: &Project, occs: &[&Occurrence], build: u64) -> Vec<Line> {
             }
         });
         let name = o.refdes.clone().unwrap_or_else(|| o.reference.clone());
-        if crate::erc::occurrence_dnp_of(p, o, comp) {
+        if crate::conn::dnp_of(p, o, comp) {
             acc.dnp.push(name);
         } else {
             acc.refdes.push(name);
@@ -425,6 +429,8 @@ pub fn get(session: &mut crate::session::Session, ask: &Ask) -> crate::error::Re
     let all: Vec<&Occurrence> = n.occurrences.iter().collect();
     let mut lines = lines_of(p, &all, build);
     with_properties(session, p, commit.as_deref(), &mut lines);
+    // The bare boards' lines come last; `kind` marks them in the answer.
+    let parts = lines.len();
     lines.extend(board_lines(&board_files, p, &design, build, &releases));
     let mut v = serde_json::json!({
         "schema": ryupdm::lines::SCHEMA,
@@ -451,7 +457,19 @@ pub fn get(session: &mut crate::session::Session, ask: &Ask) -> crate::error::Re
             ));
         }
     } else {
-        v["lines"] = lines.iter().map(ryupdm::lines::line_json).collect();
+        v["lines"] = lines
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                let mut j = ryupdm::lines::line_json(l);
+                // A bare board's line says so (ryuplm 10.A): its part reads
+                // `board/<id>`, as a library alias named `board` would.
+                if i >= parts {
+                    j["kind"] = serde_json::json!("board");
+                }
+                j
+            })
+            .collect();
         if csv {
             v["csv"] = serde_json::json!(ryupdm::lines::csv(&lines, &config, &COLUMNS));
         }
@@ -636,7 +654,7 @@ mod tests {
         let populated = n
             .occurrences
             .iter()
-            .filter(|o| !crate::erc::occurrence_dnp(&p, o))
+            .filter(|o| !crate::conn::dnp(&p, o))
             .count() as u64;
         assert_eq!(lines.iter().map(|l| l.quantity).sum::<u64>(), populated);
         let mut keys: Vec<&str> = lines.iter().map(|l| l.key.as_str()).collect();

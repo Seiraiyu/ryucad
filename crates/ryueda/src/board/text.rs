@@ -59,7 +59,7 @@ pub fn centred(
     // Each character advances (width + offset) scaled to w; the last has
     // no offset after it.
     let advance = i128::from(f.width + f.offset) * i128::from(w) / i128::from(f.width);
-    let drawn = advance * (n - 1) + i128::from(w);
+    let drawn = i128::from(drawn_width(string, w));
     let turn = Place {
         at: Point::new(at[0], at[1]),
         rot: Mdeg::new(rotation_mdeg),
@@ -148,6 +148,46 @@ pub fn drawn_size(string: &str, size_nm: [i64; 2]) -> [i64; 2] {
     [width as i64, h + (lines.len() as i64 - 1) * pitch]
 }
 
+/// How long `string` is drawn at character width `w`: each character
+/// advances (width + offset) scaled to `w`, the last without its offset
+/// (KiCad's overbar markup left out, as `centred` draws it).
+pub fn drawn_width(string: &str, w: i64) -> i64 {
+    let f = builtin_font();
+    let (plain, _) = overbars(string);
+    let n = plain.chars().count() as i128;
+    if n == 0 {
+        return 0;
+    }
+    let advance = i128::from(f.width + f.offset) * i128::from(w) / i128::from(f.width);
+    (advance * (n - 1) + i128::from(w)) as i64
+}
+
+/// Where a string whose box's corner is `corner` is centred (#1685):
+/// Altium places a string by its box's lower left in the text's own
+/// frame, or its lower right when the string is mirrored, turned by its
+/// rotation; ryueda by its centre. The box is the drawn length long and
+/// `size_nm[1]` high (one line).
+pub fn from_corner(
+    string: &str,
+    corner: [i64; 2],
+    rotation_mdeg: i64,
+    size_nm: [i64; 2],
+    mirrored: bool,
+) -> [i64; 2] {
+    let half = drawn_width(string, size_nm[0]) / 2;
+    let turn = Place {
+        at: Point::new(corner[0], corner[1]),
+        rot: Mdeg::new(rotation_mdeg),
+        mirror: false,
+        scale: None,
+    };
+    let c = turn.point(Point::new(
+        if mirrored { -half } else { half },
+        size_nm[1] / 2,
+    ));
+    [c.x, c.y]
+}
+
 /// `${REFERENCE}` and `${VALUE}` in a footprint's text, filled in.
 pub fn substitute(text: &str, refdes: &str, value: &str) -> String {
     text.replace("${REFERENCE}", refdes)
@@ -157,6 +197,28 @@ pub fn substitute(text: &str, refdes: &str, value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `from_corner` turns Altium's corner into ryueda's centre (#1685):
+    /// the gbpp strings of the table in plan 23.B, Task 5.
+    #[test]
+    fn a_corner_becomes_a_centre() {
+        let size = [812_800, 812_800];
+        let l = drawn_width("GND", size[0]);
+        assert_eq!(
+            from_corner("GND", [57_489_095, 45_803_094], 270_000, size, true),
+            [57_489_095 + 406_400, 45_803_094 + l / 2]
+        );
+        let l = drawn_width("CHG5V", size[0]);
+        assert_eq!(
+            from_corner("CHG5V", [61_720_000, 47_750_000], 90_000, size, false),
+            [61_720_000 - 406_400, 47_750_000 + l / 2]
+        );
+        let l = drawn_width("VBAT+", size[0]);
+        assert_eq!(
+            from_corner("VBAT+", [57_180_000, 39_590_000], 0, size, true),
+            [57_180_000 - l / 2, 39_590_000 + 406_400]
+        );
+    }
 
     #[test]
     fn text_is_centred_on_its_place() {

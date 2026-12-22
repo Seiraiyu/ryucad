@@ -14,12 +14,13 @@ use crate::symbol::{self, PinType};
 use ryusch::geom::{GRID, Nm, Side};
 use ryusch::input::{self, Flow, Graphic, NetKind, Part, PartKind, Pin, PinKind};
 use ryusch::layout::Layout;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A block's layout file, in its folder.
 pub const LAYOUT: &str = "layout.json";
 pub const LAYOUT_KIND: &str = "ryueda.layout";
-/// The newest layout format this build reads: 6 holds labels on wires,
+/// The newest layout format this build reads: 7 holds buses of more than
+/// two ends or ending at bus pins (plan 18.C); 6 holds labels on wires,
 /// `label` instructions and grouped nets (plan 18.B); 5 holds a region
 /// titled by its ID (plan 3.A); 4 holds off-sheet
 /// connectors, drawn buses and notes (plan 2.C); 3 holds regions, with each
@@ -27,7 +28,7 @@ pub const LAYOUT_KIND: &str = "ryueda.layout";
 /// the region and paper instructions (plan 2.A); 2 a lasting pin-level
 /// `align` (plan 1.D); every other layout is written at 1. A layout of
 /// format 1 or 2 reads as one with no regions, at the project's paper.
-pub const LAYOUT_FORMAT: u64 = 6;
+pub const LAYOUT_FORMAT: u64 = 7;
 /// What the PDF's border takes on every side of the paper.
 pub const BORDER: Nm = 10_000_000;
 /// The band at the foot of a page under the built-in title block (plan
@@ -72,7 +73,15 @@ pub fn layout_text(l: &Layout) -> String {
 /// What a part's layout key names: its component for a unit
 /// (`<component>:<n>`), else the key itself.
 pub(crate) fn part_of(key: &str) -> &str {
-    const KEEP: [&str; 6] = ["instance:", "port:", "rail:", "bus:", "region:", "note:"];
+    const KEEP: [&str; 7] = [
+        "instance:",
+        "port:",
+        "rail:",
+        "bus:",
+        "harness:",
+        "region:",
+        "note:",
+    ];
     if KEEP.iter().any(|p| key.starts_with(p)) {
         return key;
     }
@@ -218,7 +227,9 @@ fn node_key(n: &Node) -> Option<String> {
         Node::Net(id) => Some(id.to_string()),
         Node::Rail(id) => Some(format!("rail:{id}")),
         Node::Port(id) => Some(format!("port:{id}")),
-        Node::Nc => None,
+        // Plan 18.C: a bus or harness carries many nets; its pin is drawn
+        // through `Pin::bus`, never as one net's.
+        Node::Nc | Node::Bus(_) | Node::Harness(_) => None,
     }
 }
 
@@ -293,6 +304,8 @@ pub enum Of {
     },
     Instance(Id),
     Port(Id),
+    /// A harness's connector (plan 18.C), by the harness's ID.
+    Harness(Id),
 }
 
 /// The block as ryusch reads it, and what each part stands for.
@@ -521,6 +534,8 @@ fn placeholder(
                 net,
                 nc,
                 show_number: true,
+                bus: None,
+                harness: None,
                 layers: Vec::new(),
             }
         })
@@ -597,6 +612,8 @@ pub(crate) fn unit_part(sym: &crate::symbol::Symbol, unit: u32, key: String, pre
                 net: None,
                 nc: false,
                 show_number: sym.pins.len() > 2,
+                bus: None,
+                harness: None,
                 layers: Vec::new(),
             }
         })
@@ -619,6 +636,30 @@ pub(crate) fn unit_part(sym: &crate::symbol::Symbol, unit: u32, key: String, pre
         graphics,
         pins,
     }
+}
+
+/// A harness connector's entries (plan 18.C): one a top-level member the
+/// sheet's components use, named by the member and carrying its used
+/// leaf's net, where it uses one leaf of it; else one a used leaf, named
+/// by its path. A member's members split out only where they're used.
+pub fn connector_entries(h: &input::Harness, used: &BTreeSet<usize>) -> Vec<(String, usize)> {
+    let mut groups: Vec<(&str, Vec<&(String, usize)>)> = Vec::new();
+    for leaf in h.leaves.iter().filter(|(_, n)| used.contains(n)) {
+        let top = leaf.0.split('.').next().unwrap_or(&leaf.0);
+        match groups.iter_mut().find(|(t, _)| *t == top) {
+            Some((_, list)) => list.push(leaf),
+            None => groups.push((top, vec![leaf])),
+        }
+    }
+    let mut out = Vec::new();
+    for (top, list) in groups {
+        if let [one] = list[..] {
+            out.push((top.to_owned(), one.1));
+        } else {
+            out.extend(list.iter().map(|(path, n)| (path.clone(), *n)));
+        }
+    }
+    out
 }
 
 pub fn build(p: &Project, b: &BlockFiles) -> Result<Built> {
@@ -704,11 +745,46 @@ pub fn build(p: &Project, b: &BlockFiles) -> Result<Built> {
             key: format!("bus:{id}"),
             name: bus.name.clone(),
             members: bus
-                .nets
-                .iter()
+                .net_ids()
                 .filter_map(|n| index.get(n.as_str()).copied())
                 .collect(),
         })
+        .collect();
+    let bus_index: BTreeMap<&str, usize> = block
+        .buses
+        .keys()
+        .enumerate()
+        .map(|(k, id)| (id.as_str(), k))
+        .collect();
+    // The block's harnesses (plan 18.C): each bound leaf, in its type's
+    // order, with its net; a leaf bound to no net of the block, or a type
+    // that doesn't read, is left out (check reports it).
+    let types = crate::harness::types_of(p);
+    let harnesses: Vec<input::Harness> = block
+        .harnesses
+        .iter()
+        .map(|(id, h)| {
+            let key = crate::harness::type_key(p, &b.id, &h.ty);
+            let leaves = crate::harness::leaves(&types, &key)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|leaf| {
+                    let n = h.bind.get(&leaf).and_then(|n| index.get(n.as_str()))?;
+                    Some((leaf, *n))
+                })
+                .collect();
+            input::Harness {
+                key: format!("harness:{id}"),
+                name: h.name.clone(),
+                leaves,
+            }
+        })
+        .collect();
+    let harness_index: BTreeMap<&str, usize> = block
+        .harnesses
+        .keys()
+        .enumerate()
+        .map(|(k, id)| (id.as_str(), k))
         .collect();
     let net_of = |n: Option<&Node>| n.and_then(node_key).and_then(|k| index.get(&k).copied());
     let all_layers = layers(p, &b.id);
@@ -880,6 +956,29 @@ pub fn build(p: &Project, b: &BlockFiles) -> Result<Built> {
             })
             .unwrap_or_default();
         let mut part = ryusch::shape::stack_symbol(&format!("instance:{iid}"), &name, &ports);
+        // Plan 18.C: a bus port is one thick pin carrying the bus its
+        // instance maps it to.
+        // So is a harness port, carrying its harness.
+        if let Some(c) = child {
+            for (pid, port) in &c.ports {
+                let (bus, harness) = match (port.kind, i.ports.get(pid)) {
+                    (crate::conn::PortKind::Bus, Some(Node::Bus(bid))) => {
+                        (bus_index.get(bid.as_str()).copied(), None)
+                    }
+                    (crate::conn::PortKind::Harness, Some(Node::Harness(hid))) => {
+                        (None, harness_index.get(hid.as_str()).copied())
+                    }
+                    (crate::conn::PortKind::Net, _) => continue,
+                    _ => (None, None),
+                };
+                if let Some(pin) = part.pins.iter_mut().find(|x| x.number == pid.as_str()) {
+                    pin.net = None;
+                    pin.layers.clear();
+                    pin.bus = bus;
+                    pin.harness = harness;
+                }
+            }
+        }
         part.value = match stacks.get(iid) {
             Some(list) => list.iter().map(Id::as_str).collect::<Vec<_>>().join(", "),
             None => iid.to_string(),
@@ -889,13 +988,63 @@ pub fn build(p: &Project, b: &BlockFiles) -> Result<Built> {
     }
     for (pid, port) in &block.ports {
         let key = format!("port:{pid}");
-        parts.push(ryusch::shape::port_symbol(
+        let mut flag = ryusch::shape::port_symbol(
             &key,
             &port.name,
             flow(port.direction),
             index.get(&key).copied(),
-        ));
+        );
+        // Plan 18.C: a bus port's flag carries its bus.
+        if port.kind == crate::conn::PortKind::Bus
+            && let Some(b) = port.bus.as_ref().and_then(|b| bus_index.get(b.as_str()))
+            && let Some(pin) = flag.pins.first_mut()
+        {
+            pin.net = None;
+            pin.bus = Some(*b);
+        }
+        if port.kind == crate::conn::PortKind::Harness
+            && let Some(h) = port
+                .harness
+                .as_ref()
+                .and_then(|h| harness_index.get(h.as_str()))
+            && let Some(pin) = flag.pins.first_mut()
+        {
+            pin.net = None;
+            pin.harness = Some(*h);
+        }
+        parts.push(flag);
         of.push(Of::Port(pid.clone()));
+    }
+    // Plan 18.C: a harness with an end on the sheet (a block symbol's
+    // harness pin or its port's flag) whose leaves the block's components
+    // use gets a connector: its harness pin, and an entry a used member.
+    let used: BTreeSet<usize> = parts
+        .iter()
+        .zip(&of)
+        .filter(|(_, o)| matches!(o, Of::Unit { .. }))
+        .flat_map(|(part, _)| part.pins.iter().flat_map(|x| x.nets()))
+        .collect();
+    for (k, (hid, h)) in block.harnesses.iter().enumerate() {
+        let ended = parts
+            .iter()
+            .any(|part| part.pins.iter().any(|x| x.harness == Some(k)));
+        let entries = connector_entries(&harnesses[k], &used);
+        if !ended || entries.is_empty() {
+            continue;
+        }
+        let mut ports: Vec<(String, String, Flow, Vec<Option<usize>>)> = entries
+            .into_iter()
+            .map(|(name, n)| (name.clone(), name, Flow::Bidirectional, vec![Some(n)]))
+            .collect();
+        ports.push((h.name.clone(), h.name.clone(), Flow::Out, vec![None]));
+        let mut conn = ryusch::shape::stack_symbol(&format!("harness:{hid}#1"), &h.name, &ports);
+        if let Some(pin) = conn.pins.iter_mut().find(|x| x.number == h.name) {
+            pin.net = None;
+            pin.harness = Some(k);
+        }
+        conn.value = h.name.clone();
+        parts.push(conn);
+        of.push(Of::Harness(hid.clone()));
     }
     let mut built = Built {
         input: input::Block {
@@ -905,12 +1054,16 @@ pub fn build(p: &Project, b: &BlockFiles) -> Result<Built> {
             parts,
             nets,
             buses,
+            harnesses,
             ..input::Block::default()
         },
         of,
         stacks,
     };
     style_inputs(p, b, &mut built);
+    // What the rules in effect ask of the drawing (ryueda 18.D): steers
+    // the layout, gives way to written instructions, never stored.
+    built.input.derived = crate::rulelang::derive::for_block(p, b, &built);
     Ok(built)
 }
 
@@ -1101,6 +1254,7 @@ pub fn lay_restoring(
     built.input.relayout = relayout;
     let unknown = fill_notes(p, b, &mut built.input);
     let mut outcome = lay_out_kept(&built.input).map_err(|r| refusal(&b.id, r))?;
+    give_way(&mut built.input, &mut outcome).map_err(|r| refusal(&b.id, r))?;
     outcome.notes.extend(unknown);
     let stale = invalid.is_none()
         && instructions.is_none()
@@ -1112,6 +1266,69 @@ pub fn lay_restoring(
         stale,
         invalid,
     })
+}
+
+/// A rule steers, never refuses (ryueda 18.D): where the layout its
+/// derived instructions steer breaks a hard rule, the ones that moved
+/// what the rule names give way, then every one if that isn't enough,
+/// each with a `rule_overridden` note naming the rule (`by`: `hard:overlap`
+/// …). A layout already broken without them is left to the caller's
+/// refusal, as before.
+fn give_way(
+    input: &mut input::Block,
+    outcome: &mut ryusch::engine::Outcome,
+) -> std::result::Result<(), ryusch::instr::Refusal> {
+    if input.derived.is_empty() {
+        return Ok(());
+    }
+    let broken = ryusch::rules::check(input, &outcome.layout);
+    let Some(first) = broken.first() else {
+        return Ok(());
+    };
+    let rule = first.rule;
+    let names = |d: &input::Derived| {
+        d.instruction
+            .parts()
+            .iter()
+            .flat_map(|s| ryusch::instr::parts_named(input, s))
+            .any(|q| {
+                let key = &input.parts[q].key;
+                broken.iter().any(|v| {
+                    v.refs.iter().any(|r| {
+                        r == key
+                            || r.starts_with(&format!("{key}'s "))
+                            || r.split(' ')
+                                .any(|w| w.split_once('/').is_some_and(|(k, _)| k == key))
+                    })
+                })
+            })
+    };
+    let (named, kept): (Vec<_>, Vec<_>) = input.derived.iter().cloned().partition(|d| names(d));
+    let mut tries = Vec::new();
+    if !named.is_empty() && !kept.is_empty() {
+        tries.push((kept, named));
+    }
+    tries.push((Vec::new(), input.derived.clone()));
+    for (keep, dropped) in tries {
+        let mut again = input.clone();
+        again.derived = keep;
+        let mut o = lay_out_kept(&again)?;
+        if !ryusch::rules::check(&again, &o.layout).is_empty() {
+            continue;
+        }
+        for d in &dropped {
+            let text = serde_json::to_string(&d.instruction).unwrap_or_default();
+            o.notes.push(ryusch::engine::Note {
+                code: "rule_overridden".into(),
+                message: format!("{}'s {text} gives way: it would break a hard rule ({rule})", d.rule),
+                details: serde_json::json!({"rule": d.rule, "instruction": text, "by": format!("hard:{rule}")}),
+            });
+        }
+        *input = again;
+        *outcome = o;
+        return Ok(());
+    }
+    Ok(())
 }
 
 /// The property levels text in block `b` reads (its first layer's
@@ -1269,6 +1486,32 @@ pub fn alias(c: &crate::conn::Component) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Plan 18.C: a member's members split out only where they're used:
+    /// SPI is one entry while only SCK is used, two once MOSI is too.
+    #[test]
+    fn connector_entries_split_where_used() {
+        let h = input::Harness {
+            key: "harness:io".into(),
+            name: "IO".into(),
+            leaves: vec![
+                ("SPI.SCK".into(), 0),
+                ("SPI.MOSI".into(), 1),
+                ("LED1".into(), 2),
+                ("LED2".into(), 3),
+            ],
+        };
+        let names = |used: &[usize]| -> Vec<String> {
+            connector_entries(&h, &used.iter().copied().collect())
+                .into_iter()
+                .map(|(n, _)| n)
+                .collect()
+        };
+        assert_eq!(names(&[0, 2]), ["SPI", "LED1"]);
+        assert_eq!(names(&[0, 1, 2]), ["SPI.SCK", "SPI.MOSI", "LED1"]);
+        assert!(names(&[]).is_empty());
+        assert_eq!(connector_entries(&h, &[1].into())[0], ("SPI".to_owned(), 1));
+    }
     use crate::netlist::tests::project;
 
     #[test]

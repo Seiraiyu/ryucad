@@ -27,6 +27,24 @@ ryueda board edit main --stackup '{"layers":[{"kind":"copper","thickness_nm":350
 
 Long JSON is easier in a file: `--stackup @stackup.json`, or `-` to read stdin.
 
+### Roles, spans, finish and the fab's builds
+
+A copper layer can be a `plane` (with its `nets`) or `mixed`. A dielectric can say `form: core|prepreg`. `spans` lists the vias the board may make, and `finish`, `mask_colour`, `silk_colour` and `thickness_tolerance_ppm` say how it is built. All are optional.
+
+```sh run=divider
+ryueda preset stackups jlc-4l
+ryueda board stackup main
+```
+
+- **`board stackup B`** prints the stackup as a table: each copper layer's weight in ounces, role and plane nets; the total against the preset's thickness; the spans; the fab build it matches (`template`) and those the preset offers (`offered`); each impedance class's solved width per signal layer; and its warnings.
+- **`--stackup JSON|template:ID`** on `board stackup` answers the same for a stackup you propose, written nowhere: try a plane layer or a different build before writing it.
+- **`board edit B --stackup template:ID`** takes one of the preset's builds.
+- **Warnings, never errors:**
+  - `board_stackup_unoffered`: the stackup is none of the preset's builds, so the fab may not make it;
+  - `stackup_role`: a plane layer carries tracks of another net;
+  - `stackup_plane_empty`: a plane net has no pour on its layer.
+- **`drc_via_span`** is an error. With `spans`, every via must run between a declared span's layers; without them, the preset says (through only on `jlc-2l` and `jlc-4l`).
+
 ## Rules
 
 ```sh run=divider
@@ -35,6 +53,8 @@ ryueda board rules set main clearance=0.15mm track_width=0.2mm via=0.3mm,0.6mm
 ryueda board rules explain main R1/1
 ryueda board rules unset main clearance
 ```
+
+`board rules show B` answers `floors`, the least each rule may be on the board's preset. `class list --members` lists each class's nets (`<block>/<net>`) and rails (`rail/<id>`); `net edit <block>/<net> --class C` moves one.
 
 - **The keys.** Lengths: `clearance`, `track_width`, `via=DRILL,DIAMETER`, `hole_clearance`, `edge_clearance`, `courtyard_clearance`, `placement_grid`. Pours: `pour.clearance`, `pour.min_width`, `pour.thermal_gap`, `pour.thermal_spoke`. Pairs: `pair.gap`, `pair.width`, `pair.uncoupled_max`, `pair.skew_max`, `pair.via_pitch`. Lengths and tuning: `length.min`, `length.max`, `length.match`, `tune.amplitude`, `tune.spacing`. Per layer: `layer.<L>.track_width`, `layer.<L>.pair.gap`, `layer.<L>.pair.width`. Power integrity: `pi.*`. `board rules set --help` has the full list.
 - **`rules show`.** Gives each rule with its `source`: the preset, the board, a class, or ryueda's default.
@@ -55,12 +75,17 @@ ryueda board rules set main clearance_by.smd_pad/via=0.2mm same_net.smd_pad/via=
 ryueda board rules severity main silk_overlap=warning
 ryueda board rules severity main silk_overlap=default
 ryueda board rules set main mask.expansion=0.05mm via_mask=tented silk_to_mask=0.15mm designator_orientation=two
+ryueda board rules set main connect.spokes=4 connect.angle=45 plane_clearance=0.3mm plane_neck_min=0.5mm return_path=warning return_stitch_max=2mm
+ryueda board rules set main acute_angle_min=75 layer_pairs=top:bottom smd_to_corner=0.2mm smd_neck=80% smd_entry.corners=forbid smd_to_plane_max=1.5mm edge_clearance_by.via=0.4mm
+ryueda board rules add main gndpads --scope '{"all":[{"net":"rail:gnd"},{"kind":"pad"}]}' --priority 5 connect.style=solid
 ```
 
-- **Queries.** JSON: `{"net":"GND"}`, `{"class":"power"}`, `{"kind":"via"}` (also `track`, `smd_pad`, `th_pad`, `pad`, `pour`, `graphic`), `{"layer":["top"]}`, `{"part":"U1"}`, `{"footprint":"*0603*"}`, combined with `all`, `any` and `not`. A rule applies only where the query is known to match: a lookup that doesn't say what the item is never matches `{"not":{"kind":"via"}}`.
+- **Queries.** JSON: `{"net":"GND"}`, `{"class":"power"}`, `{"kind":"via"}` (also `track`, `smd_pad`, `th_pad`, `pad`, `pour`, `plane` (a whole pour), `graphic`), `{"layer":["top"]}`, `{"part":"U1"}`, `{"footprint":"*0603*"}`, combined with `all`, `any` and `not`. A rule applies only where the query is known to match: a lookup that doesn't say what the item is never matches `{"not":{"kind":"via"}}`.
 - **Pair rules.** With `--scope2` a rule sets the clearance between items matching each query exactly (`clearance`, `clearance_by.*` and `same_net.*` only). Without one, a pair takes the larger of its two sides' needs, so single-scope rules only raise.
 - **`clearance_by.A/B`.** Clearance by the two items' kinds (`track`, `smd_pad`, `th_pad`, `via`, `pour`, `graphic`), the lesser first: `smd_pad/via`, never `via/smd_pad`.
 - **Mask, paste and silk** (16.B; each also a scoped rule's field). `mask.expansion` (a length, negative shrinks), `mask.none` (no opening), `via_mask` (`tented`, `untented`, `plugged`, `filled`; plugged and filled vias are listed in the export's manifest), `paste.margin`, `paste.ratio` (as `-10%`), `paste.none`, `mask_sliver_min` (the narrowest mask between openings, `drc_mask_sliver`), `silk_to_mask` (`silk_over_pad`, an error), `silk_to_via` (`silk_over_via`), `silk_to_silk` (`silk_overlap`), `silk_to_edge` (`silk_off_board`), `silk_text.height_min` and `silk_text.stroke_min` (`silk_text_small`, an error), `designator_orientation` (`two`, `four`, `any`: `designator_unreadable`). `silk_ref_overlap` still reads as `silk_overlap` through ryueda 0.4, in `--code`, `severity` and waivers.
+- **Connections and planes** (16.C; each also a scoped rule's field). `connect.style` (`thermal`, `solid`, `none`), `connect.spokes` (2, 3 or 4: tried and wanted), `connect.spoke` and `connect.gap` (lengths), `connect.angle` (0 or 45). A pad's or via's connection resolves field by field: its footprint pad, a scoped pair rule, a scoped rule on the item, one on the pour, the pour's own `--connect`, the net's class, the board. `{"kind":"plane"}` matches whole pours (a `pour` query matches them too). `plane_clearance` is a plane's clearance to other nets' vias and pads (`rule_kind` `plane_clearance`). `plane_neck_min` (off unless set) makes a plane narrower than it `pour_neck`. `return_path` (`error`, `warning`, `off`; unset: an error on a net with an impedance target, else a warning) and `return_stitch_max` (2 mm) judge `drc_reference_split`.
+- **Copper and SMT pads** (16.D; each also a scoped rule's field; all warnings but `drc_layer_pair`). `acute_angle_min` (an angle, 90° unset): a track joint or a pour's drawn corner sharper than it is `copper_acute_angle`; a pour's fill wedges are not judged. `copper_sliver_min` (the preset's least track width unset): merged copper narrower is `copper_sliver`. Track ends touching nothing are `copper_antenna`. `layer_pairs` (`FROM:TO` by commas, unset: any span the preset drills): a via whose span isn't named is `drc_layer_pair`, an error. `edge_clearance_by.<track|via|pad|pour|hole|silk>`: the edge clearance for that kind, else `edge_clearance`. `smd_to_corner` (0.2 mm): a track's first bend nearer an SMD pad is `smd_to_corner`, unless a via or the net's own pad holds the bend. `smd_neck` (100% unset; `80%` or ppm): a track wider than that share of the pad's face it enters is `smd_neck`. `smd_entry.sides` (`any`, `ends`, `sides`), `.corners` (`forbid`, `allow`) and `.angle` (`axis`, `any`) judge how a track enters a pad (`smd_entry`, `details.broken`). `smd_to_plane_max` (2 mm): a decoupling capacitor's pad on a net with a full pour, further than that from a via into it, or reaching none, is `smd_to_plane`.
 - **`same_net.A/B`.** What two items of one net keep apart when they don't touch (`drc_same_net_spacing`): `smd_pad/smd_pad`, `smd_pad/track`, `smd_pad/via`, `th_pad/via`, `track/via`, `via/via`. `smd_pad/via` defaults to the preset's mask expansion plus its solder mask bridge (0.10 mm on JLC), so a via's mask keeps a bridge from the pad's opening.
 - **`via_in_pad`.** `forbidden`, `filled` or `allowed`: whether a via may sit in an SMD pad. It defaults to what the preset's fab offers (`jlc-2l` forbidden, `jlc-4l` filled). Via-in-pad is a design choice: a rule scoped to the part says so (`board rules add main vip --scope '{"part":"U1"}' --priority 1 via_in_pad=allowed`).
 - **Severities.** `CODE=error|warning|off` per board; `default` takes it back. `net_short`, `net_open`, `net_claim_mismatch` and `board_footprint_unsupported` can't change. A finding judged by a rule names it in `details.rule` (`rule:<id>`, `class:<id>`, `board`, `preset:<name>`) and `details.rule_kind`.

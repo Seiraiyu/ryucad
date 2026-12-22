@@ -1,0 +1,543 @@
+{
+  "board": "board/b",
+  "checks": {
+    "boards": [
+      {
+        "board": "board/b",
+        "drc": {
+          "added": [],
+          "errors": 3,
+          "removed": [],
+          "warnings": 1
+        },
+        "revision": "4af1018a9fe6791f7a1ed26e6d5673d4"
+      }
+    ]
+  },
+  "document": "fab",
+  "file": {
+    "annotations": {
+      "d1": {
+        "a": "outline",
+        "extent": "x",
+        "offset": -8000000,
+        "type": "linear",
+        "view": "v1"
+      },
+      "d2": {
+        "a": "outline",
+        "extent": "y",
+        "offset": 8000000,
+        "type": "linear",
+        "view": "v1"
+      },
+      "g1": {
+        "type": "datum",
+        "view": "v1"
+      },
+      "n1": {
+        "at": [
+          14000000,
+          44600000
+        ],
+        "sheet": "s1",
+        "template": "fab-notes",
+        "type": "note"
+      },
+      "t1": {
+        "at": [
+          344696000,
+          265400000
+        ],
+        "sheet": "s1",
+        "table": "drill",
+        "type": "table"
+      },
+      "t2": {
+        "at": [
+          346034000,
+          233900000
+        ],
+        "sheet": "s1",
+        "table": "stackup",
+        "type": "table"
+      },
+      "t3": {
+        "at": [
+          362739000,
+          190400000
+        ],
+        "sheet": "s1",
+        "table": "layers",
+        "type": "table"
+      }
+    },
+    "format": 1,
+    "kind": "ryueda.board-document",
+    "name": "Fabrication",
+    "sheets": {
+      "s1": {
+        "size": "ansi_b"
+      }
+    },
+    "type": "fabrication",
+    "views": {
+      "v1": {
+        "at": [
+          173348000,
+          162500000
+        ],
+        "content": "fabrication",
+        "scale": "10:1",
+        "sheet": "s1"
+      }
+    }
+  },
+  "findings": [],
+  "missing_fields": [
+    "class",
+    "finish",
+    "mask_colour",
+    "material",
+    "silk_colour"
+  ],
+  "reference": "b:document/fab",
+  "revision": "4af1018a9fe6791f7a1ed26e6d5673d4",
+  "sheets": [
+    {
+      "paper_mm": [
+        431.8,
+        279.4
+      ],
+      "sheet": "s1",
+      "views": [
+        {
+          "at_mm": [
+            173.348,
+            162.5
+          ],
+          "bounds_mm": [
+            [
+              123.34800000000001,
+              112.5
+            ],
+            [
+              223.348,
+              212.5
+            ]
+          ],
+          "scale": "10:1",
+          "view": "v1"
+        }
+      ]
+    }
+  ],
+  "tables": {
+    "t1": {
+      "header": [
+        "MARK",
+        "FINISHED SIZE",
+        "PLATING",
+        "KIND",
+        "SPAN",
+        "QTY"
+      ],
+      "kind": "drill",
+      "rows": [
+        [
+          "mark 1",
+          "⌀0.30",
+          "PTH",
+          "VIA",
+          "",
+          "1"
+        ],
+        [
+          "",
+          "",
+          "",
+          "",
+          "TOTAL",
+          "1"
+        ]
+      ]
+    },
+    "t2": {
+      "header": [
+        "LAYER",
+        "MATERIAL",
+        "THICKNESS",
+        "εr",
+        "COPPER"
+      ],
+      "kind": "stackup",
+      "rows": [
+        [
+          "copper.top",
+          "Cu",
+          "0.035",
+          "",
+          "1 oz"
+        ],
+        [
+          "dielectric 1",
+          "FR-4",
+          "1.530",
+          "—",
+          ""
+        ],
+        [
+          "copper.bottom",
+          "Cu",
+          "0.035",
+          "",
+          "1 oz"
+        ],
+        [
+          "TOTAL",
+          "",
+          "1.600",
+          "",
+          ""
+        ]
+      ]
+    },
+    "t3": {
+      "header": [
+        "FILE",
+        "CONTENT"
+      ],
+      "kind": "layers",
+      "rows": [
+        [
+          "b-copper-top.gtl",
+          "COPPER TOP"
+        ],
+        [
+          "b-copper-bottom.gbl",
+          "COPPER BOTTOM"
+        ],
+        [
+          "b-mask-top.gts",
+          "MASK TOP"
+        ],
+        [
+          "b-mask-bottom.gbs",
+          "MASK BOTTOM"
+        ],
+        [
+          "b-paste-top.gtp",
+          "PASTE TOP"
+        ],
+        [
+          "b-paste-bottom.gbp",
+          "PASTE BOTTOM"
+        ],
+        [
+          "b-silk-top.gto",
+          "SILK TOP"
+        ],
+        [
+          "b-silk-bottom.gbo",
+          "SILK BOTTOM"
+        ],
+        [
+          "b-profile.gm1",
+          "BOARD OUTLINE"
+        ],
+        [
+          "b-pth.drl",
+          "PLATED DRILL"
+        ],
+        [
+          "b-npth.drl",
+          "NON-PLATED DRILL"
+        ]
+      ]
+    }
+  }
+}
+
+{
+  "board": "board/b",
+  "checks": {
+    "boards": [
+      {
+        "board": "board/b",
+        "drc": {
+          "added": [],
+          "errors": 3,
+          "removed": [],
+          "warnings": 1
+        },
+        "revision": "5296eb154efda6f5768c30ea64465e37"
+      }
+    ]
+  },
+  "document": "fab",
+  "file": {
+    "annotations": {
+      "d1": {
+        "a": "outline",
+        "extent": "x",
+        "offset": -8000000,
+        "type": "linear",
+        "view": "v1"
+      },
+      "d2": {
+        "a": "outline",
+        "extent": "y",
+        "offset": 8000000,
+        "type": "linear",
+        "view": "v1"
+      },
+      "g1": {
+        "type": "datum",
+        "view": "v1"
+      },
+      "n1": {
+        "at": [
+          14000000,
+          44600000
+        ],
+        "sheet": "s1",
+        "template": "fab-notes",
+        "type": "note"
+      },
+      "t1": {
+        "at": [
+          344696000,
+          265400000
+        ],
+        "sheet": "s1",
+        "table": "drill",
+        "type": "table"
+      },
+      "t2": {
+        "at": [
+          346034000,
+          233900000
+        ],
+        "sheet": "s1",
+        "table": "stackup",
+        "type": "table"
+      },
+      "t3": {
+        "at": [
+          362739000,
+          190400000
+        ],
+        "sheet": "s1",
+        "table": "layers",
+        "type": "table"
+      }
+    },
+    "fields": {
+      "finish": "ENIG"
+    },
+    "format": 1,
+    "kind": "ryueda.board-document",
+    "name": "Fabrication",
+    "sheets": {
+      "s1": {
+        "size": "ansi_b"
+      }
+    },
+    "type": "fabrication",
+    "views": {
+      "v1": {
+        "at": [
+          173348000,
+          162500000
+        ],
+        "content": "fabrication",
+        "scale": "10:1",
+        "sheet": "s1"
+      }
+    }
+  },
+  "findings": [],
+  "missing_fields": [
+    "class",
+    "mask_colour",
+    "material",
+    "silk_colour"
+  ],
+  "reference": "b:document/fab",
+  "revision": "5296eb154efda6f5768c30ea64465e37",
+  "sheets": [
+    {
+      "paper_mm": [
+        431.8,
+        279.4
+      ],
+      "sheet": "s1",
+      "views": [
+        {
+          "at_mm": [
+            173.348,
+            162.5
+          ],
+          "bounds_mm": [
+            [
+              123.34800000000001,
+              112.5
+            ],
+            [
+              223.348,
+              212.5
+            ]
+          ],
+          "scale": "10:1",
+          "view": "v1"
+        }
+      ]
+    }
+  ],
+  "tables": {
+    "t1": {
+      "header": [
+        "MARK",
+        "FINISHED SIZE",
+        "PLATING",
+        "KIND",
+        "SPAN",
+        "QTY"
+      ],
+      "kind": "drill",
+      "rows": [
+        [
+          "mark 1",
+          "⌀0.30",
+          "PTH",
+          "VIA",
+          "",
+          "1"
+        ],
+        [
+          "",
+          "",
+          "",
+          "",
+          "TOTAL",
+          "1"
+        ]
+      ]
+    },
+    "t2": {
+      "header": [
+        "LAYER",
+        "MATERIAL",
+        "THICKNESS",
+        "εr",
+        "COPPER"
+      ],
+      "kind": "stackup",
+      "rows": [
+        [
+          "copper.top",
+          "Cu",
+          "0.035",
+          "",
+          "1 oz"
+        ],
+        [
+          "dielectric 1",
+          "FR-4",
+          "1.530",
+          "—",
+          ""
+        ],
+        [
+          "copper.bottom",
+          "Cu",
+          "0.035",
+          "",
+          "1 oz"
+        ],
+        [
+          "TOTAL",
+          "",
+          "1.600",
+          "",
+          ""
+        ]
+      ]
+    },
+    "t3": {
+      "header": [
+        "FILE",
+        "CONTENT"
+      ],
+      "kind": "layers",
+      "rows": [
+        [
+          "b-copper-top.gtl",
+          "COPPER TOP"
+        ],
+        [
+          "b-copper-bottom.gbl",
+          "COPPER BOTTOM"
+        ],
+        [
+          "b-mask-top.gts",
+          "MASK TOP"
+        ],
+        [
+          "b-mask-bottom.gbs",
+          "MASK BOTTOM"
+        ],
+        [
+          "b-paste-top.gtp",
+          "PASTE TOP"
+        ],
+        [
+          "b-paste-bottom.gbp",
+          "PASTE BOTTOM"
+        ],
+        [
+          "b-silk-top.gto",
+          "SILK TOP"
+        ],
+        [
+          "b-silk-bottom.gbo",
+          "SILK BOTTOM"
+        ],
+        [
+          "b-profile.gm1",
+          "BOARD OUTLINE"
+        ],
+        [
+          "b-pth.drl",
+          "PLATED DRILL"
+        ],
+        [
+          "b-npth.drl",
+          "NON-PLATED DRILL"
+        ]
+      ]
+    }
+  }
+}
+
+{
+  "board": "board/b",
+  "checks": {
+    "boards": [
+      {
+        "board": "board/b",
+        "drc": {
+          "added": [],
+          "errors": 3,
+          "removed": [],
+          "warnings": 1
+        },
+        "revision": "dac5fe58b21b2cfff27b4add2ad0b09e"
+      }
+    ]
+  },
+  "deleted": [
+    "fab"
+  ]
+}
+

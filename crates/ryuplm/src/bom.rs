@@ -414,6 +414,10 @@ impl Joined {
 /// link whose lines can't be read (`item_link_unresolved`), the children
 /// no item links (`bom_unlinked`, one listing them), and each own line
 /// naming an item a representation places too (`bom_line_twice`).
+/// An item linking a ryucad PCBA assembly and a ryueda design reads the
+/// assembly as a leaf, warning `item_pcba_mismatch` when the PCBA came
+/// from another ryueda project; a PCBA assembly with no design beside it
+/// reads as before, its `bom_unlinked` with a `hint` (#1659).
 pub fn of(
     cat: &Catalogue,
     linked: &BTreeMap<crate::links::Key, Id>,
@@ -444,14 +448,53 @@ pub fn of(
     let mut placed: BTreeSet<Id> = BTreeSet::new();
     let mut links: Vec<&crate::item::Link> = item.links.iter().collect();
     links.sort_by(|a, b| a.product.cmp(&b.product));
+    let mut reads = Vec::new();
     for link in links {
-        let read = match reps.lines(link, at) {
-            Ok(r) => r,
-            Err(e) => {
-                faults.push(Fault::of(Severity::Warning, e.with("item", id)));
-                continue;
-            }
+        match reps.lines(link, at) {
+            Ok(r) => reads.push((link, r)),
+            Err(e) => faults.push(Fault::of(Severity::Warning, e.with("item", id))),
+        }
+    }
+    // #1659: beside the board's ryueda design, a ryucad PCBA assembly is
+    // the design's geometry. The design's lines count the board's parts,
+    // so the assembly's are left out and each part counts once.
+    let design = reads
+        .iter()
+        .find(|(l, r)| l.product == "ryueda" && r.shape == crate::reps::Shape::Design)
+        .map(|(l, _)| l.project.clone());
+    let mut hint = None;
+    for (link, read) in &reads {
+        let crate::reps::Shape::Pcba { project } = &read.shape else {
+            continue;
         };
+        match (&design, project) {
+            (Some(d), Some(p)) if p != d => faults.push(Fault::of(
+                Severity::Warning,
+                Error::new(
+                    Code::ItemPcbaMismatch,
+                    format!(
+                        "item {id}: ryucad assembly {} is a PCBA from ryueda project {p}, but the item links a design of {d}; link the design the board is in",
+                        link.part
+                    ),
+                )
+                .with("item", id)
+                .with("pcba", p)
+                .with("project", d)
+                .with("part", &link.part),
+            )),
+            (Some(_), _) => {}
+            (None, _) => {
+                hint = Some(format!(
+                    "ryucad assembly {} is a PCBA: link the item to the board's ryueda design too, and the board's parts are counted from the design",
+                    link.part
+                ));
+            }
+        }
+    }
+    for (link, read) in reads {
+        if design.is_some() && matches!(read.shape, crate::reps::Shape::Pcba { .. }) {
+            continue;
+        }
         for rl in read.lines {
             let child_item = rl
                 .project
@@ -487,18 +530,19 @@ pub fn of(
         }
     }
     if !unlinked.is_empty() {
-        faults.push(Fault::of(
-            Severity::Warning,
-            Error::new(
-                Code::BomUnlinked,
-                format!(
-                    "item {id}: {} line(s) of its representations name parts no item links; link them to items",
-                    unlinked.len()
-                ),
-            )
-            .with("item", id)
-            .with("unlinked", unlinked),
-        ));
+        let mut e = Error::new(
+            Code::BomUnlinked,
+            format!(
+                "item {id}: {} line(s) of its representations name parts no item links; link them to items",
+                unlinked.len()
+            ),
+        )
+        .with("item", id)
+        .with("unlinked", unlinked);
+        if let Some(h) = hint {
+            e = e.with("hint", h);
+        }
+        faults.push(Fault::of(Severity::Warning, e));
     }
     for (i, l) in item.bom.iter().enumerate() {
         if let Some(c) = local(own, &l.item)
@@ -1124,7 +1168,7 @@ pub(crate) mod tests {
     }
 
     use crate::catalogue::tests::pid;
-    use crate::reps::{At, Fixed, RepLine};
+    use crate::reps::{At, Fixed, RepLine, Shape};
 
     pub(crate) fn link(product: &str, project: u8, part: &str) -> crate::item::Link {
         crate::item::Link {
@@ -1239,6 +1283,104 @@ pub(crate) mod tests {
         );
         assert_eq!(faults[1].error.details["pointer"], "/bom/1");
         assert!(faults.iter().all(|f| !f.is_error()));
+    }
+
+    fn shaped(reps: &mut Fixed, product: &str, project: u8, part: &str, shape: Shape) {
+        reps.1.insert(
+            (
+                product.into(),
+                pid(project),
+                Id::parse(part, "part").unwrap(),
+            ),
+            shape,
+        );
+    }
+
+    fn froms(cat: &crate::load::Catalogue, lines: &[Joined]) -> Vec<String> {
+        lines
+            .iter()
+            .map(|j| line_json(cat, j)["from"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// #1659: a PCBA's ryucad assembly beside its ryueda design is the
+    /// design's geometry. Its lines are left out, so the screw it placed
+    /// is no longer counted twice, and nothing is unlinked but ryueda's
+    /// own unlinked part.
+    #[test]
+    fn a_pcba_beside_its_design_counts_each_part_once() {
+        let (f, mut reps) = pcba();
+        shaped(
+            &mut reps,
+            "ryucad",
+            3,
+            "box",
+            Shape::Pcba {
+                project: Some(pid(4)),
+            },
+        );
+        shaped(&mut reps, "ryueda", 4, "main", Shape::Design);
+        let cat = crate::load::Catalogue::load(&f).unwrap();
+        let linked = crate::links::linked(&cat);
+        let (lines, faults) = of(&cat, &linked, &id("0000000000001"), &mut reps, &At::Working);
+        assert_eq!(froms(&cat, &lines), ["own", "own", "ryueda", "ryueda"]);
+        let codes: Vec<Code> = faults.iter().map(|f| f.error.code).collect();
+        assert_eq!(codes, [Code::BomUnlinked]);
+        assert_eq!(
+            faults[0].error.details["unlinked"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(faults[0].error.details.get("hint").is_none());
+    }
+
+    /// #1659: a PCBA from another ryueda project than the design linked is
+    /// `item_pcba_mismatch`; the design's lines still win.
+    #[test]
+    fn a_pcba_of_another_project_than_its_design_is_a_mismatch() {
+        let (f, mut reps) = pcba();
+        shaped(
+            &mut reps,
+            "ryucad",
+            3,
+            "box",
+            Shape::Pcba {
+                project: Some(pid(7)),
+            },
+        );
+        shaped(&mut reps, "ryueda", 4, "main", Shape::Design);
+        let cat = crate::load::Catalogue::load(&f).unwrap();
+        let linked = crate::links::linked(&cat);
+        let (lines, faults) = of(&cat, &linked, &id("0000000000001"), &mut reps, &At::Working);
+        assert_eq!(froms(&cat, &lines), ["own", "own", "ryueda", "ryueda"]);
+        let codes: Vec<Code> = faults.iter().map(|f| f.error.code).collect();
+        assert_eq!(codes, [Code::ItemPcbaMismatch, Code::BomUnlinked]);
+        let d = &faults[0].error.details;
+        assert_eq!(d["pcba"], pid(7).to_string());
+        assert_eq!(d["project"], pid(4).to_string());
+        assert_eq!(d["part"], "box");
+        assert_eq!(d["item"], "0000000000001");
+    }
+
+    /// #1659: a PCBA assembly with no design beside it reads its lines as
+    /// before, and its `bom_unlinked` says to link the design.
+    #[test]
+    fn a_pcba_alone_reads_its_lines_and_hints_at_the_design() {
+        let (f, mut reps) = pcba();
+        shaped(&mut reps, "ryucad", 3, "box", Shape::Pcba { project: None });
+        let cat = crate::load::Catalogue::load(&f).unwrap();
+        let linked = crate::links::linked(&cat);
+        let (lines, faults) = of(&cat, &linked, &id("0000000000001"), &mut reps, &At::Working);
+        assert_eq!(
+            froms(&cat, &lines),
+            ["own", "own", "ryucad", "ryucad", "ryueda", "ryueda"]
+        );
+        let codes: Vec<Code> = faults.iter().map(|f| f.error.code).collect();
+        assert_eq!(codes, [Code::BomUnlinked, Code::BomLineTwice]);
+        let hint = faults[0].error.details["hint"].as_str().unwrap();
+        assert!(hint.contains("ryueda design"), "{hint}");
     }
 
     #[cfg(feature = "cad")]

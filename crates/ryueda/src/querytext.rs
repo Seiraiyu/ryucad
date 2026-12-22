@@ -27,10 +27,29 @@ pub const KEYS: &[&str] = &[
     "value",
     "category",
     "within",
+    "libcomp",
+    "name",
+    "pin_name",
+    "pin_type",
+    "idiom",
+    "dnp",
+    "region",
+    "where",
 ];
 
 /// Keys whose value is a pattern, so `~` is theirs too.
-const PATTERNS: &[&str] = &["net", "diff_pair", "footprint", "part", "value", "finding"];
+const PATTERNS: &[&str] = &[
+    "net",
+    "diff_pair",
+    "footprint",
+    "part",
+    "value",
+    "finding",
+    "libcomp",
+    "name",
+    "pin_name",
+    "region",
+];
 
 fn invalid(term: &str, at: usize, why: impl Into<String>) -> Error {
     Error::new(Code::QueryInvalid, why.into())
@@ -286,6 +305,18 @@ fn build(key: &str, op: &str, value: Value, term: &str, at: usize) -> Result<Que
             "tag" => Query::Tag(v.into()),
             "value" => Query::Value(v.into()),
             "category" => Query::Category(v.into()),
+            "libcomp" => Query::Libcomp(v.into()),
+            "name" => Query::Name(v.into()),
+            "pin_name" => Query::PinName(v.into()),
+            "pin_type" => Query::PinType(v.into()),
+            "idiom" => Query::Idiom(v.into()),
+            "region" => Query::Region(v.into()),
+            "where" => Query::Where(v.into()),
+            "dnp" => match v {
+                "true" => Query::Dnp(true),
+                "false" => Query::Dnp(false),
+                _ => return Err(invalid(term, at, "dnp is true or false")),
+            },
             "side" => match v {
                 "top" => Query::Side(Side::Top),
                 "bottom" => Query::Side(Side::Bottom),
@@ -350,6 +381,7 @@ fn grouped(q: &Query, in_any: bool) -> String {
         ),
         Query::Side(s) => format!("side={}", if *s == Side::Top { "top" } else { "bottom" }),
         Query::Kind(k) => format!("kind={}", k.as_str()),
+        Query::Dnp(b) => format!("dnp={b}"),
         Query::Param(p) => format!("{}{}{}", p.name, p.op, quoted(&p.value)),
         Query::Within(w) => format!("within={}:{}", mm(w.distance_nm), paren(&w.of)),
         other => {
@@ -379,6 +411,13 @@ fn pair(q: &Query) -> Option<(&'static str, &str)> {
         Query::Tag(v) => ("tag", v),
         Query::Value(v) => ("value", v),
         Query::Category(v) => ("category", v),
+        Query::Libcomp(v) => ("libcomp", v),
+        Query::Name(v) => ("name", v),
+        Query::PinName(v) => ("pin_name", v),
+        Query::PinType(v) => ("pin_type", v),
+        Query::Idiom(v) => ("idiom", v),
+        Query::Region(v) => ("region", v),
+        Query::Where(v) => ("where", v),
         _ => return None,
     })
 }

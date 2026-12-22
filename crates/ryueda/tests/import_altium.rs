@@ -303,11 +303,11 @@ fn the_owners_altium_projects_import() {
     assert_eq!(c["result"]["ok"], true, "{c}");
     // ryueda 16.B (the coxswain's ruling, Task 25): the board's own silk
     // and mask faults, which the source carried, are `check`'s only
-    // errors. Its designators sit on pads (the fiducials', R1's, R2's,
-    // C1's, C2's and J1's), and a track runs 82 µm from its own net's
-    // R1/2 opening; its own Altium rule (SilkToSolderMaskClearance,
-    // 10 mil, which the import doesn't carry yet) finds them too. Named by
-    // code and count, so a new finding breaks this.
+    // errors. One designator sits on a pad (FD4's on its fiducial, as
+    // Altium's own ODB++ export of the board draws it), and a track runs
+    // 82 µm from its own net's R1/2 opening. Named by code and count, so
+    // a new finding breaks this. (Until ryueda 23.B, #1685, every
+    // designator was centred on its box's corner, and twelve sat on pads.)
     let k = ryueda(&root, &["check"]);
     assert_eq!(k["error"]["code"], "check_failed", "{k}");
     let boards = k["error"]["details"]["report"]["boards"]
@@ -328,10 +328,20 @@ fn the_owners_altium_projects_import() {
         errors,
         [
             ("drc_mask_clearance".to_owned(), 1),
-            ("silk_over_pad".to_owned(), 12)
+            ("silk_over_pad".to_owned(), 1)
         ]
         .into(),
         "{k}"
+    );
+    let over: Vec<&serde_json::Value> = boards
+        .iter()
+        .flat_map(|b| b["findings"].as_array().unwrap())
+        .filter(|f| f["code"] == "silk_over_pad" && f["severity"] == "error")
+        .collect();
+    assert!(
+        over[0].to_string().contains("FD4"),
+        "FD4's designator on its fiducial: {}",
+        over[0]
     );
 }
 
@@ -417,4 +427,224 @@ fn minimal_clean_matches_its_odb() {
         ours.insert(side.to_owned(), (pads + vias + left_out, tracks, 0));
     }
     assert_eq!(ours, odb_layers);
+}
+
+/// ryueda 16.C (#1549): Altium rules with compound scopes are imported as
+/// scoped rules, by query, in Altium's priority order, their nets by the
+/// project's IDs.
+#[test]
+fn compound_scopes_are_scoped_rules() {
+    let (_dir, root) = project();
+    let src = tempfile::tempdir().unwrap();
+    let (p, _) = altium_project::write(src.path(), &FIXTURE);
+    let v = ryueda(&root, &["import", "design", p.to_str().unwrap()]);
+    assert_eq!(v["ok"], true, "{v}");
+    let board = v["result"]["boards"][0]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            let ls = std::fs::read_dir(root.join("boards")).unwrap();
+            ls.map(|e| e.unwrap().file_name().into_string().unwrap())
+                .next()
+                .unwrap()
+        });
+    let rules: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(root.join("boards").join(&board).join("rules.json")).unwrap(),
+    )
+    .unwrap();
+    let scoped = rules["scoped"].as_object().expect("scoped rules");
+    let via = &scoped["altium-gndviaclear"];
+    let gnd = via["scope"]["all"][0]["net"].as_str().unwrap();
+    assert!(gnd.starts_with("rail:"), "{rules}");
+    assert_eq!(
+        via["scope"],
+        serde_json::json!({"all": [{"net": gnd}, {"kind": "via"}]})
+    );
+    assert_eq!(via["set"]["clearance_nm"], 304_800);
+    let pad = &scoped["altium-gndpadssolid"];
+    assert_eq!(pad["set"]["connect"]["style"], "solid", "{rules}");
+    // Altium's priority 1 above its 2.
+    assert!(
+        via["priority"].as_i64() > pad["priority"].as_i64(),
+        "{rules}"
+    );
+    // The import's record no longer says they were dropped.
+    let rec = std::fs::read_to_string(root.join("imports/gen.json")).unwrap();
+    assert!(
+        !rec.contains("GndViaClear") && !rec.contains("GndPadsSolid"),
+        "{rec}"
+    );
+    // And the board's rules hold: the scoped clearance is the via's.
+    let shown = ryueda(&root, &["board", "rules", "show", &board]);
+    assert_eq!(shown["ok"], true, "{shown}");
+}
+
+/// gbpp's polygon rules (#1549): `InPolygon`, `OnTop` and `OnBottom` are
+/// queries, and a connect rule's second scope is the polygon's.
+#[test]
+fn polygon_layer_scopes_are_scoped_rules() {
+    let (_dir, root) = project();
+    let src = tempfile::tempdir().unwrap();
+    let (p, _) = altium_project::write(src.path(), &FIXTURE);
+    let v = ryueda(&root, &["import", "design", p.to_str().unwrap()]);
+    assert_eq!(v["ok"], true, "{v}");
+    let board = v["result"]["boards"][0].as_str().unwrap().to_owned();
+    let rules: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(root.join("boards").join(&board).join("rules.json")).unwrap(),
+    )
+    .unwrap();
+    let scoped = rules["scoped"].as_object().expect("scoped rules");
+    let outer = serde_json::json!({"any": [{"layer": ["bottom"]}, {"layer": ["top"]}]});
+    let clear = &scoped["altium-polyclearouter"];
+    assert_eq!(
+        clear["scope"],
+        serde_json::json!({"all": [{"kind": "pour"}, outer]}),
+        "{rules}"
+    );
+    assert_eq!(clear["set"]["clearance_nm"], 254_000);
+    let vias = &scoped["altium-viastoouter"];
+    assert_eq!(vias["scope"], serde_json::json!({"kind": "via"}), "{rules}");
+    assert_eq!(vias["scope2"], outer, "{rules}");
+    assert_eq!(vias["set"]["connect"]["style"], "solid");
+    let rec = std::fs::read_to_string(root.join("imports/gen.json")).unwrap();
+    assert!(
+        !rec.contains("PolyClearOuter") && !rec.contains("ViasToOuter"),
+        "{rec}"
+    );
+}
+
+/// ryueda 16.C: Altium's relief entries and angle become the spokes and
+/// angle the rules state, and a plane's connect rule a scoped rule on
+/// planes alone.
+#[test]
+fn relief_entries_and_angle_are_imported() {
+    let (_dir, root) = project();
+    let src = tempfile::tempdir().unwrap();
+    let (p, _) = altium_project::write(src.path(), &FIXTURE);
+    let v = ryueda(&root, &["import", "design", p.to_str().unwrap()]);
+    assert_eq!(v["ok"], true, "{v}");
+    let board = std::fs::read_dir(root.join("boards"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .next()
+        .unwrap();
+    let rules: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(root.join("boards").join(&board).join("rules.json")).unwrap(),
+    )
+    .unwrap();
+    let c = &rules["defaults"]["connect"];
+    assert_eq!(
+        (&c["spokes"], &c["angle"]),
+        (&serde_json::json!(4), &serde_json::json!(45)),
+        "{rules}"
+    );
+    let plane = rules["scoped"]
+        .as_object()
+        .unwrap()
+        .values()
+        .find(|s| s["scope"] == serde_json::json!({"kind": "plane"}))
+        .expect("the plane connect rule");
+    assert_eq!(plane["set"]["connect"]["spokes"], 2, "{rules}");
+    assert_eq!(plane["set"]["connect"]["style"], "thermal", "{rules}");
+    assert_eq!(plane["set"]["connect"]["gap_nm"], 254_000, "{rules}");
+}
+
+/// Each net's members as `designator.pin`, of `ryueda netlist`'s result.
+fn nets_of(nl: &serde_json::Value) -> BTreeSet<BTreeSet<String>> {
+    nl["result"]["nets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| {
+            n["members"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|x| {
+                    format!(
+                        "{}.{}",
+                        x["refdes"].as_str().unwrap_or("?"),
+                        x["number"].as_str().unwrap_or("?")
+                    )
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Altium's harnesses import as harnesses (plan 18.C, #1396): a type in
+/// the project's own library, a harness in each block, no stand-in bus,
+/// and the nets the harness joins joined; with a `.Harness` file, a
+/// child with no connector of its own takes its port's members from it.
+#[test]
+fn altium_harnesses_import_as_harnesses() {
+    for file in [false, true] {
+        let (_dir, root) = project();
+        let src = tempfile::tempdir().unwrap();
+        let p = altium_project::harnessed(src.path(), file);
+        let v = ryueda(&root, &["import", "design", p.to_str().unwrap()]);
+        assert_eq!(v["ok"], true, "{file}: {v}");
+        let design = v["result"]["design"].as_str().unwrap().to_owned();
+        let types = ryueda(&root, &["harness", "list"]);
+        let names: Vec<&str> = types["result"]["harnesses"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{types}"))
+            .iter()
+            .filter_map(|h| h["name"].as_str())
+            .collect();
+        assert_eq!(names, ["SPI"], "{file}: {types}");
+        // The record holds the types: an update with nothing moved keeps
+        // them, writing nothing.
+        let u = ryueda(&root, &["import", "update", "harness"]);
+        for k in ["added", "changed", "deleted", "kept", "conflicts"] {
+            assert_eq!(u["result"][k], serde_json::json!([]), "{file} {k}: {u}");
+        }
+        // Every block's file: a harness, and no bus named SPI.
+        let mut harnessed = 0;
+        for e in std::fs::read_dir(root.join("blocks")).unwrap() {
+            let f = e.unwrap().path().join("block.json");
+            let Ok(bytes) = std::fs::read(&f) else {
+                continue;
+            };
+            let b: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            if b["harnesses"].as_object().is_some_and(|h| !h.is_empty()) {
+                harnessed += 1;
+            }
+            assert!(
+                b["buses"]
+                    .as_object()
+                    .is_none_or(|x| x.values().all(|x| x["name"] != "SPI")),
+                "{file}: a stand-in bus in {}: {b}",
+                f.display()
+            );
+        }
+        assert_eq!(harnessed, 2, "{file}: the child's and the top's");
+        let nets = nets_of(&ryueda(&root, &["netlist", &design]));
+        if !file {
+            for (a, b) in [("R1.1", "R5.1"), ("R2.1", "R6.1")] {
+                assert!(
+                    nets.iter().any(|n| n.contains(a) && n.contains(b)),
+                    "{a} with {b}: {nets:?}"
+                );
+            }
+        }
+        // The harnesses read clean: no faults, and no error but the
+        // fixture's own (its resistors have no footprint).
+        let check = ryueda(&root, &["check"]);
+        let report = &check["error"]["details"]["report"];
+        assert_eq!(report["faults"], serde_json::json!([]), "{file}: {check}");
+        let errors: BTreeSet<&str> = report["erc"]["designs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|d| d["findings"].as_array().unwrap())
+            .filter(|f| f["severity"] == "error")
+            .filter_map(|f| f["code"].as_str())
+            .collect();
+        assert_eq!(
+            errors,
+            BTreeSet::from(["footprint_missing"]),
+            "{file}: {check}"
+        );
+    }
 }

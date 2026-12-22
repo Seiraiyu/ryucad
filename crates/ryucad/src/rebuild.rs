@@ -842,7 +842,7 @@ pub(crate) fn through_all(
     if hi <= ryukei::tol::LINEAR_RESOLUTION {
         let (why, pointer) = if ty == "hole" {
             (
-                "a hole drills against its sketch's normal; put the sketch on the face it enters, or turn the sketch over",
+                "a hole at a sketch drills against its sketch's normal; put the sketch on the face it enters, or reverse the hole",
                 "/depth",
             )
         } else {
@@ -1259,7 +1259,7 @@ fn build_body(
                 let spots = match &h.sketch {
                     Some(sk) => {
                         let s = sketch_input(part, id, sk, before)?;
-                        Spots::Sketch(s, crate::hole::points(id, h, sk, s)?)
+                        Spots::Sketch(s, crate::hole::points(id, h, sk, s)?, h.reverse)
                     }
                     None => {
                         let at = crate::geometry::At {
@@ -1316,8 +1316,8 @@ fn build_body(
                 missed = t.missed;
                 t.body
             }),
-            Some((h, (Spots::Sketch(solved, points), sizes))) if crate::hole::needs_exits(h) => {
-                crate::hole::Drill::of_sketch(solved)
+            Some((h, (Spots::Sketch(solved, points, _), sizes))) if crate::hole::needs_exits(h) => {
+                crate::hole::Drill::of_sketch(solved, h.reverse)
                     .and_then(|drill| {
                         crate::hole::ExitTools::new(part, id, h, sizes, drill, &bodies, before)
                     })
@@ -1354,7 +1354,7 @@ fn build_body(
                         }
                     })
             }
-            Some((h, (Spots::Sketch(solved, _), sizes))) => {
+            Some((h, (Spots::Sketch(solved, _, _), sizes))) => {
                 crate::hole::tool(part, id, h, sizes, solved, &bodies, before)
                     .map(|(b, _)| Some(Arc::new(b)))
             }
@@ -1398,7 +1398,7 @@ fn build_body(
     };
     let places: Vec<(Option<Id>, Rigid)> = match (&holes, place_motions) {
         (_, Some(p)) => p,
-        (Some((_, (Spots::Sketch(solved, points), _))), None) => {
+        (Some((_, (Spots::Sketch(solved, points, _), _))), None) => {
             let origin = solved.frame.apply_point(Point3::ORIGIN);
             points
                 .iter()
@@ -1472,10 +1472,10 @@ fn build_body(
     (made, (!exit_dependent && !at_places).then_some(own))
 }
 
-/// Where a hole drills: a sketch's points, or its places' mouths
-/// (ryucad 28.C).
+/// Where a hole drills: a sketch's points (and whether the hole is
+/// reversed, ryucad 52.B), or its places' mouths (ryucad 28.C).
 enum Spots<'s> {
-    Sketch(&'s crate::sketch::Solved, Vec<(Id, Point3)>),
+    Sketch(&'s crate::sketch::Solved, Vec<(Id, Point3)>, bool),
     Places(Vec<(Id, crate::hole::place::Mouth)>),
 }
 
@@ -1483,8 +1483,8 @@ impl Spots<'_> {
     /// Each place's key, mouth and unit drilling direction.
     fn lines(&self) -> Vec<(Id, Point3, Vector3)> {
         match self {
-            Spots::Sketch(solved, points) => {
-                let down = -solved.frame.apply_vector(Vector3::new(0.0, 0.0, 1.0));
+            Spots::Sketch(solved, points, reverse) => {
+                let down = crate::hole::sketch_down(solved, *reverse);
                 points
                     .iter()
                     .map(|(p, at)| (p.clone(), *at, down))

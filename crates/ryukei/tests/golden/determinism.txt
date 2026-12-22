@@ -22,6 +22,10 @@ euler 3ba8955bf1ecaddf
 extent 7a43df54ac027bf9
 farthest 5ee4ff41edbc331b
 fill 25135c1d6598f06e
+fillet_ends 4673f57177b0cd7a
+fillet_fixes 8af82f9bd079f145
+fillet_runs a04599d3d453660d
+fillet_trims cb79953b6053430b
 flat_patterns fb1d143a9bde2f49
 flat_pieces fb89b55b8c1abf48
 folding_fills 3683e7783a6d4fe2
@@ -80,6 +84,7 @@ sweep_offsets 3ca41faf3f1ebc3c
 sweeps 29e005b0916afcbb
 sweeps_along a5396638500cc5f3
 swept_sheets 1436f7b869acfe5e
+text 871a13a23b83f827
 thicken 5c25a37d9c0fd6c8
 thin 03b6ebd89be08713
 tolerant_blends 1f34380d6659f104

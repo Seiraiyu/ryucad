@@ -834,7 +834,7 @@ pub fn plan_with(
     lines(cat, m, rows, &by_key, &mut prov, &mut work, prefer, &mut t)?;
     missing(cat, name, &seen, &by_key, &mut t);
     let cap = |v: &[Value]| -> Vec<Value> { v.iter().take(limit).cloned().collect() };
-    let report = json!({
+    let mut report = json!({
         "schema": SCHEMA,
         "import": name,
         "rows": rows.len(),
@@ -848,6 +848,15 @@ pub fn plan_with(
         "conflicts": t.conflicts,
         "missing": t.missing,
     });
+    // Rows imported without an AML group (#1445): counted in full, listed
+    // to the limit; left out when none, so other reports keep their bytes.
+    let incomplete: Vec<Value> = rows
+        .iter()
+        .flat_map(|r| r.incomplete.iter().cloned())
+        .collect();
+    if !incomplete.is_empty() {
+        report["aml_incomplete"] = json!({"count": incomplete.len(), "first": cap(&incomplete)});
+    }
     // Only what changed is written.
     work.retain(|id, item| cat.items.get(id) != Some(item));
     let assign: Vec<Value> = seqs
@@ -2158,5 +2167,72 @@ pub(crate) mod tests {
             ),
             (json!(2), json!("PN"))
         );
+    }
+
+    /// #1445: rows imported without a group are counted in full and listed
+    /// to the limit; an entry an earlier import wrote that the source no
+    /// longer completes goes only where the catalogue still has the base.
+    #[test]
+    fn a_skipped_group_is_reported_and_settled_three_ways() {
+        let m = Mapping::from_json(
+            "erp",
+            &json!({"format": 4, "kind": "ryuplm.import", "reader": {"type": "csv"}, "key": "ID",
+            "fields": {"number": {"from": "PN"}, "make_buy": {"value": "buy"},
+                "aml.0.manufacturer": {"from": "Mfr"}, "aml.0.mpn": {"from": "MPN"}},
+            "class": "machined", "aml": {"incomplete": "skip"}}),
+        )
+        .unwrap();
+        let mut f = files(&[]);
+        let first = "ID,PN,Mfr,MPN\n1,100-0001,Acme,X-1\n2,100-0002,Acme,X-2\n3,100-0003,,\n";
+        let (_, out) = planned(&f, &m, first, None);
+        assert!(out.report.get("aml_incomplete").is_none(), "none: left out");
+        assert!(
+            out.items
+                .values()
+                .all(|i| i.make_buy.as_deref() == Some("buy"))
+        );
+        apply(&mut f, &out);
+        // Someone edits 100-0002's AML in the catalogue.
+        let (id2, mut two) = Catalogue::load(&f)
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|(_, i)| i.number == "100-0002")
+            .unwrap();
+        two.aml[0]["status"] = json!("active");
+        f.insert(crate::ids::item_path(&id2), two.to_text().into_bytes());
+        // The source stops completing both groups.
+        let second = "ID,PN,Mfr,MPN\n1,100-0001,,X-1\n2,100-0002,Acme,\n3,100-0003,,\n";
+        // SAFETY: tests that read the seed set the same value.
+        unsafe { std::env::set_var(crate::ids::SEED_VAR, "test") };
+        let cat = Catalogue::load(&f).unwrap();
+        let config = Config::read_in(&f, "ryuplm").unwrap();
+        let out = plan(&f, &cat, &config, &m, &rows(&m, second), None, 1).unwrap();
+        assert_eq!(out.report["aml_incomplete"]["count"], 2);
+        assert_eq!(
+            out.report["aml_incomplete"]["first"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1,
+            "to the limit"
+        );
+        assert_eq!(
+            out.report["aml_incomplete"]["first"][0]["details"]["missing"],
+            "manufacturer"
+        );
+        let one = out.items.values().find(|i| i.number == "100-0001").unwrap();
+        assert!(one.aml.is_empty(), "the base: removed");
+        assert!(
+            !out.items.values().any(|i| i.number == "100-0002"),
+            "edited: left alone"
+        );
+        let fields: Vec<&Value> = out.report["conflicts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| &c["details"]["field"])
+            .collect();
+        assert_eq!(fields, [&json!("aml")]);
     }
 }

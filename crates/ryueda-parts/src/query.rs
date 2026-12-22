@@ -100,7 +100,7 @@ impl Condition {
         }
         let asked = match op {
             Op::Contains => None,
-            _ => Some(param::read_kind(*kind, &text).ok_or_else(|| {
+            _ => Some(read(*kind, &text).ok_or_else(|| {
                 Error::new(
                     Code::InvalidQuantity,
                     format!("{text:?} isn't a {name} value such as {example:?}"),
@@ -292,6 +292,43 @@ pub fn rank(hits: &mut [Hit]) {
     });
 }
 
+/// A condition's value as its kind reads it, or as a BOM writes it: a
+/// quantity with no unit (`10k`, `3.3K`, `330`, `4.7u`) is in its
+/// parameter's unit.
+fn read(kind: Kind, text: &str) -> Option<Value> {
+    param::read_kind(kind, text).or_else(|| match kind {
+        Kind::Quantity(dim) => param::read_kind(kind, &in_unit(text, dim)?),
+        _ => None,
+    })
+}
+
+/// `10k` as `10 kOhm`: a number and at most one SI prefix, nothing after.
+fn in_unit(text: &str, dim: ryu_doc::units::Dim) -> Option<String> {
+    let t = text.trim();
+    let (number, prefix) = match t.char_indices().last()? {
+        (at, c) if c.is_ascii_alphabetic() || c == 'µ' => (&t[..at], c),
+        _ => (t, ' '),
+    };
+    if number.is_empty() || !number.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return None;
+    }
+    let prefix = match prefix {
+        ' ' => "",
+        'p' => "p",
+        'n' => "n",
+        'u' | 'µ' => "u",
+        'm' => "m",
+        'k' | 'K' => "k",
+        'M' => "M",
+        'G' => "G",
+        _ => return None,
+    };
+    let (_, _, symbol) = ryu_doc::units::Dim::ELECTRICAL
+        .iter()
+        .find(|(_, d, _)| *d == dim)?;
+    Some(format!("{number} {prefix}{symbol}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -348,6 +385,35 @@ mod tests {
             assert_eq!(
                 Condition::parse(bad).unwrap_err().code,
                 Code::InvalidParam,
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn values_as_a_bom_writes_them_read_in_their_unit() {
+        // The 20.F agent round: a BOM's `10k`, `3.3K` and `330` are
+        // resistances, as `4.7u` is a capacitance.
+        for (short, full) in [
+            ("resistance=10k", "resistance=10 kOhm"),
+            ("resistance=3.3K", "resistance=3.3 kOhm"),
+            ("resistance=330", "resistance=330 Ohm"),
+            ("resistance>=1M", "resistance>=1 MOhm"),
+            ("capacitance=4.7u", "capacitance=4.7 uF"),
+            ("inductance=3.3u", "inductance=3.3 uH"),
+        ] {
+            let (a, b) = (Condition::parse(short), Condition::parse(full));
+            assert_eq!(
+                a.as_ref().map(|c| &c.asked),
+                b.as_ref().map(|c| &c.asked),
+                "{short}"
+            );
+            assert_eq!(a.unwrap().to_text(), short);
+        }
+        for bad in ["resistance=10x", "resistance=k", "capacitance=4.7 uH"] {
+            assert_eq!(
+                Condition::parse(bad).unwrap_err().code,
+                Code::InvalidQuantity,
                 "{bad}"
             );
         }

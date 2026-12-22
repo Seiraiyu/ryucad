@@ -64,7 +64,7 @@ fn seeded(seed: u64, count: usize, positive: bool) -> Layout<u32> {
             k as u32,
             Item {
                 layer: k % 2,
-                shape: shape.clone(),
+                shape: std::sync::Arc::new(shape.clone()),
                 net: None,
             },
         );
@@ -232,7 +232,7 @@ fn traces_cut_by_holes_fall_into_their_count() {
             0,
             Item {
                 layer: 0,
-                shape: trace,
+                shape: std::sync::Arc::new(trace),
                 net: None,
             },
         );
@@ -304,14 +304,14 @@ fn planes_cut_by_strips_fall_into_their_count() {
                 key,
                 Item {
                     layer: 0,
-                    shape: plane.clone(),
+                    shape: std::sync::Arc::new(plane.clone()),
                     net: None,
                 },
             );
             for (h, s) in strips.iter().enumerate() {
                 let it = Item {
                     layer: 0,
-                    shape: s.clone(),
+                    shape: std::sync::Arc::new(s.clone()),
                     net: None,
                 };
                 l.items.insert(1 + h as u32, it);
@@ -741,6 +741,395 @@ fn clearance_of_keys_is_the_whole_query_filtered() {
                 c.hole_clearance_of(layer, 400_000, &keys),
                 holes,
                 "seed {seed} layer {layer}"
+            );
+        }
+    }
+}
+
+/// The island view (ryueda 21.C, #1127) carried by changed keys is the
+/// copper's islands built afresh: seeded layouts with negatives and
+/// holes, edited at random, the view applied after each edit and compared
+/// with `Copper::islands`. The islands it redoes must be fewer than all,
+/// or the view keeps nothing.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: booleans of seeded shapes take minutes in a debug build"
+)]
+fn the_carried_view_is_the_islands() {
+    use ryu_copper::connect::IslandView;
+    let mut redone_total = 0usize;
+    let mut all_total = 0usize;
+    for case in 0..CASES {
+        let mut full = seeded(0x7669_6577 + case, 100, false);
+        add_holes(&mut full, case + 17, 24);
+        let mut g = Lcg::new(case ^ 0x7669_6577);
+        let mut l = Layout {
+            layers: full.layers.clone(),
+            ..Layout::default()
+        };
+        for (k, it) in &full.items {
+            if g.coin() {
+                l.items.insert(*k, it.clone());
+            }
+        }
+        for (k, h) in &full.holes {
+            if g.coin() {
+                l.holes.insert(*k, h.clone());
+            }
+        }
+        let mut c = Copper::new(&l, BodyOptions::default());
+        let mut view = IslandView::new(&c);
+        let items: Vec<u32> = full.items.keys().copied().collect();
+        let holes: Vec<u32> = full.holes.keys().copied().collect();
+        for step in 0..24 {
+            c.mark_changes();
+            for _ in 0..1 + g.range(0, 2) {
+                if g.range(0, 3) < 2 {
+                    let k = items[g.range(0, items.len() as i64 - 1) as usize];
+                    if l.items.remove(&k).is_some() {
+                        c.remove_item(&k);
+                    } else {
+                        l.items.insert(k, full.items[&k].clone());
+                        c.insert_item(k, full.items[&k].clone());
+                    }
+                } else {
+                    let k = holes[g.range(0, holes.len() as i64 - 1) as usize];
+                    if l.holes.remove(&k).is_some() {
+                        c.remove_hole(&k);
+                    } else {
+                        l.holes.insert(k, full.holes[&k].clone());
+                        c.insert_hole(k, full.holes[&k].clone());
+                    }
+                }
+            }
+            c.take_marks();
+            let changed = c.take_changed();
+            let redone = view.apply(&c, &changed);
+            let fresh = c.islands();
+            redone_total += redone.len();
+            all_total += fresh.len();
+            let got: Vec<_> = view.iter().map(|i| (**i).clone()).collect();
+            if got != fresh {
+                let extra: Vec<_> = got.iter().filter(|i| !fresh.contains(i)).collect();
+                let missing: Vec<_> = fresh.iter().filter(|i| !got.contains(i)).collect();
+                panic!(
+                    "case {case}, step {step}: changed {changed:?}\nview only {extra:#?}\nfresh only {missing:#?}"
+                );
+            }
+        }
+    }
+    assert!(
+        redone_total < all_total,
+        "{redone_total} islands redone of {all_total}"
+    );
+}
+
+/// The carried compare (ryueda 21.C, #1129) is the compare built afresh:
+/// seeded layouts with negatives and holes, items claiming one of four
+/// nets, a grid of points of four nets landed on them, edited at random
+/// and compared after each edit by `Compare::apply` with the islands the
+/// view redid, against `compare_placed` of the same copper and points;
+/// each step also renames, moves or reorders a point.
+/// Most islands must be kept, or the property says nothing of the carry.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: booleans of seeded shapes take minutes in a debug build"
+)]
+fn the_carried_compare_is_the_compare() {
+    use ryu_copper::layout::{NetPoint, PointSide};
+    use ryu_copper::netlist::{Compare, compare_placed, placements};
+    let nets = ["A", "B", "C", "D"];
+    let mut kept_total = 0usize;
+    let mut redone_total = 0usize;
+    for case in 0..CASES {
+        let mut full = seeded(0x636d_7072 + case, 100, false);
+        add_holes(&mut full, case + 11, 24);
+        for (k, it) in full.items.iter_mut() {
+            it.net = (k % 5 != 0).then(|| nets[(*k as usize) % 4].to_owned());
+        }
+        let mut g = Lcg::new(case ^ 0x6361_7272);
+        let mut points: Vec<NetPoint<u32>> = (0..20)
+            .flat_map(|i| (0..20).map(move |j| (i, j)))
+            .enumerate()
+            .map(|(n, (i, j))| NetPoint {
+                net: nets[(n * 7 + i as usize) % 4].to_owned(),
+                at: Point::new(-5_000_000 + i * 526_316, -5_000_000 + j * 526_316),
+                side: [Some(PointSide::Top), Some(PointSide::Bottom), None][n % 3],
+                key: 100_000 + n as u32,
+                joined: None,
+            })
+            .collect();
+        let mut l = Layout {
+            layers: full.layers.clone(),
+            ..Layout::default()
+        };
+        for (k, it) in &full.items {
+            if g.coin() {
+                l.items.insert(*k, it.clone());
+            }
+        }
+        for (k, h) in &full.holes {
+            if g.coin() {
+                l.holes.insert(*k, h.clone());
+            }
+        }
+        let mut c = Copper::new(&l, BodyOptions::default());
+        let mut view = ryu_copper::connect::IslandView::new(&c);
+        let mut carried = Compare::default();
+        let placed = placements(&c, &points);
+        assert_eq!(
+            carried.apply(&view, &c, &points, &placed, &Default::default()),
+            compare_placed(&c, &points, &placed),
+            "case {case}: built"
+        );
+        let items: Vec<u32> = full.items.keys().copied().collect();
+        let holes: Vec<u32> = full.holes.keys().copied().collect();
+        for step in 0..24 {
+            c.mark_changes();
+            for _ in 0..1 + g.range(0, 2) {
+                if g.range(0, 3) < 2 {
+                    let k = items[g.range(0, items.len() as i64 - 1) as usize];
+                    if l.items.remove(&k).is_some() {
+                        c.remove_item(&k);
+                    } else {
+                        l.items.insert(k, full.items[&k].clone());
+                        c.insert_item(k, full.items[&k].clone());
+                    }
+                } else {
+                    let k = holes[g.range(0, holes.len() as i64 - 1) as usize];
+                    if l.holes.remove(&k).is_some() {
+                        c.remove_hole(&k);
+                    } else {
+                        l.holes.insert(k, full.holes[&k].clone());
+                        c.insert_hole(k, full.holes[&k].clone());
+                    }
+                }
+            }
+            c.take_marks();
+            let changed = c.take_changed();
+            let redone = view.apply(&c, &changed);
+            // Points renamed, moved, dropped and added back, as a design
+            // edit or a moved part changes them.
+            let i = g.range(0, points.len() as i64 - 1) as usize;
+            match g.range(0, 3) {
+                0 => points[i].net = nets[g.range(0, 3) as usize].to_owned(),
+                1 => {
+                    points[i].at = Point::new(
+                        points[i].at.x + g.range(-400_000, 400_000),
+                        points[i].at.y + g.range(-400_000, 400_000),
+                    )
+                }
+                2 => {
+                    let p = points.remove(i);
+                    points.push(p);
+                }
+                _ => {}
+            }
+            let placed = placements(&c, &points);
+            let islands = placed
+                .iter()
+                .filter_map(|p| match p {
+                    ryu_copper::connect::Placement::On(id) => Some(*id),
+                    _ => None,
+                })
+                .collect::<std::collections::BTreeSet<_>>();
+            let touched = islands
+                .iter()
+                .filter(|id| {
+                    c.island(&Node::Piece(id.0, id.1)).is_some_and(|i| {
+                        i.items.iter().chain(&i.holes).any(|k| changed.contains(k))
+                    })
+                })
+                .count();
+            redone_total += touched;
+            kept_total += islands.len() - touched;
+            assert_eq!(
+                carried.apply(&view, &c, &points, &placed, &redone),
+                compare_placed(&c, &points, &placed),
+                "case {case}, step {step}"
+            );
+        }
+    }
+    assert!(
+        kept_total > redone_total,
+        "{kept_total} islands kept, {redone_total} redone"
+    );
+}
+
+/// A seeded plane of 3 mm tiles on both layers (30 mm square, each tile
+/// touching its neighbours, as a tiled pour's pieces do), 1,000 plated
+/// through vias at grid points 0.8 mm apart with 0.6 mm pads on both
+/// layers, and 40 negative notches.
+fn plane_of_vias(g: &mut Lcg, vias: usize) -> Layout<u32> {
+    let mut l = Layout {
+        layers: layers(2),
+        ..Layout::default()
+    };
+    const TILE: i64 = 3_000_000;
+    for layer in 0..2 {
+        for i in 0..10 {
+            for j in 0..10 {
+                let k = (layer * 100 + i * 10 + j) as u32;
+                let (x, y) = (i as i64 * TILE, j as i64 * TILE);
+                l.items.insert(
+                    k,
+                    Item {
+                        layer,
+                        shape: std::sync::Arc::new(block(
+                            x,
+                            y,
+                            x + TILE,
+                            y + TILE,
+                            Polarity::Positive,
+                        )),
+                        net: None,
+                    },
+                );
+            }
+        }
+    }
+    let mut spots: Vec<(i64, i64)> = (0..37).flat_map(|i| (0..37).map(move |j| (i, j))).collect();
+    for n in 0..vias {
+        let at = spots.swap_remove(g.range(0, spots.len() as i64 - 1) as usize);
+        put_via(
+            &mut l,
+            n as u32,
+            Point::new(400_000 + at.0 * 800_000, 400_000 + at.1 * 800_000),
+            (0, 1),
+        );
+    }
+    for n in 0..40u32 {
+        notch(&mut l, g, n);
+    }
+    l
+}
+
+/// A via `n`: its drill (keyed from 10,000) and its pads on the layers it
+/// spans (from 20,000, two a via).
+fn put_via(l: &mut Layout<u32>, n: u32, at: Point, span: (usize, usize)) {
+    l.holes.insert(
+        10_000 + n,
+        Hole {
+            shape: HoleShape::Round { at, d: 300_000 },
+            span,
+            plated: true,
+            backdrilled: Vec::new(),
+        },
+    );
+    for layer in span.0..=span.1 {
+        l.items.insert(
+            20_000 + 2 * n + layer as u32,
+            Item {
+                layer,
+                shape: std::sync::Arc::new(stroke(at, at, 600_000)),
+                net: None,
+            },
+        );
+    }
+}
+
+fn take_via(l: &mut Layout<u32>, n: u32) {
+    l.holes.remove(&(10_000 + n));
+    l.items.remove(&(20_000 + 2 * n));
+    l.items.remove(&(20_000 + 2 * n + 1));
+}
+
+/// A negative notch `n` (keyed from 5,000) at a seeded place.
+fn notch(l: &mut Layout<u32>, g: &mut Lcg, n: u32) {
+    let (x, y) = (g.range(0, 29_500_000), g.range(0, 29_500_000));
+    let w = g.range(100_000, 500_000);
+    l.items.insert(
+        5_000 + n,
+        Item {
+            layer: g.range(0, 1) as usize,
+            shape: std::sync::Arc::new(block(x, y, x + w, y + w, Polarity::Negative)),
+            net: None,
+        },
+    );
+}
+
+/// One seeded edit of the plane: a via added (through, or blind on one
+/// layer), removed or moved; a notch added or removed; a trace from one
+/// via to another added or removed.
+fn seeded_edit(g: &mut Lcg, l: &mut Layout<u32>) {
+    let vias: Vec<u32> = l.holes.keys().map(|k| k - 10_000).collect();
+    let pick = |g: &mut Lcg, v: &[u32]| v[g.range(0, v.len() as i64 - 1) as usize];
+    let somewhere = |g: &mut Lcg| Point::new(g.range(0, 30_000_000), g.range(0, 30_000_000));
+    match g.range(0, 5) {
+        0 => {
+            let n = 1_000 + g.range(0, 400) as u32;
+            let span = [(0, 1), (0, 0), (1, 1)][g.range(0, 2) as usize];
+            take_via(l, n);
+            put_via(l, n, somewhere(g), span);
+        }
+        1 => take_via(l, pick(g, &vias)),
+        2 => {
+            let n = pick(g, &vias);
+            let span = l.holes[&(10_000 + n)].span;
+            take_via(l, n);
+            put_via(l, n, somewhere(g), span);
+        }
+        3 => {
+            let n = g.range(0, 60) as u32;
+            notch(l, g, n);
+        }
+        4 => {
+            let k = 5_000 + g.range(0, 60) as u32;
+            l.items.remove(&k);
+        }
+        _ => {
+            let k = 7_000 + g.range(0, 30) as u32;
+            if l.items.remove(&k).is_none() {
+                let centre = |n: u32| match &l.holes[&(10_000 + n)].shape {
+                    HoleShape::Round { at, .. } => *at,
+                    HoleShape::Slot { a, .. } => *a,
+                };
+                let (a, b) = (centre(pick(g, &vias)), centre(pick(g, &vias)));
+                l.items.insert(
+                    k,
+                    Item {
+                        layer: g.range(0, 1) as usize,
+                        shape: std::sync::Arc::new(stroke(a, b, 150_000)),
+                        net: None,
+                    },
+                );
+            }
+        }
+    }
+}
+
+/// ryueda 21.D (#1277): vias on and off a plane of 1,000 vias, with
+/// notches and traces among them, edit by edit equal to a rebuild: its
+/// islands, uncertain contacts, hard holes, resolved items and pieces.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: a rebuild an edit")]
+fn vias_on_a_plane_of_a_thousand_equal_a_rebuild() {
+    let mut g = Lcg::new(0x21d0_0008);
+    let mut l = plane_of_vias(&mut g, 1_000);
+    let mut c = Copper::new(&l, BodyOptions::default());
+    for step in 0..200 {
+        let mut next = l.clone();
+        seeded_edit(&mut g, &mut next);
+        c.apply_layout(&l, &next);
+        l = next;
+        let fresh = Copper::new(&l, BodyOptions::default());
+        assert_eq!(c.islands(), fresh.islands(), "step {step}");
+        assert_eq!(c.uncertain(), fresh.uncertain(), "step {step}");
+        for k in l.items.keys() {
+            assert_eq!(
+                c.is_resolved(k),
+                fresh.is_resolved(k),
+                "step {step}: item {k}"
+            );
+            assert_eq!(c.pieces(k), fresh.pieces(k), "step {step}: item {k}");
+        }
+        for layer in 0..2 {
+            assert_eq!(
+                c.hard_holes(layer),
+                fresh.hard_holes(layer),
+                "step {step}: layer {layer}"
             );
         }
     }

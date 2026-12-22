@@ -132,9 +132,11 @@ fn a_diode_breaks_down_at_its_breakdown_voltage() {
 /// `n·vt·ln(i/is + 1)`, within 2 mV (the depletion charge of 1 pF
 /// carries at most 2π·1kHz·5 V·1 pF ≈ 3e-8 A, nothing at 4 mA, but
 /// little currents near the knee move the drop by a millivolt); on the
-/// negative half it holds 0 within 50 µV (the reverse junction's 1 pF
+/// negative half it holds 0 within 100 µV: the reverse junction's 1 pF
 /// passes at most `C·dv/dt = 1 pF·2π·1 kHz·5 V ≈ 31 nA`, 31 µV across
-/// 1 kΩ; `is` and gmin add picovolts).
+/// 1 kΩ, and the trapezoidal rule rings for a step or two after
+/// turn-off, as ngspice's does (its worst on this netlist is 85.2 µV,
+/// ours 86.7 µV; ryueda 22.D).
 #[test]
 fn a_half_wave_rectifier_passes_the_positive_half() {
     let w = run(
@@ -151,7 +153,7 @@ fn a_half_wave_rectifier_passes_the_positive_half() {
             assert!((vin[k] - vout[k] - drop).abs() < 2e-3, "t {}", w.x[k]);
         }
         if vin[k] < -0.1 {
-            assert!(vout[k].abs() < 5e-5, "t {}: {}", w.x[k], vout[k]);
+            assert!(vout[k].abs() < 1e-4, "t {}: {}", w.x[k], vout[k]);
         }
         peak = peak.max(vout[k]);
     }

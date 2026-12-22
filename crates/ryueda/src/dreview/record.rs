@@ -183,10 +183,15 @@ fn normalised(p: &Project, design: &Id, refs: &[String]) -> Result<Vec<String>> 
     let mut index: Option<crate::netref::Index> = None;
     refs.iter()
         .map(|r| {
-            if crate::refs::resolve(p, r).is_ok()
-                || on_board(p, r)
-                || crate::erc::placed_libcomp(p, r).is_some()
-            {
+            // A block's net, by name or ID, is kept by ID (#1757): a
+            // rename leaves it naming the same net.
+            if let Ok(x) = crate::refs::resolve(p, r) {
+                return Ok(match x.kind {
+                    crate::refs::Kind::Net => x.owner,
+                    _ => (*r).clone(),
+                });
+            }
+            if on_board(p, r) || crate::erc::placed_libcomp(p, r).is_some() {
                 return Ok(r.clone());
             }
             if index.is_none() {

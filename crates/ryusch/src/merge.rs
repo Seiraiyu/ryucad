@@ -29,8 +29,9 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub struct Key {
     /// `sheets`, `regions`, `placed`, `text`, `labels`, `routes`,
-    /// `buses` (`<bus>|<sheet>`, plan 2.C) or `notes` (a note's place, by
-    /// its instruction's merged ID).
+    /// `buses` (`<bus>|<sheet>`, plan 2.C), `harnesses` (`<harness>|<sheet>`,
+    /// plan 18.C) or `notes` (a note's place, by its instruction's merged
+    /// ID).
     pub section: &'static str,
     pub key: String,
 }
@@ -57,6 +58,12 @@ impl Key {
                 self.key
                     .split_once('|')
                     .map_or(self.key.as_str(), |(b, _)| b)
+            ),
+            "harnesses" => format!(
+                "harness {}",
+                self.key
+                    .split_once('|')
+                    .map_or(self.key.as_str(), |(h, _)| h)
             ),
             s => format!("{s} {}", self.key),
         }
@@ -151,6 +158,17 @@ pub(crate) fn values(l: &Layout) -> BTreeMap<Key, serde_json::Value> {
             );
         }
     }
+    for (harness, by_sheet) in &l.harnesses {
+        for (sheet, drawn) in by_sheet {
+            out.insert(
+                Key {
+                    section: "harnesses",
+                    key: format!("{harness}|{sheet}"),
+                },
+                json(drawn),
+            );
+        }
+    }
     out
 }
 
@@ -211,6 +229,24 @@ fn set(l: &mut Layout, k: &Key, v: Option<&serde_json::Value>) {
             }
             if by_sheet.is_empty() {
                 l.buses.remove(bus);
+            }
+        }
+        "harnesses" => {
+            let (h, sheet) = k.key.split_once('|').expect("a harness's key");
+            let by_sheet = l.harnesses.entry(h.to_owned()).or_default();
+            match v {
+                Some(v) => {
+                    by_sheet.insert(
+                        sheet.to_owned(),
+                        serde_json::from_value(v.clone()).expect("a drawn harness"),
+                    );
+                }
+                None => {
+                    by_sheet.remove(sheet);
+                }
+            }
+            if by_sheet.is_empty() {
+                l.harnesses.remove(h);
             }
         }
         _ => {
@@ -296,6 +332,19 @@ fn boxes(block: &Block, l: &Layout, k: &Key) -> Vec<(String, Rect)> {
                     .map(|e| e.at)
                     .chain(d.trunk.iter().flatten().copied())
                     .chain(d.connector.iter().map(|c| c.at));
+                if let Some(r) = Rect::of(pts) {
+                    out.push((sheet.to_owned(), r.grow(crate::geom::GRID)));
+                }
+            }
+        }
+        "harnesses" => {
+            let (h, sheet) = k.key.split_once('|').expect("a harness's key");
+            if let Some(d) = l.harnesses.get(h).and_then(|x| x.get(sheet)) {
+                let pts = d
+                    .pins
+                    .iter()
+                    .map(|e| e.at)
+                    .chain(d.trunk.iter().flatten().copied());
                 if let Some(r) = Rect::of(pts) {
                     out.push((sheet.to_owned(), r.grow(crate::geom::GRID)));
                 }
@@ -1123,6 +1172,42 @@ mod tests {
         assert!(m.conflicts[0].ours.contains(&key), "{:?}", m.conflicts[0]);
     }
 
+    /// A drawn harness merges as a bus does (plan 18.C): one key a sheet,
+    /// `harnesses/<harness>|<sheet>`.
+    #[test]
+    fn a_harness_merges_as_one_key_a_sheet() {
+        let block = crate::testing::harness_sheet();
+        let base = crate::engine::lay_out(&block).unwrap().layout;
+        let (h, by_sheet) = base.harnesses.iter().next().expect("a harness drawn");
+        let (h, sid) = (h.clone(), by_sheet.keys().next().unwrap().clone());
+        let key = format!("harnesses/{h}|{sid}");
+        let shift = |l: &mut crate::layout::Layout, d: i64| {
+            let x = l.harnesses.get_mut(&h).unwrap().get_mut(&sid).unwrap();
+            for p in x.trunk.iter_mut().flatten() {
+                p[1] += d;
+            }
+        };
+        let mut ours = base.clone();
+        shift(&mut ours, crate::geom::GRID);
+        let mut theirs = base.clone();
+        let part = base.placed.keys().next().unwrap().clone();
+        theirs
+            .instructions
+            .insert("i1".into(), Instruction::Flow { parts: vec![part] });
+        let m = merge(&block, &base, &ours, &theirs);
+        assert!(m.conflicts.is_empty(), "{:#?}", m.conflicts);
+        assert_eq!(m.layout.harnesses, ours.harnesses);
+        assert!(m.layout.instructions.contains_key("i1"));
+        let mut theirs2 = base.clone();
+        shift(&mut theirs2, -crate::geom::GRID);
+        let m = merge(&block, &base, &ours, &theirs2);
+        assert_eq!(m.conflicts.len(), 1);
+        assert!(m.conflicts[0].ours.contains(&key), "{:?}", m.conflicts[0]);
+        // Theirs takes it.
+        let out = resolve(&block, &base, &ours, &theirs2, &m, &[Repair::Theirs]).unwrap();
+        assert_eq!(out.layout.harnesses, theirs2.harnesses);
+    }
+
     /// A label on a wire is keyed `<net>|wire:<sheet>@<x>,<y>` and goes
     /// with its net's wires on that sheet: one side asking for a label
     /// the other side didn't touch merges cleanly (plan 18.B).
@@ -1137,6 +1222,7 @@ mod tests {
             Instruction::Net {
                 net: "rail:gnd".into(),
                 style: NetStyle::Grouped,
+                bus: None,
             },
         );
         ours_block.previous = Some(base.clone());

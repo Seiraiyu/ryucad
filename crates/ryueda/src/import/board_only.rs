@@ -40,6 +40,7 @@ pub fn empty_design(name: &str) -> Design {
         )]),
         rails: BTreeSet::new(),
         classes: BTreeMap::new(),
+        harnesses: Default::default(),
     }
 }
 

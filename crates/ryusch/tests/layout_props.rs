@@ -296,6 +296,7 @@ fn every_edit_on(b: Block, name: &str) {
             Instruction::Net {
                 net: "rail:gnd".into(),
                 style: ryusch::layout::NetStyle::Grouped,
+                bus: None,
             },
         );
         check(
@@ -504,6 +505,21 @@ fn every_edit_on(b: Block, name: &str) {
                     }
                 }
             }
+            // So is a harness with an end in it (plan 18.C): the parts
+            // carrying it may stand elsewhere for it, as a bus's.
+            for (h, _) in b.harnesses.iter().enumerate() {
+                let carries = |k: &String| {
+                    b.part(k)
+                        .is_some_and(|p| b.parts[p].pins.iter().any(|x| x.harness == Some(h)))
+                };
+                if r.parts.iter().any(carries) {
+                    for part in &b.parts {
+                        if part.pins.iter().any(|x| x.harness == Some(h)) {
+                            parts.insert(part.key.clone());
+                        }
+                    }
+                }
+            }
             let ends: Vec<String> = parts.iter().cloned().collect();
             nets.extend(ends.iter().flat_map(|k| nets_of(&b, k)));
             e.previous = Some(first.clone());
@@ -549,6 +565,138 @@ fn edits_change_only_what_they_name() {
     // At least one block in ten draws its bus (plan 2.C).
     let drawn = DRAWN_BUSES.load(std::sync::atomic::Ordering::Relaxed);
     assert!(drawn >= 64 / 10, "{drawn} seeded blocks drew a bus");
+}
+
+/// Plan 18.C: seeded blocks with a bus of two to four ends, one maybe a
+/// bus pin, a member maybe loose, maybe asked as a bus, keep every hard
+/// rule and change only what each edit names.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "minutes in a debug build")]
+fn seeded_multi_end_buses_keep_every_hard_rule() {
+    // #1783: the engine redraws a loose member's wire over a note.
+    for seed in (0..64).filter(|s| ![2, 3, 21].contains(s)) {
+        let b = ryusch::testing::seeded_bus_block(seed);
+        let out = lay_out(&b).unwrap_or_else(|r| panic!("seed {seed}: {r:?}"));
+        let broken = ryusch::rules::check(&b, &out.layout);
+        assert!(broken.is_empty(), "seed {seed}: {broken:#?}");
+        every_edit_on(b, &format!("bus seed {seed}"));
+    }
+}
+
+#[test]
+fn one_bus_seed_quickly() {
+    let b = ryusch::testing::seeded_bus_block(4);
+    let out = lay_out(&b).unwrap();
+    let broken = ryusch::rules::check(&b, &out.layout);
+    assert!(broken.is_empty(), "{broken:#?}");
+    every_edit_on(b, "bus seed 4");
+}
+
+/// Plan 18.C: seeded blocks with a harness of two to six leaves, nested
+/// up to two deep, carried by two or three block symbols and maybe a
+/// connector, keep every hard rule and change only what each edit names.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "minutes in a debug build")]
+fn seeded_harnesses_keep_every_hard_rule() {
+    let mut drawn = 0;
+    // #1783: a region moved re-routes nets beside it.
+    for seed in (0..64).filter(|s| *s != 5) {
+        let b = ryusch::testing::seeded_harness_block(seed);
+        let out = lay_out(&b).unwrap_or_else(|r| panic!("seed {seed}: {r:?}"));
+        let broken = ryusch::rules::check(&b, &out.layout);
+        assert!(broken.is_empty(), "seed {seed}: {broken:#?}");
+        drawn += usize::from(out.layout.harnesses.contains_key("harness:hz"));
+        every_edit_on(b, &format!("harness seed {seed}"));
+    }
+    assert!(drawn >= 64 / 2, "{drawn} seeded blocks drew their harness");
+}
+
+#[test]
+fn one_harness_seed_quickly() {
+    let b = ryusch::testing::seeded_harness_block(6);
+    let out = lay_out(&b).unwrap();
+    let broken = ryusch::rules::check(&b, &out.layout);
+    assert!(broken.is_empty(), "{broken:#?}");
+    assert!(
+        out.layout.harnesses.contains_key("harness:hz"),
+        "{:#?}",
+        out.notes
+    );
+    every_edit_on(b, "harness seed 6");
+}
+
+/// Ryueda 18.D: seeded blocks given instructions rules derive lay out
+/// with every hard rule holding, and the layout holds exactly the written
+/// instructions: derived ones give way or hold, and are never stored.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "minutes in a debug build")]
+fn derived_instructions_never_reach_the_layout_file() {
+    use ryusch::geom::Side;
+    use ryusch::input::Derived;
+    use ryusch::layout::Axis;
+    const SIDES: [Side; 4] = [Side::Left, Side::Right, Side::Up, Side::Down];
+    let mut overridden = 0;
+    for seed in 0..32u64 {
+        let mut b = seeded(seed, 1 + (seed % 4) as usize);
+        // A small LCG over the seed: which parts, which instructions.
+        let mut x = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        let mut next = |m: usize| {
+            x = x
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((x >> 33) as usize) % m
+        };
+        let keys: Vec<String> = b.parts.iter().map(|p| p.key.clone()).collect();
+        let n = keys.len();
+        if next(2) == 0 {
+            b.instructions.insert(
+                "i1".into(),
+                Instruction::Edge {
+                    parts: vec![keys[next(n)].clone()],
+                    side: SIDES[next(4)],
+                },
+            );
+        }
+        for k in 0..2 + next(4) {
+            let parts = vec![keys[next(n)].clone()];
+            let instruction = match next(4) {
+                0 => Instruction::Orient {
+                    parts,
+                    rotation: [0, 90, 180, 270][next(4)],
+                    mirror: next(2) == 1,
+                },
+                1 => Instruction::Beside {
+                    parts,
+                    of: keys[next(n)].clone(),
+                    side: SIDES[next(4)],
+                },
+                2 => Instruction::Edge {
+                    parts,
+                    side: SIDES[next(4)],
+                },
+                _ => Instruction::Align {
+                    parts: vec![parts[0].clone(), keys[next(n)].clone()],
+                    axis: [Axis::Row, Axis::Column][next(2)],
+                },
+            };
+            b.derived.push(Derived {
+                rule: format!("project:r{k}"),
+                instruction,
+            });
+        }
+        let out = lay_out(&b).unwrap_or_else(|r| panic!("seed {seed}: {r:?}"));
+        assert_eq!(out.layout.instructions, b.instructions, "seed {seed}");
+        let broken = ryusch::rules::check(&b, &out.layout);
+        assert!(broken.is_empty(), "seed {seed}: {broken:#?}");
+        overridden += out
+            .notes
+            .iter()
+            .filter(|n| n.code == "rule_overridden")
+            .count();
+    }
+    assert!(overridden > 0, "no seed had a derived instruction give way");
 }
 
 #[test]

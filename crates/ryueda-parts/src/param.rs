@@ -30,7 +30,7 @@ pub enum Kind {
 
 /// The vocabulary: each name, its kind and an example of its values.
 /// Later stages add names; these never change.
-pub const VOCABULARY: [(&str, Kind, &str); 16] = [
+pub const VOCABULARY: [(&str, Kind, &str); 17] = [
     ("resistance", Kind::Quantity(Dim::RESISTANCE), "4.7 kOhm"),
     ("capacitance", Kind::Quantity(Dim::CAPACITANCE), "100 nF"),
     ("inductance", Kind::Quantity(Dim::INDUCTANCE), "2.2 uH"),
@@ -61,6 +61,8 @@ pub const VOCABULARY: [(&str, Kind, &str); 16] = [
     ),
     ("forward_voltage", Kind::Quantity(Dim::VOLTAGE), "2 V"),
     ("reference_voltage", Kind::Quantity(Dim::VOLTAGE), "0.8 V"),
+    // Correctness (ryueda 18.E): the most a regulator takes at its input.
+    ("max_input_voltage", Kind::Quantity(Dim::VOLTAGE), "6 V"),
 ];
 
 /// How sources spell each vocabulary name, letters and digits only in
@@ -68,7 +70,7 @@ pub const VOCABULARY: [(&str, Kind, &str); 16] = [
 /// import and every adapter, so a part from any source has the same
 /// names. Bare `voltage`, `current` and `power` are left out: on a
 /// regulator they mean its output, not a rating.
-const SPELLINGS: [(&str, &[&str]); 16] = [
+const SPELLINGS: [(&str, &[&str]); 17] = [
     ("resistance", &["resistance"]),
     ("capacitance", &["capacitance"]),
     ("inductance", &["inductance"]),
@@ -121,6 +123,10 @@ const SPELLINGS: [(&str, &[&str]); 16] = [
     (
         "reference_voltage",
         &["referencevoltage", "feedbackvoltage", "voltagereference"],
+    ),
+    (
+        "max_input_voltage",
+        &["maxinputvoltage", "inputvoltagemax", "vinmax"],
     ),
 ];
 

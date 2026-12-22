@@ -194,7 +194,8 @@ pub fn create(
     v["drc"] = super::drc::delta(session, &id, Some(Vec::new()));
     if let Some(t) = thick
         && let Ok(file) = board_of(&session.project().boards[&id])
-        && let Some(w) = super::envelope::thickness_warning(&id, file, t)
+        && let Some(w) =
+            super::envelope::thickness_warning(&session.project().presets, &id, file, t)
     {
         v["warnings"] = json!([w.to_json()]);
     }
@@ -277,22 +278,20 @@ pub fn edit(
             .transpose()?;
     }
     if let Some(v) = stackup {
-        file.stackup = Some(stackup_from(v, unit)?);
+        let now = super::stackup::of(&p.presets, &file);
+        file.stackup = Some(match v.as_str().and_then(|t| t.strip_prefix("template:")) {
+            Some(t) => template(&chosen, t, &now)?,
+            None => stackup_from(v, unit)?,
+        });
     }
     // ryueda 20.A: a stackup that leaves the envelope's plate says so.
     let warning = (layers.is_some() || stackup.is_some())
         .then(|| file.mcad.as_ref().and_then(|m| m.thickness_nm))
         .flatten()
-        .and_then(|t| super::envelope::thickness_warning(&id, &file, t));
-    // A board reads its preset's stackup only from a built-in
-    // (`stackup::of`), so a project preset's is written into the board
-    // that takes it with none of its own (#1487; the lookup is #1617).
-    if preset.is_some_and(|n| super::preset::by_name(n).is_none()) && file.stackup.is_none() {
-        file.stackup = Some(chosen.stackup());
-    }
+        .and_then(|t| super::envelope::thickness_warning(&p.presets, &id, &file, t));
     // A copper count its preset isn't made for (#1487).
     let mut warnings = Vec::new();
-    let has = super::stackup::copper_count(&file);
+    let has = super::stackup::copper_count(&p.presets, &file);
     let made = chosen.stackup().copper();
     if has != made {
         let presets: Vec<String> = super::preset::ALL
@@ -330,6 +329,48 @@ pub fn edit(
     Ok(v)
 }
 
+/// The build `id` a preset offers, as the stackup of a board whose
+/// stackup is `now` (ryueda 19.D). The build gives the layers, so their
+/// roles and plane nets are the build's (signal); what is the board's
+/// across its layers stays: finish, colours, thickness tolerance and
+/// roughness, and the spans when the build has as many copper layers
+/// (#1752's e2e: a take dropped the finish its preview showed).
+pub(crate) fn template(
+    chosen: &super::preset::Preset,
+    id: &str,
+    now: &super::stackup::Stackup,
+) -> Result<super::stackup::Stackup> {
+    let keep = |t: super::stackup::Stackup| super::stackup::Stackup {
+        spans: now.spans.clone().filter(|_| t.copper() == now.copper()),
+        roughness_nm: now.roughness_nm,
+        finish: now.finish,
+        mask_colour: now.mask_colour,
+        silk_colour: now.silk_colour,
+        thickness_tolerance_ppm: now.thickness_tolerance_ppm,
+        ..t
+    };
+    chosen
+        .template(id)
+        .map(|t| keep(t.stackup()))
+        .ok_or_else(|| {
+            let offered: Vec<String> = chosen.templates().into_iter().map(|t| t.id).collect();
+            Error::new(
+                Code::InvalidParam,
+                if offered.is_empty() {
+                    format!("preset {} offers no builds", chosen.name)
+                } else {
+                    format!(
+                        "preset {} offers no build {id}; it offers {}",
+                        chosen.name,
+                        offered.join(", ")
+                    )
+                },
+            )
+            .with("param", "stackup")
+            .with("templates", &offered)
+        })
+}
+
 /// A stackup from a request: thicknesses as `coord` reads lengths.
 pub fn stackup_from(v: &Value, unit: Unit) -> Result<super::stackup::Stackup> {
     let mut v = v.clone();
@@ -342,6 +383,16 @@ pub fn stackup_from(v: &Value, unit: Unit) -> Result<super::stackup::Stackup> {
     for l in layers {
         if let Some(t) = l.get("thickness_nm").cloned() {
             l["thickness_nm"] = json!(coord::nm(&t, unit)?);
+        }
+    }
+    // A span's drill and diameter are lengths too (ryueda 19.D).
+    if let Some(spans) = v.get_mut("spans").and_then(Value::as_array_mut) {
+        for sp in spans {
+            for k in ["drill_nm", "diameter_nm"] {
+                if let Some(t) = sp.get(k).cloned() {
+                    sp[k] = json!(coord::nm(&t, unit)?);
+                }
+            }
         }
     }
     let s: super::stackup::Stackup = serde_json::from_value(v).map_err(|e| {
@@ -440,7 +491,14 @@ pub fn drc_of(
                 || super::rules::alias_of(f.code).is_some_and(|a| wanted.contains(&a))
         })
         .collect();
-    let errors = findings.iter().filter(|f| f.is_error()).count();
+    // #1358: a code's findings past the cap are counted, not listed.
+    let cut: std::collections::BTreeMap<&String, &super::drc::Truncated> = c
+        .truncated
+        .iter()
+        .filter(|(code, _)| wanted.is_empty() || wanted.iter().any(|w| json!(w) == json!(code)))
+        .collect();
+    let errors = findings.iter().filter(|f| f.is_error()).count()
+        + cut.values().map(|t| t.errors).sum::<usize>();
     let mut owned: Vec<super::drc::Finding> = findings.iter().map(|f| (*f).clone()).collect();
     // ryueda 22.C (#1552): what each import's source carried, marked.
     let carried = crate::import::carried::mark(p, id, &mut owned);
@@ -449,8 +507,12 @@ pub fn drc_of(
         super::drc::with_fixes(c, id.as_str(), &mut owned);
     }
     // #1363: `by_code` in every report, brief or not, failed or not; the
-    // same counts as `counts`.
-    let by_code = counts(&owned);
+    // same counts as `counts`, the findings past the cap too (#1358).
+    let mut by_code = counts(&owned);
+    for (code, t) in &cut {
+        by_code[code.as_str()] =
+            json!(by_code[code.as_str()].as_u64().unwrap_or(0) + t.count as u64);
+    }
     let mut v = json!({
         "board": format!("board/{id}"),
         "revision": b.revision,
@@ -462,12 +524,22 @@ pub fn drc_of(
         "warnings": owned
             .iter()
             .filter(|f| f.severity == crate::fault::Severity::Warning)
-            .count(),
+            .count()
+            + cut.values().map(|t| t.warnings).sum::<usize>(),
         "incomplete": c.incomplete,
     });
+    if !cut.is_empty() {
+        v["truncated"] = json!(
+            cut.iter()
+                .map(|(k, t)| ((*k).clone(), t.count))
+                .collect::<std::collections::BTreeMap<String, usize>>()
+        );
+    }
     // ryueda 7.B: waived findings counted only when there are any, so
     // boards without waivers answer as before.
-    let waived = owned.iter().filter(|f| f.waived.is_some()).count();
+    // Those past the cap too (#1358).
+    let waived = owned.iter().filter(|f| f.waived.is_some()).count()
+        + cut.values().map(|t| t.waived).sum::<usize>();
     if waived > 0 {
         v["waived"] = json!(waived);
     }
@@ -504,7 +576,19 @@ pub fn drc_of(
     if errors > 0 {
         return Err(Error::new(
             Code::CheckFailed,
-            format!("board {} ({id}) has {errors} DRC error(s)", c.shapes.name),
+            format!(
+                "board {} ({id}) has {errors} DRC error(s){}",
+                c.shapes.name,
+                if cut.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        ", {} past the first {} of a code not listed (truncated)",
+                        cut.values().map(|t| t.count).sum::<usize>(),
+                        super::drc::CAP
+                    )
+                }
+            ),
         )
         .with("report", v));
     }
@@ -524,10 +608,9 @@ pub fn measure(
     let (a, b) = {
         let p = session.project();
         let design = board_of(&p.boards[&id])?.design.clone();
-        (
-            super::route::net_ref(p, &design, id.as_str(), a)?,
-            super::route::net_ref(p, &design, id.as_str(), b)?,
-        )
+        let mut both = super::route::net_refs(p, &design, id.as_str(), &[a, b])?;
+        let b = both.pop().expect("two");
+        (both.pop().expect("two"), b)
     };
     let (a, b) = (a.as_str(), b.as_str());
     let c = session.board_check(&id)?;
@@ -1290,7 +1373,7 @@ pub fn show(
         return Ok(v);
     };
     if file.stackup.is_some() {
-        let n = super::stackup::copper_count(file);
+        let n = super::stackup::copper_count(&p.presets, file);
         v["layers"] = json!(
             (0..n)
                 .map(|i| CopperLayer::at(i, n).short())
@@ -1357,7 +1440,7 @@ pub struct PadsAt {
 
 fn pads_at(p: &Project, b: &BoardFiles, r: &str) -> Result<PadsAt> {
     let file = board_of(b)?;
-    let n = super::stackup::copper_count(file);
+    let n = super::stackup::copper_count(&p.presets, file);
     let s = super::shapes::build(p, b)?;
     let full = if r.contains(':') {
         r.to_owned()
@@ -1502,7 +1585,7 @@ pub fn pours_json(s: &super::shapes::BoardShapes, b: &BoardFiles) -> Value {
             "regions": (0..f.regions.len()).map(|k| format!("{id}:pour/{}#{k}", f.id)).collect::<Vec<_>>(),
             "area_nm2": (f.polygons.area2() / 2).to_string(),
             "islands_removed": f.islands_removed,
-            "thermals": f.thermals.iter().map(|(p, k)| json!({"pad": p, "spokes": k})).collect::<Vec<_>>(),
+            "thermals": f.thermals.iter().map(|t| json!({"pad": t.pad, "spokes": t.kept})).collect::<Vec<_>>(),
             "rules": {"clearance_nm": f.rules.clearance, "min_width_nm": f.rules.min_width,
                       "thermal_gap_nm": f.rules.gap, "thermal_spoke_nm": f.rules.spoke}}))
         .collect::<Vec<_>>())

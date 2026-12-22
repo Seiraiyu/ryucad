@@ -243,3 +243,6 @@ footprint/undeclared-pad
 footprint/arc-far-out
 footprint/field-size-max
 merge/crash-1bfffab456c7d2a57ae10ecff82bffacb8109a53
+step/crash-bc8f9691a6a70967616c2a1ad4a39cc2d6266d6f
+odb/oom-e37ae657e904ed30f0510ac734c02cd4c7156bc8
+spice/crash-c19c94e8a0df92ec80447bf3eb5448486152c07d

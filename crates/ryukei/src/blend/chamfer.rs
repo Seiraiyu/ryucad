@@ -617,8 +617,14 @@ pub(crate) fn joint(
     let (ta, _) = nearest(&a.carrier, a.span, v);
     let (tb, _) = nearest(&b.carrier, b.span, v);
     let rail = |p: &Partial, side: usize, t: f64| p.rails[side].curve.point(p.rails[side].param(t));
-    let corner = rail(a, 0, ta);
-    let q = rail(a, 1, ta);
+    // Each segment's side meeting the smooth edge (see
+    // [`super::plan::smooth_side`]): at a switch, `a`'s rail face.
+    let (sa, sb) = (
+        super::plan::smooth_side(chain, a, vi),
+        super::plan::smooth_side(chain, b, vi),
+    );
+    let corner = rail(a, 1 - sa, ta);
+    let q = rail(a, sa, ta);
     // The segments' rails meet at the join within their tolerances, and
     // at a tolerant vertex (design 299) within its tube as well: one
     // segment's carrier is then a tolerant edge's own curve and the
@@ -629,9 +635,9 @@ pub(crate) fn joint(
     } else {
         0.0
     };
-    let tol = 10.0 * (a.rails[1].tolerance + b.rails[1].tolerance);
+    let tol = 10.0 * (a.rails[sa].tolerance + b.rails[sb].tolerance);
     let gap = tol.max(1e-7) + tube;
-    if rail(b, 1, tb).distance(q) > gap || rail(b, 0, tb).distance(corner) > gap {
+    if rail(b, sb, tb).distance(q) > gap || rail(b, 1 - sb, tb).distance(corner) > gap {
         return Err(uncertain());
     }
     let le = &body.edges[smooth];
@@ -640,7 +646,7 @@ pub(crate) fn joint(
     let Some(param) = on_edge(lc, le.interval, q, reach.max(1e-7)) else {
         return Err(BlendError::Overflow {
             edge: body.edges[smooth].name,
-            face: body.faces[a.faces[1]].name,
+            face: body.faces[a.faces[sa]].name,
         }
         .into());
     };

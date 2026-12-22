@@ -16,7 +16,13 @@ use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
 pub const KIND: &str = "ryueda.standards";
-pub const FORMAT: u64 = 1;
+/// Format 2 (ryueda 18.E) adds `naming`; a file without it is written
+/// as format 1, so files that don't use it never move.
+pub const FORMAT: u64 = 2;
+/// The format a file of `v` (its reduced form) needs.
+pub fn format_of(v: &Value) -> u64 {
+    if v.get("naming").is_some() { 2 } else { 1 }
+}
 /// The file's name in a library's folder.
 pub const FILE: &str = "standards.json";
 
@@ -264,6 +270,52 @@ pub struct Standards {
     /// Function groups by name: name patterns whose pins stand together.
     pub groups: BTreeMap<String, Vec<String>>,
     pub classes: BTreeMap<Class, ClassRule>,
+    /// How rails and designators are named (ryueda 18.E).
+    pub naming: Naming,
+}
+
+/// How names are written (ryueda 18.E): what `sch_name_convention` holds
+/// rails and designators to. The active-low form is `active_low`, beside
+/// it. A field left out keeps its built-in value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Naming {
+    /// A regular expression a rail's name matches whole (ground names,
+    /// `ground`'s patterns, always pass).
+    pub rail: String,
+    /// Each category's designator prefix. `other` has none and isn't
+    /// judged.
+    pub prefixes: BTreeMap<ryueda_parts::category::Category, String>,
+}
+
+impl Default for Naming {
+    fn default() -> Self {
+        use ryueda_parts::category::Category as C;
+        let prefixes = [
+            (C::Resistor, "R"),
+            (C::Capacitor, "C"),
+            (C::Inductor, "L"),
+            (C::Diode, "D"),
+            (C::Led, "D"),
+            (C::Transistor, "Q"),
+            (C::Ic, "U"),
+            (C::Regulator, "U"),
+            (C::Connector, "J"),
+            (C::Crystal, "Y"),
+            (C::Switch, "SW"),
+            (C::Tvs, "D"),
+            (C::TestPoint, "TP"),
+            (C::FerriteBead, "FB"),
+            (C::Fuse, "F"),
+        ]
+        .into_iter()
+        .map(|(c, p)| (c, p.to_owned()))
+        .collect();
+        Naming {
+            rail: r"^\+?\d+V\d*$".to_owned(),
+            prefixes,
+        }
+    }
 }
 
 impl Default for Standards {
@@ -330,6 +382,7 @@ impl Default for Standards {
             .map(|(k, v)| (k.to_owned(), v))
             .collect(),
             classes,
+            naming: Naming::default(),
         }
     }
 }
@@ -493,6 +546,23 @@ impl Standards {
                 }
             }
         }
+        if let Err(e) = regex_lite::Regex::new(&self.naming.rail) {
+            out.push(bad(
+                "/naming/rail".into(),
+                format!("{:?} isn't a regular expression: {e}", self.naming.rail),
+            ));
+        }
+        for (c, prefix) in &self.naming.prefixes {
+            if prefix.is_empty() || !prefix.chars().all(|ch| ch.is_ascii_uppercase()) {
+                out.push(bad(
+                    format!("/naming/prefixes/{}", c.as_str()),
+                    format!(
+                        "{}'s prefix is {prefix:?}; a prefix is capital letters",
+                        c.as_str()
+                    ),
+                ));
+            }
+        }
         for (class, rule) in &self.classes {
             if rule.max_pins_per_unit == Some(0) {
                 out.push(bad(
@@ -602,7 +672,8 @@ pub fn set(
     match reduced(&s) {
         Value::Object(o) if o.is_empty() => w.delete(path),
         v => {
-            w.0.push((path, Some(crate::doc::to_string(&v, KIND, FORMAT))))
+            let format = format_of(&v);
+            w.0.push((path, Some(crate::doc::to_string(&v, KIND, format))))
         }
     }
     crate::write::commit(session, "library/standards.json", w)?;
@@ -724,6 +795,33 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(e.code, Code::InvalidDocument);
+    }
+
+    #[test]
+    fn a_format_one_file_reads_with_default_naming() {
+        let s: Standards = doc::from_value(
+            json!({"kind": KIND, "format": 1, "shapes": "iec"}),
+            "library/standards.json",
+            KIND,
+            FORMAT,
+        )
+        .unwrap();
+        assert_eq!(s.naming, Naming::default());
+        assert_eq!(format_of(&reduced(&s)), 1);
+        // A patch of naming.rail keeps the prefixes.
+        let two: Standards = doc::from_value(
+            json!({"kind": KIND, "format": 2, "naming": {"rail": "^VCC_.*$"}}),
+            "library/standards.json",
+            KIND,
+            FORMAT,
+        )
+        .unwrap();
+        assert_eq!(two.naming.prefixes, Naming::default().prefixes);
+        assert_eq!(format_of(&reduced(&two)), 2);
+        let mut bad = Standards::default();
+        bad.naming.rail = "(".into();
+        let f = bad.check();
+        assert_eq!(f[0].error.details["pointer"], "/naming/rail", "{f:?}");
     }
 
     #[test]

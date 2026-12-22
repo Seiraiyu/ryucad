@@ -184,6 +184,70 @@ pub struct Preset {
     /// The assembly service's file form, if the fabricator has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assembly: Option<AssemblyForm>,
+    /// The fab's published impedance-controlled builds (ryueda 19.D):
+    /// `board edit --stackup template:<id>` takes one, and a board whose
+    /// stackup is none of them is `board_stackup_unoffered`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stackups: Vec<Template>,
+}
+
+/// A fab's published build (ryueda 19.D): its layers top to bottom, and
+/// where and when they were read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Template {
+    pub id: String,
+    pub name: String,
+    pub layers: Vec<super::stackup::StackLayer>,
+    /// The page the build was read from.
+    pub source: String,
+    /// When it was read (`2026-11-19`).
+    pub read: String,
+}
+
+impl Template {
+    /// Its stackup.
+    pub fn stackup(&self) -> super::stackup::Stackup {
+        super::stackup::Stackup {
+            layers: self.layers.clone(),
+            ..Default::default()
+        }
+    }
+
+    /// Whether `s` is this build: the same layers, kind by kind, of the
+    /// same thicknesses, and each dielectric of the εr the build states.
+    /// Roles, nets, forms, materials and the rest are the board's own.
+    pub fn offers(&self, s: &super::stackup::Stackup) -> bool {
+        use super::stackup::StackLayer::{Copper, Dielectric};
+        self.layers.len() == s.layers.len()
+            && self
+                .layers
+                .iter()
+                .zip(&s.layers)
+                .all(|(t, b)| match (t, b) {
+                    (
+                        Copper {
+                            thickness_nm: x, ..
+                        },
+                        Copper {
+                            thickness_nm: y, ..
+                        },
+                    ) => x == y,
+                    (
+                        Dielectric {
+                            thickness_nm: x,
+                            er_ppm: ex,
+                            ..
+                        },
+                        Dielectric {
+                            thickness_nm: y,
+                            er_ppm: ey,
+                            ..
+                        },
+                    ) => x == y && (ex.is_none() || ex == ey),
+                    _ => false,
+                })
+    }
 }
 
 fn is_zero(v: &i64) -> bool {
@@ -277,6 +341,7 @@ impl Preset {
     pub fn document(&self) -> serde_json::Value {
         let full = Preset {
             stackup: self.stackup.clone().or_else(|| self.builtin_stackup()),
+            stackups: self.templates(),
             ..self.clone()
         };
         crate::doc::to_value(&full, KIND, FORMAT)
@@ -285,6 +350,23 @@ impl Preset {
     /// A built-in's stackup, which its constant can't hold (a `Vec`).
     fn builtin_stackup(&self) -> Option<super::stackup::Stackup> {
         (self.stackup.is_none() && self.name == "jlc-4l").then(jlc_4l_stackup)
+    }
+
+    /// The builds it offers (ryueda 19.D): its own, else a built-in's,
+    /// which its constant can't hold.
+    pub fn templates(&self) -> Vec<Template> {
+        if !self.stackups.is_empty() {
+            return self.stackups.clone();
+        }
+        match self.name.as_ref() {
+            "jlc-4l" => jlc_4l_templates(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The build `id` it offers.
+    pub fn template(&self, id: &str) -> Option<Template> {
+        self.templates().into_iter().find(|t| t.id == id)
     }
 
     /// A preset from its document (a project's `presets/<id>.json`).
@@ -314,14 +396,13 @@ impl Preset {
         if let Some(s) = self.stackup.clone().or_else(|| self.builtin_stackup()) {
             return s;
         }
-        let cu = StackLayer::Copper {
-            thickness_nm: self.copper_thickness_nm,
-        };
+        let cu = StackLayer::copper(self.copper_thickness_nm);
         Stackup {
             layers: vec![
                 cu.clone(),
                 StackLayer::Dielectric {
                     thickness_nm: self.board_thickness_nm - 2 * self.copper_thickness_nm,
+                    form: None,
                     material: Some("FR-4".into()),
                     er_ppm: None,
                     loss_ppm: None,
@@ -479,6 +560,7 @@ pub const JLC_2L: Preset = Preset {
     stackup: None,
     solder_mask: None,
     assembly: Some(JLC_ASSEMBLY),
+    stackups: Vec::new(),
 };
 
 /// JLCPCB's multilayer process at 1.6 mm with its standard 4-layer
@@ -564,6 +646,7 @@ pub const JLC_4L: Preset = Preset {
         er_ppm: 3_800_000,
     }),
     assembly: Some(JLC_ASSEMBLY),
+    stackups: Vec::new(),
 };
 
 /// JLC04161H-7628, read by the coxswain from https://jlcpcb.com/impedance
@@ -573,9 +656,10 @@ pub const JLC_4L: Preset = Preset {
 /// mm). 7628's εr is 4.4 by the page's prepreg table; the core's 4.6.
 pub fn jlc_4l_stackup() -> super::stackup::Stackup {
     use super::stackup::{StackLayer, Stackup};
-    let cu = |t: i64| StackLayer::Copper { thickness_nm: t };
+    let cu = |t: i64| StackLayer::copper(t);
     let di = |t: i64, m: &str, er: i64| StackLayer::Dielectric {
         thickness_nm: t,
+        form: None,
         material: Some(m.to_owned()),
         er_ppm: Some(er),
         loss_ppm: None,
@@ -593,6 +677,92 @@ pub fn jlc_4l_stackup() -> super::stackup::Stackup {
         ],
         ..Default::default()
     }
+}
+
+/// JLC's published 4-layer builds at 1.6 mm (ryueda 19.D): JLC04161H-7628
+/// as [`jlc_4l_stackup`] quotes it, its prepregs and core named as the
+/// page names them.
+pub fn jlc_4l_templates() -> Vec<Template> {
+    use super::stackup::{Form, StackLayer};
+    let formed = |l: StackLayer, f: Form| match l {
+        StackLayer::Dielectric {
+            thickness_nm,
+            material,
+            er_ppm,
+            loss_ppm,
+            er_at_hz,
+            ..
+        } => StackLayer::Dielectric {
+            thickness_nm,
+            form: Some(f),
+            material,
+            er_ppm,
+            loss_ppm,
+            er_at_hz,
+        },
+        c => c,
+    };
+    let l = jlc_4l_stackup().layers;
+    let forms = [Form::Prepreg, Form::Core, Form::Prepreg];
+    let mut k = 0;
+    let layers = l
+        .into_iter()
+        .map(|x| match x {
+            StackLayer::Dielectric { .. } => {
+                k += 1;
+                formed(x, forms[k - 1])
+            }
+            c => c,
+        })
+        .collect();
+    vec![
+        Template {
+            id: "jlc04161h-7628".into(),
+            name: "JLC04161H-7628".into(),
+            layers,
+            source: "https://jlcpcb.com/impedance".into(),
+            read: "2026-11-19".into(),
+        },
+        // Read from https://jlcpcb.com/impedance on 2026-12-16 (ryueda 19.D,
+        // the owner's one read): prepreg 2116*1 0.11640mm εr 4.16, core
+        // 1.265mm εr 4.6, outer copper 0.035mm, inner 0.0152mm.
+        Template {
+            id: "jlc04161h-2116".into(),
+            name: "JLC04161H-2116".into(),
+            layers: vec![
+                StackLayer::copper(35_000),
+                StackLayer::Dielectric {
+                    thickness_nm: 116_400,
+                    form: Some(Form::Prepreg),
+                    material: Some("2116".into()),
+                    er_ppm: Some(4_160_000),
+                    loss_ppm: None,
+                    er_at_hz: None,
+                },
+                StackLayer::copper(15_200),
+                StackLayer::Dielectric {
+                    thickness_nm: 1_265_000,
+                    form: Some(Form::Core),
+                    material: Some("core".into()),
+                    er_ppm: Some(4_600_000),
+                    loss_ppm: None,
+                    er_at_hz: None,
+                },
+                StackLayer::copper(15_200),
+                StackLayer::Dielectric {
+                    thickness_nm: 116_400,
+                    form: Some(Form::Prepreg),
+                    material: Some("2116".into()),
+                    er_ppm: Some(4_160_000),
+                    loss_ppm: None,
+                    er_at_hz: None,
+                },
+                StackLayer::copper(35_000),
+            ],
+            source: "https://jlcpcb.com/impedance".into(),
+            read: "2026-12-16".into(),
+        },
+    ]
 }
 
 /// The preset a new board takes.
@@ -620,19 +790,27 @@ pub fn names() -> String {
         .join(", ")
 }
 
-/// The preset a board names: a built-in, else the project's own.
-pub fn resolve(p: &crate::project::Project, name: &str) -> Option<std::sync::Arc<Preset>> {
+/// A project's own presets by ID, as loaded (`Project::presets`).
+pub type Presets = std::collections::BTreeMap<crate::id::Id, crate::library::Loaded<Preset>>;
+
+/// The preset a board names: a built-in, else one of `presets`.
+pub fn resolve_in(presets: &Presets, name: &str) -> Option<std::sync::Arc<Preset>> {
     if let Some(b) = by_name(name) {
         return Some(std::sync::Arc::new(b.clone()));
     }
     let id = crate::id::Id::parse(name, "preset").ok()?;
-    p.presets
+    presets
         .get(&id)?
         .item
         .as_ref()
         .ok()
         .cloned()
         .map(std::sync::Arc::new)
+}
+
+/// The preset a board names: a built-in, else the project's own.
+pub fn resolve(p: &crate::project::Project, name: &str) -> Option<std::sync::Arc<Preset>> {
+    resolve_in(&p.presets, name)
 }
 
 /// A project's own presets' folder.
@@ -650,13 +828,9 @@ pub fn names_in(p: &crate::project::Project) -> String {
 /// A project's own presets: `presets/<id>.json`, each its preset or why
 /// not, and the faults of files there that aren't presets. A preset's
 /// `name` is its file's ID, and no built-in's.
-#[allow(clippy::type_complexity)]
 pub fn load(
     src: &dyn crate::source::Source,
-) -> crate::error::Result<(
-    std::collections::BTreeMap<crate::id::Id, crate::library::Loaded<Preset>>,
-    Vec<crate::fault::Fault>,
-)> {
+) -> crate::error::Result<(Presets, Vec<crate::fault::Fault>)> {
     use crate::error::Code;
     use crate::fault::Fault;
     use crate::source::{Kind, join};
@@ -795,6 +969,36 @@ mod tests {
     }
 
     #[test]
+    fn jlc_4l_offers_its_published_build_and_jlc_2l_none() {
+        let t = JLC_4L.templates();
+        assert_eq!(t.len(), 2);
+        assert_eq!(t[0].id, "jlc04161h-7628");
+        assert_eq!(t[1].id, "jlc04161h-2116");
+        assert_eq!(t[1].stackup().thickness(), 1_598_200);
+        assert!(super::super::stackup::judge(&t[1].stackup()).is_empty());
+        assert!(!t[1].offers(&JLC_4L.stackup()));
+        assert!(
+            t[0].offers(&JLC_4L.stackup()),
+            "a board on jlc-4l's own stackup is offered"
+        );
+        assert!(super::super::stackup::judge(&t[0].stackup()).is_empty());
+        assert!(t[0].stackup().has_build_data(), "its forms are written");
+        assert!(JLC_2L.templates().is_empty());
+        // Even layers aren't a build JLC offers.
+        let even = super::super::stackup::even(&JLC_4L, 4).unwrap();
+        assert!(!t[0].offers(&even));
+        // A board's roles and forms are its own: still offered.
+        let mut own = t[0].stackup();
+        if let super::super::stackup::StackLayer::Copper { role, .. } = &mut own.layers[2] {
+            *role = super::super::stackup::Role::Plane;
+        }
+        own.finish = Some(super::super::stackup::Finish::Enig);
+        assert!(t[0].offers(&own));
+        assert_eq!(JLC_4L.template("jlc04161h-7628"), Some(t[0].clone()));
+        assert_eq!(JLC_4L.template("x"), None);
+    }
+
+    #[test]
     fn a_built_in_reads_back_from_its_document() {
         for p in ALL {
             let doc = p.document();
@@ -803,8 +1007,11 @@ mod tests {
             let back = Preset::from_document(&doc, "presets/x.json").unwrap();
             // A built-in's stackup is written into its document.
             assert_eq!(back.stackup(), p.stackup(), "{}", p.name);
+            // And its builds (ryueda 19.D).
+            assert_eq!(back.templates(), p.templates(), "{}", p.name);
             let bare = |x: &Preset| Preset {
                 stackup: None,
+                stackups: Vec::new(),
                 ..x.clone()
             };
             assert_eq!(bare(&back), bare(p), "{}", p.name);

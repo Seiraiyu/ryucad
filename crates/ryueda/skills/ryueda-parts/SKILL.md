@@ -18,7 +18,7 @@ ryueda libcomp list
 ryueda libcomp show myparts_r
 ```
 
-Terms are a category first (`resistor`, `capacitor`, `ic`…), then conditions `name=value`, `name>=value`, `name<=value` or `name~text`. **Quote conditions with `>` or `<`**: the shell reads them otherwise. Typed values take units: `'capacitance>=100nF'`, `'resistance<=4.7 kOhm'`, `voltage_rating=16V`. `--in jlc` searches the JLC catalogue, after `ryueda parts sync jlc`. See [catalogues](references/catalogues.md).
+Terms are a category first (`resistor`, `capacitor`, `ic`…), then conditions `name=value`, `name>=value`, `name<=value` or `name~text`. **Quote conditions with `>` or `<`**: the shell reads them otherwise. Typed values take units: `'capacitance>=100nF'`, `'resistance<=4.7 kOhm'`, `voltage_rating=16V`; a value as a BOM writes it, with no unit (`resistance=10k`, `3.3K`, `330`, `capacitance=4.7u`), is in the parameter's unit. `--in jlc` searches the JLC catalogue, after `ryueda parts sync jlc`. See [catalogues](references/catalogues.md).
 
 ## Make a part by hand
 

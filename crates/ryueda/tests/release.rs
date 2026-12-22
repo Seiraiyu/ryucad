@@ -349,11 +349,12 @@ fn latest(tag: &str, released: &str) -> String {
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    c.stdin
-        .take()
-        .unwrap()
-        .write_all(released.as_bytes())
-        .unwrap();
+    // The script decides a pre-release without reading stdin, so it may
+    // be gone before the write: a broken pipe is that, not a failure.
+    match c.stdin.take().unwrap().write_all(released.as_bytes()) {
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
+        r => r.unwrap(),
+    }
     let out = c.wait_with_output().unwrap();
     assert!(out.status.success(), "latest-release.sh {tag} failed");
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
@@ -946,4 +947,78 @@ fn every_release_scans_its_windows_binaries_before_packaging() {
     ] {
         assert!(full.contains(script), "PSScriptAnalyzer reads {script}");
     }
+}
+
+/// Design 1606: e2e.yml follows the three release workflows by name, takes
+/// no tags of its own (so `each_release_workflow_takes_only_its_own_tags`
+/// still holds) and writes nothing.
+#[test]
+fn e2e_follows_the_three_release_workflows() {
+    let e2e = workflow("e2e.yml");
+    let follows = e2e
+        .lines()
+        .find(|l| l.trim_start().starts_with("workflows:"))
+        .expect("a workflow_run trigger");
+    for file in ["release.yml", "ryueda-release.yml", "ryudfm-release.yml"] {
+        let text = workflow(file);
+        let name = text
+            .lines()
+            .next()
+            .and_then(|l| l.strip_prefix("name: "))
+            .unwrap_or_else(|| panic!("{file} starts with no name"));
+        assert!(
+            follows.contains(&format!("\"{name}\"")),
+            "e2e.yml doesn't follow {file} ({name})"
+        );
+    }
+    assert!(
+        !e2e.lines().any(|l| l.trim_start().starts_with("tags:")),
+        "e2e.yml takes tags of its own"
+    );
+    assert!(!e2e.contains(": write"), "e2e.yml asks to write");
+}
+
+/// Design 1606: each leg installs the published release with its own
+/// installer, on the four runners, and smokes what it installed, the app's
+/// frame required, then the tag's repro scripts; nothing is built.
+#[test]
+fn e2e_tests_what_was_published() {
+    let e2e = workflow("e2e.yml");
+    let legs = job(&e2e, "e2e");
+    for want in [
+        "macos-latest",
+        "ubuntu-latest",
+        "ubuntu-24.04-arm",
+        "windows-latest",
+        "ref: ${{ matrix.target.sha }}",
+        "gh release download",
+        "Invoke-Expression",
+        "scripts/smoke.sh",
+        "scripts/smoke-ryueda.sh",
+        "scripts/smoke-ryudfm.sh",
+        "RYUCAD_REQUIRE_GPU=1",
+        "RYUEDA_REQUIRE_GPU=1",
+        "RYUCAD_SMOKE_RELEASE=1",
+        "scripts/e2e/",
+        "record.tsv",
+        ".e2e-tools/scripts/e2e-skills.sh check",
+    ] {
+        assert!(legs.contains(want), "e2e.yml's legs lack {want}");
+    }
+    assert!(
+        !legs.contains("cargo "),
+        "e2e.yml's legs build instead of installing"
+    );
+    let resolve = job(&e2e, "resolve");
+    for prefix in ["ryueda-v*)", "ryudfm-v*)", "v[0-9]*)"] {
+        assert!(resolve.contains(prefix), "resolve doesn't read {prefix}");
+    }
+    assert!(
+        resolve.contains("scripts/e2e-skills.sh applies"),
+        "resolve doesn't ask the release's installer whether skills apply"
+    );
+    assert!(
+        job(&e2e, "summary").contains("scripts/e2e-summary.sh"),
+        "the summary isn't e2e-summary.sh's"
+    );
 }

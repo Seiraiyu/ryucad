@@ -130,7 +130,7 @@ pub fn layout(b: &Board) -> Built {
                         key,
                         Item {
                             layer: li,
-                            shape: shape.clone(),
+                            shape: std::sync::Arc::new(shape.clone()),
                             net: net_name(features[index].net),
                         },
                     );

@@ -200,6 +200,7 @@ impl Session {
         self.store.models.clear();
         self.store.summaries.clear();
         self.store.holes.clear();
+        self.store.joints.clear();
         self.revisions.clear();
         self.caches.changed(Moved::Budget);
     }
@@ -408,6 +409,7 @@ impl Session {
                 verified: Default::default(),
                 walked: 0,
                 holes: BTreeMap::new(),
+                joints: BTreeMap::new(),
             },
             pinned_parts: from.pinned_parts.clone(),
             deps_cache: from.deps_cache.clone(),
@@ -958,6 +960,17 @@ impl Session {
     /// in (see [`crate::holes::list`]).
     pub(crate) fn put_holes(&mut self, part: Id, hash: String, holes: Arc<crate::holes::Holes>) {
         self.store.holes.insert(part, (hash, holes));
+    }
+
+    /// Keeps `asm`'s joints beside the key they were found under (see
+    /// [`crate::fasteners::joints`]).
+    pub(crate) fn put_joints(
+        &mut self,
+        asm: Id,
+        key: String,
+        joints: Arc<crate::fasteners::Joints>,
+    ) {
+        self.store.joints.insert(asm, (key, joints));
     }
 
     /// Fetches made for the request being answered, to take.
