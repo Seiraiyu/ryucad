@@ -9,6 +9,14 @@ use crate::item::Item;
 use crate::source::{Kind, Source, join};
 use std::collections::BTreeMap;
 
+/// What [`Catalogue::apply_writes`] changed: each written item as it was
+/// (`None`, none), and the files' faults before.
+#[derive(Clone, Debug)]
+pub struct Undo {
+    pub items: BTreeMap<Id, Option<std::sync::Arc<Item>>>,
+    faults: Vec<Error>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Catalogue {
     pub manifest: Manifest,
@@ -173,6 +181,58 @@ impl Catalogue {
         })
     }
 
+    /// Applies `writes` (text to write, `None` to delete, by path) in
+    /// place: the items they write parsed, every other item untouched
+    /// (#1310). The catalogue is then the one [`Catalogue::load`] reads
+    /// from the files with `writes` applied. Returns what puts it back
+    /// ([`Catalogue::undo`]), or `None`, changing nothing, when a write
+    /// reaches anything but an item file at its shard (the manifest, a
+    /// document, an ECO, any other file): read the whole then.
+    pub fn apply_writes(&mut self, writes: &[(String, Option<String>)]) -> Option<Undo> {
+        // The last write of each path, in path order.
+        let mut last: BTreeMap<&str, (Id, Option<&str>)> = BTreeMap::new();
+        for (path, text) in writes {
+            last.insert(path, (item_of(path)?, text.as_deref()));
+        }
+        let faults = self.faults.clone();
+        self.faults.retain(|e| {
+            e.details["path"]
+                .as_str()
+                .is_none_or(|p| !last.contains_key(p))
+        });
+        let mut items = BTreeMap::new();
+        for (id, text) in last.into_values() {
+            let was = self.items.remove(&id);
+            items.insert(id.clone(), was);
+            if let Some(t) = text {
+                match Item::read(&id, t.as_bytes()) {
+                    Ok(item) => {
+                        self.items.insert(id, std::sync::Arc::new(item));
+                    }
+                    Err(e) => self.faults.push(e),
+                }
+            }
+        }
+        self.faults
+            .sort_by(|a, b| a.details["path"].as_str().cmp(&b.details["path"].as_str()));
+        Some(Undo { items, faults })
+    }
+
+    /// Puts back what [`Catalogue::apply_writes`] changed.
+    pub fn undo(&mut self, u: Undo) {
+        for (id, was) in u.items {
+            match was {
+                Some(i) => {
+                    self.items.insert(id, i);
+                }
+                None => {
+                    self.items.remove(&id);
+                }
+            }
+        }
+        self.faults = u.faults;
+    }
+
     /// Item `id` to change, unshared first when another catalogue holds
     /// it too ([`std::sync::Arc::make_mut`]).
     pub fn item_mut(&mut self, id: &Id) -> Option<&mut Item> {
@@ -331,6 +391,53 @@ pub(crate) mod tests {
     use super::*;
     use crate::item::Item;
     use std::collections::BTreeMap;
+
+    /// #1310: writes applied in place leave the catalogue the files with
+    /// them written read as; a write reaching any other file changes
+    /// nothing; undo puts back what was.
+    #[test]
+    fn writes_applied_in_place_read_as_the_files_do() {
+        let (mut files, _) = crate::testing::structure("apply", 60);
+        let mut cat = Catalogue::load(&files).unwrap();
+        let was = format!("{cat:?}");
+        let ids: Vec<Id> = cat.items.keys().cloned().collect();
+        let mut renamed = Item::clone(&cat.items[&ids[0]]);
+        renamed.name = Some("Renamed".into());
+        let new = Id::parse("0000000000zz0", "item").unwrap();
+        let writes = vec![
+            (
+                crate::ids::item_path(&ids[0]),
+                Some("{\"format\": 1".to_owned()),
+            ),
+            (crate::ids::item_path(&ids[0]), Some(renamed.to_text())),
+            (crate::ids::item_path(&ids[1]), None),
+            (crate::ids::item_path(&ids[2]), Some("not json".to_owned())),
+            (
+                crate::ids::item_path(&new),
+                Some(Item::new("NEW-1").to_text()),
+            ),
+        ];
+        let undo = cat.apply_writes(&writes).expect("item files only");
+        assert_eq!(undo.items.len(), 4);
+        for (p, t) in &writes {
+            match t {
+                Some(t) => files.insert(p.clone(), t.clone().into_bytes()),
+                None => files.remove(p),
+            };
+        }
+        assert_eq!(
+            format!("{cat:?}"),
+            format!("{:?}", Catalogue::load(&files).unwrap())
+        );
+        cat.undo(undo);
+        assert_eq!(format!("{cat:?}"), was);
+        let other = vec![
+            (crate::ids::item_path(&ids[3]), None),
+            (crate::catalogue::MANIFEST.to_owned(), Some("{}".to_owned())),
+        ];
+        assert!(cat.apply_writes(&other).is_none());
+        assert_eq!(format!("{cat:?}"), was, "nothing changed");
+    }
 
     pub(crate) fn files(items: &[(&str, &str)]) -> BTreeMap<String, Vec<u8>> {
         let mut f = BTreeMap::new();
