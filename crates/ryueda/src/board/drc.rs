@@ -914,6 +914,19 @@ pub(crate) fn subject_of<'a>(
         s.category = p.category.as_deref();
         s.part_classes = Some(&p.classes);
     }
+    // Its rooms (ryueda 16.E), by its own reference: only a board with
+    // rooms asks.
+    if !rules.rooms.is_empty() {
+        let board = c.built.board.as_str();
+        let reference = match k {
+            Key::Pad { occ, pad, .. } => c.built.pads.get(&(occ.clone(), pad.clone())).cloned(),
+            Key::Track(id) => Some(format!("{board}:track/{id}")),
+            Key::Via(id, _) => Some(format!("{board}:via/{id}")),
+            Key::Graphic { label, .. } => Some(format!("{board}:{label}")),
+            _ => None,
+        };
+        rules.in_rooms(&mut s, reference.as_deref().unwrap_or(""));
+    }
     s
 }
 
@@ -4204,6 +4217,8 @@ pub(crate) type Given = (Vec<Arc<Finding>>, Vec<Finding>);
 /// findings of these codes that name nothing dirty, and judges the rest
 /// again. Every other code is the whole-board rules', made again whole.
 const SCOPED: &[Code] = &[
+    Code::RoomOutside,
+    Code::RoomIntruder,
     Code::DrcTrackWidth,
     Code::CopperAcuteAngle,
     Code::DrcLayerPair,
@@ -5268,7 +5283,7 @@ thread_local! {
 #[cfg(test)]
 pub(crate) const RULES_LEN: usize = RULES.len();
 
-const RULES: [Rule; 36] = [
+const RULES: [Rule; 37] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance_by(c.conn, c.rules, c.scope, Some(&c.pours)),
@@ -5363,6 +5378,7 @@ const RULES: [Rule; 36] = [
         )
     },
     |c| connect_off_centre(c.conn, c.shapes, c.board, c.scope),
+    |c| super::room::findings(c.shapes, c.rules, c.board, c.scope),
 ];
 
 /// Every code DRC's rules give (ryueda 23.A, #1746): the codes a board's
@@ -5649,7 +5665,7 @@ pub(crate) fn check_edit(
     let stackup = super::stackup::of(&p.presets, file);
     // The preset and rules of the last check while `live::rules_key`
     // held, which hashes all they are made of (ryueda 21.C).
-    let (preset, rules) = match held {
+    let (preset, mut rules) = match held {
         Some(h) => h,
         None => {
             let preset = preset::resolve(p, &file.preset)
@@ -5667,6 +5683,9 @@ pub(crate) fn check_edit(
             (preset, rules)
         }
     };
+    // The rooms each item lies in, from this check's shapes (ryueda
+    // 16.E): never the held rules' last.
+    rules.rooms = Arc::new(super::room::membership(&shapes));
     let board = b.id.to_string();
     let incomplete = shapes
         .notices
@@ -5731,6 +5750,7 @@ pub(crate) fn check_edit(
         "rule.smd_to_plane",
         "rule.length",
         "rule.off_centre",
+        "rule.rooms",
     ];
     let ran = std::sync::atomic::AtomicUsize::new(0);
     let mut raw: Vec<Finding> = RULES

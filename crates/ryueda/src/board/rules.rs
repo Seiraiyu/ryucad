@@ -1678,6 +1678,9 @@ pub struct Rules {
     pub parts: BTreeMap<String, PartFacts>,
     /// The scoped rules, highest priority first (ryueda 16.A).
     pub order: Vec<(Id, Scoped)>,
+    /// The rooms each item lies in (ryueda 16.E): set by each check from
+    /// its shapes ([`super::room::membership`]), never held between edits.
+    pub rooms: std::sync::Arc<super::room::Membership>,
 }
 
 /// What a rule's query can ask of a part (ryueda 16.A).
@@ -1794,6 +1797,7 @@ impl Rules {
             copper: 2,
             lines: Vec::new(),
             solved: BTreeMap::new(),
+            rooms: Default::default(),
         }
     }
 
@@ -2225,6 +2229,7 @@ impl Rules {
                 s.category = f.category.as_deref();
                 s.part_classes = Some(&f.classes);
             }
+            self.in_rooms(&mut s, owner);
         }
         s
     }
@@ -2342,7 +2347,19 @@ impl Rules {
                 s.part_classes = Some(&f.classes);
             }
         }
+        self.in_rooms(&mut s, owner);
         s
+    }
+
+    /// Sets a subject's rooms from the check's membership, by the item's
+    /// reference (ryueda 16.E); none on a board with no rooms.
+    pub fn in_rooms<'a>(&'a self, s: &mut crate::query::Subject<'a>, reference: &str) {
+        if self.rooms.is_empty() {
+            return;
+        }
+        let r = self.rooms.by.get(reference);
+        s.regions = Some(r.map_or(&[][..], |r| &r.inside));
+        s.regions_touching = Some(r.map_or(&[][..], |r| &r.touching));
     }
 
     /// The height gap two parts' rule asks, when it sets one (ryueda 16.E).

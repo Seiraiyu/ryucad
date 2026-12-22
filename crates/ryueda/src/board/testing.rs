@@ -475,6 +475,27 @@ impl BoardShapes {
         self
     }
 
+    /// A rectangular room from `(x0, y0)` to `(x1, y1)` holding the parts
+    /// `parts` names, on both sides (ryueda 16.E).
+    pub fn room(
+        &mut self,
+        id: &str,
+        (x0, y0, x1, y1): (i64, i64, i64, i64),
+        parts: serde_json::Value,
+        strict: bool,
+    ) -> &mut Self {
+        let shape = rect(Point::new((x0 + x1) / 2, (y0 + y1) / 2), x1 - x0, y1 - y0);
+        self.rooms.push(super::shapes::RoomInfo {
+            reference: format!("b:room/{id}"),
+            id: id.into(),
+            shape,
+            sides: Vec::new(),
+            strict,
+            parts: serde_json::from_value(parts).expect("a query"),
+        });
+        self
+    }
+
     /// The last courtyard's part spans `[from, to]` above the board
     /// (ryueda 16.E).
     pub fn span(&mut self, from: i64, to: i64) -> &mut Self {

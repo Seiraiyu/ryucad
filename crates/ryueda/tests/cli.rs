@@ -16434,6 +16434,12 @@ fn board_rooms_are_added_edited_and_deleted() {
         out["drc"].is_object(),
         "a write answers its DRC delta: {out}"
     );
+    // A room is a rule: it skips the guard, its findings in the delta.
+    let added = out["drc"]["added"].as_array().unwrap();
+    assert!(
+        added.iter().any(|f| f["code"] == "room_intruder"),
+        "the strict room finds the parts in it it doesn't hold: {out}"
+    );
     let path = format!("board/boards/{id}/rooms/power.json");
     // The daemon writes the same file as the in-process run.
     let read = || -> Value {

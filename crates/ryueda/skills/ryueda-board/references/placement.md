@@ -45,7 +45,7 @@ ryueda board room edit main dividers --sides both --no-strict
 ryueda board room delete main dividers
 ```
 
-A room is an area holding the parts `--parts` names (a query over parts: `category`, `footprint`, `part`, `all`, `any`, `not`, `everything`), on the sides `--sides` lists (top, bottom or both, the default). `--strict` keeps every other part out. A room is also a rule scope: `{"region": "dividers"}`. An unknown room is `board_room_not_found`.
+A room is an area holding the parts `--parts` names (a query over parts: `category`, `footprint`, `part`, `all`, `any`, `not`, `everything`), on the sides `--sides` lists (top, bottom or both, the default). `--strict` keeps every other part out. A room is also a rule scope: `{"region": "dividers"}` takes what lies wholly inside it, `{"touching": "dividers"}` what reaches into it. A part the room names that isn't wholly inside is `room_outside`; another part inside a strict room is `room_intruder`. Like a rule, a room's write is never refused for the findings it makes. An unknown room is `board_room_not_found`.
 
 ## Designators on silk
 

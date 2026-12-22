@@ -236,6 +236,9 @@ pub enum Query {
     /// On a schematic, the region a component is drawn in, by its title (a
     /// pattern); on a board, a room by its ID (ryueda 16.E).
     Region(String),
+    /// Board only: a room the item touches, by its ID (ryueda 16.E):
+    /// `region` asks for one it lies wholly inside.
+    Touching(String),
     /// Schematic only: comparisons over the subject's attributes
     /// (`voltage > 3.6 V`, `pins >= 8`; [`crate::rulelang::cmp`]).
     Where(String),
@@ -317,6 +320,8 @@ pub struct Subject<'a> {
     /// The rooms it lies in, by ID (ryueda 16.E): a board subject's
     /// regions, which `region` matches exactly.
     pub regions: Option<&'a [String]>,
+    /// The rooms it touches, by ID (ryueda 16.E), the ones it lies in too.
+    pub regions_touching: Option<&'a [String]>,
     pub attrs: Option<&'a Attrs>,
 }
 
@@ -413,6 +418,7 @@ impl Query {
                 (None, Some(r)) => Some(whole(p, r)),
                 (None, None) => None,
             },
+            Query::Touching(r) => s.regions_touching.map(|v| v.iter().any(|x| x == r)),
             Query::PartClass(c) => s.part_classes.map(|v| v.iter().any(|x| x == c)),
             Query::Where(w) => {
                 let w = crate::rulelang::cmp::Where::parse(w).ok()?;
@@ -499,6 +505,7 @@ impl Query {
             }
             Query::PinType(t) | Query::Idiom(t) if t.trim().is_empty() => Some("name one".into()),
             Query::PartClass(c) if c.trim().is_empty() => Some("name a part class".into()),
+            Query::Touching(r) if r.trim().is_empty() => Some("name a room".into()),
             Query::Where(w) => crate::rulelang::cmp::Where::parse(w).err(),
             _ => None,
         }
@@ -566,6 +573,7 @@ impl Query {
             Query::Idiom(_) => "idiom",
             Query::Dnp(_) => "dnp",
             Query::Region(_) => "region",
+            Query::Touching(_) => "touching",
             Query::PartClass(_) => "part_class",
             Query::Where(_) => "where",
         }

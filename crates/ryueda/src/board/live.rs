@@ -304,7 +304,13 @@ impl Live {
                 dirty.pieces = (!flashing(&s)).then(|| pieces.clone());
                 // An edit that dirties most of the board is judged whole:
                 // no slower, and the edit path stays for small edits.
-                let most = 2 * dirty.objs.len() > pieces.by.len().max(1);
+                // A room's edit moves which items its rule scopes take
+                // (ryueda 16.E): judged whole too.
+                let most = 2 * dirty.objs.len() > pieces.by.len().max(1)
+                    || dirty
+                        .objs
+                        .iter()
+                        .any(|o| matches!(o, super::shapes::Obj::Room(_)));
                 let prev = (!most).then_some((raw, &dirty));
                 drop(stage);
                 let _stage = crate::profile::stage("live.check");
