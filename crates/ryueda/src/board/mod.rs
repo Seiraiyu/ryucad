@@ -56,6 +56,7 @@ pub mod presetcmd;
 pub mod redundant;
 pub mod refsite;
 pub mod render;
+pub mod room;
 pub mod route;
 pub mod routecmd;
 pub mod routeworld;

@@ -1119,9 +1119,13 @@ pub fn decode_planes(bytes: &[u8], names: &[Vec<String>]) -> Option<Vec<OwnerPla
 }
 
 /// Every layer `board render` knows on this board, then any other a
-/// drawing is on, in `board render`'s order.
+/// drawing is on, in `board render`'s order; the room layer only on a
+/// board with rooms (ryueda 16.E), so no earlier board's scene moves.
 fn layer_list(s: &BoardShapes) -> Vec<String> {
     let mut out = super::render::layers(s.n());
+    if s.rooms.is_empty() {
+        out.retain(|l| l != "room");
+    }
     for l in s.layers.keys() {
         if !out.contains(l) {
             out.push(l.clone());

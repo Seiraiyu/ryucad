@@ -398,7 +398,7 @@ fn dirty_of(
                     );
                     d.refs.extend(x.holes.iter().filter(|x| matches!(&x.of, super::shapes::HoleOf::Pad { occ, .. } if occ == r)).map(|x| x.owner.clone()));
                 }
-                Obj::Track(_) | Obj::Via(_) | Obj::Hole(_) | Obj::Drawing(_) => {}
+                Obj::Track(_) | Obj::Via(_) | Obj::Hole(_) | Obj::Drawing(_) | Obj::Room(_) => {}
                 Obj::Keepout(id) => {
                     let end = format!(":keepout/{id}");
                     for (_, x) in ps.by.values() {
@@ -439,6 +439,7 @@ fn dirty_of(
             Obj::Hole(id) => d.refs.insert(format!("{board}:hole/{id}")),
             Obj::Drawing(id) => d.refs.insert(format!("{board}:drawing/{id}")),
             Obj::Keepout(id) => d.refs.insert(format!("{board}:keepout/{id}")),
+            Obj::Room(id) => d.refs.insert(format!("{board}:room/{id}")),
             Obj::Placement(_) => false,
         };
     }

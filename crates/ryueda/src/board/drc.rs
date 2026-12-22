@@ -3206,6 +3206,7 @@ impl<'a> Find<'a> {
                     Some("hole") => parse("hole").map(Obj::Hole),
                     Some("keepout") => parse("keepout").map(Obj::Keepout),
                     Some("drawing") => parse("drawing").map(Obj::Drawing),
+                    Some("room") => parse("room").map(Obj::Room),
                     _ => None,
                 };
                 if let Some(o) = obj {

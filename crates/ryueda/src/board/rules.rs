@@ -1452,7 +1452,7 @@ pub(crate) fn part_query_fault(q: &crate::query::Query, at: &str) -> Vec<Fault> 
             out.push(
                 Fault::error(
                     Code::InvalidDocument,
-                    "a part class is a query over parts: category, footprint, part, all, any, not or everything".to_owned(),
+                    "a part class or room picks parts: by category, footprint, part, all, any, not or everything".to_owned(),
                 )
                 .with("pointer", ptr),
             );

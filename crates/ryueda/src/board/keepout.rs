@@ -61,28 +61,34 @@ impl Keepout {
     }
 }
 
-/// A keepout's faults on a board of `n` copper layers.
-pub fn judge(k: &Keepout, n: usize) -> Vec<Fault> {
-    let mut out = Vec::new();
+/// What is wrong with an area's contour at `/contour` (a keepout's, a
+/// room's): out of range, not closed, crossing itself or of no area.
+/// `what` names it (`a room's contour`).
+pub fn contour_fault(contour: &Contour, what: &str) -> Option<Fault> {
     let bad = |why: &str| {
-        Fault::error(
-            Code::BoardContourInvalid,
-            format!("a keepout's contour {why}"),
-        )
-        .with("pointer", "/contour")
+        Fault::error(Code::BoardContourInvalid, format!("{what} {why}")).with("pointer", "/contour")
     };
-    match super::outline::contour(&k.contour) {
-        Err(super::outline::Bad::OutOfRange) => out.push(bad("reaches past ±2^40 nm")),
-        Err(super::outline::Bad::Invalid(why)) => out.push(bad(why)),
+    match super::outline::contour(contour) {
+        Err(super::outline::Bad::OutOfRange) => Some(bad("reaches past ±2^40 nm")),
+        Err(super::outline::Bad::Invalid(why)) => Some(bad(why)),
         Ok(c) => {
             let r = super::outline::ring(&c);
             if r.len() < 3 || !super::outline::simple(&r) {
-                out.push(bad("crosses or touches itself"));
+                Some(bad("crosses or touches itself"))
             } else if c.polygon_area2().unwrap_or(1) == 0 {
-                out.push(bad("has no area"));
+                Some(bad("has no area"))
+            } else {
+                None
             }
         }
     }
+}
+
+/// A keepout's faults on a board of `n` copper layers.
+pub fn judge(k: &Keepout, n: usize) -> Vec<Fault> {
+    let mut out: Vec<Fault> = contour_fault(&k.contour, "a keepout's contour")
+        .into_iter()
+        .collect();
     // A height keepout keeps out taller parts with nothing else listed.
     if k.keeps.is_empty() && k.max_height_nm.is_none() {
         out.push(

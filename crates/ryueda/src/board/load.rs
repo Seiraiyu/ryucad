@@ -44,6 +44,8 @@ pub struct BoardFiles {
     pub channels: PMap<Id, Loaded<crate::si::channel::Channel>>,
     /// By ID (ryueda 20.D).
     pub documents: PMap<Id, Loaded<super::document::Document>>,
+    /// By ID (ryueda 16.E).
+    pub rooms: PMap<Id, Loaded<super::room::Room>>,
 }
 
 fn unknown(path: &str) -> Fault {
@@ -194,6 +196,7 @@ fn load_one(
     let mut holes = BTreeMap::new();
     let mut rules = None;
     let mut keepouts = BTreeMap::new();
+    let mut rooms = BTreeMap::new();
     let mut drawings = BTreeMap::new();
     let mut pours = BTreeMap::new();
     let mut channels = BTreeMap::new();
@@ -296,6 +299,19 @@ fn load_one(
                     faults,
                     &mut keepouts,
                     |_| Vec::new(),
+                )?;
+            }
+            (ROOMS, Kind::Dir) => {
+                any |= routes(
+                    src,
+                    &path,
+                    ROOMS,
+                    ROOM_KIND,
+                    "room",
+                    &mut hashes,
+                    faults,
+                    &mut rooms,
+                    super::room::judge,
                 )?;
             }
             (POURS, Kind::Dir) => {
@@ -406,6 +422,7 @@ fn load_one(
         pours: pours.into(),
         channels: channels.into(),
         documents: documents.into(),
+        rooms: rooms.into(),
     }))
 }
 
@@ -494,6 +511,7 @@ fn read_route<T: serde::de::DeserializeOwned + Clone + Send + Sync + 'static>(
     let newest = if [
         DRAWING_KIND,
         POUR_KIND,
+        ROOM_KIND,
         crate::si::channel::KIND,
         super::document::DOCUMENT_KIND,
     ]
@@ -665,6 +683,7 @@ pub fn update(
                 judge_keepout
             ),
             POURS => route!(pours, "pour", POUR_KIND, |_| Vec::new(), judge_pour),
+            ROOMS => route!(rooms, "room", ROOM_KIND, super::room::judge, none),
             crate::si::channel::CHANNELS => route!(
                 channels,
                 "channel",
@@ -900,6 +919,9 @@ impl BoardFiles {
         }
         for k in self.keepouts.values() {
             one(k.item.as_ref().err(), &k.faults);
+        }
+        for r in self.rooms.values() {
+            one(r.item.as_ref().err(), &r.faults);
         }
         for d in self.drawings.values() {
             one(d.item.as_ref().err(), &d.faults);
