@@ -1477,7 +1477,11 @@ mod tests {
             "polyline": [[0.0, 0.0, 0.0], [0.001, 0.0, 0.0]],
             "points_m": [[0.0, 0.0, 0.0], [0.001, 0.0, 0.0]],
         });
-        with_units(&mut v, Unit::Mm, &["radius", "min", "max", "drill", "thread"]);
+        with_units(
+            &mut v,
+            Unit::Mm,
+            &["radius", "min", "max", "drill", "thread"],
+        );
         assert_eq!(v["radius_value"], "30 mm");
         assert_eq!(v["length"], "12.5 mm");
         assert_eq!(v["value"], "(5 mm, 7 mm)");

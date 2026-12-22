@@ -20,6 +20,9 @@ pub(crate) fn project() -> (tempfile::TempDir, Session) {
         json!({"type": "cylinder", "id": "c", "params": {"radius": 3, "height": 4},
                "placement": {"origin": [60, 0, 0]}}),
         json!({"type": "sketch", "id": "t", "placement": {"origin": [0, 0, 12]}}),
+        // A skin 1 µm thick, which check reports as faces too close.
+        json!({"type": "box", "id": "thin", "params": {"x": 5, "y": 5, "z": 0.001},
+               "placement": {"origin": [0, 60, 0]}}),
     ] {
         f["part"] = json!("p");
         call(&mut s, "feature.add", f).unwrap();
@@ -51,6 +54,7 @@ pub(crate) const WALKED: &[(&str, Params)] = &[
     ("sketch.get", |_| json!({"part": "p", "sketch": "t"})),
     ("rebuild", |_| json!({"part": "p"})),
     ("measure", |_| json!({"entities": ["p/pl", "p/c"]})),
+    ("check", |_| json!({"part": "p"})),
 ];
 
 /// Each other method, and a file whose tests call it: `answer_live`'s
@@ -147,7 +151,6 @@ pub(crate) const COVERED: &[(&str, &str)] = &[
     ("import.report", "src/file_styles.rs"),
     ("export", "src/stdio.rs"),
     ("check_format", "src/server/tests.rs"),
-    ("check", "src/cancel.rs"),
     ("diff", "src/annotation/propose.rs"),
     ("merge.status", "src/validate.rs"),
     ("merge.preview", "tests/cli.rs"),
@@ -258,6 +261,26 @@ fn every_walked_answer_has_its_lengths_in_the_unit() {
     assert!(rebuilt.to_string().contains(" mm\""), "{rebuilt}");
     let m = call(&mut s, "measure", json!({"entities": ["p/pl", "p/c"]})).unwrap();
     assert!(m.to_string().contains(" mm\""), "{m}");
+    // check: a thin wall's distance and its two points.
+    let c = call(&mut s, "check", json!({"part": "p"})).unwrap();
+    let thin = c["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["code"] == "faces_too_close")
+        .unwrap_or_else(|| panic!("{c}"));
+    assert!(
+        thin["distance"]
+            .as_str()
+            .is_some_and(|t| t.ends_with(" mm")),
+        "{thin}"
+    );
+    assert!(
+        thin["at_value"][0]
+            .as_str()
+            .is_some_and(|t| t.ends_with(" mm)")),
+        "{thin}"
+    );
 }
 
 #[test]
@@ -273,12 +296,18 @@ fn every_method_is_walked_or_covered() {
         match COVERED.iter().find(|(c, _)| c == m) {
             Some((_, file)) => {
                 let text = std::fs::read_to_string(root.join(file)).unwrap();
-                assert!(text.contains(&format!("\"{m}\"")), "{file} doesn't call {m}");
+                assert!(
+                    text.contains(&format!("\"{m}\"")),
+                    "{file} doesn't call {m}"
+                );
             }
             None => left.push(*m),
         }
     }
-    assert!(left.is_empty(), "walk these here, or name the tests that call them: {left:?}");
+    assert!(
+        left.is_empty(),
+        "walk these here, or name the tests that call them: {left:?}"
+    );
     for (c, _) in COVERED {
         assert!(methods.contains(c), "{c} is no method");
     }

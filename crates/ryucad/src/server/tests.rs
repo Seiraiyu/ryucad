@@ -6443,7 +6443,11 @@ fn lengths_come_in_the_projects_unit_too() {
     let inspect = call(&mut s, "inspect", json!({"part": "p"})).unwrap();
     let holes = call(&mut s, "holes.list", json!({"part": "p"})).unwrap();
     let sketch = call(&mut s, "sketch.get", json!({"part": "p", "sketch": "t"})).unwrap();
-    for (name, v) in [("inspect", &inspect), ("holes", &holes), ("sketch get", &sketch)] {
+    for (name, v) in [
+        ("inspect", &inspect),
+        ("holes", &holes),
+        ("sketch get", &sketch),
+    ] {
         if let Err(k) = crate::measure::check_units(v) {
             panic!("{name}: {k} has no sibling in the unit");
         }
@@ -6468,6 +6472,9 @@ fn lengths_come_in_the_projects_unit_too() {
     assert_eq!(row["depth"]["drill_value"], "18 mm", "{row}");
     assert_eq!(row["thread"]["pitch_value"], "1 mm", "{row}");
     assert_eq!(sketch["entities"]["p1"]["value"], "(20 mm, 20 mm)");
-    assert_eq!(sketch["entities"]["p1"]["at_value"], "(20 mm, 20 mm, 12 mm)");
+    assert_eq!(
+        sketch["entities"]["p1"]["at_value"],
+        "(20 mm, 20 mm, 12 mm)"
+    );
     assert_eq!(sketch["frame"]["origin_value"], "(0 mm, 0 mm, 12 mm)");
 }
