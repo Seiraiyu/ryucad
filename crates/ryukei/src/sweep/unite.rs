@@ -159,9 +159,14 @@ fn arrangement(
     let ends = vertices(&pieces);
     let groups = stretches(&pieces, &ends, &overlaps);
     let all = Boxes::new(&pieces);
+    let rings: Vec<(Vector2, Vector2)> = chains.iter().map(|c| ring_box(c)).collect();
     // Each kept stretch: its first piece, turned so the region is on its left.
     let mut kept: Vec<(Segment, usize, usize, usize)> = Vec::new(); // (segment, from, to, piece)
-    let found = m.par_map(&groups, |m, g| sides(g[0], &pieces, g, chains, &all, m));
+    // Each group's sides, in parallel, gathered in order (design 669's
+    // ordered sum): the first that can't be classified is refused.
+    let found = m.par_map(&groups, |m, g| {
+        sides(g[0], &pieces, g, (chains, &rings), &all, m)
+    });
     for (g, found) in groups.iter().zip(found) {
         let i = g[0];
         let (l, r) = found.ok_or_else(|| degenerate(profile.loops[owner[pieces[i].seg]].key))?;
@@ -471,7 +476,7 @@ pub(super) fn sides(
     i: usize,
     pieces: &[Piece],
     group: &[usize],
-    loops: &[Vec<Chain2>],
+    (loops, rings): (&[Vec<Chain2>], &[(Vector2, Vector2)]),
     candidates: &Boxes,
     m: &Meter<'_>,
 ) -> Option<(i64, i64)> {
@@ -498,24 +503,15 @@ pub(super) fn sides(
         }
         delta += if u.dot(t) > 0.0 { 1 } else { -1 };
     }
-    // A loop whose box, grown by the winding's slack, misses `q` winds
-    // about it zero times: every piece's hull misses it too.
-    let boxes: Vec<(Vector2, Vector2)> = loops
-        .iter()
-        .map(|c| {
-            c.iter().fold(
-                (Vector2::new(f64::INFINITY, f64::INFINITY), Vector2::new(f64::NEG_INFINITY, f64::NEG_INFINITY)),
-                |(lo, hi), ch| (Vector2::new(lo.x.min(ch.lo.x), lo.y.min(ch.lo.y)), Vector2::new(hi.x.max(ch.hi.x), hi.y.max(ch.hi.y))),
-            )
-        })
-        .collect();
+    // A loop whose box, grown by the resolution, misses `q` winds about it
+    // zero times: every piece's hull misses it, so `winding` would sum
+    // its far-side angles to a whole number of zero turns.
     let wind = |q: Point2| -> Option<i64> {
         let v = q.to_vector();
-        let g = 1e-6;
         loops
             .iter()
-            .zip(&boxes)
-            .filter(|(_, (lo, hi))| lo.x - g <= v.x && v.x <= hi.x + g && lo.y - g <= v.y && v.y <= hi.y + g)
+            .zip(rings)
+            .filter(|(_, b)| meets(**b, v, LINEAR_RESOLUTION))
             .map(|(c, _)| winding(v, c))
             .sum()
     };
@@ -556,7 +552,11 @@ impl Boxes {
         let mut by_x: Vec<usize> = (0..boxes.len()).collect();
         by_x.sort_by(|&i, &j| boxes[i].0.x.total_cmp(&boxes[j].0.x).then(i.cmp(&j)));
         let widest = boxes.iter().map(|b| b.1.x - b.0.x).fold(0.0, f64::max);
-        Boxes { boxes, by_x, widest }
+        Boxes {
+            boxes,
+            by_x,
+            widest,
+        }
     }
 
     /// The pieces whose boxes meet `[lo, hi]`, in piece order.
@@ -625,6 +625,26 @@ fn probe_clear(
         }
     }
     Some(true)
+}
+
+/// The box of a loop's chains (the closing gaps between them lie within
+/// it, since their ends do).
+fn ring_box(chains: &[Chain2]) -> (Vector2, Vector2) {
+    let inf = f64::INFINITY;
+    chains.iter().fold(
+        (Vector2::new(inf, inf), Vector2::new(-inf, -inf)),
+        |(lo, hi), c| {
+            (
+                Vector2::new(lo.x.min(c.lo.x), lo.y.min(c.lo.y)),
+                Vector2::new(hi.x.max(c.hi.x), hi.y.max(c.hi.y)),
+            )
+        },
+    )
+}
+
+/// Whether `v` lies in the box grown by `g`.
+fn meets((lo, hi): (Vector2, Vector2), v: Vector2, g: f64) -> bool {
+    lo.x - g <= v.x && v.x <= hi.x + g && lo.y - g <= v.y && v.y <= hi.y + g
 }
 
 #[cfg(test)]
@@ -824,10 +844,11 @@ mod tests {
         let (cuts, _) = cuts_of(&segs, &Meter::free()).unwrap();
         let pieces = cut(&segs, &cuts);
         let all = Boxes::new(&pieces);
+        let rings: Vec<(Vector2, Vector2)> = chains.iter().map(|c| ring_box(c)).collect();
         let mut seen = std::collections::BTreeSet::new();
         for (i, p) in pieces.iter().enumerate() {
             // unmetered: a test's own small arrangement
-            let (l, r) = sides(i, &pieces, &[i], &chains, &all, &Meter::free()).unwrap();
+            let (l, r) = sides(i, &pieces, &[i], (&chains, &rings), &all, &Meter::free()).unwrap();
             seen.insert((l, r));
             // Counterclockwise loops: their inside is on the left.
             assert!(l >= r, "{:?}", p.segment);

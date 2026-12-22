@@ -174,3 +174,56 @@ fn a_sliver_between_near_tangent_crossings_is_classified() {
     let (a, s) = (region_area(&u.profile).abs(), scanline_area(&l));
     assert!((a - s).abs() <= 2e-3 * s, "{a} against {s}");
 }
+
+/// The 100-character label of design 1529's bars, 3 mm high, tracked
+/// -0.9 mm so every glyph overlaps its neighbour.
+fn label(f: &Font<'_>) -> Layout {
+    let text = "THE QUICK BROWN FOX JUMPS OVER THE LAZY DOG 0123456789 the quick brown fox jumps over the lazy dog!!";
+    assert_eq!(text.chars().count(), 100);
+    let mut s = spec(text, -0.0009);
+    s.height = Some(0.003);
+    layout(f, &s).unwrap()
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a time bar: release only")]
+fn the_overlapping_label_unites_within_its_bar() {
+    // Design 1529's bar: under 100 ms with every glyph overlapping (strict
+    // under RYUCAD_BARS=1, on bars.yml's runner; ten times looser
+    // without, for a shared box).
+    let f = Font::from_bytes(Bundled::InterRegular.bytes()).unwrap();
+    let l = label(&f);
+    let bar = if std::env::var_os("RYUCAD_BARS").is_some() {
+        0.1
+    } else {
+        1.0
+    };
+    let mut best = f64::INFINITY;
+    for _ in 0..3 {
+        let t = std::time::Instant::now();
+        let u = unite_loops(OpKey(5), Frame::WORLD, loops(&l)).unwrap();
+        best = best.min(t.elapsed().as_secs_f64());
+        assert_eq!(u.profile.lumps().len(), 5);
+    }
+    eprintln!(
+        "overlapping label united in {:.1} ms (bar {} ms)",
+        best * 1e3,
+        bar * 1e3
+    );
+    assert!(best < bar, "{best} s against {bar} s");
+}
+
+#[test]
+fn a_union_is_the_same_on_one_thread_as_on_many() {
+    let f = Font::from_bytes(Bundled::InterRegular.bytes()).unwrap();
+    let mut s = spec("MERRY CHRISTMAS", -0.0025);
+    s.height = Some(0.01);
+    let l = layout(&f, &s).unwrap();
+    let many = unite_loops(OpKey(5), Frame::WORLD, loops(&l)).unwrap();
+    let one = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap()
+        .install(|| unite_loops(OpKey(5), Frame::WORLD, loops(&l)).unwrap());
+    assert_eq!(one, many);
+}
