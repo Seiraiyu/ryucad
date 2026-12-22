@@ -30,6 +30,7 @@ pub mod hole_standards;
 pub mod import;
 pub mod insert;
 pub mod lock;
+pub mod manufacture;
 pub mod mate;
 pub mod materials;
 pub mod measure;
