@@ -2305,6 +2305,15 @@ impl MarkArgs {
         out
     }
 
+    /// `--marks`' `@FILE` or `-` read into its text (#1196), `@FILE`
+    /// against `here` (`-C`'s folder).
+    fn read_json(&mut self, here: &Path, stdin: &mut bool) -> Result<()> {
+        if let Some(m) = &mut self.marks {
+            *m = ryu_doc::arg::json_text("--marks", m, here, stdin)?;
+        }
+        Ok(())
+    }
+
     /// The marks these flags give, if any: `--marks` read (a file after
     /// `@`), the shorthands after them, `--model` naming the part.
     fn read(&self) -> Result<Option<ryucad::proto::MarksArg>> {
@@ -2312,19 +2321,12 @@ impl MarkArgs {
         let mut m = match &self.marks {
             None if short.is_empty() => return Ok(None),
             None => ryucad::proto::MarksArg::default(),
-            Some(text) => {
-                let text = match text.strip_prefix('@') {
-                    Some(path) => std::fs::read_to_string(path)
-                        .map_err(|e| Error::new(Code::Usage, format!("--marks @{path}: {e}")))?,
-                    None => text.clone(),
-                };
-                serde_json::from_str(&text).map_err(|e| {
-                    Error::new(
-                        Code::Usage,
-                        format!("--marks isn't {{\"part\", \"list\"}} JSON: {e}"),
-                    )
-                })?
-            }
+            Some(text) => serde_json::from_str(text).map_err(|e| {
+                Error::new(
+                    Code::Usage,
+                    format!("--marks isn't {{\"part\", \"list\"}} JSON: {e}"),
+                )
+            })?,
         };
         if let Some(p) = &self.model {
             if !m.part.is_empty() && m.part != *p {
@@ -3320,7 +3322,7 @@ enum SketchCmd {
         part: String,
         sketch: String,
         #[arg(value_name = "OPS", value_parser = ops)]
-        ops: Option<Ops>,
+        ops: Option<Json<Ops>>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -3329,7 +3331,7 @@ enum SketchCmd {
         part: String,
         sketch: String,
         #[arg(value_name = "OPS", value_parser = ops)]
-        ops: Option<Ops>,
+        ops: Option<Json<Ops>>,
     },
     /// The solved geometry, in the sketch's frame and the part's, with each entity's and
     /// constraint's state, curves as polylines and dimensions' labels.
@@ -3676,7 +3678,7 @@ struct FieldArgs {
     /// A fillet's or chamfer's groups as JSON, or @FILE holding them, for more than one
     /// size: [{"radius": "2 mm", "edges": ["<part>/<solid>/<name>"]}, ...].
     #[arg(long, value_name = "JSON", value_parser = groups)]
-    groups: Option<Groups>,
+    groups: Option<Json<Groups>>,
     /// A point of its sketch a hole drills at; repeat for several. Every point no curve
     /// uses when left out. Or a point a points pattern places copies at.
     #[arg(long = "point", value_name = "POINT")]
@@ -4489,6 +4491,9 @@ impl FieldArgs {
         if let Some(o) = &mut self.b_offset {
             o.read("--b-offset", here, stdin, object_now)?;
         }
+        if let Some(g) = &mut self.groups {
+            g.read("--groups", here, stdin, groups_now)?;
+        }
         Ok(())
     }
 }
@@ -4680,7 +4685,7 @@ impl FieldArgs {
             tool: None,
             tool_faces: (!self.tool_faces.is_empty()).then(|| self.tool_faces.clone()),
             groups: if self.with_groups.is_empty() {
-                self.groups.clone().map(|g| g.0)
+                self.groups.as_ref().map(|g| g.get().0.clone())
             } else {
                 Some(Value::Array(
                     self.with_groups
@@ -5224,29 +5229,32 @@ fn camera_arg(
     })
 }
 
-/// A JSON array of sketch ops, or `@FILE` holding one.
-fn ops(s: &str) -> core::result::Result<Ops, String> {
-    let text = match s.strip_prefix('@') {
-        Some(path) => std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?,
-        None => s.to_owned(),
-    };
-    serde_json::from_str(&text)
+/// Sketch ops from one argument's JSON text.
+fn ops_now(s: &str) -> core::result::Result<Ops, String> {
+    serde_json::from_str(s)
         .map(Ops)
         .map_err(|e| format!("OPS must be a JSON array of ops: {e}"))
 }
 
-/// A JSON array of a fillet's or chamfer's groups, or `@FILE` holding
-/// one.
-fn groups(s: &str) -> core::result::Result<Groups, String> {
-    let text = match s.strip_prefix('@') {
-        Some(path) => std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?,
-        None => s.to_owned(),
-    };
-    match serde_json::from_str(&text) {
+/// A JSON array of sketch ops, or `@FILE` or `-` holding one (read by
+/// [`read_json_flags`] against `-C`'s folder, #1196).
+fn ops(s: &str) -> core::result::Result<Json<Ops>, String> {
+    later(s, ops_now)
+}
+
+/// A fillet's or chamfer's groups from one argument's JSON text.
+fn groups_now(s: &str) -> core::result::Result<Groups, String> {
+    match serde_json::from_str(s) {
         Ok(v @ Value::Array(_)) => Ok(Groups(v)),
         Ok(_) => Err("JSON must be an array of groups".to_owned()),
         Err(e) => Err(format!("JSON must be an array of groups: {e}")),
     }
+}
+
+/// A JSON array of a fillet's or chamfer's groups, or `@FILE` or `-`
+/// holding one (read by [`read_json_flags`], #1196).
+fn groups(s: &str) -> core::result::Result<Json<Groups>, String> {
+    later(s, groups_now)
 }
 
 /// The `--face` values after each `--with`, from the command line as
@@ -6367,13 +6375,13 @@ fn request(cmd: &Command) -> Option<Request> {
         }) => Request::SketchEdit {
             part: part.clone(),
             sketch: sketch.clone(),
-            ops: ops.clone().map_or_else(Vec::new, |o| o.0),
+            ops: ops.as_ref().map_or_else(Vec::new, |o| o.get().0.clone()),
             expected_revision: expect.revision.clone(),
         },
         Command::Sketch(SketchCmd::Solve { part, sketch, ops }) => Request::SketchSolve {
             part: part.clone(),
             sketch: sketch.clone(),
-            ops: ops.clone().map_or_else(Vec::new, |o| o.0),
+            ops: ops.as_ref().map_or_else(Vec::new, |o| o.get().0.clone()),
         },
         Command::Sketch(SketchCmd::Get {
             part,
@@ -7401,6 +7409,12 @@ fn read_json_flags(cmd: &mut Command, here: &Path, stdin: &mut bool) -> Result<(
         Command::Feature(FeatureCmd::Add { fields, .. } | FeatureCmd::Edit { fields, .. }) => {
             fields.read_json(here, stdin)?
         }
+        Command::Sketch(
+            SketchCmd::Edit { ops: Some(o), .. } | SketchCmd::Solve { ops: Some(o), .. },
+        ) => o.read("OPS", here, stdin, ops_now)?,
+        Command::Annotations(
+            AnnotationsCmd::Add { marks, .. } | AnnotationsCmd::Edit { marks, .. },
+        ) => marks.read_json(here, stdin)?,
         _ => {}
     }
     Ok(())
@@ -9189,7 +9203,8 @@ mod tests {
     fn marks_parse_from_json_shorthands_and_a_file() {
         on_cli_stack(|| {
             let req = |args: &[&str]| {
-                let cli = Cli::try_parse_from(args).unwrap();
+                let mut cli = Cli::try_parse_from(args).unwrap();
+                read_json_flags(&mut cli.command, Path::new("."), &mut false).unwrap();
                 let Command::Annotations(c) = &cli.command else {
                     panic!()
                 };
@@ -9316,6 +9331,56 @@ mod tests {
             assert!(
                 matches!(&cli.command, Command::Open { dir: Some(d) } if d == &PathBuf::from("."))
             );
+        });
+    }
+
+    /// #1196: sketch OPS and --groups read `@FILE` against `-C`'s
+    /// folder, not the process's, and `-` from stdin once; --marks too.
+    #[test]
+    fn sketch_ops_groups_and_marks_read_against_here() {
+        on_cli_stack(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let ops = r#"[{"op": "add", "type": "point", "at": ["0", "10 mm"]}]"#;
+            let groups = r#"[{"radius": "2 mm", "edges": ["p/b/e1"]}]"#;
+            std::fs::write(dir.path().join("ops.json"), ops).unwrap();
+            std::fs::write(dir.path().join("g.json"), groups).unwrap();
+            let here = dir.path().to_owned();
+            let read = move |args: &[&str], stdin: bool| -> Result<Value> {
+                let mut cli = Cli::try_parse_from(args)
+                    .map_err(|e| Error::new(Code::Usage, e.to_string()))?;
+                read_json_flags(&mut cli.command, &here, &mut { stdin })?;
+                Ok(serde_json::to_value(request(&cli.command).unwrap()).unwrap())
+            };
+            let file = read(&["ryucad", "sketch", "edit", "p", "s", "@ops.json"], false).unwrap();
+            let inline = read(&["ryucad", "sketch", "edit", "p", "s", ops], false).unwrap();
+            assert_eq!(file, inline);
+            let v = read(&["ryucad", "sketch", "solve", "p", "s", "@ops.json"], false).unwrap();
+            assert_eq!(v["params"]["ops"][0]["type"], "point", "{v}");
+            let v = read(
+                &[
+                    "ryucad", "feature", "add", "p", "fillet", "--groups", "@g.json",
+                ],
+                false,
+            )
+            .unwrap();
+            assert_eq!(v["params"]["groups"][0]["radius"], "2 mm", "{v}");
+            // `-` is read once a command.
+            let e = read(&["ryucad", "sketch", "edit", "p", "s", "-"], true).unwrap_err();
+            assert_eq!(e.code, Code::InvalidParam);
+            let e = read(
+                &[
+                    "ryucad",
+                    "annotations",
+                    "add",
+                    "--comment",
+                    "x",
+                    "--marks",
+                    "-",
+                ],
+                true,
+            )
+            .unwrap_err();
+            assert_eq!(e.code, Code::InvalidParam);
         });
     }
 
