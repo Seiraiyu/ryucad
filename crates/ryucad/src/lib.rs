@@ -158,6 +158,7 @@ pub mod surface;
 pub mod sweep_view;
 #[cfg(test)]
 pub(crate) mod testing;
+pub mod text;
 pub mod thread;
 pub mod transfer;
 pub mod tweak;
