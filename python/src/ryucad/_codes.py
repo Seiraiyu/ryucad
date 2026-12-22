@@ -702,6 +702,11 @@ class Code(str, Enum):
     FIELD_UNBOUNDED = "field_unbounded"
     FIELD_TOO_LARGE = "field_too_large"
     EXPORT_FIELD_UNSUPPORTED = "export_field_unsupported"
+    MANUFACTURE_NOT_SHEET = "manufacture_not_sheet"
+    MANUFACTURE_NEEDS_DRAWING = "manufacture_needs_drawing"
+    MANUFACTURE_UNRELEASED = "manufacture_unreleased"
+    MANUFACTURE_NO_MATERIAL = "manufacture_no_material"
+    MANUFACTURE_INSERTS_DIFFER = "manufacture_inserts_differ"
 
 
 #: Each code's exit class.
@@ -1397,4 +1402,9 @@ EXIT: dict[Code, int] = {
     Code.FIELD_UNBOUNDED: 1,
     Code.FIELD_TOO_LARGE: 1,
     Code.EXPORT_FIELD_UNSUPPORTED: 1,
+    Code.MANUFACTURE_NOT_SHEET: 1,
+    Code.MANUFACTURE_NEEDS_DRAWING: 1,
+    Code.MANUFACTURE_UNRELEASED: 1,
+    Code.MANUFACTURE_NO_MATERIAL: 1,
+    Code.MANUFACTURE_INSERTS_DIFFER: 1,
 }

@@ -2134,3 +2134,25 @@ export_field_unsupported exit 1 "Export field unsupported"
   part str The part exported.
   format str The format asked for.
   fields arr Each field body, with its part and feature.
+
+manufacture_not_sheet exit 1 "Manufacture not sheet"
+  part str The part.
+  process str The process asked: `sheet_metal`.
+  reason str Why `sheet.get` reads no sheet (`not_sheet` and the rest).
+
+manufacture_needs_drawing exit 1 "Manufacture needs drawing"
+  part str The part.
+  threads num Its tapped holes.
+  fits num Its holes with a fit.
+
+manufacture_unreleased exit 1 "Manufacture unreleased"
+  part str The part.
+  state str Its release state (`in_work`, `released`, `modified`, `obsolete`).
+
+manufacture_no_material exit 1 "Manufacture no material"
+  part str The part.
+
+manufacture_inserts_differ exit 1 "Manufacture inserts differ"
+  part str The part.
+  assembly str The assembly `--in` named.
+  occurrences arr Each occurrence (`<asm>/<path>`) and its inserts, `{occurrence, inserts: [{mpn, part, count}]}`.
