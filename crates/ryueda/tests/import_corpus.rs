@@ -329,7 +329,9 @@ const KNOWN_NET: &[(&str, &str, &str)] = &[(
 const KNOWN_DRC: &[(&str, &str, &str)] = &[
     // The pour's refill doesn't reach C186.1 and R13.1.
     ("osm-l-bmc-som", "GND", "#1385"),
-    // Stacked V_BAT pins joined, two nets in KiCad.
+    // Stacked V_BAT pins: one net in KiCad's own netlist (kicad-cli 9.0.8)
+    // and in ryueda's, two in the saved board, which disagrees with its
+    // schematic; ryueda follows the schematic (#1386, settled).
     ("osm-l-bmc-som", "unconnected-(U19A-V_BAT-PadAA18)", "#1386"),
     // JTAG.TDO and JTAG_{IN}.TDO, one net in KiCad, joined by copper.
     (

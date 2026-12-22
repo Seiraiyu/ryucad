@@ -2187,6 +2187,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn stacked_pins_of_any_type_are_one_net() {
+        // KiCad 9.0.8's netlist joins every stack of pins at one place,
+        // power_out with a hidden passive too (osm-l-bmc-som's V_BAT AA18
+        // and AB18; kicad-cli on a fixture of five stacks, #1386).
+        let lib = r#"(lib_symbols
+          (symbol "X:B" (property "Reference" "U") (property "Value" "B")
+            (symbol "B_1_1"
+              (pin power_out line (at 0 0 0) (length 2.54) (name "V_BAT") (number "AA18"))
+              (pin passive line (at 0 0 0) (length 2.54) (hide yes) (name "V_BAT") (number "AB18")))))"#;
+        let root = format!(
+            r#"(kicad_sch (version 20250114) (uuid "r") {lib}
+              (symbol (lib_id "X:B") (at 50 50 0) (unit 1) (uuid "u1")
+                (property "Reference" "U1" (at 0 0 0)) (property "Value" "B" (at 0 0 0))
+                (instances (project "demo" (path "/r" (reference "U1") (unit 1)))))
+              (no_connect (at 50 50)))"#
+        );
+        let built = build(&files(&[("demo.kicad_sch", root)])).unwrap();
+        let root = &built.design.blocks[&built.design.root];
+        let u1 = root.components.values().find(|c| c.refdes == "U1").unwrap();
+        assert!(u1.pins.contains_key("AA18"), "{:?}", u1.pins);
+        assert_eq!(u1.pins.get("AA18"), u1.pins.get("AB18"));
+    }
+
+    #[test]
     fn bus_pins_on_separate_buses_stay_apart() {
         let sheet = |extra: &str| {
             let text = format!(
