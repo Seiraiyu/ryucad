@@ -182,6 +182,13 @@ pub const FLAGS: &[Flag] = &[
                 {"type": "arc", "mid": ["2mm", "2mm"], "to": ["3mm", "1mm"]}]}}
         ]
     ),
+    flag!(
+        "board track edit",
+        "ops",
+        "/ops",
+        crate::input::One<crate::board::asks::TrackEdit>,
+        {"width": "0.3mm", "path": [["-1mm", "2mm"], "R1/1"]}
+    ),
 ];
 
 /// The flag `--long` of `command`.

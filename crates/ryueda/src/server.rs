@@ -2910,17 +2910,20 @@ fn dispatch(
             path,
             lock,
             expected_revision,
-        } => crate::board::route::track_edit(
-            session,
-            &board,
-            &track,
-            net.as_deref(),
-            layer.as_deref(),
-            width.as_deref(),
-            path.as_ref(),
-            lock,
-            expected_revision.as_deref(),
-        ),
+        } => {
+            let path = path.map(|p| serde_json::to_value(p).expect("inputs serialize"));
+            crate::board::route::track_edit(
+                session,
+                &board,
+                &track,
+                net.as_deref(),
+                layer.as_deref(),
+                width.as_deref(),
+                path.as_ref(),
+                lock,
+                expected_revision.as_deref(),
+            )
+        }
         Request::BoardSwap {
             board,
             reference,

@@ -239,6 +239,21 @@ pub struct TrackAsk {
     pub id: Option<String>,
 }
 
+/// What a track edit changes (`board track edit --ops`): one ask. Its
+/// width is text, as the request's `width` is.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TrackEdit {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<Path>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -346,5 +361,26 @@ mod tests {
         let e = read::<Ops<TrackAsk>>(json!([{"net": "a", "path": [[1, 1], [2, 2]]}]), "/ops")
             .unwrap_err();
         assert_eq!(e.details["pointer"], "/ops/0/layer");
+    }
+
+    #[test]
+    fn a_track_edit_is_one_ask() {
+        use crate::input::One;
+        same::<One<TrackEdit>>(json!({"path": [["-1", "2"], ["3", "-4"]], "width": "0.3"}));
+        same::<One<TrackEdit>>(json!({"net": "sda", "layer": "bottom",
+            "path": {"start": [0, 0], "edges": [{"type": "line", "to": [1000000, 0]}]}}));
+        same::<One<TrackEdit>>(json!({"path": ["J1/2", ["4.85", "4.23"], "via/g_u2"]}));
+        let e = read::<One<TrackEdit>>(json!({"colour": "red"}), "/ops").unwrap_err();
+        assert_eq!(e.details["pointer"], "/ops/colour");
+        assert_eq!(e.details["known"], json!(["net", "layer", "width", "path"]));
+        let e = read::<One<TrackEdit>>(json!([{"width": "0.3"}, {"width": "0.4"}]), "/ops")
+            .unwrap_err();
+        assert_eq!(e.details["pointer"], "/ops/1");
+        let one: One<TrackEdit> = read(json!([{"width": "0.3"}]), "/ops").unwrap();
+        assert_eq!(one.0.width.as_deref(), Some("0.3"));
+        // Its width is text, as the request's is: a bare number is in the
+        // project's unit there, so whole nanometres aren't taken.
+        let e = read::<One<TrackEdit>>(json!({"width": 300000}), "/ops").unwrap_err();
+        assert_eq!(e.details["pointer"], "/ops/width");
     }
 }

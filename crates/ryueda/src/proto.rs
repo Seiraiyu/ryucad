@@ -1299,8 +1299,10 @@ pub enum Request {
         layer: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         width: Option<String>,
+        /// Points (`[x, y]` or a pad's or via's reference), or a
+        /// `{start, edges}` contour.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        path: Option<Value>,
+        path: Option<crate::board::asks::Path>,
         /// Lock (true) or unlock (false) it against shoves (ryueda 8.A).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         lock: Option<bool>,

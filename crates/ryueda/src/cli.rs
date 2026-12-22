@@ -3312,11 +3312,12 @@ enum TrackCmd {
         width: Option<String>,
         #[arg(long, num_args = 2.., value_name = "P")]
         path: Vec<String>,
-        /// JSON: {net?, layer?, width?, path?: [["x", "y"] | "R1/1", ...] | {start,
+        /// JSON: one ask {net?, layer?, width?, path?: [["x", "y"] | "R1/1", ...] | {start,
         /// edges: [{type: line, to} | {type: arc, mid, to}]}}, for points with a
         /// negative coordinate or arcs; integers are nanometres, strings lengths.
+        /// A list of exactly one is taken too; a second is refused (`ryueda batch` runs several).
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "OPS", conflicts_with_all = ["net", "layer", "width", "path"])]
+        #[arg(long, value_name = "JSON", conflicts_with_all = ["net", "layer", "width", "path"])]
         ops: Option<String>,
         /// Lock it: a shove never moves it.
         #[arg(long, conflicts_with = "unlock")]
@@ -3977,6 +3978,23 @@ fn point_arg(flag: &str, text: &str) -> Result<serde_json::Value> {
     }
 }
 
+/// `point_arg`'s reading, typed: a bare `X,Y` is a point, anything else
+/// (`R1/1`, `via/<id>`, `track/<id>@X,Y`) a reference.
+fn spot_arg(flag: &str, text: &str) -> Result<ryueda::board::asks::Spot> {
+    use ryueda::board::asks::Spot;
+    use ryueda::input::Length;
+    if text.contains(',') && !text.contains('/') {
+        let [x, y] = pair_arg(flag, text)?;
+        Ok(Spot::At([Length::Text(x), Length::Text(y)]))
+    } else {
+        Ok(Spot::Ref(text.to_owned()))
+    }
+}
+
+fn spots_arg(flag: &str, list: &[String]) -> Result<Vec<ryueda::board::asks::Spot>> {
+    list.iter().map(|p| spot_arg(flag, p)).collect()
+}
+
 /// `--lock` and `--unlock` as the request's `lock`.
 fn lock_arg(lock: bool, unlock: bool) -> Option<bool> {
     match (lock, unlock) {
@@ -3984,42 +4002,6 @@ fn lock_arg(lock: bool, unlock: bool) -> Option<bool> {
         (_, true) => Some(false),
         _ => None,
     }
-}
-
-/// What changes from a track edit's `--ops`: its net, layer, width (a
-/// length, as a string) and path (points as `track add --ops` takes them:
-/// strings are lengths, bare integers nanometres).
-type TrackEdit = (
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<serde_json::Value>,
-);
-
-fn track_edit_ops(v: &serde_json::Value) -> Result<TrackEdit> {
-    let bad = |m: &str| Error::new(Code::InvalidParam, format!("--ops {m}")).with("flag", "--ops");
-    let o = v
-        .as_object()
-        .ok_or_else(|| bad("is a JSON object: {net?, layer?, width?, path?}"))?;
-    if let Some(k) = o
-        .keys()
-        .find(|k| !["net", "layer", "width", "path"].contains(&k.as_str()))
-    {
-        return Err(bad(&format!("has no field {k}")));
-    }
-    let text = |k: &str| -> Result<Option<String>> {
-        match o.get(k) {
-            None | Some(serde_json::Value::Null) => Ok(None),
-            Some(serde_json::Value::String(s)) => Ok(Some(s.clone())),
-            Some(_) => Err(bad(&format!("{k} is a string"))),
-        }
-    };
-    let path = match o.get("path") {
-        None | Some(serde_json::Value::Null) => None,
-        Some(v @ (serde_json::Value::Array(_) | serde_json::Value::Object(_))) => Some(v.clone()),
-        Some(_) => return Err(bad("path is a list of points or a {start, edges} path")),
-    };
-    Ok((text("net")?, text("layer")?, text("width")?, path))
 }
 
 fn path_arg(list: &[String]) -> Result<Vec<serde_json::Value>> {
@@ -7307,31 +7289,33 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ops: ops.as_deref().map(|o| json_typed("--ops", "/ops", o)).transpose()?,
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Track(TrackCmd::Edit { board, track, net, layer, width, path, ops, lock, unlock, expect })) => match ops {
-            Some(o) => {
-                let (net, layer, width, path) = track_edit_ops(&json_arg("--ops", o)?)?;
-                Request::BoardTrackEdit {
-                    board: board.clone(),
-                    track: track.clone(),
-                    net,
-                    layer,
-                    width,
-                    path,
-                    lock: lock_arg(*lock, *unlock),
-                    expected_revision: expect.expect.clone(),
+        Command::Board(BoardCmd::Track(TrackCmd::Edit { board, track, net, layer, width, path, ops, lock, unlock, expect })) => {
+            let edit = match ops {
+                Some(o) => {
+                    json_typed::<ryueda::input::One<ryueda::board::asks::TrackEdit>>("--ops", "/ops", o)?.0
                 }
-            }
-            None => Request::BoardTrackEdit {
+                None => ryueda::board::asks::TrackEdit {
+                    net: net.clone(),
+                    layer: layer.clone(),
+                    width: width.clone(),
+                    path: if path.is_empty() {
+                        None
+                    } else {
+                        Some(ryueda::board::asks::Path::Points(spots_arg("--path", path)?))
+                    },
+                },
+            };
+            Request::BoardTrackEdit {
                 board: board.clone(),
                 track: track.clone(),
-                net: net.clone(),
-                layer: layer.clone(),
-                width: width.clone(),
-                path: if path.is_empty() { None } else { Some(serde_json::Value::Array(path_arg(path)?)) },
+                net: edit.net,
+                layer: edit.layer,
+                width: edit.width,
+                path: edit.path,
                 lock: lock_arg(*lock, *unlock),
                 expected_revision: expect.expect.clone(),
-            },
-        },
+            }
+        }
         Command::Board(BoardCmd::Track(TrackCmd::Drag { board, track, segment, by, to, mode, expect })) => Request::BoardTrackDrag {
             board: board.clone(),
             ask: serde_json::json!({
@@ -9420,6 +9404,57 @@ mod tests {
         let missing = dir.path().join("nope.json");
         let e = json_text(&format!("@{}", missing.display())).unwrap_err();
         assert!(e.contains("nope.json"), "{e}");
+    }
+
+    /// The request a command line makes, parsed on the CLI's own stack.
+    fn request_of(args: &[&str]) -> Result<Request> {
+        let args: Vec<String> = std::iter::once("ryueda")
+            .chain(args.iter().copied())
+            .map(str::to_owned)
+            .collect();
+        std::thread::Builder::new()
+            .stack_size(crate::STACK)
+            .spawn(move || {
+                let cli = Cli::try_parse_from(args).expect("the command line parses");
+                request(&cli.command, std::path::Path::new(".")).map(|r| r.expect("a request"))
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
+    /// ryueda 15.C: `track edit`'s flags and its `--ops` make one request,
+    /// and `--ops` takes one ask.
+    #[test]
+    fn a_track_edits_flags_and_its_ops_make_one_request() {
+        let flags = request_of(&[
+            "board", "track", "edit", "main", "t1", "--net", "sda", "--width", "0.3", "--path",
+            "R1/1", "3,4",
+        ])
+        .unwrap();
+        let ops = request_of(&[
+            "board",
+            "track",
+            "edit",
+            "main",
+            "t1",
+            "--ops",
+            r#"[{"net": "sda", "width": "0.3", "path": ["R1/1", ["3", "4"]]}]"#,
+        ])
+        .unwrap();
+        assert_eq!(flags, ops);
+        let e = request_of(&[
+            "board",
+            "track",
+            "edit",
+            "main",
+            "t1",
+            "--ops",
+            r#"[{"width": "0.3"}, {"width": "0.4"}]"#,
+        ])
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/ops/1");
+        assert!(e.message.contains("ryueda batch"), "{}", e.message);
     }
 
     /// #1196: every JSON-valued flag's help names `@FILE` and `-`.
