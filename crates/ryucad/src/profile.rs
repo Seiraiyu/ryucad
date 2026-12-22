@@ -679,6 +679,22 @@ pub fn of_face(
     Ok((valid, keys))
 }
 
+/// `v`, a swept entity's origin, with text segment `k`'s character, glyph,
+/// contour and run, and its piece where the union cut it (ryucad 55.B);
+/// `v` alone for a segment of a sketch curve.
+fn texted(keys: &Keys, mut v: Value, k: u128) -> Value {
+    if let Some(t) = keys.texts.get(&k) {
+        v["char"] = json!(t.char);
+        v["glyph"] = json!(t.glyph.to_string());
+        v["contour"] = json!(t.contour);
+        v["run"] = json!(t.run);
+        if let Some(piece) = t.piece {
+            v["piece"] = json!(piece);
+        }
+    }
+    v
+}
+
 /// Where each entity of a sweep came from, by the hex of its stable name:
 /// a side from its sketch entity, a cap from its loop and end, an edge or
 /// vertex from the entities either side of it. These are the names the
@@ -720,16 +736,24 @@ pub fn origins(
                 .map(|g| derive(R::Segment, &[Name::from_u128(g.key.0)]))
                 .collect();
             for (k, e) in ids.iter().enumerate() {
+                let g = l.segments[k].key.0;
                 let side = derive(R::Side, &[stands[k]]);
-                put(side, json!({"sketch": sketch, "entity": e}));
+                put(
+                    side,
+                    texted(keys, json!({"sketch": sketch, "entity": e}), g),
+                );
                 put(
                     derive(R::AxisEdge, &[stands[k]]),
-                    json!({"sketch": sketch, "entity": e, "axis": true}),
+                    texted(
+                        keys,
+                        json!({"sketch": sketch, "entity": e, "axis": true}),
+                        g,
+                    ),
                 );
                 for (end, cap) in caps {
                     put(
                         derive(R::CapEdge, &[cap, side]),
-                        json!({"sketch": sketch, "entity": e, "cap": end}),
+                        texted(keys, json!({"sketch": sketch, "entity": e, "cap": end}), g),
                     );
                 }
                 // The profile vertex between this curve and the one before.
@@ -936,6 +960,35 @@ mod tests {
             "{e:?}"
         );
         assert_eq!(e.details["chars"], json!([0]));
+    }
+
+    #[test]
+    fn faces_swept_from_text_name_their_character_glyph_contour_and_run() {
+        use ryukei::name::{Name, Role, SweepRole as R};
+        let p = Id::parse("p", "part").unwrap();
+        let s = with_text([30.0, 30.0], json!({"text": "AH", "height": "5 mm"}));
+        let (v, keys) = profile(&p, &id("s"), &s, &[id("t1")]).unwrap();
+        let key = OpKey::from_bytes(b"ryucad.feature\0p\0e");
+        let (body, _) = ryukei::sweep::extrude(key, &v, v.frame().z().get(), 0.0, 0.001).unwrap();
+        let o = origins(key, &id("s"), &v, &keys);
+        for f in body.faces() {
+            assert!(o.contains_key(&body.face(f).unwrap().name.to_string()));
+        }
+        let h = keys.texts.iter().find(|(_, x)| x.glyph == 'H').unwrap();
+        let side = Name::derive(
+            key,
+            Role::Sweep(R::Side),
+            &[Name::derive(
+                key,
+                Role::Sweep(R::Segment),
+                &[Name::from_u128(*h.0)],
+            )],
+        );
+        assert_eq!(
+            o[&side.to_string()],
+            json!({"sketch": "s", "entity": "t1", "char": 1, "glyph": "H",
+                   "contour": h.1.contour, "run": h.1.run})
+        );
     }
 
     #[test]
