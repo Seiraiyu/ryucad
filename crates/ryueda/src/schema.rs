@@ -388,6 +388,14 @@ pub const FLAGS: &[Flag] = &[
         crate::query::Query,
         {"any": [{"footprint": "*0603*"}, {"side": "bottom"}]}
     ),
+    flag!(
+        "title-block put",
+        "json",
+        "/template",
+        crate::title_block::Template,
+        {"name": "Acme", "variants": {"first": {"size": [100000000, 20000000],
+            "cells": [{"rect": [0, 0, 60000000, 20000000], "label": "TITLE", "text": "{title}", "size": 3500000}]}}}
+    ),
 ];
 
 /// The flag `--long` of `command`.

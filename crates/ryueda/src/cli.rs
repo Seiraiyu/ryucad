@@ -4344,7 +4344,7 @@ enum TitleBlockCmd {
     /// --logo-rect after it, on --variant (first by default).
     Put {
         id: String,
-        #[arg(long)]
+        #[arg(long, value_name = "JSON")]
         json: String,
         #[arg(long = "logo", value_name = "FILE")]
         logo: Vec<PathBuf>,
@@ -6491,7 +6491,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             }
             Request::TitleBlockPut {
                 id: id.clone(),
-                template: json_arg("--json", json)?,
+                template: json_typed("--json", "/template", json)?,
                 logos,
                 expected_revision: expect.expect.clone(),
             }

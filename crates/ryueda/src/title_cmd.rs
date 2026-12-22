@@ -176,7 +176,7 @@ pub fn svg_shapes(bytes: &[u8], rect: [i64; 4]) -> Result<Vec<Shape>> {
 pub fn put(
     session: &mut crate::session::Session,
     id: &str,
-    template: Value,
+    template: Template,
     logos: &[Logo],
     expected: Option<&str>,
 ) -> Result<Value> {
@@ -184,8 +184,7 @@ pub fn put(
     let p = session.project();
     let lib = p.library(crate::project::SELF)?;
     crate::server::check_revision("the library", &lib.revision, expected)?;
-    let mut t: Template = serde_json::from_value(template)
-        .map_err(|e| usage("json", format!("the template doesn't read: {e}")))?;
+    let mut t = template;
     let mut blobs: Vec<(String, Arc<[u8]>)> = Vec::new();
     let mut n = 0;
     for logo in logos {

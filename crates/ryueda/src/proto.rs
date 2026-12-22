@@ -2449,7 +2449,8 @@ pub enum Request {
     #[serde(rename = "title_block.put")]
     TitleBlockPut {
         id: String,
-        template: serde_json::Value,
+        /// The template, as `title_block::Template` reads it (ryueda 15.C).
+        template: crate::title_block::Template,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         logos: Vec<crate::title_cmd::Logo>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

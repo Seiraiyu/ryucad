@@ -32,22 +32,29 @@ pub const MAX_IMAGE_SIDE: u32 = 4096;
 pub const MAX_SHAPE_POINTS: usize = 20_000;
 
 #[derive(
-    Clone,
-    Copy,
-    Debug,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Hash,
-    Serialize,
-    Deserialize,
-    schemars::JsonSchema,
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, schemars::JsonSchema,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum Variant {
     First,
     Continuation,
+}
+
+/// Read as a string, not an enum, so that as a template's `variants` key
+/// a fault below it keeps the key in its pointer (`serde_path_to_error`
+/// captures a map key only when it is read as a string; ryueda 15.C).
+impl<'de> Deserialize<'de> for Variant {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        match s.as_str() {
+            "first" => Ok(Variant::First),
+            "continuation" => Ok(Variant::Continuation),
+            other => Err(serde::de::Error::unknown_variant(
+                other,
+                &["first", "continuation"],
+            )),
+        }
+    }
 }
 
 impl Variant {
@@ -59,7 +66,9 @@ impl Variant {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum LineWeight {
     Thin,
@@ -79,7 +88,9 @@ impl LineWeight {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum TextWeight {
     #[default]
@@ -87,7 +98,9 @@ pub enum TextWeight {
     Semibold,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Align {
     #[default]
@@ -96,7 +109,9 @@ pub enum Align {
     Right,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Fit {
     /// Too wide: clipped with an ellipsis.
@@ -112,7 +127,7 @@ fn is_default<T: Default + PartialEq>(v: &T) -> bool {
 }
 
 /// A rule: a polyline in the block.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Line {
     pub points: Vec<[i64; 2]>,
@@ -122,7 +137,7 @@ pub struct Line {
 
 /// A cell: its label at its top left (1.5 mm), its text on a baseline
 /// `baseline` above its foot (1.625 mm unless given).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Cell {
     /// `[x0, y0, x1, y1]`.
@@ -148,7 +163,7 @@ pub struct Cell {
 }
 
 /// A PNG logo beside the template, scaled into `rect`, its aspect kept.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Image {
     pub rect: [i64; 4],
@@ -158,7 +173,7 @@ pub struct Image {
 
 /// A vector logo's path: an SVG converted when the template was written
 /// (`title-block put --logo`), filled and/or stroked, colours `#rrggbb`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Shape {
     pub points: Vec<[i64; 2]>,
@@ -171,7 +186,7 @@ pub struct Shape {
 }
 
 /// One block: the first sheet's, or the continuation sheets'.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Drawing {
     pub size: [i64; 2],
@@ -186,7 +201,7 @@ pub struct Drawing {
 }
 
 /// The file.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Template {
     pub name: String,
@@ -1075,5 +1090,49 @@ mod tests {
         assert_eq!(civil(11_016), "2000-02-29");
         assert!(output_date("15/12/2026").is_err());
         assert_eq!(output_date("2026-12-15").unwrap(), "2026-12-15");
+    }
+
+    /// ryueda 15.C: `title-block put --json` reads a template typed: every
+    /// field written back as given, a fault pointing into it.
+    #[test]
+    fn a_put_template_reads_typed_with_pointers() {
+        let _ = schemars::schema_for!(Template);
+        for v in [
+            json!({"name": "Acme", "variants": {"first": {"size": [100000000, 20000000], "cells": [{"rect": [0, 0, 60000000, 20000000], "label": "TITLE", "text": "{title}", "size": 3500000}]}}}),
+            json!({"name": "Dated", "variants": {"first": {"size": [100000000, 20000000], "cells": [{"rect": [0, 0, 50000000, 20000000], "text": "C {commit_date}", "size": 3500000}, {"rect": [50000000, 0, 100000000, 20000000], "text": "O {output_date}", "size": 3500000}]}}}),
+            json!({"name": "Full", "variants": {
+                "first": {"size": [10, 10],
+                    "lines": [{"points": [[0, 0], [10, 0]], "weight": "heavy"}],
+                    "cells": [{"rect": [0, 0, 10, 10], "text": "x", "size": 1, "weight": "semibold", "align": "centre", "fit": "shrink", "baseline": 2, "left_rule": true}],
+                    "images": [{"rect": [0, 0, 5, 5], "file": "a-logo-1.png"}],
+                    "shapes": [{"points": [[0, 0], [1, 1]], "fill": "#003366", "stroke": "#000000", "width": 3}]},
+                "continuation": {"size": [10, 5]}}}),
+        ] {
+            let t: Template = crate::input::read(v.clone(), "/template").unwrap();
+            assert_eq!(serde_json::to_value(&t).unwrap(), v);
+        }
+        let e = crate::input::read::<Template>(
+            json!({"name": "A", "variants": {"first": {"size": [1, 1], "cells": [{"rect": [0, 0, 1, 1], "text": "x", "size": 1, "align": "middle"}]}}}),
+            "/template",
+        )
+        .unwrap_err();
+        assert_eq!(
+            e.details["pointer"],
+            "/template/variants/first/cells/0/align"
+        );
+        assert_eq!(e.details["known"], json!(["left", "centre", "right"]));
+        let e = crate::input::read::<Template>(
+            json!({"name": "A", "variants": {"first": {"size": [1, 1], "celss": []}}}),
+            "/template",
+        )
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/template/variants/first/celss");
+        assert!(
+            e.details["known"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("cells")),
+            "{e:?}"
+        );
     }
 }
