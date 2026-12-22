@@ -364,6 +364,7 @@ fn blocked(
     pads: &[PadInfo],
     body: &Shape,
     others: &[Other],
+    rooms: &[PartRoom],
     opts: &BodyOptions,
 ) -> Option<String> {
     let n = s.n();
@@ -408,6 +409,16 @@ fn blocked(
             return Some(k.reference.clone());
         }
     }
+    // ryueda 16.E: a room's part stays wholly inside it, and a stranger
+    // out of a strict one.
+    for r in rooms {
+        if r.belongs && !r.area.holds(&b) {
+            return Some(format!("room {} holds it", r.reference));
+        }
+        if !r.belongs && r.strict && r.area.touches(&b) {
+            return Some(format!("strict room {}", r.reference));
+        }
+    }
     for p in pads {
         let Some(pb) = p.copper.bounds() else {
             continue;
@@ -432,6 +443,43 @@ fn blocked(
         }
     }
     None
+}
+
+/// A room as one part's search sees it (ryueda 16.E): its area, and
+/// whether the part belongs in it (its query names the part, and it holds
+/// the part's side), judged once a search.
+struct PartRoom {
+    reference: String,
+    area: super::room::Area,
+    bounds: Option<Rect>,
+    belongs: bool,
+    strict: bool,
+}
+
+/// The rooms that bear on a part placed on `side`: the ones it belongs
+/// in, and the strict ones it doesn't.
+fn part_rooms(
+    s: &BoardShapes,
+    rules: &Rules,
+    owner: &str,
+    side: PlacementSide,
+    opts: &BodyOptions,
+) -> Vec<PartRoom> {
+    let labels = rules.labels();
+    s.rooms
+        .iter()
+        .filter_map(|r| {
+            let named = r.parts.matches(&rules.subject_owner(owner, &labels));
+            let belongs = named && (r.sides.is_empty() || r.sides.contains(&side));
+            (belongs || r.strict).then(|| PartRoom {
+                reference: r.reference.clone(),
+                area: super::room::Area::of(&r.shape, opts),
+                bounds: r.shape.bounds(),
+                belongs,
+                strict: r.strict,
+            })
+        })
+        .collect()
 }
 
 /// Whether one constraint holds for a candidate's copper and body.
@@ -623,6 +671,13 @@ pub fn legal_sites(
             "the legaliser needs --near or --edge",
         ));
     };
+    let rooms = part_rooms(s, rules, &owner, ask.side, &opts);
+    // A room's part is sought from the nearest point of its room's box,
+    // not over the whole board (ryueda 16.E).
+    let t = match rooms.iter().find(|r| r.belongs).and_then(|r| r.bounds) {
+        Some(b) => Point::new(t.x.clamp(b.min.x, b.max.x), t.y.clamp(b.min.y, b.max.y)),
+        None => t,
+    };
     let g = rules.placement_grid().value.max(1);
     let snap = |v: i64| v.div_euclid(g) * g + if v.rem_euclid(g) * 2 >= g { g } else { 0 };
     let (tx, ty) = (snap(t.x), snap(t.y));
@@ -638,7 +693,6 @@ pub fn legal_sites(
         let (dx, dy) = (i128::from(p.x - t.x), i128::from(p.y - t.y));
         (dx * dx + dy * dy, p.x, p.y)
     });
-    let owner = format!("{board}:{}", o.label());
     let others = others(board, s, &o.reference, &opts);
     let mut first_block: Option<String> = None;
     let mut found: Vec<(Point, usize)> = Vec::new();
@@ -655,7 +709,9 @@ pub fn legal_sites(
         if !ok {
             continue;
         }
-        match blocked(s, rules, &owner, ask.side, &pads, &body, &others, &opts) {
+        match blocked(
+            s, rules, &owner, ask.side, &pads, &body, &others, &rooms, &opts,
+        ) {
             None => {
                 found.push((*p, tried + 1));
                 if found.len() >= count {
@@ -786,6 +842,59 @@ mod tests {
             sites.windows(2).all(|w| w[0].1 < w[1].1),
             "in the legaliser's order: {sites:?}"
         );
+    }
+
+    /// ryueda 16.E: R9 belongs in room power, asked near a pad just
+    /// outside it, and lands wholly inside; a stranger to a strict room,
+    /// asked near a pad inside it, lands outside.
+    #[test]
+    fn the_legaliser_keeps_a_rooms_part_inside_and_strangers_out() {
+        let fp = crate::footprint::tests::r0402();
+        let o = r(&fp);
+        let mut s = board(30 * MM, 20 * MM);
+        s.room("power", (0, 0, 6 * MM, 6 * MM), json!({"part": "R*"}), true)
+            .smd("u1", "7", (8 * MM, 3 * MM), (MM, MM), Some("a"))
+            .courtyard("u1", (8 * MM, 3 * MM), (2 * MM, 2 * MM), false);
+        let c = [Constraint::Near {
+            near: "u1/7".into(),
+            within_nm: 3 * MM,
+        }];
+        let ask = Ask {
+            occ: &o,
+            rotation_mdeg: 0,
+            side: PlacementSide::Top,
+            constraints: &c,
+            now: None,
+        };
+        let free = {
+            let mut t = s.clone();
+            t.rooms.clear();
+            legalise("b", &t, &rules(), &JLC_2L, &ask).unwrap()
+        };
+        assert!(
+            free["at"][0].as_i64().unwrap() > 6 * MM,
+            "without the room: {free}"
+        );
+        let v = legalise("b", &s, &rules(), &JLC_2L, &ask).unwrap();
+        let x = v["at"][0].as_i64().unwrap();
+        assert!(x < 6 * MM - 500 * UM, "inside the room: {v}");
+        // A stranger: the strict room holds U parts only.
+        s.rooms[0].parts = serde_json::from_value(json!({"part": "U*"})).unwrap();
+        let mut s2 = board(30 * MM, 20 * MM);
+        s2.rooms = s.rooms.clone();
+        s2.smd("u1", "7", (5 * MM, 3 * MM), (MM, MM), Some("a"))
+            .courtyard("u1", (5 * MM, 3 * MM), (2 * MM, 2 * MM), false);
+        let c = [Constraint::Near {
+            near: "u1/7".into(),
+            within_nm: 2 * MM,
+        }];
+        let ask = Ask {
+            constraints: &c,
+            ..ask
+        };
+        let v = legalise("b", &s2, &rules(), &JLC_2L, &ask).unwrap();
+        let (x, y) = (v["at"][0].as_i64().unwrap(), v["at"][1].as_i64().unwrap());
+        assert!(x > 6 * MM || y > 6 * MM, "outside the strict room: {v}");
     }
 
     #[test]
