@@ -318,10 +318,18 @@ pub fn apply(
         "MinimumSolderMaskSliver",
         "SilkToSolderMaskClearance",
     ];
+    // Silk to silk and the mask sliver are judged between two objects
+    // too (ryueda 23.C review): a rule scoped on its second is that
+    // scope's, never the board's.
     let two_scopes = |k: &str| {
         matches!(
             k,
-            "Clearance" | "HoleToHoleClearance" | "ComponentClearance" | "PolygonConnect"
+            "Clearance"
+                | "HoleToHoleClearance"
+                | "ComponentClearance"
+                | "PolygonConnect"
+                | "SilkToSilkClearance"
+                | "MinimumSolderMaskSliver"
         )
     };
     for p in &doc.rules {
@@ -1641,6 +1649,51 @@ mod tests {
             })
             .collect();
         assert_eq!(reasons, [("MSX", "lower_priority")], "{notes:?}");
+    }
+
+    #[test]
+    fn silk_and_sliver_rules_keep_their_second_scope() {
+        // ryueda 23.C review: Altium judges both between two objects, so
+        // a rule scoped `All`/`InComponent('J1')` is J1's, never the
+        // board's, and doesn't beat the board-wide rule on priority.
+        let doc = PcbDoc {
+            rules: vec![
+                props(
+                    "|RULEKIND=SilkToSilkClearance|NAME=SSA|PRIORITY=2|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|SILKTOSILKCLEARANCE=10mil",
+                ),
+                props(
+                    "|RULEKIND=SilkToSilkClearance|NAME=SSJ|PRIORITY=1|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=InComponent('J1')|SILKTOSILKCLEARANCE=2mil",
+                ),
+                props(
+                    "|RULEKIND=MinimumSolderMaskSliver|NAME=MSA|PRIORITY=2|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|MINSOLDERMASKWIDTH=10mil",
+                ),
+                props(
+                    "|RULEKIND=MinimumSolderMaskSliver|NAME=MSJ|PRIORITY=1|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=InComponent('J1')|MINSOLDERMASKWIDTH=2mil",
+                ),
+            ],
+            ..PcbDoc::default()
+        };
+        let mut b = board();
+        let mut notes = Vec::new();
+        apply(
+            &doc,
+            &mut design(),
+            &mut b,
+            &BTreeMap::new(),
+            "b",
+            &mut notes,
+            &mut Rounding::default(),
+        );
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(b.rules.silk_to_silk_nm, Some(254_000));
+        assert_eq!(b.rules.mask_sliver_min_nm, Some(254_000));
+        let ssj = &b.scoped["altium-ssj"].rule;
+        assert_eq!(ssj.scope, crate::query::Query::Part("J1".into()));
+        assert_eq!(ssj.scope2, None);
+        assert_eq!(ssj.set.silk_to_silk_nm, Some(50_800));
+        let msj = &b.scoped["altium-msj"].rule;
+        assert_eq!(msj.scope, crate::query::Query::Part("J1".into()));
+        assert_eq!(msj.set.mask_sliver_min_nm, Some(50_800));
     }
 
     #[test]
