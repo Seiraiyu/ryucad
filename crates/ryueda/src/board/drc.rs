@@ -2187,8 +2187,75 @@ pub fn via_in_pad(c: &Connectivity, s: &BoardShapes, rules: &Rules, scope: Scope
 /// Whether a via's disc lies wholly in a pad's copper (ryueda 16.A).
 fn disc_in_pad(disc: &Shape, pad: &Shape) -> bool {
     let opts = FlattenOptions::new(FLAT);
-    let flat = |s: &Shape| poly::merge_layer(&poly::flatten_shape(s, &opts), &[]);
-    poly::covers(&flat(pad), &flat(disc)) == Verdict::Yes
+    let (pad_parts, disc_parts) = (
+        poly::flatten_shape(pad, &opts),
+        poly::flatten_shape(disc, &opts),
+    );
+    if strictly_in_convex(&disc_parts, &pad_parts) {
+        return true;
+    }
+    let pad = poly::merge_layer(&pad_parts, &[]);
+    poly::covers(&pad, &poly::merge_layer(&disc_parts, &[])) == Verdict::Yes
+}
+
+/// Whether every point of `inner`'s rings lies strictly inside `outer`,
+/// where `outer` is one positive, strictly convex ring (ryueda 16.D): then
+/// so does all of `inner`, which lies in its own points' hull, and the
+/// difference `covers` takes is empty, so its answer is `Yes` without the
+/// boolean. Anything else (a negative part, several rings, a bend the
+/// wrong way, a point on or outside the ring) says `false`, and the
+/// boolean decides as before. The orientations are exact integers.
+fn strictly_in_convex(
+    inner: &[(Polarity, poly::Rings)],
+    outer: &[(Polarity, poly::Rings)],
+) -> bool {
+    use ryu_board::geom::orient;
+    let [(Polarity::Positive, o)] = outer else {
+        return false;
+    };
+    let [ring] = o.rings.as_slice() else {
+        return false;
+    };
+    let n = ring.len();
+    if n < 3 {
+        return false;
+    }
+    let edge = |k: usize| (ring[k], ring[(k + 1) % n]);
+    // The ring's turn, from its first bend that isn't straight.
+    let Some(sign) = (0..n)
+        .map(|k| orient(ring[k], ring[(k + 1) % n], ring[(k + 2) % n]).signum())
+        .find(|&t| t != 0)
+    else {
+        return false;
+    };
+    if (0..n).any(|k| orient(ring[k], ring[(k + 1) % n], ring[(k + 2) % n]).signum() == -sign) {
+        return false;
+    }
+    // A convex ring winds once only if its edges turn through one turn:
+    // a star of bends all the same way would pass the test above.
+    let turns = (0..n)
+        .filter(|&k| {
+            let (a, b) = edge(k);
+            let (c, d) = edge((k + 1) % n);
+            (b.y - a.y).signum() >= 0 && (d.y - c.y).signum() < 0
+                || (b.y - a.y).signum() < 0 && (d.y - c.y).signum() >= 0
+        })
+        .count();
+    if turns > 2 {
+        return false;
+    }
+    !inner.is_empty()
+        && inner.iter().all(|(pol, r)| {
+            *pol == Polarity::Positive
+                && r.rings.iter().all(|pts| {
+                    pts.iter().all(|&q| {
+                        (0..n).all(|k| {
+                            let (a, b) = edge(k);
+                            orient(a, b, q).signum() == sign
+                        })
+                    })
+                })
+        })
 }
 
 /// A surface pad as a rule's query sees it, on the copper layer `layer`
@@ -5828,6 +5895,62 @@ pub fn section(p: &Project) -> Vec<Value> {
 
 #[cfg(test)]
 mod tests {
+    /// The convex shortcut says `true` only where the boolean does, over
+    /// discs swept across sharp, rounded and L-shaped pads: inside, on an
+    /// edge, across it and outside (ryueda 16.D).
+    #[test]
+    fn a_disc_is_in_its_pad_by_the_shortcut_only_where_the_boolean_says_so() {
+        use ryu_board::geom::{Point, Region};
+        use ryu_board::shape::{circle, polygon, rect};
+        use ryu_board::symbol::{CornerSet, Corners};
+        let shape = |c| Shape::regions(Polarity::Positive, [Region::solid(c)]);
+        let rounded = Corners {
+            round: 100 * UM,
+            rounded: CornerSet::ALL,
+            ..Corners::SHARP
+        };
+        let pads = [
+            shape(rect(0, 0, 600 * UM, 400 * UM, &Corners::SHARP).unwrap()),
+            shape(rect(0, 0, 600 * UM, 400 * UM, &rounded).unwrap()),
+            shape(circle(Point::new(300 * UM, 200 * UM), 250 * UM).unwrap()),
+            shape(
+                polygon(&[
+                    Point::new(0, 0),
+                    Point::new(600 * UM, 0),
+                    Point::new(600 * UM, 200 * UM),
+                    Point::new(200 * UM, 200 * UM),
+                    Point::new(200 * UM, 400 * UM),
+                    Point::new(0, 400 * UM),
+                ])
+                .unwrap(),
+            ),
+        ];
+        let opts = FlattenOptions::new(FLAT);
+        let flat = |s: &Shape| poly::merge_layer(&poly::flatten_shape(s, &opts), &[]);
+        let (mut fast, mut cases) = (0, 0);
+        for pad in &pads {
+            for x in (-100..=700).step_by(25) {
+                for y in (-100..=500).step_by(25) {
+                    for r in [50 * UM, 100 * UM] {
+                        let disc = shape(circle(Point::new(x * UM, y * UM), r).unwrap());
+                        let boolean = poly::covers(&flat(pad), &flat(&disc)) == Verdict::Yes;
+                        let short = strictly_in_convex(
+                            &poly::flatten_shape(&disc, &opts),
+                            &poly::flatten_shape(pad, &opts),
+                        );
+                        assert!(!short || boolean, "({x}, {y}) r {r}: the shortcut says in");
+                        assert_eq!(disc_in_pad(&disc, pad), boolean, "({x}, {y}) r {r}");
+                        fast += short as usize;
+                        cases += boolean as usize;
+                    }
+                }
+            }
+        }
+        // The shortcut takes most of the discs that are in: all but those
+        // touching an edge, and those in the L, which isn't convex.
+        assert!(fast > cases / 2, "{fast} of {cases}");
+    }
+
     #[test]
     fn a_part_scoped_clearance_judges_that_parts_pairs_alone() {
         use serde_json::json;
