@@ -8,6 +8,8 @@
 //! (their pads on their nets), tracks between them, a via, a GND plane,
 //! a GND pour, rules and one embedded model.
 
+#![allow(dead_code)]
+
 use ryu_cfb::testing::Builder;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -370,7 +372,15 @@ fn board(spec: &Spec, step: &[u8]) -> Vec<u8> {
         "|RULEKIND=Clearance|NAME=Clearance|PRIORITY=1|ENABLED=TRUE|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|GAP=6mil",
         "|RULEKIND=Width|NAME=Width|PRIORITY=1|ENABLED=TRUE|SCOPE1EXPRESSION=All|MINLIMIT=8mil|PREFEREDWIDTH=10mil|MAXLIMIT=40mil",
         "|RULEKIND=RoutingVias|NAME=RoutingVias|PRIORITY=1|ENABLED=TRUE|SCOPE1EXPRESSION=All|WIDTH=24mil|HOLEWIDTH=12mil",
-        "|RULEKIND=PolygonConnect|NAME=PolygonConnect|PRIORITY=1|ENABLED=TRUE|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|CONNECTSTYLE=Relief|AIRGAPWIDTH=10mil|RELIEFCONDUCTORWIDTH=10mil|RELIEFENTRIES=4",
+        "|RULEKIND=PolygonConnect|NAME=PolygonConnect|PRIORITY=1|ENABLED=TRUE|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|CONNECTSTYLE=Relief|AIRGAPWIDTH=10mil|RELIEFCONDUCTORWIDTH=10mil|RELIEFENTRIES=4|POLYGONRELIEFANGLE=45 Degree",
+        "|RULEKIND=PlaneConnect|NAME=PlaneConnect|PRIORITY=1|ENABLED=TRUE|SCOPE1EXPRESSION=All|PLANECONNECTSTYLE=Relief|RELIEFAIRGAP=10mil|RELIEFCONDUCTORWIDTH=10mil|RELIEFENTRIES=2",
+        // ryueda 16.C (#1549): rules whose scopes only a query says.
+        "|RULEKIND=Clearance|NAME=GndViaClear|PRIORITY=1|ENABLED=TRUE|SCOPE1EXPRESSION=InNet('GND') and IsVia|SCOPE2EXPRESSION=All|GAP=12mil",
+        "|RULEKIND=PolygonConnect|NAME=GndPadsSolid|PRIORITY=2|ENABLED=TRUE|SCOPE1EXPRESSION=InNet('GND') AND IsPad|SCOPE2EXPRESSION=All|CONNECTSTYLE=Direct",
+        // gbpp's shapes (#1549): an outer polygons' clearance, and vias
+        // joined to the outer polygons by their second scope.
+        "|RULEKIND=Clearance|NAME=PolyClearOuter|PRIORITY=3|ENABLED=TRUE|SCOPE1EXPRESSION=InPolygon And (OnBottom Or OnTop)|SCOPE2EXPRESSION=All|GAP=10mil",
+        "|RULEKIND=PolygonConnect|NAME=ViasToOuter|PRIORITY=4|ENABLED=TRUE|SCOPE1EXPRESSION=IsVia|SCOPE2EXPRESSION=(OnBottom Or OnTop)|CONNECTSTYLE=Direct",
     ] {
         rules.extend(0u16.to_le_bytes());
         rules.extend(rec(r));
@@ -445,4 +455,105 @@ pub fn write_shaped(
     let p = dir.join("gen.PrjPcb");
     std::fs::write(&p, prj).unwrap();
     (p, netlist(spec))
+}
+
+/// A SchDoc of `recs` with an `Additional` stream of `extra` (harness
+/// records, plan 18.C).
+fn schdoc_with(recs: &[String], extra: &[String]) -> Vec<u8> {
+    let mut b = Builder::default();
+    let head = "|HEADER=Protel for Windows - Schematic Capture Binary File Version 5.0";
+    let mut data = rec(&format!("{head}|Weight={}", recs.len()));
+    for r in recs {
+        data.extend(rec(r));
+    }
+    b.stream("FileHeader", &data);
+    let mut data = rec(head);
+    for r in extra {
+        data.extend(rec(r));
+    }
+    b.stream("Additional", &data);
+    b.build()
+}
+
+/// A resistor `des` whose pin 1's tip is at (x, 0), pin 2's at (x + 40, 0).
+fn resistor(r: &mut Vec<String>, des: &str, x: i64) {
+    let i = r.len();
+    r.push(format!(
+        "|RECORD=1|LibReference=R|SourceLibraryName=Gen.SchLib|UniqueID={des}U|PartCount=2|CurrentPartId=1|Location.X={}|Location.Y=0",
+        x + 20
+    ));
+    r.push(format!("|RECORD=2|OwnerIndex={i}|OwnerPartId=1|Location.X={}|Location.Y=0|PinLength=10|PinConglomerate=2|Designator=1|Name=1|Electrical=4", x + 10));
+    r.push(format!("|RECORD=2|OwnerIndex={i}|OwnerPartId=1|Location.X={}|Location.Y=0|PinLength=10|PinConglomerate=0|Designator=2|Name=2|Electrical=4", x + 30));
+    r.push(format!("|RECORD=14|OwnerIndex={i}|OwnerPartId=1|Location.X={}|Location.Y=-5|Corner.X={}|Corner.Y=5", x + 10, x + 30));
+    r.push(format!(
+        "|RECORD=34|OwnerIndex={i}|Text={des}|Name=Designator"
+    ));
+    r.push(format!("|RECORD=41|OwnerIndex={i}|Name=Value|Text=1k"));
+}
+
+/// A harness connector at (x, y) (its bundle point at (x, y - 50)) with
+/// entries SCK (right side) and MOSI (`side`), a signal harness from
+/// `from` to the bundle point.
+fn connector(x: i64, y: i64, side: u8, from: [i64; 2]) -> Vec<String> {
+    vec![
+        format!(
+            "|RECORD=218|LocationCount=2|X1={}|Y1={}|X2={x}|Y2={}",
+            from[0],
+            from[1],
+            y - 50
+        ),
+        format!(
+            "|RECORD=215|Location.X={x}|Location.Y={y}|XSize=40|YSize=100|PrimaryConnectionPosition=50"
+        ),
+        "|RECORD=216|OwnerIndex=1|OwnerIndexAdditionalList=T|Name=SCK|Side=1|DistanceFromTop=2"
+            .into(),
+        format!(
+            "|RECORD=216|OwnerIndex=1|OwnerIndexAdditionalList=T|Name=MOSI|Side={side}|DistanceFromTop=4"
+        ),
+    ]
+}
+
+/// Writes `<dir>/harness.PrjPcb`, `top.SchDoc` and `child.SchDoc` (plan
+/// 18.C): the child's harness port `SPI` to a connector of entries SCK
+/// and MOSI wired to R1 and R2, the top's harness sheet entry `SPI` to a
+/// connector of the same entries wired to R5 and R6. With `file`, the
+/// child has no connector (its harness runs from the port to a nested
+/// nothing) and `spi.Harness` (`SPI=SCK,MOSI`) gives the type, listed in
+/// the project as titan lists its own. Gives the project's path.
+pub fn harnessed(dir: &Path, file: bool) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let mut child: Vec<String> = vec![
+        "|RECORD=31|SheetStyle=1|FontIdCount=1|Size1=10".into(),
+        "|RECORD=18|Location.X=0|Location.Y=100|Width=50|Name=SPI|HarnessType=SPI".into(),
+        "|RECORD=27|LocationCount=2|X1=120|Y1=130|X2=120|Y2=0".into(),
+        "|RECORD=27|LocationCount=3|X1=80|Y1=110|X2=60|Y2=110|X3=60|Y3=0".into(),
+    ];
+    resistor(&mut child, "R1", 120);
+    resistor(&mut child, "R2", 60);
+    let mut extra = connector(80, 150, 0, [50, 100]);
+    if file {
+        extra.truncate(1);
+    }
+    std::fs::write(dir.join("child.SchDoc"), schdoc_with(&child, &extra)).unwrap();
+    let mut top: Vec<String> = vec![
+        "|RECORD=31|SheetStyle=1|FontIdCount=1|Size1=10".into(),
+        "|RECORD=15|Location.X=0|Location.Y=500|XSize=50|YSize=50|UniqueID=S1".into(),
+        "|RECORD=32|OwnerIndex=1|Text=S1".into(),
+        "|RECORD=33|OwnerIndex=1|Text=child.SchDoc".into(),
+        "|RECORD=16|OwnerIndex=1|Name=SPI|Side=1|DistanceFromTop=1|HarnessType=SPI".into(),
+        "|RECORD=27|LocationCount=3|X1=140|Y1=520|X2=300|Y2=520|X3=300|Y3=0".into(),
+        "|RECORD=27|LocationCount=3|X1=140|Y1=500|X2=400|Y2=500|X3=400|Y3=0".into(),
+    ];
+    resistor(&mut top, "R5", 300);
+    resistor(&mut top, "R6", 400);
+    let extra = connector(100, 540, 1, [50, 490]);
+    std::fs::write(dir.join("top.SchDoc"), schdoc_with(&top, &extra)).unwrap();
+    let mut prj = "[Design]\r\nVersion=1.0\r\nHierarchyMode=2\r\n\r\n[Document1]\r\nDocumentPath=top.SchDoc\r\n\r\n[Document2]\r\nDocumentPath=child.SchDoc\r\n".to_owned();
+    if file {
+        std::fs::write(dir.join("spi.Harness"), "SPI=SCK,MOSI\r\n").unwrap();
+        prj.push_str("\r\n[Document3]\r\nDocumentPath=spi.Harness\r\n");
+    }
+    let p = dir.join("harness.PrjPcb");
+    std::fs::write(&p, prj).unwrap();
+    p
 }

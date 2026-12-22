@@ -77,6 +77,8 @@ ryueda board document show main fab
 
 One call writes a laid-out drawing for the fab (outline, drill marks, dimensions, drill, stackup and impedance tables, notes). Fill the notes' fields, check and export: [fabrication drawings](references/documents.md).
 
+`--type assembly` writes the assembler's drawing (parts with designators, pin 1 and polarity, the BOM and DNP tables). `ryueda board document lint main` scores each sheet and offers fixes as edit ops; `board export` packages every document as a PDF: [assembly documents and the lint](references/documents.md#assembly-documents).
+
 ## Before you call it done
 
 Work through [the release checklist](references/release-checklist.md): DRC clean, each layer rendered and looked at, designators readable, what DRC doesn't check yet, then the outputs:

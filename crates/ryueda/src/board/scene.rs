@@ -382,7 +382,7 @@ fn puts<'a>(s: &'a BoardShapes, nets: &'a HashMap<String, String>) -> Vec<Put<'a
         }
     }
     // In parallel, in order.
-    let entries: Vec<(&String, &(String, Shape))> = s
+    let entries: Vec<(&String, &(String, std::sync::Arc<Shape>))> = s
         .layers
         .iter()
         .flat_map(|(layer, list)| list.iter().map(move |e| (layer, e)))
@@ -393,7 +393,7 @@ fn puts<'a>(s: &'a BoardShapes, nets: &'a HashMap<String, String>) -> Vec<Put<'a
             .filter_map(|(layer, (owner, shape))| {
                 if of_pads
                     .get(&(owner.as_str(), layer.as_str()))
-                    .is_some_and(|x| x.contains(&shape))
+                    .is_some_and(|x| x.contains(&&**shape))
                 {
                     return None;
                 }

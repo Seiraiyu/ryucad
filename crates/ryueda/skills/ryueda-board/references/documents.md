@@ -41,3 +41,21 @@ ryueda board document export main fab --out fab.dxf
 ```
 
 Open the PNG. A crossed box is a view that couldn't be drawn: `show`'s `findings` say why.
+
+## Assembly documents
+
+`ryueda board document create main --type assembly` makes the top view (and the bottom view when parts are placed there), the BOM and DNP tables and the assembly notes, laid out. An assembly view draws each part's fab outline (its courtyard where the footprint has none), its designator, pin 1 (a dot), polarity (a cathode bar or a `+`) and DNP parts crossed. Pin 1 and polarity are inferred from pin names (`1`; `K`, `CATHODE`, `-`, `NEG`; `+`, `ANODE`, `POS`, whole and in any case) and drawn only when exactly one pin matches. Hide or show classes per view:
+
+```sh
+ryueda board document edit main asm --ops '[{"op":"set","id":"v1","fields":{"values":true,"designators":false}}]'
+```
+
+A view can also draw named layers in line form: `"content": {"layers": ["silk.top", "fab.top"]}`.
+
+## The lint
+
+`ryueda board document lint main [D]` answers each document's findings and each sheet's score (100 less the findings' points). Each finding's `details.fixes` holds op batches: pass one to `board document edit … --ops` to fix it. `--explain CODE` explains a rule. Weights and severities are `lint.json`'s (`ryueda lint configure --severity dwg_field_missing=error`). `check` counts the same findings in its `documents` section.
+
+## In packages
+
+`ryueda board export main --out fab` writes `<board>-<document>.pdf` for each document (function `drawing`, with its `document` and `type`, in the manifest), and `--no-documents` leaves them out. Release packages put fabrication documents in `fab/` and assembly documents in `assembly/<board>/`; custom ones in neither.

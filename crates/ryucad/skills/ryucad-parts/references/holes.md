@@ -32,27 +32,30 @@ ryucad init --unit mm
 ryucad part create housing
 ryucad feature add housing box --id flange --param x=80 --param y=80 --param z=10 --origin=-40,-40,0
 ryucad feature add housing cylinder --id boss --radius 25 --param height=30 --origin 0,0,10 --operation join --target flange
-ryucad feature add housing hole --id bore --coaxial housing/flange/9567bf784a42365748cb14eb3559d858 --diameter 30 --depth through_all --reverse
+ryucad feature add housing hole --id bore --coaxial housing/flange/9567bf784a42365748cb14eb3559d858 --diameter 30 --depth through_all
 ryucad rebuild housing
 ```
 
-**Which way it goes.** A coaxial hole drills along its edge's circle normal.
-On a boss's top edge that normal points up, out of the material, so the hole
-needs `--reverse` (#1633). Without it, the write is accepted and `rebuild`
-answers `rebuild_failed`, whose feature error is `invalid_extent`
-(`error.details.parts[0].features[]`, the hole's `error.code`):
+**Which way it goes.** A coaxial hole on a circular edge drills into the
+material: from the edge's centre, the way along its axis the solid lies. On a
+cylindrical face it starts at the face's first rim along its axis. `--reverse`
+drills against the axis's own way (the circle's normal). A hole that would
+drill away from every target is refused when written, `invalid_extent`, with
+the place in `error.details.pointer`:
 
-```sh run=bore expect-error=rebuild_failed
-ryucad feature add housing hole --id wrong --coaxial housing/flange/9567bf784a42365748cb14eb3559d858 --diameter 20 --depth through_all
-ryucad rebuild housing
+```sh run=bore expect-error=invalid_extent
+ryucad feature add housing point --id lid --by coordinates --coordinates 20mm,0mm,40mm
+ryucad feature add housing hole --id wrong --at housing/lid --diameter 5 --depth 5 --reverse
 ```
 
-- `--face` is ignored when `--coaxial` is given (#1634): the edge decides.
-- `feature edit <part> <hole> --reverse` is refused (#1635): delete the hole
-  and add it again.
+**From a face.** `--face` with `--coaxial` starts the hole flush on that
+planar face, where the axis crosses it. `feature edit <part> <hole> --reverse`
+turns a hole's places (`--place KEY` for one), or a sketch hole; `--reverse
+false` turns them back.
 
 ```sh run=bore
-ryucad feature delete housing wrong
+ryucad feature edit housing bore --reverse
+ryucad feature edit housing bore --reverse false
 ryucad rebuild housing
 ryucad check housing
 ```
@@ -64,7 +67,7 @@ the through bore. Here the plain bore becomes one:
 
 ```sh run=bore
 ryucad feature delete housing bore
-ryucad feature add housing hole --id seat --coaxial housing/flange/9567bf784a42365748cb14eb3559d858 --form counterbore --diameter 30 --counterbore-diameter 40 --counterbore-depth 12 --depth through_all --reverse
+ryucad feature add housing hole --id seat --coaxial housing/flange/9567bf784a42365748cb14eb3559d858 --face housing/flange/aeed5960bdcb66207a671e26e1eded92 --form counterbore --diameter 30 --counterbore-diameter 40 --counterbore-depth 12 --depth through_all
 ryucad rebuild housing
 ryucad check housing
 ```

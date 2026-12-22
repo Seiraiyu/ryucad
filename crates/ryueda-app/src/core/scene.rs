@@ -173,6 +173,10 @@ pub struct Owner {
     pub mark: Option<Diff>,
     /// A component mid-merge, drawn at the value its file holds (#1103).
     pub unsettled: bool,
+    /// A harness's leaves (plan 18.C), in its type's order.
+    pub members: Vec<String>,
+    /// The leaves a harness's line or connector carries.
+    pub carries: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -196,6 +200,10 @@ pub struct Finding {
     pub severity: String,
     pub message: String,
     pub refs: Vec<String>,
+    /// A user rule's finding (ryueda 18.D): the rule's full ID, and its
+    /// own what, why and fix.
+    pub rule: Option<String>,
+    pub words: Option<(String, String, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -422,6 +430,8 @@ impl Scene {
                         _ => None,
                     },
                     unsettled: o["unsettled"].as_bool().unwrap_or(false),
+                    members: ryu_app::people::strings(&o["members"]),
+                    carries: ryu_app::people::strings(&o["carries"]),
                 })
             })
             .collect::<Option<_>>()?;
@@ -455,6 +465,11 @@ impl Scene {
                 severity: text(&f["severity"]).unwrap_or_default(),
                 message: text(&f["message"]).unwrap_or_default(),
                 refs: ryu_app::people::strings(&f["refs"]),
+                rule: text(&f["details"]["rule"]),
+                words: (f["source"] == "rule").then(|| {
+                    let t = |k: &str| text(&f[k]).unwrap_or_default();
+                    (t("what"), t("why"), t("fix"))
+                }),
             })
             .collect();
         let p = &v["paper"];
@@ -584,6 +599,51 @@ impl Scene {
         self.index.get(reference).copied()
     }
 
+    /// What a harness member's reference (`<block>/harness:<id>/<leaf>`,
+    /// plan 18.C) lights: every owner of that harness carrying the leaf
+    /// (its line's segments, its connectors), and the leaf's net, as its
+    /// connector's entry names it. Empty for any other reference.
+    pub fn lit_by(&self, reference: &str) -> Vec<usize> {
+        let Some((harness, leaf)) = reference
+            .split_once("/harness:")
+            .and_then(|(b, rest)| Some((b, rest.split_once('/')?)))
+            .map(|(b, (id, leaf))| (format!("{b}/harness:{id}"), leaf))
+        else {
+            return Vec::new();
+        };
+        let connector = format!("{harness}#1");
+        let mut out: Vec<usize> = self
+            .owners
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| {
+                (o.reference == harness || o.reference == connector)
+                    && o.carries.iter().any(|c| c == leaf)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        // The entry carrying it: named by the leaf, or by its top member
+        // when that member's one leaf here is it.
+        let top = leaf.split('.').next().unwrap_or(leaf);
+        let prefix = format!("{connector}/");
+        let net = self
+            .pins
+            .iter()
+            .filter(|p| p.reference.starts_with(&prefix))
+            .find(|p| p.name == leaf)
+            .or_else(|| {
+                self.pins
+                    .iter()
+                    .filter(|p| p.reference.starts_with(&prefix))
+                    .find(|p| p.name == top)
+            })
+            .and_then(|p| p.net.as_deref());
+        if let Some(i) = net.and_then(|n| self.owner(n)) {
+            out.push(i);
+        }
+        out
+    }
+
     /// The name of the owner at `reference`, if the scene gives one.
     pub fn name_of(&self, reference: &str) -> Option<&str> {
         self.owner(reference)
@@ -672,6 +732,40 @@ pub(crate) mod tests {
                 {"ref": "top/region:power", "kind": "region", "net": null, "box": [[-20100000, -10100000], [20100000, 13100000]], "hash": "h-reg"}
             ]
         })
+    }
+
+    /// Plan 18.C: a harness scene: its line carrying SPI.SCK and LED1,
+    /// its connector carrying SPI.SCK by entry SPI (pin on top/sck), and
+    /// the net top/sck.
+    pub(crate) fn scene_with_harness() -> Scene {
+        let mut v = small();
+        let owners = v["owners"].as_array_mut().unwrap();
+        owners.push(json!({"ref": "top/harness:io", "kind": "harness", "net": null, "name": "IO", "box": null, "hash": "h-h",
+            "members": ["SPI.SCK", "LED1"], "carries": ["SPI.SCK", "LED1"]}));
+        owners.push(json!({"ref": "top/harness:io#1", "kind": "harness", "net": null, "name": "IO", "box": null, "hash": "h-c",
+            "carries": ["SPI.SCK"]}));
+        owners.push(
+            json!({"ref": "top/sck", "kind": "net", "net": null, "box": null, "hash": "h-sck"}),
+        );
+        v["pins"].as_array_mut().unwrap().push(json!(
+            {"ref": "top/harness:io#1/SPI", "owner": 5, "at": [0, 0], "base": [1, 0], "number": "SPI", "name": "SPI", "type": "bidirectional", "net": "top/sck", "nc": false}
+        ));
+        Scene::from_json(&v).expect("a scene")
+    }
+
+    #[test]
+    fn picking_a_member_lights_what_carries_it_and_its_net() {
+        let sc = scene_with_harness();
+        let lit = sc.lit_by("top/harness:io/SPI.SCK");
+        let refs: Vec<&str> = lit
+            .iter()
+            .map(|i| sc.owners[*i].reference.as_str())
+            .collect();
+        assert_eq!(refs, ["top/harness:io", "top/harness:io#1", "top/sck"]);
+        let led = sc.lit_by("top/harness:io/LED1");
+        assert_eq!(led.len(), 1, "the line; no connector entry carries LED1");
+        assert!(sc.lit_by("top/sck").is_empty());
+        assert_eq!(sc.owners[4].members, ["SPI.SCK", "LED1"]);
     }
 
     /// Plan 18.A: an image item reads; an item this window doesn't know

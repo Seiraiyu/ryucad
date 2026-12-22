@@ -663,6 +663,31 @@ pub(crate) fn working(
             format.as_deref(),
             scale,
         ),
+        // ryueda 20.E: a package with drawings answers their bytes.
+        Request::BoardExport {
+            board,
+            formats,
+            time_stamp,
+            no_documents,
+        } => {
+            let export_allows = session.allow_errors;
+            let (v, blob) = crate::board::export::package(
+                session,
+                &board,
+                &crate::board::export::Ask {
+                    allow_errors: export_allows,
+                    formats: &formats,
+                    time_stamp: time_stamp.as_deref(),
+                    no_documents,
+                },
+                env!("CARGO_PKG_VERSION"),
+            )?;
+            Ok(if blob.is_empty() {
+                Answer::json(v)
+            } else {
+                Answer::bytes(v, "application/octet-stream", blob)
+            })
+        }
         Request::BoardDocumentExport {
             board,
             document,
@@ -1292,7 +1317,7 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
             let sims = (sims || crate::erc::config(p).check.is_some_and(|c| c.sims))
                 .then(|| crate::sim::run::all_in(p, &ryu_session::job::Job::default()))
                 .transpose()?;
-            crate::erc::check_project(p, &cats, &[], &[], &[], &[], sims.as_deref())
+            crate::erc::check_project(p, &cats, &[], &[], &[], &[], None, sims.as_deref())
                 .map(Answer::json)
         }
         Request::Describe {
@@ -3250,6 +3275,14 @@ fn dispatch(
         Request::BoardDocumentDescribe { board, document } => {
             crate::board::document::cmd::describe(session, &board, &document)
         }
+        Request::BoardDocumentLint {
+            board,
+            document,
+            explain,
+        } => match explain {
+            Some(code) => crate::lint::get(session.project(), Some(&code)),
+            None => crate::board::document::cmd::lint(session, &board, document.as_deref()),
+        },
         Request::BoardDocumentEdit {
             board,
             document,
@@ -3383,6 +3416,8 @@ fn dispatch(
             connect,
             thermal_gap,
             thermal_spoke,
+            spokes,
+            spoke_angle,
             islands,
             id,
             ops,
@@ -3390,7 +3425,7 @@ fn dispatch(
         } => {
             let one = json!({"net": net, "layer": layer, "whole": whole, "rect": rect, "contour": contour,
                 "priority": priority, "clearance": clearance, "min_width": min_width, "connect": connect,
-                "thermal_gap": thermal_gap, "thermal_spoke": thermal_spoke, "islands": islands, "id": id});
+                "thermal_gap": thermal_gap, "thermal_spoke": thermal_spoke, "spokes": spokes, "spoke_angle": spoke_angle, "islands": islands, "id": id});
             crate::board::pourcmd::add(
                 session,
                 &board,
@@ -3413,12 +3448,14 @@ fn dispatch(
             connect,
             thermal_gap,
             thermal_spoke,
+            spokes,
+            spoke_angle,
             islands,
             expected_revision,
         } => {
             let a = json!({"net": net, "layer": layer, "whole": whole, "rect": rect, "contour": contour, "cutouts": cutouts,
                 "priority": priority, "clearance": clearance, "min_width": min_width, "connect": connect,
-                "thermal_gap": thermal_gap, "thermal_spoke": thermal_spoke, "islands": islands});
+                "thermal_gap": thermal_gap, "thermal_spoke": thermal_spoke, "spokes": spokes, "spoke_angle": spoke_angle, "islands": islands});
             crate::board::pourcmd::edit(session, &board, &pour, &a, expected_revision.as_deref())
         }
         Request::BoardPourDelete {
@@ -3513,23 +3550,6 @@ fn dispatch(
             check.as_deref(),
             env!("CARGO_PKG_VERSION"),
         ),
-        Request::BoardExport {
-            board,
-            formats,
-            time_stamp,
-        } => {
-            let export_allows = session.allow_errors;
-            crate::board::export::package(
-                session,
-                &board,
-                &crate::board::export::Ask {
-                    allow_errors: export_allows,
-                    formats: &formats,
-                    time_stamp: time_stamp.as_deref(),
-                },
-                env!("CARGO_PKG_VERSION"),
-            )
-        }
         Request::BoardList { .. } => Ok(crate::board::cmd::list(session.project())),
         Request::BoardShow {
             board,
@@ -3566,6 +3586,7 @@ fn dispatch(
             description,
             ports,
             buses,
+            harnesses,
             properties,
             expected_revision,
         } => topcmd::block_edit(
@@ -3576,6 +3597,7 @@ fn dispatch(
                 description: description.as_deref(),
                 ports: &ports,
                 buses: &buses,
+                harnesses: &harnesses,
                 properties: &properties,
             },
             expected_revision.as_deref(),
@@ -3801,6 +3823,8 @@ fn dispatch(
                     .is_some_and(|c| c.sims))
             .then(|| crate::sim::run::all(session, job))
             .transpose()?;
+            // Every board document's build and lint findings (20.E).
+            let documents = crate::board::document::lint::faults(session);
             match (
                 crate::erc::check(
                     session.root(),
@@ -3808,6 +3832,7 @@ fn dispatch(
                     &release,
                     &deps,
                     &bom,
+                    &documents,
                     sims.as_deref(),
                 ),
                 diff,
@@ -3838,6 +3863,34 @@ fn dispatch(
             expected_revision.as_deref(),
             dry_run,
         ),
+        Request::LintRuleAdd {
+            layer,
+            rule,
+            expected_revision,
+            dry_run,
+            from_comment,
+        } => crate::rulecmd::add(
+            session,
+            &layer,
+            &rule,
+            expected_revision.as_deref(),
+            dry_run,
+            from_comment.as_deref(),
+        ),
+        Request::LintRuleEdit {
+            full,
+            set,
+            expected_revision,
+            dry_run,
+        } => crate::rulecmd::edit(session, &full, &set, expected_revision.as_deref(), dry_run),
+        Request::LintRuleTest { rule } => crate::rulecmd::test(session.project(), &rule),
+        Request::LintTest { rules } => crate::rulecmd::lint_test(session.project(), &rules),
+        Request::LintRuleRemove {
+            full,
+            expected_revision,
+        } => crate::rulecmd::remove(session, &full, expected_revision.as_deref()),
+        Request::LintRuleShow { full } => crate::rulecmd::show(session.project(), &full),
+        Request::LintRuleList {} => crate::rulecmd::list(session.project()),
         Request::TitleBlockPut {
             id,
             template,
@@ -3850,6 +3903,32 @@ fn dispatch(
             id,
             expected_revision,
         } => crate::title_cmd::remove(session, &id, expected_revision.as_deref()),
+        Request::HarnessCreate {
+            id,
+            name,
+            members,
+            expected_revision,
+        } => crate::harnesscmd::create(session, &id, &name, members, expected_revision.as_deref()),
+        Request::HarnessEdit {
+            id,
+            name,
+            add,
+            remove,
+            expected_revision,
+        } => crate::harnesscmd::edit(
+            session,
+            &id,
+            name.as_deref(),
+            add,
+            &remove,
+            expected_revision.as_deref(),
+        ),
+        Request::HarnessShow { id } => crate::harnesscmd::show(session.project(), &id),
+        Request::HarnessList {} => Ok(crate::harnesscmd::list(session.project())),
+        Request::HarnessRemove {
+            id,
+            expected_revision,
+        } => crate::harnesscmd::remove(session, &id, expected_revision.as_deref()),
         Request::StyleGet {} => crate::style::get(session.project()),
         Request::StyleTitleBlock {} => crate::style::title_block(session.project()),
         Request::StyleTitleBlockSet {
@@ -3972,6 +4051,7 @@ fn dispatch(
         | Request::BoardRender { .. }
         | Request::BoardDocumentRender { .. }
         | Request::BoardDocumentExport { .. }
+        | Request::BoardExport { .. }
         | Request::BoardScene { .. }
         | Request::FootprintRender { .. }
         | Request::CommentAdd { .. }
@@ -4523,6 +4603,25 @@ pub fn revisions(p: &Project) -> BTreeMap<String, Value> {
             }
             h.update(b"\0");
             h.update(own.as_bytes());
+            // The organisation's rules (ryueda 18.D) are its style too,
+            // where it has any.
+            if let Some(lib) = p
+                .org_style
+                .as_ref()
+                .and_then(|o| p.libraries.get(&o.alias))
+                .and_then(|l| l.as_ref().ok())
+                .filter(|l| !l.rules.is_empty())
+            {
+                h.update(b"\0rules\0");
+                for (id, r) in &lib.rules {
+                    h.update(id.as_str().as_bytes());
+                    match &r.item {
+                        Ok(r) => h.update(serde_json::to_string(r).unwrap_or_default().as_bytes()),
+                        Err(e) => h.update(e.message.as_bytes()),
+                    };
+                    h.update(b"\0");
+                }
+            }
             json!(h.finalize().to_hex()[..32])
         }
     };

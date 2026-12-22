@@ -421,6 +421,7 @@ pub fn newest(kind: &str) -> Option<u64> {
         crate::symbol::KIND => crate::symbol::FORMAT,
         crate::footprint::KIND => crate::footprint::FORMAT,
         crate::libcomp::KIND => crate::libcomp::FORMAT,
+        crate::harness::KIND => crate::harness::FORMAT,
         crate::schem::LAYOUT_KIND => crate::schem::LAYOUT_FORMAT,
         ryupdm::config::KIND => ryupdm::config::FORMAT,
         ryupdm::props::KIND => ryupdm::props::FORMAT,
@@ -443,6 +444,7 @@ pub fn newest(kind: &str) -> Option<u64> {
         crate::dreview::record::KIND => crate::dreview::record::FORMAT,
         crate::dreview::checklist::KIND => crate::dreview::checklist::FORMAT,
         crate::comment::KIND => crate::comment::FORMAT,
+        crate::rulelang::rule::KIND => crate::rulelang::rule::FORMAT,
         _ => return None,
     })
 }

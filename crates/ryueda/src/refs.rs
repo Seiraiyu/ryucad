@@ -2,8 +2,9 @@
 //! a status or `view.show` names, resolved against the project's blocks.
 //! `<block>/<component>`, `<block>/<component>/<pin>`, `<block>/<net>`,
 //! `<block>/rail:<id>`, `<block>/port:<id>`, `<block>/instance:<id>`,
-//! `<block>/bus:<id>`, `<block>/region:<id>`, `<block>/note:<id>` and
-//! `<block>/label:<net>@<component>/<pin>`: what `schem::ref_path`
+//! `<block>/bus:<id>`, `<block>/region:<id>`, `<block>/note:<id>`,
+//! `<block>/harness:<id>` and `<block>/harness:<id>/<leaf>` (plan 18.C)
+//! and `<block>/label:<net>@<component>/<pin>`: what `schem::ref_path`
 //! writes from a layout key, and a pin besides.
 
 use crate::design::BlockFiles;
@@ -28,6 +29,8 @@ pub enum Kind {
     Region,
     Note,
     Label,
+    /// A harness, or one leaf of it (plan 18.C).
+    Harness,
 }
 
 /// A reference that names something: its block, what it names, and the
@@ -68,6 +71,19 @@ fn kind_in(p: &Project, b: &BlockFiles, rest: &str) -> Option<Kind> {
         }
         let (component, _) = on.rsplit_once('/')?;
         return (net_in(p, b, net) && has(&b.components, component)).then_some(Kind::Label);
+    }
+    // A harness, a leaf of it (`harness:io/SPI.SCK`), by ID, or its
+    // connector (`harness:io#1`, plan 18.C).
+    if let Some(h) = rest.strip_prefix("harness:") {
+        let h = h.strip_suffix("#1").unwrap_or(h);
+        let (id, leaf) = match h.split_once('/') {
+            Some((id, leaf)) => (id, Some(leaf)),
+            None => (h, None),
+        };
+        let (_, x) = block?.harnesses.iter().find(|(k, _)| k.as_str() == id)?;
+        return leaf
+            .is_none_or(|l| x.bind.contains_key(l))
+            .then_some(Kind::Harness);
     }
     if let Some((component, pin)) = rest.split_once('/') {
         let (_, c) = b.components.iter().find(|(k, _)| k.as_str() == component)?;
@@ -129,6 +145,8 @@ pub fn resolve(p: &Project, r: &str) -> Result<Resolved> {
     };
     let owner = match kind {
         Kind::Pin => format!("{block}/{}", rest.split_once('/').map_or(rest, |(c, _)| c)),
+        // A harness's leaf is drawn by its harness (plan 18.C).
+        Kind::Harness => format!("{block}/{}", rest.split_once('/').map_or(rest, |(h, _)| h)),
         _ => r.to_owned(),
     };
     Ok(Resolved {
@@ -165,6 +183,7 @@ fn names(p: &Project, b: &BlockFiles) -> Vec<String> {
     if let Ok(x) = &b.block.item {
         out.extend(x.ports.keys().map(|k| format!("{id}/port:{k}")));
         out.extend(x.buses.keys().map(|k| format!("{id}/bus:{k}")));
+        out.extend(x.harnesses.keys().map(|k| format!("{id}/harness:{k}")));
     }
     if let Some(Ok(l)) = &b.layout {
         out.extend(l.regions.keys().map(|k| format!("{id}/region:{k}")));

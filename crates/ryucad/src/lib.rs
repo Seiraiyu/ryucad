@@ -96,6 +96,7 @@ pub mod envelope;
 pub mod equations;
 pub mod explode;
 pub mod export;
+pub mod fasteners;
 pub mod feature;
 pub mod field;
 pub mod file_props;

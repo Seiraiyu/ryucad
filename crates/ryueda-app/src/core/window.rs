@@ -263,6 +263,8 @@ enum Why {
     },
     /// `comment.list`, for the Comments tile and the pins (ryueda 19.A).
     Comments,
+    /// `lint.rule.list`, for the Lint rules tile (ryueda 18.D).
+    LintRules,
     /// A comment's write: its failure toasts; posted, the draft goes.
     Comment(&'static str),
     /// The Rules tile's reads (ryueda 19.D).
@@ -434,6 +436,8 @@ pub struct Window {
     /// The project's default unit (`project.info`), what a length typed
     /// without one is read in.
     pub unit: ryueda::units::Unit,
+    /// The Lint rules tile's rows (ryueda 18.D): `lint.rule.list`.
+    pub lint_rules: crate::core::lintrules::LintRules,
     /// What a headless test's detached link was sent.
     #[cfg(test)]
     test: Option<tests::Line>,
@@ -601,6 +605,7 @@ impl Window {
             stackup_due: None,
             presets: Vec::new(),
             unit: ryueda::units::Unit::Mm,
+            lint_rules: Default::default(),
             #[cfg(test)]
             test: None,
         }
@@ -644,6 +649,29 @@ impl Window {
         self.ask_merge();
         self.send(req("project.info", json!({})), Why::ProjectInfo);
         self.ask_comments();
+        self.ask_lint_rules();
+    }
+
+    /// Reads the rules by layer again (ryueda 18.D).
+    fn ask_lint_rules(&mut self) {
+        self.send(req("lint.rule.list", json!({})), Why::LintRules);
+    }
+
+    /// Makes a Lint rules row's write: a person's own rule in their
+    /// preferences on this machine (as `ryueda lint rule edit me:…`
+    /// does), never through the daemon; anything else as a request,
+    /// whose `project.changed` asks the rows again.
+    pub fn lint_rule_write(&mut self, ask: crate::core::lintrules::Ask) {
+        let full = ask.params["full"].as_str().unwrap_or_default().to_owned();
+        if ask.method == "lint.rule.edit" && full.starts_with("me:") {
+            if let Err(e) = ryueda::rulecmd::personal_edit(&full, &ask.params["set"]) {
+                self.toasts.error("Lint rules", &e, 0, Instant::now());
+            }
+            self.ask_lint_rules();
+            self.ask_scene();
+            return;
+        }
+        self.send(req(ask.method, ask.params), Why::Write("Lint rules"));
     }
 
     /// Reads the comments again (ryueda 19.A).
@@ -1889,6 +1917,13 @@ impl Window {
     /// What kind of owner a reference is on the shown sheet, or by its
     /// shape.
     pub fn kind_of(&self, reference: &str) -> String {
+        // A harness member (plan 18.C): not an owner, but its harness's.
+        if reference
+            .split_once("/harness:")
+            .is_some_and(|(_, rest)| rest.contains('/'))
+        {
+            return "harness".into();
+        }
         if let Some(sc) = &self.scene {
             if sc.pins.iter().any(|p| p.reference == reference) {
                 return "pin".into();
@@ -1949,6 +1984,22 @@ impl Window {
             }
             Subject::Net(n) => {
                 self.send(req("net.show", json!({"net": n})), Why::Net(r.clone()));
+            }
+            // A harness (plan 18.C): its members, from the scene, each a
+            // reference the Properties tile selects (and so lights what
+            // carries it).
+            Subject::Harness { harness, .. } => {
+                let members = self
+                    .scene
+                    .as_ref()
+                    .and_then(|sc| sc.owner(&harness).map(|i| sc.owners[i].members.clone()))
+                    .unwrap_or_default();
+                if let Some(props) = self.props.as_mut() {
+                    props.members = members
+                        .into_iter()
+                        .map(|m| (m.clone(), format!("{harness}/{m}")))
+                        .collect();
+                }
             }
             Subject::Other => {}
         }
@@ -2340,6 +2391,7 @@ impl Window {
                 self.send(req("lint.get", json!({})), Why::Rules);
             }
             Why::Explain => self.rules.explained = Some(v),
+            Why::LintRules => self.lint_rules.set(&v),
             Why::Comment(title) => {
                 // Posted: the draft goes and the new comment is chosen.
                 if title == "Comment" {
@@ -2496,6 +2548,10 @@ impl Window {
                 // Pins follow what moved (ryueda 19.A).
                 if !self.comments.list.is_empty() {
                     self.ask_comments();
+                }
+                // The rules by layer, and their findings (ryueda 18.D).
+                if crate::core::lintrules::moved_by(changed) {
+                    self.ask_lint_rules();
                 }
                 if self.blink.of.is_some() {
                     self.ask_changes();

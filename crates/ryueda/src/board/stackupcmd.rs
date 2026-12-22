@@ -37,7 +37,7 @@ pub fn show(session: &mut Session, board: &str, proposed: Option<&Value>) -> Res
     let file = super::cmd::board_of(&p.boards[&id])?;
     let preset = check.rules.preset.clone();
     let s = match proposed {
-        None => super::stackup::of(file),
+        None => super::stackup::of(&p.presets, file),
         Some(v) => match v.as_str().and_then(|t| t.strip_prefix("template:")) {
             Some(t) => super::cmd::template(&preset, t)?,
             None => super::cmd::stackup_from(v, unit)?,

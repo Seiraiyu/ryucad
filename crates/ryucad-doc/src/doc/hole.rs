@@ -35,6 +35,13 @@ pub const GEOMETRY_FORMAT: u64 = 25;
 /// next free number; nothing else names it.
 pub const PLACES_FORMAT: u64 = 26;
 
+/// The feature format that holds which way a hole drills (ryucad 52.B): a
+/// coaxial place's `face` and a sketch hole's `reverse`. Every other hole
+/// stays at its format. Taken in the order stages merge: if another stage
+/// holds 37 when this merges, move this to the next free number; nothing
+/// else names it.
+pub const DIRECTION_FORMAT: u64 = 37;
+
 /// A hole at each of a sketch's points, or at each of its places.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hole {
@@ -45,6 +52,9 @@ pub struct Hole {
     /// Where it drills with no sketch, by place ID (ryucad 28.C); empty
     /// for a hole at a sketch.
     pub places: BTreeMap<Id, Place>,
+    /// A sketch hole drills along its sketch's normal, not against it
+    /// (ryucad 52.B). A hole at places is reversed in each place.
+    pub reverse: bool,
     pub form: HoleForm,
     /// The bore's diameter: derived when the hole has a thread or a
     /// fastener and leaves it out, an override when it writes it.
@@ -611,8 +621,9 @@ pub enum PlaceKind {
         from: [(GeomRef, Quantity); 2],
     },
     /// On the axis of a cylindrical or conical face, a circular edge or
-    /// any axis.
-    Coaxial { of: GeomRef },
+    /// any axis. With a planar `face`, it starts flush on the face where
+    /// the axis crosses it, drilled along its inward normal (52.B).
+    Coaxial { of: GeomRef, face: Option<GeomRef> },
 }
 
 impl Place {
@@ -633,7 +644,12 @@ impl Place {
                         .collect::<Vec<_>>()
                 );
             }
-            PlaceKind::Coaxial { of } => v["coaxial"] = of.to_json(),
+            PlaceKind::Coaxial { of, face } => {
+                v["coaxial"] = of.to_json();
+                if let Some(f) = face {
+                    v["face"] = f.to_json();
+                }
+            }
         }
         if let Some(d) = &self.direction {
             v["direction"] = d.to_json();
@@ -671,23 +687,17 @@ impl Place {
         if kinds.iter().filter(|k| **k).count() != 1 {
             return Err(invalid(
                 at,
-                "a place is one of {at, face?}, {face, from: [two edges]} or {coaxial}",
+                "a place is one of {at, face?}, {face, from: [two edges]} or {coaxial, face?}",
             ));
         }
         let kind = if let Some(of) = coaxial {
-            if face.is_some() {
-                return Err(invalid(
-                    &format!("{at}/face"),
-                    "a coaxial place takes no face",
-                ));
-            }
             if direction.is_some() {
                 return Err(invalid(
                     &format!("{at}/direction"),
                     "a coaxial place drills along its axis: give reverse, not a direction",
                 ));
             }
-            PlaceKind::Coaxial { of }
+            PlaceKind::Coaxial { of, face }
         } else if let Some(from) = from {
             let face = face.ok_or_else(|| {
                 invalid(
@@ -745,7 +755,12 @@ impl Place {
                 out.push((r("from.0"), &from[0].0));
                 out.push((r("from.1"), &from[1].0));
             }
-            PlaceKind::Coaxial { of } => out.push((r("coaxial"), of)),
+            PlaceKind::Coaxial { of, face } => {
+                out.push((r("coaxial"), of));
+                if let Some(f) = face {
+                    out.push((r("face"), f));
+                }
+            }
         }
         if let Some(d) = &self.direction {
             out.push((r("direction"), d));
@@ -1161,6 +1176,9 @@ impl Hole {
         if let Some(s) = &self.sketch {
             v["sketch"] = json!(s);
         }
+        if self.reverse {
+            v["reverse"] = json!(true);
+        }
         if !self.places.is_empty() {
             v["places"] = Value::Object(
                 self.places
@@ -1254,6 +1272,25 @@ impl Hole {
             || v.pointer("/thread/wall").is_some()
     }
 
+    /// Whether it holds anything written at `DIRECTION_FORMAT`: a coaxial
+    /// place's face or a sketch hole's reverse.
+    pub fn has_direction(&self) -> bool {
+        self.reverse
+            || self
+                .places
+                .values()
+                .any(|p| matches!(p.kind, PlaceKind::Coaxial { face: Some(_), .. }))
+    }
+
+    /// Whether its JSON holds anything [`Hole::has_direction`] counts.
+    pub fn json_has_direction(v: &Value) -> bool {
+        v.get("reverse") == Some(&Value::Bool(true))
+            || v.get("places").and_then(Value::as_object).is_some_and(|m| {
+                m.values()
+                    .any(|p| p.get("coaxial").is_some() && p.get("face").is_some())
+            })
+    }
+
     #[doc(hidden)]
     pub fn from_fields(o: &mut Obj, default: Unit, env: &Env) -> Result<Hole> {
         let length = Field::Length(default);
@@ -1291,6 +1328,17 @@ impl Hole {
             return Err(invalid(
                 "/points",
                 "points are a sketch's: a hole at places has none",
+            ));
+        }
+        let reverse = match o.take_opt("reverse") {
+            None => false,
+            Some(Value::Bool(b)) => b,
+            Some(_) => return Err(invalid("/reverse", "reverse is true or false")),
+        };
+        if reverse && !places.is_empty() {
+            return Err(invalid(
+                "/reverse",
+                "a hole at places is reversed in each place: give the place's reverse",
             ));
         }
         let thread = o
@@ -1475,6 +1523,7 @@ impl Hole {
             sketch,
             points,
             places,
+            reverse,
             form,
             diameter,
             depth,
@@ -2518,6 +2567,25 @@ mod tests {
         let mut empty = base.clone();
         empty["places"] = json!({});
         assert_eq!(hole_of(empty).unwrap_err().details["pointer"], "/places");
+    }
+
+    #[test]
+    fn a_sketch_hole_takes_reverse_and_a_hole_at_places_does_not() {
+        let sketch = json!({"sketch": "s", "form": "simple", "diameter": "2 mm",
+                            "depth": "through_all", "targets": ["b"], "reverse": true});
+        let h = hole_of(sketch.clone()).unwrap();
+        assert!(h.reverse && h.has_direction());
+        assert_eq!(h.fields()["reverse"], json!(true));
+        let mut plain = sketch.clone();
+        plain.as_object_mut().unwrap().remove("reverse");
+        let h = hole_of(plain).unwrap();
+        assert!(!h.reverse && !h.has_direction());
+        assert!(h.fields().get("reverse").is_none());
+        let places = json!({"form": "simple", "diameter": "2 mm", "depth": "through_all",
+                            "targets": ["b"], "reverse": true,
+                            "places": {"a": {"at": "origin"}}});
+        let e = hole_of(places).unwrap_err();
+        assert_eq!(e.details["pointer"], json!("/reverse"), "{e}");
     }
 
     #[test]

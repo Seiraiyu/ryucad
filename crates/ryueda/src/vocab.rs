@@ -92,6 +92,10 @@ impl Names<'_> {
                 .map(|id| format!("port:{id}"))
                 .ok_or_else(|| not_found("port", p, self.b));
         }
+        // A harness's connector (plan 18.C): `harness:<name or id>`.
+        if let Some(h) = text.strip_prefix("harness:") {
+            return self.harness(h).map(|key| format!("{key}#1"));
+        }
         let iid = text.strip_prefix("instance:").unwrap_or(text);
         if let Some(id) = self.b.instances.keys().find(|k| k.as_str() == iid) {
             // A layer of a stack names the stack's one symbol.
@@ -290,10 +294,36 @@ impl Names<'_> {
         Err(not_found("bus", text, self.b))
     }
 
-    /// How a part key reads: a designator, a unit, an instance or a port.
+    /// The harness `text` names (plan 18.C): `harness:<name or id>`, or
+    /// a harness's name: its key `harness:<id>`.
+    pub fn harness(&self, text: &str) -> Result<String> {
+        let want = text.strip_prefix("harness:").unwrap_or(text);
+        let hs = &self.built.input.harnesses;
+        if let Some(h) = hs.iter().find(|h| h.key == format!("harness:{want}")) {
+            return Ok(h.key.clone());
+        }
+        let named: Vec<&ryusch::input::Harness> = hs.iter().filter(|h| h.name == want).collect();
+        if let [one] = named.as_slice() {
+            return Ok(one.key.clone());
+        }
+        Err(not_found("harness", text, self.b))
+    }
+
+    /// How a part key reads: a designator, a unit, an instance, a port or
+    /// a harness's connector.
     pub fn part_text(&self, key: &str) -> String {
         if key.starts_with("instance:") {
             return key.to_owned();
+        }
+        if let Some(h) = key
+            .strip_prefix("harness:")
+            .and_then(|k| k.strip_suffix("#1"))
+        {
+            let key = format!("harness:{h}");
+            return match self.built.input.harnesses.iter().find(|x| x.key == key) {
+                Some(x) => format!("harness:{}", x.name),
+                None => key,
+            };
         }
         if let Some(id) = key.strip_prefix("port:") {
             let name = self
@@ -462,7 +492,14 @@ impl Names<'_> {
                 parts(l),
                 if *mirror { " mirror" } else { "" }
             ),
-            Instruction::Net { net, style } => format!(
+            Instruction::Net {
+                net, bus: Some(b), ..
+            } => format!(
+                "net {} bus {}",
+                Self::quote(&self.net_text(net)),
+                Self::quote(&self.net_text(b))
+            ),
+            Instruction::Net { net, style, .. } => format!(
                 "net {} {}",
                 Self::quote(&self.net_text(net)),
                 match style {
@@ -624,6 +661,7 @@ pub const FORMS: &[&str] = &[
     "orient X... 0|90|180|270 [mirror]",
     "text X... refdes|value|both left|right|above|below",
     "net N wire|label|port|grouped|bus (grouped: wire within regions, label between; a bus by its name or bus:NAME)",
+    "net N bus BUS (a net in more than one bus: the bus it is drawn in)",
     "label N at PIN [left|right|above|below] | label N in REGION|SHEET (any number a net; a rail's is its port)",
     "note REGION|SHEET TEXT (one line, up to 120 characters; {property} filled)",
     "idiom X... KIND|none",
@@ -878,40 +916,58 @@ impl Names<'_> {
                 }
             }
             "net" => {
-                let long = ["wire", "within", "regions,", "label", "between"];
-                let style_words: Vec<&str> = rest.iter().skip(1).map(String::as_str).collect();
-                let style = if style_words == long {
-                    NetStyle::Grouped
+                // Plan 18.C: the bus a net in more than one is drawn in.
+                let named_bus = if rest.len() == 3 && rest[1] == "bus" {
+                    Some((self.net(&rest[0])?, self.bus(&rest[2])?))
                 } else {
-                    if rest.len() != 2 {
-                        return Err(usage(text, form));
-                    }
-                    match rest[1].as_str() {
-                        "wire" => NetStyle::Wire,
-                        "label" => NetStyle::Label,
-                        "port" => NetStyle::Port,
-                        "grouped" => NetStyle::Grouped,
-                        "bus" => NetStyle::Bus,
-                        _ => return Err(usage(text, form)),
-                    }
+                    None
                 };
-                // A net first; a bus by `bus:NAME`, or by its name where no
-                // net has it (plan 2.C).
-                let net = if rest[0].starts_with("bus:") {
-                    self.bus(&rest[0])?
+                if let Some((net, bus)) = named_bus {
+                    Instruction::Net {
+                        net,
+                        style: NetStyle::Bus,
+                        bus: Some(bus),
+                    }
                 } else {
-                    match self.net(&rest[0]) {
-                        Ok(n) => n,
-                        Err(e) => self.bus(&rest[0]).map_err(|_| e)?,
+                    let long = ["wire", "within", "regions,", "label", "between"];
+                    let style_words: Vec<&str> = rest.iter().skip(1).map(String::as_str).collect();
+                    let style = if style_words == long {
+                        NetStyle::Grouped
+                    } else {
+                        if rest.len() != 2 {
+                            return Err(usage(text, form));
+                        }
+                        match rest[1].as_str() {
+                            "wire" => NetStyle::Wire,
+                            "label" => NetStyle::Label,
+                            "port" => NetStyle::Port,
+                            "grouped" => NetStyle::Grouped,
+                            "bus" => NetStyle::Bus,
+                            _ => return Err(usage(text, form)),
+                        }
+                    };
+                    // A net first; a bus by `bus:NAME`, or by its name where no
+                    // net has it (plan 2.C).
+                    let net = if rest[0].starts_with("bus:") {
+                        self.bus(&rest[0])?
+                    } else {
+                        match self.net(&rest[0]) {
+                            Ok(n) => n,
+                            Err(e) => self.bus(&rest[0]).map_err(|_| e)?,
+                        }
+                    };
+                    if style == NetStyle::Bus && !net.starts_with("bus:") {
+                        return Err(usage(
+                            text,
+                            "net BUS bus: only a bus is drawn as one (bus:NAME)",
+                        ));
                     }
-                };
-                if style == NetStyle::Bus && !net.starts_with("bus:") {
-                    return Err(usage(
-                        text,
-                        "net BUS bus: only a bus is drawn as one (bus:NAME)",
-                    ));
+                    Instruction::Net {
+                        net,
+                        style,
+                        bus: None,
+                    }
                 }
-                Instruction::Net { net, style }
             }
             "label" => {
                 let form = "label N at PIN [left|right|above|below] | label N in REGION|SHEET";
@@ -1021,6 +1077,7 @@ pub fn of_text(of: &Of) -> String {
         Of::Unit { component, unit } => format!("{component}:{unit}"),
         Of::Instance(i) => format!("instance:{i}"),
         Of::Port(p) => format!("port:{p}"),
+        Of::Harness(h) => format!("harness:{h}#1"),
     }
 }
 
@@ -1180,6 +1237,7 @@ mod tests {
         let bus = |key: &str, style| Instruction::Net {
             net: key.into(),
             style,
+            bus: None,
         };
         assert_eq!(read("net D bus"), bus("bus:b1", NetStyle::Bus));
         assert_eq!(read("net bus:D label"), bus("bus:b1", NetStyle::Label));
@@ -1260,6 +1318,7 @@ mod tests {
         let g = Instruction::Net {
             net: key.clone(),
             style: NetStyle::Grouped,
+            bus: None,
         };
         let q = Names::quote(&name);
         assert_eq!(read(&format!("net {q} grouped")), g);

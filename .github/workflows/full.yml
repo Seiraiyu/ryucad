@@ -144,6 +144,8 @@ jobs:
       - if: matrix.part != 2
         run: cargo test -p ryukei --release --test blends
       - if: matrix.part != 2
+        run: cargo test -p ryukei --release --test fillet_fixes
+      - if: matrix.part != 2
         run: cargo test -p ryukei --release --test chamfers
       - if: matrix.part != 2
         run: cargo test -p ryukei --release --test blend_props
@@ -268,6 +270,8 @@ jobs:
         run: cargo test -p ryucad --release --test drawing_bar -- --nocapture
       - if: matrix.part != 1
         run: cargo test -p ryucad --release --test assembly_bar -- --nocapture
+      - if: matrix.part != 1
+        run: cargo test -p ryucad --release --test fastener_bar -- --nocapture
       - if: matrix.part != 1
         run: cargo test -p ryucad --release --test motion_bar -- --nocapture
       - if: matrix.part != 1
@@ -432,6 +436,16 @@ jobs:
         run: cargo test -p ryucad-app --release --test script_burst -- --nocapture
       - if: ${{ !cancelled() }}
         run: cargo test -p ryueda --release --test board_props
+      # The live check's seeded edits about pours and a large cached state
+      # (ryueda 21.C), release only in the library.
+      - if: ${{ !cancelled() }}
+        run: cargo test -p ryueda --release --lib -- seeded_edits_about_pours_check_as_a_rebuild edits_after_a_large_cached_state_walk_only_what_they_change a_pours_first_gaps_are_held
+      # Board documents' committed corpus and seeded boards (ryueda 20.E),
+      # release only.
+      - if: ${{ !cancelled() }}
+        run: cargo test -p ryueda --release --test document_corpus
+      - if: ${{ !cancelled() }}
+        run: cargo test -p ryueda --release --test document_props
       # The schematic corpus's release-only tests; the release suites run
       # its from-nothing and branch cases.
       - if: ${{ !cancelled() }}

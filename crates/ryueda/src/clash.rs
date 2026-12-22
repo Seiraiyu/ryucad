@@ -598,6 +598,16 @@ fn has_node(p: &Project, b: &Id, n: &Node) -> bool {
             .item
             .as_ref()
             .is_ok_and(|x| x.ports.contains_key(id)),
+        Node::Bus(id) => block
+            .block
+            .item
+            .as_ref()
+            .is_ok_and(|x| x.buses.contains_key(id)),
+        Node::Harness(id) => block
+            .block
+            .item
+            .as_ref()
+            .is_ok_and(|x| x.harnesses.contains_key(id)),
         Node::Nc => true,
     }
 }

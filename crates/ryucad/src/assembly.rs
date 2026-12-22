@@ -838,6 +838,9 @@ pub struct Store {
     pub walked: u64,
     /// Each part's holes, by the rebuild hash they were listed from.
     pub holes: BTreeMap<Id, (String, Arc<crate::holes::Holes>)>,
+    /// Each assembly's fastener joints, by the key they were found under
+    /// (ryucad 50.A).
+    pub joints: BTreeMap<Id, (String, Arc<crate::fasteners::Joints>)>,
 }
 
 /// The parts a session's rebuild found current, and when: at the

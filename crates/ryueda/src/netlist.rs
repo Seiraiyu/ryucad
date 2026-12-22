@@ -48,6 +48,56 @@ enum Key {
     Port(usize, Id),
 }
 
+/// Occurrence `occ`'s nets that are its parent's (plan 18.C), each to
+/// the parent's node it is: every member of a bus port its instance maps
+/// to a bus of the parent, by position. Widths that differ (a file
+/// written by hand; writes refuse it) pair as far as the shorter goes,
+/// and ERC says `bus_width_mismatch`.
+fn aliases_up(occ: &BlockOcc, occs: &[BlockOcc]) -> BTreeMap<Id, Node> {
+    let mut out = BTreeMap::new();
+    let (Some((parent, inst)), Ok(child)) = (occ.parent, &occ.files.block.item) else {
+        return out;
+    };
+    let Ok(parent) = &occs[parent].files.block.item else {
+        return out;
+    };
+    for (pid, node) in &inst.ports {
+        let Some(port) = child.ports.get(pid) else {
+            continue;
+        };
+        if let (crate::conn::PortKind::Bus, Node::Bus(pb)) = (port.kind, node) {
+            let (Some(mine), Some(theirs)) = (
+                port.bus.as_ref().and_then(|b| child.buses.get(b)),
+                parent.buses.get(pb),
+            ) else {
+                continue;
+            };
+            for (m, t) in mine.nets.iter().zip(&theirs.nets) {
+                if let Node::Net(m) = m {
+                    out.insert(m.clone(), t.clone());
+                }
+            }
+        }
+        // A harness port mapped to a harness of the parent: leaf by leaf,
+        // by name; a leaf one side lacks stays the child's own net (ERC
+        // says so).
+        if let (crate::conn::PortKind::Harness, Node::Harness(ph)) = (port.kind, node) {
+            let (Some(mine), Some(theirs)) = (
+                port.harness.as_ref().and_then(|h| child.harnesses.get(h)),
+                parent.harnesses.get(ph),
+            ) else {
+                continue;
+            };
+            for (leaf, net) in &mine.bind {
+                if let Some(t) = theirs.bind.get(leaf) {
+                    out.insert(net.clone(), Node::Net(t.clone()));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// A pin of a component occurrence.
 #[derive(Clone, Debug, Serialize)]
 pub struct PinOcc {
@@ -379,9 +429,17 @@ fn name_prefix(path: &[Id]) -> String {
     path.iter().map(|i| format!("{i}/")).collect()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many designs this thread flattened (a test's count).
+    pub(crate) static FLATTENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Flattens design `design`. Refused (with the first fault's code and
 /// every fault in the details) when any file it reads has an error.
 pub fn flatten(p: &Project, design: &Id) -> Result<Netlist> {
+    #[cfg(test)]
+    FLATTENS.with(|c| c.set(c.get() + 1));
     design_root(p, design)?;
     let errors = faults(p, design);
     if !errors.is_empty() {
@@ -449,15 +507,26 @@ pub(crate) fn flatten_ungated(p: &Project, design: &Id) -> Result<Netlist> {
         });
         stack.extend(children);
     }
+    // Each occurrence's nets that are its parent's (plan 18.C): a bus
+    // port's members, matched by position to the members of the bus its
+    // instance maps it to, are the parent's members.
+    let up: Vec<BTreeMap<Id, Node>> = occs.iter().map(|occ| aliases_up(occ, &occs)).collect();
     // Each node's highest node: a port climbs to what its instance maps
-    // it to, unless that is nothing or `nc`.
+    // it to, unless that is nothing or `nc`; a net a bus port carries
+    // climbs to the parent's member it is.
     let key = |o: usize, n: &Node| -> Option<Key> {
         let (mut o, mut n) = (o, n.clone());
         loop {
             return match n {
-                Node::Nc => None,
+                Node::Nc | Node::Bus(_) | Node::Harness(_) => None,
                 Node::Rail(r) => Some(Key::Rail(r)),
-                Node::Net(id) => Some(Key::Net(o, id)),
+                Node::Net(id) => match (up[o].get(&id), occs[o].parent) {
+                    (Some(m), Some((parent, _))) => {
+                        (o, n) = (parent, m.clone());
+                        continue;
+                    }
+                    _ => Some(Key::Net(o, id)),
+                },
                 Node::Port(port) => match occs[o].parent {
                     Some((up, inst)) => match inst.ports.get(&port) {
                         Some(Node::Nc) | None => Some(Key::Port(o, port)),
@@ -523,6 +592,10 @@ pub(crate) fn flatten_ungated(p: &Project, design: &Id) -> Result<Netlist> {
     for (o, occ) in occs.iter().enumerate() {
         for (nid, n) in &occ.files.nets {
             let Ok(n) = &n.item else { continue };
+            // A net that is its parent's is flattened as the parent's.
+            if up[o].contains_key(nid) {
+                continue;
+            }
             nets.insert(
                 Key::Net(o, nid.clone()),
                 FlatNet {

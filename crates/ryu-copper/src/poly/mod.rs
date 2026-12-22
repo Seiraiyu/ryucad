@@ -10,6 +10,7 @@
 //! canonical order, with the bound it lies within of the exact result.
 
 mod clip;
+mod convex;
 mod flatten;
 mod layer;
 mod offset;
@@ -169,29 +170,44 @@ impl Polygons {
     /// when `p` lies within the bound of an edge, where the figure's own
     /// outline may run either side of it.
     pub fn contains(&self, p: Point) -> Verdict {
-        let reach = i128::from(self.bound);
         let mut inside = false;
         for poly in &self.polygons {
-            let b = poly.bounds();
-            if p.x < b.min.x - self.bound
-                || p.x > b.max.x + self.bound
-                || p.y < b.min.y - self.bound
-                || p.y > b.max.y + self.bound
-            {
-                continue;
-            }
-            for r in poly.rings() {
-                for k in 0..r.len() {
-                    if seg_dist2_within(r[k], r[(k + 1) % r.len()], p, reach) {
-                        return Verdict::Uncertain;
-                    }
-                }
-            }
-            if winding(&poly.outer, p) != 0 && poly.holes.iter().all(|h| winding(h, p) == 0) {
-                inside = true;
+            match poly.holds(p, self.bound) {
+                Verdict::Uncertain => return Verdict::Uncertain,
+                Verdict::Yes => inside = true,
+                Verdict::No => {}
             }
         }
         if inside { Verdict::Yes } else { Verdict::No }
+    }
+}
+
+impl Polygon {
+    /// Whether this one polygon holds `p`, as [`Polygons::contains`] judges
+    /// it with its set's `bound` (ryueda 16.C's split check keeps each
+    /// piece's box and asks only the pieces whose box holds a sample).
+    pub fn holds(&self, p: Point, bound: Nm) -> Verdict {
+        let b = self.bounds();
+        if p.x < b.min.x - bound
+            || p.x > b.max.x + bound
+            || p.y < b.min.y - bound
+            || p.y > b.max.y + bound
+        {
+            return Verdict::No;
+        }
+        let reach = i128::from(bound);
+        for r in self.rings() {
+            for k in 0..r.len() {
+                if seg_dist2_within(r[k], r[(k + 1) % r.len()], p, reach) {
+                    return Verdict::Uncertain;
+                }
+            }
+        }
+        if winding(&self.outer, p) != 0 && self.holes.iter().all(|h| winding(h, p) == 0) {
+            Verdict::Yes
+        } else {
+            Verdict::No
+        }
     }
 }
 
@@ -328,10 +344,49 @@ fn seg_dist2_within(a: Point, b: Point, p: Point, reach: i128) -> bool {
     lhs <= rhs
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread took the sweep (a test's count).
+    pub(crate) static GENERAL: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Combines two operands: `op` of `a` filled by `rule_a` and `b` filled by
 /// `rule_b`. The result's bound is the larger operand's plus a nanometre
-/// for the snapping.
+/// for the snapping. Where an exact fast path can give the general
+/// path's polygons it does (ryueda 21.D, #1112); otherwise the sweep.
 pub fn boolean(a: &Rings, rule_a: FillRule, b: &Rings, rule_b: FillRule, op: Op) -> Polygons {
+    if let Some(p) = convex::two_rings(a, rule_a, b, rule_b, op) {
+        return p;
+    }
+    if let Some(p) = convex::one_ring(a, rule_a, b, op) {
+        return p;
+    }
+    general(a, rule_a, b, rule_b, op)
+}
+
+/// [`boolean`] by snap rounding and the sweep, whatever the operands:
+/// the reference every fast path is fuzzed against (`testing`).
+#[cfg(feature = "testing")]
+pub fn general_boolean(
+    a: &Rings,
+    rule_a: FillRule,
+    b: &Rings,
+    rule_b: FillRule,
+    op: Op,
+) -> Polygons {
+    general(a, rule_a, b, rule_b, op)
+}
+
+/// [`boolean`] by snap rounding and the sweep, whatever the operands.
+pub(crate) fn general(
+    a: &Rings,
+    rule_a: FillRule,
+    b: &Rings,
+    rule_b: FillRule,
+    op: Op,
+) -> Polygons {
+    #[cfg(test)]
+    GENERAL.with(|g| g.set(g.get() + 1));
     let mut edges = Vec::new();
     for (operand, rings) in [(0u8, a), (1u8, b)] {
         for r in &rings.rings {
@@ -423,6 +478,57 @@ mod tests {
 
     fn p(x: i64, y: i64) -> Point {
         Point::new(x, y)
+    }
+
+    #[test]
+    fn the_fills_commonest_booleans_take_no_sweep() {
+        let opts = FlattenOptions::default();
+        let pad = simplify(
+            &Rings::new(
+                vec![vec![
+                    p(0, 0),
+                    p(500_000, 0),
+                    p(500_000, 300_000),
+                    p(0, 300_000),
+                ]],
+                0,
+            ),
+            FillRule::NonZero,
+        );
+        let before = GENERAL.with(|g| g.get());
+        let grown = grow(&pad, 150_000, &opts);
+        let area = simplify(
+            &Rings::new(
+                vec![vec![
+                    p(0, 0),
+                    p(9_000_000, 0),
+                    p(9_000_000, 9_000_000),
+                    p(0, 9_000_000),
+                ]],
+                0,
+            ),
+            FillRule::NonZero,
+        );
+        let tile = Polygons {
+            polygons: vec![Polygon {
+                outer: vec![
+                    p(1_000_000, 1_000_000),
+                    p(2_000_000, 1_000_000),
+                    p(2_000_000, 2_000_000),
+                    p(1_000_000, 2_000_000),
+                ],
+                holes: vec![],
+            }],
+            bound: 1,
+        };
+        let cut = intersection(&area, &tile);
+        assert_eq!(
+            GENERAL.with(|g| g.get()),
+            before,
+            "a grown pad and a tile's square took the sweep"
+        );
+        assert_eq!(grown.polygons.len(), 1);
+        assert_eq!(cut.polygons[0].outer, tile.polygons[0].outer);
     }
 
     fn sq(x0: i64, y0: i64, x1: i64, y1: i64) -> Vec<Point> {

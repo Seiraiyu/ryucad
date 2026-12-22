@@ -25,6 +25,10 @@ pub const COMPONENTS: &str = "components";
 pub const MODELS: &str = "models";
 /// Title-block templates and their PNG logos (plan 18.A).
 pub const TITLE_BLOCKS: &str = crate::title_block::FOLDER;
+/// Harness types (plan 18.C).
+pub const HARNESSES: &str = crate::harness::FOLDER;
+/// A library's schematic rules (ryueda 18.D), `lib/<alias>:` in effect.
+pub const RULES: &str = crate::rulelang::rule::DIR;
 /// SPICE model files (ryueda 12.A), flat, named as their authors name them.
 pub const SPICE: &str = "spice";
 
@@ -218,6 +222,12 @@ pub struct Library {
     pub title_blocks: BTreeMap<Id, Loaded<crate::title_block::Template>>,
     /// The PNG logos beside them, by file name.
     pub title_images: BTreeMap<String, Arc<[u8]>>,
+    /// Harness types (plan 18.C), each with its own faults; the faults of
+    /// nesting (cycles, types not there) are `check`'s, across libraries.
+    pub harnesses: BTreeMap<Id, Loaded<crate::harness::Type>>,
+    /// Schematic rules (ryueda 18.D), each with its own faults: a rule
+    /// with an error is left out of the layers.
+    pub rules: BTreeMap<Id, Loaded<crate::rulelang::rule::Rule>>,
     /// Files in the library that are none of these: a bad name, or a
     /// folder or file ryueda doesn't know.
     pub faults: Vec<Fault>,
@@ -281,6 +291,8 @@ pub fn load(src: &dyn Source, alias: &str, base: &str) -> Result<Library> {
             SPICE,
             TOUCHSTONE,
             TITLE_BLOCKS,
+            HARNESSES,
+            RULES,
         ]
         .into_iter()
         .find(|f| *f == name);
@@ -290,6 +302,11 @@ pub fn load(src: &dyn Source, alias: &str, base: &str) -> Result<Library> {
         };
         for (file, kind) in src.list(&at)? {
             let path = join(&at, &file);
+            // A rule's test cases (ryueda 18.D): `lint test`'s, not the
+            // library's.
+            if folder == RULES && kind == Kind::Dir && file.ends_with(".test") {
+                continue;
+            }
             if kind != Kind::File {
                 faults.push(unknown(&path));
                 continue;
@@ -435,6 +452,19 @@ pub fn load(src: &dyn Source, alias: &str, base: &str) -> Result<Library> {
         let faults = t.check();
         Ok((t, faults))
     });
+    let harnesses = read_all(&take(HARNESSES), &dir, HARNESSES, &mut faults, |b, p| {
+        let t: crate::harness::Type =
+            doc::read(b, p, crate::harness::KIND, crate::harness::FORMAT)?;
+        let faults = t.check();
+        Ok((t, faults))
+    });
+    let rules = read_all(
+        &take(RULES),
+        &dir,
+        RULES,
+        &mut faults,
+        crate::rulelang::rule::read,
+    );
     // A logo named but not there, or not a PNG within the limits.
     for (id, l) in title_blocks.iter_mut() {
         let Ok(t) = &l.item else { continue };
@@ -471,6 +501,8 @@ pub fn load(src: &dyn Source, alias: &str, base: &str) -> Result<Library> {
         standards,
         title_blocks,
         title_images,
+        harnesses,
+        rules,
         faults,
     })
 }
@@ -749,6 +781,36 @@ pub(crate) mod tests {
             m.faults[0].error.details["pointer"],
             "/variants/first/images/0/file"
         );
+    }
+
+    #[test]
+    fn a_library_loads_its_harness_types() {
+        let spi = crate::doc::to_string(
+            &serde_json::json!({"name": "SPI", "members": [
+                {"name": "SCK", "kind": "net"},
+                {"name": "CS", "kind": "bus", "of": "CS[0..1]"}
+            ]}),
+            crate::harness::KIND,
+            crate::harness::FORMAT,
+        );
+        let bad = crate::doc::to_string(
+            &serde_json::json!({"name": "B", "members": [{"name": "H", "kind": "harness"}]}),
+            crate::harness::KIND,
+            crate::harness::FORMAT,
+        );
+        let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+        files.insert("library/harnesses/spi.json".into(), spi.into_bytes());
+        files.insert("library/harnesses/bad.json".into(), bad.into_bytes());
+        let lib = load(&files, "self", "").unwrap();
+        assert!(lib.faults.is_empty(), "{:?}", lib.faults);
+        let t = lib.harnesses[&Id::parse("spi", "harness").unwrap()]
+            .item
+            .as_ref()
+            .unwrap();
+        assert_eq!(t.members.len(), 2);
+        let b = &lib.harnesses[&Id::parse("bad", "harness").unwrap()];
+        assert_eq!(b.faults[0].error.code, Code::HarnessInvalid);
+        assert_eq!(b.faults[0].error.details["pointer"], "/members/0/of");
     }
 
     /// A 1 × 1 PNG, red.

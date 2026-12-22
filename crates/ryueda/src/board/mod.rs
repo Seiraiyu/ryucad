@@ -25,6 +25,7 @@ pub mod group;
 pub mod ipc;
 pub mod keepcmd;
 pub mod keepout;
+pub mod kept;
 pub mod kinds;
 pub mod layout;
 pub mod length;

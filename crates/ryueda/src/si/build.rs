@@ -126,7 +126,7 @@ pub struct Ctx<'a> {
 }
 
 pub fn build(cx: &Ctx, ch: &Channel) -> std::result::Result<Built, NotBuilt> {
-    let st = stackup::of(cx.file);
+    let st = stackup::of(&cx.p.presets, cx.file);
     let nets = crate::board::route::nets(cx.p, &cx.file.design)?;
     let net = crate::board::route::net_of(&nets, &cx.file.design, ch.net_name())?;
     let pair = if ch.is_pair() {

@@ -78,7 +78,7 @@ fn outlines(s: &BoardShapes) -> Vec<Outline> {
             || pads.iter().all(|p| p.bottom && !p.top),
             |d| d.layer.ends_with("bottom"),
         );
-        let mut shape = first.copper.clone();
+        let mut shape = (*first.copper).clone();
         shape.parts = pads
             .iter()
             .flat_map(|p| p.copper.parts.iter().cloned())

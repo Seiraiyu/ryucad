@@ -386,7 +386,7 @@ mod tests {
             t.designators[0] = moved.clone();
             for (o, sh) in t.layers.get_mut("silk.top").unwrap().iter_mut() {
                 if o == "b:R1" {
-                    *sh = moved.shape.clone();
+                    *sh = moved.shape.clone().into();
                 }
             }
             let f: Vec<_> =

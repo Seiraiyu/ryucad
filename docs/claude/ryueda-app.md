@@ -235,3 +235,16 @@ The design is document 1361 in the Coxswain planning project `ryucad-ryukei`; th
 - **The stackup's edits are judged against the board's own answer** (#1752's review). The tile keeps the finish, colours, tolerance and spans as the board's last answer had them, apart from `answer` (a proposal's answer carries the edit, so comparing with it made Apply grey out once the preview came). Any of the five that differs is something to apply. A board read takes each field the person hasn't changed and keeps the ones they have. Revert, and every Apply, go back to the board's own.
 - **Loss data goes through untouched.** `board stackup` answers the board's `roughness_nm` and each dielectric's `er_at_hz` (12.D). The table doesn't edit either, but every proposal carries them, so an edit in the tile (even a finish) doesn't drop a board's Djordjevic-Sarkar data.
 
+## Harnesses in the window (decided in ryueda 18.C)
+
+- **Picking.** A harness line and its connector are owners of kind `harness` (`pick` ranks them 3, beside buses). A pick of `<block>/harness:<id>/<leaf>` is the harness's (`window::kind_of`).
+- **Expanding.** The Properties tile lists a picked harness's `members` (`Subject::Harness`); each is a selectable label that picks that leaf. Picking a leaf lights what carries it (`Scene::lit_by`: the harness line, its connector, the leaf's net), chained into `paint::owners_of`.
+- **Testing.** `core::scene`'s `picking_a_member_lights_what_carries_it_and_its_net`, `pick`'s rank test, `lists`' harness tests.
+
+## The Lint rules tile (decided in ryueda phase 18, plan 18.D)
+
+- **What it lists.** `lint_rules` ("Lint rules", not in the default layout; `TILES` is 14 with 19.D's Rules and Stackup) shows `lint.rule.list`'s answer. It has a collapsing section per layer (built-in, the organisation's, each library's, the project's, the person's) and a row per rule. Each row shows whether the rule is judged, its severity and weight, its finding count, and Edit, which copies `ryueda lint rule edit <full> --json '{…}'`. `core::lintrules` is the model (no egui); `ui::lintrules` draws it.
+- **Writes.** A row's toggle, severity and weight go through `lint.configure` (by full ID; the toggle back from off writes `null`, the default). A personal rule's go through `lint.rule.edit`, which the window runs locally through `ryueda::rulecmd::personal_edit`, since the person's rules live in their own preferences. A rule the organisation decides (mandatory or locked) shows fixed, with a lock, and makes no write.
+- **Kept current.** The window asks for the list on start (`ask_all`), and again on a `project.changed` whose `changed` names the project, the style or a library (`moved_by`).
+- **Findings.** `scene::Finding` and `lists::Finding` carry the rule's full ID, and the Findings tile shows it.
+- **Testing.** `core::lintrules`' unit tests, and `tests/data/lint_rule_list.json`, the answer they read, written by ryueda's `cli::lint_rule_list_golden` (`UPDATE_GOLDEN=1`; layers built-in, org, project and me).

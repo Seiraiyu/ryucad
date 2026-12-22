@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -94,6 +94,11 @@ struct State<P: Serve> {
     idle: Duration,
     started: Instant,
     last: Mutex<Instant>,
+    /// Requests read and not yet answered (#1803): while any is, the
+    /// daemon isn't idle, however long ago it started. Changed and read
+    /// under `last`'s lock, so the watcher's idle stop and a request's
+    /// start never cross.
+    inflight: AtomicUsize,
     /// When a request last started or finished: how long the daemon has
     /// been quiet, for coalesced publishes (#849). Unlike `last`, the
     /// watcher never sets it.
@@ -120,6 +125,7 @@ impl<P: Serve> State<P> {
             idle,
             started: Instant::now(),
             last: Mutex::new(Instant::now()),
+            inflight: AtomicUsize::new(0),
             asked: Mutex::new(Instant::now()),
             core: Fifo::new(Core {
                 session: None,
@@ -238,9 +244,16 @@ fn watcher<P: Serve>(watcher: &Arc<State<P>>) {
             core.live.coalesce.clear();
         }
         drop(core);
-        if lock(&watcher.last).elapsed() >= watcher.idle {
+        // Idle only with no request in flight (#1803): one that held the
+        // lock past the timeout was answered after the watcher got the
+        // lock back, and exiting then dropped its answer. `last`'s lock
+        // is held through the stop, so a request read meanwhile waits for
+        // it and is never half served.
+        let last = lock(&watcher.last);
+        if watcher.inflight.load(Ordering::SeqCst) == 0 && last.elapsed() >= watcher.idle {
             stop(watcher, "idle");
         }
+        drop(last);
     }
 }
 
@@ -321,6 +334,28 @@ fn owner_only()
     let sddl = widestring::U16CString::from_str("D:P(A;;GA;;;OW)(A;;GA;;;SY)")
         .map_err(std::io::Error::other)?;
     interprocess::os::windows::security_descriptor::SecurityDescriptor::deserialize(&sddl)
+}
+
+/// A request between being read and its answer sent (#1803): counted in
+/// [`State::inflight`], and the daemon's last activity when it starts and
+/// when it ends.
+struct Inflight<'a, P: Serve>(&'a State<P>);
+
+impl<'a, P: Serve> Inflight<'a, P> {
+    fn start(state: &'a State<P>) -> Inflight<'a, P> {
+        let mut last = lock(&state.last);
+        *last = Instant::now();
+        state.inflight.fetch_add(1, Ordering::SeqCst);
+        Inflight(state)
+    }
+}
+
+impl<P: Serve> Drop for Inflight<'_, P> {
+    fn drop(&mut self) {
+        let mut last = lock(&self.0.last);
+        *last = Instant::now();
+        self.0.inflight.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 fn stop<P: Serve>(state: &State<P>, why: &str) -> ! {
@@ -482,7 +517,8 @@ fn serve<P: Serve>(
         let Ok(line) = read.recv() else {
             return;
         };
-        *lock(&state.last) = Instant::now();
+        // In flight until its answer is sent (#1803).
+        let _inflight = Inflight::start(state);
         *lock(&state.asked) = Instant::now();
         let (id, req) = parse_request_line(line.trim_end());
         if let Ok((m, params)) = &req

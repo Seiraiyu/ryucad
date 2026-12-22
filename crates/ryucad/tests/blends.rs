@@ -237,3 +237,183 @@ fn a_bosss_foot_filled() {
         .collect();
     assert!(errors.is_empty(), "{v}");
 }
+
+/// #1782 through the protocol: a slot's rim of R5 half circles, 10 mm
+/// tall, rounded at 3 mm (past half the arcs' radius) against Pappus,
+/// then at 5 mm (the arcs' own radius), refused with a hint.
+#[test]
+fn a_rim_rounded_past_half_its_arcs_and_at_their_radius() {
+    let (_dir, mut s) = project();
+    let (big, l, h) = (5.0, 20.0, 10.0);
+    add(&mut s, json!({"type": "sketch", "id": "s"}));
+    must(
+        &mut s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "s", "ops": [
+            {"op": "add", "id": "c1", "type": "point", "at": [0, 0]},
+            {"op": "add", "id": "c2", "type": "point", "at": [l, 0]},
+            {"op": "add", "id": "p1", "type": "point", "at": [0, -big]},
+            {"op": "add", "id": "p2", "type": "point", "at": [l, -big]},
+            {"op": "add", "id": "p3", "type": "point", "at": [l, big]},
+            {"op": "add", "id": "p4", "type": "point", "at": [0, big]},
+            {"op": "add", "id": "l1", "type": "line", "start": "p1", "end": "p2"},
+            {"op": "add", "id": "a1", "type": "arc", "center": "c2", "start": "p2", "end": "p3"},
+            {"op": "add", "id": "l2", "type": "line", "start": "p3", "end": "p4"},
+            {"op": "add", "id": "a2", "type": "arc", "center": "c1", "start": "p4", "end": "p1"}
+        ]}),
+    );
+    add(
+        &mut s,
+        json!({"type": "extrude", "id": "e", "sketch": "s", "extent": {"length": h}}),
+    );
+    let top = edge(
+        &body(&mut s, "e"),
+        "e",
+        [0.0, -0.005, 0.01],
+        [0.02, -0.005, 0.01],
+    );
+    add(
+        &mut s,
+        json!({"type": "fillet", "id": "f", "radius": 3, "edges": [top]}),
+    );
+    let (rr, big, l, h) = (3e-3, big * 1e-3, l * 1e-3, h * 1e-3);
+    let (area, d0) = corner(rr);
+    let want = h * (2.0 * big * l + PI * big * big) - area * (2.0 * l + 2.0 * PI * (big - d0));
+    near(volume(&mut s, "f", "e"), want, 1e-5);
+    let e = call(
+        &mut s,
+        "feature.edit",
+        json!({"part": "p", "id": "f", "radius": 5}),
+    );
+    assert!(e.is_ok(), "{e:?}");
+    let e = call(&mut s, "rebuild", json!({"part": "p"})).unwrap_err();
+    let f = &e.details["parts"][0]["features"][2]["error"];
+    assert_eq!(
+        (f["code"].as_str(), f["details"]["reason"].as_str()),
+        (Some("blend_failed"), Some("radius_too_large")),
+        "{f}"
+    );
+    let hint = f["details"]["hint"].as_str().expect("a hint");
+    assert!(hint.contains("reaches this arc's (5 mm)"), "{hint}");
+}
+
+/// #1786's squircle a fifth its size (R40 sides, R3.85 corners, 18.2 mm
+/// across the flats) as sketch ops, its points rounded to `digits`
+/// decimals of a mm as a sketch written by hand leaves them.
+fn squircle_ops(digits: i32) -> Value {
+    let (half, big, small) = (9.1_f64, 40.0_f64, 3.85_f64);
+    let a = half - big;
+    let d = big - small;
+    let c = (2.0 * a + (4.0 * a * a - 8.0 * (a * a - d * d)).sqrt()) / 4.0;
+    let (tx, ty) = (big * c / d, a + big * (c - a) / d);
+    let k = (0..digits).fold(1.0, |k, _| k * 10.0);
+    let rd = |v: f64| (v * k).round() / k;
+    let pts = [
+        ("t0", tx, ty),
+        ("t1", ty, tx),
+        ("t2", ty, -tx),
+        ("t3", tx, -ty),
+        ("t4", -tx, -ty),
+        ("t5", -ty, -tx),
+        ("t6", -ty, tx),
+        ("t7", -tx, ty),
+        ("c0", c, c),
+        ("c1", c, -c),
+        ("c2", -c, -c),
+        ("c3", -c, c),
+    ];
+    let mut ops: Vec<Value> = pts
+        .iter()
+        .map(|&(id, x, y)| json!({"op": "add", "id": id, "type": "point", "at": [rd(x), rd(y)]}))
+        .collect();
+    for (id, x, y) in [
+        ("spy", 0.0, a),
+        ("spx", a, 0.0),
+        ("sny", 0.0, -a),
+        ("snx", -a, 0.0),
+    ] {
+        ops.push(json!({"op": "add", "id": id, "type": "point", "at": [x, y]}));
+    }
+    let arcs = [
+        ("c0", "t1", "t0"),
+        ("spy", "t0", "t7"),
+        ("c3", "t7", "t6"),
+        ("snx", "t6", "t5"),
+        ("c2", "t5", "t4"),
+        ("sny", "t4", "t3"),
+        ("c1", "t3", "t2"),
+        ("spx", "t2", "t1"),
+    ];
+    for (j, (c, s, e)) in arcs.iter().enumerate() {
+        ops.push(json!({"op": "add", "id": format!("a{j}"), "type": "arc", "center": c, "start": s, "end": e}));
+    }
+    Value::Array(ops)
+}
+
+/// The references to the edges of `body` (solid `solid`) whose two ends
+/// are at height `z` (meters).
+fn edges_at(body: &Value, solid: &str, z: f64) -> Vec<String> {
+    let at: std::collections::BTreeMap<&str, f64> = body["vertices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| (v["name"].as_str().unwrap(), v["point"][2].as_f64().unwrap()))
+        .collect();
+    body["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| {
+            [&e["start"], &e["end"]]
+                .iter()
+                .all(|v| (at[v.as_str().unwrap()] - z).abs() < 1e-9)
+        })
+        .map(|e| format!("p/{solid}/{}", e["name"].as_str().unwrap()))
+        .collect()
+}
+
+/// #1786 item 1 through the protocol: the squircle's tangent points
+/// written to four decimals leave a kink of about 1e-5 rad at every joint,
+/// which a 1 mm rim fillet takes as tangent and builds (the kernel's
+/// `fillet_fixes` holds the full-size one to Pappus); at two decimals
+/// (about 1e-3 rad) it is refused `uncertain`, its hint giving the kink
+/// and what the fillet takes.
+#[test]
+fn a_rim_written_short_is_filleted_or_says_how_far_off_tangent_it_is() {
+    let h = 2.0;
+    for digits in [4, 2] {
+        let (_dir, mut s) = project();
+        add(&mut s, json!({"type": "sketch", "id": "s"}));
+        must(
+            &mut s,
+            "sketch.edit",
+            json!({"part": "p", "sketch": "s", "ops": squircle_ops(digits)}),
+        );
+        add(
+            &mut s,
+            json!({"type": "extrude", "id": "e", "sketch": "s", "extent": {"length": h}}),
+        );
+        let rim = edges_at(&body(&mut s, "e"), "e", h * 1e-3);
+        assert_eq!(rim.len(), 8);
+        add(
+            &mut s,
+            json!({"type": "fillet", "id": "f", "radius": 1, "edges": rim}),
+        );
+        if digits == 4 {
+            must(&mut s, "rebuild", json!({"part": "p"}));
+            continue;
+        }
+        let e = call(&mut s, "rebuild", json!({"part": "p"})).unwrap_err();
+        let f = &e.details["parts"][0]["features"][2]["error"];
+        assert_eq!(
+            (f["code"].as_str(), f["details"]["reason"].as_str()),
+            (Some("blend_failed"), Some("uncertain")),
+            "{f}"
+        );
+        let hint = f["details"]["hint"].as_str().expect("a hint");
+        assert!(
+            hint.contains("off tangent, more than a 1 mm blend takes"),
+            "{hint}"
+        );
+    }
+}

@@ -210,6 +210,101 @@ impl<K: Ord + Clone, V: Clone> PMap<K, V> {
         out
     }
 
+    /// Every key whose entries may differ between this map and `other`,
+    /// in key order, with its entry in each (ryueda 21.C, #1130): a chunk
+    /// both maps share, met at the same key, is skipped whole, so two maps
+    /// one written from the other cost in the chunks the writes copied.
+    /// The entries given may still be equal: the caller compares them.
+    #[allow(clippy::type_complexity)]
+    pub fn pairs<'a>(
+        &'a self,
+        other: &'a PMap<K, V>,
+    ) -> Vec<(&'a K, Option<&'a V>, Option<&'a V>)> {
+        self.walk(other)
+            .into_iter()
+            .filter_map(|w| match w {
+                Walk::Entry(k, a, b) => Some((k, a, b)),
+                Walk::Shared(..) => None,
+            })
+            .collect()
+    }
+
+    /// This map and `other` side by side, in key order: each chunk both
+    /// share, met at the same key, as one [`Walk::Shared`] (its index in
+    /// each), and every entry of the rest with its entry in each.
+    pub fn walk<'a>(&'a self, other: &'a PMap<K, V>) -> Vec<Walk<'a, K, V>> {
+        type Cursor<'a, K, V> = std::iter::Peekable<std::collections::btree_map::Iter<'a, K, V>>;
+        let mut out = Vec::new();
+        let (mut i, mut j) = (0, 0);
+        let mut a: Option<Cursor<'a, K, V>> = None;
+        let mut b: Option<Cursor<'a, K, V>> = None;
+        loop {
+            if a.as_mut().is_some_and(|x| x.peek().is_none()) {
+                a = None;
+            }
+            if b.as_mut().is_some_and(|x| x.peek().is_none()) {
+                b = None;
+            }
+            // Both at a chunk's start: a shared chunk holds the same keys
+            // and values on both sides, and none of them anywhere else.
+            if a.is_none()
+                && b.is_none()
+                && i < self.chunks.len()
+                && j < other.chunks.len()
+                && Arc::ptr_eq(&self.chunks[i], &other.chunks[j])
+            {
+                out.push(Walk::Shared(i, j));
+                i += 1;
+                j += 1;
+                continue;
+            }
+            if a.is_none() && i < self.chunks.len() {
+                a = Some(self.chunks[i].iter().peekable());
+                i += 1;
+                continue;
+            }
+            if b.is_none() && j < other.chunks.len() {
+                b = Some(other.chunks[j].iter().peekable());
+                j += 1;
+                continue;
+            }
+            let pa = a.as_mut().and_then(|x| x.peek().copied());
+            let pb = b.as_mut().and_then(|x| x.peek().copied());
+            match (pa, pb) {
+                (None, None) => break,
+                (Some((k, v)), None) => {
+                    out.push(Walk::Entry(k, Some(v), None));
+                    a.as_mut().map(Iterator::next);
+                }
+                (None, Some((k, v))) => {
+                    out.push(Walk::Entry(k, None, Some(v)));
+                    b.as_mut().map(Iterator::next);
+                }
+                (Some((ka, va)), Some((kb, vb))) => match ka.cmp(kb) {
+                    std::cmp::Ordering::Less => {
+                        out.push(Walk::Entry(ka, Some(va), None));
+                        a.as_mut().map(Iterator::next);
+                    }
+                    std::cmp::Ordering::Greater => {
+                        out.push(Walk::Entry(kb, None, Some(vb)));
+                        b.as_mut().map(Iterator::next);
+                    }
+                    std::cmp::Ordering::Equal => {
+                        out.push(Walk::Entry(ka, Some(va), Some(vb)));
+                        a.as_mut().map(Iterator::next);
+                        b.as_mut().map(Iterator::next);
+                    }
+                },
+            }
+        }
+        out
+    }
+
+    /// Its chunks, in key order: each a handle that compares by pointer.
+    pub fn chunks(&self) -> impl ExactSizeIterator<Item = Chunk<K, V>> + '_ {
+        self.chunks.iter().map(|c| Chunk(c.clone()))
+    }
+
     /// Whether `other` shares every chunk with this map: true only for a
     /// clone neither has written to since (a cheap test, never needed for
     /// equality).
@@ -220,6 +315,40 @@ impl<K: Ord + Clone, V: Clone> PMap<K, V> {
                 .iter()
                 .zip(&other.chunks)
                 .all(|(a, b)| Arc::ptr_eq(a, b))
+    }
+}
+
+/// A step of [`PMap::walk`].
+pub enum Walk<'a, K, V> {
+    /// A chunk both maps share: its index in the first and the second.
+    Shared(usize, usize),
+    /// A key of a chunk not shared, with its entry in each.
+    Entry(&'a K, Option<&'a V>, Option<&'a V>),
+}
+
+/// One chunk of a [`PMap`], held: the same chunk in two maps is the same
+/// pointer, and while it is held its address names no other.
+pub struct Chunk<K, V>(Arc<BTreeMap<K, V>>);
+
+impl<K, V> Clone for Chunk<K, V> {
+    fn clone(&self) -> Self {
+        Chunk(self.0.clone())
+    }
+}
+
+impl<K, V> Chunk<K, V> {
+    pub fn ptr_eq(&self, other: &Chunk<K, V>) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = &V> {
+        self.0.values()
+    }
+}
+
+impl<K, V> std::fmt::Debug for Chunk<K, V> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Chunk({} entries)", self.0.len())
     }
 }
 
@@ -354,6 +483,79 @@ mod tests {
         assert_eq!(old.changed(&m), moved);
         assert_eq!(m.changed(old), moved);
         assert!(m.changed(&m.clone()).is_empty());
+    }
+
+    /// `pairs` names every key `changed` names, whatever the writes
+    /// between the maps, and skips the chunks they share: two maps one
+    /// write apart give one chunk's keys, not the map's (21.C).
+    #[test]
+    fn pairs_hold_every_change_and_skip_what_is_shared() {
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let base: PMap<u32, u64> = (0..20_000u32).map(|i| (i * 2, u64::from(i))).collect();
+        for round in 0..40 {
+            let mut m = base.clone();
+            let writes = 1 + round % 7;
+            for _ in 0..writes {
+                let k = (next() % 41_000) as u32;
+                match next() % 3 {
+                    0 => {
+                        m.remove(&k);
+                    }
+                    1 => {
+                        m.insert(k, next());
+                    }
+                    _ => {
+                        // A write of the same value: copied, not changed.
+                        if let Some(v) = base.get(&k) {
+                            m.insert(k, *v);
+                        }
+                    }
+                }
+            }
+            for (x, y) in [(&base, &m), (&m, &base)] {
+                let got: Vec<u32> = x
+                    .pairs(y)
+                    .into_iter()
+                    .filter(|(_, a, b)| a != b)
+                    .map(|(k, _, _)| *k)
+                    .collect();
+                assert_eq!(got, x.changed(y), "round {round}");
+                // Every key at most once, in order.
+                let keys: Vec<u32> = x.pairs(y).into_iter().map(|(k, _, _)| *k).collect();
+                assert!(keys.windows(2).all(|w| w[0] < w[1]), "round {round}");
+                // At most the copied chunks' keys, each chunk under
+                // 2 * CHUNK + 1 entries, with a split's neighbour.
+                assert!(
+                    keys.len() <= writes as usize * 2 * (2 * CHUNK + 1),
+                    "round {round}: {}",
+                    keys.len()
+                );
+            }
+        }
+        // A walk's shared chunks are the same chunk on both sides.
+        let mut m = base.clone();
+        m.insert(1, 7);
+        let (x, y): (Vec<_>, Vec<_>) = (base.chunks().collect(), m.chunks().collect());
+        let shared = base
+            .walk(&m)
+            .into_iter()
+            .filter_map(|w| match w {
+                Walk::Shared(i, j) => Some((i, j)),
+                Walk::Entry(..) => None,
+            })
+            .inspect(|&(i, j)| assert!(x[i].ptr_eq(&y[j])))
+            .count();
+        assert_eq!(shared, x.len() - 1);
+        assert!(base.pairs(&base.clone()).is_empty());
+        let empty: PMap<u32, u64> = PMap::new();
+        assert_eq!(empty.pairs(&base).len(), base.len());
+        assert_eq!(base.pairs(&empty).len(), base.len());
     }
 
     #[test]

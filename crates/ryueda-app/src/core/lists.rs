@@ -25,6 +25,12 @@ pub enum Subject {
     Component(String),
     /// `net.show`: `<block>/<net>`.
     Net(String),
+    /// A harness (plan 18.C), `<block>/harness:<id>`, and the member a
+    /// reference to one names: the scene lists its members.
+    Harness {
+        harness: String,
+        member: Option<String>,
+    },
     /// Nothing more than the reference and the instructions naming it.
     Other,
 }
@@ -39,6 +45,19 @@ pub fn subject(reference: &str, kind: &str) -> Subject {
         )),
         "component" => Subject::Component(reference.to_owned()),
         "net" | "bus" => Subject::Net(reference.to_owned()),
+        "harness" => {
+            let (h, member) = match rest
+                .strip_prefix("harness:")
+                .and_then(|r| r.split_once('/'))
+            {
+                Some((id, leaf)) => (format!("{block}/harness:{id}"), Some(leaf.to_owned())),
+                None => (
+                    reference.strip_suffix("#1").unwrap_or(reference).to_owned(),
+                    None,
+                ),
+            };
+            Subject::Harness { harness: h, member }
+        }
         "label" => rest
             .strip_prefix("label:")
             .and_then(|r| r.rsplit_once('@'))
@@ -71,6 +90,8 @@ pub struct Properties {
     pub pins: Vec<(String, String)>,
     /// The texts of the block's instructions that name it.
     pub naming: Vec<String>,
+    /// A harness's members (plan 18.C), each a reference to highlight.
+    pub members: Vec<(String, String)>,
 }
 
 impl Properties {
@@ -413,6 +434,9 @@ pub struct Finding {
     pub what: String,
     pub why: String,
     pub fix: String,
+    /// A user rule's finding (ryueda 18.D): its full ID, which the Lint
+    /// rules tile lists it by.
+    pub rule: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -430,6 +454,7 @@ fn of_json(source: &'static str, f: &Value) -> Finding {
         severity: s(&f["severity"]),
         message: s(&f["message"]),
         refs: strings(&f["refs"]),
+        rule: f["details"]["rule"].as_str().map(str::to_owned),
         ..Default::default()
     }
 }
@@ -491,13 +516,19 @@ impl Findings {
 
     /// Lint, then ERC, then check, each with its rule's words where known.
     pub fn all(&self) -> Vec<Finding> {
-        let lint = self.lint.iter().map(|f| Finding {
-            source: "lint",
-            code: f.code.clone(),
-            severity: f.severity.clone(),
-            message: f.message.clone(),
-            refs: f.refs.clone(),
-            ..Default::default()
+        let lint = self.lint.iter().map(|f| {
+            let (what, why, fix) = f.words.clone().unwrap_or_default();
+            Finding {
+                source: "lint",
+                code: f.code.clone(),
+                severity: f.severity.clone(),
+                message: f.message.clone(),
+                refs: f.refs.clone(),
+                what,
+                why,
+                fix,
+                rule: f.rule.clone(),
+            }
         });
         lint.chain(self.erc.iter().cloned())
             .chain(self.check.iter().cloned())
@@ -664,6 +695,20 @@ mod tests {
             Subject::Net("top/sda".into())
         );
         assert_eq!(subject("top/sda", "net"), Subject::Net("top/sda".into()));
+        assert_eq!(
+            subject("top/harness:io/SPI.SCK", "harness"),
+            Subject::Harness {
+                harness: "top/harness:io".into(),
+                member: Some("SPI.SCK".into())
+            }
+        );
+        assert_eq!(
+            subject("top/harness:io#1", "harness"),
+            Subject::Harness {
+                harness: "top/harness:io".into(),
+                member: None
+            }
+        );
         assert_eq!(subject("top/region:power", "region"), Subject::Other);
         let mut p = Properties::new("top/r1");
         p.component(&json!({"reference": "top/r1", "component": {"of": {"id": "r_100k"}, "refdes": "R1", "value": "100k",
@@ -703,6 +748,27 @@ mod tests {
         );
     }
 
+    /// A user rule's finding (ryueda 18.D) names its rule and carries its
+    /// own words; check's `lint_rule` names it by its details.
+    #[test]
+    fn a_rule_finding_names_its_rule() {
+        let mut f = Findings::default();
+        f.sheet(&[crate::core::scene::Finding {
+            code: "user_caps".into(),
+            severity: "warning".into(),
+            message: "m".into(),
+            refs: vec!["sda".into()],
+            rule: Some("project:caps".into()),
+            words: Some(("W".into(), "Y".into(), "F".into())),
+        }]);
+        f.check(&json!({"schematic": [{"code": "lint_rule", "message": "m",
+            "details": {"rule": "org:upper"}}]}));
+        let all = f.all();
+        assert_eq!(all[0].rule.as_deref(), Some("project:caps"));
+        assert_eq!((all[0].what.as_str(), all[0].fix.as_str()), ("W", "F"));
+        assert_eq!(all[1].rule.as_deref(), Some("org:upper"));
+    }
+
     #[test]
     fn findings_from_lint_erc_and_check_with_their_rules() {
         let mut f = Findings::default();
@@ -712,6 +778,8 @@ mod tests {
             severity: "warning".into(),
             message: "m".into(),
             refs: vec!["top/r1".into()],
+            rule: None,
+            words: None,
         }]);
         f.erc(&json!({"designs": [{"design": "d", "findings": [
             {"code": "net_single_pin", "severity": "error", "message": "one pin", "refs": ["top/sda"], "waived": null},

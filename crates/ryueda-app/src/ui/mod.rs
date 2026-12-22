@@ -8,6 +8,7 @@ pub mod canvas;
 pub mod comments;
 pub mod filter;
 pub mod find;
+pub mod lintrules;
 pub mod platform;
 pub mod rules;
 pub mod smoke;
