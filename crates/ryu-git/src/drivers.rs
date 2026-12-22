@@ -279,7 +279,8 @@ pub fn install(here: &Path, local: bool, d: &Drivers, isolated: bool) -> Result<
 /// checkout of the repository writes nothing: its path would be in the
 /// config and hooks every worktree of the clone shares, and goes when that
 /// checkout's build does (#920). It says so as `skipped:
-/// binary_in_checkout`, with a warning.
+/// binary_in_checkout`, with `tree`, the checkout that holds it, and a
+/// warning.
 pub fn install_with(
     here: &Path,
     local: bool,
@@ -308,13 +309,15 @@ pub fn install_with(
         )
         .with("path", here)
     })?;
-    if let Some(_tree) = holding(&trees(&repo), exe) {
+    if let Some(tree) = holding(&trees(&repo), exe) {
         return Ok(json!({
             "scope": "local",
             "skipped": "binary_in_checkout",
+            "tree": tree,
             "warning": format!(
-                "{} is inside a checkout of this repository, so its drivers and hooks, which every worktree of the clone shares, would point at a build that goes away (#920); nothing was written. Run git install from an installed {}.",
+                "{} is inside {}, a checkout of this repository, so its drivers and hooks, which every worktree of the clone shares, would point at a build that goes away (#920); nothing was written. Run git install from an installed {}.",
                 exe.display(),
+                tree.display(),
                 d.product
             ),
         }));
@@ -573,6 +576,7 @@ mod tests {
     /// `target/` under it) writes no driver entries into the shared config
     /// and no hook into the shared hooks, and says why; nor does one in the
     /// main checkout's own tree. A binary elsewhere installs as before.
+    /// The answer names the tree that holds it (`tree`).
     #[test]
     fn a_binary_inside_a_checkout_installs_nothing_shared() {
         let d = tempfile::tempdir().unwrap();
@@ -582,14 +586,18 @@ mod tests {
         git(&main, &["commit", "-q", "--allow-empty", "-m", "x"]);
         let wt = d.path().join("wt");
         git(&main, &["worktree", "add", "-q", wt.to_str().unwrap()]);
-        for (at, exe) in [
-            (&wt, wt.join("target/debug/toy")),
-            (&wt, main.join("target/debug/toy")),
-            (&main, wt.join("target/debug/toy")),
+        for (at, exe, tree) in [
+            (&wt, wt.join("target/debug/toy"), "wt"),
+            (&wt, main.join("target/debug/toy"), "main"),
+            (&main, wt.join("target/debug/toy"), "wt"),
         ] {
             let v = install_with(at, true, &FULL, true, &exe).unwrap();
             assert_eq!(v["skipped"], "binary_in_checkout", "{v}");
             assert!(v["warning"].as_str().unwrap().contains("#920"), "{v}");
+            assert!(
+                Path::new(v["tree"].as_str().unwrap()).ends_with(tree),
+                "{v}"
+            );
             let config = std::fs::read_to_string(main.join(".git/config")).unwrap();
             assert!(!config.contains("toy"), "{config}");
             assert!(!main.join(".git/hooks/pre-commit").exists());
