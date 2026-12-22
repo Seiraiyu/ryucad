@@ -25,7 +25,11 @@ pub const FORMAT: u64 = 5;
 pub fn format_of(f: &Footprint) -> u64 {
     // A pad's paste use (ryueda 16.B), or a standoff (ryueda 16.E,
     // question 2258).
-    if f.pads.values().any(|p| p.paste.is_some()) || f.standoff_nm.is_some() {
+    // A keepout's height too (16.E).
+    if f.pads.values().any(|p| p.paste.is_some())
+        || f.standoff_nm.is_some()
+        || f.keepouts.values().any(|k| k.max_height_nm.is_some())
+    {
         return 5;
     }
     if !f.jumpers.is_empty() {
@@ -492,6 +496,11 @@ pub struct Keepout {
     pub polygon: Vec<Point>,
     pub keeps: Vec<Keep>,
     pub layers: Vec<String>,
+    /// An access keepout's height (ryueda 16.E, format 5): other parts
+    /// taller than this, on its side, may not reach under it; 0 keeps
+    /// every part out (a programming clip's legs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_height_nm: Option<i64>,
 }
 
 /// What a keepout keeps out.

@@ -1104,11 +1104,17 @@ fn one(
             out.keepouts.push(KeepoutInfo {
                 reference: format!("{owner}#keepout/{kid}"),
                 part: Some(o.reference.clone()),
-                layers,
                 keeps: k.keeps.clone(),
                 shape,
-                max_height_nm: None,
-                side: None,
+                // An access keepout's height (16.E), judged on the side
+                // its one outer layer is, placed.
+                max_height_nm: k.max_height_nm,
+                side: match layers.as_slice() {
+                    [0] => Some(super::keepout::Side::Top),
+                    [l] if *l + 1 == n => Some(super::keepout::Side::Bottom),
+                    _ => None,
+                },
+                layers,
             });
         }
     }

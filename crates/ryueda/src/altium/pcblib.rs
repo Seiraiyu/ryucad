@@ -1046,6 +1046,7 @@ pub fn to_footprint(
                 polygon,
                 keeps: vec![Keep::Copper],
                 layers: vec!["copper.all".into()],
+                max_height_nm: None,
             },
         );
     };
@@ -1244,6 +1245,7 @@ pub fn to_footprint(
                                 polygon: pts,
                                 keeps: vec![Keep::Pours],
                                 layers: vec![on.0.expect("a copper layer")],
+                                max_height_nm: None,
                             },
                         );
                         continue;

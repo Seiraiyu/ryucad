@@ -916,6 +916,8 @@ fn keepout(node: &Sexpr, notes: &mut Notes) -> Result<Option<Keepout>> {
         polygon: points(polygon, notes)?,
         keeps,
         layers,
+        // A KiCad keepout states no height (ryueda 16.E).
+        max_height_nm: None,
     }))
 }
 

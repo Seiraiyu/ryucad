@@ -19981,6 +19981,69 @@ fn a_height_keepout_judges_parts_by_their_footprints_height() {
     );
 }
 
+/// A footprint's access keepout with a height (ryueda 16.E): J1's
+/// header gains a 0 mm keepout on its bottom (a programming clip's legs),
+/// written as footprint format 5; C1 placed on the bottom under it is
+/// drc_keepout_height, and J1 itself never is.
+#[test]
+fn a_footprints_height_keepout_is_judged_against_other_parts() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let ops = json!([{"op": "add", "keepout": "legs",
+        "polygon": [["-3", "-3"], ["3", "-3"], ["3", "3"], ["-3", "3"]],
+        "keeps": ["placements"], "layers": ["copper.bottom"], "max_height": "0mm"}])
+    .to_string();
+    p.ok(&["footprint", "edit", "pinheader_1x04", "--ops", &ops]);
+    let path = "board/library/footprints/pinheader_1x04.json";
+    let f: Value = serde_json::from_str(&fs::read_to_string(p.direct.join(path)).unwrap()).unwrap();
+    assert_eq!(f["format"], 5, "a keepout's height is format 5: {f}");
+    assert_eq!(f["keepouts"]["legs"]["max_height_nm"], 0, "{f}");
+    let over = |v: &Value| -> Vec<String> {
+        v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["code"] == "drc_keepout_height")
+            .map(|f| f["details"]["occurrence"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert!(
+        over(&p.ok(&["board", "drc", id])).is_empty(),
+        "nothing on the bottom yet"
+    );
+    // 16.E: C1 goes under the clip's legs on purpose (drc_keepout_height).
+    p.ok(&[
+        "board",
+        "place",
+        id,
+        "C1",
+        "--at",
+        "4,5.5",
+        "--side",
+        "bottom",
+        "--allow-errors",
+    ]);
+    let (_, d) = p.both_in("board", &["board", "drc", id]);
+    let drc = if d["ok"] == json!(true) {
+        d["result"].clone()
+    } else {
+        d["error"]["details"]["report"].clone()
+    };
+    assert_eq!(over(&drc), [format!("{id}:C1")], "{drc}");
+    let f = drc["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["code"] == "drc_keepout_height")
+        .unwrap();
+    assert_eq!(f["details"]["max_height_nm"], 0);
+    assert_eq!(f["details"]["keepout"], format!("{id}:J1#keepout/legs"));
+}
+
 /// The plate's envelope (ryueda 9.C, written by ryucad's golden as
 /// `tests/data/envelope/plate.envelope.json`) applied to the buck: four
 /// NPTH holes, the notch and the rounded corner in its outline, the lid's

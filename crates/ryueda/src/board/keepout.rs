@@ -382,6 +382,7 @@ mod tests {
             polygon: vec![[0, 0], [10, 0], [10, 10], [0, 10]],
             keeps: vec![Keep::Tracks],
             layers: vec!["copper.top".into()],
+            max_height_nm: None,
         };
         let top = ryu_board::geom::Place {
             at: ryu_board::geom::Point::new(100, 0),
