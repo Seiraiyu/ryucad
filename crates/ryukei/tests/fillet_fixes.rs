@@ -988,3 +988,87 @@ fn gussets_cap_their_trims() {
 /// How many of [`gussets_cap_their_trims`]'s 120 filleted loops may stay
 /// `Uncertain`.
 const GUSSET_REFUSED: usize = 2;
+
+/// #1786's pedestal at W = 46 with R8 on the opening's top corners, as
+/// ryucad's `pedestal_1786` builds it (its `the_kernels_pedestal_is_this_
+/// builders` holds this file to the builder).
+fn pedestal_1835() -> Body {
+    let bytes = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/pedestal_1835.body"),
+    )
+    .unwrap();
+    ryukei::codec::decode_body(&bytes).unwrap()
+}
+
+/// #1835's pass on that pedestal: `feet` mm on the opening's two bottom
+/// edges, 1 mm on every other convex edge, the edges found by where they
+/// are as ryucad's `pedestal_pass` finds them.
+fn pedestal_1835_pass(b: &Body, feet: f64) -> Vec<EdgeBlend> {
+    let w = 46.0;
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    let side = |p: [f64; 3]| near(p[0].abs(), w / 2.0);
+    let reach = |p: [f64; 3]| p[0].abs().max(p[1].abs());
+    let mut out = Vec::new();
+    for e in b.edges() {
+        let x = b.edge(e).unwrap();
+        let [p, q] = [x.start, x.end].map(|v| {
+            let p = b.vertex(v).unwrap().point;
+            [p.x / MM, p.y / MM, p.z / MM]
+        });
+        let both = |z: f64| near(p[2], z) && near(q[2], z);
+        if both(0.0) && side(p) && side(q) {
+            out.push(fillet(x.name, feet * MM));
+            continue;
+        }
+        let round_the_opening = p[1] > 29.0
+            && q[1] > 29.0
+            && p[2] < 22.0 + 1e-6
+            && q[2] < 22.0 + 1e-6
+            && !(near(p[0], q[0]) && near(p[2], q[2]))
+            && !both(0.0);
+        if both(0.0)
+            || both(38.0)
+            || (both(35.0) && reach(p) < 39.0 && reach(q) < 39.0)
+            || round_the_opening
+        {
+            out.push(fillet(x.name, MM));
+        }
+    }
+    out
+}
+
+/// #1835: the pedestal's pass with its feet at 3, 2 and 1.5 mm. At 2 and
+/// 1.5 the bore rim's 1 mm rolls along each foot's end curve past half its
+/// curvature radius, a banded pipe (ryukei 34.A). Each builds and checks
+/// clean, and each change of the feet takes what `pedestal_feet_taken`
+/// says the feet alone do, less what the 1 mm rim fillets already take at
+/// the feet's four ends: at most each end's 1 mm of the feet's corner,
+/// 4 (1 − π/4)(r_a² − r_b²) × 1 mm.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn the_pedestals_pass_rolls_past_half_its_feet_end_curves() {
+    let b = pedestal_1835();
+    let whole = volume(&b, 2e-6);
+    let sizes = [3.0, 2.0, 1.5];
+    let mut taken = Vec::new();
+    for feet in sizes {
+        let blends = pedestal_1835_pass(&b, feet);
+        assert_eq!(blends.len(), 54, "{feet} mm");
+        let (f, _) = blend(K, &b, &blends).unwrap_or_else(|e| panic!("{feet} mm: {e:?}"));
+        assert_eq!(check_intersections(&f), [], "{feet} mm");
+        taken.push((whole - volume(&f, 2e-6)) / (MM * MM * MM));
+    }
+    for i in 0..2 {
+        let (ra, rb) = (sizes[i], sizes[i + 1]);
+        let got = taken[i] - taken[i + 1];
+        let feet = pedestal_feet_taken(46.0, ra) - pedestal_feet_taken(46.0, rb);
+        let overlap = 4.0 * (1.0 - PI / 4.0) * (ra * ra - rb * rb);
+        assert!(
+            got <= feet && got >= feet - overlap,
+            "{ra} to {rb} mm: {got} mm³ against the feet's {feet}, less at most {overlap}"
+        );
+    }
+}
