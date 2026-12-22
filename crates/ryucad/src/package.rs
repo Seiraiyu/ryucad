@@ -141,7 +141,7 @@ pub(crate) fn official_release(
 
 /// A part number as a file name: what isn't a letter, digit, `-`, `_`
 /// or `.` becomes `_`.
-fn file_safe(s: &str) -> String {
+pub(crate) fn file_safe(s: &str) -> String {
     s.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || "-_.".contains(c) {
@@ -155,7 +155,7 @@ fn file_safe(s: &str) -> String {
 
 /// Keeps a file's bytes, or its failure; a drawing's error findings fail
 /// it, its uncertain views are warnings.
-fn keep(
+pub(crate) fn keep(
     file: String,
     r: Result<Answer>,
     files: &mut Vec<(String, Vec<u8>)>,
@@ -181,7 +181,7 @@ fn keep(
 }
 
 /// One file that failed, as `package_failed` lists it.
-fn failure(file: &str, e: &Error) -> Value {
+pub(crate) fn failure(file: &str, e: &Error) -> Value {
     json!({"file": file, "code": e.code, "message": e.message, "details": e.details})
 }
 

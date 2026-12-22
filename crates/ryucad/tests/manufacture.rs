@@ -501,3 +501,237 @@ fn inserts_are_the_nuts_seated_in_the_parts_holes() {
     let e = ryucad::manufacture::inserts(&mut s, &lid, "bracket", &r, &mut w).unwrap_err();
     assert_eq!(json!(e.code), json!("invalid_param"));
 }
+
+/// Part `housing`: a 30 × 30 × 20 mm box, number 300-0001.
+fn housing(s: &mut Session) {
+    must(s, "part.create", json!({"part": "housing"}));
+    add(
+        s,
+        "housing",
+        json!({"type": "box", "id": "b", "params": {"x": 30, "y": 30, "z": 20}}),
+    );
+    must(
+        s,
+        "props.set",
+        json!({"part": "housing", "properties": {"number": "300-0001"}}),
+    );
+}
+
+fn ask(part: &str, service: &str) -> ryucad::manufacture::Ask {
+    ryucad::manufacture::Ask {
+        part: part.into(),
+        service: service.into(),
+        ..Default::default()
+    }
+}
+
+/// The zip's entries, by name in order.
+fn entries(zip: &[u8]) -> Vec<(String, Vec<u8>)> {
+    ryupdm::package::zip::read(zip, 1 << 30, &[]).unwrap()
+}
+
+fn names(e: &[(String, Vec<u8>)]) -> Vec<&str> {
+    e.iter().map(|(n, _)| n.as_str()).collect()
+}
+
+/// The bytes `export` answers for `params`.
+fn exported(s: &mut Session, params: Value) -> Vec<u8> {
+    let req = ryucad::proto::Request::from_rpc("export", Some(params)).unwrap();
+    ryucad::server::answer_live(s, None, None, req)
+        .unwrap()
+        .binary
+        .unwrap()
+}
+
+#[test]
+fn a_cnc_package_holds_the_step_the_drawings_and_the_summary() {
+    let (_dir, mut s) = project();
+    block(&mut s);
+    let b = ryucad::manufacture::build(&mut s, &ask("block", "jlccnc"), "0.0.0").unwrap();
+    assert_eq!(b.file_name, "100-0001-working-jlccnc.zip");
+    let e = entries(&b.zip().unwrap());
+    assert_eq!(
+        names(&e),
+        ["summary.json", "100-0001.step", "drawings/d.pdf"]
+    );
+    // summary.json first, canonical, the answer's summary.
+    let summary: Value = serde_json::from_slice(&e[0].1).unwrap();
+    assert_eq!(summary, b.summary);
+    assert_eq!(
+        e[0].1,
+        ryucad::doc::canonical::to_string(&b.summary).into_bytes()
+    );
+    assert_eq!(
+        (&summary["kind"], &summary["format"]),
+        (&json!("ryucad.manufacture_summary"), &json!(1))
+    );
+    assert_eq!(
+        (
+            &summary["service"],
+            &summary["process"],
+            &summary["quantity"]
+        ),
+        (&json!("jlccnc"), &json!("cnc"), &json!(1))
+    );
+    assert_eq!(
+        summary["threads"],
+        json!([{"spec": "M6x1.0-6H THRU", "count": 2}])
+    );
+    // The STEP is export's, AP214 in mm, and ryustep reads one body back.
+    assert_eq!(
+        e[1].1,
+        exported(
+            &mut s,
+            json!({"part": "block", "format": "step",
+                                               "schema": "ap214", "unit": "mm"})
+        )
+    );
+    let opts = ryustep::ReadOptions {
+        key: ryukei::name::OpKey(1),
+        heal: Default::default(),
+    };
+    let read = ryustep::read(&e[1].1, &opts).unwrap();
+    assert_eq!(read.bodies.len(), 1);
+    assert!(read.bodies[0].result.is_ok());
+    assert!(e[2].1.starts_with(b"%PDF-"));
+}
+
+#[test]
+fn a_sheet_package_adds_the_flat_dxf_and_the_inserts() {
+    let (_dir, mut s) = project();
+    frame(&mut s);
+    let a = ryucad::manufacture::Ask {
+        within: Some("frame".into()),
+        ..ask("bracket", "jlccnc")
+    };
+    let b = ryucad::manufacture::build(&mut s, &a, "0.0.0").unwrap();
+    let e = entries(&b.zip().unwrap());
+    assert_eq!(
+        names(&e),
+        ["summary.json", "200-0001-flat.dxf", "200-0001.step"]
+    );
+    assert_eq!(
+        b.summary["process"], "sheet_metal",
+        "a sheet, so sheet metal"
+    );
+    assert_eq!(b.summary["sheet"]["bend_count"], 1);
+    assert_eq!(
+        b.summary["inserts"],
+        json!([{"mpn": "EMJM-S1-M3-1.5", "part": "nut", "count": 2}])
+    );
+    assert_eq!(
+        e[1].1,
+        exported(
+            &mut s,
+            json!({"part": "bracket", "format": "dxf", "unit": "mm"})
+        )
+    );
+    assert!(String::from_utf8_lossy(&e[1].1).contains("BEND_UP"));
+}
+
+#[test]
+fn a_print_package_holds_the_step_and_a_binary_stl() {
+    let (_dir, mut s) = project();
+    housing(&mut s);
+    let a = ryucad::manufacture::Ask {
+        quantity: Some(5),
+        ..ask("housing", "jlc3dp")
+    };
+    let b = ryucad::manufacture::build(&mut s, &a, "0.0.0").unwrap();
+    assert_eq!(b.file_name, "300-0001-working-jlc3dp.zip");
+    let e = entries(&b.zip().unwrap());
+    assert_eq!(names(&e), ["summary.json", "300-0001.step", "300-0001.stl"]);
+    assert_eq!(
+        (&b.summary["process"], &b.summary["quantity"]),
+        (&json!("print"), &json!(5))
+    );
+    let stl = &e[2].1;
+    let n = u32::from_le_bytes(stl[80..84].try_into().unwrap()) as usize;
+    assert_eq!(stl.len(), 84 + 50 * n, "binary STL");
+    assert_eq!(n, 12, "a box is twelve triangles");
+    assert!(
+        stl.starts_with(b"ryucad 0.0.0 housing mm"),
+        "the stamped version"
+    );
+}
+
+/// Part `plate`: a flat 50 × 30 × 2 mm base flange with no bends, number
+/// 400-0001: a laser-cut plate.
+fn plate(s: &mut Session) {
+    must(s, "part.create", json!({"part": "plate"}));
+    add(
+        s,
+        "plate",
+        json!({"type": "sketch", "id": "s", "plane": "xy"}),
+    );
+    let pts = [[0.0, 0.0], [50.0, 0.0], [50.0, 30.0], [0.0, 30.0]];
+    let mut ops = Vec::new();
+    for (i, at) in pts.iter().enumerate() {
+        ops.push(json!({"op": "add", "id": format!("p{}", i + 1), "type": "point", "at": at}));
+        ops.push(json!({"op": "add", "type": "fix", "a": format!("p{}", i + 1)}));
+    }
+    for i in 0..4 {
+        ops.push(
+            json!({"op": "add", "id": format!("l{}", i + 1), "type": "line",
+                        "start": format!("p{}", i + 1), "end": format!("p{}", (i + 1) % 4 + 1)}),
+        );
+    }
+    must(
+        s,
+        "sketch.edit",
+        json!({"part": "plate", "sketch": "s", "ops": ops}),
+    );
+    add(
+        s,
+        "plate",
+        json!({"type": "base_flange", "id": "f", "sketch": "s",
+                           "thickness": "2 mm", "radius": "1 mm",
+                           "allowance": {"k_factor": "0.44"}}),
+    );
+    must(
+        s,
+        "props.set",
+        json!({"part": "plate", "properties": {"number": "400-0001"}}),
+    );
+}
+
+#[test]
+fn a_flat_plate_asked_as_sheet_metal_packages_with_its_flat_dxf() {
+    let (_dir, mut s) = project();
+    plate(&mut s);
+    // No bends: the default is the service's first, cnc.
+    let b = ryucad::manufacture::build(&mut s, &ask("plate", "jlccnc"), "0.0.0").unwrap();
+    assert_eq!(b.summary["process"], "cnc");
+    assert_eq!(
+        names(&entries(&b.zip().unwrap())),
+        ["summary.json", "400-0001.step"]
+    );
+    // Asked as sheet metal, a laser-cut plate: taken, with its flat.
+    let a = ryucad::manufacture::Ask {
+        process: Some("sheet_metal".into()),
+        ..ask("plate", "jlccnc")
+    };
+    let b = ryucad::manufacture::build(&mut s, &a, "0.0.0").unwrap();
+    assert_eq!(b.summary["process"], "sheet_metal");
+    assert_eq!(b.summary["sheet"]["bend_count"], 0);
+    let e = entries(&b.zip().unwrap());
+    assert_eq!(
+        names(&e),
+        ["summary.json", "400-0001-flat.dxf", "400-0001.step"]
+    );
+    assert_eq!(
+        e[1].1,
+        exported(
+            &mut s,
+            json!({"part": "plate", "format": "dxf", "unit": "mm"})
+        )
+    );
+    // Filed as sheet metal: the same.
+    must(
+        &mut s,
+        "manufacture.set",
+        json!({"part": "plate", "process": "sheet_metal"}),
+    );
+    let b = ryucad::manufacture::build(&mut s, &ask("plate", "jlccnc"), "0.0.0").unwrap();
+    assert_eq!(b.summary["process"], "sheet_metal");
+}

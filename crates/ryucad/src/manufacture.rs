@@ -528,6 +528,204 @@ pub fn inserts(
     Ok(lists[0].1.clone())
 }
 
+/// The summary's kind and format.
+pub const SUMMARY_KIND: &str = "ryucad.manufacture_summary";
+pub const SUMMARY_FORMAT: u64 = 1;
+
+/// What `manufacture.package` was asked for.
+#[derive(Clone, Debug, Default)]
+pub struct Ask {
+    pub part: String,
+    /// `--for`: a service of [`SERVICES`].
+    pub service: String,
+    pub process: Option<String>,
+    pub quantity: Option<u64>,
+    /// A release label, or none for the working files.
+    pub rev: Option<String>,
+    /// `--in`: an assembly placing the part, for its inserts.
+    pub within: Option<String>,
+    /// A `.zip` to write, or a folder (one that exists, or a path ending
+    /// in `/`).
+    pub out: Option<String>,
+    /// A folder to write the default name into.
+    pub into: Option<String>,
+}
+
+/// A package built in memory.
+#[derive(Debug)]
+pub struct Built {
+    pub summary: Value,
+    /// Its files in the zip's order: `summary.json`, then path order.
+    pub files: Vec<(String, Vec<u8>)>,
+    pub warnings: Vec<Value>,
+    /// `<number>-<rev>-<service>.zip`.
+    pub file_name: String,
+}
+
+impl Built {
+    pub fn zip(&self) -> Result<Vec<u8>> {
+        let entries: Vec<(&str, &[u8])> = self
+            .files
+            .iter()
+            .map(|(p, b)| (p.as_str(), b.as_slice()))
+            .collect();
+        ryupdm::package::zip::write(&entries).map_err(|e| {
+            Error::new(
+                Code::PackageFailed,
+                format!("the package can't be zipped: {}", e.0),
+            )
+        })
+    }
+}
+
+/// Builds `ask`'s package in memory, `version` naming ryucad where STL's
+/// header does (the goldens pin it).
+pub fn build(session: &mut Session, ask: &Ask, version: &str) -> Result<Built> {
+    let part = part_id(&ask.part)?;
+    let service = service(&ask.service)?;
+    if crate::part::part_kind(session.project().part(&part)?)
+        == crate::doc::files::PartKind::Assembly
+    {
+        return Err(Error::new(
+            Code::InvalidParam,
+            format!("{part} is an assembly: package its made parts one by one"),
+        )
+        .with("param", "part")
+        .with("part", &part));
+    }
+    if ask.quantity == Some(0) {
+        return Err(
+            Error::new(Code::InvalidParam, "--quantity is at least 1").with("param", "quantity")
+        );
+    }
+    let rev = revision(session, &part, ask.rev.as_deref())?;
+    let at = rev.rev().map(str::to_owned);
+    let file = {
+        let (_, s) = session.at(at.as_deref())?;
+        current(s, &part)?
+    };
+    let read = sheet_read(session, &part, &rev)?;
+    let process = choose(
+        service,
+        part.as_str(),
+        ask.process.as_deref(),
+        &file,
+        &read.as_ref().map(bent).map_err(Clone::clone),
+    )?;
+    let mut warnings = Vec::new();
+    let mut summary = what(session, &part, &rev)?;
+    summary["kind"] = json!(SUMMARY_KIND);
+    summary["format"] = json!(SUMMARY_FORMAT);
+    summary["service"] = json!(service.name);
+    summary["process"] = json!(process.name);
+    summary["quantity"] = json!(ask.quantity.unwrap_or(1));
+    if process.name == "sheet_metal" {
+        summary["sheet"] = json!(sheet(session, &part, &rev)?);
+    }
+    let (threads, fits) = threads_and_fits(session, &part, &rev)?;
+    summary["threads"] = threads;
+    summary["fits"] = fits;
+    if let Some(w) = &ask.within {
+        summary["inserts"] = inserts(session, &part, w, &rev, &mut warnings)?;
+    }
+    // Nulls out: canonical JSON keeps only what the part has.
+    if let Some(m) = summary.as_object_mut() {
+        m.retain(|_, v| !v.is_null());
+    }
+    let number = summary["number"].as_str().expect("a number").to_owned();
+    let stem = crate::package::file_safe(&number);
+    let drawings: Vec<Id> = {
+        let (_, s) = session.at(at.as_deref())?;
+        s.project().part(&part)?.drawings.keys().cloned().collect()
+    };
+    let count: usize = process
+        .files
+        .iter()
+        .map(|m| {
+            if *m == Made::Drawings {
+                drawings.len()
+            } else {
+                1
+            }
+        })
+        .sum();
+    let job = session.job().clone();
+    let stage = job.begin(ryu_session::job::Phase::Package, "files", count);
+    let (mut files, mut failures, mut found) = (Vec::new(), Vec::new(), Vec::new());
+    let export = |format: &str, schema: Option<&str>, notes: Option<bool>| crate::export::Ask {
+        part: part.to_string(),
+        rev: at.clone(),
+        format: Some(format.into()),
+        schema: schema.map(str::to_owned),
+        unit: Some("mm".into()),
+        notes,
+        ..Default::default()
+    };
+    for m in process.files {
+        match m {
+            Made::Step | Made::FlatDxf | Made::Stl => {
+                let (name, ask) = match m {
+                    Made::Step => (format!("{stem}.step"), export("step", Some("ap214"), None)),
+                    Made::FlatDxf => (format!("{stem}-flat.dxf"), export("dxf", None, Some(true))),
+                    _ => (format!("{stem}.stl"), export("stl", None, None)),
+                };
+                stage.step(|| name.clone())?;
+                let r = crate::export::export_stamped(session, ask, version);
+                crate::package::keep(name, r, &mut files, &mut failures, &mut found);
+            }
+            Made::Drawings => {
+                for d in &drawings {
+                    let name = format!("drawings/{d}.pdf");
+                    stage.step(|| name.clone())?;
+                    let (_, s) = session.at(at.as_deref())?;
+                    let r = crate::drawing::request::export(
+                        s,
+                        part.as_str(),
+                        d.as_str(),
+                        None,
+                        Some("pdf"),
+                        None,
+                        None,
+                    );
+                    crate::package::keep(name, r, &mut files, &mut failures, &mut found);
+                }
+            }
+        }
+    }
+    if !failures.is_empty() {
+        return Err(Error::new(
+            Code::PackageFailed,
+            format!(
+                "{part} {} can't be packaged for {}: {} file{} failed (nothing was written)",
+                rev.name(),
+                service.name,
+                failures.len(),
+                if failures.len() == 1 { "" } else { "s" }
+            ),
+        )
+        .with("part", &part)
+        .with("label", rev.name())
+        .with("failures", failures));
+    }
+    warnings.extend(found);
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut all = vec![(
+        "summary.json".to_owned(),
+        crate::doc::canonical::to_string(&summary).into_bytes(),
+    )];
+    all.extend(files);
+    Ok(Built {
+        file_name: format!(
+            "{stem}-{}-{}.zip",
+            crate::package::file_safe(rev.name()),
+            service.name
+        ),
+        summary,
+        files: all,
+        warnings,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
