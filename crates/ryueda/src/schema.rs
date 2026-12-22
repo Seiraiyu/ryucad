@@ -215,6 +215,38 @@ pub const FLAGS: &[Flag] = &[
         {"from": "J2", "to": "U1", "layer": "top",
          "steps": [{"through": ["10mm", "5mm"]}], "corners": "arc"}
     ),
+    flag!(
+        "board create",
+        "outline",
+        "/outline",
+        crate::board::asks::ContourAsk,
+        {"start": ["0 mm", "0 mm"], "edges": [
+            {"type": "line", "to": ["30 mm", "0 mm"]},
+            {"type": "line", "to": ["30 mm", "20 mm"]},
+            {"type": "arc", "mid": ["15 mm", "25 mm"], "to": ["0 mm", "20 mm"]},
+            {"type": "line", "to": ["0 mm", "0 mm"]}]}
+    ),
+    flag!(
+        "board edit",
+        "outline",
+        "/outline",
+        crate::board::asks::ContourAsk,
+        {"start": [0, 0], "edges": [
+            {"type": "line", "to": ["30 mm", 0]},
+            {"type": "line", "to": ["30 mm", "20 mm"]},
+            {"type": "line", "to": [0, "20 mm"]},
+            {"type": "line", "to": [0, 0]}]}
+    ),
+    flag!(
+        "board edit",
+        "cutouts",
+        "/cutouts",
+        Vec<crate::board::asks::ContourAsk>,
+        [{"start": ["2 mm", "2 mm"], "edges": [
+            {"type": "line", "to": ["4 mm", "2 mm"]},
+            {"type": "line", "to": ["4 mm", "4 mm"]},
+            {"type": "line", "to": ["2 mm", "2 mm"]}]}]
+    ),
 ];
 
 /// The flag `--long` of `command`.

@@ -2460,7 +2460,7 @@ enum BoardCmd {
         /// {type: arc, mid: [x, y], to: [x, y]}]}; integers are nanometres, strings
         /// lengths ("10 mm", or "10" in the project's unit).
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "OPS", conflicts_with = "envelope")]
+        #[arg(long, value_name = "JSON", conflicts_with = "envelope")]
         outline: Option<String>,
         /// The board's shape from an envelope `ryucad envelope` wrote (ryueda 9.C):
         /// its outline, cutouts, holes and keepouts, MCAD's until detached.
@@ -2486,11 +2486,11 @@ enum BoardCmd {
         name: Option<String>,
         /// The outline as JSON, as `board create --outline` takes it.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "OPS")]
+        #[arg(long, value_name = "JSON")]
         outline: Option<String>,
         /// A JSON list of contours; [] clears them.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "OPS")]
+        #[arg(long, value_name = "JSON")]
         cutouts: Option<String>,
         /// Copper layers: N of the preset's copper with equal FR-4 between,
         /// filling its board thickness; 2 drops the board's own stackup.
@@ -7078,7 +7078,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             rect: rect.as_deref().map(|r| pair_arg("--rect", r)).transpose()?,
             outline: outline
                 .as_deref()
-                .map(|o| json_arg("--outline", o))
+                .map(|o| json_typed("--outline", "/outline", o))
                 .transpose()?,
             envelope: envelope.as_ref().map(|e| absolute(here, e)),
             layers: *layers,
@@ -7101,11 +7101,11 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             name: name.clone(),
             outline: outline
                 .as_deref()
-                .map(|o| json_arg("--outline", o))
+                .map(|o| json_typed("--outline", "/outline", o))
                 .transpose()?,
             cutouts: cutouts
                 .as_deref()
-                .map(|c| json_arg("--cutouts", c))
+                .map(|c| json_typed("--cutouts", "/cutouts", c))
                 .transpose()?,
             layers: *layers,
             stackup: stackup

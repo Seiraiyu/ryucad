@@ -989,9 +989,9 @@ pub enum Request {
         /// A rectangle `[w, h]` at the origin, lengths.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rect: Option<[String; 2]>,
-        /// An outline as `board::file::Contour`, its coordinates lengths.
+        /// An outline: `{start, edges}`, its coordinates lengths.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        outline: Option<Value>,
+        outline: Option<crate::board::asks::ContourAsk>,
         /// An envelope's file: the board's shape from MCAD (ryueda 9.C).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         envelope: Option<String>,
@@ -1034,10 +1034,10 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        outline: Option<Value>,
+        outline: Option<crate::board::asks::ContourAsk>,
         /// A list of contours; `[]` clears them.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        cutouts: Option<Value>,
+        cutouts: Option<Vec<crate::board::asks::ContourAsk>>,
         /// Copper layers: 2 drops the stackup, more writes an even one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         layers: Option<u32>,
@@ -4068,5 +4068,31 @@ mod tests {
             "{}",
             e.message
         );
+    }
+
+    #[test]
+    fn board_outlines_and_cutouts_are_typed_on_the_wire() {
+        use crate::error::Code;
+        let outline = json!({"start": ["0", "0"], "edges": [{"type": "line", "to": ["16.5", "0"]}, {"type": "arc", "mid": [1, 2], "to": [0, 0]}]});
+        let r = Request::from_rpc(
+            "board.create",
+            Some(json!({"name": "B", "design": "d", "outline": outline})),
+        )
+        .unwrap();
+        assert_eq!(r.params()["outline"], outline);
+        let e = Request::from_rpc(
+            "board.create",
+            Some(json!({"name": "B", "design": "d", "outline": {"start": [0, 0], "edges": [{"type": "line", "too": [1, 0]}]}})),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::InvalidDocument, "{e:?}");
+        assert_eq!(e.details["pointer"], "/outline/edges/0/too", "{e:?}");
+        assert_eq!(e.details["known"], json!(["to"]), "{e:?}");
+        let e = Request::from_rpc(
+            "board.edit",
+            Some(json!({"board": "b", "cutouts": [{"start": [0, 0], "edges": []}, {"start": [0], "edges": []}]})),
+        )
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/cutouts/1/start", "{e:?}");
     }
 }

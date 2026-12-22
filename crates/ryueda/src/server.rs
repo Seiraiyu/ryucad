@@ -2765,7 +2765,9 @@ fn dispatch(
             &name,
             &design,
             rect.as_ref(),
-            outline.as_ref(),
+            outline
+                .map(|o| serde_json::to_value(o).expect("inputs serialize"))
+                .as_ref(),
             envelope.as_deref(),
             layers,
             preset.as_deref(),
@@ -2803,8 +2805,12 @@ fn dispatch(
             session,
             &board,
             name.as_deref(),
-            outline.as_ref(),
-            cutouts.as_ref(),
+            outline
+                .map(|o| serde_json::to_value(o).expect("inputs serialize"))
+                .as_ref(),
+            cutouts
+                .map(|c| serde_json::to_value(c).expect("inputs serialize"))
+                .as_ref(),
             layers,
             stackup.as_ref(),
             preset.as_deref(),
