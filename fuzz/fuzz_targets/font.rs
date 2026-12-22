@@ -24,13 +24,16 @@ fuzz_target!(|data: &[u8]| {
         let mut b = Bundled::InterRegular.bytes().to_vec();
         for w in font_bytes.chunks(4) {
             if w.len() == 4 {
-                let at = (usize::from(w[0]) << 16 | usize::from(w[1]) << 8 | usize::from(w[2])) % b.len();
+                let at = (usize::from(w[0]) << 16 | usize::from(w[1]) << 8 | usize::from(w[2]))
+                    % b.len();
                 b[at] ^= w[3];
             }
         }
         b
     };
-    let Ok(font) = Font::from_bytes(&owned) else { return };
+    let Ok(font) = Font::from_bytes(&owned) else {
+        return;
+    };
     let spec = Spec {
         text: &text,
         height: Some(0.007),
@@ -43,7 +46,9 @@ fuzz_target!(|data: &[u8]| {
         line_spacing: None,
     };
     let Ok(l) = layout(&font, &spec) else { return };
-    let Some((lo, hi)) = l.ink_bounds() else { return };
+    let Some((lo, hi)) = l.ink_bounds() else {
+        return;
+    };
     for g in &l.glyphs {
         for c in &g.contours {
             let pieces: Vec<_> = c.runs.iter().flat_map(|r| r.pieces()).collect();

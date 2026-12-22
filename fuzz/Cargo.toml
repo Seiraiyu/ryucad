@@ -167,6 +167,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "unite"
+path = "fuzz_targets/unite.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "mate"
 path = "fuzz_targets/mate.rs"
 test = false
