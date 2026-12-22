@@ -68,7 +68,24 @@ fn meet(
     if (footed(a) && analytic(b)) || (footed(b) && analytic(a)) {
         return crate::intersect::pipe_surface_in(a, b, region, meter);
     }
-    crate::intersect::surface_surface_in(a, b, region, meter)
+    // The general tracer may certify a tangent crossing from one surface
+    // and not from the other: two fillets' cylinders at a trim, each
+    // touching the shared face where the rails cross, certify in one
+    // order only. Which blend comes first is a tie of slot order (#1711),
+    // so the other order is tried where the first is uncertain, and its
+    // pcurves put back in the order given. Either answer is certified.
+    match crate::intersect::surface_surface_in(a, b, region, meter) {
+        Err(crate::intersect::Failure::Uncertain) => {
+            let mut hit = crate::intersect::surface_surface_in(b, a, region, meter)?;
+            if let crate::intersect::SurfaceHit::Meet { branches, .. } = &mut hit {
+                for br in branches {
+                    br.pcurves.swap(0, 1);
+                }
+            }
+            Ok(hit)
+        }
+        other => other,
+    }
 }
 
 /// What a blend does to one edge.
