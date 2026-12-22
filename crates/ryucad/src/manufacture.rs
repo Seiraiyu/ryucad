@@ -64,3 +64,207 @@ pub fn set(
     let p = session.project().part(&id)?;
     Ok(json!({"part": id, "manufacture": fields(&file), "revision": p.revision}))
 }
+
+/// A file a process's package holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Made {
+    /// `<n>.step`: AP214, millimetres.
+    Step,
+    /// `drawings/<drawing>.pdf`, every drawing of the part.
+    Drawings,
+    /// `<n>-flat.dxf`: millimetres, bend notes on.
+    FlatDxf,
+    /// `<n>.stl`: binary, the export's default chord and angle.
+    Stl,
+}
+
+/// A process a service takes, and the files it takes for it.
+#[derive(Debug)]
+pub struct Process {
+    pub name: &'static str,
+    pub files: &'static [Made],
+}
+
+/// A shop's service.
+#[derive(Debug)]
+pub struct Service {
+    pub name: &'static str,
+    pub processes: &'static [Process],
+}
+
+/// The services a package is made for: the only code that names them
+/// (design 1500), as `components::CONNECTORS` names JLCMC. A service's
+/// first process is its default.
+pub const SERVICES: [Service; 2] = [
+    Service {
+        name: "jlccnc",
+        processes: &[
+            Process {
+                name: "cnc",
+                files: &[Made::Step, Made::Drawings],
+            },
+            Process {
+                name: "sheet_metal",
+                files: &[Made::Step, Made::Drawings, Made::FlatDxf],
+            },
+        ],
+    },
+    Service {
+        name: "jlc3dp",
+        processes: &[Process {
+            name: "print",
+            files: &[Made::Step, Made::Stl],
+        }],
+    },
+];
+
+/// The service `name`; `invalid_param` listing those there are.
+pub fn service(name: &str) -> Result<&'static Service> {
+    SERVICES.iter().find(|s| s.name == name).ok_or_else(|| {
+        let names: Vec<&str> = SERVICES.iter().map(|s| s.name).collect();
+        Error::new(
+            Code::InvalidParam,
+            format!("no service {name}: --for takes {}", names.join(", ")),
+        )
+        .with("param", "for")
+        .with("known", names)
+    })
+}
+
+impl Service {
+    /// Its process `name`; `invalid_param` listing those it takes.
+    pub fn process(&self, name: &str) -> Result<&'static Process> {
+        // `self` is one of `SERVICES`, so its processes are 'static.
+        let me = SERVICES
+            .iter()
+            .find(|s| s.name == self.name)
+            .expect("a service");
+        me.processes.iter().find(|p| p.name == name).ok_or_else(|| {
+            let takes: Vec<&str> = me.processes.iter().map(|p| p.name).collect();
+            Error::new(
+                Code::InvalidParam,
+                format!(
+                    "{} takes no {name}: it takes {}",
+                    self.name,
+                    takes.join(", ")
+                ),
+            )
+            .with("param", "process")
+            .with("known", takes)
+        })
+    }
+}
+
+/// The process a package is made by: `asked`, else the file's, else
+/// `sheet_metal` when `sheet` reads the part a sheet and the service
+/// takes it, else the service's first. A sheet process on a part that
+/// isn't one is `manufacture_not_sheet`.
+pub(crate) fn choose(
+    service: &'static Service,
+    part: &str,
+    asked: Option<&str>,
+    file: &ManufactureFile,
+    sheet: &std::result::Result<(), Error>,
+) -> Result<&'static Process> {
+    let named = asked.or(file.process.as_deref());
+    let p = match named {
+        Some(n) => service.process(n)?,
+        None => match (sheet, service.process("sheet_metal")) {
+            (Ok(()), Ok(p)) => p,
+            _ => {
+                &SERVICES
+                    .iter()
+                    .find(|s| s.name == service.name)
+                    .expect("a service")
+                    .processes[0]
+            }
+        },
+    };
+    if p.name == "sheet_metal"
+        && let Err(e) = sheet
+    {
+        let reason = e
+            .details
+            .get("reason")
+            .cloned()
+            .unwrap_or(json!("not_sheet"));
+        return Err(Error::new(
+            Code::ManufactureNotSheet,
+            format!("{part} isn't a sheet the sheet recognizer reads ({}): package it as cnc, or make it a sheet", reason.as_str().unwrap_or("not_sheet")),
+        )
+        .with("part", part)
+        .with("process", "sheet_metal")
+        .with("reason", reason));
+    }
+    Ok(p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_services_take_their_processes_and_name_their_files() {
+        let cnc = service("jlccnc").unwrap();
+        assert_eq!(
+            cnc.processes.iter().map(|p| p.name).collect::<Vec<_>>(),
+            ["cnc", "sheet_metal"]
+        );
+        let print = service("jlc3dp").unwrap();
+        assert_eq!(
+            print.processes.iter().map(|p| p.name).collect::<Vec<_>>(),
+            ["print"]
+        );
+        assert_eq!(
+            cnc.process("sheet_metal").unwrap().files,
+            [Made::Step, Made::Drawings, Made::FlatDxf]
+        );
+        assert_eq!(
+            print.process("print").unwrap().files,
+            [Made::Step, Made::Stl]
+        );
+        let e = service("pcbway").unwrap_err();
+        assert_eq!(
+            (e.code, &e.details["known"]),
+            (Code::InvalidParam, &json!(["jlccnc", "jlc3dp"]))
+        );
+        let e = print.process("cnc").unwrap_err();
+        assert_eq!(
+            (e.code, &e.details["known"]),
+            (Code::InvalidParam, &json!(["print"]))
+        );
+    }
+
+    #[test]
+    fn the_process_is_asked_then_filed_then_a_sheet_then_the_first() {
+        let cnc = service("jlccnc").unwrap();
+        let filed = |p: &str| {
+            let mut f = ManufactureFile::default();
+            f.set("process", Some(p.into())).unwrap();
+            f
+        };
+        let none = ManufactureFile::default();
+        let sheet: std::result::Result<(), Error> = Ok(());
+        let plain: std::result::Result<(), Error> =
+            Err(Error::new(Code::SheetMetalFailed, "no").with("reason", "not_sheet"));
+        let pick =
+            |asked: Option<&str>, f: &ManufactureFile, s: &std::result::Result<(), Error>| {
+                choose(cnc, "p", asked, f, s).map(|p| p.name)
+            };
+        assert_eq!(
+            pick(Some("cnc"), &filed("sheet_metal"), &sheet).unwrap(),
+            "cnc"
+        );
+        assert_eq!(pick(None, &filed("cnc"), &sheet).unwrap(), "cnc");
+        assert_eq!(pick(None, &none, &sheet).unwrap(), "sheet_metal");
+        assert_eq!(pick(None, &none, &plain).unwrap(), "cnc");
+        let e = pick(Some("sheet_metal"), &none, &plain).unwrap_err();
+        assert_eq!(
+            (e.code, &e.details["reason"]),
+            (Code::ManufactureNotSheet, &json!("not_sheet"))
+        );
+        // A filed process the service doesn't take is refused as asked.
+        let e = choose(service("jlc3dp").unwrap(), "p", None, &filed("cnc"), &sheet).unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam);
+    }
+}
