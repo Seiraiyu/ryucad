@@ -3394,21 +3394,14 @@ fn draw(
         // instruction or a move asks for its wires. A pin it wired to the
         // net's own (a short local wire, no label of its own) isn't
         // counted while that wire still ends on it.
-        // An ask for wires the previous layout already had (and drew by
-        // labels all the same) isn't asked anew: laid out over itself, a
-        // layout is the same (plan 3.A). A move asks anew.
-        let asked_before = |n: usize| {
-            let wire = |i: &Instruction| matches!(i, Instruction::Net { net, style: NetStyle::Wire } if block.net(net) == Some(n));
-            prev.is_some_and(|l| l.instructions.values().any(wire))
-                && !block
-                    .moves
-                    .iter()
-                    .any(|m| matches!(m, Instruction::Net { net, .. } if block.net(net) == Some(n)))
-        };
+        // An ask for wires is tried every time, even one the previous
+        // layout already had and drew by labels all the same (#1482): what
+        // stopped its wires then (another net's wires, a part since moved)
+        // may be gone, and a lasting ask is what the agent wants. Laid out
+        // over itself, a layout is still the same (plan 3.A): wires that
+        // failed fail again, and those that held are kept.
         for (n, list) in &pins_of {
-            if styles[n] != NetStyle::Wire
-                || (asked.get(n) == Some(&NetStyle::Wire) && !asked_before(*n))
-            {
+            if styles[n] != NetStyle::Wire || asked.get(n) == Some(&NetStyle::Wire) {
                 continue;
             }
             let had: BTreeSet<String> = prev_labels(*n)
@@ -7251,6 +7244,141 @@ mod tests {
             out.layout.sheets
         );
         assert!(!out.layout.sheets.is_empty());
+    }
+
+    /// #1482's block: J1's pins 3 to 5 across to U1's PB#, ON and KILL#,
+    /// R2 pulling ON down. Every net is asked for as wires, and every one
+    /// holds: ON is a wire J1.4 to U1.1 with a tee to R2.1.
+    fn ltc2955_block() -> Block {
+        use crate::input::{NetKind, PinKind};
+        use crate::layout::{Instruction, NetStyle};
+        use crate::testing::{connector, ic, net, resistor};
+        let mut b = Block {
+            nets: vec![
+                net("rail:vin", "VIN", NetKind::Supply),
+                net("rail:gnd", "GND", NetKind::Ground),
+                net("pb", "PB#", NetKind::Signal),
+                net("on", "ON", NetKind::Signal),
+                net("kill", "KILL#", NetKind::Signal),
+            ],
+            parts: vec![
+                ic(
+                    "u1",
+                    "U1",
+                    "LTC2955",
+                    &[
+                        ("PB#", PinKind::Input, Some(2)),
+                        ("ON", PinKind::Input, Some(3)),
+                        ("KILL#", PinKind::Input, Some(4)),
+                    ],
+                    &[
+                        ("VIN", PinKind::PowerIn, Some(0)),
+                        ("GND", PinKind::PowerIn, Some(1)),
+                    ],
+                ),
+                connector(
+                    "j1",
+                    "J1",
+                    &[Some(0), None, Some(2), Some(3), Some(4), None, Some(1)],
+                ),
+                resistor("r2", "R2", "100k", [Some(3), Some(1)]),
+            ],
+            sheet: [297_000_000, 210_000_000],
+            ..Block::default()
+        };
+        for (i, n) in ["pb", "on", "kill"].iter().enumerate() {
+            b.instructions.insert(
+                format!("i{i}"),
+                Instruction::Net {
+                    net: (*n).into(),
+                    style: NetStyle::Wire,
+                },
+            );
+        }
+        b.instructions.insert(
+            "i5".into(),
+            Instruction::Near {
+                parts: vec!["r2".into()],
+                to: "u1/2".into(),
+            },
+        );
+        b
+    }
+
+    #[test]
+    fn a_pull_down_on_a_wired_net_is_a_tee() {
+        // #1482.
+        let b = ltc2955_block();
+        let out = lay(&b);
+        let notes: Vec<&Note> = out
+            .notes
+            .iter()
+            .filter(|n| n.code == "net_style_not_held")
+            .collect();
+        for (k, pl) in &out.layout.placed {
+            eprintln!("{k}: {pl:?}");
+        }
+        for (k, r) in &out.layout.routes {
+            eprintln!("route {k}: {r:?}");
+        }
+        assert!(notes.is_empty(), "{notes:?}");
+        assert!(
+            out.layout.routes.contains_key("on"),
+            "{:?}",
+            out.layout.routes
+        );
+        assert!(
+            !out.layout.labels.contains_key("on"),
+            "{:?}",
+            out.layout.labels
+        );
+        // Laid out over itself, it holds again: no label kept from before.
+        let mut again = b.clone();
+        again.previous = Some(out.layout.clone());
+        let out2 = lay(&again);
+        assert_eq!(out2.layout, out.layout);
+    }
+
+    #[test]
+    fn a_wire_ask_that_failed_once_is_tried_again() {
+        // #1482: a layout that drew ON by labels while `net ON wire` was in
+        // force (its wires failed then) isn't kept as it is: laid out
+        // again, ON is routed, and wired it holds.
+        use crate::layout::{Instruction, NetStyle};
+        let b = ltc2955_block();
+        let mut labelled = b.clone();
+        labelled.instructions.insert(
+            "i1".into(),
+            Instruction::Net {
+                net: "on".into(),
+                style: NetStyle::Label,
+            },
+        );
+        let mut before = lay(&labelled).layout;
+        assert!(before.labels.contains_key("on"), "{:?}", before.labels);
+        // As if the ask for wires had been in force when it was laid out.
+        before.instructions.insert(
+            "i1".into(),
+            Instruction::Net {
+                net: "on".into(),
+                style: NetStyle::Wire,
+            },
+        );
+        let mut again = b.clone();
+        again.previous = Some(before);
+        let out = lay(&again);
+        let notes: Vec<&Note> = out
+            .notes
+            .iter()
+            .filter(|n| n.code == "net_style_not_held")
+            .collect();
+        assert!(notes.is_empty(), "{notes:?}");
+        assert!(
+            !out.layout.labels.contains_key("on"),
+            "{:?}",
+            out.layout.labels
+        );
+        assert!(out.layout.routes.contains_key("on"));
     }
 
     #[test]
