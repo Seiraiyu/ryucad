@@ -1072,3 +1072,96 @@ fn the_pedestals_pass_rolls_past_half_its_feet_end_curves() {
         );
     }
 }
+
+/// An ellipse's perimeter, by Simpson's rule over 20,000 panels.
+fn ellipse_perimeter(a: f64, b: f64) -> f64 {
+    let n = 20_000;
+    let h = 2.0 * PI / f64::from(n);
+    let f = |t: f64| math::hypot(a * math::sin(t), b * math::cos(t));
+    (0..=n)
+        .map(|i| {
+            let k = if i == 0 || i == n {
+                1.0
+            } else if i % 2 == 1 {
+                4.0
+            } else {
+                2.0
+            };
+            k * f(h * f64::from(i))
+        })
+        .sum::<f64>()
+        * h
+        / 3.0
+}
+
+/// An elliptic prism's volume with its top rim filleted at `r` below the
+/// rim's least curvature radius: the corner's area A = r²(1 − π/4) along
+/// the rim's length L, less its first moment about the edge, M = r³(10 −
+/// 3π)/12, times the rim's total curvature, ∫κ ds = 2π (a section's area
+/// element at depth u in from a convex planar edge scales by 1 − κu).
+fn elliptic_rim_filleted(a: f64, b: f64, h: f64, r: f64) -> f64 {
+    let area = r * r * (1.0 - PI / 4.0);
+    let moment = r * r * r * (10.0 - 3.0 * PI) / 12.0;
+    PI * a * b * h - (area * ellipse_perimeter(a, b) - 2.0 * PI * moment)
+}
+
+/// #1835 on its simplest edge: 12 seeded upright elliptic prisms, 15 to
+/// 30 mm across, b/a from 0.4 to 0.8, turned about z and placed anywhere,
+/// their top rims filleted at 0.5 to 0.9 of their least curvature radius
+/// b²/a. Past half of it the fillet's tube folds and its face is a pipe
+/// banded between its feet (ryukei 34.A). Each builds, checks clean and
+/// holds the closed form within 1e-3 (the mesh at a chord of a/1000 reads
+/// up to 3.6e-4 off). Tilted placements are #1952's.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn elliptic_rims_filleted_past_half_their_curvature() {
+    let mut g = Lcg::new(0x3441_7069_7065);
+    let z = Vector3::new(0.0, 0.0, 1.0).normalize().unwrap();
+    for case in 0..12 {
+        let t = Vector3::new(
+            g.next_f64(-50.0, 50.0),
+            g.next_f64(-50.0, 50.0),
+            g.next_f64(-50.0, 50.0),
+        ) * MM;
+        let place = Rigid::translation(t).then_after(&Rigid::rotation(z, g.next_f64(0.0, PI)));
+        let a = g.next_f64(15.0, 30.0) * MM;
+        let b = a * g.next_f64(0.4, 0.8);
+        let h = g.next_f64(10.0, 20.0) * MM;
+        let r = b * b / a * g.next_f64(0.5, 0.9);
+        let body = ryukei_testkit::blend_bytes::elliptic_prism(a, b, h, &place).unwrap();
+        let top = edges_where(&body, &place, |p, q| at(p[2], h) && at(q[2], h));
+        assert_eq!(top.len(), 1, "case {case}");
+        let (out, _) =
+            blend(K, &body, &[fillet(top[0], r)]).unwrap_or_else(|e| panic!("case {case}: {e:?}"));
+        assert_eq!(check_intersections(&out), [], "case {case}");
+        let want = elliptic_rim_filleted(a, b, h, r);
+        let got = volume(&out, 1e-3 * a);
+        assert!(
+            (got - want).abs() <= 1e-3 * want,
+            "case {case}: {got} against {want}"
+        );
+    }
+}
+
+/// At the rim's least curvature radius (and just below it, past where the
+/// band's margin leaves the section clear of the centres of curvature) the
+/// fillet is refused, naming the rim.
+#[test]
+fn an_elliptic_rim_at_its_least_curvature_radius_is_refused() {
+    let place = Rigid::IDENTITY;
+    let b = ryukei_testkit::blend_bytes::elliptic_prism(20.0 * MM, 10.0 * MM, 10.0 * MM, &place)
+        .unwrap();
+    let top = edges_where(&b, &place, |p, q| {
+        at(p[2], 10.0 * MM) && at(q[2], 10.0 * MM)
+    });
+    for r in [5.0, 4.999] {
+        assert_eq!(
+            refused(blend(K, &b, &[fillet(top[0], r * MM)])),
+            BlendError::RadiusTooLarge { edge: top[0] },
+            "{r} mm"
+        );
+    }
+}

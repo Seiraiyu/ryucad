@@ -174,6 +174,38 @@ pub fn band_case(data: &[u8]) -> Option<BlendCase> {
     Some(BlendCase { body, blends })
 }
 
+/// An upright elliptic prism (ryukei 34.A, #1835): semi-axes `a` along x
+/// and `b` along y (`a >= b`), from z = 0 to `h`, extruded from one
+/// ellipse segment and placed by `place`. Its rims' least curvature
+/// radius is b²/a, at the ends of the major axis. `None` where the sizes
+/// give no profile.
+pub fn elliptic_prism(a: f64, b: f64, h: f64, place: &ryukei::geom::Rigid) -> Option<Body> {
+    use ryukei::geom::{Curve2, Ellipse2, Frame, Frame2, Point2, Point3, Vector2, Vector3};
+    use ryukei::sweep::{Loop, LoopKey, Profile, Segment, SegmentKey, ValidProfile, extrude};
+    let f = Frame2::new(Point2::new(0.0, 0.0), Vector2::new(1.0, 0.0), true).ok()?;
+    let curve = Curve2::Ellipse2(Ellipse2::new(f, a, b).ok()?);
+    let z = Vector3::new(0.0, 0.0, 1.0);
+    let frame = Frame::new(Point3::ORIGIN, z, Vector3::new(1.0, 0.0, 0.0)).ok()?;
+    let profile = ValidProfile::new(Profile {
+        frame,
+        loops: vec![Loop {
+            key: LoopKey(1),
+            segments: vec![Segment {
+                key: SegmentKey(10),
+                curve,
+                t0: 0.0,
+                t1: core::f64::consts::TAU,
+            }],
+        }],
+    })
+    .ok()?;
+    extrude(OpKey(2), &profile, z, 0.0, h)
+        .ok()?
+        .0
+        .transformed(place)
+        .ok()
+}
+
 /// Edges kinked within a blend's reach (ryukei 32.B, #1786): a 2 × 1
 /// prism whose long side bends by a small angle halfway along it (from
 /// 1e-9 to 1e-4 rad, what a sketch's points written short leave), its top
