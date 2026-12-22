@@ -214,9 +214,20 @@ pub fn layout(font: &Font<'_>, spec: &Spec<'_>) -> Result<Layout, LayoutError> {
     })
 }
 
-/// Refuses the characters the font lacks (Task 8 fills this in).
-pub(crate) fn missing(_font: &Font<'_>, _text: &str) -> Result<(), LayoutError> {
-    Ok(())
+/// Refuses the characters the font lacks, each once, in order of first
+/// use: no `.notdef` box is ever laid out.
+pub(crate) fn missing(font: &Font<'_>, text: &str) -> Result<(), LayoutError> {
+    let mut out: Vec<char> = Vec::new();
+    for c in text.chars().filter(|&c| c != '\n') {
+        if font.glyph(c).is_none() && !out.contains(&c) {
+            out.push(c);
+        }
+    }
+    if out.is_empty() {
+        Ok(())
+    } else {
+        Err(LayoutError::Missing(out))
+    }
 }
 
 /// A piece's point at `t` by de Casteljau.
@@ -453,5 +464,17 @@ mod tests {
             }
         }
         assert!(layout(&f, &spec("  x")).unwrap().ink_bounds().is_some());
+    }
+
+    #[test]
+    fn every_missing_character_is_named_once_in_order() {
+        let f = inter();
+        // U+F0000 and U+10FFFD are supplementary private-use: Inter has neither
+        // (it has U+E000, its own mark).
+        let text = "A\u{10FFFD}B\u{F0000}\u{10FFFD}";
+        assert_eq!(
+            layout(&f, &spec(text)).err(),
+            Some(LayoutError::Missing(vec!['\u{10FFFD}', '\u{F0000}']))
+        );
     }
 }
