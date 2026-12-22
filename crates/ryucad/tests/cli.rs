@@ -7649,17 +7649,14 @@ fn sections_from_the_cli() {
     };
     assert_eq!(
         cut(&["section", "xy", "--offset", "5", "--flip"]),
-        // The origin in the project's unit too (#1637).
-        json!([{"origin_m": [0.0, 0.0, 0.005], "origin": "(0 mm, 0 mm, 5 mm)",
-                "normal": [0.0, 0.0, -1.0]}])
+        // A plane keeps no unit sibling (#1637): it is read back strictly.
+        json!([{"origin_m": [0.0, 0.0, 0.005], "normal": [0.0, 0.0, -1.0]}])
     );
     assert_eq!(
         cut(&["section", "--origin", "1,2,3", "--normal", "0,0,2", "--add"]),
         json!([
-            {"origin_m": [0.0, 0.0, 0.005], "origin": "(0 mm, 0 mm, 5 mm)",
-             "normal": [0.0, 0.0, -1.0]},
-            {"origin_m": [0.001, 0.002, 0.003], "origin": "(1 mm, 2 mm, 3 mm)",
-             "normal": [0.0, 0.0, 1.0]}
+            {"origin_m": [0.0, 0.0, 0.005], "normal": [0.0, 0.0, -1.0]},
+            {"origin_m": [0.001, 0.002, 0.003], "normal": [0.0, 0.0, 1.0]}
         ])
     );
     assert_eq!(cut(&["section"]).as_array().unwrap().len(), 2);
