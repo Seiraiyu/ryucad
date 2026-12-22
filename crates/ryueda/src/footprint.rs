@@ -23,8 +23,9 @@ pub const FORMAT: u64 = 5;
 /// 22.B), 2 when a model is a ryucad part (ryueda 9.B), else 1, so an
 /// older ryueda reads every footprint written without them.
 pub fn format_of(f: &Footprint) -> u64 {
-    // A pad's paste use (ryueda 16.B).
-    if f.pads.values().any(|p| p.paste.is_some()) {
+    // A pad's paste use (ryueda 16.B), or a standoff (ryueda 16.E,
+    // question 2258).
+    if f.pads.values().any(|p| p.paste.is_some()) || f.standoff_nm.is_some() {
         return 5;
     }
     if !f.jumpers.is_empty() {
@@ -74,6 +75,10 @@ pub struct Footprint {
     /// what height keepouts judge; ryucad's PCBA import measures it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height_nm: Option<i64>,
+    /// How far its body's underside stands off the board (ryueda 16.E):
+    /// a part's height span is `[standoff_nm, height_nm]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standoff_nm: Option<i64>,
     /// Pads joined inside the part (KiCad's jumper pad groups; ryueda
     /// 22.C): each group by pad number, a group of one number every pad
     /// of that number. Connectivity takes a group's pads as joined, so

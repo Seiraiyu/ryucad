@@ -128,6 +128,24 @@ pub fn frame_of(body: &[Point], pads: &[Point], rotation_mdeg: i64) -> Frame {
     }
 }
 
+/// The turn a box's placed corners show, in millidegrees: 0 when its
+/// sides lie along the board's axes (a quarter turn, exact).
+pub fn turn_of(corners: &[Point]) -> i64 {
+    let [a, b, ..] = corners else { return 0 };
+    if a.x == b.x || a.y == b.y {
+        return 0;
+    }
+    let t = ryu_math::atan2((b.y - a.y) as f64, (b.x - a.x) as f64);
+    (t * 180.0 / core::f64::consts::PI * 1000.0).round() as i64
+}
+
+/// The gap between two height spans (negative when they overlap), or
+/// `None` when either part states no height (ryueda 16.E).
+pub fn height_gap(a: Option<(i64, i64)>, b: Option<(i64, i64)>) -> Option<i64> {
+    let ((a0, a1), (b0, b1)) = (a?, b?);
+    Some((b0 - a1).max(a0 - b1))
+}
+
 /// `o`'s body box in `f`'s frame.
 fn seen_from(f: &Frame, o: &Frame) -> Rect {
     if f.mdeg == 0 {

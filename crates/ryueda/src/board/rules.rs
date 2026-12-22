@@ -337,7 +337,22 @@ pub struct ComponentSpacing {
     pub vertical_nm: Option<i64>,
 }
 
+impl Facing {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Facing::Side => "side",
+            Facing::End => "end",
+            Facing::SideEnd => "side_end",
+        }
+    }
+}
+
 impl ComponentSpacing {
+    /// Its largest figure.
+    pub fn reach(&self) -> i64 {
+        self.side_nm.max(self.end_nm).max(self.side_end_nm)
+    }
+
     /// The gap two bodies facing `f` need.
     pub fn of(&self, f: Facing) -> i64 {
         match f {
@@ -2208,6 +2223,42 @@ impl Rules {
         })
     }
 
+    /// The largest component spacing any rule sets, 0 when none does
+    /// (ryueda 16.E): how far apart two courtyards are judged.
+    pub fn spacing_reach(&self) -> i64 {
+        self.file
+            .defaults
+            .component_spacing
+            .iter()
+            .chain(
+                self.order
+                    .iter()
+                    .filter_map(|(_, r)| r.set.component_spacing.as_ref()),
+            )
+            .map(ComponentSpacing::reach)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// A part's subject by its owner (`<board>:<label>`), with no kind or
+    /// layer (ryueda 16.E). `labels` is [`Rules::labels`].
+    pub fn subject_owner<'a>(
+        &'a self,
+        owner: &'a str,
+        labels: &BTreeMap<&'a str, &'a PartFacts>,
+    ) -> crate::query::Subject<'a> {
+        let mut s = self.subject_net(None);
+        if let Some((_, label)) = owner.split_once(':') {
+            s.part = Some(label);
+            if let Some(f) = labels.get(label) {
+                s.footprint = f.footprint.as_deref();
+                s.category = f.category.as_deref();
+                s.part_classes = Some(&f.classes);
+            }
+        }
+        s
+    }
+
     /// The height gap two parts' rule asks, when it sets one (ryueda 16.E).
     pub fn spacing_vertical(
         &self,
@@ -3283,7 +3334,8 @@ pub fn measurement(code: Code, details: &serde_json::Value) -> Option<(i64, bool
         | Code::DrcSameNetSpacing
         | Code::DrcHoleClearance
         | Code::DrcEdgeClearance
-        | Code::DrcHoleSpacing => Some((get("distance_nm")?, false)),
+        | Code::DrcHoleSpacing
+        | Code::DrcComponentSpacing => Some((get("distance_nm")?, false)),
         Code::DrcTrackWidth | Code::DrcMaskSliver => Some((get("width_nm")?, false)),
         // 8.C's: worse is past the bound broken, further off the gap or
         // target, or more skew or uncoupled length.

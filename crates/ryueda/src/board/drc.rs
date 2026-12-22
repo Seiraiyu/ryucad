@@ -2866,7 +2866,8 @@ fn edge_rule_kind(source: &str) -> (&str, &str) {
     }
 }
 
-/// Courtyards touching, and courtyards judged by their box.
+/// Courtyards touching, courtyards judged by their box, and parts nearer
+/// than their component spacing (ryueda 16.E).
 pub fn courtyards(
     c: &Connectivity,
     s: &BoardShapes,
@@ -2875,6 +2876,25 @@ pub fn courtyards(
     scope: Scope,
 ) -> Vec<Finding> {
     let gap = rules.courtyard_clearance().value;
+    // Pairs are sought as far as the widest component spacing (16.E).
+    let reach = gap.max(rules.spacing_reach());
+    let labels = rules.labels();
+    let pads: HashMap<&str, Vec<ryu_board::geom::Point>> = if reach > gap {
+        let mut m: HashMap<&str, Vec<_>> = HashMap::new();
+        for p in &s.pads {
+            m.entry(p.occurrence.as_str()).or_default().push(p.at);
+        }
+        m
+    } else {
+        HashMap::new()
+    };
+    let frame = |c: &super::shapes::CourtyardInfo| {
+        let at = pads
+            .get(c.occurrence.as_str())
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        super::dfa::frame_of(&c.frame, at, super::dfa::turn_of(&c.frame))
+    };
     let opts = BodyOptions::default();
     let mut out: Vec<Finding> = s
         .courtyards
@@ -2918,7 +2938,7 @@ pub fn courtyards(
                     .collect(),
                 opts,
             )
-            .pairs(0, gap)
+            .pairs(0, reach)
             .into_iter()
             .map(|p| (p.a, p.b))
             .collect()
@@ -2934,7 +2954,7 @@ pub fn courtyards(
                 let Some(b) = index.body(&keys[i]) else {
                     continue;
                 };
-                for n in index.near_body(usize::from(x.bottom), b, gap) {
+                for n in index.near_body(usize::from(x.bottom), b, reach) {
                     if let Some(&j) = at.get(&n.key)
                         && j != i
                     {
@@ -2944,6 +2964,61 @@ pub fn courtyards(
             }
             pairs.into_iter().collect()
         }
+    };
+    // Two parts' bodies nearer than the spacing they need facing as they
+    // do, unless a height gap clears them (ryueda 16.E).
+    let spacing = |na: &str,
+                   nb: &str,
+                   a: &super::shapes::CourtyardInfo,
+                   b: &super::shapes::CourtyardInfo,
+                   ba: &Body,
+                   bb: &Body| {
+        let (sa, sb) = (
+            rules.subject_owner(&a.owner, &labels),
+            rules.subject_owner(&b.owner, &labels),
+        );
+        let facing = super::dfa::facing(&frame(a), &frame(b));
+        let need = rules.spacing_need(&sa, &sb, facing)?;
+        if need.value <= gap {
+            return None;
+        }
+        let vertical = rules.spacing_vertical(&sa, &sb);
+        if let Some(v) = vertical
+            && super::dfa::height_gap(a.span, b.span).is_some_and(|g| g >= v)
+        {
+            return None;
+        }
+        let d = measure::distance(ba, bb)?;
+        let verdict = under(&d, need.value);
+        if verdict == Verdict::No {
+            return None;
+        }
+        let mut details = json!({
+            "parts": [na, nb],
+            "facing": facing,
+            "distance_nm": d.nm,
+            "rule_nm": need.value,
+            "rule": need.source,
+            "rule_kind": "component_spacing",
+            "uncertain": verdict == Verdict::Uncertain,
+        });
+        if let Some(v) = vertical {
+            details["vertical_nm"] = json!(v);
+        }
+        Some(finding(
+            Code::DrcComponentSpacing,
+            Severity::Error,
+            board,
+            vec![na.to_owned(), nb.to_owned()],
+            format!(
+                "{na} and {nb} are {} nm apart facing {}, under the {} nm spacing ({})",
+                d.nm,
+                facing.as_str(),
+                need.value,
+                need.source
+            ),
+            details,
+        ))
     };
     let found: Vec<Finding> = pairs
         .into_par_iter()
@@ -2982,7 +3057,10 @@ pub fn courtyards(
                 measure::closer(&ba, &bb, gap)
             };
             if v == Verdict::No {
-                return None;
+                if reach <= gap {
+                    return None;
+                }
+                return spacing(&na, &nb, a, b, &ba, &bb);
             }
             Some(finding(
                 Code::DrcCourtyardOverlap,
@@ -4149,6 +4227,7 @@ const SCOPED: &[Code] = &[
     Code::DrcHoleClearance,
     Code::DrcCourtyardOpen,
     Code::DrcCourtyardOverlap,
+    Code::DrcComponentSpacing,
     Code::DrcKeepout,
     Code::SilkOverlap,
     Code::SilkTextSmall,
@@ -9069,6 +9148,93 @@ mod tests {
         );
         assert_eq!(codes(&f), [Code::DrcCourtyardOpen]);
         assert_eq!(f[0].severity, Severity::Warning);
+    }
+
+    /// Two 1.6 × 0.8 mm bodies at `a` and `b`, under `rules`, their
+    /// spacing findings (ryueda 16.E).
+    fn spaced(
+        rules: serde_json::Value,
+        a: (i64, i64),
+        b: (i64, i64),
+        spans: Option<((i64, i64), (i64, i64))>,
+    ) -> Vec<Finding> {
+        let mut s = board(20 * MM, 20 * MM);
+        s.courtyard("r1", a, (1600 * UM, 800 * UM), false);
+        if let Some((x, _)) = spans {
+            s.span(x.0, x.1);
+        }
+        s.courtyard("r2", b, (1600 * UM, 800 * UM), false);
+        if let Some((_, y)) = spans {
+            s.span(y.0, y.1);
+        }
+        let rules = rules_with(serde_json::from_value(rules).unwrap(), &[]);
+        courtyards(&connect::connect("b", &s), &s, "b", &rules, Scope::All)
+    }
+
+    #[test]
+    fn parts_nearer_than_their_spacing_are_found_by_facing() {
+        let rules = json!({"defaults": {"component_spacing":
+            {"side_nm": 300000, "end_nm": 500000, "side_end_nm": 400000}}});
+        // End to end, 450 µm apart: under 500 µm.
+        let f = spaced(rules.clone(), (5 * MM, 5 * MM), (7050 * UM, 5 * MM), None);
+        assert_eq!(codes(&f), [Code::DrcComponentSpacing]);
+        assert_eq!(f[0].refs, ["b:r1", "b:r2"]);
+        assert_eq!(f[0].details["facing"], "end");
+        assert_eq!(f[0].details["rule_nm"], 500000);
+        assert_eq!(f[0].details["distance_nm"], 450000);
+        assert_eq!(f[0].details["rule"], "board");
+        assert_eq!(f[0].details["rule_kind"], "component_spacing");
+        // Side by side 450 µm apart passes: side is 300 µm.
+        let f = spaced(rules.clone(), (5 * MM, 5 * MM), (5 * MM, 6250 * UM), None);
+        assert!(f.is_empty(), "{f:#?}");
+        // Corner to corner, 250 µm apart both ways (354 µm): side to
+        // end, 400 µm.
+        let f = spaced(
+            rules.clone(),
+            (5 * MM, 5 * MM),
+            (6850 * UM, 6050 * UM),
+            None,
+        );
+        assert_eq!(codes(&f), [Code::DrcComponentSpacing]);
+        assert_eq!(f[0].details["facing"], "side_end");
+        // Off until set.
+        let f = spaced(json!({}), (5 * MM, 5 * MM), (7050 * UM, 5 * MM), None);
+        assert!(f.is_empty(), "{f:#?}");
+    }
+
+    #[test]
+    fn touching_bodies_are_courtyard_overlap_alone() {
+        let rules = json!({"defaults": {"component_spacing":
+            {"side_nm": 300000, "end_nm": 300000, "side_end_nm": 300000}}});
+        let f = spaced(rules, (5 * MM, 5 * MM), (6600 * UM, 5 * MM), None);
+        assert_eq!(codes(&f), [Code::DrcCourtyardOverlap]);
+    }
+
+    #[test]
+    fn a_vertical_gap_clears_an_overhang() {
+        let rules = |v: Option<i64>| {
+            let mut c = json!({"side_nm": 1000000, "end_nm": 1000000, "side_end_nm": 1000000});
+            if let Some(v) = v {
+                c["vertical_nm"] = json!(v);
+            }
+            json!({"defaults": {"component_spacing": c}})
+        };
+        // r1 stands 3 mm off the board, r2 is 0.5 mm tall, 500 µm apart.
+        let spans = Some(((3 * MM, 5 * MM), (0, 500 * UM)));
+        let (a, b) = ((5 * MM, 5 * MM), (7100 * UM, 5 * MM));
+        assert!(spaced(rules(Some(MM)), a, b, spans).is_empty());
+        // A gap under vertical_nm, no vertical_nm, or no heights: found.
+        let f = spaced(rules(Some(3 * MM)), a, b, spans);
+        assert_eq!(codes(&f), [Code::DrcComponentSpacing]);
+        assert_eq!(f[0].details["vertical_nm"], 3 * MM);
+        assert_eq!(
+            codes(&spaced(rules(None), a, b, spans)),
+            [Code::DrcComponentSpacing]
+        );
+        assert_eq!(
+            codes(&spaced(rules(Some(MM)), a, b, None)),
+            [Code::DrcComponentSpacing]
+        );
     }
 
     /// #1615: two parts with one label (a merge's) are named by their

@@ -98,6 +98,12 @@ pub struct CourtyardInfo {
     pub open: bool,
     /// The part is on the bottom.
     pub bottom: bool,
+    /// Its box in the footprint's own frame, its corners placed on the
+    /// board (ryueda 16.E): the frame a part's facing is judged in.
+    pub frame: Vec<Point>,
+    /// The heights its body spans above its side, `[standoff, height]`,
+    /// when its footprint states a height (ryueda 16.E).
+    pub span: Option<(i64, i64)>,
 }
 
 /// A designator as drawn (#1095): whose, on which layer, its strokes.
@@ -1050,12 +1056,28 @@ fn one(
         .filter(|g| g.layer == "courtyard.top")
         .collect();
     if let Some((shape, open)) = super::courtyard::of_graphics(&court) {
+        let frame = shape
+            .bounds()
+            .map(|r| {
+                [
+                    r.min,
+                    Point::new(r.max.x, r.min.y),
+                    r.max,
+                    Point::new(r.min.x, r.max.y),
+                ]
+                .into_iter()
+                .map(|p| place.point(p))
+                .collect()
+            })
+            .unwrap_or_default();
         out.courtyards.push(CourtyardInfo {
             owner: owner.clone(),
             occurrence: o.reference.clone(),
             shape: shape.placed(&place, Polarity::Positive),
             open,
             bottom: flipped,
+            frame,
+            span: f.height_nm.map(|h| (f.standoff_nm.unwrap_or(0), h)),
         });
     }
     for (kid, k) in &f.keepouts {

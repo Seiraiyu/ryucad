@@ -1029,6 +1029,7 @@ pub fn to_footprint(
             .get("HEIGHT")
             .and_then(|h| length_text(h, r))
             .filter(|&h| h > 0),
+        standoff_nm: None,
         jumpers: Vec::new(),
     };
     let id = |k: &str, n: usize| Id::parse(&format!("{k}{n}"), "footprint object").expect("an ID");

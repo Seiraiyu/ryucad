@@ -456,13 +456,29 @@ impl BoardShapes {
         size: (i64, i64),
         open: bool,
     ) -> &mut Self {
+        let shape = rect(Point::new(at.0, at.1), size.0, size.1);
+        let r = shape.bounds().expect("a box");
         self.courtyards.push(super::shapes::CourtyardInfo {
             owner: format!("b:{occ}"),
             occurrence: occ.into(),
-            shape: rect(Point::new(at.0, at.1), size.0, size.1),
+            shape,
             open,
             bottom: false,
+            frame: vec![
+                r.min,
+                Point::new(r.max.x, r.min.y),
+                r.max,
+                Point::new(r.min.x, r.max.y),
+            ],
+            span: None,
         });
+        self
+    }
+
+    /// The last courtyard's part spans `[from, to]` above the board
+    /// (ryueda 16.E).
+    pub fn span(&mut self, from: i64, to: i64) -> &mut Self {
+        self.courtyards.last_mut().expect("a courtyard").span = Some((from, to));
         self
     }
 
