@@ -666,6 +666,34 @@ impl Pipe {
         Ok(p)
     }
 
+    /// The band of `θ` two directions from the spine span over `params`
+    /// (design 1448, shared by offsets and fillets since ryukei 34.A): each
+    /// direction's angle from `e₁` towards `e₂` at every parameter,
+    /// unwrapped along them from `0`, grown by a twentieth of the band's
+    /// width and a thousandth of a radian each way. The margin only sizes
+    /// the domain: a rail that leaves the band fails its pcurve's fit,
+    /// which refuses the operation. `None` where the frame isn't defined.
+    pub(crate) fn band_spanned(
+        &self,
+        params: impl IntoIterator<Item = f64>,
+        dirs: impl Fn(f64) -> [Vector3; 2],
+    ) -> Option<[f64; 2]> {
+        let (mut lo, mut hi, mut prev) = (0.0f64, 0.0f64, [0.0f64; 2]);
+        for t in params {
+            let e1 = self.normal(t, 0.0)?.get();
+            let e2 = self.normal(t, core::f64::consts::FRAC_PI_2)?.get();
+            for (k, w) in dirs(t).into_iter().enumerate() {
+                let mut th = math::atan2(w.dot(e2), w.dot(e1));
+                th += TAU * ((prev[k] - th) / TAU).round();
+                prev[k] = th;
+                lo = lo.min(th);
+                hi = hi.max(th);
+            }
+        }
+        let m = 0.05 * (hi - lo) + 1e-3;
+        Some([lo - m, hi + m])
+    }
+
     /// The band of `θ` a banded pipe is certified over.
     pub(crate) fn band(&self) -> Option<[f64; 2]> {
         self.band
@@ -1053,6 +1081,27 @@ impl Pipe {
             .flat_map(|_| TURN.iter().map(|&(.., w)| w))
             .collect();
         let surface = NurbsSurface::new([along, turn_knots()?], points, Some(weights))?;
+        // A banded pipe's form is its band of the turn alone, so the turn
+        // past it, which may fold, is never written (ryukei 34.A).
+        let surface = match self.band {
+            Some(band) => {
+                let range = band.map(|t| Reparam::Angle.to_nurbs(t));
+                let part = surface.part(super::nurbs::Direction::V, range)?;
+                // `part` takes a periodic direction's range modulo its
+                // period; the knots go back by whole turns so that
+                // `Reparam::Angle` maps the band onto them.
+                let v = &part.knots()[1];
+                let turns = ((v.domain()[0] - range[0]) / TAU).round() * TAU;
+                let knots: Vec<f64> = v.knots().iter().map(|k| k - turns).collect();
+                let v = KnotVector::clamped(v.degree(), &knots, v.mults())?;
+                NurbsSurface::new(
+                    [part.knots()[0].clone(), v],
+                    part.control_points().collect(),
+                    Some(part.weights().to_vec()),
+                )?
+            }
+            None => surface,
+        };
         Ok((surface, [Reparam::Identity, Reparam::Angle], worst))
     }
 

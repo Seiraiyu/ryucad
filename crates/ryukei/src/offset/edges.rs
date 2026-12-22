@@ -392,27 +392,10 @@ fn banded(
     .ok()?;
     let [t0, t1] = body.edges[e].interval;
     // The anchor is fin 0's face offset, so `e₁` points at fin 0's rail:
-    // its angle stays near 0 and needs no unwrapping, and the band starts
-    // from 0. Fin 1's angle is unwrapped along the edge.
-    let (mut lo, mut hi, mut prev) = (0.0f64, 0.0f64, 0.0f64);
-    for i in 0..=64 {
-        let t = t0 + (t1 - t0) * f64::from(i) / 64.0;
-        let e1 = raw.normal(t, 0.0)?.get();
-        let e2 = raw.normal(t, core::f64::consts::FRAC_PI_2)?.get();
-        for (k, &fin) in fins.iter().enumerate() {
-            let w = plan.normal(fin, t) * d.signum();
-            let mut th = crate::math::atan2(w.dot(e2), w.dot(e1));
-            debug_assert!(k == 1 || th.abs() < 1e-3, "fin 0's rail at θ = {th}, not 0");
-            if k == 1 {
-                th += core::f64::consts::TAU * ((prev - th) / core::f64::consts::TAU).round();
-                prev = th;
-            }
-            lo = lo.min(th);
-            hi = hi.max(th);
-        }
-    }
-    let m = 0.05 * (hi - lo) + 1e-3;
-    raw.banded([lo - m, hi + m]).ok()
+    // its angle stays near 0, and fin 1's is unwrapped along the edge.
+    let params = (0..=64).map(|i| t0 + (t1 - t0) * f64::from(i) / 64.0);
+    let band = raw.band_spanned(params, |t| fins.map(|fin| plan.normal(fin, t) * d.signum()))?;
+    raw.banded(band).ok()
 }
 
 /// An inverted fill about a circle edge of radius `R <= |d|`: the ball

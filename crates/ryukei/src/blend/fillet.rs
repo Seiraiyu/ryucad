@@ -36,14 +36,41 @@ pub(crate) fn fillet_surface(
     feet: [crate::geom::Point3; 2],
 ) -> Result<(Surface, Sense), SurfaceFail> {
     let pipe = |curve: Curve| {
-        let p = if anchor.frame().is_some() {
-            Pipe::new(curve, spine.radius, anchor.clone())
-        } else {
-            let (pc, map) = &spine.pcurves[k];
-            Pipe::on_rail(curve, spine.radius, anchor.clone(), pc.clone(), *map)
+        let made = |curve: Curve, folding: bool| {
+            if anchor.frame().is_some() {
+                if folding {
+                    Pipe::new_folding(curve, spine.radius, anchor.clone())
+                } else {
+                    Pipe::new(curve, spine.radius, anchor.clone())
+                }
+            } else {
+                let (pc, map) = &spine.pcurves[k];
+                if folding {
+                    Pipe::on_rail_folding(curve, spine.radius, anchor.clone(), pc.clone(), *map)
+                } else {
+                    Pipe::on_rail(curve, spine.radius, anchor.clone(), pc.clone(), *map)
+                }
+            }
         };
-        p.map(|p| Surface::Pipe(Arc::new(p)))
-            .map_err(|_| SurfaceFail::TooLarge)
+        let p = match made(curve.clone(), false) {
+            Ok(p) => p,
+            // Past half the edge's curvature radius the whole turn folds,
+            // but the section between the feet may not: the pipe over the
+            // band of θ the feet span, certified there (#1835).
+            Err(_) => {
+                let raw = made(curve.clone(), true).map_err(|_| SurfaceFail::TooLarge)?;
+                let [d0, d1] = curve.domain();
+                let params = (0..=64).map(|i| d0 + (d1 - d0) * f64::from(i) / 64.0);
+                let band = raw
+                    .band_spanned(params, |t| {
+                        let c = spine.curve.point(t);
+                        [spine.foot(0, t) - c, spine.foot(1, t) - c]
+                    })
+                    .ok_or(SurfaceFail::TooLarge)?;
+                raw.banded(band).map_err(|_| SurfaceFail::TooLarge)?
+            }
+        };
+        Ok(Surface::Pipe(Arc::new(p)))
     };
     let sense = if spine.convex {
         Sense::Forward
