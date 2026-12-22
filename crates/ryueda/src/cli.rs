@@ -1053,6 +1053,9 @@ enum FootprintCmd {
     },
     /// Apply a batch of ops (add, remove, set, move on pads, graphics,
     /// keepouts, fields and models) all or nothing, and set its fields.
+    /// A pad's kind is smd, through, connector or npth; a keepout takes
+    /// polygon, layers and keeps; a drill with a diameter is round, one
+    /// with a size a slot.
     /// A through pad also takes "stack": {"inner": {"shape", "size"},
     /// "bottom": {...}, "layers": {"in1": {...}}} and "unused": keep,
     /// remove or remove_keep_ends (ryueda 22.B).
@@ -1924,6 +1927,8 @@ enum BoardCmd {
         outline: Option<String>,
         /// The board's shape from an envelope `ryucad envelope` wrote (ryueda 9.C):
         /// its outline, cutouts, holes and keepouts, MCAD's until detached.
+        /// `ryucad envelope` is in ryucad v0.12.0 or later: running ryucad's
+        /// installer again updates it.
         #[arg(long, value_name = "FILE", conflicts_with = "rect")]
         envelope: Option<PathBuf>,
         /// Copper layers (the preset's by default): N of the preset's copper
@@ -2377,6 +2382,8 @@ enum BoardCmd {
     /// A board's shape from MCAD (ryueda 9.C): `apply` an envelope `ryucad
     /// envelope` wrote (outline, cutouts, NPTH holes up to the preset's largest
     /// drill, keepouts, all MCAD's until detached), or `detach` it.
+    /// `ryucad envelope` is in ryucad v0.12.0 or later: running ryucad's
+    /// installer again updates it.
     #[command(subcommand)]
     Envelope(EnvelopeCmd),
     /// Pours: copper of one net filled over an area or the whole board,
@@ -2826,6 +2833,8 @@ enum EnvelopeCmd {
     /// NPTH holes (larger than the preset's largest drill: routed cutouts) and
     /// its keepouts. Applied again, it replaces what the last one wrote and
     /// nothing else. --check answers envelope_unapplied when it isn't applied.
+    /// The envelope is written by `ryucad envelope`, in ryucad v0.12.0 or
+    /// later.
     Apply {
         board: String,
         /// The envelope's file.
