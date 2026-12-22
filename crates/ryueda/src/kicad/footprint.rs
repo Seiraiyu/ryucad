@@ -327,6 +327,7 @@ pub fn read_node(top: &Sexpr, notes: &mut Notes, embedded: bool) -> Result<Read>
         height_nm: None,
         standoff_nm: None,
         jumpers: Vec::new(),
+        net_ties: Vec::new(),
         name: top.arg(0, "the footprint's name")?.to_owned(),
         description: String::new(),
         tags: Vec::new(),
@@ -343,6 +344,7 @@ pub fn read_node(top: &Sexpr, notes: &mut Notes, embedded: bool) -> Result<Read>
     // KiCad 10's jumpered pads (ryueda 22.C), joined once the pads are read.
     let mut jumper_groups: Vec<Vec<String>> = Vec::new();
     let mut duplicate_jumpers = false;
+    let mut net_tie_groups: Vec<Vec<String>> = Vec::new();
     for node in top.items().iter().skip(1) {
         let Some(head) = node.head() else {
             // KiCad 6 writes `locked` and `placed` bare.
@@ -476,10 +478,25 @@ pub fn read_node(top: &Sexpr, notes: &mut Notes, embedded: bool) -> Result<Read>
                 }
             }
             "duplicate_pad_numbers_are_jumpers" => duplicate_jumpers = yes(node),
+            // `"1,2"`, `"1, 2, 3"`: each string a group (ryueda 16.E).
+            "net_tie_pad_groups" => {
+                for g in node.items().iter().filter_map(Sexpr::text) {
+                    let group: Vec<String> = g
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|n| !n.is_empty())
+                        .map(str::to_owned)
+                        .collect();
+                    if !group.is_empty() {
+                        net_tie_groups.push(group);
+                    }
+                }
+            }
             h => notes.ignore(h),
         }
     }
     jumpers(&mut f, jumper_groups, duplicate_jumpers, notes);
+    net_ties(&mut f, net_tie_groups, notes);
     if embedded {
         // A board's pads carry their nets and pins: board data, not the
         // footprint's.
@@ -534,6 +551,24 @@ fn jumpers(f: &mut Footprint, groups: Vec<Vec<String>>, duplicates: bool, notes:
             if f.jumper_of(&n).is_none() {
                 f.jumpers.push(vec![n]);
             }
+        }
+    }
+}
+
+/// The footprint's net ties: each of KiCad's `net_tie_pad_groups` with
+/// the numbers its pads have (a number it lacks said, a group left with
+/// fewer than two left out), as [`jumpers`] keeps its groups (ryueda 16.E).
+fn net_ties(f: &mut Footprint, groups: Vec<Vec<String>>, notes: &mut Notes) {
+    let numbers: std::collections::BTreeSet<String> =
+        f.pads.values().filter_map(|p| p.number.clone()).collect();
+    for g in groups {
+        let (kept, gone): (Vec<String>, Vec<String>) =
+            g.into_iter().partition(|n| numbers.contains(n));
+        for n in gone {
+            notes.ignore(format!("net_tie_pad_groups.{n}"));
+        }
+        if kept.len() >= 2 {
+            f.net_ties.push(kept);
         }
     }
 }
@@ -1074,6 +1109,42 @@ pub(crate) mod tests {
                 || i.starts_with("pad.zone_layer_connections")),
             "{:?}",
             notes.ignored
+        );
+    }
+
+    #[test]
+    fn net_tie_pad_groups_are_read_as_a_bridged_jumpers_groups() {
+        // ryueda 16.E.
+        let mut notes = Notes::default();
+        let r = read(
+            r#"(footprint "SolderJumper-2_P1.3mm_Bridged_RoundedPad1.0x1.5mm" (net_tie_pad_groups "1,2" "3, 9")
+            (pad "1" smd roundrect (at -0.65 0) (size 1 1.5) (layers "F.Cu"))
+            (pad "2" smd roundrect (at 0.65 0) (size 1 1.5) (layers "F.Cu"))
+            (pad "3" smd roundrect (at 1.65 0) (size 1 1.5) (layers "F.Cu")))"#,
+            &mut notes,
+        )
+        .unwrap();
+        let f = &r.footprint;
+        assert_eq!(f.net_ties, vec![vec!["1".to_owned(), "2".to_owned()]]);
+        assert!(
+            f.jumpers.is_empty(),
+            "a net tie isn't 22.C's same-net jumper group"
+        );
+        assert!(
+            !notes.ignored.iter().any(|x| x == "net_tie_pad_groups"),
+            "{:?}",
+            notes.ignored
+        );
+        assert!(
+            notes.ignored.iter().any(|x| x == "net_tie_pad_groups.9"),
+            "{:?}",
+            notes.ignored
+        );
+        assert_eq!(crate::footprint::format_of(f), 5);
+        assert!(
+            f.check()
+                .iter()
+                .all(|x| x.error.code != Code::InvalidDocument)
         );
     }
 

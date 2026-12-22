@@ -619,6 +619,7 @@ pub fn footprints(
             height_nm: None,
             standoff_nm: None,
             jumpers: Vec::new(),
+            net_ties: Vec::new(),
         };
         for pin in &pkg.pins {
             let number = if names {

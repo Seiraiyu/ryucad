@@ -6591,7 +6591,9 @@ fn kicad_import_from_the_cli() {
         ])
     );
     assert_eq!(r["refused"], json!([]));
-    assert_eq!(r["notices"].as_array().unwrap().len(), 7);
+    // Six: Every_Pad's net_tie_pad_groups, the one field ignored before,
+    // is read since ryueda 16.E.
+    assert_eq!(r["notices"].as_array().unwrap().len(), 6);
     assert!(!p.daemon.join("board/library").exists());
     let listed = p.ok(&["symbol", "list", "--library", "passives"]);
     assert_eq!(listed["symbols"].as_array().unwrap().len(), 3);
