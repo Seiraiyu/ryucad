@@ -174,10 +174,144 @@ pub(crate) fn region_box(body: &Body, region: &Region, reach: f64) -> Box3 {
     region
         .faces
         .iter()
-        .map(|&f| crate::intersect::face_box(body, f))
+        .map(|&f| region_face_box(body, f))
         .reduce(|a, b| a.union(&b))
         .expect("a region holds a face")
         .grow(reach)
+}
+
+/// A region face's box: [`crate::intersect::face_box`], except that a
+/// plane's face is bounded by its edges' own pieces (an arc's, not its
+/// whole ring's), a cylinder's or cone's face turning less than half
+/// way round by its two end arcs over its own turn and its edges, and
+/// any other face turning less than half way round each period by its
+/// patch's box from its first partials' bounds (#1836). A planar face lies within its boundary's box. At a fixed turn each coordinate is linear along the axis, so
+/// the end arcs' boxes hold the face. A large arc's ring reached hundreds
+/// of times the face's size past it (the pedestal's R200 side arcs, ±354
+/// mm for a 50 mm face), and with it every working sheet the region box
+/// sizes, which then met the walls' far sides. `face_box` wherever a fin
+/// has no pcurve, a loop is a lone vertex, or the rings' parameters don't
+/// match the surface's.
+fn region_face_box(body: &Body, f: FaceId) -> Box3 {
+    use crate::geom::{Circle, Curve, Frame, Surface};
+    let full = crate::intersect::face_box(body, f);
+    let surface = &body.surfaces[body.faces[f].surface];
+    let plane = matches!(surface, Surface::Plane(_));
+    let mut spans: [Vec<[f64; 2]>; 2] = [Vec::new(), Vec::new()];
+    let mut edges: Option<Box3> = None;
+    for l in body.face_loops(f) {
+        if body.loops[l].vertex.is_some() {
+            return full;
+        }
+        for fin in body.loop_fins(l) {
+            let fi = &body.fins[fin];
+            let Some(pc) = fi.pcurve else {
+                return full;
+            };
+            let e = &body.edges[fi.edge];
+            let [s0, s1] = e.interval.map(|t| pc.param(t));
+            let b = body.curves2[pc.curve].bounds([s0.min(s1), s0.max(s1)]);
+            spans[0].push([b.min().x, b.max().x]);
+            spans[1].push([b.min().y, b.max().y]);
+            let eb = body.curves[e.curve].piece_bounds(e.interval);
+            edges = Some(edges.map_or(eb, |o| o.union(&eb)));
+        }
+    }
+    let Some(mut out) = edges else {
+        return full;
+    };
+    // A plane's face lies within its boundary's box.
+    if plane {
+        return out;
+    }
+    let (pu, pv) = surface.periods();
+    let (Some(u), Some(v)) = (cover(&spans[0], pu), cover(&spans[1], pv)) else {
+        return full;
+    };
+    let ringed = matches!(surface, Surface::Cylinder(_) | Surface::Cone(_));
+    let frame = surface.frame().filter(|_| ringed);
+    let Some(frame) = frame else {
+        // Any other surface: the patch over the face's parameter box,
+        // within the first partials' bounds of its middle. A face turning
+        // less than half way round each period lies in its boundary's
+        // parameter box, so its patch holds it.
+        let (su, sv) = crate::intersect::first_bound(surface, [u, v]);
+        let reach = 0.5 * (su * (u[1] - u[0]) + sv * (v[1] - v[0]));
+        if !reach.is_finite() {
+            return full;
+        }
+        let mid = surface.point(0.5 * (u[0] + u[1]), 0.5 * (v[0] + v[1]));
+        let patch = Box3::new(mid, mid).grow(reach * (1.0 + 1e-9) + crate::tol::LINEAR_RESOLUTION);
+        return out.union(&patch);
+    };
+    let z = frame.z().get();
+    for t in v {
+        let centre = frame.origin() + z * t;
+        let start = surface.point(0.0, t);
+        let radius = start.distance(centre);
+        if radius < crate::tol::LINEAR_RESOLUTION {
+            out = out.union(&Box3::new(centre, centre));
+            continue;
+        }
+        let Some(ring) = Frame::new(centre, z, start - centre)
+            .ok()
+            .and_then(|fr| Circle::new(fr, radius).ok())
+            .map(Curve::Circle)
+        else {
+            return full;
+        };
+        // The ring's parameter must be the surface's turn.
+        for a in [u[0], u[1], 0.5 * (u[0] + u[1])] {
+            if ring.point(a).distance(surface.point(a, t)) > 1e-9 * (1.0 + radius) {
+                return full;
+            }
+        }
+        out = out.union(&ring.piece_bounds(u));
+    }
+    out
+}
+
+/// The least range holding every span of `spans`: their hull, or where
+/// `period` is some, the least arc holding them all round it (a face's
+/// fins either side of its surface's seam). `None` where that turns half
+/// way round or more, or a span isn't finite.
+fn cover(spans: &[[f64; 2]], period: Option<f64>) -> Option<[f64; 2]> {
+    if spans.is_empty() || spans.iter().flatten().any(|x| !x.is_finite()) {
+        return None;
+    }
+    let Some(p) = period else {
+        let lo = spans.iter().map(|s| s[0]).fold(f64::INFINITY, f64::min);
+        let hi = spans.iter().map(|s| s[1]).fold(f64::NEG_INFINITY, f64::max);
+        return Some([lo, hi]);
+    };
+    // Each span from its start taken into [0, p); then the widest gap
+    // between where the spans so far reach and the next one starts.
+    let mut s: Vec<[f64; 2]> = spans
+        .iter()
+        .map(|&[a, b]| {
+            let a0 = a.rem_euclid(p);
+            [a0, a0 + (b - a)]
+        })
+        .collect();
+    if s.iter().any(|x| x[1] - x[0] >= 0.5 * p) {
+        return None;
+    }
+    s.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut reach = s[0][1];
+    let mut best = (f64::NEG_INFINITY, 0usize);
+    for (i, x) in s.iter().enumerate().skip(1) {
+        if x[0] - reach > best.0 {
+            best = (x[0] - reach, i);
+        }
+        reach = reach.max(x[1]);
+    }
+    // Round past the last span to the first.
+    if s[0][0] + p - reach > best.0 {
+        best = (s[0][0] + p - reach, 0);
+    }
+    let start = s[best.1][0];
+    let len = p - best.0;
+    (len < 0.5 * p).then_some([start, start + len])
 }
 
 /// `b` doubled about its middle.
@@ -508,6 +642,34 @@ mod tests {
         for &(a, c) in &pairs {
             assert!(a < c);
         }
+    }
+
+    /// #1836: a face's parameter spans covered by their hull, or round a
+    /// period by the least arc holding them, across the seam too; none
+    /// that turns half way round.
+    #[test]
+    fn spans_are_covered_by_the_least_arc_round_a_period() {
+        use core::f64::consts::TAU;
+        assert_eq!(cover(&[[0.5, 1.0], [-2.0, 0.0]], None), Some([-2.0, 1.0]));
+        assert_eq!(
+            cover(&[[0.5, 1.0], [0.25, 0.75]], Some(TAU)),
+            Some([0.25, 1.0])
+        );
+        // Fins either side of the seam: one arc from 6.1 past 2π.
+        let [a, b] = cover(&[[6.1, TAU], [0.0, 0.1]], Some(TAU)).unwrap();
+        assert!(
+            (a - 6.1).abs() < 1e-12 && (b - (TAU + 0.1)).abs() < 1e-12,
+            "{a} {b}"
+        );
+        // Spans a period apart are one span.
+        assert_eq!(
+            cover(&[[0.5, 1.0], [0.5 + TAU, 1.0 + TAU]], Some(TAU)),
+            Some([0.5, 1.0])
+        );
+        assert_eq!(cover(&[[0.0, 1.0], [3.0, 4.0]], Some(TAU)), None);
+        assert_eq!(cover(&[[0.0, 3.2]], Some(TAU)), None);
+        assert_eq!(cover(&[], None), None);
+        assert_eq!(cover(&[[0.0, f64::INFINITY]], None), None);
     }
 
     #[test]

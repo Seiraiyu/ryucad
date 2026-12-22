@@ -818,7 +818,9 @@ fn the_pedestals_feet_end_across_its_walls_smooth_runs() {
 /// the re-trim walks the outer wall's side arc, where the feet end. On
 /// main at df6b7f725 every case was refused `HealAmbiguous` there (the
 /// walk's `Ambiguous`). The sharp pedestal comes back whole; resized, it
-/// takes what `pedestal_feet` takes at the new size.
+/// takes what `pedestal_feet` takes at the new size. Each foot here ends
+/// on the outer wall's side arc; a foot past its tangent vertex (W 50 at
+/// 2.2 mm and more) is a later stage's.
 #[test]
 #[cfg_attr(
     debug_assertions,
@@ -830,9 +832,10 @@ fn the_pedestals_feet_are_deleted_and_resized() {
     let mm3 = 1e-9;
     for (w, r, to) in [
         (50.0, 1.0, 1.5),
-        (50.0, 2.5, 3.0),
+        (50.0, 2.1, 1.0),
         (46.0, 2.0, 1.0),
         (46.0, 2.0, 3.0),
+        (46.0, 3.0, 2.0),
     ] {
         let (b, f) = pedestal_feet(w, r);
         let before: BTreeSet<Name> = b.faces().map(|x| b.face(x).unwrap().name).collect();
