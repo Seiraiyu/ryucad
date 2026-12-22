@@ -5683,6 +5683,26 @@ fn pdm_settings_and_properties_answer_alike_in_process_and_through_the_daemon() 
         1,
     );
     p.fails(&["props", "show", "nope"], "not_found", 1);
+    // ryueda 15.C: a declaration typed; its fault points into it.
+    p.ok(&[
+        "pdm",
+        "configure",
+        "--property",
+        r#"pitch={"type": "quantity", "dim": "length"}"#,
+    ]);
+    let e = p.fails(
+        &[
+            "pdm",
+            "configure",
+            "--property",
+            r#"finish={"type": "colour"}"#,
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/properties/finish/type", "{e}");
+    p.fails(&["pdm", "configure", "--property", "finish"], "usage", 2);
+    p.ok(&["pdm", "configure", "--remove-property", "pitch"]);
 }
 
 #[test]

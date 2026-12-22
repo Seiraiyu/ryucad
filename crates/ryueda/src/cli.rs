@@ -1548,13 +1548,13 @@ enum PdmCmd {
         #[arg(long, value_name = "REGEX")]
         pattern: Option<String>,
         /// Declare a custom property:
-        /// voltage='{"type":"quantity","dim":"voltage"}'. Types: string,
+        /// pitch='{"type":"quantity","dim":"length"}'. Types: string,
         /// text, integer, number, quantity (with "dim"), boolean, enum
         /// (with "values"); "required" (false) and "revising" (true) are
         /// optional.
         /// NAME=@FILE and NAME=- read the JSON from FILE or stdin.
-        #[arg(long = "property", value_name = "NAME=JSON", value_parser = declaration)]
-        properties: Vec<(String, Value)>,
+        #[arg(long = "property", value_name = "NAME=JSON")]
+        properties: Vec<String>,
         /// Remove a custom property's declaration.
         #[arg(long = "remove-property", value_name = "NAME")]
         remove: Vec<String>,
@@ -5127,13 +5127,6 @@ fn json_value(s: &str) -> std::result::Result<Value, String> {
     serde_json::from_str(&json_text(s)?).map_err(|e| format!("not JSON: {e}"))
 }
 
-/// `NAME=JSON`, the JSON parsed; `NAME=@FILE` and `NAME=-` read it.
-fn declaration(s: &str) -> core::result::Result<(String, Value), String> {
-    let (k, v) = pair(s)?;
-    let v = serde_json::from_str(&json_text(&v)?).map_err(|e| format!("not JSON: {e}"))?;
-    Ok((k, v))
-}
-
 fn json_object(s: &str) -> core::result::Result<Value, String> {
     match serde_json::from_str::<Value>(&json_text(s)?) {
         Ok(v @ Value::Object(_)) => Ok(v),
@@ -6033,9 +6026,16 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             pattern: pattern.clone(),
             properties: properties
                 .iter()
-                .cloned()
-                .chain(remove.iter().map(|n| (n.clone(), Value::Null)))
-                .collect(),
+                .map(|kv| {
+                    let (name, json) = kv.split_once('=').ok_or_else(|| {
+                        Error::new(Code::Usage, format!("--property {kv:?} isn't NAME=JSON"))
+                            .with("flag", "--property")
+                    })?;
+                    let at = format!("/properties/{name}");
+                    Ok((name.to_owned(), Some(json_typed("--property", &at, json)?)))
+                })
+                .chain(remove.iter().map(|n| Ok((n.clone(), None))))
+                .collect::<Result<_>>()?,
             approvals: if *no_approvals {
                 Some(Value::Bool(false))
             } else {

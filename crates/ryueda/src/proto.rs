@@ -624,8 +624,9 @@ pub enum Request {
         release_branch: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pattern: Option<String>,
-        #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
-        properties: serde_json::Map<String, Value>,
+        /// Declarations by name; `null` removes one (ryueda 15.C: typed).
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        properties: std::collections::BTreeMap<String, Option<ryupdm::config::Declaration>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         approvals: Option<Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3921,7 +3922,7 @@ mod tests {
                 revisions: Some("numeric".into()),
                 release_branch: None,
                 pattern: Some("".into()),
-                properties: [("finish".to_owned(), Value::Null)].into_iter().collect(),
+                properties: [("finish".to_owned(), None)].into_iter().collect(),
                 approvals: Some(Value::Bool(false)),
                 bump: None,
                 force: true,

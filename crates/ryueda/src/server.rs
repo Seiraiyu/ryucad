@@ -2536,7 +2536,15 @@ fn dispatch(
                 revisions,
                 release_branch,
                 pattern,
-                properties,
+                properties: properties
+                    .into_iter()
+                    .map(|(k, d)| {
+                        (
+                            k,
+                            serde_json::to_value(d).expect("a declaration serializes"),
+                        )
+                    })
+                    .collect(),
                 approvals,
                 bump,
                 force,

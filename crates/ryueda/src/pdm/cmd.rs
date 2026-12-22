@@ -530,4 +530,31 @@ pub(crate) mod tests {
         assert!(!s.root().join("properties/d.json").exists());
         assert_eq!(get(&mut s, "nope").unwrap_err().code, Code::NotFound);
     }
+
+    /// ryueda 15.C: a property declaration's fault points into it, naming
+    /// the types known.
+    #[test]
+    fn a_declaration_fault_points_into_it() {
+        use ryupdm::config::Declaration;
+        let _ = schemars::schema_for!(Declaration);
+        let e = crate::input::read::<Declaration>(
+            json!({"type": "quantiy", "dim": "length"}),
+            "/properties/pitch",
+        )
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/properties/pitch/type");
+        assert!(
+            e.details["known"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("quantity")),
+            "{e:?}"
+        );
+        let e = crate::input::read::<Declaration>(
+            json!({"type": "enum", "values": "matte,gloss"}),
+            "/properties/finish",
+        )
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/properties/finish/values");
+    }
 }

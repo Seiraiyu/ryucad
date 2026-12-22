@@ -51,7 +51,7 @@ ryu-gerber = { path = "../ryu-gerber" }
 # Product data management (design 629): ryupdm's core only. Its `cad`
 # feature is ryucad's half and pulls ryucad's file format; CI's
 # `ryupdm-core` job proves the core builds without it.
-ryupdm = { path = "../ryupdm", default-features = false }
+ryupdm = { path = "../ryupdm", default-features = false, features = ["schema"] }
 # The hosted review service's client (design 667), shared with ryucad.
 ryu-review = { path = "../ryu-review" }
 ryu-session = { path = "../ryu-session" }

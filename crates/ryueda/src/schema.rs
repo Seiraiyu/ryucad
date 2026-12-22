@@ -403,6 +403,13 @@ pub const FLAGS: &[Flag] = &[
         crate::comment::Suggested,
         {"method": "board.rules.set", "params": {"board": "main", "set": ["clearance=0.15mm"]}}
     ),
+    flag!(
+        "pdm configure",
+        "property",
+        "/properties",
+        ryupdm::config::Declaration,
+        {"type": "quantity", "dim": "length"}
+    ),
 ];
 
 /// The flag `--long` of `command`.

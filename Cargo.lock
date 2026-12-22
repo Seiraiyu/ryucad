@@ -5381,6 +5381,7 @@ dependencies = [
  "ryu-git",
  "ryucad-doc",
  "ryupdm",
+ "schemars",
  "serde",
  "serde_json",
  "tempfile",
