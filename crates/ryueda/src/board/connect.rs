@@ -398,8 +398,8 @@ impl Connectivity {
             }
         };
         drop(stage);
-        // The copper edited as `Copper::apply_layout` does: items and
-        // holes gone or changed out, then holes and items in.
+        // The copper edited as `Copper::apply_layout` does: holes and
+        // items gone or changed out, then items and holes in.
         // An item whose net alone changed (a via's or track's `edit --net`,
         // a rekey) only has its claim set (ryueda 15.B): connectivity is
         // geometry alone, so nothing resolves again and nothing is marked.
@@ -420,24 +420,29 @@ impl Connectivity {
             }
             _ => true,
         });
-        for (k, (a, _)) in &items {
-            if a.is_some() {
-                self.copper.remove_item(k);
-            }
-        }
+        // Holes out before items and in after them, as
+        // `Copper::apply_layout` does (ryueda 21.D, #1277): a via's drill
+        // alone, without the pad that holds it, is hard, and the plane it
+        // touches resolved only to go back to plain when the pad came
+        // (100 to 490 ms a route with a via on the RP2040).
         for (k, (a, _)) in &holes {
             if a.is_some() {
                 self.copper.remove_hole(k);
             }
         }
-        for (k, (_, b)) in &holes {
-            if let Some(h) = b {
-                self.copper.insert_hole(k.clone(), h.clone());
+        for (k, (a, _)) in &items {
+            if a.is_some() {
+                self.copper.remove_item(k);
             }
         }
         for (k, (_, b)) in &items {
             if let Some(it) = b {
                 self.copper.insert_item(k.clone(), it.clone());
+            }
+        }
+        for (k, (_, b)) in &holes {
+            if let Some(h) = b {
+                self.copper.insert_hole(k.clone(), h.clone());
             }
         }
         let marks = self.copper.take_marks();
@@ -1235,6 +1240,59 @@ mod tests {
                 })
         };
         assert_eq!(run(1), run(8));
+    }
+
+    /// A via added to its tracks and taken away again resolves nothing
+    /// (ryueda 21.D, #1277): its drill goes in after its pads and out
+    /// before them. Drill first, the tracks ending inside it (narrower
+    /// than the drill, so none holds it) resolved and then went back to
+    /// plain; on the RP2040's planes that was 100 to 490 ms a route.
+    #[test]
+    fn a_via_added_and_taken_away_resolves_nothing() {
+        let board = |with_via: bool| {
+            let mut s = two_and_one();
+            s.track(
+                "t1",
+                "a",
+                CopperLayer::Top,
+                250 * UM,
+                &[(2 * MM, 5 * MM), (4 * MM, 5 * MM)],
+            )
+            .track(
+                "t2",
+                "a",
+                CopperLayer::Bottom,
+                250 * UM,
+                &[(4 * MM, 5 * MM), (8 * MM, 5 * MM)],
+            );
+            if with_via {
+                s.via("v1", "a", (4 * MM, 5 * MM), 300 * UM, 600 * UM);
+            }
+            s
+        };
+        let (without, with) = (board(false), board(true));
+        let mut c = connect("b", &without);
+        let before = c.copper.resolves();
+        c.apply("b", &with).expect("the same layers");
+        assert_eq!(
+            c.copper.resolves() - before,
+            0,
+            "the via put in resolved its tracks"
+        );
+        assert_eq!(
+            format!("{:?}", c.report),
+            format!("{:?}", connect("b", &with).report)
+        );
+        c.apply("b", &without).expect("the same layers");
+        assert_eq!(
+            c.copper.resolves() - before,
+            0,
+            "the via taken out resolved its tracks"
+        );
+        assert_eq!(
+            format!("{:?}", c.report),
+            format!("{:?}", connect("b", &without).report)
+        );
     }
 
     #[test]

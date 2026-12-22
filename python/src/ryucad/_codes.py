@@ -560,6 +560,7 @@ class Code(str, Enum):
     ITEM_LINK_DUPLICATE = "item_link_duplicate"
     ITEM_LINK_UNRESOLVED = "item_link_unresolved"
     ITEM_NUMBER_MISMATCH = "item_number_mismatch"
+    ITEM_PCBA_MISMATCH = "item_pcba_mismatch"
     COMPONENT_UNSOURCED = "component_unsourced"
     COMPONENT_SERIES_UNSUPPORTED = "component_series_unsupported"
     FASTENER_PART_CHANGED = "fastener_part_changed"
@@ -1236,6 +1237,7 @@ EXIT: dict[Code, int] = {
     Code.ITEM_LINK_DUPLICATE: 1,
     Code.ITEM_LINK_UNRESOLVED: 1,
     Code.ITEM_NUMBER_MISMATCH: 1,
+    Code.ITEM_PCBA_MISMATCH: 1,
     Code.COMPONENT_UNSOURCED: 1,
     Code.COMPONENT_SERIES_UNSUPPORTED: 1,
     Code.FASTENER_PART_CHANGED: 1,

@@ -150,7 +150,7 @@ fn floor_div(n: Int, d: i128) -> i64 {
 /// A bound on the segment's parameter `t`, `n / d` with `d > 0`, open
 /// where `t` may not equal it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Bound {
+pub(crate) struct Bound {
     n: i128,
     d: i128,
     open: bool,
@@ -173,7 +173,7 @@ impl Bound {
 /// Where the segment `a b` enters the pixel about `c`, if it meets it: the
 /// least `t` in `[0, 1]` with `a + (b - a) t` in the pixel, and whether
 /// that least value is only approached (the entry lies on an open side).
-fn entry(a: Point, b: Point, c: Point) -> Option<Bound> {
+pub(crate) fn entry(a: Point, b: Point, c: Point) -> Option<Bound> {
     let mut lo = Bound::new(0, 1, false);
     let mut hi = Bound::new(1, 1, false);
     for (p, q, m) in [(a.x, b.x, c.x), (a.y, b.y, c.y)] {

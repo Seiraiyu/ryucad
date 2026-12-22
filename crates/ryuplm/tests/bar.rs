@@ -16,7 +16,9 @@
 //! 100 ms warm; coverage of a change touching 1,000 controlled items in
 //! 2 s; `eco impact` of 100 items in 1 s. Design 1063's: a change
 //! request's body of 65,536 characters and 1,000 references read and
-//! resolved against 100,000 items in 50 ms warm. With
+//! resolved against 100,000 items in 50 ms warm. Design 1567's: a BOM
+//! of 200 linked parts followed ten deep within twice one deep (#1656).
+//! With
 //! `RYUPLM_BARS=1` the bars are asserted as they are, else ten times
 //! looser (a shared CI runner is no measuring instrument). Run with
 //! `--nocapture` to see the times.
@@ -70,6 +72,52 @@ fn ask(slot: &mut Option<ryuplm::session::Session>, root: &Path, r: Request) -> 
     ryuplm::server::handle_safely(slot, None, None, root, r)
         .unwrap()
         .result
+}
+
+fn rpc(
+    slot: &mut Option<ryuplm::session::Session>,
+    root: &Path,
+    method: &str,
+    params: Value,
+) -> Value {
+    ask(slot, root, Request::from_rpc(method, Some(params)).unwrap())
+}
+
+/// A ryucad project at `dir`: `n` plain parts `p<k>` and the assembly
+/// `top` placing each once (#1656's bar).
+fn write_cad_project(dir: &Path, n: usize) {
+    let put = |rel: &str, v: Value| {
+        let p = dir.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, ryuplm::canonical::to_string(&v)).unwrap();
+    };
+    put(
+        "ryucad.json",
+        json!({"default_unit": "mm", "format": 2, "kind": "ryucad.project",
+            "project": "33333333333333333333333333333333"}),
+    );
+    let mut features = Vec::new();
+    for k in 0..n {
+        put(
+            &format!("parts/p{k}/part.json"),
+            json!({"features": ["b"], "format": 1, "kind": "ryucad.part"}),
+        );
+        put(
+            &format!("parts/p{k}/features/b.json"),
+            json!({"format": 1, "kind": "ryucad.feature", "type": "box", "x": "1", "y": "1", "z": "1"}),
+        );
+        put(
+            &format!("parts/top/features/i{k}.json"),
+            json!({"format": 4, "kind": "ryucad.feature", "type": "instance",
+                "part": format!("p{k}"), "rev": "working",
+                "pose": {"origin_m": [0, 0, 0], "z": [0, 0, 1], "x": [1, 0, 0]}}),
+        );
+        features.push(format!("i{k}"));
+    }
+    put(
+        "parts/top/part.json",
+        json!({"features": features, "format": 2, "kind": "ryucad.part", "part_kind": "assembly"}),
+    );
 }
 
 #[test]
@@ -239,6 +287,66 @@ fn a_bom_of_two_hundred_thousand_children() {
         Duration::from_secs(2),
     );
     assert_eq!(table.rows.len(), 200_001);
+}
+
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: the bars time a release build"
+)]
+fn a_deep_bom_of_two_hundred_linked_parts() {
+    // #1656: an item linking a ryucad assembly of 200 parts, each part
+    // linked by an item of its own. Ten deep, every child's link reads the
+    // same project: loaded once a run, the deep BOM costs about what the
+    // shallow one does (before, one load per link: 200 of them).
+    let d = tempfile::tempdir().unwrap();
+    let top = d.path().canonicalize().unwrap();
+    let (plm, mech) = (top.join("plm"), top.join("mech"));
+    write_cad_project(&mech, 200);
+    std::fs::create_dir_all(&plm).unwrap();
+    ryuplm::server::init(&plm, None).unwrap();
+    let folder = mech.display().to_string();
+    let mut slot = None;
+    rpc(&mut slot, &plm, "item.create", json!({"number": "ASM-1"}));
+    rpc(
+        &mut slot,
+        &plm,
+        "item.link",
+        json!({"item": "ASM-1", "product": "ryucad", "project": folder, "part": "top"}),
+    );
+    for k in 0..200 {
+        let number = format!("P-{k:03}");
+        rpc(&mut slot, &plm, "item.create", json!({"number": number}));
+        rpc(
+            &mut slot,
+            &plm,
+            "item.link",
+            json!({"item": number, "product": "ryucad", "project": folder, "part": format!("p{k}")}),
+        );
+    }
+    let show = |slot: &mut Option<ryuplm::session::Session>, depth: usize| {
+        let t = Instant::now();
+        let v = rpc(
+            slot,
+            &plm,
+            "bom.get",
+            json!({"item": "ASM-1", "depth": depth, "within": [folder]}),
+        );
+        (t.elapsed(), v)
+    };
+    show(&mut slot, 1); // the session open and warm
+    let (one, v) = show(&mut slot, 1);
+    assert_eq!(v["lines"].as_array().unwrap().len(), 200, "{v}");
+    let (ten, v) = show(&mut slot, 10);
+    assert_eq!(v["lines"].as_array().unwrap().len(), 200, "{v}");
+    println!("one deep: {one:?}");
+    let limit = (one * 2).max(Duration::from_millis(50));
+    within_or(
+        "a BOM of 200 linked parts ten deep (twice one deep)",
+        ten,
+        limit,
+        limit * 10,
+    );
 }
 
 #[test]

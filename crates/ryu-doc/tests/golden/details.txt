@@ -1296,6 +1296,12 @@ item_number_mismatch exit 1 "Item number mismatch"
   part str The representation's part.
   number str The number the representation says.
 
+item_pcba_mismatch exit 1 "Item pcba mismatch"
+  item str The item whose links disagree.
+  pcba str The ryueda project the PCBA document came from.
+  project str The ryueda project the item's design link names.
+  part str The ryucad PCBA assembly the item links.
+
 component_unsourced exit 1 "Component unsourced"
   part str The component part.
   feature str Its component feature.

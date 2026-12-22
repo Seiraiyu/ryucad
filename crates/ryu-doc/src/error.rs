@@ -1653,6 +1653,10 @@ pub enum Code {
     /// ryuplm check finding (a warning): a linked representation's
     /// `number` property isn't its item's number.
     ItemNumberMismatch,
+    /// ryuplm check finding (a warning): an item links a ryucad PCBA
+    /// assembly imported from one ryueda project and a ryueda design of
+    /// another (ryuplm 10.A, #1659).
+    ItemPcbaMismatch,
     /// ryucad check finding (a warning): a component part with no
     /// supplier part number (ryucad 46.D), so its BOM row says nothing
     /// to buy by.
@@ -2641,6 +2645,7 @@ impl Code {
         Code::ItemLinkDuplicate,
         Code::ItemLinkUnresolved,
         Code::ItemNumberMismatch,
+        Code::ItemPcbaMismatch,
         Code::ComponentUnsourced,
         Code::ComponentSeriesUnsupported,
         Code::FastenerPartChanged,
@@ -2852,6 +2857,14 @@ pub type Result<T, E = Error> = core::result::Result<T, E>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pcbas_mismatch_is_a_code() {
+        // ryuplm 10.A (#1659).
+        let c: Code = serde_json::from_value(serde_json::json!("item_pcba_mismatch")).unwrap();
+        assert!(Code::ALL.contains(&c));
+        assert_eq!(c.exit_code(), 1);
+    }
 
     #[test]
     fn field_codes_are_declared() {
@@ -3147,6 +3160,7 @@ mod tests {
             (Code::ItemLinkDuplicate, "item_link_duplicate"),
             (Code::ItemLinkUnresolved, "item_link_unresolved"),
             (Code::ItemNumberMismatch, "item_number_mismatch"),
+            (Code::ItemPcbaMismatch, "item_pcba_mismatch"),
             (Code::ComponentUnsourced, "component_unsourced"),
             (
                 Code::ComponentSeriesUnsupported,

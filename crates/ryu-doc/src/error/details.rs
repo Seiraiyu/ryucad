@@ -536,6 +536,12 @@ details! {
         key("part", Str, "The representation's part."),
         key("number", Str, "The number the representation says."),
     ],
+    ItemPcbaMismatch => [
+        key("item", Str, "The item whose links disagree."),
+        key("pcba", Str, "The ryueda project the PCBA document came from."),
+        key("project", Str, "The ryueda project the item's design link names."),
+        key("part", Str, "The ryucad PCBA assembly the item links."),
+    ],
     ComponentUnsourced => [
         key("part", Str, "The component part."),
         key("feature", Str, "Its component feature."),
@@ -2745,6 +2751,7 @@ mod tests {
             Code::ItemLinkDuplicate,
             Code::ItemLinkUnresolved,
             Code::ItemNumberMismatch,
+            Code::ItemPcbaMismatch,
             Code::BomUnlinked,
             Code::BomLineTwice,
             Code::BomCycle,
