@@ -276,3 +276,38 @@ jobs:
           name: e2e-${{ matrix.target.product }}-${{ matrix.os }}
           path: e2e-logs
           if-no-files-found: error
+
+  summary:
+    # One table per tag, in the run's summary and the e2e-summary
+    # artifact. This workflow's own checkout: main's summary script, not
+    # the tag's.
+    name: summary
+    needs: [resolve, e2e]
+    if: ${{ !cancelled() && needs.resolve.outputs.any == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: e2e-*
+          path: records
+      - name: the summary
+        shell: bash
+        env:
+          TARGETS: ${{ needs.resolve.outputs.targets }}
+        run: |
+          status=0
+          : > e2e-summary.md
+          for i in $(seq 0 $(($(jq length <<<"$TARGETS") - 1))); do
+            t() { jq -r ".[$i].$1" <<<"$TARGETS"; }
+            sh scripts/e2e-summary.sh records "$(t product)" "$(t tag)" "$(t sha12)" \
+              "$(t release_url)" "$(t release_note)" >> e2e-summary.md || status=1
+            echo >> e2e-summary.md
+          done
+          tee -a "$GITHUB_STEP_SUMMARY" < e2e-summary.md
+          exit "$status"
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-summary
+          path: e2e-summary.md
