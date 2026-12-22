@@ -1,0 +1,160 @@
+//! Every glyph of the variable Inter, whose strokes overlap, united by
+//! `unite_loops`, and a word set so tight its glyphs overlap, against a
+//! scanline area of the same outlines (ryucad 55.A).
+
+use ryu_draw::font::layout::{Align, Layout, Spec, VAlign, layout};
+use ryu_draw::font::outline::{Font, Run};
+use ryukei::geom::{Curve2, Frame, KnotVector, Line2, NurbsCurve2, Point2};
+use ryukei::name::OpKey;
+use ryukei::sweep::{Loop, LoopKey, Segment, SegmentKey, ValidProfile, unite_loops};
+use std::sync::Arc;
+
+const VARIABLE: &[u8] = include_bytes!("../../ryu-app/fonts/InterVariable.ttf");
+
+fn spec(text: &str, spacing: f64) -> Spec<'_> {
+    Spec {
+        text,
+        height: Some(0.01),
+        width: None,
+        align: Align::Start,
+        valign: VAlign::Baseline,
+        at: [0.0, 0.0],
+        angle: 0.0,
+        spacing,
+        line_spacing: None,
+    }
+}
+
+/// A run as a ryukei curve and its range (55.B's conversion, in small).
+fn curve(r: &Run) -> (Curve2, f64, f64) {
+    match r {
+        Run::Line([a, b]) => {
+            let (p, q) = (Point2::new(a[0], a[1]), Point2::new(b[0], b[1]));
+            (
+                Curve2::Line2(Line2::through(p, q).unwrap()),
+                0.0,
+                p.distance(q),
+            )
+        }
+        Run::Spline {
+            degree,
+            points,
+            knots,
+            mults,
+        } => {
+            let k = KnotVector::clamped(*degree, knots, mults).unwrap();
+            let pts = points.iter().map(|p| Point2::new(p[0], p[1])).collect();
+            let n = NurbsCurve2::new(k, pts, None).unwrap();
+            let [t0, t1] = n.domain();
+            (Curve2::Nurbs2(Arc::new(n)), t0, t1)
+        }
+    }
+}
+
+fn loops(l: &Layout) -> Vec<Loop> {
+    let mut out = Vec::new();
+    let mut key = 1u128;
+    for g in &l.glyphs {
+        for (c, contour) in g.contours.iter().enumerate() {
+            let segments = contour
+                .runs
+                .iter()
+                .map(|r| {
+                    key += 1;
+                    let (curve, t0, t1) = curve(r);
+                    Segment {
+                        key: SegmentKey(key),
+                        curve,
+                        t0,
+                        t1,
+                    }
+                })
+                .collect();
+            out.push(Loop {
+                key: LoopKey((g.char_index as u128 + 1) << 32 | c as u128),
+                segments,
+            });
+        }
+    }
+    out
+}
+
+/// The nonzero area of the layout's outlines by scanlines.
+fn scanline_area(l: &Layout) -> f64 {
+    let (lo, hi) = l.ink_bounds().unwrap();
+    // 4,000 rows: at 400 a horizontal edge between rows (e's bar) moves
+    // the midpoint rule's sum by 2e-3 of the glyph.
+    let rows = 4000;
+    let dy = (hi[1] - lo[1]) / rows as f64;
+    let edges: Vec<([f64; 2], [f64; 2])> = l
+        .glyphs
+        .iter()
+        .flat_map(|g| &g.contours)
+        .flat_map(|c| &c.runs)
+        .flat_map(|r| r.pieces())
+        .flat_map(|p| {
+            let pts: Vec<[f64; 2]> = (0..=32)
+                .map(|k| ryu_draw::font::layout::at(&p, f64::from(k) / 32.0))
+                .collect();
+            pts.windows(2).map(|w| (w[0], w[1])).collect::<Vec<_>>()
+        })
+        .collect();
+    let mut total = 0.0;
+    for k in 0..rows {
+        let y = lo[1] + (k as f64 + 0.5) * dy;
+        let mut xs: Vec<(f64, i64)> = edges
+            .iter()
+            .filter(|(a, b)| (a[1] <= y) != (b[1] <= y))
+            .map(|(a, b)| {
+                let t = (y - a[1]) / (b[1] - a[1]);
+                (a[0] + t * (b[0] - a[0]), if b[1] > a[1] { 1 } else { -1 })
+            })
+            .collect();
+        xs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut w = 0;
+        for pair in xs.windows(2) {
+            w += pair[0].1;
+            if w != 0 {
+                total += (pair[1].0 - pair[0].0) * dy;
+            }
+        }
+    }
+    total
+}
+
+fn region_area(p: &ValidProfile) -> f64 {
+    p.lumps()
+        .iter()
+        .map(|l| l.outer.area + l.holes.iter().map(|h| h.area).sum::<f64>())
+        .sum()
+}
+
+#[test]
+fn every_variable_glyph_unites_to_its_scanline_area() {
+    let f = Font::from_bytes(VARIABLE).unwrap();
+    for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789&@%$#?".chars() {
+        let text = c.to_string();
+        let l = layout(&f, &spec(&text, 0.0)).unwrap();
+        let u = unite_loops(OpKey(0x55), Frame::WORLD, loops(&l))
+            .unwrap_or_else(|e| panic!("{c}: {e:?}"));
+        let (a, s) = (region_area(&u.profile).abs(), scanline_area(&l));
+        assert!((a - s).abs() <= 2e-3 * s, "{c}: {a} against {s}");
+    }
+}
+
+#[test]
+fn a_word_set_tight_unites_across_its_glyphs() {
+    // At a 10 mm cap height Inter's side bearings keep glyphs apart down
+    // to about -1.8 mm; at -2.5 mm they overlap into two lumps.
+    let f = Font::from_bytes(VARIABLE).unwrap();
+    let l = layout(&f, &spec("MERRYCHRISTMAS", -0.0025)).unwrap();
+    let t = std::time::Instant::now();
+    let u = unite_loops(OpKey(0x55), Frame::WORLD, loops(&l)).unwrap();
+    eprintln!("united in {:?}", t.elapsed());
+    let (a, s) = (region_area(&u.profile).abs(), scanline_area(&l));
+    assert!((a - s).abs() <= 2e-3 * s, "{a} against {s}");
+    assert!(
+        u.profile.lumps().len() < 14,
+        "overlapping glyphs share lumps"
+    );
+}
