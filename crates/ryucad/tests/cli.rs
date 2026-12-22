@@ -1933,7 +1933,7 @@ fn feature_types_lists_what_each_type_takes() {
     let types = all["types"].as_array().unwrap();
     assert_eq!(
         types[0],
-        json!({"type": "box", "fields": ["params", "placement", "operation", "targets"],
+        json!({"type": "box", "fields": ["params", "placement", "operation", "targets", "align"],
                "body": null, "founds": "when_new"})
     );
     let names: Vec<&str> = types.iter().map(|t| t["type"].as_str().unwrap()).collect();
