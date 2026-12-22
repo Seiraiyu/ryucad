@@ -2013,6 +2013,60 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
+    /// A room (ryueda 16.E): an area holding the parts a query names, on
+    /// the sides it lists, and, strict, keeping every other part out.
+    #[serde(rename = "board.room.add")]
+    BoardRoomAdd {
+        board: String,
+        /// `{start, edges}` as an outline is written.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        contour: Option<Value>,
+        /// `[x0, y0, x1, y1]` lengths.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rect: Option<Vec<String>>,
+        /// A query over parts: those that belong in the room.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parts: Option<Value>,
+        /// top, bottom or both; both when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sides: Vec<String>,
+        /// Keep every part the query doesn't name out.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        strict: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        /// `[{contour | rect, parts, sides?, strict?, id?}]`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ops: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// A room's contour, sides, parts or strictness replaced.
+    #[serde(rename = "board.room.edit")]
+    BoardRoomEdit {
+        board: String,
+        room: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        contour: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rect: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parts: Option<Value>,
+        /// top, bottom or both.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sides: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        strict: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    #[serde(rename = "board.room.delete")]
+    BoardRoomDelete {
+        board: String,
+        rooms: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
     /// A pour (ryueda 7.D): copper of one net over a contour, a rectangle
     /// or the whole board on one layer; or, with `ops`, several.
     #[serde(rename = "board.pour.add")]
@@ -3368,6 +3422,9 @@ impl Request {
                 | Request::BoardDrawingDelete { .. }
                 | Request::BoardKeepoutEdit { .. }
                 | Request::BoardKeepoutDelete { .. }
+                | Request::BoardRoomAdd { .. }
+                | Request::BoardRoomEdit { .. }
+                | Request::BoardRoomDelete { .. }
                 | Request::BoardPourAdd { .. }
                 | Request::BoardPourEdit { .. }
                 | Request::BoardPourDelete { .. }
@@ -3565,6 +3622,9 @@ pub const WRITES: &[&str] = &[
     "board.document.rename",
     "board.keepout.edit",
     "board.keepout.delete",
+    "board.room.add",
+    "board.room.edit",
+    "board.room.delete",
     "board.pour.add",
     "board.pour.edit",
     "board.pour.delete",

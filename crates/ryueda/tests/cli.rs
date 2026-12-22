@@ -981,6 +981,27 @@ const WRITES: &[(&str, Dry)] = &[
         Dry::Run(&["board", "keepout", "delete", "main", "k1"]),
     ),
     (
+        "board.room.add",
+        Dry::Run(&[
+            "board",
+            "room",
+            "add",
+            "main",
+            "--rect",
+            "1,1,5,5",
+            "--parts",
+            r#"{"part": "U*"}"#,
+        ]),
+    ),
+    (
+        "board.room.edit",
+        Dry::Run(&["board", "room", "edit", "main", "r1", "--strict"]),
+    ),
+    (
+        "board.room.delete",
+        Dry::Run(&["board", "room", "delete", "main", "r1"]),
+    ),
+    (
         "board.pour.add",
         Dry::Run(&[
             "board", "pour", "add", "main", "--net", "rail:gnd", "--layer", "top", "--whole",
@@ -1354,6 +1375,19 @@ fn every_write_dry_runs() {
         "tracks",
         "--id",
         "k1",
+    ]);
+    // A room over the whole board, holding every part (ryueda 16.E).
+    ok(&[
+        "board",
+        "room",
+        "add",
+        "main",
+        "--rect",
+        "0,0,30,20",
+        "--parts",
+        r#"{"part": "*"}"#,
+        "--id",
+        "r1",
     ]);
     ok(&[
         "board", "hole", "add", "main", "--at", "28,18", "--drill", "1mm", "--id", "h1",
@@ -3102,6 +3136,9 @@ fn every_protocol_method_has_a_command() {
         ("board.document.rename", &["board", "document", "rename"]),
         ("board.keepout.edit", &["board", "keepout", "edit"]),
         ("board.keepout.delete", &["board", "keepout", "delete"]),
+        ("board.room.add", &["board", "room", "add"]),
+        ("board.room.edit", &["board", "room", "edit"]),
+        ("board.room.delete", &["board", "room", "delete"]),
         ("board.pour.add", &["board", "pour", "add"]),
         ("board.pour.edit", &["board", "pour", "edit"]),
         ("board.pour.delete", &["board", "pour", "delete"]),
@@ -16365,6 +16402,129 @@ fn keepouts_from_the_cli() {
     );
     p.ok(&["board", "keepout", "delete", id, "k1"]);
     p.fails(&["board", "keepout", "delete", id, "k1"], "not_found", 1);
+}
+
+/// Rooms from the CLI (ryueda 16.E): added by rectangle with the parts
+/// they hold, edited to one side and back to lenient, deleted; an unknown
+/// room is `board_room_not_found`.
+#[test]
+fn board_rooms_are_added_edited_and_deleted() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let out = p.ok(&[
+        "board",
+        "room",
+        "add",
+        id,
+        "--id",
+        "power",
+        "--rect",
+        "0,0,20mm,10mm",
+        "--parts",
+        r#"{"part": "U*"}"#,
+        "--strict",
+    ]);
+    assert_eq!(out["room"], "power", "{out}");
+    assert_eq!(out["rooms"][0]["reference"], format!("{id}:room/power"));
+    assert!(
+        out["drc"].is_object(),
+        "a write answers its DRC delta: {out}"
+    );
+    let path = format!("board/boards/{id}/rooms/power.json");
+    // The daemon writes the same file as the in-process run.
+    let read = || -> Value {
+        let d = fs::read_to_string(p.direct.join(&path)).unwrap();
+        assert_eq!(fs::read_to_string(p.daemon.join(&path)).unwrap(), d);
+        serde_json::from_str(&d).unwrap()
+    };
+    let f = read();
+    assert_eq!(f["kind"], "ryueda.room");
+    assert_eq!(f["strict"], true);
+    assert_eq!(f["parts"], json!({"part": "U*"}));
+    assert!(
+        f.get("sides").is_none(),
+        "both sides is said by saying nothing"
+    );
+    p.ok(&[
+        "board",
+        "room",
+        "edit",
+        id,
+        "power",
+        "--sides",
+        "top",
+        "--no-strict",
+    ]);
+    let f = read();
+    assert_eq!(f["sides"], json!(["top"]));
+    assert!(f.get("strict").is_none(), "{f}");
+    p.ok(&["board", "room", "edit", id, "power", "--sides", "both"]);
+    let f = read();
+    assert!(f.get("sides").is_none(), "{f}");
+    p.fails(
+        &[
+            "board",
+            "room",
+            "add",
+            id,
+            "--rect",
+            "0,0,1,1",
+            "--parts",
+            r#"{"net": "*"}"#,
+        ],
+        "invalid_document",
+        1,
+    );
+    p.fails(
+        &["board", "room", "add", id, "--rect", "0,0,1,1"],
+        "invalid_param",
+        1,
+    );
+    p.ok(&["board", "room", "delete", id, "power"]);
+    assert!(!p.direct.join(&path).exists() && !p.daemon.join(&path).exists());
+    p.fails(
+        &["board", "room", "edit", id, "power", "--strict"],
+        "board_room_not_found",
+        1,
+    );
+    p.fails(
+        &["board", "room", "delete", id, "power"],
+        "board_room_not_found",
+        1,
+    );
+}
+
+/// A room's add with --dry-run answers its checks and writes nothing
+/// (ryueda 16.E).
+#[test]
+fn board_room_add_dry_run_writes_nothing() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let out = p.ok(&[
+        "board",
+        "room",
+        "add",
+        id,
+        "--id",
+        "power",
+        "--rect",
+        "0,0,20mm,10mm",
+        "--parts",
+        r#"{"part": "U*"}"#,
+        "--dry-run",
+    ]);
+    assert_eq!(out["dry_run"], true, "{out}");
+    assert!(out["checks"]["boards"].is_array(), "{out}");
+    let path = format!("board/boards/{id}/rooms/power.json");
+    assert!(!p.direct.join(&path).exists() && !p.daemon.join(&path).exists());
 }
 
 /// `board delete` removes the whole board: its keepouts, pours, drawings

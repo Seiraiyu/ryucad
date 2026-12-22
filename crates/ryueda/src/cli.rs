@@ -3002,6 +3002,11 @@ enum BoardCmd {
     /// parts or holes out.
     #[command(subcommand)]
     Keepout(KeepoutCmd),
+    /// Rooms (ryueda 16.E): areas holding the parts a query names, on the
+    /// sides they list; a strict room keeps every other part out. A room is
+    /// also a rule scope, {"region": ID}.
+    #[command(subcommand)]
+    Room(RoomCmd),
     /// Signal integrity (ryueda 12.D): channels on the routed board, their
     /// runs (S-parameters, TDR, TDT, SI findings), and Touchstone files.
     #[command(subcommand)]
@@ -3976,6 +3981,69 @@ enum ChannelCmd {
         channel: String,
         #[command(flatten)]
         rev: Rev,
+    },
+}
+
+#[derive(Subcommand)]
+enum RoomCmd {
+    /// A room by --rect X0,Y0,X1,Y1 or --contour JSON, holding the parts
+    /// --parts names (a query over parts, such as {"part": "U*"}).
+    Add {
+        board: String,
+        /// The room's contour as JSON: {start, edges}, as an outline is
+        /// written. @FILE reads it from FILE, - from stdin.
+        #[arg(long, value_name = "JSON", conflicts_with = "rect")]
+        contour: Option<String>,
+        #[arg(long, value_name = "X0,Y0,X1,Y1", allow_hyphen_values = true)]
+        rect: Option<String>,
+        /// The parts that belong in it: a query over parts (category,
+        /// footprint, part, all, any, not, everything) as JSON.
+        #[arg(long, value_name = "QUERY")]
+        parts: Option<String>,
+        /// The sides it holds: top, bottom or both (both by default).
+        #[arg(long, value_delimiter = ',')]
+        sides: Vec<String>,
+        /// Keep every part --parts doesn't name out.
+        #[arg(long)]
+        strict: bool,
+        #[arg(long)]
+        id: Option<String>,
+        /// JSON: [{contour | rect: [x0, y0, x1, y1], parts, sides?, strict?, id?}].
+        /// @FILE reads it from FILE, - from stdin.
+        #[arg(long, value_name = "OPS", conflicts_with_all = ["contour", "rect", "parts", "sides", "strict", "id"])]
+        ops: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Replace a room's contour (--rect or --contour), sides, parts or
+    /// strictness.
+    Edit {
+        board: String,
+        room: String,
+        #[arg(long, value_name = "JSON", conflicts_with = "rect")]
+        contour: Option<String>,
+        #[arg(long, value_name = "X0,Y0,X1,Y1", allow_hyphen_values = true)]
+        rect: Option<String>,
+        #[arg(long, value_name = "QUERY")]
+        parts: Option<String>,
+        /// top, bottom or both.
+        #[arg(long, value_delimiter = ',')]
+        sides: Vec<String>,
+        #[arg(long, conflicts_with = "no_strict")]
+        strict: bool,
+        /// Let other parts in again.
+        #[arg(long)]
+        no_strict: bool,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Delete rooms by ID.
+    Delete {
+        board: String,
+        #[arg(required = true)]
+        rooms: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
     },
 }
 
@@ -8721,6 +8789,56 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         })) => Request::BoardKeepoutDelete {
             board: board.clone(),
             keepouts: keepouts.clone(),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Room(RoomCmd::Add {
+            board,
+            contour,
+            rect,
+            parts,
+            sides,
+            strict,
+            id,
+            ops,
+            expect,
+        })) => Request::BoardRoomAdd {
+            board: board.clone(),
+            contour: contour.as_deref().map(|c| json_arg("--contour", c)).transpose()?,
+            rect: rect.as_deref().map(|r| quad_arg("--rect", r)).transpose()?,
+            parts: parts.as_deref().map(|q| json_arg("--parts", q)).transpose()?,
+            sides: sides.clone(),
+            strict: *strict,
+            id: id.clone(),
+            ops: ops.as_deref().map(|o| json_arg("--ops", o)).transpose()?,
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Room(RoomCmd::Edit {
+            board,
+            room,
+            contour,
+            rect,
+            parts,
+            sides,
+            strict,
+            no_strict,
+            expect,
+        })) => Request::BoardRoomEdit {
+            board: board.clone(),
+            room: room.clone(),
+            contour: contour.as_deref().map(|c| json_arg("--contour", c)).transpose()?,
+            rect: rect.as_deref().map(|r| quad_arg("--rect", r)).transpose()?,
+            parts: parts.as_deref().map(|q| json_arg("--parts", q)).transpose()?,
+            sides: sides.clone(),
+            strict: (*strict || *no_strict).then_some(*strict),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Room(RoomCmd::Delete {
+            board,
+            rooms,
+            expect,
+        })) => Request::BoardRoomDelete {
+            board: board.clone(),
+            rooms: rooms.clone(),
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Pour(PourCmd::Add {
