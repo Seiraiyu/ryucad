@@ -427,11 +427,18 @@ pub fn vias(
         }
         b.holes.insert(
             Key::new("hole", format!("{},{}:{d}", at[0], at[1])),
-            Hole {
-                at: *at,
-                drill_nm: *d,
-                mcad: None,
-            },
+            (
+                None,
+                Hole {
+                    at: *at,
+                    drill_nm: *d,
+                    plated: false,
+                    pad_nm: None,
+                    net: None,
+                    unused: Default::default(),
+                    mcad: None,
+                },
+            ),
         );
     }
     stray.notes(source, "plated holes at no pin or via", notes);
@@ -845,7 +852,7 @@ mod tests {
         assert!(
             b.holes
                 .values()
-                .any(|h| h.at == [63_500_000, 63_500_000] && h.drill_nm == 2_540_000),
+                .any(|(_, h)| h.at == [63_500_000, 63_500_000] && h.drill_nm == 2_540_000),
             "{:?}",
             b.holes
         );
@@ -938,7 +945,10 @@ mod tests {
             }]
         );
         assert_eq!(
-            b.holes.values().map(|h| h.drill_nm).collect::<Vec<_>>(),
+            b.holes
+                .values()
+                .map(|(_, h)| h.drill_nm)
+                .collect::<Vec<_>>(),
             [3_175_000]
         );
         assert!(notes.iter().any(|n| n.0.error.details["reason"] == "slot"));

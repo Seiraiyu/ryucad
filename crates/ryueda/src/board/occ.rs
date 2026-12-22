@@ -155,7 +155,7 @@ impl Held {
                 footprint_ref: o.footprint.clone(),
                 footprint_error: fp.and_then(|i| errors[i].clone()),
                 nets,
-                dnp: crate::erc::occurrence_dnp(p, o),
+                dnp: crate::conn::dnp(p, o),
             };
             occs.push((Arc::new(data), fp));
         }

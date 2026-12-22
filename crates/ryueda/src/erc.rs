@@ -648,32 +648,6 @@ pub fn of_ref(of: &str) -> Option<crate::libcomp::LibRef> {
     })
 }
 
-/// A placed component's own parameters, if its file reads.
-fn component_parameters<'a>(
-    p: &'a Project,
-    o: &crate::netlist::Occurrence,
-) -> Option<&'a BTreeMap<String, String>> {
-    p.conn
-        .blocks
-        .get(&o.block)?
-        .components
-        .get(&o.component)?
-        .item
-        .as_ref()
-        .ok()
-        .map(|c| &c.parameters)
-}
-
-/// Whether `dnp` is among the parameters (the component's own first),
-/// with any value but `false`, `no` or `0`.
-fn dnp(params: [Option<&BTreeMap<String, String>>; 2]) -> bool {
-    params
-        .into_iter()
-        .flatten()
-        .find_map(|p| p.get("dnp"))
-        .is_some_and(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "false" | "no" | "0"))
-}
-
 /// part_unidentified, part_unsourced and parameter_invalid, from files
 /// alone (design 347): once per placed library component, naming it and
 /// the occurrences it covers. Parts marked `dnp` are neither identified
@@ -686,46 +660,6 @@ fn by_libcomp(n: &Netlist) -> BTreeMap<&str, Vec<&crate::netlist::Occurrence>> {
         by.entry(&o.of).or_default().push(o);
     }
     by
-}
-
-/// Whether occurrence `o` is marked `dnp` (its tag, itself or its
-/// library component, when that loads).
-pub fn occurrence_dnp(p: &Project, o: &crate::netlist::Occurrence) -> bool {
-    occurrence_dnp_of(
-        p,
-        o,
-        placed_libcomp(p, &o.of).and_then(|l| l.item.as_ref().ok()),
-    )
-}
-
-/// Whether occurrence `o`'s component carries the `dnp` tag (#1474): the
-/// mark `ryueda tag --add dnp` and the KiCad import write.
-fn tagged_dnp(p: &Project, o: &crate::netlist::Occurrence) -> bool {
-    p.conn
-        .blocks
-        .get(&o.block)
-        .and_then(|b| b.components.get(&o.component))
-        .and_then(|c| c.item.as_ref().ok())
-        .is_some_and(|c| c.tags.contains("dnp"))
-}
-
-/// Whether occurrence `o` is marked `dnp`, its placed library component
-/// already looked up (`c`, `None` when it doesn't load).
-pub(crate) fn occurrence_dnp_of(
-    p: &Project,
-    o: &crate::netlist::Occurrence,
-    c: Option<&crate::libcomp::LibComp>,
-) -> bool {
-    match c {
-        Some(c) => is_dnp(p, o, c),
-        None => tagged_dnp(p, o) || dnp([component_parameters(p, o), None]),
-    }
-}
-
-/// Whether occurrence `o` of library component `c` is marked `dnp`: its
-/// component's tag, else the parameter (the component's own first).
-fn is_dnp(p: &Project, o: &crate::netlist::Occurrence, c: &crate::libcomp::LibComp) -> bool {
-    tagged_dnp(p, o) || dnp([component_parameters(p, o), Some(&c.parameters)])
 }
 
 /// The occurrences a netlist places of each library component that
@@ -742,7 +676,14 @@ pub(crate) fn placed_by_libcomp<'a>(
         .into_iter()
         .filter_map(|(of, list)| {
             let c = placed_libcomp(p, of)?.item.as_ref().ok()?;
-            let placed: Vec<_> = list.into_iter().filter(|o| !is_dnp(p, o, c)).collect();
+            // Footprint-only parts are never bought (ryueda 18.E).
+            if c.footprint_only {
+                return None;
+            }
+            let placed: Vec<_> = list
+                .into_iter()
+                .filter(|o| !crate::conn::dnp_of(p, o, Some(c)))
+                .collect();
             (!placed.is_empty()).then_some((of, c, placed))
         })
         .collect()
@@ -775,9 +716,12 @@ fn identification_checks(f: &mut Found, p: &Project, n: &Netlist) {
                 json!({"faults": fault::list(&invalid)}),
             );
         }
-        let placed: Vec<&crate::netlist::Occurrence> =
-            list.iter().copied().filter(|o| !is_dnp(p, o, c)).collect();
-        if placed.is_empty() {
+        let placed: Vec<&crate::netlist::Occurrence> = list
+            .iter()
+            .copied()
+            .filter(|o| !crate::conn::dnp_of(p, o, Some(c)))
+            .collect();
+        if placed.is_empty() || c.footprint_only {
             continue;
         }
         let mut refs = vec![of.to_owned()];
@@ -1641,8 +1585,8 @@ mod tests {
         for o in &n.occurrences {
             let c = placed_libcomp(&p, &o.of).and_then(|l| l.item.as_ref().ok());
             assert_eq!(
-                occurrence_dnp_of(&p, o, c),
-                occurrence_dnp(&p, o),
+                crate::conn::dnp_of(&p, o, c),
+                crate::conn::dnp(&p, o),
                 "{}",
                 o.reference
             );
@@ -1660,7 +1604,7 @@ mod tests {
             .iter()
             .find(|o| o.component.as_str() == "r1")
             .unwrap();
-        assert!(!occurrence_dnp(&p, r1));
+        assert!(!crate::conn::dnp(&p, r1));
         let p = crate::netlist::tests::tag(dir.path(), "r1", "dnp");
         let n = crate::netlist::flatten(&p, &design).unwrap();
         let r1 = n
@@ -1668,9 +1612,9 @@ mod tests {
             .iter()
             .find(|o| o.component.as_str() == "r1")
             .unwrap();
-        assert!(occurrence_dnp(&p, r1));
+        assert!(crate::conn::dnp(&p, r1));
         let c = placed_libcomp(&p, &r1.of).and_then(|l| l.item.as_ref().ok());
-        assert!(occurrence_dnp_of(&p, r1, c));
+        assert!(crate::conn::dnp_of(&p, r1, c));
         // Not judged for identification or sourcing.
         let found = check_design(&p, &design).unwrap();
         assert!(

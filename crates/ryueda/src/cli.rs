@@ -1432,6 +1432,65 @@ struct CompArgs {
     /// @FILE reads it from FILE, - from stdin.
     #[arg(long, conflicts_with = "footprint")]
     footprints: Option<String>,
+    /// A pin's I/O data, PIN=FIELD:VALUE,… (domain, tolerant, vih, vil,
+    /// voh, role); repeat for more. A field with no value takes it off.
+    #[arg(long = "pin-data", value_name = "PIN=FIELD:VALUE,…")]
+    pin_data: Vec<String>,
+    /// A pin whose I/O data to take off; repeat for more.
+    #[arg(long = "unset-pin-data", value_name = "PIN")]
+    unset_pin_data: Vec<String>,
+    /// Placed for its copper alone and never bought (Tag-Connect pads,
+    /// test pads, fiducials): no BOM line, no sourcing finding.
+    #[arg(long = "footprint-only", value_name = "true|false")]
+    footprint_only: Option<bool>,
+}
+
+/// `--pin-data` texts and `--unset-pin-data` pins as `CompFields`'
+/// `pin_data` (ryueda 18.E).
+fn pin_data_arg(
+    set: &[String],
+    unset: &[String],
+) -> Result<Option<serde_json::Map<String, Value>>> {
+    const FIELDS: [&str; 6] = ["domain", "tolerant", "vih", "vil", "voh", "role"];
+    let mut out = serde_json::Map::new();
+    for text in set {
+        let usage = || {
+            Error::new(
+                Code::Usage,
+                format!(
+                    "--pin-data is PIN=FIELD:VALUE,… ({}), not {text:?}",
+                    FIELDS.join(", ")
+                ),
+            )
+        };
+        let (pin, rest) = text
+            .split_once('=')
+            .filter(|(p, _)| !p.trim().is_empty())
+            .ok_or_else(usage)?;
+        let entry = out
+            .entry(pin.trim().to_owned())
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
+        if !entry.is_object() {
+            *entry = Value::Object(serde_json::Map::new());
+        }
+        for part in rest.split(',') {
+            let (field, value) = part.split_once(':').unwrap_or((part, ""));
+            let field = field.trim();
+            if !FIELDS.contains(&field) {
+                return Err(usage());
+            }
+            let value = value.trim();
+            entry[field] = if value.is_empty() {
+                Value::Null
+            } else {
+                json!(value)
+            };
+        }
+    }
+    for pin in unset {
+        out.insert(pin.clone(), Value::Null);
+    }
+    Ok((!out.is_empty()).then_some(out))
 }
 
 impl CompArgs {
@@ -1528,6 +1587,8 @@ impl CompArgs {
                 .then(|| self.remove_alternates.clone()),
             add_alternates: (!alternates.is_empty()).then_some(alternates),
             alternate_offers: (!alternate_offers.is_empty()).then_some(alternate_offers),
+            pin_data: pin_data_arg(&self.pin_data, &self.unset_pin_data)?,
+            footprint_only: self.footprint_only,
         })
     }
 }
@@ -2348,7 +2409,7 @@ enum PresetCmd {
 enum RulesCmd {
     /// The rules as written and as resolved, each value with where it came from.
     Show { board: String },
-    /// Set rules: KEY=VALUE (clearance, track_width, via=DRILL,DIAMETER, hole_clearance, edge_clearance, courtyard_clearance, placement_grid, pour.clearance, pour.min_width, pour.thermal_gap, pour.thermal_spoke, pair.gap, pair.width, pair.uncoupled_max, pair.skew_max, pair.via_pitch, length.min, length.max, length.match, tune.amplitude, tune.spacing, layer.<L>.track_width, layer.<L>.pair.gap, layer.<L>.pair.width, layer.<top|bottom>.fanout.<field>, pi.sources, pi.loads, pi.drop_max, pi.rise_max, pi.temperature, pi.decoupling_loop_max, fanout.direction, fanout.stub_max, fanout.pads), lengths; impedance_tolerance and pi.drop_max as 10% or ppm; pi.rise_max and pi.temperature in °C; pi.sources and pi.loads as REF/PAD lists (a load REF/PAD=CURRENT). clearance_by.<A>/<B> and same_net.<A>/<B> take two kinds (track, smd_pad, th_pad, via, pour, graphic; same_net: smd_pad/smd_pad, smd_pad/track, smd_pad/via, th_pad/via, track/via, via/via); via_in_pad=forbidden|filled|allowed. mask.expansion, paste.margin and mask_sliver_min are lengths (a negative change shrinks); mask.none and paste.none true|false; paste.ratio as -10% or ppm; via_mask=tented|untented|plugged|filled. silk_to_mask, silk_to_via, silk_to_silk, silk_to_edge, silk_text.height_min and silk_text.stroke_min are lengths; designator_orientation=two|four|any. connect.style=thermal|solid|none, connect.spokes=2|3|4, connect.angle=0|45, connect.spoke, connect.gap, plane_clearance, plane_neck_min and return_stitch_max are lengths; return_path=error|warning|off. length.* and layer.* are a class's: give --class. With --class, that net class's.
+    /// Set rules: KEY=VALUE (clearance, track_width, via=DRILL,DIAMETER, hole_clearance, edge_clearance, courtyard_clearance, placement_grid, pour.clearance, pour.min_width, pour.thermal_gap, pour.thermal_spoke, pair.gap, pair.width, pair.uncoupled_max, pair.skew_max, pair.via_pitch, length.min, length.max, length.match, tune.amplitude, tune.spacing, layer.<L>.track_width, layer.<L>.pair.gap, layer.<L>.pair.width, layer.<top|bottom>.fanout.<field>, pi.sources, pi.loads, pi.drop_max, pi.rise_max, pi.temperature, pi.decoupling_loop_max, fanout.direction, fanout.stub_max, fanout.pads), lengths; impedance_tolerance and pi.drop_max as 10% or ppm; pi.rise_max and pi.temperature in °C; pi.sources and pi.loads as REF/PAD lists (a load REF/PAD=CURRENT). clearance_by.<A>/<B> and same_net.<A>/<B> take two kinds (track, smd_pad, th_pad, via, pour, graphic; same_net: smd_pad/smd_pad, smd_pad/track, smd_pad/via, th_pad/via, track/via, via/via); via_in_pad=forbidden|filled|allowed. mask.expansion, paste.margin and mask_sliver_min are lengths (a negative change shrinks); mask.none and paste.none true|false; paste.ratio as -10% or ppm; via_mask=tented|untented|plugged|filled. silk_to_mask, silk_to_via, silk_to_silk, silk_to_edge, silk_text.height_min and silk_text.stroke_min are lengths; designator_orientation=two|four|any. connect.style=thermal|solid|none, connect.spokes=2|3|4, connect.angle=0|45, connect.spoke, connect.gap, plane_clearance, plane_neck_min and return_stitch_max are lengths; return_path=error|warning|off. acute_angle_min is an angle in degrees (30 or 30deg); copper_sliver_min, smd_to_corner and smd_to_plane_max are lengths; layer_pairs=FROM:TO,...; edge_clearance_by.<track|via|pad|pour|hole|silk> are lengths; smd_neck as 100% or ppm of the pad's narrower side; smd_entry.sides=any|ends|sides, smd_entry.corners=allow|forbid, smd_entry.angle=any|axis; neck=width=W,length=L (for the router). length.* and layer.* are a class's: give --class. With --class, that net class's.
     Set {
         board: String,
         #[arg(long)]
@@ -3514,18 +3575,30 @@ enum ViaCmd {
 
 #[derive(Subcommand)]
 enum HoleCmd {
-    /// An unplated hole: --at and --drill, or --ops for several (all or nothing); refused, as route is, when it adds a DRC error (--allow-errors writes anyway).
+    /// A hole of no part: --at and --drill, unplated, or --plated with --pad (its ring) and an optional --net (a stitched mounting hole); or --ops for several (all or nothing); refused, as route is, when it adds a DRC error (--allow-errors writes anyway).
     Add {
         board: String,
         #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
         at: Option<String>,
         #[arg(long)]
         drill: Option<String>,
+        /// Plated through, with a ring of --pad on every copper layer.
+        #[arg(long, requires = "pad")]
+        plated: bool,
+        /// The ring's diameter: a plated hole's copper (with --plated).
+        #[arg(long, requires = "plated")]
+        pad: Option<String>,
+        /// The plated hole's net (with --plated); none for copper of no net.
+        #[arg(long, requires = "plated")]
+        net: Option<String>,
+        /// Its ring where nothing of its net connects (with --plated): keep (default), remove, remove_keep_ends.
+        #[arg(long, requires = "plated")]
+        unused: Option<String>,
         #[arg(long)]
         id: Option<String>,
-        /// JSON: [{at, drill, id?}]; integers are nanometres, strings lengths.
+        /// JSON: [{at, drill, plated?, pad?, net?, unused?, id?}]; integers are nanometres, strings lengths.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "OPS", conflicts_with_all = ["at", "drill", "id"])]
+        #[arg(long, value_name = "OPS", conflicts_with_all = ["at", "drill", "plated", "pad", "net", "unused", "id"])]
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
@@ -3629,8 +3702,14 @@ enum DocumentCmd {
     },
     /// The board's documents: ID, name, type and sheets.
     List { board: String },
-    /// The document, its tables' rows, places, and fields its notes lack.
-    Show { board: String, document: String },
+    /// The document, its tables' rows, places, and fields its notes lack;
+    /// with --items, every sheet's drawn items and who drew them.
+    Show {
+        board: String,
+        document: String,
+        #[arg(long)]
+        items: bool,
+    },
     /// Each sheet in words.
     Describe { board: String, document: String },
     /// Ops, all or nothing: [{"op":"add","kind":"annotation","value":{…}},
@@ -8058,10 +8137,14 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             vias: vias.clone(),
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Hole(HoleCmd::Add { board, at, drill, id, ops, expect })) => Request::BoardHoleAdd {
+        Command::Board(BoardCmd::Hole(HoleCmd::Add { board, at, drill, plated, pad, net, unused, id, ops, expect })) => Request::BoardHoleAdd {
             board: board.clone(),
             at: at.as_deref().map(|a| point_arg("--at", a)).transpose()?,
             drill: drill.clone(),
+            plated: *plated,
+            pad: pad.clone(),
+            net: net.clone(),
+            unused: unused.clone(),
             id: id.clone(),
             ops: ops.as_deref().map(|o| json_arg("--ops", o)).transpose()?,
             expected_revision: expect.expect.clone(),
@@ -8363,12 +8446,15 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         Command::Board(BoardCmd::Document(DocumentCmd::List { board })) => {
             Request::BoardDocumentList { board: board.clone() }
         }
-        Command::Board(BoardCmd::Document(DocumentCmd::Show { board, document })) => {
-            Request::BoardDocumentShow {
-                board: board.clone(),
-                document: document.clone(),
-            }
-        }
+        Command::Board(BoardCmd::Document(DocumentCmd::Show {
+            board,
+            document,
+            items,
+        })) => Request::BoardDocumentShow {
+            board: board.clone(),
+            document: document.clone(),
+            items: *items,
+        },
         Command::Board(BoardCmd::Document(DocumentCmd::Describe { board, document })) => {
             Request::BoardDocumentDescribe {
                 board: board.clone(),

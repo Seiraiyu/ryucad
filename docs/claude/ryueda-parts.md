@@ -103,3 +103,10 @@ The design is document 1357 in the Coxswain planning project `ryucad-ryukei`; th
 - **Pins from KiCad, quickly.** A full parse of every symbol library a call took 8.0-8.3 s warm, so names are found by scanning each library's lines for `\t(symbol "NAME"` (KiCad's own layout; a file written otherwise is parsed), kept per process by the file's length and modification time, and only a library holding a match is parsed.
 - **Measured** on cox-worker-5 (Intel Core Ultra 7 265KF, 20 threads, shared, load average 6.5 to 11), release, `RYUEDA_BARS=1`, unpinned, one test thread, 2026-12-15: `a_part_is_made_from_lcsc_under_its_bar` (a warm daemon's `libcomp create --from lcsc:C5446 --mpn AP2112K-3.3TRG1 --dry-run` against KiCad 9.0.9 as an install, worst of five) 124.1, 125.8 and 121.1 ms in three runs, against a bar of 1 s. Each run, its cold first call included, took 0.9 s.
 - **Limits.** No datasheet extraction: the agent reads the datasheet and passes `--pins`. No footprint generators. Packages beyond the table's families are `no_kicad_match`. Transistors, crystals and switches are drawn as boxes from their pins. Reading every symbol library for a part number reads them all each call (see the bar).
+
+## Correctness data in the vocabulary (decided in ryueda 18.E)
+
+- **Two parameters.** `max_input_voltage` (a voltage, in `param`'s vocabulary) is the most a regulator takes at its input, read by `sch_regulator_input`. `decoupling` is a library component's parameter in its own small grammar (`2x100nF+1x4.7uF`: counts of capacitors, each met by one of at least 80% of its value), read by `sch_decoupling_missing`. It isn't in the sourced vocabulary, since no distributor gives it.
+- **Two categories.** `tvs` (designators `D`) protects a connector's nets (`sch_connector_unprotected`), and `test_point` (designators `TP`) is a test point (`sch_testpoint_missing`).
+- **No adapter fills `pin_data`.** Pin I/O data comes from the library author (`libcomp edit --pin-data`), never from a catalogue or KiCad import, which write it empty. Without it the rules fall back to pin names and the part's supply rails.
+

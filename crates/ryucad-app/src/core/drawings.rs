@@ -11,13 +11,17 @@
 //! dimension's text, tolerance and precision (`set`), each one write.
 
 use crate::core::edit::{Choice, Field};
-use ryu_app::canvas::{arc_steps, bezier_at, inside, segment_distance};
+use ryu_app::canvas::{inside, segment_distance};
+use ryu_app::sheet::{point, range};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 /// A point on the sheet, in millimetres, y up; and the 2D camera over a
 /// sheet (`ryu_app::canvas`', ryueda 3.C).
 pub use ryu_app::canvas::{Camera, P};
+/// A sheet's items, read from `drawing.get --items` and cut at a chord
+/// (`ryu_app::sheet`', ryueda 20.F).
+pub use ryu_app::sheet::{Anchor, Item, Segment, outline};
 
 /// One of the part's drawings, as `drawing.list` gives it.
 #[derive(Clone, Debug, PartialEq)]
@@ -69,139 +73,6 @@ impl List {
 
 fn s(v: &Value) -> String {
     v.as_str().unwrap_or("").to_owned()
-}
-
-fn point(v: &Value) -> Option<P> {
-    Some([v[0].as_f64()?, v[1].as_f64()?])
-}
-
-/// One piece of a path, as `drawing.get` writes it.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Segment {
-    Line(P),
-    Arc {
-        centre: P,
-        radius: f64,
-        from: f64,
-        sweep: f64,
-    },
-    Ellipse {
-        centre: P,
-        a: P,
-        b: P,
-        from: f64,
-        sweep: f64,
-    },
-    Bezier {
-        points: Vec<P>,
-        weights: Option<Vec<f64>>,
-    },
-}
-
-/// Where a text's point is along it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Anchor {
-    Start,
-    Middle,
-    End,
-}
-
-/// One item of the sheet.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Item {
-    Path {
-        start: P,
-        segments: Vec<Segment>,
-        closed: bool,
-        /// Stroke colour, width (mm) and dash pattern (mm), if stroked.
-        stroke: Option<([u8; 3], f64, Vec<f64>)>,
-        fill: Option<[u8; 3]>,
-    },
-    Text {
-        text: String,
-        at: P,
-        size: f64,
-        angle: f64,
-        anchor: Anchor,
-        colour: [u8; 3],
-    },
-}
-
-fn colour(v: &Value) -> [u8; 3] {
-    let t = v.as_str().unwrap_or("#000000").trim_start_matches('#');
-    let h = |i: usize| u8::from_str_radix(t.get(i..i + 2).unwrap_or("00"), 16).unwrap_or(0);
-    [h(0), h(2), h(4)]
-}
-
-fn segment(v: &Value) -> Option<Segment> {
-    if let Some(p) = point(&v["line"]) {
-        return Some(Segment::Line(p));
-    }
-    if let Some(a) = v.get("arc") {
-        return Some(Segment::Arc {
-            centre: point(&a["centre"])?,
-            radius: a["radius"].as_f64()?,
-            from: a["from"].as_f64()?,
-            sweep: a["sweep"].as_f64()?,
-        });
-    }
-    if let Some(e) = v.get("ellipse") {
-        return Some(Segment::Ellipse {
-            centre: point(&e["centre"])?,
-            a: point(&e["a"])?,
-            b: point(&e["b"])?,
-            from: e["from"].as_f64()?,
-            sweep: e["sweep"].as_f64()?,
-        });
-    }
-    let b = v.get("bezier")?;
-    let points: Vec<P> = b["points"].as_array()?.iter().filter_map(point).collect();
-    let weights = b["weights"]
-        .as_array()
-        .map(|w| w.iter().filter_map(Value::as_f64).collect());
-    Some(Segment::Bezier { points, weights })
-}
-
-fn item(v: &Value) -> Option<Item> {
-    if let Some(p) = v.get("path") {
-        let stroke = v.get("stroke").map(|st| {
-            let dash = st["dash"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_f64)
-                .collect();
-            (
-                colour(&st["colour"]),
-                st["width"].as_f64().unwrap_or(0.25),
-                dash,
-            )
-        });
-        return Some(Item::Path {
-            start: point(&p["start"])?,
-            segments: p["segments"]
-                .as_array()?
-                .iter()
-                .filter_map(segment)
-                .collect(),
-            closed: p["closed"] == true,
-            stroke,
-            fill: v.get("fill").map(colour),
-        });
-    }
-    let text = v["text"].as_str()?.to_owned();
-    Some(Item::Text {
-        text,
-        at: point(&v["at"])?,
-        size: v["size"].as_f64()?,
-        angle: v["angle"].as_f64().unwrap_or(0.0),
-        anchor: match v["anchor"].as_str() {
-            Some("middle") => Anchor::Middle,
-            Some("end") => Anchor::End,
-            _ => Anchor::Start,
-        },
-        colour: colour(&v["colour"]),
-    })
 }
 
 /// A view's frame on the sheet.
@@ -286,12 +157,6 @@ pub struct Sheet {
     pub file: Value,
 }
 
-fn range(v: &Value) -> std::ops::Range<usize> {
-    let a = v[0].as_u64().unwrap_or(0) as usize;
-    let b = v[1].as_u64().unwrap_or(0) as usize;
-    a..b.max(a)
-}
-
 impl Sheet {
     /// From a `drawing.get --items --sheet` answer; `None` if it holds no
     /// sheet.
@@ -299,24 +164,14 @@ impl Sheet {
         let j = v["sheets"].get(0)?;
         let sheet = s(&j["sheet"]);
         let raw = j["items"].as_array().cloned().unwrap_or_default();
-        let mut items = Vec::new();
-        let mut entities = BTreeMap::new();
-        for r in &raw {
-            // An item this build can't read still takes its place, so
-            // the ranges stay the daemon's.
-            let it = item(r).unwrap_or(Item::Text {
-                text: String::new(),
-                at: [0.0, 0.0],
-                size: 0.0,
-                angle: 0.0,
-                anchor: Anchor::Start,
-                colour: [0, 0, 0],
-            });
-            if let Some(e) = r["entity"].as_str() {
-                entities.insert(items.len(), e.to_owned());
-            }
-            items.push(it);
-        }
+        // An item this build can't read still takes its place, so the
+        // ranges stay the daemon's.
+        let items = ryu_app::sheet::items(&raw);
+        let entities: BTreeMap<usize, String> = raw
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| r["entity"].as_str().map(|e| (i, e.to_owned())))
+            .collect();
         let views = j["views"]
             .as_array()
             .into_iter()
@@ -397,105 +252,7 @@ impl Sheet {
 
     /// The box round items `r`, if any draws.
     pub fn bounds_of(&self, r: std::ops::Range<usize>) -> Option<[P; 2]> {
-        let mut lo = [f64::INFINITY; 2];
-        let mut hi = [f64::NEG_INFINITY; 2];
-        for it in &self.items[r.start.min(self.items.len())..r.end.min(self.items.len())] {
-            for q in outline(it, 0.05) {
-                lo = [lo[0].min(q[0]), lo[1].min(q[1])];
-                hi = [hi[0].max(q[0]), hi[1].max(q[1])];
-            }
-        }
-        (lo[0] <= hi[0]).then_some([lo, hi])
-    }
-}
-
-/// A path's points, each curve cut so no chord strays more than `chord`
-/// (sheet mm) from it; a text's corners.
-pub fn outline(it: &Item, chord: f64) -> Vec<P> {
-    match it {
-        Item::Path {
-            start, segments, ..
-        } => {
-            let mut out = vec![*start];
-            let mut at = *start;
-            for s in segments {
-                match s {
-                    Segment::Line(p) => out.push(*p),
-                    Segment::Arc {
-                        centre,
-                        radius,
-                        from,
-                        sweep,
-                    } => {
-                        let n = arc_steps(*radius, *sweep, chord);
-                        for i in 1..=n {
-                            let t = from + sweep * i as f64 / n as f64;
-                            let (s, c) = ryu_math::sin_cos(t);
-                            out.push([centre[0] + radius * c, centre[1] + radius * s]);
-                        }
-                    }
-                    Segment::Ellipse {
-                        centre,
-                        a,
-                        b,
-                        from,
-                        sweep,
-                    } => {
-                        let r = ryu_math::hypot(a[0], a[1]).max(ryu_math::hypot(b[0], b[1]));
-                        let n = arc_steps(r, *sweep, chord);
-                        for i in 1..=n {
-                            let t = from + sweep * i as f64 / n as f64;
-                            let (s, c) = ryu_math::sin_cos(t);
-                            out.push([
-                                centre[0] + a[0] * c + b[0] * s,
-                                centre[1] + a[1] * c + b[1] * s,
-                            ]);
-                        }
-                    }
-                    Segment::Bezier { points, weights } => {
-                        let mut ctrl = vec![at];
-                        ctrl.extend(points.iter().copied());
-                        let w = weights.clone().unwrap_or_else(|| vec![1.0; ctrl.len()]);
-                        let len: f64 = ctrl
-                            .windows(2)
-                            .map(|p| ryu_math::hypot(p[1][0] - p[0][0], p[1][1] - p[0][1]))
-                            .sum();
-                        let n = ((len / chord.max(1e-9)).sqrt().ceil() as usize * 2).clamp(2, 256);
-                        for i in 1..=n {
-                            out.push(bezier_at(&ctrl, &w, i as f64 / n as f64));
-                        }
-                    }
-                }
-                at = *out.last().unwrap_or(&at);
-            }
-            out
-        }
-        Item::Text {
-            text,
-            at,
-            size,
-            angle,
-            anchor,
-            ..
-        } => {
-            // Inter's advance is about 0.55 em a character: picking
-            // and boxes only.
-            let w = 0.55 * size * text.chars().count() as f64;
-            let x0 = match anchor {
-                Anchor::Start => 0.0,
-                Anchor::Middle => -w / 2.0,
-                Anchor::End => -w,
-            };
-            let (s, c) = ryu_math::sin_cos(*angle);
-            [
-                [x0, -0.25 * size],
-                [x0 + w, -0.25 * size],
-                [x0 + w, 0.75 * size],
-                [x0, 0.75 * size],
-            ]
-            .map(|q| [at[0] + c * q[0] - s * q[1], at[1] + s * q[0] + c * q[1]])
-            .to_vec()
-        }
+        ryu_app::sheet::bounds_of(&self.items, r)
     }
 }
 

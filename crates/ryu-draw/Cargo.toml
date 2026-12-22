@@ -19,3 +19,9 @@ ttf-parser = "0.25"
 miniz_oxide = "0.8"
 # A subset font's name, from the glyphs it holds (pure Rust).
 blake3 = { version = "1", features = ["pure"] }
+# Items as JSON for a window to paint (`json`, ryueda 20.F): off unless
+# a product's daemon asks, so the default build stays serde-free.
+serde_json = { version = "1", features = ["float_roundtrip"], optional = true }
+
+[features]
+json = ["dep:serde_json"]

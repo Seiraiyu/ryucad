@@ -1758,15 +1758,24 @@ fn rp2040_routed(golden: &mut Golden, at: &Path, key: &str, searched: bool) {
             );
         }
         let drc = strip(ryueda(&board, threads, &["board", "drc", id]));
-        assert_eq!(
-            unwaived(&assert_off_centre(
-                &drc,
-                id,
-                if searched { &[] } else { RP2040_OFF_CENTRE }
-            )),
-            serde_json::json!([]),
-            "{drc}"
-        );
+        // Besides its off-centre entries, the RP2040 holds 16.D's copper
+        // and SMT pad warnings until 16.F's router clears them (#1883;
+        // cli's RP2040_16D counts them). They stay in its DRC, hashed
+        // below: no waiver.
+        let rest: Vec<serde_json::Value> = unwaived(&assert_off_centre(
+            &drc,
+            id,
+            if searched { &[] } else { RP2040_OFF_CENTRE },
+        ))
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| {
+            !(RP2040_16D.contains(&f["code"].as_str().unwrap()) && f["severity"] == "warning")
+        })
+        .cloned()
+        .collect();
+        assert_eq!(rest, Vec::<serde_json::Value>::new(), "{drc}");
         let extra = serde_json::json!({
             "length": strip(ryueda(&board, threads, &["board", "length", id, "--class", "qspi"])),
             "pairs": {
@@ -2976,6 +2985,46 @@ fn the_rules_are_bit_exact() {
     let found = d.to_string();
     assert!(found.contains("user_m"), "the mixed rules find: {found}");
     golden.json("rules.rp2040.describe", &d);
+    // ryueda 18.E: the built-in correctness rules' findings, and the nets'
+    // levels describe gives with them, alike on one thread and eight, pin
+    // data and test points too.
+    let mut seen: Option<serde_json::Value> = None;
+    for threads in [1, 8] {
+        let dir = rules::project("rp2040");
+        ryueda(
+            &dir,
+            threads,
+            &[
+                "lint",
+                "configure",
+                "--severity",
+                "sch_testpoint_missing=warning",
+            ],
+        );
+        ryueda(
+            &dir,
+            threads,
+            &[
+                "libcomp",
+                "edit",
+                "rp2040_rp2040",
+                "--pin-data",
+                "GPIO8=domain:IOVDD,vih:2.31V",
+            ],
+        );
+        ryueda(&dir, threads, &["layout"]);
+        let mut d = ryueda(&dir, threads, &["describe"]);
+        let o = d.as_object_mut().unwrap();
+        o.remove("revision");
+        o.remove("revisions");
+        if let Some(s) = &seen {
+            assert_eq!(s, &d, "one thread and eight");
+        }
+        seen = Some(d);
+    }
+    let d = seen.unwrap();
+    assert!(d.to_string().contains("sch_decoupling_missing"), "{d}");
+    golden.json("rules.rp2040.correctness", &d);
     golden.finish();
 }
 
@@ -3602,6 +3651,88 @@ fn netlists_and_erc_are_bit_exact() {
     golden.finish();
 }
 
+/// ryueda 16.D: the breakout with its copper and SMT pad rules set, and a
+/// stub with a sharp join and a corner entry put on it by command. Its
+/// DRC holds `copper_acute_angle`, `copper_antenna` and `smd_entry`.
+fn copper(golden: &mut Golden, at: &Path) {
+    let id = breakout_board::BOARD;
+    let mut first: Option<Value> = None;
+    for threads in [1, 8] {
+        let board = at.join(format!("t{threads}")).join("board");
+        std::fs::create_dir_all(&board).unwrap();
+        ryueda(&board, 1, &["init", "--no-agents-md"]);
+        breakout_at(&board);
+        for args in breakout_board::script() {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            ryueda(&board, threads, &args);
+        }
+        for args in [
+            &[
+                "board",
+                "rules",
+                "set",
+                id,
+                "acute_angle_min=75",
+                "layer_pairs=top:bottom",
+                "smd_entry.corners=forbid",
+                "smd_to_plane_max=1.5mm",
+            ][..],
+            &[
+                "board", "track", "add", id, "--net", "sda", "--layer", "top", "--path", "7.7,8.5",
+                "5.8,8.5", "6.5,9.0", "--id", "cu_stub",
+            ][..],
+            &[
+                "board",
+                "track",
+                "add",
+                id,
+                "--net",
+                "rail:v3v3",
+                "--layer",
+                "top",
+                "--path",
+                "6.3,4.17",
+                "R2/2",
+                "--id",
+                "cu_corner",
+            ][..],
+        ] {
+            ryueda(&board, threads, args);
+        }
+        let mut drc = ryueda_out(&board, threads, &["board", "drc", id], &[]);
+        if let Some(o) = drc["result"].as_object_mut() {
+            o.remove("revision");
+        }
+        if let Some(o) = drc["error"]["details"]["report"].as_object_mut() {
+            o.remove("revision");
+        }
+        match &first {
+            None => first = Some(drc),
+            Some(one) => assert_eq!(&drc, one, "one thread and eight"),
+        }
+    }
+    let drc = first.unwrap();
+    let mut codes: Vec<&str> = drc["result"]["findings"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{drc}"))
+        .iter()
+        .map(|f| f["code"].as_str().unwrap())
+        .collect();
+    codes.sort_unstable();
+    assert_eq!(
+        codes,
+        [
+            "copper_acute_angle",
+            "copper_antenna",
+            "copper_antenna",
+            "drc_connect_off_centre",
+            "smd_entry"
+        ],
+        "{drc}"
+    );
+    golden.json("board.copper.drc", &drc);
+}
+
 /// The boards' goldens (ryueda 5 to 8): the breakout's and the four-layer
 /// board's, rules, placement, pours, routes, impedance, pairs and lengths,
 /// footprints and the notch. In a test of their own (#1301): in
@@ -3622,6 +3753,7 @@ fn the_boards_are_bit_exact() {
     batch(&mut golden, &dir.path().join("batch"));
     placed(&mut golden, &dir.path().join("place"));
     pours(&mut golden, &dir.path().join("pours"));
+    copper(&mut golden, &dir.path().join("copper"));
     routes(&mut golden, &dir.path().join("routes"));
     impedance_grid(&mut golden);
     pairs_and_lengths(&mut golden, &dir.path().join("pairs"));
@@ -5677,7 +5809,18 @@ const FOUR_OFF_CENTRE: &[(&str, &str)] = &[
     ("track/gnd_in1", "via/g_stack"),
     ("track/v33_main", "C1/1"),
 ];
-const BUCK_OFF_CENTRE: &[(&str, &str)] = &[("track/onzvuzygf4", "via/cuf6bddyt2")];
+/// The codes of 16.D's copper and SMT pad warnings the RP2040 holds
+/// until 16.F's router clears them (#1883).
+const RP2040_16D: &[&str] = &[
+    "copper_acute_angle",
+    "smd_entry",
+    "smd_neck",
+    "smd_to_corner",
+    "smd_to_plane",
+];
+/// None since 16.D deleted the buck's 1 mm GND track from U1/7, which
+/// the top pour joins already (its smd_neck); the RP2040's still are.
+const BUCK_OFF_CENTRE: &[(&str, &str)] = &[];
 const RP2040_OFF_CENTRE: &[(&str, &str)] = &[
     ("track/r112-0", "J7/1"),
     ("track/r114-0", "C13/1"),

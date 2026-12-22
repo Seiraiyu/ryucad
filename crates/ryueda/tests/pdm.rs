@@ -1503,6 +1503,16 @@ fn the_boms_last_line_is_the_bare_board() {
     };
     let (l, v) = last(&["bom"]);
     assert_eq!(l["part"], format!("board/{b}"), "{l}");
+    // ryuplm 10.A: a bare board's line says so, apart from any library
+    // alias named `board`; the others say nothing.
+    assert_eq!(l["kind"], "board", "{l}");
+    let lines = v["lines"].as_array().unwrap();
+    assert!(
+        lines[..lines.len() - 1]
+            .iter()
+            .all(|x| x.get("kind").is_none()),
+        "{v}"
+    );
     assert!(
         v["findings"]
             .as_array()

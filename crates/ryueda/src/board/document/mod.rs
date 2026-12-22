@@ -505,6 +505,21 @@ pub struct Annotation {
     pub origin: Option<[i64; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub precision: Option<u32>,
+    /// A dimension's tolerance (ryueda 20.F).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tolerance: Option<DimTolerance>,
+}
+
+/// A dimension's tolerance, board nanometres: `{"symmetric": t}` (±t),
+/// `{"deviation": [upper, lower]}` (stacked after the value), `"basic"`
+/// (boxed) or `"reference"` (in parentheses).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DimTolerance {
+    Symmetric(i64),
+    Deviation([i64; 2]),
+    Basic,
+    Reference,
 }
 
 impl Annotation {
@@ -528,6 +543,7 @@ impl Annotation {
             table: None,
             origin: None,
             precision: None,
+            tolerance: None,
         }
     }
 }
@@ -781,6 +797,38 @@ pub fn judge(d: &Document) -> Vec<Fault> {
             AnnType::Table => need("table", a.table.is_some(), &mut out),
             AnnType::Datum => {}
         }
+        let dimension = matches!(
+            a.kind,
+            AnnType::Linear | AnnType::Ordinate | AnnType::Radius | AnnType::Diameter
+        );
+        if dimension
+            && let Some(t) = &a.text
+            && t.matches("<>").count() != 1
+        {
+            out.push(bad(
+                &format!("{at}/text"),
+                "a dimension's text holds <> once, where its value goes",
+            ));
+        }
+        match a.tolerance {
+            Some(_) if !dimension => out.push(bad(
+                &format!("{at}/tolerance"),
+                "only a dimension has a tolerance",
+            )),
+            Some(DimTolerance::Symmetric(t)) if t <= 0 => out.push(bad(
+                &format!("{at}/tolerance"),
+                "a symmetric tolerance is more than zero",
+            )),
+            Some(DimTolerance::Deviation([u, l])) if u <= l => out.push(bad(
+                &format!("{at}/tolerance"),
+                "a deviation's upper is more than its lower",
+            )),
+            Some(DimTolerance::Basic) if a.kind != AnnType::Linear => out.push(bad(
+                &format!("{at}/tolerance"),
+                "only a linear dimension is basic",
+            )),
+            _ => {}
+        }
         if a.precision.is_some_and(|p| p > MAX_PRECISION) {
             out.push(bad(
                 &format!("{at}/precision"),
@@ -855,6 +903,44 @@ mod tests {
         for bad in ["0:1", "1:01", "1:1001", "1", "a:b"] {
             assert!(Scale::parse(bad).is_none(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_dimensions_text_and_tolerance_are_judged() {
+        let mut d: Document =
+            crate::doc::read(ONE.as_bytes(), "x.json", DOCUMENT_KIND, FORMAT).unwrap();
+        let k = |s: &str| Key::parse(s, LETTERS).unwrap();
+        let d1 = d.annotations.get_mut(&k("d1")).unwrap();
+        d1.text = Some("<> TYP".into());
+        d1.tolerance = Some(DimTolerance::Symmetric(5_000));
+        assert!(judge(&d).is_empty(), "{:?}", judge(&d));
+        let d1 = d.annotations.get_mut(&k("d1")).unwrap();
+        d1.text = Some("no value".into());
+        d1.tolerance = Some(DimTolerance::Deviation([0, 100_000]));
+        let mut n = Annotation::of(AnnType::Note);
+        n.sheet = Some(k("s1"));
+        n.text = Some("x".into());
+        n.tolerance = Some(DimTolerance::Basic);
+        d.annotations.insert(k("n2"), n);
+        let pointers: Vec<String> = judge(&d)
+            .iter()
+            .map(|f| f.error.details["pointer"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            pointers,
+            [
+                "/annotations/d1/text",
+                "/annotations/d1/tolerance",
+                "/annotations/n2/tolerance"
+            ]
+        );
+        // The file's form: nanometres, one key a kind.
+        let t: DimTolerance = serde_json::from_str(r#"{"deviation": [100000, -50000]}"#).unwrap();
+        assert_eq!(t, DimTolerance::Deviation([100_000, -50_000]));
+        assert_eq!(
+            serde_json::to_string(&DimTolerance::Basic).unwrap(),
+            r#""basic""#
+        );
     }
 
     #[test]

@@ -1421,6 +1421,17 @@ pub enum Request {
         at: Option<Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         drill: Option<String>,
+        /// Plated, with a ring `pad` wide (#1383).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        plated: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pad: Option<String>,
+        /// A plated hole's net (#1383).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        net: Option<String>,
+        /// A plated hole's ring where nothing of its net connects (#1382).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unused: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1596,8 +1607,16 @@ pub enum Request {
     },
     #[serde(rename = "board.document.list")]
     BoardDocumentList { board: String },
+    /// With `items`, each sheet's items as `ryu_draw::json` writes them,
+    /// each view's and annotation's ranges into them and where each
+    /// stands (ryueda 20.F: what the app's Documents tile paints).
     #[serde(rename = "board.document.show")]
-    BoardDocumentShow { board: String, document: String },
+    BoardDocumentShow {
+        board: String,
+        document: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        items: bool,
+    },
     #[serde(rename = "board.document.describe")]
     BoardDocumentDescribe { board: String, document: String },
     /// The drawing lint's findings and each sheet's score, for one

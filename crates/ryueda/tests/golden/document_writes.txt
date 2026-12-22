@@ -8,7 +8,7 @@
           "added": [],
           "errors": 3,
           "removed": [],
-          "warnings": 0
+          "warnings": 1
         },
         "revision": "4af1018a9fe6791f7a1ed26e6d5673d4"
       }
@@ -268,7 +268,7 @@
           "added": [],
           "errors": 3,
           "removed": [],
-          "warnings": 0
+          "warnings": 1
         },
         "revision": "5296eb154efda6f5768c30ea64465e37"
       }
@@ -530,7 +530,7 @@
           "added": [],
           "errors": 3,
           "removed": [],
-          "warnings": 0
+          "warnings": 1
         },
         "revision": "dac5fe58b21b2cfff27b4add2ad0b09e"
       }

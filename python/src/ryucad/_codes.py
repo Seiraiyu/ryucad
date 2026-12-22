@@ -412,6 +412,18 @@ class Code(str, Enum):
     TITLE_BLOCK_IMAGE_UNSUPPORTED = "title_block_image_unsupported"
     SCH_CONTRAST = "sch_contrast"
     SCH_OVERRIDE_UNUSED = "sch_override_unused"
+    SCH_INPUT_FLOATING = "sch_input_floating"
+    SCH_DECOUPLING_MISSING = "sch_decoupling_missing"
+    SCH_PULL_MISSING = "sch_pull_missing"
+    SCH_LEVEL_MISMATCH = "sch_level_mismatch"
+    SCH_INPUT_OVERVOLTAGE = "sch_input_overvoltage"
+    SCH_CAP_RATING = "sch_cap_rating"
+    SCH_RESISTOR_POWER = "sch_resistor_power"
+    SCH_REGULATOR_INPUT = "sch_regulator_input"
+    SCH_CONNECTOR_UNPROTECTED = "sch_connector_unprotected"
+    SCH_TESTPOINT_MISSING = "sch_testpoint_missing"
+    SCH_NAME_CONVENTION = "sch_name_convention"
+    SCH_PART_SOURCING = "sch_part_sourcing"
     ANNOTATE_CONFLICT = "annotate_conflict"
     GITATTRIBUTES_MISSING = "gitattributes_missing"
     GIT_DRIVERS_MISSING = "git_drivers_missing"
@@ -513,6 +525,14 @@ class Code(str, Enum):
     POUR_EMPTY = "pour_empty"
     POUR_THERMAL_STARVED = "pour_thermal_starved"
     POUR_NECK = "pour_neck"
+    COPPER_ANTENNA = "copper_antenna"
+    COPPER_ACUTE_ANGLE = "copper_acute_angle"
+    COPPER_SLIVER = "copper_sliver"
+    DRC_LAYER_PAIR = "drc_layer_pair"
+    SMD_TO_CORNER = "smd_to_corner"
+    SMD_NECK = "smd_neck"
+    SMD_ENTRY = "smd_entry"
+    SMD_TO_PLANE = "smd_to_plane"
     ROUTE_BLOCKED = "route_blocked"
     ROUTE_AMBIGUOUS = "route_ambiguous"
     ROUTE_NO_ROOM = "route_no_room"
@@ -553,6 +573,7 @@ class Code(str, Enum):
     ITEM_LINK_DUPLICATE = "item_link_duplicate"
     ITEM_LINK_UNRESOLVED = "item_link_unresolved"
     ITEM_NUMBER_MISMATCH = "item_number_mismatch"
+    ITEM_PCBA_MISMATCH = "item_pcba_mismatch"
     COMPONENT_UNSOURCED = "component_unsourced"
     COMPONENT_SERIES_UNSUPPORTED = "component_series_unsupported"
     FASTENER_PART_CHANGED = "fastener_part_changed"
@@ -1081,6 +1102,18 @@ EXIT: dict[Code, int] = {
     Code.TITLE_BLOCK_IMAGE_UNSUPPORTED: 1,
     Code.SCH_CONTRAST: 1,
     Code.SCH_OVERRIDE_UNUSED: 1,
+    Code.SCH_INPUT_FLOATING: 1,
+    Code.SCH_DECOUPLING_MISSING: 1,
+    Code.SCH_PULL_MISSING: 1,
+    Code.SCH_LEVEL_MISMATCH: 1,
+    Code.SCH_INPUT_OVERVOLTAGE: 1,
+    Code.SCH_CAP_RATING: 1,
+    Code.SCH_RESISTOR_POWER: 1,
+    Code.SCH_REGULATOR_INPUT: 1,
+    Code.SCH_CONNECTOR_UNPROTECTED: 1,
+    Code.SCH_TESTPOINT_MISSING: 1,
+    Code.SCH_NAME_CONVENTION: 1,
+    Code.SCH_PART_SOURCING: 1,
     Code.ANNOTATE_CONFLICT: 1,
     Code.GITATTRIBUTES_MISSING: 1,
     Code.GIT_DRIVERS_MISSING: 1,
@@ -1182,6 +1215,14 @@ EXIT: dict[Code, int] = {
     Code.POUR_EMPTY: 1,
     Code.POUR_THERMAL_STARVED: 1,
     Code.POUR_NECK: 1,
+    Code.COPPER_ANTENNA: 1,
+    Code.COPPER_ACUTE_ANGLE: 1,
+    Code.COPPER_SLIVER: 1,
+    Code.DRC_LAYER_PAIR: 1,
+    Code.SMD_TO_CORNER: 1,
+    Code.SMD_NECK: 1,
+    Code.SMD_ENTRY: 1,
+    Code.SMD_TO_PLANE: 1,
     Code.ROUTE_BLOCKED: 1,
     Code.ROUTE_AMBIGUOUS: 1,
     Code.ROUTE_NO_ROOM: 1,
@@ -1222,6 +1263,7 @@ EXIT: dict[Code, int] = {
     Code.ITEM_LINK_DUPLICATE: 1,
     Code.ITEM_LINK_UNRESOLVED: 1,
     Code.ITEM_NUMBER_MISMATCH: 1,
+    Code.ITEM_PCBA_MISMATCH: 1,
     Code.COMPONENT_UNSOURCED: 1,
     Code.COMPONENT_SERIES_UNSUPPORTED: 1,
     Code.FASTENER_PART_CHANGED: 1,

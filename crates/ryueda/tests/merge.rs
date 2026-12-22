@@ -1359,11 +1359,12 @@ fn a_board_clash_settles_by_either_repair_and_says_what_it_did_to_drc() {
                 .join(format!("boards/main/tracks/{gone}.json"))
                 .exists()
         );
-        // The clash, and the deleted track's own copper_dangling: the
-        // test's tracks reach no pad (#1388).
+        // The clash, and the deleted track's own copper_dangling and its
+        // two copper_antenna ends (16.D): the test's tracks reach no pad
+        // (#1388).
         let removed = v["boards"]["main"]["removed"].as_array().unwrap();
         assert!(removed.contains(&json!(fid)), "{v}");
-        assert_eq!(removed.len(), 2, "{v}");
+        assert_eq!(removed.len(), 4, "{v}");
         assert!(items(&board, &run, daemon).is_empty());
         if daemon {
             // Undone through the daemon: the clash is back.

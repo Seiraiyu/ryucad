@@ -6,7 +6,7 @@
 use super::refs::Ref;
 use super::resolve::{Board, Feature, resolve, unresolved};
 use super::view::Map;
-use super::{Along, AnnType, Annotation, Axis, DocUnit};
+use super::{Along, AnnType, Annotation, Axis, DimTolerance, DocUnit};
 use crate::error::{Error, Result};
 use ryu_draw::dim::{self, Drawn, Label};
 use ryu_draw::place::Clearance;
@@ -155,6 +155,98 @@ pub fn text(nm: f64, unit: DocUnit, precision: u32, standard: Standard) -> Strin
     )
 }
 
+/// What a dimension says (ryueda 20.F): `lead` (`⌀`, `R`) and its value
+/// where its text's `<>` is, its tolerance after the value (`±t`), stacked
+/// (deviations), boxed (basic) or the whole in parentheses (reference).
+/// A tolerance's decimals are the more of the precision and what it
+/// needs. Adjacent texts are one run, so an untoleranced dimension with
+/// no text says what it always did.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Says {
+    pub runs: Vec<Run>,
+    pub stack: Option<(String, String)>,
+    pub boxed: bool,
+}
+
+pub fn says(
+    a: &Annotation,
+    nm: f64,
+    lead: Vec<Run>,
+    unit: DocUnit,
+    precision: u32,
+    standard: Standard,
+) -> Says {
+    let needs = |x: i64| dim::needs((x as f64 / unit.nm()).abs());
+    let places = match a.tolerance {
+        Some(DimTolerance::Symmetric(t)) => precision.max(needs(t)),
+        Some(DimTolerance::Deviation([u, l])) => precision.max(needs(u)).max(needs(l)),
+        _ => precision,
+    };
+    let signed = |x: i64| {
+        let t = text(x as f64, unit, places, standard);
+        if x == 0 {
+            "0".to_owned()
+        } else if x > 0 {
+            format!("+{t}")
+        } else {
+            t
+        }
+    };
+    let mut after = String::new();
+    let mut stack = None;
+    match a.tolerance {
+        Some(DimTolerance::Symmetric(t)) => {
+            after = format!(" ±{}", text(t as f64, unit, places, standard));
+        }
+        Some(DimTolerance::Deviation([u, l])) => stack = Some((signed(u), signed(l))),
+        _ => {}
+    }
+    let (pre, post) = a
+        .text
+        .as_deref()
+        .and_then(|t| t.split_once("<>"))
+        .unwrap_or(("", ""));
+    let reference = a.tolerance == Some(DimTolerance::Reference);
+    let mut runs = vec![Run::Text(format!(
+        "{pre}{}",
+        if reference { "(" } else { "" }
+    ))];
+    runs.extend(lead);
+    runs.push(Run::Text(format!(
+        "{}{after}",
+        text(nm, unit, places, standard)
+    )));
+    runs.push(Run::Text(format!(
+        "{}{post}",
+        if reference { ")" } else { "" }
+    )));
+    let mut merged: Vec<Run> = Vec::new();
+    for r in runs {
+        match (merged.last_mut(), r) {
+            (_, Run::Text(t)) if t.is_empty() => {}
+            (Some(Run::Text(last)), Run::Text(t)) => last.push_str(&t),
+            (_, r) => merged.push(r),
+        }
+    }
+    Says {
+        runs: merged,
+        stack,
+        boxed: a.tolerance == Some(DimTolerance::Basic),
+    }
+}
+
+impl Says {
+    /// The runs a dimension with no stack draws: deviations after the
+    /// value as text (an ordinate's or a radial's).
+    fn flat(self) -> Vec<Run> {
+        let mut runs = self.runs;
+        if let Some((u, l)) = self.stack {
+            runs.push(Run::Text(format!(" {u}/{l}")));
+        }
+        runs
+    }
+}
+
 /// `a` drawn: its geometry with its written offset or place.
 pub fn draw(
     a: &Annotation,
@@ -175,13 +267,13 @@ pub fn draw(
             normal,
             value,
         } => {
-            let runs = [Run::Text(text(*value, unit, precision, standard))];
+            let s = says(a, *value, Vec::new(), unit, precision, standard);
             let side = dim::linear_side(&pv, *feet, *normal);
             let o = off(dim::linear_offset(&pv, *feet, *normal, side, 0));
             let label = Label {
-                runs: &runs,
-                stack: None,
-                boxed: false,
+                runs: &s.runs,
+                stack: s.stack.as_ref(),
+                boxed: s.boxed,
             };
             dim::linear(standard, label, &pv, *feet, *dir, *normal, o, written).0
         }
@@ -190,7 +282,7 @@ pub fn draw(
             horizontal,
             value,
         } => {
-            let runs = [Run::Text(text(*value, unit, precision, standard))];
+            let runs = says(a, *value, Vec::new(), unit, precision, standard).flat();
             let o = off(dim::ordinate_offset(&pv, *foot, *horizontal));
             dim::ordinate(standard, &runs, *foot, *horizontal, o).0
         }
@@ -200,12 +292,12 @@ pub fn draw(
             value,
             diameter,
         } => {
-            let v = text(*value, unit, precision, standard);
-            let runs = if *diameter {
-                vec![Run::Symbol(Symbol::Diameter), Run::Text(v)]
+            let lead = if *diameter {
+                vec![Run::Symbol(Symbol::Diameter)]
             } else {
-                vec![Run::Text(format!("R{v}"))]
+                vec![Run::Text("R".into())]
             };
+            let runs = says(a, *value, lead, unit, precision, standard).flat();
             dim::radial(standard, room, &pv, &runs, *centre, *r, written).0
         }
     }
@@ -367,5 +459,48 @@ mod tests {
         let e = geometry(&r, &b, &m).unwrap_err();
         assert_eq!(e.code, crate::error::Code::DrawingReferenceUnresolved);
         assert_eq!(e.details["role"], "of");
+    }
+
+    #[test]
+    fn a_dimension_says_its_text_and_tolerance_and_nothing_new_without_them() {
+        use crate::board::document::DimTolerance;
+        let mm = DocUnit::Mm;
+        let iso = Standard::Iso;
+        let mut a = Annotation::of(AnnType::Linear);
+        // Nothing written: one run, the value, as before 20.F.
+        let s = says(&a, 25_000_000.0, Vec::new(), mm, 2, iso);
+        assert_eq!(s.runs, vec![Run::Text("25.00".into())]);
+        assert_eq!((s.stack, s.boxed), (None, false));
+        // Text around the value, a symmetric tolerance at its decimals.
+        a.text = Some("<> TYP".into());
+        a.tolerance = Some(DimTolerance::Symmetric(5_000));
+        let s = says(&a, 25_000_000.0, Vec::new(), mm, 2, iso);
+        assert_eq!(s.runs, vec![Run::Text("25.000 ±0.005 TYP".into())]);
+        // Deviations stack, signed; zero bare.
+        a.text = None;
+        a.tolerance = Some(DimTolerance::Deviation([100_000, 0]));
+        let s = says(&a, 25_000_000.0, Vec::new(), mm, 2, iso);
+        assert_eq!(s.stack, Some(("+0.10".into(), "0".into())));
+        assert_eq!(s.clone().flat().last(), Some(&Run::Text(" +0.10/0".into())));
+        // Basic is boxed; a reference is in parentheses, lead and all.
+        a.tolerance = Some(DimTolerance::Basic);
+        assert!(says(&a, 25_000_000.0, Vec::new(), mm, 2, iso).boxed);
+        a.tolerance = Some(DimTolerance::Reference);
+        let s = says(
+            &a,
+            1_500_000.0,
+            vec![Run::Symbol(Symbol::Diameter)],
+            mm,
+            2,
+            iso,
+        );
+        assert_eq!(
+            s.runs,
+            vec![
+                Run::Text("(".into()),
+                Run::Symbol(Symbol::Diameter),
+                Run::Text("1.50)".into())
+            ]
+        );
     }
 }

@@ -37,9 +37,10 @@ pub type Nets = crate::netref::Index;
 /// The design's nets as the board names them.
 pub fn nets(p: &Project, design: &Id) -> Result<Nets> {
     let _s = crate::profile::stage("board.nets");
-    Ok(crate::netref::Index::of(&crate::netlist::flatten(
-        p, design,
-    )?))
+    // The project value's memo (ryueda 21.B): a write's flatten, once
+    // (ryueda 21.D).
+    let flat = crate::netlist::flattened(p, design)?;
+    Ok(crate::netref::Index::of(&flat))
 }
 
 /// The net `text` names, as boards store it: `None` when it names none,
@@ -737,6 +738,8 @@ pub fn hole_add(
     let p = session.project();
     let unit = p.manifest.default_unit;
     let b = &p.boards[&id];
+    let file = board_of(b)?;
+    let nets = nets(p, &file.design)?;
     let mut taken: BTreeSet<String> = b.holes.keys().map(ToString::to_string).collect();
     let mut w = Writes::default();
     let mut made = Vec::new();
@@ -750,6 +753,58 @@ pub fn hole_add(
             unit,
             "drill",
         )?;
+        // #1383: plated, with a ring and perhaps a net.
+        let plated = field(a, "plated").and_then(Value::as_bool).unwrap_or(false);
+        let pad = field(a, "pad")
+            .filter(|v| !v.is_null())
+            .map(|v| positive(v, unit, "pad"))
+            .transpose()?;
+        let net = field(a, "net")
+            .and_then(Value::as_str)
+            .map(|n| net_of(&nets, &file.design, n))
+            .transpose()?;
+        match (plated, pad) {
+            (true, None) => {
+                return Err(invalid(
+                    format!("hole {i} is plated: give --pad, its ring's diameter"),
+                    "pad",
+                ));
+            }
+            (false, Some(_)) => {
+                return Err(invalid(
+                    format!("hole {i}: --pad is a plated hole's (add --plated)"),
+                    "pad",
+                ));
+            }
+            (true, Some(d)) if d <= drill => {
+                return Err(invalid(
+                    format!("hole {i}'s --pad is wider than its --drill"),
+                    "pad",
+                ));
+            }
+            _ => {}
+        }
+        if net.is_some() && !plated {
+            return Err(invalid(
+                format!("hole {i}: --net is a plated hole's (add --plated)"),
+                "net",
+            ));
+        }
+        let unused = match field(a, "unused").and_then(Value::as_str) {
+            None => crate::footprint::Unused::Keep,
+            Some(text) => crate::footprint::Unused::parse(text).ok_or_else(|| {
+                invalid(
+                    format!("--unused is keep, remove or remove_keep_ends, not {text}"),
+                    "unused",
+                )
+            })?,
+        };
+        if !unused.is_keep() && !plated {
+            return Err(invalid(
+                format!("hole {i}: --unused is a plated hole's (add --plated)"),
+                "unused",
+            ));
+        }
         let hid = new_id(field(a, "id").and_then(Value::as_str), "hole", |s| {
             taken.contains(s)
         })?;
@@ -758,6 +813,10 @@ pub fn hole_add(
             mcad: None,
             at,
             drill_nm: drill,
+            plated,
+            pad_nm: pad,
+            net,
+            unused,
         };
         w.put(route_path(&id, HOLES, &hid), &h, HOLE_KIND);
         made.push(json!({"id": hid, "reference": format!("{id}:hole/{hid}"), "hole": super::file::value(&h, HOLE_KIND)}));
@@ -795,6 +854,25 @@ mod net_tests {
             ]
             .map(|(id, name, r)| (format!("ch7buwfeyl:{id}"), name.to_owned(), r)),
         )
+    }
+
+    /// A board's nets read twice flatten the design once (ryueda 21.D:
+    /// `board.nets` was 74-87 ms of a scale-board write, twice in a route).
+    #[test]
+    fn the_nets_read_twice_flatten_once() {
+        let (_d, p, id) = crate::board::shapes::tests::placed();
+        let design = super::board_of(&p.boards[&id]).unwrap().design.clone();
+        let count = || crate::netlist::FLATTENS.with(|c| c.get());
+        let before = count();
+        super::nets(&p, &design).unwrap();
+        let once = count();
+        super::nets(&p, &design).unwrap();
+        assert!(
+            once - before <= 1,
+            "{} flattens for one read",
+            once - before
+        );
+        assert_eq!(count(), once, "the second read flattened again");
     }
 
     #[test]
