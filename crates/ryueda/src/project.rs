@@ -789,6 +789,42 @@ impl Project {
             }
         }
         let org_style = manifest.schematic.style_from.as_ref().map(|alias| {
+            // A library in another repository has no working tree: its
+            // style is read at the commit the lock pins (#1472).
+            if let Some(a) = manifest.libraries.get(alias).filter(|a| a.is_foreign()) {
+                let path = format!("@{alias}/{STYLE}");
+                let commit = a
+                    .project
+                    .as_ref()
+                    .and_then(|p| lock.as_ref()?.projects.get(p)?.style.clone());
+                let item = match commit {
+                    None => Err(Error::new(
+                        Code::StyleInvalid,
+                        format!(
+                            "{alias} is in another repository and its style isn't pinned; `ryueda lib pin {alias} --style` pins it"
+                        ),
+                    )
+                    .with("path", MANIFEST)
+                    .with("pointer", "/schematic/style_from")),
+                    Some(c) => match pins.file_at(root, a, &c, STYLE) {
+                        Ok(Some(b)) => read_style(&b, &path),
+                        Ok(None) => Err(Error::new(
+                            Code::StyleInvalid,
+                            format!("{alias}'s project has no {STYLE} at {c}"),
+                        )
+                        .with("path", &path)),
+                        Err(e) => Err(e),
+                    },
+                };
+                return OrgStyle {
+                    alias: alias.to_string(),
+                    path,
+                    style: Loaded {
+                        item,
+                        faults: Vec::new(),
+                    },
+                };
+            }
             let base = libraries
                 .get(alias.as_str())
                 .and_then(|l| l.as_ref().ok())

@@ -1102,6 +1102,118 @@ fn a_library_in_another_repository_is_fetched_pinned_updated_and_refused_when_re
     }
 }
 
+/// #1472 (#1486): the organisation style from a library in another
+/// repository. `project edit --style-from` pins its `style.json` in the
+/// lock at its release branch's tip; its locks hold; `lib outdated` and
+/// `lib update` move it as they move a component's label.
+#[test]
+fn an_organisation_style_from_another_repository_is_pinned() {
+    let d = tempfile::tempdir().unwrap();
+    let run = d.path().join("run");
+    let libs = d.path().join("libs");
+    std::fs::create_dir_all(&libs).unwrap();
+    let (lib, _) = library(&libs, &run, false);
+    let style = |title: &str| {
+        format!(
+            r#"{{"kind": "ryueda.style", "format": 1, "locks": ["title_block"], "title_block": {{"title": "{title}"}}}}"#
+        )
+    };
+    std::fs::write(lib.join("style.json"), style("{title}")).unwrap();
+    git(&libs, &["add", "-A"]);
+    git(&libs, &["commit", "-q", "-m", "the style"]);
+    let first = git_out(&libs, &["rev-parse", "HEAD"]).trim().to_owned();
+    let top = d.path().join("boards");
+    std::fs::create_dir_all(&top).unwrap();
+    let board = breakout_in_git(&top, &run);
+    let url = format!("file://{}", libs.display());
+    ok(
+        &board,
+        &run,
+        false,
+        &["lib", "add", "passives", "--url", &url, "--path", "lib"],
+    );
+    // The organisation's title reads {title}, locked: the project sets
+    // the property first, as the write guard refuses an error it brings.
+    ok(
+        &board,
+        &run,
+        false,
+        &["project", "edit", "--property", "title=Breakout"],
+    );
+    ok(
+        &board,
+        &run,
+        false,
+        &["project", "edit", "--style-from", "passives"],
+    );
+    let lock: Value =
+        serde_json::from_slice(&std::fs::read(board.join("ryueda.lock")).unwrap()).unwrap();
+    let pinned = lock["projects"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap()["style"]
+        .clone();
+    assert_eq!(pinned, json!(first), "{lock}");
+    // The style is read at the pin: unsetting the property it locks is
+    // refused, naming the pinned file.
+    let (code, v) = ryueda(
+        &board,
+        &run,
+        false,
+        &["project", "edit", "--unset-property", "title"],
+    );
+    assert_ne!(code, 0, "{v}");
+    let text = v.to_string();
+    assert!(text.contains("title_block_property_unset"), "{v}");
+    assert!(text.contains("@passives/style.json"), "{v}");
+    let (_, v) = ryueda(&board, &run, false, &["check"]);
+    assert!(!v.to_string().contains("title_block_property_unset"), "{v}");
+    // The project's own style may not set a locked field.
+    std::fs::write(
+        board.join("style.json"),
+        r#"{"kind": "ryueda.style", "format": 1, "title_block": {"title": "Mine"}}"#,
+    )
+    .unwrap();
+    let (_, v) = ryueda(&board, &run, false, &["check"]);
+    assert!(v.to_string().contains("style_locked"), "{v}");
+    std::fs::remove_file(board.join("style.json")).unwrap();
+    // The library's style moves on: outdated, then updated.
+    std::fs::write(lib.join("style.json"), style("{design}")).unwrap();
+    git(&libs, &["add", "-A"]);
+    git(&libs, &["commit", "-q", "-m", "the style again"]);
+    let second = git_out(&libs, &["rev-parse", "HEAD"]).trim().to_owned();
+    ok(&board, &run, false, &["lib", "fetch"]);
+    let o = ok(&board, &run, false, &["lib", "outdated"]);
+    let entry = o["outdated"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["style"] == true)
+        .unwrap_or_else(|| panic!("{o}"))
+        .clone();
+    assert_eq!(
+        (entry["pinned"].clone(), entry["latest"].clone()),
+        (json!(first), json!(second)),
+        "{o}"
+    );
+    let u = ok(&board, &run, false, &["lib", "update"]);
+    assert!(u.to_string().contains(&second), "{u}");
+    let o = ok(&board, &run, false, &["lib", "outdated"]);
+    assert!(
+        o["outdated"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|x| x["style"] != true),
+        "{o}"
+    );
+    // `lib pin --style` refuses an alias the style doesn't come from.
+    let (code, v) = ryueda(&board, &run, false, &["lib", "pin", "self", "--style"]);
+    assert_ne!(code, 0, "{v}");
+}
+
 /// The buck with its board laid out (ryueda 7.G's fixture), committed in
 /// a repository of its own under `dir`: its top and project folders
 /// (plan 14.D).
