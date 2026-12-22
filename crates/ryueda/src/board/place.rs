@@ -205,20 +205,36 @@ pub fn constraints(
         }
         placed.push((format!("{board}:{}", o.label()), pl));
     }
-    out.extend(orientations(board, rules, &placed));
+    out.extend(by_rules(board, rules, &placed));
     out
 }
 
-/// Parts turned to a rotation their rules don't list, and polarised
-/// parts off their group's rotation (ryueda 16.E): warnings. `placed` is
-/// each part's owner (`<board>:<label>`) and placement.
-pub fn orientations(board: &str, rules: &Rules, placed: &[(String, &Placement)]) -> Vec<Finding> {
+/// Parts on a side their rules forbid (an error), turned to a rotation
+/// their rules don't list, or polarised parts off their group's rotation
+/// (warnings) (ryueda 16.E). `placed` is each part's owner
+/// (`<board>:<label>`) and placement.
+pub fn by_rules(board: &str, rules: &Rules, placed: &[(String, &Placement)]) -> Vec<Finding> {
     let labels = rules.labels();
     let mut out = Vec::new();
     let mut groups: std::collections::BTreeMap<String, Vec<(&str, i64)>> = Default::default();
     for (owner, pl) in placed {
         let subj = rules.subject_owner(owner, &labels);
         let rot = pl.rotation_mdeg.rem_euclid(360_000);
+        if let Some((allowed, src)) = rules.sides_of(&subj)
+            && !allowed.contains(&pl.side)
+        {
+            out.push(finding(
+                Code::PlacementSide,
+                Severity::Error,
+                board,
+                vec![owner.clone()],
+                format!(
+                    "{owner} is on the {}, which its rules ({src}) forbid",
+                    pl.side.name()
+                ),
+                json!({"side": pl.side, "allowed": allowed, "rule": src}),
+            ));
+        }
         if let Some((allowed, src)) = rules.orientations_of(&subj)
             && !allowed.contains(&rot)
         {
@@ -529,6 +545,23 @@ pub fn legal_sites(
             ),
         )
         .with("param", "side"));
+    }
+    let owner = format!("{board}:{}", o.label());
+    let labels = rules.labels();
+    if let Some((sides, src)) = rules.sides_of(&rules.subject_owner(&owner, &labels))
+        && !sides.contains(&ask.side)
+    {
+        let names: Vec<&str> = sides.iter().map(|x| x.name()).collect();
+        return Err(Error::new(
+            Code::InvalidParam,
+            format!(
+                "the part's rules ({src}) permit only the {}, but --side is {}",
+                names.join(" and "),
+                ask.side.name()
+            ),
+        )
+        .with("param", "side")
+        .with("rule", src));
     }
     let opts = BodyOptions::default();
     let n = s.n();
@@ -1018,14 +1051,14 @@ mod tests {
             ("b:R2".to_owned(), &b),
             ("b:R3".to_owned(), &c),
         ];
-        let f = orientations("b", &rules, &placed);
+        let f = by_rules("b", &rules, &placed);
         assert_eq!(f.len(), 1, "{f:#?}");
         assert_eq!(f[0].code, Code::PlacementOrientation);
         assert_eq!(f[0].severity, Severity::Warning);
         assert_eq!(f[0].refs, ["b:R1"]);
         assert_eq!(f[0].details["allowed"], json!([0, 90000]));
         assert_eq!(f[0].details["rule"], "board");
-        assert!(orientations("b", &part_rules(json!({}), &["R1"]), &placed[..1]).is_empty());
+        assert!(by_rules("b", &part_rules(json!({}), &["R1"]), &placed[..1]).is_empty());
     }
 
     #[test]
@@ -1042,15 +1075,77 @@ mod tests {
             ("b:D3".to_owned(), &h),
             ("b:R1".to_owned(), &h),
         ];
-        let f = orientations("b", &rules, &placed);
+        let f = by_rules("b", &rules, &placed);
         // The minority rotation is the one found: D3.
         assert_eq!(f.len(), 1, "{f:#?}");
         assert_eq!(f[0].refs, ["b:D3"]);
         assert_eq!(f[0].details["polarised_same"], true);
         assert_eq!(f[0].details["allowed"], json!([0]));
         // A tie goes to the lower angle.
-        let f = orientations("b", &rules, &placed[1..3]);
+        let f = by_rules("b", &rules, &placed[1..3]);
         assert_eq!(f[0].refs, ["b:D3"]);
+    }
+
+    #[test]
+    fn a_part_on_a_side_its_rules_forbid_is_an_error() {
+        let rules = part_rules(
+            json!({"scoped": {"top-only": {"priority": 1, "scope": {"part": "U*"},
+                "set": {"sides": ["top"]}}}}),
+            &["U1", "U2", "R1"],
+        );
+        let bottom = Placement {
+            side: PlacementSide::Bottom,
+            ..Placement::default()
+        };
+        let top = Placement::default();
+        let placed = [
+            ("b:U1".to_owned(), &bottom),
+            ("b:U2".to_owned(), &top),
+            ("b:R1".to_owned(), &bottom),
+        ];
+        let f = by_rules("b", &rules, &placed);
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].code, Code::PlacementSide);
+        assert_eq!(f[0].severity, Severity::Error);
+        assert_eq!(f[0].refs, ["b:U1"]);
+        assert_eq!(f[0].details["side"], "bottom");
+        assert_eq!(f[0].details["allowed"], json!(["top"]));
+        assert_eq!(f[0].details["rule"], "rule:top-only");
+        for bad in [json!([]), json!(["top", "top"])] {
+            let r: crate::board::rules::RulesFile =
+                serde_json::from_value(json!({"defaults": {"sides": bad}})).unwrap();
+            let f = crate::board::rules::judge(&r, &JLC_2L, &Default::default(), 2);
+            assert_eq!(f[0].error.details["pointer"], "/defaults/sides", "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_legaliser_refuses_a_side_its_rules_forbid() {
+        let fp = crate::footprint::tests::r0402();
+        let o = r(&fp);
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("u1", "7", (10 * MM, 5 * MM), (MM, MM), Some("a"));
+        let c = [Constraint::Near {
+            near: "u1/7".into(),
+            within_nm: 3 * MM,
+        }];
+        let rules = part_rules(
+            json!({"scoped": {"top-only": {"priority": 1, "scope": {"part": "R9"},
+                "set": {"sides": ["top"]}}}}),
+            &["R9"],
+        );
+        let ask = |side| Ask {
+            occ: &o,
+            rotation_mdeg: 0,
+            side,
+            constraints: &c,
+            now: None,
+        };
+        let e = legal_sites("b", &s, &rules, &JLC_2L, &ask(PlacementSide::Bottom), 1).unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam);
+        assert_eq!(e.details["param"], "side");
+        assert_eq!(e.details["rule"], "rule:top-only");
+        assert!(legal_sites("b", &s, &rules, &JLC_2L, &ask(PlacementSide::Top), 1).is_ok());
     }
 
     #[test]

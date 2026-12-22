@@ -321,6 +321,9 @@ pub struct RuleSet {
     /// One rotation for every part the rule's scope matches (ryueda 16.E).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub polarised_same: Option<bool>,
+    /// The sides a part may sit on (ryueda 16.E).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sides: Option<Vec<super::file::PlacementSide>>,
 }
 
 /// The rotations a part may take (ryueda 16.E): a list, or any.
@@ -1088,6 +1091,20 @@ pub fn layer_name_ok(l: &str) -> bool {
 /// A rule set's mask and paste fields (ryueda 16.B): changes within 10 mm
 /// either way, ratios within ±100 %.
 fn judge_silk(s: &RuleSet, at: &str, out: &mut Vec<Fault>) {
+    if let Some(l) = &s.sides {
+        let mut seen = l.clone();
+        seen.sort_by_key(|x| x.is_top());
+        seen.dedup();
+        if l.is_empty() || seen.len() != l.len() {
+            out.push(
+                Fault::error(
+                    Code::InvalidDocument,
+                    "sides lists top, bottom or both, once each".to_owned(),
+                )
+                .with("pointer", format!("{at}/sides")),
+            );
+        }
+    }
     if let Some(Orientations::List(l)) = &s.orientations {
         for (i, a) in l.iter().enumerate() {
             if !(0..360_000).contains(a) {
@@ -2270,6 +2287,16 @@ impl Rules {
             Orientations::Any(_) => None,
             Orientations::List(l) => Some((l, src)),
         }
+    }
+
+    /// The sides a part may sit on and the rule that says so (ryueda 16.E).
+    pub fn sides_of(
+        &self,
+        s: &crate::query::Subject,
+    ) -> Option<(Vec<super::file::PlacementSide>, String)> {
+        let get = |r: &RuleSet| r.sides.clone();
+        self.scoped_single(s, &get)
+            .or_else(|| Some((self.file.defaults.sides.clone()?, "board".into())))
     }
 
     /// Whether a part's polarised parts share one rotation, and the rule
