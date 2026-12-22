@@ -1033,11 +1033,19 @@ enum FootprintCmd {
     /// "pad": null, "number": "1", "kind": "smd", "shape": "rect", "at":
     /// [0, 0], "size": ["1 mm", "1 mm"], "layers": ["copper.top"]},
     /// {"op": "add", "graphic": null, "type": "rect", "layer":
-    /// "courtyard.top", ...}, {"op": "add", "field": "reference", ...}.
+    /// "courtyard.top", ...}, {"op": "add", "field": "reference", ...},
+    /// {"op": "add", "keepout": null, "polygon": [[x, y], ...], "layers":
+    /// [...], "keeps": [...]}. A pad's kind is smd, through, connector
+    /// (copper and mask, no paste) or npth; a drill with a diameter is
+    /// round, one with a size a slot.
     Create {
         name: String,
         #[arg(long)]
         id: Option<String>,
+        /// Copy this footprint first (<id> or lib/<alias>/footprint/<id>),
+        /// then apply --ops to the copy (#1574).
+        #[arg(long)]
+        from: Option<String>,
         /// smd, through or unspecified.
         #[arg(long)]
         mount: Option<String>,
@@ -4227,10 +4235,11 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         Command::Footprint(FootprintCmd::Show { footprint }) => Request::FootprintShow {
             footprint: footprint.clone(),
         },
-        Command::Footprint(FootprintCmd::Create { name, id, mount, height, ops, expect }) => {
+        Command::Footprint(FootprintCmd::Create { name, id, from, mount, height, ops, expect }) => {
             Request::FootprintCreate {
                 name: name.clone(),
                 id: id.clone(),
+                from: from.clone(),
                 mount: mount.clone(),
                 height: height.clone(),
                 ops: ops.0.clone(),

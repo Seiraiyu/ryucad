@@ -1293,6 +1293,7 @@ fn dispatch(
         Request::FootprintCreate {
             name,
             id,
+            from,
             mount,
             height,
             ops,
@@ -1301,6 +1302,7 @@ fn dispatch(
             session,
             &name,
             id.as_deref(),
+            from.as_deref(),
             mount.as_deref(),
             height.as_deref(),
             &ops,

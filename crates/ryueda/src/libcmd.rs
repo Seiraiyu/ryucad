@@ -575,11 +575,14 @@ fn model_hash(root: &std::path::Path, path: &str) -> Result<String> {
 }
 
 /// `footprint.create` (ryueda 7.F): a footprint called `name` in this
-/// project's library, mounted `mount`, with the batch `ops` applied.
+/// project's library, mounted `mount`, with the batch `ops` applied; with
+/// `from`, a copy of that footprint of any library first (#1574).
+#[allow(clippy::too_many_arguments)]
 pub fn footprint_create(
     session: &mut Session,
     name: &str,
     id: Option<&str>,
+    from: Option<&str>,
     mount: Option<&str>,
     height: Option<&str>,
     ops: &[Value],
@@ -602,8 +605,24 @@ pub fn footprint_create(
         }
         None => name::free(name, |s| lib.has(ObjKind::Footprint, s)),
     };
-    let mut f: crate::footprint::Footprint =
-        serde_json::from_value(json!({"name": name})).expect("a name is a footprint");
+    let (mut f, other) = match from {
+        None => (
+            serde_json::from_value::<crate::footprint::Footprint>(json!({"name": name}))
+                .expect("a name is a footprint"),
+            false,
+        ),
+        Some(t) => {
+            let (alias, src) = self::target(t, ObjKind::Footprint)?;
+            let reference = ref_text(&alias, ObjKind::Footprint, &src);
+            let l = p.library(&alias)?.footprints.get(&src).ok_or_else(|| {
+                Error::new(Code::NotFound, format!("there is no footprint {reference}"))
+                    .with("reference", reference.clone())
+            })?;
+            let mut f = l.item.clone().map_err(|e| e.with("reference", reference))?;
+            f.name = name.to_owned();
+            (f, alias != SELF)
+        }
+    };
     if let Some(m) = mount {
         f.mount = mount_param(m)?;
     }
@@ -614,6 +633,26 @@ pub fn footprint_create(
     let applied = crate::fpedit::apply(&mut f, ops, p.manifest.default_unit, &|path| {
         model_hash(&root, path)
     })?;
+    // A copy from another library keeps a model only where this project
+    // has the same file: its path is the other library's.
+    if other {
+        for (i, m) in f.models.iter().enumerate() {
+            if let crate::footprint::Model::Step(st) = &m.model
+                && model_hash(&root, &st.path).ok().as_deref() != Some(st.blake3.as_str())
+            {
+                return Err(Error::new(
+                    Code::InvalidParam,
+                    format!(
+                        "the copy's model {} is its own library's, not this project's; \
+                         add {{\"op\": \"remove\", \"model\": {i}}} to --ops, or add this \
+                         library's copy of the file",
+                        st.path
+                    ),
+                )
+                .with("pointer", format!("/models/{i}")));
+            }
+        }
+    }
     let errors = added_errors(&[], &f.check());
     if !errors.is_empty() {
         return Err(refused(&format!("footprint {id}"), &errors));
@@ -1650,12 +1689,58 @@ mod part_data_tests {
         (dir, s)
     }
 
+    /// #1574: `footprint create --from` copies a footprint, canonical as
+    /// ryueda writes it, and applies the ops to the copy.
+    #[test]
+    fn a_footprint_is_made_from_another() {
+        let (dir, mut s) = session_with_capacitor();
+        let v = footprint_create(
+            &mut s,
+            "R_0402_one",
+            None,
+            Some("r_0402_1005metric"),
+            None,
+            None,
+            &[json!({"op": "remove", "pad": "p2"})],
+            None,
+        )
+        .unwrap();
+        assert_eq!(v["path"], "library/footprints/r_0402_one.json", "{v}");
+        let root = dir.path().join("board");
+        let rel = "library/footprints/r_0402_one.json";
+        let text = std::fs::read_to_string(root.join(rel)).unwrap();
+        let f: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(f["name"], "R_0402_one");
+        assert_eq!(f["pads"].as_object().unwrap().len(), 1, "{f}");
+        let p = crate::project::Project::load(&root).unwrap();
+        assert!(
+            crate::doctor::diagnose(&root, &p)
+                .iter()
+                .all(|i| !i.files.iter().any(|x| x == rel)),
+            "doctor names the copy"
+        );
+        // A footprint that isn't there is not_found.
+        let e =
+            footprint_create(&mut s, "X", None, Some("nope"), None, None, &[], None).unwrap_err();
+        assert_eq!(e.code, Code::NotFound);
+    }
+
     /// A footprint's height (ryueda 9.C): set on create and edit, taken off
     /// with `none`, written at format 2 only while it has one.
     #[test]
     fn a_footprints_height_is_set_changed_and_taken_off() {
         let (dir, mut s) = session_with_capacitor();
-        footprint_create(&mut s, "Tall", Some("tall"), None, Some("1.2mm"), &[], None).unwrap();
+        footprint_create(
+            &mut s,
+            "Tall",
+            Some("tall"),
+            None,
+            None,
+            Some("1.2mm"),
+            &[],
+            None,
+        )
+        .unwrap();
         let path = dir.path().join("board/library/footprints/tall.json");
         let read = |p: &std::path::Path| -> Value {
             serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()

@@ -297,6 +297,9 @@ pub enum Request {
         name: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
+        /// A footprint of any library to copy before the ops (#1574).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
         /// `smd`, `through` or `unspecified` (the default).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mount: Option<String>,
