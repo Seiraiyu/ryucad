@@ -3,7 +3,7 @@
 //! scanline area of the same outlines (ryucad 55.A).
 
 use ryu_draw::font::layout::{Align, Layout, Spec, VAlign, layout};
-use ryu_draw::font::outline::{Font, Run};
+use ryu_draw::font::outline::{Bundled, Font, Run};
 use ryukei::geom::{Curve2, Frame, KnotVector, Line2, NurbsCurve2, Point2};
 use ryukei::name::OpKey;
 use ryukei::sweep::{Loop, LoopKey, Segment, SegmentKey, ValidProfile, unite_loops};
@@ -157,4 +157,20 @@ fn a_word_set_tight_unites_across_its_glyphs() {
         u.profile.lumps().len() < 14,
         "overlapping glyphs share lumps"
     );
+}
+
+#[test]
+fn a_sliver_between_near_tangent_crossings_is_classified() {
+    // Inter Regular's "9 t" at 3 mm, tracked -0.9 mm: the t's stroke
+    // crosses the 9's bowl twice, 0.7 um apart, nearly tangent. The
+    // sliver between the crossings keeps the 9's curve within CUT_GAP of
+    // one side of the piece between them, so its winding is read from the
+    // other side alone.
+    let f = Font::from_bytes(Bundled::InterRegular.bytes()).unwrap();
+    let mut s = spec("9 t", -0.0009);
+    s.height = Some(0.003);
+    let l = layout(&f, &s).unwrap();
+    let u = unite_loops(OpKey(5), Frame::WORLD, loops(&l)).unwrap();
+    let (a, s) = (region_area(&u.profile).abs(), scanline_area(&l));
+    assert!((a - s).abs() <= 2e-3 * s, "{a} against {s}");
 }

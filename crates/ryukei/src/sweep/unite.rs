@@ -480,14 +480,32 @@ pub(super) fn sides(
         t = -t;
     }
     let n = Vector2::new(-t.y, t.x);
+    // Across the stretch, the left side's winding is the right side's
+    // plus each of the group's pieces' direction (+1 along piece `i`, -1
+    // against it), so one side's winding gives the other's. Each half of
+    // the probe is tried: between two crossings a sliver of a few
+    // micrometres keeps the other curve within `CUT_GAP` of one side
+    // (ryucad 55.B's "9 t" with tight tracking), never of both.
+    let mut delta = 0;
+    for &j in group {
+        let q = &pieces[j].segment;
+        let mut u = q.curve.tangent((q.t0 + q.t1) / 2.0)?;
+        if q.t1 < q.t0 {
+            u = -u;
+        }
+        delta += if u.dot(t) > 0.0 { 1 } else { -1 };
+    }
+    let wind = |q: Point2| -> Option<i64> { loops.iter().map(|c| winding(q.to_vector(), c)).sum() };
     let mut d = reach(s, p).max(4.0 * CUT_GAP) / 4.0;
     while d >= CUT_GAP {
         let (l, r) = (p + n * d, p - n * d);
-        if probe_clear(i, r, l, pieces, group, candidates, m)? {
-            let wind = |q: Point2| -> Option<i64> {
-                loops.iter().map(|c| winding(q.to_vector(), c)).sum()
-            };
-            return Some((wind(l)?, wind(r)?));
+        if probe_clear(i, p, l, pieces, group, candidates, m) == Some(true) {
+            let wl = wind(l)?;
+            return Some((wl, wl - delta));
+        }
+        if probe_clear(i, p, r, pieces, group, candidates, m) == Some(true) {
+            let wr = wind(r)?;
+            return Some((wr + delta, wr));
         }
         d /= 2.0;
     }
