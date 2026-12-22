@@ -566,6 +566,9 @@ pub struct Documents {
     pub fields: Option<FieldsForm>,
     /// A click adds a note there (Add note pressed).
     pub adding_note: bool,
+    /// A note is being added: the annotations there were before it, so
+    /// the sheet read after it selects the new one.
+    pub added_from: Option<Vec<String>>,
     /// The export's format and file.
     pub export_format: usize,
     pub export_path: String,
@@ -599,6 +602,20 @@ impl Documents {
         self.error = None;
         self.sheet = Sheet::from_answer(v, self.want_sheet.as_deref());
         let Some(sh) = &self.sheet else { return };
+        if let Some(before) = &self.added_from {
+            let added = sh.file["annotations"].as_object().and_then(|a| {
+                a.iter()
+                    .find(|(k, v)| {
+                        v["type"] == "note" && !before.contains(k) && sh.frame(k).is_some()
+                    })
+                    .map(|(k, _)| k.clone())
+            });
+            if let Some(k) = added {
+                self.added_from = None;
+                self.selected = Some(k);
+                self.note = None;
+            }
+        }
         if self
             .selected
             .as_ref()
@@ -619,6 +636,15 @@ impl Documents {
         self.note = note.or(self.note.take());
         self.dimension = dimension.or(self.dimension.take());
         self.fields = Some(kept_fields.unwrap_or(fields));
+    }
+
+    /// The annotations of the shown sheet's file, by key.
+    pub fn annotation_keys(&self) -> Vec<String> {
+        self.sheet
+            .as_ref()
+            .and_then(|sh| sh.file["annotations"].as_object())
+            .map(|a| a.keys().cloned().collect())
+            .unwrap_or_default()
     }
 
     /// Selects `pick`, opening its form.

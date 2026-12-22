@@ -108,8 +108,7 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window) {
         let at = to_sheet(&cam, p);
         if w.documents.adding_note {
             w.documents.adding_note = false;
-            let ops = documents::note_at(&sheet.sheet, at, "NOTE");
-            w.document_edit(ops, "Add note");
+            w.document_add_note(at);
         } else {
             w.documents.choose(documents::pick(&sheet, at, reach));
         }

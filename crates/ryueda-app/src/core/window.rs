@@ -1193,6 +1193,9 @@ impl Window {
         d.sheet = None;
         d.camera = None;
         d.selected = None;
+        d.added_from = None;
+        // The tile names the export for this document again.
+        d.export_path.clear();
         self.ask_document();
     }
 
@@ -1224,6 +1227,20 @@ impl Window {
         });
         self.documents.saving = true;
         self.send(req("board.document.edit", params), Why::DocEdit(title));
+    }
+
+    /// A note added at `at` (sheet mm) on the shown sheet, reading
+    /// `NOTE`: selected once the sheet is read again.
+    pub fn document_add_note(&mut self, at: [f64; 2]) {
+        let Some(sh) = &self.documents.sheet else {
+            return;
+        };
+        let ops = crate::core::documents::note_at(&sh.sheet, at, "NOTE");
+        let before = self.documents.annotation_keys();
+        self.document_edit(ops, "Add note");
+        if self.documents.saving {
+            self.documents.added_from = Some(before);
+        }
     }
 
     /// A drag of `key` by `d` sheet mm, let go: one move, or a note why
@@ -2121,6 +2138,7 @@ impl Window {
                     }
                     Why::DocEdit(title) => {
                         self.documents.saving = false;
+                        self.documents.added_from = None;
                         self.toasts.error(title, &e, 0, now);
                         // Moved meanwhile: what is shown is read again.
                         if e.code == Code::Conflict {
@@ -3239,6 +3257,57 @@ pub(crate) mod tests {
         w.documents.export_path = " ".into();
         w.document_export();
         assert!(w.sent_for_test().is_empty());
+    }
+
+    /// The 20.F round: choosing fab after asm left Export naming
+    /// `<board>-asm.pdf`; another document names its own file.
+    #[test]
+    fn choosing_another_document_names_its_own_export_file() {
+        let mut w = Window::for_test();
+        w.show_documents("buck");
+        w.documents.chosen = Some("asm".into());
+        w.documents.export_path = "buck-asm.pdf".into();
+        w.choose_document("fab");
+        assert_eq!(w.documents.export_path, "", "the tile names fab's again");
+    }
+
+    /// The 20.F round: after Add note the form still showed n1; the note
+    /// added is selected, its form open, once the sheet is read again.
+    #[test]
+    fn a_note_added_is_selected_when_the_sheet_comes_back() {
+        let mut w = Window::for_test();
+        w.show_documents("buck");
+        w.documents.chosen = Some("fab".into());
+        w.documents.shown(&crate::core::documents::tests::answer());
+        w.documents.choose(Some("n1".into()));
+        w.sent_for_test();
+        w.document_add_note([50.0, 40.0]);
+        let sent = w.sent_for_test();
+        assert_eq!(sent[0].method, "board.document.edit");
+        assert_eq!(sent[0].params["ops"][0]["value"]["text"], "NOTE");
+        let mut after = crate::core::documents::tests::answer();
+        after["file"]["annotations"]["n2"] =
+            json!({"type": "note", "sheet": "s1", "at": [50_000_000, 40_000_000], "text": "NOTE"});
+        after["sheets"][0]["annotations"]
+            .as_array_mut()
+            .unwrap()
+            .push(
+                json!({"annotation": "n2", "type": "note", "view": null, "items": [[5, 6]],
+                         "placed": {"at_mm": [50.0, 40.0], "offset_mm": null, "normal": null}}),
+            );
+        // A show from before the write lands changes nothing.
+        w.documents.shown(&crate::core::documents::tests::answer());
+        assert_eq!(w.documents.selected.as_deref(), Some("n1"));
+        w.documents.shown(&after);
+        assert_eq!(w.documents.selected.as_deref(), Some("n2"));
+        assert_eq!(
+            w.documents.note.as_ref().map(|f| f.text.as_str()),
+            Some("NOTE")
+        );
+        // Once: the next show keeps what the person picks.
+        w.documents.choose(Some("t1".into()));
+        w.documents.shown(&after);
+        assert_eq!(w.documents.selected.as_deref(), Some("t1"));
     }
 
     #[test]
