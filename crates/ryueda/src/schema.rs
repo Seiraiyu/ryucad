@@ -189,6 +189,15 @@ pub const FLAGS: &[Flag] = &[
         crate::input::One<crate::board::asks::TrackEdit>,
         {"width": "0.3mm", "path": [["-1mm", "2mm"], "R1/1"]}
     ),
+    flag!(
+        "board place",
+        "ops",
+        "/ops",
+        crate::input::Ops<crate::board::asks::PlaceAsk>,
+        [{"ref": "U1", "at": ["14mm", "9mm"], "rotation": "90"},
+         {"ref": "C7", "constraints": [{"near": "U1/1", "within": "3mm"}],
+          "fields": {"reference": {"at": ["0mm", "-1.5mm"], "rotation": "270"}}}]
+    ),
 ];
 
 /// The flag `--long` of `command`.

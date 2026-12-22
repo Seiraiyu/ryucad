@@ -4,7 +4,7 @@
 //! `null`s, which the code that applies them reads as absent), so that
 //! code reads what it read before.
 
-use crate::input::{Length, Ops};
+use crate::input::{Angle, Length, Ops};
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
@@ -254,6 +254,111 @@ pub struct TrackEdit {
     pub path: Option<Path>,
 }
 
+/// A part's side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Side {
+    Top,
+    Bottom,
+}
+
+/// A side of the board's outline a part is held against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BoardEdge {
+    Left,
+    Right,
+    Top,
+    Bottom,
+    Any,
+}
+
+/// A placement constraint: `{near, within}`, `{edge, within}` or `{side}`
+/// (`cmd::constraint_of` still judges which, and that `within` is given).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlaceConstraint {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub near: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge: Option<BoardEdge>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<Side>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub within: Option<Length>,
+}
+
+/// A field's place in the part's frame (`cmd::field_of`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FieldPlace {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Point>,
+    /// Degrees as text, millidegrees as an integer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<Angle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
+    /// Character width and height.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<Point>,
+}
+
+/// The designator's and value's places.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Fields {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<FieldPlace>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<FieldPlace>,
+}
+
+/// A part placed (`board place --ops`): what `cmd::place` reads.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlaceAsk {
+    /// An occurrence reference (s1/u1) or a designator.
+    #[serde(rename = "ref")]
+    pub reference: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Point>,
+    /// Degrees as text (`"90"`), millidegrees as an integer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<Angle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<Side>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub near: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge: Option<BoardEdge>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub within: Option<Length>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold_side: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unconstrain: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ungroup: Option<bool>,
+    /// The designator's place in the part's frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ref_at: Option<Point>,
+    /// Millidegrees as an integer (#1666), degrees as text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ref_rotation: Option<Angle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ref_hide: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ref_show: Option<bool>,
+    /// Any given replace the part's list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub constraints: Option<Vec<PlaceConstraint>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fields: Option<Fields>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -382,5 +487,44 @@ mod tests {
         // project's unit there, so whole nanometres aren't taken.
         let e = read::<One<TrackEdit>>(json!({"width": 300000}), "/ops").unwrap_err();
         assert_eq!(e.details["pointer"], "/ops/width");
+    }
+
+    #[test]
+    fn place_asks_read_and_round_trip() {
+        same::<Ops<PlaceAsk>>(json!([
+            {"ref": "R1", "at": ["5", "5"]},
+            {"ref": "R2", "at": ["6 mm", "5 mm"], "rotation": "180"},
+            {"ref": "J1", "at": ["1.6", "5.5"], "rotation": 180, "side": "bottom"},
+            {"ref": "C7", "at": ["14mm", "12.3mm"], "rotation": "0", "constraints": [
+                {"near": "U1/1", "within": "3mm"}, {"edge": "left", "within": "0.5mm"}, {"side": "top"}]},
+            {"ref": "C1", "fields": {
+                "reference": {"at": ["3.2mm", "0.0mm"], "rotation": "270", "size": ["0.8mm", "0.8mm"]},
+                "value": {"hidden": true}}},
+            {"ref": "R3", "ref_at": [1000, 2000], "ref_rotation": 90000, "ref_hide": true},
+            {"ref": "U1", "near": "J1", "within": "2mm", "hold_side": true, "group": "power"},
+            {"ref": "U2", "edge": "any", "within": 500000, "unconstrain": false, "ungroup": true, "ref_show": true}
+        ]));
+        let e = read::<Ops<PlaceAsk>>(
+            json!([{"ref": "C7", "constraints": [{"near": "U1/1", "within": "3mm", "far": 1}]}]),
+            "/ops",
+        )
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/ops/0/constraints/0/far");
+        assert_eq!(
+            e.details["known"],
+            json!(["near", "edge", "side", "within"])
+        );
+        let e = read::<Ops<PlaceAsk>>(json!([{"ref": "R1", "side": "under"}]), "/ops").unwrap_err();
+        assert_eq!(e.details["pointer"], "/ops/0/side");
+        assert_eq!(e.details["known"], json!(["top", "bottom"]));
+        let e =
+            read::<Ops<PlaceAsk>>(json!([{"ref": "R1"}, {"at": ["1", "1"]}]), "/ops").unwrap_err();
+        assert_eq!(e.details["pointer"], "/ops/1/ref");
+        let e = read::<Ops<PlaceAsk>>(
+            json!([{"ref": "R1", "fields": {"reference": {"at": ["1", "1"], "hidden": "yes"}}}]),
+            "/ops",
+        )
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/ops/0/fields/reference/hidden");
     }
 }

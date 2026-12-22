@@ -1107,9 +1107,9 @@ pub enum Request {
         ref_show: bool,
         /// `[{ref, at?, rotation?, side?, near?, edge?, within?, hold_side?,
         /// unconstrain?, group?, ungroup?, ref_at?, ref_rotation?,
-        /// ref_hide?, ref_show?, constraints?, fields?}]`.
+        /// ref_hide?, ref_show?, constraints?, fields?}]`, or one alone.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        ops: Option<Value>,
+        ops: Option<crate::input::Ops<crate::board::asks::PlaceAsk>>,
         /// The board's revision.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,

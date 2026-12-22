@@ -2594,7 +2594,7 @@ enum BoardCmd {
         /// integers are nanometres (a rotation millidegrees), strings lengths
         /// (a rotation degrees): "90", not 90.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "OPS", conflicts_with_all = ["ref", "at", "rotation", "side", "near", "edge", "within", "hold_side", "unconstrain", "group", "ungroup", "ref_at", "ref_rotation", "ref_hide", "ref_show"])]
+        #[arg(long, value_name = "JSON", conflicts_with_all = ["ref", "at", "rotation", "side", "near", "edge", "within", "hold_side", "unconstrain", "group", "ungroup", "ref_at", "ref_rotation", "ref_hide", "ref_show"])]
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
@@ -7128,7 +7128,10 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ref_rotation: ref_rotation.clone(),
             ref_hide: *ref_hide,
             ref_show: *ref_show,
-            ops: ops.as_deref().map(|o| json_arg("--ops", o)).transpose()?,
+            ops: ops
+                .as_deref()
+                .map(|o| json_typed("--ops", "/ops", o))
+                .transpose()?,
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Render {

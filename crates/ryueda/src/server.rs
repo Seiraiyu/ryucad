@@ -2844,7 +2844,7 @@ fn dispatch(
             let asks = if ops.is_none() && r#ref.is_none() {
                 Vec::new()
             } else {
-                crate::board::route::asks(ops, one)?
+                crate::board::route::asks(crate::board::asks::list(ops), one)?
             };
             crate::board::cmd::place(session, &board, asks, expected_revision.as_deref())
         }
