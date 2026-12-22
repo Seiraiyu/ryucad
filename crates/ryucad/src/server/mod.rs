@@ -480,7 +480,7 @@ pub fn answer_live(
                 highlight,
                 edges: edges.unwrap_or(true),
                 labels: labels.unwrap_or(false),
-                sketches: sketches.unwrap_or(true),
+                sketches: sketches.into(),
                 datums: datums.unwrap_or(true),
                 threads: threads.unwrap_or(true),
                 rev,

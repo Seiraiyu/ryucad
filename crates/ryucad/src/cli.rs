@@ -962,6 +962,10 @@ enum Command {
         /// Leave out edges and silhouettes.
         #[arg(long)]
         no_edges: bool,
+        /// Draw every sketch, those features consume too (by default only the
+        /// others).
+        #[arg(long, conflicts_with = "no_sketches")]
+        sketches: bool,
         /// Leave out sketches.
         #[arg(long)]
         no_sketches: bool,
@@ -7087,6 +7091,7 @@ fn request(cmd: &Command) -> Option<Request> {
             highlight,
             labels,
             no_edges,
+            sketches,
             no_sketches,
             no_datums,
             no_threads,
@@ -7116,7 +7121,13 @@ fn request(cmd: &Command) -> Option<Request> {
             highlight: highlight.clone(),
             edges: Some(!no_edges),
             labels: Some(*labels),
-            sketches: Some(!no_sketches),
+            sketches: if *no_sketches {
+                Some(false)
+            } else if *sketches {
+                Some(true)
+            } else {
+                None
+            },
             datums: Some(!no_datums),
             threads: Some(!no_threads),
             rev: rev.rev.clone(),

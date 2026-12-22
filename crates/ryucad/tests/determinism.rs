@@ -4323,8 +4323,10 @@ fn sketch_drawing_section(golden: &mut Golden) {
         s.str(&ryucad::doc::canonical::to_string(&v));
     }
     for (view, labels) in [("iso", true), ("top", false)] {
+        // The sketch on purpose, though the extrudes consume it (#1641).
         let params = serde_json::json!({"part": "sw", "view": view, "width": 320, "height": 240,
-                                        "highlight": ["sw/slot/a1"], "labels": labels});
+                                        "highlight": ["sw/slot/a1"], "labels": labels,
+                                        "sketches": true});
         let req = ryucad::proto::Request::from_rpc("render", Some(params)).unwrap();
         let a =
             ryucad::server::handle_safely(&mut Some(session), None, None, dir.path(), req).unwrap();

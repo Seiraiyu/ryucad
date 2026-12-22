@@ -1320,6 +1320,60 @@ fn renders_draw_paths_and_helices_unless_told_not_to() {
 }
 
 #[test]
+fn render_leaves_out_the_sketches_features_consume() {
+    // #1641: a check render shows the part, not the profile it was made from.
+    let (_dir, mut s) = fresh();
+    call(&mut s, "part.create", json!({"part": "p"})).unwrap();
+    call(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "sketch", "id": "used"}),
+    )
+    .unwrap();
+    call(
+        &mut s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "used", "ops": [
+            {"op": "add", "type": "point", "at": [0, 0]},
+            {"op": "add", "type": "circle", "center": "p1", "r": "5 mm"}]}),
+    )
+    .unwrap();
+    call(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "extrude", "id": "e", "sketch": "used",
+               "extent": {"type": "blind", "length": "4 mm"}}),
+    )
+    .unwrap();
+    call(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "sketch", "id": "free", "placement": {"origin": [30, 0, 0]}}),
+    )
+    .unwrap();
+    call(
+        &mut s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "free", "ops": [{"op": "add", "type": "point", "at": [0, 0]}]}),
+    )
+    .unwrap();
+    let camera = crate::view::Camera {
+        eye: [0.1, -0.1, 0.1],
+        target: [0.0, 0.0, 0.0],
+        up: [0.0, 0.0, 1.0],
+        projection: crate::view::Projection::Orthographic { height: 0.1 },
+    };
+    let mut drawn = |sketches: Option<bool>| -> Vec<String> {
+        let mut ask = RenderAsk::pick("p", camera.clone(), Vec::new(), Default::default());
+        ask.sketches = crate::scene::Sketches::from(sketches);
+        crate::scene::drawn_sketches(&mut s, &ask).unwrap()
+    };
+    assert_eq!(drawn(None), ["free"]);
+    assert_eq!(drawn(Some(true)), ["used", "free"]);
+    assert!(drawn(Some(false)).is_empty());
+}
+
+#[test]
 fn renders_draw_sketches() {
     use crate::render::{NOTE, SKETCH_WELL};
     let (dir, mut s) = crate::sketch::tests::with_sketch();

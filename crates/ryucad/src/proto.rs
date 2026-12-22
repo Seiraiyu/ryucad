@@ -3169,7 +3169,8 @@ pub enum Request {
         /// false).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         labels: Option<bool>,
-        /// Draw sketches (default true).
+        /// Which sketches to draw: unset, the ones no feature consumes
+        /// (#1641); true, every one; false, none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sketches: Option<bool>,
         /// Draw the shown part's datums (default true).
