@@ -486,3 +486,12 @@ fn zz_seeded_ellipses() {
     }
     eprintln!("worst {worst:.2e} total {:?}", t0.elapsed());
 }
+
+#[test]
+fn zz_at_rho() {
+    let b = elliptic_prism(20.0, 10.0, 10.0);
+    let top: Vec<Name> = edges_where(&b, &Rigid::IDENTITY, |p, q| at(p[2], 10.0 * MM) && at(q[2], 10.0 * MM));
+    for r in [5.0, 4.999] {
+        eprintln!("RHO r={r}: {:?}", blend(K, &b, &[fillet(top[0], r * MM)]).err());
+    }
+}
