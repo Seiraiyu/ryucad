@@ -402,6 +402,16 @@ pub fn given<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     T::deserialize(d).map(Some)
 }
 
+/// A field where `null` differs from absent (`#[serde(default,
+/// deserialize_with = "nullable")]` on an `Option<Option<T>>`): absent is
+/// `None`, and `null` is `Some(None)`, which serializes back as `null`.
+/// [`Nullable`] is the same as an enum of its own.
+pub fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> std::result::Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(d).map(Some)
+}
+
 /// An op's optional field: left out (kept as it is), `null` (taken off),
 /// or given. A field holding one is `#[serde(default, skip_serializing_if
 /// = "Nullable::is_absent")]`, so it writes back as it was read.
