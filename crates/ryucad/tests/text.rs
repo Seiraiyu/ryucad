@@ -224,3 +224,89 @@ fn tight_tracking_unites_the_glyphs() {
         .count();
     assert!(split > 0, "the overlapping glyphs cut each other");
 }
+
+/// Text t1's ink box in sketch `s`, from sketch.get.
+fn bounds(s: &mut Session) -> [[f64; 2]; 2] {
+    let g = must(s, "sketch.get", json!({"part": "p", "sketch": "s"}));
+    let b = &g["entities"]["t1"]["bounds"]["sketch"];
+    let f = |c: usize, a: usize| b[c][a].as_f64().unwrap();
+    [[f(0, 0), f(0, 1)], [f(1, 0), f(1, 1)]]
+}
+
+#[test]
+fn lines_sit_where_align_and_valign_say() {
+    use ryu_draw::font::layout::{Align, Spec, VAlign, layout};
+    use ryu_draw::font::outline::{Bundled, Font};
+    let font = Font::from_bytes(Bundled::InterRegular.bytes()).unwrap();
+    let (_dir, mut s) = project();
+    add(&mut s, json!({"type": "sketch", "id": "s"}));
+    edit(
+        &mut s,
+        "s",
+        json!([{"op": "add", "type": "text", "id": "t1", "text": "HH\nH", "height": "4 mm",
+                "at": [20, 30]}]),
+    );
+    for (a, v, align, valign) in [
+        ("start", "baseline", Align::Start, VAlign::Baseline),
+        ("center", "middle", Align::Center, VAlign::Middle),
+        ("end", "top", Align::End, VAlign::Top),
+        ("center", "bottom", Align::Center, VAlign::Bottom),
+    ] {
+        edit(
+            &mut s,
+            "s",
+            json!([{"op": "set", "id": "t1", "align": a, "valign": v}]),
+        );
+        let got = bounds(&mut s);
+        let want = layout(
+            &font,
+            &Spec {
+                text: "HH\nH",
+                height: Some(0.004),
+                width: None,
+                align,
+                valign,
+                at: [0.02, 0.03],
+                angle: 0.0,
+                spacing: 0.0,
+                line_spacing: None,
+            },
+        )
+        .unwrap()
+        .ink_bounds()
+        .unwrap();
+        assert_eq!(got, [want.0, want.1], "{a} {v}");
+        // An H's ink runs from its baseline to its cap height exactly:
+        // a top text's ink ends at the anchor, a bottom one's (its last
+        // line an H) starts there.
+        match v {
+            "top" => assert!((got[1][1] - 0.03).abs() <= 1e-15, "{got:?}"),
+            "bottom" => assert!((got[0][1] - 0.03).abs() <= 1e-15, "{got:?}"),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn a_width_fits_the_widest_line() {
+    let (_dir, mut s) = project();
+    add(&mut s, json!({"type": "sketch", "id": "s"}));
+    edit(
+        &mut s,
+        "s",
+        json!([{"op": "add", "type": "text", "id": "t1", "text": "WIDE\nW", "width": "40 mm",
+                "at": [0, 0]}]),
+    );
+    let g = must(&mut s, "sketch.get", json!({"part": "p", "sketch": "s"}));
+    let adv = g["entities"]["t1"]["advance"].as_f64().unwrap();
+    assert!((adv - 0.04).abs() <= 1e-12, "{adv}");
+    // With a height too, the smaller size wins: 40 mm wide is under 50 mm caps.
+    edit(
+        &mut s,
+        "s",
+        json!([{"op": "set", "id": "t1", "height": "50 mm"}]),
+    );
+    let g = must(&mut s, "sketch.get", json!({"part": "p", "sketch": "s"}));
+    assert!((g["entities"]["t1"]["advance"].as_f64().unwrap() - 0.04).abs() <= 1e-12);
+    assert!(g["entities"]["t1"]["height"].as_f64().unwrap() < 0.05);
+}
