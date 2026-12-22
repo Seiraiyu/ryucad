@@ -203,17 +203,7 @@ fn build(session: &mut Session, key: Key, built: u64) -> Listing {
     let releases = crate::release::releases_or_none(session);
     let files = session.files();
     let states = ryupdm::state::derive_all_for::<Plm>(&*files, &releases);
-    let mut counts: BTreeMap<String, (u32, u32)> = BTreeMap::new();
-    for f in crate::judge::all(&*files, session.catalogue(), &Default::default()) {
-        if let Some(i) = f.error.details["item"].as_str() {
-            let c = counts.entry(i.to_owned()).or_default();
-            if f.is_error() {
-                c.0 += 1;
-            } else {
-                c.1 += 1;
-            }
-        }
-    }
+    let counts = session.judged().counts().clone();
     // No regulation, no rollup: the walk reads every item and its
     // representations, which a catalogue without compliance never needs.
     let rolled = (!session

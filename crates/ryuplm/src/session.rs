@@ -41,10 +41,29 @@ pub struct Session {
     /// skipped rollup from a new one.
     rollups: u64,
     listings: u64,
+    /// The catalogue's findings by pass, for this generation: judged once,
+    /// then kept up to date by the session's own writes (#1310).
+    judged: Option<crate::judged::Judged>,
+    /// What the last write changed, when the session took it in without
+    /// reading every file: the generation it moved from, the items it
+    /// wrote, and the items whose findings moved. The listing updates
+    /// those rows rather than building again.
+    last_write: Option<Written>,
     /// [`Session::revisions`] as last computed, by generation: a
     /// subscribed window has it asked after every request and every poll,
     /// and at 100,000 items it hashes every file (about 80 ms).
     revisions: std::sync::Mutex<Option<(u64, Revisions)>>,
+}
+
+/// What a write the session took in changed ([`Session::wrote`]).
+#[derive(Clone, Debug)]
+pub struct Written {
+    /// The generation before the write.
+    pub from: u64,
+    /// The items whose files it wrote (created, changed or deleted).
+    pub items: std::collections::BTreeSet<crate::id::Id>,
+    /// The items (`details.item`) whose findings moved.
+    pub judged: std::collections::BTreeSet<String>,
 }
 
 /// Every item's and document's revision, and `catalogue`'s.
@@ -335,6 +354,8 @@ impl Session {
             rollup: None,
             rollups: 0,
             listings: 0,
+            judged: None,
+            last_write: None,
             revisions: std::sync::Mutex::new(None),
         })
     }
@@ -388,8 +409,100 @@ impl Session {
         if !changes.is_empty() {
             self.catalogue = load(&self.root, self.fresh.stamps())?;
             self.generation += 1;
+            self.judged = None;
+            self.last_write = None;
         }
         Ok(changes)
+    }
+
+    /// The catalogue's findings by pass, judged now if this generation
+    /// hasn't been: what a write compares with and the list counts.
+    pub fn judged(&mut self) -> &crate::judged::Judged {
+        if self.judged.is_none() {
+            let files = self.files();
+            self.judged = Some(crate::judged::Judged::of(
+                &*files,
+                &self.catalogue,
+                &Default::default(),
+            ));
+        }
+        self.judged.as_ref().expect("judged just now")
+    }
+
+    /// Writes of item files applied to the catalogue in memory, and
+    /// judged by what they reach (#1310): the findings' update, the
+    /// errors it adds, and what puts the catalogue back. `None`, changing
+    /// nothing, when a write reaches anything but an item file.
+    pub fn judge_write(
+        &mut self,
+        writes: &[(String, Option<String>)],
+    ) -> Option<(
+        crate::judged::Update,
+        Vec<crate::fault::Fault>,
+        crate::load::Undo,
+    )> {
+        self.judged();
+        let undo = self.catalogue.apply_writes(writes)?;
+        let files = self.files();
+        let j = self.judged.as_ref().expect("judged just now");
+        let u = j.after(&*files, &undo.items, &self.catalogue);
+        let added = j.added_errors(&u);
+        Some((u, added, undo))
+    }
+
+    /// Puts the catalogue back as it was before [`Session::judge_write`].
+    pub fn undo_write(&mut self, undo: crate::load::Undo) {
+        self.catalogue.undo(undo);
+    }
+
+    /// The findings, when this generation has been judged.
+    pub fn judged_now(&self) -> Option<&crate::judged::Judged> {
+        self.judged.as_ref()
+    }
+
+    /// What the last write changed, when the session took it in without
+    /// reading every file ([`Written`]).
+    pub fn last_write(&self) -> Option<&Written> {
+        self.last_write.as_ref()
+    }
+
+    /// Takes in the files at `written` that the session just wrote. When
+    /// `update` is given (the item files' findings, the catalogue already
+    /// written in memory by [`Session::judge_write`]) and nothing else
+    /// changed, the session keeps them rather than reading every file
+    /// again (#1310); anything else, it reads the catalogue again as
+    /// [`Session::reload`] does.
+    pub fn wrote(
+        &mut self,
+        written: &[String],
+        update: Option<(
+            crate::judged::Update,
+            std::collections::BTreeSet<crate::id::Id>,
+        )>,
+    ) -> Result<()> {
+        let changes = self.fresh.adopt::<crate::Plm>(written, false)?;
+        let ours = changes.iter().all(|(p, _)| written.contains(p));
+        match update {
+            Some((update, items)) if ours && self.judged.is_some() => {
+                let from = self.generation;
+                let judged = self.judged.as_mut().expect("checked above").apply(update);
+                self.generation += 1;
+                self.last_write = Some(Written {
+                    from,
+                    items,
+                    judged,
+                });
+                Ok(())
+            }
+            None if changes.is_empty() => Ok(()),
+            _ => {
+                self.catalogue = load(&self.root, self.fresh.stamps())?;
+                self.generation += 1;
+                self.judged = None;
+                self.last_write = None;
+                Ok(())
+            }
+        }
     }
 
     /// How many times the catalogue has been read again since opening.
@@ -575,6 +688,58 @@ pub fn current(root: &Path) -> Result<Files> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1310: each write the session takes in leaves the catalogue and
+    /// the findings a session opened afresh reads and judges, refused
+    /// writes changing nothing.
+    #[test]
+    fn writes_taken_in_leave_what_a_reload_reads() {
+        let (_d, root) = crate::server::tests::catalogue();
+        let (files, _) = crate::testing::structure("taken", 120);
+        for (p, b) in files {
+            if p == crate::catalogue::MANIFEST {
+                continue;
+            }
+            let at = root.join(&p);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, b).unwrap();
+        }
+        let mut s = Session::open(&root).unwrap();
+        s.judged();
+        let json = |v: Vec<crate::fault::Fault>| -> Vec<serde_json::Value> {
+            v.iter().map(crate::fault::Fault::to_json).collect()
+        };
+        let mut seed = 0xbb67_ae85_84ca_a73bu64;
+        let (mut taken, mut refused) = (0, 0);
+        for step in 0..60 {
+            let cat = s.catalogue().clone();
+            let writes = crate::judged::tests::write(&mut seed, &cat);
+            let generation = s.generation();
+            match crate::write::commit(&mut s, "testing", crate::write::Writes(writes)) {
+                Ok(()) if s.last_write().is_some_and(|w| w.from == generation) => taken += 1,
+                Ok(()) => {}
+                Err(_) => {
+                    refused += 1;
+                    assert_eq!(s.generation(), generation, "step {step}: refused");
+                }
+            }
+            let mut fresh = Session::open(&root).unwrap();
+            assert_eq!(
+                format!("{:?}", s.catalogue()),
+                format!("{:?}", fresh.catalogue()),
+                "step {step}: the catalogue"
+            );
+            assert_eq!(
+                json(s.judged().faults()),
+                json(fresh.judged().faults()),
+                "step {step}: the findings"
+            );
+        }
+        assert!(
+            taken > 15 && refused > 5,
+            "{taken} taken in, {refused} refused"
+        );
+    }
 
     #[test]
     fn ecos_are_tracked() {
