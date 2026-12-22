@@ -440,6 +440,71 @@ fn pinned_altium_projects_import_check_and_update_clean() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
+/// The import's via-in-pad rule alone (`drc::via_in_pad_of`, ryueda 23.C)
+/// finds what the whole check finds, byte for byte: the same
+/// `drc_via_in_pad` findings, IDs and waivers. Checked on pinned Altium
+/// boards whose vias in pads the import waived: once as imported (every
+/// one waived), and once with the waivers taken out.
+#[test]
+#[ignore = "needs scripts/fetch-import-corpus.sh: run in release once fetched"]
+fn the_via_in_pad_rule_alone_finds_what_the_whole_check_does() {
+    let dir = corpus().join("altium-projects");
+    let lines = altium_project_lines();
+    let mut checked = 0;
+    for set in ["mirocard", "us-plus-cpm"] {
+        let Some(l) = lines
+            .iter()
+            .find(|l| l.0 == set && l.1.to_ascii_lowercase().ends_with(".prjpcb"))
+        else {
+            panic!("{set} isn't pinned");
+        };
+        let prj = dir.join(set).join(&l.1);
+        if !prj.is_file() {
+            if std::env::var_os("RYUEDA_REQUIRE_ALTIUM").is_some() {
+                panic!("no {}: run scripts/fetch-import-corpus.sh", prj.display());
+            }
+            println!("{set}: not fetched, skipped");
+            continue;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("p");
+        std::fs::create_dir_all(&root).unwrap();
+        ok(&root, &["init"]);
+        let a = ok(&root, &["import", "design", prj.to_str().unwrap()]);
+        let board = a["boards"][0].as_str().unwrap().to_owned();
+        let rules = root.join("boards").join(&board).join("rules.json");
+        let same = |waived: bool| {
+            let p = ryueda::project::Project::load(&root).unwrap();
+            let b = p
+                .boards
+                .iter()
+                .find(|(k, _)| k.as_str() == board)
+                .unwrap()
+                .1;
+            let whole: Vec<_> = ryueda::board::drc::check(&p, b)
+                .unwrap()
+                .findings
+                .into_iter()
+                .filter(|f| f.code == ryueda::error::Code::DrcViaInPad)
+                .collect();
+            let alone = ryueda::board::drc::via_in_pad_of(&p, b).unwrap();
+            assert!(!whole.is_empty(), "{set}: no via in a pad");
+            assert!(
+                whole.iter().all(|f| f.waived.is_some() == waived),
+                "{set}: {whole:#?}"
+            );
+            assert_eq!(alone, whole, "{set}, waived {waived}");
+        };
+        same(true);
+        let mut r: Value = serde_json::from_str(&std::fs::read_to_string(&rules).unwrap()).unwrap();
+        r.as_object_mut().unwrap().remove("waivers");
+        std::fs::write(&rules, serde_json::to_string_pretty(&r).unwrap()).unwrap();
+        same(false);
+        checked += 1;
+    }
+    println!("{checked} boards checked");
+}
+
 /// Every `altium` line's set, in order, each once.
 fn altium_sets() -> Vec<String> {
     let mut out: Vec<String> = Vec::new();

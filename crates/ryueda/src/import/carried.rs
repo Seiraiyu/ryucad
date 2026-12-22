@@ -92,10 +92,10 @@ pub fn via_in_pad(
         let Some(b) = view.boards.get(&bid) else {
             continue;
         };
-        let found: Vec<crate::board::drc::Finding> = crate::board::drc::check(&view, b)?
-            .findings
+        // That rule alone: the whole check doubled a large board's import.
+        let found: Vec<crate::board::drc::Finding> = crate::board::drc::via_in_pad_of(&view, b)?
             .into_iter()
-            .filter(|f| f.code == Code::DrcViaInPad && f.waived.is_none())
+            .filter(|f| f.waived.is_none())
             .collect();
         if !found.is_empty() {
             let path = crate::source::join(

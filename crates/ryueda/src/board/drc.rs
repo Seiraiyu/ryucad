@@ -5449,6 +5449,35 @@ pub fn check(p: &Project, b: &BoardFiles) -> Result<BoardCheck> {
     check_shapes(p, b, Arc::new(super::shapes::build(p, b)?))
 }
 
+/// The board's `drc_via_in_pad` findings alone, as [`check`] gives them
+/// (the same IDs, severities and waivers), without running every other
+/// rule (ryueda 23.C: an import's waivers for vias its source never
+/// judged; the whole check took 123 s of limesdr-usb's import on
+/// cox-worker-1, this rule 2 s).
+pub fn via_in_pad_of(p: &Project, b: &BoardFiles) -> Result<Vec<Finding>> {
+    let file = b.board.item.as_ref().map_err(Clone::clone)?;
+    let shapes = super::shapes::build(p, b)?;
+    let conn = connect::connect(b.id.as_str(), &shapes);
+    let (netlist, occs) = occ::occurrences(p, &file.design)?;
+    let stackup = super::stackup::of(&p.presets, file);
+    let preset =
+        preset::resolve(p, &file.preset).unwrap_or_else(|| Arc::new(preset::DEFAULT.clone()));
+    let rules = Rules::new(
+        preset,
+        b.rules.as_ref().and_then(|l| l.item.as_ref().ok()),
+        &netlist,
+    )
+    .with_stackup(&stackup)
+    .with_parts(&occs);
+    let mut out = via_in_pad(&conn, &shapes, &rules, Scope::All);
+    sort(&mut out);
+    let mut out = unique(out);
+    super::rules::apply_severity(&mut out, &rules.file.severity);
+    let _unused = super::rules::apply_waivers(&mut out, &rules.file.waivers, b.id.as_str());
+    out.retain(|f| f.code == Code::DrcViaInPad);
+    Ok(out)
+}
+
 /// The board's findings now, if it checks (its design flattens).
 pub fn now(session: &mut crate::session::Session, id: &crate::id::Id) -> Option<Vec<Finding>> {
     session.board_check(id).ok().map(|c| c.findings.clone())
