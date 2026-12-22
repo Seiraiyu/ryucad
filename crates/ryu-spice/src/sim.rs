@@ -59,7 +59,9 @@
 //! is kept so a sweep of a `.param` can flatten it again at each point.
 
 use crate::Error;
-use crate::analysis::{AcScale, AcSweep, Analysis, DcSweep, RunLog, TranSpec, Waveforms};
+use crate::analysis::{
+    AcScale, AcSweep, Analysis, DcSweep, Partial, RunLog, TranSpec, Until, Waveforms,
+};
 use crate::circuit::{Flat, FlatKind};
 use crate::core::{
     AcLoad, Accept, C64, Conv, Device, Init, Integration, Limits, Load, Method, Mode, Options,
@@ -369,12 +371,34 @@ impl Simulator {
     fn tran(&self, spec: &TranSpec, work: &Work) -> Result<Waveforms, Error> {
         check_tran(spec)?;
         let mut e = self.engine(work, spec.uic)?;
-        transient(&mut e, spec, work)
+        transient(&mut e, spec, work, None).map(|(w, _)| w)
+    }
+
+    /// A transient that may stop before `spec.stop` (ryueda 22.E): at
+    /// the first accepted point at or past each print point, `until`
+    /// is asked whether the run may stop there. The answer is the
+    /// waveforms up to that point and its time, or the whole run and
+    /// `None` when `until` never says stop.
+    pub fn tran_until(
+        &self,
+        spec: &TranSpec,
+        work: &Work,
+        until: &mut dyn Until,
+    ) -> Result<(Waveforms, Option<f64>), Error> {
+        work.poll()?;
+        check_tran(spec)?;
+        let mut e = self.engine(work, spec.uic)?;
+        transient(&mut e, spec, work, Some(until))
     }
 }
 
 /// A transient on `e`'s circuit (`Simulator::tran`, after its checks).
-fn transient(e: &mut Engine, spec: &TranSpec, work: &Work) -> Result<Waveforms, Error> {
+fn transient(
+    e: &mut Engine,
+    spec: &TranSpec,
+    work: &Work,
+    mut until: Option<&mut dyn Until>,
+) -> Result<(Waveforms, Option<f64>), Error> {
     let o = e.options;
     e.tstep = spec.step;
     e.tstop = spec.stop;
@@ -407,10 +431,17 @@ fn transient(e: &mut Engine, spec: &TranSpec, work: &Work) -> Result<Waveforms, 
     for d in &e.devices {
         d.breakpoints(spec.step, spec.stop, &mut bps);
     }
+    // The devices' own breakpoints, for an early stop's `since`.
+    let mut sources = bps.clone();
+    sources.retain(|t| *t > 0.0 && *t < spec.stop);
+    sources.sort_by(f64::total_cmp);
+    sources.dedup();
     bps.push(spec.stop);
     bps.retain(|t| *t > 0.0 && *t <= spec.stop);
     bps.sort_by(f64::total_cmp);
     bps.dedup();
+    // The next print point an early stop is asked at.
+    let mut print = 1u64;
 
     // ngspice 44.2's `DCtran` (XSPICE's breakpoint handling, which
     // its builds take): the first step, the step at and after a
@@ -551,6 +582,19 @@ fn transient(e: &mut Engine, spec: &TranSpec, work: &Work) -> Result<Waveforms, 
             xs.push(time);
             rows.push(e.x.clone());
         }
+        if let Some(u) = until.as_deref_mut() {
+            let next = |k: u64| spec.start + k as f64 * spec.step;
+            if time >= next(print) && time < spec.stop {
+                while next(print) <= time {
+                    print += 1;
+                }
+                let k = sources.partition_point(|b| *b <= time);
+                let since = if k == 0 { 0.0 } else { sources[k - 1] };
+                if u.stop(&Partial::new(time, since, &xs, &rows, &e.unknowns)) {
+                    return Ok((e.real("tran", "time".into(), xs, &rows), Some(time)));
+                }
+            }
+        }
         // At a breakpoint, or within delmin short of one before the
         // stop (ngspice's test at `resume`, which then passes that
         // breakpoint by; the stop itself is always landed on).
@@ -561,7 +605,7 @@ fn transient(e: &mut Engine, spec: &TranSpec, work: &Work) -> Result<Waveforms, 
             None
         };
     }
-    Ok(e.real("tran", "time".into(), xs, &rows))
+    Ok((e.real("tran", "time".into(), xs, &rows), None))
 }
 
 /// Every analysis a netlist holds (a title line first), run in the order
@@ -1537,7 +1581,7 @@ mod tests {
             max_step: None,
             uic: false,
         };
-        transient(&mut e, &spec, &work)
+        transient(&mut e, &spec, &work, None).map(|(w, _)| w)
     }
 
     /// A first step whose Newton fails is retried at an eighth, once:
