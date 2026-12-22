@@ -251,11 +251,12 @@ fn page(
     for (refdes, r) in &placed {
         ui.horizontal(|ui| {
             ui.label(refdes);
-            if ui
-                .small_button("Show")
-                .on_hover_text(format!("Show {refdes}"))
-                .clicked()
-            {
+            let b = ui.small_button("Show");
+            // Named for its designator: other tiles have Show buttons.
+            b.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Show {refdes}"))
+            });
+            if b.on_hover_text(format!("Show {refdes}")).clicked() {
                 go = Some(r.clone());
             }
         });

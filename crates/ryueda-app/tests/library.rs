@@ -152,7 +152,7 @@ fn the_library_is_searched_and_a_datasheet_followed() {
     assert!(h.query_by_label("Distributor's datasheet").is_some());
     // Where the design places it: R1, shown and selected.
     assert!(h.query_by_label("R1").is_some(), "R1 isn't listed as a use");
-    h.get_by_label("Show").click();
+    h.get_by_label("Show R1").click();
     frames_to(&mut h, "R1 selected", |a| {
         a.opened()
             .is_some_and(|w| w.selection.iter().any(|r| r.ends_with("r1")))

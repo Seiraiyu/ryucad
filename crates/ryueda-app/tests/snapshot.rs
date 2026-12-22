@@ -1044,7 +1044,7 @@ fn every_library_control_is_named() {
         "Footprint preview",
         "Maker's datasheet",
         "Distributor's datasheet",
-        "Show",
+        "Show U1",
     ] {
         assert!(
             h.query_all_by_label(label).next().is_some(),
