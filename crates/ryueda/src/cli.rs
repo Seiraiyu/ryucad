@@ -1432,6 +1432,11 @@ struct CompArgs {
     /// @FILE reads it from FILE, - from stdin.
     #[arg(long, conflicts_with = "footprint")]
     footprints: Option<String>,
+    /// Its jumper as JSON (ryueda 16.E): {"kind": "solder"|"wire"|"header",
+    /// "default": "open"|"bridged", "groups": [["1", "2"]]}; null takes it
+    /// off. @FILE reads it from FILE, - from stdin.
+    #[arg(long)]
+    jumper: Option<String>,
 }
 
 impl CompArgs {
@@ -1465,6 +1470,17 @@ impl CompArgs {
             ),
             (None, true) => None,
         };
+        let jumper =
+            match &self.jumper {
+                None => None,
+                Some(text) => {
+                    let text = json_text(text)
+                        .map_err(|e| Error::new(Code::Usage, format!("--jumper: {e}")))?;
+                    Some(serde_json::from_str::<Value>(&text).map_err(|e| {
+                        Error::new(Code::Usage, format!("--jumper isn't JSON: {e}"))
+                    })?)
+                }
+            };
         let alternates = self
             .alternates
             .iter()
@@ -1528,6 +1544,7 @@ impl CompArgs {
                 .then(|| self.remove_alternates.clone()),
             add_alternates: (!alternates.is_empty()).then_some(alternates),
             alternate_offers: (!alternate_offers.is_empty()).then_some(alternate_offers),
+            jumper,
         })
     }
 }

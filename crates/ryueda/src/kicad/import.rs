@@ -267,6 +267,7 @@ pub(crate) fn component(
         footprints,
         sim: None,
         si: None,
+        jumper: None,
     };
     for (k, v) in props {
         let key = squash(k);

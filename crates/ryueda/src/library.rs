@@ -714,6 +714,7 @@ pub(crate) fn judge_own(lib: &mut Library) {
             .chain(c.check_data())
             .chain(sim)
             .chain(si)
+            .chain(c.judge_jumper(sym))
             .map(|f| f.with("path", &path))
             .collect();
         found.push((id.clone(), faults));

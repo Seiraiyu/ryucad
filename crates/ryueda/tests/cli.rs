@@ -5154,6 +5154,57 @@ fn simulation_bindings_from_the_cli() {
 }
 
 #[test]
+fn libcomp_edit_sets_a_jumper() {
+    // ryueda 16.E: --jumper sets a library component's jumper, the file
+    // goes to format 5, and null takes it off again.
+    let p = Pair::projects();
+    p.ok(&["symbol", "create", "R", "--ops", RESISTOR]);
+    p.ok(&["libcomp", "create", "SJ", "--symbol", "r", "--prefix", "JP"]);
+    let path = p.direct.join("board/library/components/sj.json");
+    let edited = p.ok(&[
+        "libcomp",
+        "edit",
+        "sj",
+        "--jumper",
+        r#"{"kind":"solder","default":"bridged"}"#,
+    ]);
+    assert_eq!(
+        edited["libcomp"]["jumper"],
+        json!({"kind": "solder", "default": "bridged"}),
+        "{edited}"
+    );
+    assert_eq!(edited["faults"], json!([]), "JP infers the jumper category");
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("\"format\": 5"), "{text}");
+    // A pin its symbol lacks is refused: the write would leave the
+    // library with an error.
+    let bad = p.fails(
+        &[
+            "libcomp",
+            "edit",
+            "sj",
+            "--jumper",
+            r#"{"kind":"solder","default":"open","groups":[["1","9"]]}"#,
+        ],
+        "invalid_document",
+        1,
+    );
+    assert_eq!(
+        bad["details"]["faults"][0]["details"]["pointer"],
+        "/jumper/groups/0/1"
+    );
+    p.fails(
+        &["libcomp", "edit", "sj", "--jumper", r#"{"kind":"glue"}"#],
+        "invalid_param",
+        1,
+    );
+    let cleared = p.ok(&["libcomp", "edit", "sj", "--jumper", "null"]);
+    assert!(cleared["libcomp"].get("jumper").is_none(), "{cleared}");
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("\"format\": 1"), "{text}");
+}
+
+#[test]
 fn footprints_and_library_components_from_the_cli() {
     let p = Pair::projects();
     p.write("passives/library/footprints/r_0402.json", &r0402(STEP));
