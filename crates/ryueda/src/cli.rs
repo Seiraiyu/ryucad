@@ -3855,9 +3855,10 @@ enum PourCmd {
         islands: Option<String>,
         #[arg(long)]
         id: Option<String>,
-        /// JSON: [{net, layer, whole | rect | contour, priority?, clearance?, …, id?}].
+        /// JSON: [{net, layer, whole | rect | contour, priority?, clearance?, …, id?}];
+        /// one object alone is a list of one.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "OPS", conflicts_with_all = ["net", "layer", "whole", "rect", "contour", "id"])]
+        #[arg(long, value_name = "JSON", conflicts_with_all = ["net", "layer", "whole", "rect", "contour", "id"])]
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
@@ -7897,7 +7898,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             layer: layer.clone(),
             whole: *whole,
             rect: rect.as_deref().map(|r| quad_arg("--rect", r)).transpose()?,
-            contour: contour.as_deref().map(|c| json_arg("--contour", c)).transpose()?,
+            contour: contour.as_deref().map(|c| json_typed("--contour", "/contour", c)).transpose()?,
             priority: *priority,
             clearance: clearance.clone(),
             min_width: min_width.clone(),
@@ -7906,7 +7907,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             thermal_spoke: thermal_spoke.clone(),
             islands: islands.clone(),
             id: id.clone(),
-            ops: ops.as_deref().map(|o| json_arg("--ops", o)).transpose()?,
+            ops: ops.as_deref().map(|o| json_typed("--ops", "/ops", o)).transpose()?,
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Pour(PourCmd::Edit {
@@ -7933,8 +7934,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             layer: layer.clone(),
             whole: *whole,
             rect: rect.as_deref().map(|r| quad_arg("--rect", r)).transpose()?,
-            contour: contour.as_deref().map(|c| json_arg("--contour", c)).transpose()?,
-            cutouts: cutouts.as_deref().map(|c| json_arg("--cutouts", c)).transpose()?,
+            contour: contour.as_deref().map(|c| json_typed("--contour", "/contour", c)).transpose()?,
+            cutouts: cutouts.as_deref().map(|c| json_typed("--cutouts", "/cutouts", c)).transpose()?,
             priority: *priority,
             clearance: clearance.clone(),
             min_width: min_width.clone(),

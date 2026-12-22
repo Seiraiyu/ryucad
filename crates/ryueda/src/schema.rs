@@ -285,6 +285,47 @@ pub const FLAGS: &[Flag] = &[
             {"type": "arc", "mid": ["3 mm", "1 mm"], "to": ["2 mm", "2 mm"]},
             {"type": "line", "to": [0, 0]}]}
     ),
+    flag!(
+        "board pour add",
+        "contour",
+        "/contour",
+        crate::board::asks::ContourAsk,
+        {"start": ["14 mm", "11 mm"], "edges": [
+            {"type": "line", "to": ["22 mm", "11 mm"]},
+            {"type": "line", "to": ["22 mm", "15 mm"]},
+            {"type": "line", "to": ["14 mm", "15 mm"]},
+            {"type": "line", "to": ["14 mm", "11 mm"]}]}
+    ),
+    flag!(
+        "board pour add",
+        "ops",
+        "/ops",
+        crate::input::Ops<crate::board::asks::PourAsk>,
+        [{"net": "rail:gnd", "layer": "bottom", "whole": true, "id": "gnd"},
+         {"net": "rail:v5v", "layer": "top", "rect": ["4 mm", "9 mm", "12 mm", "11 mm"],
+          "priority": 2, "connect": "solid"}]
+    ),
+    flag!(
+        "board pour edit",
+        "contour",
+        "/contour",
+        crate::board::asks::ContourAsk,
+        {"start": [0, 0], "edges": [
+            {"type": "line", "to": ["10 mm", 0]},
+            {"type": "line", "to": ["10 mm", "8 mm"]},
+            {"type": "line", "to": [0, 0]}]}
+    ),
+    flag!(
+        "board pour edit",
+        "cutouts",
+        "/cutouts",
+        Vec<crate::board::asks::ContourAsk>,
+        [{"start": ["26 mm", "7 mm"], "edges": [
+            {"type": "line", "to": ["31.8 mm", "7 mm"]},
+            {"type": "line", "to": ["31.8 mm", "8 mm"]},
+            {"type": "line", "to": ["26 mm", "8 mm"]},
+            {"type": "line", "to": ["26 mm", "7 mm"]}]}]
+    ),
 ];
 
 /// The flag `--long` of `command`.

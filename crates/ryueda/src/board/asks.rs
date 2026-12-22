@@ -272,6 +272,40 @@ pub struct KeepoutAsk {
     pub id: Option<String>,
 }
 
+/// One pour (`board pour add --ops`): a net's copper on one layer over
+/// the whole board, a rectangle or a contour, with its settings.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PourAsk {
+    /// The net by ID or name (`rail:gnd`).
+    pub net: String,
+    /// `top`, `in1` …, `bottom`.
+    pub layer: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whole: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rect: Option<RectAsk>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contour: Option<ContourAsk>,
+    /// Higher pours fill first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clearance: Option<Length>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_width: Option<Length>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect: Option<super::pour::Connect>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thermal_gap: Option<Length>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thermal_spoke: Option<Length>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub islands: Option<super::pour::Islands>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+}
+
 /// A track's path: points (a pad's or via's reference standing for its
 /// centre), or a contour with arcs.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -1034,5 +1068,44 @@ mod tests {
             json!(["top", "bottom", "both"]),
             "{e:?}"
         );
+    }
+
+    #[test]
+    fn pour_asks_round_trip_and_point_at_their_faults() {
+        // The buck's pours (tests/support/buck_board.rs), byte for byte.
+        let buck: serde_json::Value = serde_json::from_str("[{\"id\":\"gnd_in1\",\"net\":\"rail:gnd\",\"layer\":\"in1\",\"whole\":true,\"priority\":0},{\"id\":\"gnd_top\",\"net\":\"rail:gnd\",\"layer\":\"top\",\"whole\":true,\"priority\":0},{\"id\":\"v5v_top\",\"net\":\"rail:v5v\",\"layer\":\"top\",\"priority\":2,\"connect\":\"solid\",\"rect\":[\"4.3mm\",\"8.95mm\",\"12.25mm\",\"11.4mm\"]},{\"id\":\"ph_top\",\"net\":\"ph\",\"layer\":\"top\",\"priority\":2,\"connect\":\"solid\",\"contour\":{\"start\":[\"14.3mm\",\"11.7mm\"],\"edges\":[{\"type\":\"line\",\"to\":[\"15.7mm\",\"11.7mm\"]},{\"type\":\"line\",\"to\":[\"14.3mm\",\"11.7mm\"]}]}}]").unwrap();
+        for v in [
+            buck,
+            json!([{"net": "rail:gnd", "layer": "bottom", "whole": true, "clearance": "0.3mm", "min_width": 200000,
+                    "thermal_gap": "0.25 mm", "thermal_spoke": "0.3 mm", "islands": "keep", "connect": "thermal", "id": "g"}]),
+        ] {
+            let ops: crate::input::Ops<PourAsk> = read(v.clone(), "/ops").unwrap();
+            assert_eq!(serde_json::to_value(&ops).unwrap(), v);
+        }
+        let e = read::<crate::input::Ops<PourAsk>>(
+            json!([{"net": "gnd", "layer": "top", "whole": true, "connect": "thermals"}]),
+            "/ops",
+        )
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/ops/0/connect", "{e:?}");
+        assert_eq!(e.details["known"], json!(["thermal", "solid"]), "{e:?}");
+        let e =
+            read::<crate::input::Ops<PourAsk>>(json!([{"layer": "top", "whole": true}]), "/ops")
+                .unwrap_err();
+        assert_eq!(e.details["pointer"], "/ops/0/net", "{e:?}");
+        assert_eq!(e.details["wanted"], "the field", "{e:?}");
+        let e = read::<crate::input::Ops<PourAsk>>(
+            json!([{"net": "gnd", "layer": "top", "whole": true, "cutouts": []}]),
+            "/ops",
+        )
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/ops/0/cutouts", "{e:?}");
+        let e = read::<crate::input::Ops<PourAsk>>(
+            json!([{"net": "gnd", "layer": "top", "whole": "yes"}]),
+            "/ops",
+        )
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/ops/0/whole", "{e:?}");
+        assert_eq!(e.details["wanted"], "a boolean", "{e:?}");
     }
 }

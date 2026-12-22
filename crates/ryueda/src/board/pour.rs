@@ -22,7 +22,9 @@ use serde::{Deserialize, Serialize};
 pub use super::file::{POUR_KIND, POURS};
 
 /// How a pour meets its net's pads.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Connect {
     #[default]
@@ -37,7 +39,9 @@ impl Connect {
 }
 
 /// What a pour does with copper its net doesn't reach.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Islands {
     #[default]

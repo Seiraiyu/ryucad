@@ -1951,7 +1951,7 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rect: Option<Vec<String>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        contour: Option<Value>,
+        contour: Option<crate::board::asks::ContourAsk>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         priority: Option<i64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1968,8 +1968,9 @@ pub enum Request {
         islands: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
+        /// `[{net, layer, whole | rect | contour, …}]`; one alone is a list of one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        ops: Option<Value>,
+        ops: Option<crate::input::Ops<crate::board::asks::PourAsk>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -1988,9 +1989,10 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rect: Option<Vec<String>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        contour: Option<Value>,
+        contour: Option<crate::board::asks::ContourAsk>,
+        /// A list of contours; `[]` clears them.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        cutouts: Option<Value>,
+        cutouts: Option<Vec<crate::board::asks::ContourAsk>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         priority: Option<i64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4094,5 +4096,22 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(e.details["pointer"], "/cutouts/1/start", "{e:?}");
+    }
+
+    #[test]
+    fn pour_edits_cutouts_and_contour_are_typed_on_the_wire() {
+        let cut = json!([{"start":["26mm","7mm"],"edges":[{"type":"line","to":["31.8mm","7mm"]},{"type":"line","to":["26mm","7mm"]}]}]);
+        let r = Request::from_rpc(
+            "board.pour.edit",
+            Some(json!({"board": "b", "pour": "p", "cutouts": cut})),
+        )
+        .unwrap();
+        assert_eq!(r.params()["cutouts"], cut);
+        let e = Request::from_rpc(
+            "board.pour.edit",
+            Some(json!({"board": "b", "pour": "p", "contour": {"start": [0, 0], "edges": [{"type": "arc", "to": [1, 1]}]}})),
+        )
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/contour/edges/0/mid", "{e:?}");
     }
 }
