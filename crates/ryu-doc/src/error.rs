@@ -1751,6 +1751,12 @@ pub enum Code {
     /// ryuplm import finding (a warning): an item or a BOM line an import
     /// made before is no longer in its source. Nothing is deleted.
     ImportMissing,
+    /// ryuplm import finding (a warning): under a mapping's
+    /// `aml.incomplete: skip`, a row's AML group lacks its manufacturer or
+    /// its MPN (or both, beside a status or a declaration), so the row is
+    /// imported without that entry. `details` has `row`, `key`, `group`
+    /// and `missing` (#1445).
+    ImportAmlIncomplete,
     /// An import mapping (`imports/<name>.json`) that doesn't read, names
     /// a column the source hasn't, or a property, class or scheme the
     /// catalogue doesn't declare (an error).
@@ -2702,6 +2708,7 @@ impl Code {
         Code::BomAmountMissing,
         Code::ImportConflict,
         Code::ImportMissing,
+        Code::ImportAmlIncomplete,
         Code::ImportMappingInvalid,
         Code::DocumentNotFound,
         Code::DocumentBytesMissing,
@@ -3210,6 +3217,7 @@ mod tests {
             (Code::BomAmountMissing, "bom_amount_missing"),
             (Code::ImportConflict, "import_conflict"),
             (Code::ImportMissing, "import_missing"),
+            (Code::ImportAmlIncomplete, "import_aml_incomplete"),
             (Code::ImportMappingInvalid, "import_mapping_invalid"),
             (Code::ItemHistoryLabelForeign, "item_history_label_foreign"),
             (Code::BomItemMissing, "bom_item_missing"),

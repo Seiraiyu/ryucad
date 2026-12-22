@@ -593,6 +593,7 @@ class Code(str, Enum):
     BOM_AMOUNT_MISSING = "bom_amount_missing"
     IMPORT_CONFLICT = "import_conflict"
     IMPORT_MISSING = "import_missing"
+    IMPORT_AML_INCOMPLETE = "import_aml_incomplete"
     IMPORT_MAPPING_INVALID = "import_mapping_invalid"
     DOCUMENT_NOT_FOUND = "document_not_found"
     DOCUMENT_BYTES_MISSING = "document_bytes_missing"
@@ -1282,6 +1283,7 @@ EXIT: dict[Code, int] = {
     Code.BOM_AMOUNT_MISSING: 1,
     Code.IMPORT_CONFLICT: 1,
     Code.IMPORT_MISSING: 1,
+    Code.IMPORT_AML_INCOMPLETE: 1,
     Code.IMPORT_MAPPING_INVALID: 1,
     Code.DOCUMENT_NOT_FOUND: 1,
     Code.DOCUMENT_BYTES_MISSING: 1,
