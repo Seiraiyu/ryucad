@@ -2,7 +2,8 @@
 //! writes back canonically and reads back equal, or give a structured
 //! error. Loaded, it is built as feature `f` of a part after boxes `b`
 //! and `c`, a rectangle sketch `s`, a sketch `t` on `b`'s top with a lone
-//! point, an open L sketch `u`, a pocket `k` cut from `b`'s top and an
+//! point, a sketch `x` on `b`'s top holding a text (ryucad 55.B), an open
+//! L sketch `u`, a pocket `k` cut from `b`'s top and an
 //! import `m` (a reference for inputs of odd length, on which nothing may
 //! act; placed 10 mm along x for lengths a multiple of three) of a seeded body ryustep wrote (`imports/seeded.step`,
 //! products `s0` to `s7`, which an import `f` may select too; assemblies
@@ -167,6 +168,15 @@ fn base() -> &'static [(Id, Feature)] {
                                   "x": [1, 0, 0], "z": [0, 0, 1]},
                     "constraints": {},
                     "entities": {"p1": {"type": "point", "m": [0.005, 0.005]}}}"#;
+        // A text on `b`'s top (ryucad 55.B), so a fuzzed extrude of `x`
+        // embosses or engraves lettering.
+        let x = r#"{"format": 38, "kind": "ryucad.feature", "type": "sketch",
+                    "placement": {"origin": ["0 mm", "0 mm", "5 mm"],
+                                  "x": [1, 0, 0], "z": [0, 0, 1]},
+                    "constraints": {},
+                    "entities": {"p1": {"type": "point", "m": [0.002, 0.003]},
+                                 "t1": {"type": "text", "text": "Rg8", "height": "3 mm",
+                                        "at": "p1"}}}"#;
         let k = r#"{"format": 3, "kind": "ryucad.feature", "type": "box",
                     "params": {"x": "2 mm", "y": "2 mm", "z": "2 mm"},
                     "placement": {"origin": ["9 mm", "4 mm", "4 mm"],
@@ -180,6 +190,7 @@ fn base() -> &'static [(Id, Feature)] {
             (id("c"), read(c)),
             (id("s"), read(s)),
             (id("t"), read(t)),
+            (id("x"), read(x)),
             (id("u"), read(u)),
             (id("k"), read(k)),
             (id("w"), read(w)),
@@ -317,6 +328,7 @@ fn part(f: Feature, reference: bool, placed: bool) -> Part {
             id("c"),
             id("s"),
             id("t"),
+            id("x"),
             id("u"),
             id("k"),
             id("m"),
@@ -334,6 +346,8 @@ fn part(f: Feature, reference: bool, placed: bool) -> Part {
         motion_uses: Default::default(),
         acts: BTreeMap::new(),
         imports: BTreeMap::from([("imports/seeded.step".to_owned(), seeded().clone())]),
+        // No project fonts: a text sets in a bundled face.
+        fonts: BTreeMap::new(),
         views: BTreeMap::new(),
         appearance: None,
         explodes: BTreeMap::new(),
@@ -813,6 +827,14 @@ fn one(data: &[u8], case: &FuzzCase, job: &Job) {
                     Geometry::Point { m } => assert!(m.iter().all(|x| x.is_finite())),
                     Geometry::Circle { r_m, .. } => assert!(r_m.is_finite() && r_m >= 0.0),
                     _ => {}
+                }
+            }
+            // Every laid-out text is finite (ryucad 55.B).
+            for p in solved.texts.values() {
+                let l = &p.layout;
+                assert!(l.scale.is_finite() && l.scale > 0.0 && l.height.is_finite());
+                if let Some((lo, hi)) = l.ink_bounds() {
+                    assert!(lo.iter().chain(&hi).all(|x| x.is_finite()), "{lo:?} {hi:?}");
                 }
             }
             let ctx = ryucad::sketch::context(&part, part.order(), &me, &solved.sketch, &r)

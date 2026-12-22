@@ -1,0 +1,23 @@
+{
+  "constraints": {},
+  "entities": {
+    "p1": {
+      "m": [
+        0,
+        0.002
+      ],
+      "type": "point"
+    },
+    "t1": {
+      "at": "p1",
+      "spacing": "-0.9 mm",
+      "text": "MERRY",
+      "type": "text",
+      "width": "18 mm"
+    }
+  },
+  "format": 38,
+  "kind": "ryucad.feature",
+  "plane": "xy",
+  "type": "sketch"
+}
