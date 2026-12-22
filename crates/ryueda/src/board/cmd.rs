@@ -1435,10 +1435,23 @@ pub fn render_of(
         }
         _ => (Vec::new(), Vec::new()),
     };
+    // A net by its ID or name, a rail by `rail:<name>` or `rail:<id>`, as
+    // board commands take them (#1476). A text no net is passes through,
+    // to be refused by name below; a name two nets share is refused
+    // (net_ambiguous).
+    let net: Option<String> = match (ask.net, board_of(b)) {
+        (Some(t), Ok(file)) => match super::route::nets(p, &file.design) {
+            Ok(n) => {
+                Some(super::route::net_named(&n, &file.design, t)?.unwrap_or_else(|| t.to_owned()))
+            }
+            Err(_) => Some(t.to_owned()),
+        },
+        (t, _) => t.map(str::to_owned),
+    };
     let ask = super::render::Ask {
         layers: ask.layers,
         bottom,
-        net: ask.net,
+        net: net.as_deref(),
         window,
         size: ask.size.unwrap_or(super::render::DEFAULT_SIZE),
         svg,

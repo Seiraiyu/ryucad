@@ -27,24 +27,36 @@ pub(crate) fn field<'a>(a: &'a Value, k: &str) -> Option<&'a Value> {
     a.get(k).filter(|v| !v.is_null())
 }
 
+/// The design's nets as boards name them: [`crate::netref`]'s index
+/// (ryueda 18.B), its IDs local (less `<design>:`). A rail by its name
+/// (`rail:GND`, `rail:+5V` or `GND`, any case) and a net by its own name
+/// where no other net has it (ryueda 11.F: an imported project's rails
+/// and nets have derived IDs).
+pub type Nets = crate::netref::Index;
+
 /// The design's nets as the board names them.
-pub fn nets(p: &Project, design: &Id) -> Result<BTreeSet<String>> {
-    let n = crate::netlist::flatten(p, design)?;
-    Ok(n.nets
-        .iter()
-        .map(|x| super::occ::local(design, &x.id))
-        .collect())
+pub fn nets(p: &Project, design: &Id) -> Result<Nets> {
+    let _s = crate::profile::stage("board.nets");
+    Ok(crate::netref::Index::of(&crate::netlist::flatten(
+        p, design,
+    )?))
 }
 
-/// The net `text` names (with or without the design's prefix).
-pub fn net_of(nets: &BTreeSet<String>, design: &Id, text: &str) -> Result<String> {
-    let local = super::occ::local(design, text);
-    if nets.contains(&local) {
-        return Ok(local);
+/// The net `text` names, as boards store it: `None` when it names none,
+/// `net_ambiguous` when it names more than one.
+pub fn net_named(nets: &Nets, _design: &Id, text: &str) -> Result<Option<String>> {
+    Ok(nets.find(text)?.map(|n| n.local.clone()))
+}
+
+/// The net `text` names: its ID (with or without the design's prefix),
+/// else a rail's name after `rail:` or a net's own name, in any case.
+pub fn net_of(nets: &Nets, design: &Id, text: &str) -> Result<String> {
+    if let Some(id) = net_named(nets, design, text)? {
+        return Ok(id);
     }
     Err(Error::new(
         Code::BoardNetNotFound,
-        format!("design {design} has no net {text}; `ryueda netlist` lists its nets and `ryueda board show B --pads` each pad's"),
+        format!("design {design} has no net {text}; `ryueda netlist` lists its nets (a rail by its name, `rail:<name>` or `rail:<id>`) and `ryueda board show B --pads` each pad's"),
     )
     .with("net", text))
 }

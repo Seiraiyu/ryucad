@@ -9910,6 +9910,32 @@ fn groups_move_rigidly_from_the_cli() {
     p.fails(&["board", "group", "move", "main", "g"], "invalid_param", 1);
 }
 
+/// Board commands take a net by its name, and a rail by `rail:<name>`
+/// (#1476): `pour add`, `ratsnest` and `render --net` alike.
+#[test]
+fn board_commands_take_nets_by_name() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let a = p.ok(&[
+        "board", "pour", "add", id, "--net", "GND", "--layer", "bottom", "--whole", "--id", "g1",
+    ]);
+    assert_eq!(a["pours"][0]["pour"]["net"], "rail:gnd", "{a}");
+    let r = p.ok(&["board", "ratsnest", id, "--net", "rail:GND"]);
+    assert_eq!(r, p.ok(&["board", "ratsnest", id, "--net", "rail:gnd"]));
+    p.ok(&[
+        "board", "render", id, "--out", "gnd.png", "--size", "200", "--net", "GND",
+    ]);
+    p.fails(
+        &["board", "ratsnest", id, "--net", "nope"],
+        "board_net_not_found",
+        1,
+    );
+}
+
 /// Keepouts from the CLI (ryueda 7.C): added by rectangle, a via inside
 /// it a finding, the keepout edited off it, refused when it doesn't
 /// close, deleted.
