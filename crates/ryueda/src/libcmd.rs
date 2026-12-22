@@ -917,6 +917,87 @@ pub fn footprint_render(
     Ok(ryu_session::rpc::Answer::bytes(v, mime, bytes))
 }
 
+/// `footprint.scene` (ryueda 19.E): a footprint of any library alone, in
+/// `board.scene`'s shapes ([`crate::board::scene::alone`]), with the
+/// footprint's reference, its library's revision, its notices, its
+/// faults and its `facts` (pads, courtyard, height, models present or
+/// missing). A footprint whose own checks fail isn't drawn: its faults
+/// are the refusal, as `footprint render`'s, except its models' (a
+/// missing model file doesn't change the drawing: `facts` says it).
+pub fn footprint_scene(p: &Project, target: &str) -> Result<Value> {
+    let (alias, id) = self::target(target, ObjKind::Footprint)?;
+    let lib = p.library(&alias)?;
+    let at = ref_text(&alias, ObjKind::Footprint, &id);
+    let l = lib.footprints.get(&id).ok_or_else(|| {
+        Error::new(Code::NotFound, format!("{at} isn't in the library")).with("reference", &at)
+    })?;
+    let f = l
+        .item
+        .as_ref()
+        .map_err(|e| e.clone().with("reference", &at))?;
+    // A model's faults don't stop the drawing, which doesn't use them:
+    // the page says the model is missing instead.
+    let model = |x: &Fault| MODEL_CODES.contains(&x.error.code);
+    let errors: Vec<Fault> = l
+        .faults
+        .iter()
+        .filter(|x| x.is_error() && !model(x))
+        .cloned()
+        .collect();
+    if !errors.is_empty() {
+        return Err(refused(&format!("footprint {id}"), &errors));
+    }
+    let s = crate::board::shapes::footprint_alone(f);
+    let mut v = crate::board::scene::alone(&s);
+    v["footprint"] = json!(at);
+    v["notices"] = fault::list(&s.notices);
+    v["revision"] = json!(lib.revision);
+    v["facts"] = footprint_facts(f, &l.faults);
+    v["faults"] = fault::list(&l.faults);
+    Ok(v)
+}
+
+/// The faults a footprint's 3D models find (`library::model_faults`).
+const MODEL_CODES: [Code; 3] = [
+    Code::ModelFileMissing,
+    Code::ModelFileChanged,
+    Code::ModelUnreadable,
+];
+
+/// What the Library tile says of a footprint beside its drawing: pads,
+/// whether it has a courtyard, its height, and each model and whether
+/// its file is there and the one it was written against.
+fn footprint_facts(f: &crate::footprint::Footprint, faults: &[Fault]) -> Value {
+    let models: Vec<Value> = f
+        .models
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let ptr = format!("/models/{i}/model/step");
+            let fault = faults.iter().find(|x| {
+                MODEL_CODES.contains(&x.error.code)
+                    && x.error.details.get("pointer").and_then(Value::as_str) == Some(&ptr)
+            });
+            let (kind, path) = match &m.model {
+                crate::footprint::Model::Step(s) => ("step", s.path.clone()),
+                crate::footprint::Model::Ryucad(r) => ("ryucad", r.project.clone()),
+            };
+            json!({
+                "kind": kind,
+                "path": path,
+                "present": fault.is_none(),
+                "fault": fault.map(|x| x.error.code),
+            })
+        })
+        .collect();
+    json!({
+        "pads": f.pads.len(),
+        "courtyard": f.graphics.values().any(|g| g.layer.starts_with("courtyard.")),
+        "height_nm": f.height_nm,
+        "models": models,
+    })
+}
+
 /// `libcomp.datasheet` (ryueda 19.E): the datasheet to read for a library
 /// component (`<id>`, `lib/<alias>/libcomp/<id>`) or a placed one
 /// (`<block>/<component>`, its library component's): `url`, the maker's

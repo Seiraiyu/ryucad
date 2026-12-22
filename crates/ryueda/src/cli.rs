@@ -1276,6 +1276,9 @@ enum SymbolCmd {
 enum FootprintCmd {
     /// A footprint (<id>, or lib/<alias>/footprint/<id>) with its faults.
     Show { footprint: String },
+    /// A footprint alone as the window draws a board (ryueda 19.E): its
+    /// owners' polygons on every layer, as `board scene` answers.
+    Scene { footprint: String },
     /// A library's footprints (this project's by default).
     List {
         #[arg(long)]
@@ -6379,6 +6382,9 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         }
         Command::Footprint(FootprintCmd::List { library }) => Request::FootprintList {
             library: library.clone(),
+        },
+        Command::Footprint(FootprintCmd::Scene { footprint }) => Request::FootprintScene {
+            footprint: footprint.clone(),
         },
         Command::Libcomp(LibcompCmd::Create {
             name,

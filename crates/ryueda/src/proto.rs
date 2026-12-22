@@ -376,6 +376,11 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
+    /// A footprint of any library alone as `board.scene` answers a board
+    /// (ryueda 19.E): its owners' polygons on every layer, the layers'
+    /// inks and the bounds, for a preview drawn as the board is.
+    #[serde(rename = "footprint.scene")]
+    FootprintScene { footprint: String },
     /// The datasheet to read for a library or placed component (ryueda
     /// 19.E): the maker's where given, else the distributor's.
     #[serde(rename = "libcomp.datasheet")]

@@ -27027,3 +27027,39 @@ fn opening_no_datasheet_is_not_found() {
     let e = p.fails(&["libcomp", "datasheet", "r_47k", "--open"], "not_found", 1);
     assert_eq!(e["details"]["reference"], "lib/self/libcomp/r_47k", "{e}");
 }
+
+/// `footprint scene` (ryueda 19.E), alike both ways: a footprint alone
+/// in `board scene`'s shapes with its facts; one whose model file has
+/// gone still drawn, the model said to be missing.
+#[test]
+fn a_footprint_scene_both_ways() {
+    let p = Pair::buck_board();
+    let fp = p.ok(&["footprint", "scene", "r_0603"]);
+    assert_eq!(fp["footprint"], "lib/self/footprint/r_0603", "{fp}");
+    assert_eq!(fp["schema"], ryueda::OUTPUT_SCHEMA, "{fp}");
+    assert!(!fp["owners"].as_array().unwrap().is_empty(), "{fp}");
+    assert_eq!(
+        fp["facts"],
+        json!({"pads": 2, "courtyard": true, "height_nm": null, "models": []}),
+        "{fp}"
+    );
+    p.write("board/library/models/gone.step", STEP);
+    p.ok(&[
+        "footprint",
+        "edit",
+        "r_0603",
+        "--ops",
+        r#"[{"op":"add","model":null,"path":"library/models/gone.step"}]"#,
+    ]);
+    for top in [&p.direct, &p.daemon] {
+        fs::remove_file(top.join("board/library/models/gone.step")).unwrap();
+    }
+    let gone = p.ok(&["footprint", "scene", "r_0603"]);
+    assert_eq!(
+        gone["facts"]["models"],
+        json!([{"kind": "step", "path": "library/models/gone.step",
+                "present": false, "fault": "model_file_missing"}]),
+        "{gone}"
+    );
+    p.fails(&["footprint", "scene", "nope"], "not_found", 1);
+}

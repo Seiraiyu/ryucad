@@ -2041,6 +2041,9 @@ fn dispatch(
         Request::FootprintShow { footprint } => {
             libcmd::footprint_show(session.project(), &footprint)
         }
+        Request::FootprintScene { footprint } => {
+            libcmd::footprint_scene(session.project(), &footprint)
+        }
         Request::LibcompDatasheet { libcomp } => {
             libcmd::libcomp_datasheet(session.project(), &libcomp)
         }
