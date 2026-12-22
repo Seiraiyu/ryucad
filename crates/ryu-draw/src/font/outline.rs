@@ -220,6 +220,129 @@ impl Font<'_> {
     }
 }
 
+/// A stretch of a contour: a line, or one clamped B-spline of one
+/// degree over several Bézier pieces, `knots` its distinct knots and
+/// `mults` their multiplicities (as `ryukei::geom::KnotVector::clamped`
+/// takes them).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Run {
+    Line([P; 2]),
+    Spline {
+        degree: usize,
+        points: Vec<P>,
+        knots: Vec<f64>,
+        mults: Vec<usize>,
+    },
+}
+
+impl Run {
+    /// The Bézier pieces it is made of, in order.
+    pub fn pieces(&self) -> Vec<Piece> {
+        match self {
+            Run::Line(p) => vec![Piece::Line(*p)],
+            Run::Spline { degree, points, .. } => (0..(points.len() - 1) / degree)
+                .map(|k| {
+                    let s = &points[k * degree..=(k + 1) * degree];
+                    match degree {
+                        2 => Piece::Quad([s[0], s[1], s[2]]),
+                        _ => Piece::Cubic([s[0], s[1], s[2], s[3]]),
+                    }
+                })
+                .collect(),
+        }
+    }
+
+    /// Every point, each run's points mapped by `f` (layout places them).
+    pub fn map(&self, f: impl Fn(P) -> P) -> Run {
+        match self {
+            Run::Line([a, b]) => Run::Line([f(*a), f(*b)]),
+            Run::Spline { degree, points, knots, mults } => Run::Spline {
+                degree: *degree,
+                points: points.iter().map(|p| f(*p)).collect(),
+                knots: knots.clone(),
+                mults: mults.clone(),
+            },
+        }
+    }
+}
+
+/// A closed contour as runs, each ending where the next starts.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Contour {
+    pub runs: Vec<Run>,
+}
+
+/// Whether the join from `a` into `b` is exactly tangent.
+fn tangent_join(a: &Piece, b: &Piece) -> bool {
+    let (pa, pb) = (a.points(), b.points());
+    let (before, j, after) = (pa[pa.len() - 2], a.end(), pb[1]);
+    let u = [j[0] - before[0], j[1] - before[1]];
+    let v = [after[0] - j[0], after[1] - j[1]];
+    u[0] * v[1] - u[1] * v[0] == 0.0 && u[0] * v[0] + u[1] * v[1] > 0.0
+}
+
+/// Whether `b` may continue the run `a` ends: two curves of one degree
+/// meeting tangentially.
+fn continues(a: &Piece, b: &Piece) -> bool {
+    a.degree() > 1 && a.degree() == b.degree() && tangent_join(a, b)
+}
+
+fn spline(pieces: &[Piece]) -> Run {
+    let degree = pieces[0].degree();
+    let mut points = pieces[0].points().to_vec();
+    for p in &pieces[1..] {
+        points.extend_from_slice(&p.points()[1..]);
+    }
+    let n = pieces.len();
+    let knots = (0..=n).map(|k| k as f64).collect();
+    let mut mults = vec![degree; n + 1];
+    mults[0] = degree + 1;
+    mults[n] = degree + 1;
+    Run::Spline { degree, points, knots, mults }
+}
+
+fn run_of(pieces: &[Piece]) -> Run {
+    match &pieces[0] {
+        Piece::Line(p) => Run::Line(*p),
+        _ => spline(pieces),
+    }
+}
+
+/// A contour's pieces as runs: rotated to start at its first corner, cut
+/// at every corner; one with no corner cut at its start and its middle.
+fn runs(pieces: &[Piece]) -> Contour {
+    let n = pieces.len();
+    let corner = (0..n).find(|&i| !continues(&pieces[(i + n - 1) % n], &pieces[i]));
+    let (start, cuts): (usize, Vec<usize>) = match corner {
+        Some(s) => {
+            let cuts = (1..n)
+                .filter(|&k| !continues(&pieces[(s + k - 1) % n], &pieces[(s + k) % n]))
+                .collect();
+            (s, cuts)
+        }
+        None => (0, vec![]),
+    };
+    let rotated: Vec<Piece> = (0..n).map(|k| pieces[(start + k) % n].clone()).collect();
+    let mut bounds = vec![0];
+    bounds.extend(cuts);
+    bounds.push(n);
+    // One run round the whole contour would start and end at one point:
+    // cut it at its middle piece too.
+    if bounds.len() == 2 && n > 1 {
+        bounds.insert(1, n / 2);
+    }
+    Contour {
+        runs: bounds.windows(2).map(|w| run_of(&rotated[w[0]..w[1]])).collect(),
+    }
+}
+
+impl Font<'_> {
+    /// A glyph's contours as runs (in font units).
+    pub fn contours(&self, glyph: u16) -> Vec<Contour> {
+        self.pieces(glyph).iter().map(|c| runs(c)).collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -330,5 +453,34 @@ mod tests {
             let s = self.2;
             self.line_to(s[0] as f32, s[1] as f32);
         }
+    }
+
+    #[test]
+    fn runs_join_tangent_curves_and_break_at_corners() {
+        let f = inter();
+        for c in ['O', 'S', 'B', 'H', '8', 'e', 'g'] {
+            let g = f.glyph(c).unwrap();
+            for (pieces, runs) in f.pieces(g).iter().zip(f.contours(g)) {
+                // The runs hold the same pieces, the same bits, rotated.
+                let back: Vec<Piece> = runs.runs.iter().flat_map(Run::pieces).collect();
+                assert_eq!(back.len(), pieces.len(), "{c}");
+                let k = pieces.iter().position(|p| *p == back[0]).unwrap();
+                let rotated: Vec<Piece> = pieces[k..].iter().chain(&pieces[..k]).cloned().collect();
+                assert_eq!(back, rotated, "{c}");
+                assert!(runs.runs.len() >= 2, "{c}: a loop needs two runs at least");
+                for r in &runs.runs {
+                    if let Run::Spline { degree, points, knots, mults } = r {
+                        assert_eq!(mults.iter().sum::<usize>() - degree - 1, points.len());
+                        assert_eq!(knots.len(), mults.len());
+                    }
+                }
+            }
+        }
+        // Inter's O is all smooth quadratics: each contour is two runs.
+        let o = f.contours(f.glyph('O').unwrap());
+        assert!(o.iter().all(|c| c.runs.len() == 2));
+        // Its H is all corners: lines only.
+        let h = f.contours(f.glyph('H').unwrap());
+        assert!(h.iter().all(|c| c.runs.iter().all(|r| matches!(r, Run::Line(_)))));
     }
 }
