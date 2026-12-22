@@ -159,6 +159,17 @@ pub const FLAGS: &[Flag] = &[
         crate::input::Ops<crate::board::asks::HoleAsk>,
         [{"at": ["5mm", "5mm"], "drill": "3.2mm", "id": "m1"}]
     ),
+    flag!(
+        "board via add",
+        "ops",
+        "/ops",
+        crate::input::Ops<crate::board::asks::ViaAsk>,
+        [
+            {"net": "rail:gnd", "at": ["4.85mm", "2mm"], "id": "g1"},
+            {"net": "sda", "at": "U1/5", "from": "top", "to": "in1",
+             "diameter_on": {"in1": "0.45mm"}, "unused": "remove_keep_ends"}
+        ]
+    ),
 ];
 
 /// The flag `--long` of `command`.

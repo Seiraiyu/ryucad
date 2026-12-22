@@ -1388,8 +1388,9 @@ pub enum Request {
         /// `remove` or `remove_keep_ends` (ryueda 22.B).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         unused: Option<String>,
+        /// `[{net, at, drill?, diameter?, from?, to?, id?, diameter_on?, unused?}]`, or one alone.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        ops: Option<Value>,
+        ops: Option<crate::input::Ops<crate::board::asks::ViaAsk>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
