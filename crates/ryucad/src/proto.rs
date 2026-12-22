@@ -288,6 +288,11 @@ pub struct FeatureFields {
     /// or a planar face as `<part>/<feature>/<name>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plane: Option<String>,
+    /// A sketch on an origin plane: how far along the plane's normal it
+    /// lies, a quantity or expression (written as the placement it makes,
+    /// #1641).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<Value>,
     /// The body a split cuts with, by its founder: a sheet divides, a
     /// solid's inside is behind. Replaces its plane or faces.
     #[serde(default, skip_serializing_if = "Option::is_none")]

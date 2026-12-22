@@ -3589,7 +3589,8 @@ struct FieldArgs {
     /// or a vertex: <part>/<feature>/<name>.
     #[arg(long, value_name = "REFERENCE")]
     up_to: Option<String>,
-    /// How much further than --up-to's target to go (negative stops short).
+    /// How much further than --up-to's target to go (negative stops short); a
+    /// sketch's, how far along its origin plane's normal it lies.
     #[arg(long, value_name = "QUANTITY", allow_hyphen_values = true)]
     offset: Option<String>,
     /// Extrude against the sketch's normal, or a linear pattern against its direction
@@ -4627,7 +4628,11 @@ impl FieldArgs {
             extent.insert("type".into(), json!("up_to"));
             extent.insert("target".into(), json!(t));
         }
-        if let Some(o) = self.offset.as_ref().filter(|_| !drills) {
+        // A sketch's offset is its plane's (#1641): a new sketch's, or an
+        // edit's that names an origin plane with no --up-to.
+        let sketch =
+            ty == Some("sketch") || (ty.is_none() && self.plane.is_some() && self.up_to.is_none());
+        if let Some(o) = self.offset.as_ref().filter(|_| !drills && !sketch) {
             extent.insert("offset".into(), json!(o));
         }
         let depth = self.depth.as_deref().map(|d| match d {
@@ -4679,6 +4684,7 @@ impl FieldArgs {
             thread_depth: self.thread_depth.clone().map(Value::String),
             tap_drill: self.tap_drill.clone(),
             plane: self.plane.clone(),
+            offset: self.offset.as_ref().filter(|_| sketch).map(|o| json!(o)),
             neutral: self.neutral.clone(),
             parting: (!self.parting.is_empty()).then(|| self.parting.clone()),
             pull: self.pull.clone(),
