@@ -93,6 +93,7 @@ impl FontError {
 /// A face read from its bytes.
 pub struct Font<'a> {
     face: ttf_parser::Face<'a>,
+    cap: f64,
 }
 
 impl<'a> Font<'a> {
@@ -111,7 +112,17 @@ impl<'a> Font<'a> {
                 FontError::NoOutlines
             });
         }
-        Ok(Font { face })
+        let cap = face
+            .capital_height()
+            .filter(|&c| c > 0)
+            .map(f64::from)
+            .or_else(|| {
+                let h = face.glyph_index('H')?;
+                let b = face.glyph_bounding_box(h)?;
+                (b.y_max > 0).then_some(f64::from(b.y_max))
+            })
+            .ok_or(FontError::NoCapHeight)?;
+        Ok(Font { face, cap })
     }
 }
 
@@ -343,6 +354,33 @@ impl Font<'_> {
     }
 }
 
+impl Font<'_> {
+    pub fn units_per_em(&self) -> f64 {
+        f64::from(self.face.units_per_em())
+    }
+
+    /// The cap height in font units: `OS/2.sCapHeight`, or `H`'s top.
+    pub fn cap_height(&self) -> f64 {
+        self.cap
+    }
+
+    /// Baseline to baseline in font units: `hhea` ascender − descender +
+    /// line gap.
+    pub fn line_height(&self) -> f64 {
+        f64::from(self.face.ascender()) - f64::from(self.face.descender())
+            + f64::from(self.face.line_gap())
+    }
+
+    /// A glyph's advance in font units.
+    pub fn advance(&self, glyph: u16) -> f64 {
+        f64::from(
+            self.face
+                .glyph_hor_advance(ttf_parser::GlyphId(glyph))
+                .unwrap_or(0),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -482,5 +520,15 @@ mod tests {
         // Its H is all corners: lines only.
         let h = f.contours(f.glyph('H').unwrap());
         assert!(h.iter().all(|c| c.runs.iter().all(|r| matches!(r, Run::Line(_)))));
+    }
+
+    #[test]
+    fn metrics_are_the_fonts() {
+        let f = inter();
+        assert_eq!(f.units_per_em(), 2048.0);
+        assert_eq!(f.cap_height(), 1490.0, "Inter 4.1's OS/2 sCapHeight");
+        assert_eq!(f.line_height(), 1984.0 + 494.0 + f64::from(f.face.line_gap()));
+        let g = f.glyph('M').unwrap();
+        assert_eq!(f.advance(g), f64::from(f.face.glyph_hor_advance(ttf_parser::GlyphId(g)).unwrap()));
     }
 }
