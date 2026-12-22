@@ -11,8 +11,6 @@
 //! segment key])`. Every refusal names input keys: what can't be
 //! certified is `Touching`, a winding that can't be is `Degenerate`.
 
-#![allow(unused_imports)]
-
 use super::area;
 use super::nest;
 use super::profile::{self, Loop, LoopKey, Profile, Segment, SegmentKey, ValidProfile};
@@ -129,12 +127,146 @@ fn apart(profile: Profile, chains: &[Vec<Chain2>]) -> Result<United, Error> {
 }
 
 fn arrangement(
-    _key: OpKey,
-    _profile: Profile,
-    _chains: &[Vec<Chain2>],
-    _m: &Meter<'_>,
+    key: OpKey,
+    profile: Profile,
+    chains: &[Vec<Chain2>],
+    m: &Meter<'_>,
 ) -> Result<United, Error> {
-    Err(Error::InvalidProfile(ProfileError::Empty))
+    let segs: Vec<&Segment> = profile.loops.iter().flat_map(|l| &l.segments).collect();
+    let owner: Vec<usize> = profile
+        .loops
+        .iter()
+        .enumerate()
+        .flat_map(|(i, l)| std::iter::repeat_n(i, l.segments.len()))
+        .collect();
+    let (cuts, overlaps) = cuts_of(&segs, m)?;
+    let mut pieces = cut(&segs, &cuts);
+    for p in &mut pieces {
+        let s = segs[p.seg].key;
+        p.segment.key = if p.whole {
+            s
+        } else {
+            SegmentKey(
+                Name::derive(
+                    key,
+                    Role::Sweep(SweepRole::UnitedPiece),
+                    &[Name::from_u128(s.0), Name::from_u128(p.index as u128)],
+                )
+                .to_u128(),
+            )
+        };
+    }
+    let ends = vertices(&pieces);
+    let groups = stretches(&pieces, &ends, &overlaps);
+    let all: Vec<usize> = (0..pieces.len()).collect();
+    // Each kept stretch: its first piece, turned so the region is on its left.
+    let mut kept: Vec<(Segment, usize, usize, usize)> = Vec::new(); // (segment, from, to, piece)
+    for g in &groups {
+        let i = g[0];
+        let (l, r) = sides(i, &pieces, g, chains, &all, m)
+            .ok_or_else(|| degenerate(profile.loops[owner[pieces[i].seg]].key))?;
+        if (l == 0) == (r == 0) {
+            continue;
+        }
+        let s = &pieces[i].segment;
+        let [a, b] = ends[i];
+        if l == 0 {
+            kept.push((
+                Segment {
+                    t0: s.t1,
+                    t1: s.t0,
+                    ..s.clone()
+                },
+                b,
+                a,
+                i,
+            ));
+        } else {
+            kept.push((s.clone(), a, b, i));
+        }
+    }
+    kept.sort_by_key(|k| k.0.key);
+    let mut leaving: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (k, e) in kept.iter().enumerate() {
+        leaving.entry(e.1).or_default().push(k);
+    }
+    let source = |k: &(Segment, usize, usize, usize)| segs[pieces[k.3].seg].key;
+    let mut used = vec![false; kept.len()];
+    let mut loops: Vec<Loop> = Vec::new();
+    let mut sources = BTreeMap::new();
+    for start in 0..kept.len() {
+        if used[start] {
+            continue;
+        }
+        let mut chain = vec![start];
+        used[start] = true;
+        let first = kept[start].1;
+        let mut at = kept[start].2;
+        while at != first {
+            let next = leaving
+                .get(&at)
+                .and_then(|v| v.iter().copied().find(|&k| !used[k]))
+                .ok_or_else(|| {
+                    let s = source(&kept[*chain.last().expect("one")]);
+                    touching(s, s)
+                })?;
+            used[next] = true;
+            chain.push(next);
+            at = kept[next].2;
+        }
+        let least = chain
+            .iter()
+            .copied()
+            .min_by_key(|&k| kept[k].0.key)
+            .expect("one");
+        let r = chain.iter().position(|&k| k == least).expect("in it");
+        chain.rotate_left(r);
+        let segments: Vec<Segment> = chain.iter().map(|&k| kept[k].0.clone()).collect();
+        for &k in &chain {
+            let p = &pieces[kept[k].3];
+            sources.insert(kept[k].0.key, (source(&kept[k]), p.index));
+        }
+        let lkey = profile
+            .loops
+            .iter()
+            .find(|l| {
+                l.segments.len() == segments.len()
+                    && l.segments
+                        .iter()
+                        .all(|s| segments.iter().any(|t| t.key == s.key))
+            })
+            .map(|l| l.key)
+            .unwrap_or_else(|| {
+                LoopKey(
+                    Name::derive(
+                        key,
+                        Role::Sweep(SweepRole::UnitedLoop),
+                        &[Name::from_u128(segments[0].key.0)],
+                    )
+                    .to_u128(),
+                )
+            });
+        loops.push(Loop {
+            key: lkey,
+            segments,
+        });
+    }
+    let back = |k: SegmentKey| sources.get(&k).map_or(k, |s: &(SegmentKey, usize)| s.0);
+    let profile = ValidProfile::new(Profile {
+        frame: profile.frame,
+        loops,
+    })
+    .map_err(|e| match e {
+        Error::InvalidProfile(ProfileError::Touching { a, b }) => touching(back(a), back(b)),
+        Error::InvalidProfile(ProfileError::NotClosed { after, .. }) => {
+            touching(back(after), back(after))
+        }
+        Error::InvalidProfile(ProfileError::ShortSegment { segment }) => {
+            touching(back(segment), back(segment))
+        }
+        other => other,
+    })?;
+    Ok(United { profile, sources })
 }
 
 pub(super) fn touching(a: SegmentKey, b: SegmentKey) -> Error {
@@ -148,13 +280,11 @@ pub(super) fn degenerate(l: LoopKey) -> Error {
 /// Two cuts, or a cut and an end, closer than this are one.
 const CUT_GAP: f64 = 4.0 * LINEAR_RESOLUTION;
 
-/// A stretch where segments `a` and `b` run together, by their ranges.
+/// Segments `a` and `b` run together somewhere (their cuts hold where).
 #[derive(Clone, Debug)]
 pub(super) struct Overlap {
     pub(super) a: usize,
-    pub(super) ta: [f64; 2],
     pub(super) b: usize,
-    pub(super) tb: [f64; 2],
 }
 
 /// Every cut each segment takes, and every overlap.
@@ -192,7 +322,7 @@ pub(super) fn cuts_of(
                 Meet2::Overlap { ta, tb } => {
                     cuts[i].extend(ta);
                     cuts[j].extend(tb);
-                    overlaps.push(Overlap { a: i, ta, b: j, tb });
+                    overlaps.push(Overlap { a: i, b: j });
                 }
             }
         }
@@ -545,7 +675,7 @@ mod tests {
 
     #[test]
     fn crossing_squares_cut_each_other_twice() {
-        let loops = vec![
+        let loops = [
             square(1, 0.0, 0.0, 2.0, true),
             square(2, 1.0, 1.0, 2.0, true),
         ];
@@ -567,7 +697,7 @@ mod tests {
     #[test]
     fn shared_edges_are_one_stretch() {
         // Two unit squares side by side, sharing the edge x = 1.
-        let loops = vec![
+        let loops = [
             square(1, 0.0, 0.0, 1.0, true),
             square(2, 1.0, 0.0, 1.0, true),
         ];
@@ -585,7 +715,7 @@ mod tests {
 
     #[test]
     fn sides_are_wound_about_as_the_loops_say() {
-        let loops = vec![
+        let loops = [
             square(1, 0.0, 0.0, 2.0, true),
             square(2, 1.0, 1.0, 2.0, true),
         ];
@@ -611,5 +741,73 @@ mod tests {
         }
         // Outside edges (1 | 0), and the halves inside the other square (2 | 1).
         assert!(seen.contains(&(1, 0)) && seen.contains(&(2, 1)));
+    }
+
+    #[test]
+    fn crossing_squares_unite_into_one_loop() {
+        let loops = vec![
+            square(1, 0.0, 0.0, 2.0, true),
+            square(2, 1.0, 1.0, 2.0, true),
+        ];
+        let u = unite_loops(K, Frame::WORLD, loops).unwrap();
+        assert_eq!(u.profile.lumps().len(), 1);
+        assert!((area(&u.profile) - 7.0).abs() <= 1e-12);
+        let outer = &u.profile.lumps()[0].outer;
+        assert_eq!(outer.segments.len(), 8);
+        // The edges no crossing touched keep their keys; cut ones don't.
+        assert!(outer.segments.iter().any(|s| s.key == SegmentKey(100)));
+        assert!(
+            outer
+                .segments
+                .iter()
+                .all(|s| u.sources.contains_key(&s.key))
+        );
+        let again = unite_loops(
+            K,
+            Frame::WORLD,
+            vec![
+                square(1, 0.0, 0.0, 2.0, true),
+                square(2, 1.0, 1.0, 2.0, true),
+            ],
+        )
+        .unwrap();
+        assert_eq!(again, u, "the same bits and keys every time");
+    }
+
+    #[test]
+    fn a_slash_through_a_ring_fills_where_it_crosses_the_hole() {
+        // Ø: a ring (outer counterclockwise, inner clockwise) and a bar
+        // across it, counterclockwise.
+        let loops = vec![
+            circle(1, 0.0, 0.0, 2.0, true),
+            circle(2, 0.0, 0.0, 1.0, false),
+            poly(3, &[(-2.5, -0.25), (2.5, -0.25), (2.5, 0.25), (-2.5, 0.25)]),
+        ];
+        let u = unite_loops(K, Frame::WORLD, loops).unwrap();
+        // The ring is 3π; the bar (2.5 in all) adds what lies off the
+        // ring: its ends and its part across the hole, which it cuts in two.
+        assert_eq!(u.profile.lumps().len(), 1);
+        assert_eq!(u.profile.lumps()[0].holes.len(), 2);
+        let a = area(&u.profile);
+        assert!(a > 3.0 * core::f64::consts::PI && a < 3.0 * core::f64::consts::PI + 2.5);
+    }
+
+    #[test]
+    fn a_shared_edge_is_one_lump_and_a_corner_touch_is_refused() {
+        let side = vec![
+            square(1, 0.0, 0.0, 1.0, true),
+            square(2, 1.0, 0.0, 1.0, true),
+        ];
+        let u = unite_loops(K, Frame::WORLD, side).unwrap();
+        assert_eq!(u.profile.lumps().len(), 1);
+        assert!((area(&u.profile) - 2.0).abs() <= 1e-12);
+        let corner = vec![
+            square(1, 0.0, 0.0, 1.0, true),
+            square(2, 1.0, 1.0, 1.0, true),
+        ];
+        assert!(matches!(
+            unite_loops(K, Frame::WORLD, corner).unwrap_err(),
+            Error::InvalidProfile(ProfileError::Touching { .. })
+        ));
     }
 }
