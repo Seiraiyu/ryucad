@@ -35,6 +35,9 @@ pub struct Model<'a> {
     pub nets: Vec<Net>,
     /// Each net's pins: (component, pin) indices.
     pub on: Vec<Vec<(usize, usize)>>,
+    /// Each net's representative in the group bridged jumpers tie it
+    /// into ([`Netlist::tied`], ryueda 16.E).
+    pub tie_of: Vec<usize>,
 }
 
 /// A name normalised for matching: letters and digits, upper case
@@ -117,7 +120,15 @@ impl<'a> Model<'a> {
             comps,
             nets,
             on,
+            tie_of: nl.tied(),
         }
+    }
+
+    /// The nets tied into one with `n` by bridged jumpers, `n` among them
+    /// (ryueda 16.E).
+    pub fn group(&self, n: usize) -> impl Iterator<Item = usize> + '_ {
+        let r = self.tie_of[n];
+        (0..self.tie_of.len()).filter(move |g| self.tie_of[*g] == r)
     }
 
     /// A pin's reference (`mitayi/u3/26`), as ERC's findings name pins.

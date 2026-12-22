@@ -304,8 +304,38 @@ pub fn check_netlist(p: &Project, n: &Netlist) -> Vec<Finding> {
         design: &n.design,
         out: Vec::new(),
     };
-    for net in &n.nets {
-        net_checks(&mut f, n, net);
+    // A bridged jumper's nets are judged as one (ryueda 16.E): the group's
+    // first net, holding every member's pins, ports and voltages; its
+    // findings name the nets in `tied`.
+    let tied = n.tied();
+    for (i, net) in n.nets.iter().enumerate() {
+        let group: Vec<usize> = (0..n.nets.len()).filter(|g| tied[*g] == tied[i]).collect();
+        if group.len() == 1 {
+            net_checks(&mut f, n, net);
+            continue;
+        }
+        if tied[i] != i {
+            continue;
+        }
+        let mut one = net.clone();
+        for &g in &group[1..] {
+            let o = &n.nets[g];
+            one.members.extend(o.members.iter().copied());
+            one.ports.extend(o.ports.iter().cloned());
+            one.voltages.extend(o.voltages.iter().cloned());
+            if one.rail.is_none() {
+                one.rail = o.rail.clone();
+            }
+        }
+        one.members.sort_by_key(|a| n.pin_ref(a.0, a.1));
+        one.members.dedup();
+        let mut names: Vec<&str> = group.iter().map(|g| n.nets[*g].name.as_str()).collect();
+        names.sort_unstable();
+        let from = f.out.len();
+        net_checks(&mut f, n, &one);
+        for x in &mut f.out[from..] {
+            x.details["tied"] = json!(names);
+        }
     }
     pin_checks(&mut f, n);
     refdes_checks(&mut f, n);
@@ -1923,6 +1953,71 @@ mod tests {
             .filter(|f| f.code == code)
             .map(|f| f.refs.iter().map(String::as_str).collect())
             .collect()
+    }
+
+    /// A two-pin solder jumper SJ1 in block top, its pin 1 on net a and
+    /// pin 2 on net b, in `state`.
+    fn jumpered(state: &str) -> Vec<(String, Value)> {
+        let pin = |i: i64| json!({"name": "~", "type": "passive", "at": [0, i * 2_540_000], "side": "left", "length_nm": 2_540_000});
+        vec![
+            (
+                "library/symbols/sj.json".into(),
+                json!({"kind": "ryueda.symbol", "format": 1, "name": "SJ", "units": 1, "pins": {"1": pin(0), "2": pin(1)}}),
+            ),
+            (
+                "library/components/sj.json".into(),
+                json!({"kind": "ryueda.libcomp", "format": 5, "symbol": {"id": "sj"}, "prefix": "JP",
+                       "category": "jumper", "jumper": {"kind": "solder", "default": "open"}}),
+            ),
+            (
+                "blocks/top/components/sj1.json".into(),
+                json!({"kind": "ryueda.component", "format": 3, "of": {"id": "sj"}, "refdes": "SJ1",
+                       "pins": {"1": "a", "2": "b"}, "jumper_state": state}),
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_bridged_jumper_joins_its_nets_for_erc_and_an_open_one_doesnt() {
+        // ryueda 16.E: U9's power input is on b; b's only power output is
+        // on a, through SJ1.
+        let (a, b) = (net("a"), net("b"));
+        let run = |state: &str| {
+            let mut extra = vec![a.clone(), b.clone()];
+            extra.extend(jumpered(state));
+            let extra: Vec<(&str, Value)> =
+                extra.iter().map(|(p, v)| (p.as_str(), v.clone())).collect();
+            typed(json!({"power_out": "a", "power_in": "b"}), &extra)
+        };
+        let found = run("bridged");
+        assert!(of(&found, Code::PowerUndriven).is_empty(), "{found:?}");
+        let found = run("open");
+        assert_eq!(
+            of(&found, Code::PowerUndriven),
+            [vec!["d:b", "d:u9/power_in"]]
+        );
+    }
+
+    #[test]
+    fn a_tied_groups_finding_names_its_nets() {
+        // A bridged jumper's nets are judged as one: an input on a and an
+        // input on b, with nothing driving either, are one finding.
+        let (a, b) = (net("a"), net("b"));
+        let pin = |i: i64| json!({"name": "~", "type": "input", "at": [0, i * 2_540_000], "side": "left", "length_nm": 2_540_000});
+        let mut extra = vec![a.clone(), b.clone()];
+        extra.extend(jumpered("bridged"));
+        // An input-only jumper, so the tied group holds only inputs.
+        extra[2].1["pins"] = json!({"1": pin(0), "2": pin(1)});
+        let extra: Vec<(&str, Value)> =
+            extra.iter().map(|(p, v)| (p.as_str(), v.clone())).collect();
+        let found = typed(json!({"input": "a"}), &extra);
+        let undriven: Vec<&Finding> = found
+            .iter()
+            .filter(|f| f.code == Code::InputUndriven)
+            .collect();
+        assert_eq!(undriven.len(), 1, "{found:?}");
+        assert_eq!(undriven[0].details["tied"], json!(["A", "B"]));
+        assert_eq!(undriven[0].refs[0], "d:a");
     }
 
     #[test]

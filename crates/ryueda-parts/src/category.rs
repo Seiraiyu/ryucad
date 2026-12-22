@@ -94,10 +94,15 @@ impl Category {
         }
     }
 
-    /// Categories often generic (a header, a test point): ERC asks them for
-    /// a maker part number only when `erc.json` sets `part_unidentified`.
+    /// Categories often generic (a header, a test point, a solder jumper):
+    /// ERC asks them for a maker part number only when `erc.json` sets
+    /// `part_unidentified`. Jumpers are, as `JP` was `other` before
+    /// ryueda 16.E.
     pub fn often_generic(self) -> bool {
-        matches!(self, Category::Connector | Category::Other)
+        matches!(
+            self,
+            Category::Connector | Category::Other | Category::Jumper
+        )
     }
 }
 
@@ -116,6 +121,10 @@ mod tests {
         );
         assert_eq!(Category::parse("jumper"), Some(Category::Jumper));
         assert_eq!(Category::Jumper.as_str(), "jumper");
+        assert!(
+            Category::Jumper.often_generic(),
+            "a solder jumper has no maker part"
+        );
     }
 
     #[test]

@@ -156,6 +156,24 @@ pub struct Occurrence {
     pub footprint_unlisted: bool,
     #[serde(skip)]
     pub file: String,
+    /// A jumper's state and its library component's jumper (ryueda 16.E).
+    #[serde(skip)]
+    pub jumper: Option<(crate::libcomp::JumperState, crate::libcomp::Jumper)>,
+}
+
+/// Nets a bridged jumper joins (ryueda 16.E): one net for ERC, review
+/// checks, PI and SI; both names stay.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Tie {
+    /// The jumper's designator, else its occurrence's reference.
+    pub part: String,
+    /// Its occurrence's reference.
+    pub occurrence: String,
+    /// The tied nets' names, sorted.
+    pub nets: Vec<String>,
+    /// The tied nets' indexes, in `nets`' order.
+    #[serde(skip)]
+    pub ids: Vec<usize>,
 }
 
 /// A port a flattened net passes through.
@@ -219,6 +237,51 @@ pub struct Netlist {
     pub root: Id,
     pub occurrences: Vec<Occurrence>,
     pub nets: Vec<FlatNet>,
+    /// The nets bridged jumpers join, by occurrence (ryueda 16.E).
+    pub ties: Vec<Tie>,
+}
+
+/// The ties a netlist's bridged jumpers make: for each group of a
+/// bridged jumper (every pin, when it lists none), the distinct nets its
+/// pins are on, when there are two or more (ryueda 16.E).
+pub fn ties_of(occurrences: &[Occurrence], nets: &[FlatNet]) -> Vec<Tie> {
+    let mut out = Vec::new();
+    for o in occurrences {
+        let Some((crate::libcomp::JumperState::Bridged, j)) = &o.jumper else {
+            continue;
+        };
+        let all: Vec<String> = o.pins.iter().map(|p| p.number.clone()).collect();
+        let groups: Vec<&[String]> = if j.groups.is_empty() {
+            vec![all.as_slice()]
+        } else {
+            j.groups.iter().map(Vec::as_slice).collect()
+        };
+        for g in groups {
+            let mut ids: Vec<usize> = o
+                .pins
+                .iter()
+                .filter(|p| g.contains(&p.number))
+                .filter_map(|p| p.net)
+                .collect();
+            ids.sort_by(|a, b| nets[*a].name.cmp(&nets[*b].name).then(a.cmp(b)));
+            ids.dedup();
+            if ids.len() < 2 {
+                continue;
+            }
+            out.push(Tie {
+                part: o.refdes.clone().unwrap_or_else(|| o.reference.clone()),
+                occurrence: o.reference.clone(),
+                nets: ids.iter().map(|i| nets[*i].name.clone()).collect(),
+                ids,
+            });
+        }
+    }
+    out.sort_by(|a, b| {
+        a.occurrence
+            .cmp(&b.occurrence)
+            .then_with(|| a.nets.cmp(&b.nets))
+    });
+    out
 }
 
 /// A design's file, sound, or why not.
@@ -708,11 +771,13 @@ pub(crate) fn flatten_ungated(p: &Project, design: &Id) -> Result<Netlist> {
         n.ports.sort_by(|a, b| a.port.cmp(&b.port));
         n.voltages.sort();
     }
+    let ties = ties_of(&occurrences, &nets);
     Ok(Netlist {
         design: design.clone(),
         root,
         occurrences,
         nets,
+        ties,
     })
 }
 
@@ -811,11 +876,33 @@ fn component(
         libcomp_faults,
         footprint_unlisted: c.footprint.is_some() && chosen.is_none(),
         file: crate::design::part_path(&occ.files.id, crate::design::Part::Component, cid),
+        jumper: crate::conn::jumper_state_of(p, c).map(|(s, _, j)| (s, j)),
     };
     (occurrence, keys)
 }
 
 impl Netlist {
+    /// Each net's representative: the least index in the group bridged
+    /// jumpers tie it into, else its own (ryueda 16.E).
+    pub fn tied(&self) -> Vec<usize> {
+        let mut up: Vec<usize> = (0..self.nets.len()).collect();
+        fn root(up: &mut [usize], mut i: usize) -> usize {
+            while up[i] != i {
+                up[i] = up[up[i]];
+                i = up[i];
+            }
+            i
+        }
+        for t in &self.ties {
+            for w in t.ids.windows(2) {
+                let (a, b) = (root(&mut up, w[0]), root(&mut up, w[1]));
+                let (lo, hi) = (a.min(b), a.max(b));
+                up[hi] = lo;
+            }
+        }
+        (0..up.len()).map(|i| root(&mut up, i)).collect()
+    }
+
     /// A pin's reference.
     pub fn pin_ref(&self, c: usize, i: usize) -> String {
         format!(
@@ -860,12 +947,16 @@ impl Netlist {
                 v
             })
             .collect();
-        json!({
+        let mut v = json!({
             "design": self.design,
             "root": self.root,
             "occurrences": occurrences,
             "nets": nets,
-        })
+        });
+        if !self.ties.is_empty() {
+            v["ties"] = json!(self.ties);
+        }
+        v
     }
 }
 
@@ -979,6 +1070,59 @@ pub(crate) mod tests {
         c["format"] = json!(2);
         write_atomic(&path, crate::canonical::to_string(&c)).unwrap();
         Project::load(&board).unwrap()
+    }
+
+    #[test]
+    fn a_bridged_jumper_ties_its_nets_and_an_open_one_doesnt() {
+        // ryueda 16.E: SJ1's pins on A and B.
+        let pin = |i: i64| json!({"name": "~", "type": "passive", "at": [0, i * 2_540_000], "side": "left", "length_nm": 2_540_000});
+        let files = |state: Option<&str>| {
+            let mut c = json!({"kind": "ryueda.component", "format": 1, "of": {"id": "sj"}, "refdes": "SJ1",
+                               "pins": {"1": "a", "2": "b"}});
+            if let Some(s) = state {
+                c["format"] = json!(3);
+                c["jumper_state"] = json!(s);
+            }
+            vec![
+                (
+                    "blocks/top/nets/a.json",
+                    json!({"kind": "ryueda.net", "format": 1, "name": "A"}),
+                ),
+                (
+                    "blocks/top/nets/b.json",
+                    json!({"kind": "ryueda.net", "format": 1, "name": "B"}),
+                ),
+                (
+                    "library/symbols/sj.json",
+                    json!({"kind": "ryueda.symbol", "format": 1, "name": "SJ", "units": 1, "pins": {"1": pin(0), "2": pin(1)}}),
+                ),
+                (
+                    "library/components/sj.json",
+                    json!({"kind": "ryueda.libcomp", "format": 5, "symbol": {"id": "sj"}, "prefix": "JP",
+                           "category": "jumper", "jumper": {"kind": "solder", "default": "bridged"}}),
+                ),
+                ("blocks/top/components/sj1.json", c),
+            ]
+        };
+        // The library component's default is bridged.
+        let (_d, p) = project(&files(None));
+        let d = one_design(&p, None).unwrap();
+        let n = flatten(&p, &d).unwrap();
+        assert_eq!(n.ties.len(), 1, "{:?}", n.ties);
+        assert_eq!(n.ties[0].part, "SJ1");
+        assert_eq!(n.ties[0].nets, ["A", "B"]);
+        let tied = n.tied();
+        let ia = n.nets.iter().position(|x| x.name == "A").unwrap();
+        let ib = n.nets.iter().position(|x| x.name == "B").unwrap();
+        assert_eq!(tied[ia], tied[ib]);
+        assert_eq!(tied[ia], ia.min(ib));
+        assert_eq!(n.to_json()["ties"][0]["nets"], json!(["A", "B"]));
+        // An override to open unties them, and the netlist says nothing.
+        let (_d, p) = project(&files(Some("open")));
+        let n = flatten(&p, &d).unwrap();
+        assert!(n.ties.is_empty());
+        assert!(n.to_json().get("ties").is_none());
+        assert!(n.tied().iter().enumerate().all(|(i, r)| i == *r));
     }
 
     #[test]

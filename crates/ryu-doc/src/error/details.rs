@@ -131,6 +131,11 @@ pub const COMMON: &[Key] = &[
         Arr,
         "The flattened names of the nets `nets` names by ID, in its order (ryueda 18.B).",
     ),
+    key(
+        "tied",
+        Arr,
+        "The names of the nets a bridged jumper ties into the one judged (ryueda 16.E).",
+    ),
 ];
 
 use Kind::{Any, Arr, Bool, Num, Obj, Str};

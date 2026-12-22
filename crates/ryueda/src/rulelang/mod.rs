@@ -120,6 +120,7 @@ pub fn block_findings_with(
                 root: b.id.clone(),
                 occurrences: Vec::new(),
                 nets: Vec::new(),
+                ties: Vec::new(),
             };
             &empty
         }
