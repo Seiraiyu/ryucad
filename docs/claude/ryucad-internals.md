@@ -95,7 +95,7 @@ The design is document 541 in the Coxswain planning project `ryucad-ryukei`: ryu
 
 ## Less build work (decided in ryucad phase 53.A)
 
-- **ryucad builds at opt-level 0 in `[profile.ci]`; ryueda, ryukei and every other crate at 1.** ryucad is much of the build's codegen and little of the tests' time, which is spent in ryukei, ryueda and the board crates. Putting ryueda at 0 as well took Windows' build to 0.62-0.67 of the work (run 50852089686), but on Linux x64 ryueda's tests took 1.51 times as long (`ryueda::cli` 868 -> 1,616 test-seconds, PR #1893's first run), past the design's 1.10 bar on the whole, so ryueda went back to 1. Putting ryukei at 0 too is what report 1542 dropped (tests 2.7-3.7 times as long).
+- **ryucad builds at opt-level 0 in `[profile.ci]`; ryueda, ryukei and every other crate at 1.** ryucad is much of the build's codegen and little of the tests' time, which is spent in ryukei, ryueda and the board crates. Putting ryueda at 0 as well took Windows' build to 0.62-0.67 of the work (run 50852089686), but on Linux x64 ryueda's tests took 1.51 times as long and `ryueda::cli` 1.86 times (868 -> 1,616 test-seconds, PR #1893's first run), past the design's 1.10 bar on the whole, so ryueda went back to 1. Putting ryukei at 0 too is what report 1542 dropped (tests 2.7-3.7 times as long).
 - **Quality holds because:**
   - the goldens run on this build on all four platforms, and the bits don't depend on the level (libm, no fast-math, FMA only where written);
   - release builds are tested where they always were, in full.yml's release suites every night and before every release;
@@ -107,3 +107,10 @@ The design is document 541 in the Coxswain planning project `ryucad-ryukei`: ryu
   - `codegen-units = 4` in `[profile.ci]`: 3-5% of Windows' work, run 50858253850.
   - A ReFS Dev Drive for Windows' target: no gain, run 50863575687; Defender's real-time protection is already off on GitHub's Windows image.
   - mold: Linux x64 already links with LLD.
+
+## macOS stays one job (decided in ryucad phase 53.B)
+
+- **Tried: macOS built once and tested in two slices,** as Windows is (PR #1909, closed unmerged). The archive was 288 MB, coverage was identical on every platform, and no slice ran cargo.
+- **Why it didn't pay.** macOS's tests take about 11 minutes, not the 18 design 1573 assumed. Split by its log, main's one macOS job spent 671 s testing after a 24.5 min build (run 50957359442), and 690 s before 53.A (run 50886079766). The slices ran their tests in 455 and 357 s, so at best about 3.5 minutes came off the tests, and creating and setting up the extra jobs took most of that. Meanwhile every run asked for four macOS jobs instead of two under GitHub's cap of five macOS runners an account, whose wait already had a p90 of 25.9 min (2026-12-14 to 21). In run 50972302914 one slice waited 13.4 min for a runner, and macOS ended 50.3 min after the run began, against 38.2 for main's one job.
+- **Clippy can't share the build job.** A job's `needs:` waits for the whole job, so clippy after the upload held the slices back until it ended (run 50957734655: upload done at +52.9 min, clippy at +58.4, slices created then). Any later split of macOS keeps clippy a job of its own.
+- **What stays:** `scripts/ci-times.sh`'s rows "run start to the last macOS job" and "macOS waiting for a runner", which judge the next change to macOS's path.
