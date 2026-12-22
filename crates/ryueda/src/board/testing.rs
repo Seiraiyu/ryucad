@@ -425,6 +425,10 @@ impl BoardShapes {
             refdes: refdes.into(),
             layer: layer.into(),
             shape,
+            field_at: [0, 0],
+            part_at: [at.0, at.1],
+            part_mdeg: 0,
+            bottom: layer == "silk.bottom",
         });
         self
     }

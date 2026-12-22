@@ -2051,6 +2051,16 @@ enum BoardCmd {
         /// is); --ref-rotation likewise.
         #[arg(long, value_name = "DX,DY", allow_hyphen_values = true)]
         ref_at: Option<String>,
+        /// The designator's place on the board: X,Y, in board coordinates
+        /// (where the part's place is), turned into the part's frame and
+        /// stored as --ref-at is (#1488).
+        #[arg(
+            long,
+            value_name = "X,Y",
+            allow_hyphen_values = true,
+            conflicts_with = "ref_at"
+        )]
+        ref_at_board: Option<String>,
         /// The designator's rotation relative to the part, degrees.
         #[arg(long, allow_hyphen_values = true)]
         ref_rotation: Option<String>,
@@ -2067,7 +2077,7 @@ enum BoardCmd {
         /// integers are nanometres (a rotation millidegrees), strings lengths
         /// (a rotation degrees): "90", not 90.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "OPS", conflicts_with_all = ["ref", "at", "rotation", "side", "near", "edge", "within", "hold_side", "unconstrain", "group", "ungroup", "ref_at", "ref_rotation", "ref_hide", "ref_show"])]
+        #[arg(long, value_name = "OPS", conflicts_with_all = ["ref", "at", "rotation", "side", "near", "edge", "within", "hold_side", "unconstrain", "group", "ungroup", "ref_at", "ref_at_board", "ref_rotation", "ref_hide", "ref_show"])]
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
@@ -5375,6 +5385,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             group,
             ungroup,
             ref_at,
+            ref_at_board,
             ref_rotation,
             ref_hide,
             ref_show,
@@ -5396,6 +5407,10 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ref_at: ref_at
                 .as_deref()
                 .map(|a| pair_arg("--ref-at", a))
+                .transpose()?,
+            ref_at_board: ref_at_board
+                .as_deref()
+                .map(|a| pair_arg("--ref-at-board", a))
                 .transpose()?,
             ref_rotation: ref_rotation.clone(),
             ref_hide: *ref_hide,

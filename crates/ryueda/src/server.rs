@@ -1774,6 +1774,7 @@ fn dispatch(
             group,
             ungroup,
             ref_at,
+            ref_at_board,
             ref_rotation,
             ref_hide,
             ref_show,
@@ -1784,7 +1785,7 @@ fn dispatch(
                 "ref": r#ref, "at": at, "rotation": rotation, "side": side,
                 "near": near, "edge": edge, "within": within, "hold_side": hold_side,
                 "unconstrain": unconstrain, "group": group, "ungroup": ungroup,
-                "ref_at": ref_at, "ref_rotation": ref_rotation,
+                "ref_at": ref_at, "ref_at_board": ref_at_board, "ref_rotation": ref_rotation,
                 "ref_hide": ref_hide, "ref_show": ref_show,
             });
             let asks = if ops.is_none() && r#ref.is_none() {

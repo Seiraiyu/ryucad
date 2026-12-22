@@ -674,6 +674,33 @@ pub fn list(p: &Project) -> Value {
 /// A rotation in millidegrees, within a turn: degrees as text (`"90"`),
 /// whole millidegrees as a JSON integer (as `coord` reads angles), none
 /// for 0.
+/// A board point in a placement's frame: the inverse of how the part is
+/// placed (mirrored for the bottom, turned, moved), so `--ref-at-board`
+/// stores what `--ref-at` would (#1488). Quarter turns are exact; other
+/// angles round to the nanometre.
+fn part_frame(pl: &Placement, p: [i64; 2]) -> [i64; 2] {
+    let (dx, dy) = (p[0] - pl.at[0], p[1] - pl.at[1]);
+    let (x, y) = match pl.rotation_mdeg.rem_euclid(360_000) {
+        0 => (dx, dy),
+        90_000 => (dy, -dx),
+        180_000 => (-dx, -dy),
+        270_000 => (-dy, dx),
+        m => {
+            let (s, c) = ryu_math::sin_cos(-(m as f64) / 1000.0 * core::f64::consts::PI / 180.0);
+            let (fx, fy) = (dx as f64, dy as f64);
+            (
+                (fx * c - fy * s).round() as i64,
+                (fx * s + fy * c).round() as i64,
+            )
+        }
+    };
+    if pl.side == PlacementSide::Bottom {
+        [-x, y]
+    } else {
+        [x, y]
+    }
+}
+
 fn rotation(v: Option<&Value>) -> Result<i64> {
     match v {
         None | Some(Value::Null) => Ok(0),
@@ -1003,6 +1030,21 @@ pub fn place(
                 ),
             )
             .with("ref", r_text));
+        }
+        // A designator given on the board (#1488): turned into the part's
+        // frame at its final place, rotation and side, and stored as
+        // `--ref-at` is.
+        if let Some(at) = given(a, "ref_at_board") {
+            if given(a, "ref_at").is_some() {
+                return Err(Error::new(
+                    Code::InvalidParam,
+                    "give the designator's place once: --ref-at (in the part's frame) or --ref-at-board",
+                )
+                .with("param", "ref_at_board"));
+            }
+            let local = part_frame(&pl, coord::point(at, unit)?);
+            let r = pl.fields.reference.get_or_insert_with(FieldPlace::default);
+            r.at = Some(local);
         }
         w.put(placement_path(&id, &o.reference), &pl, PLACEMENT_KIND);
         let mut entry = placement_json(&pl);

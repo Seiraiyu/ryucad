@@ -9865,6 +9865,72 @@ fn designators_overlapping_are_a_warning() {
     );
 }
 
+/// A designator given on the board (#1488): a part at 180° stores the
+/// offset in its own frame, so the designator is drawn where it was asked;
+/// the overlap's advice names both flags and the part's turn.
+#[test]
+fn a_designator_is_placed_in_board_coordinates() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    let v = p.ok(&[
+        "board",
+        "place",
+        "main",
+        "R2",
+        "--at",
+        "14,10",
+        "--rotation",
+        "180",
+        "--ref-at-board",
+        "20,15",
+    ]);
+    // 180°: (20 - 14, 15 - 10) turned back is (-6, -5) mm.
+    assert_eq!(
+        v["placed"][0]["fields"]["reference"]["at"],
+        json!([-6_000_000, -5_000_000]),
+        "{v}"
+    );
+    let ops = json!([{"ref": "R2", "ref_at_board": ["10", "11.26"]}]).to_string();
+    let v = p.ok(&["board", "place", "main", "--ops", &ops]);
+    let f = v["drc"]["added"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["code"] == "silk_ref_overlap")
+        .unwrap_or_else(|| panic!("{v}"))
+        .clone();
+    let m = f["message"].as_str().unwrap();
+    assert!(
+        m.contains("--ref-at DX,DY") && m.contains("--ref-at-board X,Y"),
+        "{f}"
+    );
+    assert!(m.contains("turned 180°"), "{f}");
+    assert_eq!(f["details"]["moved"], "R2", "{f}");
+    assert_eq!(f["details"]["part_rotation_mdeg"], 180_000, "{f}");
+    assert_eq!(
+        f["details"]["ref_at_nm"],
+        json!([4_000_000, -1_260_000]),
+        "{f}"
+    );
+    p.fails(
+        &[
+            "board",
+            "place",
+            "main",
+            "R2",
+            "--ref-at",
+            "1,1",
+            "--ref-at-board",
+            "1,1",
+        ],
+        "usage",
+        2,
+    );
+}
+
 /// Groups from the CLI (ryueda 7.C): listed, moved, turned and flipped
 /// rigidly, all or nothing; an unknown group refused.
 #[test]

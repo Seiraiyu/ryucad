@@ -97,6 +97,15 @@ pub struct DesignatorInfo {
     pub layer: String,
     /// Its strokes, placed.
     pub shape: Shape,
+    /// Its field's offset from the part, in the part's frame
+    /// (`--ref-at`), nanometres.
+    pub field_at: [i64; 2],
+    /// Its part's place and rotation: where `--ref-at` is measured from
+    /// and what it turns with (#1488).
+    pub part_at: [i64; 2],
+    pub part_mdeg: i64,
+    /// On the bottom side (the part's frame mirrored).
+    pub bottom: bool,
 }
 
 /// A keepout as placed: the board's own, or a part's.
@@ -959,6 +968,10 @@ fn one(
                     refdes: refdes.clone(),
                     layer: layer.clone(),
                     shape: s.placed(&place, Polarity::Positive),
+                    field_at: fl.at,
+                    part_at: [place.at.x, place.at.y],
+                    part_mdeg: i64::from(place.rot.get()),
+                    bottom: flipped,
                 });
             }
             put(&mut out, &layer, s);
