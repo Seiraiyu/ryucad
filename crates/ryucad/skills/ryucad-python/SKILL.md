@@ -56,7 +56,7 @@ def housing(width="80 mm", holes=True, top=None):
     return ryucad.op("part.ensure", part="housing", params={"w": width}, features=features)
 
 def top_face(cad):
-    """The flange's top face: a plane facing +z at z = 10 mm (inspect is in metres)."""
+    """The flange's top face: a plane facing +z at z = 10 mm (frame.origin is in metres; origin_value is its text in mm)."""
     body = cad.call("inspect", part="housing")["bodies"][0]
     return next(f["name"] for f in body["faces"]
                 if f["origin"]["feature"] == "flange"

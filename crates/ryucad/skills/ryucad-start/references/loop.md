@@ -11,7 +11,7 @@ ryucad rebuild plate
 ```
 
 Find the top face and an edge by name. `inspect` lists every face and edge
-with its geometry (in metres) and a stable `name`, which survives edits to
+with its geometry (in metres, and in the unit as `<k>_value`) and a stable `name`, which survives edits to
 sizes:
 
 ```sh run=empty

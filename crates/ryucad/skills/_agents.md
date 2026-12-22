@@ -11,7 +11,8 @@ feature files, rebuilt the same way every time.
 - **For a build of more than a few features**, use the Python client
   (`ryucad docs python`): one `part.ensure` per part in one `batch`.
 - **Units:** bare numbers take the project's unit (`ryucad.json`); answers
-  give lengths in metres beside the value as written.
+  give every length in metres and in the project's unit beside it
+  (`radius_m` and `radius`, `"12 mm"`).
 - **Commit** `ryucad.json` and `parts/`. Renders, exports and meshes are
   derived: never commit them.
 - **Every command's `--help`** ends with the guide for it.

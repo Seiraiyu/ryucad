@@ -108,3 +108,11 @@ Design 698's phases 1-3, plan 33.A (#849): an open window made a script's ~1,000
   - What still varies: `feature.add`'s own held time with a window (6.3 s in round 3, 11.6 s in round 1) as the box's load comes and goes; `mesh.get`'s prepared tessellation shares the global rayon pool with the writes' rebuilds. Giving prepared meshes a pool of their own (a quarter of the cores) was drafted and left out while the median holds.
 - **The release e2e.** On Windows, an agent's e2e run repeats #849's own repro (the scripted project's CLI writes with `ryucad-app` open, against without) and files a `bug` if the ratio is over 1.25. No owner step.
 
+
+## Lengths in the project's unit (decided in ryucad 52.C, #1637)
+
+- `measure::with_units` adds each length's sibling: `<k>` beside `<k>_m`, `value` beside `m`, a list of point texts beside a list of points, and `<k>_value` beside a plain key in metres that its answer names (`INSPECT_LENGTHS`, `HOLE_LENGTHS`, sketch get's `at` and `origin`, `check::CHECK_LENGTHS`'s `at`). The metres never change; a sibling already there is kept.
+- It runs over every answer in `server::answer_live` (Q2213), batch, stdio and daemon alike. It skips a file's own content (an object with `kind: ryucad.…`, such as a view or an annotation), which is written back as read. Debug builds check every answer with `measure::check_units`, so every test's request over a millimetre project is a walk.
+- `server/units.rs` walks methods over one mm project (a plate with a tapped hole, a thin skin, a sheet-metal tray, an assembly with a mate and an explode); every other `Request` method names a file whose tests call it (`COVERED`), and a scan of proto.rs fails on a method in neither.
+- Error details are not answers: they keep their declared keys (`error/details.rs`), metres only. `check`'s report is the exception, given its siblings before it is returned, since a failed check is its report as details.
+- Keys named in another unit (`flat.get`'s `_mm`, the DXF's) and areas and volumes (`volume_m3`) are not lengths in metres alone, and get no sibling.
