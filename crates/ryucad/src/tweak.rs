@@ -3245,7 +3245,8 @@ mod tests {
         // Down 2 mm along z: the line runs down through z's origin.
         assert_eq!(
             line(&mut s),
-            json!({"origin_m": [0.0, 0.0, 0.0], "direction": [0.0, 0.0, -1.0]})
+            json!({"origin_m": [0.0, 0.0, 0.0], "origin": "(0 mm, 0 mm, 0 mm)",
+                   "direction": [0.0, 0.0, -1.0]})
         );
         // A turn about x: the axis as it lies.
         call(
@@ -3256,7 +3257,8 @@ mod tests {
         .unwrap();
         assert_eq!(
             line(&mut s),
-            json!({"origin_m": [0.0, 0.0, 0.0], "direction": [1.0, 0.0, 0.0]})
+            json!({"origin_m": [0.0, 0.0, 0.0], "origin": "(0 mm, 0 mm, 0 mm)",
+                   "direction": [1.0, 0.0, 0.0]})
         );
         // An offset moves each face its own way: no line.
         call(
@@ -3678,7 +3680,8 @@ mod tests {
         assert_eq!(d["pull"], json!([0.0, 0.0, -1.0]), "{d}");
         assert_eq!(
             d["neutral"],
-            json!({"origin_m": [0.0, 0.0, 0.0], "normal": [0.0, 0.0, -1.0]})
+            json!({"origin_m": [0.0, 0.0, 0.0], "origin": "(0 mm, 0 mm, 0 mm)",
+                   "normal": [0.0, 0.0, -1.0]})
         );
         // Pulled down, the east wall drafted about its bottom leans out
         // going up: its angle from the pull is the one asked, exactly.
