@@ -375,6 +375,90 @@ mod tests {
         assert_eq!(e.details["pointer"], "/entities/t1");
     }
 
+    #[test]
+    fn a_solved_sketch_lays_out_its_texts_and_hashes_their_geometry() {
+        let s = sketch_with([0.0, 0.0], json!({"text": "AB", "height": "5 mm"}));
+        let (p, f) = (id("p", "part"), id("s", "feature"));
+        let plain = crate::sketch::solve(&f, &s).unwrap();
+        assert!(plain.texts.is_empty(), "solving alone lays nothing out");
+        let solved = plain.clone().with_texts(&p, &f, &BTreeMap::new()).unwrap();
+        let t = &solved.texts[&id("t1", "entity")];
+        assert_eq!(t.layout.glyphs.len(), 2);
+        assert_ne!(solved.hash, plain.hash);
+        // A taller text with the same fields hashes apart: the parameter
+        // case, where only the value moves.
+        let tall = sketch_with([0.0, 0.0], json!({"text": "AB", "height": "6 mm"}));
+        let tall = crate::sketch::solve(&f, &tall)
+            .unwrap()
+            .with_texts(&p, &f, &BTreeMap::new())
+            .unwrap();
+        assert_ne!(tall.hash, solved.hash);
+        // A sketch with no text hashes as it did.
+        let r = crate::sketch::tests::rectangle();
+        let a = crate::sketch::solve(&f, &r).unwrap();
+        let b = a.clone().with_texts(&p, &f, &BTreeMap::new()).unwrap();
+        assert_eq!(a.hash, b.hash);
+    }
+
+    #[test]
+    fn a_missing_glyph_fails_the_sketch_feature() {
+        let s = sketch_with([0.0, 0.0], json!({"text": "A\u{F0000}", "height": "5 mm"}));
+        let f = id("s", "feature");
+        let e = crate::sketch::solve(&f, &s)
+            .unwrap()
+            .with_texts(&id("p", "part"), &f, &BTreeMap::new())
+            .unwrap_err();
+        assert_eq!(e.code, Code::GlyphMissing);
+        assert_eq!(e.details["feature"], "s");
+    }
+
+    /// A project in a temporary folder: part `p` of sketch `s` holding
+    /// `entities`, and the files `extra` (path, bytes).
+    pub(crate) fn project_with(
+        entities: serde_json::Value,
+        extra: &[(&str, &[u8])],
+    ) -> tempfile::TempDir {
+        use crate::doc::files::{Manifest, PartFile};
+        use crate::doc::project::{feature_path, part_path, write_json};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write_json(
+            &root.join("ryucad.json"),
+            &Manifest::new(crate::units::Unit::Mm).to_json(),
+        )
+        .unwrap();
+        let p = id("p", "part");
+        write_json(
+            &part_path(root, &p),
+            &PartFile::new(vec![id("s", "feature")]).to_json(),
+        )
+        .unwrap();
+        let v = json!({"format": TEXT_FORMAT, "kind": "ryucad.feature", "type": "sketch",
+            "plane": "xy", "constraints": {}, "entities": entities});
+        write_json(&feature_path(root, &p, &id("s", "feature")), &v).unwrap();
+        for (path, bytes) in extra {
+            let at = root.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, bytes).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn the_rebuild_lays_out_a_sketchs_texts() {
+        let dir = project_with(
+            json!({"p1": {"type": "point", "m": [0, 0]},
+                   "t1": {"type": "text", "at": "p1", "text": "AB", "height": "5 mm"}}),
+            &[],
+        );
+        let project = crate::doc::project::Project::load(dir.path()).unwrap();
+        let r = crate::rebuild::rebuild_part(&project.parts[&id("p", "part")]);
+        let Ok(crate::rebuild::Output::Sketch(s)) = &r.features[0].1 else {
+            panic!("{:?}", r.features[0].1)
+        };
+        assert_eq!(s.texts[&id("t1", "entity")].layout.glyphs.len(), 2);
+    }
+
     fn inter_bytes() -> Vec<u8> {
         ryu_draw::font::outline::Bundled::InterRegular
             .bytes()

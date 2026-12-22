@@ -150,6 +150,28 @@ pub struct Solved {
     pub frame: Rigid,
     /// BLAKE3 of the solved positions, frame and report.
     pub hash: String,
+    /// Its texts laid out at their anchors (plan 55.B), by ID: empty until
+    /// [`Solved::with_texts`] lays them out with the part's fonts.
+    pub texts: BTreeMap<Id, std::sync::Arc<crate::text::Placed>>,
+}
+
+impl Solved {
+    /// The solved sketch with every text laid out at its anchor in
+    /// `fonts` (the part's), and hashed with them. A font or glyph fault
+    /// fails the sketch, naming it.
+    pub fn with_texts(
+        mut self,
+        part: &Id,
+        sketch: &Id,
+        fonts: &BTreeMap<String, crate::doc::project::ImportFile>,
+    ) -> Result<Solved> {
+        if !self.sketch.has_text() {
+            return Ok(self);
+        }
+        self.texts = crate::text::place_all(part, sketch, &self.sketch, fonts)?;
+        self.hash = hash(&self.sketch, &self.frame, &self.report, &self.texts);
+        Ok(self)
+    }
 }
 
 /// A sketch file as the solver takes it, and the solver's positions taken
@@ -718,8 +740,9 @@ pub fn solve_in(id: &Id, s: &Sketch, ctx: &Context) -> Result<Solved> {
         return Err(unsolved(id, &report));
     }
     let frame = ctx.frame;
-    let hash = hash(&sketch, &frame, &report);
+    let hash = hash(&sketch, &frame, &report, &BTreeMap::new());
     Ok(Solved {
+        texts: BTreeMap::new(),
         stale: sketch != *s,
         sketch,
         report,
@@ -728,7 +751,12 @@ pub fn solve_in(id: &Id, s: &Sketch, ctx: &Context) -> Result<Solved> {
     })
 }
 
-fn hash(s: &Sketch, frame: &Rigid, report: &Report) -> String {
+fn hash(
+    s: &Sketch,
+    frame: &Rigid,
+    report: &Report,
+    texts: &BTreeMap<Id, std::sync::Arc<crate::text::Placed>>,
+) -> String {
     let mut h = blake3::Hasher::new();
     h.update(crate::doc::canonical::to_string(&s.fields()).as_bytes());
     for x in frame.rotation_matrix().iter().flatten() {
@@ -739,6 +767,29 @@ fn hash(s: &Sketch, frame: &Rigid, report: &Report) -> String {
         h.update(&x.to_bits().to_le_bytes());
     }
     h.update(report.to_json().to_string().as_bytes());
+    // Each text's face and its glyphs' control points: a height that
+    // reads a parameter moves no field. Nothing for a sketch without
+    // text, which hashes as before.
+    for (id, t) in texts {
+        h.update(b"ryucad.text\0");
+        h.update(id.as_str().as_bytes());
+        h.update(&[0]);
+        h.update(t.face.id().as_bytes());
+        h.update(&[u8::from(t.construction)]);
+        for g in &t.layout.glyphs {
+            h.update(&(g.char_index as u64).to_le_bytes());
+            for c in &g.contours {
+                for run in &c.runs {
+                    for piece in run.pieces() {
+                        for p in piece.points() {
+                            h.update(&p[0].to_bits().to_le_bytes());
+                            h.update(&p[1].to_bits().to_le_bytes());
+                        }
+                    }
+                }
+            }
+        }
+    }
     h.finalize().to_hex()[..32].to_owned()
 }
 
@@ -1389,6 +1440,7 @@ pub fn get(
         [v.x, v.y, v.z]
     };
     let view = Solved {
+        texts: BTreeMap::new(),
         stale: solved != stored,
         hash: String::new(),
         sketch: solved,
