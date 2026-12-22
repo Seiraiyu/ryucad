@@ -152,6 +152,13 @@ pub const FLAGS: &[Flag] = &[
             {"op": "remove", "load": "cl"}
         ]
     ),
+    flag!(
+        "board hole add",
+        "ops",
+        "/ops",
+        crate::input::Ops<crate::board::asks::HoleAsk>,
+        [{"at": ["5mm", "5mm"], "drill": "3.2mm", "id": "m1"}]
+    ),
 ];
 
 /// The flag `--long` of `command`.

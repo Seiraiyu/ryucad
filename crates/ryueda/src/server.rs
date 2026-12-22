@@ -3030,7 +3030,7 @@ fn dispatch(
             crate::board::route::hole_add(
                 session,
                 &board,
-                crate::board::route::asks(ops, one)?,
+                crate::board::route::asks(crate::board::asks::list(ops), one)?,
                 expected_revision.as_deref(),
             )
         }

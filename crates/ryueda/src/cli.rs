@@ -3473,7 +3473,7 @@ enum HoleCmd {
         id: Option<String>,
         /// JSON: [{at, drill, id?}]; integers are nanometres, strings lengths.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "OPS", conflicts_with_all = ["at", "drill", "id"])]
+        #[arg(long, value_name = "JSON", conflicts_with_all = ["at", "drill", "id"])]
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
@@ -7386,7 +7386,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             at: at.as_deref().map(|a| point_arg("--at", a)).transpose()?,
             drill: drill.clone(),
             id: id.clone(),
-            ops: ops.as_deref().map(|o| json_arg("--ops", o)).transpose()?,
+            ops: ops.as_deref().map(|o| json_typed("--ops", "/ops", o)).transpose()?,
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Hole(HoleCmd::Delete { board, holes, expect })) => Request::BoardHoleDelete {
