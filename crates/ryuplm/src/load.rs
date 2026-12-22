@@ -12,8 +12,9 @@ use std::collections::BTreeMap;
 #[derive(Clone, Debug)]
 pub struct Catalogue {
     pub manifest: Manifest,
-    /// Every item that reads, by ID.
-    pub items: BTreeMap<Id, Item>,
+    /// Every item that reads, by ID, shared: a catalogue with a few
+    /// files written is the map cloned and those items parsed (#1310).
+    pub items: BTreeMap<Id, std::sync::Arc<Item>>,
     /// Every file under `items/` that doesn't read as an item at its
     /// shard, in path order; each has `details.path`.
     pub faults: Vec<Error>,
@@ -100,7 +101,7 @@ impl Catalogue {
             };
             match item {
                 Some(Ok(item)) => {
-                    items.insert(id.clone(), item);
+                    items.insert(id.clone(), std::sync::Arc::new(item));
                 }
                 Some(Err(e)) => faults.push(e),
                 None => {}
@@ -170,6 +171,12 @@ impl Catalogue {
             document_files,
             ecos,
         })
+    }
+
+    /// Item `id` to change, unshared first when another catalogue holds
+    /// it too ([`std::sync::Arc::make_mut`]).
+    pub fn item_mut(&mut self, id: &Id) -> Option<&mut Item> {
+        self.items.get_mut(id).map(std::sync::Arc::make_mut)
     }
 
     /// The items whose number, or else whose previous number, is `n`:

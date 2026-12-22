@@ -42,7 +42,7 @@ pub(crate) fn per_item<T: Send>(
     cat: &Catalogue,
     f: impl Fn(&Id, &Item) -> Vec<T> + Sync,
 ) -> Vec<T> {
-    let items: Vec<(&Id, &Item)> = cat.items.iter().collect();
+    let items: Vec<(&Id, &Item)> = cat.items.iter().map(|(i, x)| (i, &**x)).collect();
     if items.len() < PARALLEL_FROM {
         return items.into_iter().flat_map(|(id, i)| f(id, i)).collect();
     }

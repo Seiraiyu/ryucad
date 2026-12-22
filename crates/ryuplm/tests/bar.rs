@@ -1077,7 +1077,7 @@ fn ten_thousand_ecos() {
     let base: std::collections::BTreeMap<String, Vec<u8>> = now.clone();
     let ctl: std::collections::BTreeSet<_> = items.iter().take(1_000).cloned().collect();
     for id in &ctl {
-        let mut i = base_cat.items[id].clone();
+        let mut i = ryuplm::item::Item::clone(&base_cat.items[id]);
         i.description = Some("changed".into());
         now.insert(ryuplm::ids::item_path(id), i.to_text().into_bytes());
     }

@@ -473,7 +473,7 @@ pub(crate) fn current(session: &Session, item: &str, expected: Option<&str>) -> 
     let id = session.catalogue().find(item)?;
     let rev = session.item_revision(&id).unwrap_or_default();
     check_expected(&format!("item {id}"), &rev, expected)?;
-    Ok((id.clone(), session.catalogue().items[&id].clone()))
+    Ok((id.clone(), Item::clone(&session.catalogue().items[&id])))
 }
 
 pub fn edit(
