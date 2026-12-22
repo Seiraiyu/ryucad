@@ -63,9 +63,12 @@ pub fn run(session: &mut Session, asm: &Id, rev: Option<&str>, o: Options) -> Re
     Ok(with_fixes(asm, findings(asm, &j, &[]), &fits))
 }
 
-/// Each fastened joint's shortest screw on sale that fits, by joint ID,
-/// where its screw's series has lengths on sale (ryucad 50.B).
+/// Each fastened joint's shortest screw on sale that fits, by joint ID:
+/// in the product code its screw was placed as (else its series), and
+/// only where `fasteners.place` would take that length without refusing
+/// (ryucad 50.B).
 fn fitting(session: &Session, j: &Joints) -> BTreeMap<String, f64> {
+    use super::place::{Pick, length_for, on_sale, pick_of, screw_pick, size_of};
     let table = crate::components::table(session).ok().flatten();
     let cache = session.components_root().ok();
     let mut out = BTreeMap::new();
@@ -76,22 +79,25 @@ fn fitting(session: &Session, j: &Joints) -> BTreeMap<String, f64> {
         if l.plus_nut {
             continue;
         }
-        let Some(series) = super::place::screw_series(session, &s.screw.part) else {
+        let Some(pick) = screw_pick(session, cache.as_deref(), &s.screw.part) else {
             continue;
         };
-        let Some(size) = super::place::size_of(joint) else {
+        let Ok(Pick::Series { series, code }) = pick_of(session, table.as_ref(), &pick) else {
             continue;
         };
-        let Ok(Some(sale)) =
-            super::place::on_sale(cache.as_deref(), table.as_ref(), &series, &size, None)
-        else {
+        let Some(size) = size_of(joint) else {
             continue;
         };
-        if let Some(fit) = sale
-            .lengths
-            .iter()
-            .find(|x| x.length + 1e-9 >= l.min && l.max.is_none_or(|m| x.length <= m + 1e-9))
-        {
+        let Ok(Some(sale)) = on_sale(
+            cache.as_deref(),
+            table.as_ref(),
+            &series,
+            &size,
+            code.as_deref(),
+        ) else {
+            continue;
+        };
+        if let Ok(fit) = length_for(&joint.id, &sale, l, 0.0, None) {
             out.insert(joint.id.clone(), fit.length);
         }
     }

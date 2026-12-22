@@ -68,7 +68,7 @@ hole's fastener intent picks the one series of its family there.
 - `--joint <id>` places one joint. Each `hole_unfastened` finding's fix is
   that command, and a `fastener_short` or `fastener_long` finding's fix,
   where a length on sale fits, is `--joint <id> --length <L>`, which
-  re-lengths the screw in place.
+  re-lengths the screw in place, in the product code it was placed as.
 - When two product codes sell the length chosen (`choose_product_code`),
   give the code: `--screw EDLA-S1`. Nothing fits:
   `fastener_no_length`, with the range and what is on sale.

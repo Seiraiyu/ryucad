@@ -196,6 +196,38 @@ fn fake_cache(s: &mut Session) -> tempfile::TempDir {
     dir
 }
 
+/// A cache holding EDLA in two product codes, each model `(mpn, code)`,
+/// set as the session's.
+fn coded_cache(s: &mut Session, models: &[(&str, &str)]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    write_series(
+        dir.path(),
+        &Series {
+            source: "jlcmc".into(),
+            series: "EDLA".into(),
+            title: "Socket head".into(),
+            category: "E02".into(),
+            url: "https://jlcmc.com/product/s/E02/EDLA/x".into(),
+            datasheet: String::new(),
+            currency: "USD".into(),
+            fetched_at: 0,
+            attributes: Default::default(),
+            models: models
+                .iter()
+                .map(|(mpn, code)| Model {
+                    mpn: (*mpn).into(),
+                    code: (*code).into(),
+                    params: Default::default(),
+                    prices: Vec::new(),
+                })
+                .collect(),
+        },
+    )
+    .unwrap();
+    s.set_components_root(dir.path().to_path_buf());
+    dir
+}
+
 fn findings(s: &mut Session) -> Value {
     must(s, "fasteners.check", json!({"part": "frame"}))["findings"].clone()
 }
@@ -309,6 +341,113 @@ fn a_joint_by_mpn_or_part_takes_that_one_length() {
 // Task 20: washers, nuts and the refusals.
 
 #[test]
+fn a_screw_relengths_in_the_product_code_it_was_placed_as() {
+    // EDLA sells M3 × 5 and 6 in both codes; J2 also sells 4 and S1 8.
+    // The joint takes 4.6 to 7.6 mm (review of 50.B: a re-length re-picked
+    // by series, so it refused with choose_product_code, or swapped the
+    // material where only the other code sold the length).
+    let (dir, mut s) = project();
+    stacked(&mut s);
+    edla(dir.path());
+    let _cache = coded_cache(
+        &mut s,
+        &[
+            ("EDLA-J2-M3-L4", "EDLA-J2"),
+            ("EDLA-J2-M3-L5", "EDLA-J2"),
+            ("EDLA-J2-M3-L6", "EDLA-J2"),
+            ("EDLA-S1-M3-L5", "EDLA-S1"),
+            ("EDLA-S1-M3-L6", "EDLA-S1"),
+            ("EDLA-S1-M3-L8", "EDLA-S1"),
+        ],
+    );
+    let v = place_all(&mut s, json!({"screw": "EDLA-J2"})).unwrap();
+    let joint = v["placed"][0]["joint"].as_str().unwrap().to_owned();
+    assert_eq!(v["placed"][0]["pieces"][0]["mpn"], "EDLA-J2-M3-L5", "{v}");
+    // --length alone keeps the code the screw was placed as.
+    let v = call(
+        &mut s,
+        "fasteners.place",
+        json!({"part": "frame", "joints": [joint], "length": "6 mm"}),
+    )
+    .unwrap_or_else(|e| panic!("re-length: {e:?}"));
+    assert_eq!(v["placed"][0]["part"], "edla-j2-m3-l6", "{v}");
+    assert_eq!(findings(&mut s), json!([]));
+    // A J2 screw too short: the check's fix re-lengths it in J2, and the
+    // fix it offers runs.
+    must(&mut s, "part.create", json!({"part": "j4"}));
+    must(
+        &mut s,
+        "feature.add",
+        json!({"part": "j4", "type": "component", "id": "component",
+               "family": "socket_head_screw", "thread": "iso_metric:M3",
+               "supplier": {"name": "JLCMC", "mpn": "EDLA-J2-M3-L4"},
+               "catalogue": {"source": "jlcmc", "series": "EDLA"},
+               "dimensions": {"length": "4 mm", "head_diameter": "5.5 mm",
+                              "head_height": "3 mm", "socket_across_flats": "2.5 mm",
+                              "socket_depth": "1.3 mm"}}),
+    );
+    let screw = v["placed"][0]["relength"].as_str().unwrap().to_owned();
+    must(
+        &mut s,
+        "feature.edit",
+        json!({"part": "frame", "id": screw, "of": "j4"}),
+    );
+    let f = findings(&mut s);
+    let short = f
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["code"] == "fastener_short")
+        .unwrap_or_else(|| panic!("short in {f}"))
+        .clone();
+    let fix = &short["fixes"][0];
+    assert_eq!(fix["params"]["length"], "5 mm", "{short}");
+    let v = call(
+        &mut s,
+        fix["method"].as_str().unwrap(),
+        fix["params"].clone(),
+    )
+    .unwrap_or_else(|e| panic!("the fix: {e:?}"));
+    assert_eq!(v["placed"][0]["part"], "edla-j2-m3-l5", "{v}");
+    assert_eq!(findings(&mut s), json!([]));
+}
+
+#[test]
+fn no_fix_is_offered_where_the_placed_code_sells_no_length_that_fits() {
+    // Only S1 sells a length in range (6 mm): J2's screw gets no fix,
+    // rather than one that swaps it to S1.
+    let (dir, mut s) = project();
+    stacked(&mut s);
+    edla(dir.path());
+    let _cache = coded_cache(
+        &mut s,
+        &[("EDLA-J2-M3-L4", "EDLA-J2"), ("EDLA-S1-M3-L6", "EDLA-S1")],
+    );
+    must(&mut s, "part.create", json!({"part": "j4"}));
+    must(
+        &mut s,
+        "feature.add",
+        json!({"part": "j4", "type": "component", "id": "component",
+               "family": "socket_head_screw", "thread": "iso_metric:M3",
+               "supplier": {"name": "JLCMC", "mpn": "EDLA-J2-M3-L4"},
+               "catalogue": {"source": "jlcmc", "series": "EDLA"},
+               "dimensions": {"length": "4 mm", "head_diameter": "5.5 mm",
+                              "head_height": "3 mm", "socket_across_flats": "2.5 mm",
+                              "socket_depth": "1.3 mm"}}),
+    );
+    let c = counterbore(&mut s);
+    place(&mut s, "s", "j4", [10.0, 10.0, 15.0 - c], false);
+    let f = findings(&mut s);
+    let short = f
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["code"] == "fastener_short")
+        .unwrap_or_else(|| panic!("short in {f}"));
+    assert_eq!(short["fixes"], json!([]), "{short}");
+}
+
+#[test]
 fn a_nut_side_with_no_nut_is_refused_and_writes_nothing() {
     let (dir, mut s) = project();
     through(&mut s);
@@ -317,6 +456,21 @@ fn a_nut_side_with_no_nut_is_refused_and_writes_nothing() {
     let e = place_all(&mut s, json!({"screw": "ACME"})).unwrap_err();
     assert_eq!(e.code, ryucad::error::Code::FastenerNeedsNut, "{e:?}");
     assert_eq!(e.details["series"], json!(["HN"]));
+    assert_eq!(snapshot(dir.path()), before);
+}
+
+#[test]
+fn a_screw_pick_of_a_nut_or_a_head_washer_alone_is_refused() {
+    let (dir, mut s) = project();
+    stacked(&mut s);
+    table(dir.path());
+    let before = snapshot(dir.path());
+    // HN is a hex nut series, not a screw's.
+    let e = place_all(&mut s, json!({"screw": "HN"})).unwrap_err();
+    assert_eq!(e.details["reason"], "not_a_screw", "{e:?}");
+    // head_washer puts the washer given under the head: none given.
+    let e = place_all(&mut s, json!({"screw": "ACME", "head_washer": true})).unwrap_err();
+    assert_eq!(e.details["reason"], "head_washer_without_washer", "{e:?}");
     assert_eq!(snapshot(dir.path()), before);
 }
 

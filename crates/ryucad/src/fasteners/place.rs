@@ -291,6 +291,28 @@ pub fn screw_for(
             }
         },
     };
+    let family = match &pick {
+        Pick::Part(id) => {
+            let p = session.project().part(id)?;
+            crate::components::component_of(p).map(|(_, c)| c.family.clone())
+        }
+        Pick::Mpn(m) => crate::components::decode(m).map(|(_, d)| d.family.to_owned()),
+        Pick::Series { series, .. } => series_family(table, series),
+    };
+    if let Some(f) = family
+        && !crate::doc::component::FAMILIES
+            .iter()
+            .any(|x| x.name == f && x.fastener.is_some())
+    {
+        return Err(Error::new(
+            Code::InvalidParam,
+            format!("{:?} is a {f}, not a screw", given.unwrap_or_default()),
+        )
+        .with("reason", "not_a_screw")
+        .with("joint", &j.id)
+        .with("value", json!(given))
+        .with("hint", "give --screw a screw's series, part number or part"));
+    }
     let fixed = match &pick {
         Pick::Part(id) => {
             let p = session.project().part(id)?;
@@ -627,6 +649,45 @@ fn one_model(
     }
 }
 
+/// What `--nut` (or `--washer`) may give for catalogue series `series`
+/// in `size`, each one model: the series when it has one there, else
+/// each product code with one there, else each part number.
+fn picks_in(
+    cache: Option<&Path>,
+    c: &crate::components::Connector,
+    series: &str,
+    size: &str,
+) -> Vec<String> {
+    let Some(models) = cache
+        .and_then(|root| crate::components::cache::read_series(root, c.name, series).ok())
+        .flatten()
+        .map(|s| s.models)
+    else {
+        return Vec::new();
+    };
+    let want = format!("iso_metric:{size}");
+    let mut by_code: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
+    for m in &models {
+        if (c.decode)(&m.mpn).is_some_and(|d| d.thread.as_deref() == Some(want.as_str())) {
+            by_code
+                .entry(m.code.as_str())
+                .or_default()
+                .push(m.mpn.as_str());
+        }
+    }
+    match by_code.values().map(Vec::len).sum::<usize>() {
+        0 => Vec::new(),
+        1 => vec![series.to_owned()],
+        _ => by_code
+            .into_iter()
+            .flat_map(|(code, mpns)| match mpns.as_slice() {
+                [_] => vec![code.to_owned()],
+                _ => mpns.into_iter().map(str::to_owned).collect(),
+            })
+            .collect(),
+    }
+}
+
 /// `fastener_needs_nut` for joint `joint` of size `size`.
 pub fn needs_nut(
     asm: &Id,
@@ -646,10 +707,8 @@ pub fn needs_nut(
         .unwrap_or_default();
     for c in &crate::components::CONNECTORS {
         for s in c.decoded {
-            if series_family(None, s).as_deref() == Some("hex_nut")
-                && one_model(cache, c, s, None, size).is_ok()
-            {
-                series.push((*s).into());
+            if series_family(None, s).as_deref() == Some("hex_nut") {
+                series.extend(picks_in(cache, c, s, size));
             }
         }
     }
@@ -961,6 +1020,16 @@ impl Ids {
 
     /// `<stem>-<role>`, then `-2`, `-3` and so on.
     pub fn next(&mut self, stem: &str, role: &str) -> String {
+        self.with(stem, role, &[])
+    }
+
+    /// [`Ids::next`] for an instance: free with its mate's ID
+    /// (`<id>-mate`) as well, which is taken too.
+    pub fn instance(&mut self, stem: &str, role: &str) -> String {
+        self.with(stem, role, &["-mate"])
+    }
+
+    fn with(&mut self, stem: &str, role: &str, also: &[&str]) -> String {
         let stem = format!("{stem}-{}", role.replace('_', "-"));
         let id = (1..)
             .map(|n| {
@@ -970,8 +1039,13 @@ impl Ids {
                     format!("{stem}-{n}")
                 }
             })
-            .find(|id| !self.0.contains(id))
+            .find(|id| {
+                !self.0.contains(id) && also.iter().all(|a| !self.0.contains(&format!("{id}{a}")))
+            })
             .expect("some suffix is free");
+        for a in also {
+            self.0.insert(format!("{id}{a}"));
+        }
         self.0.insert(id.clone());
         id
     }
@@ -1075,7 +1149,7 @@ pub fn ops_of(
             }
         };
         let a = anchor(model, asm, j, path, along, z);
-        let id = ids.next(&f, p.role);
+        let id = ids.instance(&f, p.role);
         let v3 = |v: Vector3| json!([num(v.x), num(v.y), num(v.z)]);
         let o = a.origin;
         ops.push(op(
@@ -1312,6 +1386,14 @@ pub fn request(
             .with("reason", "bad_from"));
         }
     };
+    if g.head_washer && g.washer.is_none() {
+        return Err(Error::new(
+            Code::InvalidParam,
+            "head_washer puts the washer given under the head: give washer too",
+        )
+        .with("param", "head_washer")
+        .with("reason", "head_washer_without_washer"));
+    }
     let asked = Asked {
         screw: g.screw,
         length,
@@ -1460,6 +1542,27 @@ pub(crate) fn screw_series(session: &Session, part: &Id) -> Option<String> {
         .or_else(|| c.catalogue.as_ref().map(|k| k.series.clone()))
 }
 
+/// What screw part `part` is re-lengthed as: the product code of the
+/// cached model its MPN is (`EDLA-S1`), so a re-length keeps its material
+/// and finish, else its series.
+pub(crate) fn screw_pick(session: &Session, cache: Option<&Path>, part: &Id) -> Option<String> {
+    let series = screw_series(session, part)?;
+    let code = || -> Option<String> {
+        let p = session.project().part(part).ok()?;
+        let (_, c) = crate::components::component_of(p)?;
+        let mpn = &c.supplier.as_ref()?.mpn;
+        let connector = crate::components::connector_of_series(&series)?;
+        let cached =
+            crate::components::cache::read_series(cache?, connector.name, &series).ok()??;
+        cached
+            .models
+            .iter()
+            .find(|m| &m.mpn == mpn)
+            .map(|m| m.code.clone())
+    };
+    Some(code().unwrap_or(series))
+}
+
 /// Re-lengths: each fastened joint's screw instance edited to the length
 /// chosen, its part made the first time.
 #[allow(clippy::too_many_arguments)]
@@ -1491,7 +1594,7 @@ fn relength_ops(
         }
         let screw = match &asked.screw {
             Some(s) => s.clone(),
-            None => screw_series(session, &sc.screw.part).ok_or_else(|| {
+            None => screw_pick(session, cache, &sc.screw.part).ok_or_else(|| {
                 Error::new(
                     Code::InvalidParam,
                     format!("joint {}'s screw names no series to re-length from", j.id),
@@ -1737,6 +1840,44 @@ pub(crate) mod tests {
         let e = needs_nut(&frame(), Some(&table(acme())), None, "frame/x/a/h/a", "M3");
         assert_eq!(e.code, Code::FastenerNeedsNut);
         assert_eq!(e.details["series"], json!(["HN"]));
+        // A catalogue series sold in two codes in M3 names each code (the
+        // series alone would refuse with choose_product_code), and a code
+        // with two models there names their part numbers.
+        let dir = tempfile::tempdir().unwrap();
+        let m = |mpn: &str, code: &str| Model {
+            mpn: mpn.into(),
+            code: code.into(),
+            params: Default::default(),
+            prices: Vec::new(),
+        };
+        write_series(
+            dir.path(),
+            &Series {
+                source: "jlcmc".into(),
+                series: "EMLA".into(),
+                title: "Hex nut".into(),
+                category: "E04".into(),
+                url: "https://jlcmc.com/product/s/E04/EMLA/x".into(),
+                datasheet: String::new(),
+                currency: "USD".into(),
+                fetched_at: 0,
+                attributes: Default::default(),
+                models: vec![
+                    m("EMLA-S1W-B1L1-M3", "EMLA-S1W"),
+                    m("EMLA-310S-BL1-M3", "EMLA-310S"),
+                    m("EMLA-310S-BL2-M3", "EMLA-310S"),
+                    m("EMLA-S1W-B1L1-M4", "EMLA-S1W"),
+                ],
+            },
+        )
+        .unwrap();
+        let e = needs_nut(&frame(), None, Some(dir.path()), "frame/x/a/h/a", "M3");
+        assert_eq!(
+            e.details["series"],
+            json!(["EMLA-310S-BL1-M3", "EMLA-310S-BL2-M3", "EMLA-S1W"])
+        );
+        let e = needs_nut(&frame(), None, Some(dir.path()), "frame/x/a/h/a", "M4");
+        assert_eq!(e.details["series"], json!(["EMLA"]));
     }
 
     #[test]
@@ -1780,6 +1921,11 @@ pub(crate) mod tests {
         assert_eq!(ids.next("h", "screw"), "h-screw-3");
         assert_eq!(ids.next("h", "head_washer"), "h-head-washer");
         assert_eq!(ids.next("row", "nut"), "row-nut");
+        // An instance's mate is taken with it: a leftover `h-nut-mate`
+        // moves the instance on to `-2`, and `-2`'s mate is then taken.
+        let mut ids = Ids::new(["h-nut-mate".to_owned()].into_iter().collect());
+        assert_eq!(ids.instance("h", "nut"), "h-nut-2");
+        assert_eq!(ids.next("h", "nut-2-mate"), "h-nut-2-mate-2");
     }
 
     #[test]
