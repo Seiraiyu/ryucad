@@ -55,7 +55,81 @@ pub fn unite_loops_with(
 
 fn unite_in(key: OpKey, profile: Profile, m: &Meter<'_>) -> Result<United, Error> {
     profile::check_loops(&profile)?;
-    let _ = (key, m);
+    let chains: Vec<Vec<Chain2>> = profile
+        .loops
+        .iter()
+        .map(|l| {
+            l.segments
+                .iter()
+                .map(|s| Chain2::new(&s.curve, s.t0, s.t1))
+                .collect()
+        })
+        .collect();
+    let flat: Vec<Chain2> = chains.iter().flatten().cloned().collect();
+    let mut groups = Vec::with_capacity(profile.loops.len());
+    let mut first = 0;
+    for l in &profile.loops {
+        groups.push((first, l.segments.len(), true));
+        first += l.segments.len();
+    }
+    if separate::first_touching(&flat, &groups).is_none() {
+        return apart(profile, &chains);
+    }
+    arrangement(key, profile, &chains, m)
+}
+
+/// Loops no two of which touch: each kept iff exactly one of its sides
+/// is wound about, by the nesting tree.
+fn apart(profile: Profile, chains: &[Vec<Chain2>]) -> Result<United, Error> {
+    let mut signs = Vec::with_capacity(profile.loops.len());
+    for l in &profile.loops {
+        let a = area::signed_area(&l.segments).ok_or(degenerate(l.key))?;
+        signs.push(if a > 0.0 { 1i64 } else { -1 });
+    }
+    let points: Vec<Vector2> = profile
+        .loops
+        .iter()
+        .map(|l| l.segments[0].start().to_vector())
+        .collect();
+    let refs: Vec<&[Chain2]> = chains.iter().map(Vec::as_slice).collect();
+    let places = nest::places(&refs, &points).map_err(|i| degenerate(profile.loops[i].key))?;
+    let mut outside: Vec<Option<i64>> = vec![None; places.len()];
+    fn out(i: usize, places: &[nest::Place], signs: &[i64], memo: &mut [Option<i64>]) -> i64 {
+        if let Some(w) = memo[i] {
+            return w;
+        }
+        let w = match places[i].parent {
+            None => 0,
+            Some(p) => out(p, places, signs, memo) + signs[p],
+        };
+        memo[i] = Some(w);
+        w
+    }
+    let Profile { frame, loops } = profile;
+    let kept: Vec<Loop> = loops
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| {
+            let o = out(*i, &places, &signs, &mut outside);
+            (o == 0) != (o + signs[*i] == 0)
+        })
+        .map(|(_, l)| l)
+        .collect();
+    let sources = kept
+        .iter()
+        .flat_map(|l| &l.segments)
+        .map(|s| (s.key, (s.key, 0)))
+        .collect();
+    let profile = ValidProfile::new(Profile { frame, loops: kept })?;
+    Ok(United { profile, sources })
+}
+
+fn arrangement(
+    _key: OpKey,
+    _profile: Profile,
+    _chains: &[Vec<Chain2>],
+    _m: &Meter<'_>,
+) -> Result<United, Error> {
     Err(Error::InvalidProfile(ProfileError::Empty))
 }
 
@@ -154,6 +228,51 @@ mod tests {
         assert_eq!(
             Role::Sweep(SweepRole::UnitedLoop).to_string(),
             "united-loop"
+        );
+    }
+
+    #[test]
+    fn apart_loops_are_decided_by_nesting() {
+        // A ring: a square with a square hole the other way round.
+        let ring = vec![
+            square(1, 0.0, 0.0, 4.0, true),
+            square(2, 1.0, 1.0, 2.0, false),
+        ];
+        let u = unite_loops(K, Frame::WORLD, ring.clone()).unwrap();
+        assert_eq!(
+            u.profile,
+            ValidProfile::new(Profile {
+                frame: Frame::WORLD,
+                loops: ring
+            })
+            .unwrap()
+        );
+        assert_eq!(area(&u.profile), 12.0);
+        // The same way round: nonzero fills the inner square.
+        let same = vec![
+            square(1, 0.0, 0.0, 4.0, true),
+            square(2, 1.0, 1.0, 2.0, true),
+        ];
+        let u = unite_loops(K, Frame::WORLD, same).unwrap();
+        assert_eq!(u.profile.lumps().len(), 1);
+        assert!(u.profile.lumps()[0].holes.is_empty());
+        assert_eq!(area(&u.profile), 16.0);
+        // An island in the hole of a ring, and loops that cancel.
+        let island = vec![
+            square(1, 0.0, 0.0, 6.0, true),
+            square(2, 1.0, 1.0, 4.0, false),
+            circle(3, 3.0, 3.0, 1.0, true),
+        ];
+        let u = unite_loops(K, Frame::WORLD, island).unwrap();
+        assert_eq!(u.profile.lumps().len(), 2);
+        assert_eq!(u.sources[&SegmentKey(300)], (SegmentKey(300), 0));
+        let cancel = vec![
+            square(1, 0.0, 0.0, 4.0, true),
+            square(2, -1.0, -1.0, 6.0, false),
+        ];
+        assert!(
+            unite_loops(K, Frame::WORLD, cancel).is_ok(),
+            "a ring of the outer loop alone"
         );
     }
 }
