@@ -1725,6 +1725,56 @@ mod part_data_tests {
         assert_eq!(e.code, Code::NotFound);
     }
 
+    /// Q2274, review: a copy from another library keeps a model only where
+    /// this project has the same file at the same path; else it is refused
+    /// at the model, and accepted with the model removed.
+    #[test]
+    fn a_footprint_copied_from_another_library_keeps_only_this_projects_models() {
+        use crate::project::tests::{library_in, manifest};
+        let dir = tempfile::tempdir().unwrap();
+        let (board, lib) = (dir.path().join("board"), dir.path().join("lib"));
+        manifest(&lib, crate::project::ProjectKind::Library, &[]);
+        let other_step = b"ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n";
+        for (p, b) in crate::library::tests::files(other_step) {
+            crate::source::write_atomic(&lib.join(p), b).unwrap();
+        }
+        manifest(
+            &board,
+            crate::project::ProjectKind::Design,
+            &[("passives", "../lib")],
+        );
+        library_in(&board);
+        let from = "lib/passives/footprint/r_0402_1005metric";
+        let create = |s: &mut Session, name: &str, ops: &[Value]| {
+            footprint_create(s, name, None, Some(from), None, None, ops, None)
+        };
+        let mut s = Session::open(&board).unwrap();
+        // This project's file at that path holds other bytes: refused.
+        let e = create(&mut s, "Copy", &[]).unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam, "{e:?}");
+        assert_eq!(e.details["pointer"], "/models/0", "{e:?}");
+        // With the model removed, accepted.
+        let v = create(&mut s, "Bare", &[json!({"op": "remove", "model": 0})]).unwrap();
+        let f: Value = serde_json::from_str(
+            &std::fs::read_to_string(board.join(v["path"].as_str().unwrap())).unwrap(),
+        )
+        .unwrap();
+        assert!(f.get("models").is_none_or(|m| m == &json!([])), "{f}");
+        // The same file at the same path here: the model is kept.
+        crate::source::write_atomic(
+            &board.join("library/models/r_0402_1005metric.step"),
+            other_step,
+        )
+        .unwrap();
+        let mut s = Session::open(&board).unwrap();
+        let v = create(&mut s, "Kept", &[]).unwrap();
+        let f: Value = serde_json::from_str(
+            &std::fs::read_to_string(board.join(v["path"].as_str().unwrap())).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(f["models"].as_array().map(Vec::len), Some(1), "{f}");
+    }
+
     /// A footprint's height (ryueda 9.C): set on create and edit, taken off
     /// with `none`, written at format 2 only while it has one.
     #[test]
