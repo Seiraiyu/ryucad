@@ -420,6 +420,13 @@ pub const FLAGS: &[Flag] = &[
             ryupdm::approvals::Approvals::from_json_in(&v, "/approvals", crate::pdm::NAME).map(drop)
         },
     },
+    flag!(
+        "standards set",
+        "patch",
+        "/patch",
+        crate::standards::Patch,
+        {"shapes": "iec", "classes": {"ic": {"max_pins_per_unit": 100}}}
+    ),
 ];
 
 /// The flag `--long` of `command`.

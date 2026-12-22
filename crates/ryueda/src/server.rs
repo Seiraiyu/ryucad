@@ -3882,7 +3882,11 @@ fn dispatch(
         Request::StandardsSet {
             patch,
             expected_revision,
-        } => crate::standards::set(session, &patch, expected_revision.as_deref()),
+        } => crate::standards::set(
+            session,
+            &serde_json::to_value(&patch).expect("a patch serializes"),
+            expected_revision.as_deref(),
+        ),
         Request::LayoutInstructions { block } => {
             crate::schemcmd::instructions(session.project(), &block)
         }

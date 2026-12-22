@@ -4133,6 +4133,9 @@ fn flag_text(flag: &str, given: &str) -> Result<String> {
 }
 
 /// A value parser's text: [`flag_text`], its fault as clap's words.
+// Its last caller (`standards set`'s PATCH) now reads at dispatch;
+// `loose_json` takes it up again (ryueda 15.C, Task 39).
+#[allow(dead_code)]
 fn json_text(given: &str) -> std::result::Result<String, String> {
     flag_text("", given).map_err(|e| e.message)
 }
@@ -4502,8 +4505,8 @@ enum StandardsCmd {
     Set {
         /// The merge patch, as JSON.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(value_parser = json_value)]
-        patch: Value,
+        #[arg(value_name = "JSON")]
+        patch: String,
         #[command(flatten)]
         expect: Expect,
     },
@@ -5121,10 +5124,6 @@ enum DaemonCmd {
         #[arg(long)]
         all: bool,
     },
-}
-
-fn json_value(s: &str) -> std::result::Result<Value, String> {
-    serde_json::from_str(&json_text(s)?).map_err(|e| format!("not JSON: {e}"))
 }
 
 fn pair(s: &str) -> core::result::Result<(String, String), String> {
@@ -6635,7 +6634,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             library: _,
             action: Some(StandardsCmd::Set { patch, expect }),
         } => Request::StandardsSet {
-            patch: patch.clone(),
+            patch: json_typed("PATCH", "/patch", patch)?,
             expected_revision: expect.expect.clone(),
         },
         Command::Erc {

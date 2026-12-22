@@ -6358,8 +6358,8 @@ fn json_flags_take_a_file_and_stdin() {
         assert_eq!(code, 0, "{v}");
         assert_eq!(v["result"]["standards"]["shapes"], "ansi", "{v}");
     }
-    // A missing file: a value parser's refusal is a usage error.
-    let e = p.fails(&["standards", "set", "@nope.json"], "usage", 2);
+    // A missing file: refused naming it.
+    let e = p.fails(&["standards", "set", "@nope.json"], "invalid_param", 1);
     assert!(e["message"].as_str().unwrap().contains("nope.json"), "{e}");
     // Two flags of one command can't both read stdin.
     for top in [&p.direct, &p.daemon] {

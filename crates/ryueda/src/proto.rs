@@ -2563,7 +2563,8 @@ pub enum Request {
     /// (`library/standards.json`): `null` puts a field back.
     #[serde(rename = "standards.set")]
     StandardsSet {
-        patch: Value,
+        /// A JSON merge patch of the standards (ryueda 15.C: typed).
+        patch: crate::standards::Patch,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
