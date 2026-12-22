@@ -1453,7 +1453,12 @@ pub enum Request {
         rev: Option<String>,
     },
     #[serde(rename = "board.rules.show")]
-    BoardRulesShow { board: String },
+    BoardRulesShow {
+        board: String,
+        /// The rules ryueda adds of its own, too (ryueda 16.E).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        builtin: bool,
+    },
     /// `key=value` rules set on the board's defaults, or on a class.
     #[serde(rename = "board.rules.set")]
     BoardRulesSet {

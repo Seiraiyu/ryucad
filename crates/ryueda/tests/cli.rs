@@ -16408,6 +16408,25 @@ fn keepouts_from_the_cli() {
 /// they hold, edited to one side and back to lenient, deleted; an unknown
 /// room is `board_room_not_found`.
 #[test]
+fn rules_show_lists_the_built_in_rule_only_with_builtin() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let r = p.ok(&["board", "rules", "show", id]);
+    assert!(r.get("builtin").is_none(), "{r}");
+    let r = p.ok(&["board", "rules", "show", id, "--builtin"]);
+    let b = &r["builtin"][0];
+    assert_eq!(b["id"], "ryueda-fine-pitch", "{r}");
+    assert_eq!(b["builtin"], true);
+    assert_eq!(b["priority"], -1);
+    assert_eq!(b["scope"], json!({"part_class": "ryueda-fine-pitch"}));
+    assert_eq!(b["set"], json!({"under_parts": "forbid"}));
+}
+
+#[test]
 fn board_rooms_are_added_edited_and_deleted() {
     let p = Pair::breakout();
     for args in breakout_board::script() {

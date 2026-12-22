@@ -3096,7 +3096,9 @@ fn dispatch(
             board, codes, si, ..
         } => crate::board::cmd::drc(session, &board, &codes, si),
         Request::BoardStatus { board } => crate::board::cmd::status(session, &board),
-        Request::BoardRulesShow { board } => crate::board::rulecmd::show(session.project(), &board),
+        Request::BoardRulesShow { board, builtin } => {
+            crate::board::rulecmd::show(session.project(), &board, builtin)
+        }
         Request::BoardRulesSet {
             board,
             class,

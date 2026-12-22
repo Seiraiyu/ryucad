@@ -74,6 +74,7 @@ pub mod stackup;
 pub(crate) mod testing;
 pub mod text;
 pub mod tunecmd;
+pub mod under;
 pub mod unroute;
 pub mod zcmd;
 

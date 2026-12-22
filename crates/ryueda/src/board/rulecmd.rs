@@ -732,7 +732,7 @@ fn write(session: &mut Session, id: &Id, f: &RulesFile, what: &str) -> Result<()
 }
 
 /// `board.rules.show`: the file as written and the rules resolved.
-pub fn show(p: &Project, board: &str) -> Result<Value> {
+pub fn show(p: &Project, board: &str, builtin: bool) -> Result<Value> {
     let b = find(p, board)?;
     let r = rules::of(p, b)?;
     let file = match &b.rules {
@@ -741,9 +741,11 @@ pub fn show(p: &Project, board: &str) -> Result<Value> {
             serde_json::to_value(l.item.as_ref().map_err(Clone::clone)?).expect("serialises")
         }
     };
-    Ok(
-        json!({"board": format!("board/{}", b.id), "revision": b.revision, "path": path(&b.id), "file": file, "rules": r.to_json()}),
-    )
+    let mut out = json!({"board": format!("board/{}", b.id), "revision": b.revision, "path": path(&b.id), "file": file, "rules": r.to_json()});
+    if builtin {
+        out["builtin"] = json!([rules::builtin_rule()]);
+    }
+    Ok(out)
 }
 
 /// `board.rules.set` and `board.rules.unset`: keys set (`key=value`) or
@@ -791,7 +793,7 @@ pub fn set(
     f.classes.retain(|_, s| !s.is_empty());
     let before = super::drc::before(session, &id);
     write(session, &id, &f, &format!("board {id} rules"))?;
-    let mut v = show(session.project(), id.as_str())?;
+    let mut v = show(session.project(), id.as_str(), false)?;
     v["drc"] = super::drc::delta(session, &id, before);
     Ok(v)
 }
@@ -804,7 +806,7 @@ fn query_of(v: &Value, param: &str) -> Result<crate::query::Query> {
 fn commit_rules(session: &mut Session, id: &Id, f: &RulesFile, what: &str) -> Result<Value> {
     let before = super::drc::before(session, id);
     write(session, id, f, what)?;
-    let mut v = show(session.project(), id.as_str())?;
+    let mut v = show(session.project(), id.as_str(), false)?;
     v["drc"] = super::drc::delta(session, id, before);
     Ok(v)
 }
@@ -1340,7 +1342,7 @@ pub fn waive_import(
         .with("import", iid.as_str()));
     }
     let mut v = if waived.is_empty() {
-        show(session.project(), id.as_str())?
+        show(session.project(), id.as_str(), false)?
     } else {
         let before = super::drc::before(session, &id);
         write(
@@ -1349,7 +1351,7 @@ pub fn waive_import(
             &f,
             &format!("board {id} waivers from import {iid}"),
         )?;
-        let mut v = show(session.project(), id.as_str())?;
+        let mut v = show(session.project(), id.as_str(), false)?;
         v["drc"] = super::drc::delta(session, &id, before);
         v
     };
@@ -1434,7 +1436,7 @@ pub fn waive(
     }
     let before = super::drc::before(session, &id);
     write(session, &id, &f, &format!("board {id} waiver"))?;
-    let mut v = show(session.project(), id.as_str())?;
+    let mut v = show(session.project(), id.as_str(), false)?;
     v["drc"] = super::drc::delta(session, &id, before);
     Ok(v)
 }

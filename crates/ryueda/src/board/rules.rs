@@ -324,6 +324,30 @@ pub struct RuleSet {
     /// The sides a part may sit on (ryueda 16.E).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sides: Option<Vec<super::file::PlacementSide>>,
+    /// What a track or via of a net a part has no pad on is, under the
+    /// part's courtyard (ryueda 16.E): a warning unless a rule says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub under_parts: Option<UnderParts>,
+}
+
+/// Copper under a part (ryueda 16.E): allowed, a warning or an error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnderParts {
+    Allow,
+    Warn,
+    Forbid,
+}
+
+impl UnderParts {
+    /// Its finding's severity, `None` when it is allowed.
+    pub fn severity(self) -> Option<crate::fault::Severity> {
+        match self {
+            UnderParts::Allow => None,
+            UnderParts::Warn => Some(crate::fault::Severity::Warning),
+            UnderParts::Forbid => Some(crate::fault::Severity::Error),
+        }
+    }
 }
 
 /// The rotations a part may take (ryueda 16.E): a list, or any.
@@ -1413,6 +1437,21 @@ fn not_pairwise(s: &RuleSet) -> Vec<String> {
 /// under 0.8 mm.
 pub const FINE_PITCH: &str = "ryueda-fine-pitch";
 
+/// The rules ryueda adds of its own (ryueda 16.E), as `board rules show
+/// --builtin` lists them: never written to `rules.json`, and under every
+/// rule of the board's (see [`Rules::under_parts_of`]).
+pub fn builtin_rule() -> serde_json::Value {
+    serde_json::json!({
+        "id": FINE_PITCH,
+        "builtin": true,
+        "label": "ryueda: no copper under fine-pitch parts",
+        "priority": -1,
+        "scope": {"part_class": FINE_PITCH},
+        "set": {"under_parts": "forbid"},
+        "class": format!("parts whose pads are under {} mm apart, unless the board defines {FINE_PITCH}", super::under::FINE_PITCH_NM as f64 / 1e6),
+    })
+}
+
 /// A `part_class` term naming no class of the file's, nor the built-in
 /// one (ryueda 16.E).
 fn part_class_fault(r: &RulesFile, ptr: &str, t: &crate::query::Query) -> Option<Fault> {
@@ -1693,6 +1732,9 @@ pub struct PartFacts {
     pub category: Option<String>,
     /// The part classes it is in, sorted (ryueda 16.E).
     pub classes: Vec<String>,
+    /// The least centre distance between two of its pads on one side
+    /// (ryueda 16.E), for the built-in fine-pitch class.
+    pub pitch_nm: Option<i64>,
 }
 
 /// Each occurrence's category by its local reference (ryueda 16.D): its
@@ -2155,6 +2197,7 @@ impl Rules {
                         footprint: o.footprint_ref.clone(),
                         category: categories.get(&o.reference).cloned(),
                         classes: Vec::new(),
+                        pitch_nm: o.footprint.and_then(super::under::footprint_pitch),
                     },
                 )
             })
@@ -2183,6 +2226,13 @@ impl Rules {
                 .filter(|(_, q)| q.matches(&s))
                 .map(|(k, _)| k.clone())
                 .collect();
+            // The built-in class, unless the board defines one of its name.
+            if f.pitch_nm.is_some_and(|p| p < super::under::FINE_PITCH_NM)
+                && !classes.iter().any(|(k, _)| k == FINE_PITCH)
+            {
+                f.classes.push(FINE_PITCH.to_owned());
+                f.classes.sort();
+            }
         }
     }
 
@@ -2302,6 +2352,50 @@ impl Rules {
         let get = |r: &RuleSet| r.sides.clone();
         self.scoped_single(s, &get)
             .or_else(|| Some((self.file.defaults.sides.clone()?, "board".into())))
+    }
+
+    /// What copper of a net under a part is, and the rule that says so
+    /// (ryueda 16.E): the highest-priority board rule matching the part
+    /// and the net, else the net's class, else the board's, else the
+    /// built-in `rule:ryueda-fine-pitch` (forbid) for a part in that
+    /// class, else a warning. The built-in rule sits under every rule of
+    /// the board's, its defaults included, so `"allow"` anywhere turns it
+    /// off.
+    pub fn under_parts_of(&self, s: &crate::query::Subject) -> (UnderParts, String) {
+        let get = |r: &RuleSet| r.under_parts;
+        if let Some(v) = self.scoped_single(s, &get) {
+            return v;
+        }
+        if let Some((id, r)) = self.class_set(s.net)
+            && let Some(v) = r.under_parts
+        {
+            return (v, format!("class:{id}"));
+        }
+        if let Some(v) = self.file.defaults.under_parts {
+            return (v, "board".into());
+        }
+        if s.part_classes
+            .is_some_and(|c| c.iter().any(|x| x == FINE_PITCH))
+        {
+            return (UnderParts::Forbid, format!("rule:{FINE_PITCH}"));
+        }
+        (UnderParts::Warn, "ryueda".into())
+    }
+
+    /// A part's subject with the net of copper under it (ryueda 16.E):
+    /// [`Rules::subject_owner`] with the net and its class.
+    pub fn subject_under<'a>(
+        &'a self,
+        owner: &'a str,
+        net: &'a str,
+        labels: &BTreeMap<&'a str, &'a PartFacts>,
+    ) -> crate::query::Subject<'a> {
+        let mut s = self.subject_owner(owner, labels);
+        let n = self.subject_net(Some(net));
+        s.net = n.net;
+        s.class = n.class;
+        s.diff_pair = n.diff_pair;
+        s
     }
 
     /// Whether a part's polarised parts share one rotation, and the rule

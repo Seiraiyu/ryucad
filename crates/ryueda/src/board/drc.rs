@@ -4219,6 +4219,7 @@ pub(crate) type Given = (Vec<Arc<Finding>>, Vec<Finding>);
 const SCOPED: &[Code] = &[
     Code::RoomOutside,
     Code::RoomIntruder,
+    Code::DrcUnderPart,
     Code::DrcTrackWidth,
     Code::CopperAcuteAngle,
     Code::DrcLayerPair,
@@ -5283,7 +5284,7 @@ thread_local! {
 #[cfg(test)]
 pub(crate) const RULES_LEN: usize = RULES.len();
 
-const RULES: [Rule; 37] = [
+const RULES: [Rule; 38] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance_by(c.conn, c.rules, c.scope, Some(&c.pours)),
@@ -5379,6 +5380,7 @@ const RULES: [Rule; 37] = [
     },
     |c| connect_off_centre(c.conn, c.shapes, c.board, c.scope),
     |c| super::room::findings(c.shapes, c.rules, c.board, c.scope),
+    |c| super::under::findings(c.shapes, c.rules, c.board, c.scope),
 ];
 
 /// Every code DRC's rules give (ryueda 23.A, #1746): the codes a board's
@@ -5751,6 +5753,7 @@ pub(crate) fn check_edit(
         "rule.length",
         "rule.off_centre",
         "rule.rooms",
+        "rule.under",
     ];
     let ran = std::sync::atomic::AtomicUsize::new(0);
     let mut raw: Vec<Finding> = RULES
@@ -6205,6 +6208,7 @@ mod tests {
                 footprint: None,
                 category: None,
                 classes: vec![],
+                pitch_nm: None,
             },
         );
         rules.parts.insert(
@@ -6214,6 +6218,7 @@ mod tests {
                 footprint: None,
                 category: None,
                 classes: vec![],
+                pitch_nm: None,
             },
         );
         let found = clearance(&conn, &rules, Scope::All);
@@ -6805,6 +6810,7 @@ mod tests {
                 footprint: None,
                 category: None,
                 classes: vec![],
+                pitch_nm: None,
             },
         );
         let f = mask_slivers(&s, "b", &rules, Scope::All);

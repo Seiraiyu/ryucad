@@ -778,6 +778,7 @@ mod tests {
                         .into(),
                     ),
                     classes: vec![],
+                    pitch_nm: None,
                 },
             );
             let st = crate::board::stackup::even(&crate::board::preset::JLC_4L, 4).unwrap();
