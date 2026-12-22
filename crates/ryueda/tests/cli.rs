@@ -27005,6 +27005,21 @@ fn a_makers_datasheet_is_preferred_both_ways() {
     p.fails(&["libcomp", "datasheet", "nope"], "not_found", 1);
 }
 
+/// `component show` prints both datasheets of its library component
+/// (ryueda 19.E), and the one `libcomp datasheet` prefers.
+#[test]
+fn component_show_gives_both_datasheets() {
+    let p = buck_with_datasheets(&[]);
+    let c = p.ok(&["component", "show", "buck/r1"]);
+    assert_eq!(
+        c["datasheets"],
+        json!({"maker": "https://maker.example/r.pdf",
+               "distributor": "https://dist.example/r.pdf",
+               "url": "https://maker.example/r.pdf", "source": "maker"}),
+        "{c}"
+    );
+}
+
 /// `--open` with no datasheet to open is refused (ryueda 19.E).
 #[test]
 fn opening_no_datasheet_is_not_found() {
