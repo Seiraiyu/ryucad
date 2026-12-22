@@ -2,7 +2,11 @@
 //! the 28.D hole bar's 400 × 250 plate tapped M6 in a 40 × 25 pattern,
 //! capped by a plate with the same pattern of ⌀6.4 holes, `fasteners.list`
 //! answers its 1,000 joints within 0.1 s warm (listed once already) and
-//! `fasteners.check` within 0.5 s warm. With `RYUCAD_BARS=1` the bars are
+//! `fasteners.check` within 0.5 s warm. `fasteners.place --all` (plan
+//! 50.B) writes their one seed and a following pattern within 1 s, and
+//! `--no-pattern` through to nuts with washers, 1,000 stacks (3,000
+//! instances and their mates), within 30 s, each warm (the joints listed
+//! once already). With `RYUCAD_BARS=1` the bars are
 //! asserted as they are, else ten times looser. Every timing names the
 //! machine. Release builds only.
 //!
@@ -13,6 +17,7 @@ mod common;
 use common::must;
 use ryucad::session::Session;
 use serde_json::{Value, json};
+use std::path::Path;
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -93,19 +98,14 @@ fn plate(s: &mut Session, id: &str, z: f64, fields: Value) {
     );
 }
 
-#[test]
-#[cfg_attr(debug_assertions, ignore = "minutes in a debug build")]
-fn a_thousand_joints_list_and_check_warm_within_their_bars() {
+/// The 28.D plate tapped M6 through (`base`) under a plate of the same
+/// pattern of `top`'s hole `fields`, in assembly `frame`.
+fn plates(top: Value, base: Value) -> (tempfile::TempDir, Session) {
     let dir = tempfile::tempdir().unwrap();
     ryucad::server::init(dir.path(), None).unwrap();
     let mut s = Session::open(dir.path()).unwrap();
-    plate(&mut s, "base", 10.0, json!({"spec": "M6x1.0-6H THRU"}));
-    plate(
-        &mut s,
-        "top",
-        5.0,
-        json!({"diameter": 6.4, "depth": "through_all"}),
-    );
+    plate(&mut s, "base", 10.0, base);
+    plate(&mut s, "top", 5.0, top);
     must(
         &mut s,
         "part.create",
@@ -122,6 +122,115 @@ fn a_thousand_joints_list_and_check_warm_within_their_bars() {
         json!({"part": "frame", "type": "instance", "id": "t", "of": "top",
                "placement": {"origin": [0, 0, 10]}}),
     );
+    (dir, s)
+}
+
+/// `⌀6.4` through, capping an M6 tapped plate.
+fn project_with_plates() -> (tempfile::TempDir, Session) {
+    plates(
+        json!({"diameter": 6.4, "depth": "through_all"}),
+        json!({"spec": "M6x1.0-6H THRU"}),
+    )
+}
+
+/// Both plates through for an ISO 4762 M6, `top`'s holes naming it.
+fn through_plates() -> (tempfile::TempDir, Session) {
+    plates(
+        json!({"form": "simple", "depth": "through_all",
+               "fastener": {"standard": "iso4762", "size": "M6"}}),
+        json!({"diameter": 6.4, "depth": "through_all"}),
+    )
+}
+
+/// components.json: ACME M6 socket heads 6 to 30 mm, an HN M6 hex nut
+/// and an FW M6 flat washer.
+fn write_table(dir: &Path) {
+    let v = json!({"format": 2, "kind": "ryucad.components", "series": {
+        "ACME": {"family": "socket_head_screw", "sizes": {"M6": {"thread": "iso_metric:M6",
+            "lengths": ["6 mm", "8 mm", "10 mm", "12 mm", "16 mm", "20 mm", "25 mm", "30 mm"],
+            "head_diameter": "10 mm", "head_height": "6 mm",
+            "socket_across_flats": "5 mm", "socket_depth": "3 mm"}}},
+        "HN": {"family": "hex_nut", "sizes": {"M6": {"thread": "iso_metric:M6",
+            "across_flats": "10 mm", "height": "5.2 mm"}}},
+        "FW": {"family": "washer", "sizes": {"M6": {"thread": "iso_metric:M6",
+            "inner_diameter": "6.4 mm", "outer_diameter": "12 mm", "thickness": "1.6 mm"}}}}});
+    std::fs::write(
+        dir.join("components.json"),
+        serde_json::to_string_pretty(&v).unwrap(),
+    )
+    .unwrap();
+}
+
+/// The parts rebuilt, their holes and the joints listed, so a timing is
+/// the call's own.
+fn warm(s: &mut Session) {
+    must(s, "holes.list", json!({"part": "base"}));
+    must(s, "holes.list", json!({"part": "top"}));
+    must(s, "fasteners.list", json!({"part": "frame"}));
+}
+
+/// One run of `f`, in seconds, and what it returned. A write can't be
+/// repeated in place, so it is timed once.
+fn once<T>(f: impl FnOnce() -> T) -> (f64, T) {
+    let t = Instant::now();
+    let out = f();
+    (t.elapsed().as_secs_f64(), out)
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "minutes in a debug build")]
+fn a_thousand_joints_place_as_one_write_within_their_bars() {
+    let pool = pool();
+    pool.install(|| {
+        let (dir, mut s) = project_with_plates();
+        write_table(dir.path());
+        warm(&mut s);
+        let (t, v) = once(|| {
+            must(
+                &mut s,
+                "fasteners.place",
+                json!({"part": "frame", "all": true, "screw": "ACME"}),
+            )
+        });
+        assert_eq!(v["placed"].as_array().unwrap().len(), 1, "one seed");
+        assert_eq!(v["placed"][0]["count"], 1000);
+        println!(
+            "fasteners.place --all (patterned): {t:.3} s ({})",
+            machine()
+        );
+        assert!(
+            t <= 1.0 * slack(),
+            "fasteners.place --all {t:.3} s, bar 1 s"
+        );
+
+        let (dir, mut s) = through_plates();
+        write_table(dir.path());
+        warm(&mut s);
+        let (t, v) = once(|| {
+            must(
+                &mut s,
+                "fasteners.place",
+                json!({"part": "frame", "all": true, "screw": "ACME", "nut": "HN",
+                       "washer": "FW", "no_pattern": true}),
+            )
+        });
+        assert_eq!(v["placed"].as_array().unwrap().len(), 1000);
+        assert_eq!(v["placed"][0]["pieces"].as_array().unwrap().len(), 3);
+        println!(
+            "fasteners.place --all --no-pattern (3,000 instances): {t:.3} s ({})",
+            machine()
+        );
+        assert!(
+            t <= 30.0 * slack(),
+            "fasteners.place --no-pattern {t:.3} s, bar 30 s"
+        );
+    });
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "minutes in a debug build")]
+fn a_thousand_joints_list_and_check_warm_within_their_bars() {
+    let (_dir, mut s) = project_with_plates();
     // The parts rebuilt and their holes listed first, so the cold time is
     // the joints' own.
     must(&mut s, "holes.list", json!({"part": "base"}));
