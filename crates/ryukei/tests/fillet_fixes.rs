@@ -927,6 +927,32 @@ fn notched_prisms_checked_under_a_budget() {
     assert!(checked > 0);
 }
 
+/// #1840: a fillet ending across a corner arc's cylinder, sharing its end
+/// curve with it, checks clean under [`RUN_CHECK_BUDGET`]. The issue's
+/// case and the costliest of the 22 its class left past the budget (32.C:
+/// 9.6 and 20 s, 10.8M and 19M units, nearly all of it the certificate's
+/// after a capped trace that needs 8% more).
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn a_fillet_ending_across_a_corner_cylinder_checks_under_a_budget() {
+    for bytes in [
+        [0, 0, 0, 0, 0, 3, 0, 7, 0, 1],
+        [0, 0, 0, 2, 0, 3, 0, 0, 0, 1],
+    ] {
+        let case = ryukei_testkit::blend_bytes::run_case(&bytes).expect("a body");
+        let (r, _) = blend(K, &case.body, &case.blends).unwrap();
+        let work = ryukei::work::Work::unlimited().with_budget(RUN_CHECK_BUDGET);
+        assert_eq!(
+            ryukei::check::check_intersections_with(&r, &work).map_err(|e| format!("{e:?}")),
+            Ok(vec![]),
+            "{bytes:?}"
+        );
+    }
+}
+
 /// The run cases, over two notch keys: how many built, how many were
 /// checked clean, and those of #1840's class (a fillet larger than δ)
 /// left unchecked, every case if `all`, under [`RUN_CHECK_BUDGET`] (and
