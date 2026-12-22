@@ -813,6 +813,65 @@ fn the_pedestals_feet_end_across_its_walls_smooth_runs() {
     }
 }
 
+/// #1836: the pedestal's feet deleted and resized. Deleting them grows
+/// the opening's side and the underside back to their sharp edge, and
+/// the re-trim walks the outer wall's side arc, where the feet end. On
+/// main at df6b7f725 every case was refused `HealAmbiguous` there (the
+/// walk's `Ambiguous`). The sharp pedestal comes back whole; resized, it
+/// takes what `pedestal_feet` takes at the new size.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn the_pedestals_feet_are_deleted_and_resized() {
+    use ryukei::tweak::{DeleteBlends, delete_blends, resize_blends};
+    use std::collections::BTreeSet;
+    let mm3 = 1e-9;
+    for (w, r, to) in [
+        (50.0, 1.0, 1.5),
+        (50.0, 2.5, 3.0),
+        (46.0, 2.0, 1.0),
+        (46.0, 2.0, 3.0),
+    ] {
+        let (b, f) = pedestal_feet(w, r);
+        let before: BTreeSet<Name> = b.faces().map(|x| b.face(x).unwrap().name).collect();
+        let feet: Vec<Name> = f
+            .faces()
+            .map(|x| f.face(x).unwrap().name)
+            .filter(|n| !before.contains(n))
+            .collect();
+        assert_eq!(feet.len(), 2, "W {w} r {r}: {feet:?}");
+        let spec = DeleteBlends {
+            max_size: None,
+            faces: feet.clone(),
+            options: Default::default(),
+        };
+        let (d, _) = delete_blends(OpKey(0x33), &f, &spec)
+            .unwrap_or_else(|e| panic!("W {w} r {r}: delete {e:?}"));
+        assert_eq!(check(&d), [], "W {w} r {r}");
+        assert_eq!(check_intersections(&d), [], "W {w} r {r}");
+        near(
+            volume(&d, 2e-7) / mm3,
+            volume(&b, 2e-7) / mm3,
+            2.0 * chord_bound(r, 2.0 * 8.0),
+        );
+        let sizes: Vec<(Name, BlendKind)> = feet
+            .iter()
+            .map(|&n| (n, BlendKind::Fillet { radius: to * MM }))
+            .collect();
+        let (z, _) = resize_blends(OpKey(0x33), &f, &sizes)
+            .unwrap_or_else(|e| panic!("W {w} r {r} to {to}: resize {e:?}"));
+        assert_eq!(check(&z), [], "W {w} r {r} to {to}");
+        assert_eq!(check_intersections(&z), [], "W {w} r {r} to {to}");
+        near(
+            (volume(&b, 2e-7) - volume(&z, 2e-7)) / mm3,
+            pedestal_feet_taken(w, to),
+            2.0 * chord_bound(to, 2.0 * 8.0),
+        );
+    }
+}
+
 /// The fuzz target's runs (`blend_bytes::run_case`), every corner, notch
 /// and size over two notch keys: a rounded prism notched just past its
 /// corner arcs' tangent vertices, its notch's foot blended across them or
