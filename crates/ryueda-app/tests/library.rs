@@ -1,0 +1,188 @@
+//! The Library tile against a real daemon (ryueda 19.E): the buck's
+//! library listed, searched by a condition, a component chosen with its
+//! previews, its maker's datasheet opened, and its where-used Show; and
+//! a selected part's datasheets in Properties.
+
+mod common;
+
+use common::{agent, buck_board, daemon, gpu, one_at_a_time};
+use eframe::egui;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use ryueda_app::core::library::Kind;
+use ryueda_app::ui::app::App;
+use serde_json::json;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+const MAKER: &str = "https://maker.example/r47k.pdf";
+const DISTRIBUTOR: &str = "https://dist.example/r47k.pdf";
+
+fn window(root: &Path) -> Harness<'static, App> {
+    let root = root.to_owned();
+    Harness::builder()
+        .with_size(egui::vec2(1400.0, 900.0))
+        .wgpu()
+        .build_eframe(move |cc| App::open(&cc.egui_ctx, &root, daemon()))
+}
+
+/// Steps frames until `done` holds, 60 s at most, saying where it was
+/// going when it times out.
+fn frames_to(h: &mut Harness<'static, App>, what: &str, done: impl Fn(&App) -> bool) {
+    let end = Instant::now() + Duration::from_secs(60);
+    while !done(h.state()) {
+        assert!(
+            Instant::now() < end,
+            "the window never got {what}: toasts {:?}",
+            texts(h.state())
+        );
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    for _ in 0..4 {
+        h.step();
+    }
+}
+
+fn texts(a: &App) -> Vec<String> {
+    a.opened()
+        .map(|w| w.toasts.shown().iter().map(|t| t.text.clone()).collect())
+        .unwrap_or_default()
+}
+
+/// The buck with a parameter on its 4.7 uF capacitor and both datasheets
+/// on its 47k resistor (R1).
+fn library_project(name: &str) -> std::path::PathBuf {
+    let root = buck_board(name);
+    agent(
+        &root,
+        "libcomp.edit",
+        json!({"libcomp": "c_4_7uf", "parameters": {"capacitance": "4.7uF"}}),
+    );
+    agent(
+        &root,
+        "libcomp.edit",
+        json!({"libcomp": "r_47k", "maker_datasheet": MAKER, "datasheet": DISTRIBUTOR}),
+    );
+    root
+}
+
+/// The window open on `root` with the Library tile showing this
+/// project's library, every kind listed.
+fn library_open(root: &Path) -> Harness<'static, App> {
+    let mut h = window(root);
+    frames_to(&mut h, "the navigator", |a| {
+        a.opened()
+            .is_some_and(|w| w.nav.boards_of("supply").next().is_some())
+    });
+    h.state_mut().opened_mut().unwrap().open_library();
+    frames_to(&mut h, "the library", |a| {
+        a.opened().is_some_and(|w| {
+            w.library
+                .libs
+                .first()
+                .is_some_and(|l| Kind::ALL.iter().all(|k| l.rows.contains_key(k)))
+        })
+    });
+    h
+}
+
+#[test]
+fn the_library_is_searched_and_a_datasheet_followed() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = library_project("library-search");
+    let mut h = library_open(&root);
+    // Every component listed under this project's library.
+    assert!(h.query_by_label("47k").is_some(), "47k isn't listed");
+    // A condition searched: only what meets it stays.
+    let field = h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Library search");
+    field.click();
+    field.type_text("capacitance=4.7uF");
+    frames_to(&mut h, "the search's answer", |a| {
+        a.opened().is_some_and(|w| w.library.found.is_some())
+    });
+    let found = h.state().opened().unwrap().library.found.clone().unwrap();
+    assert_eq!(
+        found.into_iter().collect::<Vec<_>>(),
+        ["lib/self/libcomp/c_4_7uf"]
+    );
+    assert!(
+        h.query_by_label("4.7uF").is_some(),
+        "the capacitor isn't shown"
+    );
+    assert!(
+        h.query_by_label("47k").is_none(),
+        "the resistor is still shown"
+    );
+    // Cleared, then the resistor chosen: its page and previews.
+    {
+        let w = h.state_mut().opened_mut().unwrap();
+        w.library.filter.query.clear();
+        w.library_search();
+    }
+    h.step();
+    h.get_by_label("47k").click();
+    frames_to(&mut h, "the resistor's page", |a| {
+        a.opened().is_some_and(|w| {
+            let p = &w.library.page;
+            p.show.is_some() && p.symbol.is_some() && p.footprint.is_some()
+        })
+    });
+    assert_eq!(
+        h.state().opened().unwrap().library.page.reference,
+        "lib/self/libcomp/r_47k"
+    );
+    // The maker's datasheet first, opened by the browser.
+    h.get_by_label("Maker's datasheet").click();
+    h.step();
+    let opened: Vec<String> = h
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            egui::OutputCommand::OpenUrl(u) => Some(u.url.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(opened, [MAKER]);
+    assert!(h.query_by_label("Distributor's datasheet").is_some());
+    // Where the design places it: R1, shown and selected.
+    assert!(h.query_by_label("R1").is_some(), "R1 isn't listed as a use");
+    h.get_by_label("Show").click();
+    frames_to(&mut h, "R1 selected", |a| {
+        a.opened()
+            .is_some_and(|w| w.selection.iter().any(|r| r.ends_with("r1")))
+    });
+}
+
+#[test]
+fn properties_link_a_parts_datasheets() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = library_project("library-properties");
+    let mut h = window(&root);
+    frames_to(&mut h, "the navigator", |a| {
+        a.opened()
+            .is_some_and(|w| w.nav.boards_of("supply").next().is_some())
+    });
+    h.state_mut().opened_mut().unwrap().go_to("buck/r1");
+    frames_to(&mut h, "R1's properties", |a| {
+        a.opened()
+            .and_then(|w| w.props.as_ref())
+            .is_some_and(|p| !p.links.is_empty())
+    });
+    assert_eq!(
+        h.state().opened().unwrap().props.as_ref().unwrap().links,
+        [
+            ("Maker's datasheet".to_owned(), MAKER.to_owned()),
+            ("Distributor's datasheet".to_owned(), DISTRIBUTOR.to_owned())
+        ]
+    );
+    assert!(h.query_by_label("Maker's datasheet").is_some());
+}
