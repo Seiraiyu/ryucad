@@ -6,7 +6,7 @@
 //! IDs, indexes, geometry and the footprint's own checks are judged
 //! there still.
 
-use crate::footprint::{PadKind, PadProperty, Unused, ZoneConnect};
+use crate::footprint::{Keep, PadKind, PadProperty, Unused, ZoneConnect};
 use crate::input::{self, Angle, Length, Nullable, given};
 use schemars::JsonSchema;
 use serde::de::{DeserializeOwned, Error as _};
@@ -211,6 +211,151 @@ pub struct RemovePad {
     pub pad: String,
 }
 
+/// What a graphic draws (its file's `type`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GraphicType {
+    Line,
+    Rect,
+    Arc,
+    Circle,
+    Polygon,
+    Bezier,
+    Text,
+}
+
+/// `add` a graphic: its new ID (`null` for the next free `g<n>`), its
+/// layer and type, and the fields its type takes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AddGraphic {
+    pub graphic: Option<String>,
+    pub layer: String,
+    #[serde(rename = "type")]
+    pub kind: GraphicType,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub start: Nullable<Point>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub mid: Nullable<Point>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub end: Nullable<Point>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub center: Nullable<Point>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub points: Nullable<Vec<Point>>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub width: Nullable<Length>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub radius: Nullable<Length>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub fill: Nullable<bool>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub text: Nullable<String>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub at: Nullable<Point>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub rotation: Nullable<Angle>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub size: Nullable<[Length; 2]>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub thickness: Nullable<Length>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub hidden: Nullable<bool>,
+}
+
+/// `set` a graphic's fields.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetGraphic {
+    pub graphic: String,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub layer: Nullable<String>,
+    #[serde(default, rename = "type", skip_serializing_if = "Nullable::is_absent")]
+    pub kind: Nullable<GraphicType>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub start: Nullable<Point>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub mid: Nullable<Point>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub end: Nullable<Point>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub center: Nullable<Point>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub points: Nullable<Vec<Point>>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub width: Nullable<Length>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub radius: Nullable<Length>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub fill: Nullable<bool>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub text: Nullable<String>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub at: Nullable<Point>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub rotation: Nullable<Angle>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub size: Nullable<[Length; 2]>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub thickness: Nullable<Length>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub hidden: Nullable<bool>,
+}
+
+/// `move` a graphic `by` `[dx, dy]`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MoveGraphic {
+    pub graphic: String,
+    pub by: Point,
+}
+
+/// `remove` a graphic.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveGraphic {
+    pub graphic: String,
+}
+
+/// `add` a keepout: its new ID (`null` for the next free `k<n>`), its
+/// outline, what it keeps out and on which layers.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AddKeepout {
+    pub keepout: Option<String>,
+    pub polygon: Vec<Point>,
+    pub keeps: Vec<Keep>,
+    pub layers: Vec<String>,
+}
+
+/// `set` a keepout's fields.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetKeepout {
+    pub keepout: String,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub polygon: Nullable<Vec<Point>>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub keeps: Nullable<Vec<Keep>>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub layers: Nullable<Vec<String>>,
+}
+
+/// `move` a keepout `by` `[dx, dy]`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MoveKeepout {
+    pub keepout: String,
+    pub by: Point,
+}
+
+/// `remove` a keepout.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveKeepout {
+    pub keepout: String,
+}
+
 /// One op of a footprint batch: a verb (`op`) on one pad, graphic,
 /// keepout, field or model, named by its key.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
@@ -225,6 +370,22 @@ pub enum FootprintOp {
     MovePad(MovePad),
     #[serde(rename = "remove")]
     RemovePad(RemovePad),
+    #[serde(rename = "add")]
+    AddGraphic(AddGraphic),
+    #[serde(rename = "set")]
+    SetGraphic(SetGraphic),
+    #[serde(rename = "move")]
+    MoveGraphic(MoveGraphic),
+    #[serde(rename = "remove")]
+    RemoveGraphic(RemoveGraphic),
+    #[serde(rename = "add")]
+    AddKeepout(AddKeepout),
+    #[serde(rename = "set")]
+    SetKeepout(SetKeepout),
+    #[serde(rename = "move")]
+    MoveKeepout(MoveKeepout),
+    #[serde(rename = "remove")]
+    RemoveKeepout(RemoveKeepout),
 }
 
 /// The objects an op names, one per op.
@@ -267,6 +428,14 @@ impl<'de> Deserialize<'de> for FootprintOp {
             ("set", "pad") => fields::<D, _>(body, FootprintOp::SetPad),
             ("move", "pad") => fields::<D, _>(body, FootprintOp::MovePad),
             ("remove", "pad") => fields::<D, _>(body, FootprintOp::RemovePad),
+            ("add", "graphic") => fields::<D, _>(body, FootprintOp::AddGraphic),
+            ("set", "graphic") => fields::<D, _>(body, FootprintOp::SetGraphic),
+            ("move", "graphic") => fields::<D, _>(body, FootprintOp::MoveGraphic),
+            ("remove", "graphic") => fields::<D, _>(body, FootprintOp::RemoveGraphic),
+            ("add", "keepout") => fields::<D, _>(body, FootprintOp::AddKeepout),
+            ("set", "keepout") => fields::<D, _>(body, FootprintOp::SetKeepout),
+            ("move", "keepout") => fields::<D, _>(body, FootprintOp::MoveKeepout),
+            ("remove", "keepout") => fields::<D, _>(body, FootprintOp::RemoveKeepout),
             _ => {
                 input::at_op();
                 Err(D::Error::unknown_variant(&verb, VERBS))
@@ -408,5 +577,72 @@ mod tests {
         ] {
             assert!(text.contains(word), "{word}: {text}");
         }
+    }
+
+    #[test]
+    fn graphic_and_keepout_ops_read_and_write_back_as_given() {
+        // fpedit's and fplint's tests, `PAD_FP` in `tests/cli.rs`.
+        round_trip(json!([
+            {"op": "add", "graphic": null, "layer": "courtyard.top", "type": "rect",
+             "start": ["-0.93", "0.47"], "end": ["0.93", "-0.47"], "width": "0.05"},
+            {"op": "add", "graphic": "label", "layer": "fab.top", "type": "text",
+             "text": "${REFERENCE}", "at": [0, 0], "size": ["0.26", "0.26"], "thickness": "0.04"},
+            {"op": "add", "graphic": "g1", "type": "line", "layer": "silk.top",
+             "start": [1, -1], "end": [2, -1], "width": 100},
+            {"op": "add", "graphic": null, "type": "arc", "layer": "courtyard.top",
+             "start": [0, 0], "mid": ["1", "1"], "end": ["2", 0], "width": "0.05"},
+            {"op": "add", "graphic": null, "type": "circle", "layer": "silk.top",
+             "center": [0, 0], "radius": "1", "width": "0.1", "fill": true},
+            {"op": "add", "graphic": null, "type": "polygon", "layer": "fab.top",
+             "points": [[0, 0], ["1", 0], ["1", "1"]], "width": 0, "fill": false},
+            {"op": "add", "graphic": null, "type": "bezier", "layer": "fab.top",
+             "points": [[0, 0], [1, 1], [2, 1], [3, 0]], "width": "0.1"},
+            {"op": "add", "graphic": null, "type": "text", "layer": "fab.top", "text": "x",
+             "at": [0, 0], "rotation": "90 deg", "size": [1000, 1000], "hidden": true},
+            {"op": "set", "graphic": "g1", "width": "0.1"},
+            {"op": "set", "graphic": "g1", "fill": null, "type": "rect"},
+            {"op": "move", "graphic": "g1", "by": ["0.07", 0]},
+            {"op": "remove", "graphic": "label"},
+            {"op": "add", "keepout": null, "polygon": [[0, 0], ["1", 0], ["1", "1"]],
+             "keeps": ["tracks", "vias"], "layers": ["copper.top"]},
+            {"op": "add", "keepout": "k1", "polygon": [[1, -1], [2, -1], [2, 2]],
+             "keeps": ["copper", "pads", "pours", "placements", "holes"], "layers": ["copper.top"]},
+            {"op": "set", "keepout": "k1", "keeps": ["tracks"], "layers": null},
+            {"op": "move", "keepout": "k1", "by": [0, "-1"]},
+            {"op": "remove", "keepout": "k1"}
+        ]));
+    }
+
+    #[test]
+    fn a_graphic_or_keepout_fault_points_at_its_field() {
+        let e = fault(json!([{"op": "set", "graphic": "g1", "type": "blob"}]));
+        assert_eq!(e.details["pointer"], "/ops/0/type");
+        assert_eq!(
+            e.details["known"],
+            json!(["line", "rect", "arc", "circle", "polygon", "bezier", "text"])
+        );
+        let e = fault(json!([{"op": "add", "keepout": null, "polygon": [[0, 0]],
+            "keeps": ["trucks"], "layers": []}]));
+        assert_eq!(e.details["pointer"], "/ops/0/keeps/0");
+        assert_eq!(
+            e.details["known"],
+            json!([
+                "copper",
+                "vias",
+                "tracks",
+                "pads",
+                "pours",
+                "placements",
+                "holes"
+            ])
+        );
+        let e = fault(json!([{"op": "move", "graphic": "g1"}]));
+        assert_eq!(e.details["pointer"], "/ops/0/by");
+        assert_eq!(e.details["wanted"], "the field");
+        let e = fault(json!([{"op": "move", "keepout": "k1", "at": [0, 0], "by": [0, 0]}]));
+        assert_eq!(e.details["pointer"], "/ops/0/at");
+        assert_eq!(e.details["known"], json!(["keepout", "by"]));
+        let e = fault(json!([{"op": "add", "graphic": null, "type": "line", "start": [0, 0]}]));
+        assert_eq!(e.details["pointer"], "/ops/0/layer");
     }
 }
