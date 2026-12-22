@@ -1388,6 +1388,27 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         rebuild: bool,
     },
+    /// Builds a part's manufacturing package for a shop (ryucad 50.C):
+    /// to `out` (a zip, or a folder), into `into` as
+    /// `<number>-<rev>-<service>.zip`, or as the bytes after the answer.
+    #[serde(rename = "manufacture.package")]
+    ManufacturePackage {
+        part: String,
+        #[serde(rename = "for")]
+        service: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        process: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        quantity: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+        #[serde(rename = "in", default, skip_serializing_if = "Option::is_none")]
+        within: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        out: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        into: Option<String>,
+    },
     /// Creates the local tag of every official release that has none, and
     /// moves those that point elsewhere. Logged, not undoable.
     #[serde(rename = "release.sync")]
@@ -3857,6 +3878,16 @@ mod tests {
             Request::ReleasePackageVerify {
                 file: "/tmp/out/100-B.zip".into(),
                 rebuild: true,
+            },
+            Request::ManufacturePackage {
+                part: "p".into(),
+                service: "jlccnc".into(),
+                process: Some("cnc".into()),
+                quantity: Some(10),
+                rev: Some("A".into()),
+                within: Some("asm".into()),
+                out: None,
+                into: Some("/tmp/out".into()),
             },
             Request::PropsSet {
                 part: "p".into(),

@@ -553,7 +553,7 @@ pub fn package_stamped(session: &mut Session, ask: Ask, built: &BuiltWith) -> Re
 /// `step/` and the rest) would be left there untracked, beside the
 /// project's own, by a write that is neither logged nor undoable. `dir`
 /// is absolute and its parent exists (`export::out_path`).
-fn refuse_inside(dir: &std::path::Path, root: &std::path::Path) -> Result<()> {
+pub(crate) fn refuse_inside(dir: &std::path::Path, root: &std::path::Path) -> Result<()> {
     let name = dir.file_name().expect("out_path gives a file name");
     let parent = dir.parent().expect("an absolute path has a parent");
     // Folded to ASCII lower case, as `export::out_path` folds: Windows and

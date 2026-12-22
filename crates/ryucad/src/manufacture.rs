@@ -685,12 +685,20 @@ pub fn build(session: &mut Session, ask: &Ask, version: &str) -> Result<Built> {
     let job = session.job().clone();
     let stage = job.begin(ryu_session::job::Phase::Package, "files", count);
     let (mut files, mut failures, mut found) = (Vec::new(), Vec::new(), Vec::new());
+    // STEP's header time: the revision's commit's, as a release package
+    // has it, else the epoch, so the same files package to the same bytes
+    // (export would stamp the working files with the clock).
+    let time_stamp = match rev.commit.as_deref() {
+        Some(c) => crate::export::utc(crate::git::repo(session.root())?.commit_time(c)?),
+        None => crate::export::utc(0),
+    };
     let export = |format: &str, schema: Option<&str>, notes: Option<bool>| crate::export::Ask {
         part: part.to_string(),
         rev: at.clone(),
         format: Some(format.into()),
         schema: schema.map(str::to_owned),
         unit: Some("mm".into()),
+        time_stamp: (format == "step").then(|| time_stamp.clone()),
         notes,
         ..Default::default()
     };
@@ -857,6 +865,89 @@ pub fn text(s: &Value) -> String {
         line("inserts", counted(&s["inserts"], "mpn"));
     }
     out
+}
+
+/// The answer describing `b`.
+fn described(b: &Built) -> Value {
+    let mut v = json!({
+        "schema": 1,
+        "part": b.summary["part"],
+        "service": b.summary["service"],
+        "process": b.summary["process"],
+        "revision": b.summary["revision"],
+        "file_name": b.file_name,
+        "files": b.files.iter().map(|(p, d)| json!({
+            "path": p, "size": d.len(), "blake3": blake3::hash(d).to_hex().to_string(),
+        })).collect::<Vec<_>>(),
+        "summary": b.summary,
+    });
+    if !b.warnings.is_empty() {
+        v["warnings"] = json!(b.warnings);
+    }
+    v
+}
+
+/// `manufacture.package`: builds the package and writes it, to `out` (a
+/// zip, or a folder), into `into` under its own name, or following the
+/// answer. Never a folder inside the project.
+pub fn package(session: &mut Session, ask: Ask) -> Result<crate::proto::Answer> {
+    package_stamped(session, ask, env!("CARGO_PKG_VERSION"))
+}
+
+/// [`package`], `version` naming ryucad where STL's header does.
+pub fn package_stamped(
+    session: &mut Session,
+    ask: Ask,
+    version: &str,
+) -> Result<crate::proto::Answer> {
+    use crate::proto::Answer;
+    if ask.out.is_some() && ask.into.is_some() {
+        return Err(Error::new(Code::Usage, "give out or into, not both"));
+    }
+    let b = build(session, &ask, version)?;
+    let result = described(&b);
+    let job = session.job().clone();
+    let root = session.root().to_owned();
+    let target = match (&ask.out, &ask.into) {
+        (Some(o), None) => Some(o.clone()),
+        (None, Some(i)) => Some(format!(
+            "{}/{}",
+            i.trim_end_matches(['/', '\\']),
+            b.file_name
+        )),
+        _ => None,
+    };
+    let folder = ask
+        .out
+        .as_deref()
+        .is_some_and(|o| o.ends_with('/') || o.ends_with('\\') || std::path::Path::new(o).is_dir());
+    match target {
+        Some(o) if folder => {
+            let dir = crate::export::out_path(o.trim_end_matches(['/', '\\']), &root)?;
+            crate::package::refuse_inside(&dir, &root)?;
+            job.check()?;
+            job.writing();
+            for (p, d) in &b.files {
+                let at = dir.join(p);
+                if let Some(parent) = at.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, &e))?;
+                }
+                // no session: a package's --out folder, never in the project (refused above)
+                crate::doc::source::write_atomic(&at, d)?;
+            }
+            let mut result = result;
+            result["out"] = json!(dir);
+            Ok(Answer::json(result))
+        }
+        Some(o) => {
+            let out = crate::export::out_path(&o, &root)?;
+            let zip = b.zip()?;
+            crate::export::deliver(&job, result, Some(&out), "application/zip", |w| {
+                w.write_all(&zip)
+            })
+        }
+        None => Ok(Answer::bytes(result, "application/zip", b.zip()?)),
+    }
 }
 
 #[cfg(test)]

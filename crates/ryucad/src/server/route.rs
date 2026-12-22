@@ -1291,6 +1291,10 @@ pub(crate) fn dispatch(
             Code::Internal,
             "release.package answers with bytes",
         )),
+        Request::ManufacturePackage { .. } => Err(Error::new(
+            Code::Internal,
+            "manufacture.package answers with bytes",
+        )),
         Request::DrawingRender { .. } | Request::DrawingExport { .. } => Err(Error::new(
             Code::Internal,
             "drawings render and export with bytes",

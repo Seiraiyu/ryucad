@@ -582,13 +582,14 @@ fn a_cnc_package_holds_the_step_the_drawings_and_the_summary() {
         summary["threads"],
         json!([{"spec": "M6x1.0-6H THRU", "count": 2}])
     );
-    // The STEP is export's, AP214 in mm, and ryustep reads one body back.
+    // The STEP is export's, AP214 in mm, stamped with the epoch (working
+    // files with no commit), and ryustep reads one body back.
     assert_eq!(
         e[2].1,
         exported(
             &mut s,
-            json!({"part": "block", "format": "step",
-                                               "schema": "ap214", "unit": "mm"})
+            json!({"part": "block", "format": "step", "schema": "ap214", "unit": "mm",
+                   "time_stamp": "1970-01-01T00:00:00"})
         )
     );
     let opts = ryustep::ReadOptions {
@@ -861,4 +862,49 @@ fn packages_warn_and_refuse_in_the_agents_terms() {
     let e = ryucad::manufacture::build(&mut s, &ask("block", "jlccnc"), "0.0.0").unwrap_err();
     assert_eq!(json!(e.code), json!("package_failed"));
     assert_eq!(e.details["failures"][0]["file"], "drawings/d.pdf");
+}
+
+#[test]
+fn the_request_writes_the_zip_out_into_or_as_a_folder() {
+    let (dir, mut s) = project();
+    housing(&mut s);
+    let away = tempfile::tempdir().unwrap();
+    let into = away.path().to_string_lossy().into_owned();
+    let call_bytes = |s: &mut Session, p: Value| {
+        let req = ryucad::proto::Request::from_rpc("manufacture.package", Some(p)).unwrap();
+        ryucad::server::answer_live(s, None, None, req)
+    };
+    let a = call_bytes(
+        &mut s,
+        json!({"part": "housing", "for": "jlc3dp", "into": into}),
+    )
+    .unwrap();
+    let zip = std::fs::read(away.path().join("300-0001-working-jlc3dp.zip")).unwrap();
+    assert_eq!(a.result["file_name"], "300-0001-working-jlc3dp.zip");
+    assert_eq!(a.result["files"][0]["path"], "summary.json");
+    assert_eq!(
+        codes(a.result["warnings"].as_array().unwrap()),
+        ["manufacture_unreleased", "manufacture_no_material"]
+    );
+    // No target: the bytes follow the answer, the same zip.
+    let b = call_bytes(&mut s, json!({"part": "housing", "for": "jlc3dp"})).unwrap();
+    assert_eq!(b.binary.unwrap(), zip);
+    // A folder: the files themselves.
+    let folder = format!("{}/pkg/", away.path().display());
+    call_bytes(
+        &mut s,
+        json!({"part": "housing", "for": "jlc3dp", "out": folder}),
+    )
+    .unwrap();
+    assert!(away.path().join("pkg/summary.txt").is_file());
+    assert!(away.path().join("pkg/300-0001.stl").is_file());
+    // Never a folder inside the project.
+    let inside = format!("{}/pkg/", dir.path().display());
+    let e = call_bytes(
+        &mut s,
+        json!({"part": "housing", "for": "jlc3dp", "out": inside}),
+    )
+    .unwrap_err();
+    assert_eq!(json!(e.code), json!("invalid_param"));
+    assert!(ryucad::daemon::LONG.contains(&"manufacture.package"));
 }
