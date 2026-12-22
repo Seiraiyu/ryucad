@@ -5,6 +5,7 @@
 //! whose pads are closer than 0.8 mm.
 
 use super::drc::{Finding, Scope, finding};
+use super::grid::Grid;
 use super::rules::Rules;
 use super::shapes::BoardShapes;
 use crate::error::Code;
@@ -174,6 +175,51 @@ pub fn findings(s: &BoardShapes, rules: &Rules, board: &str, scope: Scope) -> Ve
     let opts = BodyOptions::default();
     let labels = rules.labels();
     let mut out = Vec::new();
+    // Each outer layer's tracks and vias' copper, indexed by place once,
+    // so a courtyard asks only the items whose boxes meet its cells, in
+    // their order (the scale board: thousands of courtyards, 40k tracks).
+    struct Side<'a> {
+        tracks: Vec<(usize, String)>,
+        track_grid: Grid,
+        vias: Vec<(usize, &'a Shape, String)>,
+        via_grid: Grid,
+    }
+    let side = |layer: usize| -> Side<'_> {
+        let tracks: Vec<(usize, String, ryu_board::geom::Rect)> = s
+            .tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.layer.index(n) == Some(layer))
+            .filter_map(|(i, t)| {
+                t.shape
+                    .bounds()
+                    .map(|b| (i, format!("{board}:track/{}", t.id), b))
+            })
+            .collect();
+        let vias: Vec<(usize, &Shape, String, ryu_board::geom::Rect)> = s
+            .vias
+            .iter()
+            .enumerate()
+            .filter_map(|(i, v)| {
+                let c = v.copper_on(layer, n)?;
+                c.bounds().map(|b| (i, c, format!("{board}:via/{}", v.id), b))
+            })
+            .collect();
+        Side {
+            track_grid: Grid::of(tracks.iter().map(|t| t.2)),
+            tracks: tracks.into_iter().map(|(i, r, _)| (i, r)).collect(),
+            via_grid: Grid::of(vias.iter().map(|v| v.3)),
+            vias: vias.into_iter().map(|(i, c, r, _)| (i, c, r)).collect(),
+        }
+    };
+    let sides: BTreeMap<usize, Side<'_>> = s
+        .courtyards
+        .iter()
+        .map(|c| if c.bottom { n - 1 } else { 0 })
+        .collect::<BTreeSet<usize>>()
+        .into_iter()
+        .map(|l| (l, side(l)))
+        .collect();
     let mut nets_on: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for p in &s.pads {
         if let Some(net) = p.net.as_deref() {
@@ -188,6 +234,7 @@ pub fn findings(s: &BoardShapes, rules: &Rules, board: &str, scope: Scope) -> Ve
             continue;
         };
         let layer = if c.bottom { n - 1 } else { 0 };
+        let side = &sides[&layer];
         let own = nets_on.get(c.occurrence.as_str());
         let foreign = |net: &str| !own.is_some_and(|o| o.contains(net));
         let near = |b: Option<ryu_board::geom::Rect>| {
@@ -200,9 +247,11 @@ pub fn findings(s: &BoardShapes, rules: &Rules, board: &str, scope: Scope) -> Ve
         };
         let mut ring: Option<Vec<Vec<Point>>> = None;
         let mut area: Option<Body> = None;
-        for t in s.tracks.iter().filter(|t| t.layer.index(n) == Some(layer)) {
-            let tref = format!("{board}:track/{}", t.id);
-            if !scope.reference(&tref) && !scope.reference(&c.owner) {
+        let whole = scope.reference(&c.owner);
+        for k in side.track_grid.near(&cb) {
+            let (i, tref) = &side.tracks[k];
+            let t = &s.tracks[*i];
+            if !whole && !scope.reference(tref) {
                 continue;
             }
             if !foreign(&t.net) || !near(t.shape.bounds()) {
@@ -226,7 +275,7 @@ pub fn findings(s: &BoardShapes, rules: &Rules, board: &str, scope: Scope) -> Ve
                 Code::DrcUnderPart,
                 sev,
                 board,
-                vec![tref, c.owner.clone()],
+                vec![tref.clone(), c.owner.clone()],
                 format!(
                     "{} runs {:.3} mm under {}, which has no pad on it",
                     t.net,
@@ -236,14 +285,12 @@ pub fn findings(s: &BoardShapes, rules: &Rules, board: &str, scope: Scope) -> Ve
                 json!({"part": c.owner, "net": t.net, "length_nm": len, "rule": src}),
             ));
         }
-        for v in &s.vias {
-            let vref = format!("{board}:via/{}", v.id);
-            if !scope.reference(&vref) && !scope.reference(&c.owner) {
+        for k in side.via_grid.near(&cb) {
+            let (i, copper, vref) = &side.vias[k];
+            let (v, copper) = (&s.vias[*i], *copper);
+            if !whole && !scope.reference(vref) {
                 continue;
             }
-            let Some(copper) = v.copper_on(layer, n) else {
-                continue;
-            };
             if !foreign(&v.net) || !near(copper.bounds()) {
                 continue;
             }
@@ -261,7 +308,7 @@ pub fn findings(s: &BoardShapes, rules: &Rules, board: &str, scope: Scope) -> Ve
                 Code::DrcUnderPart,
                 sev,
                 board,
-                vec![vref, c.owner.clone()],
+                vec![vref.clone(), c.owner.clone()],
                 format!(
                     "a via of {} is under {}, which has no pad on it",
                     v.net, c.owner
