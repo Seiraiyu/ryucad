@@ -3295,7 +3295,7 @@ enum TrackCmd {
         /// [{type: line, to} | {type: arc, mid, to}]}, id?}]: a path with arcs is
         /// an object; integers are nanometres, strings lengths.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "OPS", conflicts_with_all = ["net", "layer", "width", "path", "id"])]
+        #[arg(long, value_name = "JSON", conflicts_with_all = ["net", "layer", "width", "path", "id"])]
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
@@ -7304,7 +7304,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             width: width.clone(),
             path: path_arg(path)?,
             id: id.clone(),
-            ops: ops.as_deref().map(|o| json_arg("--ops", o)).transpose()?,
+            ops: ops.as_deref().map(|o| json_typed("--ops", "/ops", o)).transpose()?,
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Track(TrackCmd::Edit { board, track, net, layer, width, path, ops, lock, unlock, expect })) => match ops {

@@ -170,6 +170,18 @@ pub const FLAGS: &[Flag] = &[
              "diameter_on": {"in1": "0.45mm"}, "unused": "remove_keep_ends"}
         ]
     ),
+    flag!(
+        "board track add",
+        "ops",
+        "/ops",
+        crate::input::Ops<crate::board::asks::TrackAsk>,
+        [
+            {"net": "sda", "layer": "top", "width": "0.25mm",
+             "path": ["U1/1", ["12.4mm", "10.9mm"], "C7/1"], "id": "t1"},
+            {"net": "sda", "layer": "bottom", "path": {"start": ["1mm", "1mm"], "edges": [
+                {"type": "arc", "mid": ["2mm", "2mm"], "to": ["3mm", "1mm"]}]}}
+        ]
+    ),
 ];
 
 /// The flag `--long` of `command`.

@@ -1282,8 +1282,9 @@ pub enum Request {
         path: Vec<Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
+        /// `[{net, layer, width?, path, id?}]`, or one alone.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        ops: Option<Value>,
+        ops: Option<crate::input::Ops<crate::board::asks::TrackAsk>>,
         /// The board's revision.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,

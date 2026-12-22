@@ -154,6 +154,91 @@ pub struct ViaAsk {
     pub unused: Option<Unused>,
 }
 
+/// A contour's edge, as `board::cmd::contour_from` reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EdgeKind {
+    Line,
+    Arc,
+}
+
+/// One edge: a line to `to`, or an arc through `mid` to `to` (an arc
+/// without `mid` is refused by `contour_from`, as before).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ContourEdge {
+    #[serde(rename = "type")]
+    pub kind: EdgeKind,
+    pub to: Point,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mid: Option<Point>,
+}
+
+/// A path with arcs: `{start, edges}`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Contour {
+    pub start: Point,
+    pub edges: Vec<ContourEdge>,
+}
+
+/// A track's path: points (a pad's or via's reference standing for its
+/// centre), or a contour with arcs.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum Path {
+    Points(Vec<Spot>),
+    Contour(Contour),
+}
+
+impl JsonSchema for Path {
+    fn schema_name() -> Cow<'static, str> {
+        "Path".into()
+    }
+
+    fn json_schema(g: &mut SchemaGenerator) -> Schema {
+        let s = g.subschema_for::<Spot>();
+        let c = g.subschema_for::<Contour>();
+        json_schema!({
+            "description": "Two or more points ([x, y] or a pad's or via's reference), or a {start, edges} contour for arcs.",
+            "anyOf": [{"type": "array", "items": s}, c]
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for Path {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Path, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Path;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a list of points or a {start, edges} contour")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Path, A::Error> {
+                Vec::deserialize(de::value::SeqAccessDeserializer::new(seq)).map(Path::Points)
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Path, A::Error> {
+                Contour::deserialize(de::value::MapAccessDeserializer::new(map)).map(Path::Contour)
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+/// A track (`board track add --ops`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TrackAsk {
+    pub net: String,
+    pub layer: String,
+    /// The rules' width for the net when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<Length>,
+    pub path: Path,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -224,5 +309,42 @@ mod tests {
             "{:?}",
             e.details
         );
+    }
+
+    #[test]
+    fn track_asks_read_and_round_trip() {
+        same::<Ops<TrackAsk>>(json!([
+            {"id": "vin_loop", "net": "rail:vin", "layer": "top",
+             "path": ["U2/1", ["4.1", "2.95"], ["4.1", "1.05"], "U2/3"]},
+            {"net": "boot", "layer": "top", "width": "0.25mm", "path": [[1000000, 2000000], "via/g_u2"]},
+            {"net": "sda", "layer": "bottom", "width": 250000,
+             "path": {"start": ["1", "1"], "edges": [
+                 {"type": "line", "to": ["5", "1"]},
+                 {"type": "arc", "mid": ["6", "2"], "to": ["7", "1"]}]}}
+        ]));
+        let e = read::<Ops<TrackAsk>>(
+            json!([{"net": "a", "layer": "top", "path": {"start": [0, 0], "edges": [{"type": "curve", "to": [1, 1]}]}}]),
+            "/ops",
+        )
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/ops/0/path/edges/0/type");
+        assert_eq!(e.details["known"], json!(["line", "arc"]));
+        let e = read::<Ops<TrackAsk>>(json!([{"net": "a", "layer": "top", "path": 5}]), "/ops")
+            .unwrap_err();
+        assert_eq!(e.details["pointer"], "/ops/0/path");
+        assert!(
+            e.details["wanted"].as_str().unwrap().contains("contour"),
+            "{:?}",
+            e.details
+        );
+        let e = read::<Ops<TrackAsk>>(
+            json!([{"net": "a", "layer": "top", "path": [["1", "x", "2"]]}]),
+            "/ops",
+        )
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/ops/0/path/0");
+        let e = read::<Ops<TrackAsk>>(json!([{"net": "a", "path": [[1, 1], [2, 2]]}]), "/ops")
+            .unwrap_err();
+        assert_eq!(e.details["pointer"], "/ops/0/layer");
     }
 }
