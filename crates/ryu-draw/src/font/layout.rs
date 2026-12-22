@@ -72,7 +72,8 @@ pub enum LayoutError {
     Empty,
     /// A control character other than a line break.
     Control(char),
-    /// No height and no width, or one that isn't positive and finite, or
+    /// No height and no width, or one that isn't positive and finite;
+    /// spacing, line spacing, an angle or an anchor that isn't finite; or
     /// spacing that leaves no room for the width.
     BadSize,
     /// Characters the font has no glyph for, in order of first use.
@@ -131,6 +132,12 @@ pub fn layout(font: &Font<'_>, spec: &Spec<'_>) -> Result<Layout, LayoutError> {
     super::layout::missing(font, spec.text)?;
     let lines = lines_of(font, spec.text)?;
     let (height, width) = (positive(spec.height)?, positive(spec.width)?);
+    // Every other number places points: one that isn't finite would lay
+    // out NaN or infinite outlines.
+    let rest = [spec.spacing, spec.angle, spec.at[0], spec.at[1]];
+    if !rest.iter().chain(&spec.line_spacing).all(|v| v.is_finite()) {
+        return Err(LayoutError::BadSize);
+    }
     let by_height = height.map(|h| h / font.cap_height());
     let by_width = width
         .map(|w| {
@@ -476,5 +483,55 @@ mod tests {
             layout(&f, &spec(text)).err(),
             Some(LayoutError::Missing(vec!['\u{10FFFD}', '\u{F0000}']))
         );
+    }
+
+    #[test]
+    fn pairs_kern_the_layout() {
+        let f = inter();
+        let l = layout(&f, &spec("AV")).unwrap();
+        let (a, v) = (f.glyph('A').unwrap(), f.glyph('V').unwrap());
+        assert!(f.kerning(a, v) < 0.0);
+        assert_eq!(
+            l.advances,
+            vec![l.scale * (f.advance(a) + f.kerning(a, v) + f.advance(v))]
+        );
+        assert!(l.advances[0] < l.scale * (f.advance(a) + f.advance(v)));
+        // The V sits where A's advance plus the kerning puts it.
+        let x = |l: &Layout, g: usize| l.glyphs[g].contours[0].runs[0].pieces()[0].start()[0];
+        let alone = layout(&f, &spec("V")).unwrap();
+        assert_eq!(
+            x(&l, 1),
+            l.scale * (f.advance(a) + f.kerning(a, v)) + x(&alone, 0)
+        );
+    }
+
+    #[test]
+    fn middle_of_several_lines_is_halfway_from_cap_top_to_last_baseline() {
+        let f = inter();
+        let base = layout(&f, &spec("H\nH")).unwrap();
+        let mut m = spec("H\nH");
+        m.valign = VAlign::Middle;
+        let mid = layout(&f, &m).unwrap();
+        let ls = base.scale * f.line_height();
+        let y = |l: &Layout| l.glyphs[0].contours[0].runs[0].pieces()[0].start()[1];
+        assert_eq!(y(&mid), y(&base) - (mid.height - ls) / 2.0);
+    }
+
+    #[test]
+    fn values_that_arent_finite_are_refused() {
+        let f = inter();
+        let cases: [fn(&mut Spec<'_>); 6] = [
+            |s| s.spacing = f64::INFINITY,
+            |s| s.spacing = f64::NAN,
+            |s| s.line_spacing = Some(f64::NAN),
+            |s| s.angle = f64::NAN,
+            |s| s.at = [f64::INFINITY, 0.0],
+            |s| s.at = [0.0, f64::NAN],
+        ];
+        for (i, set) in cases.iter().enumerate() {
+            let mut s = spec("HI\nH");
+            set(&mut s);
+            assert_eq!(layout(&f, &s).err(), Some(LayoutError::BadSize), "case {i}");
+        }
     }
 }
