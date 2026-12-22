@@ -288,6 +288,88 @@ fn an_agent_session() {
 /// worktree revisions already did (#447), whichever process writes
 /// the file (design 603, 31.A).
 #[test]
+fn a_centred_box_takes_one_command() {
+    // #1641: a primitive placed by its centre, not only its corner.
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    p.ok(&["part", "create", "p"]);
+    p.ok(&[
+        "feature",
+        "add",
+        "p",
+        "box",
+        "--id",
+        "b",
+        "--param",
+        "x=10",
+        "--param",
+        "y=20",
+        "--param",
+        "z=4",
+        "--align",
+        "center,center,min",
+    ]);
+    let v = p.ok(&["inspect", "p", "b"]);
+    assert_eq!(
+        v["bodies"][0]["bounds"]["min_value"], "(-5 mm, -10 mm, 0 mm)",
+        "{v}"
+    );
+    let file = || fs::read_to_string(p.direct.join("parts/p/features/b.json")).unwrap();
+    assert!(file().contains("\"align\""), "{}", file());
+    let shown = p.ok(&["feature", "show", "p", "b"]);
+    assert_eq!(
+        shown["align"],
+        json!(["center", "center", "min"]),
+        "{shown}"
+    );
+    // Edited back to the box's own corner: the field goes.
+    p.ok(&["feature", "edit", "p", "b", "--align", "min,min,min"]);
+    assert!(!file().contains("\"align\""), "{}", file());
+    let v = p.ok(&["inspect", "p", "b"]);
+    assert_eq!(
+        v["bodies"][0]["bounds"]["min_value"], "(0 mm, 0 mm, 0 mm)",
+        "{v}"
+    );
+    // A bad word names the field; a sketch takes no align.
+    let e = p.fails(
+        &[
+            "feature",
+            "add",
+            "p",
+            "box",
+            "--id",
+            "c",
+            "--param",
+            "x=1",
+            "--param",
+            "y=1",
+            "--param",
+            "z=1",
+            "--align",
+            "centre,min,min",
+        ],
+        "invalid_document",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/align", "{e}");
+    let e = p.fails(
+        &[
+            "feature",
+            "add",
+            "p",
+            "sketch",
+            "--id",
+            "s",
+            "--align",
+            "min,min,min",
+        ],
+        "invalid_param",
+        1,
+    );
+    assert!(e["message"].as_str().unwrap().contains("align"), "{e}");
+}
+
+#[test]
 fn relative_paths_mean_dash_cs_folder() {
     let p = Pair::new();
     p.ok(&["init", "--unit", "mm"]);

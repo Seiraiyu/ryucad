@@ -3644,6 +3644,11 @@ struct FieldArgs {
     /// A fillet's radius, or a cylinder's, cone's or sphere's (its radius parameter).
     #[arg(long, value_name = "QUANTITY")]
     radius: Option<String>,
+    /// A primitive's align, per local axis x, y, z: min, center or max of its
+    /// extent at the origin (a box defaults to min,min,min, a cylinder or cone to
+    /// center,center,min, a sphere or torus to center,center,center).
+    #[arg(long, value_name = "X,Y,Z", allow_hyphen_values = true)]
+    align: Option<String>,
     /// An edge a fillet or chamfer rounds or bevels: <part>/<solid>/<name>, as inspect
     /// gives it; repeat for several.
     #[arg(long = "edge", value_name = "REFERENCE")]
@@ -4770,6 +4775,7 @@ impl FieldArgs {
             chamfer_face: self.chamfer_face.clone(),
             seeds: None,
             radius: self.radius.clone().map(Value::String),
+            align: self.align.clone().map(Value::String),
             edges: (!self.edges.is_empty() && !ordered).then(|| self.edges.clone()),
             form: self.form.clone(),
             d: self.d.clone().map(Value::String),

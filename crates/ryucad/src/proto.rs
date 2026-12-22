@@ -279,6 +279,11 @@ impl From<&str> for Keep {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FeatureFields {
+    /// A primitive's align, per local axis: `["center","center","min"]`
+    /// (`min`, `center` or `max` of its extent at the origin), or the
+    /// CLI's `"center,center,min"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub align: Option<Value>,
     /// A sketch's origin plane: `xy`, `yz` or `zx`; a mirror pattern's,
     /// or a planar face as `<part>/<feature>/<name>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
