@@ -6,7 +6,7 @@ These are the ones you will meet first.
 | Code | Why | Fix |
 |---|---|---|
 | `project_not_found` | No `ryucad.json` here or above. | `ryucad init --unit mm`, or `-C <project folder>`. |
-| `not_found` | A part, feature, face or edge name that isn't there. | `ryucad feature list <part>`, `ryucad inspect <part>`; names come from `inspect`. |
+| `not_found` | A part, feature, face or edge name that isn't there. | `ryucad feature list <part>`, `ryucad inspect <part>`; names come from `inspect`. `solids` lists the part's solid keys; an inserted solid is `<insert>/<source key>`. |
 | `invalid_param` | A flag the feature type doesn't take, or a reference in the wrong place. | Read the message. `ryucad feature types` lists each type's fields. A mate's connector starts with the assembly: `drive/h/flange/<name>`. |
 | `unit_mismatch` | A bare number where a length was wanted, in a parameter. | Give the unit: `param set p w="100 mm"`. |
 | `rebuild_failed` | The feature was written but doesn't build. | Read `details.parts[].features[]`: the failing feature's `error`. Edit it or `ryucad undo`. |

@@ -27,6 +27,12 @@ base on z; per axis `min`, `center` or `max` of its extent sits at
 `--origin`. A box defaults to its corner, a cylinder or cone to its axis and
 base, a sphere or torus to its centre.
 
+An `insert` (`--of <part>`) brings another part's solids in, each keyed
+`<insert>/<source key>` at any depth: `ryucad mass s/brkt/b/blade` weighs
+one, `<part>/<key>/<name>` names its face for `measure` or `appearance set`,
+and `ryucad inspect <part> <insert>` lists its faces and edges (the part's
+own `inspect` lists it briefly).
+
 `ryucad feature types` lists every type's fields. `ryucad feature add --help`
 explains every flag.
 
