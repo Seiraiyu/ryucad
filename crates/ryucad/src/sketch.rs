@@ -942,9 +942,27 @@ pub fn apply(
                 s.constraints.retain(|_, c| !c.entities.contains(&id));
             }
             Some("set") => {
-                only(o, i, &["op", "id", "value", "construction"])?;
+                only(
+                    o,
+                    i,
+                    &[
+                        "op",
+                        "id",
+                        "value",
+                        "construction",
+                        "text",
+                        "font",
+                        "height",
+                        "width",
+                        "align",
+                        "valign",
+                        "angle",
+                        "spacing",
+                        "line_spacing",
+                    ],
+                )?;
                 let id = named(s, o, i)?;
-                set(s, &id, o, i, unit, env)?;
+                set(s, &id, o, i, unit, env, fonts)?;
             }
             Some("move") => {
                 only(o, i, &["op", "id", "at", "r"])?;
@@ -961,11 +979,26 @@ pub fn apply(
                             .map_err(|e| e.with("pointer", format!("/ops/{i}/r")))?
                             .meters()
                     }
+                    (Some(Geometry::Text(t)), Some(at), None) => {
+                        // A text moves with its anchor, held there.
+                        let anchor = t.at.clone();
+                        let m = rough(at, i, unit, env)?;
+                        if let Some(Entity {
+                            geometry: Geometry::Point { m: p },
+                            ..
+                        }) = s.entities.get_mut(&anchor)
+                        {
+                            *p = m;
+                        }
+                        moved.push(anchor);
+                    }
                     _ => {
                         return Err(op_error(
                             i,
                             "",
-                            format!("move a point with at, or a circle with r; {id} is neither"),
+                            format!(
+                                "move a point or a text with at, or a circle with r; {id} is none of these"
+                            ),
                         ));
                     }
                 }
@@ -1425,6 +1458,7 @@ fn set(
     i: usize,
     unit: Unit,
     env: &Env,
+    fonts: &BTreeMap<String, ImportFile>,
 ) -> Result<()> {
     if let Some(v) = o.get("value") {
         let c = s
@@ -1450,18 +1484,43 @@ fn set(
                 op_error(
                     i,
                     "construction",
-                    format!("{id} is not a line, arc or circle"),
+                    format!("{id} is not a line, arc, circle or text"),
                 )
             })?;
         e.construction = v
             .as_bool()
             .ok_or_else(|| op_error(i, "construction", "construction is true or false".into()))?;
     }
-    if o.get("value").is_none() && o.get("construction").is_none() {
+    const TEXT: [&str; 9] = [
+        "text",
+        "font",
+        "height",
+        "width",
+        "align",
+        "valign",
+        "angle",
+        "spacing",
+        "line_spacing",
+    ];
+    if let Some(k) = TEXT.iter().find(|k| o.contains_key(**k)) {
+        let Some(Entity {
+            geometry: Geometry::Text(t),
+            ..
+        }) = s.entities.get_mut(id)
+        else {
+            return Err(op_error(i, k, format!("{id} is not a text")));
+        };
+        text_from_op(t, o, i, unit, env, fonts)?;
+    }
+    if o.get("value").is_none()
+        && o.get("construction").is_none()
+        && !TEXT.iter().any(|k| o.contains_key(*k))
+    {
         return Err(op_error(
             i,
             "",
-            "set a dimension's value or a curve's construction".into(),
+            "set a dimension's value, a curve's or a text's construction, or a text's fields"
+                .into(),
         ));
     }
     Ok(())
@@ -2406,6 +2465,71 @@ pub(crate) mod tests {
             std::fs::read(dir.path().join("parts/p/features/s.json")).unwrap(),
             before
         );
+    }
+
+    /// A text's fields are set by `set`, null putting one back to its
+    /// default; `move` moves its anchor; `remove` leaves the anchor, and
+    /// removing the anchor first is has_dependents.
+    #[test]
+    fn a_texts_fields_are_set_and_its_anchor_moved() {
+        let (dir, mut s) = with_sketch();
+        let file = |dir: &tempfile::TempDir| -> Value {
+            serde_json::from_str(
+                &std::fs::read_to_string(dir.path().join("parts/p/features/s.json")).unwrap(),
+            )
+            .unwrap()
+        };
+        edit(
+            &mut s,
+            json!([{"op": "add", "type": "text", "text": "AB", "height": 5, "at": [0, 0],
+                    "width": 20}]),
+        )
+        .unwrap();
+        edit(
+            &mut s,
+            json!([{"op": "set", "id": "t1", "text": "ABC", "height": "6 mm",
+                    "width": null, "align": "end", "angle": "30 deg", "spacing": "-0.2 mm",
+                    "line_spacing": "8 mm", "font": "inter-4.1-semibold"}]),
+        )
+        .unwrap();
+        assert_eq!(
+            file(&dir)["entities"]["t1"],
+            json!({"type": "text", "text": "ABC", "height": "6 mm", "at": "p1",
+                   "align": "end", "angle": "30 deg", "spacing": "-0.2 mm",
+                   "line_spacing": "8 mm", "font": {"bundled": "inter-4.1-semibold"}})
+        );
+        edit(
+            &mut s,
+            json!([{"op": "set", "id": "t1", "font": null, "align": null}]),
+        )
+        .unwrap();
+        let t = &file(&dir)["entities"]["t1"];
+        assert!(t.get("font").is_none() && t.get("align").is_none(), "{t}");
+        // A set that leaves the text with no size is refused.
+        let e = edit(&mut s, json!([{"op": "set", "id": "t1", "height": null}])).unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam, "{e}");
+        // Text fields on a curve, and a radius on a text, are refused.
+        edit(
+            &mut s,
+            json!([{"op": "add", "type": "point", "at": [9, 9]},
+                   {"op": "add", "type": "circle", "center": "p2", "r": 1}]),
+        )
+        .unwrap();
+        let e = edit(&mut s, json!([{"op": "set", "id": "ci1", "height": 3}])).unwrap_err();
+        assert_eq!(e.details["pointer"], "/ops/0/height", "{e}");
+        let e = edit(&mut s, json!([{"op": "move", "id": "t1", "r": 3}])).unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam, "{e}");
+        // Moving the text moves its anchor, held there for the solve.
+        edit(&mut s, json!([{"op": "move", "id": "t1", "at": [12, 3]}])).unwrap();
+        assert_eq!(file(&dir)["entities"]["p1"]["m"], json!([0.012, 0.003]));
+        // The anchor can't go while the text needs it.
+        let e = edit(&mut s, json!([{"op": "remove", "id": "p1"}])).unwrap_err();
+        assert_eq!(e.code, Code::HasDependents, "{e}");
+        // Removing the text leaves its anchor.
+        edit(&mut s, json!([{"op": "remove", "id": "t1"}])).unwrap();
+        let f = file(&dir);
+        assert!(f["entities"].get("t1").is_none());
+        assert_eq!(f["entities"]["p1"]["type"], "point");
     }
 
     #[test]
