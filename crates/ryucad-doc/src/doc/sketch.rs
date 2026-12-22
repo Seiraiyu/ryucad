@@ -237,6 +237,12 @@ const MAX_LENGTH: f64 = 2.0 * SIZE_BOX_HALF;
 /// drawings' face (design 1529).
 pub const DEFAULT_FONT: &str = "inter-4.1-regular";
 
+/// The feature format that holds a sketch's text (ryucad 55.B). Every
+/// sketch without one stays at 2. Taken in the order stages merge: if
+/// another stage holds 38 when this merges, move this to the next free
+/// number; nothing else names it.
+pub const TEXT_FORMAT: u64 = 38;
+
 /// A text's font: a bundled face by its versioned ID, or a font file in
 /// the project's `fonts/` folder with the BLAKE3 recorded when it was
 /// named (ryucad 55.B). Whether the ID is known, and whether the file is

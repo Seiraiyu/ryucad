@@ -97,7 +97,8 @@ pub const THIN_WALL: f64 = 1e-5;
 /// (ryucad 45.A), 33 a coordinate system (ryucad 46.C), 34 a component or
 /// a hole's fastener part (ryucad 46.D), 35 a component from a catalogue
 /// (ryucad 46.E), 36 a field (ryufield 1.B), 37 which way a hole drills: a
-/// coaxial place's face or a sketch hole's reverse (ryucad 52.B). A
+/// coaxial place's face or a sketch hole's reverse (ryucad 52.B), 38 a
+/// sketch's text (ryucad 55.B). A
 /// feature is written at the lowest format that holds it, so one with
 /// only literals stays 1.
 pub const FEATURE_FORMAT: u64 = {
@@ -129,6 +130,7 @@ pub const FEATURE_FORMAT: u64 = {
         super::component::CATALOGUE_FORMAT,
         super::field::FORMAT,
         super::hole::DIRECTION_FORMAT,
+        super::sketch::TEXT_FORMAT,
     ];
     let (mut max, mut i) = (0, 0);
     while i < all.len() {
@@ -869,7 +871,18 @@ pub fn manifest_format(v: &Value) -> u64 {
 /// expression.
 pub fn feature_format(v: &Value) -> u64 {
     let ty = v.get("type").and_then(Value::as_str);
-    // Highest first: which way a hole drills is 37 (ryucad 52.B).
+    // Highest first: a sketch's text is 38 (ryucad 55.B).
+    if ty == Some("sketch")
+        && v.get("entities")
+            .and_then(Value::as_object)
+            .is_some_and(|m| {
+                m.values()
+                    .any(|e| e.get("type").and_then(Value::as_str) == Some("text"))
+            })
+    {
+        return super::sketch::TEXT_FORMAT;
+    }
+    // Then which way a hole drills is 37 (ryucad 52.B).
     if ty == Some("hole") && super::hole::Hole::json_has_direction(v) {
         return super::hole::DIRECTION_FORMAT;
     }
@@ -1361,8 +1374,14 @@ impl Feature {
 
     /// The lowest format that holds this feature.
     pub fn format(&self) -> u64 {
-        // Highest first, as `feature_format`: which way a hole drills
-        // is 37 (ryucad 52.B).
+        // Highest first, as `feature_format`.
+        // A sketch's text is 38 (ryucad 55.B).
+        if let Feature::Sketch(s) = self
+            && s.has_text()
+        {
+            return super::sketch::TEXT_FORMAT;
+        }
+        // Then, as feature_format: which way a hole drills is 37 (ryucad 52.B).
         if let Feature::Hole(h) = self
             && h.has_direction()
         {
@@ -3479,6 +3498,27 @@ mod tests {
             assert!(at.iter().any(|x| x == p), "{p} in {at:?}");
         }
         assert!(feature_names(&v).contains("e"));
+    }
+
+    #[test]
+    fn a_sketch_with_a_text_is_format_38_and_one_without_keeps_2() {
+        use super::super::sketch::TEXT_FORMAT;
+        const { assert!(FEATURE_FORMAT >= TEXT_FORMAT) };
+        let mut v = crate::doc::fixtures::rectangle();
+        assert_eq!(feature_format(&v), 2);
+        v["entities"]["t1"] = json!({"type": "text", "text": "A", "at": "p1", "height": "5 mm"});
+        assert_eq!(feature_format(&v), TEXT_FORMAT);
+        let p = [(
+            "width".to_owned(),
+            crate::expr::Expr::parse("20 mm").unwrap(),
+        )]
+        .into();
+        let f = Feature::from_json(&v, crate::units::Unit::Mm, &crate::expr::Env::new(&p)).unwrap();
+        assert_eq!(f.format(), TEXT_FORMAT);
+        assert_eq!(f.to_json()["format"], TEXT_FORMAT);
+        // Text isn't a field's or a hole's: a sketch's type decides.
+        let field = json!({"type": "field", "entities": {"t1": {"type": "text"}}});
+        assert_eq!(feature_format(&field), super::super::field::FORMAT);
     }
 
     #[test]
