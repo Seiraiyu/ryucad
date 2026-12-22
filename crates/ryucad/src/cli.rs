@@ -224,6 +224,10 @@ enum Command {
     /// measure, make or buy, and the project's own.
     #[command(subcommand)]
     Props(PropsCmd),
+    /// How a part is made, and the package a shop's upload page takes: JLCCNC (CNC, sheet
+    /// metal) and JLC3DP (print), with a quote-ready summary.
+    #[command(subcommand)]
+    Manufacture(ManufactureCmd),
     /// Propose a part's next revision, or make its latest one obsolete. Records are files
     /// under releases/, official once the release branch holds them.
     #[command(subcommand)]
@@ -3143,6 +3147,30 @@ enum PropsCmd {
         part: String,
         #[arg(value_name = "NAME=VALUE", value_parser = param, required = true)]
         values: Vec<(String, String)>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+}
+
+#[derive(Subcommand)]
+enum ManufactureCmd {
+    /// Set how a part is made (parts/<part>/manufacture.json): its process, the shop's words
+    /// for its material, its finish, colour and a note. "" clears one; the file goes when
+    /// none is left.
+    Set {
+        part: String,
+        /// cnc, sheet_metal or print.
+        #[arg(long)]
+        process: Option<String>,
+        /// The shop's words, such as "Aluminum 6061-T6"; the PDM material when left out.
+        #[arg(long)]
+        material: Option<String>,
+        #[arg(long)]
+        finish: Option<String>,
+        #[arg(long)]
+        colour: Option<String>,
+        #[arg(long)]
+        note: Option<String>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -6488,6 +6516,23 @@ fn request(cmd: &Command) -> Option<Request> {
                 .collect(),
             expected_revision: expect.revision.clone(),
         },
+        Command::Manufacture(ManufactureCmd::Set {
+            part,
+            process,
+            material,
+            finish,
+            colour,
+            note,
+            expect,
+        }) => Request::ManufactureSet {
+            part: part.clone(),
+            process: process.clone(),
+            material: material.clone(),
+            finish: finish.clone(),
+            colour: colour.clone(),
+            note: note.clone(),
+            expected_revision: expect.revision.clone(),
+        },
         Command::Release(ReleaseCmd::Package {
             cmd: Some(PackageCmd::Verify { file, rebuild }),
             ..
@@ -8727,6 +8772,7 @@ const HELP_TOPICS: &[(&str, &str)] = &[
     ("release", "deliver/git-and-releases"),
     ("pdm", "deliver/git-and-releases"),
     ("props", "deliver/git-and-releases"),
+    ("manufacture", "deliver/manufacture"),
     ("diff", "deliver/git-and-releases"),
     ("merge", "deliver/git-and-releases"),
     ("git", "deliver/git-and-releases"),

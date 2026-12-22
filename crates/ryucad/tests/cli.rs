@@ -3025,6 +3025,40 @@ fn merges_through_the_cli() {
 }
 
 #[test]
+fn manufacture_set_from_the_cli_and_undone() {
+    let p = Pair::new();
+    p.ok(&["init"]);
+    p.ok(&["part", "create", "p"]);
+    let v = p.ok(&[
+        "manufacture",
+        "set",
+        "p",
+        "--process",
+        "cnc",
+        "--material",
+        "Aluminum 6061-T6",
+        "--finish",
+        "anodized",
+    ]);
+    assert_eq!(
+        v["manufacture"],
+        json!({"finish": "anodized", "material": "Aluminum 6061-T6", "process": "cnc"})
+    );
+    p.fails(
+        &["manufacture", "set", "p", "--process", "laser"],
+        "invalid_param",
+        1,
+    );
+    let v = p.ok(&["manufacture", "set", "p", "--finish", ""]);
+    assert_eq!(v["manufacture"]["finish"], Value::Null);
+    // The daemon logged it: one undo takes the last write back.
+    let (code, u) = p.run_in(&p.daemon, "", &["undo"]);
+    assert_eq!(code, 0, "{u}");
+    let text = fs::read_to_string(p.daemon.join("parts/p/manufacture.json")).unwrap();
+    assert!(text.contains("\"finish\": \"anodized\""), "{text}");
+}
+
+#[test]
 fn pdm_settings_and_properties_from_the_cli() {
     let p = Pair::new();
     p.ok(&["init"]);

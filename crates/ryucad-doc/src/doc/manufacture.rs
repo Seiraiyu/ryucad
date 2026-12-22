@@ -89,7 +89,7 @@ impl ManufactureFile {
                 format!("process {p} is none of {}", PROCESSES.join(", ")),
             )
             .with("param", "process")
-            .with("processes", PROCESSES));
+            .with("known", PROCESSES));
         }
         let Some(slot) = self.slot(field) else {
             return Err(Error::new(
