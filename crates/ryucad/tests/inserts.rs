@@ -604,3 +604,38 @@ fn an_inserted_solid_and_its_face_take_a_colour_by_key() {
     .unwrap_err();
     assert_eq!(e.code, ryucad::error::Code::NotFound, "{e:?}");
 }
+
+/// #1700, Q2215: the model's inspect lists each untouched inserted solid
+/// briefly, by its key; its insert gives it whole, and an entity of it is
+/// found by key and name.
+#[test]
+fn inspect_lists_each_inserted_solid_by_its_key() {
+    let (_dir, mut s) = board();
+    must(&mut s, "part.create", json!({"part": "r"}));
+    add(
+        &mut s,
+        "r",
+        json!({"type": "insert", "id": "b", "of": "pcb"}),
+    );
+    let v = must(&mut s, "inspect", json!({"part": "r"}));
+    let b = inserted(&v, "b/board");
+    assert_eq!(b["inserted"], true, "{v}");
+    assert_eq!(b["feature"], "b");
+    assert!(
+        b["bounds"]["min"].is_array() && b.get("faces").is_none(),
+        "{b}"
+    );
+    // Whole when its insert is asked for; an entity by key and name.
+    let whole = must(&mut s, "inspect", json!({"part": "r", "feature": "b"}));
+    let top = face(inserted(&whole, "b/board"), 1.0);
+    let e = must(
+        &mut s,
+        "inspect",
+        json!({"part": "r", "entity": format!("r/b/board/{top}")}),
+    );
+    assert_eq!(
+        (e["kind"].as_str(), e["solid"].as_str()),
+        (Some("face"), Some("b/board")),
+        "{e}"
+    );
+}

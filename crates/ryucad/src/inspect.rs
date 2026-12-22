@@ -294,6 +294,20 @@ pub fn body(f: &Feature, b: &Built) -> Value {
     v
 }
 
+/// An inserted solid nothing acted on, as the model's `inspect` lists
+/// it (#1700, Q2215): its counts, kind and bounds, without its faces,
+/// edges and vertices, which `inspect <part> <insert>` gives.
+pub fn brief(f: &Feature, b: &Built) -> Value {
+    let c = b.body.counts();
+    json!({
+        "hash": b.hash,
+        "counts": {"faces": c.faces, "edges": c.edges, "vertices": c.vertices},
+        "kind": crate::kind::name(&b.body),
+        "bounds": bounds(f, &b.body),
+        "inserted": true,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
