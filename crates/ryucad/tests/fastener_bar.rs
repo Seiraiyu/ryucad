@@ -4,9 +4,12 @@
 //! answers its 1,000 joints within 0.1 s warm (listed once already) and
 //! `fasteners.check` within 0.5 s warm. `fasteners.place --all` (plan
 //! 50.B) writes their one seed and a following pattern within 1 s, and
-//! `--no-pattern` through to nuts with washers, 1,000 stacks (3,000
-//! instances and their mates), within 30 s, each warm (the joints listed
-//! once already). With `RYUCAD_BARS=1` the bars are
+//! `--no-pattern` through to nuts with washers on a 20 × 5 pattern, 100
+//! stacks (300 instances and their mates), within 60 s, each warm (the
+//! joints listed once already). Design 1500's 1,000 unpatterned stacks
+//! within 30 s waits on #1931: a batch's instances and mates cost O(n)
+//! each, so 1,000 never finish (the owner's ruling on 50.B, 2026-12-22).
+//! With `RYUCAD_BARS=1` the bars are
 //! asserted as they are, else ten times looser. Every timing names the
 //! machine. Release builds only.
 //!
@@ -63,9 +66,9 @@ fn best<T: Send>(f: impl Fn() -> T + Sync) -> (f64, T) {
 }
 
 /// Part `id`: a 400 × 250 plate `z` mm thick, a sketch on its top with a
-/// point at (5, 5), hole `h` there with `fields`, and a 40 × 25 pattern
-/// of it 10 mm apart.
-fn plate(s: &mut Session, id: &str, z: f64, fields: Value) {
+/// point at (5, 5), hole `h` there with `fields`, and a `grid` pattern of
+/// it 10 mm apart.
+fn plate(s: &mut Session, id: &str, z: f64, fields: Value, grid: (u32, u32)) {
     must(s, "part.create", json!({"part": id}));
     must(
         s,
@@ -93,19 +96,20 @@ fn plate(s: &mut Session, id: &str, z: f64, fields: Value) {
         s,
         "feature.add",
         json!({"part": id, "type": "pattern", "id": "grid", "features": ["h"],
-               "direction": "x", "spacing": 10, "count": 40,
-               "direction2": "y", "spacing2": 10, "count2": 25}),
+               "direction": "x", "spacing": 10, "count": grid.0,
+               "direction2": "y", "spacing2": 10, "count2": grid.1}),
     );
 }
 
 /// The 28.D plate tapped M6 through (`base`) under a plate of the same
-/// pattern of `top`'s hole `fields`, in assembly `frame`.
-fn plates(top: Value, base: Value) -> (tempfile::TempDir, Session) {
+/// pattern of `top`'s hole `fields`, in assembly `frame`, both holed in
+/// a `grid` pattern.
+fn plates(top: Value, base: Value, grid: (u32, u32)) -> (tempfile::TempDir, Session) {
     let dir = tempfile::tempdir().unwrap();
     ryucad::server::init(dir.path(), None).unwrap();
     let mut s = Session::open(dir.path()).unwrap();
-    plate(&mut s, "base", 10.0, base);
-    plate(&mut s, "top", 5.0, top);
+    plate(&mut s, "base", 10.0, base, grid);
+    plate(&mut s, "top", 5.0, top, grid);
     must(
         &mut s,
         "part.create",
@@ -130,15 +134,18 @@ fn project_with_plates() -> (tempfile::TempDir, Session) {
     plates(
         json!({"diameter": 6.4, "depth": "through_all"}),
         json!({"spec": "M6x1.0-6H THRU"}),
+        (40, 25),
     )
 }
 
-/// Both plates through for an ISO 4762 M6, `top`'s holes naming it.
+/// Both plates through for an ISO 4762 M6, `top`'s holes naming it, in
+/// a 20 × 5 pattern (#1931 keeps the unpatterned bar to 100 stacks).
 fn through_plates() -> (tempfile::TempDir, Session) {
     plates(
         json!({"form": "simple", "depth": "through_all",
                "fastener": {"standard": "iso4762", "size": "M6"}}),
         json!({"diameter": 6.4, "depth": "through_all"}),
+        (20, 5),
     )
 }
 
@@ -214,15 +221,15 @@ fn a_thousand_joints_place_as_one_write_within_their_bars() {
                        "washer": "FW", "no_pattern": true}),
             )
         });
-        assert_eq!(v["placed"].as_array().unwrap().len(), 1000);
+        assert_eq!(v["placed"].as_array().unwrap().len(), 100);
         assert_eq!(v["placed"][0]["pieces"].as_array().unwrap().len(), 3);
         println!(
-            "fasteners.place --all --no-pattern (3,000 instances): {t:.3} s ({})",
+            "fasteners.place --all --no-pattern (100 stacks, 300 instances): {t:.3} s ({})",
             machine()
         );
         assert!(
-            t <= 30.0 * slack(),
-            "fasteners.place --no-pattern {t:.3} s, bar 30 s"
+            t <= 60.0 * slack(),
+            "fasteners.place --no-pattern {t:.3} s, bar 60 s (100 stacks; 1,000 waits on #1931)"
         );
     });
 }
