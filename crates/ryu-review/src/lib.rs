@@ -155,7 +155,8 @@ impl Client {
     /// before any answer, once more on a fresh agent, so on a new
     /// connection. An HTTP/1.0 server closes after each answer without
     /// saying so, and ureq 3.5 (ureq-proto 0.6.5) pools such a connection,
-    /// so the next request can go on one the server is closing (#1452).
+    /// so the next request can go on one the server is closing (#1452,
+    /// <https://github.com/algesten/ureq/issues/1257>).
     /// Only for requests that may run twice: GETs, PUTs by content hash
     /// and read-only POSTs ([`Client::post_read`]). The retry shows in no
     /// answer.
