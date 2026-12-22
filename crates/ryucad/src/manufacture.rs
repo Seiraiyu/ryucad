@@ -746,6 +746,7 @@ pub fn build(session: &mut Session, ask: &Ask, version: &str) -> Result<Built> {
         "summary.json".to_owned(),
         crate::doc::canonical::to_string(&summary).into_bytes(),
     )];
+    all.push(("summary.txt".to_owned(), text(&summary).into_bytes()));
     all.extend(files);
     Ok(Built {
         file_name: format!(
@@ -757,6 +758,105 @@ pub fn build(session: &mut Session, ask: &Ask, version: &str) -> Result<Built> {
         files: all,
         warnings,
     })
+}
+
+/// A number as a person reads it: no trailing `.0`.
+fn num(v: &Value) -> String {
+    match v.as_f64() {
+        Some(x) if x.fract() == 0.0 && x.abs() < 1e15 => format!("{}", x as i64),
+        Some(x) => format!("{x}"),
+        None => v.as_str().map_or_else(|| v.to_string(), str::to_owned),
+    }
+}
+
+/// `summary.txt`: the summary one line a field, for a person pasting it
+/// into an order form. Fields the part doesn't have are left out.
+pub fn text(s: &Value) -> String {
+    let mut out = String::new();
+    let mut line = |k: &str, v: String| {
+        out.push_str(k);
+        out.push_str(": ");
+        out.push_str(&v);
+        out.push('\n');
+    };
+    for k in ["service", "process", "quantity", "number", "name"] {
+        if !s[k].is_null() {
+            line(k, num(&s[k]));
+        }
+    }
+    let r = &s["revision"];
+    let commit = r["commit"]
+        .as_str()
+        .map_or("none".to_owned(), |c| c.chars().take(12).collect());
+    line(
+        "revision",
+        format!(
+            "{} (commit {commit}, content {})",
+            num(&r["label"]),
+            num(&r["content"])
+        ),
+    );
+    for k in ["material", "finish", "colour", "note"] {
+        if let Some(v) = s[k].as_str() {
+            line(k, v.to_owned());
+        }
+    }
+    let joined = |a: &Value| -> String {
+        a.as_array().map_or(String::new(), |a| {
+            a.iter().map(num).collect::<Vec<_>>().join(" x ")
+        })
+    };
+    if s["box"].is_object() {
+        line("box", format!("{} mm", joined(&s["box"]["size_mm"])));
+    }
+    for k in ["volume", "mass"] {
+        if let Some(v) = s[k]["value"].as_str() {
+            line(k, v.to_owned());
+        }
+    }
+    let sh = &s["sheet"];
+    if sh.is_object() {
+        line("thickness", format!("{} mm", num(&sh["thickness_mm"])));
+        let bends: Vec<String> = sh["bends"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|b| format!("R{} mm {} deg", num(&b["radius_mm"]), num(&b["angle_deg"])))
+            .collect();
+        line(
+            "bends",
+            format!("{} ({})", num(&sh["bend_count"]), bends.join(", ")),
+        );
+        let f = &sh["flat_box_mm"];
+        let size = |k: usize| f[1][k].as_f64().unwrap_or(0.0) - f[0][k].as_f64().unwrap_or(0.0);
+        line(
+            "flat",
+            format!(
+                "{} x {} mm",
+                num(&json!(mm(size(0) * 1e-3))),
+                num(&json!(mm(size(1) * 1e-3)))
+            ),
+        );
+    }
+    let counted = |a: &Value, key: &str| -> String {
+        let items: Vec<String> = a
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|x| format!("{} x {}", num(&x["count"]), num(&x[key])))
+            .collect();
+        if items.is_empty() {
+            "none".to_owned()
+        } else {
+            items.join(", ")
+        }
+    };
+    line("threads", counted(&s["threads"], "spec"));
+    line("fits", counted(&s["fits"], "spec"));
+    if s["inserts"].is_array() {
+        line("inserts", counted(&s["inserts"], "mpn"));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -838,5 +938,42 @@ mod tests {
         // A filed process the service doesn't take is refused as asked.
         let e = choose(service("jlc3dp").unwrap(), "p", None, &filed("cnc"), &sheet).unwrap_err();
         assert_eq!(e.code, Code::InvalidParam);
+    }
+
+    #[test]
+    fn summary_txt_is_one_line_a_field() {
+        let s = json!({
+            "kind": SUMMARY_KIND, "format": 1, "service": "jlccnc", "process": "sheet_metal",
+            "part": "bracket", "number": "200-0001", "name": "Bracket", "quantity": 4,
+            "revision": {"label": "A", "commit": "0123456789abcdef", "content": "fedcba", "released": true},
+            "material": "Aluminum 5052-H32", "finish": "bead blast",
+            "box": {"min_mm": [0.0, 0.0, 0.0], "max_mm": [61.5, 40.0, 21.5], "size_mm": [61.5, 40.0, 21.5]},
+            "volume": {"value": "4380 mm³", "m3": 4.38e-6, "exact": true},
+            "mass": {"value": "11.8 g", "kg": 0.0118, "bound_kg": 1e-6},
+            "sheet": {"thickness_mm": 1.5, "bend_count": 1, "flat_box_mm": [[0.0, 0.0], [80.2, 40.0]],
+                      "bends": [{"bend": "b1", "radius_mm": 1.0, "angle_deg": 90.0}]},
+            "threads": [], "fits": [{"spec": "DIA 6 H7 THRU", "count": 1}],
+            "inserts": [{"mpn": "EMJM-S1-M3-1.5", "part": "nut", "count": 2}],
+        });
+        assert_eq!(
+            text(&s),
+            "service: jlccnc\n\
+             process: sheet_metal\n\
+             quantity: 4\n\
+             number: 200-0001\n\
+             name: Bracket\n\
+             revision: A (commit 0123456789ab, content fedcba)\n\
+             material: Aluminum 5052-H32\n\
+             finish: bead blast\n\
+             box: 61.5 x 40 x 21.5 mm\n\
+             volume: 4380 mm³\n\
+             mass: 11.8 g\n\
+             thickness: 1.5 mm\n\
+             bends: 1 (R1 mm 90 deg)\n\
+             flat: 80.2 x 40 mm\n\
+             threads: none\n\
+             fits: 1 x DIA 6 H7 THRU\n\
+             inserts: 2 x EMJM-S1-M3-1.5\n"
+        );
     }
 }

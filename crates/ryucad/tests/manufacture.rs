@@ -552,7 +552,12 @@ fn a_cnc_package_holds_the_step_the_drawings_and_the_summary() {
     let e = entries(&b.zip().unwrap());
     assert_eq!(
         names(&e),
-        ["summary.json", "100-0001.step", "drawings/d.pdf"]
+        [
+            "summary.json",
+            "summary.txt",
+            "100-0001.step",
+            "drawings/d.pdf"
+        ]
     );
     // summary.json first, canonical, the answer's summary.
     let summary: Value = serde_json::from_slice(&e[0].1).unwrap();
@@ -579,7 +584,7 @@ fn a_cnc_package_holds_the_step_the_drawings_and_the_summary() {
     );
     // The STEP is export's, AP214 in mm, and ryustep reads one body back.
     assert_eq!(
-        e[1].1,
+        e[2].1,
         exported(
             &mut s,
             json!({"part": "block", "format": "step",
@@ -590,10 +595,10 @@ fn a_cnc_package_holds_the_step_the_drawings_and_the_summary() {
         key: ryukei::name::OpKey(1),
         heal: Default::default(),
     };
-    let read = ryustep::read(&e[1].1, &opts).unwrap();
+    let read = ryustep::read(&e[2].1, &opts).unwrap();
     assert_eq!(read.bodies.len(), 1);
     assert!(read.bodies[0].result.is_ok());
-    assert!(e[2].1.starts_with(b"%PDF-"));
+    assert!(e[3].1.starts_with(b"%PDF-"));
 }
 
 #[test]
@@ -608,7 +613,12 @@ fn a_sheet_package_adds_the_flat_dxf_and_the_inserts() {
     let e = entries(&b.zip().unwrap());
     assert_eq!(
         names(&e),
-        ["summary.json", "200-0001-flat.dxf", "200-0001.step"]
+        [
+            "summary.json",
+            "summary.txt",
+            "200-0001-flat.dxf",
+            "200-0001.step"
+        ]
     );
     assert_eq!(
         b.summary["process"], "sheet_metal",
@@ -620,13 +630,13 @@ fn a_sheet_package_adds_the_flat_dxf_and_the_inserts() {
         json!([{"mpn": "EMJM-S1-M3-1.5", "part": "nut", "count": 2}])
     );
     assert_eq!(
-        e[1].1,
+        e[2].1,
         exported(
             &mut s,
             json!({"part": "bracket", "format": "dxf", "unit": "mm"})
         )
     );
-    assert!(String::from_utf8_lossy(&e[1].1).contains("BEND_UP"));
+    assert!(String::from_utf8_lossy(&e[2].1).contains("BEND_UP"));
 }
 
 #[test]
@@ -640,12 +650,20 @@ fn a_print_package_holds_the_step_and_a_binary_stl() {
     let b = ryucad::manufacture::build(&mut s, &a, "0.0.0").unwrap();
     assert_eq!(b.file_name, "300-0001-working-jlc3dp.zip");
     let e = entries(&b.zip().unwrap());
-    assert_eq!(names(&e), ["summary.json", "300-0001.step", "300-0001.stl"]);
+    assert_eq!(
+        names(&e),
+        [
+            "summary.json",
+            "summary.txt",
+            "300-0001.step",
+            "300-0001.stl"
+        ]
+    );
     assert_eq!(
         (&b.summary["process"], &b.summary["quantity"]),
         (&json!("print"), &json!(5))
     );
-    let stl = &e[2].1;
+    let stl = &e[3].1;
     let n = u32::from_le_bytes(stl[80..84].try_into().unwrap()) as usize;
     assert_eq!(stl.len(), 84 + 50 * n, "binary STL");
     assert_eq!(n, 12, "a box is twelve triangles");
@@ -704,7 +722,7 @@ fn a_flat_plate_asked_as_sheet_metal_packages_with_its_flat_dxf() {
     assert_eq!(b.summary["process"], "cnc");
     assert_eq!(
         names(&entries(&b.zip().unwrap())),
-        ["summary.json", "400-0001.step"]
+        ["summary.json", "summary.txt", "400-0001.step"]
     );
     // Asked as sheet metal, a laser-cut plate: taken, with its flat.
     let a = ryucad::manufacture::Ask {
@@ -717,10 +735,15 @@ fn a_flat_plate_asked_as_sheet_metal_packages_with_its_flat_dxf() {
     let e = entries(&b.zip().unwrap());
     assert_eq!(
         names(&e),
-        ["summary.json", "400-0001-flat.dxf", "400-0001.step"]
+        [
+            "summary.json",
+            "summary.txt",
+            "400-0001-flat.dxf",
+            "400-0001.step"
+        ]
     );
     assert_eq!(
-        e[1].1,
+        e[2].1,
         exported(
             &mut s,
             json!({"part": "plate", "format": "dxf", "unit": "mm"})
