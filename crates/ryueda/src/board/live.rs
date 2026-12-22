@@ -151,10 +151,17 @@ impl Live {
             let _stage = crate::profile::stage("live.recheck");
             let old = self.check().clone();
             let dirty = drc::Dirty::default();
+            // A rail renamed moves no piece (its ID holds), but the names
+            // the scene shows are the new shapes' (#1587).
+            let shapes = if s.net_names == old.shapes.net_names {
+                old.shapes.clone()
+            } else {
+                s
+            };
             let c = drc::check_with(
                 p,
                 b,
-                old.shapes.clone(),
+                shapes,
                 old.conn.clone(),
                 Some((old.raw.as_slice(), &dirty)),
             )?;
@@ -398,6 +405,30 @@ pub fn said(c: &BoardCheck) -> String {
 mod tests {
     use super::*;
     use crate::board::shapes::tests::{placed, placed_with};
+
+    /// Review of #1587: when nothing drawn moves, the kept state still
+    /// takes the project's net names. (A rail renamed today rebuilds, so
+    /// the names are planted stale here to reach that branch.)
+    #[test]
+    fn a_kept_state_takes_the_projects_net_names() {
+        let (_d, p, id) = placed();
+        let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+        let fresh = live.check().shapes.net_names.clone();
+        let mut c = Arc::try_unwrap(live.check.take().unwrap())
+            .ok()
+            .expect("the only holder");
+        let mut s = (*c.shapes).clone();
+        s.net_names = Arc::new(
+            fresh
+                .keys()
+                .map(|k| (k.clone(), "STALE".to_owned()))
+                .collect(),
+        );
+        c.shapes = Arc::new(s);
+        live.check = Some(Arc::new(c));
+        assert_eq!(live.update(&p, &p.boards[&id]).unwrap(), Update::Same);
+        assert_eq!(live.check().shapes.net_names, fresh);
+    }
 
     #[test]
     fn a_rebuild_gives_back_the_state_it_replaced() {

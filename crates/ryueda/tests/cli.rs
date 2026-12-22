@@ -11977,4 +11977,14 @@ fn board_show_and_scene_name_the_nets() {
             assert!(nets.contains_key(n), "{n} not in {nets:?}");
         }
     }
+    // A rail renamed moves no piece: the live daemon's scene still names
+    // it anew, as a fresh `board show` does (review of #1587).
+    p.ok(&["rail", "edit", "gnd", "--name", "0V"]);
+    let s = p.ok(&["board", "show", id]);
+    let scene = p.ok(&["board", "scene", id]);
+    assert_eq!(scene["nets"], s["nets"]);
+    assert!(
+        s["nets"].as_object().unwrap().values().any(|n| n == "0V"),
+        "{s}"
+    );
 }
