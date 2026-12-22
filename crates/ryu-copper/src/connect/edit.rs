@@ -490,9 +490,16 @@ pub struct Applied {
 
 impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
     /// Edits the copper built from `from` into the copper of `to`: holes
-    /// and items gone or changed removed, then holes and items new or
-    /// changed inserted, by key. Afterwards it equals `Copper::new(to)`.
-    /// The layers must be the same; when they aren't, build anew.
+    /// and then items gone or changed removed, then items and then holes
+    /// new or changed inserted, by key. Afterwards it equals
+    /// `Copper::new(to)`. The layers must be the same; when they aren't,
+    /// build anew.
+    ///
+    /// The order is only work, never the answer (the least fixed point is
+    /// the same in any order), but holes out first and in last mean a
+    /// via's drill never lies without the pad that holds it: alone it is
+    /// hard, and whatever it touches resolves only to go back to plain
+    /// when the pad comes (ryueda 21.D, #1277).
     pub fn apply_layout(
         &mut self,
         from: &crate::layout::Layout<K>,
@@ -503,28 +510,28 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
             "apply across different layers: build anew"
         );
         let mut n = Applied::default();
-        for (k, it) in &from.items {
-            if to.items.get(k) != Some(it) {
-                self.remove_item(k);
-                n.items += 1;
-            }
-        }
         for (k, h) in &from.holes {
             if to.holes.get(k) != Some(h) {
                 self.remove_hole(k);
                 n.holes += 1;
             }
         }
-        for (k, h) in &to.holes {
-            if from.holes.get(k) != Some(h) {
-                self.insert_hole(k.clone(), h.clone());
-                n.holes += usize::from(!from.holes.contains_key(k));
+        for (k, it) in &from.items {
+            if to.items.get(k) != Some(it) {
+                self.remove_item(k);
+                n.items += 1;
             }
         }
         for (k, it) in &to.items {
             if from.items.get(k) != Some(it) {
                 self.insert_item(k.clone(), it.clone());
                 n.items += usize::from(!from.items.contains_key(k));
+            }
+        }
+        for (k, h) in &to.holes {
+            if from.holes.get(k) != Some(h) {
+                self.insert_hole(k.clone(), h.clone());
+                n.holes += usize::from(!from.holes.contains_key(k));
             }
         }
         n
@@ -646,6 +653,123 @@ mod tests {
         take(&mut l, &mut c, "t");
         undrill(&mut l, &mut c, "v");
         assert!(c.islands().is_empty() && c.uncertain().is_empty());
+    }
+
+    /// A via's pads and drill applied together resolve nothing (ryueda
+    /// 21.D, #1277): items go in before holes and holes out before items,
+    /// so the drill never lies without the pad that holds it. Hole first,
+    /// the plane its edge runs through resolved and then went back to
+    /// plain (100 to 490 ms a route on the RP2040's planes).
+    #[test]
+    fn a_vias_pads_and_drill_applied_together_resolve_nothing() {
+        let mut without = board(2);
+        for layer in 0..2 {
+            let k = ["plane.top", "plane.bottom"][layer];
+            without.items.insert(
+                k,
+                block(
+                    layer,
+                    -5_000_000,
+                    -5_000_000,
+                    0,
+                    5_000_000,
+                    Polarity::Positive,
+                ),
+            );
+        }
+        let mut with = without.clone();
+        with.items.insert("v.top", pad(0, p(0, 0), 300_000, None));
+        with.items
+            .insert("v.bottom", pad(1, p(0, 0), 300_000, None));
+        with.holes.insert("v", via(p(0, 0), 200_000, (0, 1)));
+        let mut c = Copper::new(&without, BodyOptions::default());
+        let before = c.resolves();
+        c.apply_layout(&without, &with);
+        same(&c, &with);
+        assert_eq!(
+            c.resolves() - before,
+            0,
+            "the via put in resolved the plane"
+        );
+        c.apply_layout(&with, &without);
+        same(&c, &without);
+        assert_eq!(
+            c.resolves() - before,
+            0,
+            "the via taken out resolved the plane"
+        );
+        // The drill alone, which no pad holds, is hard: the plane resolves.
+        let mut bare = without.clone();
+        bare.holes.insert("v", via(p(0, 0), 200_000, (0, 1)));
+        c.apply_layout(&without, &bare);
+        same(&c, &bare);
+        assert!(c.is_resolved(&"plane.top"));
+    }
+
+    /// The plane design 1374 phase 10 imagined, resolved through: pieces
+    /// touching at their seams, a notch in the first, an unplated hole in
+    /// each. In the least fixed point only the notched piece resolves: a
+    /// piece holding its hole strictly inside keeps it soft while plain,
+    /// and plain it is forced by nothing. That is the cycle which made the
+    /// plan's frontier (resolved one-piece items kept as they were) unsafe:
+    /// such a piece is "resolved because its hole is hard" only if it is
+    /// already resolved. Drills and vias through it equal a rebuild
+    /// (ryueda 21.D, #1277).
+    #[test]
+    fn a_plane_of_pieces_holding_their_holes_is_plain_and_edits_as_a_rebuild() {
+        const N: i64 = 8;
+        const MM: i64 = 1_000_000;
+        let mut l = board(2);
+        let mut c = Copper::new(&l, BodyOptions::default());
+        let name = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+        for i in 0..N {
+            for j in 0..N {
+                let it = block(
+                    0,
+                    i * MM,
+                    j * MM,
+                    (i + 1) * MM,
+                    (j + 1) * MM,
+                    Polarity::Positive,
+                );
+                put(&mut l, &mut c, name(format!("pl{i:02}{j:02}")), it);
+            }
+        }
+        put(
+            &mut l,
+            &mut c,
+            "zz.notch",
+            block(0, 100_000, 100_000, 200_000, 200_000, Polarity::Negative),
+        );
+        for i in 0..N {
+            for j in 0..N {
+                let h = Hole {
+                    plated: false,
+                    ..via(p(i * MM + MM / 2, j * MM + MM / 2), 100_000, (0, 0))
+                };
+                drill(&mut l, &mut c, name(format!("h{i:02}{j:02}")), h);
+            }
+        }
+        assert!(c.is_resolved(&"pl0000"));
+        for i in 0..N {
+            for j in 0..N {
+                let k = name(format!("pl{i:02}{j:02}"));
+                assert_eq!(c.is_resolved(&k), (i, j) == (0, 0), "{k}");
+            }
+        }
+        // Only the notched piece's hole is hard: no plain piece holds it.
+        assert_eq!(c.hard_holes(0), ["h0000"]);
+        // A plated via at a seam's corner, its pads, a hole beside it: each
+        // edit equals a rebuild (`drill` and `put` check it).
+        let at = p(4 * MM, 4 * MM);
+        drill(&mut l, &mut c, "v", via(at, 200_000, (0, 1)));
+        put(&mut l, &mut c, "v.top", pad(0, at, 300_000, None));
+        put(&mut l, &mut c, "v.bottom", pad(1, at, 300_000, None));
+        undrill(&mut l, &mut c, "h0303");
+        take(&mut l, &mut c, "v.top");
+        undrill(&mut l, &mut c, "v");
+        take(&mut l, &mut c, "zz.notch");
+        assert!(!c.is_resolved(&"pl0000"));
     }
 
     /// ryueda 15.B: a via's net changed is its pads' claims changed, and

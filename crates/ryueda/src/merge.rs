@@ -431,9 +431,8 @@ pub fn newest(kind: &str) -> Option<u64> {
         crate::board::BOARD_KIND => crate::board::file::BOARD_NEWEST,
         crate::board::PLACEMENT_KIND | crate::board::TRACK_KIND => crate::board::file::NEWEST,
         crate::board::VIA_KIND => crate::board::file::VIA_NEWEST,
-        crate::board::HOLE_KIND | crate::board::file::KEEPOUT_KIND => {
-            crate::board::file::NEWEST_ITEM
-        }
+        crate::board::HOLE_KIND => crate::board::file::HOLE_NEWEST,
+        crate::board::file::KEEPOUT_KIND => crate::board::file::NEWEST_ITEM,
         crate::board::file::DRAWING_KIND | crate::board::file::POUR_KIND => crate::board::FORMAT,
         crate::board::preset::KIND => crate::board::preset::FORMAT,
         crate::import::record::KIND => crate::import::record::FORMAT,
@@ -600,9 +599,10 @@ mod tests {
             newest(crate::board::BOARD_KIND),
             Some(crate::board::file::BOARD_NEWEST)
         );
+        // A plated hole (#1383).
         assert_eq!(
             newest(crate::board::HOLE_KIND),
-            Some(crate::board::file::NEWEST_ITEM)
+            Some(crate::board::file::HOLE_NEWEST)
         );
     }
 

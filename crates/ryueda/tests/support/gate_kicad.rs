@@ -8,7 +8,11 @@
 //! (`tests/import/pinned.txt`), the import checks clean, C4 is 0805,
 //! `board drc` finds no error and the fabrication package exports
 //! (`import_corpus.rs`, `the_gate_rounds_replay`). Change it by running a
-//! round again, not by hand.
+//! round again, not by hand. The one exception (ryueda 23.B, #1795): the
+//! C4 swap was moved after C4's move, because 15.A's guard refuses the
+//! swap's interim courtyard overlap with U3; and the last write waives
+//! the source's own `silk_over_pad` findings, which 16.B's silk rules
+//! found after the round. The end state is the round's.
 
 #![allow(dead_code)]
 
@@ -45,13 +49,6 @@ pub fn script() -> Vec<Vec<String>> {
             "capacitor",
         ],
         &[
-            "component",
-            "edit",
-            "pfymeqbm5o/2sckjpqcla",
-            "--of",
-            "device_c_100nf_0805",
-        ],
-        &[
             "board",
             "track",
             "delete",
@@ -72,6 +69,13 @@ pub fn script() -> Vec<Vec<String>> {
             "85.9,-69.2",
             "--rotation",
             "180",
+        ],
+        &[
+            "component",
+            "edit",
+            "pfymeqbm5o/2sckjpqcla",
+            "--of",
+            "device_c_100nf_0805",
         ],
         &[
             "board",
@@ -123,6 +127,15 @@ pub fn script() -> Vec<Vec<String>> {
             "0.32mm",
             "--id",
             "r3",
+        ],
+        &[
+            "board",
+            "waive",
+            "yci26upqvz",
+            "--from-import",
+            "gb-cart256k-a",
+            "--code",
+            "silk_over_pad",
         ],
     ];
     commands

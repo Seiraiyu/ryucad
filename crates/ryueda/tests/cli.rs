@@ -11561,6 +11561,43 @@ fn a_boards_preset_is_edited_and_a_layer_mismatch_warned() {
     );
 }
 
+/// `board edit --preset` names a project preset and writes no stackup
+/// into the board (#1617: 3p2.A's copy is gone): the board follows its
+/// preset, so a later preset edit of the stackup reaches it.
+#[test]
+fn board_edit_preset_names_a_project_preset_without_copying_it() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.ok(&["preset", "create", "jlc-4l-vip", "--from", "jlc-4l"]);
+    p.ok(&["board", "edit", id, "--preset", "jlc-4l-vip"]);
+    let rel = format!("board/boards/{id}/board.json");
+    let file: Value =
+        serde_json::from_str(&fs::read_to_string(p.direct.join(&rel)).unwrap()).unwrap();
+    assert_eq!(file["preset"], "jlc-4l-vip", "{file}");
+    assert!(
+        file.get("stackup").is_none(),
+        "no copy of the preset's stackup: {file}"
+    );
+    // in2 is the preset's: the write resolves it (a dry run, so the buck's
+    // own vias' clearance doesn't decide the answer).
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        id,
+        "--net",
+        "n_r7_1",
+        "--layer",
+        "in2",
+        "--path",
+        "2,2",
+        "4,2",
+        "--id",
+        "t-in2",
+        "--dry-run",
+    ]);
+}
+
 /// #1474: a part tagged `dnp` leaves JLC's BOM and CPL and the generic pick
 /// and place, is marked in the BOM, and keeps its footprint on the board.
 #[test]
@@ -12021,8 +12058,27 @@ fn the_rp2040_board_is_routed_clean_and_exports() {
         })
         .collect();
     found.sort();
-    assert_eq!(found, RP2040_OFF_CENTRE, "{d}");
-    assert_eq!(s["warnings"], RP2040_OFF_CENTRE.len(), "{s}");
+    let (off, routed): (Vec<String>, Vec<String>) = found
+        .into_iter()
+        .partition(|f| f.starts_with("drc_connect_off_centre "));
+    assert_eq!(off, RP2040_OFF_CENTRE, "{d}");
+    // ryueda 16.D's copper and SMT pad rules, on by default, find these
+    // warnings in round 8.D's routing (the coxswain's Task 22 ruling: no
+    // waiver, they stay in `board drc`). 16.F's router is to route them
+    // clear (#1883): then this list is empty.
+    let mut by_code: std::collections::BTreeMap<String, usize> = Default::default();
+    for f in &routed {
+        *by_code
+            .entry(f.split(' ').next().unwrap().to_owned())
+            .or_default() += 1;
+    }
+    let by_code: Vec<(&str, usize)> = by_code.iter().map(|(c, n)| (c.as_str(), *n)).collect();
+    assert_eq!(by_code, RP2040_16D, "{d}");
+    assert_eq!(
+        s["warnings"],
+        RP2040_OFF_CENTRE.len() + RP2040_16D.iter().map(|(_, n)| n).sum::<usize>(),
+        "{s}"
+    );
     // And no waiver: the EP's nine thermal vias, waived as drc_via_in_pad
     // under #1475, lie wholly in a pad jlc-4l fills (ryueda 16.A).
     assert_eq!(s.get("waived"), None, "{s}");
@@ -12039,7 +12095,10 @@ fn the_rp2040_board_is_routed_clean_and_exports() {
         let b = &proj.boards[&bid];
         let board = b.board.item.as_ref().unwrap();
         assert_eq!(board.preset, "jlc-4l");
-        assert_eq!(ryueda::board::stackup::copper_count(board), 4);
+        assert_eq!(
+            ryueda::board::stackup::copper_count(&proj.presets, board),
+            4
+        );
         let pours: Vec<(String, CopperLayer)> = b
             .pours
             .values()
@@ -12089,6 +12148,16 @@ fn the_rp2040_board_is_routed_clean_and_exports() {
 }
 
 /// The four warnings 8.D's routed RP2040 carries since ryueda 22.B added
+/// The RP2040's warnings under ryueda 16.D's default rules, by code: what
+/// 16.F's router is to clear (#1883).
+const RP2040_16D: &[(&str, usize)] = &[
+    ("copper_acute_angle", 9),
+    ("smd_entry", 39),
+    ("smd_neck", 2),
+    ("smd_to_corner", 27),
+    ("smd_to_plane", 4),
+];
+
 /// `drc_connect_off_centre` (#1664): each by its message, sorted.
 const RP2040_OFF_CENTRE: [&str; 4] = [
     "drc_connect_off_centre track r112-0 touches vdosv2vn6l:J7/1 on bottom 762 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
@@ -12363,8 +12432,15 @@ fn the_tag_connect_crowds_the_qspi_escape() {
         .as_array()
         .unwrap_or_else(|| panic!("{d}"));
     assert!(!findings.is_empty(), "{d}");
+    // Open nets, and (ryueda 16.D) `smd_to_plane` warnings: with no
+    // copper yet, no decoupling capacitor's pad reaches a via into its
+    // plane.
     for f in findings {
-        assert_eq!(f["code"], "net_open", "only open nets: {f}");
+        let code = f["code"].as_str().unwrap();
+        assert!(
+            code == "net_open" || (code == "smd_to_plane" && f["severity"] == "warning"),
+            "only open nets: {f}"
+        );
     }
     let show = p.ok(&["board", "show", id]);
     let j11 = show["occurrences"]
@@ -13263,9 +13339,10 @@ fn a_route_that_shorts_two_nets_is_refused() {
     }
     assert_eq!(
         s["error"]["details"]["report"]["by_code"],
-        // The stub runs through a pad off its centre (ryueda 22.B's
-        // warning): Allegro would leave it dangling as well.
-        json!({"copper_dangling": 1, "drc_connect_off_centre": 1}),
+        // Its two open ends are 16.D's antennae, warnings beside the
+        // dangling error. (The off-centre warning this once counted was the
+        // buck's GND track from U1/7, which 16.D deleted.)
+        json!({"copper_antenna": 2, "copper_dangling": 1}),
         "{s}"
     );
 }
@@ -13748,6 +13825,56 @@ fn routed_ids_are_numbered_without_gaps() {
     assert_eq!(vias, want, "{v}");
 }
 
+/// A board on a project preset reads that preset's stackup when it has
+/// none of its own (#1617): one created on it routes on in1, and the
+/// buck's file named onto it by hand keeps its in1 pour.
+#[test]
+fn a_board_on_a_project_preset_reads_its_stackup() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.ok(&["preset", "create", "jlc-4l-vip", "--from", "jlc-4l"]);
+    p.ok(&[
+        "board",
+        "create",
+        "--design",
+        "supply",
+        "--preset",
+        "jlc-4l-vip",
+        "--rect",
+        "20,20",
+        "second",
+        "--id",
+        "second",
+    ]);
+    p.ok(&[
+        "board", "track", "add", "second", "--net", "n_r7_1", "--layer", "in1", "--path", "2,2",
+        "8,2", "--id", "t1",
+    ]);
+    // The buck's own board file, its preset named by hand (it has no
+    // stackup of its own): its GND pour on in1 still reads.
+    let rel = format!("board/boards/{id}/board.json");
+    let mut file: Value =
+        serde_json::from_str(&fs::read_to_string(p.direct.join(&rel)).unwrap()).unwrap();
+    assert!(file.get("stackup").is_none(), "{file}");
+    file["preset"] = json!("jlc-4l-vip");
+    p.write(&rel, &serde_json::to_string_pretty(&file).unwrap());
+    // The second board's parts are unplaced, so `check` fails; what
+    // matters is that no file of the buck is a layer it doesn't have.
+    let (_, check) = p.both_in("board", &["check"]);
+    assert!(
+        !check.to_string().contains("board_layer_not_found"),
+        "the in1 pour reads on the project preset: {check}"
+    );
+    let show = p.ok(&["board", "show", id, "--pours"]);
+    let gnd = show["pours"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == "gnd_in1")
+        .unwrap_or_else(|| panic!("the in1 pour: {show}"));
+    assert_eq!(gnd["layer"], "copper.in1", "{gnd}");
+}
+
 /// A via step onto an inner layer on a preset that makes only through
 /// vias places a through via, and the route goes on on that layer
 /// (#1264: round rp2040-2 was refused "would be blind or buried" and
@@ -14203,16 +14330,19 @@ fn the_buck_board_is_four_layers_clean_and_exports() {
     let s = p.ok(&["board", "status", id]);
     assert_eq!(s["unplaced"], 0, "{s}");
     assert_eq!(s["nets"]["open"], 0, "{s}");
-    // One track on a via 1 mm off its centre (ryueda 22.B's warning).
+    // No finding at all. 22.B's off-centre warning went with the 1 mm GND
+    // track 16.D deleted (U1/7's neck; the top pour joins U1/7), and
+    // the_rp2040_board_is_routed_clean_and_exports and the breakout's
+    // test still give it end to end.
     assert_eq!(
         (&s["errors"], &s["warnings"]),
-        (&json!(0), &json!(1)),
+        (&json!(0), &json!(0)),
         "{s}"
     );
     let d = p.ok(&["board", "drc", id]);
     assert_eq!(
         codes(&unwaived(&d["findings"])),
-        ["drc_connect_off_centre"],
+        Vec::<String>::new(),
         "{d}"
     );
     assert_eq!(d["incomplete"], false, "{d}");
@@ -14222,7 +14352,10 @@ fn the_buck_board_is_four_layers_clean_and_exports() {
         let b = &proj.boards[&bid];
         let board = b.board.item.as_ref().unwrap();
         assert_eq!(board.preset, "jlc-4l");
-        assert_eq!(ryueda::board::stackup::copper_count(board), 4);
+        assert_eq!(
+            ryueda::board::stackup::copper_count(&proj.presets, board),
+            4
+        );
         let pours: Vec<(String, CopperLayer)> = b
             .pours
             .values()
@@ -15573,6 +15706,148 @@ fn kicads_stock_0402_places_with_a_warning_for_its_own_art() {
     // Its designator on its own pad 1 is still an error, refused.
     let v = run(&["board", "place", "main", "R1", "--ref-at", "-0.51,0"]);
     assert_eq!(v["error"]["code"], "route_blocked", "{v}");
+}
+
+/// The smoke's board (`scripts/smoke-ryueda.sh`, the divider of three
+/// stock 0402s routed on the top), built as the smoke builds it: its DRC
+/// counts are the ones the smoke expects, so a rule that finds more there
+/// fails here in PR CI, not in a release's installers job (#1806).
+#[test]
+fn the_smokes_board_finds_what_the_smoke_expects() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/kicad");
+    copy_tree(&data, &root.join("kicad"));
+    let run = |args: &[&str]| -> Value {
+        let out = Command::cargo_bin("ryueda")
+            .unwrap()
+            .current_dir(&root)
+            .args(args)
+            .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+            .env("RYUEDA_RUNTIME_DIR", dir.path().join("run"))
+            .env("RYUEDA_CONFIG_DIR", dir.path().join("config"))
+            .env("RYUEDA_NO_DAEMON", "1")
+            .output()
+            .unwrap();
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let ok = |args: &[&str]| {
+        let v = run(args);
+        assert_eq!(v["ok"], true, "{args:?}: {v}");
+        v["result"].clone()
+    };
+    // The smoke's writes, in its order (smoke-ryueda.sh, "A board").
+    let script: &[&[&str]] = &[
+        &["init"],
+        &[
+            "import",
+            "kicad",
+            "kicad/symbols/Ryu_Test.kicad_sym",
+            "kicad/footprints/Ryu_Test.pretty",
+            "--models",
+            "kicad/3dmodels",
+        ],
+        &["rail", "add", "VIN", "--id", "vin", "--voltage", "5 V"],
+        &["rail", "add", "GND", "--id", "gnd"],
+        &["block", "create", "Divider", "--id", "top"],
+        &[
+            "component",
+            "add",
+            "top",
+            "--of",
+            "ryu_test_r",
+            "--id",
+            "r1",
+        ],
+        &[
+            "component",
+            "add",
+            "top",
+            "--of",
+            "ryu_test_r",
+            "--id",
+            "r2",
+            "--value",
+            "10k",
+        ],
+        &[
+            "component",
+            "add",
+            "top",
+            "--of",
+            "ryu_test_r",
+            "--id",
+            "r3",
+        ],
+        &["connect", "top/r1/1", "rail:VIN"],
+        &["net", "add", "top", "OUT", "--id", "out"],
+        &["connect", "top/r1/2", "OUT"],
+        &["connect", "top/r2/1", "OUT"],
+        &["connect", "top/r2/2", "rail:GND"],
+        &["connect", "top/r3/1", "rail:VIN"],
+        &["connect", "top/r3/2", "rail:GND"],
+        &["design", "create", "Divider", "--root", "top", "--id", "d"],
+        &[
+            "board", "create", "Main", "--design", "d", "--rect", "9,9", "--id", "main",
+        ],
+        &["board", "place", "main", "R1", "--at", "3,3"],
+        &["board", "place", "main", "R2", "--at", "6,3"],
+        &["board", "place", "main", "R3", "--at", "4.5,6"],
+        &[
+            "board", "track", "add", "main", "--net", "out", "--layer", "top", "--path", "R1/2",
+            "R2/1", "--id", "t1",
+        ],
+        &[
+            "board", "track", "add", "main", "--net", "rail:vin", "--layer", "top", "--path",
+            "R1/1", "2.49,6", "R3/1", "--id", "t2",
+        ],
+        &[
+            "board", "track", "add", "main", "--net", "rail:gnd", "--layer", "top", "--path",
+            "R2/2", "6.51,6", "R3/2", "--id", "t3",
+        ],
+    ];
+    for args in script {
+        ok(args);
+    }
+    let d = ok(&["board", "drc", "main"]);
+    assert_eq!(d["errors"], 0, "{d}");
+    assert_eq!(
+        d["counts"],
+        json!({"board_layer_empty": 1, "silk_over_pad": 6}),
+        "the smoke's counts (scripts/smoke-ryueda.sh): {d}"
+    );
+    let own = d["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["code"] == "silk_over_pad")
+        .all(|f| f["details"]["own_art"] == true);
+    assert!(own, "every silk warning is the footprint's own art: {d}");
+    // The smoke's four layers (ryueda 7.A): OUT down two vias to in1 and
+    // back; t1 then runs over both vias off their centres (#1664).
+    for args in [
+        &["board", "edit", "main", "--layers", "4"][..],
+        &[
+            "board", "via", "add", "main", "--net", "out", "--at", "4.2,3", "--id", "v1",
+        ],
+        &[
+            "board", "via", "add", "main", "--net", "out", "--at", "4.8,3", "--id", "v2",
+        ],
+        &[
+            "board", "track", "add", "main", "--net", "out", "--layer", "in1", "--path", "4.2,3",
+            "4.8,3", "--id", "t4",
+        ],
+    ] {
+        ok(args);
+    }
+    let d = ok(&["board", "drc", "main"]);
+    assert_eq!(d["errors"], 0, "{d}");
+    assert_eq!(
+        d["counts"],
+        json!({"drc_connect_off_centre": 1, "silk_over_pad": 6}),
+        "the smoke's four-layer counts (scripts/smoke-ryueda.sh): {d}"
+    );
 }
 
 /// ryueda 16.B's departure: a pour's tiles are one copper. A ground pad
@@ -19617,10 +19892,11 @@ fn the_bucks_bodies_keep_it_clean_and_model_it() {
     let p = Pair::buck_bodies();
     let id = buck_board::BOARD;
     let drc = p.ok(&["board", "drc", id]);
-    // Clean but for its one track off a via's centre (ryueda 22.B).
+    // Clean: 22.B's off-centre track went in 16.D (the buck's GND
+    // track from U1/7, redundant with the top pour).
     assert_eq!(
         codes(&unwaived(&drc["findings"])),
-        ["drc_connect_off_centre"],
+        Vec::<String>::new(),
         "{drc}"
     );
     let m = p.ok(&["board", "mcad", id, "--out", "m"]);
@@ -19660,10 +19936,11 @@ fn the_buck_fits_its_enclosure() {
     }
     let id = enclosure_board::BOARD;
     let drc = p.ok(&["board", "drc", id]);
-    // Clean but for the buck's one track off a via's centre (ryueda 22.B).
+    // Clean: 22.B's off-centre track went in 16.D (the buck's GND
+    // track from U1/7, redundant with the top pour).
     assert_eq!(
         codes(&unwaived(&drc["findings"])),
-        ["drc_connect_off_centre"],
+        Vec::<String>::new(),
         "{drc}"
     );
     let check = p.ok(&["board", "envelope", "apply", id, &envelope, "--check"]);
@@ -21455,10 +21732,18 @@ fn board_swap_keeps_locked_copper_and_names_it_stranded() {
     let stub = format!("{id}:track/stubsabcde");
     assert_eq!(v["removed"]["tracks"], json!([]), "{v}");
     assert_eq!(v["stranded"]["tracks"], json!([stub]), "{v}");
-    // #1682: and says why.
+    // #1682: and says why. 16.D's via in C4/1's pad (the buck's
+    // smd_to_plane repair) stays too: the ground pours hold it.
     assert_eq!(
         v["stranded_why"],
-        json!([{"ref": stub, "why": "locked"}]),
+        json!([
+            {"ref": stub, "why": "locked"},
+            {
+                "ref": format!("{id}:via/c4padvia"),
+                "why": "pour",
+                "by": [format!("{id}:pour/gnd_in1"), format!("{id}:pour/gnd_top")],
+            },
+        ]),
         "{v}"
     );
 }
@@ -22322,14 +22607,16 @@ fn a_schdot_becomes_a_title_block() {
 /// its own copper only when named; a class fans out its signals; the
 /// write is one change, done once and undone.
 /// A fanout's DRC delta: nothing but `silk_over_via` warnings (ryueda
-/// 16.B). Its vias don't keep clear of silk yet: one by U3 lies under
-/// its outline art, one under C8's designator; the fabricator prints
-/// silk over a tented via unevenly, a warning.
+/// 16.B) and `smd_to_corner` ones (16.D). Its vias don't keep clear of
+/// silk yet: one by U3 lies under its outline art, one under C8's
+/// designator; the fabricator prints silk over a tented via unevenly, a
+/// warning. And its stubs don't keep their first bend 0.2 mm out yet
+/// (U3/49's bends 0.17 mm out): #1883, for 16.F.
 fn adds_only_silk_over_via(v: &Value) {
     for f in v["drc"]["added"].as_array().unwrap() {
-        assert_eq!(
-            (&f["code"], &f["severity"]),
-            (&json!("silk_over_via"), &json!("warning")),
+        assert!(
+            ["silk_over_via", "smd_to_corner"].contains(&f["code"].as_str().unwrap())
+                && f["severity"] == "warning",
             "{v}"
         );
     }
@@ -22569,6 +22856,9 @@ fn board_fanout_refuses_typed_and_keeps_its_rule() {
         1,
     );
     p.ok(&["board", "unroute", id, "C4"]);
+    // 16.D's via in C4/1's pad (the buck's smd_to_plane repair) would
+    // leave C4/1 no fanout to need; the unroute leaves it, so delete it.
+    p.ok(&["board", "via", "delete", id, "c4padvia"]);
     p.ok(&["board", "rules", "set", id, "fanout.stub_max=0.1mm"]);
     let e = p.fails(&["board", "fanout", id, "C4"], "fanout_none", 1);
     assert_eq!(e["details"]["left"][0]["pad"], "C4/1", "{e}");
@@ -22720,8 +23010,8 @@ fn an_import_records_the_findings_its_source_carried() {
     assert_eq!(ids, sorted, "sorted, each once");
     // An unchanged update writes nothing, the record included.
     assert_eq!(p.ok(&["import", "update", &name])["changed"], json!([]));
-    // The demo as drawn: only 16.B's silk warnings, two designators on
-    // tented vias and TP1's own art by its pad.
+    // The demo as drawn: 16.B's silk warnings, two designators on tented
+    // vias and TP1's own art by its pad, and 16.D's one-layer blind via.
     let q = with_kicad_demo();
     let a = q.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
     let rec = record_of(&q, a["name"].as_str().unwrap());
@@ -22729,7 +23019,9 @@ fn an_import_records_the_findings_its_source_carried() {
 }
 
 /// The KiCad demo with 16.B's three silk warnings drawn out of it at the
-/// source: R12's and TP1's designators hidden, TP1's own silk line gone.
+/// source: R12's and TP1's designators hidden, TP1's own silk line gone;
+/// and 16.D's antenna: the blind via on N_R12_1, which joins only top
+/// where its two segments meet anyway, gone.
 fn with_kicad_demo_clean() -> Pair {
     let p = with_kicad_demo();
     let path = "src/ryu_demo.kicad_pcb";
@@ -22744,6 +23036,9 @@ fn with_kicad_demo_clean() -> Pair {
     let line = "(fp_line (start -0.15 -0.38) (end 0.15 -0.38) (stroke (width 0.12) (type solid)) (layer \"F.SilkS\") (uuid \"9db3eacd-90cf-5bb6-8728-5d123b6b8a91\"))";
     assert_eq!(pcb.matches(line).count(), 1, "TP1's silk line");
     pcb = pcb.replace(line, "");
+    let via = "\t(via blind (at 137.5 112.5) (size 0.6) (drill 0.3) (layers \"F.Cu\" \"In2.Cu\") (net 10) (uuid \"c44d1927-c2a2-50bc-ac08-b24579d40057\"))\n";
+    assert_eq!(pcb.matches(via).count(), 1, "N_R12_1's blind via");
+    pcb = pcb.replace(via, "");
     p.write(path, &pcb);
     p
 }
@@ -22763,8 +23058,12 @@ fn a_clean_sources_import_carries_nothing() {
     assert_eq!(c["findings"]["new"], json!([]), "{c}");
 }
 
-/// What the KiCad demo as drawn carries since 16.B: silk warnings only.
-const DEMO_CARRIED: [(&str, &str); 3] = [
+/// What the KiCad demo as drawn carries since 16.B: silk warnings, and
+/// since 16.D its one-layer blind via.
+const DEMO_CARRIED: [(&str, &str); 4] = [
+    // 16.D: the demo's blind via on N_R12_1 (top to in2) joins its net
+    // only on top, a stub through the board (copper_antenna).
+    ("copper_antenna", "via/dminrcmquo"),
     ("silk_over_pad", "TP1"),
     ("silk_over_via", "R12"),
     ("silk_over_via", "TP1"),
@@ -22845,14 +23144,14 @@ fn board_drc_says_which_findings_the_source_carried() {
             .any(|f| f["from_source"] == true),
         "{brief}"
     );
-    // The demo as drawn carries only 16.B's silk warnings: counted, never
-    // errors.
+    // The demo as drawn carries only warnings, 16.B's silk and 16.D's
+    // blind via: counted, never errors.
     let q = with_kicad_demo();
     let a = q.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
     let demo = a["name"].as_str().unwrap().to_owned();
     let drawn = report_of(&q, &["board", "drc", &only_board(&q)]);
     assert_eq!(drawn["errors"], 0, "{drawn}");
-    assert_eq!(drawn["from_source"][&demo]["count"], 3, "{drawn}");
+    assert_eq!(drawn["from_source"][&demo]["count"], 4, "{drawn}");
     // A board of no import: no field at all.
     let l = q.ok(&["board", "list"]);
     let design = l["boards"][0]["design"]
@@ -23193,6 +23492,186 @@ fn rule_writes_that_find_errors_are_kept() {
     );
 }
 
+/// #1358: #1357's fuzz input, 2,028 holes of 3.5 mm on a 0.2 mm pitch
+/// (about a million overlapping pairs, past 2 GB once), through `board
+/// drc`: one finding naming every hole, and a bounded report.
+#[test]
+fn thousands_of_overlapping_holes_are_one_drc_finding() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "40,30", "--id", "main",
+    ]);
+    let ops: Vec<Value> = (0..2_028_i64)
+        .map(|i| {
+            json!({
+                "at": [5_000_000 + (i % 52) * 200_000, 5_000_000 + (i / 52) * 200_000],
+                "drill": "3.5",
+                "id": format!("h{i}"),
+            })
+        })
+        .collect();
+    p.write("board/holes.json", &json!(ops).to_string());
+    p.ok(&[
+        "board",
+        "hole",
+        "add",
+        "main",
+        "--ops",
+        "@holes.json",
+        "--allow-errors",
+    ]);
+    let e = p.fails(&["board", "drc", "main"], "check_failed", 1);
+    let r = &e["details"]["report"];
+    assert_eq!(r["counts"]["drc_hole_spacing"], 1, "{}", r["counts"]);
+    let f = r["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["code"] == "drc_hole_spacing")
+        .unwrap();
+    assert_eq!(f["refs"].as_array().unwrap().len(), 2_028);
+    assert_eq!(f["details"]["overlapping"], 2_028);
+    assert!(r.get("truncated").is_none(), "{}", r["truncated"]);
+    // The answer is the hole list and little else, not a million pairs.
+    let size = e.to_string().len();
+    assert!(size < 200_000, "{size} bytes");
+}
+
+/// #1383: a plated hole of no part: its ring on every layer, its net,
+/// its drill in the plated file, refused without a ring.
+#[test]
+fn a_plated_hole_has_a_ring_a_net_and_a_plated_drill() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    let pads = p.ok(&["board", "show", "main", "--pads"])["pads"].clone();
+    let net = pads
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["reference"] == "main:R1/2")
+        .unwrap()["net"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let h = p.ok(&[
+        "board",
+        "hole",
+        "add",
+        "main",
+        "--at",
+        "25,15",
+        "--drill",
+        "3.2",
+        "--plated",
+        "--pad",
+        "6",
+        "--net",
+        &net,
+        "--id",
+        "m1",
+        "--allow-errors",
+    ]);
+    let hole = &h["holes"][0]["hole"];
+    assert_eq!(hole["plated"], true);
+    assert_eq!(hole["pad_nm"], 6_000_000);
+    assert_eq!(hole["net"], json!(net));
+    assert_eq!(hole["format"], 3);
+    p.ok(&[
+        "board", "hole", "add", "main", "--at", "5,15", "--drill", "3.2", "--plated", "--pad", "6",
+        "--id", "m2",
+    ]);
+    for (ops, param) in [
+        (r#"[{"at":["5","5"],"drill":"3.2","plated":true}]"#, "pad"),
+        (
+            r#"[{"at":["5","5"],"drill":"3.2","plated":true,"pad":"3"}]"#,
+            "pad",
+        ),
+        (r#"[{"at":["5","5"],"drill":"3.2","pad":"6"}]"#, "pad"),
+    ] {
+        let e = p.fails(
+            &["board", "hole", "add", "main", "--ops", ops],
+            "invalid_param",
+            1,
+        );
+        assert_eq!(e["details"]["param"], param, "{e}");
+    }
+    // The rings are pads of no part, on every layer.
+    let pads = p.ok(&["board", "show", "main", "--pads"])["pads"].clone();
+    let ring = pads
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["reference"] == "main:hole/m1")
+        .unwrap_or_else(|| panic!("{pads}"));
+    assert_eq!(ring["net"], json!(net));
+    // m1 is the net's, unrouted to R1/2: an open naming it; m2, of no
+    // net, alone, is nothing.
+    let e = p.fails(&["board", "drc", "main"], "check_failed", 1);
+    let findings = e["details"]["report"]["findings"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert!(
+        findings
+            .iter()
+            .any(|f| f["code"] == "net_open" && f.to_string().contains("main:hole/m1")),
+        "{findings:?}"
+    );
+    assert!(
+        !findings
+            .iter()
+            .any(|f| f.to_string().contains("main:hole/m2")),
+        "{findings:?}"
+    );
+    p.ok(&["board", "export", "main", "--out", "fab", "--allow-errors"]);
+    for top in [&p.direct, &p.daemon] {
+        let pth = fs::read_to_string(top.join("board/fab/main-pth.drl")).unwrap();
+        assert!(pth.contains("Plated,PTH,MechanicalDrill"), "{pth}");
+        let npth = fs::read_to_string(top.join("board/fab/main-npth.drl")).unwrap_or_default();
+        assert!(!npth.contains("MechanicalDrill"), "{npth}");
+        let gtl = fs::read_to_string(top.join("board/fab/main-copper-top.gtl")).unwrap();
+        assert!(gtl.contains("WasherPad"), "{gtl}");
+    }
+    // IPC-2581 (main's, forwarded): the ring is copper on its net on
+    // every layer, and the hole is in the plated drill layer.
+    p.ok(&[
+        "board",
+        "export",
+        "main",
+        "--out",
+        "ipc",
+        "--format",
+        "ipc2581",
+        "--allow-errors",
+    ]);
+    for top in [&p.direct, &p.daemon] {
+        let xml = fs::read_to_string(top.join("board/ipc/main.ipc2581.xml")).unwrap();
+        let back = ryu_ipc2581::read::read(&xml).unwrap();
+        let (layer, holes) = back
+            .holes
+            .iter()
+            .find(|(_, hs)| hs.iter().any(|h| h.0 == [25_000_000, 15_000_000]))
+            .unwrap_or_else(|| panic!("{:?}", back.holes));
+        assert_eq!(layer, "drill.pth", "{:?}", back.holes);
+        assert!(holes.iter().any(|h| h.1 == 3_200_000), "{holes:?}");
+        for l in &back.layers {
+            if !l.starts_with("copper") && !["top", "bottom"].contains(&l.as_str()) {
+                continue;
+            }
+            assert!(
+                back.features
+                    .get(l)
+                    .is_some_and(|sets| sets.iter().any(|x| x.0.as_deref() == Some(net.as_str()))),
+                "{l}: {:?}",
+                back.features.get(l)
+            );
+        }
+    }
+}
+
 /// ryueda 16.C: the breakout with its bottom layer split under the top
 /// tracks round U2: two ground pours either side of x = 5.5 mm, each
 /// joined to the ground bus below them.
@@ -23249,6 +23728,77 @@ fn splits_of(p: &Pair) -> Vec<Value> {
         .filter(|f| f["code"] == "drc_reference_split")
         .cloned()
         .collect()
+}
+
+/// The findings of `code` in the routed breakout's DRC.
+fn breakout_findings(p: &Pair, code: &str) -> Vec<Value> {
+    let drc = p
+        .run_in(&p.direct, "board", &["board", "drc", breakout_board::BOARD])
+        .1;
+    let report = if drc["ok"] == true {
+        drc["result"].clone()
+    } else {
+        drc["error"]["details"]["report"].clone()
+    };
+    report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["code"] == code)
+        .cloned()
+        .collect()
+}
+
+/// The routed breakout: [`Pair::breakout`] with its board's script.
+fn routed_breakout() -> Pair {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    p
+}
+
+/// ryueda 16.D: a via deleted under a track leaves its end touching
+/// nothing, `copper_antenna`, a warning naming the track, its stub from
+/// the open end to U2/2's pad; deleting the track clears it.
+#[test]
+fn a_stub_left_by_a_deleted_via_is_an_antenna() {
+    let p = routed_breakout();
+    let id = breakout_board::BOARD;
+    assert!(breakout_findings(&p, "copper_antenna").is_empty());
+    // g_u2 joins gnd_u2 on top; the bottom bus runs through it.
+    p.ok(&["board", "via", "delete", id, "g_u2", "--allow-errors"]);
+    let found = breakout_findings(&p, "copper_antenna");
+    assert_eq!(found.len(), 1, "{found:#?}");
+    let f = &found[0];
+    assert_eq!(f["severity"], "warning", "{f}");
+    // gnd_u2 runs from U2/2 to the via: its last point is open.
+    assert_eq!(f["refs"], json!([format!("{id}:track/gnd_u2#end")]), "{f}");
+    assert_eq!(f["details"]["at"], json!([4_850_000, 2_000_000]), "{f}");
+    assert_eq!(f["details"]["layer"], "top", "{f}");
+    assert_eq!(f["details"]["net"], "rail:gnd", "{f}");
+    // The stub stops at U2/2's copper, short of its centre.
+    let pads = p.ok(&["board", "show", id, "--pads"])["pads"].clone();
+    let u2 = pads
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["reference"] == format!("{id}:U2/2"))
+        .unwrap()
+        .clone();
+    let (x, y) = (
+        u2["at"][0].as_i64().unwrap() - 4_850_000,
+        u2["at"][1].as_i64().unwrap() - 2_000_000,
+    );
+    let centre = ((x * x + y * y) as f64).sqrt();
+    let len = f["details"]["length_nm"].as_i64().unwrap();
+    assert!(
+        len > 0 && (len as f64) < centre,
+        "{len} against {centre}: {f}"
+    );
+    p.ok(&["board", "track", "delete", id, "gnd_u2", "--allow-errors"]);
+    assert!(breakout_findings(&p, "copper_antenna").is_empty());
 }
 
 /// ryueda 16.C: a track over a split in the layer next to it is
@@ -24174,6 +24724,89 @@ fn the_rp2040_gains_a_bus_port_and_an_spi_harness() {
     );
     assert!(kinds["harness"].contains("flash/s1"), "{kinds:?}");
     assert!(kinds["bus"].contains("flash/s1"), "{kinds:?}");
+}
+
+/// ryueda 16.D: a via whose span the layer pairs don't name is
+/// `drc_layer_pair`, an error; a scoped rule's pairs let it through.
+#[test]
+fn a_via_outside_the_layer_pairs_is_refused() {
+    let p = Pair::breakout();
+    p.ok(&["preset", "create", "acme-4l", "--from", "jlc-4l"]);
+    p.ok(&["preset", "edit", "acme-4l", "blind_vias=true"]);
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "26,20", "--layers", "4", "--id",
+        "main", "--preset", "acme-4l",
+    ]);
+    p.ok(&[
+        "board",
+        "rules",
+        "set",
+        "main",
+        "layer_pairs=top:bottom,top:in1",
+    ]);
+    let pairs = |p: &Pair| -> Vec<Value> {
+        let drc = p.run_in(&p.direct, "board", &["board", "drc", "main"]).1;
+        let report = if drc["ok"] == true {
+            drc["result"].clone()
+        } else {
+            drc["error"]["details"]["report"].clone()
+        };
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["code"] == "drc_layer_pair")
+            .cloned()
+            .collect()
+    };
+    p.ok(&[
+        "board",
+        "via",
+        "add",
+        "main",
+        "--net",
+        "rail:gnd",
+        "--at",
+        "10,10",
+        "--from",
+        "top",
+        "--to",
+        "in2",
+        "--id",
+        "v1",
+        "--allow-errors",
+    ]);
+    let f = pairs(&p);
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!(f[0]["severity"], "error", "{f:?}");
+    assert_eq!(f[0]["refs"], json!(["main:via/v1"]), "{f:?}");
+    assert_eq!(
+        f[0]["details"]["allowed"],
+        json!([["top", "bottom"], ["top", "in1"]]),
+        "{f:?}"
+    );
+    assert_eq!(f[0]["details"]["from"], "top", "{f:?}");
+    assert_eq!(f[0]["details"]["to"], "in2", "{f:?}");
+    assert_eq!(f[0]["details"]["rule"], "board", "{f:?}");
+    p.ok(&[
+        "board", "via", "add", "main", "--net", "rail:gnd", "--at", "14,10", "--from", "top",
+        "--to", "in1", "--id", "v2",
+    ]);
+    assert_eq!(pairs(&p).len(), 1, "only v1");
+    p.ok(&[
+        "board",
+        "rules",
+        "add",
+        "main",
+        "gnd-pairs",
+        "--scope",
+        r#"{"net":"rail:gnd"}"#,
+        "--priority",
+        "1",
+        "layer_pairs=top:in1,top:in2",
+    ]);
+    // A scoped rule's pairs replace the board's, whole.
+    assert!(pairs(&p).is_empty(), "{:?}", pairs(&p));
 }
 
 /// ryueda 18.D: a project rule's findings appear wherever the lint's do,

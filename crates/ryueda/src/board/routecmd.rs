@@ -417,7 +417,7 @@ fn route_by_id(
     let unit = p.manifest.default_unit;
     let b = &p.boards[&id];
     let file = board_of(b)?;
-    let n = super::stackup::copper_count(file);
+    let n = super::stackup::copper_count(&p.presets, file);
     let board_s = id.to_string();
     let given = match field(ask, "net").and_then(Value::as_str) {
         Some(t) => Some(net_of(&nets(p, &file.design)?, &file.design, t)?),
@@ -1299,13 +1299,13 @@ pub(crate) fn added_errors(
 /// error only when it joins nets no earlier one of its code joined
 /// (the request guard's, ryueda 15.A, and the certificate's before it
 /// narrows them to what was written).
-pub(crate) fn new_errors<'a>(
-    before: &[super::drc::Finding],
+pub(crate) fn new_errors<'a, B: std::borrow::Borrow<super::drc::Finding>>(
+    before: &[B],
     after: &'a [super::drc::Finding],
 ) -> Vec<&'a super::drc::Finding> {
-    let old: BTreeSet<&str> = before.iter().map(|f| f.id.as_str()).collect();
+    let old: BTreeSet<&str> = before.iter().map(|f| f.borrow().id.as_str()).collect();
     let joined_before: BTreeSet<(String, BTreeSet<String>)> =
-        before.iter().filter_map(joined).collect();
+        before.iter().filter_map(|f| joined(f.borrow())).collect();
     after
         .iter()
         .filter(|f| f.is_error() && !NOT_LEGALITY.contains(&f.code) && !old.contains(f.id.as_str()))

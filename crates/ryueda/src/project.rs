@@ -565,7 +565,7 @@ pub struct Project {
     /// boards naming a design the project doesn't have.
     pub board_faults: Vec<Fault>,
     /// A project's own fab presets (design 924), by ID; in the revision.
-    pub presets: BTreeMap<Id, Loaded<crate::board::preset::Preset>>,
+    pub presets: crate::board::preset::Presets,
     /// Design imports' records (design 1145), by name; in the revision.
     pub imports: BTreeMap<Id, Loaded<crate::import::record::Record>>,
     /// Testbenches (design 1144, 12.C), by ID, each with its own faults;
@@ -797,11 +797,13 @@ impl Project {
         let stage = crate::profile::stage("load.design");
         let mut conn = design::load(src)?;
         drop(stage);
+        // Presets before boards: a board on a project preset judges its
+        // routes on that preset's copper layers (#1617).
+        let (presets, preset_faults) = crate::board::preset::load(src)?;
         let stage = crate::profile::stage("load.boards");
-        let (boards, board_loads) = crate::board::load::load_parts(src)?;
+        let (boards, board_loads) = crate::board::load::load_parts(src, &presets)?;
         drop(stage);
         let _stage = crate::profile::stage("load.rest");
-        let (presets, preset_faults) = crate::board::preset::load(src)?;
         let mut board_rest = preset_faults;
         // Design imports' records (design 1145): their faults beside the
         // boards' as the presets' are.
@@ -1221,7 +1223,7 @@ impl Project {
         for (name, rels) in by {
             let id = Id::parse(name, "board").ok();
             let carried = match id.as_ref().and_then(|i| self.boards.get(i)) {
-                Some(old) => crate::board::load::update(src, old, &rels)?,
+                Some(old) => crate::board::load::update(src, old, &rels, &self.presets)?,
                 None => None,
             };
             let kept = carried.is_some();
@@ -1241,7 +1243,8 @@ impl Project {
                         .find(|(n, _)| n == name)
                         .map(|(_, k)| k);
                     if let Some(kind) = kind {
-                        let (b, f) = crate::board::load::load_entry(src, name, kind)?;
+                        let (b, f) =
+                            crate::board::load::load_entry(src, name, kind, &self.presets)?;
                         p.board_parts.loaded.insert(name.to_owned(), f);
                         if let Some(b) = b {
                             p.boards.insert(b.id.clone(), b);
@@ -1322,7 +1325,7 @@ impl Project {
                 r,
                 &preset,
                 &classes,
-                crate::board::stackup::of(board).copper(),
+                crate::board::stackup::of(&p.presets, board).copper(),
             ) {
                 out.push(f.with("path", &path));
             }

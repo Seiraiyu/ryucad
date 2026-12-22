@@ -99,7 +99,7 @@ impl DocStore {
     pub fn has(&self, hashes: &[String]) -> Result<Vec<String>> {
         let mut held = Vec::new();
         for chunk in hashes.chunks(HAS_BATCH) {
-            let v = schema1(self.client.post(
+            let v = schema1(self.client.post_read(
                 &self.path("/documents/has"),
                 &json!({"schema": 1, "blake3": chunk}),
             )?)?;

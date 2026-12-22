@@ -123,7 +123,9 @@ fn read(src: &dyn Source, path: &str) -> Result<std::sync::Arc<[u8]>> {
 /// board's. A folder with no files (what undoing a creation leaves) is
 /// no board.
 pub fn load(src: &dyn Source) -> Result<(BTreeMap<Id, BoardFiles>, Vec<Fault>)> {
-    let (boards, faults) = load_parts(src)?;
+    // No project's presets here: a board on one reads as the default's
+    // copper (the project loads presets first, `load_parts`; #1617).
+    let (boards, faults) = load_parts(src, &Default::default())?;
     Ok((boards, faults.into_values().flatten().collect()))
 }
 
@@ -134,11 +136,11 @@ pub type Parts = (BTreeMap<Id, BoardFiles>, BTreeMap<String, Vec<Fault>>);
 /// [`load`], with the faults of each entry of `boards/` apart, by its
 /// name (ryueda 21.B): a write re-judges only the boards it wrote, and
 /// the entries concatenate in name order, as `boards/` lists them.
-pub fn load_parts(src: &dyn Source) -> Result<Parts> {
+pub fn load_parts(src: &dyn Source, presets: &super::preset::Presets) -> Result<Parts> {
     let mut boards = BTreeMap::new();
     let mut faults = BTreeMap::new();
     for (name, kind) in src.list(BOARDS)? {
-        let (b, f) = load_entry(src, &name, kind)?;
+        let (b, f) = load_entry(src, &name, kind, presets)?;
         if let Some(b) = b {
             boards.insert(b.id.clone(), b);
         }
@@ -154,6 +156,7 @@ pub fn load_entry(
     src: &dyn Source,
     name: &str,
     kind: Kind,
+    presets: &super::preset::Presets,
 ) -> Result<(Option<BoardFiles>, Vec<Fault>)> {
     let dir = join(BOARDS, name);
     let mut faults = Vec::new();
@@ -164,7 +167,7 @@ pub fn load_entry(
             return Ok((None, faults));
         }
     };
-    let b = load_one(src, id, &dir, &mut faults)?;
+    let b = load_one(src, id, &dir, &mut faults, presets)?;
     Ok((b, faults))
 }
 
@@ -181,6 +184,7 @@ fn load_one(
     id: Id,
     dir: &str,
     faults: &mut Vec<Fault>,
+    presets: &super::preset::Presets,
 ) -> Result<Option<BoardFiles>> {
     let mut hashes: BTreeMap<String, [u8; 32]> = BTreeMap::new();
     let mut board = None;
@@ -363,7 +367,7 @@ fn load_one(
     }
     // Routes judged against the board's stackup.
     if let Some(Loaded { item: Ok(b), .. }) = &board {
-        let n = super::stackup::copper_count(b);
+        let n = super::stackup::copper_count(presets, b);
         for (kid, k) in keepouts.iter_mut() {
             judge_keepout(k, n, &route_path(&id, KEEPOUTS, kid));
         }
@@ -496,7 +500,9 @@ fn read_route<T: serde::de::DeserializeOwned + Clone + Send + Sync + 'static>(
     .contains(&kind)
     {
         FORMAT
-    } else if [HOLE_KIND, KEEPOUT_KIND].contains(&kind) {
+    } else if kind == HOLE_KIND {
+        super::file::HOLE_NEWEST
+    } else if kind == KEEPOUT_KIND {
         super::file::NEWEST_ITEM
     } else if kind == VIA_KIND {
         super::file::VIA_NEWEST
@@ -580,11 +586,16 @@ fn judge_via(v: &mut Loaded<Via>, n: usize, path: &str) {
 /// #1126). `None` where only a whole read can say: the board file or its
 /// rules written, a board file that doesn't read, or a path that isn't
 /// one route or placement file; the caller reads the board whole.
-pub fn update(src: &dyn Source, old: &BoardFiles, written: &[&str]) -> Result<Option<BoardFiles>> {
+pub fn update(
+    src: &dyn Source,
+    old: &BoardFiles,
+    written: &[&str],
+    presets: &super::preset::Presets,
+) -> Result<Option<BoardFiles>> {
     let Ok(file) = &old.board.item else {
         return Ok(None);
     };
-    let n = super::stackup::copper_count(file);
+    let n = super::stackup::copper_count(presets, file);
     let dir = join(BOARDS, old.id.as_str());
     let mut b = old.clone();
     for rel in written {
@@ -783,6 +794,23 @@ fn hole_faults(h: &Hole) -> Vec<Fault> {
     if h.drill_nm <= 0 {
         out.push(invalid("a hole's drill is positive", "/drill_nm"));
     }
+    // #1383: a ring and a net are a plated hole's; its ring is wider than
+    // its drill.
+    match (h.plated, h.pad_nm) {
+        (true, None) => out.push(invalid(
+            "a plated hole has a pad (its ring's diameter)",
+            "/pad_nm",
+        )),
+        (false, Some(_)) => out.push(invalid("only a plated hole has a pad", "/pad_nm")),
+        (true, Some(d)) if d <= h.drill_nm => out.push(invalid(
+            "a plated hole's pad is wider than its drill",
+            "/pad_nm",
+        )),
+        _ => {}
+    }
+    if h.net.is_some() && !h.plated {
+        out.push(invalid("only a plated hole has a net", "/net"));
+    }
     if out_of_range(&h.at) {
         out.push(range("/at"));
     }
@@ -912,6 +940,33 @@ impl BoardFiles {
 mod tests {
     use super::*;
 
+    /// #1383: a ring and a net are a plated hole's, and its ring is wider
+    /// than its drill.
+    #[test]
+    fn a_plated_holes_ring_and_net_are_checked() {
+        let h = |plated: bool, pad: Option<i64>, net: Option<&str>| Hole {
+            at: [0, 0],
+            drill_nm: 3_200_000,
+            plated,
+            pad_nm: pad,
+            net: net.map(Into::into),
+            unused: Default::default(),
+            mcad: None,
+        };
+        let pointers = |x: Hole| -> Vec<String> {
+            hole_faults(&x)
+                .iter()
+                .map(|f| f.error.details["pointer"].as_str().unwrap_or("").to_owned())
+                .collect()
+        };
+        assert!(pointers(h(true, Some(6_000_000), Some("rail:gnd"))).is_empty());
+        assert!(pointers(h(false, None, None)).is_empty());
+        assert_eq!(pointers(h(true, None, None)), ["/pad_nm"]);
+        assert_eq!(pointers(h(true, Some(3_200_000), None)), ["/pad_nm"]);
+        assert_eq!(pointers(h(false, Some(6_000_000), None)), ["/pad_nm"]);
+        assert_eq!(pointers(h(false, None, Some("rail:gnd"))), ["/net"]);
+    }
+
     #[test]
     fn a_via_layer_outside_its_span_or_a_bad_diameter_is_a_fault() {
         let via = r#"{"at":[1000000,1000000],"diameter_nm":600000,"drill_nm":300000,"format":3,"kind":"ryueda.via","layers":{"in1":0},"net":"a"}"#;
@@ -977,7 +1032,7 @@ mod tests {
             ("boards/notes.txt", "x"),
             ("boards/Bad Name/board.json", BOARD),
         ]);
-        let (_, parts) = load_parts(&f).unwrap();
+        let (_, parts) = load_parts(&f, &Default::default()).unwrap();
         let names: Vec<&str> = parts.keys().map(String::as_str).collect();
         assert_eq!(names, ["Bad Name", "b", "notes.txt"]);
         assert_eq!(parts["b"].len(), 1);
@@ -1022,7 +1077,9 @@ mod tests {
             "tracks/t1.json",
             "documents/fab.json",
         ];
-        let got = update(&after, &old, &written).unwrap().expect("carried");
+        let got = update(&after, &old, &written, &Default::default())
+            .unwrap()
+            .expect("carried");
         assert_eq!(format!("{got:?}"), format!("{:?}", whole(&after)));
         let t2 = &got.tracks[&Id::parse("t2", "track").unwrap()];
         assert!(!t2.faults.is_empty());
@@ -1039,7 +1096,12 @@ mod tests {
             "tracks/x/y.json",
             "other/z.json",
         ] {
-            assert!(update(&before, &old, &[w]).unwrap().is_none(), "{w}");
+            assert!(
+                update(&before, &old, &[w], &Default::default())
+                    .unwrap()
+                    .is_none(),
+                "{w}"
+            );
         }
     }
 
