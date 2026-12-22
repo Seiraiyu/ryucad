@@ -789,6 +789,112 @@ pub const CATALOGUE: &[Kind] = &[
         &["Neck width", "Neck length"],
         &[],
     ),
+    // ryueda 16.E's placement rows (design 1360 phase 8).
+    // `component_spacing`: off until set (Q2259), since no default suits
+    // every assembly house; when set, by facing (side, end, corner).
+    k(
+        "component_spacing",
+        "Component spacing",
+        "length",
+        Pair,
+        &["drc_component_spacing"],
+        Pairwise,
+        &["Component Clearance"],
+        &["Component spacing matrix (DFA)"],
+        &[],
+    ),
+    // `orientations`: any until set, since a part's rotation is the
+    // designer's unless the assembly house limits it.
+    k(
+        "orientations",
+        "Permitted orientations",
+        "angle",
+        Single,
+        &["placement_orientation"],
+        PerObject,
+        &["Component Orientations"],
+        &["Component orientation"],
+        &[],
+    ),
+    // `polarised_same`: off until set; one rotation for a class's parts
+    // speeds inspection, but is a house's choice.
+    k(
+        "polarised_same",
+        "One rotation per class",
+        "flag",
+        Single,
+        &["placement_orientation"],
+        Whole,
+        &[],
+        &[],
+        &[],
+    ),
+    // `sides`: both until set, since a board may be assembled on both.
+    k(
+        "sides",
+        "Permitted sides",
+        "sides",
+        Single,
+        &["placement_side"],
+        PerObject,
+        &["Permitted Layers"],
+        &[],
+        &[],
+    ),
+    // `under_parts`: warn, and forbid under fine pitch (the built-in
+    // rule:ryueda-fine-pitch), because copper under a fine-pitch part
+    // can't be inspected or reworked.
+    k(
+        "under_parts",
+        "Routing under parts",
+        "level",
+        Single,
+        &["drc_under_part"],
+        PerObject,
+        &[],
+        &["Route / via keepouts in packages, routing under parts"],
+        &[],
+    ),
+    // `part_classes`: none until defined, but the built-in
+    // ryueda-fine-pitch (pitch under 0.8 mm).
+    k(
+        "part_classes",
+        "Part classes",
+        "query",
+        Board,
+        &[],
+        Not,
+        &[],
+        &[],
+        &[],
+    ),
+    // `rooms`: none until drawn; a room is a file of its own
+    // (`rooms/<id>.json`), not a rule.
+    k(
+        "rooms",
+        "Rooms",
+        "file",
+        Board,
+        &["room_outside", "room_intruder"],
+        PerObject,
+        &["Room Definition"],
+        &["Region constraints"],
+        &[],
+    ),
+    // `keepout_height`: a footprint keepout's `max_height_nm` (ryueda
+    // 16.E), judged against the heights of other parts' bodies; none
+    // until a footprint sets it.
+    k(
+        "keepout_height",
+        "Height under a keepout",
+        "length",
+        Board,
+        &["drc_keepout_height", "keepout_height_unknown"],
+        PerObject,
+        &["Height"],
+        &["Component height"],
+        &[],
+    ),
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -990,16 +1096,24 @@ pub const ALTIUM: &[(&str, &str, Status)] = &[
         "High Speed",
         Status::Covered(&["return_path", "return_stitch_max"]),
     ),
-    ("Room Definition", "Placement", Status::Planned("16.E")),
-    ("Component Clearance", "Placement", Status::Planned("16.E")),
+    ("Room Definition", "Placement", Status::Covered(&["rooms"])),
+    (
+        "Component Clearance",
+        "Placement",
+        Status::Covered(&["component_spacing"]),
+    ),
     (
         "Component Orientations",
         "Placement",
-        Status::Planned("16.E"),
+        Status::Covered(&["orientations"]),
     ),
-    ("Permitted Layers", "Placement", Status::Planned("16.E")),
-    ("Nets to Ignore", "Placement", Status::Planned("16.E")),
-    ("Height", "Placement", Status::Planned("16.E")),
+    ("Permitted Layers", "Placement", Status::Covered(&["sides"])),
+    (
+        "Nets to Ignore",
+        "Placement",
+        Status::Covered(&["component_spacing"]),
+    ),
+    ("Height", "Placement", Status::Covered(&["keepout_height"])),
     (
         "Impedance",
         "Signal Integrity",
@@ -1070,7 +1184,7 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
         "Spacing",
         Status::Covered(&["clearance"]),
     ),
-    ("Region constraints", "Spacing", Status::Planned("16.E")),
+    ("Region constraints", "Spacing", Status::Covered(&["rooms"])),
     (
         "Same Net Spacing",
         "Same Net Spacing",
@@ -1122,14 +1236,24 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
     (
         "Component spacing matrix (DFA)",
         "Assembly",
-        Status::Planned("16.E"),
+        Status::Covered(&["component_spacing"]),
     ),
-    ("Component height", "Assembly", Status::Planned("16.E")),
-    ("Component orientation", "Assembly", Status::Planned("16.E")),
+    (
+        "Component height",
+        "Assembly",
+        Status::Covered(&["keepout_height"]),
+    ),
+    (
+        "Component orientation",
+        "Assembly",
+        Status::Covered(&["orientations"]),
+    ),
+    // Pin-to-pin spacing between parts is pad-to-pad clearance between
+    // their nets (plan 1584's decisions): `clearance_by` smd_pad/smd_pad.
     (
         "Pin-to-pin spacing (DFA)",
         "Assembly",
-        Status::Planned("16.E"),
+        Status::Covered(&["clearance_by"]),
     ),
     (
         "Outline: route/shape/via to outline",
@@ -1193,7 +1317,7 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
     (
         "Route / via keepouts in packages, routing under parts",
         "Placement",
-        Status::Planned("16.E"),
+        Status::Covered(&["under_parts"]),
     ),
 ];
 
@@ -1234,6 +1358,28 @@ pub fn json(only: Option<&str>) -> serde_json::Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn no_row_is_left_planned_for_16e() {
+        for (name, _, st) in ALTIUM.iter().chain(ALLEGRO.iter()) {
+            assert!(
+                !matches!(st, Status::Planned("16.E")),
+                "{name} is still planned for 16.E"
+            );
+        }
+        for key in [
+            "component_spacing",
+            "orientations",
+            "polarised_same",
+            "sides",
+            "under_parts",
+            "part_classes",
+            "rooms",
+            "keepout_height",
+        ] {
+            assert!(CATALOGUE.iter().any(|k| k.key == key), "{key} has no row");
+        }
+    }
+
     use super::*;
 
     /// #1746: every code the catalogue names is one DRC raises, but the
@@ -1305,9 +1451,12 @@ mod tests {
         );
     }
 
-    /// Kinds no `rules set` key sets (ryueda 16.D): antennae are on with
-    /// no value; set its severity.
-    const NOT_SET: &[&str] = &["antennae"];
+    /// Kinds no `rules set` key sets: antennae are on with no value, set
+    /// its severity (ryueda 16.D); part classes are `rules.json`'s
+    /// `part_classes`, written in the file, rooms are files of their own
+    /// (`board room add`), and a keepout's height is its footprint's
+    /// (`footprint edit --ops`) (ryueda 16.E).
+    const NOT_SET: &[&str] = &["antennae", "part_classes", "rooms", "keepout_height"];
 
     #[test]
     fn every_kind_is_a_key_rules_set_takes() {

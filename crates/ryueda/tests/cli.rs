@@ -16407,6 +16407,43 @@ fn keepouts_from_the_cli() {
 /// Rooms from the CLI (ryueda 16.E): added by rectangle with the parts
 /// they hold, edited to one side and back to lenient, deleted; an unknown
 /// room is `board_room_not_found`.
+/// ryueda 16.E: a scoped `sides` rule refuses a placement on the other
+/// side, as the legaliser's own constraint does (plan 1584 Task 8's CLI
+/// test, written with Task 16's `rules set` keys).
+#[test]
+fn rules_sides_refuse_a_bottom_placement() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    p.ok(&[
+        "board",
+        "rules",
+        "add",
+        id,
+        "u1-top",
+        "--scope",
+        r#"{"part":"U1"}"#,
+        "--priority",
+        "10",
+        "sides=top",
+    ]);
+    let e = p.fails(
+        &[
+            "board", "place", id, "U1", "--side", "bottom", "--near", "R1", "--within", "5mm",
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["param"], "side", "{e}");
+    assert!(
+        e["message"].as_str().unwrap().contains("permit only"),
+        "{e}"
+    );
+}
+
 #[test]
 fn rules_show_lists_the_built_in_rule_only_with_builtin() {
     let p = Pair::breakout();
