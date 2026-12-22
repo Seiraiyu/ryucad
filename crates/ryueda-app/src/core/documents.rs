@@ -551,7 +551,8 @@ pub fn export_file(root: &std::path::Path, named: &str) -> std::path::PathBuf {
 pub struct Documents {
     /// The board whose documents are shown.
     pub board: Option<String>,
-    pub list: Vec<Entry>,
+    /// `None` until `board.document.list` answers.
+    pub list: Option<Vec<Entry>>,
     pub chosen: Option<String>,
     /// The sheet asked for, by key.
     pub want_sheet: Option<String>,
@@ -572,7 +573,7 @@ pub struct Documents {
     /// The export's format and file.
     pub export_format: usize,
     pub export_path: String,
-    /// Why the last show failed.
+    /// Why the last list, show or lint was refused.
     pub error: Option<Error>,
     /// A write is on its way: the forms wait.
     pub saving: bool,
@@ -582,15 +583,20 @@ impl Documents {
     /// The list read: the chosen document kept while it is still there,
     /// else the first.
     pub fn listed(&mut self, v: &Value) {
-        self.list = entries(v);
+        let list = self.list.insert(entries(v));
         if self
             .chosen
             .as_ref()
-            .is_none_or(|c| !self.list.iter().any(|e| &e.id == c))
+            .is_none_or(|c| !list.iter().any(|e| &e.id == c))
         {
-            self.chosen = self.list.first().map(|e| e.id.clone());
+            self.chosen = list.first().map(|e| e.id.clone());
             self.sheet = None;
             self.camera = None;
+            self.selected = None;
+            // The last document's: its fixes mustn't reach this one.
+            self.findings.clear();
+            self.scores.clear();
+            self.export_path.clear();
         }
     }
 
@@ -742,12 +748,10 @@ pub(crate) mod tests {
         ]});
         let mut d = Documents::default();
         d.listed(&v);
-        assert_eq!(d.list.len(), 2);
-        assert_eq!(
-            (d.list[0].kind.as_str(), d.list[0].sheets),
-            ("fabrication", 1)
-        );
-        assert_eq!(d.list[1].error.as_deref(), Some("bad"));
+        let list = d.list.as_ref().expect("read");
+        assert_eq!(list.len(), 2);
+        assert_eq!((list[0].kind.as_str(), list[0].sheets), ("fabrication", 1));
+        assert_eq!(list[1].error.as_deref(), Some("bad"));
         assert_eq!(d.chosen.as_deref(), Some("fab"));
         // Chosen and still listed: kept.
         d.chosen = Some("old".into());

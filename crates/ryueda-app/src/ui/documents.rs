@@ -28,27 +28,45 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window) {
         ui.weak("No board chosen. Press Documents by a board in the Navigator.");
         return;
     };
-    if w.documents.list.is_empty() {
-        ui.weak(format!("Board {board} has no documents."));
-        ui.monospace(format!(
-            "ryueda board document create {board} fab --kind fabrication"
-        ));
-        return;
+    let error = |ui: &mut egui::Ui, e: &ryu_doc::error::Error| {
+        ui.colored_label(ui.visuals().error_fg_color, e.to_string());
+    };
+    match &w.documents.list {
+        // Not read: refused, or on its way.
+        None => {
+            match &w.documents.error {
+                Some(e) => error(ui, e),
+                None => {
+                    ui.spinner();
+                }
+            }
+            return;
+        }
+        Some(l) if l.is_empty() => {
+            ui.weak(format!("Board {board} has no documents."));
+            ui.monospace(format!(
+                "ryueda board document create {board} fab --kind fabrication"
+            ));
+            return;
+        }
+        Some(_) => {}
     }
     header(ui, w);
     // Always in sight, not under the findings.
     export_ui(ui, w);
     let Some(sheet) = w.documents.sheet.clone() else {
         match &w.documents.error {
-            Some(e) => {
-                ui.colored_label(ui.visuals().error_fg_color, e.to_string());
-            }
+            Some(e) => error(ui, e),
             None => {
                 ui.spinner();
             }
         }
         return;
     };
+    // A refused lint or list, over the sheet still shown.
+    if let Some(e) = &w.documents.error {
+        error(ui, e);
+    }
     let below = 300.0_f32.min(ui.available_height() * 0.45);
     let size = egui::vec2(
         ui.available_width(),
@@ -168,7 +186,7 @@ fn header(ui: &mut egui::Ui, w: &mut Window) {
         egui::ComboBox::from_id_salt("document choice")
             .selected_text(&now)
             .show_ui(ui, |ui| {
-                for e in &w.documents.list {
+                for e in w.documents.list.iter().flatten() {
                     let text = match &e.error {
                         Some(_) => format!("{} (doesn't read)", e.id),
                         None => format!("{} ({}, {})", e.id, e.name, e.kind),

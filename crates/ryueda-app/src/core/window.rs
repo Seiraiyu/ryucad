@@ -1222,6 +1222,11 @@ impl Window {
         d.camera = None;
         d.selected = None;
         d.added_from = None;
+        // The last document's findings and scores: an Apply fix before
+        // this one's lint answers mustn't send them here.
+        d.findings.clear();
+        d.scores.clear();
+        d.error = None;
         // The tile names the export for this document again.
         d.export_path.clear();
         self.ask_document();
@@ -2158,10 +2163,14 @@ impl Window {
                         self.scene_error = Some(e);
                     }
                     Why::Write(title) | Why::Comment(title) => self.toasts.error(title, &e, 0, now),
-                    Why::DocShow(b, d)
+                    Why::DocShow(b, d) | Why::DocLint(b, d)
                         if self.documents.board.as_deref() == Some(b.as_str())
                             && self.documents.chosen.as_deref() == Some(d.as_str()) =>
                     {
+                        self.documents.error = Some(e);
+                    }
+                    // Said, not taken for a board with no documents.
+                    Why::DocList(b) if self.documents.board.as_deref() == Some(b.as_str()) => {
                         self.documents.error = Some(e);
                     }
                     Why::DocEdit(title) => {
@@ -3290,6 +3299,82 @@ pub(crate) mod tests {
         w.documents.export_path = " ".into();
         w.document_export();
         assert!(w.sent_for_test().is_empty());
+    }
+
+    /// Review of #1921: a document chosen keeps none of the last one's
+    /// findings or scores, so an Apply fix before its lint answers can't
+    /// send the old document's ops to it; nor does a list that drops
+    /// the chosen one.
+    #[test]
+    fn another_document_shows_none_of_the_last_ones_findings() {
+        let lint = json!({"documents": [{"document": "fab", "scores": {"s1": 92},
+            "findings": [{"code": "dwg_field_missing", "severity": "warning", "message": "class has no value",
+                "details": {"sheet": "s1", "annotation": "n1", "field": "class", "points": 8,
+                            "fixes": [[{"op": "set", "fields": {"fields": {"class": "2"}}}]]}}]}]});
+        let mut w = Window::for_test();
+        w.show_documents("buck");
+        w.answer_for_test(
+            "board.document.list",
+            json!({"board": "board/buck", "documents": [
+                {"id": "fab", "name": "Fab", "type": "fabrication", "sheets": 1},
+                {"id": "asm", "name": "Asm", "type": "assembly", "sheets": 1}]}),
+        );
+        w.answer_for_test("board.document.lint", lint.clone());
+        assert_eq!(w.documents.findings.len(), 1);
+        w.choose_document("asm");
+        assert!(w.documents.findings.is_empty(), "fab's findings went");
+        assert!(w.documents.scores.is_empty());
+        // A list without the chosen document: the same.
+        w.choose_document("fab");
+        w.answer_for_test("board.document.lint", lint);
+        w.documents.export_path = "buck-fab.pdf".into();
+        w.ask_documents();
+        w.answer_for_test(
+            "board.document.list",
+            json!({"board": "board/buck", "documents": [
+                {"id": "asm", "name": "Asm", "type": "assembly", "sheets": 1}]}),
+        );
+        assert_eq!(w.documents.chosen.as_deref(), Some("asm"));
+        assert!(w.documents.findings.is_empty() && w.documents.scores.is_empty());
+        assert_eq!(w.documents.export_path, "");
+    }
+
+    /// Review of #1921: a refused list or lint is said, not taken for a
+    /// board with no documents; before the list answers, it isn't read.
+    #[test]
+    fn a_refused_list_or_lint_is_said() {
+        let mut w = Window::for_test();
+        w.show_documents("buck");
+        assert_eq!(w.documents.list, None, "not read yet");
+        w.refuse_for_test(
+            "board.document.list",
+            Error::new(Code::NotFound, "no board buck"),
+        );
+        assert_eq!(w.documents.list, None);
+        assert_eq!(
+            w.documents.error.as_ref().map(|e| e.message.as_str()),
+            Some("no board buck")
+        );
+        w.show_documents("buck");
+        w.answer_for_test(
+            "board.document.list",
+            json!({"board": "board/buck", "documents": [{"id": "fab", "name": "Fab", "type": "fabrication", "sheets": 1}]}),
+        );
+        w.answer_for_test(
+            "board.document.show",
+            crate::core::documents::tests::answer(),
+        );
+        assert!(w.documents.error.is_none());
+        w.refuse_for_test(
+            "board.document.lint",
+            Error::new(Code::Internal, "lint broke"),
+        );
+        assert_eq!(
+            w.documents.error.as_ref().map(|e| e.message.as_str()),
+            Some("lint broke"),
+            "said over the sheet still shown"
+        );
+        assert!(w.documents.sheet.is_some());
     }
 
     /// The 20.F round: choosing fab after asm left Export naming
