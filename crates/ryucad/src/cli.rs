@@ -1602,7 +1602,7 @@ enum AssemblyCmd {
         /// A mate to solve with, writing nothing, as JSON of the fields
         /// feature add takes for a mate: {"form": "revolute", "a": REF, "b": REF}.
         #[arg(long = "mate", value_name = "JSON", value_parser = json_object)]
-        mates: Vec<Value>,
+        mates: Vec<Json<Value>>,
     },
     /// Sweep a motion, writing nothing: step its drives from start to
     /// end, each step solved from the last, and report where it is
@@ -1634,7 +1634,7 @@ enum AssemblyCmd {
         to: Option<String>,
         /// Drives, as a motion file writes them.
         #[arg(long, value_name = "JSON", value_parser = json_array)]
-        drives: Option<Value>,
+        drives: Option<Json<Value>>,
         /// Steps from start to end, 2 to 1,000 (11 when left out; a saved
         /// motion has its own).
         #[arg(long, conflicts_with = "motion")]
@@ -1977,14 +1977,14 @@ enum PdmCmd {
         /// Types: string, text, integer, number, quantity (with "dim"), boolean, enum (with
         /// "values"); "required" (false) and "revising" (true) are optional.
         #[arg(long = "property", value_name = "NAME=JSON", value_parser = declaration)]
-        properties: Vec<(String, Value)>,
+        properties: Vec<(String, Json<Value>)>,
         /// Remove a custom property's declaration.
         #[arg(long = "remove-property", value_name = "NAME")]
         remove: Vec<String>,
         /// Who must approve releases, as ryupdm.json holds it:
         /// '{"rules":[{"count":1,"from":["alice","bob"],"parts":["*"]}]}'.
         #[arg(long, value_name = "JSON", value_parser = json_object, conflicts_with = "no_approvals")]
-        approvals: Option<Value>,
+        approvals: Option<Json<Value>>,
         /// Remove the approval rules.
         #[arg(long)]
         no_approvals: bool,
@@ -2046,7 +2046,7 @@ enum HoleCmd {
         spec: String,
         /// Hole fields as JSON, laid over the spec's ('{"diameter": "6.9 mm"}').
         #[arg(long, value_name = "JSON", value_parser = json_object)]
-        fields: Option<Value>,
+        fields: Option<Json<Value>>,
         /// Read this part's parameters.
         #[arg(long)]
         part: Option<String>,
@@ -2535,7 +2535,7 @@ enum ExplodeCmd {
         /// '[{"instances": ["lid"], "translate": [0, 0, "40 mm"]},
         /// {"instances": ["p1"], "rotate": {"axis": [0, 0, 1], "angle": "90 deg"}}]'.
         #[arg(long, value_name = "JSON", value_parser = json_array)]
-        steps: Value,
+        steps: Json<Value>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -2581,7 +2581,7 @@ enum MotionCmd {
         /// '[{"instances": ["p1"], "rotate": {"axis": {"origin": [0, 0, 0],
         /// "direction": "z"}, "from": "0 deg", "to": "90 deg"}}]'.
         #[arg(long, value_name = "JSON", value_parser = json_array)]
-        drives: Value,
+        drives: Json<Value>,
         /// Steps from start to end, 2 to 1,000 (11 when left out).
         #[arg(long)]
         steps: Option<u32>,
@@ -2630,7 +2630,7 @@ enum MotionCmd {
         motion: Option<String>,
         /// Inline drives, as `save --drives` takes them.
         #[arg(long, value_name = "JSON", value_parser = json_array)]
-        drives: Option<Value>,
+        drives: Option<Json<Value>>,
         /// Steps of the inline drives (11 when left out).
         #[arg(long, requires = "drives")]
         steps: Option<u32>,
@@ -2675,7 +2675,7 @@ enum DrawingCmd {
         part: String,
         drawing: String,
         #[arg(long, value_name = "JSON", value_parser = json_array)]
-        ops: Value,
+        ops: Json<Value>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -3105,11 +3105,73 @@ fn sheet_point(text: &str) -> core::result::Result<Value, Error> {
     }
 }
 
-fn json_array(s: &str) -> core::result::Result<Value, String> {
+/// A JSON-valued flag's value (#1196, ryueda 15.C): inline JSON read by
+/// clap as it always was; `@FILE` and `-` kept as given until
+/// [`read_json_flags`] reads them, `@FILE` against the folder the
+/// command runs as (`-C`'s), which clap doesn't know yet.
+#[derive(Clone)]
+enum Json<T> {
+    Read(T),
+    Later(String),
+}
+
+impl<T> Json<T> {
+    /// The value: `main` reads every `Later` before a request is built.
+    fn get(&self) -> &T {
+        match self {
+            Json::Read(v) => v,
+            Json::Later(given) => panic!("{given}: read_json_flags reads every JSON flag first"),
+        }
+    }
+
+    /// A `Later` read: its text (`@FILE` against `here`, `-` from stdin,
+    /// once a command) checked by `now`, the flag's own check; a fault
+    /// is `usage`, as clap's is for inline text.
+    fn read(
+        &mut self,
+        flag: &str,
+        here: &Path,
+        stdin: &mut bool,
+        now: fn(&str) -> core::result::Result<T, String>,
+    ) -> Result<()> {
+        if let Json::Later(given) = self {
+            let text = ryu_doc::arg::json_text(flag, given, here, stdin)?;
+            let v =
+                now(&text).map_err(|e| Error::new(Code::Usage, format!("{flag} {given}: {e}")))?;
+            *self = Json::Read(v);
+        }
+        Ok(())
+    }
+}
+
+/// Whether a JSON flag's text names a file (`@FILE`) or stdin (`-`).
+fn deferred(s: &str) -> bool {
+    s == "-" || s.starts_with('@')
+}
+
+/// A JSON flag's value for clap: inline text checked by `now` now,
+/// `@FILE` and `-` kept for [`read_json_flags`].
+fn later<T>(
+    s: &str,
+    now: fn(&str) -> core::result::Result<T, String>,
+) -> core::result::Result<Json<T>, String> {
+    if deferred(s) {
+        Ok(Json::Later(s.to_owned()))
+    } else {
+        now(s).map(Json::Read)
+    }
+}
+
+/// Text that must be a JSON array.
+fn array_now(s: &str) -> core::result::Result<Value, String> {
     match serde_json::from_str::<Value>(s) {
         Ok(v @ Value::Array(_)) => Ok(v),
         _ => Err("expected a JSON array".to_owned()),
     }
+}
+
+fn json_array(s: &str) -> core::result::Result<Json<Value>, String> {
+    later(s, array_now)
 }
 
 #[derive(Subcommand)]
@@ -3784,10 +3846,10 @@ struct FieldArgs {
     /// about the frame's own axes in order, [{"about": "y", "angle": "90 deg"}, …]; {}
     /// for none.
     #[arg(long, value_name = "JSON", value_parser = json_object)]
-    a_offset: Option<Value>,
+    a_offset: Option<Json<Value>>,
     /// --b's offset, as --a-offset.
     #[arg(long, value_name = "JSON", value_parser = json_object)]
-    b_offset: Option<Value>,
+    b_offset: Option<Json<Value>>,
     /// A slider's, cylindrical or planar mate's distance along its axis of --a's frame (z
     /// unless --axis) ("" to let it go).
     #[arg(long, value_name = "QUANTITY", allow_hyphen_values = true)]
@@ -4406,10 +4468,28 @@ fn section_loops(args: &[String]) -> Result<Vec<Vec<String>>> {
     Ok(out)
 }
 
-fn json_object(s: &str) -> core::result::Result<Value, String> {
+/// Text that must be a JSON object.
+fn object_now(s: &str) -> core::result::Result<Value, String> {
     match serde_json::from_str::<Value>(s) {
         Ok(v @ Value::Object(_)) => Ok(v),
         _ => Err("expected a JSON object".to_owned()),
+    }
+}
+
+fn json_object(s: &str) -> core::result::Result<Json<Value>, String> {
+    later(s, object_now)
+}
+
+impl FieldArgs {
+    /// The JSON flags' `@FILE` and `-` read (#1196).
+    fn read_json(&mut self, here: &Path, stdin: &mut bool) -> Result<()> {
+        if let Some(o) = &mut self.a_offset {
+            o.read("--a-offset", here, stdin, object_now)?;
+        }
+        if let Some(o) = &mut self.b_offset {
+            o.read("--b-offset", here, stdin, object_now)?;
+        }
+        Ok(())
     }
 }
 
@@ -4708,8 +4788,8 @@ impl FieldArgs {
             fixed: self.fixed,
             a: self.a.clone(),
             b: self.b.clone(),
-            a_offset: self.a_offset.clone(),
-            b_offset: self.b_offset.clone(),
+            a_offset: self.a_offset.as_ref().map(|o| o.get().clone()),
+            b_offset: self.b_offset.as_ref().map(|o| o.get().clone()),
             distance: self.distance.clone().map(Value::String),
             limits: {
                 let mut l = Map::new();
@@ -5319,11 +5399,16 @@ fn param(s: &str) -> core::result::Result<(String, String), String> {
         .ok_or_else(|| "expected NAME=VALUE".to_owned())
 }
 
-/// `NAME=JSON`, the JSON a property's declaration.
-fn declaration(s: &str) -> core::result::Result<(String, Value), String> {
+/// Any JSON text.
+fn any_json(s: &str) -> core::result::Result<Value, String> {
+    serde_json::from_str(s).map_err(|e| format!("not JSON: {e}"))
+}
+
+/// `NAME=JSON`, the JSON a property's declaration (`NAME=@FILE` and
+/// `NAME=-` read later, #1196).
+fn declaration(s: &str) -> core::result::Result<(String, Json<Value>), String> {
     let (k, v) = param(s)?;
-    let v = serde_json::from_str(&v).map_err(|e| format!("not JSON: {e}"))?;
-    Ok((k, v))
+    Ok((k, later(&v, any_json)?))
 }
 
 /// Three comma-separated values; commas inside parentheses belong to an
@@ -5497,7 +5582,7 @@ fn request(cmd: &Command) -> Option<Request> {
             rev: rev.clone(),
             mates: mates
                 .iter()
-                .filter_map(|m| m.as_object().cloned())
+                .filter_map(|m| m.get().as_object().cloned())
                 .collect(),
             moves: instance
                 .iter()
@@ -5529,7 +5614,7 @@ fn request(cmd: &Command) -> Option<Request> {
         }) => Request::AssemblySweep {
             part: part.clone(),
             motion: motion.clone(),
-            drives: drives.clone(),
+            drives: drives.as_ref().map(|d| d.get().clone()),
             mate: mate.clone(),
             from: from.clone(),
             to: to.clone(),
@@ -5762,7 +5847,7 @@ fn request(cmd: &Command) -> Option<Request> {
         },
         Command::Hole(HoleCmd::Derive { spec, fields, part }) => Request::HoleDerive {
             spec: Some(spec.clone()),
-            fields: fields.clone(),
+            fields: fields.as_ref().map(|f| f.get().clone()),
             part: part.clone(),
         },
         Command::Insert(InsertCmd::Update {
@@ -6023,7 +6108,7 @@ fn request(cmd: &Command) -> Option<Request> {
         }) => Request::ExplodeSave {
             part: part.clone(),
             explode: explode.clone(),
-            steps: steps.clone(),
+            steps: steps.get().clone(),
             expected_revision: expect.revision.clone(),
         },
         Command::Explode(ExplodeCmd::Delete {
@@ -6058,7 +6143,7 @@ fn request(cmd: &Command) -> Option<Request> {
         }) => Request::MotionSave {
             part: part.clone(),
             motion: motion.clone(),
-            drives: drives.clone(),
+            drives: drives.get().clone(),
             steps: *steps,
             expected_revision: expect.revision.clone(),
         },
@@ -6102,7 +6187,7 @@ fn request(cmd: &Command) -> Option<Request> {
         }) => Request::MotionFrames {
             part: part.clone(),
             motion: motion.clone(),
-            drives: drives.clone(),
+            drives: drives.as_ref().map(|d| d.get().clone()),
             steps: *steps,
             frames: *frames,
         },
@@ -6180,13 +6265,13 @@ fn request(cmd: &Command) -> Option<Request> {
             pattern: pattern.clone(),
             properties: properties
                 .iter()
-                .cloned()
+                .map(|(k, v)| (k.clone(), v.get().clone()))
                 .chain(remove.iter().map(|n| (n.clone(), Value::Null)))
                 .collect(),
             approvals: if *no_approvals {
                 Some(Value::Bool(false))
             } else {
-                approvals.clone()
+                approvals.as_ref().map(|a| a.get().clone())
             },
             bump: bump.clone(),
             package_formats: if *default_package_formats {
@@ -7273,6 +7358,54 @@ fn json_input(file: &str, here: &Path, what: &str) -> Result<Value> {
         .map_err(|e| Error::new(Code::Usage, format!("{what} isn't JSON: {e}")))
 }
 
+/// Every JSON flag's `@FILE` and `-` read (#1196), before anything
+/// builds a request: `@FILE` relative to `here` (`-C`'s folder), `-`
+/// from stdin, once a command (`stdin` says whether a flag already has).
+fn read_json_flags(cmd: &mut Command, here: &Path, stdin: &mut bool) -> Result<()> {
+    match cmd {
+        Command::Assembly(AssemblyCmd::Solve { mates, .. }) => {
+            for m in mates {
+                m.read("--mate", here, stdin, object_now)?;
+            }
+        }
+        Command::Assembly(AssemblyCmd::Sweep {
+            drives: Some(d), ..
+        })
+        | Command::Motion(MotionCmd::Frames {
+            drives: Some(d), ..
+        }) => d.read("--drives", here, stdin, array_now)?,
+        Command::Motion(MotionCmd::Save { drives, .. }) => {
+            drives.read("--drives", here, stdin, array_now)?
+        }
+        Command::Explode(ExplodeCmd::Save { steps, .. }) => {
+            steps.read("--steps", here, stdin, array_now)?
+        }
+        Command::Drawing(DrawingCmd::Edit { ops, .. }) => {
+            ops.read("--ops", here, stdin, array_now)?
+        }
+        Command::Pdm(PdmCmd::Configure {
+            properties,
+            approvals,
+            ..
+        }) => {
+            for (_, p) in properties {
+                p.read("--property", here, stdin, any_json)?;
+            }
+            if let Some(a) = approvals {
+                a.read("--approvals", here, stdin, object_now)?;
+            }
+        }
+        Command::Hole(HoleCmd::Derive {
+            fields: Some(f), ..
+        }) => f.read("--fields", here, stdin, object_now)?,
+        Command::Feature(FeatureCmd::Add { fields, .. } | FeatureCmd::Edit { fields, .. }) => {
+            fields.read_json(here, stdin)?
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// The request `ryucad part ensure` sends: its file's declaration with
 /// the part (a file naming another is `usage`) and `--expect` over it.
 /// `None` for every other command.
@@ -7906,7 +8039,7 @@ fn drawing_request(d: &DrawingCmd) -> Result<Request> {
             drawing,
             ops,
             expect,
-        } => edit(part, drawing, ops.clone(), expect),
+        } => edit(part, drawing, ops.get().clone(), expect),
         DrawingCmd::View(DrawingViewCmd::Add {
             part,
             drawing,
@@ -8546,6 +8679,12 @@ pub fn main() -> ExitCode {
     {
         return finish(Err(e), Vec::new(), cli.pretty);
     }
+    // JSON flags' @FILE and - (#1196): read against -C's folder, before
+    // anything builds a request from them.
+    let json = here(&cli).and_then(|h| read_json_flags(&mut cli.command, &h, &mut false));
+    if let Err(e) = json {
+        return finish(Err(e), Vec::new(), cli.pretty);
+    }
     // Docs are for the agent to read: Markdown, not the envelope.
     if let Command::Docs { topic } = &cli.command {
         return match ryucad::skills::docs(topic.as_deref()) {
@@ -9177,6 +9316,76 @@ mod tests {
             assert!(
                 matches!(&cli.command, Command::Open { dir: Some(d) } if d == &PathBuf::from("."))
             );
+        });
+    }
+
+    /// #1196: a JSON flag's `@FILE` is read against the folder the
+    /// command runs as (the `here` main passes: `-C`'s), checked as
+    /// inline text is; a second `-` is refused before stdin is read;
+    /// inline JSON sends what it always did.
+    #[test]
+    fn json_flags_read_a_file_against_here() {
+        on_cli_stack(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let drives = r#"[{"mate": "hinge", "angle": {"from": "-6 deg", "to": "6 deg"}}]"#;
+            std::fs::write(dir.path().join("d.json"), drives).unwrap();
+            std::fs::write(dir.path().join("o.json"), r#"{"form": "revolute"}"#).unwrap();
+            std::fs::write(dir.path().join("p.json"), r#"{"type": "string"}"#).unwrap();
+            let here = dir.path().to_owned();
+            let read = move |args: &[&str], stdin: bool| -> Result<Value> {
+                let mut cli = Cli::try_parse_from(args)
+                    .map_err(|e| Error::new(Code::Usage, e.to_string()))?;
+                read_json_flags(&mut cli.command, &here, &mut { stdin })?;
+                Ok(serde_json::to_value(request(&cli.command).unwrap()).unwrap())
+            };
+            let save = |d: &str| {
+                ["ryucad", "motion", "save", "arm", "swing", "--drives", d].map(str::to_owned)
+            };
+            let inline = read(&save(drives).each_ref().map(String::as_str), false).unwrap();
+            let file = read(&save("@d.json").each_ref().map(String::as_str), false).unwrap();
+            assert_eq!(file, inline);
+            assert_eq!(file["params"]["drives"][0]["mate"], "hinge", "{file}");
+            // The file's JSON checked as inline text is: an object isn't drives.
+            let e = read(&save("@o.json").each_ref().map(String::as_str), false).unwrap_err();
+            assert_eq!(e.code, Code::Usage);
+            assert!(
+                e.message
+                    .contains("--drives @o.json: expected a JSON array"),
+                "{}",
+                e.message
+            );
+            // A missing file is io; a second `-` is refused unread.
+            let e = read(&save("@nowhere.json").each_ref().map(String::as_str), false).unwrap_err();
+            assert_eq!(e.code, Code::Io);
+            let e = read(&save("-").each_ref().map(String::as_str), true).unwrap_err();
+            assert_eq!(e.code, Code::InvalidParam);
+            // An object flag, repeated; NAME=@FILE; an offset in FieldArgs.
+            let v = read(
+                &["ryucad", "assembly", "solve", "arm", "--mate", "@o.json"],
+                false,
+            )
+            .unwrap();
+            assert_eq!(v["params"]["mates"][0]["form"], "revolute", "{v}");
+            let v = read(
+                &["ryucad", "pdm", "configure", "--property", "finish=@p.json"],
+                false,
+            )
+            .unwrap();
+            assert_eq!(v["params"]["properties"]["finish"]["type"], "string", "{v}");
+            let v = read(
+                &[
+                    "ryucad",
+                    "feature",
+                    "edit",
+                    "arm",
+                    "m1",
+                    "--a-offset",
+                    "@o.json",
+                ],
+                false,
+            )
+            .unwrap();
+            assert_eq!(v["params"]["a_offset"]["form"], "revolute", "{v}");
         });
     }
 
