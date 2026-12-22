@@ -1043,7 +1043,7 @@ pub enum Request {
         layers: Option<u32>,
         /// A stackup as `board::stackup::Stackup`, its thicknesses lengths.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        stackup: Option<Value>,
+        stackup: Option<crate::board::asks::StackupAsk>,
         /// A preset's name: the board's rules re-judged under it (#1487).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         preset: Option<String>,

@@ -2812,7 +2812,9 @@ fn dispatch(
                 .map(|c| serde_json::to_value(c).expect("inputs serialize"))
                 .as_ref(),
             layers,
-            stackup.as_ref(),
+            stackup
+                .map(|s| serde_json::to_value(s).expect("inputs serialize"))
+                .as_ref(),
             preset.as_deref(),
             expected_revision.as_deref(),
         ),

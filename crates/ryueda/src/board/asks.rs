@@ -196,6 +196,49 @@ pub struct ArcTo {
     pub to: PointAsk,
 }
 
+/// A stackup, top to bottom (`board edit --stackup`): thicknesses are
+/// lengths; `er_ppm` is εr and `loss_ppm` the loss tangent in millionths,
+/// `er_at_hz` the frequency both were measured at, `roughness_nm` the
+/// copper's RMS roughness.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StackupAsk {
+    pub layers: Vec<StackLayerAsk>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roughness_nm: Option<i64>,
+}
+
+/// One layer of a stackup.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum StackLayerAsk {
+    Copper(CopperAsk),
+    Dielectric(DielectricAsk),
+}
+crate::tagged_by!(StackLayerAsk, "kind" { "copper" => Copper, "dielectric" => Dielectric });
+
+/// A copper layer.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CopperAsk {
+    pub thickness_nm: Length,
+}
+
+/// A dielectric layer.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DielectricAsk {
+    pub thickness_nm: Length,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub er_ppm: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loss_ppm: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub er_at_hz: Option<i64>,
+}
+
 /// A track's path: points (a pad's or via's reference standing for its
 /// centre), or a contour with arcs.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -831,5 +874,57 @@ mod tests {
         );
         let e = read::<ContourAsk>(json!({"start": [0], "edges": []}), "/outline").unwrap_err();
         assert_eq!(e.details["pointer"], "/outline/start", "{e:?}");
+    }
+
+    /// The stackups the tests and skills send.
+    pub(super) fn stackups() -> Vec<serde_json::Value> {
+        vec![
+            json!({"layers":[{"kind":"copper","thickness_nm":"35 um"},{"kind":"dielectric","thickness_nm":"1.53 mm","material":"FR-4","er_ppm":4500000},{"kind":"copper","thickness_nm":35000}]}),
+            json!({"layers": [{"kind": "copper", "thickness_nm": 35000},
+                {"kind": "dielectric", "thickness_nm": 1530000, "er_ppm": 4300000, "loss_ppm": 20000, "er_at_hz": 1000000000},
+                {"kind": "copper", "thickness_nm": 35000}], "roughness_nm": 500}),
+            json!({"layers":[{"kind":"copper","thickness_nm":35000},{"kind":"dielectric","thickness_nm":200000,"er_ppm":4400000},{"kind":"copper","thickness_nm":35000},{"kind":"dielectric","thickness_nm":1065000,"er_ppm":4400000},{"kind":"copper","thickness_nm":35000},{"kind":"dielectric","thickness_nm":200000,"er_ppm":4400000},{"kind":"copper","thickness_nm":35000}]}),
+        ]
+    }
+
+    #[test]
+    fn stackups_round_trip_and_point_at_their_faults() {
+        for v in stackups() {
+            let s: StackupAsk = read(v.clone(), "/stackup").unwrap();
+            assert_eq!(serde_json::to_value(&s).unwrap(), v);
+        }
+        let e = read::<StackupAsk>(
+            json!({"layers": [{"kind": "copper", "thickness_nm": 35000}, {"kind": "prepreg", "thickness_nm": 1}]}),
+            "/stackup",
+        )
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/stackup/layers/1/kind", "{e:?}");
+        assert_eq!(e.details["known"], json!(["copper", "dielectric"]), "{e:?}");
+        let e = read::<StackupAsk>(
+            json!({"layers": [{"kind": "dielectric", "thickness_nm": 1, "er": 4.4}]}),
+            "/stackup",
+        )
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/stackup/layers/0/er", "{e:?}");
+        assert!(
+            e.details["known"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("er_ppm")),
+            "{e:?}"
+        );
+        let e = read::<StackupAsk>(json!({"layer": []}), "/stackup").unwrap_err();
+        assert_eq!(e.details["pointer"], "/stackup/layer", "{e:?}");
+        assert_eq!(
+            e.details["known"],
+            json!(["layers", "roughness_nm"]),
+            "{e:?}"
+        );
+        let e =
+            read::<StackupAsk>(json!({"layers": [{"kind": "copper"}]}), "/stackup").unwrap_err();
+        assert_eq!(
+            e.details["pointer"], "/stackup/layers/0/thickness_nm",
+            "{e:?}"
+        );
     }
 }

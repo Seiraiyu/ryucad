@@ -7110,7 +7110,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             layers: *layers,
             stackup: stackup
                 .as_deref()
-                .map(|s| json_arg("--stackup", s))
+                .map(|s| json_typed("--stackup", "/stackup", s))
                 .transpose()?,
             expected_revision: expect.expect.clone(),
         },

@@ -247,6 +247,16 @@ pub const FLAGS: &[Flag] = &[
             {"type": "line", "to": ["4 mm", "4 mm"]},
             {"type": "line", "to": ["2 mm", "2 mm"]}]}]
     ),
+    flag!(
+        "board edit",
+        "stackup",
+        "/stackup",
+        crate::board::asks::StackupAsk,
+        {"layers": [
+            {"kind": "copper", "thickness_nm": "35 um"},
+            {"kind": "dielectric", "thickness_nm": "1.53 mm", "material": "FR-4", "er_ppm": 4400000},
+            {"kind": "copper", "thickness_nm": "35 um"}]}
+    ),
 ];
 
 /// The flag `--long` of `command`.
