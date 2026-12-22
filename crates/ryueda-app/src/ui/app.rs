@@ -173,6 +173,7 @@ impl App {
             "view.rules" => w.open_rules(),
             "view.stackup" => w.open_stackup(),
             "view.documents" => w.open_documents(),
+            "view.library" => w.open_library(),
             _ => {}
         }
     }
@@ -496,6 +497,15 @@ impl App {
         }
     }
 
+    /// The Library tile opens beside the Navigator when asked for (ryueda
+    /// 19.E).
+    fn follow_library(&mut self) {
+        if self.opened_mut().is_some_and(|w| w.take_open_library()) {
+            shell::open(&SPEC, &mut self.tree, "library");
+            shell::widen(&mut self.tree, "library", WIDE_TILE);
+        }
+    }
+
     fn follow_comments(&mut self) {
         if self.opened_mut().is_some_and(|w| w.take_open_comments()) {
             shell::open(&SPEC, &mut self.tree, "comments");
@@ -556,6 +566,7 @@ impl App {
         self.follow_comments();
         self.follow_rules_and_stackup();
         self.follow_documents();
+        self.follow_library();
         let title = self.title();
         if self.titled.as_ref() != Some(&title) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));

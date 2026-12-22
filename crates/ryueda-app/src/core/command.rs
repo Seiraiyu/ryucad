@@ -108,6 +108,7 @@ pub static COMMANDS: &[Command<Here>] = &[
     cmd("view.rules", "Rules", Category::View).icon("ruler"),
     cmd("view.stackup", "Stackup", Category::View).icon("table"),
     cmd("view.documents", "Documents", Category::View).icon("files"),
+    cmd("view.library", "Library", Category::View).icon("package"),
     // Help (ryueda 19.B, #1578).
     cmd("help.about", "About ryueda", Category::Help).icon("info"),
     cmd("help.shortcuts", "Keyboard shortcuts", Category::Help),
