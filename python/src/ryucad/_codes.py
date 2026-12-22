@@ -676,6 +676,10 @@ class Code(str, Enum):
     FIELD_UNBOUNDED = "field_unbounded"
     FIELD_TOO_LARGE = "field_too_large"
     EXPORT_FIELD_UNSUPPORTED = "export_field_unsupported"
+    FONT_MISSING = "font_missing"
+    FONT_MISMATCH = "font_mismatch"
+    FONT_UNSUPPORTED = "font_unsupported"
+    GLYPH_MISSING = "glyph_missing"
 
 
 #: Each code's exit class.
@@ -1345,4 +1349,8 @@ EXIT: dict[Code, int] = {
     Code.FIELD_UNBOUNDED: 1,
     Code.FIELD_TOO_LARGE: 1,
     Code.EXPORT_FIELD_UNSUPPORTED: 1,
+    Code.FONT_MISSING: 1,
+    Code.FONT_MISMATCH: 1,
+    Code.FONT_UNSUPPORTED: 1,
+    Code.GLYPH_MISSING: 1,
 }

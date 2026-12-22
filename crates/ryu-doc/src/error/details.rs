@@ -464,6 +464,7 @@ details! {
         key("points", Any, "The points at fault."),
         key("role", Str, "The role the profile plays."),
         key("face", Str, "The face used as the profile."),
+        key("chars", Arr, "The characters at fault, by index in the text (a text's glyphs, ryucad 55.B)."),
     ],
     WrongPartKind => [
         key("part", Str, "The part of the wrong kind."),
@@ -2149,6 +2150,27 @@ details! {
         key("part", Str, "The part exported."),
         key("format", Str, "The format asked for."),
         key("fields", Arr, "Each field body, with its part and feature."),
+    ],
+    FontMissing => [
+        key("font", Str, "The font asked for: a bundled name or ID, or a project file's path."),
+        key("bundled", Arr, "The bundled font IDs there are."),
+        key("entity", Str, "The text that names it."),
+    ],
+    FontMismatch => [
+        key("font", Str, "The project font file's path."),
+        key("recorded", Str, "The BLAKE3 its text recorded."),
+        key("found", Str, "The BLAKE3 of the file as it is."),
+        key("entity", Str, "The text that names it."),
+    ],
+    FontUnsupported => [
+        key("font", Str, "The font: a bundled ID or a project file's path."),
+        key("reason", Str, "Why, as a word agents branch on (`collection`, `cff2`, `no_outlines`, `no_cap_height`, `unreadable`)."),
+        key("entity", Str, "The text that names it."),
+    ],
+    GlyphMissing => [
+        key("font", Str, "The font: a bundled ID or a project file's path."),
+        key("chars", Arr, "The characters it has no glyph for, in order of first use."),
+        key("entity", Str, "The text at fault."),
     ],
 }
 

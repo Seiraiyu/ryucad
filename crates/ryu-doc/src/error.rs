@@ -2062,6 +2062,23 @@ pub enum Code {
     /// USD; in ryufield 1.B every format) of a part that has one. The
     /// field bodies are in the details.
     ExportFieldUnsupported,
+    /// ryucad: a text's font that isn't there: a bundled name or ID ryucad
+    /// doesn't know, or a project font file that doesn't exist. The IDs
+    /// that exist are in the details, and the hint says to copy the file
+    /// into the project's `fonts/` and name its path (ryucad 55.B).
+    FontMissing,
+    /// ryucad: a project font file whose BLAKE3 differs from the one its
+    /// text recorded (`details.recorded`, `details.found`): it changed
+    /// behind the text. `sketch edit` `set font` or `doctor --repair`
+    /// records it again (ryucad 55.B).
+    FontMismatch,
+    /// ryucad: a font ryucad can't lay out: a collection, CFF2, bitmap
+    /// only, unreadable, or with no cap height (`details.reason`, ryucad
+    /// 55.B).
+    FontUnsupported,
+    /// ryucad: characters of a text its font has no glyph for, every one
+    /// in order of first use (`details.chars`, ryucad 55.B).
+    GlyphMissing,
 }
 
 impl Code {
@@ -2735,6 +2752,10 @@ impl Code {
         Code::FieldUnbounded,
         Code::FieldTooLarge,
         Code::ExportFieldUnsupported,
+        Code::FontMissing,
+        Code::FontMismatch,
+        Code::FontUnsupported,
+        Code::GlyphMissing,
     ];
 
     /// The CLI's exit code: 1 the agent can fix it, 2 usage, 3 not a
@@ -2842,6 +2863,21 @@ mod tests {
             assert_eq!(json!(c), json!(name));
             assert_eq!(c.exit_code(), 1);
             assert!(Code::ALL.contains(&c));
+        }
+    }
+
+    #[test]
+    fn font_codes_are_declared() {
+        for (c, name) in [
+            (Code::FontMissing, "font_missing"),
+            (Code::FontMismatch, "font_mismatch"),
+            (Code::FontUnsupported, "font_unsupported"),
+            (Code::GlyphMissing, "glyph_missing"),
+        ] {
+            assert_eq!(json!(c), json!(name));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c));
+            assert!(c.keys().is_some(), "{name} declares its details");
         }
     }
 
