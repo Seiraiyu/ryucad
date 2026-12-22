@@ -370,8 +370,10 @@ fn copper_in(c: &Connectivity, incomplete: bool, measured: &connect::Measured) -
         // ryueda 16.E: a jumper's or net tie's own copper between its
         // pads is the tie, not a short; an open jumper's is a mismatch.
         let nets: BTreeSet<&String> = s.nets.iter().map(|(n, _)| n).collect();
-        if let Some(t) = own_tie(c, &nets, &s.island) {
-            tie_mismatch(c, t, &mut mismatched, &mut out);
+        if let Some(ts) = own_ties(c, &nets, &s.island) {
+            for t in ts {
+                tie_mismatch(c, t, &mut mismatched, &mut out);
+            }
             continue;
         }
         let refs: Vec<String> = s
@@ -593,63 +595,82 @@ fn netless(c: &Connectivity, incomplete: bool) -> Vec<Finding> {
 /// Islands no netlist point landed on whose items claim two nets or more:
 /// the compare has no pad to judge them by, and clearance sees one
 /// island, so they are shorts here, with the touching pairs of items.
-/// The tie whose own copper alone makes a short (ryueda 16.E), by its
-/// index in the board's ties. The short's nets are exactly the tie's
-/// pads' nets, two or more. Taking the tie's part's copper graphics out
-/// of the island, no piece left joins items of two nets: the jumper's
-/// own bridge is the only thing joining them. Tracks on its pads keep
+/// The ties whose own copper alone makes a short (ryueda 16.E), by
+/// their indices in the board's ties, or `None` when other copper makes
+/// it. They are the ties whose pads' nets, two or more, are all the
+/// short's and whose part has copper graphics on the island. Taking
+/// those graphics out of the island, no piece left joins items of two
+/// nets: the bridges alone join them. Tracks on a jumper's pads keep
 /// their nets apart; any other copper between the nets (a track, another
 /// part's) is a short as ever.
-fn own_tie(c: &Connectivity, nets: &BTreeSet<&String>, island: &IslandId<Key>) -> Option<usize> {
+fn own_ties(
+    c: &Connectivity,
+    nets: &BTreeSet<&String>,
+    island: &IslandId<Key>,
+) -> Option<Vec<usize>> {
     if nets.len() < 2 || c.built.ties.is_empty() {
         return None;
     }
-    let start = Node::Piece(island.0.clone(), island.1);
-    let isl = c.copper.island(&start)?;
-    c.built.ties.iter().position(|t| {
-        let tied: BTreeSet<&String> = t.pads.iter().filter_map(|p| p.2.as_ref()).collect();
-        if tied != *nets {
-            return false;
+    let isl = c.copper.island(&Node::Piece(island.0.clone(), island.1))?;
+    let mut parts: BTreeSet<&str> = BTreeSet::new();
+    let ties: Vec<usize> = c
+        .built
+        .ties
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| {
+            let tied: BTreeSet<&String> = t.pads.iter().filter_map(|p| p.2.as_ref()).collect();
+            tied.len() >= 2
+                && tied.is_subset(nets)
+                && isl
+                    .items
+                    .iter()
+                    .any(|k| matches!(k, Key::Graphic { occ, .. } if *occ == t.occurrence))
+        })
+        .map(|(i, t)| {
+            parts.insert(t.occurrence.as_str());
+            i
+        })
+        .collect();
+    if ties.is_empty() {
+        return None;
+    }
+    let bridge = |k: &Key| matches!(k, Key::Graphic { occ, .. } if parts.contains(occ.as_str()));
+    // The island's pieces less the bridges, grouped by touch: no group
+    // may claim two nets.
+    let mut seen: BTreeSet<Node<Key>> = BTreeSet::new();
+    for (k, i) in &isl.pieces {
+        let n = Node::Piece(k.clone(), *i);
+        if bridge(k) || seen.contains(&n) {
+            continue;
         }
-        let bridge = |k: &Key| matches!(k, Key::Graphic { occ, .. } if *occ == t.occurrence);
-        if !isl.items.iter().any(bridge) {
-            return false;
-        }
-        // The island's pieces less the bridge, grouped by touch: no group
-        // may claim two nets.
-        let mut seen: BTreeSet<Node<Key>> = BTreeSet::new();
-        for (k, i) in &isl.pieces {
-            let n = Node::Piece(k.clone(), *i);
-            if bridge(k) || seen.contains(&n) {
-                continue;
-            }
-            let mut claims: BTreeSet<String> = BTreeSet::new();
-            let mut todo = vec![n.clone()];
-            seen.insert(n);
-            while let Some(x) = todo.pop() {
-                if let Node::Piece(k, _) = &x
-                    && let Some(net) = c.copper.item(k).and_then(|it| it.net.clone())
-                {
-                    claims.insert(net);
-                    if claims.len() > 1 {
-                        return false;
-                    }
+        let mut claims: BTreeSet<String> = BTreeSet::new();
+        let mut todo = vec![n.clone()];
+        seen.insert(n);
+        while let Some(x) = todo.pop() {
+            if let Node::Piece(k, _) = &x
+                && let Some(net) = c.copper.item(k).and_then(|it| it.net.clone())
+            {
+                claims.insert(net);
+                if claims.len() > 1 {
+                    return None;
                 }
-                for y in c.copper.contacts(&x) {
-                    if matches!(&y, Node::Piece(k, _) if bridge(k)) || seen.contains(&y) {
-                        continue;
-                    }
-                    seen.insert(y.clone());
-                    todo.push(y);
+            }
+            for y in c.copper.contacts(&x) {
+                if matches!(&y, Node::Piece(k, _) if bridge(k)) || seen.contains(&y) {
+                    continue;
                 }
+                seen.insert(y.clone());
+                todo.push(y);
             }
         }
-        true
-    })
+    }
+    Some(ties)
 }
 
 /// An open jumper's copper joining its pads (ryueda 16.E): one
 /// `jumper_state_mismatch` a tie, however many shorts its copper makes.
+/// The tie's pads' nets are always all the short's (see [`own_ties`]).
 /// A bridged one's is its tie, and nothing is said.
 fn tie_mismatch(c: &Connectivity, t: usize, done: &mut BTreeSet<usize>, out: &mut Vec<Finding>) {
     let tie = &c.built.ties[t];
@@ -682,8 +703,10 @@ fn pad_free_shorts(c: &Connectivity, incomplete: bool) -> Vec<Finding> {
             continue;
         }
         // ryueda 16.E: an island of a jumper's own copper alone.
-        if let Some(t) = own_tie(c, &claims, &island.id) {
-            tie_mismatch(c, t, &mut mismatched, &mut out);
+        if let Some(ts) = own_ties(c, &claims, &island.id) {
+            for t in ts {
+                tie_mismatch(c, t, &mut mismatched, &mut out);
+            }
             continue;
         }
         let mut contacts: BTreeSet<[String; 2]> = BTreeSet::new();
@@ -9079,6 +9102,49 @@ mod tests {
         let s = jumper(None, true);
         let f = copper(&connect::connect("b", &s), false);
         assert_eq!(codes(&f), [Code::NetShort], "{f:?}");
+    }
+
+    /// ryueda 16.E: two jumpers in series, j1 joining a to b and j2 b to
+    /// c, with a track of b between them: one island of three nets, made
+    /// by their bridges alone.
+    #[test]
+    fn jumpers_in_series_are_their_ties_not_a_short() {
+        use crate::board::file::CopperLayer;
+        use crate::libcomp::JumperState;
+        let two = |s1: JumperState, s2: JumperState| {
+            let mut s = jumper(Some(s1), true);
+            s.smd("j2", "1", (8 * MM, 5 * MM), (600 * UM, 600 * UM), Some("b"))
+                .smd(
+                    "j2",
+                    "2",
+                    (10 * MM, 5 * MM),
+                    (600 * UM, 600 * UM),
+                    Some("c"),
+                )
+                .copper_graphic("j2", "g1", 0, (9 * MM, 5 * MM), (1600 * UM, 200 * UM))
+                .track(
+                    "tb",
+                    "b",
+                    CopperLayer::Top,
+                    200 * UM,
+                    &[(4 * MM, 5 * MM), (8 * MM, 5 * MM)],
+                );
+            s.ties.push(super::super::shapes::TieInfo {
+                occurrence: "j2".into(),
+                owner: "b:j2".into(),
+                state: s2,
+                pads: vec![
+                    ("1".into(), Some("1".into()), Some("b".into())),
+                    ("2".into(), Some("2".into()), Some("c".into())),
+                ],
+            });
+            copper(&connect::connect("b", &s), false)
+        };
+        let f = two(JumperState::Bridged, JumperState::Bridged);
+        assert!(f.is_empty(), "{f:?}");
+        let f = two(JumperState::Bridged, JumperState::Open);
+        assert_eq!(codes(&f), [Code::JumperStateMismatch], "{f:?}");
+        assert_eq!(f[0].refs, ["b:j2"]);
     }
 
     #[test]
