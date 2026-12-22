@@ -17,8 +17,10 @@ use super::area;
 use super::nest;
 use super::profile::{self, Loop, LoopKey, Profile, Segment, SegmentKey, ValidProfile};
 use super::separate;
+use crate::geom::Line2;
 use crate::geom::chain2::Chain2;
 use crate::geom::intersect2::{self, Meet2};
+use crate::geom::winding2::winding;
 use crate::geom::{Curve2, Frame, Point2, Vector2};
 use crate::name::{Derive, Name, OpKey, Role, SweepRole};
 use crate::tol::LINEAR_RESOLUTION;
@@ -329,6 +331,83 @@ pub(super) fn stretches(
     out.into_values().collect()
 }
 
+/// The winding numbers left and right of piece `i` (of `group`), summed
+/// over the input loops' chains. `candidates` are the pieces to keep the
+/// probe clear of.
+pub(super) fn sides(
+    i: usize,
+    pieces: &[Piece],
+    group: &[usize],
+    loops: &[Vec<Chain2>],
+    candidates: &[usize],
+    m: &Meter<'_>,
+) -> Option<(i64, i64)> {
+    let s = &pieces[i].segment;
+    let tm = (s.t0 + s.t1) / 2.0;
+    let p = s.curve.point(tm);
+    let mut t = s.curve.tangent(tm)?;
+    if s.t1 < s.t0 {
+        t = -t;
+    }
+    let n = Vector2::new(-t.y, t.x);
+    let mut d = s.start().distance(s.end()).max(4.0 * CUT_GAP) / 4.0;
+    while d >= CUT_GAP {
+        let (l, r) = (p + n * d, p - n * d);
+        if probe_clear(i, r, l, pieces, group, candidates, m)? {
+            let wind = |q: Point2| -> Option<i64> {
+                loops.iter().map(|c| winding(q.to_vector(), c)).sum()
+            };
+            return Some((wind(l)?, wind(r)?));
+        }
+        d /= 2.0;
+    }
+    None
+}
+
+/// Whether the probe from `a` to `b` meets piece `i` once and no piece
+/// outside `group`; `None` when a meeting can't be certified.
+fn probe_clear(
+    i: usize,
+    a: Point2,
+    b: Point2,
+    pieces: &[Piece],
+    group: &[usize],
+    candidates: &[usize],
+    m: &Meter<'_>,
+) -> Option<bool> {
+    let probe = Curve2::Line2(Line2::through(a, b).ok()?);
+    let range = [0.0, a.distance(b)];
+    let (lo, hi) = (
+        Vector2::new(a.x.min(b.x), a.y.min(b.y)),
+        Vector2::new(a.x.max(b.x), a.y.max(b.y)),
+    );
+    for &j in candidates {
+        let s = &pieces[j].segment;
+        let c = Chain2::new(&s.curve, s.t0, s.t1);
+        if c.hi.x < lo.x || c.lo.x > hi.x || c.hi.y < lo.y || c.lo.y > hi.y {
+            continue;
+        }
+        if j != i && group.contains(&j) {
+            continue;
+        }
+        let meets = intersect2::crossings_in(
+            (&probe, range),
+            (&s.curve, [s.t0, s.t1]),
+            LINEAR_RESOLUTION,
+            m,
+        )?;
+        let ok = if j == i {
+            meets.len() == 1 && matches!(meets[0], Meet2::Point { .. })
+        } else {
+            meets.is_empty()
+        };
+        if !ok {
+            return Some(false);
+        }
+    }
+    Some(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -502,5 +581,35 @@ mod tests {
         assert_eq!(shared.len(), 1);
         let distinct: std::collections::BTreeSet<_> = ends.iter().flatten().collect();
         assert_eq!(distinct.len(), 6, "the two squares' six corners");
+    }
+
+    #[test]
+    fn sides_are_wound_about_as_the_loops_say() {
+        let loops = vec![
+            square(1, 0.0, 0.0, 2.0, true),
+            square(2, 1.0, 1.0, 2.0, true),
+        ];
+        let chains: Vec<Vec<Chain2>> = loops
+            .iter()
+            .map(|l| {
+                l.segments
+                    .iter()
+                    .map(|s| Chain2::new(&s.curve, s.t0, s.t1))
+                    .collect()
+            })
+            .collect();
+        let segs: Vec<&Segment> = loops.iter().flat_map(|l| &l.segments).collect();
+        let (cuts, _) = cuts_of(&segs, &Meter::free()).unwrap();
+        let pieces = cut(&segs, &cuts);
+        let all: Vec<usize> = (0..pieces.len()).collect();
+        let mut seen = std::collections::BTreeSet::new();
+        for (i, p) in pieces.iter().enumerate() {
+            let (l, r) = sides(i, &pieces, &[i], &chains, &all, &Meter::free()).unwrap();
+            seen.insert((l, r));
+            // Counterclockwise loops: their inside is on the left.
+            assert!(l >= r, "{:?}", p.segment);
+        }
+        // Outside edges (1 | 0), and the halves inside the other square (2 | 1).
+        assert!(seen.contains(&(1, 0)) && seen.contains(&(2, 1)));
     }
 }
