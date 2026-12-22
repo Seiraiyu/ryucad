@@ -324,6 +324,68 @@ fn bad_arguments_are_a_usage_error_in_json() {
     );
 }
 
+/// `ryueda args` in `dir`, outside any project: its exit code and JSON.
+fn outside(dir: &Path, args: &[&str]) -> (i32, Value) {
+    let out = ryueda(&dir.join("run"))
+        .current_dir(dir)
+        .env("RYUEDA_NO_DAEMON", "1")
+        .args(args)
+        .output()
+        .unwrap();
+    parse(out, dir)
+}
+
+/// [`outside`]'s `result`, which must be there.
+fn outside_ok(dir: &Path, args: &[&str]) -> Value {
+    let (code, v) = outside(dir, args);
+    assert_eq!((code, &v["ok"]), (0, &json!(true)), "{args:?}: {v}");
+    v["result"].clone()
+}
+
+/// [`outside`]'s `error`, which must be there.
+fn outside_err(dir: &Path, args: &[&str]) -> Value {
+    let (code, v) = outside(dir, args);
+    assert_ne!(code, 0, "{args:?}: {v}");
+    v["error"].clone()
+}
+
+/// ryueda 15.C: `schema` answers a command's params, its JSON flags with
+/// their examples and, where promised, its answer; `--all` every command.
+#[test]
+fn schema_answers_every_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = outside_ok(dir.path(), &["schema", "board", "route"]);
+    assert_eq!(s["command"], "board route");
+    assert_eq!(s["method"], "board.route");
+    assert_eq!(
+        s["params"]["$schema"],
+        "https://json-schema.org/draft/2020-12/schema"
+    );
+    assert!(s["flags"]["--ops"].is_object(), "{s}");
+    assert!(
+        s["examples"]["--ops"].is_array() || s["examples"]["--ops"].is_object(),
+        "{s}"
+    );
+    assert!(s["answer"].is_object(), "a write's envelope");
+    let s = outside_ok(dir.path(), &["schema", "net", "show"]);
+    assert!(s.get("answer").is_none(), "{s}");
+    let e = outside_err(dir.path(), &["schema", "board", "rout"]);
+    assert_eq!(e["code"], "invalid_param");
+    assert!(
+        e["details"]["known"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|k| k == "board route")
+    );
+    let all = outside_ok(dir.path(), &["schema", "--all"]);
+    let commands = all["commands"].as_array().unwrap();
+    assert_eq!(commands.len(), ryueda::schema::COMMANDS.len());
+    for c in commands {
+        assert!(c["params"].is_object(), "{}", c["command"]);
+    }
+}
+
 #[test]
 fn projects_and_library_projects_from_the_cli() {
     let p = Pair::new();

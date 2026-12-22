@@ -115,6 +115,17 @@ enum Command {
         /// One code, such as not_found.
         code: Option<String>,
     },
+    /// A command's input as JSON Schema 2020-12: its method's params, its
+    /// JSON flags with an example each and, for a write, `batch` and the
+    /// versioned answers, its answer; `--all` for every command, to cache.
+    /// Answered by this build, with no project or daemon.
+    Schema {
+        /// The command's words (`board route`).
+        words: Vec<String>,
+        /// Every command's.
+        #[arg(long, conflicts_with = "words")]
+        all: bool,
+    },
     /// Guides for agents, as Markdown: this build's skills and their
     /// references (`ryueda docs ryueda-board`, `ryueda docs board/routing`),
     /// or the list of them. The same text `ryueda skills install` installs.
@@ -8219,6 +8230,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         },
         Command::Version
         | Command::Errors { .. }
+        | Command::Schema { .. }
         | Command::Docs { .. }
         | Command::Session { .. }
         | Command::Skills(_)
@@ -8291,6 +8303,7 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
     match &cli.command {
         Command::Version => Ok(json!(VersionInfo::current())),
         Command::Errors { code } => ryueda::error::details::listing(code.as_deref()),
+        Command::Schema { words, all } => ryueda::schema::answer_for(words, *all),
         Command::Docs { .. } => unreachable!("main answers docs"),
         Command::Session { .. } => unreachable!("main runs the session"),
         Command::Skills(cmd) => skills(cmd, &here, warnings),

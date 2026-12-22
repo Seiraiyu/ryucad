@@ -754,6 +754,63 @@ pub fn params(method: &str) -> Option<Value> {
     PARAMS.get(method).cloned()
 }
 
+/// One command's schema: `{command, method, params, flags, examples}`
+/// and, where its shape is promised ([`answer::of`]), `answer`. A command
+/// that sends more than one method (`compare`) answers its first's.
+pub fn for_command(words: &[&str]) -> Option<Value> {
+    Some(entry(method_of(words)?, words))
+}
+
+/// [`for_command`] for `method`, sent by `words`.
+fn entry(method: &str, words: &[&str]) -> Value {
+    let command = words.join(" ");
+    let mut flags = serde_json::Map::new();
+    let mut examples = serde_json::Map::new();
+    for f in FLAGS.iter().filter(|f| f.command == command) {
+        flags.insert(format!("--{}", f.long), (f.schema)().to_value());
+        examples.insert(format!("--{}", f.long), (f.example)());
+    }
+    let mut out = serde_json::json!({
+        "command": command,
+        "method": method,
+        "params": params(method).unwrap_or(Value::Bool(true)),
+        "flags": flags,
+        "examples": examples,
+    });
+    if let Some(a) = answer::of(method) {
+        out["answer"] = a;
+    }
+    out
+}
+
+/// `ryueda schema`'s answer: one command's ([`for_command`]), or with
+/// `all` every method's, in [`COMMANDS`]' order (a command that sends two
+/// methods is listed with each).
+pub fn answer_for(words: &[String], all: bool) -> Result<Value> {
+    if all {
+        let commands: Vec<Value> = COMMANDS.iter().map(|(m, w)| entry(m, w)).collect();
+        return Ok(serde_json::json!({ "commands": commands }));
+    }
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    for_command(&words).ok_or_else(|| {
+        let mut seen = std::collections::BTreeSet::new();
+        let known: Vec<String> = COMMANDS
+            .iter()
+            .map(|(_, w)| w.join(" "))
+            .filter(|w| seen.insert(w.clone()))
+            .collect();
+        crate::error::Error::new(
+            crate::error::Code::InvalidParam,
+            format!(
+                "no command `{}` sends a request; `ryueda schema --all` lists them",
+                words.join(" ")
+            ),
+        )
+        .with("param", "words")
+        .with("known", known)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
