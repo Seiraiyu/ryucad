@@ -44,6 +44,30 @@ pub(crate) fn project() -> (tempfile::TempDir, Session) {
     .unwrap();
     // A sheet-metal tray, for its report and flat.
     crate::sheet_metal::tests::tray(&mut s, "sm");
+    // An assembly of two plates, the second fastened onto the first so
+    // they overlap, and an explode pulling it 30 mm along x.
+    call(
+        &mut s,
+        "part.create",
+        json!({"part": "a", "kind": "assembly"}),
+    )
+    .unwrap();
+    for f in [
+        json!({"type": "instance", "id": "i1", "of": "p", "fixed": true}),
+        json!({"type": "instance", "id": "i2", "of": "p", "placement": {"origin": [20, 0, 0]}}),
+        json!({"type": "mate", "id": "m", "form": "fastened", "a": "a/i1", "b": "a/i2"}),
+    ] {
+        let mut f = f;
+        f["part"] = json!("a");
+        call(&mut s, "feature.add", f).unwrap();
+    }
+    call(
+        &mut s,
+        "explode.save",
+        json!({"part": "a", "explode": "x",
+               "steps": [{"instances": ["i2"], "translate": [30, 0, 0]}]}),
+    )
+    .unwrap();
     (dir, s)
 }
 
@@ -60,6 +84,11 @@ pub(crate) const WALKED: &[(&str, Params)] = &[
     ("holes.check", |_| json!({"part": "p", "solid": "pl"})),
     ("sheet.get", |_| json!({"part": "sm"})),
     ("flat.get", |_| json!({"part": "sm"})),
+    ("interference", |_| json!({"part": "a"})),
+    ("assembly.solve", |_| json!({"part": "a"})),
+    ("assembly.tree", |_| json!({"part": "a"})),
+    ("explode.list", |_| json!({"part": "a"})),
+    ("explode.show", |_| json!({"part": "a", "explode": "x"})),
 ];
 
 /// Each other method, and a file whose tests call it: `answer_live`'s
@@ -105,9 +134,7 @@ pub(crate) const COVERED: &[(&str, &str)] = &[
     ("path.get", "src/path/tests.rs"),
     ("sweep.get", "src/sweep_view/tests.rs"),
     ("assembly.move", "src/places.rs"),
-    ("assembly.solve", "src/annotation/propose.rs"),
     ("assembly.sweep", "src/motion.rs"),
-    ("assembly.tree", "src/mate.rs"),
     ("forms.list", "tests/form_drawings.rs"),
     ("fasteners.list", "src/fasteners.rs"),
     ("fasteners.check", "src/fasteners/check.rs"),
@@ -120,7 +147,6 @@ pub(crate) const COVERED: &[(&str, &str)] = &[
     ("components.show", "tests/cli.rs"),
     ("standards.list", "tests/cli.rs"),
     ("hole.derive", "src/hole.rs"),
-    ("interference", "src/cancel.rs"),
     ("measure.hide", "src/server/tests.rs"),
     ("measure.save", "src/annotation.rs"),
     ("measure.list", "src/server/tests.rs"),
@@ -180,7 +206,6 @@ pub(crate) const COVERED: &[(&str, &str)] = &[
     ("view.follow", "src/server/tests.rs"),
     ("participant.mode", "src/release.rs"),
     ("visibility.set", "src/visibility.rs"),
-    ("explode.list", "src/explode.rs"),
     ("explode.save", "src/annotation/propose.rs"),
     ("explode.delete", "src/annotation/propose.rs"),
     ("motion.list", "src/motion.rs"),
@@ -211,7 +236,6 @@ pub(crate) const COVERED: &[(&str, &str)] = &[
     ("annotation.reopen", "src/annotation.rs"),
     ("annotation.edit", "src/annotation.rs"),
     ("annotation.delete", "src/annotation.rs"),
-    ("explode.show", "src/views.rs"),
     ("motion.show", "src/playback.rs"),
     ("section.get", "src/section.rs"),
     ("section.set", "src/views.rs"),
@@ -251,6 +275,11 @@ fn methods() -> Vec<&'static str> {
 #[test]
 fn every_walked_answer_has_its_lengths_in_the_unit() {
     let (_dir, mut s) = project();
+    // The daemon's live session, so its methods (explode.show) answer too.
+    let mut live = crate::live::Live::new();
+    let mut call = |s: &mut Session, method: &str, params: Value| {
+        crate::testing::call_live(s, &mut live, None, method, params)
+    };
     for (method, params) in WALKED {
         let p = params(&mut s);
         let v = call(&mut s, method, p.clone()).unwrap_or_else(|e| panic!("{method} {p}: {e:?}"));
@@ -307,6 +336,13 @@ fn every_walked_answer_has_its_lengths_in_the_unit() {
     );
     let f = call(&mut s, "flat.get", json!({"part": "sm"})).unwrap();
     assert!(f.to_string().contains(" mm\""), "{f}");
+    // The assembly: the plates' overlap, the mate's solve, the explode.
+    let i = call(&mut s, "interference", json!({"part": "a"})).unwrap();
+    assert!(i.to_string().contains(" mm"), "{i}");
+    let e = call(&mut s, "explode.show", json!({"part": "a", "explode": "x"})).unwrap();
+    assert!(e.to_string().contains(" mm"), "{e}");
+    let m = call(&mut s, "assembly.solve", json!({"part": "a"})).unwrap();
+    assert!(m.to_string().contains(" mm"), "{m}");
 }
 
 #[test]
