@@ -292,6 +292,8 @@ struct Builder<'a> {
     /// The netlist's nets as every command names them, read once a
     /// circuit (#1757).
     index: crate::netref::Index,
+    /// The testbench's own nodes' SPICE names, by node ID (22.E).
+    bench_nodes: BTreeMap<String, String>,
 }
 
 impl Builder<'_> {
@@ -313,6 +315,19 @@ impl Builder<'_> {
 
     /// The node of net reference `text` (judged to resolve already).
     fn net(&mut self, n: &Netlist, text: &str) -> Result<String> {
+        if let Some(id) = super::bench::bench_node(text) {
+            let x = self.bench_nodes.get(id).cloned().ok_or_else(|| {
+                Error::new(
+                    Code::SimNetNotFound,
+                    format!("testbench {} has no node {id}", self.sim),
+                )
+                .with("net", text)
+                .with("sim", self.sim)
+                .with("design", self.design)
+            })?;
+            self.used.insert(x.clone(), text.to_owned());
+            return Ok(x);
+        }
         // By ID, else by name as every command reads a net (ryueda 18.B).
         let local = match self.index.find(text)? {
             Some(r) => r.local.clone(),
@@ -426,7 +441,33 @@ pub fn build(p: &Project, n: &Netlist, id: &Id, b: &Bench) -> Result<Built> {
             let _s = crate::profile::stage("sim.net_index");
             crate::netref::Index::of(n)
         },
+        bench_nodes: BTreeMap::new(),
     };
+    // The testbench's own nodes (22.E), `bench_<id>`: refused, not
+    // renamed, when a design net's node is that name.
+    for (i, bn) in b.nodes.iter().enumerate() {
+        let want = format!("bench_{}", word(bn.id.as_str()));
+        if let Some(x) = n
+            .nets
+            .iter()
+            .map(|x| crate::board::occ::local(&b.design, &x.id))
+            .find(|local| word(local) == want)
+        {
+            return Err(Error::new(
+                Code::InvalidDocument,
+                format!(
+                    "testbench {id}: node {} would be SPICE's node {want}, which is design {}'s net {x}; give the node another ID",
+                    bn.id, b.design
+                ),
+            )
+            .with("pointer", format!("/nodes/{i}"))
+            .with("reason", "node_taken")
+            .with("entity", x)
+            .with("design", &b.design));
+        }
+        let x = me.nodes.take(want);
+        me.bench_nodes.insert(bn.id.to_string(), x);
+    }
     let ground = crate::board::occ::local(&b.design, &b.ground);
     me.ground = n
         .nets
