@@ -1,0 +1,97 @@
+name: e2e
+
+# Design 1606 (ryucad 56): every published ryucad, ryueda and ryudfm tag,
+# pre-release or final, installed with the release's own installer on
+# macOS ARM, Linux x64 and ARM, and Windows; the product's smoke script
+# and scripts/e2e/<product>/*.sh run against what was installed; one
+# summary a patch member cites as its e2e. workflow_run runs main's copy of
+# this file, so tags of release branches that never had it are covered
+# too. workflow_dispatch re-runs a tag; pull_request tests a change to this
+# file against the newest pre-release of each line. Agent e2e is left only
+# for fixes to the app's window or to drawing on real GPUs.
+on:
+  workflow_run:
+    workflows: ["Release", "ryueda release", "ryudfm release"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "a published tag: v0.13.1-pre.1, ryueda-v0.3.2-pre.1, ryudfm-v0.1.0-pre.1"
+        required: true
+  pull_request:
+    paths: [".github/workflows/e2e.yml"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  resolve:
+    # The tags to test, as JSON targets. A tag with no published release
+    # (its run stopped before publishing) is a notice, never an e2e.
+    name: the tags to test
+    runs-on: ubuntu-latest
+    outputs:
+      targets: ${{ steps.r.outputs.targets }}
+      any: ${{ steps.r.outputs.any }}
+    steps:
+      - id: r
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          WR_EVENT: ${{ github.event.workflow_run.event }}
+          WR_TAG: ${{ github.event.workflow_run.head_branch }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          case "$EVENT" in
+            workflow_run)
+              tags=""
+              if [ "$WR_EVENT" = push ]; then tags=$WR_TAG; else echo "::notice::not a tag push ($WR_EVENT): no e2e"; fi
+              ;;
+            workflow_dispatch) tags=$INPUT_TAG ;;
+            pull_request)
+              list=$(gh release list -R "$GITHUB_REPOSITORY" -L 200 --json tagName,isPrerelease \
+                -q '.[] | select(.isPrerelease) | .tagName')
+              tags=$(for p in 'v[0-9]' 'ryueda-v' 'ryudfm-v'; do
+                printf '%s\n' "$list" | grep -m 1 "^$p" || echo "::notice::no published $p pre-release to test" >&2
+              done)
+              ;;
+          esac
+          targets='[]'
+          for tag in $tags; do
+            case "$tag" in
+              ryueda-v*) product=ryueda; version=${tag#ryueda-v}; installer=install-ryueda; workflow=ryueda-release.yml; app=true ;;
+              ryudfm-v*) product=ryudfm; version=${tag#ryudfm-v}; installer=install-ryudfm; workflow=ryudfm-release.yml; app=false ;;
+              v[0-9]*) product=ryucad; version=${tag#v}; installer=install; workflow=release.yml; app=true ;;
+              *) echo "::notice::$tag is no ryucad, ryueda or ryudfm tag: no e2e"; continue ;;
+            esac
+            if ! gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              echo "::notice::$tag has no published release: no e2e"
+              echo "$tag has no published release (its run stopped before publishing): no e2e" >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            # Skills only where the release's own installer writes them (ryucad
+            # 49, ryueda 15.F); earlier releases' installers don't.
+            skills=false
+            if gh release download "$tag" -R "$GITHUB_REPOSITORY" -p "$installer.sh" -O - | grep -q 'skills install'; then skills=true; fi
+            sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" -q .sha)
+            run=$(gh run list -R "$GITHUB_REPOSITORY" -w "$workflow" -b "$tag" -e push -L 1 \
+              --json databaseId,url,conclusion -q '.[0] // {}')
+            url=$(jq -r '.url // "none found"' <<<"$run")
+            note="conclusion: $(jq -r '.conclusion // "" | if . == "" then "running" else . end' <<<"$run")"
+            if [ "$product" = ryucad ] && [ "$(jq -r '.databaseId // ""' <<<"$run")" != "" ]; then
+              py=$(gh run view "$(jq -r .databaseId <<<"$run")" -R "$GITHUB_REPOSITORY" --json jobs \
+                -q '[.jobs[] | select(.name | startswith("python on")) | (.conclusion // "running")] | unique | join(",")')
+              note="$note; python-verify: ${py:-none}"
+            fi
+            targets=$(jq -c --arg product "$product" --arg upper "$(tr a-z A-Z <<<"$product")" \
+              --arg tag "$tag" --arg version "$version" --arg sha "$sha" --arg installer "$installer" \
+              --arg app "$app" --arg skills "$skills" --arg url "$url" --arg note "$note" \
+              '. + [{product: $product, upper: $upper, tag: $tag, version: $version, sha: $sha,
+                     sha12: $sha[0:12], installer: $installer, app: $app, skills: $skills,
+                     release_url: $url, release_note: $note}]' <<<"$targets")
+          done
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
+          if [ "$targets" = '[]' ]; then echo "any=false" >> "$GITHUB_OUTPUT"; else echo "any=true" >> "$GITHUB_OUTPUT"; fi
+          jq . <<<"$targets"
