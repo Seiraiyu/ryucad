@@ -107,7 +107,7 @@ fn coincident(panel: &Panel, at: &dyn Fn(P) -> Option<P>) -> Vec<Option<usize>> 
             return false;
         }
         let span = ta[ta.len() - 1][0] - ta[0][0];
-        if !(span > 0.0) {
+        if span.is_nan() || span <= 0.0 {
             return false;
         }
         let near = |k: usize| match (placed[a][k], placed[b][k]) {
