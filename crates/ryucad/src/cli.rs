@@ -3174,6 +3174,32 @@ enum ManufactureCmd {
         #[command(flatten)]
         expect: Expect,
     },
+    /// Build the package a shop's upload page takes: for JLCCNC (cnc, sheet_metal) the STEP,
+    /// a sheet's flat DXF and the drawings as PDF; for JLC3DP (print) the STEP and an STL;
+    /// with summary.json and summary.txt (material, box, mass, bends, threads, fits,
+    /// inserts). <number>-<rev>-<service>.zip here if --out is left out.
+    Package {
+        part: String,
+        /// jlccnc or jlc3dp.
+        #[arg(long = "for", value_name = "SERVICE")]
+        service: String,
+        /// cnc, sheet_metal or print; else manufacture.json's, else sheet_metal for a bent sheet,
+        /// else the service's first.
+        #[arg(long)]
+        process: Option<String>,
+        /// How many to order (1 if left out).
+        #[arg(long)]
+        quantity: Option<u64>,
+        /// A release label (A or label:A); the working files if left out.
+        #[arg(long)]
+        rev: Option<String>,
+        /// An assembly placing the part: its press-in hardware, through the joints.
+        #[arg(long = "in", value_name = "ASSEMBLY")]
+        within: Option<String>,
+        /// The zip to write, or a folder (one that exists, or a path ending in /).
+        #[arg(long, value_name = "FILE.zip|DIR")]
+        out: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -6532,6 +6558,29 @@ fn request(cmd: &Command) -> Option<Request> {
             colour: colour.clone(),
             note: note.clone(),
             expected_revision: expect.revision.clone(),
+        },
+        Command::Manufacture(ManufactureCmd::Package {
+            part,
+            service,
+            process,
+            quantity,
+            rev,
+            within,
+            out,
+        }) => Request::ManufacturePackage {
+            part: part.clone(),
+            service: service.clone(),
+            process: process.clone(),
+            quantity: *quantity,
+            rev: rev.clone(),
+            within: within.clone(),
+            // Made absolute with the request's other paths
+            // (`client::absolute`), a trailing separator kept.
+            into: match out {
+                None => Some(".".to_owned()),
+                Some(_) => None,
+            },
+            out: out.as_ref().map(|p| p.to_string_lossy().into_owned()),
         },
         Command::Release(ReleaseCmd::Package {
             cmd: Some(PackageCmd::Verify { file, rebuild }),
