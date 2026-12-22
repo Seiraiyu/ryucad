@@ -631,12 +631,33 @@ pub fn build(f: &Files) -> Result<Built> {
             // carried by the pin's name instead, and the port's net in the
             // parent joins it (below), so the pin, the port's pins here
             // and the parent's all meet (osm-l-bmc-som's U2 on MEM_A).
+            // Two or more ports on one net and no such pin: carried by the
+            // first port's name, each port's parent net joining it, as
+            // KiCad joins two labels on one wire (osm-l-bmc-som's
+            // JTAG_{IN}.TDO and JTAG_{OUT}.TDO, #1384). Only for a sheet
+            // placed once (a carried name is the design's, so it would join
+            // the placements), and never under a global label's name.
+            let many_ports = ports.get(&g).is_some_and(|p| p.len() > 1);
             let r = match (first(&carried), r) {
                 (Some(c), Res::Port(_)) => {
                     for p in &ports[&g] {
                         converted.push((file.clone(), p.clone(), c.clone()));
                     }
                     Res::Carried(c)
+                }
+                (None, Res::Port(n))
+                    if many_ports
+                        && occ_of[file.as_str()].len() == 1
+                        && !f.sheets.values().any(|s| {
+                            s.labels
+                                .iter()
+                                .any(|l| l.kind == LabelKind::Global && l.text == n)
+                        }) =>
+                {
+                    for p in &ports[&g] {
+                        converted.push((file.clone(), p.clone(), n.clone()));
+                    }
+                    Res::Carried(n)
                 }
                 (_, r) => r,
             };
@@ -2193,6 +2214,45 @@ pub(crate) mod tests {
         // A line from the middle of one to the other's end joins them.
         let g = bus_groups(&sheet("(bus (pts (xy 95 45) (xy 90 65)))"), &none);
         assert_eq!(g[&(0, 0)], g[&(1, 0)]);
+    }
+
+    #[test]
+    fn two_ports_on_one_wire_join_their_parents_nets() {
+        // A sheet whose one wire carries hierarchical labels IN and OUT
+        // and no pin (osm-l-bmc-som's JTAG_{IN}.TDO and JTAG_{OUT}.TDO on
+        // one wire of the ap sheet, #1384): KiCad joins the parent's nets
+        // on the IN and OUT sheet pins, so R1.1 and R2.1 are one net.
+        let root = format!(
+            r#"(kicad_sch (version 20250114) (uuid "r") {LIB} {r1} {r2}
+              (wire (pts (xy 50 46.19) (xy 100 45)))
+              (wire (pts (xy 70 46.19) (xy 100 55)))
+              (sheet (at 100 40) (size 20 20) (uuid "sa")
+                (property "Sheetname" "A" (at 0 0 0)) (property "Sheetfile" "c.kicad_sch" (at 0 0 0))
+                (pin "IN" bidirectional (at 100 45 180))
+                (pin "OUT" bidirectional (at 100 55 180))))"#,
+            r1 = res("R1", "u1", 50.0, 50.0, &[("/r", "R1")]),
+            r2 = res("R2", "u2", 70.0, 50.0, &[("/r", "R2")]),
+        );
+        let child = r#"(kicad_sch (version 20250114) (uuid "c")
+              (wire (pts (xy 10 10) (xy 40 10)))
+              (hierarchical_label "IN" (shape bidirectional) (at 10 10 180))
+              (hierarchical_label "OUT" (shape bidirectional) (at 40 10 0)))"#
+            .to_owned();
+        let built = build(&files(&[("demo.kicad_sch", root), ("c.kicad_sch", child)])).unwrap();
+        let blk = &built.design.blocks[&built.design.root];
+        let pin = |r: &str, n: &str| {
+            blk.components
+                .values()
+                .find(|c| c.refdes == r)
+                .unwrap()
+                .pins
+                .get(n)
+                .cloned()
+        };
+        assert!(pin("R1", "1").is_some(), "{:?}", blk.components);
+        assert_eq!(pin("R1", "1"), pin("R2", "1"), "IN and OUT are one net");
+        assert_ne!(pin("R1", "1"), pin("R1", "2"));
+        assert_ne!(pin("R2", "1"), pin("R2", "2"));
     }
 
     #[test]
