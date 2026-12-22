@@ -5625,6 +5625,60 @@ fn last(v: &Value) -> String {
 }
 
 #[test]
+fn a_component_overrides_its_jumpers_state() {
+    // ryueda 16.E: a jumper component takes its library component's
+    // default state until it gives its own; `default` clears it again.
+    let p = Pair::with_resistor();
+    p.ok(&[
+        "libcomp",
+        "create",
+        "SJ",
+        "--symbol",
+        "r",
+        "--prefix",
+        "JP",
+        "--jumper",
+        r#"{"kind":"solder","default":"open"}"#,
+    ]);
+    p.ok(&["block", "create", "Main", "--id", "main"]);
+    p.ok(&["component", "add", "main", "--of", "sj", "--id", "sj1"]);
+    p.ok(&["component", "add", "main", "--of", "r_100k", "--id", "r1"]);
+    let path = p.direct.join("board/blocks/main/components/sj1.json");
+    let file = || -> Value { serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap() };
+    let v = p.ok(&["component", "show", "main/sj1"]);
+    assert_eq!(
+        v["jumper"],
+        json!({"state": "open", "from": "libcomp"}),
+        "{v}"
+    );
+    assert!(
+        p.ok(&["component", "show", "main/r1"])
+            .get("jumper")
+            .is_none()
+    );
+    p.ok(&["component", "edit", "main/sj1", "--jumper-state", "bridged"]);
+    let f = file();
+    assert_eq!(f["format"], 3, "{f}");
+    assert_eq!(f["jumper_state"], "bridged");
+    let v = p.ok(&["component", "show", "main/sj1"]);
+    assert_eq!(
+        v["jumper"],
+        json!({"state": "bridged", "from": "component"})
+    );
+    // A component that isn't a jumper refuses it.
+    let e = p.fails(
+        &["component", "edit", "main/r1", "--jumper-state", "open"],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["param"], "jumper_state", "{e}");
+    p.ok(&["component", "edit", "main/sj1", "--jumper-state", "default"]);
+    let f = file();
+    assert!(f.get("jumper_state").is_none(), "{f}");
+    assert_ne!(f["format"], 3, "{f}");
+}
+
+#[test]
 fn components_and_connections_from_the_cli() {
     let p = Pair::with_resistor();
     p.ok(&["block", "create", "Top", "--id", "top"]);

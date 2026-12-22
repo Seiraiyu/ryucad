@@ -4571,6 +4571,10 @@ struct ComponentArgs {
     /// Remove this parameter; repeat for more.
     #[arg(long = "unset-param", value_name = "NAME")]
     unset: Vec<String>,
+    /// A jumper's state: open, bridged, or default for its library
+    /// component's (ryueda 16.E).
+    #[arg(long = "jumper-state", value_parser = ["open", "bridged", "default"])]
+    jumper_state: Option<String>,
 }
 
 impl ComponentArgs {
@@ -4588,6 +4592,7 @@ impl ComponentArgs {
             footprint: self.footprint.clone(),
             value: self.value.clone(),
             parameters: (!params.is_empty()).then_some(params),
+            jumper_state: self.jumper_state.clone(),
         }
     }
 }
