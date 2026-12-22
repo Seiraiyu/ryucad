@@ -1253,6 +1253,24 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
+    /// Sets how a part is made (ryucad 50.C): `manufacture.json`'s fields,
+    /// each `""` to clear it; the file goes when none is left.
+    #[serde(rename = "manufacture.set")]
+    ManufactureSet {
+        part: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        process: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        material: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        finish: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        colour: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
     /// Writes the record of a part's next revision, as a proposal.
     #[serde(rename = "release.propose")]
     ReleasePropose {
@@ -3368,6 +3386,7 @@ impl Request {
                 | Request::PdmNewId { .. }
                 | Request::PdmConfigure { .. }
                 | Request::PropsSet { .. }
+                | Request::ManufactureSet { .. }
                 | Request::ComponentsPlace { dry_run: false, .. }
                 | Request::FastenersPlace { dry_run: false, .. }
                 | Request::ComponentsUpdate { dry_run: false, .. }
@@ -3842,6 +3861,15 @@ mod tests {
             Request::PropsSet {
                 part: "p".into(),
                 properties: [("number".to_owned(), json!("100"))].into_iter().collect(),
+                expected_revision: Some("r".into()),
+            },
+            Request::ManufactureSet {
+                part: "p".into(),
+                process: Some("cnc".into()),
+                material: Some(String::new()),
+                finish: None,
+                colour: None,
+                note: Some("deburr".into()),
                 expected_revision: Some("r".into()),
             },
             Request::BomRenumber {

@@ -214,6 +214,26 @@ pub(crate) fn dispatch(
             properties,
             expected_revision,
         } => crate::pdm::set(session, &part, properties, expected_revision.as_deref()),
+        Request::ManufactureSet {
+            part,
+            process,
+            material,
+            finish,
+            colour,
+            note,
+            expected_revision,
+        } => crate::manufacture::set(
+            session,
+            &part,
+            [
+                ("process", process),
+                ("material", material),
+                ("finish", finish),
+                ("colour", colour),
+                ("note", note),
+            ],
+            expected_revision.as_deref(),
+        ),
         Request::ParamList { part, scope, rev } => feature::param_list(session, part, scope, rev),
         Request::ParamSet {
             part,

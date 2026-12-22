@@ -79,6 +79,7 @@ impl ManufactureFile {
     /// Sets `field` (`None` clears it); `invalid_param` for a field it
     /// doesn't have or a process not in [`PROCESSES`].
     pub fn set(&mut self, field: &str, value: Option<String>) -> Result<()> {
+        let value = value.filter(|v| !v.is_empty());
         if field == "process"
             && let Some(p) = &value
             && !PROCESSES.contains(&p.as_str())
@@ -100,7 +101,7 @@ impl ManufactureFile {
             )
             .with("param", field));
         };
-        *slot = value.filter(|v| !v.is_empty());
+        *slot = value;
         Ok(())
     }
 
@@ -191,6 +192,10 @@ mod tests {
             f.set("process", Some("laser".into())).unwrap_err().code,
             crate::error::Code::InvalidParam
         );
+        // "" clears, the process too.
+        let mut g = f.clone();
+        g.set("process", Some(String::new())).unwrap();
+        assert!(g.is_empty());
         assert_eq!(
             f.set("quantity", Some("2".into())).unwrap_err().code,
             crate::error::Code::InvalidParam
