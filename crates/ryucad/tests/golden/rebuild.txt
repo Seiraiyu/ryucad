@@ -46,6 +46,7 @@ interference de45baef226ee944
 limits dc29b40d7004b43f
 lofts 97c8ae8c328b3d66
 louvred_flat f1d98f88fba7a60e
+manufacture 595edc25e426d41b
 mate_frames 49d808f5f78504da
 mates 7b4a6663b5b8785b
 measure bd1ed338245a1764

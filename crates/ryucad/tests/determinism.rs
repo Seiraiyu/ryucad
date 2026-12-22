@@ -7254,6 +7254,150 @@ fn packages_section(golden: &mut Golden) {
     }
 }
 
+/// Manufacturing packages (ryucad 50.C): one per process, a machined
+/// block (tapped, a drawing), a sheet bracket and a printed box, each on
+/// one thread and four. Every file's bytes, the STEP without its
+/// version.
+fn manufacture_section(golden: &mut Golden) {
+    use serde_json::{Value, json};
+    let mut s = golden.section("manufacture");
+    let call = |s: &mut ryucad::session::Session, m: &str, p: Value| {
+        ryucad::server::handle(s, ryucad::proto::Request::from_rpc(m, Some(p)).unwrap())
+            .unwrap_or_else(|e| panic!("{m}: {e}"))
+    };
+    let dir = tempfile::tempdir().unwrap();
+    ryucad::server::init(dir.path(), None).unwrap();
+    let mut session = ryucad::session::Session::open(dir.path()).unwrap();
+    // The block: tapped twice, a drawing, a material.
+    call(&mut session, "part.create", json!({"part": "block"}));
+    call(
+        &mut session,
+        "feature.add",
+        json!({"part": "block", "type": "box", "id": "b",
+                                             "params": {"x": 40, "y": 30, "z": 10}}),
+    );
+    for (i, x) in [10, 30].into_iter().enumerate() {
+        call(
+            &mut session,
+            "feature.add",
+            json!({"part": "block", "type": "point",
+            "id": format!("c{i}"), "by": "coordinates", "coordinates": [x, 15, 10]}),
+        );
+        call(
+            &mut session,
+            "feature.add",
+            json!({"part": "block", "type": "hole",
+            "id": format!("h{i}"), "spec": "M6x1.0-6H THRU", "targets": ["b"],
+            "places": {"a": {"at": format!("block/c{i}")}}}),
+        );
+    }
+    call(
+        &mut session,
+        "drawing.create",
+        json!({"part": "block", "drawing": "d", "views": "standard"}),
+    );
+    call(
+        &mut session,
+        "materials.set",
+        json!({"name": "6061-T6", "density": "2700 kg/m^3"}),
+    );
+    call(
+        &mut session,
+        "props.set",
+        json!({"part": "block", "properties":
+        {"number": "100-0001", "material": "6061-T6"}}),
+    );
+    call(
+        &mut session,
+        "manufacture.set",
+        json!({"part": "block", "finish": "anodized"}),
+    );
+    // The bracket: an L base flange, one bend.
+    call(&mut session, "part.create", json!({"part": "bracket"}));
+    call(
+        &mut session,
+        "feature.add",
+        json!({"part": "bracket", "type": "sketch", "id": "l", "plane": "xy"}),
+    );
+    let mut ops = Vec::new();
+    for (i, at) in [[40.0, 0.0], [0.0, 0.0], [0.0, 30.0]]
+        .into_iter()
+        .enumerate()
+    {
+        ops.push(json!({"op": "add", "id": format!("p{}", i + 1), "type": "point", "at": at}));
+        ops.push(json!({"op": "add", "type": "fix", "a": format!("p{}", i + 1)}));
+    }
+    for i in 0..2 {
+        ops.push(
+            json!({"op": "add", "id": format!("e{}", i + 1), "type": "line",
+                        "start": format!("p{}", i + 1), "end": format!("p{}", i + 2)}),
+        );
+    }
+    call(
+        &mut session,
+        "sketch.edit",
+        json!({"part": "bracket", "sketch": "l", "ops": ops}),
+    );
+    call(
+        &mut session,
+        "feature.add",
+        json!({"part": "bracket", "type": "base_flange", "id": "bl",
+        "sketch": "l", "thickness": "1.5 mm", "radius": "1 mm", "depth": "20 mm",
+        "allowance": {"k_factor": "0.44"}}),
+    );
+    call(
+        &mut session,
+        "props.set",
+        json!({"part": "bracket", "properties": {"number": "200-0001"}}),
+    );
+    // The housing: a box to print.
+    call(&mut session, "part.create", json!({"part": "housing"}));
+    call(
+        &mut session,
+        "feature.add",
+        json!({"part": "housing", "type": "box", "id": "b",
+                                             "params": {"x": 30, "y": 30, "z": 20}}),
+    );
+    let mut runs = Vec::new();
+    for threads in [1, 4] {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        let mut fresh = ryucad::session::Session::open(dir.path()).unwrap();
+        let lines: Vec<String> = pool.install(|| {
+            let mut lines = Vec::new();
+            for (part, service) in [
+                ("block", "jlccnc"),
+                ("bracket", "jlccnc"),
+                ("housing", "jlc3dp"),
+            ] {
+                let ask = ryucad::manufacture::Ask {
+                    part: part.into(),
+                    service: service.into(),
+                    ..Default::default()
+                };
+                let b = ryucad::manufacture::build(&mut fresh, &ask, "0.10.0").unwrap();
+                for (path, bytes) in &b.files {
+                    let bytes = if path.ends_with(".step") {
+                        ryukei_testkit::unversioned(std::str::from_utf8(bytes).unwrap())
+                            .into_bytes()
+                    } else {
+                        bytes.clone()
+                    };
+                    lines.push(format!("{part} {path} {} {:x}", bytes.len(), md(&bytes)));
+                }
+            }
+            lines
+        });
+        runs.push(lines);
+    }
+    assert_eq!(runs[0], runs[1], "one thread and four");
+    for l in &runs[0] {
+        s.str(l);
+    }
+}
+
 /// Every `commit` in a JSON value made `-`.
 fn uncommitted(v: &mut serde_json::Value) {
     match v {
@@ -8686,6 +8830,7 @@ sections! {
     cache => cache_section(&mut golden),
     deps => deps_section(&mut golden),
     packages => packages_section(&mut golden),
+    manufacture => manufacture_section(&mut golden),
     deps_structure => deps_structure_section(&mut golden),
     datums => datums_section(&mut golden),
     coordinate_systems => coordinate_systems_section(&mut golden),
