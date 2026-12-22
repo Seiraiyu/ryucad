@@ -163,7 +163,7 @@ fn bom(files: &BTreeMap<String, Vec<u8>>) {
         let populated = n
             .occurrences
             .iter()
-            .filter(|o| ryueda::erc::of_ref(&o.of).is_some() && !ryueda::erc::occurrence_dnp(&p, o))
+            .filter(|o| ryueda::erc::of_ref(&o.of).is_some() && !ryueda::conn::dnp(&p, o))
             .count() as u64;
         assert_eq!(lines.iter().map(|l| l.quantity).sum::<u64>(), populated, "BOM totals equal the netlist's");
         let same = ryupdm::lines::diff(&lines, &lines, &config, &ryueda::pdm::bom::COMPARED);

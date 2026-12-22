@@ -1432,6 +1432,65 @@ struct CompArgs {
     /// @FILE reads it from FILE, - from stdin.
     #[arg(long, conflicts_with = "footprint")]
     footprints: Option<String>,
+    /// A pin's I/O data, PIN=FIELD:VALUE,… (domain, tolerant, vih, vil,
+    /// voh, role); repeat for more. A field with no value takes it off.
+    #[arg(long = "pin-data", value_name = "PIN=FIELD:VALUE,…")]
+    pin_data: Vec<String>,
+    /// A pin whose I/O data to take off; repeat for more.
+    #[arg(long = "unset-pin-data", value_name = "PIN")]
+    unset_pin_data: Vec<String>,
+    /// Placed for its copper alone and never bought (Tag-Connect pads,
+    /// test pads, fiducials): no BOM line, no sourcing finding.
+    #[arg(long = "footprint-only", value_name = "true|false")]
+    footprint_only: Option<bool>,
+}
+
+/// `--pin-data` texts and `--unset-pin-data` pins as `CompFields`'
+/// `pin_data` (ryueda 18.E).
+fn pin_data_arg(
+    set: &[String],
+    unset: &[String],
+) -> Result<Option<serde_json::Map<String, Value>>> {
+    const FIELDS: [&str; 6] = ["domain", "tolerant", "vih", "vil", "voh", "role"];
+    let mut out = serde_json::Map::new();
+    for text in set {
+        let usage = || {
+            Error::new(
+                Code::Usage,
+                format!(
+                    "--pin-data is PIN=FIELD:VALUE,… ({}), not {text:?}",
+                    FIELDS.join(", ")
+                ),
+            )
+        };
+        let (pin, rest) = text
+            .split_once('=')
+            .filter(|(p, _)| !p.trim().is_empty())
+            .ok_or_else(usage)?;
+        let entry = out
+            .entry(pin.trim().to_owned())
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
+        if !entry.is_object() {
+            *entry = Value::Object(serde_json::Map::new());
+        }
+        for part in rest.split(',') {
+            let (field, value) = part.split_once(':').unwrap_or((part, ""));
+            let field = field.trim();
+            if !FIELDS.contains(&field) {
+                return Err(usage());
+            }
+            let value = value.trim();
+            entry[field] = if value.is_empty() {
+                Value::Null
+            } else {
+                json!(value)
+            };
+        }
+    }
+    for pin in unset {
+        out.insert(pin.clone(), Value::Null);
+    }
+    Ok((!out.is_empty()).then_some(out))
 }
 
 impl CompArgs {
@@ -1528,6 +1587,8 @@ impl CompArgs {
                 .then(|| self.remove_alternates.clone()),
             add_alternates: (!alternates.is_empty()).then_some(alternates),
             alternate_offers: (!alternate_offers.is_empty()).then_some(alternate_offers),
+            pin_data: pin_data_arg(&self.pin_data, &self.unset_pin_data)?,
+            footprint_only: self.footprint_only,
         })
     }
 }

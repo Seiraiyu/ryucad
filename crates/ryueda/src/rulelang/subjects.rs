@@ -185,7 +185,7 @@ impl<'a> Subjects<'a> {
             let dnp = tags.contains("dnp")
                 || occurrences
                     .first()
-                    .is_some_and(|o| crate::erc::occurrence_dnp(p, &nl.occurrences[*o]));
+                    .is_some_and(|o| crate::conn::dnp(p, &nl.occurrences[*o]));
             let value = comp
                 .and_then(|c| c.value.clone())
                 .or_else(|| (!first.value.is_empty()).then(|| first.value.clone()));

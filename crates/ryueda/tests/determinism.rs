@@ -2985,6 +2985,46 @@ fn the_rules_are_bit_exact() {
     let found = d.to_string();
     assert!(found.contains("user_m"), "the mixed rules find: {found}");
     golden.json("rules.rp2040.describe", &d);
+    // ryueda 18.E: the built-in correctness rules' findings, and the nets'
+    // levels describe gives with them, alike on one thread and eight, pin
+    // data and test points too.
+    let mut seen: Option<serde_json::Value> = None;
+    for threads in [1, 8] {
+        let dir = rules::project("rp2040");
+        ryueda(
+            &dir,
+            threads,
+            &[
+                "lint",
+                "configure",
+                "--severity",
+                "sch_testpoint_missing=warning",
+            ],
+        );
+        ryueda(
+            &dir,
+            threads,
+            &[
+                "libcomp",
+                "edit",
+                "rp2040_rp2040",
+                "--pin-data",
+                "GPIO8=domain:IOVDD,vih:2.31V",
+            ],
+        );
+        ryueda(&dir, threads, &["layout"]);
+        let mut d = ryueda(&dir, threads, &["describe"]);
+        let o = d.as_object_mut().unwrap();
+        o.remove("revision");
+        o.remove("revisions");
+        if let Some(s) = &seen {
+            assert_eq!(s, &d, "one thread and eight");
+        }
+        seen = Some(d);
+    }
+    let d = seen.unwrap();
+    assert!(d.to_string().contains("sch_decoupling_missing"), "{d}");
+    golden.json("rules.rp2040.correctness", &d);
     golden.finish();
 }
 

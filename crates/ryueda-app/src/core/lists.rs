@@ -156,6 +156,19 @@ impl Properties {
         for k in ["voltage", "current", "impedance"] {
             self.row(k, &n[k]);
         }
+        // Its level and how it was found (ryueda 18.E); one per distinct
+        // level its occurrences give.
+        let levels: Vec<&Value> = match (&v["level"], v["levels"].as_array()) {
+            (l, _) if l.is_object() => vec![l],
+            (_, Some(list)) => list.iter().collect(),
+            _ => Vec::new(),
+        };
+        for l in levels {
+            self.rows.push((
+                "Level".to_owned(),
+                format!("{} ({})", s(&l["text"]), s(&l["from"])),
+            ));
+        }
         // Instance ports by name (#1105), else the references.
         let names = strings(&v["pin_names"]);
         self.pins = strings(&v["pins"])
@@ -661,6 +674,24 @@ mod tests {
         assert_eq!(
             old.pins,
             [("1".to_owned(), "div/port:j4342swxl2".to_owned())]
+        );
+    }
+
+    /// ryueda 18.E: a net's level is a row, with how it was found.
+    #[test]
+    fn a_nets_level_is_a_row() {
+        let mut p = Properties::new("mitayi/gpio25");
+        p.net(&json!({
+            "net": {"name": "GPIO25"},
+            "level": {"text": "3.3 V", "volts": 3.3, "from": "supply U3 (+3V3, its highest)"}
+        }));
+        assert!(
+            p.rows.contains(&(
+                "Level".to_owned(),
+                "3.3 V (supply U3 (+3V3, its highest))".to_owned()
+            )),
+            "{:?}",
+            p.rows
         );
     }
 

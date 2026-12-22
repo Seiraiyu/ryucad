@@ -349,8 +349,32 @@ fn findings_carry_their_rule_and_cost_their_sheet() {
         ),
         3,
     ));
+    // Since ryueda 18.E judge_block also judges the built-in correctness
+    // rules, so the baseline is the block judged with no user rule: the
+    // lint's and the built-ins' penalties, and the built-ins' findings.
+    let (builtin, base) = judge_block(&p, &b, &laid, &nl, &Layers::default());
+    assert!(
+        builtin
+            .iter()
+            .all(|f| ryueda::correct::rule(&f.code).is_some()),
+        "{builtin:?}"
+    );
+    let lint = ryusch::lint::lint_with(&laid.built.input, &laid.outcome, &Default::default()).1;
+    for (a, b) in base.iter().zip(&lint) {
+        let points: i64 = builtin
+            .iter()
+            .filter(|f| f.sheet == a.sheet)
+            .map(|f| f.points)
+            .sum();
+        assert_eq!(a.penalty, b.penalty + points, "{}", a.sheet);
+    }
     let (found, scores) = judge_block(&p, &b, &laid, &nl, &l);
-    let f = &found[0];
+    let user: Vec<_> = found
+        .iter()
+        .filter(|f| f.code.starts_with("user_"))
+        .collect();
+    assert_eq!(found.len(), user.len() + builtin.len());
+    let f = user[0];
     assert_eq!(f.code, "user_every_net");
     assert_eq!(f.details["rule"], "project:every_net");
     assert_eq!(f.details["layer"], "project");
@@ -360,19 +384,18 @@ fn findings_carry_their_rule_and_cost_their_sheet() {
     );
     assert_eq!(f.points, 3);
     assert!(found.iter().all(|f| !f.sheet.is_empty()));
-    let before = ryusch::lint::lint_with(&laid.built.input, &laid.outcome, &Default::default()).1;
-    let on = |sheet: &str| found.iter().filter(|f| f.sheet == sheet).count() as i64;
-    for (a, b) in scores.iter().zip(&before) {
+    let on = |sheet: &str| user.iter().filter(|f| f.sheet == sheet).count() as i64;
+    for (a, b) in scores.iter().zip(&base) {
         assert_eq!(a.penalty, b.penalty + 3 * on(&a.sheet), "{}", a.sheet);
     }
     // A personal rule's findings cost nothing; an off rule judges nothing.
     let mut me = l.clone();
     me.rules[0].severity = ryueda::rulelang::rule::Severity::Preference;
     let (found, scores) = judge_block(&p, &b, &laid, &nl, &me);
-    assert!(!found.is_empty());
-    assert_eq!(scores[0].penalty, before[0].penalty);
+    assert!(found.len() > builtin.len());
+    assert_eq!(scores[0].penalty, base[0].penalty);
     me.rules[0].severity = ryueda::rulelang::rule::Severity::Off;
-    assert!(judge_block(&p, &b, &laid, &nl, &me).0.is_empty());
+    assert_eq!(judge_block(&p, &b, &laid, &nl, &me).0, builtin);
 }
 
 /// A checklist as review rules finds what the checklist did: the same
