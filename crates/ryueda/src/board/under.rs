@@ -202,7 +202,8 @@ pub fn findings(s: &BoardShapes, rules: &Rules, board: &str, scope: Scope) -> Ve
             .enumerate()
             .filter_map(|(i, v)| {
                 let c = v.copper_on(layer, n)?;
-                c.bounds().map(|b| (i, c, format!("{board}:via/{}", v.id), b))
+                c.bounds()
+                    .map(|b| (i, c, format!("{board}:via/{}", v.id), b))
             })
             .collect();
         Side {
