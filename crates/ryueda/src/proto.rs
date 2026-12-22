@@ -389,6 +389,18 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         theme: Option<ryusch::style::Theme>,
     },
+    /// A symbol of any library alone as SVG or PNG (ryueda 19.E), cropped
+    /// to what it draws.
+    #[serde(rename = "symbol.render")]
+    SymbolRender {
+        symbol: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        theme: Option<ryusch::style::Theme>,
+        /// PNG's pixels a millimetre (4 by default).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scale: Option<f32>,
+        format: crate::schemcmd::Format,
+    },
     /// The datasheet to read for a library or placed component (ryueda
     /// 19.E): the maker's where given, else the distributor's.
     #[serde(rename = "libcomp.datasheet")]

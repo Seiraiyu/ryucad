@@ -1042,7 +1042,7 @@ fn picture(
 
 /// An SVG as `format`: itself, or a PNG at `scale` pixels a millimetre
 /// (4 by default).
-fn encoded(
+pub(crate) fn encoded(
     svg: String,
     format: Format,
     scale: Option<f32>,

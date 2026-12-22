@@ -1062,6 +1062,41 @@ fn symbol_painted(
     painted
 }
 
+/// `symbol.render` (ryueda 19.E): a symbol of any library alone as SVG or
+/// PNG, cropped to what it draws, in `theme`; PNG at `scale` pixels a
+/// millimetre (4 by default), as `render` draws a sheet.
+pub fn symbol_render(
+    p: &Project,
+    target: &str,
+    theme: ryusch::style::Theme,
+    format: crate::schemcmd::Format,
+    scale: Option<f32>,
+) -> Result<ryu_session::rpc::Answer> {
+    let (at, _, sid, block, layout) = symbol_alone(p, target)?;
+    let lib = p.library(&self::target(target, ObjKind::Symbol)?.0)?;
+    let look = ryusch::style::Look::builtin(theme);
+    let svg = ryusch::svg::draw_with(
+        &block,
+        &layout,
+        &[sid.as_str()],
+        true,
+        &|_| look.clone(),
+        &|sid, look| symbol_painted(&block, &layout, sid, look),
+        None,
+    );
+    let (mime, bytes, px) = crate::schemcmd::encoded(svg, format, scale)?;
+    let mut v = json!({
+        "symbol": at,
+        "format": format,
+        "theme": theme,
+        "revision": lib.revision,
+    });
+    if let Some(px) = px {
+        v["scale"] = json!(px);
+    }
+    Ok(ryu_session::rpc::Answer::bytes(v, mime, bytes))
+}
+
 /// `libcomp.datasheet` (ryueda 19.E): the datasheet to read for a library
 /// component (`<id>`, `lib/<alias>/libcomp/<id>`) or a placed one
 /// (`<block>/<component>`, its library component's): `url`, the maker's

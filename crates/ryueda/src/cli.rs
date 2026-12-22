@@ -1272,6 +1272,22 @@ enum SymbolCmd {
         #[arg(long, value_parser = ["light", "dark"])]
         theme: Option<String>,
     },
+    /// A symbol alone as PNG or SVG (by --out's extension, or --format),
+    /// cropped to what it draws (ryueda 19.E).
+    Render {
+        symbol: String,
+        #[arg(long)]
+        out: PathBuf,
+        /// light (the default) or dark.
+        #[arg(long, value_parser = ["light", "dark"])]
+        theme: Option<String>,
+        /// PNG's pixels a millimetre (4 by default).
+        #[arg(long)]
+        scale: Option<f32>,
+        /// svg or png.
+        #[arg(long)]
+        format: Option<String>,
+    },
     /// Delete a symbol no library component places.
     Delete {
         symbol: String,
@@ -6086,6 +6102,21 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 .map(|t| named("theme", t, "light, dark"))
                 .transpose()?,
         },
+        Command::Symbol(SymbolCmd::Render {
+            symbol,
+            out,
+            theme,
+            scale,
+            format,
+        }) => Request::SymbolRender {
+            symbol: symbol.clone(),
+            theme: theme
+                .as_deref()
+                .map(|t| named("theme", t, "light, dark"))
+                .transpose()?,
+            scale: *scale,
+            format: picture_format(format.as_deref(), out)?,
+        },
         Command::Symbol(SymbolCmd::Delete { symbol, expect }) => Request::SymbolDelete {
             symbol: symbol.clone(),
             expected_revision: expect.expect.clone(),
@@ -9827,6 +9858,7 @@ fn deliver(cmd: &Command, here: &std::path::Path, a: Answer) -> Result<Value> {
     | Command::Board(BoardCmd::Document(DocumentCmd::Export { out, .. }))
     | Command::Board(BoardCmd::Scene { out: Some(out), .. })
     | Command::Footprint(FootprintCmd::Render { out, .. })
+    | Command::Symbol(SymbolCmd::Render { out, .. })
     | Command::Output { out, .. }
     | Command::Place {
         render: Some(out), ..

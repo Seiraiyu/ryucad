@@ -27085,3 +27085,25 @@ fn a_symbol_scene_both_ways() {
     assert_ne!(dark["paper"]["colour"], sym["paper"]["colour"]);
     p.fails(&["symbol", "scene", "nope"], "not_found", 1);
 }
+
+/// `symbol render` (ryueda 19.E), alike both ways: SVG with its pins'
+/// names, and PNG, the same bytes in process and through the daemon.
+#[test]
+fn a_symbol_render_both_ways() {
+    let p = Pair::buck_board();
+    p.ok(&["symbol", "render", "tps54331", "--out", "u.svg"]);
+    p.ok(&[
+        "symbol", "render", "tps54331", "--out", "u.png", "--scale", "8",
+    ]);
+    for top in [&p.direct, &p.daemon] {
+        let svg = fs::read_to_string(top.join("board/u.svg")).unwrap();
+        assert!(svg.starts_with("<svg") || svg.starts_with("<?xml"), "{svg}");
+        assert!(svg.contains(">VIN<"), "the symbol's pin names aren't drawn");
+        let png = fs::read(top.join("board/u.png")).unwrap();
+        assert_eq!(&png[1..4], b"PNG");
+    }
+    assert_eq!(
+        fs::read(p.direct.join("board/u.png")).unwrap(),
+        fs::read(p.daemon.join("board/u.png")).unwrap()
+    );
+}

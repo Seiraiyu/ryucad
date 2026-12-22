@@ -635,6 +635,18 @@ pub(crate) fn working(
     job: &ryu_session::job::Job,
 ) -> Result<Answer> {
     match req {
+        Request::SymbolRender {
+            symbol,
+            theme,
+            scale,
+            format,
+        } => libcmd::symbol_render(
+            session.project(),
+            &symbol,
+            theme.unwrap_or_default(),
+            format,
+            scale,
+        ),
         Request::FootprintRender {
             footprint,
             layers,
@@ -4069,6 +4081,7 @@ fn dispatch(
         | Request::BoardExport { .. }
         | Request::BoardScene { .. }
         | Request::FootprintRender { .. }
+        | Request::SymbolRender { .. }
         | Request::CommentAdd { .. }
         | Request::CommentApply { .. }
         | Request::Assuming { .. }
