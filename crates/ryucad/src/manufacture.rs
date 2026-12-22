@@ -427,6 +427,107 @@ pub fn threads_and_fits(
     Ok((list(threads), list(fits)))
 }
 
+/// Families whose internal thread is loose hardware, never pressed into
+/// a part: a nut on a screw's end, a T-nut in a slot.
+const LOOSE: [&str; 2] = ["hex_nut", "slot_t_nut"];
+
+/// The inserts of `part` in assembly `within`, found through its joints
+/// (question Q2313): each component's internal thread (not [`LOOSE`]) whose
+/// span along its joint's axis overlaps one of `part`'s members' by more
+/// than the linear resolution, so it sits in that hole. Counted per
+/// occurrence of `part` by MPN (else the component's part ID). When the
+/// occurrences' lists differ, `manufacture_inserts_differ` lists each,
+/// and the first occurrence's is answered.
+pub fn inserts(
+    session: &mut Session,
+    part: &Id,
+    within: &str,
+    rev: &Revision,
+    warnings: &mut Vec<Value>,
+) -> Result<Value> {
+    use crate::doc::files::PartKind;
+    use std::collections::BTreeMap;
+    let asm = part_id(within)?;
+    let at = rev.rev();
+    {
+        let (_, s) = session.at(at)?;
+        let p = s.project().part(&asm)?;
+        if crate::part::part_kind(p) != PartKind::Assembly {
+            return Err(
+                Error::new(Code::InvalidParam, format!("--in {asm} is no assembly"))
+                    .with("param", "in")
+                    .with("part", &asm),
+            );
+        }
+    }
+    let joints = crate::fasteners::joints(session, &asm, at, crate::fasteners::Options::default())?;
+    let (_, s) = session.at(at)?;
+    let model = s.model(&asm, &crate::doc::assembly::Rev::Working)?;
+    type Count = BTreeMap<(String, String), u64>;
+    let mut by: BTreeMap<Vec<Id>, Count> = model
+        .occurrences
+        .iter()
+        .filter(|o| o.part == *part)
+        .map(|o| (o.path.clone(), Count::new()))
+        .collect();
+    if by.is_empty() {
+        return Err(Error::new(
+            Code::InvalidParam,
+            format!("{asm} doesn't place {part}: --in names an assembly that places it"),
+        )
+        .with("param", "in")
+        .with("part", part)
+        .with("value", &asm));
+    }
+    let tol = ryukei::tol::LINEAR_RESOLUTION;
+    for j in &joints.joints {
+        for host in j.members.iter().filter(|m| m.member.part == *part) {
+            for t in j.members.iter().filter(|m| {
+                m.member.kind == crate::fasteners::Kind::Thread && m.member.part != *part
+            }) {
+                let overlap = t.far.min(host.far) - t.near.max(host.near);
+                if overlap <= tol {
+                    continue;
+                }
+                let Some((_, c)) =
+                    crate::components::component_of(s.project().part(&t.member.part)?)
+                else {
+                    continue;
+                };
+                if LOOSE.contains(&c.family.as_str()) {
+                    continue;
+                }
+                let mpn = c
+                    .supplier
+                    .as_ref()
+                    .map_or_else(|| t.member.part.to_string(), |x| x.mpn.clone());
+                if let Some(count) = by.get_mut(&host.member.occurrence) {
+                    *count.entry((mpn, t.member.part.to_string())).or_default() += 1;
+                }
+            }
+        }
+    }
+    let list = |c: &Count| -> Value {
+        c.iter()
+            .map(|((mpn, p), n)| json!({"mpn": mpn, "part": p, "count": n}))
+            .collect()
+    };
+    let lists: Vec<(String, Value)> = by
+        .iter()
+        .map(|(path, c)| (crate::fasteners::occurrence(&asm, path), list(c)))
+        .collect();
+    if lists.iter().any(|(_, l)| *l != lists[0].1) {
+        warnings.push(json!({
+            "code": Code::ManufactureInsertsDiffer,
+            "message": format!("{part}'s occurrences in {asm} carry different inserts: the summary takes {}'s", lists[0].0),
+            "part": part,
+            "assembly": asm,
+            "occurrences": lists.iter().map(|(o, l)| json!({"occurrence": o, "inserts": l})).collect::<Vec<_>>(),
+        }));
+    }
+    Ok(lists[0].1.clone())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -399,3 +399,105 @@ fn threads_and_fits_are_counted_by_spec() {
     let (threads, _) = ryucad::manufacture::threads_and_fits(&mut s, &id, &rev).unwrap();
     assert_eq!(threads, json!([{"spec": "M6x1.0-6H THRU", "count": 4}]));
 }
+
+/// An M3 press-in nut component `id` for a 1.5 mm sheet, MPN `mpn`.
+fn nut(s: &mut Session, id: &str, mpn: &str) {
+    must(s, "part.create", json!({"part": id}));
+    add(
+        s,
+        id,
+        json!({"type": "component", "id": "component", "family": "press_in_nut",
+                      "thread": "iso_metric:M3",
+                      "supplier": {"name": "JLCMC", "mpn": mpn},
+                      "dimensions": {"body_diameter": "6.4 mm", "body_height": "1.5 mm",
+                                     "shank_diameter": "4.2 mm", "shank_height": "1.5 mm"}}),
+    );
+}
+
+/// Instance `id` of `of` in `frame` at `origin` (mm).
+fn place(s: &mut Session, id: &str, of: &str, origin: [f64; 3], fixed: bool) {
+    must(
+        s,
+        "feature.add",
+        json!({"part": "frame", "type": "instance", "id": id, "of": of,
+                                  "fixed": fixed, "placement": {"origin": origin}}),
+    );
+}
+
+/// Assembly `frame`: bracket `b1` at the origin with a nut in each hole
+/// and lid `l1` on them, and bracket `b2` 100 mm along x with a nut in
+/// its first hole only and lid `l2` on it. The lid is 50 × 40 × 3 mm
+/// with ⌀3.4 holes over the bracket's.
+fn frame(s: &mut Session) {
+    bracket(s);
+    nut(s, "nut", "EMJM-S1-M3-1.5");
+    must(s, "part.create", json!({"part": "lid"}));
+    add(
+        s,
+        "lid",
+        json!({"type": "box", "id": "b", "params": {"x": 50, "y": 40, "z": 3}}),
+    );
+    for (i, x) in [15.0, 35.0].into_iter().enumerate() {
+        add(
+            s,
+            "lid",
+            json!({"type": "point", "id": format!("c{}", i + 1), "by": "coordinates",
+                             "coordinates": [x, 20.0, 3.0]}),
+        );
+        add(
+            s,
+            "lid",
+            json!({"type": "hole", "id": format!("h{}", i + 1), "spec": "DIA 3.4 THRU",
+                             "targets": ["b"], "places": {"a": {"at": format!("lid/c{}", i + 1)}}}),
+        );
+    }
+    must(
+        s,
+        "part.create",
+        json!({"part": "frame", "kind": "assembly"}),
+    );
+    place(s, "b1", "bracket", [0.0, 0.0, 0.0], true);
+    place(s, "n1", "nut", [15.0, 20.0, 1.5], false);
+    place(s, "n2", "nut", [35.0, 20.0, 1.5], false);
+    place(s, "l1", "lid", [0.0, 0.0, 3.0], false);
+    place(s, "b2", "bracket", [100.0, 0.0, 0.0], true);
+    place(s, "n3", "nut", [115.0, 20.0, 1.5], false);
+    place(s, "l2", "lid", [100.0, 0.0, 3.0], false);
+}
+
+#[test]
+fn inserts_are_the_nuts_seated_in_the_parts_holes() {
+    let (_dir, mut s) = project();
+    frame(&mut s);
+    let id = ryucad::doc::id::Id::parse("bracket", "part").unwrap();
+    let rev = ryucad::manufacture::revision(&mut s, &id, None).unwrap();
+    let mut warnings = Vec::new();
+    let v = ryucad::manufacture::inserts(&mut s, &id, "frame", &rev, &mut warnings).unwrap();
+    // b1's, the first: two nuts by MPN.
+    assert_eq!(
+        v,
+        json!([{"mpn": "EMJM-S1-M3-1.5", "part": "nut", "count": 2}])
+    );
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let w = &warnings[0];
+    assert_eq!(w["code"], "manufacture_inserts_differ");
+    assert_eq!(
+        w["occurrences"],
+        json!([
+            {"occurrence": "frame/b1", "inserts": [{"mpn": "EMJM-S1-M3-1.5", "part": "nut", "count": 2}]},
+            {"occurrence": "frame/b2", "inserts": [{"mpn": "EMJM-S1-M3-1.5", "part": "nut", "count": 1}]},
+        ])
+    );
+    // The lid only touches the nuts: none of them is its insert.
+    let lid = ryucad::doc::id::Id::parse("lid", "part").unwrap();
+    let r = ryucad::manufacture::revision(&mut s, &lid, None).unwrap();
+    let mut w = Vec::new();
+    assert_eq!(
+        ryucad::manufacture::inserts(&mut s, &lid, "frame", &r, &mut w).unwrap(),
+        json!([])
+    );
+    assert!(w.is_empty(), "{w:?}");
+    // --in naming a part that isn't an assembly is refused.
+    let e = ryucad::manufacture::inserts(&mut s, &lid, "bracket", &r, &mut w).unwrap_err();
+    assert_eq!(json!(e.code), json!("invalid_param"));
+}
