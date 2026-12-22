@@ -994,10 +994,124 @@ fn with_pcurves(raw: Raw, surfaces: [&Surface; 2], m: &Meter) -> Result<Branch, 
     })
 }
 
+/// The four ways out of a double point `q` of where `a` and `b` meet,
+/// both tangent there to the plane of normal `n` (two concave fillets
+/// rolling on one face, where their rails cross, #1882): the null
+/// directions of the difference of their second fundamental forms on
+/// that plane, each both ways round. To second order the height of one
+/// surface over the other is that form, so the intersection leaves `q`
+/// along its null directions. Any two surfaces with second derivatives
+/// at `q`. `None` where either surface's parameters are degenerate at
+/// `q`, or the form isn't clearly a saddle (no crossing branches).
+#[allow(dead_code)] // used by Task 4's trim
+pub(crate) fn double_rays(
+    a: &Surface,
+    b: &Surface,
+    q: Point3,
+    n: crate::geom::Vector3,
+) -> Option<[crate::geom::Vector3; 4]> {
+    use crate::geom::Vector3;
+    let n = n.normalize()?.get();
+    let seed = if n.x.abs() < 0.6 {
+        Vector3::new(1.0, 0.0, 0.0)
+    } else {
+        Vector3::new(0.0, 1.0, 0.0)
+    };
+    let e1 = (seed - n * seed.dot(n)).normalize()?.get();
+    let e2 = n.cross(e1);
+    // Each surface's second fundamental form along `n`, in (e1, e2).
+    let form = |s: &Surface| -> Option<[f64; 3]> {
+        let (u, v) = s.project(q).param;
+        let e = s.eval(u, v);
+        let (g00, g01, g11) = (e.du.dot(e.du), e.du.dot(e.dv), e.dv.dot(e.dv));
+        let det = g00 * g11 - g01 * g01;
+        // NaN fails too.
+        if det.partial_cmp(&(1e-24 * g00.max(g11) * g00.max(g11)))
+            != Some(core::cmp::Ordering::Greater)
+        {
+            return None;
+        }
+        // A tangent vector's parameter coordinates, `(JᵀJ)⁻¹ Jᵀ w`.
+        let coords = |w: Vector3| {
+            let r = [e.du.dot(w), e.dv.dot(w)];
+            [
+                (g11 * r[0] - g01 * r[1]) / det,
+                (g00 * r[1] - g01 * r[0]) / det,
+            ]
+        };
+        let (c1, c2) = (coords(e1), coords(e2));
+        let h = [n.dot(e.duu), n.dot(e.duv), n.dot(e.dvv)];
+        let ii = |x: [f64; 2], y: [f64; 2]| {
+            x[0] * y[0] * h[0] + (x[0] * y[1] + x[1] * y[0]) * h[1] + x[1] * y[1] * h[2]
+        };
+        Some([ii(c1, c1), ii(c1, c2), ii(c2, c2)])
+    };
+    let (fa, fb) = (form(a)?, form(b)?);
+    let (p, h, r) = (fa[0] - fb[0], fa[1] - fb[1], fa[2] - fb[2]);
+    let scale = p.abs().max(h.abs()).max(r.abs());
+    let disc = h * h - p * r;
+    // A saddle by a clear margin over the forms' rounding.
+    if !(scale > 0.0 && disc > 1e-12 * scale * scale) {
+        return None;
+    }
+    let s = crate::math::sqrt(disc);
+    let pairs = if p.abs() >= r.abs() {
+        [(-h + s, p), (-h - s, p)]
+    } else {
+        [(r, -h + s), (r, -h - s)]
+    };
+    let [d0, d1] = pairs.map(|(x, y)| (e1 * x + e2 * y).normalize().map(|d| d.get()));
+    let (d0, d1) = (d0?, d1?);
+    Some([d0, -d0, d1, -d1])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::geom::{Frame, Plane, Vector3};
+
+    /// #1882 and #1844's double point: a torus (axis z, major 199, minor 1)
+    /// and a cylinder of radius 1 parallel to z, both tangent to the R200
+    /// wall at q = (200, 0, 0). In the wall's plane (y, z) the torus's
+    /// height over it is `y²/400 + z²/2` and the cylinder's `y²/2` to
+    /// second order, so the branches leave q where
+    /// `(1/200 - 1) y² + z² = 0`: `z = ±y √0.995`, each both ways round.
+    #[test]
+    fn a_torus_and_a_cylinder_tangent_at_a_point_leave_it_along_four_rays() {
+        use crate::geom::{Cylinder, Torus};
+        let z = Vector3::new(0.0, 0.0, 1.0);
+        let x = Vector3::new(1.0, 0.0, 0.0);
+        let torus = Surface::Torus(
+            Torus::new(Frame::new(Point3::ORIGIN, z, x).unwrap(), 199.0, 1.0).unwrap(),
+        );
+        let cylinder = Surface::Cylinder(
+            Cylinder::new(Frame::new(Point3::new(199.0, 0.0, 0.0), z, x).unwrap(), 1.0).unwrap(),
+        );
+        let q = Point3::new(200.0, 0.0, 0.0);
+        for (a, b) in [(&torus, &cylinder), (&cylinder, &torus)] {
+            for n in [x, -x] {
+                let rays = double_rays(a, b, q, n).expect("a saddle");
+                let k = crate::math::sqrt(0.995);
+                let want = [(1.0, k), (1.0, -k)]
+                    .map(|(y, z)| Vector3::new(0.0, y, z).normalize().unwrap().get());
+                for r in rays {
+                    assert!(r.x.abs() < 1e-12, "{r:?}");
+                    let along = want.iter().map(|w| r.dot(*w).abs()).fold(0.0, f64::max);
+                    assert!((along - 1.0).abs() < 1e-9, "{r:?}");
+                }
+                // Each way round once: the four rays are two lines.
+                assert!((rays[0] + rays[1]).length() < 1e-12);
+                assert!((rays[2] + rays[3]).length() < 1e-12);
+                assert!(rays[0].dot(rays[2]).abs() < 1.0 - 1e-3);
+            }
+        }
+        // Two cylinders whose axes are parallel, both tangent to a plane
+        // along a line, aren't a saddle.
+        let other = Surface::Cylinder(
+            Cylinder::new(Frame::new(Point3::new(198.0, 0.0, 0.0), z, x).unwrap(), 2.0).unwrap(),
+        );
+        assert!(double_rays(&cylinder, &other, q, x).is_none());
+    }
 
     /// A gently curved spline patch over `[0, 1]²` in x and y, and the
     /// plane `x = 1` through its domain edge `u = 1`: the curve where they
