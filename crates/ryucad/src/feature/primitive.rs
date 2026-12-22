@@ -193,9 +193,24 @@ impl FeatureKind for Primitives {
     }
 }
 
+/// A primitive's placement with its align applied: the placement, after
+/// a shift in its own frame that puts the extent's chosen corner, middle
+/// or face at the origin. With no align, the placement as it is, bit for
+/// bit.
+pub(crate) fn placed(f: &Primitive) -> Result<ryukei::geom::Rigid> {
+    let at = placement(&f.placement)?;
+    if f.align.is_none() {
+        return Ok(at);
+    }
+    let [x, y, z] = f.align_shift();
+    Ok(at.then_after(&ryukei::geom::Rigid::translation(
+        ryukei::geom::Vector3::new(x, y, z),
+    )))
+}
+
 pub(crate) fn build_primitive(part: &Id, id: &Id, f: &Primitive) -> Result<Built> {
     let key = op_key(part, id);
-    let at = placement(&f.placement)?;
+    let at = placed(f)?;
     let m = |name| f.meters(name);
     let made = match f.ty {
         PrimitiveType::Box => primitive::block(key, m("x"), m("y"), m("z"), &at),
