@@ -131,3 +131,23 @@ fn zz_1835() {
         }
     }
 }
+
+#[test]
+fn zz_slanted_hint() {
+    for r in [2.0, 4.0, 4.5, 5.0, 6.0] {
+        let (_d, mut s) = project();
+        add(&mut s, json!({"type": "cylinder", "id": "c", "params": {"radius": 10, "height": 20}}));
+        let t = 0.3f64;
+        // A box over z = 15 mm tilted 0.3 rad about x: the rim an ellipse.
+        add(&mut s, json!({"type": "box", "id": "cut", "operation": "cut", "targets": ["c"],
+            "params": {"x": 60, "y": 60, "z": 30},
+            "placement": {"origin": [-30, -30.0 * t.cos() - 0.0, 15.0 - 30.0 * t.sin()], "z": [0, -t.sin(), t.cos()], "x": [1, 0, 0]}}));
+        let rim: Vec<String> = edges(&mut s, "cut").into_iter().filter(|(_, p, q)| p[2] > 10.0 && q[2] > 10.0).map(|e| e.0.replace("p/sleeve/", "p/c/")).collect();
+        eprintln!("H rim {}", rim.len());
+        add(&mut s, json!({"type": "fillet", "id": "f", "radius": r, "edges": rim}));
+        match call(&mut s, "rebuild", json!({"part": "p"})) {
+            Ok(_) => eprintln!("H r={r}: OK"),
+            Err(e) => eprintln!("H r={r}: ERR {}", e.details["parts"][0]["features"].as_array().map(|f| f.iter().filter(|x| !x["error"].is_null()).map(|x| x["error"].to_string()).collect::<Vec<_>>().join(" | ")).unwrap_or_default()),
+        }
+    }
+}
