@@ -2765,6 +2765,7 @@ dependencies = [
  "ryu-board",
  "ryu-cfb",
  "ryu-copper",
+ "ryu-draw",
  "ryu-ipc2581",
  "ryu-mcad",
  "ryu-route",
