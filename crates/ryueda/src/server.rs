@@ -2858,7 +2858,12 @@ fn dispatch(
             ask,
             expected_revision,
             ..
-        } => crate::board::routecmd::route(session, &board, &ask, expected_revision.as_deref()),
+        } => crate::board::routecmd::route(
+            session,
+            &board,
+            &serde_json::to_value(&ask.0).expect("inputs serialize"),
+            expected_revision.as_deref(),
+        ),
         Request::BoardTune {
             board,
             ask,

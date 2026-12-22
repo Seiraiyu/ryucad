@@ -2804,10 +2804,11 @@ enum BoardCmd {
         /// writes it.
         #[arg(long, value_name = "K")]
         candidates: Option<u64>,
-        /// JSON: {net, from, to | connection, layer?, steps?, width?, corners?,
+        /// JSON: one ask {net, from, to | connection, layer?, steps?, width?, corners?,
         /// radius?, posture?, mode?, id?, search?, candidates?}; integers are nanometres, strings lengths.
+        /// A list of exactly one is taken too; a second is refused (`ryueda batch` runs several).
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "OPS", conflicts_with_all = ["net", "from", "to", "connection", "layer", "through", "via", "to_layer", "width", "corners", "radius", "posture", "mode", "id", "search", "candidates"])]
+        #[arg(long, value_name = "JSON", conflicts_with_all = ["net", "from", "to", "connection", "layer", "through", "via", "to_layer", "width", "corners", "radius", "posture", "mode", "id", "search", "candidates"])]
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
@@ -3993,6 +3994,33 @@ fn spot_arg(flag: &str, text: &str) -> Result<ryueda::board::asks::Spot> {
 
 fn spots_arg(flag: &str, list: &[String]) -> Result<Vec<ryueda::board::asks::Spot>> {
     list.iter().map(|p| spot_arg(flag, p)).collect()
+}
+
+/// `--through X,Y`: a waypoint is a point, never a reference.
+fn through_arg(text: &str) -> Result<ryueda::board::asks::Point> {
+    match spot_arg("--through", text)? {
+        ryueda::board::asks::Spot::At(p) => Ok(p),
+        ryueda::board::asks::Spot::Ref(_) => Err(Error::new(
+            Code::InvalidParam,
+            format!("--through is X,Y, not {text}"),
+        )
+        .with("flag", "--through")),
+    }
+}
+
+/// A flag's word read as the enum its JSON field is (`--mode
+/// walkaround`): a fault names the flag and the words known.
+fn word_arg<T: serde::de::DeserializeOwned>(flag: &str, text: &str) -> Result<T> {
+    ryueda::input::read::<T>(Value::String(text.to_owned()), "").map_err(|e| {
+        let mut err =
+            Error::new(Code::InvalidParam, format!("{flag}: {}", e.message)).with("flag", flag);
+        for k in ["known", "wanted"] {
+            if let Some(v) = e.details.get(k) {
+                err = err.with(k, v.clone());
+            }
+        }
+        err
+    })
 }
 
 /// `--lock` and `--unlock` as the request's `lock`.
@@ -7209,32 +7237,37 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         Command::Board(BoardCmd::Route {
             board, net, from, to, connection, layer, through, via, to_layer, width, corners, radius, posture, mode, id, search, candidates, ops, expect,
         }) => {
+            use ryueda::board::asks;
+            use ryueda::input::{Length, One};
             let ask = match ops {
-                Some(o) => json_arg("--ops", o)?,
+                Some(o) => json_typed::<One<asks::RouteAsk>>("--ops", "/ops", o)?,
                 None => {
                     if via.len() != to_layer.len() {
                         return Err(Error::new(Code::Usage, "give one --to-layer for each --via").with("flag", "--to-layer"));
                     }
-                    let mut steps: Vec<serde_json::Value> = through
+                    let mut steps = through
                         .iter()
-                        .map(|t| point_arg("--through", t).map(|p| serde_json::json!({"through": p})))
-                        .collect::<Result<_>>()?;
+                        .map(|t| through_arg(t).map(|p| asks::Step { through: Some(p), ..asks::Step::default() }))
+                        .collect::<Result<Vec<_>>>()?;
                     for (v, l) in via.iter().zip(to_layer) {
-                        let at = if v.starts_with("near:") { serde_json::json!(v) } else { point_arg("--via", v)? };
-                        steps.push(serde_json::json!({"via": at, "to_layer": l}));
+                        let at = if v.starts_with("near:") { asks::Spot::Ref(v.clone()) } else { spot_arg("--via", v)? };
+                        steps.push(asks::Step { via: Some(at), to_layer: Some(l.clone()), ..asks::Step::default() });
                     }
-                    let opt = |x: &Option<String>| x.clone().map(serde_json::Value::String).unwrap_or(serde_json::Value::Null);
-                    let end = |x: &Option<String>| -> Result<serde_json::Value> {
-                        match x {
-                            Some(t) => point_arg("--from", t),
-                            None => Ok(serde_json::Value::Null),
-                        }
-                    };
-                    serde_json::json!({
-                        "net": opt(net), "from": end(from)?, "to": end(to)?, "connection": opt(connection),
-                        "layer": opt(layer), "steps": steps, "width": opt(width), "corners": opt(corners),
-                        "radius": opt(radius), "posture": opt(posture), "mode": opt(mode), "id": opt(id),
-                        "search": opt(search), "candidates": candidates,
+                    One(asks::RouteAsk {
+                        net: net.clone(),
+                        from: from.as_deref().map(|t| spot_arg("--from", t)).transpose()?,
+                        to: to.as_deref().map(|t| spot_arg("--to", t)).transpose()?,
+                        connection: connection.clone(),
+                        layer: layer.clone(),
+                        steps: (!steps.is_empty()).then_some(steps),
+                        width: width.clone().map(Length::Text),
+                        corners: corners.as_deref().map(|c| word_arg("--corners", c)).transpose()?,
+                        radius: radius.clone().map(Length::Text),
+                        posture: posture.as_deref().map(|p| word_arg("--posture", p)).transpose()?,
+                        mode: mode.as_deref().map(|m| word_arg("--mode", m)).transpose()?,
+                        id: id.clone(),
+                        search: search.as_deref().map(|s| word_arg("--search", s)).transpose()?,
+                        candidates: *candidates,
                     })
                 }
             };
@@ -9407,6 +9440,58 @@ mod tests {
         let missing = dir.path().join("nope.json");
         let e = json_text(&format!("@{}", missing.display())).unwrap_err();
         assert!(e.contains("nope.json"), "{e}");
+    }
+
+    /// ryueda 15.C: route's flags make the ask its `--ops` would (design
+    /// 1366), and `--ops` takes one ask.
+    #[test]
+    fn a_routes_flags_and_its_ops_make_one_ask() {
+        let flags = request_of(&[
+            "board",
+            "route",
+            "main",
+            "--net",
+            "sda",
+            "--from",
+            "R1/2",
+            "--to",
+            "1,2",
+            "--through",
+            "3,4",
+            "--via",
+            "near:U1/5",
+            "--to-layer",
+            "bottom",
+            "--width",
+            "0.2",
+            "--corners",
+            "arc",
+            "--mode",
+            "walkaround",
+            "--candidates",
+            "2",
+        ])
+        .unwrap();
+        let ops = request_of(&[
+            "board", "route", "main", "--ops",
+            r#"[{"net": "sda", "from": "R1/2", "to": ["1", "2"], "steps": [{"through": ["3", "4"]}, {"via": "near:U1/5", "to_layer": "bottom"}], "width": "0.2", "corners": "arc", "mode": "walkaround", "candidates": 2}]"#,
+        ])
+        .unwrap();
+        assert_eq!(flags, ops);
+        let e = request_of(&[
+            "board",
+            "route",
+            "main",
+            "--ops",
+            r#"[{"net": "a"}, {"net": "b"}]"#,
+        ])
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/ops/1");
+        assert!(e.message.contains("ryueda batch"), "{}", e.message);
+        let e = request_of(&["board", "route", "main", "--from", "R1/1", "--mode", "fast"])
+            .unwrap_err();
+        assert_eq!(e.details["flag"], "--mode");
+        assert_eq!(e.details["known"], json!(["shove", "walkaround", "strict"]));
     }
 
     /// The request a command line makes, parsed on the CLI's own stack.

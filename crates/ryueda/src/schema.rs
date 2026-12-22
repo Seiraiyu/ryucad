@@ -198,6 +198,15 @@ pub const FLAGS: &[Flag] = &[
          {"ref": "C7", "constraints": [{"near": "U1/1", "within": "3mm"}],
           "fields": {"reference": {"at": ["0mm", "-1.5mm"], "rotation": "270"}}}]
     ),
+    flag!(
+        "board route",
+        "ops",
+        "/ops",
+        crate::input::One<crate::board::asks::RouteAsk>,
+        {"net": "sda", "from": "R1/2", "to": "U1/5", "layer": "top",
+         "steps": [{"through": ["12mm", "8mm"]}, {"via": ["14mm", "8mm"], "to_layer": "bottom"}],
+         "width": "0.2mm"}
+    ),
 ];
 
 /// The flag `--long` of `command`.

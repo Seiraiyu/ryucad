@@ -1223,11 +1223,11 @@ pub enum Request {
     /// (lengths) or a pad's or via's reference.
     /// Route a connection by intent (ryueda 8.A): `ask` is `{net, from, to
     /// | connection, layer?, steps?, width?, corners?, radius?, posture?,
-    /// mode?, id?}`.
+    /// mode?, id?, search?, candidates?}`, or a list of exactly one.
     #[serde(rename = "board.route")]
     BoardRoute {
         board: String,
-        ask: Value,
+        ask: crate::input::One<crate::board::asks::RouteAsk>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },

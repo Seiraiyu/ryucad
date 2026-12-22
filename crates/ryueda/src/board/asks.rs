@@ -359,6 +359,144 @@ pub struct PlaceAsk {
     pub fields: Option<Fields>,
 }
 
+/// A route's or pair's corners: `45` (the default), `90`, `arc` or `any`
+/// (a pair refuses `any`); 45 and 90 as numbers too, as `corners_of`
+/// reads them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum Corners {
+    Number(i64),
+    Word(String),
+}
+
+const CORNERS: &[&str] = &["45", "90", "arc", "any"];
+
+impl JsonSchema for Corners {
+    fn schema_name() -> Cow<'static, str> {
+        "Corners".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "description": "45 (the default), 90, arc or any.",
+            "anyOf": [{"enum": [45, 90]}, {"enum": ["45", "90", "arc", "any"]}]
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for Corners {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Corners, D::Error> {
+        struct V;
+        impl Visitor<'_> for V {
+            type Value = Corners;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("45, 90, \"arc\" or \"any\"")
+            }
+            fn visit_i64<E: de::Error>(self, n: i64) -> Result<Corners, E> {
+                if n == 45 || n == 90 {
+                    Ok(Corners::Number(n))
+                } else {
+                    Err(E::invalid_value(de::Unexpected::Signed(n), &self))
+                }
+            }
+            fn visit_u64<E: de::Error>(self, n: u64) -> Result<Corners, E> {
+                match i64::try_from(n) {
+                    Ok(i) => self.visit_i64(i),
+                    Err(_) => Err(E::invalid_value(de::Unexpected::Unsigned(n), &self)),
+                }
+            }
+            fn visit_str<E: de::Error>(self, s: &str) -> Result<Corners, E> {
+                if CORNERS.contains(&s) {
+                    Ok(Corners::Word(s.to_owned()))
+                } else {
+                    Err(E::unknown_variant(s, CORNERS))
+                }
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+/// Along the axis first (`straight`, the default) or diagonal first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Posture {
+    Straight,
+    Diagonal,
+}
+
+/// What other nets' copper in the way does: shoved (the default), walked
+/// round, or refuses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    Shove,
+    Walkaround,
+    Strict,
+}
+
+/// Whether a refused route is searched round (`auto`, the default).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Search {
+    Auto,
+    Off,
+}
+
+/// A step of a route or pair: `{through, posture?}` or `{via, to_layer,
+/// posture?}` (`routecmd::steps_of` still judges which).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Step {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub through: Option<Point>,
+    /// A point, or `near:R1/1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<Spot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_layer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub posture: Option<Posture>,
+}
+
+/// A route (`board route --ops`): one ask.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RouteAsk {
+    /// Left out, the net its ends are on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net: Option<String>,
+    /// A pad, via, track's end or point, or a point.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<Spot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<Spot>,
+    /// `ratsnest:<net>:<n>`, for both ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<Vec<Step>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<Length>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corners: Option<Corners>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius: Option<Length>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub posture: Option<Posture>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Mode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search: Option<Search>,
+    /// 1 to 8: answer that many routes, writing none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidates: Option<u64>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -526,5 +664,44 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(e.details["pointer"], "/ops/0/fields/reference/hidden");
+    }
+
+    #[test]
+    fn a_route_is_one_ask() {
+        use crate::input::One;
+        // A candidate's ops and find-site's, as they answer them.
+        same::<One<RouteAsk>>(json!({"net": "buck_en", "connection": "ratsnest:buck_en:0",
+            "steps": [{"through": [2900000, 10800000]}, {"via": [45150000, 10600000], "to_layer": "top"}],
+            "search": "off"}));
+        same::<One<RouteAsk>>(
+            json!({"net": "ss", "from": "C4/1", "to": [12000000, 4000000],
+            "layer": "top", "steps": [], "mode": "walkaround", "search": "off"}),
+        );
+        same::<One<RouteAsk>>(
+            json!({"from": "U3/24", "to": "30mm,12mm", "layer": "top", "width": "0.15",
+            "steps": [{"through": ["30mm", "11mm"], "posture": "diagonal"},
+                      {"via": "near:U3/24", "to_layer": "bottom"}],
+            "corners": 45, "radius": "1mm", "posture": "straight", "id": "r1", "candidates": 3}),
+        );
+        same::<One<RouteAsk>>(json!({"corners": "arc"}));
+        // A null is absent, as the router reads it.
+        let one: One<RouteAsk> = read(json!({"net": "a", "width": null}), "/ops").unwrap();
+        assert_eq!(serde_json::to_value(&one).unwrap(), json!({"net": "a"}));
+        let e = read::<One<RouteAsk>>(json!({"mode": "fast"}), "/ops").unwrap_err();
+        assert_eq!(e.details["pointer"], "/ops/mode");
+        assert_eq!(e.details["known"], json!(["shove", "walkaround", "strict"]));
+        let e = read::<One<RouteAsk>>(json!({"corners": 60}), "/ops").unwrap_err();
+        assert_eq!(e.details["pointer"], "/ops/corners");
+        let e = read::<One<RouteAsk>>(json!({"corners": "round"}), "/ops").unwrap_err();
+        assert_eq!(e.details["known"], json!(["45", "90", "arc", "any"]));
+        let e = read::<One<RouteAsk>>(json!({"steps": [{"through": [1, 2], "via_at": 1}]}), "/ops")
+            .unwrap_err();
+        assert_eq!(e.details["pointer"], "/ops/steps/0/via_at");
+        assert_eq!(
+            e.details["known"],
+            json!(["through", "via", "to_layer", "posture"])
+        );
+        let e = read::<One<RouteAsk>>(json!([{"net": "a"}, {"net": "b"}]), "/ops").unwrap_err();
+        assert_eq!(e.details["pointer"], "/ops/1");
     }
 }
