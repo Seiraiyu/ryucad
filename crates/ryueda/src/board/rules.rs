@@ -314,6 +314,28 @@ pub struct RuleSet {
     /// How far apart two parts' bodies stand (ryueda 16.E): off until set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub component_spacing: Option<ComponentSpacing>,
+    /// The rotations a part may take, in millidegrees, or `"any"`
+    /// (ryueda 16.E).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orientations: Option<Orientations>,
+    /// One rotation for every part the rule's scope matches (ryueda 16.E).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub polarised_same: Option<bool>,
+}
+
+/// The rotations a part may take (ryueda 16.E): a list, or any.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Orientations {
+    Any(AnyWord),
+    List(Vec<i64>),
+}
+
+/// The word `"any"`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AnyWord {
+    Any,
 }
 
 /// How two parts' bodies face (ryueda 16.E).
@@ -1066,6 +1088,19 @@ pub fn layer_name_ok(l: &str) -> bool {
 /// A rule set's mask and paste fields (ryueda 16.B): changes within 10 mm
 /// either way, ratios within ±100 %.
 fn judge_silk(s: &RuleSet, at: &str, out: &mut Vec<Fault>) {
+    if let Some(Orientations::List(l)) = &s.orientations {
+        for (i, a) in l.iter().enumerate() {
+            if !(0..360_000).contains(a) {
+                out.push(
+                    Fault::error(
+                        Code::InvalidDocument,
+                        format!("{a} mdeg is no rotation: 0 to under 360000"),
+                    )
+                    .with("pointer", format!("{at}/orientations/{i}")),
+                );
+            }
+        }
+    }
     let mut non_negative = |field: String, v: Option<i64>| {
         if let Some(v) = v
             && v < 0
@@ -2221,6 +2256,30 @@ impl Rules {
             value: d.of(f),
             source: "board".into(),
         })
+    }
+
+    /// The rotations a part may take and the rule that says so (ryueda
+    /// 16.E): the highest-priority rule matching it, else the board's;
+    /// `None` when nothing lists them, or the list is `"any"`.
+    pub fn orientations_of(&self, s: &crate::query::Subject) -> Option<(Vec<i64>, String)> {
+        let get = |r: &RuleSet| r.orientations.clone();
+        let (o, src) = self
+            .scoped_single(s, &get)
+            .or_else(|| Some((self.file.defaults.orientations.clone()?, "board".into())))?;
+        match o {
+            Orientations::Any(_) => None,
+            Orientations::List(l) => Some((l, src)),
+        }
+    }
+
+    /// Whether a part's polarised parts share one rotation, and the rule
+    /// that groups them (ryueda 16.E).
+    pub fn polarised_same_of(&self, s: &crate::query::Subject) -> Option<String> {
+        let get = |r: &RuleSet| r.polarised_same;
+        let (on, src) = self
+            .scoped_single(s, &get)
+            .or_else(|| Some((self.file.defaults.polarised_same?, "board".into())))?;
+        on.then_some(src)
     }
 
     /// The largest component spacing any rule sets, 0 when none does

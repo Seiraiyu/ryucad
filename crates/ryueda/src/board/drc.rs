@@ -5301,7 +5301,7 @@ const RULES: [Rule; 36] = [
     |c| silk_overlap(c.shapes, c.board, c.rules, c.scope),
     |c| designator_faults_in(c.conn, c.shapes, c.board, c.rules, c.scope),
     |c| silk_edges(c.shapes, c.board, c.rules, c.scope),
-    |c| super::place::constraints(c.board, c.files, c.occs, c.shapes),
+    |c| super::place::constraints(c.board, c.files, c.occs, c.shapes, c.rules),
     |c| super::keepout::check(c.shapes, c.board, c.scope),
     |c| super::keepout::check_heights(c.shapes, c.occs, c.board),
     |c| super::pour::findings(c.shapes, c.board, c.rules),

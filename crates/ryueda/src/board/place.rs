@@ -185,15 +185,81 @@ pub(crate) fn judge_one(
     }
 }
 
-/// Every placed part's constraints, judged (a DRC rule).
-pub fn constraints(board: &str, b: &BoardFiles, occs: &[Occ], s: &BoardShapes) -> Vec<Finding> {
+/// Every placed part's constraints, judged (a DRC rule), and its
+/// rotation against its rules' (ryueda 16.E).
+pub fn constraints(
+    board: &str,
+    b: &BoardFiles,
+    occs: &[Occ],
+    s: &BoardShapes,
+    rules: &Rules,
+) -> Vec<Finding> {
     let mut out = Vec::new();
+    let mut placed = Vec::new();
     for o in occs {
         let Some(Ok(pl)) = b.placements.get(&o.reference).map(|l| l.item.as_ref()) else {
             continue;
         };
         for c in &pl.constraints {
             out.extend(judge_one(board, o.label(), &o.reference, s, pl, c));
+        }
+        placed.push((format!("{board}:{}", o.label()), pl));
+    }
+    out.extend(orientations(board, rules, &placed));
+    out
+}
+
+/// Parts turned to a rotation their rules don't list, and polarised
+/// parts off their group's rotation (ryueda 16.E): warnings. `placed` is
+/// each part's owner (`<board>:<label>`) and placement.
+pub fn orientations(board: &str, rules: &Rules, placed: &[(String, &Placement)]) -> Vec<Finding> {
+    let labels = rules.labels();
+    let mut out = Vec::new();
+    let mut groups: std::collections::BTreeMap<String, Vec<(&str, i64)>> = Default::default();
+    for (owner, pl) in placed {
+        let subj = rules.subject_owner(owner, &labels);
+        let rot = pl.rotation_mdeg.rem_euclid(360_000);
+        if let Some((allowed, src)) = rules.orientations_of(&subj)
+            && !allowed.contains(&rot)
+        {
+            out.push(finding(
+                Code::PlacementOrientation,
+                Severity::Warning,
+                board,
+                vec![owner.clone()],
+                format!(
+                    "{owner} is turned {} mdeg, which its rules ({src}) don't list",
+                    pl.rotation_mdeg
+                ),
+                json!({"rotation_mdeg": pl.rotation_mdeg, "allowed": allowed, "rule": src}),
+            ));
+        }
+        if let Some(src) = rules.polarised_same_of(&subj) {
+            groups.entry(src).or_default().push((owner, rot));
+        }
+    }
+    for (src, parts) in groups {
+        let mut count: std::collections::BTreeMap<i64, usize> = Default::default();
+        for (_, r) in &parts {
+            *count.entry(*r).or_default() += 1;
+        }
+        // The most common rotation, ties to the lower angle.
+        let Some(win) = count
+            .iter()
+            .max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0)))
+            .map(|(r, _)| *r)
+        else {
+            continue;
+        };
+        for (owner, r) in parts.into_iter().filter(|(_, r)| *r != win) {
+            out.push(finding(
+                Code::PlacementOrientation,
+                Severity::Warning,
+                board,
+                vec![owner.to_owned()],
+                format!("{owner} is turned {r} mdeg; its polarised group ({src}) is at {win}"),
+                json!({"rotation_mdeg": r, "allowed": [win], "rule": src, "polarised_same": true}),
+            ));
         }
     }
     out
@@ -901,6 +967,105 @@ mod tests {
             "the left edge is 3 mm off"
         );
         assert!(j(&e(EdgeSide::Any, 3 * MM - 1)).is_some());
+    }
+
+    /// Rules over parts `R1`, `R2`, `D1`.. (each label's category from
+    /// its letter), from `file`.
+    fn part_rules(file: serde_json::Value, labels: &[&str]) -> Rules {
+        let mut r = Rules::from_parts(
+            std::sync::Arc::new(JLC_2L),
+            Some(serde_json::from_value(file).unwrap()),
+            Default::default(),
+        );
+        for l in labels {
+            r.parts.insert(
+                l.to_lowercase(),
+                crate::board::rules::PartFacts {
+                    refdes: Some((*l).into()),
+                    category: Some(
+                        if l.starts_with('D') {
+                            "diode"
+                        } else {
+                            "resistor"
+                        }
+                        .into(),
+                    ),
+                    ..Default::default()
+                },
+            );
+        }
+        r.classify_parts();
+        r
+    }
+
+    fn turned(mdeg: i64) -> Placement {
+        Placement {
+            rotation_mdeg: mdeg,
+            ..Placement::default()
+        }
+    }
+
+    #[test]
+    fn a_part_turned_to_an_unlisted_angle_is_a_warning() {
+        let rules = part_rules(
+            json!({"defaults": {"orientations": [0, 90000]},
+                "scoped": {"r3": {"priority": 1, "scope": {"part": "R3"}, "set": {"orientations": "any"}}}}),
+            &["R1", "R2", "R3"],
+        );
+        let (a, b, c) = (turned(180_000), turned(-270_000), turned(45_000));
+        let placed = [
+            ("b:R1".to_owned(), &a),
+            ("b:R2".to_owned(), &b),
+            ("b:R3".to_owned(), &c),
+        ];
+        let f = orientations("b", &rules, &placed);
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].code, Code::PlacementOrientation);
+        assert_eq!(f[0].severity, Severity::Warning);
+        assert_eq!(f[0].refs, ["b:R1"]);
+        assert_eq!(f[0].details["allowed"], json!([0, 90000]));
+        assert_eq!(f[0].details["rule"], "board");
+        assert!(orientations("b", &part_rules(json!({}), &["R1"]), &placed[..1]).is_empty());
+    }
+
+    #[test]
+    fn polarised_parts_of_a_class_share_one_rotation() {
+        let rules = part_rules(
+            json!({"part_classes": {"diodes": {"category": "diode"}},
+                "scoped": {"d": {"priority": 1, "scope": {"part_class": "diodes"}, "set": {"polarised_same": true}}}}),
+            &["D1", "D2", "D3", "R1"],
+        );
+        let (z, h) = (turned(0), turned(180_000));
+        let placed = [
+            ("b:D1".to_owned(), &z),
+            ("b:D2".to_owned(), &z),
+            ("b:D3".to_owned(), &h),
+            ("b:R1".to_owned(), &h),
+        ];
+        let f = orientations("b", &rules, &placed);
+        // The minority rotation is the one found: D3.
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].refs, ["b:D3"]);
+        assert_eq!(f[0].details["polarised_same"], true);
+        assert_eq!(f[0].details["allowed"], json!([0]));
+        // A tie goes to the lower angle.
+        let f = orientations("b", &rules, &placed[1..3]);
+        assert_eq!(f[0].refs, ["b:D3"]);
+    }
+
+    #[test]
+    fn an_orientation_outside_a_turn_is_refused() {
+        let r: crate::board::rules::RulesFile =
+            serde_json::from_value(json!({"defaults": {"orientations": [0, 360000]}})).unwrap();
+        let f = crate::board::rules::judge(&r, &JLC_2L, &Default::default(), 2);
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].error.details["pointer"], "/defaults/orientations/1");
+        assert!(
+            serde_json::from_value::<crate::board::rules::RulesFile>(
+                json!({"defaults": {"orientations": "all"}})
+            )
+            .is_err()
+        );
     }
 
     #[test]
