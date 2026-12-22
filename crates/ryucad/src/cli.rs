@@ -2707,10 +2707,11 @@ enum DrawingCmd {
             long,
             value_name = "X,Y",
             conflicts_with = "offset",
-            required_unless_present = "offset"
+            required_unless_present = "offset",
+            allow_hyphen_values = true
         )]
         at: Option<String>,
-        #[arg(long, value_name = "LENGTH")]
+        #[arg(long, value_name = "LENGTH", allow_hyphen_values = true)]
         offset: Option<String>,
         #[command(flatten)]
         expect: Expect,
@@ -2907,7 +2908,7 @@ enum DrawingViewCmd {
         /// A straight edge or planar face the auxiliary view looks along.
         #[arg(long, requires = "from")]
         normal_to: Option<String>,
-        #[arg(long, value_name = "X,Y")]
+        #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
         at: Option<String>,
         #[arg(long, value_name = "SHEET:MODEL")]
         scale: Option<String>,
@@ -9002,6 +9003,58 @@ mod tests {
                 }
             }
             assert!(n > 50, "only {n} commands in the skills");
+        });
+    }
+
+    /// #1641: a list or vector whose first number is negative is read
+    /// as the flag's value, never as another flag.
+    #[test]
+    fn every_list_valued_flag_takes_a_leading_minus() {
+        on_cli_stack(|| {
+            use clap::CommandFactory;
+            fn walk(c: &clap::Command, path: &str, bad: &mut Vec<String>) {
+                for a in c.get_arguments() {
+                    // Lists of names (`KIND[,KIND]`, `REFERENCE=FRONT,BACK`, a
+                    // mount's `BOTTOM,TOP` of stud, bore or none) never start
+                    // with a minus.
+                    let words = ["KIND", "ENTITY", "REFERENCE", "BOTTOM,TOP"];
+                    let listy = a.get_value_names().is_some_and(|ns| {
+                        ns.iter().any(|n| {
+                            (n.contains(',') || n.as_str() == "VECTOR")
+                                && !words.iter().any(|w| n.contains(w))
+                        })
+                    });
+                    if listy && a.get_long().is_some() && !a.is_allow_hyphen_values_set() {
+                        bad.push(format!("{path} --{}", a.get_long().unwrap()));
+                    }
+                }
+                for sub in c.get_subcommands() {
+                    walk(sub, &format!("{path} {}", sub.get_name()), bad);
+                }
+            }
+            let mut bad = Vec::new();
+            walk(&Cli::command(), "ryucad", &mut bad);
+            assert!(
+                bad.is_empty(),
+                "flags a negative first number reads as a flag: {bad:?}"
+            );
+            // And the issue's own line parses.
+            Cli::try_parse_from([
+                "ryucad",
+                "feature",
+                "add",
+                "p",
+                "box",
+                "--param",
+                "x=10",
+                "--param",
+                "y=10",
+                "--param",
+                "z=10",
+                "--origin",
+                "-50,-50,0",
+            ])
+            .unwrap();
         });
     }
 
