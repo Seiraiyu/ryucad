@@ -135,3 +135,92 @@ fn merry_christmas_is_embossed_and_engraved() {
 /// The faces each plate has, recorded from the first passing run.
 const FACES_RAISED: usize = 184;
 const FACES_CUT: usize = 184;
+
+/// Each lateral face of feature `f` swept from text t1, by its origin
+/// (char, contour, run, piece -- none for a whole segment): its name.
+fn names(s: &mut Session, f: &str) -> BTreeMap<(u64, u64, u64, Option<u64>), String> {
+    let i = must(s, "inspect", json!({"part": "p", "feature": f}));
+    let mut out = BTreeMap::new();
+    for face in i["bodies"][0]["faces"].as_array().unwrap() {
+        let o = &face["origin"];
+        if o["entity"] != "t1" {
+            continue;
+        }
+        let n = |k: &str| o[k].as_u64().unwrap();
+        out.insert(
+            (n("char"), n("contour"), n("run"), o["piece"].as_u64()),
+            face["name"].as_str().unwrap().to_owned(),
+        );
+    }
+    out
+}
+
+#[test]
+fn a_texts_names_survive_geometry_edits_and_follow_its_string() {
+    let (_dir, mut s) = plate("MERRY", "0 mm");
+    add(
+        &mut s,
+        json!({"type": "extrude", "id": "raised", "sketch": "s", "operation": "join",
+                       "targets": ["plate"], "extent": {"type": "blind", "length": "1 mm"}}),
+    );
+    let first = names(&mut s, "raised");
+    assert!(!first.is_empty());
+    for op in [
+        json!({"op": "set", "id": "t1", "height": "9 mm"}),
+        json!({"op": "set", "id": "t1", "angle": "12 deg"}),
+        json!({"op": "set", "id": "t1", "spacing": "0.4 mm"}),
+        json!({"op": "move", "id": "t1", "at": [40, 12]}),
+    ] {
+        edit(&mut s, "s", json!([op.clone()]));
+        assert_eq!(names(&mut s, "raised"), first, "after {op}");
+    }
+    // The string changed at its last character: the first four keep
+    // their names. A segment is keyed by its place (character, contour,
+    // run; design 1529), not its glyph, so the I's faces take the Y's
+    // names where the two share a contour and run, and none of the first
+    // four's.
+    edit(
+        &mut s,
+        "s",
+        json!([{"op": "set", "id": "t1", "text": "MERRI"}]),
+    );
+    let after = names(&mut s, "raised");
+    for (k, n) in &first {
+        if k.0 < 4 {
+            assert_eq!(after.get(k), Some(n), "{k:?}");
+        }
+    }
+    let last: Vec<(&(u64, u64, u64, Option<u64>), &String)> =
+        after.iter().filter(|(k, _)| k.0 == 4).collect();
+    assert!(!last.is_empty());
+    for (k, n) in last {
+        assert!(first.iter().all(|(j, m)| m != n || j == k), "{k:?}");
+        if let Some(m) = first.get(k) {
+            assert_eq!(m, n, "{k:?}: keyed by place");
+        }
+    }
+}
+
+#[test]
+fn tight_tracking_unites_the_glyphs() {
+    // At 7 mm, Inter's side bearings keep the glyphs apart to about
+    // -1.3 mm (55.A's -1.8 mm at 10 mm, scaled); at -2 mm they overlap.
+    let (_dir, mut s) = plate("MERRYCHRISTMAS", "-2 mm");
+    add(
+        &mut s,
+        json!({"type": "extrude", "id": "raised", "sketch": "s", "operation": "join",
+                       "targets": ["plate"], "extent": {"type": "blind", "length": "1 mm"}}),
+    );
+    let a = area(&mut s, "s");
+    let (v, _) = checked(&mut s, "raised");
+    assert!(
+        (v - (PLATE + a * 0.001)).abs() <= 1e-4 * a * 0.001,
+        "{v} {a}"
+    );
+    // Faces swept from pieces of split segments say so.
+    let split = names(&mut s, "raised")
+        .keys()
+        .filter(|k| k.3.is_some())
+        .count();
+    assert!(split > 0, "the overlapping glyphs cut each other");
+}
