@@ -401,6 +401,32 @@ pub fn sheet(session: &mut Session, part: &Id, rev: &Revision) -> Result<Option<
     })))
 }
 
+/// Every tapped hole by spec with its count, and every hole with a fit,
+/// from `holes.list` (one row per placed instance, so patterns count).
+pub fn threads_and_fits(
+    session: &mut Session,
+    part: &Id,
+    rev: &Revision,
+) -> Result<(Value, Value)> {
+    let holes = crate::holes::list(session, part, rev.rev())?;
+    let mut threads: std::collections::BTreeMap<&str, u64> = Default::default();
+    let mut fits: std::collections::BTreeMap<&str, u64> = Default::default();
+    for r in &holes.rows {
+        if r.sizes.thread.is_some() {
+            *threads.entry(r.spec.as_str()).or_default() += 1;
+        }
+        if r.sizes.fit.is_some() {
+            *fits.entry(r.spec.as_str()).or_default() += 1;
+        }
+    }
+    let list = |m: std::collections::BTreeMap<&str, u64>| -> Value {
+        m.into_iter()
+            .map(|(spec, count)| json!({"spec": spec, "count": count}))
+            .collect()
+    };
+    Ok((list(threads), list(fits)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

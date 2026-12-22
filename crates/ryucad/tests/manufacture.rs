@@ -379,3 +379,23 @@ fn a_sheets_summary_gives_its_thickness_bends_and_flat() {
     assert_eq!(pick(&mut s, &id, &rev), "sheet_metal");
     assert_eq!(pick(&mut s, &b, &r), "cnc");
 }
+
+#[test]
+fn threads_and_fits_are_counted_by_spec() {
+    let (_dir, mut s) = project();
+    block(&mut s);
+    let id = ryucad::doc::id::Id::parse("block", "part").unwrap();
+    let rev = ryucad::manufacture::revision(&mut s, &id, None).unwrap();
+    let (threads, fits) = ryucad::manufacture::threads_and_fits(&mut s, &id, &rev).unwrap();
+    assert_eq!(threads, json!([{"spec": "M6x1.0-6H THRU", "count": 2}]));
+    assert_eq!(fits, json!([{"spec": "DIA 6 H7 THRU", "count": 1}]));
+    // A pattern's instances count each.
+    add(
+        &mut s,
+        "block",
+        json!({"type": "pattern", "id": "row", "features": ["t"],
+                                "direction": "y", "spacing": 8, "count": 2}),
+    );
+    let (threads, _) = ryucad::manufacture::threads_and_fits(&mut s, &id, &rev).unwrap();
+    assert_eq!(threads, json!([{"spec": "M6x1.0-6H THRU", "count": 4}]));
+}
