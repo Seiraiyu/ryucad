@@ -696,6 +696,7 @@ fn expression_strings(v: &mut Value) -> Vec<&mut String> {
                 }
             }
             ("constraints", c) => out.extend(Sketch::expression_strings(c)),
+            ("entities", e) => out.extend(Sketch::text_expression_strings(e)),
             (k @ ("fraction" | "at" | "translate" | "rotate"), x) => {
                 out.extend(super::datum::expression_strings(k, x))
             }
