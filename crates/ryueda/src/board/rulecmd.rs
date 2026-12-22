@@ -1085,6 +1085,7 @@ fn subject_of_facts<'a>(
         sub.part = pf.refdes.as_deref();
         sub.footprint = pf.footprint.as_deref();
         sub.category = pf.category.as_deref();
+        sub.part_classes = Some(&pf.classes);
     }
     sub
 }

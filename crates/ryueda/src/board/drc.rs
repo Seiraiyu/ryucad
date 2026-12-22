@@ -912,6 +912,7 @@ pub(crate) fn subject_of<'a>(
         s.part = p.refdes.as_deref();
         s.footprint = p.footprint.as_deref();
         s.category = p.category.as_deref();
+        s.part_classes = Some(&p.classes);
     }
     s
 }
@@ -2335,6 +2336,7 @@ pub(crate) fn pad_subject<'a>(
         s.part = p.refdes.as_deref();
         s.footprint = p.footprint.as_deref();
         s.category = p.category.as_deref();
+        s.part_classes = Some(&p.classes);
     }
     s
 }
@@ -6102,6 +6104,7 @@ mod tests {
                 refdes: Some("U1".into()),
                 footprint: None,
                 category: None,
+                classes: vec![],
             },
         );
         rules.parts.insert(
@@ -6110,6 +6113,7 @@ mod tests {
                 refdes: Some("R1".into()),
                 footprint: None,
                 category: None,
+                classes: vec![],
             },
         );
         let found = clearance(&conn, &rules, Scope::All);
@@ -6700,6 +6704,7 @@ mod tests {
                 refdes: Some("u2".into()),
                 footprint: None,
                 category: None,
+                classes: vec![],
             },
         );
         let f = mask_slivers(&s, "b", &rules, Scope::All);

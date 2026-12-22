@@ -85,6 +85,7 @@ fn rules_atom(at: &str) -> bool {
             | ["classes", _, "via" | "pair" | "length" | "tune" | "fanout"]
             | ["classes", _, "layers", _]
             | ["scoped", _]
+            | ["part_classes", _]
     )
 }
 

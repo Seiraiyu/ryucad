@@ -647,6 +647,10 @@ pub struct RulesFile {
     /// Severity overrides per DRC code by name (ryueda 16.A).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub severity: BTreeMap<String, Level>,
+    /// Part classes (ryueda 16.E): a class's ID and the query over parts
+    /// (`category`, `footprint`, `part`) that puts a part in it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub part_classes: BTreeMap<Id, crate::query::Query>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub waivers: BTreeMap<String, Waiver>,
 }
@@ -1295,6 +1299,58 @@ fn not_pairwise(s: &RuleSet) -> Vec<String> {
         .collect()
 }
 
+/// The built-in part class of fine-pitch parts (ryueda 16.E): pitch
+/// under 0.8 mm.
+pub const FINE_PITCH: &str = "ryueda-fine-pitch";
+
+/// A `part_class` term naming no class of the file's, nor the built-in
+/// one (ryueda 16.E).
+fn part_class_fault(r: &RulesFile, ptr: &str, t: &crate::query::Query) -> Option<Fault> {
+    let crate::query::Query::PartClass(c) = t else {
+        return None;
+    };
+    (c != FINE_PITCH && !r.part_classes.keys().any(|k| k.as_str() == c)).then(|| {
+        Fault::error(
+            Code::PartClassNotFound,
+            format!("the rules have no part class {c}"),
+        )
+        .with("pointer", ptr)
+        .with("part_class", c)
+    })
+}
+
+/// What is wrong with a query meant to pick parts alone (ryueda 16.E):
+/// part classes and rooms take only `category`, `footprint`, `part`,
+/// `all`, `any`, `not` and `everything`.
+pub(crate) fn part_query_fault(q: &crate::query::Query, at: &str) -> Vec<Fault> {
+    use crate::query::Query;
+    let mut out = Vec::new();
+    q.walk(at, &mut |ptr, t| {
+        if let Some(m) = t.own_fault() {
+            out.push(Fault::error(Code::InvalidDocument, m).with("pointer", ptr));
+        }
+        if !matches!(
+            t,
+            Query::Category(_)
+                | Query::Footprint(_)
+                | Query::Part(_)
+                | Query::All(_)
+                | Query::Any(_)
+                | Query::Not(_)
+                | Query::Everything(_)
+        ) {
+            out.push(
+                Fault::error(
+                    Code::InvalidDocument,
+                    "a part class is a query over parts: category, footprint, part, all, any, not or everything".to_owned(),
+                )
+                .with("pointer", ptr),
+            );
+        }
+    });
+    out
+}
+
 /// The faults of the scoped rules and the severities (ryueda 16.A).
 fn judge_scoped(
     r: &RulesFile,
@@ -1307,6 +1363,9 @@ fn judge_scoped(
     let invalid = |pointer: String, msg: String| {
         Fault::error(Code::InvalidDocument, msg).with("pointer", pointer)
     };
+    for (id, q) in &r.part_classes {
+        out.extend(part_query_fault(q, &format!("/part_classes/{id}")));
+    }
     let mut seen: BTreeMap<i64, &Id> = BTreeMap::new();
     for (id, s) in &r.scoped {
         let at = format!("/scoped/{id}");
@@ -1329,6 +1388,9 @@ fn judge_scoped(
             q.walk(&format!("{at}/{name}"), &mut |ptr, t| {
                 if let Some(m) = t.own_fault() {
                     out.push(invalid(ptr.to_owned(), m));
+                }
+                if let Some(f) = part_class_fault(r, ptr, t) {
+                    out.push(f);
                 }
                 match t {
                     Query::Class(c) if !classes.iter().any(|x| x.as_str() == c) => out.push(
@@ -1516,6 +1578,8 @@ pub struct PartFacts {
     /// Its library component's category (`capacitor`), for 16.D's
     /// `category` scopes and `smd_to_plane`'s default.
     pub category: Option<String>,
+    /// The part classes it is in, sorted (ryueda 16.E).
+    pub classes: Vec<String>,
 }
 
 /// Each occurrence's category by its local reference (ryueda 16.D): its
@@ -1976,11 +2040,36 @@ impl Rules {
                         refdes: o.refdes.clone(),
                         footprint: o.footprint_ref.clone(),
                         category: categories.get(&o.reference).cloned(),
+                        classes: Vec::new(),
                     },
                 )
             })
             .collect();
+        self.classify_parts();
         self
+    }
+
+    /// Puts each part in the classes whose queries match it (ryueda 16.E).
+    pub fn classify_parts(&mut self) {
+        let classes: Vec<(String, crate::query::Query)> = self
+            .file
+            .part_classes
+            .iter()
+            .map(|(k, q)| (k.to_string(), q.clone()))
+            .collect();
+        for f in self.parts.values_mut() {
+            let s = crate::query::Subject {
+                part: f.refdes.as_deref(),
+                footprint: f.footprint.as_deref(),
+                category: f.category.as_deref(),
+                ..Default::default()
+            };
+            f.classes = classes
+                .iter()
+                .filter(|(_, q)| q.matches(&s))
+                .map(|(k, _)| k.clone())
+                .collect();
+        }
     }
 
     /// What a net-only lookup knows: the net, its class and its pair.
@@ -2024,6 +2113,7 @@ impl Rules {
             if let Some(f) = labels.get(label) {
                 s.footprint = f.footprint.as_deref();
                 s.category = f.category.as_deref();
+                s.part_classes = Some(&f.classes);
             }
         }
         s
@@ -4645,6 +4735,80 @@ mod tests {
             serde_json::to_value(RulesFile::default()).unwrap(),
             serde_json::json!({})
         );
+    }
+
+    #[test]
+    fn a_part_is_in_every_class_its_queries_match() {
+        let file: RulesFile = serde_json::from_value(serde_json::json!({
+            "part_classes": {
+                "passives": {"any": [{"category": "resistor"}, {"category": "capacitor"}]},
+                "r1": {"part": "R1"}
+            },
+            "scoped": {"wide": {"priority": 10, "scope": {"part_class": "passives"},
+                "set": {"clearance_nm": 300000}}}
+        }))
+        .unwrap();
+        let mut rules = Rules::from_parts(
+            std::sync::Arc::new(JLC_2L.clone()),
+            Some(file),
+            BTreeMap::new(),
+        );
+        rules.parts.insert(
+            "o1".into(),
+            PartFacts {
+                refdes: Some("R1".into()),
+                category: Some("resistor".into()),
+                ..Default::default()
+            },
+        );
+        rules.parts.insert(
+            "o2".into(),
+            PartFacts {
+                refdes: Some("U1".into()),
+                category: Some("ic".into()),
+                ..Default::default()
+            },
+        );
+        rules.classify_parts();
+        assert_eq!(rules.parts["o1"].classes, ["passives", "r1"]);
+        assert!(rules.parts["o2"].classes.is_empty());
+        let labels = rules.labels();
+        let s = rules.subject_part("b:R1", crate::query::Kind::Pad, "b.top", &labels);
+        assert_eq!(
+            s.part_classes,
+            Some(&["passives".to_owned(), "r1".to_owned()][..])
+        );
+    }
+
+    #[test]
+    fn a_scope_naming_an_unknown_part_class_is_refused() {
+        let r: RulesFile = serde_json::from_value(serde_json::json!({
+            "part_classes": {"fine": {"footprint": "QFN*"}, "bad": {"net": "GND"}},
+            "scoped": {
+                "x": {"priority": 1, "scope": {"part_class": "nope"}, "set": {"clearance_nm": 200000}},
+                "y": {"priority": 2, "scope": {"any": [{"part_class": "fine"}, {"part_class": "ryueda-fine-pitch"}]},
+                    "set": {"clearance_nm": 200000}}
+            }
+        }))
+        .unwrap();
+        let f = judge(&r, &JLC_2L, &classes(), 2);
+        let got: Vec<(String, String)> = f
+            .iter()
+            .map(|x| {
+                (
+                    format!("{:?}", x.error.code),
+                    x.error.details["pointer"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("InvalidDocument".to_owned(), "/part_classes/bad".to_owned()),
+                ("PartClassNotFound".to_owned(), "/scoped/x/scope".to_owned()),
+            ]
+        );
+        assert_eq!(f[1].error.details["part_class"], "nope");
     }
 
     #[test]
