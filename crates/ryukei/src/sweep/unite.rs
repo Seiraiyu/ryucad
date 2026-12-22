@@ -18,8 +18,10 @@ use super::nest;
 use super::profile::{self, Loop, LoopKey, Profile, Segment, SegmentKey, ValidProfile};
 use super::separate;
 use crate::geom::chain2::Chain2;
+use crate::geom::intersect2::{self, Meet2};
 use crate::geom::{Curve2, Frame, Point2, Vector2};
 use crate::name::{Derive, Name, OpKey, Role, SweepRole};
+use crate::tol::LINEAR_RESOLUTION;
 use crate::work::{self, Meter, Work};
 use crate::{Error, ProfileError};
 use std::collections::BTreeMap;
@@ -139,6 +141,119 @@ pub(super) fn touching(a: SegmentKey, b: SegmentKey) -> Error {
 
 pub(super) fn degenerate(l: LoopKey) -> Error {
     Error::InvalidProfile(ProfileError::Degenerate { loop_: l })
+}
+
+/// Two cuts, or a cut and an end, closer than this are one.
+const CUT_GAP: f64 = 4.0 * LINEAR_RESOLUTION;
+
+/// A stretch where segments `a` and `b` run together, by their ranges.
+#[derive(Clone, Debug)]
+pub(super) struct Overlap {
+    pub(super) a: usize,
+    pub(super) ta: [f64; 2],
+    pub(super) b: usize,
+    pub(super) tb: [f64; 2],
+}
+
+/// Every cut each segment takes, and every overlap.
+pub(super) fn cuts_of(
+    segs: &[&Segment],
+    m: &Meter<'_>,
+) -> Result<(Vec<Vec<f64>>, Vec<Overlap>), Error> {
+    let chains: Vec<Chain2> = segs
+        .iter()
+        .map(|s| Chain2::new(&s.curve, s.t0, s.t1))
+        .collect();
+    for (i, c) in chains.iter().enumerate() {
+        if c.free_form && !intersect2::chain_simple(c) {
+            return Err(touching(segs[i].key, segs[i].key));
+        }
+    }
+    let boxes: Vec<(Vector2, Vector2)> = chains.iter().map(|c| (c.lo, c.hi)).collect();
+    let mut cuts = vec![Vec::new(); segs.len()];
+    let mut overlaps = Vec::new();
+    for (i, j) in intersect2::overlapping_pairs(&boxes) {
+        let (a, b) = (segs[i], segs[j]);
+        let meets = intersect2::crossings_in(
+            (&a.curve, [a.t0, a.t1]),
+            (&b.curve, [b.t0, b.t1]),
+            LINEAR_RESOLUTION,
+            m,
+        )
+        .ok_or_else(|| touching(a.key, b.key))?;
+        for meet in meets {
+            match meet {
+                Meet2::Point { ta, tb, .. } => {
+                    cuts[i].push(ta);
+                    cuts[j].push(tb);
+                }
+                Meet2::Overlap { ta, tb } => {
+                    cuts[i].extend(ta);
+                    cuts[j].extend(tb);
+                    overlaps.push(Overlap { a: i, ta, b: j, tb });
+                }
+            }
+        }
+    }
+    Ok((cuts, overlaps))
+}
+
+/// A piece of an input segment: `seg` its index, `index` its place along
+/// it from `t0`, `whole` when the segment wasn't cut.
+#[derive(Clone, Debug)]
+pub(super) struct Piece {
+    pub(super) seg: usize,
+    pub(super) index: usize,
+    pub(super) whole: bool,
+    pub(super) segment: Segment,
+}
+
+/// Every segment cut at its cuts, in input order, each piece its way.
+pub(super) fn cut(segs: &[&Segment], cuts: &[Vec<f64>]) -> Vec<Piece> {
+    let mut out = Vec::new();
+    for (i, s) in segs.iter().enumerate() {
+        let (lo, hi) = (s.t0.min(s.t1), s.t0.max(s.t1));
+        let mut ts: Vec<f64> = cuts[i]
+            .iter()
+            .copied()
+            .filter(|&t| t > lo && t < hi)
+            .collect();
+        ts.sort_by(f64::total_cmp);
+        if s.t1 < s.t0 {
+            ts.reverse();
+        }
+        let mut bounds = vec![s.t0];
+        for t in ts {
+            let last = *bounds.last().expect("the start");
+            if s.curve.point(last).distance(s.curve.point(t)) > CUT_GAP {
+                bounds.push(t);
+            }
+        }
+        if bounds.len() > 1
+            && s.curve
+                .point(*bounds.last().expect("a cut"))
+                .distance(s.curve.point(s.t1))
+                <= CUT_GAP
+        {
+            bounds.pop();
+        }
+        bounds.push(s.t1);
+        let whole = bounds.len() == 2;
+        for (k, w) in bounds.windows(2).enumerate() {
+            out.push(Piece {
+                seg: i,
+                index: k,
+                whole,
+                segment: Segment {
+                    key: s.key,
+                    curve: s.curve.clone(),
+                    t0: w[0],
+                    t1: w[1],
+                },
+            });
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -274,5 +389,26 @@ mod tests {
             unite_loops(K, Frame::WORLD, cancel).is_ok(),
             "a ring of the outer loop alone"
         );
+    }
+
+    #[test]
+    fn crossing_squares_cut_each_other_twice() {
+        let loops = vec![
+            square(1, 0.0, 0.0, 2.0, true),
+            square(2, 1.0, 1.0, 2.0, true),
+        ];
+        let segs: Vec<&Segment> = loops.iter().flat_map(|l| &l.segments).collect();
+        let (cuts, overlaps) = cuts_of(&segs, &Meter::free()).unwrap();
+        assert!(overlaps.is_empty());
+        let pieces = cut(&segs, &cuts);
+        // Each square's right and top edges (or left and bottom) cross the
+        // other once: 8 segments, 4 of them cut in two.
+        assert_eq!(pieces.len(), 12);
+        assert_eq!(pieces.iter().filter(|p| p.whole).count(), 4);
+        for p in &pieces {
+            let s = segs[p.seg];
+            let (lo, hi) = (s.t0.min(s.t1), s.t0.max(s.t1));
+            assert!(p.segment.t0 >= lo && p.segment.t1 <= hi);
+        }
     }
 }
