@@ -55,6 +55,7 @@ pub(crate) const WALKED: &[(&str, Params)] = &[
     ("rebuild", |_| json!({"part": "p"})),
     ("measure", |_| json!({"entities": ["p/pl", "p/c"]})),
     ("check", |_| json!({"part": "p"})),
+    ("holes.check", |_| json!({"part": "p", "solid": "pl"})),
 ];
 
 /// Each other method, and a file whose tests call it: `answer_live`'s
@@ -104,7 +105,6 @@ pub(crate) const COVERED: &[(&str, &str)] = &[
     ("assembly.sweep", "src/motion.rs"),
     ("assembly.tree", "src/mate.rs"),
     ("forms.list", "tests/form_drawings.rs"),
-    ("holes.check", "src/hole/check.rs"),
     ("fasteners.list", "src/fasteners.rs"),
     ("fasteners.check", "src/fasteners/check.rs"),
     ("components.place", "src/server/tests.rs"),
@@ -281,6 +281,16 @@ fn every_walked_answer_has_its_lengths_in_the_unit() {
             .is_some_and(|t| t.ends_with(" mm)")),
         "{thin}"
     );
+    // holes.check: the M6's thread runs past the 12 mm plate.
+    let h = call(&mut s, "holes.check", json!({"part": "p", "solid": "pl"})).unwrap();
+    let past = h["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["code"] == "hole_thread_past_material")
+        .unwrap_or_else(|| panic!("{h}"));
+    assert_eq!(past["details"]["material"], "12 mm", "{past}");
+    assert_eq!(past["details"]["thread"], "15 mm", "{past}");
 }
 
 #[test]
