@@ -7,6 +7,7 @@ pub mod changes;
 pub mod command;
 pub mod comments;
 pub mod compare;
+pub mod documents;
 pub mod filter;
 pub mod find;
 pub mod flash;

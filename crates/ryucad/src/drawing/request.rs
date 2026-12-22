@@ -684,7 +684,7 @@ fn sheet_json(s: &SheetBuilt, items: bool) -> Value {
             .iter()
             .enumerate()
             .map(|(i, it)| {
-                let mut v = item_json(it);
+                let mut v = ryu_draw::json::item(it);
                 if let Some(e) = s.sources.get(&i) {
                     v["entity"] = json!(e);
                 }
@@ -694,56 +694,6 @@ fn sheet_json(s: &SheetBuilt, items: bool) -> Value {
         out["items"] = json!(items);
     }
     out
-}
-
-fn item_json(it: &ryu_draw::Item) -> Value {
-    use ryu_draw::{Item, Segment};
-    match it {
-        Item::Path { path, stroke, fill } => {
-            let segments: Vec<Value> = path
-                .segments
-                .iter()
-                .map(|s| match s {
-                    Segment::Line(p) => json!({"line": p}),
-                    Segment::Arc { centre, radius, from, sweep } => {
-                        json!({"arc": {"centre": centre, "radius": radius, "from": from, "sweep": sweep}})
-                    }
-                    Segment::Ellipse { centre, a, b, from, sweep } => {
-                        json!({"ellipse": {"centre": centre, "a": a, "b": b, "from": from, "sweep": sweep}})
-                    }
-                    Segment::Bezier { points, weights } => {
-                        json!({"bezier": {"points": points, "weights": weights}})
-                    }
-                })
-                .collect();
-            let mut v =
-                json!({"path": {"start": path.start, "segments": segments, "closed": path.closed}});
-            if let Some(s) = stroke {
-                v["stroke"] =
-                    json!({"colour": s.colour.to_hex(), "width": s.width, "dash": s.dash});
-            }
-            if let Some(f) = fill {
-                v["fill"] = json!(f.to_hex());
-            }
-            v
-        }
-        Item::Text {
-            text,
-            at,
-            size,
-            angle,
-            anchor,
-            colour,
-        } => json!({
-            "text": text, "at": at, "size": size, "angle": angle,
-            "anchor": match anchor {
-                ryu_draw::Anchor::Start => "start",
-                ryu_draw::Anchor::Middle => "middle",
-                ryu_draw::Anchor::End => "end",
-            },
-            "colour": colour.to_hex(),
-        }),
-    }
 }
 
 /// What a write answers: each sheet and view, and the findings.

@@ -3267,9 +3267,11 @@ fn dispatch(
             expected_revision.as_deref(),
         ),
         Request::BoardDocumentList { board } => crate::board::document::cmd::list(session, &board),
-        Request::BoardDocumentShow { board, document } => {
-            crate::board::document::cmd::show(session, &board, &document)
-        }
+        Request::BoardDocumentShow {
+            board,
+            document,
+            items,
+        } => crate::board::document::cmd::show(session, &board, &document, items),
         Request::BoardDocumentDescribe { board, document } => {
             crate::board::document::cmd::describe(session, &board, &document)
         }

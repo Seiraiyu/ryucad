@@ -16734,6 +16734,35 @@ fn a_boards_export_writes_its_documents_pdfs() {
     }
 }
 
+/// `show --items` (ryueda 20.F): each sheet's items, each view's and
+/// annotation's ranges into them and its place, the same both ways;
+/// without it, none.
+#[test]
+fn document_show_items_gives_each_sheets_items_and_owners() {
+    let p = Pair::buck();
+    for args in buck_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = buck_board::BOARD;
+    p.ok(&["board", "document", "create", id, "--type", "fabrication"]);
+    let plain = p.ok(&["board", "document", "show", id, "fab"]);
+    assert!(plain["sheets"][0].get("items").is_none(), "{plain}");
+    let v = p.ok(&["board", "document", "show", id, "fab", "--items"]);
+    let sheet = &v["sheets"][0];
+    let n = sheet["items"].as_array().unwrap().len();
+    assert!(n > 100, "{n} items");
+    let annotations = sheet["annotations"].as_array().unwrap();
+    assert!(annotations.iter().any(|a| a["type"] == "table"));
+    for a in annotations {
+        for r in a["items"].as_array().unwrap() {
+            let (s, e) = (r[0].as_u64().unwrap(), r[1].as_u64().unwrap());
+            assert!(s < e && e as usize <= n, "{a}");
+        }
+    }
+    assert!(sheet["views"][0]["placed"]["at_mm"].is_array(), "{sheet}");
+}
+
 #[test]
 fn the_bucks_fabrication_document_from_the_cli() {
     let p = Pair::buck();

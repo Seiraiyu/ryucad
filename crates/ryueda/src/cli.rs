@@ -3702,8 +3702,14 @@ enum DocumentCmd {
     },
     /// The board's documents: ID, name, type and sheets.
     List { board: String },
-    /// The document, its tables' rows, places, and fields its notes lack.
-    Show { board: String, document: String },
+    /// The document, its tables' rows, places, and fields its notes lack;
+    /// with --items, every sheet's drawn items and who drew them.
+    Show {
+        board: String,
+        document: String,
+        #[arg(long)]
+        items: bool,
+    },
     /// Each sheet in words.
     Describe { board: String, document: String },
     /// Ops, all or nothing: [{"op":"add","kind":"annotation","value":{…}},
@@ -8440,12 +8446,15 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         Command::Board(BoardCmd::Document(DocumentCmd::List { board })) => {
             Request::BoardDocumentList { board: board.clone() }
         }
-        Command::Board(BoardCmd::Document(DocumentCmd::Show { board, document })) => {
-            Request::BoardDocumentShow {
-                board: board.clone(),
-                document: document.clone(),
-            }
-        }
+        Command::Board(BoardCmd::Document(DocumentCmd::Show {
+            board,
+            document,
+            items,
+        })) => Request::BoardDocumentShow {
+            board: board.clone(),
+            document: document.clone(),
+            items: *items,
+        },
         Command::Board(BoardCmd::Document(DocumentCmd::Describe { board, document })) => {
             Request::BoardDocumentDescribe {
                 board: board.clone(),

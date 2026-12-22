@@ -1607,8 +1607,16 @@ pub enum Request {
     },
     #[serde(rename = "board.document.list")]
     BoardDocumentList { board: String },
+    /// With `items`, each sheet's items as `ryu_draw::json` writes them,
+    /// each view's and annotation's ranges into them and where each
+    /// stands (ryueda 20.F: what the app's Documents tile paints).
     #[serde(rename = "board.document.show")]
-    BoardDocumentShow { board: String, document: String },
+    BoardDocumentShow {
+        board: String,
+        document: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        items: bool,
+    },
     #[serde(rename = "board.document.describe")]
     BoardDocumentDescribe { board: String, document: String },
     /// The drawing lint's findings and each sheet's score, for one

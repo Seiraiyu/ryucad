@@ -963,6 +963,11 @@ cd fuzz && cargo +nightly fuzz run board_document                     # document
 RYUEDA_BARS=1 cargo test -p ryueda --release --test bar -- --ignored the_scale_boards_assembly_document --nocapture
 ```
 
+## Documents' items and dimension text (decided in ryueda 20.F)
+
+- **`show --items`.** A built sheet records each item's owner (`SheetBuilt::owners`, ranges in drawing order) and each view's and annotation's place (`placed`). `show --items` answers the items (`ryu_draw::json::item`, ryucad's `drawing.get --items` form), the ranges and the places. Without `--items` the answer is as before.
+- **A dimension's `text` and `tolerance`.** `text` holds `<>` once, for the value. `tolerance` is `{"symmetric": nm}`, `{"deviation": [upper, lower]}` (nm), `"basic"` (linear only) or `"reference"`. In ops they are millimetres, or the project's unit where unnamed. `dims::says` draws them: ± after the value, deviations stacked on a linear dimension and after the value elsewhere, basic boxed, reference in parentheses, the decimals the tolerance needs. With neither field a dimension draws byte for byte what it did, so no golden moved.
+
 ## Answers and flags (ryueda 23.A)
 
 - **Brief reports** (#1683): `--brief` keeps a report's board, revision, counts and first five findings, and names `board rules show` in `rules_at`; the rule objects are the full report's.

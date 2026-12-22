@@ -211,7 +211,19 @@ pub fn place(doc: &Document, inp: &Inputs) -> Document {
         let Some(m) = map(&d, vk, inp) else { continue };
         if let Ok(super::dims::Geom::Linear { value, .. }) = super::dims::geometry(a, &board, &m) {
             let p = a.precision.unwrap_or(d.precision());
-            let t = super::dims::text(value, d.unit(), p, std);
+            // What it says, its text and tolerance too (ryueda 20.F).
+            let says = super::dims::says(a, value, Vec::new(), d.unit(), p, std);
+            let mut t: String = says
+                .runs
+                .iter()
+                .filter_map(|r| match r {
+                    ryu_draw::symbol::Run::Text(t) => Some(t.as_str()),
+                    _ => None,
+                })
+                .collect();
+            if let Some((u, l)) = &says.stack {
+                t.push_str(&format!(" {}", if u.len() > l.len() { u } else { l }));
+            }
             let w = widest.entry(vk).or_default();
             *w = w.max(ryu_draw::font::width(&t, sz));
         }
