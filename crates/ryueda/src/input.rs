@@ -363,6 +363,64 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for One<T> {
     }
 }
 
+/// An object, or the word `none` that takes a field off (`--band none`,
+/// `--limits none`); `none` serializes back as itself, so the code that
+/// applies it reads `"none"` as before.
+#[derive(Clone, Debug, PartialEq)]
+pub enum OrNone<T> {
+    None,
+    Some(T),
+}
+
+impl<T: Serialize> Serialize for OrNone<T> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        match self {
+            OrNone::None => s.serialize_str("none"),
+            OrNone::Some(t) => t.serialize(s),
+        }
+    }
+}
+
+impl<T: JsonSchema> JsonSchema for OrNone<T> {
+    fn schema_name() -> Cow<'static, str> {
+        format!("OrNone_{}", T::schema_name()).into()
+    }
+
+    fn json_schema(g: &mut SchemaGenerator) -> Schema {
+        let one = g.subschema_for::<T>();
+        json_schema!({
+            "description": "An object, or \"none\" to take it off.",
+            "anyOf": [one, {"const": "none"}]
+        })
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for OrNone<T> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<OrNone<T>, D::Error> {
+        struct V<T>(std::marker::PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for V<T> {
+            type Value = OrNone<T>;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("an object, or \"none\"")
+            }
+            fn visit_str<E: de::Error>(self, s: &str) -> std::result::Result<OrNone<T>, E> {
+                if s == "none" {
+                    Ok(OrNone::None)
+                } else {
+                    Err(E::invalid_value(de::Unexpected::Str(s), &self))
+                }
+            }
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> std::result::Result<OrNone<T>, A::Error> {
+                T::deserialize(de::value::MapAccessDeserializer::new(map)).map(OrNone::Some)
+            }
+        }
+        d.deserialize_any(V(std::marker::PhantomData))
+    }
+}
+
 /// Deserialize for an internally tagged op enum (`{"op": "add", …}`) whose
 /// variants each hold a struct of their fields: the fields are read with
 /// [`nested`], so a fault inside them keeps its path. Serialize and

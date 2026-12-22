@@ -1629,12 +1629,12 @@ pub enum Request {
         from_termination: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         to_termination: Option<String>,
-        /// `{to, points}`.
+        /// `{to, points}`, or `"none"`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        band: Option<Value>,
-        /// `{impedance_tolerance_ppm, return_loss, insertion_loss}`.
+        band: Option<crate::input::OrNone<crate::si::channel::Band>>,
+        /// `{impedance_tolerance_ppm, return_loss, insertion_loss}`, or `"none"`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        limits: Option<Value>,
+        limits: Option<crate::input::OrNone<crate::si::cmd::LimitsAsk>>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         all_controlled: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1666,10 +1666,10 @@ pub enum Request {
         to_termination: Option<String>,
         /// `{to, points}`, or `"none"` to take it off.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        band: Option<Value>,
+        band: Option<crate::input::OrNone<crate::si::channel::Band>>,
         /// The whole limits object, or `"none"` to take them off.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        limits: Option<Value>,
+        limits: Option<crate::input::OrNone<crate::si::cmd::LimitsAsk>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },

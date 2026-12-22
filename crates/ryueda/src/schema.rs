@@ -342,6 +342,36 @@ pub const FLAGS: &[Flag] = &[
         crate::input::One<crate::board::asks::DrawingEditAsk>,
         {"text": "REV B", "at": ["8 mm", "9 mm"]}
     ),
+    flag!(
+        "board si channel add",
+        "band",
+        "/band",
+        crate::input::OrNone<crate::si::channel::Band>,
+        {"to": "5 GHz", "points": 2001}
+    ),
+    flag!(
+        "board si channel add",
+        "limits",
+        "/limits",
+        crate::input::OrNone<crate::si::cmd::LimitsAsk>,
+        {"impedance_tolerance_ppm": 100000,
+         "return_loss": [{"to": "480 MHz", "db": "10"}],
+         "insertion_loss": [{"to": "1 GHz", "db": "3"}]}
+    ),
+    flag!(
+        "board si channel edit",
+        "band",
+        "/band",
+        crate::input::OrNone<crate::si::channel::Band>,
+        {"to": "20 GHz", "points": 2001}
+    ),
+    flag!(
+        "board si channel edit",
+        "limits",
+        "/limits",
+        crate::input::OrNone<crate::si::cmd::LimitsAsk>,
+        {"insertion_loss": [{"to": "1 GHz", "db": "0.5"}]}
+    ),
 ];
 
 /// The flag `--long` of `command`.

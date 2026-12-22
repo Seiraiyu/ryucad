@@ -3675,13 +3675,15 @@ enum ChannelCmd {
         from_termination: Option<String>,
         #[arg(long)]
         to_termination: Option<String>,
-        /// JSON: {"to": "5 GHz", "points": 2001}.
+        /// JSON: {"to": "5 GHz", "points": 2001}, or none.
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "JSON")]
         band: Option<String>,
         /// JSON: {"impedance_tolerance_ppm": 100000, "return_loss": [{"to":
         /// "480 MHz", "db": "10"}], "insertion_loss": [{"to": "1 GHz",
-        /// "db": "3"}]}. Return loss must be at least, insertion loss at
-        /// most, its decibels up to its frequency.
+        /// "db": "3"}]}, or none. Return loss must be at least, insertion
+        /// loss at most, its decibels up to its frequency.
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "JSON")]
         limits: Option<String>,
         #[arg(long, conflicts_with_all = ["net", "pair", "from", "to", "id"])]
@@ -3713,8 +3715,13 @@ enum ChannelCmd {
         from_termination: Option<String>,
         #[arg(long)]
         to_termination: Option<String>,
+        /// The band as JSON ({"to": "5 GHz", "points": 2001}), or none to
+        /// take it off. @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "JSON")]
         band: Option<String>,
+        /// The whole limits object as JSON, as `channel add --limits` takes
+        /// it, or none to take them off. @FILE reads it from FILE, - from
+        /// stdin.
         #[arg(long, value_name = "JSON")]
         limits: Option<String>,
         #[command(flatten)]
@@ -4043,12 +4050,18 @@ fn path_arg(list: &[String]) -> Result<Vec<serde_json::Value>> {
     list.iter().map(|p| point_arg("--path", p)).collect()
 }
 
-/// A JSON argument, or the word `none` (taking a field off) as itself.
-fn json_or_none(flag: &str, text: &str) -> Result<serde_json::Value> {
+/// A JSON flag that also takes the bare word `none` (taking a field off):
+/// that word, or its JSON (`@FILE`, `-` or inline) read as an object or
+/// `"none"` (ryueda 15.C).
+fn json_typed_or_none<T: serde::de::DeserializeOwned>(
+    flag: &str,
+    at: &str,
+    text: &str,
+) -> Result<ryueda::input::OrNone<T>> {
     if text.trim() == "none" {
-        return Ok(json!("none"));
+        return Ok(ryueda::input::OrNone::None);
     }
-    json_arg(flag, text)
+    json_typed(flag, at, text)
 }
 
 /// A JSON flag read as its type: a fault is `invalid_param` naming the
@@ -7676,8 +7689,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             to_model: *to_model,
             from_termination: from_termination.clone(),
             to_termination: to_termination.clone(),
-            band: band.as_deref().map(|b| json_or_none("--band", b)).transpose()?,
-            limits: limits.as_deref().map(|l| json_or_none("--limits", l)).transpose()?,
+            band: band.as_deref().map(|b| json_typed_or_none("--band", "/band", b)).transpose()?,
+            limits: limits.as_deref().map(|l| json_typed_or_none("--limits", "/limits", l)).transpose()?,
             all_controlled: *all_controlled,
             id: id.clone(),
             expected_revision: expect.expect.clone(),
@@ -7707,8 +7720,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             to_model: *to_model,
             from_termination: from_termination.clone(),
             to_termination: to_termination.clone(),
-            band: band.as_deref().map(|b| json_or_none("--band", b)).transpose()?,
-            limits: limits.as_deref().map(|l| json_or_none("--limits", l)).transpose()?,
+            band: band.as_deref().map(|b| json_typed_or_none("--band", "/band", b)).transpose()?,
+            limits: limits.as_deref().map(|l| json_typed_or_none("--limits", "/limits", l)).transpose()?,
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Si(SiCmd::Channel(ChannelCmd::Delete {
