@@ -6,12 +6,13 @@
 //! IDs, indexes, geometry and the footprint's own checks are judged
 //! there still.
 
-use crate::footprint::{Keep, PadKind, PadProperty, Unused, ZoneConnect};
+use crate::footprint::{Keep, PadKind, PadProperty, RyucadModel, Unused, ZoneConnect};
 use crate::input::{self, Angle, Length, Nullable, given};
-use schemars::JsonSchema;
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::de::{DeserializeOwned, Error as _};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 /// A point `[x, y]`: two lengths.
@@ -356,6 +357,166 @@ pub struct RemoveKeepout {
     pub keepout: String,
 }
 
+/// The field an op names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FieldName {
+    Reference,
+    Value,
+}
+
+/// `add` the reference or value field: where it is written.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AddField {
+    pub field: FieldName,
+    pub layer: String,
+    pub at: Point,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub rotation: Nullable<Angle>,
+    pub size: [Length; 2],
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub thickness: Nullable<Length>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub hidden: Nullable<bool>,
+}
+
+/// `set` a field's place and size.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetField {
+    pub field: FieldName,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub layer: Nullable<String>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub at: Nullable<Point>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub rotation: Nullable<Angle>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub size: Nullable<[Length; 2]>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub thickness: Nullable<Length>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub hidden: Nullable<bool>,
+}
+
+/// `move` a field to `at`, or `by` `[dx, dy]` (one of them).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MoveField {
+    pub field: FieldName,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "given"
+    )]
+    #[schemars(with = "Point")]
+    pub at: Option<Point>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "given"
+    )]
+    #[schemars(with = "Point")]
+    pub by: Option<Point>,
+}
+
+/// `remove` a field.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveField {
+    pub field: FieldName,
+}
+
+/// A new model's index: always `null`, the model going last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Last;
+
+impl Serialize for Last {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_none()
+    }
+}
+
+impl<'de> Deserialize<'de> for Last {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        match Value::deserialize(d)? {
+            Value::Null => Ok(Last),
+            _ => Err(D::Error::custom(
+                "a new model's index is null: it goes last",
+            )),
+        }
+    }
+}
+
+impl JsonSchema for Last {
+    fn schema_name() -> Cow<'static, str> {
+        "Last".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "description": "A new model's index: null, the model going last.",
+            "type": "null"
+        })
+    }
+}
+
+/// `add` a model: a STEP file in the project (`path`) or a ryucad part
+/// (`ryucad`), and where it sits.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AddModel {
+    pub model: Last,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "given"
+    )]
+    #[schemars(with = "String")]
+    pub path: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "given"
+    )]
+    #[schemars(with = "RyucadModel")]
+    pub ryucad: Option<RyucadModel>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub offset: Nullable<[Length; 3]>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub rotation: Nullable<[Angle; 3]>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub scale_ppm: Nullable<[i64; 3]>,
+}
+
+/// `set` a model, by its index: its file, offset, rotation, scale.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetModel {
+    pub model: u64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "given"
+    )]
+    #[schemars(with = "String")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub offset: Nullable<[Length; 3]>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub rotation: Nullable<[Angle; 3]>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub scale_ppm: Nullable<[i64; 3]>,
+}
+
+/// `remove` a model, by its index.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveModel {
+    pub model: u64,
+}
+
 /// One op of a footprint batch: a verb (`op`) on one pad, graphic,
 /// keepout, field or model, named by its key.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
@@ -386,6 +547,20 @@ pub enum FootprintOp {
     MoveKeepout(MoveKeepout),
     #[serde(rename = "remove")]
     RemoveKeepout(RemoveKeepout),
+    #[serde(rename = "add")]
+    AddField(AddField),
+    #[serde(rename = "set")]
+    SetField(SetField),
+    #[serde(rename = "move")]
+    MoveField(MoveField),
+    #[serde(rename = "remove")]
+    RemoveField(RemoveField),
+    #[serde(rename = "add")]
+    AddModel(AddModel),
+    #[serde(rename = "set")]
+    SetModel(SetModel),
+    #[serde(rename = "remove")]
+    RemoveModel(RemoveModel),
 }
 
 /// The objects an op names, one per op.
@@ -436,6 +611,19 @@ impl<'de> Deserialize<'de> for FootprintOp {
             ("set", "keepout") => fields::<D, _>(body, FootprintOp::SetKeepout),
             ("move", "keepout") => fields::<D, _>(body, FootprintOp::MoveKeepout),
             ("remove", "keepout") => fields::<D, _>(body, FootprintOp::RemoveKeepout),
+            ("add", "field") => fields::<D, _>(body, FootprintOp::AddField),
+            ("set", "field") => fields::<D, _>(body, FootprintOp::SetField),
+            ("move", "field") => fields::<D, _>(body, FootprintOp::MoveField),
+            ("remove", "field") => fields::<D, _>(body, FootprintOp::RemoveField),
+            ("add", "model") => fields::<D, _>(body, FootprintOp::AddModel),
+            ("set", "model") => fields::<D, _>(body, FootprintOp::SetModel),
+            ("remove", "model") => fields::<D, _>(body, FootprintOp::RemoveModel),
+            ("move", "model") => {
+                input::at_op();
+                Err(D::Error::custom(
+                    "a model is placed by set offset, not moved",
+                ))
+            }
             _ => {
                 input::at_op();
                 Err(D::Error::unknown_variant(&verb, VERBS))
@@ -644,5 +832,67 @@ mod tests {
         assert_eq!(e.details["known"], json!(["keepout", "by"]));
         let e = fault(json!([{"op": "add", "graphic": null, "type": "line", "start": [0, 0]}]));
         assert_eq!(e.details["pointer"], "/ops/0/layer");
+    }
+
+    #[test]
+    fn field_and_model_ops_read_and_write_back_as_given() {
+        round_trip(json!([
+            {"op": "add", "field": "reference", "layer": "silk.top", "at": [0, "1.17"],
+             "size": ["1", "1"], "thickness": "0.15"},
+            {"op": "add", "field": "value", "layer": "fab.top", "at": [0, "-1.17"],
+             "size": ["1", "1"], "rotation": "90 deg", "hidden": false},
+            {"op": "move", "field": "value", "by": [0, "-0.1"]},
+            {"op": "move", "field": "reference", "at": [0, "2"]},
+            {"op": "set", "field": "value", "hidden": true},
+            {"op": "set", "field": "value", "thickness": null, "at": [0, 0]},
+            {"op": "remove", "field": "reference"},
+            {"op": "add", "model": null, "path": "library/models/r.step", "rotation": [0, 0, "90 deg"]},
+            {"op": "add", "model": null,
+             "ryucad": {"project": "../mech", "part": "heatsink", "rev": "label:A"},
+             "offset": [0, 0, "1"]},
+            {"op": "add", "model": null, "path": "library/models/box_1x2x3.step",
+             "scale_ppm": [1000000, 1000000, 2000000]},
+            {"op": "set", "model": 0, "offset": [0, 0, "0.1"]},
+            {"op": "set", "model": 1, "path": "library/models/r.step", "rotation": null},
+            {"op": "remove", "model": 0}
+        ]));
+        // `PAD_FP` (tests/cli.rs) and the skill's footprint, whole.
+        round_trip(json!([
+            {"op": "add", "pad": null, "number": "1", "kind": "smd", "shape": "rect",
+             "at": [0, 0], "size": ["1", "1"], "layers": ["copper.top", "mask.top"]},
+            {"op": "add", "graphic": null, "type": "rect", "layer": "courtyard.top",
+             "start": ["-1", "1"], "end": ["1", "-1"], "width": "0.05"},
+            {"op": "add", "field": "reference", "layer": "silk.top", "at": [0, "1.5"],
+             "size": ["1", "1"], "thickness": "0.15"}
+        ]));
+    }
+
+    #[test]
+    fn a_field_or_model_fault_points_at_its_field() {
+        let e = fault(json!([{"op": "set", "field": "colour"}]));
+        assert_eq!(e.details["pointer"], "/ops/0/field");
+        assert_eq!(e.details["known"], json!(["reference", "value"]));
+        let e = fault(json!([{"op": "add", "model": 0, "path": "library/models/r.step"}]));
+        assert_eq!(e.details["pointer"], "/ops/0/model");
+        assert!(
+            e.message.contains("a new model's index is null"),
+            "{}",
+            e.message
+        );
+        let e = fault(json!([{"op": "move", "model": 0, "by": [0, 0]}]));
+        assert_eq!(e.details["pointer"], "/ops/0/op");
+        assert!(e.message.contains("set offset"), "{}", e.message);
+        let e = fault(json!([{"op": "add", "model": null, "path": null,
+            "ryucad": {"project": "../mech", "part": "p", "rev": "working"}}]));
+        assert_eq!(e.details["pointer"], "/ops/0/path");
+        let e = fault(json!([{"op": "add", "model": null,
+            "ryucad": {"project": "../mech", "part": "p"}}]));
+        assert_eq!(e.details["pointer"], "/ops/0/ryucad/rev");
+        let e = fault(json!([{"op": "set", "model": -1, "offset": [0, 0, 0]}]));
+        assert_eq!(e.details["pointer"], "/ops/0/model");
+        let e = fault(json!([{"op": "set", "model": 0, "offset": [0, 0]}]));
+        assert_eq!(e.details["pointer"], "/ops/0/offset");
+        let e = fault(json!([{"op": "set", "model": 0, "ryucad": {}}]));
+        assert_eq!(e.details["pointer"], "/ops/0/ryucad");
     }
 }

@@ -546,7 +546,7 @@ pub enum Model {
 }
 
 /// A part of a ryucad project in the same repository.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RyucadModel {
     pub project: String,
