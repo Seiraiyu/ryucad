@@ -502,7 +502,7 @@ fn pedestal_1786(s: &mut Session, w: f64) {
         s,
         json!({"type": "extrude", "id": "sleeve", "sketch": "o", "extent": {"length": 38}}),
     );
-    let grown = 4.0 * 5.0_f64.to_radians().tan();
+    let grown = 4.0 * ryukei::math::tan(5.0_f64.to_radians());
     sketch_at(s, "k0", 35.0, squircle_sketch(41.5, 196.0, 14.26, None));
     sketch_at(
         s,
@@ -650,8 +650,8 @@ fn a_slanted_rim_is_filleted_past_half_its_curvature_or_says_how_curved_it_is() 
             &mut s,
             json!({"type": "box", "id": "cut", "operation": "cut", "targets": ["c"],
                    "params": {"x": 60, "y": 60, "z": 30},
-                   "placement": {"origin": [-30, -30.0 * t.cos(), 15.0 - 30.0 * t.sin()],
-                                 "z": [0, -t.sin(), t.cos()], "x": [1, 0, 0]}}),
+                   "placement": {"origin": [-30, -30.0 * ryukei::math::cos(t), 15.0 - 30.0 * ryukei::math::sin(t)],
+                                 "z": [0, -ryukei::math::sin(t), ryukei::math::cos(t)], "x": [1, 0, 0]}}),
         );
         let rim: Vec<String> = edge_ends(&mut s, "cut", "c")
             .into_iter()
