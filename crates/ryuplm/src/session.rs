@@ -49,6 +49,9 @@ pub struct Session {
     /// wrote, and the items whose findings moved. The listing updates
     /// those rows rather than building again.
     last_write: Option<Written>,
+    /// Changes the last write's check found that it didn't make (where
+    /// events come late, macOS): the daemon records them as external.
+    outside: Vec<(String, &'static str)>,
     /// [`Session::revisions`] as last computed, by generation: a
     /// subscribed window has it asked after every request and every poll,
     /// and at 100,000 items it hashes every file (about 80 ms).
@@ -366,6 +369,7 @@ impl Session {
             listings: 0,
             judged: None,
             last_write: None,
+            outside: Vec::new(),
             revisions: std::sync::Mutex::new(Held::default()),
         })
     }
@@ -470,6 +474,11 @@ impl Session {
         self.judged.as_ref()
     }
 
+    /// The changes from outside the last write's check took in, once.
+    pub fn take_outside(&mut self) -> Vec<(String, &'static str)> {
+        std::mem::take(&mut self.outside)
+    }
+
     /// What the last write changed, when the session took it in without
     /// reading every file ([`Written`]).
     pub fn last_write(&self) -> Option<&Written> {
@@ -491,7 +500,12 @@ impl Session {
         )>,
     ) -> Result<()> {
         let changes = self.fresh.adopt::<crate::Plm>(written, false)?;
-        let ours = changes.iter().all(|(p, _)| written.contains(p));
+        self.outside = changes
+            .iter()
+            .filter(|(p, _)| !written.contains(p))
+            .cloned()
+            .collect();
+        let ours = self.outside.is_empty();
         match update {
             Some((update, items)) if ours && self.judged.is_some() => {
                 let from = self.generation;
@@ -856,6 +870,38 @@ pub fn current(root: &Path) -> Result<Files> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1310: what a write's own check finds that the write didn't make
+    /// is said once, as from outside, and the catalogue read again.
+    #[test]
+    fn a_writes_check_tells_what_came_from_outside() {
+        let (_d, root) = crate::server::tests::catalogue();
+        let a = crate::server::tests::create(&root, "100-0001");
+        let b = crate::server::tests::create(&root, "100-0002");
+        let path = |v: &serde_json::Value| {
+            crate::ids::item_path(
+                &crate::id::Id::parse(v["item"]["id"].as_str().unwrap(), "item").unwrap(),
+            )
+        };
+        let (pa, pb) = (path(&a), path(&b));
+        let mut s = Session::open(&root).unwrap();
+        let generation = s.generation();
+        let mut ia = crate::item::Item::new("100-0001");
+        ia.name = Some("Mine".into());
+        crate::source::write_atomic(&root.join(&pa), ia.to_text()).unwrap();
+        let mut ib = crate::item::Item::new("100-0002");
+        ib.name = Some("Someone else's".into());
+        crate::source::write_atomic(&root.join(&pb), ib.to_text()).unwrap();
+        s.wrote(std::slice::from_ref(&pa), None).unwrap();
+        assert_eq!(s.take_outside(), [(pb.clone(), "modified")]);
+        assert!(s.take_outside().is_empty(), "said once");
+        assert_eq!(s.generation(), generation + 1);
+        let id = crate::id::Id::parse(b["item"]["id"].as_str().unwrap(), "item").unwrap();
+        assert_eq!(
+            s.catalogue().items[&id].name.as_deref(),
+            Some("Someone else's")
+        );
+    }
 
     /// #1310: each write the session takes in leaves the catalogue and
     /// the findings a session opened afresh reads and judges, refused
