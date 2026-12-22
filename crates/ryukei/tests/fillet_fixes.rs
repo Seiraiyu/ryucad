@@ -1165,3 +1165,49 @@ fn an_elliptic_rim_at_its_least_curvature_radius_is_refused() {
         );
     }
 }
+
+/// A prism tilted out of the upright (case 10 of a seeded tilted family:
+/// a = 2.77 m, b/a = 0.52, any axis), its rim filleted at 0.64 of its
+/// least curvature radius: a band regular in closed form that halving the
+/// spine alone couldn't certify, its trigonometric box losing θ's
+/// correlation with itself. Halving θ as well certifies it (ryukei 34.A).
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn a_tilted_elliptic_rim_is_certified_across_its_band() {
+    let mut g = Lcg::new(0x3441_7069_7065);
+    for case in 0..=10 {
+        let axis = loop {
+            let v = Vector3::new(
+                g.next_f64(-1.0, 1.0),
+                g.next_f64(-1.0, 1.0),
+                g.next_f64(-1.0, 1.0),
+            );
+            if v.length() > 0.2 {
+                break v.normalize().unwrap();
+            }
+        };
+        let t = Vector3::new(
+            g.next_f64(-3.0, 3.0),
+            g.next_f64(-3.0, 3.0),
+            g.next_f64(-3.0, 3.0),
+        );
+        let place = Rigid::translation(t).then_after(&Rigid::rotation(axis, g.next_f64(0.0, PI)));
+        let a = g.next_f64(1.5, 3.0);
+        let b = a * g.next_f64(0.4, 0.8);
+        let h = g.next_f64(1.0, 2.0);
+        let r = b * b / a * g.next_f64(0.5, 0.9);
+        if case < 10 {
+            continue;
+        }
+        let body = ryukei_testkit::blend_bytes::elliptic_prism(a, b, h, &place).unwrap();
+        let top = edges_where(&body, &place, |p, q| at(p[2], h) && at(q[2], h));
+        let (out, _) = blend(K, &body, &[fillet(top[0], r)]).unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(check_intersections(&out), []);
+        let want = elliptic_rim_filleted(a, b, h, r);
+        let got = volume(&out, 1e-4);
+        assert!((got - want).abs() <= 1e-4 * want, "{got} against {want}");
+    }
+}

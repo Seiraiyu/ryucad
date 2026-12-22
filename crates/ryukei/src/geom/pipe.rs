@@ -457,16 +457,31 @@ impl Pipe {
     }
 
     fn certify(&self) -> Result<(), Error> {
-        let mut stack: Vec<([f64; 2], u32)> =
-            self.stretches().into_iter().map(|r| (r, 0)).collect();
-        while let Some((range, depth)) = stack.pop() {
-            match self.regular_over(range) {
+        // A banded pipe is certified over cells of spine and band: where a
+        // cell can't be told, both are halved (ryukei 34.A), since the
+        // band's trigonometric box loses `θ`'s correlation with itself.
+        // Enclosures only shrink on a cell's parts, so a pipe certified
+        // over spine halves alone is certified here too.
+        let band = self.band;
+        let mut stack: Vec<([f64; 2], Option<[f64; 2]>, u32)> =
+            self.stretches().into_iter().map(|r| (r, band, 0)).collect();
+        while let Some((range, theta, depth)) = stack.pop() {
+            match self.regular_over(range, theta) {
                 Some(true) => {}
                 Some(false) => return Err(Error::Degenerate),
                 None if depth < MAX_DEPTH => {
                     let m = (range[0] + range[1]) / 2.0;
-                    stack.push(([range[0], m], depth + 1));
-                    stack.push(([m, range[1]], depth + 1));
+                    let halves: Vec<Option<[f64; 2]>> = match theta {
+                        Some([a, b]) => {
+                            let c = (a + b) / 2.0;
+                            vec![Some([a, c]), Some([c, b])]
+                        }
+                        None => vec![None],
+                    };
+                    for t in halves {
+                        stack.push(([range[0], m], t, depth + 1));
+                        stack.push(([m, range[1]], t, depth + 1));
+                    }
                 }
                 None => return Err(Error::Degenerate),
             }
@@ -474,10 +489,11 @@ impl Pipe {
         Ok(())
     }
 
-    /// Whether the pipe is regular over a stretch of spine: `Some(false)`
+    /// Whether the pipe is regular over a stretch of spine (and of a banded
+    /// pipe's band, `band`): `Some(false)`
     /// where the spine is certified to cross to the anchor's other side,
     /// `None` where rounding can't tell.
-    fn regular_over(&self, range: [f64; 2]) -> Option<bool> {
+    fn regular_over(&self, range: [f64; 2], band: Option<[f64; 2]>) -> Option<bool> {
         let d = self.spine.jet_box(range);
         if self.rail.is_none() {
             let (dist, foot) = anchor_distance(&self.anchor, d[0])?;
@@ -493,7 +509,7 @@ impl Pipe {
         let (e1, e2) = self.frame(c, cp, self.rail_box(range)?)?;
         let dot = |a: IVec3, b: IVec3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         let speed2 = dot(d[1], d[1]);
-        if let Some(band) = self.band {
+        if let Some(band) = band {
             // `P_s · c' = |c'|² - r u(θ) · c''` with `u = cos θ e₁ +
             // sin θ e₂` (e₁, e₂ ⟂ c', so e·c' = 0 and e'·c' = -e·c''):
             // positive over the band, the pipe is regular there.
