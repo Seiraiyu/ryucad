@@ -1,1 +1,337 @@
-//! Text laid out from a [`super::outline::Font`] (Task 6).
+//! Text laid out from a [`Font`] (design 1529): each line's glyphs at
+//! their advances plus pair kerning plus `spacing`, lines `line_spacing`
+//! apart, aligned to an anchor, turned by an angle, every point placed
+//! once: `at + R(angle) · (s · u − offset)`. Font units are summed exactly;
+//! the one scale and the rotation (`ryu_math::sin_cos`) are written as
+//! separate multiplies and adds, never fused.
+
+use super::outline::{Contour, Font, P};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Align {
+    #[default]
+    Start,
+    Center,
+    End,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VAlign {
+    #[default]
+    Baseline,
+    Middle,
+    Top,
+    Bottom,
+}
+
+/// What to lay out, in the caller's units (ryucad's: metres).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spec<'s> {
+    pub text: &'s str,
+    /// The cap height (Q2154).
+    pub height: Option<f64>,
+    /// The widest line's advance (Q2155): with `height`, the most it may
+    /// be; alone, exactly.
+    pub width: Option<f64>,
+    pub align: Align,
+    pub valign: VAlign,
+    pub at: P,
+    /// Radians, counterclockwise.
+    pub angle: f64,
+    /// Added after every glyph but a line's last.
+    pub spacing: f64,
+    /// Baseline to baseline; the font's line height scaled when `None`.
+    pub line_spacing: Option<f64>,
+}
+
+/// A glyph placed: which character of the text (line breaks counted),
+/// and its contours in the caller's units.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Placed {
+    pub char_index: usize,
+    pub ch: char,
+    pub contours: Vec<Contour>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layout {
+    /// Outlined glyphs only (a space has none).
+    pub glyphs: Vec<Placed>,
+    /// Font units to the caller's.
+    pub scale: f64,
+    /// The cap height as laid out.
+    pub height: f64,
+    /// Each line's advance.
+    pub advances: Vec<f64>,
+    pub lines: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LayoutError {
+    /// No characters, or only whitespace.
+    Empty,
+    /// A control character other than a line break.
+    Control(char),
+    /// No height and no width, or one that isn't positive and finite, or
+    /// spacing that leaves no room for the width.
+    BadSize,
+    /// Characters the font has no glyph for, in order of first use.
+    Missing(Vec<char>),
+}
+
+impl Layout {
+    /// The widest line's advance.
+    pub fn advance(&self) -> f64 {
+        self.advances.iter().copied().fold(0.0, f64::max)
+    }
+}
+
+/// One line's glyphs: (char index, char, glyph, pen in font units), and
+/// its advance in font units.
+type Line = (Vec<(usize, char, u16, f64)>, f64);
+
+fn lines_of(font: &Font<'_>, text: &str) -> Result<Vec<Line>, LayoutError> {
+    let mut lines: Vec<Line> = vec![(Vec::new(), 0.0)];
+    let mut prev: Option<u16> = None;
+    for (i, c) in text.chars().enumerate() {
+        if c == '\n' {
+            lines.push((Vec::new(), 0.0));
+            prev = None;
+            continue;
+        }
+        if c.is_control() {
+            return Err(LayoutError::Control(c));
+        }
+        let Some(g) = font.glyph(c) else { continue };
+        let line = lines.last_mut().expect("one line at least");
+        if let Some(p) = prev {
+            line.1 += font.kerning(p, g);
+        }
+        line.0.push((i, c, g, line.1));
+        line.1 += font.advance(g);
+        prev = Some(g);
+    }
+    Ok(lines)
+}
+
+fn positive(x: Option<f64>) -> Result<Option<f64>, LayoutError> {
+    match x {
+        Some(v) if !(v.is_finite() && v > 0.0) => Err(LayoutError::BadSize),
+        _ => Ok(x),
+    }
+}
+
+pub fn layout(font: &Font<'_>, spec: &Spec<'_>) -> Result<Layout, LayoutError> {
+    if spec.text.trim().is_empty() {
+        return Err(LayoutError::Empty);
+    }
+    if let Some(c) = spec.text.chars().find(|&c| c != '\n' && c.is_control()) {
+        return Err(LayoutError::Control(c));
+    }
+    super::layout::missing(font, spec.text)?;
+    let lines = lines_of(font, spec.text)?;
+    let (height, width) = (positive(spec.height)?, positive(spec.width)?);
+    let by_height = height.map(|h| h / font.cap_height());
+    let by_width = width
+        .map(|w| {
+            lines
+                .iter()
+                .filter(|(g, u)| !g.is_empty() && *u > 0.0)
+                .map(|(g, u)| (w - spec.spacing * (g.len() as f64 - 1.0)) / u)
+                .fold(f64::INFINITY, f64::min)
+        })
+        .filter(|s| s.is_finite());
+    let s = match (by_height, by_width) {
+        (Some(h), Some(w)) => h.min(w),
+        (Some(h), None) => h,
+        (None, Some(w)) => w,
+        (None, None) => return Err(LayoutError::BadSize),
+    };
+    if !(s.is_finite() && s > 0.0) {
+        return Err(LayoutError::BadSize);
+    }
+    let ls = spec.line_spacing.unwrap_or(s * font.line_height());
+    let n = lines.len();
+    let cap = s * font.cap_height();
+    let last = (n as f64 - 1.0) * ls;
+    let dy = match spec.valign {
+        VAlign::Baseline => 0.0,
+        VAlign::Top => cap,
+        VAlign::Middle => (cap - last) / 2.0,
+        VAlign::Bottom => -last,
+    };
+    let (sn, cs) = if spec.angle == 0.0 {
+        (0.0, 1.0)
+    } else {
+        ryu_math::sin_cos(spec.angle)
+    };
+    let [ax, ay] = spec.at;
+    let mut glyphs = Vec::new();
+    let mut advances = Vec::with_capacity(n);
+    for (k, (line, units)) in lines.iter().enumerate() {
+        let count = line.len() as f64;
+        let adv = if line.is_empty() {
+            0.0
+        } else {
+            s * units + spec.spacing * (count - 1.0)
+        };
+        advances.push(adv);
+        let dx = match spec.align {
+            Align::Start => 0.0,
+            Align::Center => adv / 2.0,
+            Align::End => adv,
+        };
+        let base = -(k as f64) * ls;
+        for (j, &(char_index, ch, g, pen)) in line.iter().enumerate() {
+            let shift = spec.spacing * j as f64;
+            let place = |p: P| {
+                let lx = s * (pen + p[0]) + shift - dx;
+                let ly = s * p[1] + base - dy;
+                [ax + (cs * lx - sn * ly), ay + (sn * lx + cs * ly)]
+            };
+            let contours: Vec<Contour> = font
+                .contours(g)
+                .iter()
+                .map(|c| Contour {
+                    runs: c.runs.iter().map(|r| r.map(place)).collect(),
+                })
+                .collect();
+            if !contours.is_empty() {
+                glyphs.push(Placed {
+                    char_index,
+                    ch,
+                    contours,
+                });
+            }
+        }
+    }
+    Ok(Layout {
+        glyphs,
+        scale: s,
+        height: cap,
+        advances,
+        lines: n,
+    })
+}
+
+/// Refuses the characters the font lacks (Task 8 fills this in).
+pub(crate) fn missing(_font: &Font<'_>, _text: &str) -> Result<(), LayoutError> {
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::font::outline::{Bundled, Font};
+
+    fn inter() -> Font<'static> {
+        Font::from_bytes(Bundled::InterRegular.bytes()).unwrap()
+    }
+
+    fn spec(text: &str) -> Spec<'_> {
+        Spec {
+            text,
+            height: Some(0.007),
+            width: None,
+            align: Align::Start,
+            valign: VAlign::Baseline,
+            at: [0.0, 0.0],
+            angle: 0.0,
+            spacing: 0.0,
+            line_spacing: None,
+        }
+    }
+
+    #[test]
+    fn one_line_at_the_origin_scales_by_the_cap_height() {
+        let f = inter();
+        let l = layout(&f, &spec("HI")).unwrap();
+        let s = 0.007 / f.cap_height();
+        assert_eq!(l.scale, s);
+        assert_eq!(l.lines, 1);
+        assert_eq!(l.glyphs.len(), 2);
+        assert_eq!(l.glyphs[1].char_index, 1);
+        let (h, i) = (f.glyph('H').unwrap(), f.glyph('I').unwrap());
+        let units = f.advance(h) + f.kerning(h, i) + f.advance(i);
+        assert_eq!(l.advances, vec![s * units]);
+        // H's outline scaled, unrotated, unmoved: the same bits as s * x.
+        let raw = &f.contours(h)[0].runs[0];
+        let placed = &l.glyphs[0].contours[0].runs[0];
+        assert_eq!(*placed, raw.map(|p| [s * p[0], s * p[1]]));
+    }
+
+    #[test]
+    fn alignment_spacing_and_lines_move_glyphs_as_written() {
+        let f = inter();
+        let base = layout(&f, &spec("HH")).unwrap();
+        let w = base.advances[0];
+        let mut c = spec("HH");
+        c.align = Align::Center;
+        c.valign = VAlign::Top;
+        let centred = layout(&f, &c).unwrap();
+        let first = |l: &Layout| l.glyphs[0].contours[0].runs[0].pieces()[0].start();
+        let (p, q) = (first(&base), first(&centred));
+        assert_eq!(q[0], p[0] - w / 2.0);
+        assert_eq!(q[1], p[1] - centred.height);
+        let mut sp = spec("HH");
+        sp.spacing = 0.001;
+        assert_eq!(layout(&f, &sp).unwrap().advances[0], w + 0.001);
+        let two = layout(&f, &spec("H\nHH")).unwrap();
+        assert_eq!(two.lines, 2);
+        assert_eq!(
+            two.glyphs[1].char_index, 2,
+            "the line break counts as a character"
+        );
+        let ls = 0.007 / f.cap_height() * f.line_height();
+        let y = |l: &Layout, g: usize| l.glyphs[g].contours[0].runs[0].pieces()[0].start()[1];
+        assert_eq!(y(&two, 1), y(&two, 0) - ls);
+    }
+
+    #[test]
+    fn width_fits_the_widest_line() {
+        let f = inter();
+        let mut w = spec("WIDE\nW");
+        w.height = None;
+        w.width = Some(0.09);
+        let l = layout(&f, &w).unwrap();
+        assert!((l.advance() - 0.09).abs() <= 1e-15);
+        w.height = Some(0.001);
+        assert!(
+            layout(&f, &w).unwrap().advance() < 0.09,
+            "height is the most it may be"
+        );
+    }
+
+    #[test]
+    fn a_quarter_turn_turns_every_point() {
+        let f = inter();
+        let mut r = spec("L");
+        r.angle = core::f64::consts::FRAC_PI_2;
+        r.at = [1.0, 2.0];
+        let (a, b) = (layout(&f, &spec("L")).unwrap(), layout(&f, &r).unwrap());
+        let (s, c) = ryu_math::sin_cos(core::f64::consts::FRAC_PI_2);
+        let p = a.glyphs[0].contours[0].runs[0].pieces()[0].start();
+        let q = b.glyphs[0].contours[0].runs[0].pieces()[0].start();
+        assert_eq!(
+            q,
+            [1.0 + (c * p[0] - s * p[1]), 2.0 + (s * p[0] + c * p[1])]
+        );
+    }
+
+    #[test]
+    fn bad_text_and_sizes_are_refused() {
+        let f = inter();
+        assert_eq!(layout(&f, &spec("")).err(), Some(LayoutError::Empty));
+        assert_eq!(layout(&f, &spec(" \n ")).err(), Some(LayoutError::Empty));
+        assert_eq!(
+            layout(&f, &spec("a\tb")).err(),
+            Some(LayoutError::Control('\t'))
+        );
+        let mut none = spec("A");
+        none.height = None;
+        assert_eq!(layout(&f, &none).err(), Some(LayoutError::BadSize));
+        let mut neg = spec("A");
+        neg.height = Some(-1.0);
+        assert_eq!(layout(&f, &neg).err(), Some(LayoutError::BadSize));
+    }
+}
