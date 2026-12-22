@@ -117,6 +117,28 @@ fn official(
     Ok((label, o.commit.clone(), bytes))
 }
 
+/// `part`'s official release `label`: its label, official commit and
+/// content hash, as [`official`] finds it (ryucad 50.C).
+pub(crate) fn official_release(
+    session: &mut Session,
+    part: &Id,
+    label: &str,
+) -> Result<(String, String, String)> {
+    let (label, commit, bytes) = official(session, part, Some(label))?;
+    let content = std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(|t| crate::doc::canonical::parse(t).ok())
+        .and_then(|v| Record::from_json(&v, Kind::Release).ok())
+        .and_then(|r| r.release().map(|r| r.content.clone()))
+        .ok_or_else(|| {
+            Error::new(
+                Code::InvalidDocument,
+                format!("{part} {label}'s record doesn't read"),
+            )
+        })?;
+    Ok((label, commit, content))
+}
+
 /// A part number as a file name: what isn't a letter, digit, `-`, `_`
 /// or `.` becomes `_`.
 fn file_safe(s: &str) -> String {

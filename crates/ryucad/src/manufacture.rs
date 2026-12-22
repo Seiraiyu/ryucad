@@ -199,6 +199,81 @@ pub(crate) fn choose(
     Ok(p)
 }
 
+/// What a package is built from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Revision {
+    /// The release's label; none for the working files.
+    pub label: Option<String>,
+    /// The release's official commit, or HEAD's for the working files
+    /// (none before the first commit).
+    pub commit: Option<String>,
+    /// The content hash: the release's, or the working files'.
+    pub content: String,
+    pub released: bool,
+}
+
+impl Revision {
+    /// The label, or `working`: as the file name and summary name it.
+    pub fn name(&self) -> &str {
+        self.label.as_deref().unwrap_or("working")
+    }
+
+    /// The revision every request is asked at: the official commit, or
+    /// none for the working files.
+    pub fn rev(&self) -> Option<&str> {
+        if self.released {
+            self.commit.as_deref()
+        } else {
+            None
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({"label": self.name(), "commit": self.commit, "content": self.content,
+               "released": self.released})
+    }
+}
+
+/// The revision `rev` names: none for the working files, a release's
+/// label (`A` or `label:A`) for that official release; anything else is
+/// `invalid_param`.
+pub fn revision(session: &mut Session, part: &Id, rev: Option<&str>) -> Result<Revision> {
+    let Some(rev) = rev.filter(|r| *r != "working") else {
+        let commit = crate::git::repo(session.root())
+            .ok()
+            .and_then(|r| r.head_commit());
+        let content = ryupdm::content::hash(&session.files(), part)?;
+        return Ok(Revision {
+            label: None,
+            commit,
+            content,
+            released: false,
+        });
+    };
+    let label = rev.strip_prefix("label:").unwrap_or(rev);
+    let is_label = !label.is_empty()
+        && label
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_')
+        && !label.contains("~")
+        && label != "HEAD";
+    if !is_label {
+        return Err(Error::new(
+            Code::InvalidParam,
+            format!("--rev {rev} is no release label: a package is ordered at a release (--rev A) or from the working files (no --rev)"),
+        )
+        .with("param", "rev")
+        .with("rev", rev));
+    }
+    let (label, commit, content) = crate::package::official_release(session, part, label)?;
+    Ok(Revision {
+        label: Some(label),
+        commit: Some(commit),
+        content,
+        released: true,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
