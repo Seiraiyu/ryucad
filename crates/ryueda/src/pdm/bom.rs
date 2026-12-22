@@ -429,6 +429,8 @@ pub fn get(session: &mut crate::session::Session, ask: &Ask) -> crate::error::Re
     let all: Vec<&Occurrence> = n.occurrences.iter().collect();
     let mut lines = lines_of(p, &all, build);
     with_properties(session, p, commit.as_deref(), &mut lines);
+    // The bare boards' lines come last; `kind` marks them in the answer.
+    let parts = lines.len();
     lines.extend(board_lines(&board_files, p, &design, build, &releases));
     let mut v = serde_json::json!({
         "schema": ryupdm::lines::SCHEMA,
@@ -455,7 +457,19 @@ pub fn get(session: &mut crate::session::Session, ask: &Ask) -> crate::error::Re
             ));
         }
     } else {
-        v["lines"] = lines.iter().map(ryupdm::lines::line_json).collect();
+        v["lines"] = lines
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                let mut j = ryupdm::lines::line_json(l);
+                // A bare board's line says so (ryuplm 10.A): its part reads
+                // `board/<id>`, as a library alias named `board` would.
+                if i >= parts {
+                    j["kind"] = serde_json::json!("board");
+                }
+                j
+            })
+            .collect();
         if csv {
             v["csv"] = serde_json::json!(ryupdm::lines::csv(&lines, &config, &COLUMNS));
         }

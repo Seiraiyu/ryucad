@@ -3,8 +3,9 @@
 //! 2 modulo 4 as a fillet past half a rim's radius (`band_case`, #1782),
 //! one that is 4 modulo 8 as edges kinked within a blend's reach
 //! (`kink_case`, #1786), one that is 8 modulo 16 as an end across a
-//! smooth run (`run_case`, #1786), and one that is 0 modulo 16 as a case
-//! on the body as it is made (`blend_case`). Every result must
+//! smooth run (`run_case`, #1786), one that is 16 modulo 32 as a gusset's
+//! capped trims (`gusset_case`, #1816), and one that is 0 modulo 32 as a
+//! case on the body as it is made (`blend_case`). Every result must
 //! be a typed refusal ([`Error::InvalidBlend`]), or a body that passes the
 //! checker, doesn't cross or overlap itself, and meshes with no faults.
 //! The blend, its checks and its mesh share one
@@ -20,7 +21,9 @@ use ryukei::blend::blend_with;
 use ryukei::check::{Fault, check, check_intersections_with};
 use ryukei::mesh::{MeshParams, check_mesh, tessellate_with};
 use ryukei::name::OpKey;
-use ryukei_testkit::blend_bytes::{band_case, blend_case, kink_case, run_case, spline_case};
+use ryukei_testkit::blend_bytes::{
+    band_case, blend_case, gusset_case, kink_case, run_case, spline_case,
+};
 
 fuzz_target!(|data: &[u8]| {
     let Some((&first, rest)) = data.split_first() else {
@@ -31,6 +34,7 @@ fuzz_target!(|data: &[u8]| {
         2 | 6 => band_case(rest),
         4 => kink_case(rest),
         _ if first % 16 == 8 => run_case(rest),
+        _ if first % 32 == 16 => gusset_case(rest),
         _ => blend_case(rest),
     };
     let Some(case) = case else {

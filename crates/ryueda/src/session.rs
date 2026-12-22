@@ -1309,7 +1309,11 @@ mod tests {
                 f.iter().map(|f| f.id.clone()).collect()
             };
             assert_eq!(
-                ids(&deltas[0].before),
+                deltas[0]
+                    .before
+                    .iter()
+                    .map(|f| f.id.clone())
+                    .collect::<Vec<_>>(),
                 ids(&before.findings),
                 "{path}: its findings before"
             );
@@ -1357,7 +1361,14 @@ mod tests {
         let ids = |f: &[crate::board::drc::Finding]| -> Vec<String> {
             f.iter().map(|f| f.id.clone()).collect()
         };
-        assert_eq!(ids(&deltas[0].before), ids(&before.findings));
+        assert_eq!(
+            deltas[0]
+                .before
+                .iter()
+                .map(|f| f.id.clone())
+                .collect::<Vec<_>>(),
+            ids(&before.findings)
+        );
         s.end_dry();
     }
 

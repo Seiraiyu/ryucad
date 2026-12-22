@@ -18,7 +18,7 @@ use super::plan::{Partial, fillet_face, on_face};
 use super::spec::Spec;
 use super::spine::nearest;
 use crate::geom::intersect2::{Meet2, crossings};
-use crate::geom::{Box3, Point3, Surface};
+use crate::geom::{Box3, Curve, Point3, Surface};
 use crate::intersect::{self, CurveHit, Failure, SurfaceHit, shifted, shifts};
 use crate::tol::LINEAR_RESOLUTION;
 use crate::topo::{Body, EdgeId, FaceId, VertexId};
@@ -61,6 +61,10 @@ pub(crate) struct Trim {
     pub(crate) end: Option<(EndCurve, Point3)>,
     /// The sharp edge's parameter where it now ends: at `g`, or at `p`.
     pub(crate) at: f64,
+    /// The narrow blend's exit lay past the sharp edge, so `p` and the
+    /// wide blend's end curve lie on the narrow one's other face carried
+    /// on past it (#1816).
+    pub(crate) capped: bool,
 }
 
 impl Trim {
@@ -266,6 +270,30 @@ fn trim(
         [None, Some(_)] => (1, false),
         [None, None] => return Err(uncertain()),
     };
+    // The narrow blend's exit may lie past the sharp edge, where its rail
+    // on its other face has run on past its crossing of the sharp edge,
+    // away from the edge's far end: on that face carried on (#1816). The
+    // trim is then capped: that face carried on cuts the wide blend off in
+    // its end curve, from the exit to where the wide blend's rail crosses
+    // the sharp edge, as 31.B's capped ends are cut. Only a sharp edge on
+    // a line carries on, and only onto an analytic face; otherwise, or
+    // where the crossing isn't found, the trim is as before, and the
+    // overflow check judges it.
+    let mut capped = false;
+    if !equal
+        && let Some((_, tau_n, _)) = first[n]
+        && capped_trim(body, sharp, other[n])
+    {
+        let pn = parts[n];
+        let rail = &pn.rails[xs[n]];
+        let surface = &body.surfaces[body.faces[other[1 - n]].surface];
+        if let Ok(x) = crossing(body, rail, range(pn, xs[n]), surface, sharp, vp, meter) {
+            let [t_exit, t_x] = [tau_n, x.tau].map(|tau| to_t(pn, xs[n], tau));
+            let far = if [fa, fb][n] { pn.span[1] } else { pn.span[0] };
+            let speed = rail.curve.eval(x.tau).d1.length() * rail.map[1].abs();
+            capped = (t_exit - t_x) * (t_x - far).signum() * speed > 10.0 * tol;
+        }
+    }
     let w = 1 - n;
     let (_, tau_p, p) = first[n].expect("the narrow blend's exit");
     let sharp_e = &body.edges[sharp];
@@ -355,7 +383,23 @@ fn trim(
         curve,
         end,
         at: sharp_at,
+        capped,
     })
+}
+
+/// Whether a trim may be capped across `sharp` onto `face` carried on:
+/// as for 31.B's capped ends, only a sharp edge on a line, and only an
+/// analytic face.
+fn capped_trim(body: &Body, sharp: EdgeId, face: FaceId) -> bool {
+    matches!(body.curves[body.edges[sharp].curve], Curve::Line(_))
+        && matches!(
+            body.surfaces[body.faces[face].surface],
+            Surface::Plane(_)
+                | Surface::Cylinder(_)
+                | Surface::Cone(_)
+                | Surface::Sphere(_)
+                | Surface::Torus(_)
+        )
 }
 
 /// The rails' parameters where they cross on `face`, nearest `near`.

@@ -517,6 +517,61 @@ fn git_install_registers_the_driver_locally() {
     );
 }
 
+/// #1447: `git install` from a linked worktree with a relative `-C`
+/// (`-C plm`, as BitCrucible's agents run it) registers the drivers, for
+/// the binary is in no checkout of that clone. gix found the worktree from
+/// the relative folder with the work tree `""`, which every path starts
+/// with, so the #920 guard skipped (ryu-git's `drivers::holding`).
+#[test]
+fn git_install_from_a_linked_worktree_with_a_relative_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let top = d.path();
+    let (main, wt) = (top.join("repos/acme/w"), top.join("worktrees/w1"));
+    fs::create_dir_all(&main).unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .env("HOME", top)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("GIT_CONFIG_GLOBAL")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&main, &["init", "-q", "-b", "main"]);
+    git(&main, &["commit", "-q", "--allow-empty", "-m", "x"]);
+    git(&main, &["worktree", "add", "-q", wt.to_str().unwrap()]);
+    fs::create_dir(wt.join("plm")).unwrap();
+    let out = Command::cargo_bin("ryuplm")
+        .unwrap()
+        .args(["-C", "plm", "git", "install"])
+        .current_dir(&wt)
+        .env("HOME", top)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_CONFIG_GLOBAL")
+        .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+        .env("RYUPLM_NO_DAEMON", "1")
+        .env("RYUPLM_RUNTIME_DIR", top.join("run"))
+        .env("RYUPLM_CONFIG_DIR", top.join("config"))
+        .output()
+        .unwrap();
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["result"]["skipped"], Value::Null, "{v}");
+    assert!(
+        v["result"]["config"]["merge.ryuplm.driver"].is_string(),
+        "{v}"
+    );
+    let config = fs::read_to_string(main.join(".git/config")).unwrap();
+    assert!(config.contains("[merge \"ryuplm\"]"), "{config}");
+}
+
 /// `errors` lists every code with its exit code, title and declared keys,
 /// from the build itself: no catalogue, the same both ways (design 698).
 #[test]
