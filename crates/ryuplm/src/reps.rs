@@ -32,14 +32,16 @@ pub fn project_id(src: &dyn Source, manifest: &str) -> Option<ProjectId> {
 
 /// Whether `part` is a part of the product's project `src` holds: a
 /// ryucad part or assembly (`parts/<id>/part.json`), a ryueda design
-/// (`designs/<id>.json`) or library component
-/// (`library/components/<id>.json`).
+/// (`designs/<id>.json`), library component
+/// (`library/components/<id>.json`) or board (`boards/<id>/board.json`,
+/// #1657).
 pub fn part_exists(src: &dyn Source, product: &str, part: &Id) -> bool {
     let paths = match product {
         "ryucad" => vec![format!("parts/{part}/part.json")],
         "ryueda" => vec![
             format!("designs/{part}.json"),
             format!("library/components/{part}.json"),
+            format!("boards/{part}/board.json"),
         ],
         _ => Vec::new(),
     };
@@ -318,7 +320,8 @@ pub const RYUEDA_EXE: &str = "RYUEDA_EXE";
 /// The lines of `ryueda bom`'s answer (`schema` 1) for a design of the
 /// project `own`: `self/<id>` lines are `own`'s components,
 /// `<project>:<id>` another project's, `<alias>/<id>` of no known
-/// project. A line whose every occurrence is DNP (quantity 0) buys
+/// project. A line of `kind` `board` (`board/<id>`) is the design's own
+/// project's bare board (#1657). A line whose every occurrence is DNP (quantity 0) buys
 /// nothing and is left out. Anything else is `item_link_unresolved`.
 pub fn eda_answer(stdout: &[u8], own: &ProjectId) -> Result<Vec<RepLine>> {
     let bad = |why: String| {
@@ -357,7 +360,15 @@ pub fn eda_answer(stdout: &[u8], own: &ProjectId) -> Result<Vec<RepLine>> {
         if quantity == 0 {
             continue;
         }
-        let (project, id) = if let Some(id) = part_text.strip_prefix("self/") {
+        let kind = l.get("kind").and_then(Value::as_str);
+        let (project, id) = if kind == Some("board") {
+            // The design's own board, whatever an alias named `board`
+            // would say (#1657).
+            let id = part_text
+                .strip_prefix("board/")
+                .ok_or_else(|| bad(format!("line {i} is a board but names {part_text:?}")))?;
+            (Some(own.clone()), id)
+        } else if let Some(id) = part_text.strip_prefix("self/") {
             (Some(own.clone()), id)
         } else if let Some((p, id)) = part_text.split_once(':') {
             let p =
@@ -936,6 +947,41 @@ pub(crate) mod tests {
         .unwrap_err();
         assert_eq!(e.code, Code::ItemLinkUnresolved);
         assert!(e.message.contains("RYUEDA_EXE"), "{}", e.message);
+    }
+
+    /// #1657: a ryueda board (`boards/<id>/board.json`) is a part links name.
+    #[test]
+    fn a_ryueda_board_is_a_part_links_name() {
+        let d = tempfile::tempdir().unwrap();
+        fs::create_dir_all(d.path().join("boards/mi637mewmf")).unwrap();
+        fs::write(d.path().join("boards/mi637mewmf/board.json"), "{}").unwrap();
+        let src = crate::source::Folder(d.path());
+        let id = Id::parse("mi637mewmf", "part").unwrap();
+        assert!(part_exists(&src, "ryueda", &id));
+        assert!(!part_exists(&src, "ryucad", &id));
+    }
+
+    /// #1657: ryueda's line for a bare board (`kind: board`) is the
+    /// design's own project's board; without the kind, `board/` is a
+    /// library alias of no known project.
+    #[test]
+    fn a_bare_boards_line_is_the_designs_own_board() {
+        let out = serde_json::json!({"ok": true, "result": {"schema": 1, "lines": [
+            {"part": "board/mi637mewmf", "quantity": 1, "value": "buck", "footprint": "",
+                "refdes": "", "kind": "board"},
+            {"part": "board/r10k", "quantity": 2, "value": "10k", "footprint": "R0603",
+                "refdes": "R1,R2"},
+        ]}});
+        let lines = eda_answer(out.to_string().as_bytes(), &pid(4)).unwrap();
+        assert_eq!(
+            (lines[0].project.clone(), lines[0].part.to_string()),
+            (Some(pid(4)), "mi637mewmf".to_owned())
+        );
+        assert_eq!(
+            (lines[1].project.clone(), lines[1].part.to_string()),
+            (None, "r10k".to_owned())
+        );
+        assert_ne!(lines[0].key, lines[1].key);
     }
 
     #[cfg(feature = "cad")]
