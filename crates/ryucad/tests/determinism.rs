@@ -151,6 +151,7 @@ fn rebuild_section(golden: &mut Golden) {
         }
         let id = Id::parse(&format!("f{i}"), "feature").unwrap();
         let feature = Feature::Primitive(Primitive {
+            align: None,
             ty,
             params,
             placement: random_placement(&mut g),
@@ -4819,6 +4820,7 @@ fn pdm_section(golden: &mut Golden) {
                 })
                 .collect();
             let f = Feature::Primitive(Primitive {
+                align: None,
                 ty,
                 params,
                 placement: random_placement(&mut g),

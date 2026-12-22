@@ -121,6 +121,7 @@ impl FeatureKind for Primitives {
                 let combine = combine_from(&Combine::NEW, &cx.given)?;
                 let params = std::mem::take(&mut cx.given.params);
                 Ok(Feature::Primitive(Primitive {
+                    align: None,
                     ty,
                     params: Primitive::params_from_json(ty, &Value::Object(params), unit, env)?,
                     placement: new_placement(
