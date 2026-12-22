@@ -253,11 +253,53 @@ pub const FLAGS: &[Flag] = &[
         "board edit",
         "stackup",
         "/stackup",
-        crate::board::asks::StackupAsk,
+        crate::board::asks::StackupArg,
         {"layers": [
             {"kind": "copper", "thickness_nm": "35 um"},
             {"kind": "dielectric", "thickness_nm": "1.53 mm", "material": "FR-4", "er_ppm": 4400000},
             {"kind": "copper", "thickness_nm": "35 um"}]}
+    ),
+    flag!(
+        "board stackup",
+        "stackup",
+        "/stackup",
+        crate::board::asks::StackupArg,
+        {"layers": [
+            {"kind": "copper", "thickness_nm": "35 um"},
+            {"kind": "dielectric", "thickness_nm": "1.53 mm", "material": "FR-4", "er_ppm": 4400000},
+            {"kind": "copper", "thickness_nm": "35 um"}]}
+    ),
+    // A rule's fields, any of them: the flags fill the rest, and the
+    // whole rule is judged as a rule (`rule_invalid` at its pointer).
+    flag!(
+        "lint rule add",
+        "json",
+        "/rule",
+        serde_json::Map<String, serde_json::Value>,
+        {"id": "dec_left", "what": "Decoupling left of its IC",
+         "select": {"all": [{"kind": "component"}, {"idiom": "decoupling"}]},
+         "require": {"position": {"of": {"name": "U3"}, "side": "left"}}}
+    ),
+    flag!(
+        "lint rule edit",
+        "json",
+        "/rule",
+        serde_json::Map<String, serde_json::Value>,
+        {"severity": "error", "fix": null}
+    ),
+    flag!(
+        "lint rule add",
+        "require",
+        "/require",
+        crate::rulelang::require::Require,
+        {"part_on_net": {"category": "capacitor", "to": "ground", "min": "100nF"}}
+    ),
+    flag!(
+        "lint rule edit",
+        "require",
+        "/require",
+        crate::rulelang::require::Require,
+        {"naming": "active_low"}
     ),
     flag!(
         "board keepout add",

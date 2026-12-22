@@ -5104,6 +5104,7 @@ struct RuleBody {
     #[arg(long, value_name = "QUERY")]
     select: Option<String>,
     /// What it requires, as JSON ('{"name":"*_N"}').
+    /// @FILE reads it from FILE, - from stdin.
     #[arg(long, value_name = "JSON")]
     require: Option<String>,
     #[arg(long)]
@@ -5126,15 +5127,12 @@ impl RuleBody {
     /// The fields given, as a rule's JSON object.
     fn value(&self) -> Result<Value> {
         let mut v = match &self.json {
-            Some(t) => json_arg("--json", t)?,
+            Some(t) => Value::Object(json_typed::<serde_json::Map<String, Value>>(
+                "--json", "/rule", t,
+            )?),
             None => json!({}),
         };
-        let Some(o) = v.as_object_mut() else {
-            return Err(
-                Error::new(Code::InvalidParam, "--json is a rule: a JSON object")
-                    .with("flag", "--json"),
-            );
-        };
+        let o = v.as_object_mut().expect("a rule is an object");
         let text = [
             ("id", &self.id),
             ("what", &self.what),
@@ -5161,7 +5159,11 @@ impl RuleBody {
             o.insert("select".into(), serde_json::to_value(q).unwrap_or_default());
         }
         if let Some(r) = &self.require {
-            o.insert("require".into(), json_arg("--require", r)?);
+            let r: ryueda::rulelang::require::Require = json_typed("--require", "/require", r)?;
+            o.insert(
+                "require".into(),
+                serde_json::to_value(r).expect("inputs serialize"),
+            );
         }
         Ok(v)
     }
@@ -8324,7 +8326,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             board: board.clone(),
             stackup: match stackup {
                 Some(t) if t.starts_with("template:") => Some(serde_json::Value::String(t.clone())),
-                Some(t) => Some(json_arg("--stackup", t)?),
+                Some(t) => Some(serde_json::to_value(json_typed::<ryueda::board::asks::StackupArg>("--stackup", "/stackup", t)?).expect("inputs serialize")),
                 None => None,
             },
         },

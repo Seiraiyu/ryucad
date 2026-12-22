@@ -899,8 +899,10 @@ mod tests {
     /// fails here until the patch takes it (the review of #1947).
     #[test]
     fn whole_standards_read_as_a_patch() {
-        let mut whole = Standards::default();
-        whole.active_low = ActiveLow::SuffixN;
+        let mut whole = Standards {
+            active_low: ActiveLow::SuffixN,
+            ..Default::default()
+        };
         whole.groups.insert("power".into(), vec!["VDD*".into()]);
         let v = serde_json::to_value(&whole).unwrap();
         for k in ["shapes", "active_low", "naming", "classes", "groups"] {
