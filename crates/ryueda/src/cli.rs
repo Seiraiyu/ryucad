@@ -9063,8 +9063,59 @@ fn command() -> clap::Command {
         .get_subcommands()
         .map(|s| s.get_name().to_owned())
         .collect();
-    names.iter().fold(root, |root, n| {
+    /// Each JSON flag's long help ends with its example (ryueda 15.C),
+    /// the one `ryueda schema` gives; the short help (`-h`) is untouched.
+    fn examples(c: clap::Command, path: &str) -> clap::Command {
+        let names: Vec<String> = c
+            .get_subcommands()
+            .map(|s| s.get_name().to_owned())
+            .collect();
+        let c = c.mut_args(|a| {
+            let Some(line) = example_line(&a, path) else {
+                return a;
+            };
+            let help = a
+                .get_long_help()
+                .or(a.get_help())
+                .map(ToString::to_string)
+                .unwrap_or_default();
+            a.long_help(format!("{help}\n\n{line}"))
+        });
+        names.iter().fold(c, |c, n| {
+            let p = if path.is_empty() {
+                n.clone()
+            } else {
+                format!("{path} {n}")
+            };
+            c.mut_subcommand(n, |s| examples(s, &p))
+        })
+    }
+    let root = names.iter().fold(root, |root, n| {
         root.mut_subcommand(n, |s| point(s, guide_for(n)))
+    });
+    examples(root, "")
+}
+
+/// A JSON flag's help's example line (ryueda 15.C), from its
+/// `schema::FLAGS` entry: `Example: --ops '[…]'`, `Example: --property
+/// 'NAME={…}'` for a `NAME=JSON` value, `Example: '{…}'` for a
+/// positional. A JSON flag is one whose value name holds `JSON`.
+fn example_line(a: &clap::Arg, path: &str) -> Option<String> {
+    let value_name = a
+        .get_value_names()?
+        .iter()
+        .map(ToString::to_string)
+        .find(|n| n.contains("JSON"))?;
+    let long = a.get_long().unwrap_or(a.get_id().as_str());
+    let f = ryueda::schema::flag(path, long)?;
+    let ex = (f.example)().to_string();
+    let value = match value_name.split_once('=') {
+        Some((name, _)) => format!("{name}={ex}"),
+        None => ex,
+    };
+    Some(match a.get_long() {
+        Some(l) => format!("Example: --{l} '{value}'"),
+        None => format!("Example: '{value}'"),
     })
 }
 
@@ -9802,6 +9853,31 @@ mod tests {
     /// ryueda 15.F: every command line in every skill parses as this
     /// build's CLI takes it, so a renamed command or flag fails here. `sh`
     /// blocks hold only runnable `ryueda` lines; syntax goes in `text`.
+    /// ryueda 15.C: a JSON flag's long help ends with its registry example.
+    #[test]
+    fn a_json_flags_long_help_ends_with_its_example() {
+        let help = std::thread::Builder::new()
+            .stack_size(crate::STACK)
+            .spawn(|| {
+                let mut c = command();
+                let sub = c
+                    .find_subcommand_mut("symbol")
+                    .unwrap()
+                    .find_subcommand_mut("edit")
+                    .unwrap();
+                sub.get_arguments()
+                    .find(|a| a.get_long() == Some("ops"))
+                    .and_then(|a| a.get_long_help().map(ToString::to_string))
+                    .unwrap_or_default()
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        let f = ryueda::schema::flag("symbol edit", "ops").unwrap();
+        let want = format!("Example: --ops '{}'", (f.example)());
+        assert!(help.ends_with(&want), "{help}");
+    }
+
     #[test]
     fn skills_match_the_cli() {
         let bad = std::thread::Builder::new()
