@@ -1316,6 +1316,8 @@ fn live_equals_a_rebuild_after_every_edit() {
     // How often each of 16.D's edit-judged codes stood after an edit: the
     // property proves their live scoping only where they come up.
     let mut seen_16d = std::collections::BTreeMap::new();
+    // And 16.E's.
+    let mut seen_16e = std::collections::BTreeMap::new();
     let id = ryueda::id::Id::parse("main", "board").unwrap();
     for seed in 0..16u64 {
         // Half the seeds under inert scoped rules (ryueda 16.A), so live
@@ -1340,7 +1342,27 @@ fn live_equals_a_rebuild_after_every_edit() {
                 "layer_pairs": [["top", "bottom"]], "copper_sliver_min_nm": 200000,
                 "smd_to_corner_nm": 400000, "smd_to_plane_max_nm": 3000000}})),
             },
+            // ryueda 16.E: every fourth seed but one has its parts made
+            // open solder jumpers bridged by their footprint's copper, so
+            // jumper states set and cleared reach DRC.
+            fault: (seed % 4 == 3).then_some(board_gen::Fault::OpenJumperBridged),
             ..board_gen::seeded_multilayer(seed)
+        };
+        // And every fourth seed but two places parts under 16.E's rules:
+        // a spacing wider than a row's gap, turns of 0° or 180° only, the
+        // top side only.
+        let spec = if seed % 4 == 2 {
+            let mut r = spec.rules.clone().unwrap_or_else(|| serde_json::json!({}));
+            r["defaults"]["component_spacing"] = serde_json::json!(
+                {"side_nm": 1_600_000, "end_nm": 1_600_000, "side_end_nm": 1_600_000});
+            r["defaults"]["orientations"] = serde_json::json!([0, 180_000]);
+            r["defaults"]["sides"] = serde_json::json!(["top"]);
+            board_gen::Spec {
+                rules: Some(r),
+                ..spec
+            }
+        } else {
+            spec
         };
         let d = tempfile::tempdir().unwrap();
         board_gen::write(d.path(), &spec);
@@ -1401,8 +1423,10 @@ fn live_equals_a_rebuild_after_every_edit() {
             // Kind 11 renames a net (ryueda 18.B): the carried pieces
             // must not keep the old names in the findings. Kind 14 adds a
             // stub off a track (ryueda 16.D's antennae, angles and pads).
+            // Kind 15 flips a part, adds, moves or deletes a room, or sets
+            // a jumper's state (ryueda 16.E).
             let mut renamed = false;
-            match board_gen::next(&mut r) % 15 {
+            match board_gen::next(&mut r) % 16 {
                 10 if history.len() > 1 => {
                     history.pop();
                     files = history.last().unwrap().clone();
@@ -1445,6 +1469,18 @@ fn live_equals_a_rebuild_after_every_edit() {
                 .contains(&code.as_str())
                 {
                     *seen_16d.entry(code).or_insert(0) += 1;
+                } else if [
+                    "drc_component_spacing",
+                    "placement_orientation",
+                    "placement_side",
+                    "room_outside",
+                    "room_intruder",
+                    "drc_under_part",
+                    "jumper_state_mismatch",
+                ]
+                .contains(&code.as_str())
+                {
+                    *seen_16e.entry(code).or_insert(0) += 1;
                 }
             }
             let now = said(&fresh);
@@ -1484,6 +1520,24 @@ fn live_equals_a_rebuild_after_every_edit() {
     // nothing about the names carried.
     assert!(renames_named > 0, "no renamed net named by a finding");
     println!("16.D codes after edits: {seen_16d:?}");
+    println!("16.E codes after edits: {seen_16e:?}");
+    for code in [
+        "drc_component_spacing",
+        "placement_orientation",
+        "placement_side",
+        "jumper_state_mismatch",
+    ] {
+        assert!(
+            seen_16e.contains_key(code),
+            "no {code} after an edit: {seen_16e:?}"
+        );
+    }
+    assert!(
+        ["room_outside", "room_intruder"]
+            .iter()
+            .any(|c| seen_16e.contains_key(*c)),
+        "no room finding after an edit: {seen_16e:?}"
+    );
     for code in ["copper_acute_angle", "copper_antenna", "copper_sliver"] {
         assert!(
             seen_16d.contains_key(code),

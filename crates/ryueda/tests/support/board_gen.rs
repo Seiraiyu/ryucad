@@ -1026,8 +1026,11 @@ fn under(files: &BTreeMap<String, Vec<u8>>, folder: &str) -> Vec<String> {
 /// what reaches the kept islands and open nets (ryueda 21.C): a track of a
 /// pour's net shifted whole by up to 2 mm, joining or leaving the pour's
 /// islands (12), or a track cut short at its middle, opening its net
-/// until an undo closes it (13). Nothing to edit leaves the files as they
-/// are.
+/// until an undo closes it (13). Or ryueda 16.E's (15, drawn only when
+/// asked for by name): a part flipped to the other side where it is; a
+/// room added round a part (for `R*`, strict or not), moved, or deleted;
+/// or, where the parts are jumpers, a component's jumper state set or
+/// cleared (a design edit). Nothing to edit leaves the files as they are.
 pub fn edit(files: &mut BTreeMap<String, Vec<u8>>, s: &Spec, kind: u64, r: &mut u64) {
     let pick = |v: &[String], r: &mut u64| -> Option<String> {
         (!v.is_empty()).then(|| v[(next(r) % v.len() as u64) as usize].clone())
@@ -1258,6 +1261,93 @@ pub fn edit(files: &mut BTreeMap<String, Vec<u8>>, s: &Spec, kind: u64, r: &mut 
                        "points": [[at.0, at.1], [end.0, end.1]]}),
             );
         }
+        15 => match next(r) % 3 {
+            0 => {
+                let Some(pl) = pick(&under(files, "placements"), r) else {
+                    return;
+                };
+                let mut v = json_of(files, &pl);
+                let bottom = v["side"] == "bottom";
+                let o = v.as_object_mut().unwrap();
+                o.remove("format");
+                o.remove("kind");
+                if bottom {
+                    o.remove("side");
+                } else {
+                    o.insert("side".into(), json!("bottom"));
+                }
+                put_in(files, &pl, "ryueda.placement", v);
+            }
+            1 => {
+                let rooms = under(files, "rooms");
+                match pick(&rooms, r) {
+                    Some(room) if next(r).is_multiple_of(2) => {
+                        files.remove(&room);
+                    }
+                    Some(room) => {
+                        let mut v = json_of(files, &room);
+                        let (dx, dy) = (shift(r, 2 * MM), shift(r, 2 * MM));
+                        let at = |p: &Value| {
+                            json!([p[0].as_i64().unwrap() + dx, p[1].as_i64().unwrap() + dy])
+                        };
+                        v["contour"]["start"] = at(&v["contour"]["start"]);
+                        for e in v["contour"]["edges"].as_array_mut().unwrap() {
+                            e["to"] = at(&e["to"]);
+                        }
+                        let o = v.as_object_mut().unwrap();
+                        o.remove("format");
+                        o.remove("kind");
+                        put_in(files, &room, ryueda::board::file::ROOM_KIND, v);
+                    }
+                    None => {
+                        let Some(pl) = pick(&under(files, "placements"), r) else {
+                            return;
+                        };
+                        let at = &json_of(files, &pl)["at"];
+                        let (x, y) = (at[0].as_i64().unwrap(), at[1].as_i64().unwrap());
+                        let (hw, hh) = (2 * MM, MM);
+                        let n = next(r) % 4;
+                        put_in(
+                            files,
+                            &format!("boards/main/rooms/room{n}.json"),
+                            ryueda::board::file::ROOM_KIND,
+                            json!({"contour": {"start": [x - hw, y - hh], "edges": [
+                                {"type": "line", "to": [x + hw, y - hh]}, {"type": "line", "to": [x + hw, y + hh]},
+                                {"type": "line", "to": [x - hw, y + hh]}, {"type": "line", "to": [x - hw, y - hh]}]},
+                                "parts": {"part": if n.is_multiple_of(2) { "R*" } else { "U*" }},
+                                "strict": n % 2 == 1}),
+                        );
+                    }
+                }
+            }
+            _ => {
+                let comps: Vec<String> = files
+                    .keys()
+                    .filter(|k| k.starts_with("blocks/ch/components/r"))
+                    .cloned()
+                    .collect();
+                if !s.fault.is_some_and(|f| f == Fault::OpenJumperBridged) {
+                    return;
+                }
+                let Some(c) = pick(&comps, r) else { return };
+                let mut v = json_of(files, &c);
+                let o = v.as_object_mut().unwrap();
+                o.remove("format");
+                o.remove("kind");
+                match next(r) % 3 {
+                    0 => {
+                        o.remove("jumper_state");
+                    }
+                    1 => {
+                        o.insert("jumper_state".into(), json!("open"));
+                    }
+                    _ => {
+                        o.insert("jumper_state".into(), json!("bridged"));
+                    }
+                }
+                put_in(files, &c, "ryueda.component", v);
+            }
+        },
         7 => {
             let extra: Vec<String> = files
                 .keys()
