@@ -21,6 +21,7 @@ mod profile;
 mod revolve;
 mod separate;
 mod sheets;
+mod unite;
 
 pub use along::{AlongOptions, along, along_with};
 pub use extrude::extrude;
@@ -32,5 +33,6 @@ pub use profile::{
     ValidProfile,
 };
 pub use revolve::revolve;
+pub use unite::{United, unite_loops, unite_loops_with};
 
 use crate::SweepError;

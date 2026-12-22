@@ -11,7 +11,7 @@ ryucad rebuild plate
 ```
 
 Find the top face and an edge by name. `inspect` lists every face and edge
-with its geometry (in metres) and a stable `name`, which survives edits to
+with its geometry (in metres, and in the unit as `<k>_value`) and a stable `name`, which survives edits to
 sizes:
 
 ```sh run=empty
@@ -27,7 +27,7 @@ ryucad sketch edit plate top '[{"op": "add", "type": "point", "id": "p1", "at": 
 ryucad feature add plate hole --id h1 --sketch top --diameter 6.6 --depth through_all
 ryucad rebuild plate
 ryucad check plate
-ryucad render plate --no-sketches --view top --out plate-top.png
+ryucad render plate --view top --out plate-top.png
 ```
 
 A hole drills into the face its sketch is on. `--face-origin ""` puts the
