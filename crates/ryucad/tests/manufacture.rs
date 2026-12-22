@@ -130,3 +130,129 @@ fn a_package_is_built_from_the_working_files_or_an_official_release() {
     let e = ryucad::manufacture::revision(&mut s, &id, Some("HEAD~1")).unwrap_err();
     assert_eq!(json!(e.code), json!("invalid_param"));
 }
+
+fn add(s: &mut Session, part: &str, mut f: Value) -> Value {
+    f["part"] = json!(part);
+    must(s, "feature.add", f)
+}
+
+/// Part `block`: 40 × 30 × 10 mm from the origin; a sketch `s` on its top
+/// with fixed points p1 (10, 15), p2 (30, 15) and p3 (20, 24); M6 tapped
+/// through at p1 and p2, ⌀6 H7 through at p3; drawing `d` with a top and
+/// a front view; number 100-0001, name Block, material 6061-T6 at
+/// 2700 kg/m³.
+fn block(s: &mut Session) {
+    must(s, "part.create", json!({"part": "block"}));
+    add(
+        s,
+        "block",
+        json!({"type": "box", "id": "b", "params": {"x": 40, "y": 30, "z": 10}}),
+    );
+    add(
+        s,
+        "block",
+        json!({"type": "sketch", "id": "s", "placement": {"origin": [0, 0, 10]}}),
+    );
+    let mut ops = Vec::new();
+    for (i, at) in [[10.0, 15.0], [30.0, 15.0], [20.0, 24.0]]
+        .iter()
+        .enumerate()
+    {
+        ops.push(json!({"op": "add", "type": "point", "at": at}));
+        ops.push(json!({"op": "add", "type": "fix", "a": format!("p{}", i + 1)}));
+    }
+    must(
+        s,
+        "sketch.edit",
+        json!({"part": "block", "sketch": "s", "ops": ops}),
+    );
+    add(
+        s,
+        "block",
+        json!({"type": "hole", "id": "t", "sketch": "s", "points": ["p1", "p2"],
+                           "spec": "M6x1.0-6H THRU"}),
+    );
+    add(
+        s,
+        "block",
+        json!({"type": "hole", "id": "f", "sketch": "s", "points": ["p3"],
+                           "spec": "DIA 6 H7 THRU"}),
+    );
+    must(
+        s,
+        "drawing.create",
+        json!({"part": "block", "drawing": "d", "name": "Block"}),
+    );
+    must(
+        s,
+        "drawing.edit",
+        json!({"part": "block", "drawing": "d", "ops": [
+        {"op": "set", "id": "s1", "fields": {"scale": "1:1"}},
+        {"op": "add", "kind": "view", "value": {"type": "base", "sheet": "s1", "orient": "top"}},
+        {"op": "add", "kind": "view", "value": {"type": "base", "sheet": "s1", "orient": "front",
+            "at": ["120 mm", "60 mm"], "hidden": "dashed"}}]}),
+    );
+    must(
+        s,
+        "materials.set",
+        json!({"name": "6061-T6", "density": "2700 kg/m^3"}),
+    );
+    must(
+        s,
+        "props.set",
+        json!({"part": "block", "properties":
+        {"number": "100-0001", "name": "Block", "material": "6061-T6"}}),
+    );
+}
+
+fn close(got: &Value, want: f64, tol: f64) {
+    let g = got
+        .as_f64()
+        .unwrap_or_else(|| panic!("a number, not {got}"));
+    assert!((g - want).abs() <= tol, "{g} is not {want} within {tol}");
+}
+
+#[test]
+fn the_summary_says_what_is_ordered_and_what_it_is() {
+    let (_dir, mut s) = project();
+    block(&mut s);
+    must(
+        &mut s,
+        "manufacture.set",
+        json!({"part": "block", "material": "Aluminum 6061-T6", "finish": "anodized black"}),
+    );
+    let id = ryucad::doc::id::Id::parse("block", "part").unwrap();
+    let rev = ryucad::manufacture::revision(&mut s, &id, None).unwrap();
+    let v = ryucad::manufacture::what(&mut s, &id, &rev).unwrap();
+    assert_eq!(
+        (&v["number"], &v["name"]),
+        (&json!("100-0001"), &json!("Block"))
+    );
+    // The file's words, not the PDM material.
+    assert_eq!(v["material"], "Aluminum 6061-T6");
+    assert_eq!(
+        (&v["finish"], &v["colour"]),
+        (&json!("anodized black"), &Value::Null)
+    );
+    assert_eq!(v["box"]["min_mm"], json!([0.0, 0.0, 0.0]));
+    assert_eq!(v["box"]["size_mm"], json!([40.0, 30.0, 10.0]));
+    // 40 × 30 × 10, less two ⌀5 tap drills and one ⌀6 bore through 10.
+    let pi = core::f64::consts::PI;
+    let mm3 = 12000.0 - 2.0 * pi * 2.5 * 2.5 * 10.0 - pi * 3.0 * 3.0 * 10.0;
+    close(&v["volume"]["m3"], mm3 * 1e-9, 1e-9);
+    // The PDM material's density: 2700 kg/m³.
+    close(&v["mass"]["kg"], mm3 * 1e-9 * 2700.0, 3e-6);
+    // No file and no PDM material: none.
+    must(
+        &mut s,
+        "manufacture.set",
+        json!({"part": "block", "material": ""}),
+    );
+    must(
+        &mut s,
+        "props.set",
+        json!({"part": "block", "properties": {"material": null}}),
+    );
+    let v = ryucad::manufacture::what(&mut s, &id, &rev).unwrap();
+    assert_eq!(v["material"], Value::Null);
+}

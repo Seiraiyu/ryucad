@@ -274,6 +274,78 @@ pub fn revision(session: &mut Session, part: &Id, rev: Option<&str>) -> Result<R
     })
 }
 
+/// A length in metres as millimetres, to a tenth of a micrometre:
+/// rounding's dust off.
+fn mm(m: f64) -> f64 {
+    (m * 1e7).round() / 1e4
+}
+
+/// The union of the part's solids' boxes at `rev`, in millimetres; null
+/// for a part with no solid.
+fn box_mm(session: &mut Session, part: &Id, rev: Option<&str>) -> Result<Value> {
+    let (_, s) = session.at(rev)?;
+    let model = s.model(part, &crate::doc::assembly::Rev::Working)?;
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for o in &model.occurrences {
+        for sd in &o.solids {
+            if let Some((a, b)) = crate::inspect::body_extent(&sd.built.body) {
+                for k in 0..3 {
+                    lo[k] = lo[k].min(a[k]);
+                    hi[k] = hi[k].max(b[k]);
+                }
+            }
+        }
+    }
+    if lo[0] > hi[0] {
+        return Ok(Value::Null);
+    }
+    Ok(json!({"min_mm": lo.map(mm), "max_mm": hi.map(mm),
+              "size_mm": [mm(hi[0] - lo[0]), mm(hi[1] - lo[1]), mm(hi[2] - lo[2])]}))
+}
+
+/// The PDM text property `key` of `part` at `rev`.
+fn prop(session: &mut Session, part: &Id, rev: Option<&str>, key: &str) -> Result<Option<String>> {
+    let (_, s) = session.at(rev)?;
+    Ok(ryupdm::props::read(&s.files(), part)
+        .ok()
+        .and_then(|p| p.values.get(key).and_then(Value::as_str).map(str::to_owned)))
+}
+
+/// What is ordered and what it is: the part, number and name; the
+/// material (the file's words, else the PDM material), finish, colour
+/// and note; the box; volume and mass with their bounds (`mass`).
+pub fn what(session: &mut Session, part: &Id, rev: &Revision) -> Result<Value> {
+    let at = rev.rev();
+    let file = {
+        let (_, s) = session.at(at)?;
+        current(s, part)?
+    };
+    let number = prop(session, part, at, "number")?.unwrap_or_else(|| part.to_string());
+    let name = prop(session, part, at, "name")?;
+    let material = match &file.material {
+        Some(m) => Some(m.clone()),
+        None => prop(session, part, at, "material")?,
+    };
+    let m = crate::mass::run(session, part.as_str(), None, at)?;
+    let mut v = json!({
+        "part": part,
+        "number": number,
+        "name": name,
+        "revision": rev.to_json(),
+        "material": material,
+        "finish": file.finish,
+        "colour": file.colour,
+        "note": file.note,
+        "box": box_mm(session, part, at)?,
+        "volume": m["volume"],
+    });
+    if let Some(mass) = m.get("mass") {
+        v["mass"] = mass.clone();
+        v["density"] = m["parts"][0]["density"].clone();
+    }
+    Ok(v)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
