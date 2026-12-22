@@ -11933,3 +11933,30 @@ fn a_plated_hole_has_a_ring_a_net_and_a_plated_drill() {
         assert!(gtl.contains("WasherPad"), "{gtl}");
     }
 }
+
+/// `board show` and `board scene` name each net by its ID (#1587), so
+/// the app shows `GND`, not `xwgs4tvwj4`.
+#[test]
+fn board_show_and_scene_name_the_nets() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let s = p.ok(&["board", "show", id]);
+    let nets = s["nets"].as_object().expect("board show has nets");
+    assert!(!nets.is_empty(), "{s}");
+    assert!(
+        nets.values()
+            .all(|n| n.as_str().is_some_and(|n| !n.is_empty()))
+    );
+    let scene = p.ok(&["board", "scene", id]);
+    assert_eq!(scene["nets"], s["nets"]);
+    // Every net the ratsnest names is in the map.
+    for c in scene["ratsnest"].as_array().unwrap() {
+        if let Some(n) = c["net"].as_str() {
+            assert!(nets.contains_key(n), "{n} not in {nets:?}");
+        }
+    }
+}

@@ -1151,6 +1151,10 @@ pub fn show(
     let Ok(file) = board_of(b) else {
         return Ok(v);
     };
+    // Each net's name by its ID (#1587), when the design flattens.
+    if let Ok(n) = super::route::nets(p, &file.design) {
+        v["nets"] = json!(n.names());
+    }
     if file.stackup.is_some() {
         let n = super::stackup::copper_count(file);
         v["layers"] = json!(
