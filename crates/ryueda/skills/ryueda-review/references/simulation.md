@@ -30,6 +30,8 @@ ryueda sim list
 
 `sim run` answers each analysis's probes and each measure's `verdict` (`pass` or `fail`), and `passed` for the whole testbench. `sim create --help` gives every op's fields. With `erc configure --check-sims true`, `check` runs every testbench, and a failing measure is `sim_measure`.
 
+`sim run ID --suggest` adds, to each failing `rise_time`, `fall_time`, `delay` or `settling` measure, a `suggest`: the one resistor (else capacitor) on its net and the nearest E24 value that passes, found by re-running the testbench, so its `measured` is a real run's. A transient's `"stop": "auto"` with `"max"` stops once its measures have values and its probes have settled (`stopped`, `stopped_at`), and warns `sim_unsettled` when `max` comes first. A net only parts left out of the circuit hold is tied to ground by 1 GΩ and warned `sim_net_tied`.
+
 - **Nodes of its own.** `{"op":"add","node":ID}` declares a node the design doesn't have, written `node:ID` wherever a net is taken (never `ground`), for a fixture: a driver behind its resistance, a filter on a probe. At least two sources or loads must touch it.
 
 ```sh run=divider

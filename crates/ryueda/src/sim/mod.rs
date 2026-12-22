@@ -16,4 +16,5 @@ pub mod refusal;
 pub mod resolve;
 pub mod run;
 pub mod settle;
+pub mod suggest;
 pub mod value;

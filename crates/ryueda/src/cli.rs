@@ -2110,6 +2110,12 @@ enum SimCmd {
         /// into DIR (made when missing), and list them.
         #[arg(long, value_name = "DIR")]
         out: Option<PathBuf>,
+        /// For each failing rise_time, fall_time, delay or settling
+        /// measure, the one resistor (else capacitor) on its net and the
+        /// nearest E24 value that passes, verified by re-running (at most
+        /// eight runs each).
+        #[arg(long)]
+        suggest: bool,
         #[command(flatten)]
         long: LongArgs,
     },
@@ -6525,10 +6531,16 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ops: ops.0.clone(),
             expected_revision: expect.expect.clone(),
         },
-        Command::Sim(SimCmd::Run { sim, out, long: _ }) => Request::SimRun {
+        Command::Sim(SimCmd::Run {
+            sim,
+            out,
+            suggest,
+            long: _,
+        }) => Request::SimRun {
             sim: sim.clone(),
             brief: false,
             files: out.is_some(),
+            suggest: *suggest,
         },
         Command::Sim(SimCmd::Netlist { sim, out: _, rev }) => Request::SimNetlist {
             sim: sim.clone(),

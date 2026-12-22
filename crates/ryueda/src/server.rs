@@ -2460,9 +2460,18 @@ fn dispatch(
         Request::SimNets { design, scope, .. } => {
             crate::sim::nets::nets(session.project(), design.as_deref(), scope.as_deref())
         }
-        Request::SimRun { sim, brief, files } => {
-            let (v, cached) =
-                crate::sim::run::run(session, &sim, crate::sim::run::Ask { brief, files }, job)?;
+        Request::SimRun {
+            sim,
+            brief,
+            files,
+            suggest,
+        } => {
+            let ask = crate::sim::run::Ask {
+                brief,
+                files,
+                suggest,
+            };
+            let (v, cached) = crate::sim::run::run(session, &sim, ask, job)?;
             if let Some(l) = live {
                 publish_sim(l, me, &v, cached);
             }

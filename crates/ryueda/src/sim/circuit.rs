@@ -301,6 +301,9 @@ struct Builder<'a> {
     index: crate::netref::Index,
     /// The testbench's own nodes' SPICE names, by node ID (22.E).
     bench_nodes: BTreeMap<String, String>,
+    /// Built-in parts' values overridden, by flat reference: what
+    /// `--suggest` tries (22.E).
+    values: &'a BTreeMap<String, String>,
 }
 
 impl Builder<'_> {
@@ -496,6 +499,18 @@ fn ties(me: &mut Builder, id: &Id) -> Vec<String> {
 /// Builds testbench `id`'s circuit from `n`, its design's netlist.
 /// The testbench is judged already (`benchcmd::judged`).
 pub fn build(p: &Project, n: &Netlist, id: &Id, b: &Bench) -> Result<Built> {
+    build_with(p, n, id, b, &BTreeMap::new())
+}
+
+/// [`build`], each built-in part `values` names (by flat reference)
+/// running with that value text instead of its own (22.E's `--suggest`).
+pub fn build_with(
+    p: &Project,
+    n: &Netlist,
+    id: &Id,
+    b: &Bench,
+    values: &BTreeMap<String, String>,
+) -> Result<Built> {
     let mut me = Builder {
         p,
         design: &b.design,
@@ -516,6 +531,7 @@ pub fn build(p: &Project, n: &Netlist, id: &Id, b: &Bench) -> Result<Built> {
             crate::netref::Index::of(n)
         },
         bench_nodes: BTreeMap::new(),
+        values,
     };
     // The testbench's own nodes (22.E), `bench_<id>`: refused, not
     // renamed, when a design net's node is that name.
@@ -789,9 +805,11 @@ fn part(me: &mut Builder, n: &Netlist, o: &Occurrence) -> Result<()> {
             let nodes = nodes.join(" ");
             match super::check::value_key(b) {
                 Some((key, dim, unit)) => {
-                    let text = params
-                        .get(key)
+                    let text = me
+                        .values
+                        .get(&o.reference)
                         .map(String::as_str)
+                        .or(params.get(key).map(String::as_str))
                         .or(o.value.as_deref())
                         .unwrap_or("");
                     let Some(v) = super::value::read(text, dim) else {
@@ -965,6 +983,7 @@ pub fn left_out_by_net(
     d: &Id,
     scope: Option<&str>,
 ) -> BTreeMap<usize, Vec<LeftOut>> {
+    let no_values = BTreeMap::new();
     let mut me = Builder {
         p,
         design: d,
@@ -982,6 +1001,7 @@ pub fn left_out_by_net(
         left_out: Vec::new(),
         index: crate::netref::Index::of(n),
         bench_nodes: BTreeMap::new(),
+        values: &no_values,
     };
     let prefix = scope.map(|s| format!("{s}/"));
     let mut occs: Vec<&Occurrence> = n

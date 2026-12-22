@@ -4079,6 +4079,57 @@ fn an_automatic_stop_ends_when_the_probes_settle() {
     assert_eq!(w[0]["details"]["analysis"], "tran");
 }
 
+/// `sim run --suggest` (22.E, #1537 item 5): on 47 kΩ pull-ups each
+/// failing rise time names its line's one resistor and the nearest E24
+/// value that passes (9.1 kΩ: 10 kΩ gives about 1,022 ns against 1000),
+/// found by re-running the bench, so the value is verified; without
+/// `--suggest` nothing extra runs.
+#[test]
+fn a_failing_rise_time_suggests_a_verified_pull_up() {
+    let p = Pair::breakout();
+    for (path, text) in breakout_sim::files() {
+        p.write(&format!("board/{path}"), &text);
+    }
+    for args in breakout_sim::script()
+        .into_iter()
+        .chain(breakout_sim::weak())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let plain = p.ok(&["sim", "run", "i2c"]);
+    assert!(
+        plain["measures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m.get("suggest").is_none()),
+        "{plain}"
+    );
+    let ran = p.ok(&["sim", "run", "i2c", "--suggest"]);
+    let want = breakout_sim::rise_time(9100.0) * 1e9;
+    for (id, part) in [("sda_rise", "board:r1"), ("scl_rise", "board:r2")] {
+        let m = ran["measures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == id)
+            .unwrap_or_else(|| panic!("{ran}"));
+        let s = &m["suggest"];
+        assert_eq!(
+            (&s["part"], &s["param"], &s["value"]),
+            (&json!(part), &json!("value"), &json!("9.1k")),
+            "{s}"
+        );
+        let measured = s["measured"].as_f64().unwrap();
+        assert!(
+            (measured - want).abs() < 0.01 * want,
+            "{measured} against {want}"
+        );
+        assert!(s["runs"].as_u64().unwrap() <= 8, "{s}");
+    }
+}
+
 /// A testbench's own node (22.E, #1532): a 10 V source behind 1 kΩ, its
 /// output `node:drv`, drives the divider's `out` (10 kΩ to ground
 /// through r2), so `out` is 10·10/11 V. The node is `bench_drv` in the

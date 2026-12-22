@@ -554,6 +554,11 @@ pub enum Request {
         /// for the CLI's `--out` to write.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         files: bool,
+        /// For each failing timing measure, the one resistor (else
+        /// capacitor) on its net and the nearest E24 value that passes,
+        /// verified by re-running (22.E).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        suggest: bool,
     },
     /// The SPICE text a testbench's run runs, its includes absolute.
     #[serde(rename = "sim.netlist")]
