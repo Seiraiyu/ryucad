@@ -23512,11 +23512,38 @@ fn the_bucks_stackup_as_a_table() {
         json!(["jlc04161h-7628", "jlc04161h-2116"]),
         "{bad:#}"
     );
+    // A build taken keeps what is the board's across its layers (the
+    // proposal's ENIG, black mask and 10 % tolerance), its preview and its
+    // write alike; its layers are the build's, so In1 is signal again
+    // (#1752's e2e).
+    let previewed = p.ok(&[
+        "board",
+        "stackup",
+        id,
+        "--stackup",
+        "template:jlc04161h-7628",
+    ]);
     p.ok(&["board", "edit", id, "--stackup", "template:jlc04161h-7628"]);
-    assert_eq!(
-        p.ok(&["board", "stackup", id])["template"],
-        json!("jlc04161h-7628")
-    );
+    let taken = p.ok(&["board", "stackup", id]);
+    assert_eq!(taken["template"], json!("jlc04161h-7628"));
+    for t in [&previewed, &taken] {
+        assert_eq!(
+            (
+                &t["finish"],
+                &t["mask_colour"],
+                &t["thickness_tolerance_ppm"],
+                &t["layers"][2]["role"]
+            ),
+            (
+                &json!("enig"),
+                &json!("black"),
+                &json!(100000),
+                &json!("signal")
+            ),
+            "{t:#}"
+        );
+    }
+    assert_eq!(taken["spans"]["declared"], json!(true), "{taken:#}");
     // Loss data (12.D) is answered, so the window's Apply can keep it.
     let lossy = proposed
         .replacen(

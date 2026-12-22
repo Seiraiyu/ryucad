@@ -278,8 +278,9 @@ pub fn edit(
             .transpose()?;
     }
     if let Some(v) = stackup {
+        let now = super::stackup::of(&p.presets, &file);
         file.stackup = Some(match v.as_str().and_then(|t| t.strip_prefix("template:")) {
-            Some(t) => template(&chosen, t)?,
+            Some(t) => template(&chosen, t, &now)?,
             None => stackup_from(v, unit)?,
         });
     }
@@ -328,28 +329,46 @@ pub fn edit(
     Ok(v)
 }
 
-/// The build `id` a preset offers, as a board's stackup (ryueda 19.D).
+/// The build `id` a preset offers, as the stackup of a board whose
+/// stackup is `now` (ryueda 19.D). The build gives the layers, so their
+/// roles and plane nets are the build's (signal); what is the board's
+/// across its layers stays: finish, colours, thickness tolerance and
+/// roughness, and the spans when the build has as many copper layers
+/// (#1752's e2e: a take dropped the finish its preview showed).
 pub(crate) fn template(
     chosen: &super::preset::Preset,
     id: &str,
+    now: &super::stackup::Stackup,
 ) -> Result<super::stackup::Stackup> {
-    chosen.template(id).map(|t| t.stackup()).ok_or_else(|| {
-        let offered: Vec<String> = chosen.templates().into_iter().map(|t| t.id).collect();
-        Error::new(
-            Code::InvalidParam,
-            if offered.is_empty() {
-                format!("preset {} offers no builds", chosen.name)
-            } else {
-                format!(
-                    "preset {} offers no build {id}; it offers {}",
-                    chosen.name,
-                    offered.join(", ")
-                )
-            },
-        )
-        .with("param", "stackup")
-        .with("templates", &offered)
-    })
+    let keep = |t: super::stackup::Stackup| super::stackup::Stackup {
+        spans: now.spans.clone().filter(|_| t.copper() == now.copper()),
+        roughness_nm: now.roughness_nm,
+        finish: now.finish,
+        mask_colour: now.mask_colour,
+        silk_colour: now.silk_colour,
+        thickness_tolerance_ppm: now.thickness_tolerance_ppm,
+        ..t
+    };
+    chosen
+        .template(id)
+        .map(|t| keep(t.stackup()))
+        .ok_or_else(|| {
+            let offered: Vec<String> = chosen.templates().into_iter().map(|t| t.id).collect();
+            Error::new(
+                Code::InvalidParam,
+                if offered.is_empty() {
+                    format!("preset {} offers no builds", chosen.name)
+                } else {
+                    format!(
+                        "preset {} offers no build {id}; it offers {}",
+                        chosen.name,
+                        offered.join(", ")
+                    )
+                },
+            )
+            .with("param", "stackup")
+            .with("templates", &offered)
+        })
 }
 
 /// A stackup from a request: thicknesses as `coord` reads lengths.

@@ -179,7 +179,16 @@ fn page(ui: &mut egui::Ui, w: &mut Window) {
                                     ui.selectable_value(&mut l.role, r.to_owned(), r).changed();
                             }
                         });
-                    edited |= named_field(ui, &mut l.nets, "Plane nets", 120.0);
+                    // A hint, so the field shows while empty (#1752's e2e).
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut l.nets)
+                            .hint_text("rail:gnd, …")
+                            .desired_width(120.0),
+                    );
+                    r.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Plane nets")
+                    });
+                    edited |= r.changed();
                     ui.label("");
                     ui.label("");
                 } else {
@@ -220,13 +229,13 @@ fn page(ui: &mut egui::Ui, w: &mut Window) {
     let total = a["thickness_nm"].as_i64().unwrap_or(0);
     let want = a["preset_thickness_nm"].as_i64().unwrap_or(0);
     ui.label(format!(
-        "Total {:.3} mm (the preset's {:.3} mm, ±{}%)",
+        "Total {:.3} mm (the preset's {:.3} mm{})",
         total as f64 / 1e6,
         want as f64 / 1e6,
-        if w.stackup.tolerance.is_empty() {
-            "?"
+        if w.stackup.tolerance.trim().is_empty() {
+            ", no tolerance set".to_owned()
         } else {
-            &w.stackup.tolerance
+            format!(", ±{}%", w.stackup.tolerance.trim())
         }
     ));
     ui.separator();
@@ -267,6 +276,13 @@ fn page(ui: &mut egui::Ui, w: &mut Window) {
     change_preset(ui, w);
 }
 
+/// A solved length as `board stackup` answers it: `{value, source}`
+/// (the CLI's 300 µm the window once showed as "—", #1752's e2e), or a
+/// bare number.
+fn length(v: &serde_json::Value) -> Option<i64> {
+    v.as_i64().or_else(|| v["value"].as_i64())
+}
+
 fn named_field(ui: &mut egui::Ui, text: &mut String, name: &str, width: f32) -> bool {
     let r = ui.add(egui::TextEdit::singleline(text).desired_width(width));
     let name = name.to_owned();
@@ -276,7 +292,9 @@ fn named_field(ui: &mut egui::Ui, text: &mut String, name: &str, width: f32) -> 
 
 fn choice(ui: &mut egui::Ui, label: &str, value: &mut String, options: &[&str]) -> bool {
     let mut changed = false;
-    egui::ComboBox::from_label(label)
+    // The label before its combo, as the other fields have theirs.
+    let l = ui.label(label);
+    let r = egui::ComboBox::from_id_salt(label)
         .selected_text(if value.is_empty() {
             "—"
         } else {
@@ -288,6 +306,7 @@ fn choice(ui: &mut egui::Ui, label: &str, value: &mut String, options: &[&str]) 
                 changed |= ui.selectable_value(value, (*o).to_owned(), *o).changed();
             }
         });
+    r.response.labelled_by(l.id);
     changed
 }
 
@@ -357,7 +376,7 @@ fn impedance(ui: &mut egui::Ui, a: &serde_json::Value) {
                         if z["pair"] == true { " diff" } else { "" }
                     ));
                     ui.label(l["layer"].as_str().unwrap_or(""));
-                    match (l["width_nm"].as_i64(), &l["unreachable"]) {
+                    match (length(&l["width_nm"]), &l["unreachable"]) {
                         (Some(wd), _) => ui.label(crate::core::rules::mm(wd)),
                         (None, u) if !u.is_null() => {
                             ui.colored_label(ui.visuals().warn_fg_color, "unreachable")
@@ -365,8 +384,7 @@ fn impedance(ui: &mut egui::Ui, a: &serde_json::Value) {
                         _ => ui.label("—"),
                     };
                     ui.label(
-                        l["gap_nm"]
-                            .as_i64()
+                        length(&l["gap_nm"])
                             .map(crate::core::rules::mm)
                             .unwrap_or_default(),
                     );

@@ -39,7 +39,7 @@ pub fn show(session: &mut Session, board: &str, proposed: Option<&Value>) -> Res
     let s = match proposed {
         None => super::stackup::of(&p.presets, file),
         Some(v) => match v.as_str().and_then(|t| t.strip_prefix("template:")) {
-            Some(t) => super::cmd::template(&preset, t)?,
+            Some(t) => super::cmd::template(&preset, t, &super::stackup::of(&p.presets, file))?,
             None => super::cmd::stackup_from(v, unit)?,
         },
     };
