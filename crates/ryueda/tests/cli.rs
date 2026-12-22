@@ -15160,6 +15160,35 @@ fn text_and_drawings_from_the_cli() {
         "--ops",
         &json!({"text": "REV B"}).to_string(),
     ]);
+    // ryueda 15.C (design 1366): one ask; a list of one is read as it, a
+    // second is refused at its index.
+    p.ok(&[
+        "board",
+        "drawing",
+        "edit",
+        id,
+        "rev",
+        "--ops",
+        &json!([{"text": "REV C"}]).to_string(),
+    ]);
+    let e = p.fails(
+        &[
+            "board",
+            "drawing",
+            "edit",
+            id,
+            "rev",
+            "--ops",
+            &json!([{"text": "A"}, {"text": "B"}]).to_string(),
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/ops/1", "{e}");
+    assert!(
+        e["message"].as_str().unwrap().contains("ryueda batch"),
+        "{e}"
+    );
     p.ok(&["board", "export", id, "--out", "fabd"]);
     assert_ne!(gto("fab0"), gto("fabd"), "the text is in the top silk");
     for top in [&p.direct, &p.daemon] {

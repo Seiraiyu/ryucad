@@ -3217,7 +3217,7 @@ fn dispatch(
         } => crate::board::drawcmd::add(
             session,
             &board,
-            crate::board::route::asks(Some(ops), Value::Null)?,
+            crate::board::route::asks(crate::board::asks::list(Some(ops)), Value::Null)?,
             expected_revision.as_deref(),
         ),
         Request::BoardDrawingEdit {
@@ -3229,7 +3229,7 @@ fn dispatch(
             session,
             &board,
             &drawing,
-            &ops,
+            &serde_json::to_value(&ops.0).expect("inputs serialize"),
             expected_revision.as_deref(),
         ),
         Request::BoardDrawingDelete {

@@ -306,6 +306,175 @@ pub struct PourAsk {
     pub id: Option<String>,
 }
 
+/// A board drawing (`board drawing add --ops`): a layer and one shape as
+/// a footprint's graphic; points and sizes are lengths, a text's rotation
+/// degrees (`rotation`) or millidegrees (`rotation_mdeg`).
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum DrawingAsk {
+    Line(DrawnLine),
+    Rect(DrawnRect),
+    Arc(DrawnArc),
+    Circle(DrawnCircle),
+    Polygon(DrawnPolygon),
+    Bezier(DrawnBezier),
+    Text(DrawnText),
+}
+crate::tagged_by!(DrawingAsk, "type" {
+    "line" => Line, "rect" => Rect, "arc" => Arc, "circle" => Circle,
+    "polygon" => Polygon, "bezier" => Bezier, "text" => Text,
+});
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DrawnLine {
+    pub layer: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub start: PointAsk,
+    pub end: PointAsk,
+    pub width_nm: Length,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DrawnRect {
+    pub layer: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub start: PointAsk,
+    pub end: PointAsk,
+    pub width_nm: Length,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DrawnArc {
+    pub layer: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub start: PointAsk,
+    pub mid: PointAsk,
+    pub end: PointAsk,
+    pub width_nm: Length,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DrawnCircle {
+    pub layer: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub center: PointAsk,
+    pub radius_nm: Length,
+    pub width_nm: Length,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DrawnPolygon {
+    pub layer: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub points: Vec<PointAsk>,
+    pub width_nm: Length,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DrawnBezier {
+    pub layer: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub points: [PointAsk; 4],
+    pub width_nm: Length,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DrawnText {
+    pub layer: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub text: String,
+    pub at: PointAsk,
+    /// Degrees (`"90"`, `"90 deg"`) or whole millidegrees; over
+    /// `rotation_mdeg` when both are given, as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<crate::input::Angle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation_mdeg: Option<i64>,
+    /// Character width and height.
+    pub size_nm: [Length; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thickness_nm: Option<Length>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
+}
+
+/// A drawing's shape kind, as `drawing edit` may change it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DrawnKind {
+    Line,
+    Rect,
+    Arc,
+    Circle,
+    Polygon,
+    Bezier,
+    Text,
+}
+
+/// `board drawing edit --ops`: the keys to change, laid over the
+/// drawing's and checked as a whole drawing; `id` is read and dropped,
+/// as it was.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DrawingEditAsk {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<DrawnKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<PointAsk>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<PointAsk>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mid: Option<PointAsk>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub center: Option<PointAsk>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub points: Option<Vec<PointAsk>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width_nm: Option<Length>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius_nm: Option<Length>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<PointAsk>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<crate::input::Angle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation_mdeg: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_nm: Option<[Length; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thickness_nm: Option<Length>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+}
+
 /// A track's path: points (a pad's or via's reference standing for its
 /// centre), or a contour with arcs.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -1107,5 +1276,83 @@ mod tests {
         .unwrap_err();
         assert_eq!(e.details["pointer"], "/ops/0/whole", "{e:?}");
         assert_eq!(e.details["wanted"], "a boolean", "{e:?}");
+    }
+
+    #[test]
+    fn drawing_asks_round_trip_and_point_at_their_faults() {
+        let v = json!([
+            {"layer": "silk.top", "type": "line", "start": [1000000, 1000000], "end": [2000000, 1000000], "width_nm": 150000},
+            {"layer": "fab.top", "type": "line", "start": ["1mm", "1mm"], "end": ["3mm", "1mm"], "width_nm": 100000, "id": "l"},
+            {"layer": "fab.top", "type": "rect", "start": [0, 0], "end": ["2 mm", "1 mm"], "width_nm": "0.1 mm", "fill": true},
+            {"layer": "drawings", "type": "arc", "start": [0, 0], "mid": ["1 mm", "1 mm"], "end": ["2 mm", 0], "width_nm": 100000},
+            {"layer": "comments", "type": "circle", "center": ["5 mm", "5 mm"], "radius_nm": "1 mm", "width_nm": 0, "fill": false},
+            {"layer": "user.7", "type": "polygon", "points": [[0, 0], ["1 mm", 0], ["1 mm", "1 mm"]], "width_nm": 100000, "fill": true},
+            {"layer": "eco.1", "type": "bezier", "points": [[0, 0], ["1 mm", "1 mm"], ["2 mm", "1 mm"], ["3 mm", 0]], "width_nm": 100000},
+            {"layer": "silk.top", "type": "text", "text": "REV A", "at": ["8", "10"], "rotation": "90", "size_nm": [1000000, 1000000], "thickness_nm": 150000, "id": "rev"},
+            {"layer": "silk.bottom", "type": "text", "text": "B", "at": [0, 0], "rotation_mdeg": 0, "size_nm": ["0.8mm", "0.8mm"], "hidden": true},
+        ]);
+        let ops: crate::input::Ops<DrawingAsk> = read(v.clone(), "/ops").unwrap();
+        assert_eq!(serde_json::to_value(&ops).unwrap(), v);
+        let e = read::<crate::input::Ops<DrawingAsk>>(
+            json!([{"layer": "fab.top", "type": "line", "start": ["1mm", "1mm"], "end": ["3mm", "1mm"]}]),
+            "/ops",
+        )
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/ops/0/width_nm", "{e:?}");
+        let e = read::<crate::input::Ops<DrawingAsk>>(
+            json!([{"layer": "silk.top", "type": "circel"}]),
+            "/ops",
+        )
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/ops/0/type", "{e:?}");
+        assert_eq!(
+            e.details["known"],
+            json!(["line", "rect", "arc", "circle", "polygon", "bezier", "text"]),
+            "{e:?}"
+        );
+        let e = read::<crate::input::Ops<DrawingAsk>>(
+            json!([{"layer": "silk.top", "type": "line", "start": [0, 0], "end": [1, 1], "width_nm": 1, "center": [0, 0]}]),
+            "/ops",
+        )
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/ops/0/center", "{e:?}");
+        assert_eq!(
+            e.details["known"],
+            json!(["layer", "id", "start", "end", "width_nm"]),
+            "{e:?}"
+        );
+        let e = read::<crate::input::Ops<DrawingAsk>>(
+            json!([{"layer": "eco.1", "type": "bezier", "points": [[0, 0], [1, 1]], "width_nm": 1}]),
+            "/ops",
+        )
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/ops/0/points", "{e:?}");
+        // `drawing edit`: one object of keys, or a list of one.
+        for v in [
+            json!({"text": "REV B"}),
+            json!({"start": ["1 mm", "1 mm"], "width_nm": 200000}),
+            json!({"type": "circle", "center": [0, 0], "radius_nm": "1 mm"}),
+            json!({}),
+        ] {
+            let one: crate::input::One<DrawingEditAsk> = read(v.clone(), "/ops").unwrap();
+            assert_eq!(serde_json::to_value(&one).unwrap(), v);
+        }
+        let one: crate::input::One<DrawingEditAsk> = read(json!([{"text": "C"}]), "/ops").unwrap();
+        assert_eq!(serde_json::to_value(&one).unwrap(), json!({"text": "C"}));
+        let e = read::<crate::input::One<DrawingEditAsk>>(
+            json!([{"text": "A"}, {"text": "B"}]),
+            "/ops",
+        )
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/ops/1", "{e:?}");
+        let e = read::<crate::input::One<DrawingEditAsk>>(json!({"txt": "A"}), "/ops").unwrap_err();
+        assert_eq!(e.details["pointer"], "/ops/txt", "{e:?}");
+        assert!(
+            e.details["known"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("text")),
+            "{e:?}"
+        );
     }
 }

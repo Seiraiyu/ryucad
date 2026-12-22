@@ -1563,20 +1563,22 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
-    /// Drawings: `ops` is a list of `{layer, type, …}` as a footprint's graphics.
+    /// Drawings: `ops` is a list of `{layer, type, …}` as a footprint's
+    /// graphics; one alone is a list of one.
     #[serde(rename = "board.drawing.add")]
     BoardDrawingAdd {
         board: String,
-        ops: Value,
+        ops: crate::input::Ops<crate::board::asks::DrawingAsk>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
-    /// A drawing's keys changed: `ops` an object of them.
+    /// A drawing's keys changed: `ops` one object of them (or a list of
+    /// one; design 1366).
     #[serde(rename = "board.drawing.edit")]
     BoardDrawingEdit {
         board: String,
         drawing: String,
-        ops: Value,
+        ops: crate::input::One<crate::board::asks::DrawingEditAsk>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },

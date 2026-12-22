@@ -326,6 +326,22 @@ pub const FLAGS: &[Flag] = &[
             {"type": "line", "to": ["26 mm", "8 mm"]},
             {"type": "line", "to": ["26 mm", "7 mm"]}]}]
     ),
+    flag!(
+        "board drawing add",
+        "ops",
+        "/ops",
+        crate::input::Ops<crate::board::asks::DrawingAsk>,
+        [{"layer": "fab.top", "type": "line", "start": ["1 mm", "1 mm"], "end": ["3 mm", "1 mm"], "width_nm": "0.1 mm"},
+         {"layer": "silk.top", "type": "text", "text": "REV A", "at": ["8 mm", "10 mm"], "rotation": "90",
+          "size_nm": ["1 mm", "1 mm"], "thickness_nm": "0.15 mm", "id": "rev"}]
+    ),
+    flag!(
+        "board drawing edit",
+        "ops",
+        "/ops",
+        crate::input::One<crate::board::asks::DrawingEditAsk>,
+        {"text": "REV B", "at": ["8 mm", "9 mm"]}
+    ),
 ];
 
 /// The flag `--long` of `command`.

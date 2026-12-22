@@ -3527,19 +3527,23 @@ enum DrawingCmd {
         board: String,
         /// JSON: [{layer, type: line|rect|arc|circle|polygon|bezier|text, …,
         /// id?}] as a footprint's graphics; integers are nanometres, strings
-        /// lengths; a text's rotation in degrees as "rotation".
+        /// lengths; a text's rotation in degrees as "rotation". One object
+        /// alone is a list of one.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "OPS")]
+        #[arg(long, value_name = "JSON")]
         ops: String,
         #[command(flatten)]
         expect: Expect,
     },
-    /// Change a drawing's keys: --ops is a JSON object of them.
+    /// Change a drawing's keys: --ops is one JSON object of them.
     Edit {
         board: String,
         drawing: String,
-        /// A JSON list of ops. @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "OPS")]
+        /// One JSON object of the keys to change ({"text": "REV B"},
+        /// {"start": ["1 mm", "1 mm"]}), as `drawing add` writes them; a
+        /// list of one is read as it, and `ryueda batch` takes several.
+        /// @FILE reads it from FILE, - from stdin.
+        #[arg(long, value_name = "JSON")]
         ops: String,
         #[command(flatten)]
         expect: Expect,
@@ -7623,7 +7627,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         Command::Board(BoardCmd::Drawing(DrawingCmd::Add { board, ops, expect })) => {
             Request::BoardDrawingAdd {
                 board: board.clone(),
-                ops: json_arg("--ops", ops)?,
+                ops: json_typed("--ops", "/ops", ops)?,
                 expected_revision: expect.expect.clone(),
             }
         }
@@ -7635,7 +7639,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         })) => Request::BoardDrawingEdit {
             board: board.clone(),
             drawing: drawing.clone(),
-            ops: json_arg("--ops", ops)?,
+            ops: json_typed("--ops", "/ops", ops)?,
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Drawing(DrawingCmd::Delete {
