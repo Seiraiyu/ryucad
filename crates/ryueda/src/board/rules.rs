@@ -277,6 +277,146 @@ pub struct RuleSet {
     /// 16.C).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub return_stitch_max_nm: Option<i64>,
+    /// Copper of one net meeting at less than this is `copper_acute_angle`
+    /// (ryueda 16.D; millidegrees, default 90°).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acute_angle_min_mdeg: Option<i64>,
+    /// A net's merged copper narrower than this is `copper_sliver` (ryueda
+    /// 16.D; default the preset's least track width, 0 off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copper_sliver_min_nm: Option<i64>,
+    /// The layer spans a via may take, as `[from, to]` (ryueda 16.D; none
+    /// set, any).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer_pairs: Option<Vec<[String; 2]>>,
+    /// Edge clearance by an object's kind, over `edge_clearance_nm`
+    /// (ryueda 16.D).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge_clearance_by: Option<EdgeBy>,
+    /// A track leaving an SMD pad runs straight at least this far before
+    /// it bends (ryueda 16.D; default 0.2 mm, 0 off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smd_to_corner_nm: Option<i64>,
+    /// How wide a track may be against its SMD pad (ryueda 16.D).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smd_neck: Option<SmdNeck>,
+    /// Where a track may enter an SMD pad (ryueda 16.D).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smd_entry: Option<SmdEntry>,
+    /// An SMD pad lies at most this far along its copper from a via into
+    /// its net's plane (ryueda 16.D; default 2 mm on capacitors, 0 off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smd_to_plane_max_nm: Option<i64>,
+    /// How narrow a track may neck down, and for how long (ryueda 16.D):
+    /// for the router (ryueda 16.F); judged by no check in 16.D.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub neck: Option<NeckRule>,
+}
+
+/// Edge clearance by an object's kind (ryueda 16.D), over
+/// `edge_clearance_nm`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EdgeBy {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pad: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pour: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hole: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silk: Option<i64>,
+}
+
+impl EdgeBy {
+    /// The entry for a subject of `kind`, by its name; pads of either
+    /// kind are `pad`, arcs are `track`, planes are `pour`.
+    pub fn of(&self, kind: crate::query::Kind) -> Option<(i64, &'static str)> {
+        use crate::query::Kind as K;
+        match kind {
+            K::Track | K::Arc => self.track.map(|v| (v, "track")),
+            K::Via => self.via.map(|v| (v, "via")),
+            K::SmdPad | K::ThPad | K::Pad => self.pad.map(|v| (v, "pad")),
+            K::Pour | K::Plane => self.pour.map(|v| (v, "pour")),
+            K::Hole => self.hole.map(|v| (v, "hole")),
+            K::Silk | K::Text | K::Graphic => self.silk.map(|v| (v, "silk")),
+            _ => None,
+        }
+    }
+
+    pub fn entries(&self) -> [(&'static str, Option<i64>); 6] {
+        [
+            ("track", self.track),
+            ("via", self.via),
+            ("pad", self.pad),
+            ("pour", self.pour),
+            ("hole", self.hole),
+            ("silk", self.silk),
+        ]
+    }
+}
+
+/// How wide a track may be against its SMD pad (ryueda 16.D): its width
+/// as a share of the pad's narrower side, in parts per million.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SmdNeck {
+    pub width_max_ppm: i64,
+}
+
+/// How narrow a track may neck down and for how long (ryueda 16.D; the
+/// router's, 16.F).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NeckRule {
+    pub width_min_nm: i64,
+    pub length_max_nm: i64,
+}
+
+/// Which of an SMD pad's sides a track may enter by (ryueda 16.D): its
+/// short `ends`, its long `sides`, or `any`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntrySides {
+    Any,
+    Ends,
+    Sides,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntryCorners {
+    Allow,
+    Forbid,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntryAngle {
+    Any,
+    Axis,
+}
+
+/// Where a track may enter an SMD pad (ryueda 16.D, Q2186).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SmdEntry {
+    pub sides: EntrySides,
+    pub corners: EntryCorners,
+    pub angle: EntryAngle,
+}
+
+impl SmdEntry {
+    /// Any side, never at a corner, along the edge's normal (Q2186).
+    pub const DEFAULT: SmdEntry = SmdEntry {
+        sides: EntrySides::Any,
+        corners: EntryCorners::Forbid,
+        angle: EntryAngle::Axis,
+    };
 }
 
 /// How a pour meets a pad or via (ryueda 16.C): each field resolves on
@@ -933,6 +1073,76 @@ fn judge_planes(s: &RuleSet, at: &str, out: &mut Vec<Fault>) {
     }
 }
 
+/// A rule set's copper and SMT pad fields (ryueda 16.D): angles inside
+/// (0°, 180°), shares above 0, no negative lengths, layer pairs of two
+/// different layers the board has.
+fn judge_copper(s: &RuleSet, at: &str, copper: usize, out: &mut Vec<Fault>) {
+    let mut fault = |field: String, why: String| {
+        out.push(Fault::error(Code::InvalidDocument, why).with("pointer", field));
+    };
+    if let Some(a) = s.acute_angle_min_mdeg
+        && !(1..180_000).contains(&a)
+    {
+        fault(
+            format!("{at}/acute_angle_min_mdeg"),
+            format!("a least angle lies between 0 and 180 degrees, not {a} millidegrees"),
+        );
+    }
+    if let Some(n) = s.smd_neck
+        && n.width_max_ppm <= 0
+    {
+        fault(
+            format!("{at}/smd_neck/width_max_ppm"),
+            format!(
+                "a track's share of its pad is above 0, not {}",
+                n.width_max_ppm
+            ),
+        );
+    }
+    let mut lengths = vec![
+        ("copper_sliver_min_nm".to_owned(), s.copper_sliver_min_nm),
+        ("smd_to_corner_nm".to_owned(), s.smd_to_corner_nm),
+        ("smd_to_plane_max_nm".to_owned(), s.smd_to_plane_max_nm),
+    ];
+    if let Some(n) = s.neck {
+        if n.width_min_nm <= 0 {
+            fault(
+                format!("{at}/neck/width_min_nm"),
+                format!("a neck's least width is above 0, not {} nm", n.width_min_nm),
+            );
+        }
+        lengths.push(("neck/length_max_nm".to_owned(), Some(n.length_max_nm)));
+    }
+    if let Some(e) = s.edge_clearance_by {
+        for (k, v) in e.entries() {
+            lengths.push((format!("edge_clearance_by/{k}"), v));
+        }
+    }
+    for (k, v) in lengths {
+        if let Some(v) = v
+            && v < 0
+        {
+            fault(format!("{at}/{k}"), format!("{v} nm is negative"));
+        }
+    }
+    for (i, [a, b]) in s.layer_pairs.iter().flatten().enumerate() {
+        for (j, l) in [a, b].into_iter().enumerate() {
+            if super::file::CopperLayer::parse_short(l, copper).is_none() {
+                fault(
+                    format!("{at}/layer_pairs/{i}/{j}"),
+                    format!("the board has no copper layer {l}"),
+                );
+            }
+        }
+        if a == b {
+            fault(
+                format!("{at}/layer_pairs/{i}"),
+                format!("a layer pair joins two layers, not {a} to itself"),
+            );
+        }
+    }
+}
+
 fn judge_openings(s: &RuleSet, at: &str, out: &mut Vec<Fault>) {
     let mut change = |field: String, v: Option<i64>| {
         if let Some(v) = v
@@ -969,6 +1179,7 @@ fn judge_openings(s: &RuleSet, at: &str, out: &mut Vec<Fault>) {
 pub fn judge(r: &RulesFile, preset: &Preset, classes: &BTreeSet<Id>, copper: usize) -> Vec<Fault> {
     let mut out = Vec::new();
     judge_set(&r.defaults, preset, "/defaults", false, &mut out);
+    judge_copper(&r.defaults, "/defaults", copper, &mut out);
     for (id, s) in &r.classes {
         let at = format!("/classes/{id}");
         if !classes.contains(id) {
@@ -983,6 +1194,7 @@ pub fn judge(r: &RulesFile, preset: &Preset, classes: &BTreeSet<Id>, copper: usi
             continue;
         }
         judge_set(s, preset, &at, true, &mut out);
+        judge_copper(s, &at, copper, &mut out);
     }
     for (id, w) in &r.waivers {
         if NOT_WAIVABLE.contains(&w.code) {
@@ -1164,6 +1376,7 @@ fn judge_scoped(
             }
         }
         judge_set(&rest, p, &format!("{at}/set"), true, out);
+        judge_copper(&rest, &format!("{at}/set"), copper, out);
     }
     for name in r.severity.keys() {
         let at = format!("/severity/{name}");
@@ -1300,6 +1513,29 @@ pub struct Rules {
 pub struct PartFacts {
     pub refdes: Option<String>,
     pub footprint: Option<String>,
+    /// Its library component's category (`capacitor`), for 16.D's
+    /// `category` scopes and `smd_to_plane`'s default.
+    pub category: Option<String>,
+}
+
+/// Each occurrence's category by its local reference (ryueda 16.D): its
+/// placed library component's, given or from its prefix, as
+/// `board select` reads it.
+pub fn part_categories(
+    p: &crate::project::Project,
+    design: &crate::id::Id,
+    n: &crate::netlist::Netlist,
+) -> BTreeMap<String, String> {
+    n.occurrences
+        .iter()
+        .filter_map(|o| {
+            let lc = crate::erc::placed_libcomp(p, &o.of)?.item.as_ref().ok()?;
+            Some((
+                super::occ::local(design, &o.reference),
+                lc.category().0.as_str().to_owned(),
+            ))
+        })
+        .collect()
 }
 
 /// The placement grid when the rules give none: 0.1 mm.
@@ -1726,7 +1962,11 @@ impl Rules {
     }
 
     /// The parts' facts, from the board's occurrences (ryueda 16.A).
-    pub fn with_parts(mut self, occs: &[super::occ::Occ]) -> Rules {
+    pub fn with_parts(
+        mut self,
+        occs: &[super::occ::Occ],
+        categories: &BTreeMap<String, String>,
+    ) -> Rules {
         self.parts = occs
             .iter()
             .map(|o| {
@@ -1735,6 +1975,7 @@ impl Rules {
                     PartFacts {
                         refdes: o.refdes.clone(),
                         footprint: o.footprint_ref.clone(),
+                        category: categories.get(&o.reference).cloned(),
                     },
                 )
             })
@@ -1782,6 +2023,7 @@ impl Rules {
             s.part = Some(label);
             if let Some(f) = labels.get(label) {
                 s.footprint = f.footprint.as_deref();
+                s.category = f.category.as_deref();
             }
         }
         s
@@ -1847,7 +2089,19 @@ impl Rules {
         )
     }
 
+    /// An item's edge clearance: the first level (scoped rule, class,
+    /// board) whose `edge_clearance_by` sets its kind's entry (ryueda
+    /// 16.D), else the plain `edge_clearance_nm`'s answer.
     pub fn edge_clearance_for(&self, s: &crate::query::Subject) -> Resolved {
+        if let Some(kind) = s.kind
+            && let Some(((value, name), source)) =
+                self.level_of(s, |x| x.edge_clearance_by.and_then(|e| e.of(kind)))
+        {
+            return Resolved {
+                value,
+                source: format!("{source} edge_clearance_by.{name}"),
+            };
+        }
         let p = &self.preset;
         self.pick_for(
             s,
@@ -2009,6 +2263,15 @@ impl Rules {
             .chain(self.file.classes.values())
             .chain(self.order.iter().map(|(_, r)| &r.set))
             .any(|s| s.edge_clearance_nm.is_some())
+    }
+
+    /// Whether any level sets `edge_clearance_by` (ryueda 16.D): then
+    /// every item's edge clearance is resolved by its kind.
+    pub fn has_edge_by(&self) -> bool {
+        std::iter::once(&self.file.defaults)
+            .chain(self.file.classes.values())
+            .chain(self.order.iter().map(|(_, r)| &r.set))
+            .any(|s| s.edge_clearance_by.is_some())
     }
 
     fn set_json(&self, net: Option<&str>) -> serde_json::Value {
@@ -2272,6 +2535,91 @@ impl Rules {
             .map_or(2_000_000, |x| x.0)
     }
 
+    /// The least angle copper of one net may meet at (ryueda 16.D): the
+    /// level's, else 90° from ryueda.
+    pub fn acute_angle_min_of(&self, s: &crate::query::Subject) -> Resolved {
+        self.level_of(s, |x| x.acute_angle_min_mdeg).map_or(
+            Resolved {
+                value: 90_000,
+                source: "ryueda".into(),
+            },
+            |(value, source)| Resolved { value, source },
+        )
+    }
+
+    /// The least width of a net's merged copper (ryueda 16.D, Q2184): the
+    /// level's, else the preset's least track width. 0 is off.
+    pub fn copper_sliver_min_of(&self, s: &crate::query::Subject) -> Resolved {
+        self.level_of(s, |x| x.copper_sliver_min_nm).map_or(
+            Resolved {
+                value: self.preset.track_width_min_nm,
+                source: format!("preset:{}", self.preset.name),
+            },
+            |(value, source)| Resolved { value, source },
+        )
+    }
+
+    /// The largest least [`Rules::copper_sliver_min_of`] can give any
+    /// subject: the preset's, the board's, every class's and every scoped
+    /// rule's. Copper at least this wide (less the slack) is never a
+    /// sliver, whatever its net or layer (ryueda 16.D's bars).
+    pub fn copper_sliver_min_max(&self) -> i64 {
+        std::iter::once(&self.file.defaults)
+            .chain(self.file.classes.values())
+            .chain(self.order.iter().map(|(_, r)| &r.set))
+            .filter_map(|x| x.copper_sliver_min_nm)
+            .fold(self.preset.track_width_min_nm, i64::max)
+    }
+
+    /// A track's least straight run out of an SMD pad (ryueda 16.D,
+    /// Q2185): the level's, else 0.2 mm from ryueda; `None` is off (0).
+    pub fn smd_to_corner_of(&self, s: &crate::query::Subject) -> Option<Resolved> {
+        let (value, source) = self
+            .level_of(s, |x| x.smd_to_corner_nm)
+            .unwrap_or((200_000, "ryueda".into()));
+        (value > 0).then_some(Resolved { value, source })
+    }
+
+    /// A track's largest share of its SMD pad's narrower side, in ppm
+    /// (ryueda 16.D): the level's, else 100 % from ryueda.
+    pub fn smd_neck_of(&self, s: &crate::query::Subject) -> Option<Resolved> {
+        let (value, source) = self
+            .level_of(s, |x| x.smd_neck.map(|n| n.width_max_ppm))
+            .unwrap_or((1_000_000, "ryueda".into()));
+        Some(Resolved { value, source })
+    }
+
+    /// Where a track may enter an SMD pad (ryueda 16.D, Q2186): the
+    /// level's, else [`SmdEntry::DEFAULT`] from ryueda.
+    pub fn smd_entry_of(&self, s: &crate::query::Subject) -> Option<(SmdEntry, String)> {
+        Some(
+            self.level_of(s, |x| x.smd_entry)
+                .unwrap_or((SmdEntry::DEFAULT, "ryueda".into())),
+        )
+    }
+
+    /// How far along its copper an SMD pad may lie from a via into its
+    /// net's plane (ryueda 16.D, Q2187): the level's, else 2 mm from
+    /// ryueda for a capacitor's pad only; `None` is off (0).
+    pub fn smd_to_plane_of(&self, s: &crate::query::Subject) -> Option<Resolved> {
+        let (value, source) = self.level_of(s, |x| x.smd_to_plane_max_nm).or_else(|| {
+            (s.category == Some("capacitor")).then(|| (2_000_000, "ryueda".to_owned()))
+        })?;
+        (value > 0).then_some(Resolved { value, source })
+    }
+
+    /// The layer spans a via may take (ryueda 16.D): the level's; `None`
+    /// is any.
+    pub fn layer_pairs_of(&self, s: &crate::query::Subject) -> Option<(Vec<[String; 2]>, String)> {
+        self.level_of(s, |x| x.layer_pairs.clone())
+    }
+
+    /// How narrow a track may neck down (ryueda 16.D): the level's only,
+    /// for the router (16.F).
+    pub fn neck_of(&self, s: &crate::query::Subject) -> Option<(NeckRule, String)> {
+        self.level_of(s, |x| x.neck)
+    }
+
     /// Whether any level sets a least neck (ryueda 16.C).
     pub fn has_necks(&self) -> bool {
         std::iter::once(&self.file.defaults)
@@ -2368,6 +2716,17 @@ impl Rules {
     }
 
     pub fn silk_to_edge_of(&self, owner: &crate::query::Subject) -> Resolved {
+        // An `edge_clearance_by.silk` entry, where a level sets one (ryueda
+        // 16.D), else the silk rule's.
+        if let Some(((value, name), source)) = self.level_of(owner, |x| {
+            x.edge_clearance_by
+                .and_then(|e| e.of(crate::query::Kind::Silk))
+        }) {
+            return Resolved {
+                value,
+                source: format!("{source} edge_clearance_by.{name}"),
+            };
+        }
         self.pick_for(owner, |s| s.silk_to_edge_nm, 0, 0)
     }
 
@@ -2725,9 +3084,10 @@ pub fn of(p: &crate::project::Project, b: &super::load::BoardFiles) -> crate::er
         .unwrap_or_else(|| std::sync::Arc::new(super::preset::DEFAULT.clone()));
     let (n, occs) = super::occ::occurrences(p, &file.design)?;
     let rules = b.rules.as_ref().and_then(|l| l.item.as_ref().ok());
+    let cats = part_categories(p, &file.design, &n);
     Ok(Rules::new(preset, rules, &n)
         .with_stackup(&super::stackup::of(&p.presets, file))
-        .with_parts(&occs))
+        .with_parts(&occs, &cats))
 }
 
 /// Codes a waiver can't waive: a short is a different circuit from the
@@ -2757,6 +3117,13 @@ pub fn measurement(code: Code, details: &serde_json::Value) -> Option<(i64, bool
         Code::PlacementConstraintUnmet => Some((get("distance_nm")?, true)),
         // 12.E's: a longer decoupling loop is worse.
         Code::PiDecouplingFar => Some((get("loop_nm")?, true)),
+        // 16.D's: a longer stub or plane path, a wider neck, a sharper
+        // angle, a thinner sliver or a shorter exit is worse.
+        Code::CopperAntenna | Code::SmdToPlane => Some((get("length_nm")?, true)),
+        Code::CopperAcuteAngle => Some((get("angle_mdeg")?, false)),
+        Code::CopperSliver => Some((get("width_nm")?, false)),
+        Code::SmdToCorner => Some((get("length_nm")?, false)),
+        Code::SmdNeck => Some((get("share_ppm")?, true)),
         Code::DrcDrill => {
             let d = get("drill_nm")?;
             Some((d, get("max_nm").is_some_and(|m| d > m)))
@@ -2947,6 +3314,127 @@ impl Rules {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn copper_and_smt_keys_read_resolve_and_refuse() {
+        use crate::board::preset::JLC_4L;
+        use crate::query::{Kind, Subject};
+        let file: RulesFile = serde_json::from_str(
+            r#"{
+                "defaults":{"acute_angle_min_mdeg":60000,"copper_sliver_min_nm":100000,
+                            "smd_to_corner_nm":250000,"smd_neck":{"width_max_ppm":800000},
+                            "smd_entry":{"sides":"ends","corners":"forbid","angle":"axis"},
+                            "smd_to_plane_max_nm":1500000,
+                            "layer_pairs":[["top","bottom"],["top","in1"]],
+                            "edge_clearance_by":{"via":400000,"pour":600000},
+                            "neck":{"width_min_nm":100000,"length_max_nm":500000}}}"#,
+        )
+        .unwrap();
+        let r = Rules::from_parts(
+            std::sync::Arc::new(JLC_4L.clone()),
+            Some(file),
+            Default::default(),
+        );
+        let t = Subject {
+            kind: Some(Kind::Track),
+            net: Some("a"),
+            ..Default::default()
+        };
+        assert_eq!(r.acute_angle_min_of(&t).value, 60_000);
+        assert_eq!(r.copper_sliver_min_of(&t).value, 100_000);
+        assert_eq!(r.smd_to_corner_of(&t).unwrap().value, 250_000);
+        assert_eq!(r.smd_neck_of(&t).unwrap().value, 800_000);
+        assert_eq!(r.smd_entry_of(&t).unwrap().0.sides, EntrySides::Ends);
+        assert_eq!(r.smd_to_plane_of(&t).unwrap().value, 1_500_000);
+        assert_eq!(r.layer_pairs_of(&t).unwrap().0.len(), 2);
+        assert_eq!(r.neck_of(&t).unwrap().0.width_min_nm, 100_000);
+        let v = Subject {
+            kind: Some(Kind::Via),
+            ..Default::default()
+        };
+        let e = r.edge_clearance_for(&v);
+        assert_eq!(e.value, 400_000);
+        assert_eq!(e.source, "board edge_clearance_by.via");
+        // A track keeps the plain edge clearance: the preset's.
+        assert_eq!(r.edge_clearance_for(&t).value, JLC_4L.edge_clearance_nm);
+        // Defaults with no file: 90°, the preset's least track width, 0.2 mm,
+        // 100 %, corners forbidden on axis, 2 mm on capacitors only.
+        let d = Rules::from_parts(
+            std::sync::Arc::new(JLC_4L.clone()),
+            None,
+            Default::default(),
+        );
+        assert_eq!(d.acute_angle_min_of(&t).value, 90_000);
+        assert_eq!(d.copper_sliver_min_of(&t).value, JLC_4L.track_width_min_nm);
+        assert_eq!(d.smd_to_corner_of(&t).unwrap().value, 200_000);
+        assert_eq!(d.smd_neck_of(&t).unwrap().value, 1_000_000);
+        assert_eq!(d.smd_entry_of(&t).unwrap().0, SmdEntry::DEFAULT);
+        assert!(d.layer_pairs_of(&t).is_none());
+        assert!(d.neck_of(&t).is_none());
+        let cap = Subject {
+            category: Some("capacitor"),
+            ..t
+        };
+        assert!(d.smd_to_plane_of(&t).is_none());
+        assert_eq!(d.smd_to_plane_of(&cap).unwrap().value, 2_000_000);
+        // Refused: an unknown layer, a pair of one layer, a share of 0, an
+        // angle at or past 180°, a negative length.
+        for bad in [
+            r#""layer_pairs":[["top","in9"]]"#,
+            r#""layer_pairs":[["top","top"]]"#,
+            r#""smd_neck":{"width_max_ppm":0}"#,
+            r#""acute_angle_min_mdeg":180000"#,
+            r#""copper_sliver_min_nm":-1"#,
+            r#""edge_clearance_by":{"pad":-1}"#,
+            r#""neck":{"width_min_nm":0,"length_max_nm":1}"#,
+        ] {
+            let f: RulesFile =
+                serde_json::from_str(&format!(r#"{{"defaults":{{{bad}}}}}"#)).unwrap();
+            assert!(
+                !judge(&f, &JLC_4L, &BTreeSet::new(), 4).is_empty(),
+                "{bad} refused"
+            );
+        }
+        // And in a scoped rule.
+        let f: RulesFile = serde_json::from_str(
+            r#"{"scoped":{"x":{"priority":1,
+                "scope":{"kind":"via"},"set":{"layer_pairs":[["top","in7"]]}}}}"#,
+        )
+        .unwrap();
+        assert!(!judge(&f, &JLC_4L, &BTreeSet::new(), 4).is_empty());
+    }
+
+    #[test]
+    fn copper_and_smt_codes_waive_by_their_measurement() {
+        use serde_json::json;
+        let at = |c, d| measurement(c, &d);
+        assert_eq!(
+            at(Code::CopperAntenna, json!({"length_nm": 400000})),
+            Some((400_000, true))
+        );
+        assert_eq!(
+            at(Code::CopperAcuteAngle, json!({"angle_mdeg": 45000})),
+            Some((45_000, false))
+        );
+        assert_eq!(
+            at(Code::CopperSliver, json!({"width_nm": 80000})),
+            Some((80_000, false))
+        );
+        assert_eq!(
+            at(Code::SmdToCorner, json!({"length_nm": 100000})),
+            Some((100_000, false))
+        );
+        assert_eq!(
+            at(Code::SmdNeck, json!({"share_ppm": 1200000})),
+            Some((1_200_000, true))
+        );
+        assert_eq!(
+            at(Code::SmdToPlane, json!({"length_nm": 3000000})),
+            Some((3_000_000, true))
+        );
+        assert_eq!(at(Code::SmdEntry, json!({})), None);
+        assert_eq!(at(Code::DrcLayerPair, json!({})), None);
+    }
+
     #[test]
     fn silk_rules_resolve_by_scope_and_from_the_preset() {
         use super::*;

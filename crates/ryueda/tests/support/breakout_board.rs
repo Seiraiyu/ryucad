@@ -193,6 +193,44 @@ pub fn script() -> Vec<Vec<String>> {
             "--ops",
             "[{\"ref\":\"J1\",\"fields\":{\"reference\":{\"hidden\":true}}}]",
         ],
+        // 16.D (smd_entry, copper_acute_angle): the three tracks that met
+        // their pads at an angle re-pathed to leave each along its axis
+        // and bend 0.2 mm or more out; vin_c2's new run also meets
+        // vin_loop square at U2/1, not at 74 degrees.
+        &[
+            "board",
+            "track",
+            "edit",
+            "q7smdsgi6u",
+            "gnd_c2",
+            "--path",
+            "1.6,4.23",
+            "1.67,4.3",
+            "C2/2",
+        ],
+        &[
+            "board",
+            "track",
+            "edit",
+            "q7smdsgi6u",
+            "gnd_u1_1",
+            "--path",
+            "U1/1",
+            "10.45,8.475",
+            "10.2,8.6",
+        ],
+        &[
+            "board",
+            "track",
+            "edit",
+            "q7smdsgi6u",
+            "vin_c2",
+            "--path",
+            "C2/1",
+            "5.48,3.77",
+            "5.86,3.5",
+            "U2/1",
+        ],
     ];
     commands
         .iter()

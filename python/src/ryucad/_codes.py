@@ -524,6 +524,14 @@ class Code(str, Enum):
     POUR_EMPTY = "pour_empty"
     POUR_THERMAL_STARVED = "pour_thermal_starved"
     POUR_NECK = "pour_neck"
+    COPPER_ANTENNA = "copper_antenna"
+    COPPER_ACUTE_ANGLE = "copper_acute_angle"
+    COPPER_SLIVER = "copper_sliver"
+    DRC_LAYER_PAIR = "drc_layer_pair"
+    SMD_TO_CORNER = "smd_to_corner"
+    SMD_NECK = "smd_neck"
+    SMD_ENTRY = "smd_entry"
+    SMD_TO_PLANE = "smd_to_plane"
     ROUTE_BLOCKED = "route_blocked"
     ROUTE_AMBIGUOUS = "route_ambiguous"
     ROUTE_NO_ROOM = "route_no_room"
@@ -1205,6 +1213,14 @@ EXIT: dict[Code, int] = {
     Code.POUR_EMPTY: 1,
     Code.POUR_THERMAL_STARVED: 1,
     Code.POUR_NECK: 1,
+    Code.COPPER_ANTENNA: 1,
+    Code.COPPER_ACUTE_ANGLE: 1,
+    Code.COPPER_SLIVER: 1,
+    Code.DRC_LAYER_PAIR: 1,
+    Code.SMD_TO_CORNER: 1,
+    Code.SMD_NECK: 1,
+    Code.SMD_ENTRY: 1,
+    Code.SMD_TO_PLANE: 1,
     Code.ROUTE_BLOCKED: 1,
     Code.ROUTE_AMBIGUOUS: 1,
     Code.ROUTE_NO_ROOM: 1,
