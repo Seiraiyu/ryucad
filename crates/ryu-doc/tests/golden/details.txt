@@ -1896,6 +1896,19 @@ sim_net_not_found exit 1 "Sim net not found"
   net str The reference as written.
   sim str The testbench.
   design str The design it was looked for in.
+  closest arr Up to three of the design's nets nearest it by edit distance, as a testbench writes them (22.E).
+  forms arr For a `node:` reference, the testbench's own nodes (`node:drv`).
+
+sim_net_tied exit 1 "Sim net tied"
+  sim str The testbench.
+  net str The net tied, as a testbench writes it (`rail:vin`).
+  left_out arr The parts left out that touched it: `{component, refdes, how}`.
+  ohms num The tie's resistance to ground.
+
+sim_unsettled exit 1 "Sim unsettled"
+  sim str The testbench.
+  analysis str The transient.
+  max num Where it stopped, its `max`, in seconds.
 
 si_touchstone_parse exit 1 "Si touchstone parse"
   line num The line at fault.
