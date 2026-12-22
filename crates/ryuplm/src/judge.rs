@@ -68,51 +68,7 @@ pub fn config(src: &dyn Source) -> Result<Config, Fault> {
 }
 
 pub fn all(src: &dyn Source, cat: &Catalogue, cx: &Context) -> Vec<Fault> {
-    let mut out: Vec<Fault> = cat.faults.iter().cloned().map(err).collect();
-    let config = match config(src) {
-        Ok(c) => Some(c),
-        Err(f) => {
-            out.push(f);
-            None
-        }
-    };
-    out.extend(
-        crate::import::judge(src, cat, config.as_ref())
-            .into_iter()
-            .map(err),
-    );
-    out.extend(per_item(cat, |id, item| item_faults(cat, id, item)));
-    out.extend(crate::links::judge(cat).into_iter().map(err));
-    out.extend(crate::bom::judge(cat).into_iter().map(err));
-    out.extend(crate::documents::judge(src, cat));
-    out.extend(crate::ecos::judge(src, cat));
-    if let Some(c) = &config {
-        out.extend(
-            per_item(cat, |id, item| item_properties(cat, c, id, item))
-                .into_iter()
-                .map(err),
-        );
-        out.extend(crate::numbers::duplicates(src, cat).into_iter().map(err));
-        out.extend(crate::numbers::unschemed(cat, c).into_iter().map(warn));
-        out.extend(
-            crate::numbers::document_duplicates(src, cat)
-                .into_iter()
-                .map(err),
-        );
-        out.extend(
-            crate::numbers::document_unschemed(cat, c)
-                .into_iter()
-                .map(warn),
-        );
-        out.extend(elsewhere(cat, cx));
-        out.extend(crate::numbers::eco_unschemed(cat, c).into_iter().map(warn));
-        out.extend(
-            crate::import::history::foreign(src, cat, c)
-                .into_iter()
-                .map(warn),
-        );
-    }
-    out
+    crate::judged::Judged::of(src, cat, cx).faults()
 }
 
 /// The per-item findings [`all`] gives `id` first: its AML, class,
