@@ -142,7 +142,9 @@ jobs:
         # until 30.D's third dispatch passed 4,096 under ASan alone (its
         # corpus stays near 80 MB in release), so 6,144;
         # and the largest `rss:` of the last 15 runs' green jobs for the
-        # rest (boolean 2,215, sheet 1,819, drawing 1,423). The peaks are
+        # rest (boolean 2,215, sheet 1,819, drawing 1,423), and unite's
+        # 4,096 from its first runs, past 2,048 at five minutes with a 35 MB
+        # live heap (ryucad 55.A). The peaks are
         # in docs/claude/kernel-work.md (Fuzzing memory). -malloc_limit_mb
         # keeps one allocation over 2 GB loud whatever the RSS limit. The
         # feature, sweep, offset, tweak, edit, projection, self_union and
@@ -152,7 +154,7 @@ jobs:
         # rest keep libFuzzer's 1,200 s.
         env:
           ASAN_OPTIONS: quarantine_size_mb=64:allocator_release_to_os_interval_ms=1000
-          RSS_LIMIT_MB: ${{ fromJSON('{"feature":6144,"sweep":4096,"boolean":4096,"offset":4096,"tolerant":6144,"self_union":4096,"sheet":4096,"drawing":4096}')[matrix.target] || 2048 }}
+          RSS_LIMIT_MB: ${{ fromJSON('{"feature":6144,"sweep":4096,"boolean":4096,"offset":4096,"tolerant":6144,"self_union":4096,"sheet":4096,"drawing":4096,"unite":4096}')[matrix.target] || 2048 }}
           TIMEOUT_S: ${{ fromJSON('{"feature":600,"sweep":600,"offset":600,"tweak":600,"edit":600,"projection":600,"self_union":600,"tolerant":600}')[matrix.target] || 1200 }}
         # The same line a minute as Build's, so a run near the runner's
         # edge says so.

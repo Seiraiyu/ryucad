@@ -1,8 +1,10 @@
 //! Overlapping loops from bytes united (ryucad 55.A): squares, circles
 //! and NURBS blobs in either orientation. Every answer is a typed refusal
 //! or a profile whose area is at most the loops' total area, whose
-//! segments all name a source, and which unites again to the same bits.
-//! Any panic is a bug.
+//! segments all name a source. Any panic is a bug. Each case unites once:
+//! a second union to check the bits doubled ASan's churn (its RSS passed
+//! 2 GB with a 35 MB live heap), and determinism is the `text` golden's
+//! and `sweep::unite`'s unit tests' to check.
 
 #![no_main]
 
@@ -99,7 +101,7 @@ fuzz_target!(|data: &[u8]| {
         return;
     }
     let work = Work::unlimited().with_budget(ryukei_testkit::FUZZ_BUDGET);
-    let Ok(u) = unite_loops_with(OpKey(0x55), Frame::WORLD, loops.clone(), &work) else {
+    let Ok(u) = unite_loops_with(OpKey(0x55), Frame::WORLD, loops, &work) else {
         return;
     };
     let area: f64 = u
@@ -119,11 +121,4 @@ fuzz_target!(|data: &[u8]| {
             }
         }
     }
-    let again = unite_loops_with(
-        OpKey(0x55),
-        Frame::WORLD,
-        loops,
-        &Work::unlimited().with_budget(ryukei_testkit::FUZZ_BUDGET),
-    );
-    assert_eq!(again.ok(), Some(u), "deterministic");
 });
