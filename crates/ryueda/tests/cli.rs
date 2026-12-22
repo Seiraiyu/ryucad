@@ -12256,6 +12256,23 @@ fn the_rp2040_board_is_routed_clean_and_exports() {
         .into_iter()
         .partition(|f| f.starts_with("drc_connect_off_centre "));
     assert_eq!(off, RP2040_OFF_CENTRE, "{d}");
+    // ryueda 16.E's drc_under_part warnings, by part: tracks and vias of
+    // nets a part has no pad on, under its courtyard, which the default
+    // (`warn`) reports (the coxswain's Task 28 ruling: cause A). None is
+    // under a fine-pitch part, which would be an error.
+    let (under, routed): (Vec<String>, Vec<String>) = routed
+        .into_iter()
+        .partition(|f| f.starts_with("drc_under_part "));
+    let mut by_part: std::collections::BTreeMap<String, usize> = Default::default();
+    for f in unwaived(&d["findings"]).as_array().unwrap() {
+        if f["code"] == "drc_under_part" {
+            let part = f["details"]["part"].as_str().unwrap();
+            *by_part.entry(part.rsplit(':').next().unwrap().to_owned()).or_default() += 1;
+        }
+    }
+    let by_part: Vec<(&str, usize)> = by_part.iter().map(|(c, n)| (c.as_str(), *n)).collect();
+    assert_eq!(by_part, RP2040_UNDER_PART, "{d}");
+    assert_eq!(under.len(), RP2040_UNDER_PART.iter().map(|(_, n)| n).sum::<usize>());
     // ryueda 16.D's copper and SMT pad rules, on by default, find these
     // warnings in round 8.D's routing (the coxswain's Task 22 ruling: no
     // waiver, they stay in `board drc`). 16.F's router is to route them
@@ -12270,7 +12287,9 @@ fn the_rp2040_board_is_routed_clean_and_exports() {
     assert_eq!(by_code, RP2040_16D, "{d}");
     assert_eq!(
         s["warnings"],
-        RP2040_OFF_CENTRE.len() + RP2040_16D.iter().map(|(_, n)| n).sum::<usize>(),
+        RP2040_OFF_CENTRE.len()
+            + RP2040_16D.iter().map(|(_, n)| n).sum::<usize>()
+            + RP2040_UNDER_PART.iter().map(|(_, n)| n).sum::<usize>(),
         "{s}"
     );
     // And no waiver: the EP's nine thermal vias, waived as drc_via_in_pad
@@ -12348,8 +12367,24 @@ const RP2040_16D: &[(&str, usize)] = &[
     ("copper_acute_angle", 9),
     ("smd_entry", 39),
     ("smd_neck", 2),
-    ("smd_to_corner", 27),
+    // 29 since ryueda 16.E: the router keeps off parts' courtyards, so
+    // r40's search (C2/1 to via/v23) takes a path whose first corner is
+    // 127 µm from C2/1; and r207's (D3/2 to via/v3led) bends near D3/2
+    // now that v3led sits clear of J6.
+    ("smd_to_corner", 29),
     ("smd_to_plane", 4),
+];
+
+/// The RP2040's drc_under_part warnings under ryueda 16.E's default
+/// (`warn`), by part.
+const RP2040_UNDER_PART: &[(&str, usize)] = &[
+    ("C3", 2),
+    ("J10", 1),
+    ("R10", 1),
+    ("R5", 1),
+    ("SW1", 8),
+    ("SW2", 3),
+    ("U1", 3),
 ];
 
 /// `drc_connect_off_centre` (#1664): each by its message, sorted.
