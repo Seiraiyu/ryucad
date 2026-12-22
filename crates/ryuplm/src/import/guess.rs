@@ -388,7 +388,7 @@ pub fn todo(m: &Mapping, table: &Table) -> Vec<String> {
             _ => continue,
         };
         out.push(format!(
-            "aml.{g}: {:?} gives its {has} but no column its {lacks}; map aml.{g}.{lacks}, or leave aml.{g}.{has} out",
+            "aml.{g}: {:?} gives its {has} but no column its {lacks}; map aml.{g}.{lacks}, or leave aml.{g}.{has} out (aml.incomplete: skip then imports a row with one half without its entry)",
             f.from
         ));
     }
@@ -703,7 +703,7 @@ pub(crate) mod tests {
         assert_eq!(
             todo(&m, &t),
             [
-                "aml.0: \"Manufacturer\" gives its manufacturer but no column its mpn; map aml.0.mpn, or leave aml.0.manufacturer out"
+                "aml.0: \"Manufacturer\" gives its manufacturer but no column its mpn; map aml.0.mpn, or leave aml.0.manufacturer out (aml.incomplete: skip then imports a row with one half without its entry)"
             ]
         );
         let t = table(&["PN", "Manufacturer 2", "MPN 2", "MPN 3"]);
@@ -711,7 +711,7 @@ pub(crate) mod tests {
         assert_eq!(
             todo(&m, &t),
             [
-                "aml.2: \"MPN 3\" gives its mpn but no column its manufacturer; map aml.2.manufacturer, or leave aml.2.mpn out"
+                "aml.2: \"MPN 3\" gives its mpn but no column its manufacturer; map aml.2.manufacturer, or leave aml.2.mpn out (aml.incomplete: skip then imports a row with one half without its entry)"
             ]
         );
         let (_d, root) = crate::server::tests::catalogue();
