@@ -2620,6 +2620,7 @@ dependencies = [
  "ryu-standards",
  "ryucad-doc",
  "ryueda-parts",
+ "ryufield",
  "ryuformats",
  "ryukei",
  "ryumate",
@@ -2681,6 +2682,7 @@ dependencies = [
  "miniz_oxide 0.8.9",
  "pdf-writer",
  "rayon",
+ "regex-lite",
  "resvg",
  "ryu-board",
  "ryu-cfb",
@@ -2723,6 +2725,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ryufield"
+version = "0.0.0"
+dependencies = [
+ "rayon",
+ "ryukei",
+]
+
+[[package]]
 name = "ryuformats"
 version = "0.0.0"
 dependencies = [
@@ -2755,6 +2765,7 @@ dependencies = [
  "ryu-board",
  "ryu-cfb",
  "ryu-copper",
+ "ryu-draw",
  "ryu-ipc2581",
  "ryu-mcad",
  "ryu-route",
@@ -2766,6 +2777,7 @@ dependencies = [
  "ryudfm",
  "ryueda",
  "ryueda-parts",
+ "ryufield",
  "ryuformats",
  "ryukei",
  "ryukei-testkit",
