@@ -345,16 +345,22 @@ impl Builder<'_> {
             .iter()
             .position(|x| crate::board::occ::local(self.design, &x.id) == local)
             .ok_or_else(|| {
+                let locals: Vec<String> = n
+                    .nets
+                    .iter()
+                    .map(|x| crate::board::occ::local(self.design, &x.id))
+                    .collect();
                 Error::new(
                     Code::SimNetNotFound,
                     format!(
-                        "design {} has no net {text}; `ryueda netlist` lists its nets",
+                        "design {} has no net {text}; `ryueda sim nets` lists them as a testbench writes them",
                         self.design
                     ),
                 )
                 .with("net", text)
                 .with("sim", self.sim)
                 .with("design", self.design)
+                .with("closest", super::bench::closest(locals.iter(), text))
             })?;
         Ok(self.node(n, i))
     }
@@ -949,6 +955,63 @@ fn infer(lc: &LibComp, o: &Occurrence) -> Option<(Builtin, String)> {
     (o.pins.len() == 2 && super::value::read(value, dim).is_some()).then(|| (b, value.to_owned()))
 }
 
+/// The parts a testbench of design `d` (cut to `scope`) would leave
+/// out, by the net index each touches, sorted by reference: `sim nets`'
+/// `left_out`. A part whose binding is at fault is listed as left out
+/// with `how: "fault"`, since a run would refuse it.
+pub fn left_out_by_net(
+    p: &Project,
+    n: &Netlist,
+    d: &Id,
+    scope: Option<&str>,
+) -> BTreeMap<usize, Vec<LeftOut>> {
+    let mut me = Builder {
+        p,
+        design: d,
+        sim: "",
+        nodes: Taken(["0".to_owned(), "gnd".to_owned()].into()),
+        node_of: BTreeMap::new(),
+        ground: None,
+        elements: Taken::default(),
+        used: BTreeMap::new(),
+        out: Built::default(),
+        models: Vec::new(),
+        parts: Vec::new(),
+        pin_probes: BTreeMap::new(),
+        probed: BTreeMap::new(),
+        left_out: Vec::new(),
+        index: crate::netref::Index::of(n),
+        bench_nodes: BTreeMap::new(),
+    };
+    let prefix = scope.map(|s| format!("{s}/"));
+    let mut occs: Vec<&Occurrence> = n
+        .occurrences
+        .iter()
+        .filter(|o| {
+            prefix
+                .as_ref()
+                .is_none_or(|s| crate::board::occ::local(d, &o.reference).starts_with(s.as_str()))
+        })
+        .collect();
+    occs.sort_by(|a, z| a.reference.cmp(&z.reference));
+    for o in occs {
+        if part(&mut me, n, o).is_err() {
+            leave_out(&mut me, o, "fault");
+        }
+    }
+    let mut out: BTreeMap<usize, Vec<LeftOut>> = BTreeMap::new();
+    for (i, part) in me.left_out {
+        let list = out.entry(i).or_default();
+        if !list.contains(&part) {
+            list.push(part);
+        }
+    }
+    for list in out.values_mut() {
+        list.sort_by(|a, z| a.component.cmp(&z.component));
+    }
+    out
+}
+
 /// Notes the nets `o`, left out of the circuit (`how`), touches.
 fn leave_out(me: &mut Builder, o: &Occurrence, how: &'static str) {
     for pin in &o.pins {
@@ -1116,7 +1179,18 @@ fn bench_elements(me: &mut Builder, n: &Netlist, b: &Bench) -> Result<Vec<String
                 number(&text("to", &a.to)?, Dim::FREQUENCY, &at("to"))?
             ),
             AnalysisKind::Tran => {
-                let stop = number(&text("stop", &a.stop)?, Dim::TIME, &at("stop"))?;
+                // `stop: "auto"` writes `max` as its stop (22.E): the
+                // engine stops it early, ngspice runs it to `max`.
+                let auto = a.stop.as_deref() == Some(super::bench::AUTO);
+                let stop = if auto {
+                    out.push(format!(
+                        "* analysis {} stops when settled (stop \"auto\"); ngspice runs it to max",
+                        a.id
+                    ));
+                    number(&text("max", &a.max)?, Dim::TIME, &at("max"))?
+                } else {
+                    number(&text("stop", &a.stop)?, Dim::TIME, &at("stop"))?
+                };
                 let start = match &a.start {
                     Some(s) => number(s, Dim::TIME, &at("start"))?,
                     None => "0".to_owned(),

@@ -61,8 +61,9 @@ pub enum Cached {
 
 /// A run's key: BLAKE3, in hex, over `bench` (the testbench's canonical
 /// text, its file's bytes), the circuit `built` and what it includes,
-/// the engine and this build, and `limits`, each a length-prefixed piece.
-pub fn key(bench: &str, built: &Built, limits: &Limits) -> String {
+/// the engine and this build, and `limits`, each a length-prefixed piece;
+/// and the automatic stop's rule when the bench has one (`auto`, 22.E).
+pub fn key(bench: &str, built: &Built, limits: &Limits, auto: bool) -> String {
     let mut h = blake3::Hasher::new();
     let mut piece = |b: &[u8]| {
         h.update(&(b.len() as u64).to_le_bytes());
@@ -86,6 +87,9 @@ pub fn key(bench: &str, built: &Built, limits: &Limits) -> String {
         limits.elements,
     ] {
         piece(&n.to_le_bytes());
+    }
+    if auto {
+        piece(b"settle.1");
     }
     h.finalize().to_hex().to_string()
 }
@@ -264,7 +268,18 @@ fn ran_json(ran: &Ran) -> Value {
         .failed
         .as_ref()
         .map(|f| json!({"analysis": f.analysis, "error": f.error}));
-    json!({"waves": waves, "warnings": warnings, "failed": failed})
+    let mut out = json!({"waves": waves, "warnings": warnings, "failed": failed});
+    // Only when a transient stopped itself (22.E), so other entries keep
+    // their bytes.
+    if ran.stops.iter().any(Option::is_some) {
+        out["stops"] = json!(
+            ran.stops
+                .iter()
+                .map(|s| s.map(|(t, ok)| json!([t, ok])))
+                .collect::<Vec<_>>()
+        );
+    }
+    out
 }
 
 /// An entry's text: `ran` and the BLAKE3 of its text, under `key`; none
@@ -358,10 +373,22 @@ pub fn decode(key: &str, bytes: &[u8]) -> Option<Ran> {
             error: serde_json::from_value(f["error"].clone()).ok()?,
         }),
     };
+    let stops = match &body["stops"] {
+        Value::Null => vec![None; waves.len()],
+        s => s
+            .as_array()?
+            .iter()
+            .map(|x| match x {
+                Value::Null => Some(None),
+                x => Some(Some((x[0].as_f64()?, x[1].as_bool()?))),
+            })
+            .collect::<Option<Vec<_>>>()?,
+    };
     Some(Ran {
         waves,
         warnings,
         failed,
+        stops,
     })
 }
 
@@ -487,18 +514,23 @@ mod tests {
     fn a_key_moves_with_every_input_and_nothing_else() {
         let b = rc();
         let l = limits(None);
-        let k = key("bench", &b, &l);
-        assert_eq!(k, key("bench", &rc(), &l));
-        assert_ne!(k, key("bench 2", &b, &l));
+        let k = key("bench", &b, &l, false);
+        assert_eq!(k, key("bench", &rc(), &l, false));
+        assert_ne!(
+            k,
+            key("bench", &rc(), &l, true),
+            "the automatic stop's rule"
+        );
+        assert_ne!(k, key("bench 2", &b, &l, false));
         let mut l2 = l;
         l2.time_points += 1;
-        assert_ne!(k, key("bench", &b, &l2));
+        assert_ne!(k, key("bench", &b, &l2, false));
         let other = Built::for_tests(
             "* rc\nv_in in 0 pulse(0 1 0 1e-9 1e-9 1 2) ac 1\nr_r1 in out 2000\nc_c1 out 0 1e-9\n\
              .op\n.ac dec 5 1 1e6\n.tran 1e-8 2e-6 0 1e-8\n.end\n",
             &["op", "ac", "tran"],
             &[("out", "v(out)")],
         );
-        assert_ne!(k, key("bench", &other, &l));
+        assert_ne!(k, key("bench", &other, &l, false));
     }
 }

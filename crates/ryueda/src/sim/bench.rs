@@ -111,8 +111,13 @@ analysis: run in the order written
                     unit, all required
              "ac"   "from", "to" (frequencies, from > 0), and
                     "points_per_decade" (an integer), all required
-             "tran" "stop" (a time) required; "start" (the first time
-                    kept), "step" (the printing step) and "max_step"
+             "tran" "stop" (a time, or "auto") required; with "auto",
+                    "max" (the latest time) required: it stops at the
+                    first print point after which every measure on it
+                    has a value and every probe has stayed within 0.1 %
+                    of its range so far for the last quarter of the time
+                    since the last source breakpoint; "start" (the first
+                    time kept), "step" (the printing step) and "max_step"
                     (the largest step taken) optional
 
 probe: exactly one of
@@ -448,6 +453,10 @@ pub struct Analysis {
     /// `tran`: the largest step taken.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_step: Option<String>,
+    /// The latest a transient with `stop: "auto"` runs to (22.E):
+    /// required with `auto`, refused without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<String>,
 }
 
 /// What a probe keeps: exactly one of a net's voltage (to ground), a
@@ -1146,6 +1155,16 @@ fn judge_nodes(out: &mut Vec<Fault>, b: &Bench) {
     }
 }
 
+/// Up to three of `nets` nearest `text` by edit distance, nearest
+/// first, then by name (22.E).
+pub(crate) fn closest<'a>(nets: impl Iterator<Item = &'a String>, text: &str) -> Vec<String> {
+    let mut scored: Vec<(usize, &String)> =
+        nets.map(|n| (crate::refs::distance(text, n), n)).collect();
+    scored.sort();
+    scored.dedup();
+    scored.into_iter().take(3).map(|(_, n)| n.clone()).collect()
+}
+
 /// The fault of a name the testbench doesn't have, listing those it has.
 fn unknown<'a>(
     pointer: String,
@@ -1259,7 +1278,7 @@ fn judge_source(out: &mut Vec<Fault>, i: usize, s: &SourceDef) {
 
 fn judge_analysis(out: &mut Vec<Fault>, b: &Bench, i: usize, a: &Analysis) {
     let at = |k: &str| format!("/analyses/{i}/{k}");
-    let given: [(&str, bool); 8] = [
+    let given: [(&str, bool); 9] = [
         ("source", a.source.is_some()),
         ("from", a.from.is_some()),
         ("to", a.to.is_some()),
@@ -1268,6 +1287,7 @@ fn judge_analysis(out: &mut Vec<Fault>, b: &Bench, i: usize, a: &Analysis) {
         ("stop", a.stop.is_some()),
         ("start", a.start.is_some()),
         ("max_step", a.max_step.is_some()),
+        ("max", a.max.is_some()),
     ];
     let (required, allowed): (&[&str], &[&str]) = match a.kind {
         AnalysisKind::Op => (&[], &[]),
@@ -1279,9 +1299,14 @@ fn judge_analysis(out: &mut Vec<Fault>, b: &Bench, i: usize, a: &Analysis) {
             &["from", "to", "points_per_decade"],
             &["from", "to", "points_per_decade"],
         ),
-        AnalysisKind::Tran => (&["stop"], &["stop", "start", "step", "max_step"]),
+        AnalysisKind::Tran => (&["stop"], &["stop", "start", "step", "max_step", "max"]),
     };
+    let auto = a.kind == AnalysisKind::Tran && a.stop.as_deref() == Some(AUTO);
     for (k, g) in given {
+        // `max` is judged with `stop` below.
+        if k == "max" && a.kind == AnalysisKind::Tran {
+            continue;
+        }
         if g && !allowed.contains(&k) {
             out.push(
                 shape(
@@ -1320,13 +1345,37 @@ fn judge_analysis(out: &mut Vec<Fault>, b: &Bench, i: usize, a: &Analysis) {
             }
         }
     }
+    if a.kind == AnalysisKind::Tran {
+        if auto && a.max.is_none() {
+            out.push(shape(
+                &at("max"),
+                "missing_param",
+                format!(
+                    "analysis {} stops automatically and needs max, the latest it runs to",
+                    a.id
+                ),
+            ));
+        }
+        if !auto && a.max.is_some() {
+            out.push(
+                shape(
+                    &at("max"),
+                    "extra_param",
+                    format!("analysis {} takes max only with stop \"auto\"", a.id),
+                )
+                .with("known", ["stop", "start", "step", "max_step"]),
+            );
+        }
+    }
     for (k, v) in [
         ("stop", &a.stop),
         ("start", &a.start),
         ("max_step", &a.max_step),
+        ("max", &a.max),
     ] {
         if let Some(v) = v
             && allowed.contains(&k)
+            && !(k == "stop" && auto)
         {
             value_fault(out, at(k), v, Dim::TIME);
         }
@@ -1349,12 +1398,13 @@ fn judge_analysis(out: &mut Vec<Fault>, b: &Bench, i: usize, a: &Analysis) {
             "an AC sweep goes from a positive frequency up",
         ));
     }
+    let end = if auto { &a.max } else { &a.stop };
     if a.kind == AnalysisKind::Tran
-        && let (Some(stop), start) = (value(&a.stop, Dim::TIME), value(&a.start, Dim::TIME))
+        && let (Some(stop), start) = (value(end, Dim::TIME), value(&a.start, Dim::TIME))
         && stop <= start.unwrap_or(ryueda_parts::dec::Dec::ZERO)
     {
         out.push(shape(
-            &at("stop"),
+            &at(if auto { "max" } else { "stop" }),
             "reversed",
             "a transient stops after it starts",
         ));
@@ -1696,10 +1746,13 @@ pub fn judge_in(p: &crate::project::Project, b: &Bench) -> Vec<Fault> {
             out.push(
                 Fault::error(
                     Code::SimNetNotFound,
-                    format!("design {d} has no net {text}; `ryueda netlist` lists its nets"),
+                    format!(
+                        "design {d} has no net {text}; `ryueda sim nets` lists them as a testbench writes them"
+                    ),
                 )
                 .with("net", text)
                 .with("design", d)
+                .with("closest", closest(nets.iter(), text))
                 .with("pointer", pointer),
             );
         }
@@ -2140,6 +2193,24 @@ pub(crate) mod tests {
             .unwrap()
             .push(json!({"id": "rdrv", "kind": "r", "at": ["node:drv", "sda"], "value": "25 ohm"}));
         v
+    }
+
+    /// `stop: "auto"` needs `max`, and `max` needs `auto` (22.E).
+    #[test]
+    fn an_automatic_stop_needs_its_max() {
+        let mut v = i2c();
+        v["analyses"][0]["stop"] = json!("auto");
+        assert_eq!(
+            reasons(&bench(v.clone())),
+            [("/analyses/0/max".into(), "missing_param".into())]
+        );
+        v["analyses"][0]["max"] = json!("100 us");
+        assert_eq!(reasons(&bench(v.clone())), []);
+        v["analyses"][0]["stop"] = json!("20 us");
+        assert_eq!(
+            reasons(&bench(v)),
+            [("/analyses/0/max".into(), "extra_param".into())]
+        );
     }
 
     /// Testbench nodes (22.E, #1532): read and written back at format

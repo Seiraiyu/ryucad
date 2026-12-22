@@ -2980,6 +2980,7 @@ fn every_protocol_method_has_a_command() {
         ("sim.model.check", &["sim", "model", "check"]),
         ("sim.list", &["sim", "list"]),
         ("sim.show", &["sim", "show"]),
+        ("sim.nets", &["sim", "nets"]),
         ("sim.create", &["sim", "create"]),
         ("sim.edit", &["sim", "edit"]),
         ("sim.delete", &["sim", "delete"]),
@@ -3983,6 +3984,101 @@ fn a_net_only_left_out_parts_hold_is_tied_to_ground() {
     );
 }
 
+/// `sim nets` (22.E, #1537 item 2): each net as a testbench writes it,
+/// with its name, rail and voltage, ground, and the left-out parts that
+/// touch it; and `sim_net_not_found` names the closest nets.
+#[test]
+fn sim_nets_lists_nets_as_a_testbench_writes_them() {
+    let p = Pair::with_testbench_design();
+    let v = p.ok(&["sim", "nets", "d"]);
+    let nets = v["nets"].as_array().unwrap();
+    let ids: Vec<&str> = nets.iter().map(|n| n["net"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["a", "out", "rail:gnd", "rail:vin"]);
+    let vin = &nets[3];
+    assert_eq!(
+        (&vin["rail"], &vin["voltage"], &vin["ground"]),
+        (&json!(true), &json!("10 V"), &json!(false))
+    );
+    let left: Vec<&str> = vin["left_out"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["refdes"].as_str().unwrap())
+        .collect();
+    assert_eq!(left, ["H1", "R3"]);
+    assert_eq!(nets[1]["left_out"][0]["refdes"], "U1");
+    // The fixture's GND declares no voltage, so it isn't ground by the
+    // rule (a rail whose voltage reads 0 V, Q2337).
+    assert_eq!(nets[2]["ground"], false);
+    let ops = json!([{"op": "add", "probe": "o", "net": "otu"}]).to_string();
+    let e = p.fails(
+        &["sim", "create", "X", "--ground", "rail:gnd", "--ops", &ops],
+        "sim_net_not_found",
+        1,
+    );
+    assert_eq!(e["details"]["closest"][0], "out", "{e}");
+}
+
+/// `stop: "auto"` (22.E, #1537 item 4): the RC's transient stops once
+/// its rise has a value and `out` has settled, long before its 1 ms
+/// `max`, and says so; with a `max` too short it runs to `max` and warns
+/// `sim_unsettled`.
+#[test]
+fn an_automatic_stop_ends_when_the_probes_settle() {
+    let p = Pair::with_testbench_design();
+    let rc = |max: &str| {
+        json!([
+        {"op": "add", "source": "vin", "kind": "v", "at": ["rail:vin", "rail:gnd"],
+         "wave": {"pulse": ["0", "10 V", "0", "1 ns", "1 ns", "1 s", "2 s"]}},
+        {"op": "add", "analysis": "tran", "kind": "tran", "stop": "auto", "max": max, "max_step": "50 ns"},
+        {"op": "add", "probe": "out", "net": "out"},
+        {"op": "add", "measure": "rise", "of": "out", "what": "rise_time", "analysis": "tran", "unit": "us"}
+    ]).to_string()
+    };
+    p.ok(&[
+        "sim",
+        "create",
+        "RC",
+        "--ground",
+        "rail:gnd",
+        "--id",
+        "rc",
+        "--ops",
+        &rc("1 ms"),
+    ]);
+    let ran = p.ok(&["sim", "run", "rc"]);
+    let tran = &ran["analyses"][0];
+    assert_eq!(tran["stopped"], "settled", "{tran}");
+    let at = tran["stopped_at"].as_f64().unwrap();
+    // 0.1 % of the swing over the last quarter: about nine τ.
+    assert!(at > 30e-6 && at < 80e-6, "{at:e}");
+    assert!(ran["measures"][0]["value"].as_f64().is_some());
+    assert!(
+        ran["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|w| w["code"] != "sim_unsettled")
+    );
+    p.ok(&[
+        "sim",
+        "edit",
+        "rc",
+        "--ops",
+        &json!([{"op": "set", "analysis": "tran", "max": "5 us"}]).to_string(),
+    ]);
+    let ran = p.ok(&["sim", "run", "rc"]);
+    assert_eq!(ran["analyses"][0]["stopped"], "max", "{ran}");
+    let w: Vec<&Value> = ran["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| w["code"] == "sim_unsettled")
+        .collect();
+    assert_eq!(w.len(), 1, "{ran}");
+    assert_eq!(w[0]["details"]["analysis"], "tran");
+}
+
 /// A testbench's own node (22.E, #1532): a 10 V source behind 1 kΩ, its
 /// output `node:drv`, drives the divider's `out` (10 kΩ to ground
 /// through r2), so `out` is 10·10/11 V. The node is `bench_drv` in the
@@ -4510,12 +4606,13 @@ fn the_breakouts_i2c_bus_rises_in_time_with_its_pull_ups_and_not_with_weak_ones(
     assert_eq!(p.ok(&["sim", "run", "i2c"])["passed"], true);
 }
 
-/// Round sim-1: the breakout with its LDO excluded and no source on VIN
-/// leaves VIN holding only C2, and the run is refused as `sim_singular`
-/// there. The refusal names U2, the part left out that touches VIN, and
-/// suggests a source on `rail:vin`.
+/// Round sim-1, then 22.E (#1537 item 1): the breakout with its LDO
+/// excluded and no source on VIN leaves VIN holding only C2. Sim-1
+/// refused that as `sim_singular`; now VIN is tied to ground by 1 GΩ,
+/// the run passes, and the warning and `ties` name U2, the part left out
+/// that touches it.
 #[test]
-fn a_singular_net_names_the_parts_left_out_on_it() {
+fn a_net_only_an_excluded_ldo_holds_is_tied_to_ground() {
     let p = Pair::breakout();
     for (path, text) in breakout_sim::files() {
         p.write(&format!("board/{path}"), &text);
@@ -4544,27 +4641,23 @@ fn a_singular_net_names_the_parts_left_out_on_it() {
         &ops,
     ]);
     let ran = p.ok(&["sim", "run", "nvin"]);
-    assert_eq!(ran["passed"], false, "{ran}");
-    let f = &ran["findings"][0];
+    assert_eq!(ran["passed"], true, "{ran}");
+    assert_eq!(ran["findings"], json!([]), "{ran}");
+    let left = json!([{"component": "board:u2", "refdes": "U2", "how": "excluded"}]);
     assert_eq!(
-        (&f["code"], &f["details"]["cause"]),
-        (&json!("sim_failed"), &json!("sim_singular")),
+        ran["ties"],
+        json!([{"net": "rail:vin", "ohms": 1e9, "left_out": left}]),
         "{ran}"
     );
-    let e = &f["details"]["error"];
-    assert_eq!(e["details"]["net"], "board:rail:vin", "{e}");
-    assert_eq!(
-        e["details"]["left_out"],
-        json!([{"component": "board:u2", "refdes": "U2", "how": "excluded"}]),
-        "{e}"
-    );
-    for m in [&e["message"], &f["message"]] {
-        let m = m.as_str().unwrap();
-        assert!(
-            m.contains("U2") && m.contains("excluded") && m.contains("a source on rail:vin"),
-            "{m}"
-        );
-    }
+    let w: Vec<&Value> = ran["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| w["code"] == "sim_net_tied")
+        .collect();
+    assert_eq!(w.len(), 1, "{ran}");
+    assert_eq!(w[0]["details"]["left_out"], left);
+    assert!(w[0]["message"].as_str().unwrap().contains("U2"), "{ran}");
 }
 
 /// The Sallen-Key low-pass (ryueda 12.C, `support/sallen_key.rs`), in

@@ -1516,6 +1516,9 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
         }
         Request::SimList { .. } => Ok(Answer::json(crate::sim::benchcmd::list(p))),
         Request::SimShow { sim, .. } => crate::sim::benchcmd::show(p, &sim).map(Answer::json),
+        Request::SimNets { design, scope, .. } => {
+            crate::sim::nets::nets(p, design.as_deref(), scope.as_deref()).map(Answer::json)
+        }
         Request::SimNetlist { sim, .. } => {
             crate::sim::run::netlist(p, session.root(), &sim).map(Answer::json)
         }
@@ -2454,6 +2457,9 @@ fn dispatch(
         } => crate::si::cmd::delete(session, &board, &channels, expected_revision.as_deref()),
         Request::SimList { .. } => Ok(crate::sim::benchcmd::list(session.project())),
         Request::SimShow { sim, .. } => crate::sim::benchcmd::show(session.project(), &sim),
+        Request::SimNets { design, scope, .. } => {
+            crate::sim::nets::nets(session.project(), design.as_deref(), scope.as_deref())
+        }
         Request::SimRun { sim, brief, files } => {
             let (v, cached) =
                 crate::sim::run::run(session, &sim, crate::sim::run::Ask { brief, files }, job)?;

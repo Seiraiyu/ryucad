@@ -2020,6 +2020,18 @@ enum SimCmd {
         #[command(flatten)]
         rev: Rev,
     },
+    /// The design's nets as a testbench writes them (sda, rail:gnd): each
+    /// with its name, whether it is a rail and its voltage, whether it is
+    /// ground, and the parts a testbench leaves out that touch it.
+    Nets {
+        /// The design, by ID or name; the only one when left out.
+        design: Option<String>,
+        /// A block occurrence's instance path (s1): only its nets.
+        #[arg(long)]
+        scope: Option<String>,
+        #[command(flatten)]
+        rev: Rev,
+    },
     /// A testbench of a design: sources, loads, model files, analyses
     /// (op, dc, ac, tran), probes and measures with limits, given as ops.
     /// Net references are the netlist's (sda, rail:gnd, s1/port:sda);
@@ -6478,6 +6490,11 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         },
         Command::Sim(SimCmd::Show { sim, rev }) => Request::SimShow {
             sim: sim.clone(),
+            rev: rev.rev.clone(),
+        },
+        Command::Sim(SimCmd::Nets { design, scope, rev }) => Request::SimNets {
+            design: design.clone(),
+            scope: scope.clone(),
             rev: rev.rev.clone(),
         },
         Command::Sim(SimCmd::Create {

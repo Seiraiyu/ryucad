@@ -494,6 +494,16 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
     },
+    /// A design's nets as a testbench writes them (22.E).
+    #[serde(rename = "sim.nets")]
+    SimNets {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        design: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+    },
     /// A testbench of a design (`sims/<id>.json`), filled by ops.
     #[serde(rename = "sim.create")]
     SimCreate {
@@ -3302,6 +3312,7 @@ impl Request {
             | Request::SimModelCheck { rev, .. }
             | Request::SimList { rev }
             | Request::SimShow { rev, .. }
+            | Request::SimNets { rev, .. }
             | Request::SimNetlist { rev, .. }
             | Request::BoardSiChannelList { rev, .. }
             | Request::BoardSiChannelShow { rev, .. }

@@ -37,6 +37,8 @@ ryueda sim create Driver --design d --ground rail:gnd --id drv --ops '[{"op":"ad
 ryueda sim run drv
 ```
 
+`ryueda sim nets d` lists the design's nets as a testbench writes them, with which is ground and the parts a testbench leaves out on each.
+
 ## Signal integrity (SI)
 
 ```sh run=divider

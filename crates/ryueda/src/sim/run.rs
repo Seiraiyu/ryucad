@@ -56,6 +56,10 @@ pub struct Ran {
     pub waves: Vec<Waveforms>,
     pub warnings: Vec<Fault>,
     pub failed: Option<Failure>,
+    /// One per wave: for a transient with `stop: "auto"` (22.E), the time
+    /// it stopped at and whether its probes had settled there (else it
+    /// ran to its `max`).
+    pub stops: Vec<Option<(f64, bool)>>,
 }
 
 /// The engine's refusal of a run: the analysis it was running (none for
@@ -137,17 +141,31 @@ pub fn unused_params(c: &Circuit, sim: &str, built: &Built) -> Vec<Fault> {
 /// the job's cancel. The engine's refusals are in the answer
 /// ([`Ran::failed`]); only a cancel refuses.
 pub fn simulate(built: &Built, sim: &str, limits: Limits, job: &Job) -> Result<Ran> {
+    simulate_bench(None, built, sim, limits, job)
+}
+
+/// [`simulate`], testbench `b`'s transients with `stop: "auto"` stopped
+/// by [`super::settle::Settle`] (22.E).
+pub fn simulate_bench(
+    b: Option<&Bench>,
+    built: &Built,
+    sim: &str,
+    limits: Limits,
+    job: &Job,
+) -> Result<Ran> {
     let text = built.text();
     let include =
         |path: &str, _section: Option<&str>| built.includes.get(path).map(|f| f.bytes.to_vec());
-    let refused = |e: &ryu_spice::Error, analysis: Option<&Id>, warnings: Vec<Fault>, waves| Ran {
-        waves,
-        warnings,
-        failed: Some(Failure {
-            analysis: analysis.cloned(),
-            error: refusal(e, sim, &built.names),
-        }),
-    };
+    let refused =
+        |e: &ryu_spice::Error, analysis: Option<&Id>, warnings: Vec<Fault>, waves, stops| Ran {
+            waves,
+            warnings,
+            stops,
+            failed: Some(Failure {
+                analysis: analysis.cloned(),
+                error: refusal(e, sim, &built.names),
+            }),
+        };
     let c = match parse(
         text.as_bytes(),
         &ParseOptions {
@@ -156,11 +174,11 @@ pub fn simulate(built: &Built, sim: &str, limits: Limits, job: &Job) -> Result<R
         },
     ) {
         Ok(c) => c,
-        Err(e) => return Ok(refused(&e, None, Vec::new(), Vec::new())),
+        Err(e) => return Ok(refused(&e, None, Vec::new(), Vec::new(), Vec::new())),
     };
     let s = match Simulator::from_circuit_capped(&c, &limits) {
         Ok(s) => s,
-        Err(e) => return Ok(refused(&e, None, Vec::new(), Vec::new())),
+        Err(e) => return Ok(refused(&e, None, Vec::new(), Vec::new(), Vec::new())),
     };
     let mut warnings: Vec<Fault> = c
         .warnings
@@ -174,6 +192,7 @@ pub fn simulate(built: &Built, sim: &str, limits: Limits, job: &Job) -> Result<R
     warnings.extend(unused_params(&c, sim, built));
     let stage = job.begin(Phase::Simulate, "analyses", c.analyses.len());
     let mut waves = Vec::new();
+    let mut stops = Vec::new();
     for (k, (a, _line)) in c.analyses.iter().enumerate() {
         let aid = built.analyses.get(k);
         let id = aid.map_or("", Id::as_str);
@@ -182,7 +201,29 @@ pub fn simulate(built: &Built, sim: &str, limits: Limits, job: &Job) -> Result<R
             limits,
             cancel: job.kernel_cancel(),
         };
-        match s.run(a, &work) {
+        let auto = b.filter(|b| {
+            aid.and_then(|i| b.analysis(i)).is_some_and(|x| {
+                x.kind == AnalysisKind::Tran && x.stop.as_deref() == Some(super::bench::AUTO)
+            })
+        });
+        let result = match (a, aid, auto) {
+            (ryu_spice::analysis::Analysis::Tran(spec), Some(aid), Some(b)) => {
+                let mut rule = super::settle::Settle {
+                    b,
+                    built,
+                    analysis: aid.clone(),
+                };
+                s.tran_until(spec, &work, &mut rule).map(|(w, at)| {
+                    stops.push(Some(match at {
+                        Some(t) => (t, true),
+                        None => (spec.stop, false),
+                    }));
+                    w
+                })
+            }
+            _ => s.run(a, &work).inspect(|_| stops.push(None)),
+        };
+        match result {
             Ok(w) => waves.push(w),
             Err(ryu_spice::Error::Cancelled) => {
                 job.check()?;
@@ -191,13 +232,14 @@ pub fn simulate(built: &Built, sim: &str, limits: Limits, job: &Job) -> Result<R
                     format!("testbench {sim} was cancelled"),
                 ));
             }
-            Err(e) => return Ok(refused(&e, aid, warnings, waves)),
+            Err(e) => return Ok(refused(&e, aid, warnings, waves, stops)),
         }
     }
     Ok(Ran {
         waves,
         warnings,
         failed: None,
+        stops,
     })
 }
 
@@ -290,7 +332,8 @@ pub fn answer(p: &Project, id: &Id, b: &Bench, built: &Built, ran: &Ran, ask: As
         .analyses
         .iter()
         .zip(&ran.waves)
-        .map(|(aid, w)| {
+        .enumerate()
+        .map(|(k, (aid, w))| {
             let kind = b.analysis(aid).map(|a| a.kind);
             let mut a = json!({
                 "id": aid,
@@ -304,6 +347,11 @@ pub fn answer(p: &Project, id: &Id, b: &Bench, built: &Built, ran: &Ran, ask: As
                     "rejected": w.log.rejected,
                 },
             });
+            // An automatic stop, said even when brief (22.E).
+            if let Some(Some((t, settled))) = ran.stops.get(k) {
+                a["stopped_at"] = json!(t);
+                a["stopped"] = json!(if *settled { "settled" } else { "max" });
+            }
             if !ask.brief {
                 let probes: serde_json::Map<String, Value> = built
                     .probes
@@ -329,6 +377,26 @@ pub fn answer(p: &Project, id: &Id, b: &Bench, built: &Built, ran: &Ran, ask: As
             .filter_map(|w| finding::missing(id, b, w)),
     );
     let findings = finding::configured(p, found, &mut outcomes);
+    // A transient that reached its max unsettled (22.E).
+    let unsettled: Vec<Error> = built
+        .analyses
+        .iter()
+        .zip(&ran.stops)
+        .filter_map(|(aid, s)| match s {
+            Some((t, false)) => Some(
+                Error::new(
+                    Code::SimUnsettled,
+                    format!(
+                        "testbench {id}: {aid} reached its max {t:e} s before its probes settled and its measures had values"
+                    ),
+                )
+                .with("sim", id)
+                .with("analysis", aid)
+                .with("max", t),
+            ),
+            _ => None,
+        })
+        .collect();
     // Parts left out are findings; the other warnings stay warnings.
     let warnings: Vec<&Error> = built
         .warnings
@@ -336,6 +404,7 @@ pub fn answer(p: &Project, id: &Id, b: &Bench, built: &Built, ran: &Ran, ask: As
         .chain(&ran.warnings)
         .map(|f| &f.error)
         .filter(|e| e.code != Code::SimModelMissing)
+        .chain(&unsettled)
         .collect();
     let mut out = json!({
         "sim": id, "name": b.name, "design": b.design,
@@ -422,14 +491,19 @@ pub fn ran(
 ) -> Result<Run> {
     let (id, bench, built) = built(p, text, n)?;
     let limits = limits(bench.limits.as_ref());
+    let auto = bench
+        .analyses
+        .iter()
+        .any(|a| a.stop.as_deref() == Some(super::bench::AUTO));
     let key = cache::key(
         &crate::doc::to_string(&bench, super::bench::KIND, super::bench::FORMAT),
         &built,
         &limits,
+        auto,
     );
     let disk = Disk::open();
     let (ran, cached) = cache::cached(memo, disk.as_ref(), &key, || {
-        simulate(&built, id.as_str(), limits, job)
+        simulate_bench(Some(&bench), &built, id.as_str(), limits, job)
     })?;
     Ok(Run {
         id,
