@@ -156,21 +156,24 @@ impl Service {
 }
 
 /// The process a package is made by: `asked`, else the file's, else
-/// `sheet_metal` when `sheet` reads the part a sheet and the service
-/// takes it, else the service's first. A sheet process on a part that
-/// isn't one is `manufacture_not_sheet`.
-pub(crate) fn choose(
+/// `sheet_metal` when `sheet` reads the part a bent sheet (`Ok(true)`)
+/// and the service takes it, else the service's first: a flat sheet
+/// (`Ok(false)`) defaults to the first, as a block does. A sheet
+/// process asked or filed for a flat sheet is fine (a laser-cut plate);
+/// only a part `sheet.get` reads no sheet at all (`Err`) is
+/// `manufacture_not_sheet`.
+pub fn choose(
     service: &'static Service,
     part: &str,
     asked: Option<&str>,
     file: &ManufactureFile,
-    sheet: &std::result::Result<(), Error>,
+    sheet: &std::result::Result<bool, Error>,
 ) -> Result<&'static Process> {
     let named = asked.or(file.process.as_deref());
     let p = match named {
         Some(n) => service.process(n)?,
         None => match (sheet, service.process("sheet_metal")) {
-            (Ok(()), Ok(p)) => p,
+            (Ok(true), Ok(p)) => p,
             _ => {
                 &SERVICES
                     .iter()
@@ -346,6 +349,58 @@ pub fn what(session: &mut Session, part: &Id, rev: &Revision) -> Result<Value> {
     Ok(v)
 }
 
+/// `sheet.get` of `part`: `Ok(Ok(answer))` for a sheet, `Ok(Err(why))`
+/// when the recognizer reads none (`sheet_metal_failed`), and `Err` for
+/// anything else.
+pub fn sheet_read(
+    session: &mut Session,
+    part: &Id,
+    rev: &Revision,
+) -> Result<std::result::Result<Value, Error>> {
+    match crate::sheet_metal::report::get(session, part.as_str(), None, rev.rev()) {
+        Ok(v) => Ok(Ok(v)),
+        Err(e) if e.code == Code::SheetMetalFailed => Ok(Err(e)),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether a `sheet.get` answer has a bend: only a bent sheet defaults to
+/// `sheet_metal`, since the recognizer reads a plain block as a flat
+/// sheet as thick as it is.
+pub fn bent(read: &Value) -> bool {
+    read["bends"].as_array().is_some_and(|b| !b.is_empty())
+}
+
+/// A sheet's summary: thickness, bend count, each bend's inside radius
+/// and angle, and the flat's box (`flat.get`); none for a part the
+/// recognizer reads no sheet.
+pub fn sheet(session: &mut Session, part: &Id, rev: &Revision) -> Result<Option<Value>> {
+    let Ok(r) = sheet_read(session, part, rev)? else {
+        return Ok(None);
+    };
+    let flat = crate::sheet_metal::flat::get(
+        session,
+        part.as_str(),
+        None,
+        rev.rev(),
+        &crate::sheet_metal::flat::Options::default(),
+    )?;
+    let m = |v: &Value| v.as_f64().map(mm);
+    let bends: Vec<Value> = r["bends"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|b| json!({"bend": b["bend"], "radius_mm": m(&b["radius_m"]), "angle_deg": b["angle_deg"]}))
+        .collect();
+    Ok(Some(json!({
+        "solid": r["solid"],
+        "thickness_mm": m(&r["thickness_m"]),
+        "bend_count": bends.len(),
+        "bends": bends,
+        "flat_box_mm": flat["box_mm"],
+    })))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -391,11 +446,12 @@ mod tests {
             f
         };
         let none = ManufactureFile::default();
-        let sheet: std::result::Result<(), Error> = Ok(());
-        let plain: std::result::Result<(), Error> =
+        let sheet: std::result::Result<bool, Error> = Ok(true);
+        let flat: std::result::Result<bool, Error> = Ok(false);
+        let plain: std::result::Result<bool, Error> =
             Err(Error::new(Code::SheetMetalFailed, "no").with("reason", "not_sheet"));
         let pick =
-            |asked: Option<&str>, f: &ManufactureFile, s: &std::result::Result<(), Error>| {
+            |asked: Option<&str>, f: &ManufactureFile, s: &std::result::Result<bool, Error>| {
                 choose(cnc, "p", asked, f, s).map(|p| p.name)
             };
         assert_eq!(
@@ -405,6 +461,17 @@ mod tests {
         assert_eq!(pick(None, &filed("cnc"), &sheet).unwrap(), "cnc");
         assert_eq!(pick(None, &none, &sheet).unwrap(), "sheet_metal");
         assert_eq!(pick(None, &none, &plain).unwrap(), "cnc");
+        // A flat sheet defaults to the first, but takes sheet_metal asked
+        // or filed: a laser-cut plate.
+        assert_eq!(pick(None, &none, &flat).unwrap(), "cnc");
+        assert_eq!(
+            pick(Some("sheet_metal"), &none, &flat).unwrap(),
+            "sheet_metal"
+        );
+        assert_eq!(
+            pick(None, &filed("sheet_metal"), &flat).unwrap(),
+            "sheet_metal"
+        );
         let e = pick(Some("sheet_metal"), &none, &plain).unwrap_err();
         assert_eq!(
             (e.code, &e.details["reason"]),

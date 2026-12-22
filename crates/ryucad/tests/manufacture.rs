@@ -256,3 +256,126 @@ fn the_summary_says_what_is_ordered_and_what_it_is() {
     let v = ryucad::manufacture::what(&mut s, &id, &rev).unwrap();
     assert_eq!(v["material"], Value::Null);
 }
+
+/// The name of the vertex of `body` at `p` (mm).
+fn vertex(body: &Value, p: [f64; 3]) -> String {
+    body["vertices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| (0..3).all(|k| (v["point"][k].as_f64().unwrap() - p[k] * 1e-3).abs() < 1e-9))
+        .map(|v| v["name"].as_str().unwrap().to_owned())
+        .unwrap_or_else(|| panic!("no vertex at {p:?}"))
+}
+
+/// Part `bracket`: a 60 × 40 × 1.5 mm base flange `plate` (1 mm inside
+/// radius, K 0.44) with a 20 mm edge flange `f` up from its x = 60 edge,
+/// and ⌀4.2 holes through the plate at (15, 20) and (35, 20); number
+/// 200-0001.
+fn bracket(s: &mut Session) {
+    must(s, "part.create", json!({"part": "bracket"}));
+    add(
+        s,
+        "bracket",
+        json!({"type": "sketch", "id": "s", "plane": "xy"}),
+    );
+    let pts = [[0.0, 0.0], [60.0, 0.0], [60.0, 40.0], [0.0, 40.0]];
+    let mut ops = Vec::new();
+    for (i, at) in pts.iter().enumerate() {
+        ops.push(json!({"op": "add", "id": format!("p{}", i + 1), "type": "point", "at": at}));
+        ops.push(json!({"op": "add", "type": "fix", "a": format!("p{}", i + 1)}));
+    }
+    for i in 0..4 {
+        ops.push(
+            json!({"op": "add", "id": format!("l{}", i + 1), "type": "line",
+                        "start": format!("p{}", i + 1), "end": format!("p{}", (i + 1) % 4 + 1)}),
+        );
+    }
+    must(
+        s,
+        "sketch.edit",
+        json!({"part": "bracket", "sketch": "s", "ops": ops}),
+    );
+    add(
+        s,
+        "bracket",
+        json!({"type": "base_flange", "id": "plate", "sketch": "s",
+                             "thickness": "1.5 mm", "radius": "1 mm",
+                             "allowance": {"k_factor": "0.44"}}),
+    );
+    let b = must(s, "inspect", json!({"part": "bracket", "feature": "plate"}))["bodies"][0].clone();
+    let (a, z) = (vertex(&b, [60.0, 0.0, 1.5]), vertex(&b, [60.0, 40.0, 1.5]));
+    let rim = b["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| (e["start"] == a && e["end"] == z) || (e["start"] == z && e["end"] == a))
+        .map(|e| format!("bracket/plate/{}", e["name"].as_str().unwrap()))
+        .expect("the rim");
+    add(
+        s,
+        "bracket",
+        json!({"type": "flange", "id": "f", "edges": [rim],
+                             "angle": "90 deg", "length": "20 mm"}),
+    );
+    for (i, x) in [15.0, 35.0].into_iter().enumerate() {
+        add(
+            s,
+            "bracket",
+            json!({"type": "point", "id": format!("c{}", i + 1), "by": "coordinates",
+                                 "coordinates": [x, 20.0, 1.5]}),
+        );
+        add(
+            s,
+            "bracket",
+            json!({"type": "hole", "id": format!("h{}", i + 1), "spec": "DIA 4.2 THRU",
+                                 "targets": ["plate"],
+                                 "places": {"a": {"at": format!("bracket/c{}", i + 1)}}}),
+        );
+    }
+    must(
+        s,
+        "props.set",
+        json!({"part": "bracket", "properties": {"number": "200-0001"}}),
+    );
+}
+
+#[test]
+fn a_sheets_summary_gives_its_thickness_bends_and_flat() {
+    let (_dir, mut s) = project();
+    bracket(&mut s);
+    block(&mut s);
+    let id = ryucad::doc::id::Id::parse("bracket", "part").unwrap();
+    let rev = ryucad::manufacture::revision(&mut s, &id, None).unwrap();
+    let v = ryucad::manufacture::sheet(&mut s, &id, &rev)
+        .unwrap()
+        .expect("a sheet");
+    close(&v["thickness_mm"], 1.5, 1e-9);
+    assert_eq!(v["bend_count"], 1);
+    close(&v["bends"][0]["radius_mm"], 1.0, 1e-9);
+    close(&v["bends"][0]["angle_deg"], 90.0, 1e-9);
+    let flat = must(&mut s, "flat.get", json!({"part": "bracket"}));
+    assert_eq!(v["flat_box_mm"], flat["box_mm"]);
+    // The recognizer reads the block as a flat 10 mm sheet: a summary
+    // with no bends.
+    let b = ryucad::doc::id::Id::parse("block", "part").unwrap();
+    let r = ryucad::manufacture::revision(&mut s, &b, None).unwrap();
+    let flat = ryucad::manufacture::sheet(&mut s, &b, &r)
+        .unwrap()
+        .expect("a flat sheet");
+    assert_eq!(flat["bend_count"], 0);
+    // Plan D10's default on a service that takes both: the bent bracket is
+    // sheet metal, the plain block (a flat sheet to the recognizer) CNC.
+    let jlccnc = ryucad::manufacture::service("jlccnc").unwrap();
+    let none = ryucad::doc::manufacture::ManufactureFile::default();
+    let pick = |s: &mut Session, part: &ryucad::doc::id::Id, rev| {
+        let read = ryucad::manufacture::sheet_read(s, part, rev)
+            .unwrap()
+            .map(|v| ryucad::manufacture::bent(&v));
+        ryucad::manufacture::choose(jlccnc, part.as_str(), None, &none, &read)
+            .unwrap()
+            .name
+    };
+    assert_eq!(pick(&mut s, &id, &rev), "sheet_metal");
+    assert_eq!(pick(&mut s, &b, &r), "cnc");
+}
