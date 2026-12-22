@@ -7,7 +7,11 @@ use crate::doc::sketch::FontRef;
 use crate::doc::sketch::{Geometry, Sketch, Text, TextAlign, TextVAlign};
 use crate::error::{Code, Error, Result};
 use ryu_draw::font::layout::{self, Align, Layout, LayoutError, Spec, VAlign};
+use ryu_draw::font::outline::Run;
 use ryu_draw::font::outline::{Bundled, Font};
+use ryukei::geom::{Curve2, Frame, KnotVector, Line2, NurbsCurve2, Point2};
+use ryukei::name::OpKey;
+use ryukei::sweep::{Loop, LoopKey, Segment, SegmentKey};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::OnceLock;
@@ -115,9 +119,183 @@ pub fn font_of(face: &Face) -> Result<Font<'_>> {
     })
 }
 
-/// A text's glyphs as united, keyed loops (Task 13).
+fn sip(parts: &[&str]) -> u128 {
+    let mut b = b"ryucad.text\0".to_vec();
+    for (i, s) in parts.iter().enumerate() {
+        if i > 0 {
+            b.push(0);
+        }
+        b.extend_from_slice(s.as_bytes());
+    }
+    OpKey::from_bytes(&b).0
+}
+
+/// A text segment's key: `ryucad.text\0<part>\0<sketch>\0<entity>\0<char>\0<contour>\0<run>`.
+pub fn segment_key(
+    part: &Id,
+    sketch: &Id,
+    text: &Id,
+    char: usize,
+    contour: usize,
+    run: usize,
+) -> u128 {
+    let (c, k, r) = (char.to_string(), contour.to_string(), run.to_string());
+    sip(&[part.as_str(), sketch.as_str(), text.as_str(), &c, &k, &r])
+}
+
+/// A glyph contour's loop key, before the union: as its segments', less
+/// the run.
+pub fn loop_key(part: &Id, sketch: &Id, text: &Id, char: usize, contour: usize) -> u128 {
+    let (c, k) = (char.to_string(), contour.to_string());
+    sip(&[part.as_str(), sketch.as_str(), text.as_str(), &c, &k])
+}
+
+/// Where a text's segment came from: its character (line breaks counted),
+/// the glyph, its contour and run, and for a piece of a segment the
+/// union cut, its place along it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Origin {
+    pub entity: Id,
+    pub char: usize,
+    pub glyph: char,
+    pub contour: usize,
+    pub run: usize,
+    pub piece: Option<usize>,
+}
+
+/// A text's glyphs as united, keyed loops, oriented and nested by the
+/// union, and the origin of each of their segments.
 #[derive(Debug)]
-pub struct TextLoops;
+pub struct TextLoops {
+    pub loops: Vec<Loop>,
+    pub origins: BTreeMap<u128, Origin>,
+}
+
+/// A run as the trimmed kernel curve it is: a line, or a clamped
+/// non-rational B-spline of its degree.
+fn curve(r: &Run) -> std::result::Result<(Curve2, f64, f64), ryukei::Error> {
+    match r {
+        Run::Line([a, b]) => {
+            let (p, q) = (Point2::new(a[0], a[1]), Point2::new(b[0], b[1]));
+            Ok((Curve2::Line2(Line2::through(p, q)?), 0.0, p.distance(q)))
+        }
+        Run::Spline {
+            degree,
+            points,
+            knots,
+            mults,
+        } => {
+            let k = KnotVector::clamped(*degree, knots, mults)?;
+            let pts = points.iter().map(|p| Point2::new(p[0], p[1])).collect();
+            let n = NurbsCurve2::new(k, pts, None)?;
+            let [t0, t1] = n.domain();
+            Ok((Curve2::Nurbs2(Arc::new(n)), t0, t1))
+        }
+    }
+}
+
+/// `profile_invalid` for text `p`'s union refused: naming the text and
+/// the characters its fault names.
+fn union_fault(p: &Placed, e: ryukei::Error, chars_of: &dyn Fn(u128) -> Option<usize>) -> Error {
+    use ryukei::ProfileError as P;
+    let (reason, keys) = match &e {
+        ryukei::Error::InvalidProfile(P::Degenerate { loop_ }) => ("uncertain", vec![loop_.0]),
+        ryukei::Error::InvalidProfile(P::Touching { a, b }) => ("touching", vec![a.0, b.0]),
+        _ => ("kernel", Vec::new()),
+    };
+    let mut chars: Vec<usize> = keys.into_iter().filter_map(chars_of).collect();
+    chars.sort_unstable();
+    chars.dedup();
+    let what = match reason {
+        "uncertain" => "a glyph's region can't be certified",
+        "touching" => "glyphs touch at a point or along a tangency, or can't be certified apart",
+        _ => "its glyphs don't unite",
+    };
+    Error::new(
+        Code::ProfileInvalid,
+        format!("sketch {}: text {}: {what}", p.sketch, p.id),
+    )
+    .with("entities", [&p.id])
+    .with("chars", chars)
+    .with("reason", reason)
+    .with("kernel", format!("{e:?}"))
+}
+
+/// Text `p`'s glyphs, united by the nonzero rule, each text on its own
+/// (design 1529): built once and kept on `p`.
+pub fn united(p: &Placed) -> Result<Arc<TextLoops>> {
+    p.united
+        .get_or_init(|| build_united(p).map(Arc::new))
+        .clone()
+}
+
+fn build_united(p: &Placed) -> Result<TextLoops> {
+    let (part, sketch, text) = (&p.part, &p.sketch, &p.id);
+    let mut loops = Vec::new();
+    let mut input: BTreeMap<u128, Origin> = BTreeMap::new();
+    let mut loop_chars: BTreeMap<u128, usize> = BTreeMap::new();
+    for g in &p.layout.glyphs {
+        for (c, contour) in g.contours.iter().enumerate() {
+            let mut segments = Vec::with_capacity(contour.runs.len());
+            for (r, run) in contour.runs.iter().enumerate() {
+                let k = segment_key(part, sketch, text, g.char_index, c, r);
+                let (curve, t0, t1) =
+                    curve(run).map_err(|e| union_fault(p, e, &|_| Some(g.char_index)))?;
+                input.insert(
+                    k,
+                    Origin {
+                        entity: text.clone(),
+                        char: g.char_index,
+                        glyph: g.ch,
+                        contour: c,
+                        run: r,
+                        piece: None,
+                    },
+                );
+                segments.push(Segment {
+                    key: SegmentKey(k),
+                    curve,
+                    t0,
+                    t1,
+                });
+            }
+            let lk = loop_key(part, sketch, text, g.char_index, c);
+            loop_chars.insert(lk, g.char_index);
+            loops.push(Loop {
+                key: LoopKey(lk),
+                segments,
+            });
+        }
+    }
+    let op = OpKey(crate::profile::entity_key(part, sketch, text));
+    let chars_of = |k: u128| {
+        input
+            .get(&k)
+            .map(|o| o.char)
+            .or_else(|| loop_chars.get(&k).copied())
+    };
+    let u = ryukei::sweep::unite_loops(op, Frame::WORLD, loops)
+        .map_err(|e| union_fault(p, e, &chars_of))?;
+    let mut origins = BTreeMap::new();
+    for (k, (src, place)) in &u.sources {
+        let mut o = input[&src.0].clone();
+        if k != src {
+            o.piece = Some(*place);
+        }
+        origins.insert(k.0, o);
+    }
+    let loops = u
+        .profile
+        .lumps()
+        .iter()
+        .flat_map(|lump| std::iter::once(&lump.outer).chain(&lump.holes))
+        .map(|l| Loop {
+            key: l.key,
+            segments: l.segments.clone(),
+        })
+        .collect();
+    Ok(TextLoops { loops, origins })
+}
 
 /// A text of a solved sketch, laid out: its face, and its glyphs in the
 /// sketch's frame, in metres. Its union is built the first time a
@@ -457,6 +635,81 @@ mod tests {
             panic!("{:?}", r.features[0].1)
         };
         assert_eq!(s.texts[&id("t1", "entity")].layout.glyphs.len(), 2);
+    }
+
+    fn keys_of(p: &Placed) -> std::collections::BTreeSet<u128> {
+        united(p).unwrap().origins.keys().copied().collect()
+    }
+
+    #[test]
+    fn text_keys_survive_geometry_edits_and_a_string_edit_keeps_its_prefix() {
+        let k = keys_of(&placed([0.0, 0.0], json!({"text": "MERRY", "height": "7 mm"})).unwrap());
+        for edit in [
+            json!({"text": "MERRY", "height": "9 mm"}),
+            json!({"text": "MERRY", "height": "7 mm", "angle": "30 deg"}),
+            json!({"text": "MERRY", "height": "7 mm", "spacing": "0.5 mm", "align": "end"}),
+        ] {
+            assert_eq!(
+                keys_of(&placed([0.0, 0.0], edit.clone()).unwrap()),
+                k,
+                "{edit}"
+            );
+        }
+        assert_eq!(
+            keys_of(&placed([0.03, -0.01], json!({"text": "MERRY", "height": "7 mm"})).unwrap()),
+            k
+        );
+        // "MERRY X": the first five characters keep their keys.
+        let longer = placed([0.0, 0.0], json!({"text": "MERRY X", "height": "7 mm"})).unwrap();
+        let u = united(&longer).unwrap();
+        let first: std::collections::BTreeSet<u128> = u
+            .origins
+            .iter()
+            .filter(|(_, o)| o.char < 5)
+            .map(|(k, _)| *k)
+            .collect();
+        assert_eq!(first, k);
+        // Each key is the design's.
+        let o = u.origins.values().find(|o| o.char == 0).unwrap();
+        assert_eq!(o.glyph, 'M');
+        assert_eq!(
+            segment_key(
+                &id("p", "part"),
+                &id("s", "feature"),
+                &id("t1", "entity"),
+                0,
+                o.contour,
+                o.run
+            ),
+            ryukei::name::OpKey::from_bytes(
+                format!("ryucad.text\0p\0s\0t1\00\0{}\0{}", o.contour, o.run).as_bytes()
+            )
+            .0
+        );
+        assert!(
+            u.origins.values().all(|o| o.piece.is_none()),
+            "apart: nothing cut"
+        );
+    }
+
+    #[test]
+    fn overlapping_glyphs_unite_into_cut_pieces() {
+        let p = placed(
+            [0.0, 0.0],
+            json!({"text": "MM", "height": "7 mm", "spacing": "-2.5 mm"}),
+        )
+        .unwrap();
+        let u = united(&p).unwrap();
+        assert!(u.origins.values().any(|o| o.piece.is_some()));
+        // Both M's outlines merge into one outline.
+        let v = ryukei::sweep::ValidProfile::new(ryukei::sweep::Profile {
+            frame: ryukei::geom::Frame::WORLD,
+            loops: u.loops.clone(),
+        })
+        .unwrap();
+        assert_eq!(v.lumps().len(), 1);
+        // Asked twice, built once.
+        assert!(Arc::ptr_eq(&united(&p).unwrap(), &u));
     }
 
     fn inter_bytes() -> Vec<u8> {
