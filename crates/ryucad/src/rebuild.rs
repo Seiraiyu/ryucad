@@ -2207,6 +2207,22 @@ pub(crate) fn input_hash(
         x.update(now.map_or("missing", |f| f.blake3.as_str()).as_bytes());
         h = x.finalize();
     }
+    // A sketch's texts read their project fonts as they are, which the
+    // file names only by the hash each was written against (plan 55.B).
+    // A sketch reading none hashes as before.
+    let fonts = f.fonts_read();
+    if !fonts.is_empty() {
+        let mut x = blake3::Hasher::new();
+        x.update(h.as_bytes());
+        for path in fonts {
+            x.update(b"ryucad.font\0");
+            x.update(path.as_bytes());
+            x.update(&[0]);
+            let now = part.fonts.get(path);
+            x.update(now.map_or("missing", |f| f.blake3.as_str()).as_bytes());
+        }
+        h = x.finalize();
+    }
     // A flange takes its founder's radius and relief, and an unfold its
     // allowance, which shape no body of the founder's own, so the
     // founder's result can't stand for them.

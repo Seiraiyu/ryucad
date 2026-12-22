@@ -712,6 +712,35 @@ mod tests {
         assert!(Arc::ptr_eq(&united(&p).unwrap(), &u));
     }
 
+    #[test]
+    fn a_font_changed_behind_its_hash_rebuilds_the_sketch_and_fails_it() {
+        let bytes = ryu_draw::font::outline::Bundled::InterRegular.bytes();
+        let blake3 = ImportFile::new(bytes.to_vec()).blake3;
+        let dir = project_with(
+            json!({"p1": {"type": "point", "m": [0, 0]},
+                   "t1": {"type": "text", "at": "p1", "text": "AB", "height": "5 mm",
+                          "font": {"file": "fonts/label.ttf", "blake3": blake3}}}),
+            &[("fonts/label.ttf", bytes)],
+        );
+        let p = id("p", "part");
+        let mut project = crate::doc::project::Project::load(dir.path()).unwrap();
+        let (r, cache) =
+            crate::rebuild::rebuild_part_with(&project.parts[&p], &crate::rebuild::Cache::new());
+        assert!(r.features[0].1.is_ok(), "{:?}", r.features[0].1);
+        // The file changes by hand; the sketch's file doesn't.
+        let semibold = ryu_draw::font::outline::Bundled::InterSemiBold.bytes();
+        std::fs::write(dir.path().join("fonts/label.ttf"), semibold).unwrap();
+        project.reload(&["fonts/label.ttf".into()]).unwrap();
+        let (r, _) = crate::rebuild::rebuild_part_with(&project.parts[&p], &cache);
+        assert_eq!(r.built, [id("s", "feature")], "the sketch isn't reused");
+        let e = r.features[0].1.as_ref().unwrap_err();
+        assert_eq!(e.code, Code::FontMismatch);
+        assert_eq!(
+            e.details["found"],
+            ImportFile::new(semibold.to_vec()).blake3
+        );
+    }
+
     fn inter_bytes() -> Vec<u8> {
         ryu_draw::font::outline::Bundled::InterRegular
             .bytes()
