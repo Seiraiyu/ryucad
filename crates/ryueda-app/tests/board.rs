@@ -179,7 +179,19 @@ fn a_stitching_via_is_drawn_as_its_layers_say_waived_or_not() {
         near(ring, beside),
         "the top pour covers the ring: {ring:?} vs {beside:?}"
     );
-    // Waive one of the board's findings, and the same pixels.
+    // Waive one of the board's findings, and the same pixels. The buck
+    // checks clean since its 16.D repair, so a rule that changes no
+    // copper gives it some: its pours' drawn corners are under 170°.
+    cli(
+        &root,
+        &[
+            "board",
+            "rules",
+            "set",
+            common::buck_board::BOARD,
+            "acute_angle_min=170",
+        ],
+    );
     let drc = cli(&root, &["board", "drc", common::buck_board::BOARD]);
     let id = drc["findings"][0]["id"].as_str().unwrap().to_owned();
     cli(

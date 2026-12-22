@@ -91,12 +91,41 @@ pub fn script() -> Vec<Vec<String>> {
             "5.2mm,7.25mm",
             "J5/2",
         ],
+        // 16.D: C8's and C9's ground vias, in their pads since 16.D's
+        // smd_to_plane, go 0.5 mm down with them: deleted before the move
+        // (a via across a pad is refused even with --allow-errors) and
+        // added again, with their IDs, at the pads' new centres after it.
+        &["board", "via", "delete", "buck", "c8padvia", "c9padvia"],
         &[
             "board",
             "place",
             "buck",
             "--ops",
             "[{\"ref\":\"C8\",\"at\":[\"27.6mm\",\"11.5mm\"]},{\"ref\":\"C9\",\"at\":[\"30mm\",\"11.5mm\"]},{\"ref\":\"J4\",\"at\":[\"30.6mm\",\"7.75mm\"]}]",
+        ],
+        &[
+            "board",
+            "via",
+            "add",
+            "buck",
+            "--net",
+            "rail:gnd",
+            "--at",
+            "27.6,12.975",
+            "--id",
+            "c8padvia",
+        ],
+        &[
+            "board",
+            "via",
+            "add",
+            "buck",
+            "--net",
+            "rail:gnd",
+            "--at",
+            "30,12.975",
+            "--id",
+            "c9padvia",
         ],
         // 16.B: the designators the round left under parts or on their own
         // pads, each moved to the first of DRC's fixes.
