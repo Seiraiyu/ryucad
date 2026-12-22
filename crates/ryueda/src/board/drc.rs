@@ -1676,8 +1676,82 @@ fn mask_slivers_in(
 /// than the pad (`drc_mask_on_pad`, a warning), paste on a pad its
 /// footprint forbids (`drc_paste_forbidden`, an error), or paste past
 /// the pad (`drc_paste_off_pad`, a warning). Exact: a change of 0 or
-/// more covers a pad's copper on every pad shape.
+/// more covers a pad's copper on every pad shape. And paste of an open
+/// jumper's own joining two or more of its group's pads (ryueda 16.E):
+/// `drc_paste_forbidden`, since it would solder the jumper shut.
 pub fn pad_openings(s: &BoardShapes, board: &str, scope: Scope) -> Vec<Finding> {
+    let mut out = open_jumper_paste(s, board, &scope);
+    out.extend(pad_openings_alone(s, board, &scope));
+    out
+}
+
+/// An open jumper's paste across its gap (ryueda 16.E): each of its
+/// part's paste shapes on a side touching two or more of a group's pads
+/// there, one finding apiece.
+fn open_jumper_paste(s: &BoardShapes, board: &str, scope: &Scope) -> Vec<Finding> {
+    let opts = BodyOptions::default();
+    let mut out = Vec::new();
+    for t in &s.ties {
+        if t.state != crate::libcomp::JumperState::Open {
+            continue;
+        }
+        let pads: Vec<&super::shapes::PadInfo> = s
+            .pads
+            .iter()
+            .filter(|p| p.occurrence == t.occurrence && t.pads.iter().any(|q| q.0 == p.pad))
+            .collect();
+        if !scope.reference(&t.owner) && !pads.iter().any(|p| scope.reference(&p.reference)) {
+            continue;
+        }
+        scope.judging();
+        for (side, paste) in ["paste.top", "paste.bottom"].into_iter().enumerate() {
+            let on: Vec<(&super::shapes::PadInfo, Body)> = pads
+                .iter()
+                .filter(|p| if side == 0 { p.top } else { p.bottom })
+                .map(|p| (*p, Body::of_shape(&p.copper, &opts)))
+                .collect();
+            if on.len() < 2 {
+                continue;
+            }
+            for (owner, shape) in s.layers.get(paste).into_iter().flatten() {
+                if *owner != t.owner {
+                    continue;
+                }
+                let body = Body::of_shape(shape, &opts);
+                let mut hit: Vec<String> = on
+                    .iter()
+                    .filter(|(_, b)| measure::touches(&body, b) != Verdict::No)
+                    .filter_map(|(p, _)| p.number.clone())
+                    .collect();
+                hit.sort();
+                hit.dedup();
+                if hit.len() < 2 {
+                    continue;
+                }
+                out.push(finding(
+                    Code::DrcPasteForbidden,
+                    Severity::Error,
+                    board,
+                    vec![t.owner.clone()],
+                    format!(
+                        "{} is open, but its paste on {paste} joins pads {}: it would be soldered shut",
+                        t.owner,
+                        hit.join(", ")
+                    ),
+                    json!({
+                        "layer": paste,
+                        "jumper": t.owner,
+                        "pads": hit,
+                        "fix": "take the paste bridge out of the footprint, or set the jumper bridged: `component edit <ref> --jumper-state bridged`",
+                    }),
+                ));
+            }
+        }
+    }
+    out
+}
+
+fn pad_openings_alone(s: &BoardShapes, board: &str, scope: &Scope) -> Vec<Finding> {
     s.pads
         .par_iter()
         .filter(|pd| scope.reference(&pd.reference))
@@ -9011,6 +9085,53 @@ mod tests {
         let s = jumper(Some(crate::libcomp::JumperState::Open), false);
         let f = copper(&connect::connect("b", &s), false);
         assert!(f.is_empty(), "{f:?}");
+    }
+
+    /// ryueda 16.E: a `paste.top` graphic of the jumper's spanning both
+    /// pads, as KiCad's bridged solder jumpers draw their bridge.
+    #[test]
+    fn paste_across_an_open_jumpers_gap_is_forbidden() {
+        use crate::libcomp::JumperState;
+        let with = |state| {
+            let mut s = jumper(Some(state), false);
+            s.layers.entry("paste.top".into()).or_default().push((
+                "b:j1".into(),
+                std::sync::Arc::new(crate::board::testing::rect(
+                    ryu_board::geom::Point::new(3 * MM, 5 * MM),
+                    2400 * UM,
+                    400 * UM,
+                )),
+            ));
+            pad_openings(&s, "b", Scope::All)
+        };
+        let f: Vec<_> = with(JumperState::Open)
+            .into_iter()
+            .filter(|x| x.code == Code::DrcPasteForbidden)
+            .collect();
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].refs, ["b:j1"]);
+        assert_eq!(f[0].details["jumper"], "b:j1");
+        assert_eq!(f[0].details["pads"], json!(["1", "2"]));
+        assert_eq!(f[0].details["layer"], "paste.top");
+        let f = with(JumperState::Bridged);
+        assert!(
+            f.iter().all(|x| x.code != Code::DrcPasteForbidden),
+            "a bridged jumper keeps its paste bridge: {f:?}"
+        );
+        // Each pad's own paste, touching its pad alone, is no bridge.
+        let mut s = jumper(Some(JumperState::Open), false);
+        for x in [2 * MM, 4 * MM] {
+            s.layers.entry("paste.top".into()).or_default().push((
+                "b:j1".into(),
+                std::sync::Arc::new(crate::board::testing::rect(
+                    ryu_board::geom::Point::new(x, 5 * MM),
+                    600 * UM,
+                    600 * UM,
+                )),
+            ));
+        }
+        let f = pad_openings(&s, "b", Scope::All);
+        assert!(f.iter().all(|x| x.code != Code::DrcPasteForbidden), "{f:?}");
     }
 
     #[test]

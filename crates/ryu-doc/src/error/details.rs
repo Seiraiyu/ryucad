@@ -813,6 +813,8 @@ details! {
     DrcPasteForbidden => [
         key("layer", Str, "The paste layer."),
         key("fix", Str, "How to clear it."),
+        key("jumper", Str, "Set when the paste bridges an open jumper's gap: the jumper, as `<board>:<designator>` (ryueda 16.E)."),
+        key("pads", Arr, "With `jumper`: the pads its paste joins."),
     ],
     DrcPasteOffPad => [
         key("layer", Str, "The paste layer."),
