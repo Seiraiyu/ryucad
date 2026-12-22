@@ -2,6 +2,8 @@
 //! each request's params as JSON Schema 2020-12, each JSON-valued flag's
 //! schema and example, and which command sends which method.
 
+pub mod answer;
+
 use crate::error::Result;
 use schemars::Schema;
 use serde_json::Value;

@@ -2167,3 +2167,110 @@ fn title_dates_are_read_at_a_revision_both_ways() {
         }
     }
 }
+
+/// ryueda 15.C (question 1912): an answer schema names every key the
+/// answer has, unless it is a write's (whose own keys stay open), and the
+/// keys it requires are there. In a repository, so `diff` and `merge
+/// status` answer.
+#[test]
+fn the_answer_schemas_match_the_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = dir.path().join("run");
+    let top = dir.path().join("repo");
+    std::fs::create_dir_all(&top).unwrap();
+    let board = breakout_in_git(&top, &run);
+    let ok = |args: &[&str]| {
+        let (c, v) = ryueda(&board, &run, false, args);
+        assert_eq!(c, 0, "{args:?}: {v}");
+        v["result"].clone()
+    };
+    ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    git(&top, &["add", "-A"]);
+    git(&top, &["commit", "-qm", "board"]);
+    std::fs::write(
+        board.join("ops.json"),
+        r#"[{"method":"net.add","params":{"block":"breakout","name":"SPARE1","id":"spare1"}}]"#,
+    )
+    .unwrap();
+    let check = |method: &str, answer: &Value| {
+        let schema = ryueda::schema::answer::of(method)
+            .unwrap_or_else(|| panic!("{method}: no answer schema"));
+        let props = schema["properties"].as_object().unwrap();
+        if schema["additionalProperties"] == json!(false) {
+            for key in answer.as_object().unwrap().keys() {
+                assert!(
+                    props.contains_key(key),
+                    "{method}: {key} isn't in its schema: {answer}"
+                );
+            }
+        }
+        for key in schema["required"].as_array().into_iter().flatten() {
+            assert!(
+                answer.get(key.as_str().unwrap()).is_some(),
+                "{method}: {key} missing: {answer}"
+            );
+        }
+        if let Some(c) = props.get("schema").and_then(|s| s.get("const")) {
+            assert_eq!(&answer["schema"], c, "{method}");
+        }
+    };
+    let cases: &[(&str, &[&str])] = &[
+        (
+            "board.via.add",
+            &[
+                "board",
+                "via",
+                "add",
+                "main",
+                "--net",
+                "rail:gnd",
+                "--at",
+                "25,15",
+                "--dry-run",
+            ],
+        ),
+        ("batch", &["batch", "ops.json", "--dry-run"]),
+        ("batch", &["batch", "ops.json"]),
+        ("diff", &["diff"]),
+        ("board.list", &["board", "list"]),
+        ("resolve", &["resolve", "board:breakout/r1"]),
+        (
+            "resolve",
+            &["resolve", "board:breakout/r1", "--rev", "HEAD"],
+        ),
+        ("lib.uses", &["lib", "uses"]),
+        ("render", &["render", "--out", "breakout.svg"]),
+        ("scene", &["scene", "--block", "breakout"]),
+        (
+            "board.render",
+            &[
+                "board", "render", "main", "--out", "top.png", "--size", "200",
+            ],
+        ),
+        ("board.scene", &["board", "scene", "main"]),
+    ];
+    for (method, args) in cases {
+        check(method, &ok(args));
+    }
+    // The unplaced parts fail the check: its report is the error's.
+    let (_, v) = ryueda(&board, &run, false, &["check"]);
+    check("check", &v["error"]["details"]["report"]);
+    // A merge in progress, for `merge status`.
+    git(&top, &["checkout", "-qb", "other"]);
+    ok(&["board", "place", "main", "R1", "--at", "12,10"]);
+    git(&top, &["commit", "-qam", "other"]);
+    git(&top, &["checkout", "-q", "-"]);
+    ok(&["board", "place", "main", "R1", "--at", "14,10"]);
+    git(&top, &["commit", "-qam", "ours"]);
+    let _ = git_try(&top, &[], &["merge", "other"]);
+    let (_, v) = ryueda(&board, &run, false, &["merge", "status"]);
+    check("merge.status", &v["result"]);
+    assert!(ryueda::schema::answer::of("board.render").is_some());
+    assert!(
+        ryueda::schema::answer::of("net.show").is_none(),
+        "only these answers are typed (question 1912)"
+    );
+}
