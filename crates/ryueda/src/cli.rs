@@ -1194,12 +1194,11 @@ enum SymbolCmd {
         id: Option<String>,
         #[arg(long)]
         units: Option<u32>,
-        /// A JSON list of ops: {"op": "add", "pin": "1", "type": "passive",
-        /// "at": ["0", "3.81 mm"], "side": "up"}, {"op": "add", "graphic":
-        /// "rect", "start": [...], "end": [...]}, ...
+        /// A JSON list of ops (add, remove, set, move on pins by number and
+        /// graphics by ID), or one op.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_parser = ops, default_value = "[]")]
-        ops: Ops,
+        #[arg(long, value_name = "JSON", default_value = "[]")]
+        ops: String,
         /// The class of part it draws: resistor, capacitor, inductor,
         /// diode, led, transistor, opamp, connector, regulator, ic (none
         /// takes it off an edit).
@@ -1235,8 +1234,8 @@ enum SymbolCmd {
         #[arg(long)]
         units: Option<u32>,
         /// A JSON list of ops. @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_parser = ops, default_value = "[]")]
-        ops: Ops,
+        #[arg(long, value_name = "JSON", default_value = "[]")]
+        ops: String,
         /// The class of part it draws: resistor, capacitor, inductor,
         /// diode, led, transistor, opamp, connector, regulator, ic (none
         /// takes it off an edit).
@@ -4041,6 +4040,16 @@ fn json_or_none(flag: &str, text: &str) -> Result<serde_json::Value> {
     json_arg(flag, text)
 }
 
+/// A JSON flag read as its type: a fault is `invalid_param` naming the
+/// flag, with the pointer to the field at fault (ryueda 15.C).
+fn json_typed<T: serde::de::DeserializeOwned>(flag: &str, at: &str, text: &str) -> Result<T> {
+    let value = json_arg(flag, text)?;
+    ryueda::input::read(value, at).map_err(|mut e| {
+        e.message = format!("{flag} {}", e.message);
+        e.with("flag", flag)
+    })
+}
+
 fn json_arg(flag: &str, text: &str) -> Result<serde_json::Value> {
     let text = flag_text(flag, text).map_err(|e| match e.code {
         Code::InvalidParam => e,
@@ -5382,7 +5391,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 name: name.clone(),
                 id: id.clone(),
                 units: *units,
-                ops: ops.0.clone(),
+                ops: json_typed("--ops", "/ops", ops)?,
                 class: class.clone(),
                 template: template.clone(),
                 pins: pins.0.clone(),
@@ -5401,7 +5410,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             symbol: symbol.clone(),
             name: name.clone(),
             units: *units,
-            ops: ops.0.clone(),
+            ops: json_typed("--ops", "/ops", ops)?,
             class: class.clone(),
             expected_revision: expect.expect.clone(),
         },

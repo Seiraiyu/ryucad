@@ -1768,7 +1768,7 @@ fn dispatch(
             template.as_deref(),
             &pins,
             &pin_table,
-            &ops,
+            &crate::input::values(&ops.0),
             expected_revision.as_deref(),
         ),
         Request::SymbolEdit {
@@ -1784,7 +1784,7 @@ fn dispatch(
             name.as_deref(),
             units,
             class.as_deref(),
-            &ops,
+            &crate::input::values(&ops.0),
             expected_revision.as_deref(),
         ),
         Request::SymbolShow { symbol, .. } => libcmd::symbol_show(session.project(), &symbol),

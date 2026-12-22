@@ -264,8 +264,9 @@ pub enum Request {
         id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         units: Option<u32>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        ops: Vec<Value>,
+        /// The batch's ops (`edit::SymbolOp`): a list, or one op.
+        #[serde(default, skip_serializing_if = "crate::input::Ops::is_empty")]
+        ops: crate::input::Ops<crate::edit::SymbolOp>,
         /// The symbol's class (`resistor`, `ic`, …); on an edit `none`
         /// takes it off.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -292,8 +293,9 @@ pub enum Request {
         name: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         units: Option<u32>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        ops: Vec<Value>,
+        /// The batch's ops (`edit::SymbolOp`): a list, or one op.
+        #[serde(default, skip_serializing_if = "crate::input::Ops::is_empty")]
+        ops: crate::input::Ops<crate::edit::SymbolOp>,
         /// The symbol's class (`resistor`, `ic`, …); on an edit `none`
         /// takes it off.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3634,6 +3636,35 @@ mod tests {
     }
 
     use super::*;
+
+    /// ryueda 15.C: a symbol batch's ops are typed on the wire, the JSON
+    /// the walker reads unchanged.
+    #[test]
+    fn symbol_ops_are_typed_on_the_wire() {
+        let op = serde_json::json!({"op": "set", "pin": "1", "unit": null});
+        let r = Request::from_rpc(
+            "symbol.edit",
+            Some(serde_json::json!({"symbol": "r", "ops": op})),
+        )
+        .unwrap();
+        let Request::SymbolEdit { ops, .. } = &r else {
+            panic!("a symbol edit");
+        };
+        assert_eq!(crate::input::values(&ops.0), [op]);
+        let empty =
+            Request::from_rpc("symbol.edit", Some(serde_json::json!({"symbol": "r"}))).unwrap();
+        assert_eq!(
+            serde_json::to_value(&empty).unwrap()["params"].get("ops"),
+            None
+        );
+        let e = Request::from_rpc(
+            "symbol.create",
+            Some(serde_json::json!({"name": "R", "ops": [{"op": "set", "pin": "1", "side": "upward"}]})),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::InvalidDocument, "{e:?}");
+        assert_eq!(e.details["pointer"], "/ops/0/side", "{e:?}");
+    }
 
     /// ryueda 15.A: `OWN_DRY` names exactly the requests with a `dry_run`
     /// field of their own, so a write main adds one to isn't missed.

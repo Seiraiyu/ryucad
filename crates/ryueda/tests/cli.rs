@@ -2988,6 +2988,63 @@ fn symbols_from_the_cli() {
     p.fails(&["symbol", "delete", "r_small-2"], "not_found", 1);
 }
 
+/// Symbol ops are typed (ryueda 15.C): a lone op is a list of one, and a
+/// bad field's fault points at it with the names known.
+#[test]
+fn symbol_ops_are_typed_from_the_cli() {
+    let p = Pair::projects();
+    p.ok(&["symbol", "create", "R_Small", "--ops", RESISTOR]);
+    let one = p.ok(&[
+        "symbol",
+        "edit",
+        "r_small",
+        "--ops",
+        r#"{"op": "set", "pin": "1", "name": "A", "unit": null}"#,
+    ]);
+    assert_eq!(one["symbol"]["pins"]["1"]["name"], "A");
+    let e = p.fails(
+        &[
+            "symbol",
+            "edit",
+            "r_small",
+            "--ops",
+            r#"[{"op": "set", "pin": "1", "side": "upward"}]"#,
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/ops/0/side");
+    assert_eq!(
+        e["details"]["known"],
+        json!(["left", "right", "up", "down"])
+    );
+    let e = p.fails(
+        &[
+            "symbol",
+            "create",
+            "X",
+            "--ops",
+            r#"[{"op": "add", "graphic": "rect", "start": [0, 0], "end": [1, 1], "fil": "body"}]"#,
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/ops/0/fil");
+    // The walker's own checks still answer as they did.
+    let e = p.fails(
+        &[
+            "symbol",
+            "edit",
+            "r_small",
+            "--ops",
+            r#"[{"op": "remove", "pin": "9"}]"#,
+        ],
+        "pin_not_found",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/ops/0/pin");
+}
+
 /// A STEP file that parses.
 const STEP: &str = "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('r','',(''),(''),'','','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n#1=CARTESIAN_POINT('',(0.,0.,0.));\nENDSEC;\nEND-ISO-10303-21;\n";
 

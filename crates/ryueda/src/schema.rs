@@ -47,7 +47,28 @@ macro_rules! flag {
 }
 
 /// Every JSON-valued flag, one entry each; the typing tasks add theirs.
-pub const FLAGS: &[Flag] = &[];
+pub const FLAGS: &[Flag] = &[
+    flag!(
+        "symbol create",
+        "ops",
+        "/ops",
+        crate::input::Ops<crate::edit::SymbolOp>,
+        [
+            {"op": "add", "pin": "1", "type": "passive", "at": ["0", "3.81 mm"], "side": "up", "length": "1.27 mm"},
+            {"op": "add", "graphic": "rect", "start": ["-1.016 mm", "2.54 mm"], "end": ["1.016 mm", "-2.54 mm"]}
+        ]
+    ),
+    flag!(
+        "symbol edit",
+        "ops",
+        "/ops",
+        crate::input::Ops<crate::edit::SymbolOp>,
+        [
+            {"op": "set", "pin": "1", "name": "A", "unit": null},
+            {"op": "move", "graphic": "g1", "by": ["0.1 mm", 0]}
+        ]
+    ),
+];
 
 /// The flag `--long` of `command`.
 pub fn flag(command: &str, long: &str) -> Option<&'static Flag> {

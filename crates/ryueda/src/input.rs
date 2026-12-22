@@ -249,6 +249,19 @@ pub fn values<T: Serialize>(items: &[T]) -> Vec<serde_json::Value> {
 #[serde(transparent)]
 pub struct Ops<T>(pub Vec<T>);
 
+impl<T> Default for Ops<T> {
+    fn default() -> Ops<T> {
+        Ops(Vec::new())
+    }
+}
+
+impl<T> Ops<T> {
+    /// No ops: what a request leaves off the wire.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 impl<T: JsonSchema> JsonSchema for Ops<T> {
     fn schema_name() -> Cow<'static, str> {
         format!("Ops_{}", T::schema_name()).into()
