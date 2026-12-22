@@ -157,6 +157,7 @@ class Code(str, Enum):
     BLOCK_CYCLE = "block_cycle"
     PORT_NOT_FOUND = "port_not_found"
     NET_NOT_FOUND = "net_not_found"
+    NET_AMBIGUOUS = "net_ambiguous"
     NET_NAME_DUPLICATE = "net_name_duplicate"
     NET_HAS_PINS = "net_has_pins"
     PIN_CONFLICT = "pin_conflict"
@@ -540,6 +541,9 @@ class Code(str, Enum):
     UNDO_RELEASED = "undo_released"
     REQUEST_TEMPLATE_DIFFERS = "request_template_differs"
     COPPER_DANGLING = "copper_dangling"
+    NOTE_TOO_LONG = "note_too_long"
+    TITLE_BLOCK_PROPERTY_UNSET = "title_block_property_unset"
+    RELEASE_BRANCH_MISSING = "release_branch_missing"
 
 
 #: Each code's exit class.
@@ -690,6 +694,7 @@ EXIT: dict[Code, int] = {
     Code.BLOCK_CYCLE: 1,
     Code.PORT_NOT_FOUND: 1,
     Code.NET_NOT_FOUND: 1,
+    Code.NET_AMBIGUOUS: 1,
     Code.NET_NAME_DUPLICATE: 1,
     Code.NET_HAS_PINS: 1,
     Code.PIN_CONFLICT: 1,
@@ -1073,4 +1078,7 @@ EXIT: dict[Code, int] = {
     Code.UNDO_RELEASED: 1,
     Code.REQUEST_TEMPLATE_DIFFERS: 1,
     Code.COPPER_DANGLING: 1,
+    Code.NOTE_TOO_LONG: 1,
+    Code.TITLE_BLOCK_PROPERTY_UNSET: 1,
+    Code.RELEASE_BRANCH_MISSING: 1,
 }

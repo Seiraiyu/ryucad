@@ -1122,6 +1122,29 @@ details! {
         key("layers", Arr, "The copper layers it lies on."),
         key("connections", Arr, "The connections that would join it to its net's pads: `a`, `b`, their layers and points, and `distance_nm`."),
     ],
+    NetAmbiguous => [
+        key("reference", Str, "The net as written."),
+        key("nets", Arr, "Each net it names: `{id, name}`, by ID."),
+        key("design", Str, "The design whose nets were searched, for a design's net."),
+        key("block", Str, "The block whose nets were searched, for a block's net."),
+    ],
+    // ryueda-release 3p2.C.
+    NoteTooLong => [
+        key("limit", Num, "The most characters a note holds."),
+        key("length", Num, "The note's characters."),
+        key("instruction", Str, "The instruction as written."),
+    ],
+    TitleBlockPropertyUnset => [
+        key("field", Str, "The title-block field: `title`, `number`, `revision`, `date` or `organisation`."),
+        key("property", Str, "The `{property}` its template names that nothing sets."),
+        key("layer", Str, "The style that set the field: `project` or `organisation`."),
+        key("template", Str, "The field's template as the style writes it."),
+    ],
+    ReleaseBranchMissing => [
+        key("release_branch", Str, "The release branch the PDM settings name."),
+        key("current", Str, "The branch checked out, if any."),
+        key("branches", Arr, "The local and remote branches the repository has."),
+    ],
     // ryueda's design import (design 1145). Shared with ryueda 12, which
     // raises it for library fields it can't map: whichever lands second
     // reuses it.
@@ -1744,6 +1767,10 @@ mod tests {
             Code::ReviewSelfNotAllowed,
             Code::RequestTemplateDiffers,
             Code::CopperDangling,
+            Code::NetAmbiguous,
+            Code::NoteTooLong,
+            Code::TitleBlockPropertyUnset,
+            Code::ReleaseBranchMissing,
         ] {
             assert!(keys(c).is_some(), "{c:?}");
         }
