@@ -689,3 +689,32 @@ fn a_banded_pipe_projects_within_its_band() {
     let q = b.project(p);
     assert!(q.param.1 >= band[0] && q.param.1 <= band[1]);
 }
+
+/// A banded pipe's NURBS form is its band of the turn alone, so the turn
+/// past it, which folds, is never written: its `v` domain is the band
+/// under `Reparam::Angle`, and over the band it is within its bound.
+#[test]
+fn a_banded_pipes_form_is_its_band() {
+    let (raw, away) = folding_ring();
+    let band = [away.min(0.0), away.max(0.0)];
+    let b = raw.banded(band).unwrap();
+    let range = [0.0, 1.0];
+    let (n, rp, bound) = b.to_nurbs_within(range, 1e-7).unwrap();
+    let v = n.domain()[1];
+    for k in 0..2 {
+        assert!(
+            (v[k] - rp[1].to_nurbs(band[k])).abs() < 1e-12,
+            "{v:?} {band:?}"
+        );
+    }
+    for i in 0..=8 {
+        for j in 0..=8 {
+            let s = range[0] + (range[1] - range[0]) * f64::from(i) / 8.0;
+            let t = band[0] + (band[1] - band[0]) * f64::from(j) / 8.0;
+            let d = b
+                .point(s, t)
+                .distance(n.point(rp[0].to_nurbs(s), rp[1].to_nurbs(t)));
+            assert!(d <= bound + 1e-12, "({s}, {t}): {d} past {bound}");
+        }
+    }
+}

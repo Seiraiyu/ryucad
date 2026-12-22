@@ -1018,7 +1018,8 @@ impl Pipe {
     /// until that is within the tolerance (or its frame can be enclosed),
     /// up to 20 times; past that the
     /// call fails with `Degenerate`, as it does for a range outside a
-    /// clamped spine's domain or longer than a closed one's period.
+    /// clamped spine's domain or longer than a closed one's period. A
+    /// banded pipe's form covers its band alone.
     pub fn to_nurbs_within(
         &self,
         [s0, s1]: [f64; 2],
@@ -1097,6 +1098,27 @@ impl Pipe {
             .flat_map(|_| TURN.iter().map(|&(.., w)| w))
             .collect();
         let surface = NurbsSurface::new([along, turn_knots()?], points, Some(weights))?;
+        // A banded pipe's form is its band of the turn alone, so the turn
+        // past it, which may fold, is never written (ryukei 34.A).
+        let surface = match self.band {
+            Some(band) => {
+                let range = band.map(|t| Reparam::Angle.to_nurbs(t));
+                let part = surface.part(super::nurbs::Direction::V, range)?;
+                // `part` takes a periodic direction's range modulo its
+                // period; the knots go back by whole turns so that
+                // `Reparam::Angle` maps the band onto them.
+                let v = &part.knots()[1];
+                let turns = ((v.domain()[0] - range[0]) / TAU).round() * TAU;
+                let knots: Vec<f64> = v.knots().iter().map(|k| k - turns).collect();
+                let v = KnotVector::clamped(v.degree(), &knots, v.mults())?;
+                NurbsSurface::new(
+                    [part.knots()[0].clone(), v],
+                    part.control_points().collect(),
+                    Some(part.weights().to_vec()),
+                )?
+            }
+            None => surface,
+        };
         Ok((surface, [Reparam::Identity, Reparam::Angle], worst))
     }
 
