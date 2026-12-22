@@ -5,7 +5,7 @@
 //! the one scale and the rotation (`ryu_math::sin_cos`) are written as
 //! separate multiplies and adds, never fused.
 
-use super::outline::{Contour, Font, P};
+use super::outline::{Contour, Font, P, Piece};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Align {
@@ -219,6 +219,90 @@ pub(crate) fn missing(_font: &Font<'_>, _text: &str) -> Result<(), LayoutError> 
     Ok(())
 }
 
+/// A piece's point at `t` by de Casteljau.
+pub fn at(p: &Piece, t: f64) -> P {
+    let mut pts: Vec<P> = p.points().to_vec();
+    while pts.len() > 1 {
+        pts = pts
+            .windows(2)
+            .map(|w| {
+                [
+                    w[0][0] + (w[1][0] - w[0][0]) * t,
+                    w[0][1] + (w[1][1] - w[0][1]) * t,
+                ]
+            })
+            .collect();
+    }
+    pts[0]
+}
+
+/// The parameters in `(0, 1)` where a piece's coordinate `a` turns.
+fn turns(p: &Piece, a: usize) -> Vec<f64> {
+    let c: Vec<f64> = p.points().iter().map(|q| q[a]).collect();
+    let inside = |t: f64| t > 0.0 && t < 1.0;
+    match p {
+        Piece::Line(_) => vec![],
+        Piece::Quad(_) => {
+            let d = c[0] - 2.0 * c[1] + c[2];
+            if d == 0.0 {
+                return vec![];
+            }
+            let t = (c[0] - c[1]) / d;
+            if inside(t) { vec![t] } else { vec![] }
+        }
+        Piece::Cubic(_) => {
+            let qa = -c[0] + 3.0 * c[1] - 3.0 * c[2] + c[3];
+            let qb = 2.0 * (c[0] - 2.0 * c[1] + c[2]);
+            let qc = c[1] - c[0];
+            let mut out = Vec::new();
+            if qa == 0.0 {
+                if qb != 0.0 {
+                    out.push(-qc / qb);
+                }
+            } else {
+                let disc = qb * qb - 4.0 * qa * qc;
+                if disc >= 0.0 {
+                    let r = ryu_math::sqrt(disc);
+                    out.push((-qb + r) / (2.0 * qa));
+                    out.push((-qb - r) / (2.0 * qa));
+                }
+            }
+            out.into_iter().filter(|&t| inside(t)).collect()
+        }
+    }
+}
+
+impl Layout {
+    /// The exact box of every placed outline, `None` when nothing is
+    /// outlined.
+    pub fn ink_bounds(&self) -> Option<(P, P)> {
+        let mut out: Option<(P, P)> = None;
+        let mut grow = |q: P| {
+            let (lo, hi) = out.get_or_insert((q, q));
+            for a in 0..2 {
+                lo[a] = lo[a].min(q[a]);
+                hi[a] = hi[a].max(q[a]);
+            }
+        };
+        for g in &self.glyphs {
+            for c in &g.contours {
+                for r in &c.runs {
+                    for p in r.pieces() {
+                        grow(p.start());
+                        grow(p.end());
+                        for a in 0..2 {
+                            for t in turns(&p, a) {
+                                grow(at(&p, t));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -333,5 +417,41 @@ mod tests {
         let mut neg = spec("A");
         neg.height = Some(-1.0);
         assert_eq!(layout(&f, &neg).err(), Some(LayoutError::BadSize));
+    }
+
+    #[test]
+    fn ink_bounds_hold_the_outline_and_no_more() {
+        let f = inter();
+        for text in ["O", "Sg", "MERRY\nCHRISTMAS"] {
+            let l = layout(&f, &spec(text)).unwrap();
+            let (lo, hi) = l.ink_bounds().unwrap();
+            let (mut slo, mut shi) = ([f64::MAX; 2], [f64::MIN; 2]);
+            for g in &l.glyphs {
+                for c in &g.contours {
+                    for r in &c.runs {
+                        for p in r.pieces() {
+                            for k in 0..=1000 {
+                                let q = at(&p, f64::from(k) / 1000.0);
+                                for a in 0..2 {
+                                    assert!(
+                                        q[a] >= lo[a] - 1e-15 && q[a] <= hi[a] + 1e-15,
+                                        "{text}"
+                                    );
+                                    slo[a] = slo[a].min(q[a]);
+                                    shi[a] = shi[a].max(q[a]);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for a in 0..2 {
+                assert!(
+                    slo[a] - lo[a] <= 1e-9 && hi[a] - shi[a] <= 1e-9,
+                    "{text}: tight"
+                );
+            }
+        }
+        assert!(layout(&f, &spec("  x")).unwrap().ink_bounds().is_some());
     }
 }
