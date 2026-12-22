@@ -417,12 +417,29 @@ fn rules_of(s: &Spec, label: &dyn Fn(usize) -> String) -> Option<Value> {
         let p = ryueda::board::preset::JLC_2L;
         let floor = p.clearance_nm;
         let mut r = s.rules.clone().unwrap_or_else(|| json!({}));
+        // ryueda 16.E: 16 part classes, a component spacing matrix, and
+        // within the 64 rules part-class scopes, under_parts and region
+        // scopes over the 8 rooms (Spec::bar()'s parts are 5 by 3 mm
+        // apart, so 0.1 mm spacing finds nothing).
+        r["defaults"]["component_spacing"] =
+            json!({"side_nm": 100 * UM, "end_nm": 100 * UM, "side_end_nm": 100 * UM});
         for k in 0..16i64 {
             let c = floor + k * UM;
-            r["scoped"][format!("part{k}")] = json!({"priority": k,
-                "scope": {"part": format!("R{}", k + 1)}, "set": {"clearance_nm": c}});
+            r["part_classes"][format!("cls{k}")] = json!({"part": format!("R{}", k + 1)});
+            r["scoped"][format!("part{k}")] = if k % 2 == 0 {
+                json!({"priority": k, "scope": {"part_class": format!("cls{k}")},
+                    "set": {"clearance_nm": c}})
+            } else {
+                json!({"priority": k, "scope": {"part": format!("R{}", k + 1)},
+                    "set": {"clearance_nm": c, "under_parts": "warn"}})
+            };
+            let layer = if k < 8 {
+                json!({"all": [{"layer": ["top"]}, {"kind": "track"}]})
+            } else {
+                json!({"all": [{"region": format!("room{}", k - 8)}, {"kind": "track"}]})
+            };
             r["scoped"][format!("layer{k}")] = json!({"priority": 16 + k,
-                "scope": {"all": [{"layer": ["top"]}, {"kind": "track"}]},
+                "scope": layer,
                 "set": {"track_width_nm": p.track_width_min_nm + k * UM}});
             // ryueda 16.C: 16 on planes and pours, with its plane keys, so
             // the fill and DRC take the by-subject path.
@@ -618,6 +635,18 @@ pub fn write(dir: &Path, s: &Spec) {
             {"type": "line", "to": [x + hw, y - hh]}, {"type": "line", "to": [x + hw, y + hh]},
             {"type": "line", "to": [x - hw, y + hh]}, {"type": "line", "to": [x - hw, y - hh]}]})
     };
+    if s.scoped_many {
+        for k in 0..8 {
+            let n = k * 12;
+            put(
+                dir,
+                &format!("boards/main/rooms/room{k}.json"),
+                ryueda::board::file::ROOM_KIND,
+                json!({"contour": square(s.place(n).0, 2200 * UM, 1300 * UM),
+                       "parts": {"part": label(n)}}),
+            );
+        }
+    }
     match s.fault {
         Some(Fault::OutOfRoom(n)) => put(
             dir,
