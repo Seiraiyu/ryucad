@@ -635,6 +635,40 @@ mod tests {
         assert_eq!(holding(&[PathBuf::new(), wt.clone()], &inside), Some(wt));
     }
 
+    /// #1447: the design's other suspects hold nothing they shouldn't. A
+    /// linked worktree that is gone (prunable) holds no binary, and one
+    /// registered with relative paths (Git 2.48's
+    /// `worktree.useRelativePaths`, written here by hand so every Git
+    /// reads it) is found where it is: a binary inside it is skipped, one
+    /// outside installs.
+    #[test]
+    fn gone_and_relative_worktrees_are_where_they_are() {
+        let d = tempfile::tempdir().unwrap();
+        let main = d.path().join("main");
+        std::fs::create_dir(&main).unwrap();
+        git(&main, &["init", "-q"]);
+        git(&main, &["commit", "-q", "--allow-empty", "-m", "x"]);
+        let (wt, gone) = (d.path().join("wt"), d.path().join("gone"));
+        git(&main, &["worktree", "add", "-q", wt.to_str().unwrap()]);
+        git(&main, &["worktree", "add", "-q", gone.to_str().unwrap()]);
+        std::fs::remove_dir_all(&gone).unwrap();
+        std::fs::write(
+            main.join(".git/worktrees/wt/gitdir"),
+            "../../../../wt/.git\n",
+        )
+        .unwrap();
+        std::fs::write(wt.join(".git"), "gitdir: ../main/.git/worktrees/wt\n").unwrap();
+        let v = install_with(&wt, true, &FULL, true, &gone.join("toy")).unwrap();
+        assert_eq!(v["scope"], "local", "{v}");
+        assert!(v.get("skipped").is_none(), "{v}");
+        let v = install_with(&main, true, &FULL, true, &wt.join("target/toy")).unwrap();
+        assert_eq!(v["skipped"], "binary_in_checkout", "{v}");
+        assert!(
+            Path::new(v["tree"].as_str().unwrap()).ends_with("wt"),
+            "{v}"
+        );
+    }
+
     #[test]
     fn setup_and_install_with_and_without_a_merge_driver() {
         let dir = tempfile::tempdir().unwrap();
