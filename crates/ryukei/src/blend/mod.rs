@@ -251,9 +251,16 @@ pub(crate) fn blend_in(
                     if !flipped.insert(ci) {
                         return Err(first.clone());
                     }
-                    let faces = specs[chains[ci].edges[0].0].faces;
-                    let now = chains[ci].rail_face;
-                    chains[ci].rail_face = if faces[0] == now { faces[1] } else { faces[0] };
+                    // With no smooth join the chain has one rail face
+                    // (#1786's switches happen only at smooth joins);
+                    // every edge moves to its other face.
+                    let c = &chains[ci];
+                    let other: Vec<_> = c
+                        .edges
+                        .iter()
+                        .map(|&(k, _)| specs[k].faces[1 - c.rail_side(&specs, k)])
+                        .collect();
+                    chains[ci].rail_faces = other;
                 }
                 Err(e) => return Err(first.unwrap_or(e)),
             }
