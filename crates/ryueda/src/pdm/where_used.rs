@@ -89,7 +89,7 @@ pub fn placing(p: &Project, root: &Path, lib: &Library, filter: &Filter) -> Vec<
             }
             let e = by.entry(label).or_default();
             e.1 += 1;
-            if !crate::erc::occurrence_dnp(p, o) {
+            if !crate::conn::dnp(p, o) {
                 e.0 += 1;
             }
         }

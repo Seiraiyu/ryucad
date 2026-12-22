@@ -66,7 +66,7 @@ pub fn check(
         }
     }
     let n = refusals.as_array().map_or(0, Vec::len);
-    let report = json!({
+    let mut report = json!({
         "schema": SCHEMA,
         "import": name,
         "file": file,
@@ -76,6 +76,16 @@ pub fn check(
         "shown": shown,
         "refusals": refusals,
     });
+    // As `import run` reports them (#1445).
+    let incomplete: Vec<Value> = p
+        .rows
+        .iter()
+        .flat_map(|r| r.incomplete.iter().cloned())
+        .collect();
+    if !incomplete.is_empty() {
+        report["aml_incomplete"] = json!({"count": incomplete.len(),
+            "first": incomplete.iter().take(limit.unwrap_or(100)).cloned().collect::<Vec<_>>()});
+    }
     if n > 0 {
         return Err(Error::new(
             Code::CheckFailed,

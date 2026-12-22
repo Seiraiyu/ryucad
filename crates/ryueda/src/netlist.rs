@@ -210,6 +210,179 @@ pub struct FlatNet {
     /// `(block, net)`.
     #[serde(skip)]
     pub net: Option<(Id, Id)>,
+    /// Its voltage and how it was found (ryueda 18.E); not written in the
+    /// netlist's JSON.
+    #[serde(skip)]
+    pub level: Option<Level>,
+}
+
+/// A net's voltage (ryueda 18.E): its rail's, or the domain rail of the
+/// pin that drives it. `from` says how it was found: `rail`,
+/// `domain U3/37 (IOVDD on +3V3)`, or `supply U3 (+3V3, its highest)`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Level {
+    pub volts: f64,
+    pub text: String,
+    pub from: String,
+}
+
+/// Pin types that set a net's level.
+pub fn drives(t: Option<PinType>) -> bool {
+    matches!(
+        t,
+        Some(PinType::Output | PinType::Bidirectional | PinType::TriState | PinType::PowerOut)
+    )
+}
+
+/// The rail net `n`'s voltage above zero, with its name.
+fn rail_volts(nets: &[FlatNet], n: usize) -> Option<(f64, String)> {
+    let net = &nets[n];
+    net.rail.as_ref()?;
+    net.voltages
+        .iter()
+        .find_map(|(v, _)| crate::si::channel::quantity(v, ryu_doc::units::Dim::VOLTAGE))
+        .filter(|v| *v > 0.0)
+        .map(|v| (v, net.name.clone()))
+}
+
+/// Pin `i` of `occ`'s I/O data, from its library component, by number
+/// then by name (ryueda 18.E).
+pub fn pin_data(p: &Project, occ: &Occurrence, i: usize) -> Option<crate::libcomp::PinData> {
+    let pin = &occ.pins[i];
+    crate::erc::placed_libcomp(p, &occ.of)
+        .and_then(|l| l.item.as_ref().ok())
+        .and_then(|c| {
+            c.pin_data
+                .get(&pin.number)
+                .or_else(|| pin.name.as_ref().and_then(|n| c.pin_data.get(n)))
+                .cloned()
+        })
+}
+
+/// The voltage pin `i` of occurrence `o` works at, and how it was found:
+/// its domain pin's rail (`pin_data`), else its part's highest supply
+/// rail (a core rail is the lower one: the RP2040's DVDD at 1.1 V beside
+/// IOVDD at 3.3 V; question 2211).
+pub fn pin_supply(
+    p: &Project,
+    occs: &[Occurrence],
+    nets: &[FlatNet],
+    o: usize,
+    i: usize,
+) -> Option<(f64, String)> {
+    let occ = &occs[o];
+    let who = occ.refdes.as_deref().unwrap_or(&occ.reference);
+    let data = pin_data(p, occ, i);
+    if let Some(domain) = data.and_then(|d| d.domain)
+        && let Some(d) = occ
+            .pins
+            .iter()
+            .find(|q| q.number == domain || q.name.as_deref() == Some(domain.as_str()))
+        && let Some((v, rail)) = d.net.and_then(|n| rail_volts(nets, n))
+    {
+        return Some((v, format!("domain {who}/{} ({domain} on {rail})", d.number)));
+    }
+    occ.pins
+        .iter()
+        .filter(|q| q.ty == Some(PinType::PowerIn))
+        .filter_map(|q| q.net.and_then(|n| rail_volts(nets, n)))
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(v, rail)| (v, format!("supply {who} ({rail}, its highest)")))
+}
+
+/// The levels of block `block`'s nets (by net ID) and of every rail
+/// (`rail:<id>`), over each design that flattens (ryueda 18.E): one per
+/// distinct level, as the block's occurrences give them.
+pub fn block_levels(p: &Project, block: &Id) -> BTreeMap<String, Vec<Level>> {
+    let mut out: BTreeMap<String, Vec<Level>> = BTreeMap::new();
+    for d in p.conn.designs.keys() {
+        let Ok(nl) = flatten(p, d) else { continue };
+        for n in nl.nets {
+            let key = match (&n.rail, &n.net) {
+                (Some(r), _) => format!("rail:{r}"),
+                (None, Some((b, id))) if b == block => id.to_string(),
+                _ => continue,
+            };
+            if let Some(l) = n.level {
+                let have = out.entry(key).or_default();
+                if !have.contains(&l) {
+                    have.push(l);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Levels as an answer's fields: `level` for one, `levels` for several.
+pub fn level_fields(v: &mut serde_json::Value, levels: &[Level]) {
+    let one = |l: &Level| serde_json::json!({"text": l.text, "volts": l.volts, "from": l.from});
+    match levels {
+        [] => {}
+        [l] => v["level"] = one(l),
+        many => v["levels"] = serde_json::Value::Array(many.iter().map(one).collect()),
+    }
+}
+
+/// A voltage as text: `3.3 V`.
+pub fn volts_text(v: f64) -> String {
+    format!("{} V", (v * 1000.0).round() / 1000.0)
+}
+
+/// Every net's level: a rail's own voltage; any other net the highest
+/// working voltage among the pins that drive it, naming them.
+fn net_levels(p: &Project, occs: &[Occurrence], nets: &mut [FlatNet]) {
+    let found: Vec<Option<Level>> = (0..nets.len())
+        .map(|n| {
+            if nets[n].rail.is_some() {
+                // A ground rail needn't say its voltage: it is 0 V.
+                return rail_volts(nets, n)
+                    .map(|(v, _)| Level {
+                        volts: v,
+                        text: nets[n]
+                            .voltages
+                            .first()
+                            .map_or_else(|| volts_text(v), |(t, _)| t.clone()),
+                        from: "rail".into(),
+                    })
+                    .or_else(|| {
+                        crate::board::pi::is_ground(&nets[n].name, None).then(|| Level {
+                            volts: 0.0,
+                            text: volts_text(0.0),
+                            from: "ground".into(),
+                        })
+                    });
+            }
+            let mut by: Vec<(f64, String)> = Vec::new();
+            for &(o, i) in &nets[n].members {
+                // A DNP part is electrically absent: it sets no level.
+                if drives(occs[o].pins[i].ty)
+                    && !crate::conn::dnp(p, &occs[o])
+                    && let Some(s) = pin_supply(p, occs, nets, o, i)
+                {
+                    by.push(s);
+                }
+            }
+            let top = by.iter().map(|(v, _)| *v).fold(f64::NAN, f64::max);
+            if top.is_nan() {
+                return None;
+            }
+            let mut from: Vec<String> = by
+                .into_iter()
+                .filter(|(v, _)| *v == top)
+                .map(|(_, f)| f)
+                .collect();
+            from.dedup();
+            Some(Level {
+                volts: top,
+                text: volts_text(top),
+                from: from.join(" and "),
+            })
+        })
+        .collect();
+    for (n, l) in nets.iter_mut().zip(found) {
+        n.level = l;
+    }
 }
 
 /// A design's netlist.
@@ -586,6 +759,7 @@ pub(crate) fn flatten_ungated(p: &Project, design: &Id) -> Result<Netlist> {
                     .map(|v| (v.clone(), format!("rail/{rid}")))
                     .collect(),
                 net: None,
+                level: None,
             },
         );
     }
@@ -616,6 +790,7 @@ pub(crate) fn flatten_ungated(p: &Project, design: &Id) -> Result<Netlist> {
                         .map(|v| (v.clone(), format!("{}/{nid}", occ.files.id)))
                         .collect(),
                     net: Some((occ.files.id.clone(), nid.clone())),
+                    level: None,
                 },
             );
         }
@@ -656,6 +831,7 @@ pub(crate) fn flatten_ungated(p: &Project, design: &Id) -> Result<Netlist> {
                     ports: Vec::new(),
                     voltages: Vec::new(),
                     net: None,
+                    level: None,
                 }
             });
             net.members.push((c, i));
@@ -708,6 +884,7 @@ pub(crate) fn flatten_ungated(p: &Project, design: &Id) -> Result<Netlist> {
         n.ports.sort_by(|a, b| a.port.cmp(&b.port));
         n.voltages.sort();
     }
+    net_levels(p, &occurrences, &mut nets);
     Ok(Netlist {
         design: design.clone(),
         root,
@@ -966,11 +1143,127 @@ pub(crate) mod tests {
         (dir, p)
     }
 
+    /// The CLI fixture `name` (`tests/data/cli-fixtures/<name>`) copied
+    /// into a temporary folder and loaded, with its one design.
+    pub fn fixture(name: &str) -> (tempfile::TempDir, Project, Id) {
+        fn copy(from: &std::path::Path, to: &std::path::Path) {
+            std::fs::create_dir_all(to).unwrap();
+            for e in std::fs::read_dir(from).unwrap() {
+                let e = e.unwrap();
+                let at = to.join(e.file_name());
+                if e.file_type().unwrap().is_dir() {
+                    copy(&e.path(), &at);
+                } else {
+                    std::fs::copy(e.path(), at).unwrap();
+                }
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let from = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/cli-fixtures")
+            .join(name);
+        copy(&from, dir.path());
+        let p = Project::load(&dir.path().join("board")).unwrap();
+        let design = one_design(&p, None).unwrap();
+        (dir, p, design)
+    }
+
+    /// Sets library component `id`'s pin data for `pin` (a JSON object) in
+    /// the project at `dir/board`, and loads it again.
+    pub fn set_pin_data(
+        dir: &std::path::Path,
+        id: &str,
+        pin: &str,
+        data: serde_json::Value,
+    ) -> Project {
+        let board = dir.join("board");
+        let path = board.join(format!("library/components/{id}.json"));
+        let mut c: serde_json::Value =
+            crate::canonical::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        c["pin_data"][pin] = data;
+        c["format"] = json!(5);
+        write_atomic(&path, crate::canonical::to_string(&c)).unwrap();
+        Project::load(&board).unwrap()
+    }
+
+    /// ryueda 18.E: a rail's level is its voltage; a driven net's is its
+    /// driver's highest supply rail, or its domain pin's with pin data; a
+    /// net nothing drives has none.
+    #[test]
+    fn every_net_has_a_level_from_its_rail_or_its_driver() {
+        let (dir, p, design) = fixture("rp2040");
+        let nl = flatten(&p, &design).unwrap();
+        let named =
+            |nl: &Netlist, name: &str| nl.nets.iter().find(|n| n.name == name).cloned().unwrap();
+        let v3 = named(&nl, "+3V3").level.unwrap();
+        assert_eq!((v3.volts, v3.from.as_str()), (3.3, "rail"));
+        // GPIO25: the RP2040's pin 37 (bidirectional), a jumper and a
+        // header. +3V3 (IOVDD) over +1V1 (DVDD).
+        let l = named(&nl, "GPIO25")
+            .level
+            .expect("a driven net has a level");
+        assert_eq!((l.volts, l.text.as_str()), (3.3, "3.3 V"));
+        assert_eq!(l.from, "supply U3 (+3V3, its highest)");
+        let p = set_pin_data(
+            dir.path(),
+            "rp2040_rp2040",
+            "GPIO25",
+            json!({"domain": "IOVDD"}),
+        );
+        let nl = flatten(&p, &design).unwrap();
+        let l = named(&nl, "GPIO25").level.unwrap();
+        assert!(
+            l.from.starts_with("domain U3/") && l.from.ends_with("(IOVDD on +3V3)"),
+            "{l:?}"
+        );
+        // A domain on the core rail sets the level to it.
+        let p = set_pin_data(
+            dir.path(),
+            "rp2040_rp2040",
+            "GPIO25",
+            json!({"domain": "DVDD"}),
+        );
+        let nl = flatten(&p, &design).unwrap();
+        assert_eq!(named(&nl, "GPIO25").level.unwrap().volts, 1.1);
+        // USB_BOOT: a jumper and a resistor, nothing that drives.
+        assert_eq!(named(&nl, "USB_BOOT").level, None);
+    }
+
+    /// ryueda 18.E (review of #1929): a DNP part is electrically absent,
+    /// so its drivers set no net's level. With U3 DNP, GPIO25 (driven by
+    /// U3 alone) has none, and no other net's level names U3.
+    #[test]
+    fn a_dnp_driver_sets_no_level() {
+        let (dir, p, design) = fixture("rp2040");
+        let nl = flatten(&p, &design).unwrap();
+        let gpio = |nl: &Netlist| {
+            nl.nets
+                .iter()
+                .find(|n| n.name == "GPIO25")
+                .cloned()
+                .unwrap()
+        };
+        assert!(gpio(&nl).level.is_some());
+        let p = tag_in(dir.path(), "mitayi", "u3", "dnp");
+        let nl = flatten(&p, &design).unwrap();
+        assert_eq!(gpio(&nl).level, None);
+        for n in &nl.nets {
+            if let Some(l) = &n.level {
+                assert!(!l.from.contains("U3"), "{}: {l:?}", n.name);
+            }
+        }
+    }
+
     /// Adds `tag` to block `top`'s component `name` in the project at
     /// `dir/board` (a component with tags is format 2), and loads it again.
     pub fn tag(dir: &std::path::Path, name: &str, tag: &str) -> Project {
+        tag_in(dir, "top", name, tag)
+    }
+
+    /// [`tag`] on block `block`'s component.
+    pub fn tag_in(dir: &std::path::Path, block: &str, name: &str, tag: &str) -> Project {
         let board = dir.join("board");
-        let path = board.join(format!("blocks/top/components/{name}.json"));
+        let path = board.join(format!("blocks/{block}/components/{name}.json"));
         let mut c: serde_json::Value =
             crate::canonical::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
         let mut tags: Vec<serde_json::Value> = c["tags"].as_array().cloned().unwrap_or_default();

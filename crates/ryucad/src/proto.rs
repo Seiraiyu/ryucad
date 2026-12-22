@@ -1632,6 +1632,38 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
     },
+    /// Fastener stacks placed (ryucad 50.B): for each joint asked, its
+    /// screw, washers and nut chosen, their parts made the first time,
+    /// and their instances and fastened mates (and following patterns)
+    /// written as one batch: one write, one undo.
+    #[serde(rename = "fasteners.place")]
+    FastenersPlace {
+        part: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        joints: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        all: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        screw: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        length: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        washer: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        head_washer: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nut: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_pattern: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min_engagement: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        protrusion: Option<f64>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+    },
     /// What the hole standards hold: `threads`, `fasteners` or `drills`,
     /// optionally one standard (or drill series) and size, each value
     /// with its source.
@@ -3337,6 +3369,7 @@ impl Request {
                 | Request::PdmConfigure { .. }
                 | Request::PropsSet { .. }
                 | Request::ComponentsPlace { dry_run: false, .. }
+                | Request::FastenersPlace { dry_run: false, .. }
                 | Request::ComponentsUpdate { dry_run: false, .. }
                 | Request::BomRenumber { .. }
                 | Request::MaterialsSet { .. }

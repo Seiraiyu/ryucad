@@ -32,10 +32,21 @@ fn rule(name: &str) -> bool {
         || crate::symlint::rule(name).is_some()
         || crate::stylelint::rule(name).is_some()
         || crate::board::document::lint::rule(name).is_some()
+        || crate::correct::rule(name).is_some()
 }
 
-/// Every rule: the sheet lint's, the symbol lint's, then the look's.
-/// Every built-in rule: the layout's, symbols' and the style's.
+/// A built-in rule's severity now: the project's setting, else its
+/// default (`correct`'s errors and its off-by-default rule; warning).
+pub fn severity_of(prefs: &Prefs, code: &str) -> Severity {
+    if crate::correct::rule(code).is_some() {
+        crate::correct::severity(prefs, code)
+    } else {
+        prefs.severity(code).0
+    }
+}
+
+/// Every built-in rule: the layout's, symbols', the style's, drawings'
+/// and the correctness rules (ryueda 18.E).
 pub fn builtin() -> impl Iterator<Item = &'static ryusch::lint::Rule> {
     all_rules()
 }
@@ -46,6 +57,7 @@ fn all_rules() -> impl Iterator<Item = &'static ryusch::lint::Rule> {
         .chain(crate::symlint::RULES.iter())
         .chain(crate::stylelint::RULES.iter())
         .chain(crate::board::document::lint::RULES.iter())
+        .chain(crate::correct::RULES.iter())
 }
 
 /// `lint.json` as plan 2.D reads it: the old resistor code's weight and
@@ -209,12 +221,19 @@ pub fn get(p: &Project, explain: Option<&str>) -> Result<Value> {
             crate::symlint::weight(&prefs, rule.code).0
         } else if crate::stylelint::rule(rule.code).is_some() {
             prefs.weights.get(rule.code).copied().unwrap_or(rule.weight)
+        } else if crate::correct::rule(rule.code).is_some() {
+            crate::correct::weight(&prefs, rule.code)
         } else {
             prefs.weight(rule.code).0
         };
-        let (severity, _) = prefs.severity(rule.code);
+        let severity = severity_of(&prefs, rule.code);
+        let mut rule_v = json!(rule);
+        let review = crate::correct::review_codes(rule.code);
+        if !review.is_empty() {
+            rule_v["review"] = json!(review);
+        }
         let mut v = json!({
-            "rule": rule,
+            "rule": rule_v,
             "weight_now": weight,
             "severity_now": severity.word(),
             "revision": p.revision,

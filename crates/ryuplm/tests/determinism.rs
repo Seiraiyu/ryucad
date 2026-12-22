@@ -117,14 +117,16 @@ fn structure_answers_the_same_everywhere() {
 
 #[test]
 fn imports_answer_the_same_everywhere() {
-    use ryuplm::import::{mapping::Mapping, records, rows::Table, run};
+    use ryuplm::import::mapping::{Field, Incomplete, Mapping};
+    use ryuplm::import::{records, rows::Table, run};
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut g = Golden::new(dir.join("tests/golden/imports.txt"));
     // SAFETY: the golden reads one seed.
     unsafe { std::env::set_var(ryuplm::ids::SEED_VAR, "golden") };
     let (mut files, m, csv1, csv2) = ryuplm::testing::import_source("golden", 400);
     let config = ryupdm::config::Config::read_in(&files, "ryuplm").unwrap();
-    for (k, csv) in [csv1, csv2].iter().enumerate() {
+    let base = files.clone();
+    for (k, csv) in [&csv1, &csv2].iter().enumerate() {
         let table = Table::from_raw(ryuplm::import::csv::parse(csv, ',').unwrap(), 1).unwrap();
         let cat = Catalogue::load(&files).unwrap();
         let (rows, refusals) =
@@ -142,6 +144,34 @@ fn imports_answer_the_same_everywhere() {
     }
     let m2: Mapping = m.clone();
     g.section("mapping").str(&m2.to_text());
+    // #1445, #1446: the seeded mapping with two constants and incomplete
+    // groups skipped, over the first source with every fifth row's MPN
+    // blanked, onto the catalogue before either import.
+    let mut c = m.clone();
+    c.fields.insert("unit".into(), Field::constant("each"));
+    c.fields
+        .insert("aml.0.status".into(), Field::constant("active"));
+    c.incomplete = Incomplete::Skip;
+    let mut table = Table::from_raw(ryuplm::import::csv::parse(&csv1, ',').unwrap(), 1).unwrap();
+    let mpn = table.column("MPN").unwrap();
+    for (i, row) in table.rows.iter_mut().enumerate() {
+        if i % 5 == 1 {
+            row.cells[mpn].clear();
+        }
+    }
+    let cat = Catalogue::load(&base).unwrap();
+    let (rows, refusals) = records::map(&table, &c, &config, cat.manifest.default_unit).unwrap();
+    g.section("constant_refusals")
+        .str(&serde_json::to_string(&refusals).unwrap());
+    let out = run::plan(&base, &cat, &config, &c, &rows, None, 50).unwrap();
+    g.section("constant_report")
+        .str(&serde_json::to_string(&out.report).unwrap());
+    for (id, it) in &out.items {
+        g.section("constant_items")
+            .str(id.as_str())
+            .str(&it.to_text());
+    }
+    g.section("constant_mapping").str(&c.to_text());
     g.finish();
 }
 

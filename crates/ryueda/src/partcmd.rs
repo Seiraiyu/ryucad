@@ -432,7 +432,7 @@ pub fn net_json(p: &Project, b: &BlockFiles, id: &Id) -> Result<Value> {
         .map_err(|e| e.clone().with("reference", &at))?;
     let pins = write::users(p, &Node::Net(id.clone()), Some(&b.id));
     let pin_names: Vec<String> = pins.iter().map(|r| port_named(p, b, r)).collect();
-    Ok(json!({
+    let mut v = json!({
         "reference": at,
         "path": part_path(&b.id, Part::Net, id),
         "net": n,
@@ -440,7 +440,10 @@ pub fn net_json(p: &Project, b: &BlockFiles, id: &Id) -> Result<Value> {
         "pin_names": pin_names,
         "faults": fault::list(&l.faults),
         "revision": b.revision,
-    }))
+    });
+    let levels = crate::netlist::block_levels(p, &b.id);
+    crate::netlist::level_fields(&mut v, levels.get(id.as_str()).map_or(&[], Vec::as_slice));
+    Ok(v)
 }
 
 /// A connection as people read it (#1105): an instance's port

@@ -1221,6 +1221,30 @@ pub enum Code {
     SchContrast,
     /// ryueda style lint: an override naming an object that is gone.
     SchOverrideUnused,
+    /// ryueda's correctness rules (18.E): a logic input on no net, or on a net nothing drives, pulls or marks.
+    SchInputFloating,
+    /// ryueda's correctness rules (18.E): a supply pin with fewer capacitors to ground near it than its part asks.
+    SchDecouplingMissing,
+    /// ryueda's correctness rules (18.E): an open-collector net with no pull-up, or a reset, enable or boot input with neither a pull nor a driver.
+    SchPullMissing,
+    /// ryueda's correctness rules (18.E): an output driving an input whose working voltage is more than 10% away.
+    SchLevelMismatch,
+    /// ryueda's correctness rules (18.E): a net's level above what an input on it takes.
+    SchInputOvervoltage,
+    /// ryueda's correctness rules (18.E): a capacitor rated under 1.5 times the voltage across it.
+    SchCapRating,
+    /// ryueda's correctness rules (18.E): a resistor between two rails dissipating more than half its rating.
+    SchResistorPower,
+    /// ryueda's correctness rules (18.E): a regulator's input rail above its `max_input_voltage`.
+    SchRegulatorInput,
+    /// ryueda's correctness rules (18.E): a signal leaving through a connector with no ESD part or series element.
+    SchConnectorUnprotected,
+    /// ryueda's correctness rules (18.E): a rail, reset or debug net with no test point (off by default).
+    SchTestpointMissing,
+    /// ryueda's correctness rules (18.E): a net, rail or designator not named as the standards say.
+    SchNameConvention,
+    /// ryueda's correctness rules (18.E): a part's supply judged while designing: single source, or the kept cache's findings.
+    SchPartSourcing,
     /// ryueda: two components locked with one designator, which
     /// `annotate` can't number round; both are in the details (plan 2.F).
     AnnotateConflict,
@@ -1470,6 +1494,15 @@ pub enum Code {
     /// ryueda board edit warning: a board's copper layers aren't its
     /// preset's (#1487); the presets of that count are named.
     PresetLayersMismatch,
+    /// A board's stackup is none of the builds its preset offers (ryueda
+    /// 19.D): a warning, since a custom stackup is legitimate, but the
+    /// fab may not build it.
+    BoardStackupUnoffered,
+    /// A plane copper layer carries tracks of a net that isn't one of its
+    /// plane's nets (ryueda 19.D): a warning.
+    StackupRole,
+    /// A plane net has no pour on its plane layer (ryueda 19.D): a warning.
+    StackupPlaneEmpty,
     /// A board's rule is under its preset's floor.
     RuleBelowPreset,
     /// The detail on a finding that has got worse than its waiver's limit:
@@ -1503,6 +1536,32 @@ pub enum Code {
     /// than its rule's least neck, so opening it by that width splits it
     /// (ryueda 16.C).
     PourNeck,
+    /// ryueda DRC finding (a warning): a track end, or a via, that touches
+    /// nothing of its net but its own track: a stub left by an edit
+    /// (ryueda 16.D).
+    CopperAntenna,
+    /// ryueda DRC finding (a warning): two pieces of copper of one net
+    /// meeting at an angle below the rule's least, where acid traps
+    /// (ryueda 16.D).
+    CopperAcuteAngle,
+    /// ryueda DRC finding (a warning): a piece of a net's merged copper
+    /// narrower than the rule's least sliver (ryueda 16.D).
+    CopperSliver,
+    /// ryueda DRC finding (an error): a via spanning two layers that the
+    /// board's layer pairs don't list (ryueda 16.D).
+    DrcLayerPair,
+    /// ryueda DRC finding (a warning): a track leaving an SMD pad that
+    /// bends before its straight run is long enough (ryueda 16.D).
+    SmdToCorner,
+    /// ryueda DRC finding (a warning): a track wider, as a share of its
+    /// SMD pad's narrower side, than the neck rule allows (ryueda 16.D).
+    SmdNeck,
+    /// ryueda DRC finding (a warning): a track entering an SMD pad by a
+    /// side, a corner or an angle its entry rule forbids (ryueda 16.D).
+    SmdEntry,
+    /// ryueda DRC finding (a warning): an SMD pad farther along its copper
+    /// from a via into its net's plane than the rule allows (ryueda 16.D).
+    SmdToPlane,
     /// `board route` (ryueda 8.A) found no legal path: an obstacle it
     /// can't go round (`details.by`), or DRC's own findings against the
     /// would-be route (`details.findings`).
@@ -1676,6 +1735,13 @@ pub enum Code {
     /// ryucad fastener check finding (a warning): the material along a
     /// joint couldn't be found for certain, so its reach isn't checked.
     FastenerCannotCheck,
+    /// ryucad `fasteners place` refusal (ryucad 50.B): no length on sale
+    /// fits the joint: none between the shortest the rule asks and the
+    /// longest its free reach allows.
+    FastenerNoLength,
+    /// ryucad `fasteners place` refusal: a joint through to a nut side,
+    /// placed with no `--nut`.
+    FastenerNeedsNut,
     /// ryuplm check finding (a warning): lines of an item's
     /// representations name parts no item links; `details.unlinked` lists
     /// them.
@@ -1701,6 +1767,12 @@ pub enum Code {
     /// ryuplm import finding (a warning): an item or a BOM line an import
     /// made before is no longer in its source. Nothing is deleted.
     ImportMissing,
+    /// ryuplm import finding (a warning): under a mapping's
+    /// `aml.incomplete: skip`, a row's AML group lacks its manufacturer or
+    /// its MPN (or both, beside a status or a declaration), so the row is
+    /// imported without that entry. `details` has `row`, `key`, `group`
+    /// and `missing` (#1445).
+    ImportAmlIncomplete,
     /// An import mapping (`imports/<name>.json`) that doesn't read, names
     /// a column the source hasn't, or a property, class or scheme the
     /// catalogue doesn't declare (an error).
@@ -2487,6 +2559,18 @@ impl Code {
         Code::TitleBlockImageUnsupported,
         Code::SchContrast,
         Code::SchOverrideUnused,
+        Code::SchInputFloating,
+        Code::SchDecouplingMissing,
+        Code::SchPullMissing,
+        Code::SchLevelMismatch,
+        Code::SchInputOvervoltage,
+        Code::SchCapRating,
+        Code::SchResistorPower,
+        Code::SchRegulatorInput,
+        Code::SchConnectorUnprotected,
+        Code::SchTestpointMissing,
+        Code::SchNameConvention,
+        Code::SchPartSourcing,
         Code::AnnotateConflict,
         Code::GitattributesMissing,
         Code::GitDriversMissing,
@@ -2576,6 +2660,9 @@ impl Code {
         Code::BoardClassNotFound,
         Code::BoardPresetNotFound,
         Code::PresetLayersMismatch,
+        Code::BoardStackupUnoffered,
+        Code::StackupRole,
+        Code::StackupPlaneEmpty,
         Code::RuleBelowPreset,
         Code::WaiverExceeded,
         Code::FindingNotFound,
@@ -2588,6 +2675,14 @@ impl Code {
         Code::PourEmpty,
         Code::PourThermalStarved,
         Code::PourNeck,
+        Code::CopperAntenna,
+        Code::CopperAcuteAngle,
+        Code::CopperSliver,
+        Code::DrcLayerPair,
+        Code::SmdToCorner,
+        Code::SmdNeck,
+        Code::SmdEntry,
+        Code::SmdToPlane,
         Code::RouteBlocked,
         Code::RouteAmbiguous,
         Code::RouteNoRoom,
@@ -2643,12 +2738,15 @@ impl Code {
         Code::FastenerSizeMismatch,
         Code::FastenerMisaligned,
         Code::FastenerCannotCheck,
+        Code::FastenerNoLength,
+        Code::FastenerNeedsNut,
         Code::BomUnlinked,
         Code::BomLineTwice,
         Code::BomCycle,
         Code::BomAmountMissing,
         Code::ImportConflict,
         Code::ImportMissing,
+        Code::ImportAmlIncomplete,
         Code::ImportMappingInvalid,
         Code::DocumentNotFound,
         Code::DocumentBytesMissing,
@@ -2873,6 +2971,19 @@ mod tests {
             (Code::FontMismatch, "font_mismatch"),
             (Code::FontUnsupported, "font_unsupported"),
             (Code::GlyphMissing, "glyph_missing"),
+        ] {
+            assert_eq!(json!(c), json!(name));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c));
+            assert!(c.keys().is_some(), "{name} declares its details");
+        }
+    }
+
+    #[test]
+    fn fastener_placing_codes_are_declared() {
+        for (c, name) in [
+            (Code::FastenerNoLength, "fastener_no_length"),
+            (Code::FastenerNeedsNut, "fastener_needs_nut"),
         ] {
             assert_eq!(json!(c), json!(name));
             assert_eq!(c.exit_code(), 1);
@@ -3176,6 +3287,7 @@ mod tests {
             (Code::BomAmountMissing, "bom_amount_missing"),
             (Code::ImportConflict, "import_conflict"),
             (Code::ImportMissing, "import_missing"),
+            (Code::ImportAmlIncomplete, "import_aml_incomplete"),
             (Code::ImportMappingInvalid, "import_mapping_invalid"),
             (Code::ItemHistoryLabelForeign, "item_history_label_foreign"),
             (Code::BomItemMissing, "bom_item_missing"),
@@ -3286,6 +3398,29 @@ mod tests {
         }
     }
 
+    fn copper_codes() -> Vec<(Code, &'static str)> {
+        vec![
+            (Code::CopperAntenna, "copper_antenna"),
+            (Code::CopperAcuteAngle, "copper_acute_angle"),
+            (Code::CopperSliver, "copper_sliver"),
+            (Code::DrcLayerPair, "drc_layer_pair"),
+            (Code::SmdToCorner, "smd_to_corner"),
+            (Code::SmdNeck, "smd_neck"),
+            (Code::SmdEntry, "smd_entry"),
+            (Code::SmdToPlane, "smd_to_plane"),
+        ]
+    }
+
+    #[test]
+    fn copper_and_smt_codes_are_named_findings_with_details() {
+        for (c, name) in copper_codes() {
+            assert_eq!(serde_json::to_value(c).unwrap(), serde_json::json!(name));
+            assert_eq!(c.exit_code(), 1, "{name}");
+            assert!(Code::ALL.contains(&c), "{name}");
+            assert!(c.keys().is_some(), "{name} declares its details");
+        }
+    }
+
     #[test]
     fn route_codes() {
         for (c, s) in [
@@ -3344,6 +3479,20 @@ mod tests {
             (Code::ReviewNote, "review_note"),
             (Code::ReviewStale, "review_stale"),
             (Code::ReviewRecordNotFound, "review_record_not_found"),
+        ] {
+            assert_eq!(json!(c), json!(s));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+            assert!(c.keys().is_some(), "{c:?} declares its details");
+        }
+    }
+
+    #[test]
+    fn stackup_codes() {
+        for (c, s) in [
+            (Code::BoardStackupUnoffered, "board_stackup_unoffered"),
+            (Code::StackupRole, "stackup_role"),
+            (Code::StackupPlaneEmpty, "stackup_plane_empty"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);
@@ -4201,6 +4350,29 @@ mod tests {
             .collect();
         for k in ["source", "item", "field", "reason"] {
             assert!(keys.contains(&k), "{k}");
+        }
+    }
+
+    #[test]
+    fn ryuedas_correctness_codes_read_as_snake_case() {
+        let all = [
+            (Code::SchInputFloating, "sch_input_floating"),
+            (Code::SchDecouplingMissing, "sch_decoupling_missing"),
+            (Code::SchPullMissing, "sch_pull_missing"),
+            (Code::SchLevelMismatch, "sch_level_mismatch"),
+            (Code::SchInputOvervoltage, "sch_input_overvoltage"),
+            (Code::SchCapRating, "sch_cap_rating"),
+            (Code::SchResistorPower, "sch_resistor_power"),
+            (Code::SchRegulatorInput, "sch_regulator_input"),
+            (Code::SchConnectorUnprotected, "sch_connector_unprotected"),
+            (Code::SchTestpointMissing, "sch_testpoint_missing"),
+            (Code::SchNameConvention, "sch_name_convention"),
+            (Code::SchPartSourcing, "sch_part_sourcing"),
+        ];
+        for (c, name) in all {
+            assert_eq!(json!(c), json!(name));
+            assert_eq!(c.exit_code(), 1, "{name}");
+            assert!(c.keys().is_some(), "{name} declares its details");
         }
     }
 

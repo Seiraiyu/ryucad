@@ -46,3 +46,29 @@ ryucad fasteners check joined
 - `--min-engagement 1.5` for soft materials; `--holes` also lists holes
   with nothing on their line; `--instance <path>` keeps the joints under
   one instance.
+
+### Placing what the check finds
+
+`ryucad fasteners place <asm> --all --screw <SERIES>` places a screw in
+every joint with none, of the shortest length on sale that fits: from the
+catalogue cache (`ryucad components sync` first), or from
+`components.json`'s `lengths` (format 2). The series needs its head's
+dimensions in `components.json` either way. With no `--screw`, the head
+hole's fastener intent picks the one series of its family there.
+
+- A through joint needs `--nut <SERIES>`, and `--washer <SERIES>` puts a
+  washer under the nut (into a thread, under the head), with
+  `--head-washer` for one under the head too. The nut's and washers'
+  height is added to the length.
+- `--from other` puts the head at the other end of a joint with clearance
+  at both.
+- A hole pattern is placed once and followed; `--no-pattern` places each.
+- `--dry-run` says what it would place. One `ryucad undo` takes the whole
+  call back, and a refusal writes nothing.
+- `--joint <id>` places one joint. Each `hole_unfastened` finding's fix is
+  that command, and a `fastener_short` or `fastener_long` finding's fix,
+  where a length on sale fits, is `--joint <id> --length <L>`, which
+  re-lengths the screw in place, in the product code it was placed as.
+- When two product codes sell the length chosen (`choose_product_code`),
+  give the code: `--screw EDLA-S1`. Nothing fits:
+  `fastener_no_length`, with the range and what is on sale.

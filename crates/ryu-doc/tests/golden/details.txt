@@ -689,6 +689,83 @@ title_block_image_unsupported exit 1 "Title block image unsupported"
   source str The source file, as the import names it.
   item str The source item left out of the title block.
 
+sch_input_floating exit 1 "Sch input floating"
+  occurrence str The occurrence the finding is about, by its flattened reference.
+  block str The block that draws it.
+  no_net bool Whether the input is on no net (lint only: ERC's pin_unconnected says it in check).
+
+sch_decoupling_missing exit 1 "Sch decoupling missing"
+  occurrence str The occurrence the finding is about, by its flattened reference.
+  block str The block that draws it.
+  want str What the part's decoupling asks for (`2x100nF+1x4.7uF`).
+  found str The capacitors to ground found near the pin.
+
+sch_pull_missing exit 1 "Sch pull missing"
+  occurrence str The occurrence the finding is about, by its flattened reference.
+  block str The block that draws it.
+  net str The net, by its flattened name.
+
+sch_level_mismatch exit 1 "Sch level mismatch"
+  occurrence str The occurrence the finding is about, by its flattened reference.
+  block str The block that draws it.
+  driver str Where the driver's level comes from (its domain rail).
+  driver_level str The driver's level (`3.3 V`).
+  input_level str The input's working voltage (`5 V`).
+
+sch_input_overvoltage exit 1 "Sch input overvoltage"
+  occurrence str The occurrence the finding is about, by its flattened reference.
+  block str The block that draws it.
+  level str The net's level.
+  limit str The most the input takes.
+  limit_from str Where the limit comes from: its pin data's tolerance, or its working voltage plus 0.3 V.
+
+sch_cap_rating exit 1 "Sch cap rating"
+  occurrence str The occurrence the finding is about, by its flattened reference.
+  block str The block that draws it.
+  rating str The capacitor's voltage_rating.
+  across str The voltage across it.
+  factor num The margin asked for, times the voltage across it.
+
+sch_resistor_power exit 1 "Sch resistor power"
+  occurrence str The occurrence the finding is about, by its flattened reference.
+  block str The block that draws it.
+  dissipates str What it dissipates between its two rails.
+  rating str Its power_rating.
+  factor num The share of its rating it may dissipate.
+
+sch_regulator_input exit 1 "Sch regulator input"
+  occurrence str The occurrence the finding is about, by its flattened reference.
+  block str The block that draws it.
+  level str The input rail's level.
+  max str The regulator's max_input_voltage.
+
+sch_connector_unprotected exit 1 "Sch connector unprotected"
+  occurrence str The occurrence the finding is about, by its flattened reference.
+  block str The block that draws it.
+  connector str The connector, by designator.
+  pin str The connector's pin the net leaves by.
+  net str The net, by its flattened name.
+
+sch_testpoint_missing exit 1 "Sch testpoint missing"
+  occurrence str The occurrence the finding is about, by its flattened reference.
+  block str The block that draws it.
+  net str The net, by its flattened name.
+
+sch_name_convention exit 1 "Sch name convention"
+  occurrence str The occurrence the finding is about, by its flattened reference.
+  block str The block that draws it.
+  kind str Which convention: `active_low`, `rail` or `prefix`.
+  name str The name as written.
+  want str What the standards ask for.
+
+sch_part_sourcing exit 1 "Sch part sourcing"
+  occurrence str The occurrence the finding is about, by its flattened reference.
+  block str The block that draws it.
+  libcomp str The library component, by its reference.
+  kind str `single_source`, or the supply code carried.
+  mpn str Its manufacturer part number.
+  supply_code str The supply finding's code, when one is carried.
+
 board_clash exit 1 "Board clash"
   board str The board, by ID.
   finding obj The merged board's DRC finding neither side had.
@@ -916,6 +993,20 @@ preset_layers_mismatch exit 1 "Preset layers mismatch"
   layers num The board's copper layers.
   presets arr The presets with the board's count: `board edit --preset` takes one.
 
+board_stackup_unoffered exit 1 "Board stackup unoffered"
+  preset str The board's preset.
+  offered arr The builds it offers: `board edit --stackup template:<id>` takes one.
+
+stackup_role exit 1 "Stackup role"
+  layer str The plane layer.
+  nets arr Its plane's nets.
+  net str The net whose tracks it carries.
+  tracks num How many of that net's tracks it carries.
+
+stackup_plane_empty exit 1 "Stackup plane empty"
+  layer str The plane layer.
+  net str The plane net with no pour on it.
+
 rule_below_preset exit 1 "Rule below preset"
   floor_nm num The preset's floor, in nanometres.
   max_nm num The preset's greatest drill, in nanometres.
@@ -968,6 +1059,79 @@ pour_neck exit 1 "Pour neck"
   rule_nm num The least neck the rule asks, in nanometres.
   rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
   rule_kind str `plane_neck_min`.
+
+copper_antenna exit 1 "Track end touching nothing"
+  net str The net.
+  layer str The copper layer.
+  at arr The open end: `[x, y]`, nanometres.
+  length_nm num The stub's length from its last junction, in nanometres.
+  via str The via, by ID, when the antenna is a via.
+  reach_nm num How far from `at` the finding looks, in nanometres: an edit nearer judges it again.
+
+copper_acute_angle exit 1 "Acute copper angle"
+  net str The net.
+  layer str The copper layer.
+  at arr The angle's corner: `[x, y]`, nanometres.
+  angle_mdeg num The angle, in millidegrees.
+  rule_mdeg num The least angle the rule asks, in millidegrees.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `acute_angle_min`.
+  with str What the track meets there: `track`, `pad` or `pour`.
+
+copper_sliver exit 1 "Copper sliver"
+  net str The net.
+  layer str The copper layer.
+  at arr Where the sliver is: `[x, y]`, nanometres.
+  width_nm num The sliver's width, to 1 µm below.
+  rule_nm num The least width the rule asks, in nanometres.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `copper_sliver_min`.
+  reach_nm num How far from `at` the finding looks, in nanometres: an edit nearer judges it again.
+
+drc_layer_pair exit 1 "Via span outside the layer pairs"
+  from str The via's first layer.
+  to str Its last layer.
+  allowed arr The layer pairs the rule allows, as `[from, to]` names.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `layer_pairs`.
+
+smd_to_corner exit 1 "Pad exit shorter than its straight run"
+  net str The net.
+  layer str The copper layer.
+  at arr The bend: `[x, y]`, nanometres.
+  length_nm num The straight run from the pad's edge to the bend.
+  rule_nm num The least straight run the rule asks, in nanometres.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `smd_to_corner`.
+
+smd_neck exit 1 "Track wider than its pad allows"
+  net str The net.
+  width_nm num The track's width, in nanometres.
+  pad_nm num The pad's narrower side, in nanometres.
+  share_ppm num The track's width as a share of that side, in parts per million.
+  rule_ppm num The largest share the rule allows, in parts per million.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `smd_neck`.
+
+smd_entry exit 1 "Track entering a pad where it shouldn't"
+  net str The net.
+  side str Where the track enters: `end`, `side` or `round`.
+  corner bool Whether it enters at a corner.
+  angle_mdeg num Its angle off the edge's normal, in millidegrees.
+  at arr Where it enters: `[x, y]`, nanometres.
+  wanted obj The rule's `sides`, `corners` and `angle`.
+  broken arr Which of them the entry breaks: `sides`, `corner`, `angle`.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `smd_entry`.
+
+smd_to_plane exit 1 "Pad far from its plane's via"
+  net str The net.
+  length_nm num The copper path from the pad to the plane's via, or null when none reaches.
+  reached bool Whether any via into the plane was reached.
+  via str The nearest via into the plane, by ID, or null.
+  rule_nm num The longest path the rule allows, in nanometres.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `smd_to_plane_max`.
 
 route_blocked exit 1 "Route blocked"
   by str What blocked the route, by its board reference.
@@ -1247,7 +1411,7 @@ fastener_part_changed exit 1 "Fastener part changed"
   pinned any The head the hole pinned.
   now any The head the part has now, or null when it is gone.
 
-aml_component_missing exit 1 "Aml component missing"
+aml_component_missing exit 1 "AML component missing"
   item str The item whose AML lacks it.
   product str The product the link is to.
   project str The project ID the link names.
@@ -1306,10 +1470,13 @@ fastener_size_mismatch exit 1 "Fastener size mismatch"
   assembly str The assembly.
   joint str The joint.
   fastener str The screw's occurrence.
-  reason str `thread`, `clearance` or `head`.
+  reason str `thread`, `clearance` or `head` (a check finding), or `screw` or `series` (a placing refusal: the screw named isn't the joint's size, or its series has no entry of that size).
   member str The member that doesn't take it, where one does.
+  size str A placing refusal's: the joint's size.
   screw any The screw's size.
   hole any The member's size.
+  series str A `series` refusal's: the series named.
+  sizes arr A `series` refusal's: the sizes the series has.
 
 fastener_misaligned exit 1 "Fastener misaligned"
   assembly str The assembly.
@@ -1323,6 +1490,22 @@ fastener_misaligned exit 1 "Fastener misaligned"
 fastener_cannot_check exit 1 "Fastener cannot check"
   assembly str The assembly.
   joint str The joint.
+
+fastener_no_length exit 1 "Fastener no length"
+  assembly str The assembly.
+  joint str The joint.
+  series str The screw series whose lengths were looked at.
+  size str Its size.
+  min_mm num The shortest screw the rule asks, with its washers and nut.
+  max_mm any The longest the free reach allows, or null when nothing limits it.
+  on_sale_mm arr The lengths on sale in that size.
+  source str `catalogue`, `components.json` or `part`, where they were read.
+
+fastener_needs_nut exit 1 "Fastener needs nut"
+  assembly str The assembly.
+  joint str The joint.
+  size str The thread a nut must take.
+  series arr The hex nut series components.json or the cache holds in that size.
 
 bom_unlinked exit 1 "BOM unlinked"
   item str The item whose BOM it is.
@@ -1359,6 +1542,12 @@ import_missing exit 1 "Import missing"
   revision str The revision label the source no longer has.
   line str The BOM line the source no longer has.
   child str The child item of that line.
+
+import_aml_incomplete exit 1 "Import AML incomplete"
+  row num The source's row.
+  key str The row's key in the source.
+  group num The AML group, the n of aml.<n>.
+  missing str What the group lacks: manufacturer, mpn, or manufacturer and mpn.
 
 import_mapping_invalid exit 1 "Import mapping invalid"
   import str The mapping's name.

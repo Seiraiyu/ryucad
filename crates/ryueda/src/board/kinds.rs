@@ -678,6 +678,117 @@ pub const CATALOGUE: &[Kind] = &[
         &[],
         &[],
     ),
+    // ryueda 16.D: copper and SMT pads.
+    k(
+        "antennae",
+        "Net antennae",
+        "none",
+        Board,
+        &["copper_antenna"],
+        Whole,
+        &["Net Antennae"],
+        &["Dangling lines", "Dangling vias"],
+        &[],
+    ),
+    k(
+        "acute_angle_min",
+        "Least angle between copper",
+        "angle",
+        Single,
+        &["copper_acute_angle"],
+        PerObject,
+        &["Acute Angle"],
+        &["Acute angle"],
+        &[],
+    ),
+    k(
+        "copper_sliver_min",
+        "Least copper width",
+        "length",
+        Single,
+        &["copper_sliver"],
+        Whole,
+        &[],
+        &["Copper sliver", "Minimum feature"],
+        &[],
+    ),
+    k(
+        "layer_pairs",
+        "Allowed via spans",
+        "layer pairs",
+        Single,
+        &["drc_layer_pair"],
+        PerObject,
+        &["Layer Pairs"],
+        &["Allowed via spans"],
+        &[],
+    ),
+    k(
+        "edge_clearance_by",
+        "Edge clearance by object kind",
+        "length per kind",
+        Single,
+        &["drc_edge_clearance"],
+        PerObject,
+        &[],
+        &["Route to outline", "Shape to outline", "Via to outline"],
+        &[],
+    ),
+    k(
+        "smd_to_corner",
+        "SMD pad to a track's first bend",
+        "length",
+        Single,
+        &["smd_to_corner"],
+        PerObject,
+        &["SMD To Corner"],
+        &[],
+        &[],
+    ),
+    k(
+        "smd_neck",
+        "Track width into an SMD pad",
+        "share",
+        Single,
+        &["smd_neck"],
+        PerObject,
+        &["SMD Neck-Down"],
+        &[],
+        &[],
+    ),
+    k(
+        "smd_entry",
+        "How a track enters an SMD pad",
+        "sides, corners, angle",
+        Single,
+        &["smd_entry"],
+        PerObject,
+        &["SMD Entry"],
+        &[],
+        &[],
+    ),
+    k(
+        "smd_to_plane_max",
+        "SMD pad to its plane's via",
+        "length",
+        Single,
+        &["smd_to_plane"],
+        Whole,
+        &["SMD To Plane"],
+        &[],
+        &[],
+    ),
+    k(
+        "neck",
+        "Track neck-down (used by the router, 16.F)",
+        "width, length",
+        Single,
+        &[],
+        Not,
+        &[],
+        &["Neck width", "Neck length"],
+        &[],
+    ),
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -731,10 +842,14 @@ pub const ALTIUM: &[(&str, &str, Status)] = &[
         "Routing",
         Status::Covered(&["pair.gap", "pair.width", "pair.uncoupled_max"]),
     ),
-    ("SMD To Corner", "SMT", Status::Planned("16.D")),
-    ("SMD To Plane", "SMT", Status::Planned("16.D")),
-    ("SMD Neck-Down", "SMT", Status::Planned("16.D")),
-    ("SMD Entry", "SMT", Status::Planned("16.D")),
+    ("SMD To Corner", "SMT", Status::Covered(&["smd_to_corner"])),
+    (
+        "SMD To Plane",
+        "SMT",
+        Status::Covered(&["smd_to_plane_max"]),
+    ),
+    ("SMD Neck-Down", "SMT", Status::Covered(&["smd_neck"])),
+    ("SMD Entry", "SMT", Status::Covered(&["smd_entry"])),
     (
         "Solder Mask Expansion",
         "Mask",
@@ -798,13 +913,21 @@ pub const ALTIUM: &[(&str, &str, Status)] = &[
             "the preset's floor, always judged (drc_annular_ring); 16.J decides whether a scope may raise it",
         ),
     ),
-    ("Acute Angle", "Manufacturing", Status::Planned("16.D")),
+    (
+        "Acute Angle",
+        "Manufacturing",
+        Status::Covered(&["acute_angle_min"]),
+    ),
     (
         "Hole Size",
         "Manufacturing",
         Status::NotApplicable("the preset's range, always judged (drc_drill)"),
     ),
-    ("Layer Pairs", "Manufacturing", Status::Planned("16.D")),
+    (
+        "Layer Pairs",
+        "Manufacturing",
+        Status::Covered(&["layer_pairs"]),
+    ),
     (
         "Hole To Hole Clearance",
         "Manufacturing",
@@ -825,7 +948,11 @@ pub const ALTIUM: &[(&str, &str, Status)] = &[
         "Manufacturing",
         Status::Covered(&["silk_to_silk"]),
     ),
-    ("Net Antennae", "Manufacturing", Status::Planned("16.D")),
+    (
+        "Net Antennae",
+        "Manufacturing",
+        Status::Covered(&["antennae"]),
+    ),
     (
         "Board Outline Clearance",
         "Manufacturing",
@@ -905,7 +1032,7 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
         "Physical",
         Status::Covered(&["track_width"]),
     ),
-    ("Neck width/length", "Physical", Status::Planned("16.D")),
+    ("Neck width/length", "Physical", Status::Covered(&["neck"])),
     ("Vias list per class", "Physical", Status::Planned("16.F")),
     (
         "Blind/buried and micro via rules",
@@ -1007,7 +1134,7 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
     (
         "Outline: route/shape/via to outline",
         "Fabrication",
-        Status::Planned("16.D"),
+        Status::Covered(&["edge_clearance_by"]),
     ),
     (
         "Mask: pad-to-mask, sliver, pad not covered, via tenting",
@@ -1022,7 +1149,7 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
     (
         "Copper features: acute angle, sliver, minimum width",
         "Fabrication",
-        Status::Planned("16.D"),
+        Status::Covered(&["acute_angle_min", "copper_sliver_min"]),
     ),
     (
         "Thermal relief",
@@ -1061,7 +1188,7 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
     (
         "Dangling lines / vias",
         "Fabrication",
-        Status::Planned("16.D"),
+        Status::Covered(&["antennae"]),
     ),
     (
         "Route / via keepouts in packages, routing under parts",
@@ -1134,6 +1261,15 @@ mod tests {
     fn settable() -> Vec<String> {
         let mut out = Vec::new();
         for k in crate::board::rulecmd::KEYS {
+            // `stem.<a|b|c>` (ryueda 16.D): the stem and each of its keys.
+            if let Some((stem, rest)) = k.split_once(".<")
+                && let Some(alts) = rest.strip_suffix('>')
+                && alts.contains('|')
+            {
+                out.push(stem.to_owned());
+                out.extend(alts.split('|').map(|a| format!("{stem}.{a}")));
+                continue;
+            }
             let k = k.replace(".<L>", "").replace(".<A>/<B>", "");
             match k.split_once('|') {
                 Some((a, b)) => {
@@ -1148,9 +1284,35 @@ mod tests {
     }
 
     #[test]
+    fn copper_and_smt_kinds_are_catalogued() {
+        for key in [
+            "acute_angle_min",
+            "copper_sliver_min",
+            "layer_pairs",
+            "edge_clearance_by",
+            "smd_to_corner",
+            "smd_neck",
+            "smd_entry",
+            "smd_to_plane_max",
+            "neck",
+        ] {
+            assert!(CATALOGUE.iter().any(|k| k.key == key), "{key}");
+        }
+        assert!(
+            CATALOGUE
+                .iter()
+                .any(|k| k.codes.contains(&"copper_antenna"))
+        );
+    }
+
+    /// Kinds no `rules set` key sets (ryueda 16.D): antennae are on with
+    /// no value; set its severity.
+    const NOT_SET: &[&str] = &["antennae"];
+
+    #[test]
     fn every_kind_is_a_key_rules_set_takes() {
         let keys = settable();
-        for k in CATALOGUE {
+        for k in CATALOGUE.iter().filter(|k| !NOT_SET.contains(&k.key)) {
             assert!(
                 keys.iter().any(|x| x == k.key),
                 "{} isn't a key `board rules set` takes: {keys:?}",
@@ -1185,8 +1347,8 @@ mod tests {
                     }
                 }
                 Status::Planned(plan) => assert!(
-                    // ryueda 16.C: nothing waits for 16.C any more.
-                    ["16.D", "16.E", "16.F", "16.G", "16.J", "17"].contains(plan),
+                    // ryueda 16.D: nothing waits for 16.C or 16.D any more.
+                    ["16.E", "16.F", "16.G", "16.J", "17"].contains(plan),
                     "{name}: {plan}"
                 ),
                 Status::NotApplicable(why) => assert!(!why.is_empty(), "{name}"),

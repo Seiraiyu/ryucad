@@ -1,0 +1,39 @@
+{
+  "aml": {
+    "incomplete": "skip"
+  },
+  "class": "electronic",
+  "fields": {
+    "aml.0.manufacturer": {
+      "from": "Manufacturer 1"
+    },
+    "aml.0.mpn": {
+      "from": "Manufacturer Part Number 1"
+    },
+    "aml.0.status": {
+      "from": "Lifecycle",
+      "values": {
+        "Production": "active"
+      }
+    },
+    "description": {
+      "from": "Description"
+    },
+    "make_buy": {
+      "value": "buy"
+    },
+    "name": {
+      "from": "Library Ref"
+    }
+  },
+  "format": 4,
+  "key": "Library Ref",
+  "kind": "ryuplm.import",
+  "numbers": "assign",
+  "reader": {
+    "delimiter": ",",
+    "file": "ecad*.csv",
+    "type": "csv"
+  },
+  "scheme": "elec"
+}

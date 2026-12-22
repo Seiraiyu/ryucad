@@ -46,7 +46,7 @@ pub fn judge_block(
         .next()
         .cloned()
         .unwrap_or_default();
-    let found: Vec<Found> = layers
+    let mut found: Vec<Found> = layers
         .rules
         .par_iter()
         .filter(|e| e.rule.when == rule::When::Design && e.severity != rule::Severity::Off)
@@ -61,8 +61,20 @@ pub fn judge_block(
             f
         })
         .collect();
-    let (_, mut scores) =
-        ryusch::lint::lint_with(&laid.built.input, &laid.outcome, &crate::lint::prefs(p));
+    let prefs = crate::lint::prefs(p);
+    // The built-in correctness rules (ryueda 18.E).
+    let ccx = crate::correct::Cx::new(p, nl, &cx.m, Some(laid));
+    found.extend(
+        crate::correct::judge_block(&s, &ccx, b, &prefs)
+            .into_iter()
+            .map(|mut f| {
+                if f.sheet.is_empty() {
+                    f.sheet = first_sheet.clone();
+                }
+                f
+            }),
+    );
+    let (_, mut scores) = ryusch::lint::lint_with(&laid.built.input, &laid.outcome, &prefs);
     for sc in &mut scores {
         let points: i64 = found
             .iter()
@@ -105,11 +117,6 @@ pub fn block_findings_with(
     laid: &crate::schem::Laid,
     layers: &Layers,
 ) -> (Vec<Found>, Vec<ryusch::lint::Score>) {
-    if layers.rules.is_empty() {
-        let (_, scores) =
-            ryusch::lint::lint_with(&laid.built.input, &laid.outcome, &crate::lint::prefs(p));
-        return (Vec::new(), scores);
-    }
     let nl = design_of(p, &b.id).and_then(|d| crate::netlist::flattened(p, &d).ok());
     let empty;
     let nl = match &nl {
@@ -150,7 +157,31 @@ pub fn check_faults(
     let (found, _) = block_findings_with(p, b, laid, &layers);
     found
         .into_iter()
-        .map(|f| {
+        .filter_map(|f| {
+            if crate::correct::rule(&f.code).is_some() {
+                // A correctness finding is its own code; the parts cache's
+                // supply codes and ERC's pin_unconnected already say what
+                // sch_part_sourcing and a pin on no net would.
+                if f.code == "sch_part_sourcing" || f.details["no_net"] == true {
+                    return None;
+                }
+                let code: Code = serde_json::from_value(serde_json::json!(f.code)).ok()?;
+                let fault = match f.severity {
+                    rule::Severity::Error => Fault::error(code, f.message.clone()),
+                    _ => Fault::warning(code, f.message.clone()),
+                };
+                let mut fault = fault
+                    .with("path", path)
+                    .with("refs", &f.refs)
+                    .with("block", &b.id)
+                    .with("sheet", &f.sheet);
+                if let Some(d) = f.details.as_object() {
+                    for (k, v) in d {
+                        fault = fault.with(k, v);
+                    }
+                }
+                return Some(fault);
+            }
             let full = f.details["rule"].as_str().unwrap_or_default().to_owned();
             let mandatory = layers.get(&full).is_some_and(|e| {
                 e.rule.mandatory && matches!(e.layer, Layer::Org | Layer::Library(_))
@@ -160,14 +191,15 @@ pub fn check_faults(
                 (false, rule::Severity::Error) => Fault::error(Code::LintRule, f.message.clone()),
                 _ => Fault::warning(Code::LintRule, f.message.clone()),
             };
-            fault
+            let fault = fault
                 .with("path", path)
                 .with("rule", &full)
                 .with("layer", &f.details["layer"])
                 .with("code", &f.code)
                 .with("refs", &f.refs)
                 .with("block", &b.id)
-                .with("sheet", &f.sheet)
+                .with("sheet", &f.sheet);
+            Some(fault)
         })
         .collect()
 }
