@@ -370,16 +370,7 @@ fn copper_in(c: &Connectivity, incomplete: bool, measured: &connect::Measured) -
         // ryueda 16.E: a jumper's or net tie's own copper between its
         // pads is the tie, not a short; an open jumper's is a mismatch.
         let nets: BTreeSet<&String> = s.nets.iter().map(|(n, _)| n).collect();
-        // Every item of its island: a net-less graphic makes no contact.
-        let items: Vec<Key> = if c.built.ties.is_empty() {
-            Vec::new()
-        } else {
-            c.copper
-                .island(&Node::Piece(s.island.0.clone(), s.island.1))
-                .map(|i| i.items.to_vec())
-                .unwrap_or_default()
-        };
-        if let Some(t) = own_tie(c, &nets, items.iter()) {
+        if let Some(t) = own_tie(c, &nets, &s.island) {
             tie_mismatch(c, t, &mut mismatched, &mut out);
             continue;
         }
@@ -603,35 +594,57 @@ fn netless(c: &Connectivity, incomplete: bool) -> Vec<Finding> {
 /// the compare has no pad to judge them by, and clearance sees one
 /// island, so they are shorts here, with the touching pairs of items.
 /// The tie whose own copper alone makes a short (ryueda 16.E), by its
-/// index in the board's ties: the short's nets are exactly the tie's
-/// pads' nets, two or more, and every item of its island (`keys`) is one
-/// of the tie's pads or a copper graphic of its part. Any other copper (a track,
-/// another part's) makes it a short as before.
-fn own_tie<'a>(
-    c: &Connectivity,
-    nets: &BTreeSet<&String>,
-    keys: impl Iterator<Item = &'a Key> + Clone,
-) -> Option<usize> {
-    if nets.len() < 2 {
+/// index in the board's ties. The short's nets are exactly the tie's
+/// pads' nets, two or more. Taking the tie's part's copper graphics out
+/// of the island, no piece left joins items of two nets: the jumper's
+/// own bridge is the only thing joining them. Tracks on its pads keep
+/// their nets apart; any other copper between the nets (a track, another
+/// part's) is a short as ever.
+fn own_tie(c: &Connectivity, nets: &BTreeSet<&String>, island: &IslandId<Key>) -> Option<usize> {
+    if nets.len() < 2 || c.built.ties.is_empty() {
         return None;
     }
+    let start = Node::Piece(island.0.clone(), island.1);
+    let isl = c.copper.island(&start)?;
     c.built.ties.iter().position(|t| {
         let tied: BTreeSet<&String> = t.pads.iter().filter_map(|p| p.2.as_ref()).collect();
         if tied != *nets {
             return false;
         }
-        let mut any = false;
-        let own = keys.clone().all(|k| {
-            any = true;
-            match k {
-                Key::Pad { occ, pad, .. } | Key::PadDrill { occ, pad } => {
-                    *occ == t.occurrence && t.pads.iter().any(|p| p.0 == *pad)
-                }
-                Key::Graphic { occ, .. } => *occ == t.occurrence,
-                _ => false,
+        let bridge = |k: &Key| matches!(k, Key::Graphic { occ, .. } if *occ == t.occurrence);
+        if !isl.items.iter().any(bridge) {
+            return false;
+        }
+        // The island's pieces less the bridge, grouped by touch: no group
+        // may claim two nets.
+        let mut seen: BTreeSet<Node<Key>> = BTreeSet::new();
+        for (k, i) in &isl.pieces {
+            let n = Node::Piece(k.clone(), *i);
+            if bridge(k) || seen.contains(&n) {
+                continue;
             }
-        });
-        any && own
+            let mut claims: BTreeSet<String> = BTreeSet::new();
+            let mut todo = vec![n.clone()];
+            seen.insert(n);
+            while let Some(x) = todo.pop() {
+                if let Node::Piece(k, _) = &x
+                    && let Some(net) = c.copper.item(k).and_then(|it| it.net.clone())
+                {
+                    claims.insert(net);
+                    if claims.len() > 1 {
+                        return false;
+                    }
+                }
+                for y in c.copper.contacts(&x) {
+                    if matches!(&y, Node::Piece(k, _) if bridge(k)) || seen.contains(&y) {
+                        continue;
+                    }
+                    seen.insert(y.clone());
+                    todo.push(y);
+                }
+            }
+        }
+        true
     })
 }
 
@@ -669,7 +682,7 @@ fn pad_free_shorts(c: &Connectivity, incomplete: bool) -> Vec<Finding> {
             continue;
         }
         // ryueda 16.E: an island of a jumper's own copper alone.
-        if let Some(t) = own_tie(c, &claims, island.pieces.iter().map(|(k, _)| k)) {
+        if let Some(t) = own_tie(c, &claims, &island.id) {
             tie_mismatch(c, t, &mut mismatched, &mut out);
             continue;
         }
@@ -9033,6 +9046,35 @@ mod tests {
         let s = jumper(Some(crate::libcomp::JumperState::Bridged), true);
         let f = copper(&connect::connect("b", &s), false);
         assert!(f.is_empty(), "{f:?}");
+        // With a track on each pad, of its pad's net: still the tie.
+        use crate::board::file::CopperLayer;
+        let mut s = jumper(Some(crate::libcomp::JumperState::Bridged), true);
+        s.track(
+            "ta",
+            "a",
+            CopperLayer::Top,
+            200 * UM,
+            &[(2 * MM, 5 * MM), (2 * MM, 8 * MM)],
+        )
+        .track(
+            "tb",
+            "b",
+            CopperLayer::Top,
+            200 * UM,
+            &[(4 * MM, 5 * MM), (4 * MM, 8 * MM)],
+        );
+        let f = copper(&connect::connect("b", &s), false);
+        assert!(f.is_empty(), "{f:?}");
+        let mut s = jumper(Some(crate::libcomp::JumperState::Open), true);
+        s.track(
+            "ta",
+            "a",
+            CopperLayer::Top,
+            200 * UM,
+            &[(2 * MM, 5 * MM), (2 * MM, 8 * MM)],
+        );
+        let f = copper(&connect::connect("b", &s), false);
+        assert_eq!(codes(&f), [Code::JumperStateMismatch], "{f:?}");
         // The same copper on a part with no tie is still a short.
         let s = jumper(None, true);
         let f = copper(&connect::connect("b", &s), false);
