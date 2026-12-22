@@ -1270,6 +1270,89 @@ fn an_organisation_style_from_another_repository_is_pinned() {
     assert_ne!(code, 0, "{v}");
 }
 
+/// #1472, review: doctor's lock repair keeps the organisation style's
+/// pin, and a lock that lacks it is an issue repaired like a label's.
+#[test]
+fn doctor_keeps_and_restores_the_style_pin() {
+    let d = tempfile::tempdir().unwrap();
+    let run = d.path().join("run");
+    let libs = d.path().join("libs");
+    std::fs::create_dir_all(&libs).unwrap();
+    let (lib, _) = library(&libs, &run, false);
+    std::fs::write(
+        lib.join("style.json"),
+        r#"{"kind": "ryueda.style", "format": 1, "title_block": {"title": "{title}"}}"#,
+    )
+    .unwrap();
+    git(&libs, &["add", "-A"]);
+    git(&libs, &["commit", "-q", "-m", "the style"]);
+    let tip = git_out(&libs, &["rev-parse", "HEAD"]).trim().to_owned();
+    let top = d.path().join("boards");
+    std::fs::create_dir_all(&top).unwrap();
+    let board = breakout_in_git(&top, &run);
+    let url = format!("file://{}", libs.display());
+    ok(
+        &board,
+        &run,
+        false,
+        &["lib", "add", "passives", "--url", &url, "--path", "lib"],
+    );
+    ok(
+        &board,
+        &run,
+        false,
+        &["project", "edit", "--style-from", "passives"],
+    );
+    let lock_path = board.join("ryueda.lock");
+    let read = || -> Value { serde_json::from_slice(&std::fs::read(&lock_path).unwrap()).unwrap() };
+    let project = read()["projects"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    let repaired = |code: &str| -> Value {
+        let (_, v) = ryueda(&board, &run, false, &["doctor"]);
+        let issue = v["result"]["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["code"] == code)
+            .unwrap_or_else(|| panic!("doctor reports {code}: {v}"))
+            .clone();
+        let id = issue["repairs"][0]["id"].as_str().unwrap().to_owned();
+        let (c, r) = ryueda(&board, &run, false, &["doctor", "--repair", &id]);
+        assert_eq!(c, 0, "{r}");
+        read()
+    };
+    // A stale label nothing pins: the repair drops it, keeping the style.
+    let mut l = read();
+    l["projects"][&project]["labels"]["r_stale/A1"] =
+        json!({"commit": tip, "content": "0".repeat(64)});
+    std::fs::write(
+        &lock_path,
+        format!("{}\n", serde_json::to_string_pretty(&l).unwrap()),
+    )
+    .unwrap();
+    let after = repaired("lock_unused");
+    assert_eq!(after["projects"][&project]["style"], json!(tip), "{after}");
+    assert_eq!(after["projects"][&project]["labels"], json!({}), "{after}");
+    // The style's pin lost by hand: reported, and written again.
+    let mut l = read();
+    l["projects"][&project]
+        .as_object_mut()
+        .unwrap()
+        .remove("style");
+    std::fs::write(
+        &lock_path,
+        format!("{}\n", serde_json::to_string_pretty(&l).unwrap()),
+    )
+    .unwrap();
+    let after = repaired("dependency_unlocked");
+    assert_eq!(after["projects"][&project]["style"], json!(tip), "{after}");
+}
+
 /// #1477: a footprint pinned from another repository keeps its model's
 /// bytes, and `board mcad` writes them; the design project has no copy.
 #[test]
