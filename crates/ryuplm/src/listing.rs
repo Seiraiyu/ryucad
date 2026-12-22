@@ -137,6 +137,24 @@ impl Listing {
         m
     }
 
+    /// How rows `a` and `b` compare in `sort`'s order (by key, then by
+    /// ID): what [`Listing::order`] sorts by, for one row at a time.
+    fn cmp(&self, sort: Sort, a: u32, b: u32) -> std::cmp::Ordering {
+        let (ra, rb) = (&self.rows[a as usize], &self.rows[b as usize]);
+        let by = match sort {
+            Sort::Id => std::cmp::Ordering::Equal,
+            Sort::Cost => match (&ra.unit_cost, &rb.unit_cost) {
+                (None, None) => std::cmp::Ordering::Equal,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (Some((c1, d1, _)), Some((c2, d2, _))) => c1.cmp(c2).then_with(|| d1.cmp(d2)),
+            },
+            Sort::Compliance => ra.compliance.cmp(&rb.compliance),
+            _ => key_of(sort, ra).cmp(&key_of(sort, rb)),
+        };
+        by.then(a.cmp(&b))
+    }
+
     /// Row indices in `sort`'s order: by its key, then by ID. A key an
     /// item lacks sorts after every key. Text compares without case, then
     /// as written, so the order is total and the same everywhere.
@@ -175,27 +193,31 @@ impl Listing {
             self.orders.insert(sort, Arc::clone(&o));
             return o;
         }
-        let key = |r: &Row| -> (bool, String, String) {
-            let k: Option<&str> = match sort {
-                Sort::Id => Some(""),
-                Sort::Number => Some(&r.number),
-                Sort::Name => r.name.as_deref(),
-                Sort::Class => r.class.as_deref(),
-                Sort::Cost | Sort::Compliance => unreachable!("sorted above"),
-            };
-            match k {
-                Some(s) => (false, s.to_lowercase(), s.to_owned()),
-                None => (true, String::new(), String::new()),
-            }
-        };
         if sort != Sort::Id {
-            let keys: Vec<(bool, String, String)> = self.rows.iter().map(key).collect();
+            let keys: Vec<(bool, String, String)> =
+                self.rows.iter().map(|r| key_of(sort, r)).collect();
             // Stable: rows are in ID order, so equal keys stay in ID order.
             ix.sort_by(|a, b| keys[*a as usize].cmp(&keys[*b as usize]));
         }
         let o = Arc::new(ix);
         self.orders.insert(sort, Arc::clone(&o));
         o
+    }
+}
+
+/// A row's key under a sort by text: whether it lacks one (last), the
+/// key lower-cased, then as written.
+fn key_of(sort: Sort, r: &Row) -> (bool, String, String) {
+    let k: Option<&str> = match sort {
+        Sort::Id => Some(""),
+        Sort::Number => Some(&r.number),
+        Sort::Name => r.name.as_deref(),
+        Sort::Class => r.class.as_deref(),
+        Sort::Cost | Sort::Compliance => unreachable!("not sorted by text"),
+    };
+    match k {
+        Some(s) => (false, s.to_lowercase(), s.to_owned()),
+        None => (true, String::new(), String::new()),
     }
 }
 
@@ -218,53 +240,14 @@ fn build(session: &mut Session, key: Key, built: u64) -> Listing {
         .items
         .iter()
         .map(|(id, i)| {
-            let state = states.get(id).map(|s| s.to_json());
-            let (errors, warnings) = counts.get(id.as_str()).copied().unwrap_or((0, 0));
-            let mut hay = i.number.to_lowercase();
-            for s in i
-                .previous_numbers
-                .iter()
-                .chain(i.name.iter())
-                .chain(i.description.iter())
-            {
-                hay.push('\n');
-                hay.push_str(&s.to_lowercase());
-            }
-            Row {
-                id: id.clone(),
-                number: i.number.clone(),
-                name: i.name.clone(),
-                class: i.class.clone(),
-                unit: i.unit().to_owned(),
-                make_buy: i.make_buy.clone(),
-                state: state
-                    .as_ref()
-                    .and_then(|s| s["state"].as_str())
-                    .unwrap_or("in_work")
-                    .to_owned(),
-                label: state
-                    .as_ref()
-                    .and_then(|s| s["label"].as_str())
-                    .map(str::to_owned),
-                errors,
-                warnings,
-                sources: i.source.keys().cloned().collect(),
-                compliance: rolled
-                    .as_ref()
-                    .map(|r| {
-                        (0..r.regulations.len())
-                            .map(|k| r.standing(id, k).effective)
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-                cost: i.cost.as_deref().map(crate::cost::Cost::to_json),
-                unit_cost: i.cost.as_ref().and_then(|c| {
-                    let cur = c.currency_in(session.catalogue())?.to_owned();
-                    let (u, r) = c.unit();
-                    Some((cur, u, r))
-                }),
-                hay,
-            }
+            row(
+                session.catalogue(),
+                id,
+                i,
+                states.get(id).map(|s| s.to_json()),
+                counts.get(id.as_str()).copied().unwrap_or((0, 0)),
+                rolled.as_deref(),
+            )
         })
         .collect();
     Listing {
@@ -274,6 +257,174 @@ fn build(session: &mut Session, key: Key, built: u64) -> Listing {
         orders: BTreeMap::new(),
         text: None,
     }
+}
+
+/// Item `id`'s row: its lifecycle state as ryupdm gives it, its own
+/// faults counted, and its standing under each regulation from `rolled`.
+fn row(
+    cat: &crate::load::Catalogue,
+    id: &Id,
+    i: &crate::item::Item,
+    state: Option<serde_json::Value>,
+    (errors, warnings): (u32, u32),
+    rolled: Option<&crate::rollup::Rollup>,
+) -> Row {
+    let mut hay = i.number.to_lowercase();
+    for s in i
+        .previous_numbers
+        .iter()
+        .chain(i.name.iter())
+        .chain(i.description.iter())
+    {
+        hay.push('\n');
+        hay.push_str(&s.to_lowercase());
+    }
+    Row {
+        id: id.clone(),
+        number: i.number.clone(),
+        name: i.name.clone(),
+        class: i.class.clone(),
+        unit: i.unit().to_owned(),
+        make_buy: i.make_buy.clone(),
+        state: state
+            .as_ref()
+            .and_then(|s| s["state"].as_str())
+            .unwrap_or("in_work")
+            .to_owned(),
+        label: state
+            .as_ref()
+            .and_then(|s| s["label"].as_str())
+            .map(str::to_owned),
+        errors,
+        warnings,
+        sources: i.source.keys().cloned().collect(),
+        compliance: rolled
+            .as_ref()
+            .map(|r| {
+                (0..r.regulations.len())
+                    .map(|k| r.standing(id, k).effective)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        cost: i.cost.as_deref().map(crate::cost::Cost::to_json),
+        unit_cost: i.cost.as_ref().and_then(|c| {
+            let cur = c.currency_in(cat)?.to_owned();
+            let (u, r) = c.unit();
+            Some((cur, u, r))
+        }),
+        hay,
+    }
+}
+
+/// The listing of `key`'s generation from `l`, one generation behind:
+/// the rows of the items the session's last write wrote or whose
+/// findings it moved built again, the rest kept, each sort kept with
+/// those rows placed again (#1310). The same listing [`build`] gives.
+fn update(l: &mut Listing, session: &mut Session, key: Key, w: &crate::session::Written) {
+    let mut ids: std::collections::BTreeSet<Id> = w.items.clone();
+    ids.extend(w.judged.iter().filter_map(|i| Id::parse(i, "item").ok()));
+    let releases = crate::release::releases_or_none(session);
+    let files = session.files();
+    let config = ryupdm::config::Config::read_in(&*files, crate::catalogue::NAME);
+    let records = ryupdm::record::Records::read_in(&*files, crate::catalogue::NAME);
+    session.judged();
+    let counts = session.judged_now().expect("judged just now").counts();
+    let cat = session.catalogue();
+    let fresh: Vec<Row> = ids
+        .iter()
+        .filter_map(|id| {
+            let i = cat.items.get(id)?;
+            let state = match (&config, &records) {
+                (Ok(c), Ok(r)) => ryupdm::state::of_for::<Plm>(&*files, c, r, id, &releases),
+                (Err(e), _) | (_, Err(e)) => ryupdm::state::unknown(e.clone()),
+            };
+            Some(row(
+                cat,
+                id,
+                i,
+                Some(state.to_json()),
+                counts.get(id.as_str()).copied().unwrap_or((0, 0)),
+                None,
+            ))
+        })
+        .collect();
+    // Nothing came or went: the rows built again take their places, and
+    // each order drops and places them again.
+    let at: Option<Vec<u32>> = (fresh.len() == ids.len())
+        .then(|| {
+            fresh
+                .iter()
+                .map(|f| {
+                    l.rows
+                        .binary_search_by(|r| r.id.cmp(&f.id))
+                        .ok()
+                        .map(|k| k as u32)
+                })
+                .collect()
+        })
+        .flatten();
+    if let Some(at) = at {
+        for (f, &k) in fresh.into_iter().zip(&at) {
+            l.rows[k as usize] = f;
+        }
+        let mut gone = at.clone();
+        gone.sort_unstable();
+        let sorts: Vec<Sort> = l.orders.keys().copied().collect();
+        for sort in sorts {
+            let was = l.orders.remove(&sort).expect("listed");
+            let mut o: Vec<u32> = was
+                .iter()
+                .copied()
+                .filter(|k| gone.binary_search(k).is_err())
+                .collect();
+            for &k in &at {
+                let p = o.partition_point(|&x| l.cmp(sort, x, k) == std::cmp::Ordering::Less);
+                o.insert(p, k);
+            }
+            l.orders.insert(sort, Arc::new(o));
+        }
+        l.text = None;
+        l.key = key;
+        return;
+    }
+    // The rows merged in ID order; `moved[k]` is old row k's new index,
+    // or `None` for a row built again or gone.
+    let old = std::mem::take(&mut l.rows);
+    let mut moved: Vec<Option<u32>> = Vec::with_capacity(old.len());
+    let mut placed: Vec<u32> = Vec::with_capacity(fresh.len());
+    let mut fresh = fresh.into_iter().peekable();
+    for r in old {
+        while fresh.peek().is_some_and(|f| f.id < r.id) {
+            placed.push(l.rows.len() as u32);
+            l.rows.push(fresh.next().expect("peeked"));
+        }
+        if ids.contains(&r.id) {
+            moved.push(None);
+            if fresh.peek().is_some_and(|f| f.id == r.id) {
+                placed.push(l.rows.len() as u32);
+                l.rows.push(fresh.next().expect("peeked"));
+            }
+        } else {
+            moved.push(Some(l.rows.len() as u32));
+            l.rows.push(r);
+        }
+    }
+    for f in fresh {
+        placed.push(l.rows.len() as u32);
+        l.rows.push(f);
+    }
+    let sorts: Vec<Sort> = l.orders.keys().copied().collect();
+    for sort in sorts {
+        let was = l.orders.remove(&sort).expect("listed");
+        let mut o: Vec<u32> = was.iter().filter_map(|&k| moved[k as usize]).collect();
+        for &k in &placed {
+            let at = o.partition_point(|&x| l.cmp(sort, x, k) == std::cmp::Ordering::Less);
+            o.insert(at, k);
+        }
+        l.orders.insert(sort, Arc::new(o));
+    }
+    l.text = None;
+    l.key = key;
 }
 
 /// The session's listing, taken out of it: the one it holds when the
@@ -289,8 +440,26 @@ pub fn of(session: &mut Session) -> Listing {
         .unwrap_or_default();
     let key = (session.generation(), refs);
     let (held, builds) = session.take_listing();
+    // One write on, and nothing a rollup reads: the rows it moved again.
+    let regulated = !session
+        .catalogue()
+        .manifest
+        .compliance
+        .regulations
+        .is_empty();
     match held {
         Some(l) if l.key == key => l,
+        Some(mut l)
+            if !regulated
+                && l.key.1 == key.1
+                && session
+                    .last_write()
+                    .is_some_and(|w| w.from == l.key.0 && w.from + 1 == key.0) =>
+        {
+            let w = session.last_write().expect("checked").clone();
+            update(&mut l, session, key, &w);
+            l
+        }
         _ => build(session, key, builds + 1),
     }
 }
@@ -430,6 +599,64 @@ mod tests {
         assert!(
             l.matching("item").iter().any(|w| *w != 0),
             "something matches"
+        );
+    }
+
+    /// #1310: a listing kept through 60 seeded writes, each write's rows
+    /// built again and placed again in every sort, is the listing built
+    /// whole: its rows, each sort's order, and what a text filter finds.
+    #[test]
+    fn a_listing_kept_through_writes_is_the_one_built() {
+        let (_d, root) = catalogue();
+        let (files, _) = crate::testing::structure("listing", 120);
+        for (p, b) in files {
+            if p == crate::catalogue::MANIFEST {
+                continue;
+            }
+            let at = root.join(&p);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, b).unwrap();
+        }
+        let mut s = Session::open(&root).unwrap();
+        let sorts = Sort::NAMES.map(|n| Sort::parse(n).unwrap());
+        let mut l = of(&mut s);
+        for sort in sorts {
+            l.order(sort);
+        }
+        put(&mut s, l);
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut kept_through = 0;
+        for step in 0..60 {
+            let cat = s.catalogue().clone();
+            let writes = crate::judged::tests::write(&mut seed, &cat);
+            let generation = s.generation();
+            let _ = crate::write::commit(&mut s, "testing", crate::write::Writes(writes));
+            let (held, built) = s.take_listing();
+            put(&mut s, held.expect("put back after each step"));
+            let mut kept = of(&mut s);
+            // A write the session took in keeps the listing; a refusal
+            // moves nothing, so it says nothing.
+            if s.last_write().is_some_and(|w| w.from == generation) {
+                assert!(kept.built() <= built, "step {step}: built again");
+                kept_through += 1;
+            }
+            let mut whole = build(&mut s, kept.key.clone(), 0);
+            assert_eq!(
+                format!("{:?}", kept.rows()),
+                format!("{:?}", whole.rows()),
+                "step {step}: the rows"
+            );
+            for sort in sorts {
+                assert_eq!(kept.order(sort), whole.order(sort), "step {step}: {sort:?}");
+            }
+            for t in ["item 1", "mech", "\n", "f0", "nothing like it"] {
+                assert_eq!(kept.matching(t), whole.matching(t), "step {step}: {t:?}");
+            }
+            put(&mut s, kept);
+        }
+        assert!(
+            kept_through > 10,
+            "kept through {kept_through} of 60 writes"
         );
     }
 
