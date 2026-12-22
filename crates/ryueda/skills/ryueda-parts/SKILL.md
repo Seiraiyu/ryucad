@@ -38,7 +38,15 @@ ryueda libcomp create "100nF 0402" --from lcsc:C1525 --dry-run
 ryueda libcomp create "100nF 0402" --from lcsc:C1525
 ```
 
-`--from` takes the maker, part number, description, datasheet and category from the record (never its parameters: give those). With KiCad's libraries (an install, or `ryueda parts sync kicad`) it also makes the symbol, footprint and 3D model. The answer's `needs_review` lists what a person must still check against the datasheet. For a part KiCad has no symbol for, give `--pins pins.csv` from its datasheet.
+`--from` takes the maker, part number, description, datasheet and category from the record (never its parameters: give those). A record's datasheet is the distributor's link (JLC's, say); give the maker's own with `--maker-datasheet URL`, which `libcomp datasheet` prefers:
+
+```sh
+ryueda libcomp edit my_part --maker-datasheet https://www.ti.com/lit/ds/symlink/tps54331.pdf
+ryueda libcomp datasheet my_part
+ryueda libcomp datasheet buck/u1 --open
+```
+
+`libcomp datasheet` takes a library component or a placed component and answers `url` (the maker's, else the distributor's, else null) and `source` (`maker` or `distributor`); `--open` opens it in the browser. `libcomp show` and `component show` give both. With KiCad's libraries (an install, or `ryueda parts sync kicad`) it also makes the symbol, footprint and 3D model. The answer's `needs_review` lists what a person must still check against the datasheet. For a part KiCad has no symbol for, give `--pins pins.csv` from its datasheet.
 
 ## Bring in a KiCad library
 
