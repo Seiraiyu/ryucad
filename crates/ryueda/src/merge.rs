@@ -960,7 +960,12 @@ mod tests {
         let theirs = bench(json!([{"id": "mid"}]));
         let m = merge(Some(&base), &ours, &theirs);
         assert!(m.is_clean(), "{:?}", m.conflicts);
-        assert_eq!(m.value["nodes"], json!([{"id": "drv"}, {"id": "mid"}]), "{}", m.value);
+        assert_eq!(
+            m.value["nodes"],
+            json!([{"id": "drv"}, {"id": "mid"}]),
+            "{}",
+            m.value
+        );
         assert_eq!(m.value["format"], 2);
     }
 

@@ -95,6 +95,9 @@ pub struct Built {
     pub missing: Vec<Value>,
     /// What building it found that doesn't stop a run.
     pub warnings: Vec<Fault>,
+    /// Nets with no DC path to ground that a part left out touched, each
+    /// tied to ground by [`TIE_OHMS`] (22.E): `{net, left_out, ohms}`.
+    pub ties: Vec<Value>,
 }
 
 impl Built {
@@ -186,6 +189,10 @@ fn number(text: &str, dim: Dim, pointer: &str) -> Result<String> {
 /// The time a switch's control takes to change: short beside any step a
 /// testbench takes, so the switch flips at its time.
 const SWITCH_EDGE: f64 = 1e-12;
+
+/// A tie's resistance to ground: 1 GΩ, far above any part a bench
+/// holds, so it fixes a floating net's level without loading it.
+pub const TIE_OHMS: f64 = 1e9;
 
 /// A switch load's cards (`LoadKind::S`): SPICE's voltage-controlled
 /// switch between `a` and `z`, its `.model` (`vt` 0.5 V, no hysteresis,
@@ -419,6 +426,67 @@ enum Model<'a> {
     File(&'a Library, &'a str, Def<'a>),
 }
 
+/// The ties of `me`'s circuit as it stands: each node the flattened
+/// text leaves with no DC path to ground (`Flat::floating`) that a part
+/// left out touched, tied to `0` by [`TIE_OHMS`], with its warning. A
+/// text that doesn't parse or flatten here ties nothing: the run refuses
+/// it with the engine's own words.
+fn ties(me: &mut Builder, id: &Id) -> Vec<String> {
+    let text = me.out.text();
+    let files = &me.out.includes;
+    let include = |path: &str, _: Option<&str>| files.get(path).map(|f| f.bytes.to_vec());
+    let Ok(c) = ryu_spice::netlist::parse(
+        text.as_bytes(),
+        &ryu_spice::netlist::ParseOptions {
+            title: true,
+            include: &include,
+        },
+    ) else {
+        return Vec::new();
+    };
+    let Ok(flat) = ryu_spice::flatten::flatten(&c, &ryu_spice::flatten::Overrides::default())
+    else {
+        return Vec::new();
+    };
+    let mut lines = Vec::new();
+    for node in flat.floating() {
+        let name = flat.nodes[node].clone();
+        let Some(at) = me.out.names.left_out.get(&name).cloned() else {
+            continue;
+        };
+        let element = me.elements.take(format!("rtie_{name}"));
+        me.out
+            .names
+            .elements
+            .insert(element.clone(), format!("sim/{id}/tie/{name}"));
+        lines.push(format!("{element} {name} 0 1e9"));
+        let parts: Vec<Value> = at.parts.iter().map(LeftOut::json).collect();
+        let who = at
+            .parts
+            .iter()
+            .map(|p| p.refdes.clone().unwrap_or_else(|| p.component.clone()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        me.out.warnings.push(
+            Fault::warning(
+                Code::SimNetTied,
+                format!(
+                    "testbench {id}: net {} has no DC path to ground but through parts left out ({who}); it is tied to ground by 1 GΩ",
+                    at.net
+                ),
+            )
+            .with("sim", id)
+            .with("net", &at.net)
+            .with("left_out", &parts)
+            .with("ohms", TIE_OHMS),
+        );
+        me.out
+            .ties
+            .push(json!({"net": at.net, "left_out": parts, "ohms": TIE_OHMS}));
+    }
+    lines
+}
+
 /// Builds testbench `id`'s circuit from `n`, its design's netlist.
 /// The testbench is judged already (`benchcmd::judged`).
 pub fn build(p: &Project, n: &Netlist, id: &Id, b: &Bench) -> Result<Built> {
@@ -557,9 +625,17 @@ pub fn build(p: &Project, n: &Netlist, id: &Id, b: &Bench) -> Result<Built> {
         body.push_str(l);
         body.push('\n');
     }
-    body.push_str(".end\n");
     me.out.head = head;
-    me.out.body = body;
+    me.out.body = format!("{body}.end\n");
+    // Ties (22.E): only when a part was left out, so a circuit without
+    // one costs nothing more.
+    if !me.out.names.left_out.is_empty() {
+        for line in ties(&mut me, id) {
+            body.push_str(&line);
+            body.push('\n');
+        }
+        me.out.body = format!("{body}.end\n");
+    }
     for pr in &b.probes {
         let v = if let Some(net) = &pr.net {
             let node = me.net(n, net)?;

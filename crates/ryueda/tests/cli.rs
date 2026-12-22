@@ -3929,6 +3929,60 @@ impl Pair {
     }
 }
 
+/// A net only a left-out part and a capacitor touch is tied to ground by
+/// 1 GΩ (22.E, #1537 item 1): the run has a solution, the answer warns
+/// `sim_net_tied` naming the part, lists the tie in `ties`, and `sim
+/// netlist`'s text holds `rtie_iso`. A floating net no left-out part
+/// touches is still `sim_singular`.
+#[test]
+fn a_net_only_left_out_parts_hold_is_tied_to_ground() {
+    let p = Pair::with_testbench_design();
+    p.ok(&["net", "add", "top", "ISO", "--id", "iso"]);
+    p.ok(&["connect", "top/u1/1", "ISO"]);
+    let ops = json!([
+        {"op": "add", "source": "vin", "kind": "v", "at": ["rail:vin", "rail:gnd"], "dc": "10 V"},
+        {"op": "add", "load": "c_iso", "kind": "c", "at": ["iso", "rail:gnd"], "value": "1 nF"},
+        {"op": "add", "analysis": "op", "kind": "op"},
+        {"op": "add", "probe": "iso", "net": "iso"}
+    ])
+    .to_string();
+    p.ok(&[
+        "sim", "create", "Iso", "--ground", "rail:gnd", "--id", "iso", "--ops", &ops,
+    ]);
+    let ran = p.ok(&["sim", "run", "iso"]);
+    assert_eq!(ran["passed"], true, "{ran}");
+    assert_eq!(
+        ran["ties"],
+        json!([{"net": "iso", "ohms": 1e9,
+                "left_out": [{"component": "d:u1", "refdes": "U1", "how": "missing"}]}])
+    );
+    let tied: Vec<&Value> = ran["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| w["code"] == "sim_net_tied")
+        .collect();
+    assert_eq!(tied.len(), 1, "{ran}");
+    assert_eq!(tied[0]["details"]["net"], "iso");
+    let text = p.ok(&["sim", "netlist", "iso"])["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(text.contains("rtie_iso iso 0 1e9\n"), "{text}");
+    // Without the left-out part the same net is the bench's own mistake.
+    p.ok(&["connect", "top/u1/1", "OUT"]);
+    p.ok(&["sim", "edit", "iso", "--ops",
+           r#"[{"op": "remove", "probe": "iso"}, {"op": "remove", "load": "c_iso"},
+               {"op": "add", "node": "x"},
+               {"op": "add", "load": "c_x1", "kind": "c", "at": ["node:x", "rail:gnd"], "value": "1 nF"},
+               {"op": "add", "load": "c_x2", "kind": "c", "at": ["node:x", "rail:gnd"], "value": "1 nF"}]"#]);
+    let ran = p.ok(&["sim", "run", "iso"]);
+    assert_eq!(
+        ran["findings"][0]["details"]["cause"], "sim_singular",
+        "{ran}"
+    );
+}
+
 /// A testbench's own node (22.E, #1532): a 10 V source behind 1 kΩ, its
 /// output `node:drv`, drives the divider's `out` (10 kΩ to ground
 /// through r2), so `out` is 10·10/11 V. The node is `bench_drv` in the
@@ -3949,7 +4003,10 @@ fn a_testbench_drives_a_net_through_its_own_node() {
     let made = p.ok(&[
         "sim", "create", "Driver", "--ground", "rail:gnd", "--id", "drv", "--ops", &ops,
     ]);
-    assert_eq!(made["bench"]["nodes"], json!([{"id": "drv", "description": "the driver's output"}]));
+    assert_eq!(
+        made["bench"]["nodes"],
+        json!([{"id": "drv", "description": "the driver's output"}])
+    );
     let file = fs::read_to_string(p.direct.join("board/sims/drv.json")).unwrap();
     assert!(file.contains("\"format\": 2"), "{file}");
     let ran = p.ok(&["sim", "run", "drv"]);
@@ -3957,12 +4014,21 @@ fn a_testbench_drives_a_net_through_its_own_node() {
     let at = |probe: &str| op["probes"][probe][0].as_f64().unwrap();
     assert!((at("out") - 100.0 / 11.0).abs() < 1e-9, "{op}");
     assert!((at("drv") - 10.0).abs() < 1e-9, "{op}");
-    let text = p.ok(&["sim", "netlist", "drv"])["text"].as_str().unwrap().to_owned();
+    let text = p.ok(&["sim", "netlist", "drv"])["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     assert!(text.contains("* node bench_drv = node:drv\n"), "{text}");
     assert!(text.contains("r_rdrv bench_drv out 1000\n"), "{text}");
     // A node no second element touches is refused at its pointer.
     let e = p.fails(
-        &["sim", "edit", "drv", "--ops", r#"[{"op": "remove", "load": "rdrv"}]"#],
+        &[
+            "sim",
+            "edit",
+            "drv",
+            "--ops",
+            r#"[{"op": "remove", "load": "rdrv"}]"#,
+        ],
         "invalid_document",
         1,
     );

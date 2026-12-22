@@ -347,6 +347,10 @@ pub fn answer(p: &Project, id: &Id, b: &Bench, built: &Built, ran: &Ran, ask: As
         "warnings": warnings,
         "revision": p.revision,
     });
+    // A tie changes the circuit, so it is answered even when brief.
+    if !built.ties.is_empty() {
+        out["ties"] = json!(built.ties);
+    }
     if let (Some(o), Value::Object(s)) = (out.as_object_mut(), finding::summary(&findings)) {
         o.extend(s);
     }
@@ -672,7 +676,7 @@ pub fn netlist(p: &Project, root: &std::path::Path, sim: &str) -> Result<Value> 
         })
         .collect();
     let warnings: Vec<&Error> = c.warnings.iter().map(|f| &f.error).collect();
-    Ok(json!({
+    let mut out = json!({
         "sim": id, "name": b.name, "design": b.design,
         "text": c.text_absolute(root),
         "includes": includes,
@@ -680,7 +684,11 @@ pub fn netlist(p: &Project, root: &std::path::Path, sim: &str) -> Result<Value> 
         "inferred": c.inferred, "excluded": c.excluded, "missing": c.missing,
         "warnings": warnings,
         "revision": p.revision,
-    }))
+    });
+    if !c.ties.is_empty() {
+        out["ties"] = json!(c.ties);
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

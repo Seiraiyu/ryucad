@@ -2152,12 +2152,18 @@ pub(crate) mod tests {
         let mut d = with_driver();
         d["design"] = json!("node");
         let b = bench(d).localised();
-        assert_eq!(b.sources[1].at[0], "node:drv", "node: is never a design's prefix");
+        assert_eq!(
+            b.sources[1].at[0], "node:drv",
+            "node: is never a design's prefix"
+        );
         let text = crate::doc::to_string(&b, KIND, crate::conn::format_of(KIND, &json!(b)));
         assert!(text.contains("\"format\": 2"), "{text}");
         let plain = bench(i2c());
         let text = crate::doc::to_string(&plain, KIND, crate::conn::format_of(KIND, &json!(plain)));
-        assert!(text.contains("\"format\": 1"), "a bench without nodes stays at 1: {text}");
+        assert!(
+            text.contains("\"format\": 1"),
+            "a bench without nodes stays at 1: {text}"
+        );
     }
 
     /// A node touched by one element, an undeclared `node:`, a node as
@@ -2167,7 +2173,10 @@ pub(crate) mod tests {
     fn testbench_nodes_are_judged() {
         let mut v = with_driver();
         v["loads"].as_array_mut().unwrap().pop();
-        assert_eq!(reasons(&bench(v)), [("/nodes/0".into(), "node_dangling".into())]);
+        assert_eq!(
+            reasons(&bench(v)),
+            [("/nodes/0".into(), "node_dangling".into())]
+        );
         let mut v = with_driver();
         v["probes"][0]["net"] = json!("node:drw");
         let b = bench(v);
@@ -2178,13 +2187,12 @@ pub(crate) mod tests {
         assert_eq!(f[0].error.details["forms"], json!(["node:drv"]));
         let mut v = with_driver();
         v["ground"] = json!("node:drv");
-        assert!(
-            reasons(&bench(v)).contains(&("/ground".into(), "ground_bench_node".into()))
-        );
+        assert!(reasons(&bench(v)).contains(&("/ground".into(), "ground_bench_node".into())));
         let mut v = with_driver();
-        v["nodes"].as_array_mut().unwrap().push(json!({"id": "drv"}));
-        assert!(
-            reasons(&bench(v)).contains(&("/nodes/1/id".into(), "duplicate_id".into())),
-        );
+        v["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": "drv"}));
+        assert!(reasons(&bench(v)).contains(&("/nodes/1/id".into(), "duplicate_id".into())),);
     }
 }
