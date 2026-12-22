@@ -23492,6 +23492,186 @@ fn rule_writes_that_find_errors_are_kept() {
     );
 }
 
+/// #1358: #1357's fuzz input, 2,028 holes of 3.5 mm on a 0.2 mm pitch
+/// (about a million overlapping pairs, past 2 GB once), through `board
+/// drc`: one finding naming every hole, and a bounded report.
+#[test]
+fn thousands_of_overlapping_holes_are_one_drc_finding() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "40,30", "--id", "main",
+    ]);
+    let ops: Vec<Value> = (0..2_028_i64)
+        .map(|i| {
+            json!({
+                "at": [5_000_000 + (i % 52) * 200_000, 5_000_000 + (i / 52) * 200_000],
+                "drill": "3.5",
+                "id": format!("h{i}"),
+            })
+        })
+        .collect();
+    p.write("board/holes.json", &json!(ops).to_string());
+    p.ok(&[
+        "board",
+        "hole",
+        "add",
+        "main",
+        "--ops",
+        "@holes.json",
+        "--allow-errors",
+    ]);
+    let e = p.fails(&["board", "drc", "main"], "check_failed", 1);
+    let r = &e["details"]["report"];
+    assert_eq!(r["counts"]["drc_hole_spacing"], 1, "{}", r["counts"]);
+    let f = r["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["code"] == "drc_hole_spacing")
+        .unwrap();
+    assert_eq!(f["refs"].as_array().unwrap().len(), 2_028);
+    assert_eq!(f["details"]["overlapping"], 2_028);
+    assert!(r.get("truncated").is_none(), "{}", r["truncated"]);
+    // The answer is the hole list and little else, not a million pairs.
+    let size = e.to_string().len();
+    assert!(size < 200_000, "{size} bytes");
+}
+
+/// #1383: a plated hole of no part: its ring on every layer, its net,
+/// its drill in the plated file, refused without a ring.
+#[test]
+fn a_plated_hole_has_a_ring_a_net_and_a_plated_drill() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    let pads = p.ok(&["board", "show", "main", "--pads"])["pads"].clone();
+    let net = pads
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["reference"] == "main:R1/2")
+        .unwrap()["net"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let h = p.ok(&[
+        "board",
+        "hole",
+        "add",
+        "main",
+        "--at",
+        "25,15",
+        "--drill",
+        "3.2",
+        "--plated",
+        "--pad",
+        "6",
+        "--net",
+        &net,
+        "--id",
+        "m1",
+        "--allow-errors",
+    ]);
+    let hole = &h["holes"][0]["hole"];
+    assert_eq!(hole["plated"], true);
+    assert_eq!(hole["pad_nm"], 6_000_000);
+    assert_eq!(hole["net"], json!(net));
+    assert_eq!(hole["format"], 3);
+    p.ok(&[
+        "board", "hole", "add", "main", "--at", "5,15", "--drill", "3.2", "--plated", "--pad", "6",
+        "--id", "m2",
+    ]);
+    for (ops, param) in [
+        (r#"[{"at":["5","5"],"drill":"3.2","plated":true}]"#, "pad"),
+        (
+            r#"[{"at":["5","5"],"drill":"3.2","plated":true,"pad":"3"}]"#,
+            "pad",
+        ),
+        (r#"[{"at":["5","5"],"drill":"3.2","pad":"6"}]"#, "pad"),
+    ] {
+        let e = p.fails(
+            &["board", "hole", "add", "main", "--ops", ops],
+            "invalid_param",
+            1,
+        );
+        assert_eq!(e["details"]["param"], param, "{e}");
+    }
+    // The rings are pads of no part, on every layer.
+    let pads = p.ok(&["board", "show", "main", "--pads"])["pads"].clone();
+    let ring = pads
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["reference"] == "main:hole/m1")
+        .unwrap_or_else(|| panic!("{pads}"));
+    assert_eq!(ring["net"], json!(net));
+    // m1 is the net's, unrouted to R1/2: an open naming it; m2, of no
+    // net, alone, is nothing.
+    let e = p.fails(&["board", "drc", "main"], "check_failed", 1);
+    let findings = e["details"]["report"]["findings"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert!(
+        findings
+            .iter()
+            .any(|f| f["code"] == "net_open" && f.to_string().contains("main:hole/m1")),
+        "{findings:?}"
+    );
+    assert!(
+        !findings
+            .iter()
+            .any(|f| f.to_string().contains("main:hole/m2")),
+        "{findings:?}"
+    );
+    p.ok(&["board", "export", "main", "--out", "fab", "--allow-errors"]);
+    for top in [&p.direct, &p.daemon] {
+        let pth = fs::read_to_string(top.join("board/fab/main-pth.drl")).unwrap();
+        assert!(pth.contains("Plated,PTH,MechanicalDrill"), "{pth}");
+        let npth = fs::read_to_string(top.join("board/fab/main-npth.drl")).unwrap_or_default();
+        assert!(!npth.contains("MechanicalDrill"), "{npth}");
+        let gtl = fs::read_to_string(top.join("board/fab/main-copper-top.gtl")).unwrap();
+        assert!(gtl.contains("WasherPad"), "{gtl}");
+    }
+    // IPC-2581 (main's, forwarded): the ring is copper on its net on
+    // every layer, and the hole is in the plated drill layer.
+    p.ok(&[
+        "board",
+        "export",
+        "main",
+        "--out",
+        "ipc",
+        "--format",
+        "ipc2581",
+        "--allow-errors",
+    ]);
+    for top in [&p.direct, &p.daemon] {
+        let xml = fs::read_to_string(top.join("board/ipc/main.ipc2581.xml")).unwrap();
+        let back = ryu_ipc2581::read::read(&xml).unwrap();
+        let (layer, holes) = back
+            .holes
+            .iter()
+            .find(|(_, hs)| hs.iter().any(|h| h.0 == [25_000_000, 15_000_000]))
+            .unwrap_or_else(|| panic!("{:?}", back.holes));
+        assert_eq!(layer, "drill.pth", "{:?}", back.holes);
+        assert!(holes.iter().any(|h| h.1 == 3_200_000), "{holes:?}");
+        for l in &back.layers {
+            if !l.starts_with("copper") && !["top", "bottom"].contains(&l.as_str()) {
+                continue;
+            }
+            assert!(
+                back.features
+                    .get(l)
+                    .is_some_and(|sets| sets.iter().any(|x| x.0.as_deref() == Some(net.as_str()))),
+                "{l}: {:?}",
+                back.features.get(l)
+            );
+        }
+    }
+}
+
 /// ryueda 16.C: the breakout with its bottom layer split under the top
 /// tracks round U2: two ground pours either side of x = 5.5 mm, each
 /// joined to the ground bus below them.
