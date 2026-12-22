@@ -93,6 +93,13 @@ pub fn pulled(cx: &Cx, n: usize) -> bool {
     to_rail(cx, n, &PULLS)
 }
 
+/// Whether a present resistor joins net `n` to a supply above 0 V (a
+/// pull-up, as review's [`pullups`] has it): a resistor to ground is a
+/// pull-down, and holds no open collector high.
+pub fn pulled_up(cx: &Cx, n: usize) -> bool {
+    pullups(cx.m, n).into_iter().any(|r| !cx.absent[r])
+}
+
 /// Whether something sets net `n`'s level: a rail, an edge port, a
 /// connector's pin (the net leaves the board), a pin that drives or pulls
 /// it (open collector or emitter), or a pull.
@@ -354,7 +361,7 @@ fn pull_missing(cx: &Cx, out: &mut Vec<Hit>) {
             })
             .collect();
         if let Some(&(o, i)) = ocs.first()
-            && !pulled(cx, n)
+            && !pulled_up(cx, n)
             && !on(cx, n).any(|(c, _)| cat(cx, c) == Some(Category::Connector))
         {
             out.push(Hit {
@@ -952,6 +959,11 @@ fn part_sourcing(cx: &Cx, out: &mut Vec<Hit>) {
         let (Some(code), Some(lc)) = (f["code"].as_str(), f["details"]["libcomp"].as_str()) else {
             continue;
         };
+        // Supply judges each design apart: another design's finding (its
+        // count, its shortfall) is not this netlist's.
+        if f["details"]["design"].as_str() != Some(cx.nl.design.as_str()) {
+            continue;
+        }
         push(
             lc,
             code,
@@ -1090,5 +1102,34 @@ mod tests {
         assert_eq!(Spec::read("lots"), None);
         assert_eq!(Spec::read("0x100nF"), None);
         assert_eq!(Spec::read(""), None);
+    }
+
+    /// The review of #1929: supply's findings come one per design, and a
+    /// netlist's occurrences carry only their own design's.
+    #[test]
+    fn sourcing_carries_only_its_own_designs_supply_findings() {
+        let (_dir, p, design) = crate::netlist::tests::fixture("rp2040");
+        let nl = crate::netlist::flatten(&p, &design).unwrap();
+        let m = crate::dreview::model::Model::new(&p, &nl);
+        let mut cx = super::super::Cx::new(&p, &nl, &m, None);
+        let o = (0..nl.occurrences.len()).find(|&o| cx.subject(o)).unwrap();
+        let lc = nl.occurrences[o].of.clone();
+        let finding = |message: &str, design: &str| {
+            json!({"code": "part_out_of_stock", "message": message,
+                   "details": {"libcomp": lc, "design": design}})
+        };
+        cx.supply = vec![
+            finding("mine", design.as_str()),
+            finding("theirs", "another_design"),
+        ];
+        let mut out = Vec::new();
+        part_sourcing(&cx, &mut out);
+        let messages: Vec<&str> = out
+            .iter()
+            .filter(|h| h.details["supply_code"] == "part_out_of_stock")
+            .map(|h| h.message.as_str())
+            .collect();
+        assert!(messages.contains(&"mine"), "{messages:?}");
+        assert!(!messages.contains(&"theirs"), "{messages:?}");
     }
 }

@@ -24634,6 +24634,37 @@ fn a_footprint_only_part_is_placed_but_never_bought() {
     assert!(names_j10(&p.ok(&["bom"])), "bought again");
 }
 
+/// The review of #1929: ERC never asks where a footprint-only part is
+/// bought. The flash, given an MPN and no offers, is `part_unsourced`
+/// until it is made footprint-only.
+#[test]
+fn a_footprint_only_part_is_never_unsourced() {
+    let p = Pair::rp2040();
+    let lc = "w25q_w25q32jvssiq";
+    p.ok(&[
+        "libcomp",
+        "edit",
+        lc,
+        "--manufacturer",
+        "Winbond",
+        "--mpn",
+        "W25Q32JVSSIQ",
+    ]);
+    let codes = |p: &Pair| -> Vec<String> {
+        p.ok(&["erc"])["designs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|d| d["findings"].as_array().unwrap())
+            .filter(|f| f["refs"][0] == format!("lib/self/libcomp/{lc}"))
+            .map(|f| f["code"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(codes(&p), ["part_unsourced"]);
+    p.ok(&["libcomp", "edit", lc, "--footprint-only", "true"]);
+    assert_eq!(codes(&p), Vec::<String>::new());
+}
+
 /// ryueda 18.E: `net show` and `describe` give a net's level and how it
 /// was found.
 #[test]
@@ -25713,6 +25744,41 @@ fn decoupling_is_counted_against_the_parts_spec() {
     );
 }
 
+/// The review of #1929: a pin-data fault already in a library
+/// component's file (a KiCad import's `decoupling` field, say) refuses no
+/// unrelated edit; a fault the edit adds still does.
+#[test]
+fn a_libcomp_edit_refuses_only_the_faults_it_adds() {
+    let p = Pair::rp2040();
+    let rel = "board/library/components/rp2040_rp2040.json";
+    let mut c: Value =
+        serde_json::from_str(&fs::read_to_string(p.direct.join(rel)).unwrap()).unwrap();
+    c["parameters"] = json!({"decoupling": "lots"});
+    p.write(rel, &ryueda::canonical::to_string(&c));
+    let edited = p.ok(&[
+        "libcomp",
+        "edit",
+        "rp2040_rp2040",
+        "--description",
+        "RP2040 microcontroller",
+    ]);
+    assert_eq!(
+        edited["libcomp"]["parameters"]["decoupling"], "lots",
+        "{edited}"
+    );
+    p.fails(
+        &[
+            "libcomp",
+            "edit",
+            "rp2040_rp2040",
+            "--param",
+            "decoupling=more",
+        ],
+        "parameter_invalid",
+        1,
+    );
+}
+
 /// ryueda 18.E Task 12: an open-collector net with no pull-up, and a
 /// reset pin (by pin_data's role, else by name) with neither pull nor
 /// driver.
@@ -25757,6 +25823,30 @@ fn a_missing_pull_is_found() {
         "{msgs:?}"
     );
     assert!(msgs.iter().any(|m| m.contains("NRST")), "{msgs:?}");
+    // A resistor to ground is a pull-down, not a pull-up: INT is still
+    // missing one (the review of #1929).
+    p.ok(&[
+        "component",
+        "add",
+        "mitayi",
+        "--of",
+        "r_10k",
+        "--id",
+        "r92",
+        "--refdes",
+        "R92",
+    ]);
+    p.ok(&["connect", "mitayi/r92/1", "INT"]);
+    p.ok(&["connect", "mitayi/r92/2", "rail:gnd"]);
+    p.ok(&["layout"]);
+    let f = findings_of(&p, "mitayi", "sch_pull_missing");
+    assert!(
+        f.iter().any(|x| {
+            let m = x["message"].as_str().unwrap();
+            m.contains("INT") && m.contains("pull-up")
+        }),
+        "a pull-down passed as a pull-up: {f:?}"
+    );
     // A pull-up clears INT.
     p.ok(&[
         "component",

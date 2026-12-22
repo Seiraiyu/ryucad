@@ -355,7 +355,9 @@ fn net_levels(p: &Project, occs: &[Occurrence], nets: &mut [FlatNet]) {
             }
             let mut by: Vec<(f64, String)> = Vec::new();
             for &(o, i) in &nets[n].members {
+                // A DNP part is electrically absent: it sets no level.
                 if drives(occs[o].pins[i].ty)
+                    && !crate::conn::dnp(p, &occs[o])
                     && let Some(s) = pin_supply(p, occs, nets, o, i)
                 {
                     by.push(s);
@@ -1227,11 +1229,41 @@ pub(crate) mod tests {
         assert_eq!(named(&nl, "USB_BOOT").level, None);
     }
 
+    /// ryueda 18.E (review of #1929): a DNP part is electrically absent,
+    /// so its drivers set no net's level. With U3 DNP, GPIO25 (driven by
+    /// U3 alone) has none, and no other net's level names U3.
+    #[test]
+    fn a_dnp_driver_sets_no_level() {
+        let (dir, p, design) = fixture("rp2040");
+        let nl = flatten(&p, &design).unwrap();
+        let gpio = |nl: &Netlist| {
+            nl.nets
+                .iter()
+                .find(|n| n.name == "GPIO25")
+                .cloned()
+                .unwrap()
+        };
+        assert!(gpio(&nl).level.is_some());
+        let p = tag_in(dir.path(), "mitayi", "u3", "dnp");
+        let nl = flatten(&p, &design).unwrap();
+        assert_eq!(gpio(&nl).level, None);
+        for n in &nl.nets {
+            if let Some(l) = &n.level {
+                assert!(!l.from.contains("U3"), "{}: {l:?}", n.name);
+            }
+        }
+    }
+
     /// Adds `tag` to block `top`'s component `name` in the project at
     /// `dir/board` (a component with tags is format 2), and loads it again.
     pub fn tag(dir: &std::path::Path, name: &str, tag: &str) -> Project {
+        tag_in(dir, "top", name, tag)
+    }
+
+    /// [`tag`] on block `block`'s component.
+    pub fn tag_in(dir: &std::path::Path, block: &str, name: &str, tag: &str) -> Project {
         let board = dir.join("board");
-        let path = board.join(format!("blocks/top/components/{name}.json"));
+        let path = board.join(format!("blocks/{block}/components/{name}.json"));
         let mut c: serde_json::Value =
             crate::canonical::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
         let mut tags: Vec<serde_json::Value> = c["tags"].as_array().cloned().unwrap_or_default();

@@ -1864,8 +1864,14 @@ pub fn libcomp_edit(
             &filled
         }
     };
+    // Only a fault the edit adds refuses it: one already in the file (a
+    // KiCad import's `decoupling` field, say) blocks no unrelated edit.
+    let had = crate::libcomp::pin_data_faults(&c);
     fill(&mut c, fields)?;
-    if let Some((pointer, message)) = crate::libcomp::pin_data_faults(&c).into_iter().next() {
+    if let Some((pointer, message)) = crate::libcomp::pin_data_faults(&c)
+        .into_iter()
+        .find(|f| !had.contains(f))
+    {
         return Err(Error::new(Code::ParameterInvalid, message).with("pointer", pointer));
     }
     let errors = added_errors(&loaded.faults, &comp_faults(p, &c));
