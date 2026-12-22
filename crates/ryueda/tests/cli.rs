@@ -3018,6 +3018,7 @@ fn every_protocol_method_has_a_command() {
         ("board.create", &["board", "create"]),
         ("preset.list", &["preset", "list"]),
         ("preset.show", &["preset", "show"]),
+        ("preset.stackups", &["preset", "stackups"]),
         ("preset.create", &["preset", "create"]),
         ("preset.edit", &["preset", "edit"]),
         ("preset.delete", &["preset", "delete"]),
@@ -3062,6 +3063,7 @@ fn every_protocol_method_has_a_command() {
         ("board.unroute", &["board", "unroute"]),
         ("board.fanout", &["board", "fanout"]),
         ("board.swap", &["board", "swap"]),
+        ("board.stackup", &["board", "stackup"]),
         ("board.impedance", &["board", "impedance"]),
         ("board.length", &["board", "length"]),
         ("board.ratsnest", &["board", "ratsnest"]),
@@ -16734,6 +16736,35 @@ fn a_boards_export_writes_its_documents_pdfs() {
     }
 }
 
+/// `show --items` (ryueda 20.F): each sheet's items, each view's and
+/// annotation's ranges into them and its place, the same both ways;
+/// without it, none.
+#[test]
+fn document_show_items_gives_each_sheets_items_and_owners() {
+    let p = Pair::buck();
+    for args in buck_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = buck_board::BOARD;
+    p.ok(&["board", "document", "create", id, "--type", "fabrication"]);
+    let plain = p.ok(&["board", "document", "show", id, "fab"]);
+    assert!(plain["sheets"][0].get("items").is_none(), "{plain}");
+    let v = p.ok(&["board", "document", "show", id, "fab", "--items"]);
+    let sheet = &v["sheets"][0];
+    let n = sheet["items"].as_array().unwrap().len();
+    assert!(n > 100, "{n} items");
+    let annotations = sheet["annotations"].as_array().unwrap();
+    assert!(annotations.iter().any(|a| a["type"] == "table"));
+    for a in annotations {
+        for r in a["items"].as_array().unwrap() {
+            let (s, e) = (r[0].as_u64().unwrap(), r[1].as_u64().unwrap());
+            assert!(s < e && e as usize <= n, "{a}");
+        }
+    }
+    assert!(sheet["views"][0]["placed"]["at_mm"].is_array(), "{sheet}");
+}
+
 #[test]
 fn the_bucks_fabrication_document_from_the_cli() {
     let p = Pair::buck();
@@ -23492,6 +23523,215 @@ fn rule_writes_that_find_errors_are_kept() {
     );
 }
 
+/// The codes a write's DRC delta added, from its `checks.boards[0].drc`
+/// (ryueda 15.A).
+fn added_codes(v: &Value) -> Vec<String> {
+    v["checks"]["boards"][0]["drc"]["added"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|f| f["code"].as_str().unwrap_or("").to_owned())
+        .collect()
+}
+
+/// The buck's stackup as a table (ryueda 19.D), alike in process and
+/// through the daemon:
+/// - jlc-4l's own build, matched to its published template;
+/// - a proposed stackup with a plane layer and declared spans, answered
+///   with its warnings and written nowhere;
+/// - the proposal written, in board format 6;
+/// - the template set on the board by ID, and an ID jlc-4l doesn't offer
+///   refused.
+///
+/// Then the Rules tile's reads: the preset's floors and each class's
+/// members.
+#[test]
+fn the_bucks_stackup_as_a_table() {
+    let p = Pair::buck_board();
+    let st = p.ok(&["preset", "stackups", "jlc-4l"]);
+    assert_eq!(st["stackups"][0]["id"], json!("jlc04161h-7628"), "{st:#}");
+    assert_eq!(
+        p.ok(&["preset", "stackups", "jlc-2l"])["stackups"],
+        json!([])
+    );
+    let id = buck_board::BOARD;
+    let rev = p.ok(&["info"])["revision"].clone();
+    let t = p.ok(&["board", "stackup", id]);
+    assert_eq!(
+        (&t["copper"], &t["own"]),
+        (&json!(4), &json!(false)),
+        "{t:#}"
+    );
+    assert_eq!(t["template"], json!("jlc04161h-7628"));
+    assert_eq!(t["layers"][0]["weight_oz"], json!("1.01"));
+    assert_eq!(t["layers"][0]["role"], json!("signal"));
+    assert_eq!(t["spans"], json!({"declared": false, "through_only": true}));
+    assert_eq!(t["warnings"], json!([]));
+    let proposed = r#"{"layers":[{"kind":"copper","thickness_nm":"35um"},{"kind":"dielectric","thickness_nm":"0.2104mm","er_ppm":4400000,"form":"prepreg"},{"kind":"copper","thickness_nm":"15.2um","role":"plane","nets":["GND"]},{"kind":"dielectric","thickness_nm":"1.065mm","er_ppm":4600000,"form":"core"},{"kind":"copper","thickness_nm":"15.2um"},{"kind":"dielectric","thickness_nm":"0.2104mm","er_ppm":4400000,"form":"prepreg"},{"kind":"copper","thickness_nm":"35um"}],"spans":[{"id":"th","from":"top","to":"bottom","kind":"through"}],"finish":"enig","mask_colour":"black","thickness_tolerance_ppm":100000}"#;
+    let q = p.ok(&["board", "stackup", id, "--stackup", proposed]);
+    assert_eq!(q["proposed"], json!(true));
+    assert_eq!(q["layers"][2]["role"], json!("plane"));
+    let codes: Vec<&str> = q["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| w["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(codes, ["stackup_plane_empty"], "{:#}", q["warnings"]);
+    assert_eq!(
+        p.ok(&["info"])["revision"],
+        rev,
+        "a proposal writes nothing"
+    );
+    let e = p.ok(&["board", "edit", id, "--stackup", proposed]);
+    assert_eq!(added_codes(&e), ["stackup_plane_empty"], "{e:#}");
+    let file: Value = serde_json::from_str(
+        &fs::read_to_string(p.direct.join(format!("board/boards/{id}/board.json"))).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(file["format"], json!(6));
+    let back = p.ok(&["board", "stackup", id]);
+    assert_eq!(
+        (&back["finish"], &back["spans"]["declared"]),
+        (&json!("enig"), &json!(true))
+    );
+    let bad = p.fails(
+        &["board", "edit", id, "--stackup", "template:nope"],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(
+        bad["details"]["templates"],
+        json!(["jlc04161h-7628", "jlc04161h-2116"]),
+        "{bad:#}"
+    );
+    // A build taken keeps what is the board's across its layers (the
+    // proposal's ENIG, black mask and 10 % tolerance), its preview and its
+    // write alike; its layers are the build's, so In1 is signal again
+    // (#1752's e2e).
+    let previewed = p.ok(&[
+        "board",
+        "stackup",
+        id,
+        "--stackup",
+        "template:jlc04161h-7628",
+    ]);
+    p.ok(&["board", "edit", id, "--stackup", "template:jlc04161h-7628"]);
+    let taken = p.ok(&["board", "stackup", id]);
+    assert_eq!(taken["template"], json!("jlc04161h-7628"));
+    for t in [&previewed, &taken] {
+        assert_eq!(
+            (
+                &t["finish"],
+                &t["mask_colour"],
+                &t["thickness_tolerance_ppm"],
+                &t["layers"][2]["role"]
+            ),
+            (
+                &json!("enig"),
+                &json!("black"),
+                &json!(100000),
+                &json!("signal")
+            ),
+            "{t:#}"
+        );
+    }
+    assert_eq!(taken["spans"]["declared"], json!(true), "{taken:#}");
+    // Loss data (12.D) is answered, so the window's Apply can keep it.
+    let lossy = proposed
+        .replacen(
+            r#""er_ppm":4400000,"form":"prepreg""#,
+            r#""er_ppm":4400000,"loss_ppm":20000,"er_at_hz":1000000000,"form":"prepreg""#,
+            1,
+        )
+        .replacen(
+            r#""finish":"enig""#,
+            r#""roughness_nm":500,"finish":"enig""#,
+            1,
+        );
+    p.ok(&["board", "edit", id, "--stackup", &lossy]);
+    let l = p.ok(&["board", "stackup", id]);
+    assert_eq!(
+        (&l["roughness_nm"], &l["layers"][1]["er_at_hz"]),
+        (&json!(500), &json!(1_000_000_000)),
+        "{l:#}"
+    );
+    // The Rules tile's reads.
+    let r = p.ok(&["board", "rules", "show", id]);
+    assert_eq!(
+        r["floors"]["clearance_nm"],
+        json!(90_000),
+        "{:#}",
+        r["floors"]
+    );
+    let c = p.ok(&["class", "list", "--members"]);
+    assert_eq!(
+        c["classes"][0]["members"],
+        json!(["buck/ph", "rail/gnd", "rail/v3v3", "rail/v5v"]),
+        "{c:#}"
+    );
+    assert!(
+        p.ok(&["class", "list"])["classes"][0]
+            .get("members")
+            .is_none()
+    );
+}
+
+/// The RP2040's stackup answers its 90 Ω pairs' solve on each signal
+/// layer, and a plane In1 drops that layer from them (ryueda 19.D). The
+/// board's script takes about 400 s in a debug build, past nextest's 300.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test cli the_rp2040s_stackup"
+)]
+fn the_rp2040s_stackup_solves_its_pairs() {
+    let p = Pair::rp2040();
+    for args in rp2040_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = rp2040_board::BOARD;
+    let t = p.ok(&["board", "stackup", id]);
+    let pairs: Vec<&Value> = t["impedance"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|z| z["pair"] == true)
+        .collect();
+    assert_eq!(pairs.len(), 1, "{:#}", t["impedance"]);
+    assert_eq!(pairs[0]["target_mohm"], json!(90_000));
+    let layers: Vec<&str> = pairs[0]["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["layer"].as_str().unwrap())
+        .collect();
+    assert_eq!(layers, ["top", "in1", "in2", "bottom"]);
+    let mut s = json!({"layers": t["layers"]});
+    for l in s["layers"].as_array_mut().unwrap() {
+        l.as_object_mut()
+            .unwrap()
+            .retain(|k, _| !["layer", "weight_oz", "role", "nets"].contains(&k.as_str()));
+    }
+    s["layers"][2]["role"] = json!("plane");
+    s["layers"][2]["nets"] = json!(["rail:gnd"]);
+    let q = p.ok(&["board", "stackup", id, "--stackup", &s.to_string()]);
+    let pair = q["impedance"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|z| z["pair"] == true)
+        .unwrap();
+    let layers: Vec<&str> = pair["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["layer"].as_str().unwrap())
+        .collect();
+    assert_eq!(layers, ["top", "in2", "bottom"]);
+}
+
 /// #1358: #1357's fuzz input, 2,028 holes of 3.5 mm on a 0.2 mm pitch
 /// (about a million overlapping pairs, past 2 GB once), through `board
 /// drc`: one finding naming every hole, and a bounded report.
@@ -24726,6 +24966,146 @@ fn the_rp2040_gains_a_bus_port_and_an_spi_harness() {
     assert!(kinds["bus"].contains("flash/s1"), "{kinds:?}");
 }
 
+/// ryueda 18.E: `libcomp edit --pin-data` writes a pin's I/O data by
+/// field, `--unset-pin-data` takes a pin's off, and a field that isn't a
+/// voltage is refused with its pointer.
+#[test]
+fn libcomp_edit_writes_pin_data() {
+    let p = Pair::rp2040();
+    p.ok(&[
+        "libcomp",
+        "edit",
+        "rp2040_rp2040",
+        "--pin-data",
+        "GPIO0=domain:IOVDD,tolerant:3.63V",
+    ]);
+    p.ok(&[
+        "libcomp",
+        "edit",
+        "rp2040_rp2040",
+        "--pin-data",
+        "RUN=role:reset",
+    ]);
+    let shown = p.ok(&["libcomp", "show", "rp2040_rp2040"]);
+    assert_eq!(
+        shown["libcomp"]["pin_data"]["GPIO0"]["domain"], "IOVDD",
+        "{shown}"
+    );
+    assert_eq!(shown["libcomp"]["pin_data"]["GPIO0"]["tolerant"], "3.63V");
+    assert_eq!(shown["libcomp"]["pin_data"]["RUN"]["role"], "reset");
+    let bad = p.fails(
+        &[
+            "libcomp",
+            "edit",
+            "rp2040_rp2040",
+            "--pin-data",
+            "GPIO0=tolerant:fast",
+        ],
+        "parameter_invalid",
+        1,
+    );
+    assert_eq!(
+        bad["details"]["pointer"], "/pin_data/GPIO0/tolerant",
+        "{bad}"
+    );
+    // A pin the symbol hasn't is refused too.
+    p.fails(
+        &[
+            "libcomp",
+            "edit",
+            "rp2040_rp2040",
+            "--pin-data",
+            "GPIO99=role:boot",
+        ],
+        "parameter_invalid",
+        1,
+    );
+    p.ok(&[
+        "libcomp",
+        "edit",
+        "rp2040_rp2040",
+        "--unset-pin-data",
+        "GPIO0",
+    ]);
+    let shown = p.ok(&["libcomp", "show", "rp2040_rp2040"]);
+    assert!(
+        shown["libcomp"]["pin_data"].get("GPIO0").is_none(),
+        "{shown}"
+    );
+    assert_eq!(shown["libcomp"]["pin_data"]["RUN"]["role"], "reset");
+}
+
+/// ryueda 18.E: a footprint-only library component (J10, the RP2040's
+/// one-pad GND test pad, `conn1_gnd`) is placed, its copper there, but
+/// never bought: no BOM line.
+#[test]
+fn a_footprint_only_part_is_placed_but_never_bought() {
+    let p = Pair::rp2040();
+    let names_j10 = |v: &Value| v.to_string().contains("\"J10\"");
+    assert!(names_j10(&p.ok(&["bom"])), "J10 is bought before");
+    p.ok(&["libcomp", "edit", "conn1_gnd", "--footprint-only", "true"]);
+    let shown = p.ok(&["libcomp", "show", "conn1_gnd"]);
+    assert_eq!(shown["libcomp"]["footprint_only"], true, "{shown}");
+    assert!(!names_j10(&p.ok(&["bom"])), "no BOM line");
+    assert!(names_j10(&p.ok(&["netlist"])), "still placed");
+    p.ok(&["libcomp", "edit", "conn1_gnd", "--footprint-only", "false"]);
+    let shown = p.ok(&["libcomp", "show", "conn1_gnd"]);
+    assert!(shown["libcomp"].get("footprint_only").is_none(), "{shown}");
+    assert!(names_j10(&p.ok(&["bom"])), "bought again");
+}
+
+/// The review of #1929: ERC never asks where a footprint-only part is
+/// bought. The flash, given an MPN and no offers, is `part_unsourced`
+/// until it is made footprint-only.
+#[test]
+fn a_footprint_only_part_is_never_unsourced() {
+    let p = Pair::rp2040();
+    let lc = "w25q_w25q32jvssiq";
+    p.ok(&[
+        "libcomp",
+        "edit",
+        lc,
+        "--manufacturer",
+        "Winbond",
+        "--mpn",
+        "W25Q32JVSSIQ",
+    ]);
+    let codes = |p: &Pair| -> Vec<String> {
+        p.ok(&["erc"])["designs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|d| d["findings"].as_array().unwrap())
+            .filter(|f| f["refs"][0] == format!("lib/self/libcomp/{lc}"))
+            .map(|f| f["code"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(codes(&p), ["part_unsourced"]);
+    p.ok(&["libcomp", "edit", lc, "--footprint-only", "true"]);
+    assert_eq!(codes(&p), Vec::<String>::new());
+}
+
+/// ryueda 18.E: `net show` and `describe` give a net's level and how it
+/// was found.
+#[test]
+fn net_show_and_describe_give_a_nets_level() {
+    let p = Pair::rp2040();
+    let shown = p.ok(&["net", "show", "mitayi/gpio25"]);
+    assert_eq!(shown["level"]["text"], "3.3 V", "{shown}");
+    assert_eq!(shown["level"]["from"], "supply U3 (+3V3, its highest)");
+    p.ok(&["layout"]);
+    let d = p.ok(&["describe", "--block", "mitayi"]);
+    let nets: Vec<&Value> = d["blocks"][0]["sheets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|s| s["nets"].as_array().unwrap())
+        .collect();
+    let of = |key: &str| nets.iter().find(|n| n["net"] == key).copied().unwrap();
+    assert_eq!(of("rail:v3v3")["level"]["from"], "rail", "{d}");
+    assert_eq!(of("gpio25")["level"]["text"], "3.3 V");
+}
+
 /// ryueda 16.D: a via whose span the layer pairs don't name is
 /// `drc_layer_pair`, an error; a scoped rule's pairs let it through.
 #[test]
@@ -25538,4 +25918,1003 @@ fn a_rule_change_moves_its_layers_revision() {
     assert_ne!(r1["style"], r2["style"]);
     assert_ne!(r1["lib/passives"], r2["lib/passives"]);
     assert_eq!(r1["project"], r2["project"]);
+}
+
+/// The findings of `code` on block `block`, from `describe` (ryueda 18.E's
+/// rule tests).
+fn findings_of(p: &Pair, block: &str, code: &str) -> Vec<Value> {
+    let d = p.ok(&["describe", "--block", block]);
+    d["blocks"][0]["sheets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|s| s["findings"].as_array().cloned().unwrap_or_default())
+        .filter(|f| f["code"] == code)
+        .collect()
+}
+
+/// ryueda 18.E Task 9: the twelve correctness rules are built-ins,
+/// explained and listed with their default severities.
+#[test]
+fn the_correctness_rules_are_built_ins() {
+    let p = Pair::rp2040();
+    let e = p.ok(&["lint", "--explain", "sch_input_floating"]);
+    assert_eq!(e["severity_now"], "error", "{e}");
+    assert!(e["rule"]["evidence"].as_str().unwrap().len() > 20);
+    let e = p.ok(&["lint", "--explain", "sch_testpoint_missing"]);
+    assert_eq!(e["severity_now"], "off");
+    let list = p.ok(&["lint", "rule", "list"]);
+    let builtin = &list["layers"][0]["rules"];
+    let row = |c: &str| {
+        builtin
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["full"] == c)
+            .cloned()
+    };
+    assert_eq!(
+        row("sch_testpoint_missing").unwrap()["state"],
+        "off",
+        "{list}"
+    );
+    assert_eq!(row("sch_level_mismatch").unwrap()["severity"], "warning");
+    p.ok(&[
+        "lint",
+        "configure",
+        "--severity",
+        "sch_testpoint_missing=warning",
+    ]);
+    let e = p.ok(&["lint", "--explain", "sch_testpoint_missing"]);
+    assert_eq!(e["severity_now"], "warning");
+}
+
+/// A library part written into the RP2040 fixture's own library and
+/// placed in `mitayi` (ryueda 18.E's rule tests): `pins` as
+/// (number, name, type, side), `params` its library component's
+/// parameters, `category` its category.
+fn add_part(
+    p: &Pair,
+    id: &str,
+    refdes: &str,
+    pins: &[(&str, &str, &str, &str)],
+    category: &str,
+    params: Value,
+) {
+    let mut ps = serde_json::Map::new();
+    for (k, (n, name, ty, side)) in pins.iter().enumerate() {
+        let y = 2_540_000 * (k as i64);
+        ps.insert(
+            (*n).into(),
+            json!({"at": [if *side == "left" { -7_620_000 } else { 7_620_000 }, y],
+                "length_nm": 2_540_000, "name": name, "shape": "line", "side": side, "type": ty}),
+        );
+    }
+    p.write(
+        &format!("board/library/symbols/{id}.json"),
+        &json!({"kind": "ryueda.symbol", "format": 1, "name": id, "pins": ps, "units": 1,
+            "graphics": {"g1": {"type": "rect", "start": [-5_080_000, -2_540_000],
+                "end": [5_080_000, 2_540_000 * pins.len() as i64], "fill": "body"}}})
+        .to_string(),
+    );
+    p.write(
+        &format!("board/library/components/{id}.json"),
+        &json!({"kind": "ryueda.libcomp", "format": 4, "symbol": {"id": id}, "prefix": &refdes[..1],
+            "category": category, "parameters": params,
+            "footprints": [{"footprint": {"id": "c_0402"}}]})
+        .to_string(),
+    );
+    p.ok(&[
+        "component",
+        "add",
+        "mitayi",
+        "--of",
+        id,
+        "--id",
+        &refdes.to_lowercase(),
+        "--refdes",
+        refdes,
+    ]);
+}
+
+/// A new net in `mitayi` holding `pins` (`<component>/<pin>`).
+fn net_of(p: &Pair, name: &str, pins: &[&str]) {
+    p.ok(&["net", "add", "mitayi", name, "--id", &name.to_lowercase()]);
+    for pin in pins {
+        p.ok(&["connect", &format!("mitayi/{pin}"), name]);
+    }
+}
+
+/// Every reference of `findings`.
+fn refs_of(findings: &[Value]) -> Vec<String> {
+    findings
+        .iter()
+        .flat_map(|x| {
+            x["refs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r.as_str().unwrap().to_owned())
+        })
+        .collect()
+}
+
+/// ryueda 18.E Task 10: an input nothing drives, pulls or marks is
+/// floating; an input with no net is too (lint, not check: ERC's
+/// pin_unconnected says that there). The RP2040's regulator is clean: its
+/// EN is tied to VSYS by a 0 Ω jumper and reaches a header, and its BP
+/// (an input to its symbol, a bypass pin to its pin_data) is held by a
+/// capacitor; a logic input with only a capacitor is not.
+#[test]
+fn a_floating_input_is_found() {
+    let p = Pair::rp2040();
+    p.ok(&["layout"]);
+    let clean = findings_of(&p, "mitayi", "sch_input_floating");
+    assert!(clean.is_empty(), "the RP2040 is clean: {clean:?}");
+    add_part(
+        &p,
+        "buf1",
+        "U90",
+        &[
+            ("1", "A", "input", "left"),
+            ("2", "Y", "output", "right"),
+            ("3", "VCC", "power_in", "left"),
+            ("4", "GND", "power_in", "left"),
+            ("5", "B", "input", "left"),
+            ("6", "C", "input", "left"),
+        ],
+        "ic",
+        json!({}),
+    );
+    p.ok(&["connect", "mitayi/u90/3", "rail:v3v3"]);
+    p.ok(&["connect", "mitayi/u90/4", "rail:gnd"]);
+    // A sits on a net with only a series resistor that leads nowhere: no
+    // driver, no pull.
+    p.ok(&[
+        "component",
+        "add",
+        "mitayi",
+        "--of",
+        "r_10k",
+        "--id",
+        "r90",
+        "--refdes",
+        "R90",
+    ]);
+    net_of(&p, "FLOAT", &["u90/1", "r90/1"]);
+    net_of(&p, "NOWHERE", &["r90/2"]);
+    // C holds a logic input with only a capacitor to ground: still
+    // floating (a capacitor holds only an analog, bypass or reference pin).
+    p.ok(&[
+        "component",
+        "add",
+        "mitayi",
+        "--of",
+        "c_0_1uf",
+        "--id",
+        "c90",
+        "--refdes",
+        "C90",
+    ]);
+    net_of(&p, "CAPPED", &["u90/6", "c90/1"]);
+    p.ok(&["connect", "mitayi/c90/2", "rail:gnd"]);
+    p.ok(&["layout"]);
+    let f = findings_of(&p, "mitayi", "sch_input_floating");
+    let refs = refs_of(&f);
+    assert!(refs.contains(&"u90/1".to_owned()), "A: {f:?}");
+    assert!(refs.contains(&"u90/5".to_owned()), "B, no net: {f:?}");
+    assert!(
+        refs.contains(&"u90/6".to_owned()),
+        "C, a capacitor alone: {f:?}"
+    );
+    let e = p.fails(&["check"], "check_failed", 1);
+    let in_check: Vec<&Value> = e["details"]["report"]["schematic"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|x| x["code"] == "sch_input_floating")
+        .collect();
+    assert_eq!(in_check.len(), 2, "A and C: B's no net is ERC's: {e}");
+    assert_eq!(in_check[0]["severity"], "error");
+}
+
+/// ryueda 18.E Task 11: a supply pin's capacitors to ground, near it,
+/// counted against the library component's `decoupling` (default one per
+/// supply pin on the net).
+#[test]
+fn decoupling_is_counted_against_the_parts_spec() {
+    let p = Pair::rp2040();
+    p.ok(&["layout"]);
+    let before = findings_of(&p, "mitayi", "sch_decoupling_missing").len();
+    p.ok(&[
+        "libcomp",
+        "edit",
+        "rp2040_rp2040",
+        "--param",
+        "decoupling=40x100nF+2x47uF",
+    ]);
+    p.ok(&["layout"]);
+    let f = findings_of(&p, "mitayi", "sch_decoupling_missing");
+    assert!(f.len() > before, "{f:?}");
+    let on_3v3 = f
+        .iter()
+        .find(|x| {
+            x["details"]["want"]
+                .as_str()
+                .is_some_and(|w| w.contains("40x100nF"))
+        })
+        .unwrap_or_else(|| panic!("{f:?}"));
+    assert!(
+        on_3v3["refs"][0].as_str().unwrap().starts_with("u3"),
+        "{on_3v3}"
+    );
+    assert!(on_3v3["details"]["found"].as_str().is_some(), "{on_3v3}");
+    // A spec that doesn't read is the library component's fault, not a
+    // finding.
+    p.fails(
+        &[
+            "libcomp",
+            "edit",
+            "rp2040_rp2040",
+            "--param",
+            "decoupling=lots",
+        ],
+        "parameter_invalid",
+        1,
+    );
+}
+
+/// The review of #1929: a pin-data fault already in a library
+/// component's file (a KiCad import's `decoupling` field, say) refuses no
+/// unrelated edit; a fault the edit adds still does.
+#[test]
+fn a_libcomp_edit_refuses_only_the_faults_it_adds() {
+    let p = Pair::rp2040();
+    let rel = "board/library/components/rp2040_rp2040.json";
+    let mut c: Value =
+        serde_json::from_str(&fs::read_to_string(p.direct.join(rel)).unwrap()).unwrap();
+    c["parameters"] = json!({"decoupling": "lots"});
+    p.write(rel, &ryueda::canonical::to_string(&c));
+    let edited = p.ok(&[
+        "libcomp",
+        "edit",
+        "rp2040_rp2040",
+        "--description",
+        "RP2040 microcontroller",
+    ]);
+    assert_eq!(
+        edited["libcomp"]["parameters"]["decoupling"], "lots",
+        "{edited}"
+    );
+    p.fails(
+        &[
+            "libcomp",
+            "edit",
+            "rp2040_rp2040",
+            "--param",
+            "decoupling=more",
+        ],
+        "parameter_invalid",
+        1,
+    );
+}
+
+/// ryueda 18.E Task 12: an open-collector net with no pull-up, and a
+/// reset pin (by pin_data's role, else by name) with neither pull nor
+/// driver.
+#[test]
+fn a_missing_pull_is_found() {
+    let p = Pair::rp2040();
+    add_part(
+        &p,
+        "oc1",
+        "U91",
+        &[
+            ("1", "INT", "open_collector", "right"),
+            ("2", "NRST", "input", "left"),
+            ("3", "VCC", "power_in", "left"),
+            ("4", "GND", "power_in", "left"),
+        ],
+        "ic",
+        json!({}),
+    );
+    p.ok(&["connect", "mitayi/u91/3", "rail:v3v3"]);
+    p.ok(&["connect", "mitayi/u91/4", "rail:gnd"]);
+    p.ok(&[
+        "component",
+        "add",
+        "mitayi",
+        "--of",
+        "c_0_1uf",
+        "--id",
+        "c91",
+        "--refdes",
+        "C91",
+    ]);
+    net_of(&p, "INT", &["u91/1"]);
+    net_of(&p, "NRST", &["u91/2", "c91/1"]);
+    p.ok(&["connect", "mitayi/c91/2", "rail:gnd"]);
+    p.ok(&["layout"]);
+    let f = findings_of(&p, "mitayi", "sch_pull_missing");
+    let msgs: Vec<&str> = f.iter().map(|x| x["message"].as_str().unwrap()).collect();
+    assert!(
+        msgs.iter()
+            .any(|m| m.contains("INT") && m.contains("pull-up")),
+        "{msgs:?}"
+    );
+    assert!(msgs.iter().any(|m| m.contains("NRST")), "{msgs:?}");
+    // A resistor to ground is a pull-down, not a pull-up: INT is still
+    // missing one (the review of #1929).
+    p.ok(&[
+        "component",
+        "add",
+        "mitayi",
+        "--of",
+        "r_10k",
+        "--id",
+        "r92",
+        "--refdes",
+        "R92",
+    ]);
+    p.ok(&["connect", "mitayi/r92/1", "INT"]);
+    p.ok(&["connect", "mitayi/r92/2", "rail:gnd"]);
+    p.ok(&["layout"]);
+    let f = findings_of(&p, "mitayi", "sch_pull_missing");
+    assert!(
+        f.iter().any(|x| {
+            let m = x["message"].as_str().unwrap();
+            m.contains("INT") && m.contains("pull-up")
+        }),
+        "a pull-down passed as a pull-up: {f:?}"
+    );
+    // A pull-up clears INT.
+    p.ok(&[
+        "component",
+        "add",
+        "mitayi",
+        "--of",
+        "r_10k",
+        "--id",
+        "r91",
+        "--refdes",
+        "R91",
+    ]);
+    p.ok(&["connect", "mitayi/r91/1", "INT"]);
+    p.ok(&["connect", "mitayi/r91/2", "rail:v3v3"]);
+    p.ok(&["layout"]);
+    let f = findings_of(&p, "mitayi", "sch_pull_missing");
+    assert!(
+        !f.iter()
+            .any(|x| x["message"].as_str().unwrap().contains("INT")),
+        "{f:?}"
+    );
+    assert!(
+        f.iter()
+            .any(|x| x["message"].as_str().unwrap().contains("NRST")),
+        "{f:?}"
+    );
+}
+
+/// ryueda 18.E (Task 11, the coxswain's review): a net's capacitors are
+/// pooled among the parts it supplies, and each counts once: two ICs on
+/// one net with one capacitor between them is one finding.
+#[test]
+fn decoupling_is_pooled_per_net() {
+    let p = Pair::rp2040();
+    for r in ["U92", "U93"] {
+        add_part(
+            &p,
+            &format!("ic_{}", r.to_lowercase()),
+            r,
+            &[
+                ("1", "VCC", "power_in", "left"),
+                ("2", "GND", "power_in", "left"),
+            ],
+            "ic",
+            json!({}),
+        );
+        p.ok(&[
+            "connect",
+            &format!("mitayi/{}/2", r.to_lowercase()),
+            "rail:gnd",
+        ]);
+    }
+    p.ok(&[
+        "component",
+        "add",
+        "mitayi",
+        "--of",
+        "c_0_1uf",
+        "--id",
+        "c92",
+        "--refdes",
+        "C92",
+    ]);
+    net_of(&p, "VX", &["u92/1", "u93/1", "c92/1"]);
+    p.ok(&["connect", "mitayi/c92/2", "rail:gnd"]);
+    p.ok(&["layout"]);
+    let on_vx = |p: &Pair| -> Vec<Value> {
+        findings_of(p, "mitayi", "sch_decoupling_missing")
+            .into_iter()
+            .filter(|f| f["message"].as_str().unwrap().contains("VX"))
+            .collect()
+    };
+    let f = on_vx(&p);
+    assert_eq!(f.len(), 1, "one capacitor for two parts: {f:?}");
+    assert_eq!(f[0]["refs"][0], "u93", "{f:?}");
+    assert_eq!(f[0]["details"]["found"], "0 of 1", "{f:?}");
+    // A second capacitor covers both.
+    p.ok(&[
+        "component",
+        "add",
+        "mitayi",
+        "--of",
+        "c_0_1uf",
+        "--id",
+        "c93",
+        "--refdes",
+        "C93",
+    ]);
+    p.ok(&["connect", "mitayi/c93/1", "VX"]);
+    p.ok(&["connect", "mitayi/c93/2", "rail:gnd"]);
+    p.ok(&["layout"]);
+    assert!(on_vx(&p).is_empty());
+}
+
+/// A WS2812 on VBUS (5 V), its data in on net LED_DATA with the RP2040's
+/// GPIO2 (U3/4; ryueda 18.E, #1589's case).
+fn ws2812(p: &Pair) {
+    add_part(
+        p,
+        "ws2812b",
+        "D90",
+        &[
+            ("1", "VDD", "power_in", "left"),
+            ("2", "DOUT", "output", "right"),
+            ("3", "GND", "power_in", "left"),
+            ("4", "DIN", "input", "left"),
+        ],
+        "led",
+        json!({}),
+    );
+    p.ok(&["connect", "mitayi/d90/1", "rail:vbus"]);
+    p.ok(&["connect", "mitayi/d90/3", "rail:gnd"]);
+    p.ok(&["disconnect", "mitayi/u3/4"]);
+    net_of(p, "LED_DATA", &["u3/4", "d90/4"]);
+    p.ok(&["nc", "mitayi/d90/2"]);
+}
+
+/// ryueda 18.E Task 13: an output driving an input whose domain it
+/// doesn't reach, judged where both levels are known; with the input's
+/// VIH in pin_data, against that.
+#[test]
+fn a_level_mismatch_is_found_where_both_levels_are_known() {
+    let p = Pair::rp2040();
+    // Laid out first, so the next layout places only the LED: the RP2040
+    // laid out whole with it takes the engine a minute in a debug build.
+    p.ok(&["layout"]);
+    ws2812(&p);
+    p.ok(&["layout"]);
+    let f = findings_of(&p, "mitayi", "sch_level_mismatch");
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!(f[0]["refs"][0], "d90", "{f:?}");
+    assert_eq!(f[0]["details"]["driver_level"], "3.3 V");
+    assert_eq!(f[0]["details"]["input_level"], "5 V");
+    // A VIH the 3.3 V drive clears (by 10%) matches.
+    p.ok(&["libcomp", "edit", "ws2812b", "--pin-data", "DIN=vih:2.6V"]);
+    p.ok(&["layout"]);
+    assert!(findings_of(&p, "mitayi", "sch_level_mismatch").is_empty());
+    // The WS2812's 0.7 VDD doesn't.
+    p.ok(&["libcomp", "edit", "ws2812b", "--pin-data", "DIN=vih:3.5V"]);
+    p.ok(&["layout"]);
+    let f = findings_of(&p, "mitayi", "sch_level_mismatch");
+    assert_eq!(f[0]["details"]["input_level"], "3.5 V", "{f:?}");
+    // On +3V3 with no VIH the same LED matches.
+    p.ok(&["libcomp", "edit", "ws2812b", "--unset-pin-data", "DIN"]);
+    p.ok(&["connect", "mitayi/d90/1", "rail:v3v3"]);
+    p.ok(&["layout"]);
+    assert!(findings_of(&p, "mitayi", "sch_level_mismatch").is_empty());
+}
+
+/// ryueda 18.E Task 14: a net's level above an input's tolerance
+/// (pin_data) or its domain's voltage plus 0.3 V; a 5 V tolerant pin is
+/// fine.
+#[test]
+fn an_input_above_its_limit_is_found() {
+    let p = Pair::rp2040();
+    p.ok(&["layout"]);
+    let clean = findings_of(&p, "mitayi", "sch_input_overvoltage");
+    assert!(clean.is_empty(), "the RP2040 is clean: {clean:?}");
+    add_part(
+        &p,
+        "buf2",
+        "U94",
+        &[
+            ("1", "A", "input", "left"),
+            ("2", "VCC", "power_in", "left"),
+            ("3", "GND", "power_in", "left"),
+        ],
+        "ic",
+        json!({}),
+    );
+    p.ok(&["connect", "mitayi/u94/2", "rail:v3v3"]);
+    p.ok(&["connect", "mitayi/u94/3", "rail:gnd"]);
+    p.ok(&["connect", "mitayi/u94/1", "rail:vbus"]);
+    p.ok(&["layout"]);
+    let f = findings_of(&p, "mitayi", "sch_input_overvoltage");
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!(
+        (
+            f[0]["details"]["level"].as_str(),
+            f[0]["details"]["limit"].as_str()
+        ),
+        (Some("5 V"), Some("3.6 V")),
+        "{f:?}"
+    );
+    assert_eq!(f[0]["refs"][1], "u94/1", "{f:?}");
+    p.ok(&["libcomp", "edit", "buf2", "--pin-data", "A=tolerant:5.5V"]);
+    p.ok(&["layout"]);
+    assert!(findings_of(&p, "mitayi", "sch_input_overvoltage").is_empty());
+}
+
+/// ryueda 18.E Task 15: a capacitor rated under 1.5x the voltage across
+/// it, and a resistor between two rails dissipating more than half its
+/// rating. Parts with no rating aren't judged.
+#[test]
+fn ratings_are_held_to_their_margins() {
+    let p = Pair::rp2040();
+    p.ok(&["layout"]);
+    assert!(findings_of(&p, "mitayi", "sch_cap_rating").is_empty());
+    assert!(findings_of(&p, "mitayi", "sch_resistor_power").is_empty());
+    let two = [
+        ("1", "1", "passive", "left"),
+        ("2", "2", "passive", "right"),
+    ];
+    add_part(
+        &p,
+        "c63v",
+        "C91",
+        &two,
+        "capacitor",
+        json!({"capacitance": "10 uF", "voltage_rating": "6.3 V"}),
+    );
+    add_part(
+        &p,
+        "c16v",
+        "C92",
+        &two,
+        "capacitor",
+        json!({"capacitance": "10 uF", "voltage_rating": "16 V"}),
+    );
+    add_part(
+        &p,
+        "r100",
+        "R91",
+        &two,
+        "resistor",
+        json!({"resistance": "100 Ohm", "power_rating": "62.5 mW"}),
+    );
+    add_part(
+        &p,
+        "r10k2",
+        "R92",
+        &two,
+        "resistor",
+        json!({"resistance": "10 kOhm", "power_rating": "62.5 mW"}),
+    );
+    for r in ["c91", "c92", "r91", "r92"] {
+        p.ok(&["connect", &format!("mitayi/{r}/1"), "rail:vbus"]);
+        p.ok(&["connect", &format!("mitayi/{r}/2"), "rail:gnd"]);
+    }
+    p.ok(&["layout"]);
+    let c = findings_of(&p, "mitayi", "sch_cap_rating");
+    assert_eq!(c.len(), 1, "{c:?}");
+    assert_eq!(c[0]["refs"][0], "c91", "{c:?}");
+    assert_eq!(
+        (
+            c[0]["details"]["across"].as_str(),
+            c[0]["details"]["rating"].as_str()
+        ),
+        (Some("5 V"), Some("6.3 V"))
+    );
+    let r = findings_of(&p, "mitayi", "sch_resistor_power");
+    assert_eq!(r.len(), 1, "{r:?}");
+    assert_eq!(r[0]["refs"][0], "r91", "{r:?}");
+    assert_eq!(
+        r[0]["details"]["dissipates"].as_str(),
+        Some("250 mW"),
+        "{r:?}"
+    );
+}
+
+/// ryueda 18.E Task 16: a regulator's input rail above its
+/// max_input_voltage.
+#[test]
+fn a_regulator_input_above_its_maximum_is_found() {
+    let p = Pair::rp2040();
+    p.ok(&["layout"]);
+    assert!(findings_of(&p, "mitayi", "sch_regulator_input").is_empty());
+    let pins = [
+        ("1", "VIN", "power_in", "left"),
+        ("2", "GND", "power_in", "left"),
+        ("3", "VOUT", "power_out", "right"),
+    ];
+    add_part(
+        &p,
+        "ldo36",
+        "U95",
+        &pins,
+        "regulator",
+        json!({"max_input_voltage": "3.6 V"}),
+    );
+    add_part(
+        &p,
+        "ldo6",
+        "U96",
+        &pins,
+        "regulator",
+        json!({"max_input_voltage": "6 V"}),
+    );
+    for u in ["u95", "u96"] {
+        p.ok(&["connect", &format!("mitayi/{u}/1"), "rail:vbus"]);
+        p.ok(&["connect", &format!("mitayi/{u}/2"), "rail:gnd"]);
+    }
+    p.ok(&["layout"]);
+    let f = findings_of(&p, "mitayi", "sch_regulator_input");
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!(f[0]["refs"][0], "u95", "{f:?}");
+    assert_eq!(f[0]["severity"], "error");
+    assert_eq!(
+        (
+            f[0]["details"]["level"].as_str(),
+            f[0]["details"]["max"].as_str()
+        ),
+        (Some("5 V"), Some("3.6 V"))
+    );
+}
+
+/// ryueda 18.E Task 17: a signal net leaving through an external
+/// connector (USB, or tagged external) with neither an ESD part (tvs, or
+/// a diode to a rail) nor a series element before its first active pin.
+/// An untagged header isn't judged.
+#[test]
+fn a_connector_signal_without_protection_is_found() {
+    let p = Pair::rp2040();
+    p.ok(&["layout"]);
+    add_part(
+        &p,
+        "hdr2",
+        "J91",
+        &[
+            ("1", "SIG", "passive", "left"),
+            ("2", "GND", "passive", "left"),
+        ],
+        "connector",
+        json!({}),
+    );
+    p.ok(&["connect", "mitayi/j91/2", "rail:gnd"]);
+    // Straight into the RP2040's GPIO8 (U3/11): unprotected once external.
+    p.ok(&["disconnect", "mitayi/u3/11"]);
+    net_of(&p, "J91_SIG", &["u3/11", "j91/1"]);
+    p.ok(&["layout"]);
+    let ours = |p: &Pair| -> Vec<Value> {
+        findings_of(p, "mitayi", "sch_connector_unprotected")
+            .into_iter()
+            .filter(|x| x["details"]["connector"] == "J91")
+            .collect()
+    };
+    assert!(ours(&p).is_empty(), "a header between boards");
+    p.ok(&["tag", "J91", "--block", "mitayi", "--add", "external"]);
+    p.ok(&["layout"]);
+    let f = ours(&p);
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!(f[0]["details"]["pin"], "SIG");
+    assert_eq!(f[0]["refs"][1], "j91/1", "{f:?}");
+    // A TVS from it to ground protects it.
+    add_part(
+        &p,
+        "tvs1",
+        "D91",
+        &[
+            ("1", "K", "passive", "left"),
+            ("2", "A", "passive", "right"),
+        ],
+        "tvs",
+        json!({}),
+    );
+    p.ok(&["connect", "mitayi/d91/1", "J91_SIG"]);
+    p.ok(&["connect", "mitayi/d91/2", "rail:gnd"]);
+    p.ok(&["layout"]);
+    assert!(ours(&p).is_empty());
+}
+
+/// ryueda 18.E Task 18: off by default; on, a rail, reset or SWD net with
+/// no test point (category test_point, or a footprint-only part) is
+/// found.
+#[test]
+fn test_points_are_asked_for_when_the_rule_is_on() {
+    let p = Pair::rp2040();
+    p.ok(&["layout"]);
+    assert!(findings_of(&p, "mitayi", "sch_testpoint_missing").is_empty());
+    p.ok(&[
+        "lint",
+        "configure",
+        "--severity",
+        "sch_testpoint_missing=warning",
+    ]);
+    p.ok(&["layout"]);
+    let f = findings_of(&p, "mitayi", "sch_testpoint_missing");
+    let nets: Vec<&str> = f
+        .iter()
+        .filter_map(|x| x["details"]["net"].as_str())
+        .collect();
+    assert!(nets.contains(&"+3V3"), "{nets:?}");
+    assert!(
+        nets.contains(&"SWCLK") && nets.contains(&"SWDIO"),
+        "{nets:?}"
+    );
+    assert!(!nets.contains(&"GND"), "{nets:?}");
+    // A test point on +3V3 answers it.
+    add_part(
+        &p,
+        "tp1",
+        "TP91",
+        &[("1", "1", "passive", "left")],
+        "test_point",
+        json!({}),
+    );
+    p.ok(&["connect", "mitayi/tp91/1", "rail:v3v3"]);
+    p.ok(&["layout"]);
+    let f = findings_of(&p, "mitayi", "sch_testpoint_missing");
+    assert!(f.iter().all(|x| x["details"]["net"] != "+3V3"), "{f:?}");
+}
+
+/// ryueda 18.E Task 17's scope (the coxswain's review): a connector that
+/// is neither USB nor tagged external is never judged, however bare its
+/// signal net; review's connector_esd reads the same scope.
+#[test]
+fn an_untagged_non_usb_connector_is_not_judged() {
+    let p = Pair::rp2040();
+    p.ok(&["layout"]);
+    add_part(
+        &p,
+        "hdr3",
+        "J92",
+        &[
+            ("1", "SIG", "passive", "left"),
+            ("2", "GND", "passive", "left"),
+        ],
+        "connector",
+        json!({}),
+    );
+    p.ok(&["connect", "mitayi/j92/2", "rail:gnd"]);
+    p.ok(&["disconnect", "mitayi/u3/11"]);
+    net_of(&p, "J92_SIG", &["u3/11", "j92/1"]);
+    p.ok(&["layout"]);
+    let f = findings_of(&p, "mitayi", "sch_connector_unprotected");
+    assert!(
+        f.iter().all(|x| x["details"]["connector"] != "J92"),
+        "{f:?}"
+    );
+    // The RP2040's own headers (J1, J3, J4, J5) aren't either: only J2's
+    // CC pins, USB, are found.
+    let conns: std::collections::BTreeSet<&str> = f
+        .iter()
+        .filter_map(|x| x["details"]["connector"].as_str())
+        .collect();
+    assert_eq!(conns, ["J2"].into_iter().collect(), "{f:?}");
+}
+
+/// ryueda 18.E Task 19: naming.rail and naming.prefixes in
+/// standards.json, set by `standards set` and refused when they don't
+/// read; a file using them is format 2.
+#[test]
+fn naming_is_part_of_the_standards() {
+    let p = Pair::rp2040();
+    let s = p.ok(&["standards"]);
+    assert_eq!(s["standards"]["naming"]["rail"], r"^\+?\d+V\d*$", "{s}");
+    assert_eq!(s["standards"]["naming"]["prefixes"]["resistor"], "R");
+    p.ok(&["standards", "set", r#"{"naming":{"rail":"^VCC_.*$"}}"#]);
+    let s = p.ok(&["standards"]);
+    assert_eq!(s["standards"]["naming"]["rail"], "^VCC_.*$");
+    assert_eq!(
+        s["standards"]["naming"]["prefixes"]["capacitor"], "C",
+        "a field left out keeps its default"
+    );
+    let file = fs::read_to_string(p.direct.join("board/library/standards.json")).unwrap();
+    assert!(file.contains("\"format\": 2"), "{file}");
+    p.fails(
+        &["standards", "set", r#"{"naming":{"rail":"("}}"#],
+        "standards_invalid",
+        1,
+    );
+}
+
+/// ryueda 18.E Task 20: an active-low name not in the standard's form, a
+/// rail not matching naming.rail, a designator prefix not its category's.
+#[test]
+fn names_are_held_to_the_standard() {
+    let p = Pair::rp2040();
+    p.ok(&["layout"]);
+    let base = findings_of(&p, "mitayi", "sch_name_convention");
+    // A resistor called X91, and a net written RESET_N where the standard
+    // is overline.
+    add_part(
+        &p,
+        "r10k3",
+        "X91",
+        &[
+            ("1", "1", "passive", "left"),
+            ("2", "2", "passive", "right"),
+        ],
+        "resistor",
+        json!({"resistance": "10 kOhm"}),
+    );
+    p.ok(&["connect", "mitayi/x91/1", "rail:v3v3"]);
+    net_of(&p, "RESET_N", &["x91/2"]);
+    p.ok(&["layout"]);
+    let f = findings_of(&p, "mitayi", "sch_name_convention");
+    let kinds: Vec<&str> = f
+        .iter()
+        .filter_map(|x| x["details"]["kind"].as_str())
+        .collect();
+    assert!(
+        f.iter()
+            .any(|x| x["details"]["kind"] == "prefix" && x["details"]["want"] == "R"),
+        "{f:?}"
+    );
+    assert!(
+        f.iter()
+            .any(|x| x["details"]["kind"] == "active_low" && x["details"]["want"] == "~{RESET}"),
+        "{f:?}"
+    );
+    assert_eq!(f.len(), base.len() + 2, "{kinds:?}");
+    // The fixture's rails (+3V3, +1V1, VBUS, VSYS, GND): VBUS and VSYS
+    // don't match the default naming.rail; a project's standard admits
+    // them.
+    assert!(
+        base.iter()
+            .any(|x| x["details"]["kind"] == "rail" && x["details"]["name"] == "VBUS"),
+        "{base:?}"
+    );
+    p.ok(&[
+        "standards",
+        "set",
+        r#"{"naming":{"rail":"^(\\+?\\d+V\\d*|VBUS|VSYS)$"}}"#,
+    ]);
+    p.ok(&["layout"]);
+    let f = findings_of(&p, "mitayi", "sch_name_convention");
+    assert!(f.iter().all(|x| x["details"]["kind"] != "rail"), "{f:?}");
+}
+
+/// ryueda 18.E Task 21: a part with one maker's part and no alternates is
+/// single source; a generic part (no mpn) isn't judged; `check` doesn't
+/// carry the code (supply's own findings are in its supply section).
+#[test]
+fn single_source_parts_are_found_while_designing() {
+    let p = Pair::rp2040();
+    p.ok(&["layout"]);
+    add_part(
+        &p,
+        "flash2",
+        "U97",
+        &[
+            ("1", "VCC", "power_in", "left"),
+            ("2", "GND", "power_in", "left"),
+        ],
+        "ic",
+        json!({}),
+    );
+    p.ok(&[
+        "libcomp",
+        "edit",
+        "flash2",
+        "--manufacturer",
+        "Winbond",
+        "--mpn",
+        "W25Q16JVSSIQ",
+    ]);
+    p.ok(&["connect", "mitayi/u97/1", "rail:v3v3"]);
+    p.ok(&["connect", "mitayi/u97/2", "rail:gnd"]);
+    p.ok(&["layout"]);
+    let lc = "lib/self/libcomp/flash2";
+    let f = findings_of(&p, "mitayi", "sch_part_sourcing");
+    let ours: Vec<_> = f.iter().filter(|x| x["details"]["libcomp"] == lc).collect();
+    assert_eq!(ours.len(), 1, "{f:?}");
+    assert_eq!(ours[0]["details"]["kind"], "single_source");
+    let (_, check) = p.both_in("board", &["check"]);
+    assert!(
+        !check.to_string().contains("sch_part_sourcing"),
+        "check doesn't carry sch_part_sourcing"
+    );
+    p.ok(&[
+        "libcomp",
+        "edit",
+        "flash2",
+        "--alternate",
+        "GigaDevice:GD25Q16CSIG",
+    ]);
+    p.ok(&["layout"]);
+    let f = findings_of(&p, "mitayi", "sch_part_sourcing");
+    assert!(f.iter().all(|x| x["details"]["libcomp"] != lc), "{f:?}");
+}
+
+/// ryueda 18.E Task 22: review's four built-in checks answer to the
+/// correctness rules; --explain names the review code each answers to.
+#[test]
+fn the_review_checks_answer_to_the_correctness_rules() {
+    let p = Pair::rp2040();
+    for (sch, review) in [
+        ("sch_decoupling_missing", "review_regulator_caps"),
+        ("sch_connector_unprotected", "review_connector_esd"),
+        ("sch_input_floating", "review_unused_input"),
+        ("sch_pull_missing", "review_bus_pullup"),
+    ] {
+        let e = p.ok(&["lint", "--explain", sch]);
+        assert_eq!(e["rule"]["review"], json!([review]), "{e}");
+    }
+    let e = p.ok(&["lint", "--explain", "sch_level_mismatch"]);
+    assert!(e["rule"].get("review").is_none(), "{e}");
+}
+
+/// #1589's case end to end: the RP2040's GPIO into a 5 V WS2812's DIN is
+/// a level mismatch; a 74AHCT1G125 between them on 5 V answers it; the
+/// same shifter DNP'd doesn't (one DNP: the tag, the parameter alike).
+#[test]
+fn the_ws2812_case() {
+    let p = Pair::rp2040();
+    // Laid out first: the engine lays the RP2040 out whole in a minute in
+    // a debug build (as a_level_mismatch_is_found_where_both_levels_are_known).
+    p.ok(&["layout"]);
+    ws2812(&p);
+    p.ok(&["layout"]);
+    let f = findings_of(&p, "mitayi", "sch_level_mismatch");
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!(f[0]["details"]["driver_level"], "3.3 V");
+    assert_eq!(f[0]["details"]["input_level"], "5 V");
+    // A shifter: A on LED_DATA from GPIO2, Y into DIN, powered from VBUS.
+    add_part(
+        &p,
+        "ahct125",
+        "U97",
+        &[
+            ("1", "A", "input", "left"),
+            ("2", "Y", "output", "right"),
+            ("3", "VCC", "power_in", "left"),
+            ("4", "GND", "power_in", "left"),
+            ("5", "~{OE}", "input", "left"),
+        ],
+        "ic",
+        json!({}),
+    );
+    p.ok(&[
+        "libcomp",
+        "edit",
+        "ahct125",
+        "--pin-data",
+        "A=tolerant:5.5V,vih:2V",
+        "--pin-data",
+        "Y=domain:VCC",
+    ]);
+    p.ok(&["disconnect", "mitayi/d90/4"]);
+    p.ok(&["connect", "mitayi/u97/1", "LED_DATA"]);
+    net_of(&p, "LED_5V", &["u97/2", "d90/4"]);
+    p.ok(&["connect", "mitayi/u97/3", "rail:vbus"]);
+    p.ok(&["connect", "mitayi/u97/4", "rail:gnd"]);
+    p.ok(&["connect", "mitayi/u97/5", "rail:gnd"]);
+    p.ok(&["layout"]);
+    let f = findings_of(&p, "mitayi", "sch_level_mismatch");
+    assert!(f.is_empty(), "the shifter answers it: {f:?}");
+    p.ok(&["tag", "U97", "--block", "mitayi", "--add", "dnp"]);
+    p.ok(&["layout"]);
+    // The DNP'd shifter is never electrically present: LED_5V has no
+    // driver, so DIN is floating, not mismatched.
+    let floating = findings_of(&p, "mitayi", "sch_input_floating");
+    assert_eq!(
+        floating.iter().filter(|f| f["refs"][0] == "d90").count(),
+        1,
+        "{floating:?}"
+    );
+    let f = findings_of(&p, "mitayi", "sch_level_mismatch");
+    assert!(f.is_empty(), "{f:?}");
 }

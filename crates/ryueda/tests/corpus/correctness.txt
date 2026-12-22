@@ -1,0 +1,48 @@
+rp2040 sch_input_floating 0
+rp2040 sch_decoupling_missing 1 u3+u3/43
+rp2040 sch_pull_missing 0
+rp2040 sch_level_mismatch 0
+rp2040 sch_input_overvoltage 0
+rp2040 sch_cap_rating 0
+rp2040 sch_resistor_power 0
+rp2040 sch_regulator_input 0
+rp2040 sch_connector_unprotected 2 j2+j2/A5 j2+j2/B5
+rp2040 sch_testpoint_missing 7 c1+c1/1 c13+c13/1 c19+c19/1 c2+c2/1 d1+d1/2 j5+j5/1 j5+j5/3
+rp2040 sch_name_convention 2 c13+c13/1 d1+d1/2
+rp2040 sch_part_sourcing 0
+rp2040-tc sch_input_floating 0
+rp2040-tc sch_decoupling_missing 1 u3+u3/43
+rp2040-tc sch_pull_missing 0
+rp2040-tc sch_level_mismatch 0
+rp2040-tc sch_input_overvoltage 0
+rp2040-tc sch_cap_rating 0
+rp2040-tc sch_resistor_power 0
+rp2040-tc sch_regulator_input 0
+rp2040-tc sch_connector_unprotected 2 j2+j2/A5 j2+j2/B5
+rp2040-tc sch_testpoint_missing 7 c1+c1/1 c13+c13/1 c19+c19/1 c2+c2/1 d1+d1/2 j11+j11/2 j11+j11/4
+rp2040-tc sch_name_convention 2 c13+c13/1 d1+d1/2
+rp2040-tc sch_part_sourcing 0
+breakout sch_input_floating 0
+breakout sch_decoupling_missing 0
+breakout sch_pull_missing 0
+breakout sch_level_mismatch 0
+breakout sch_input_overvoltage 0
+breakout sch_cap_rating 0
+breakout sch_resistor_power 0
+breakout sch_regulator_input 0
+breakout sch_connector_unprotected 0
+breakout sch_testpoint_missing 2 c2+c2/1 c3+c3/1
+breakout sch_name_convention 1 c2+c2/1
+breakout sch_part_sourcing 7 c1 c2 c3 r1 r2 u1 u2
+buck sch_input_floating 0
+buck sch_decoupling_missing 0
+buck sch_pull_missing 0
+buck sch_level_mismatch 0
+buck sch_input_overvoltage 0
+buck sch_cap_rating 0
+buck sch_resistor_power 0
+buck sch_regulator_input 0
+buck sch_connector_unprotected 0
+buck sch_testpoint_missing 2 c1+c1/1 c8+c8/2
+buck sch_name_convention 0
+buck sch_part_sourcing 0

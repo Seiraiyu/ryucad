@@ -1228,6 +1228,58 @@ fn a_compare_scene_is_within_its_bar() {
     );
 }
 
+/// A rule edit's dry-run delta on the RP2040 (design 1361's bar: 150 ms,
+/// ryueda 19.D): what the Rules tile asks after each keystroke, through a
+/// warm daemon. The times include the CLI's start.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn a_rule_edits_dry_run_is_within_its_bar() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["init"]);
+    for (path, text) in rp2040_parts::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in rp2040::script()
+        .into_iter()
+        .chain(rp2040_parts::script())
+        .chain(rp2040_board::script())
+    {
+        ryueda(&args.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+    let id = rp2040_board::BOARD;
+    ryueda(&["board", "rules", "show", id]);
+    ryueda(&["board", "drc", id]);
+    let mut rounds = Vec::new();
+    for w in ["0.1mm", "0.11mm", "0.12mm", "0.1mm", "0.13mm"] {
+        let t = Instant::now();
+        let a = ryueda(&[
+            "board",
+            "rules",
+            "set",
+            id,
+            &format!("clearance={w}"),
+            "--dry-run",
+        ]);
+        rounds.push(t.elapsed());
+        assert!(a["checks"]["boards"][0]["drc"].is_object(), "{a}");
+    }
+    let got = judged(&rounds, strict());
+    eprintln!("rule edit dry run, RP2040: {got:?} (rounds {rounds:?})");
+    assert!(
+        got <= bar(Duration::from_millis(150)),
+        "{got:?} over the bar"
+    );
+}
+
 /// Design 688's bar: a 500-part block's compare scene drawn again within
 /// 150 ms of a value edit, through a warm daemon (ten times looser
 /// without RYUEDA_BARS=1). Met in ryueda 21.A (#802; see the test above).
@@ -5112,6 +5164,15 @@ fn rule_rounds(
             .sum::<usize>()
     };
     let found = judge(); // warm
+    // The built-in correctness rules (ryueda 18.E) judge inside the bar:
+    // their findings are among the rounds', so a bar can't pass by
+    // skipping them.
+    let builtins = laid
+        .iter()
+        .flat_map(|(b, l)| ryueda::rulelang::block_findings(p, b, l, None).0)
+        .filter(|f| f.code.starts_with("sch_") && ryueda::correct::rule(&f.code).is_some())
+        .count();
+    assert!(builtins > 0, "the built-ins judged inside the bar");
     let rounds = (0..11)
         .map(|_| {
             let start = Instant::now();
@@ -5120,6 +5181,17 @@ fn rule_rounds(
         })
         .collect();
     (rounds, found)
+}
+
+/// `lint.json` turning `sch_testpoint_missing` on, as `lint configure
+/// --severity sch_testpoint_missing=warning` writes it, so all twelve
+/// built-in correctness rules judge (ryueda 18.E).
+fn every_builtin_on(board: &std::path::Path) {
+    std::fs::write(
+        board.join("lint.json"),
+        r#"{"format":1,"kind":"ryueda.lint","severity":{"sch_testpoint_missing":"warning"}}"#,
+    )
+    .unwrap();
 }
 
 /// Design 1360's (plan 18.D) first rule bar: 200 mixed rules (naming,
@@ -5132,6 +5204,7 @@ fn rule_rounds(
 fn two_hundred_rules_judge_the_rp2040_within_the_bar() {
     let dir = rules::project("rp2040");
     rules::write_mixed(&dir, 200);
+    every_builtin_on(&dir);
     let p = ryueda::project::Project::load(&dir).unwrap();
     assert_eq!(ryueda::rulelang::project_faults(&p), vec![]);
     assert_eq!(ryueda::rulelang::cache::layers(&p, None).rules.len(), 200);
@@ -5154,6 +5227,7 @@ fn rules_judge_the_ten_thousand_occurrence_project_within_the_bar() {
     let board = dir.path().join("board");
     generated::write(&board, 100, 100);
     rules::write_mixed(&board, 20);
+    every_builtin_on(&board);
     let p = ryueda::project::Project::load(&board).unwrap();
     assert_eq!(ryueda::rulelang::project_faults(&p), vec![]);
     let laid = laid_blocks(&p, &["ch", "top"]);

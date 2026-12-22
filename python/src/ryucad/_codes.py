@@ -411,6 +411,18 @@ class Code(str, Enum):
     TITLE_BLOCK_IMAGE_UNSUPPORTED = "title_block_image_unsupported"
     SCH_CONTRAST = "sch_contrast"
     SCH_OVERRIDE_UNUSED = "sch_override_unused"
+    SCH_INPUT_FLOATING = "sch_input_floating"
+    SCH_DECOUPLING_MISSING = "sch_decoupling_missing"
+    SCH_PULL_MISSING = "sch_pull_missing"
+    SCH_LEVEL_MISMATCH = "sch_level_mismatch"
+    SCH_INPUT_OVERVOLTAGE = "sch_input_overvoltage"
+    SCH_CAP_RATING = "sch_cap_rating"
+    SCH_RESISTOR_POWER = "sch_resistor_power"
+    SCH_REGULATOR_INPUT = "sch_regulator_input"
+    SCH_CONNECTOR_UNPROTECTED = "sch_connector_unprotected"
+    SCH_TESTPOINT_MISSING = "sch_testpoint_missing"
+    SCH_NAME_CONVENTION = "sch_name_convention"
+    SCH_PART_SOURCING = "sch_part_sourcing"
     ANNOTATE_CONFLICT = "annotate_conflict"
     GITATTRIBUTES_MISSING = "gitattributes_missing"
     GIT_DRIVERS_MISSING = "git_drivers_missing"
@@ -500,6 +512,9 @@ class Code(str, Enum):
     BOARD_CLASS_NOT_FOUND = "board_class_not_found"
     BOARD_PRESET_NOT_FOUND = "board_preset_not_found"
     PRESET_LAYERS_MISMATCH = "preset_layers_mismatch"
+    BOARD_STACKUP_UNOFFERED = "board_stackup_unoffered"
+    STACKUP_ROLE = "stackup_role"
+    STACKUP_PLANE_EMPTY = "stackup_plane_empty"
     RULE_BELOW_PRESET = "rule_below_preset"
     WAIVER_EXCEEDED = "waiver_exceeded"
     FINDING_NOT_FOUND = "finding_not_found"
@@ -575,12 +590,15 @@ class Code(str, Enum):
     FASTENER_SIZE_MISMATCH = "fastener_size_mismatch"
     FASTENER_MISALIGNED = "fastener_misaligned"
     FASTENER_CANNOT_CHECK = "fastener_cannot_check"
+    FASTENER_NO_LENGTH = "fastener_no_length"
+    FASTENER_NEEDS_NUT = "fastener_needs_nut"
     BOM_UNLINKED = "bom_unlinked"
     BOM_LINE_TWICE = "bom_line_twice"
     BOM_CYCLE = "bom_cycle"
     BOM_AMOUNT_MISSING = "bom_amount_missing"
     IMPORT_CONFLICT = "import_conflict"
     IMPORT_MISSING = "import_missing"
+    IMPORT_AML_INCOMPLETE = "import_aml_incomplete"
     IMPORT_MAPPING_INVALID = "import_mapping_invalid"
     DOCUMENT_NOT_FOUND = "document_not_found"
     DOCUMENT_BYTES_MISSING = "document_bytes_missing"
@@ -1089,6 +1107,18 @@ EXIT: dict[Code, int] = {
     Code.TITLE_BLOCK_IMAGE_UNSUPPORTED: 1,
     Code.SCH_CONTRAST: 1,
     Code.SCH_OVERRIDE_UNUSED: 1,
+    Code.SCH_INPUT_FLOATING: 1,
+    Code.SCH_DECOUPLING_MISSING: 1,
+    Code.SCH_PULL_MISSING: 1,
+    Code.SCH_LEVEL_MISMATCH: 1,
+    Code.SCH_INPUT_OVERVOLTAGE: 1,
+    Code.SCH_CAP_RATING: 1,
+    Code.SCH_RESISTOR_POWER: 1,
+    Code.SCH_REGULATOR_INPUT: 1,
+    Code.SCH_CONNECTOR_UNPROTECTED: 1,
+    Code.SCH_TESTPOINT_MISSING: 1,
+    Code.SCH_NAME_CONVENTION: 1,
+    Code.SCH_PART_SOURCING: 1,
     Code.ANNOTATE_CONFLICT: 1,
     Code.GITATTRIBUTES_MISSING: 1,
     Code.GIT_DRIVERS_MISSING: 1,
@@ -1178,6 +1208,9 @@ EXIT: dict[Code, int] = {
     Code.BOARD_CLASS_NOT_FOUND: 1,
     Code.BOARD_PRESET_NOT_FOUND: 1,
     Code.PRESET_LAYERS_MISMATCH: 1,
+    Code.BOARD_STACKUP_UNOFFERED: 1,
+    Code.STACKUP_ROLE: 1,
+    Code.STACKUP_PLANE_EMPTY: 1,
     Code.RULE_BELOW_PRESET: 1,
     Code.WAIVER_EXCEEDED: 1,
     Code.FINDING_NOT_FOUND: 1,
@@ -1253,12 +1286,15 @@ EXIT: dict[Code, int] = {
     Code.FASTENER_SIZE_MISMATCH: 1,
     Code.FASTENER_MISALIGNED: 1,
     Code.FASTENER_CANNOT_CHECK: 1,
+    Code.FASTENER_NO_LENGTH: 1,
+    Code.FASTENER_NEEDS_NUT: 1,
     Code.BOM_UNLINKED: 1,
     Code.BOM_LINE_TWICE: 1,
     Code.BOM_CYCLE: 1,
     Code.BOM_AMOUNT_MISSING: 1,
     Code.IMPORT_CONFLICT: 1,
     Code.IMPORT_MISSING: 1,
+    Code.IMPORT_AML_INCOMPLETE: 1,
     Code.IMPORT_MAPPING_INVALID: 1,
     Code.DOCUMENT_NOT_FOUND: 1,
     Code.DOCUMENT_BYTES_MISSING: 1,

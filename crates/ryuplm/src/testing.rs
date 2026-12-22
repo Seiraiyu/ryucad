@@ -409,7 +409,7 @@ pub fn tree_mapping(
         lines: false,
     };
     t.key = name(&m.key);
-    for f in t.fields.values_mut() {
+    for f in t.fields.values_mut().filter(|f| f.value.is_none()) {
         f.from = name(&f.from);
     }
     for r in &mut t.class {

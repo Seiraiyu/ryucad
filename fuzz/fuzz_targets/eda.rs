@@ -39,9 +39,14 @@ const TYPES: [&str; 12] = [
 const DIRECTIONS: [&str; 5] = ["in", "out", "bidirectional", "power", "passive"];
 const VOLTAGES: [Option<&str>; 4] = [None, Some("3.3 V"), Some("3300 mV"), Some("5 V")];
 
-fn put(files: &mut BTreeMap<String, Vec<u8>>, path: &str, kind: &str, mut v: Value) {
+fn put(files: &mut BTreeMap<String, Vec<u8>>, path: &str, kind: &str, v: Value) {
+    put_at(files, path, kind, v, 1);
+}
+
+/// [`put`] at a newer format than 1, for a file holding what only it reads.
+fn put_at(files: &mut BTreeMap<String, Vec<u8>>, path: &str, kind: &str, mut v: Value, format: u64) {
     v["kind"] = json!(kind);
-    v["format"] = json!(1);
+    v["format"] = json!(format);
     files.insert(path.to_owned(), ryueda::canonical::to_string(&v).into_bytes());
 }
 
@@ -89,7 +94,24 @@ fn project(b: &mut Bytes) -> BTreeMap<String, Vec<u8>> {
         .collect();
     put(&mut f, "library/footprints/f.json", "ryueda.footprint", json!({"name": "F", "mount": "smd", "pads": pads}));
     let footprints = if b.next() % 4 == 0 { json!([]) } else { json!([{"footprint": {"id": "f"}}]) };
-    put(&mut f, "library/components/c.json", "ryueda.libcomp", json!({"symbol": {"id": "s"}, "prefix": "U", "footprints": footprints}));
+    let mut lc = json!({"symbol": {"id": "s"}, "prefix": "U", "footprints": footprints});
+    if b.next() % 3 == 0 {
+        // Pin data (ryueda 18.E), sometimes naming a pin the symbol hasn't
+        // (9) or a domain pin that isn't a supply (pin_data_faults' cases).
+        let pin = format!("{}", 1 + b.next() % 9);
+        let domain = format!("{}", 1 + b.next() % 9);
+        let v = ["1.8V", "3.3V", "5.5V", "x", ""][b.next() % 5];
+        let role = ["reset", "enable", "boot", "analog", "bypass", "reference", "nope"][b.next() % 7];
+        lc["pin_data"] = json!({pin: {"domain": domain, "tolerant": v, "vih": v, "role": role}});
+    }
+    if b.next() % 5 == 0 {
+        lc["footprint_only"] = json!(true);
+    }
+    if b.next() % 4 == 0 {
+        let decoupling = ["1x100nF", "2x100nF+1x4.7uF", "lots", "0x1uF"][b.next() % 4];
+        lc["parameters"] = json!({"decoupling": decoupling, "voltage_rating": "6.3 V", "max_input_voltage": "3.6 V"});
+    }
+    put_at(&mut f, "library/components/c.json", "ryueda.libcomp", lc, 5);
     for r in 0..2 {
         let mut v = json!({"name": format!("R{r}")});
         if let Some(volts) = VOLTAGES[b.next() % VOLTAGES.len()] {

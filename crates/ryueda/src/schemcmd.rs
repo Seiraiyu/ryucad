@@ -848,6 +848,19 @@ fn block_description(
             }
         }
     }
+    // Each net's level (ryueda 18.E), from the designs that place the block.
+    let levels = crate::netlist::block_levels(p, &b.id);
+    if let Some(sheets) = d["sheets"].as_array_mut() {
+        for s in sheets {
+            for n in s["nets"].as_array_mut().into_iter().flatten() {
+                if let Some(key) = n["net"].as_str().map(str::to_owned)
+                    && let Some(l) = levels.get(&key)
+                {
+                    crate::netlist::level_fields(n, l);
+                }
+            }
+        }
+    }
     // Findings' fixes in the agent's names, ready to send.
     if let Some(sheets) = d["sheets"].as_array_mut() {
         for s in sheets {

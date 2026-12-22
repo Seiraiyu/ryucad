@@ -2755,7 +2755,7 @@ fn dispatch(
             class,
             expected_revision,
         } => topcmd::class_delete(session, &class, expected_revision.as_deref()),
-        Request::ClassList {} => Ok(topcmd::class_list(session.project())),
+        Request::ClassList { members } => Ok(topcmd::class_list(session.project(), members)),
         Request::DesignCreate {
             name,
             root,
@@ -2787,6 +2787,9 @@ fn dispatch(
         Request::DesignList {} => Ok(topcmd::design_list(session.project())),
         Request::PresetList {} => Ok(crate::board::presetcmd::list(session.project())),
         Request::PresetShow { name } => crate::board::presetcmd::show(session.project(), &name),
+        Request::PresetStackups { name } => {
+            crate::board::presetcmd::stackups(session.project(), &name)
+        }
         Request::PresetCreate {
             name,
             from,
@@ -3197,6 +3200,9 @@ fn dispatch(
         Request::BoardLength { board, net, class } => {
             crate::board::lengthcmd::length(session, &board, net.as_deref(), class.as_deref())
         }
+        Request::BoardStackup { board, stackup } => {
+            crate::board::stackupcmd::show(session, &board, stackup.as_ref())
+        }
         Request::BoardImpedance { board, ask } => {
             crate::board::zcmd::impedance(session, &board, &ask)
         }
@@ -3267,9 +3273,11 @@ fn dispatch(
             expected_revision.as_deref(),
         ),
         Request::BoardDocumentList { board } => crate::board::document::cmd::list(session, &board),
-        Request::BoardDocumentShow { board, document } => {
-            crate::board::document::cmd::show(session, &board, &document)
-        }
+        Request::BoardDocumentShow {
+            board,
+            document,
+            items,
+        } => crate::board::document::cmd::show(session, &board, &document, items),
         Request::BoardDocumentDescribe { board, document } => {
             crate::board::document::cmd::describe(session, &board, &document)
         }

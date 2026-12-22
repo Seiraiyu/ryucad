@@ -278,7 +278,11 @@ pub fn edit(
             .transpose()?;
     }
     if let Some(v) = stackup {
-        file.stackup = Some(stackup_from(v, unit)?);
+        let now = super::stackup::of(&p.presets, &file);
+        file.stackup = Some(match v.as_str().and_then(|t| t.strip_prefix("template:")) {
+            Some(t) => template(&chosen, t, &now)?,
+            None => stackup_from(v, unit)?,
+        });
     }
     // ryueda 20.A: a stackup that leaves the envelope's plate says so.
     let warning = (layers.is_some() || stackup.is_some())
@@ -325,6 +329,48 @@ pub fn edit(
     Ok(v)
 }
 
+/// The build `id` a preset offers, as the stackup of a board whose
+/// stackup is `now` (ryueda 19.D). The build gives the layers, so their
+/// roles and plane nets are the build's (signal); what is the board's
+/// across its layers stays: finish, colours, thickness tolerance and
+/// roughness, and the spans when the build has as many copper layers
+/// (#1752's e2e: a take dropped the finish its preview showed).
+pub(crate) fn template(
+    chosen: &super::preset::Preset,
+    id: &str,
+    now: &super::stackup::Stackup,
+) -> Result<super::stackup::Stackup> {
+    let keep = |t: super::stackup::Stackup| super::stackup::Stackup {
+        spans: now.spans.clone().filter(|_| t.copper() == now.copper()),
+        roughness_nm: now.roughness_nm,
+        finish: now.finish,
+        mask_colour: now.mask_colour,
+        silk_colour: now.silk_colour,
+        thickness_tolerance_ppm: now.thickness_tolerance_ppm,
+        ..t
+    };
+    chosen
+        .template(id)
+        .map(|t| keep(t.stackup()))
+        .ok_or_else(|| {
+            let offered: Vec<String> = chosen.templates().into_iter().map(|t| t.id).collect();
+            Error::new(
+                Code::InvalidParam,
+                if offered.is_empty() {
+                    format!("preset {} offers no builds", chosen.name)
+                } else {
+                    format!(
+                        "preset {} offers no build {id}; it offers {}",
+                        chosen.name,
+                        offered.join(", ")
+                    )
+                },
+            )
+            .with("param", "stackup")
+            .with("templates", &offered)
+        })
+}
+
 /// A stackup from a request: thicknesses as `coord` reads lengths.
 pub fn stackup_from(v: &Value, unit: Unit) -> Result<super::stackup::Stackup> {
     let mut v = v.clone();
@@ -337,6 +383,16 @@ pub fn stackup_from(v: &Value, unit: Unit) -> Result<super::stackup::Stackup> {
     for l in layers {
         if let Some(t) = l.get("thickness_nm").cloned() {
             l["thickness_nm"] = json!(coord::nm(&t, unit)?);
+        }
+    }
+    // A span's drill and diameter are lengths too (ryueda 19.D).
+    if let Some(spans) = v.get_mut("spans").and_then(Value::as_array_mut) {
+        for sp in spans {
+            for k in ["drill_nm", "diameter_nm"] {
+                if let Some(t) = sp.get(k).cloned() {
+                    sp[k] = json!(coord::nm(&t, unit)?);
+                }
+            }
         }
     }
     let s: super::stackup::Stackup = serde_json::from_value(v).map_err(|e| {

@@ -142,6 +142,7 @@ pub(crate) const COVERED: &[(&str, &str)] = &[
     ("forms.list", "tests/form_drawings.rs"),
     ("fasteners.list", "src/fasteners.rs"),
     ("fasteners.check", "src/fasteners/check.rs"),
+    ("fasteners.place", "src/fasteners/place.rs"),
     ("components.place", "src/server/tests.rs"),
     ("components.update", "src/check.rs"),
     ("components.families", "src/server/tests.rs"),

@@ -51,6 +51,47 @@ pub struct SheetBuilt {
     /// Each dimension's lines (extension and dimension lines), for the
     /// lint's crossings (20.E).
     pub lines: Vec<(Key, [P; 2])>,
+    /// The items each view and annotation drew, as ranges into `items`
+    /// (ryueda 20.F: what the app picks and moves). A view has two, its
+    /// drawing and its caption; the frame and title block have none.
+    pub owners: Vec<(Key, std::ops::Range<usize>)>,
+    /// Where each view and annotation stands as placed (ryueda 20.F):
+    /// what a drag in the app moves.
+    pub placed: Vec<(Key, Placed)>,
+}
+
+/// Where a view or annotation stands once laid out: what a drag moves
+/// (ryueda 20.F). `at` in the frame its file holds it in (a view's, a
+/// table's and a note's on the sheet; a dimension's from its view's
+/// centre), in sheet millimetres; a linear or ordinate dimension's
+/// `offset` along its `normal`. A datum stands on the board: nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Placed {
+    pub at: Option<P>,
+    pub offset: Option<f64>,
+    pub normal: Option<P>,
+}
+
+fn mm2(p: [i64; 2]) -> P {
+    [p[0] as f64 / 1e6, p[1] as f64 / 1e6]
+}
+
+impl SheetBuilt {
+    /// Draws `drawn` as `key`'s: its items and their range.
+    fn own(&mut self, key: Key, drawn: Vec<Item>) {
+        let start = self.items.len();
+        self.items.extend(drawn);
+        self.owners.push((key, start..self.items.len()));
+    }
+
+    /// `key`'s item ranges.
+    pub fn ranges_of(&self, key: Key) -> Vec<std::ops::Range<usize>> {
+        self.owners
+            .iter()
+            .filter(|(k, _)| *k == key)
+            .map(|(_, r)| r.clone())
+            .collect()
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -146,6 +187,8 @@ pub fn build(doc: &Document, inp: &Inputs) -> Built {
             views: Vec::new(),
             boxes: Vec::new(),
             lines: Vec::new(),
+            owners: Vec::new(),
+            placed: Vec::new(),
         };
         let mut maps = BTreeMap::new();
         // Each drawn view as drawn (its scale its sheet's when it has
@@ -174,8 +217,15 @@ pub fn build(doc: &Document, inp: &Inputs) -> Built {
                             view::layers(&inp.file, &inp.shapes, names, &m, standard)
                         }
                     };
-                    built.items.extend(d.items);
+                    built.own(*vk, d.items);
                     built.views.push((*vk, d.bounds));
+                    built.placed.push((
+                        *vk,
+                        Placed {
+                            at: v.at.map(mm2),
+                            ..Placed::default()
+                        },
+                    ));
                     shown.insert(*vk, (v.clone(), d.bounds));
                     maps.insert(*vk, m);
                 }
@@ -184,12 +234,15 @@ pub fn build(doc: &Document, inp: &Inputs) -> Built {
                         v.at.map_or([f.area[0][0] + 60.0, f.area[0][1] + 60.0], |a| {
                             [a[0] as f64 / 1e6, a[1] as f64 / 1e6]
                         });
-                    built.items.extend(crossed(
-                        at,
-                        [40.0, 30.0],
-                        standard,
-                        "the board's outline doesn't read",
-                    ));
+                    built.own(
+                        *vk,
+                        crossed(
+                            at,
+                            [40.0, 30.0],
+                            standard,
+                            "the board's outline doesn't read",
+                        ),
+                    );
                     out.findings
                         .push(view_failed(*vk, "the board's outline doesn't read"));
                 }
@@ -213,12 +266,27 @@ pub fn build(doc: &Document, inp: &Inputs) -> Built {
                     };
                     match super::dims::geometry(a, &board, m) {
                         Ok(g) => {
+                            let normal = match &g {
+                                super::dims::Geom::Linear { normal, .. } => Some(*normal),
+                                super::dims::Geom::Ordinate { horizontal, .. } => {
+                                    Some(if *horizontal { [0.0, 1.0] } else { [1.0, 0.0] })
+                                }
+                                super::dims::Geom::Radial { .. } => None,
+                            };
+                            built.placed.push((
+                                *ak,
+                                Placed {
+                                    at: a.at.map(mm2),
+                                    offset: normal.and(a.offset).map(|o| o as f64 / 1e6),
+                                    normal,
+                                },
+                            ));
                             let p = a.precision.unwrap_or(doc.precision());
                             let d = super::dims::draw(a, &g, m, unit, p, standard, &room);
                             lowest(&mut low, a.view, &d);
                             built.boxes.extend(d.boxes.iter().map(|b| (*ak, *b)));
                             built.lines.extend(d.lines.iter().map(|l| (*ak, *l)));
-                            built.items.extend(d.items);
+                            built.own(*ak, d.items);
                         }
                         Err(e) => out.findings.push(super::dims::finding(&ak.to_string(), e)),
                     }
@@ -234,12 +302,19 @@ pub fn build(doc: &Document, inp: &Inputs) -> Built {
                     );
                     lowest(&mut low, a.view, &d);
                     built.boxes.extend(d.boxes.iter().map(|b| (*ak, *b)));
-                    built.items.extend(d.items);
+                    built.own(*ak, d.items);
                 }
                 AnnType::Table => {
                     let (Some(kind), Some(at)) = (a.table, a.at) else {
                         continue;
                     };
+                    built.placed.push((
+                        *ak,
+                        Placed {
+                            at: Some(mm2(at)),
+                            ..Placed::default()
+                        },
+                    ));
                     let t = super::tables::table_of(kind, doc, inp);
                     let d = super::tables::draw(
                         kind,
@@ -248,10 +323,17 @@ pub fn build(doc: &Document, inp: &Inputs) -> Built {
                         standard,
                     );
                     built.boxes.extend(d.boxes.iter().map(|b| (*ak, *b)));
-                    built.items.extend(d.items);
+                    built.own(*ak, d.items);
                 }
                 AnnType::Note => {
                     let Some(at) = a.at else { continue };
+                    built.placed.push((
+                        *ak,
+                        Placed {
+                            at: Some(mm2(at)),
+                            ..Placed::default()
+                        },
+                    ));
                     let text = match (&a.text, &a.template) {
                         (Some(t), _) => t.clone(),
                         (None, Some(name)) => match super::notes::template(name) {
@@ -292,15 +374,13 @@ pub fn build(doc: &Document, inp: &Inputs) -> Built {
                         standard,
                     );
                     built.boxes.extend(d.boxes.iter().map(|b| (*ak, *b)));
-                    built.items.extend(d.items);
+                    built.own(*ak, d.items);
                 }
             }
         }
         for (vk, (v, bounds)) in &shown {
             let under = low.get(vk).copied().unwrap_or(bounds[0][1]);
-            built
-                .items
-                .extend(view::caption(v, *bounds, under, standard));
+            built.own(*vk, view::caption(v, *bounds, under, standard));
         }
         out.sheets.push(built);
     }
@@ -484,6 +564,41 @@ pub(crate) mod tests {
         assert!(caption < low, "caption {caption} over d1 {low}");
         // The same document builds the same items twice.
         assert_eq!(build(&doc(PLACED), &inputs()).sheets[0].items, s.items);
+    }
+
+    #[test]
+    fn each_item_has_its_owner_and_each_view_and_dimension_its_place() {
+        let b = build(&doc(PLACED), &inputs());
+        let s = &b.sheets[0];
+        let key = |t: &str| Key::parse(t, super::super::LETTERS).unwrap();
+        // The view owns its curves and caption, d1 its line and "40.00".
+        let v1 = s.ranges_of(key("v1"));
+        let d1 = s.ranges_of(key("d1"));
+        assert!(!v1.is_empty() && !d1.is_empty());
+        let in_d1 = |i: usize| d1.iter().any(|r| r.contains(&i));
+        let forty = s
+            .items
+            .iter()
+            .position(|i| matches!(i, Item::Text { text, .. } if text == "40.00"))
+            .unwrap();
+        assert!(in_d1(forty), "40.00 is d1's");
+        // No item has two owners; the frame and title block have none.
+        let mut owned = vec![0; s.items.len()];
+        for (_, r) in &s.owners {
+            for i in r.clone() {
+                owned[i] += 1;
+            }
+        }
+        assert!(owned.iter().all(|&n| n <= 1));
+        assert!(owned.contains(&0), "the frame is no one's");
+        // Where they stand: the view's at in mm, d1's offset along its normal.
+        let placed = |k: &str| s.placed.iter().find(|(p, _)| *p == key(k)).map(|(_, p)| *p);
+        assert_eq!(placed("v1").unwrap().at, Some([150.0, 140.0]));
+        let d = placed("d1").unwrap();
+        assert_eq!(d.offset, Some(-20.0));
+        let n = d.normal.unwrap();
+        assert!((ryu_math::hypot(n[0], n[1]) - 1.0).abs() < 1e-12);
+        assert_eq!(placed("d2"), None, "d2 didn't resolve, so isn't drawn");
     }
 
     #[test]

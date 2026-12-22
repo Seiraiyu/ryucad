@@ -3514,6 +3514,51 @@ enum FastenersCmd {
         #[command(flatten)]
         rev: RevArg,
     },
+    /// Place fastener stacks: each joint's screw (the shortest length on sale that fits),
+    /// washers and nut, their parts made the first time, held by fastened mates, and patterned
+    /// once over a hole pattern. One write, one undo.
+    Place {
+        /// The assembly.
+        part: String,
+        /// A joint's ID (`ryucad fasteners <asm>`); give it again for more.
+        #[arg(long = "joint", value_name = "ID")]
+        joints: Vec<String>,
+        /// Every joint with no screw and a head hole.
+        #[arg(long)]
+        all: bool,
+        /// The screw: a series, a product code, a part number or a component part (default: the
+        /// head hole's fastener intent).
+        #[arg(long, value_name = "SERIES|MPN|PART")]
+        screw: Option<String>,
+        /// One length instead of the shortest that fits; on a fastened joint, its screw
+        /// re-lengthed.
+        #[arg(long, value_name = "L")]
+        length: Option<String>,
+        /// A washer under the nut (or under the head, into a thread).
+        #[arg(long, value_name = "SERIES|MPN|PART")]
+        washer: Option<String>,
+        /// A washer under the head as well.
+        #[arg(long, requires = "washer")]
+        head_washer: bool,
+        /// The nut a through joint needs.
+        #[arg(long, value_name = "SERIES|MPN|PART")]
+        nut: Option<String>,
+        /// Which end of a joint with clearance at both ends the head goes at.
+        #[arg(long, value_parser = ["head", "other"])]
+        from: Option<String>,
+        /// Each joint's stack on its own, never a following pattern.
+        #[arg(long)]
+        no_pattern: bool,
+        /// A thread's least engagement, times its diameter (1.0).
+        #[arg(long, value_name = "K")]
+        min_engagement: Option<f64>,
+        /// How many pitches a screw passes a nut by (2).
+        #[arg(long, value_name = "P")]
+        protrusion: Option<f64>,
+        /// Say what would be placed, and write nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Args)]
@@ -5922,6 +5967,39 @@ fn request(cmd: &Command) -> Option<Request> {
             min_engagement: *min_engagement,
             protrusion: *protrusion,
             rev: rev.rev.clone(),
+        },
+        Command::Fasteners {
+            cmd:
+                Some(FastenersCmd::Place {
+                    part,
+                    joints,
+                    all,
+                    screw,
+                    length,
+                    washer,
+                    head_washer,
+                    nut,
+                    from,
+                    no_pattern,
+                    min_engagement,
+                    protrusion,
+                    dry_run,
+                }),
+            ..
+        } => Request::FastenersPlace {
+            part: part.clone(),
+            joints: joints.clone(),
+            all: *all,
+            screw: screw.clone(),
+            length: length.clone(),
+            washer: washer.clone(),
+            head_washer: *head_washer,
+            nut: nut.clone(),
+            from: from.clone(),
+            no_pattern: *no_pattern,
+            min_engagement: *min_engagement,
+            protrusion: *protrusion,
+            dry_run: *dry_run,
         },
         Command::Fasteners { cmd: None, show } => Request::FastenersList {
             part: show.part.clone().unwrap_or_default(),
@@ -9133,6 +9211,39 @@ mod tests {
             ]);
             assert_eq!(r.method(), "fasteners.check");
             assert_eq!(r.params()["min_engagement"], 1.5);
+            let r = of(&[
+                "ryucad",
+                "fasteners",
+                "place",
+                "frame",
+                "--joint",
+                "frame/t/h/a",
+                "--joint",
+                "frame/t/h/b",
+                "--screw",
+                "EDLA-S1",
+                "--length",
+                "8mm",
+                "--washer",
+                "EPDA",
+                "--head-washer",
+                "--nut",
+                "EMLA",
+                "--from",
+                "other",
+                "--no-pattern",
+                "--dry-run",
+            ]);
+            assert_eq!(r.method(), "fasteners.place");
+            assert_eq!(
+                r.params(),
+                json!({"part": "frame", "joints": ["frame/t/h/a", "frame/t/h/b"],
+                       "screw": "EDLA-S1", "length": "8mm", "washer": "EPDA",
+                       "head_washer": true, "nut": "EMLA", "from": "other",
+                       "no_pattern": true, "dry_run": true})
+            );
+            let r = of(&["ryucad", "fasteners", "place", "frame", "--all"]);
+            assert_eq!(r.params(), json!({"part": "frame", "all": true}));
         });
     }
 

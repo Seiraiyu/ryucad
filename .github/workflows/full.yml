@@ -332,6 +332,10 @@ jobs:
       # (release only: over nextest's 300 s on GitHub's runners in ci.yml).
       - if: matrix.part != 1
         run: cargo test -p ryueda --release --test cli the_rp2040_board_is_routed_clean_and_exports
+      # Plan 19.D: the RP2040's stackup solves its 90 Ω pairs, and a plane
+      # In1 drops that layer (release only, as the board's replay is).
+      - if: matrix.part != 1
+        run: cargo test -p ryueda --release --test cli the_rp2040s_stackup_solves_its_pairs
       # Plan 12.F: design review on the RP2040, clean and with the review
       # round's eight seeded faults (release only, as the board's replay is).
       - if: matrix.part != 1

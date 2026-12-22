@@ -361,6 +361,23 @@ impl Navigator {
             })
             .collect()
     }
+
+    /// Every block's nets, by reference (`buck/fb`), whose reference or
+    /// name matches `query`, ignoring case: the Rules tile's class page
+    /// completes its Add field from these (Q2031).
+    pub fn net_references(&self, query: &str) -> Vec<String> {
+        let q = query.to_lowercase();
+        let q = q.as_str();
+        self.blocks
+            .iter()
+            .flat_map(|(block, b)| {
+                b.nets.iter().filter_map(move |(id, name)| {
+                    let r = format!("{block}/{id}");
+                    (r.to_lowercase().contains(q) || name.to_lowercase().contains(q)).then_some(r)
+                })
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -368,6 +385,20 @@ mod tests {
     use super::*;
     use crate::core::scene::{Scene, tests::small};
     use serde_json::json;
+
+    /// The class page's completion: every block's nets by reference,
+    /// matched on reference or name.
+    #[test]
+    fn net_references_match_on_reference_or_name() {
+        let mut n = Navigator::default();
+        n.block(&json!({"reference": "buck", "instances": [], "nets": [{"id": "fb", "name": "FB"}, {"id": "ph", "name": "PHASE"}]}));
+        n.block(
+            &json!({"reference": "mcu", "instances": [], "nets": [{"id": "n1", "name": "SDA"}]}),
+        );
+        assert_eq!(n.net_references("bu"), ["buck/fb", "buck/ph"]);
+        assert_eq!(n.net_references("sda"), ["mcu/n1"]);
+        assert_eq!(n.net_references("phase"), ["buck/ph"]);
+    }
 
     /// #1103: a design whose netlist is refused (a file mid-merge) keeps
     /// its tree: its root comes from design.list.

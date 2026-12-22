@@ -6092,7 +6092,9 @@ fn components_sync_fills_the_machines_cache_never_the_project() {
     assert!(s.synced_mut().is_some());
     // The request takes what was fetched, and fetches nothing under the lock.
     let v = call(&mut s, "components.sync", json!({"from": base})).unwrap();
-    assert_eq!(v["synced"].as_array().unwrap().len(), 3);
+    // EDLA, EMLA, EPDA, HGYG and TPAA: the fixture site's decoded series,
+    // its nut and washer pages among them (ryucad 50.B).
+    assert_eq!(v["synced"].as_array().unwrap().len(), 5);
     assert!(s.synced_mut().is_none());
     let e = call(
         &mut s,
@@ -6454,7 +6456,9 @@ fn a_component_updates_from_components_json_and_families_list_their_dimensions()
             "countersunk_screw",
             "slot_t_nut",
             "press_in_nut",
-            "rubber_mount"
+            "rubber_mount",
+            "hex_nut",
+            "washer"
         ]
     );
     assert_eq!(

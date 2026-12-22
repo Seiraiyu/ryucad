@@ -35,9 +35,9 @@ board.buck.in1.svg c7ea721ec12b2521e08cd6d2e7165cad
 board.buck.ipc2581 05a753c1a01307d1e84d7b1b99ed542f
 board.buck.islands 1ee88fe71efef70630e17612870fe25a
 board.buck.layout 1291ebc3954e7023b06e2c8e7026834e
-board.buck.mcad da29378a478e7982b057818982dfab9c
+board.buck.mcad a7bc82b62a9b2ca03a5b314c52f29c7b
 board.buck.pours b0d39408bc7301743dec0601f729fee8
-board.buck.rules fe7a56bda482307276b853507fad2c5b
+board.buck.rules de0421958adcb019fb2f97734d490211
 board.buck.scene 49a401d2c0f9e460191fd7ad029c08ba
 board.buck.scene.copper 67d034219a61221fe140d6d26097b8a0
 board.buck.scene.token 8777d0cc0cc2351c4dbfd51638526668
@@ -58,3 +58,6 @@ query.buck.sheet_parts 6aec1176d64ce77f87f3181827afb91b
 query.buck.vias_gnd_in1 5563e3e5d070751520fa075ca4e4443e
 query.buck.within_u1 aec7e22fbe100135326d02b2a52b31ae
 query.parsed 15e866585fa5e60f441c9f93b099065c
+stackup.buck.proposed ff89e0bd7182a9b89b2de17e275d5779
+stackup.buck.table 2955e8e8f8f7a886ef6ba93f1347dc3a
+stackup.jlc-4l.templates cfb3cd61325f847bf14f6073ab73c86e

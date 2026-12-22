@@ -713,6 +713,41 @@ pub(crate) fn dispatch(
             let by = crate::annotation::author(live.as_deref(), me, None);
             crate::validate::resolve(session, &resolutions, &expected_revisions, &by)
         }
+        Request::FastenersPlace {
+            part,
+            joints,
+            all,
+            screw,
+            length,
+            washer,
+            head_washer,
+            nut,
+            from,
+            no_pattern,
+            min_engagement,
+            protrusion,
+            dry_run,
+        } => crate::fasteners::Options::new(min_engagement, protrusion).and_then(|o| {
+            crate::fasteners::place::request(
+                session,
+                live,
+                me,
+                &part,
+                &joints,
+                all,
+                crate::fasteners::place::Given {
+                    screw,
+                    length,
+                    washer,
+                    head_washer,
+                    nut,
+                    from,
+                    no_pattern,
+                },
+                o,
+                dry_run,
+            )
+        }),
         Request::Batch {
             ops,
             expect,

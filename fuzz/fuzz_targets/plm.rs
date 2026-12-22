@@ -103,15 +103,22 @@ fuzz_target!(|data: &[u8]| {
         9 => {
             // A small source through the golden's mapping, planned against
             // its catalogue: never a panic.
+            // Also with a constant and incomplete groups skipped (#1445, #1446).
             let (files, m, _, _) = ryuplm::testing::import_source("fuzz", 12);
+            let mut c = m.clone();
+            c.fields.insert("aml.0.status".into(), ryuplm::import::mapping::Field::constant("active"));
+            c.incomplete = ryuplm::import::mapping::Incomplete::Skip;
             if let Ok(s) = std::str::from_utf8(rest)
                 && let Ok(raw) = ryuplm::import::csv::parse(s, ',')
                 && let Ok(t) = ryuplm::import::rows::Table::from_raw(raw, 1)
                 && let Ok(cat) = ryuplm::load::Catalogue::load(&files)
                 && let Ok(config) = ryupdm::config::Config::read_in(&files, "ryuplm")
-                && let Ok((rows, _)) = ryuplm::import::records::map(&t, &m, &config, cat.manifest.default_unit)
             {
-                let _ = ryuplm::import::run::plan(&files, &cat, &config, &m, &rows, None, 10);
+                for m in [&m, &c] {
+                    if let Ok((rows, _)) = ryuplm::import::records::map(&t, m, &config, cat.manifest.default_unit) {
+                        let _ = ryuplm::import::run::plan(&files, &cat, &config, m, &rows, None, 10);
+                    }
+                }
             }
         }
         10 => {
