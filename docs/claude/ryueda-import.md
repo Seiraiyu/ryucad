@@ -214,3 +214,43 @@ Design 1380's phases 6 to 8, plan 22.C (plan document 1445).
 - **`.Harness` files** (`altium::harness_file`). The `.PrjPcb` lists them as documents. titan's four (pinned beside its sheets) are text, one type a line, `NAME=MEMBER,MEMBER,…`, CRLF, no sections (the INI layout plan 1495 expected isn't what Altium writes). A bracketed line is skipped; a line with no `=` is an `import_ignored` warning with its `lines`; a missing file is a warning. Where a bundle has no connector of its own, the type its ports and entries name (`HarnessType`) gives its members.
 - **`OwnerIndex` left out.** An `Additional` record with `OwnerIndexAdditionalList=T` and no `OwnerIndex` is record 0's (Altium leaves the zero out: titan's first connector's entries and type label), not free. titan's differing pins went from 64 to 57. What's left: the DDR3 data groups' `DB[0..7]` entries meet buses whose members no label names (32 pins), the FPGA side of `DDR3_CLK`, and a few GPIO and decoupling pins.
 - **Testing.** `altium::design`'s `harness_ports_import_as_harnesses` and `a_harness_file_gives_a_bare_ports_members`, `harness_file`'s tests, `sch`'s owner test; `tests/import_altium.rs`' `altium_harnesses_import_as_harnesses` (a generated two-sheet project, with and without a `.Harness` file: one type, a harness in each block, no stand-in bus, the nets joined, `import update` writing nothing, `check` with no fault).
+
+## Rules carried: via-in-pad, silk and sliver (decided in ryueda 23.C)
+
+Design 1509, plan 23.C (plan document 1561); #1709, #1763, #1795. The daemon's idle race found on the way (#1803) was fixed apart, in ryu-session (#1881): requests count themselves in flight, and the watcher stops for idleness only when none is.
+
+- **Altium's silk and sliver rules** (#1763). `SilkToSilkClearance` (`SILKTOSILKCLEARANCE`), `MinimumSolderMaskSliver` (`MINSOLDERMASKWIDTH`) and `SilkToSolderMaskClearance` (`MINSILKSCREENTOMASKGAP`) are carried at their scope, as `silk_to_silk_nm`, `mask_sliver_min_nm` and `silk_to_mask_nm`. A rule with no value is dropped (`constraint`). Altium's first object for silk-to-mask is the mask opening (`IsPad` by default) and its second the silk, and ryueda resolves the rule by the silk's owner. So a first scope of `All` or `IsPad` means every opening and the rule takes its second scope; any other first scope is `import_rule_dropped`, reason `scope`. minimal-clean imports its 10 mil silk and sliver rules.
+- **The preset is no stricter than the source's sliver rule.** This was found by the corpus, not planned. gbpp's sliver rule is 0, and the JLC preset's 0.1 mm mask bridge refused the import (`rule_below_preset`). So an Altium board's preset takes `mask_bridge_nm` down to `mask_sliver_min_nm`. `same_net.smd_pad/via`'s default is the mask expansion plus the bridge, so it falls with it.
+- **Fanout Control's "Under Pads" is not an allowance** (design 1509). The kind is still dropped, and a test pins that it never sets `via_in_pad`.
+- **KiCad's via-in-pad rule.**
+  - A `.kicad_dru` rule whose condition pairs a via with a pad (`A.Type == 'Via' && B.Type == 'Pad'`, either way round, `Pad_Type == 'SMD'` allowed beside it), and whose `physical_clearance` or `physical_hole_clearance` has a positive minimum, is `via_in_pad: forbidden`. The overlay's merge (`over`) carries `via_in_pad`.
+  - KiCad 9's via protection is `via_in_pad: filled` (Q2219). That is the board's `setup` saying `(filling yes)` and `(capping yes)`, or every via saying both.
+  - A `.kicad_dru` rule wins over protection.
+- **IPC-2581.** A board with any `platingStatus="VIA_CAPPED"` drill is `via_in_pad: filled`. No pinned board uses it; `allegro_with_via_in_pad` in `tests/cli.rs` does.
+- **A filled rule needs a preset that fills.** This was found by the first IPC fixture, not planned. A `filled` rule over a preset whose `via_in_pad` offer is less is `rule_below_preset`. So the KiCad and IPC-2581 importers set the board's preset to `FilledCapped` where the source declares filled and capped vias, and only there. That follows the owner's via-in-pad ruling: the import carries what the source says. The coxswain accepted it, 2026-12-22.
+- **Where the rule came from.** `import::model::Board::via_in_pad_from` is `ViaInPadFrom::Rule {source, said}` or `Unchecked {source, why}`.
+- **The waivers.** For `Unchecked`, the vias already in pads are waived when the board is written, reason `imported from <source>: <why>`, by `ryueda import`. `<why>` says what is true of each source:
+  - Altium: "Altium Designer doesn't check via-in-pad without a ViasUnderSMD rule".
+  - IPC-2581: "an IPC-2581 file carries no via-in-pad rule" (Allegro's own DRC does check via-at-SMD).
+  - KiCad: "KiCad doesn't check via-in-pad without a custom rule".
+
+  Q2109 chose the waivers, answered by the coxswain under the owner's take-the-recommended-option rule.
+- **When.** `carried::via_in_pad` runs after `write::plan` on `import design` and after `again` on `import update` (profile stage `import.via_in_pad`). It runs before the record's hashes, so an update of an unchanged source writes the same waivers and nothing else, and a via added later is judged. `import check` doesn't run it.
+- **Its cost.** This was not planned: the plan accepted a second whole DRC run here. On limesdr-usb (cox-worker-1) that run took 123.5 s of the import, against 2.0 s for the via-in-pad rule. Two changes cut it, and the coxswain agreed to both:
+  - `drc::via_in_pad_of` runs that rule alone. It gives the whole check's findings over the same shapes, with the same IDs, severities and waivers, and `import_corpus.rs`' `the_via_in_pad_rule_alone_finds_what_the_whole_check_does` pins that on mirocard and us-plus-cpm.
+  - The shapes `carried::via_in_pad` builds go to `of_planned` (`carried::Built`), which checks over them with `drc::check_shapes`. A board's shapes read its rules' clearances and openings, never its waivers, so the waivers written in between leave them as they were. Building them once saves the second pour fill (about 51 s).
+  - limesdr-usb's import then took 136.7 s (`dispatch`), against 185.0 s with only the rule alone. `import.via_in_pad` is 56.2 s, of which 49.3 s is the one pour fill and 1.6 s the rule; `import.findings` is 70.9 s.
+- **`import_via_in_pad`.** It is a new warning code, one per board, saying how vias in pads are judged: the rule carried and from what, or how many vias were waived and why. Its details keys are declared in `ryu-doc`.
+- **What moved** (Task 15). Each move was measured code by code against main's binary at 47590b74c; the commit gives every board.
+  - KiCad vias waived: osm-l-bmc-som 654, lpddr4-test-board 27, vna-se-probe 1.
+  - Altium vias waived: limesdr-usb 156, titan 64, us-plus-cpm 42, odrive-v3 31, mirocard 8.
+  - The carried silk rules raised limesdr-usb's errors by 1,589 and its warnings by 13,294 (`silk_overlap` 12,934). Those are the source's own rules, judged for the first time.
+  - The preset's lowered bridge removed `drc_mask_sliver` and `drc_same_net_spacing` errors on gbpp (27), titan (564), us-plus-cpm (658) and mirocard (54).
+  - The determinism goldens moved only in four import answers (the note).
+- **gate-altium-4** (Q2135, after #1763). The coxswain started a fresh session on cox-worker-1 and never contacted it; `brief-gate-altium.md` was unchanged.
+  - It made 106 logged calls in 10.4 minutes, 212 s of them in commands, 127 s of that in one `find-site`. 7 were refused, and 6 were `check_failed` reports.
+  - gbpp imported with 268 findings carried (65 errors, 203 warnings) and none new. No vias in its pads, so nothing was waived at import.
+  - C8 became the 0805 (`libcomp edit`, `board swap`). It was moved 0.2 mm by hand when `find-site` found no site, and its pad was routed again by intent.
+  - `board waive --from-import gbpp` waived only what the source carried. DRC reached 0 errors with no rule changed, and the package was exported without `--allow-errors`.
+  - The log missed the round's import and waive. `gate_altium.rs` has them from the project's history (#1919).
+  - Filed from it: #1913 (the daemon's DRC kept a stale finding), #1914, #1915, #1916, #1917, #1918.
