@@ -3241,12 +3241,15 @@ enum SketchCmd {
     ///
     /// Ops:
     ///   {"op": "add", "type": T, ...}        add an entity or constraint (fields below); "id"
-    ///                                        is optional (p3, l2, a1, ci4, c7, d4 if left out)
+    ///                                        is optional (p3, l2, a1, ci4, t5, c7, d4 if left out)
     ///   {"op": "remove", "id": ID}           remove it, and every constraint naming it
     ///   {"op": "set", "id": ID, "value": Q}  change a dimension's value
     ///   {"op": "set", "id": ID, "construction": true|false}
+    ///   {"op": "set", "id": ID, "text": S, "height": Q, ...}
+    ///                                        change a text's fields (null puts one back)
     ///   {"op": "move", "id": ID, "at": [X, Y]}
-    ///                                        move a point (held there for the solve)
+    ///                                        move a point, or a text's anchor (held there
+    ///                                        for the solve)
     ///   {"op": "move", "id": ID, "r": Q}     resize a circle
     ///
     /// Entities ("construction": true and "projected": "<part>/<feature>/<name>" optional,
@@ -3255,6 +3258,12 @@ enum SketchCmd {
     ///   line    "start": P, "end": P
     ///   arc     "center": P, "start": P, "end": P   (counterclockwise from start to end)
     ///   circle  "center": P, "r": Q    (the file and `sketch get` say r_m: meters, solved)
+    ///   text    "text": S, "at": P or [X, Y] (a new point), "height": Q (cap height) and/or
+    ///           "width": Q (the widest line, fitted); optional "font" (a bundled face:
+    ///           "Inter" or "Inter SemiBold", the default inter-4.1-regular; or a file
+    ///           "fonts/<name>.ttf|.otf"), "align": start|center|end, "valign":
+    ///           baseline|middle|top|bottom, "angle": Q, "spacing": Q (after each glyph),
+    ///           "line_spacing": Q ("\n" breaks a line). Constrain its anchor, not the text.
     ///
     /// Constraints name entities in "a", then "b", then "about":
     ///   one     horizontal, vertical, fix
