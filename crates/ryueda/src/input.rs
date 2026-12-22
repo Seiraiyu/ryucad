@@ -393,6 +393,40 @@ macro_rules! tagged_ops {
     };
 }
 
+/// [`tagged_ops!`] for a tag other than `op`: a contour's edges
+/// (`{"type": "line", …}`), a stackup's layers (`{"kind": "copper", …}`),
+/// a board drawing (`{"type": "text", …}`). A fault in the tag points at it.
+#[macro_export]
+macro_rules! tagged_by {
+    ($ty:ident, $tag:literal { $($name:literal => $var:ident),* $(,)? }) => {
+        impl<'de> serde::Deserialize<'de> for $ty {
+            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+                use serde::de::Error as _;
+                let mut m = serde_json::Map::<String, serde_json::Value>::deserialize(d)?;
+                let name = match m.remove($tag) {
+                    Some(serde_json::Value::String(s)) => s,
+                    Some(_) => {
+                        $crate::input::at_tag($tag);
+                        return Err(D::Error::custom(concat!(
+                            "invalid type: ", $tag, ", expected one of its names"
+                        )));
+                    }
+                    None => return Err(D::Error::missing_field($tag)),
+                };
+                match name.as_str() {
+                    $($name => $crate::input::nested(serde_json::Value::Object(m))
+                        .map($ty::$var)
+                        .map_err(D::Error::custom),)*
+                    other => {
+                        $crate::input::at_tag($tag);
+                        Err(D::Error::unknown_variant(other, &[$($name),*]))
+                    }
+                }
+            }
+        }
+    };
+}
+
 /// An optional field given, `null` refused (`#[serde(default,
 /// deserialize_with = "given")]`): where a walker copied a `null` into a
 /// file's fields, which never read it, `null` is no absence.
@@ -466,6 +500,11 @@ impl<T: JsonSchema> JsonSchema for Nullable<T> {
 /// An unknown op name's pointer is its `op` field's.
 pub fn at_op() {
     INNER.with(|i| *i.borrow_mut() = "/op".to_owned());
+}
+
+/// An unknown or mistyped tag's pointer is its own field's (`/type`).
+pub fn at_tag(tag: &str) {
+    INNER.with(|i| *i.borrow_mut() = format!("/{tag}"));
 }
 
 #[cfg(test)]

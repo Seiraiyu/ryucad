@@ -1,6 +1,7 @@
 //! What `board place`, `route`, `pair`, `track add|edit`, `via add` and
-//! `hole add` take as JSON (ryueda 15.C, design 1366 phase 7): typed so a
-//! fault names its field. Each type serializes to the JSON it read (less
+//! `hole add` take as JSON, and the board shape flags (contours, and
+//! later stackups and keepouts', pours' and drawings' asks) (ryueda 15.C,
+//! design 1366 phase 7): typed so a fault names its field. Each type serializes to the JSON it read (less
 //! `null`s, which the code that applies them reads as absent), so that
 //! code reads what it read before.
 
@@ -15,6 +16,12 @@ use std::fmt;
 
 /// A point: `[x, y]`, lengths (whole nanometres or quantities).
 pub type Point = [Length; 2];
+
+/// A point `[x, y]` of two lengths, as the board shape asks name it.
+pub type PointAsk = Point;
+
+/// A rectangle `[x0, y0, x1, y1]` of four lengths.
+pub type RectAsk = [Length; 4];
 
 /// `ops` as the list `route::asks` reads, as it did before 15.C.
 pub fn list<T: Serialize>(ops: Option<Ops<T>>) -> Option<Value> {
@@ -154,32 +161,39 @@ pub struct ViaAsk {
     pub unused: Option<Unused>,
 }
 
-/// A contour's edge, as `board::cmd::contour_from` reads it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum EdgeKind {
-    Line,
-    Arc,
-}
-
-/// One edge: a line to `to`, or an arc through `mid` to `to` (an arc
-/// without `mid` is refused by `contour_from`, as before).
+/// A closed contour, or a track's path with arcs: from `start`, each
+/// edge a line or an arc through `mid` to its `to`; integers are
+/// nanometres, strings lengths (`"10 mm"`, or `"10"` in the project's
+/// unit). What `board::cmd::contour_from` reads.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ContourEdge {
-    #[serde(rename = "type")]
-    pub kind: EdgeKind,
-    pub to: Point,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mid: Option<Point>,
+pub struct ContourAsk {
+    pub start: PointAsk,
+    pub edges: Vec<EdgeAsk>,
 }
 
-/// A path with arcs: `{start, edges}`.
+/// One edge of a contour.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum EdgeAsk {
+    Line(LineTo),
+    Arc(ArcTo),
+}
+crate::tagged_by!(EdgeAsk, "type" { "line" => Line, "arc" => Arc });
+
+/// A straight edge to `to`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct Contour {
-    pub start: Point,
-    pub edges: Vec<ContourEdge>,
+pub struct LineTo {
+    pub to: PointAsk,
+}
+
+/// An arc from the last point through `mid` to `to`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ArcTo {
+    pub mid: PointAsk,
+    pub to: PointAsk,
 }
 
 /// A track's path: points (a pad's or via's reference standing for its
@@ -188,7 +202,7 @@ pub struct Contour {
 #[serde(untagged)]
 pub enum Path {
     Points(Vec<Spot>),
-    Contour(Contour),
+    Contour(ContourAsk),
 }
 
 impl JsonSchema for Path {
@@ -198,7 +212,7 @@ impl JsonSchema for Path {
 
     fn json_schema(g: &mut SchemaGenerator) -> Schema {
         let s = g.subschema_for::<Spot>();
-        let c = g.subschema_for::<Contour>();
+        let c = g.subschema_for::<ContourAsk>();
         json_schema!({
             "description": "Two or more points ([x, y] or a pad's or via's reference), or a {start, edges} contour for arcs.",
             "anyOf": [{"type": "array", "items": s}, c]
@@ -218,7 +232,8 @@ impl<'de> Deserialize<'de> for Path {
                 Vec::deserialize(de::value::SeqAccessDeserializer::new(seq)).map(Path::Points)
             }
             fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Path, A::Error> {
-                Contour::deserialize(de::value::MapAccessDeserializer::new(map)).map(Path::Contour)
+                ContourAsk::deserialize(de::value::MapAccessDeserializer::new(map))
+                    .map(Path::Contour)
             }
         }
         d.deserialize_any(V)
@@ -749,5 +764,72 @@ mod tests {
         assert_eq!(e.details["pointer"], "/ops/width");
         let e = read::<One<PairAsk>>(json!([{"from": "J8"}, {"from": "J9"}]), "/ops").unwrap_err();
         assert_eq!(e.details["pointer"], "/ops/1");
+    }
+
+    /// Every contour the fixtures and tests send: strings in the project's
+    /// unit, quantities, nanometres, arcs, and none of edges (stdin's).
+    pub(super) fn contours() -> Vec<serde_json::Value> {
+        vec![
+            json!({"start":["0","0"],"edges":[{"type":"line","to":["16.5","0"]},{"type":"line","to":["16.5","11"]},{"type":"line","to":["0","11"]},{"type":"line","to":["0","0"]}]}),
+            json!({"start":["0mm","0mm"],"edges":[{"type":"line","to":["32mm","0mm"]},{"type":"line","to":["32mm","17mm"]},{"type":"line","to":["0mm","17mm"]},{"type":"line","to":["0mm","0mm"]}]}),
+            json!({"start":[0,0],"edges":[{"type":"line","to":[10,10]},{"type":"line","to":[10,0]},{"type":"line","to":[0,10]},{"type":"line","to":[0,0]}]}),
+            json!({"start":[0,0],"edges":[{"type":"line","to":["10 mm",0]},{"type":"arc","mid":["12 mm","5 mm"],"to":["10 mm","10 mm"]},{"type":"line","to":[0,0]}]}),
+            json!({"start": ["0", "0"], "edges": []}),
+        ]
+    }
+
+    #[test]
+    fn contours_round_trip() {
+        for v in contours() {
+            let c: ContourAsk = read(v.clone(), "/outline").unwrap();
+            assert_eq!(serde_json::to_value(&c).unwrap(), v);
+        }
+        let list = json!([{"start":["2 mm","2 mm"],"edges":[{"type":"line","to":["4 mm","2 mm"]},{"type":"line","to":["4 mm","4 mm"]},{"type":"line","to":["2 mm","2 mm"]}]}]);
+        let c: Vec<ContourAsk> = read(list.clone(), "/cutouts").unwrap();
+        assert_eq!(serde_json::to_value(&c).unwrap(), list);
+    }
+
+    #[test]
+    fn a_contours_fault_points_at_its_field() {
+        let e = read::<ContourAsk>(
+            json!({"start": [0, 0], "edges": [{"type": "line", "to": [1, 1]}, {"type": "arc", "to": [2, 2]}]}),
+            "/outline",
+        )
+        .unwrap_err();
+        assert_eq!(e.code, crate::error::Code::InvalidParam);
+        assert_eq!(e.details["pointer"], "/outline/edges/1/mid", "{e:?}");
+        assert_eq!(e.details["wanted"], "the field", "{e:?}");
+        let e = read::<ContourAsk>(
+            json!({"start": [0, 0], "edges": [{"type": "curve", "to": [1, 1]}]}),
+            "/outline",
+        )
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/outline/edges/0/type", "{e:?}");
+        assert_eq!(e.details["known"], json!(["line", "arc"]), "{e:?}");
+        let e = read::<ContourAsk>(
+            json!({"start": [0, 0], "edges": [{"to": [1, 1]}]}),
+            "/outline",
+        )
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/outline/edges/0/type", "{e:?}");
+        let e = read::<ContourAsk>(
+            json!({"start": [0, 0], "edges": [], "closed": true}),
+            "/outline",
+        )
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/outline/closed", "{e:?}");
+        assert_eq!(e.details["known"], json!(["start", "edges"]), "{e:?}");
+        let e = read::<ContourAsk>(
+            json!({"start": [0, 0], "edges": [{"type": "line", "to": [1.5, 0]}]}),
+            "/outline",
+        )
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/outline/edges/0/to/0", "{e:?}");
+        assert_eq!(
+            e.details["wanted"], "whole nanometres or a quantity such as \"0.5 mm\"",
+            "{e:?}"
+        );
+        let e = read::<ContourAsk>(json!({"start": [0], "edges": []}), "/outline").unwrap_err();
+        assert_eq!(e.details["pointer"], "/outline/start", "{e:?}");
     }
 }
