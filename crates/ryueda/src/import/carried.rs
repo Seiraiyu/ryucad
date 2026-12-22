@@ -4,8 +4,18 @@
 //! never the source's), and marked on every list of findings after.
 
 use super::record::{Carried, Options};
+use crate::board::shapes::BoardShapes;
 use crate::error::{Code, Result};
 use crate::id::Id;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+/// The planned boards' shapes [`via_in_pad`] built, for [`of_planned`]'s
+/// check (ryueda 23.C). A board's shapes read its rules' clearances and
+/// openings, never its waivers, so the waivers written between the two
+/// leave them as they were; building them once saved limesdr-usb's
+/// import its second pour fill (51 s on cox-worker-1).
+pub type Built = BTreeMap<Id, Arc<BoardShapes>>;
 
 /// The findings of every board `planned` holds for import `name`, as the
 /// import writes them, sorted by ID; `None` for an import with no board.
@@ -15,6 +25,7 @@ pub fn of_planned(
     m: &super::model::Import,
     opts: &Options,
     planned: &super::write::Planned,
+    built: &Built,
 ) -> Result<Option<Vec<Carried>>> {
     if m.boards.is_empty() {
         return Ok(None);
@@ -26,7 +37,11 @@ pub fn of_planned(
         let Some(b) = view.boards.get(&bid) else {
             continue;
         };
-        for f in crate::board::drc::check(&view, b)?.findings {
+        let check = match built.get(&bid) {
+            Some(s) => crate::board::drc::check_shapes(&view, b, s.clone())?,
+            None => crate::board::drc::check(&view, b)?,
+        };
+        for f in check.findings {
             if f.code == Code::WaiverUnused {
                 continue;
             }
@@ -58,7 +73,7 @@ pub fn via_in_pad(
     m: &super::model::Import,
     opts: &Options,
     planned: &mut super::write::Planned,
-) -> Result<()> {
+) -> Result<Built> {
     use super::model::{Note, ViaInPadFrom};
     use crate::board::rules::{RulesFile, Waiver};
     let mut todo = Vec::new();
@@ -84,8 +99,9 @@ pub fn via_in_pad(
             None => {}
         }
     }
+    let mut built = Built::new();
     if todo.is_empty() {
-        return Ok(());
+        return Ok(built);
     }
     let view = crate::write::proposed_with(session, &planned.writes, &planned.blobs)?;
     for (bid, source, why) in todo {
@@ -93,10 +109,13 @@ pub fn via_in_pad(
             continue;
         };
         // That rule alone: the whole check doubled a large board's import.
-        let found: Vec<crate::board::drc::Finding> = crate::board::drc::via_in_pad_of(&view, b)?
-            .into_iter()
-            .filter(|f| f.waived.is_none())
-            .collect();
+        let shapes = Arc::new(crate::board::shapes::build(&view, b)?);
+        let found: Vec<crate::board::drc::Finding> =
+            crate::board::drc::via_in_pad_of(&view, b, &shapes)?
+                .into_iter()
+                .filter(|f| f.waived.is_none())
+                .collect();
+        built.insert(bid.clone(), shapes);
         if !found.is_empty() {
             let path = crate::source::join(
                 &crate::board::file::board_dir(&bid),
@@ -143,7 +162,7 @@ pub fn via_in_pad(
             .with("waived", found.len()),
         );
     }
-    Ok(())
+    Ok(built)
 }
 
 /// What marking one import's findings found.

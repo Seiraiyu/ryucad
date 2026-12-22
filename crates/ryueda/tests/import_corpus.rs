@@ -487,7 +487,8 @@ fn the_via_in_pad_rule_alone_finds_what_the_whole_check_does() {
                 .into_iter()
                 .filter(|f| f.code == ryueda::error::Code::DrcViaInPad)
                 .collect();
-            let alone = ryueda::board::drc::via_in_pad_of(&p, b).unwrap();
+            let shapes = ryueda::board::shapes::build(&p, b).unwrap();
+            let alone = ryueda::board::drc::via_in_pad_of(&p, b, &shapes).unwrap();
             assert!(!whole.is_empty(), "{set}: no via in a pad");
             assert!(
                 whole.iter().all(|f| f.waived.is_some() == waived),

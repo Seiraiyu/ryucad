@@ -324,10 +324,10 @@ pub fn design_with(
         let _s = crate::profile::stage("import.plan");
         super::write::plan(session, &name, &model, &opts)?
     };
-    {
+    let built = {
         let _s = crate::profile::stage("import.via_in_pad");
-        super::carried::via_in_pad(session, &name, &model, &opts, &mut planned)?;
-    }
+        super::carried::via_in_pad(session, &name, &model, &opts, &mut planned)?
+    };
     let root = session.root().to_path_buf();
     if let Some(text) = super::write::models_line(
         session
@@ -353,7 +353,7 @@ pub fn design_with(
     }
     let findings = {
         let _s = crate::profile::stage("import.findings");
-        super::carried::of_planned(session, &name, &model, &opts, &planned)?
+        super::carried::of_planned(session, &name, &model, &opts, &planned, &built)?
     };
     let rec = Record {
         findings,
@@ -524,10 +524,10 @@ pub fn update_with(
     } = again(session, &id, &r, job, read)?;
     // The same waivers the import wrote (ryueda 23.C), before the source's
     // files are compared with ours.
-    {
+    let built = {
         let _s = crate::profile::stage("import.via_in_pad");
-        super::carried::via_in_pad(session, &id, &model, &r.options, &mut planned)?;
-    }
+        super::carried::via_in_pad(session, &id, &model, &r.options, &mut planned)?
+    };
     let attrs = crate::project::ATTRIBUTES;
     // What the source plans now: texts (the baseline's deletes dropped),
     // and models' bytes apart. `.gitattributes` isn't the import's to
@@ -617,7 +617,7 @@ pub fn update_with(
     }
     let findings = {
         let _s = crate::profile::stage("import.findings");
-        super::carried::of_planned(session, &id, &model, &r.options, &planned)?
+        super::carried::of_planned(session, &id, &model, &r.options, &planned, &built)?
     };
     let rec = Record {
         findings,
