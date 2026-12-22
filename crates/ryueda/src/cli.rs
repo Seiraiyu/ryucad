@@ -4395,6 +4395,8 @@ enum TitleBlockCmd {
     /// --logo-rect after it, on --variant (first by default).
     Put {
         id: String,
+        /// The template, as JSON: the text, @FILE reads it from FILE, -
+        /// from stdin.
         #[arg(long, value_name = "JSON")]
         json: String,
         #[arg(long = "logo", value_name = "FILE")]
@@ -4882,6 +4884,9 @@ enum CommentCmd {
         request: bool,
         #[arg(long, value_name = "WHERE")]
         area: Vec<String>,
+        /// One write the comment suggests, `{"method": …, "params": …}`,
+        /// checked as a dry run: the text, @FILE reads it from FILE, -
+        /// from stdin.
         #[arg(long, value_name = "JSON")]
         suggest: Option<String>,
         #[arg(long)]
@@ -9101,6 +9106,9 @@ fn command() -> clap::Command {
 /// 'NAME={…}'` for a `NAME=JSON` value, `Example: '{…}'` for a
 /// positional. A JSON flag is one whose value name holds `JSON`.
 fn example_line(a: &clap::Arg, path: &str) -> Option<String> {
+    if !a.get_action().takes_values() {
+        return None;
+    }
     let value_name = a
         .get_value_names()?
         .iter()
@@ -9732,58 +9740,79 @@ mod tests {
         assert!(e.message.contains("ryueda batch"), "{}", e.message);
     }
 
-    /// #1196: every JSON-valued flag's help names `@FILE` and `-`.
+    /// ryueda 15.C (design 1366; #1196): every flag the help marks JSON
+    /// (its value name holds `JSON`) has a registry entry whose example
+    /// reads as its type, and its help names `@FILE`, `-` (stdin) and the
+    /// example; every registry entry is a JSON flag of its command.
     #[test]
-    fn every_json_flags_help_names_a_file_and_stdin() {
-        const LONGS: [&str; 10] = [
-            "scope",
-            "scope2",
-            "ops",
-            "pins",
-            "footprints",
-            "outline",
-            "cutouts",
-            "stackup",
-            "contour",
-            "approvals",
-        ];
-        fn walk(c: &clap::Command, path: &str, bad: &mut Vec<String>, seen: &mut usize) {
+    fn every_json_flag_has_a_schema_and_a_valid_example() {
+        fn walk(
+            c: &clap::Command,
+            path: &str,
+            bad: &mut Vec<String>,
+            seen: &mut Vec<(String, String)>,
+        ) {
             for a in c.get_arguments() {
-                let id = a.get_id().as_str();
-                // `import kicad --footprints` is a folder, `libcomp sim set
-                // --pins` a comma list of pin numbers and `libcomp create
-                // --pins` a pin table's file (#1593), not JSON.
-                let json = (a.get_long().is_some_and(|l| LONGS.contains(&l))
-                    && !path.ends_with(" import kicad")
-                    && !path.ends_with(" libcomp sim set")
-                    && !path.ends_with(" libcomp create")
-                    && !(path.ends_with(" sim create") && id == "scope"))
-                    || (path.ends_with(" pdm configure") && id == "properties")
-                    || (path.ends_with(" standards set") && id == "patch")
-                    || (path.ends_with(" merge resolve") && id == "value");
-                if json {
-                    *seen += 1;
-                    let help = a.get_help().map(ToString::to_string).unwrap_or_default();
-                    if !(help.contains("@FILE") && help.contains("stdin")) {
-                        bad.push(format!("{path} {id}"));
-                    }
+                // A switch named `json` (`query --json`) has clap's value
+                // name `JSON` but takes no value.
+                let json = a.get_action().takes_values()
+                    && a.get_value_names()
+                        .is_some_and(|v| v.iter().any(|n| n.contains("JSON")));
+                if !json {
+                    continue;
+                }
+                let long = a.get_long().unwrap_or(a.get_id().as_str()).to_owned();
+                seen.push((path.to_owned(), long.clone()));
+                let Some(f) = ryueda::schema::flag(path, &long) else {
+                    bad.push(format!("{path} --{long}: no schema::FLAGS entry"));
+                    continue;
+                };
+                if let Err(e) = (f.check)((f.example)()) {
+                    bad.push(format!(
+                        "{path} --{long}: its example doesn't read: {}",
+                        e.message
+                    ));
+                }
+                let help = a
+                    .get_long_help()
+                    .or(a.get_help())
+                    .map(ToString::to_string)
+                    .unwrap_or_default();
+                if !(help.contains("@FILE") && help.contains("stdin") && help.contains("Example: "))
+                {
+                    bad.push(format!(
+                        "{path} --{long}: its help doesn't name @FILE, - (stdin) and the example"
+                    ));
                 }
             }
             for s in c.get_subcommands() {
-                walk(s, &format!("{path} {}", s.get_name()), bad, seen);
+                let p = if path.is_empty() {
+                    s.get_name().to_owned()
+                } else {
+                    format!("{path} {}", s.get_name())
+                };
+                walk(s, &p, bad, seen);
             }
         }
-        let (bad, seen) = std::thread::Builder::new()
+        let (mut bad, seen) = std::thread::Builder::new()
             .stack_size(crate::STACK)
             .spawn(|| {
-                let (mut bad, mut seen) = (Vec::new(), 0);
-                walk(&Cli::command(), "ryueda", &mut bad, &mut seen);
+                let (mut bad, mut seen) = (Vec::new(), Vec::new());
+                walk(&command(), "", &mut bad, &mut seen);
                 (bad, seen)
             })
             .unwrap()
             .join()
             .unwrap();
-        assert!(seen >= 20, "only {seen} JSON flags found");
+        for f in ryueda::schema::FLAGS {
+            if !seen.iter().any(|(c, l)| c == f.command && l == f.long) {
+                bad.push(format!(
+                    "{} --{}: in schema::FLAGS but no such JSON flag",
+                    f.command, f.long
+                ));
+            }
+        }
+        assert!(seen.len() >= 30, "only {} JSON flags found", seen.len());
         assert!(bad.is_empty(), "{bad:#?}");
     }
 
