@@ -140,13 +140,11 @@ pub(crate) struct Chain {
 }
 
 impl Chain {
-    /// Which of spec `k`'s faces is its rail face: 0 or 1.
-    pub(crate) fn rail_side(&self, specs: &[Spec], k: usize) -> usize {
-        let p = self
-            .edges
-            .iter()
-            .position(|&(j, _)| j == k)
-            .expect("an edge of the chain");
+    /// Which of the faces of the spec at place `p` along the chain is its
+    /// rail face: 0 or 1. Callers pass the place they iterate by, so a
+    /// long chain costs no search per edge (#1851).
+    pub(crate) fn rail_side_at(&self, specs: &[Spec], p: usize) -> usize {
+        let k = self.edges[p].0;
         usize::from(specs[k].faces[1] == self.rail_faces[p])
     }
 
@@ -164,7 +162,7 @@ impl Chain {
         }
         let mut c = self.clone();
         for (p, &(k, _)) in self.edges.iter().enumerate() {
-            c.rail_faces[p] = specs[k].faces[1 - self.rail_side(specs, k)];
+            c.rail_faces[p] = specs[k].faces[1 - self.rail_side_at(specs, p)];
         }
         Some(c)
     }
@@ -928,6 +926,22 @@ mod tests {
         let c = chains_of(&b, &[fillet(b.edge(e).unwrap().name, 0.1)]).unwrap();
         assert_eq!(c[0].classes, [Class::Closed]);
         assert!(c[0].closed);
+    }
+
+    /// A chain's rail side read by its place along the chain (#1851): at
+    /// every place of the slot's cap, the side whose face is the rail
+    /// face there.
+    #[test]
+    fn rail_sides_are_read_by_place() {
+        let b = slot();
+        let caps = cap_edges(&b, 1.0);
+        let blends: Vec<EdgeBlend> = caps.iter().map(|&n| fillet(n, 0.1)).collect();
+        let specs = resolve(&b, &blends).unwrap();
+        let c = chains(&b, &specs).unwrap();
+        for (p, &(k, _)) in c[0].edges.iter().enumerate() {
+            let side = c[0].rail_side_at(&specs, p);
+            assert_eq!(specs[k].faces[side], c[0].rail_faces[p]);
+        }
     }
 
     #[test]

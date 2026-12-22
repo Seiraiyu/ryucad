@@ -679,7 +679,7 @@ fn fillet_partial(
             return Err(BlendError::Uncertain { at: other.name }.into());
         }
     }
-    let rail_side = chain.rail_side(specs, k);
+    let rail_side = chain.rail_side_at(specs, edges[0]);
     let sides = [rail_side, 1 - rail_side];
     let faces = sides.map(|i| spec.faces[i]);
     let surfaces = sides.map(|i| s.supports[i].clone());
