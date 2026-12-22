@@ -7415,7 +7415,25 @@ fn read_json_flags(cmd: &mut Command, here: &Path, stdin: &mut bool) -> Result<(
         Command::Annotations(
             AnnotationsCmd::Add { marks, .. } | AnnotationsCmd::Edit { marks, .. },
         ) => marks.read_json(here, stdin)?,
+        Command::Merge(MergeCmd::Resolve { value: Some(v), .. }) => {
+            read_text("--value", v, here, stdin)?
+        }
+        Command::Config(ConfigCmd::Set { value, .. }) => read_text("VALUE", value, here, stdin)?,
+        Command::Annotations(AnnotationsCmd::Propose { request, .. }) => {
+            *request = ryu_doc::arg::json_text("--request", request, here, stdin)?
+        }
         _ => {}
+    }
+    Ok(())
+}
+
+/// A flag whose text is JSON or else a string (`merge resolve --value`,
+/// `config set`'s value): `@FILE` or `-` read into it (#1196), its line
+/// endings trimmed so a file's `13 mm` is the string it says.
+fn read_text(flag: &str, given: &mut String, here: &Path, stdin: &mut bool) -> Result<()> {
+    if deferred(given) {
+        let text = ryu_doc::arg::json_text(flag, given, here, stdin)?;
+        *given = text.trim_end_matches(['\r', '\n']).to_owned();
     }
     Ok(())
 }
@@ -9331,6 +9349,32 @@ mod tests {
             assert!(
                 matches!(&cli.command, Command::Open { dir: Some(d) } if d == &PathBuf::from("."))
             );
+        });
+    }
+
+    /// #1196: config set's value and propose's request read `@FILE`
+    /// against `here`; a value's text keeps meaning a string.
+    #[test]
+    fn text_flags_read_a_file_against_here() {
+        on_cli_stack(|| {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("t.txt"), "dark\n").unwrap();
+            std::fs::write(
+                dir.path().join("r.json"),
+                r#"{"method": "feature.edit", "params": {"part": "p", "id": "b"}}"#,
+            )
+            .unwrap();
+            let here = dir.path().to_owned();
+            let read = move |args: &[&str]| -> Value {
+                let mut cli = Cli::try_parse_from(args).unwrap();
+                read_json_flags(&mut cli.command, &here, &mut false).unwrap();
+                serde_json::to_value(request(&cli.command).unwrap()).unwrap()
+            };
+            let v = read(&["ryucad", "config", "set", "ui.theme", "@t.txt"]);
+            assert_eq!(v["params"]["value"], "dark", "{v}");
+            assert_eq!(read(&["ryucad", "config", "set", "ui.theme", "dark"]), v);
+            let v = read(&["ryucad", "annotations", "propose", "--request", "@r.json"]);
+            assert_eq!(v["params"]["request"]["method"], "feature.edit", "{v}");
         });
     }
 
