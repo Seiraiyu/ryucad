@@ -2209,7 +2209,7 @@ fn strictly_in_convex(
     inner: &[(Polarity, poly::Rings)],
     outer: &[(Polarity, poly::Rings)],
 ) -> bool {
-    use ryu_board::geom::orient;
+    use ryu_board::geom::{Point, orient};
     let [(Polarity::Positive, o)] = outer else {
         return false;
     };
@@ -2244,17 +2244,43 @@ fn strictly_in_convex(
     if turns > 2 {
         return false;
     }
+    // The corners alone, a straight run's middle points dropped, so the
+    // fan from the first corner splits the ring into wedges a point is
+    // found in by halving.
+    let hull: Vec<Point> = (0..n)
+        .filter(|&k| orient(ring[(k + n - 1) % n], ring[k], ring[(k + 1) % n]) != 0)
+        .map(|k| ring[k])
+        .collect();
+    let m = hull.len();
+    if m < 3 {
+        return false;
+    }
+    let s = |v: i128| v.signum() * sign;
+    let (o, first, last) = (hull[0], hull[1], hull[m - 1]);
+    let strictly_inside = |q: Point| {
+        // Strictly left of the ring's first and last edges, then of the
+        // edge closing the wedge q lies in. The fan's diagonals are
+        // inside the ring, so a point on one is inside its wedges.
+        if s(orient(o, first, q)) <= 0 || s(orient(last, o, q)) <= 0 {
+            return false;
+        }
+        let (mut lo, mut hi) = (1, m - 1);
+        while hi - lo > 1 {
+            let mid = (lo + hi) / 2;
+            if s(orient(o, hull[mid], q)) >= 0 {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        s(orient(hull[lo], hull[hi], q)) > 0
+    };
     !inner.is_empty()
         && inner.iter().all(|(pol, r)| {
             *pol == Polarity::Positive
-                && r.rings.iter().all(|pts| {
-                    pts.iter().all(|&q| {
-                        (0..n).all(|k| {
-                            let (a, b) = edge(k);
-                            orient(a, b, q).signum() == sign
-                        })
-                    })
-                })
+                && r.rings
+                    .iter()
+                    .all(|pts| pts.iter().all(|&q| strictly_inside(q)))
         })
 }
 
