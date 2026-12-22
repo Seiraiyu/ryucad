@@ -799,8 +799,10 @@ fn paired(
     Value::Object(out)
 }
 
-/// The fields of a sketch entity or constraint that name another entity.
-pub const NAMES: [&str; 6] = ["start", "end", "center", "a", "b", "about"];
+/// The fields of a sketch entity or constraint that name another entity:
+/// a curve's points, a constraint's entities, a text's anchor (ryucad
+/// 55.B).
+pub const NAMES: [&str; 7] = ["start", "end", "center", "a", "b", "about", "at"];
 
 /// The fields that are solver state: a point's position, a circle's
 /// radius.
@@ -920,8 +922,8 @@ fn members(
 }
 
 /// One entity or constraint changed on both sides: per field, positions
-/// from the side that moved them. Its `type` changing makes the rest of it
-/// one value.
+/// from the side that moved them, a text's font one value. Its `type`
+/// changing makes the rest of it one value.
 fn member(walk: &mut Walk, at: &str, base: &Value, ours: &Value, theirs: &Value) -> Option<Value> {
     let (Some(b), Some(o), Some(t)) = (base.as_object(), ours.as_object(), theirs.as_object())
     else {
@@ -942,7 +944,20 @@ fn member(walk: &mut Walk, at: &str, base: &Value, ours: &Value, theirs: &Value)
         out.retain(|k, _| !POSITIONS.contains(&k.as_str()));
         out
     } else {
-        walk.object(at, b, o, t, &POSITIONS)
+        // A text's font is one value: its file and hash belong together.
+        let mut out = walk.object(at, b, o, t, &[POSITIONS[0], POSITIONS[1], "font"]);
+        let (fb, fo, ft) = (b.get("font"), o.get("font"), t.get("font"));
+        let font = if fo == ft || ft == fb {
+            fo.cloned()
+        } else if fo == fb {
+            ft.cloned()
+        } else {
+            walk.conflict(&format!("{at}/font"), Kind::Value, fb, fo, ft)
+        };
+        if let Some(f) = font {
+            out.insert("font".to_owned(), f);
+        }
+        out
     };
     let shape = if retyped && fixed(Some(ours)) == fixed(Some(base)) {
         t
@@ -2983,6 +2998,77 @@ mod tests {
             }),
             json!({"d1": {"type": "length", "a": "l1", "value": "10 mm"}}),
         )
+    }
+
+    /// The base sketch with a text `t1` on `p3`.
+    fn text_sketch() -> Value {
+        let mut v = base_sketch();
+        v["entities"]["t1"] =
+            json!({"type": "text", "text": "MERRY", "at": "p3", "height": "7 mm"});
+        v
+    }
+
+    #[test]
+    fn a_texts_fields_merge_per_field_and_its_font_is_one_value() {
+        let base = text_sketch();
+        let mut ours = base.clone();
+        ours["entities"]["t1"]["text"] = json!("MERRY CHRISTMAS");
+        let mut theirs = base.clone();
+        theirs["entities"]["t1"]["height"] = json!("8 mm");
+        let m = merge(Some(&base), &ours, &theirs);
+        assert!(m.is_clean(), "{:?}", m.conflicts);
+        assert_eq!(m.value["entities"]["t1"]["text"], "MERRY CHRISTMAS");
+        assert_eq!(m.value["entities"]["t1"]["height"], "8 mm");
+        // One side's font: all of it, path and hash together.
+        let a = "aa".repeat(32);
+        let b = "bb".repeat(32);
+        let mut base = text_sketch();
+        base["entities"]["t1"]["font"] = json!({"file": "fonts/A.ttf", "blake3": a});
+        let mut ours = base.clone();
+        ours["entities"]["t1"]["font"] = json!({"file": "fonts/B.ttf", "blake3": b});
+        let theirs = base.clone();
+        let m = merge(Some(&base), &ours, &theirs);
+        assert!(m.is_clean());
+        assert_eq!(
+            m.value["entities"]["t1"]["font"],
+            ours["entities"]["t1"]["font"]
+        );
+        // Both changed it: one conflict at the font, ours in place.
+        let mut theirs = base.clone();
+        theirs["entities"]["t1"]["font"] =
+            json!({"file": "fonts/A.ttf", "blake3": "cc".repeat(32)});
+        let m = merge(Some(&base), &ours, &theirs);
+        assert_eq!(
+            m.conflicts.keys().collect::<Vec<_>>(),
+            ["/entities/t1/font"]
+        );
+        assert_eq!(
+            m.value["entities"]["t1"]["font"],
+            ours["entities"]["t1"]["font"]
+        );
+    }
+
+    #[test]
+    fn a_point_a_text_still_names_comes_back() {
+        let base = text_sketch();
+        let mut ours = base.clone();
+        ours["entities"].as_object_mut().unwrap().remove("p3");
+        ours["entities"]["t1"]["at"] = json!("p1");
+        let mut theirs = base.clone();
+        theirs["entities"]["t1"]["text"] = json!("MERRY CHRISTMAS");
+        // Theirs removed p3 while ours kept the text on it.
+        let mut ours2 = base.clone();
+        ours2["entities"]["t1"]["height"] = json!("9 mm");
+        let mut theirs2 = base.clone();
+        theirs2["entities"].as_object_mut().unwrap().remove("p3");
+        let m = merge(Some(&base), &ours2, &theirs2);
+        assert!(
+            m.conflicts.contains_key("/entities/p3"),
+            "{:?}",
+            m.conflicts
+        );
+        assert_eq!(m.value["entities"]["p3"], base["entities"]["p3"]);
+        let _ = (ours, theirs);
     }
 
     #[test]

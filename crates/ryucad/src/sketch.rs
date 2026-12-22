@@ -754,13 +754,14 @@ pub fn stale_warning(id: &Id) -> Value {
     })
 }
 
-/// An entity type's prefix for generated IDs: `p3`, `l2`, `a1`, `ci4`.
+/// An entity type's prefix for generated IDs: `p3`, `l2`, `a1`, `ci4`, `t1`.
 fn prefix(ty: &str) -> &'static str {
     match ty {
         "point" => "p",
         "line" => "l",
         "arc" => "a",
         "circle" => "ci",
+        "text" => "t",
         t if ConstraintType::parse(t).is_ok_and(|t| t.value().is_some()) => "d",
         _ => "c",
     }
@@ -1587,6 +1588,16 @@ pub(crate) mod tests {
     /// a line), circles and arcs on any IDs, and constraints of every type
     /// on any IDs with any value. Between them the refusals give every
     /// reason a file can meet, so no rule goes untested.
+    #[test]
+    fn a_texts_generated_id_is_t() {
+        assert_eq!(prefix("text"), "t");
+        let mut s = rectangle();
+        let t = |n: &str| Id::parse(n, "entity").unwrap();
+        assert_eq!(super::fresh(&s, prefix("text")), t("t1"));
+        s.entities.insert(t("t4"), s.entities[&t("p1")].clone());
+        assert_eq!(super::fresh(&s, prefix("text")), t("t5"));
+    }
+
     #[test]
     fn the_files_checks_and_the_solvers_agree() {
         use crate::doc::sketch::Entity as DocEntity;
