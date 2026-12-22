@@ -372,6 +372,22 @@ pub const FLAGS: &[Flag] = &[
         crate::input::OrNone<crate::si::cmd::LimitsAsk>,
         {"insertion_loss": [{"to": "1 GHz", "db": "0.5"}]}
     ),
+    flag!(
+        "board rules add",
+        "scope",
+        "/scope",
+        crate::query::Query,
+        {"all": [{"part": "U1"}, {"not": {"kind": "via"}}]}
+    ),
+    flag!("board rules add", "scope2", "/scope2", crate::query::Query, {"class": "power"}),
+    flag!("board rules edit", "scope", "/scope", crate::query::Query, {"net": "GND"}),
+    flag!(
+        "board rules edit",
+        "scope2",
+        "/scope2",
+        crate::query::Query,
+        {"any": [{"footprint": "*0603*"}, {"side": "bottom"}]}
+    ),
 ];
 
 /// The flag `--long` of `command`.

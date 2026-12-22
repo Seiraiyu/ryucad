@@ -3106,8 +3106,10 @@ fn dispatch(
             session,
             &board,
             &id,
-            &scope,
-            scope2.as_ref(),
+            &serde_json::to_value(&scope).expect("inputs serialize"),
+            scope2
+                .map(|q| serde_json::to_value(q).expect("inputs serialize"))
+                .as_ref(),
             priority,
             label.as_deref(),
             &set,
@@ -3128,8 +3130,12 @@ fn dispatch(
             session,
             &board,
             &id,
-            scope.as_ref(),
-            scope2.as_ref(),
+            scope
+                .map(|q| serde_json::to_value(q).expect("inputs serialize"))
+                .as_ref(),
+            scope2
+                .map(|q| serde_json::to_value(q).expect("inputs serialize"))
+                .as_ref(),
             no_scope2,
             priority,
             label.as_deref(),

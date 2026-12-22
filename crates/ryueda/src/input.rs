@@ -68,7 +68,13 @@ fn pointer_of(path: &serde_path_to_error::Path) -> String {
                 out.push('/');
                 out.push_str(&key.replace('~', "~0").replace('/', "~1"));
             }
-            Segment::Enum { .. } | Segment::Unknown => {}
+            // An externally tagged variant (`{"all": [...]}`): its name is
+            // the key in the JSON. Internally tagged ops never make one.
+            Segment::Enum { variant } => {
+                out.push('/');
+                out.push_str(&variant.replace('~', "~0").replace('/', "~1"));
+            }
+            Segment::Unknown => {}
         }
     }
     out

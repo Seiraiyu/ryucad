@@ -1498,9 +1498,11 @@ pub enum Request {
     BoardRulesAdd {
         board: String,
         id: String,
-        scope: serde_json::Value,
+        /// Where it applies: a query (`{"net": "GND"}`, `{"all": [...]}`).
+        scope: crate::query::Query,
+        /// For a pair rule, the other item's query.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        scope2: Option<serde_json::Value>,
+        scope2: Option<crate::query::Query>,
         priority: i64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
@@ -1513,9 +1515,9 @@ pub enum Request {
         board: String,
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        scope: Option<serde_json::Value>,
+        scope: Option<crate::query::Query>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        scope2: Option<serde_json::Value>,
+        scope2: Option<crate::query::Query>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         no_scope2: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4115,5 +4117,29 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(e.details["pointer"], "/contour/edges/0/mid", "{e:?}");
+    }
+
+    #[test]
+    fn rule_scopes_are_typed_on_the_wire() {
+        use serde_json::json;
+        let r = Request::from_rpc(
+            "board.rules.add",
+            Some(json!({"board": "b", "id": "r", "scope": {"part": "R1"}, "scope2": {"net": "GND"}, "priority": 1, "set": ["clearance=0.2mm"]})),
+        )
+        .unwrap();
+        assert_eq!(r.params()["scope2"], json!({"net": "GND"}));
+        let e = Request::from_rpc(
+            "board.rules.edit",
+            Some(json!({"board": "b", "id": "r", "scope": {"any": [{"prt": "R1"}]}})),
+        )
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/scope/any/0", "{e:?}");
+        assert!(
+            e.details["known"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("part")),
+            "{e:?}"
+        );
     }
 }

@@ -2356,10 +2356,10 @@ enum RulesCmd {
         board: String,
         id: String,
         /// Where it applies: a JSON query, @FILE, or - for stdin.
-        #[arg(long)]
+        #[arg(long, value_name = "JSON")]
         scope: String,
         /// For a pair rule, the other item's query: JSON, @FILE, or - for stdin.
-        #[arg(long)]
+        #[arg(long, value_name = "JSON")]
         scope2: Option<String>,
         #[arg(long)]
         priority: i64,
@@ -2375,10 +2375,10 @@ enum RulesCmd {
         board: String,
         id: String,
         /// A new scope: a JSON query, @FILE, or - for stdin.
-        #[arg(long)]
+        #[arg(long, value_name = "JSON")]
         scope: Option<String>,
         /// A new pair scope: a JSON query, @FILE, or - for stdin.
-        #[arg(long)]
+        #[arg(long, value_name = "JSON")]
         scope2: Option<String>,
         /// Make it a single-scope rule again.
         #[arg(long)]
@@ -8064,8 +8064,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         })) => Request::BoardRulesAdd {
             board: board.clone(),
             id: id.clone(),
-            scope: json_arg("--scope", scope)?,
-            scope2: scope2.as_deref().map(|q| json_arg("--scope2", q)).transpose()?,
+            scope: json_typed("--scope", "/scope", scope)?,
+            scope2: scope2.as_deref().map(|q| json_typed("--scope2", "/scope2", q)).transpose()?,
             priority: *priority,
             label: label.clone(),
             set: set.clone(),
@@ -8085,8 +8085,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         })) => Request::BoardRulesEdit {
             board: board.clone(),
             id: id.clone(),
-            scope: scope.as_deref().map(|q| json_arg("--scope", q)).transpose()?,
-            scope2: scope2.as_deref().map(|q| json_arg("--scope2", q)).transpose()?,
+            scope: scope.as_deref().map(|q| json_typed("--scope", "/scope", q)).transpose()?,
+            scope2: scope2.as_deref().map(|q| json_typed("--scope2", "/scope2", q)).transpose()?,
             no_scope2: *no_scope2,
             priority: *priority,
             label: label.clone(),
