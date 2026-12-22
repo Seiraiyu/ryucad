@@ -968,6 +968,79 @@ pour_neck exit 1 "Pour neck"
   rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
   rule_kind str `plane_neck_min`.
 
+copper_antenna exit 1 "Track end touching nothing"
+  net str The net.
+  layer str The copper layer.
+  at arr The open end: `[x, y]`, nanometres.
+  length_nm num The stub's length from its last junction, in nanometres.
+  via str The via, by ID, when the antenna is a via.
+  reach_nm num How far from `at` the finding looks, in nanometres: an edit nearer judges it again.
+
+copper_acute_angle exit 1 "Acute copper angle"
+  net str The net.
+  layer str The copper layer.
+  at arr The angle's corner: `[x, y]`, nanometres.
+  angle_mdeg num The angle, in millidegrees.
+  rule_mdeg num The least angle the rule asks, in millidegrees.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `acute_angle_min`.
+  with str What the track meets there: `track`, `pad` or `pour`.
+
+copper_sliver exit 1 "Copper sliver"
+  net str The net.
+  layer str The copper layer.
+  at arr Where the sliver is: `[x, y]`, nanometres.
+  width_nm num The sliver's width, to 1 µm below.
+  rule_nm num The least width the rule asks, in nanometres.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `copper_sliver_min`.
+  reach_nm num How far from `at` the finding looks, in nanometres: an edit nearer judges it again.
+
+drc_layer_pair exit 1 "Via span outside the layer pairs"
+  from str The via's first layer.
+  to str Its last layer.
+  allowed arr The layer pairs the rule allows, as `[from, to]` names.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `layer_pairs`.
+
+smd_to_corner exit 1 "Pad exit shorter than its straight run"
+  net str The net.
+  layer str The copper layer.
+  at arr The bend: `[x, y]`, nanometres.
+  length_nm num The straight run from the pad's edge to the bend.
+  rule_nm num The least straight run the rule asks, in nanometres.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `smd_to_corner`.
+
+smd_neck exit 1 "Track wider than its pad allows"
+  net str The net.
+  width_nm num The track's width, in nanometres.
+  pad_nm num The pad's narrower side, in nanometres.
+  share_ppm num The track's width as a share of that side, in parts per million.
+  rule_ppm num The largest share the rule allows, in parts per million.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `smd_neck`.
+
+smd_entry exit 1 "Track entering a pad where it shouldn't"
+  net str The net.
+  side str Where the track enters: `end`, `side` or `round`.
+  corner bool Whether it enters at a corner.
+  angle_mdeg num Its angle off the edge's normal, in millidegrees.
+  at arr Where it enters: `[x, y]`, nanometres.
+  wanted obj The rule's `sides`, `corners` and `angle`.
+  broken arr Which of them the entry breaks: `sides`, `corner`, `angle`.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `smd_entry`.
+
+smd_to_plane exit 1 "Pad far from its plane's via"
+  net str The net.
+  length_nm num The copper path from the pad to the plane's via, or null when none reaches.
+  reached bool Whether any via into the plane was reached.
+  via str The nearest via into the plane, by ID, or null.
+  rule_nm num The longest path the rule allows, in nanometres.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `smd_to_plane_max`.
+
 route_blocked exit 1 "Route blocked"
   by str What blocked the route, by its board reference.
   board str The board a write is refused on, when the request guard refused it (ryueda 15.A).

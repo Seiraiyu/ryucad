@@ -78,8 +78,15 @@ fn seeded_boards_are_clean_and_each_fault_is_exactly_its_finding() {
                 fault: Some(Fault::Overlap(m)),
                 ..spec.clone()
             });
+            // The moved part's tracks stay where they were, so they now
+            // enter its pads off their axis (ryueda 16.D's smd_entry and
+            // smd_to_corner): not the fault judged here.
+            let over_codes: Vec<Code> = codes(&over)
+                .into_iter()
+                .filter(|c| !matches!(c, Code::SmdEntry | Code::SmdToCorner))
+                .collect();
             assert_eq!(
-                codes(&over),
+                over_codes,
                 [Code::DrcCourtyardOverlap],
                 "seed {seed}: {over:?}"
             );
@@ -228,6 +235,71 @@ fn plane_faults_give_exactly_their_findings() {
                         _ => assert_eq!(x.details["reference"], "in2", "{x:?}"),
                     }
                 }
+            }
+        }
+    }
+}
+
+/// ryueda 16.D's copper and SMT faults (plan 1546 Task 20): each, drawn on
+/// a seeded board that is clean without it, gives exactly its code, on
+/// one thread and eight.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: seeded boards")]
+fn copper_and_smt_faults_give_exactly_their_findings() {
+    let on = |spec: &Spec, threads: usize| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| check(spec))
+    };
+    for seed in 0..8u64 {
+        let base = board_gen::seeded(seed);
+        let n = (0..base.count())
+            .find(|&n| base.straight(n))
+            .expect("a straight connection");
+        let four = Spec {
+            layers: 4,
+            ..base.clone()
+        };
+        let seeded = board_gen::seeded(seed);
+        let planes = Spec {
+            layers: 4,
+            planes: true,
+            cols: 6,
+            via_every: 4,
+            parts: seeded.parts.max(12),
+            ..seeded
+        };
+        for clean in [&base, &four, &planes] {
+            let f = check(clean);
+            assert!(f.is_empty(), "seed {seed}: {f:#?}");
+        }
+        let cases = [
+            (&base, Fault::Antenna(n), Code::CopperAntenna),
+            (&base, Fault::AcuteJoin(n), Code::CopperAcuteAngle),
+            (&base, Fault::Sliver, Code::CopperSliver),
+            (&four, Fault::LayerPair, Code::DrcLayerPair),
+            (&base, Fault::CornerBend(n), Code::SmdToCorner),
+            (&base, Fault::NeckDown(n), Code::SmdNeck),
+            (&base, Fault::CornerEntry(n), Code::SmdEntry),
+            // Connection 0 goes by through vias, its net `in2`'s plane.
+            (&planes, Fault::FarCap(0), Code::SmdToPlane),
+        ];
+        for (spec, fault, code) in cases {
+            let spec = Spec {
+                fault: Some(fault),
+                ..spec.clone()
+            };
+            for threads in [1, 8] {
+                let f = on(&spec, threads);
+                let mut c = codes(&f);
+                c.dedup();
+                assert_eq!(
+                    c,
+                    &[code][..],
+                    "seed {seed}, {fault:?}, {threads} threads: {f:#?}"
+                );
             }
         }
     }
@@ -422,10 +494,17 @@ fn each_seeded_layer_fault_gives_its_finding() {
                 .filter(|f| f.code == Code::CopperDangling)
                 .count();
             assert_eq!(stranded, 1, "seed {seed}: {moved:?}");
+            // And four antennae (ryueda 16.D): the stranded leg's two ends,
+            // and both blind vias, now joined on the top alone.
+            let antennae = moved
+                .iter()
+                .filter(|f| f.code == Code::CopperAntenna)
+                .count();
+            assert_eq!(antennae, 4, "seed {seed}: {moved:?}");
             assert_eq!(
                 moved.len(),
-                4,
-                "seed {seed}: the two spans, the open and the stranded leg: {moved:?}"
+                8,
+                "seed {seed}: the two spans, the open, the stranded leg and its antennae: {moved:?}"
             );
             inner_moves += 1;
         }
@@ -434,9 +513,11 @@ fn each_seeded_layer_fault_gives_its_finding() {
                 fault: Some(Fault::ViaToIn1(v)),
                 ..spec.clone()
             });
+            // The cut-off bottom leg's end and the via, joined on the top
+            // alone, are antennae too (ryueda 16.D).
             assert_eq!(
                 set(&cut),
-                ["NetOpen", "DrcViaSpan"]
+                ["NetOpen", "DrcViaSpan", "CopperAntenna"]
                     .map(String::from)
                     .into_iter()
                     .collect(),
@@ -453,8 +534,13 @@ fn each_seeded_layer_fault_gives_its_finding() {
             });
             // The stub is another net's track on its own, so it is also
             // copper reaching none of its net's pads (#1388).
+            // Its two ends touch nothing: antennae (ryueda 16.D).
+            let (ends, rest): (Vec<Code>, Vec<Code>) = codes(&gap)
+                .into_iter()
+                .partition(|c| *c == Code::CopperAntenna);
+            assert_eq!(ends.len(), 2, "seed {seed}: {gap:?}");
             assert_eq!(
-                codes(&gap),
+                rest,
                 [Code::CopperDangling, Code::DrcHoleClearance],
                 "seed {seed}: {gap:?}"
             );
@@ -474,8 +560,12 @@ fn each_seeded_layer_fault_gives_its_finding() {
                 ..spec.clone()
             });
             assert!(!flipped.is_empty(), "seed {seed}");
+            // Its tracks, left on the top, now end on nothing: antennae
+            // (ryueda 16.D).
             assert!(
-                flipped.iter().all(|f| f.code == Code::NetOpen),
+                flipped
+                    .iter()
+                    .all(|f| matches!(f.code, Code::NetOpen | Code::CopperAntenna)),
                 "seed {seed}: {flipped:?}"
             );
         }
@@ -881,8 +971,12 @@ fn the_legaliser_finds_room_or_says_why() {
         std::fs::write(&path, text).unwrap();
         let p = ryueda::project::Project::load(d.path()).unwrap();
         let moved = drc::check(&p, &p.boards[&id]).unwrap();
+        // Its tracks now end where its pads were: antennae (ryueda 16.D).
         assert!(
-            moved.findings.iter().all(|f| f.code == Code::NetOpen),
+            moved
+                .findings
+                .iter()
+                .all(|f| matches!(f.code, Code::NetOpen | Code::CopperAntenna)),
             "seed {seed}: {:?}",
             moved.findings
         );
@@ -1172,6 +1266,9 @@ fn live_equals_a_rebuild_after_every_edit() {
     use ryueda::board::live::{Live, Update, said};
     let mut how = std::collections::BTreeMap::new();
     let mut renames_named = 0;
+    // How often each of 16.D's edit-judged codes stood after an edit: the
+    // property proves their live scoping only where they come up.
+    let mut seen_16d = std::collections::BTreeMap::new();
     let id = ryueda::id::Id::parse("main", "board").unwrap();
     for seed in 0..16u64 {
         // Half the seeds under inert scoped rules (ryueda 16.A), so live
@@ -1189,7 +1286,12 @@ fn live_equals_a_rebuild_after_every_edit() {
                 1 => Some(serde_json::json!({"defaults": {
                 "connect": {"spokes": 3, "angle": 45}, "plane_clearance_nm": 250000,
                 "plane_neck_min_nm": 200000, "return_path": "warning"}})),
-                _ => None,
+                // And the rest under 16.D's: a layer pair, a wider least
+                // sliver, a longer straight run out of pads, and an SMD
+                // capacitor's plane distance on every part.
+                _ => Some(serde_json::json!({"defaults": {
+                "layer_pairs": [["top", "bottom"]], "copper_sliver_min_nm": 200000,
+                "smd_to_corner_nm": 400000, "smd_to_plane_max_nm": 3000000}})),
             },
             ..board_gen::seeded_multilayer(seed)
         };
@@ -1250,9 +1352,10 @@ fn live_equals_a_rebuild_after_every_edit() {
             // (ryueda 8.B); 12 and 13 move a pour's islands and open a net
             // (ryueda 21.C: the kept view, compare and measures).
             // Kind 11 renames a net (ryueda 18.B): the carried pieces
-            // must not keep the old names in the findings.
+            // must not keep the old names in the findings. Kind 14 adds a
+            // stub off a track (ryueda 16.D's antennae, angles and pads).
             let mut renamed = false;
-            match board_gen::next(&mut r) % 14 {
+            match board_gen::next(&mut r) % 15 {
                 10 if history.len() > 1 => {
                     history.pop();
                     files = history.last().unwrap().clone();
@@ -1281,6 +1384,22 @@ fn live_equals_a_rebuild_after_every_edit() {
             *how.entry(format!("{:?}", live.update(&p, b).unwrap()))
                 .or_insert(0) += 1;
             let fresh = ryueda::board::drc::check(&p, b).unwrap();
+            for f in &fresh.findings {
+                let code = serde_json::to_value(f.code).unwrap();
+                let code = code.as_str().unwrap().to_owned();
+                if [
+                    "copper_acute_angle",
+                    "copper_antenna",
+                    "copper_sliver",
+                    "smd_to_corner",
+                    "smd_entry",
+                    "smd_neck",
+                ]
+                .contains(&code.as_str())
+                {
+                    *seen_16d.entry(code).or_insert(0) += 1;
+                }
+            }
             let now = said(&fresh);
             assert_eq!(said(live.check()), now, "seed {seed} step {step}");
             // A rename moves no copper, so what the check says moves
@@ -1317,6 +1436,19 @@ fn live_equals_a_rebuild_after_every_edit() {
     // Some rename must reach a finding's message, or the step proves
     // nothing about the names carried.
     assert!(renames_named > 0, "no renamed net named by a finding");
+    println!("16.D codes after edits: {seen_16d:?}");
+    for code in ["copper_acute_angle", "copper_antenna", "copper_sliver"] {
+        assert!(
+            seen_16d.contains_key(code),
+            "no {code} after an edit: {seen_16d:?}"
+        );
+    }
+    assert!(
+        ["smd_to_corner", "smd_entry", "smd_neck"]
+            .iter()
+            .any(|c| seen_16d.contains_key(*c)),
+        "no SMD pad finding after an edit: {seen_16d:?}"
+    );
     // The property is of the edit path: most steps must take it.
     let edited = how
         .get(&format!("{:?}", Update::Edited))
@@ -1791,7 +1923,21 @@ fn fanouts_add_no_drc_error() {
                 .iter()
                 .map(|f| json!([f["pad"], f["site"], f["via"]["at"], f["stub"]["length_nm"]]))
                 .collect();
-            json!([f, v["left"], v["drc"]])
+            // The delta's findings by code and place: a fanned via's
+            // antenna (ryueda 16.D) names the via, whose ID a dry run
+            // makes afresh.
+            let mut drc = v["drc"].clone();
+            for k in ["added", "removed"] {
+                if let Some(list) = v["drc"][k].as_array() {
+                    let mut x: Vec<Value> = list
+                        .iter()
+                        .map(|f| json!([f["code"], f["details"]["at"]]))
+                        .collect();
+                    x.sort_by_key(|y| y.to_string());
+                    drc[k] = json!(x);
+                }
+            }
+            json!([f, v["left"], drc])
         };
         s.begin_dry();
         let dry = ryueda::board::fanoutcmd::fanout(&mut s, "main", &ask, None);
