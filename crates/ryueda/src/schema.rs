@@ -427,6 +427,14 @@ pub const FLAGS: &[Flag] = &[
         crate::standards::Patch,
         {"shapes": "iec", "classes": {"ic": {"max_pins_per_unit": 100}}}
     ),
+    // `--value` keeps its own reader (`loose_json`): JSON, or else a string.
+    flag!(
+        "merge resolve",
+        "value",
+        "/resolutions/0/value",
+        serde_json::Value,
+        "33k"
+    ),
 ];
 
 /// The flag `--long` of `command`.

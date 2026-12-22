@@ -15603,6 +15603,32 @@ fn config_gets_and_sets_a_preference() {
         true,
         "its default: gone"
     );
+    // ryueda 15.C: a value from a file (its line ending dropped) or stdin.
+    fs::write(d.path().join("deps.json"), "[\"../boards\"]\n").unwrap();
+    let (code, v) = config(&["set", "pdm.dependents", "@deps.json"]);
+    assert_eq!(
+        (code, &v["result"]["value"]),
+        (0, &json!(["../boards"])),
+        "{v}"
+    );
+    let out = ryueda(&run)
+        .current_dir(d.path())
+        .args(["config", "set", "pdm.dependents", "-"])
+        .write_stdin("[\"../other\"]")
+        .output()
+        .unwrap();
+    let (code, v) = parse(out, d.path());
+    assert_eq!(
+        (code, &v["result"]["value"]),
+        (0, &json!(["../other"])),
+        "{v}"
+    );
+    let (code, v) = config(&["set", "pdm.dependents", "@nope.json"]);
+    assert_eq!(
+        (code, v["error"]["code"].as_str()),
+        (1, Some("invalid_param")),
+        "{v}"
+    );
 }
 
 /// A footprint by ops (ryueda 7.F): one pad, a courtyard, a reference.

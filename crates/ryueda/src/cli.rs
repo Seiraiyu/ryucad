@@ -884,8 +884,9 @@ enum SkillsCmd {
 enum ConfigCmd {
     /// A preference's value, or every one's.
     Get { key: Option<String> },
-    /// Set a preference: JSON, or else a string. Set to its default, it is
-    /// removed.
+    /// Set a preference: JSON, or else a string; @FILE reads it from
+    /// FILE, - from stdin (a last line ending dropped). Set to its
+    /// default, it is removed.
     Set { key: String, value: String },
 }
 
@@ -4086,6 +4087,21 @@ fn json_arg(flag: &str, text: &str) -> Result<serde_json::Value> {
     })
 }
 
+/// A value that is JSON, or else a string (`merge resolve --value`,
+/// `config set`): the text, or `@FILE` or `-` read as [`json_text`] reads
+/// them, a file's last line ending dropped (it isn't part of a string).
+fn loose_json(flag: &str, given: &str) -> Result<Value> {
+    let read = given == "-" || given.starts_with('@');
+    let t = json_text(given)
+        .map_err(|e| Error::new(Code::InvalidParam, format!("{flag}: {e}")).with("flag", flag))?;
+    let t = if read {
+        t.trim_end_matches(['\r', '\n']).to_owned()
+    } else {
+        t
+    };
+    Ok(serde_json::from_str(&t).unwrap_or(Value::String(t)))
+}
+
 thread_local! {
     /// A batch file's own dry_run, brief and allow_errors (ryueda 15.B),
     /// joined to the global flags.
@@ -4133,9 +4149,6 @@ fn flag_text(flag: &str, given: &str) -> Result<String> {
 }
 
 /// A value parser's text: [`flag_text`], its fault as clap's words.
-// Its last caller (`standards set`'s PATCH) now reads at dispatch;
-// `loose_json` takes it up again (ryueda 15.C, Task 39).
-#[allow(dead_code)]
 fn json_text(given: &str) -> std::result::Result<String, String> {
     flag_text("", given).map_err(|e| e.message)
 }
@@ -8158,23 +8171,11 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 (_, _, Some(_)) => "value",
                 _ => "repair",
             };
-            let value = match value.as_deref() {
-                None => None,
-                Some(v) => {
-                    let read = v == "-" || v.starts_with('@');
-                    let t = flag_text("--value", v).map_err(|e| {
-                        Error::new(Code::InvalidParam, format!("--value: {}", e.message))
-                            .with("flag", "--value")
-                    })?;
-                    // A file's last line ending isn't part of a string value.
-                    let t = if read {
-                        t.trim_end_matches(['\r', '\n']).to_owned()
-                    } else {
-                        t
-                    };
-                    Some(serde_json::from_str(&t).unwrap_or(Value::String(t)))
-                }
-            };
+            // Any JSON by nature: text that isn't JSON is a string.
+            let value = value
+                .as_deref()
+                .map(|v| loose_json("--value", v))
+                .transpose()?;
             let scope = ryueda::validate::scope(&conflicts[0]);
             Request::MergeResolve {
                 resolutions: conflicts
@@ -8378,10 +8379,9 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
         // This machine's preferences file, under its lock: never through a
         // daemon or the log.
         Command::Config(ConfigCmd::Get { key }) => ryueda::config::get(key.as_deref()),
-        Command::Config(ConfigCmd::Set { key, value }) => ryueda::config::set(
-            key,
-            serde_json::from_str(value).unwrap_or_else(|_| Value::String(value.clone())),
-        ),
+        Command::Config(ConfigCmd::Set { key, value }) => {
+            ryueda::config::set(key, loose_json("VALUE", value)?)
+        }
         Command::Git(GitCmd::Attributes) => Ok(json!({
             "schema": ryueda::OUTPUT_SCHEMA,
             "lines": ryueda::drivers::LINES,
@@ -9405,6 +9405,38 @@ fn finish(outcome: Result<Value>, warnings: Vec<String>, pretty: bool) -> ExitCo
 mod tests {
     use super::*;
     use clap::CommandFactory;
+
+    /// ryueda 15.C: a value that is JSON or else a string (`merge resolve
+    /// --value`, `config set`), inline or from a file: its last line ending
+    /// dropped, UTF-16 decoded, a missing file refused naming the flag.
+    #[test]
+    fn loose_values_are_json_or_strings_from_files_too() {
+        assert_eq!(loose_json("--value", "33k").unwrap(), json!("33k"));
+        assert_eq!(
+            loose_json("--value", r#"{"a": 1}"#).unwrap(),
+            json!({"a": 1})
+        );
+        assert_eq!(loose_json("--value", r#""@x""#).unwrap(), json!("@x"));
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("v.txt");
+        let at = format!("@{}", f.display());
+        std::fs::write(&f, "33k\r\n").unwrap();
+        assert_eq!(loose_json("--value", &at).unwrap(), json!("33k"));
+        std::fs::write(&f, "[\"../boards\"]\n").unwrap();
+        assert_eq!(loose_json("VALUE", &at).unwrap(), json!(["../boards"]));
+        let mut utf16 = vec![0xFF, 0xFE];
+        for u in "\"10k\"".encode_utf16() {
+            utf16.extend(u.to_le_bytes());
+        }
+        std::fs::write(&f, utf16).unwrap();
+        assert_eq!(loose_json("--value", &at).unwrap(), json!("10k"));
+        let nope = format!("@{}", d.path().join("nope").display());
+        let e = loose_json("--value", &nope).unwrap_err();
+        assert_eq!(
+            (e.code, e.details["flag"].as_str()),
+            (Code::InvalidParam, Some("--value"))
+        );
+    }
 
     /// No subcommand's summary is a flattened group's: a command with no
     /// doc comment of its own takes its first group's (`board via
