@@ -1270,6 +1270,86 @@ fn an_organisation_style_from_another_repository_is_pinned() {
     assert_ne!(code, 0, "{v}");
 }
 
+/// #1477: a footprint pinned from another repository keeps its model's
+/// bytes, and `board mcad` writes them; the design project has no copy.
+#[test]
+fn a_pinned_librarys_models_go_into_the_pcba() {
+    let d = tempfile::tempdir().unwrap();
+    let run = d.path().join("run");
+    let libs = d.path().join("libs");
+    std::fs::create_dir_all(&libs).unwrap();
+    let (lib, parts) = library(&libs, &run, false);
+    let comp = parts.iter().find(|p| p.starts_with("r_")).unwrap().clone();
+    let model = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/models/box_1x2x3.step"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(lib.join("library/models")).unwrap();
+    std::fs::write(lib.join("library/models/box_1x2x3.step"), &model).unwrap();
+    let c: Value = serde_json::from_slice(
+        &std::fs::read(lib.join(format!("library/components/{comp}.json"))).unwrap(),
+    )
+    .unwrap();
+    let fp = c["footprints"][0]["footprint"]["id"].as_str().unwrap();
+    ok(
+        &lib,
+        &run,
+        false,
+        &[
+            "footprint",
+            "edit",
+            fp,
+            "--ops",
+            r#"[{"op": "add", "model": null, "path": "library/models/box_1x2x3.step"}]"#,
+        ],
+    );
+    ok(&lib, &run, false, &["release", "propose", "--all"]);
+    git(&libs, &["add", "-A"]);
+    git(&libs, &["commit", "-q", "-m", "library A"]);
+    let top = d.path().join("boards");
+    std::fs::create_dir_all(&top).unwrap();
+    let board = breakout_in_git(&top, &run);
+    let url = format!("file://{}", libs.display());
+    ok(
+        &board,
+        &run,
+        false,
+        &["lib", "add", "passives", "--url", &url, "--path", "lib"],
+    );
+    ok(
+        &board,
+        &run,
+        false,
+        &["lib", "pin", &format!("passives/{comp}"), "--latest"],
+    );
+    place_from_passives(&board, &comp);
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ok(&board, &run, false, &args);
+    }
+    assert!(
+        !board.join("library/models").exists(),
+        "no copy in the design"
+    );
+    let a = ok(
+        &board,
+        &run,
+        false,
+        &["board", "mcad", breakout_board::BOARD, "--out", "m"],
+    );
+    assert_eq!(a["counts"]["models"], 1, "{a}");
+    assert_eq!(a["findings"], json!([]), "{a}");
+    assert!(
+        a["models"][0].get("text").is_none(),
+        "the text goes to the file: {a}"
+    );
+    let b3 = blake3::hash(&model).to_hex().to_string();
+    assert_eq!(
+        std::fs::read(board.join(format!("m/models/{b3}.step"))).unwrap(),
+        model
+    );
+}
+
 /// The buck with its board laid out (ryueda 7.G's fixture), committed in
 /// a repository of its own under `dir`: its top and project folders
 /// (plan 14.D).

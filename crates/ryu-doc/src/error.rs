@@ -1209,7 +1209,8 @@ pub enum Code {
     PcbaUnreadable,
     /// A PCBA document newer than this build reads (ryueda 9.B).
     PcbaFormatTooNew,
-    /// A model file a PCBA document names isn't beside it (ryueda 9.B).
+    /// A model file a PCBA document names isn't beside it (ryueda 9.B), or
+    /// isn't in the library its footprint came from (`board mcad`, #1477).
     PcbaModelMissing,
     /// A model file beside a PCBA document isn't the bytes the document names (ryueda 9.B).
     PcbaModelChanged,

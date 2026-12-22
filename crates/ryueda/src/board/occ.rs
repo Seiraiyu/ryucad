@@ -19,6 +19,10 @@ pub struct Occ<'a> {
     /// `lib/<alias>/footprint/<id>`, when it has one.
     pub footprint_ref: Option<String>,
     pub footprint: Option<&'a Footprint>,
+    /// The library its footprint was read from: a pinned component's
+    /// snapshot, or a library's working tree (#1477: its models are
+    /// there, not in the design project).
+    pub home: Option<&'a crate::library::Library>,
     /// Why its footprint can't be read, when it names one.
     pub footprint_error: Option<Error>,
     /// Each pad number's net, as the board names nets.
@@ -44,7 +48,10 @@ pub fn local(design: &Id, reference: &str) -> String {
 
 /// The footprint an occurrence places, chosen as `netlist` chose it: the
 /// component's named one among its library component's, else the first.
-fn footprint_of<'a>(p: &'a Project, o: &Occurrence) -> Option<Result<&'a Footprint>> {
+fn footprint_of<'a>(
+    p: &'a Project,
+    o: &Occurrence,
+) -> Option<Result<(&'a Footprint, Option<&'a crate::library::Library>)>> {
     o.footprint.as_ref()?;
     let c = p
         .conn
@@ -60,7 +67,10 @@ fn footprint_of<'a>(p: &'a Project, o: &Occurrence) -> Option<Result<&'a Footpri
         Some(f) => lc.footprints.iter().find(|u| &u.footprint == f),
         None => lc.footprints.first(),
     }?;
-    Some(p.placed_footprint(&c.of, &chosen.footprint))
+    Some(
+        p.placed_footprint(&c.of, &chosen.footprint)
+            .map(|f| (f, p.home(&c.of).ok())),
+    )
 }
 
 /// The design flattened and each occurrence as the board sees it, sorted
@@ -78,10 +88,10 @@ pub fn occurrences<'a>(p: &'a Project, design: &Id) -> Result<(Netlist, Vec<Occ<
                 }
             }
         }
-        let (footprint, footprint_error) = match footprint_of(p, o) {
-            Some(Ok(f)) => (Some(f), None),
-            Some(Err(e)) => (None, Some(e)),
-            None => (None, None),
+        let (footprint, home, footprint_error) = match footprint_of(p, o) {
+            Some(Ok((f, home))) => (Some(f), home, None),
+            Some(Err(e)) => (None, None, Some(e)),
+            None => (None, None, None),
         };
         out.push(Occ {
             reference: local(design, &o.reference),
@@ -89,6 +99,7 @@ pub fn occurrences<'a>(p: &'a Project, design: &Id) -> Result<(Netlist, Vec<Occ<
             value: o.value.clone(),
             footprint_ref: o.footprint.clone(),
             footprint,
+            home,
             footprint_error,
             nets,
             dnp: crate::erc::occurrence_dnp(p, o),

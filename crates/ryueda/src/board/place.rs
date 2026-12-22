@@ -569,6 +569,7 @@ mod tests {
             value: None,
             footprint_ref: Some("lib/x/footprint/r".into()),
             footprint: Some(fp),
+            home: None,
             footprint_error: None,
             nets: [
                 ("1".to_owned(), "a".to_owned()),

@@ -19,11 +19,17 @@ use ryu_mcad as mcad;
 use std::collections::BTreeMap;
 
 /// A model file to copy beside the document: its path in the project
-/// and its BLAKE3 (`models/<blake3>.step`).
+/// and its BLAKE3 (`models/<blake3>.step`), and where its bytes are: a
+/// file of a working tree, or a pinned library's snapshot (#1477).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ModelFile {
     pub path: String,
     pub blake3: String,
+    /// The bytes, when the footprint came from a pinned snapshot.
+    pub bytes: Option<std::sync::Arc<[u8]>>,
+    /// The first part and footprint that name it, for a finding.
+    pub occurrence: String,
+    pub footprint: String,
 }
 
 /// The board `b`'s PCBA document, and the model files it names.
@@ -64,25 +70,32 @@ pub fn document(
             });
             continue;
         };
-        let base = fref
-            .strip_prefix("lib/")
-            .and_then(|r| r.split('/').next())
-            .and_then(|alias| p.library(alias).ok())
-            .map(|l| l.base.clone())
-            .unwrap_or_default();
+        // The models are in the library the footprint came from (#1477):
+        // a pinned component's snapshot (its bytes kept), else a
+        // library's working tree.
+        let home = o.home.or_else(|| {
+            fref.strip_prefix("lib/")
+                .and_then(|r| r.split('/').next())
+                .and_then(|alias| p.library(alias).ok())
+        });
+        let base = home.map(|l| l.base.clone()).unwrap_or_default();
         let models = f
             .models
             .iter()
             .map(|m| mcad::Model {
                 model: match &m.model {
                     Model::Step(st) => {
-                        files.insert(
-                            st.blake3.clone(),
-                            ModelFile {
-                                path: crate::source::join(&base, &st.path),
-                                blake3: st.blake3.clone(),
-                            },
-                        );
+                        let name = st.path.rsplit('/').next().unwrap_or(&st.path);
+                        let bytes = home
+                            .and_then(|l| l.models.get(name))
+                            .and_then(|m| m.bytes.clone());
+                        files.entry(st.blake3.clone()).or_insert_with(|| ModelFile {
+                            path: crate::source::join(&base, &st.path),
+                            blake3: st.blake3.clone(),
+                            bytes,
+                            occurrence: o.reference.clone(),
+                            footprint: fref.clone(),
+                        });
                         mcad::ModelRef::Step {
                             file: format!("models/{}.step", st.blake3),
                             blake3: st.blake3.clone(),
@@ -284,18 +297,50 @@ pub fn run(
         return Ok(json!({"board": format!("board/{id}"), "current": true}));
     }
     let stem = super::file_stem(&file.name, &id, &super::other_stems(p, &id));
-    let models: Vec<serde_json::Value> = files
-        .iter()
-        .map(|m| {
-            json!({"path": m.path, "blake3": m.blake3,
-                   "source": p.root.join(&m.path).to_string_lossy()})
-        })
-        .collect();
+    // Each model: a working tree's file by its path, a pinned snapshot's
+    // by its text (#1477: Part 21 is text), and one in neither a
+    // `pcba_model_missing` finding naming its part, footprint and model,
+    // not an I/O error when the CLI copies it.
+    let mut models: Vec<serde_json::Value> = Vec::new();
+    let mut findings: Vec<serde_json::Value> = Vec::new();
+    for m in &files {
+        let at = p.root.join(&m.path);
+        let text = m
+            .bytes
+            .as_ref()
+            .and_then(|b| std::str::from_utf8(b).ok().map(str::to_owned));
+        if let Some(t) = text {
+            models.push(json!({"path": m.path, "blake3": m.blake3, "text": t}));
+        } else if m.bytes.is_none() && at.is_file() {
+            models.push(json!({"path": m.path, "blake3": m.blake3,
+                               "source": at.to_string_lossy()}));
+        } else {
+            let e = Error::new(
+                Code::PcbaModelMissing,
+                format!(
+                    "{}'s footprint {} names the model {}, which isn't in its library; \
+                     the document names it and ryucad's import will miss it",
+                    m.occurrence, m.footprint, m.path
+                ),
+            )
+            .with("occurrence", &m.occurrence)
+            .with("file", format!("models/{}.step", m.blake3))
+            .with("footprint", &m.footprint)
+            .with("model", &m.path);
+            findings.push(json!({
+                "code": e.code,
+                "severity": "warning",
+                "message": e.message,
+                "details": e.details,
+            }));
+        }
+    }
     Ok(json!({
         "board": format!("board/{id}"),
         "file_name": format!("{stem}.pcba.json"),
         "document": text,
         "models": models,
+        "findings": findings,
         "counts": {
             "parts": doc.parts.len(),
             "models": files.len(),

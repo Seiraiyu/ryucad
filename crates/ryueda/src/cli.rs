@@ -6519,12 +6519,22 @@ fn write_mcad(dir: &std::path::Path, result: &mut Value) -> Result<()> {
     let models = dir.join("models");
     std::fs::create_dir_all(&models).map_err(|e| Error::io(&models, &e))?;
     let mut named = std::collections::BTreeSet::new();
-    for m in result["models"].as_array().into_iter().flatten() {
-        let (Some(src), Some(b3)) = (m["source"].as_str(), m["blake3"].as_str()) else {
+    for m in result["models"].as_array_mut().into_iter().flatten() {
+        let Some(b3) = m["blake3"].as_str().map(str::to_owned) else {
             continue;
         };
         let to = format!("{b3}.step");
-        let bytes = std::fs::read(src).map_err(|e| Error::io(std::path::Path::new(src), &e))?;
+        // A pinned library's model comes as its text (#1477), dropped from
+        // the printed answer; a working tree's by its path.
+        let bytes = match m.as_object_mut().and_then(|o| o.remove("text")) {
+            Some(Value::String(t)) => t.into_bytes(),
+            _ => {
+                let Some(src) = m["source"].as_str() else {
+                    continue;
+                };
+                std::fs::read(src).map_err(|e| Error::io(std::path::Path::new(src), &e))?
+            }
+        };
         ryueda::source::write_atomic(&models.join(&to), &bytes)?;
         named.insert(to);
     }

@@ -682,6 +682,8 @@ details! {
     PcbaModelMissing => [
         key("occurrence", Str, "The part whose model it is."),
         key("file", Str, "The file the document names."),
+        key("footprint", Str, "The footprint whose model it is, as the design names it (ryueda's `board mcad`)."),
+        key("model", Str, "The model's path in its library (ryueda's `board mcad`)."),
     ],
     PcbaModelChanged => [
         key("occurrence", Str, "The part whose model it is."),
