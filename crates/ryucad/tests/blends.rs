@@ -608,3 +608,25 @@ fn the_pedestals_feet_past_half_the_bore_corners_build() {
         solid_body(&mut s, "f", "sleeve");
     }
 }
+
+/// The pedestal before its pass, as `pedestal_1786` builds it at W = 46,
+/// is ryukei's `tests/data/pedestal_1835.body` byte for byte, so the
+/// kernel's test of #1835 holds the part this builder makes, on every
+/// platform. `UPDATE_FIXTURES=1` writes the file again.
+#[test]
+fn the_kernels_pedestal_is_this_builders() {
+    let (_dir, mut s) = project();
+    pedestal_1786(&mut s, 46.0);
+    let bytes = ryukei::codec::encode_body(&solid_body(&mut s, "r8", "sleeve"));
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../ryukei/tests/data/pedestal_1835.body");
+    if std::env::var_os("UPDATE_FIXTURES").is_some() {
+        std::fs::write(&path, &bytes).unwrap();
+    }
+    let committed = std::fs::read(&path).expect("the committed fixture");
+    assert!(
+        committed == bytes,
+        "{} differs from the builder's body: rerun with UPDATE_FIXTURES=1 and review why",
+        path.display()
+    );
+}
