@@ -17,9 +17,10 @@ pub use ryueda_parts::record::Offer;
 
 pub const KIND: &str = "ryueda.libcomp";
 /// The newest format read: 2 holds `category` and `alternates`, 3 `sim`,
-/// 4 `si`, 5 `pin_data` and `footprint_only` (ryueda 18.E); each written
-/// only by files that have them ([`format_of`]).
-pub const FORMAT: u64 = 5;
+/// 4 `si`, 5 `pin_data` and `footprint_only` (ryueda 18.E), 6
+/// `maker_datasheet` (ryueda 19.E); each written only by files that have
+/// them ([`format_of`]).
+pub const FORMAT: u64 = 6;
 
 /// A built-in simulation model: its value is the component's (or a
 /// `params` entry: `r`, `c`, `l`, `dc`), its nodes `+ -`, a diode's `A K`.
@@ -153,9 +154,14 @@ pub struct LibComp {
     pub value: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
-    /// A URL.
+    /// A URL: the distributor's, as a part record (`--from lcsc:`) fills
+    /// it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub datasheet: String,
+    /// The maker's datasheet, a URL (format 6, ryueda 19.E): preferred to
+    /// `datasheet` where both are given ([`LibComp::datasheet_url`]).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub maker_datasheet: String,
     /// Each a string as written, a quantity or not (`"50 V"`, `"X7R"`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub parameters: BTreeMap<String, String>,
@@ -304,13 +310,16 @@ pub struct Alternate {
     pub offers: Vec<Offer>,
 }
 
-/// The format a component's file is written at: 5 with pin data or
+/// The format a component's file is written at: 6 with a maker's
+/// datasheet, 5 with pin data or
 /// footprint-only, 4 with
 /// S-parameters, 3
 /// with a simulation binding, else 2 with a category or alternates, else
 /// 1, so every other file reads in older ryuedas.
 pub fn format_of(c: &LibComp) -> u64 {
-    if !c.pin_data.is_empty() || c.footprint_only {
+    if !c.maker_datasheet.is_empty() {
+        6
+    } else if !c.pin_data.is_empty() || c.footprint_only {
         5
     } else if c.si.is_some() {
         4
@@ -345,6 +354,19 @@ impl Use {
 }
 
 impl LibComp {
+    /// The datasheet to read (ryueda 19.E): the maker's where given, else
+    /// the distributor's, with which it is (`maker`, `distributor`);
+    /// `None` when neither is.
+    pub fn datasheet_url(&self) -> Option<(&str, &'static str)> {
+        if !self.maker_datasheet.is_empty() {
+            Some((&self.maker_datasheet, "maker"))
+        } else if !self.datasheet.is_empty() {
+            Some((&self.datasheet, "distributor"))
+        } else {
+            None
+        }
+    }
+
     /// Its category, and whether it was inferred from the prefix.
     pub fn category(&self) -> (Category, bool) {
         match self.category {
@@ -552,6 +574,33 @@ pub(crate) mod tests {
             "footprints": [{"footprint": {"id": "r_0402_1005metric"}}]
         });
         doc::from_value(v, "library/components/r_100k.json", KIND, FORMAT).unwrap()
+    }
+
+    #[test]
+    fn a_makers_datasheet_is_format_6_and_preferred() {
+        let mut c = r_100k();
+        assert_eq!(c.datasheet_url(), None);
+        c.datasheet = "https://lcsc.example/C25741.pdf".into();
+        assert_eq!(
+            c.datasheet_url(),
+            Some(("https://lcsc.example/C25741.pdf", "distributor"))
+        );
+        assert_eq!(format_of(&c), 1, "a distributor's alone keeps format 1");
+        c.maker_datasheet = "https://yageo.example/rc.pdf".into();
+        assert_eq!(
+            c.datasheet_url(),
+            Some(("https://yageo.example/rc.pdf", "maker"))
+        );
+        assert_eq!(format_of(&c), 6);
+        let text = doc::to_string(&c, KIND, format_of(&c));
+        assert!(
+            text.contains(r#""maker_datasheet": "https://yageo.example/rc.pdf""#),
+            "{text}"
+        );
+        assert_eq!(
+            doc::read::<LibComp>(text.as_bytes(), "c.json", KIND, FORMAT).unwrap(),
+            c
+        );
     }
 
     #[test]
