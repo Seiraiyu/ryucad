@@ -313,7 +313,27 @@ pub(crate) fn component(
             },
         }
     }
+    if props
+        .iter()
+        .any(|(k, v)| k == "Footprint" && jumper_footprint(v))
+    {
+        c.category = Some(ryueda_parts::category::Category::Jumper);
+    }
     c
+}
+
+/// Whether a KiCad symbol library is KiCad's own `Jumper` one (ryueda 16.E):
+/// its parts are solder, wire and header jumpers.
+pub(crate) fn jumper_symbol_library(library: &str) -> bool {
+    library == "Jumper"
+}
+
+/// Whether a KiCad footprint ID, `<lib>:<name>`, is one of KiCad's solder
+/// jumpers: the `Jumper` library, a name starting `SolderJumper` (ryueda 16.E).
+pub(crate) fn jumper_footprint(lib_id: &str) -> bool {
+    lib_id
+        .split_once(':')
+        .is_some_and(|(l, n)| l == "Jumper" && n.starts_with("SolderJumper"))
 }
 
 /// Where a model was found, or every place tried.
@@ -848,6 +868,9 @@ pub fn plan_with(
             }
         }
         let mut c = component(&props, LibRef::local(sid), uses);
+        if jumper_symbol_library(klib) {
+            c.category = Some(ryueda_parts::category::Category::Jumper);
+        }
         let symbol_pins: Vec<String> = drawing
             .as_ref()
             .map(|s| s.pins.keys().cloned().collect())
@@ -961,6 +984,45 @@ mod vocabulary_tests {
         );
         assert!(!c.parameters.contains_key("Voltage Rating"));
         assert_eq!(crate::libcomp::format_of(&c), 1);
+    }
+
+    #[test]
+    fn kicads_jumper_symbols_and_footprints_give_the_jumper_category() {
+        use ryueda_parts::category::Category;
+        let props = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+                .collect()
+        };
+        let sym = || LibRef::local(crate::id::Id::parse("x", "symbol").unwrap());
+        assert!(jumper_symbol_library("Jumper"));
+        assert!(!jumper_symbol_library("Device"));
+        let c = component(
+            &props(&[
+                ("Reference", "X"),
+                (
+                    "Footprint",
+                    "Jumper:SolderJumper-2_P1.3mm_Open_RoundedPad1.0x1.5mm",
+                ),
+            ]),
+            sym(),
+            vec![],
+        );
+        assert_eq!(c.category, Some(Category::Jumper));
+        // A header jumper's footprint, or another library's, says nothing.
+        for fp in [
+            "Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical",
+            "Jumper:Jumper_2_P2.54mm",
+            "Resistor_SMD:R_0402_1005Metric",
+        ] {
+            let c = component(
+                &props(&[("Reference", "R"), ("Footprint", fp)]),
+                sym(),
+                vec![],
+            );
+            assert_eq!(c.category, None, "{fp}");
+        }
     }
 }
 

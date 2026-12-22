@@ -1407,8 +1407,8 @@ struct CompArgs {
     #[arg(long = "offer", value_parser = pair)]
     offers: Vec<(String, String)>,
     /// resistor, capacitor, inductor, ferrite_bead, diode, led,
-    /// transistor, regulator, ic, crystal, connector, switch, fuse or
-    /// other; "" for the one the prefix gives.
+    /// transistor, regulator, ic, crystal, connector, switch, fuse,
+    /// jumper or other; "" for the one the prefix gives.
     #[arg(long)]
     category: Option<String>,
     /// Another maker's part it may be bought as: MAKER:MPN; repeat for

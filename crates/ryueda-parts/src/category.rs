@@ -1,6 +1,6 @@
 //! What kind of part a library component is: a fixed list, written as
 //! `category` or inferred from its prefix. Later stages add categories;
-//! these never change.
+//! these never change. 16.E added `jumper`.
 
 use serde::{Deserialize, Serialize};
 
@@ -20,10 +20,12 @@ pub enum Category {
     Connector,
     Switch,
     Fuse,
+    /// A solder, wire or header jumper (ryueda 16.E).
+    Jumper,
     Other,
 }
 
-pub const ALL: [Category; 14] = [
+pub const ALL: [Category; 15] = [
     Category::Resistor,
     Category::Capacitor,
     Category::Inductor,
@@ -37,6 +39,7 @@ pub const ALL: [Category; 14] = [
     Category::Connector,
     Category::Switch,
     Category::Fuse,
+    Category::Jumper,
     Category::Other,
 ];
 
@@ -56,6 +59,7 @@ impl Category {
             Category::Connector => "connector",
             Category::Switch => "switch",
             Category::Fuse => "fuse",
+            Category::Jumper => "jumper",
             Category::Other => "other",
         }
     }
@@ -70,10 +74,11 @@ impl Category {
     }
 
     /// The category a reference designator's letters imply (design 347):
-    /// `R`, `C`, `L`, `FB`, `D`, `Q`, `Y`, `J`, `F`, `SW`, `U`; anything
-    /// else is `other`.
+    /// `R`, `C`, `L`, `FB`, `D`, `Q`, `Y`, `J`, `F`, `SW`, `U`, and `JP`
+    /// and `SJ` for jumpers (ryueda 16.E); anything else is `other`.
     pub fn from_prefix(prefix: &str) -> Category {
         match prefix.to_ascii_uppercase().as_str() {
+            "JP" | "SJ" => Category::Jumper,
             "R" => Category::Resistor,
             "C" => Category::Capacitor,
             "L" => Category::Inductor,
@@ -99,6 +104,19 @@ impl Category {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jumpers_are_inferred_from_jp_and_sj() {
+        assert_eq!(Category::from_prefix("JP"), Category::Jumper);
+        assert_eq!(Category::from_prefix("SJ"), Category::Jumper);
+        assert_eq!(
+            Category::from_prefix("J"),
+            Category::Connector,
+            "J stays a connector"
+        );
+        assert_eq!(Category::parse("jumper"), Some(Category::Jumper));
+        assert_eq!(Category::Jumper.as_str(), "jumper");
+    }
 
     #[test]
     fn categories_by_name_and_from_prefixes() {
