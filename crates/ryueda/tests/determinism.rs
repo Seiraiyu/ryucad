@@ -5571,6 +5571,41 @@ fn testbenches(threads: usize) -> BTreeMap<String, String> {
         "i2c",
         "sim.breakout.i2c_weak",
     ));
+    // 22.E: a driver of the bench's own behind 100 Ω into SDA, stopped
+    // automatically; and VIN beside the excluded LDO, tied by 1 GΩ.
+    let drv = serde_json::json!([
+        {"op": "add", "node": "drv"},
+        {"op": "add", "source": "vdrv", "kind": "v", "at": ["node:drv", "rail:gnd"],
+         "wave": {"pulse": ["0", "3.3 V", "0", "1 ns", "1 ns", "1 s", "2 s"]}},
+        {"op": "add", "load": "rdrv", "kind": "r", "at": ["node:drv", "sda"], "value": "100 ohm"},
+        {"op": "add", "source": "vdd", "kind": "v", "at": ["rail:v3v3", "rail:gnd"], "dc": "3.3 V"},
+        {"op": "add", "analysis": "tran", "kind": "tran", "stop": "auto", "max": "20 us", "max_step": "10 ns"},
+        {"op": "add", "probe": "sda", "net": "sda"},
+        {"op": "add", "measure": "rise", "of": "sda", "what": "rise_time", "analysis": "tran", "unit": "ns"}
+    ])
+    .to_string();
+    let tie = serde_json::json!([
+        {"op": "add", "source": "vdd", "kind": "v", "at": ["rail:v3v3", "rail:gnd"], "dc": "3.3 V"},
+        {"op": "add", "analysis": "tran", "kind": "tran", "stop": "1 us"},
+        {"op": "add", "probe": "sda", "net": "sda"}
+    ])
+    .to_string();
+    for (id, ops) in [("drv", &drv), ("tie", &tie)] {
+        ryueda(
+            &board,
+            threads,
+            &[
+                "sim", "create", id, "--design", "board", "--ground", "rail:gnd", "--id", id,
+                "--ops", ops,
+            ],
+        );
+    }
+    let drv_ran = ryueda(&board, threads, &["sim", "run", "drv"]);
+    assert_eq!(drv_ran["analyses"][0]["stopped"], "settled", "{drv_ran}");
+    let tie_ran = ryueda(&board, threads, &["sim", "run", "tie"]);
+    assert_eq!(tie_ran["ties"][0]["net"], "rail:vin", "{tie_ran}");
+    out.extend(bench_hashes(&board, threads, "drv", "sim.breakout.drv"));
+    out.extend(bench_hashes(&board, threads, "tie", "sim.breakout.tie"));
 
     let sk = dir.path().join("sk");
     std::fs::create_dir_all(&sk).unwrap();
