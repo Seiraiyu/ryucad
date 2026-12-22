@@ -11,6 +11,7 @@
 //! parts/<part>/features/<feature>.json
 //! parts/<part>/views/<view>.json     (optional: named views)
 //! parts/<part>/appearance.json      (optional: colours and opacities)
+//! parts/<part>/manufacture.json      (optional: how it is made, ryucad 50.C)
 //! parts/<asm>/explodes/<explode>.json (optional: exploded views)
 //! parts/<asm>/motions/<motion>.json (optional: motions to sweep)
 //! parts/<part>/drawings/<drawing>.json (optional: 2D drawings)
@@ -202,6 +203,9 @@ pub struct Part {
     /// `appearance.json`, if the part has one, or why it can't be used.
     /// Nothing a rebuild makes reads it.
     pub appearance: Option<Result<super::appearance::AppearanceFile>>,
+    /// `manufacture.json`, if the part has one, or why it can't be used
+    /// (ryucad 50.C). Nothing a rebuild makes reads it.
+    pub manufacture: Option<Result<super::manufacture::ManufactureFile>>,
     /// Its exploded views, by ID, or why each can't be used (in a part
     /// that isn't an assembly, `wrong_part_kind`). Nothing a rebuild makes
     /// reads them.
@@ -844,6 +848,7 @@ fn load_part(
     let mut has_parameters = false;
     let mut has_properties = false;
     let mut has_appearance = false;
+    let mut has_manufacture = false;
     for (name, kind) in src.list(&dir)? {
         match name.as_str() {
             "part.json" | "features" => {}
@@ -852,6 +857,7 @@ fn load_part(
             super::motion::MOTIONS if kind == Kind::Dir => {}
             super::drawing::DRAWINGS if kind == Kind::Dir => {}
             super::appearance::APPEARANCE if kind == Kind::File => has_appearance = true,
+            super::manufacture::MANUFACTURE if kind == Kind::File => has_manufacture = true,
             PARAMETERS => has_parameters = kind == Kind::File,
             PROPERTIES => has_properties = kind == Kind::File,
             _ => unknown.push(join(&dir, &name)),
@@ -1004,6 +1010,18 @@ fn load_part(
                 Ok(a)
             })
             .map_err(|e| e.with("path", &appearance_at))
+    });
+    // How it is made (ryucad 50.C), tagged like the appearance, so a part
+    // without one hashes as before.
+    let manufacture_at = join(&dir, super::manufacture::MANUFACTURE);
+    let manufacture = has_manufacture.then(|| {
+        read_json(src, &manufacture_at)
+            .and_then(|(bytes, v)| {
+                piece(&mut hasher, super::manufacture::MANUFACTURE.as_bytes());
+                piece(&mut hasher, &bytes);
+                super::manufacture::ManufactureFile::from_json(&v)
+            })
+            .map_err(|e| e.with("path", &manufacture_at))
     });
     // Exploded views, by ID, after the appearance: tagged, so a part
     // without them hashes as before.
@@ -1198,6 +1216,7 @@ fn load_part(
         imports: read,
         views,
         appearance,
+        manufacture,
         explodes,
         explode_uses,
         motions,
@@ -1855,6 +1874,40 @@ mod tests {
         assert_ne!(part.revision, with_one);
         // Nothing else of the part changes.
         assert_eq!(part.order(), before.parts[&p].order());
+    }
+
+    #[test]
+    fn manufacture_loads_with_its_part_and_counts_in_its_revision() {
+        use super::super::manufacture::ManufactureFile;
+        let dir = sample();
+        let root = dir.path();
+        let p = id("p");
+        let before = Project::load(root).unwrap();
+        let rev = before.parts[&p].revision.clone();
+        assert!(before.parts[&p].manufacture.is_none());
+        let at = part_dir(root, &p).join("manufacture.json");
+        let mut file = ManufactureFile::default();
+        file.set("process", Some("cnc".into())).unwrap();
+        write_json(&at, &file.to_json()).unwrap();
+        let after = Project::load(root).unwrap();
+        let part = &after.parts[&p];
+        assert_eq!(part.manufacture.as_ref().unwrap().as_ref().unwrap(), &file);
+        assert_ne!(part.revision, rev);
+        assert!(after.unknown.is_empty(), "{:?}", after.unknown);
+        // A file that doesn't read is the part's fault, never the project's.
+        std::fs::write(
+            &at,
+            "{\"format\": 1, \"kind\": \"ryucad.manufacture\", \"process\": \"laser\"}\n",
+        )
+        .unwrap();
+        let bad = Project::load(root).unwrap();
+        let e = bad.parts[&p]
+            .manufacture
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap_err();
+        assert_eq!(e.details["path"], "parts/p/manufacture.json");
     }
 
     #[test]
