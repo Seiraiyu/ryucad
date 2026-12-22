@@ -1,12 +1,16 @@
 //! Sketch text (design 1529, plan 55.B): fonts resolved, texts laid out at
 //! their anchors, their glyphs as keyed curves, united.
 
+use crate::doc::id::Id;
 use crate::doc::project::ImportFile;
 use crate::doc::sketch::FontRef;
+use crate::doc::sketch::{Geometry, Sketch, Text, TextAlign, TextVAlign};
 use crate::error::{Code, Error, Result};
+use ryu_draw::font::layout::{self, Align, Layout, LayoutError, Spec, VAlign};
 use ryu_draw::font::outline::{Bundled, Font};
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::OnceLock;
 
 /// A text's face: a bundled one, or a project file's bytes as read.
 #[derive(Clone, Debug, PartialEq)]
@@ -111,6 +115,160 @@ pub fn font_of(face: &Face) -> Result<Font<'_>> {
     })
 }
 
+/// A text's glyphs as united, keyed loops (Task 13).
+#[derive(Debug)]
+pub struct TextLoops;
+
+/// A text of a solved sketch, laid out: its face, and its glyphs in the
+/// sketch's frame, in metres. Its union is built the first time a
+/// profile asks ([`united`]) and kept.
+#[derive(Debug)]
+pub struct Placed {
+    pub part: Id,
+    pub sketch: Id,
+    pub id: Id,
+    pub construction: bool,
+    pub face: Face,
+    pub layout: Layout,
+    pub united: OnceLock<Result<Arc<TextLoops>>>,
+}
+
+impl PartialEq for Placed {
+    /// Two placings are alike when they lay out alike: the union follows.
+    fn eq(&self, o: &Placed) -> bool {
+        (
+            &self.part,
+            &self.sketch,
+            &self.id,
+            self.construction,
+            &self.face,
+            &self.layout,
+        ) == (
+            &o.part,
+            &o.sketch,
+            &o.id,
+            o.construction,
+            &o.face,
+            &o.layout,
+        )
+    }
+}
+
+fn align(a: TextAlign) -> Align {
+    match a {
+        TextAlign::Start => Align::Start,
+        TextAlign::Center => Align::Center,
+        TextAlign::End => Align::End,
+    }
+}
+
+fn valign(a: TextVAlign) -> VAlign {
+    match a {
+        TextVAlign::Baseline => VAlign::Baseline,
+        TextVAlign::Middle => VAlign::Middle,
+        TextVAlign::Top => VAlign::Top,
+        TextVAlign::Bottom => VAlign::Bottom,
+    }
+}
+
+/// `glyph_missing`: characters `font` has no glyph for, in order of
+/// first use.
+fn glyph_missing(font: &str, entity: &Id, chars: &[char]) -> Error {
+    let chars: Vec<String> = chars.iter().map(|c| c.to_string()).collect();
+    Error::new(
+        Code::GlyphMissing,
+        format!("text {entity}: {font} has no glyph for {}", chars.join(" ")),
+    )
+    .with("font", font)
+    .with("chars", chars)
+    .with("entity", entity)
+}
+
+/// Text `id` (`t`) laid out at `anchor`, its anchor point's solved
+/// position, in `fonts` (the part's). Font faults are `font_missing`,
+/// `font_mismatch` and `font_unsupported`, a character without a glyph
+/// `glyph_missing`, and sizes that leave nothing to lay out
+/// `invalid_param` pointing at the text.
+pub fn place(
+    part: &Id,
+    sketch: &Id,
+    id: &Id,
+    t: &Text,
+    construction: bool,
+    anchor: [f64; 2],
+    fonts: &BTreeMap<String, ImportFile>,
+) -> Result<Placed> {
+    let at = |e: Error| e.with("entity", id);
+    let face = resolve(&t.font, fonts).map_err(at)?;
+    let laid = {
+        let font = font_of(&face).map_err(at)?;
+        let spec = Spec {
+            text: &t.text,
+            height: t.height.as_ref().map(|q| q.si()),
+            width: t.width.as_ref().map(|q| q.si()),
+            align: align(t.align),
+            valign: valign(t.valign),
+            at: anchor,
+            angle: t.angle.as_ref().map_or(0.0, |q| q.si()),
+            spacing: t.spacing.as_ref().map_or(0.0, |q| q.si()),
+            line_spacing: t.line_spacing.as_ref().map(|q| q.si()),
+        };
+        layout::layout(&font, &spec)
+    };
+    let layout = laid.map_err(|e| match e {
+        LayoutError::Missing(chars) => glyph_missing(face.named(), id, &chars),
+        LayoutError::Empty => Error::new(
+            Code::InvalidParam,
+            format!("text {id}: its text is empty or only whitespace"),
+        )
+        .with("pointer", format!("/entities/{id}/text")),
+        LayoutError::Control(c) => Error::new(
+            Code::InvalidParam,
+            format!("text {id}: its text holds the control character {c:?}"),
+        )
+        .with("pointer", format!("/entities/{id}/text")),
+        LayoutError::BadSize => Error::new(
+            Code::InvalidParam,
+            format!(
+                "text {id}: its height, width, spacing or line spacing leave nothing to lay out"
+            ),
+        )
+        .with("pointer", format!("/entities/{id}")),
+    })?;
+    Ok(Placed {
+        part: part.clone(),
+        sketch: sketch.clone(),
+        id: id.clone(),
+        construction,
+        face,
+        layout,
+        united: OnceLock::new(),
+    })
+}
+
+/// Every text of solved sketch `s` laid out at its anchor's position.
+pub fn place_all(
+    part: &Id,
+    sketch: &Id,
+    s: &Sketch,
+    fonts: &BTreeMap<String, ImportFile>,
+) -> Result<BTreeMap<Id, Arc<Placed>>> {
+    let mut out = BTreeMap::new();
+    for (id, e) in &s.entities {
+        let Geometry::Text(t) = &e.geometry else {
+            continue;
+        };
+        let anchor = match s.entities.get(&t.at).map(|a| &a.geometry) {
+            Some(Geometry::Point { m }) => *m,
+            _ => unreachable!("validated: a text's anchor is a point of its sketch"),
+        };
+        let p = place(part, sketch, id, t, e.construction, anchor, fonts)
+            .map_err(|e| e.with("feature", sketch))?;
+        out.insert(id.clone(), Arc::new(p));
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -118,6 +276,104 @@ mod tests {
     use crate::doc::sketch::FontRef;
     use crate::error::Code;
     use std::collections::BTreeMap;
+
+    use crate::doc::id::Id;
+    use crate::doc::sketch::{Geometry, Sketch, TEXT_FORMAT};
+    use serde_json::json;
+
+    fn id(s: &str, kind: &str) -> Id {
+        Id::parse(s, kind).unwrap()
+    }
+
+    /// A sketch on xy holding point `p1` at `at` (metres) and text `t1`
+    /// of `fields`.
+    pub(crate) fn sketch_with(at: [f64; 2], fields: serde_json::Value) -> Sketch {
+        let mut t = json!({"type": "text", "at": "p1"});
+        for (k, v) in fields.as_object().unwrap() {
+            t[k] = v.clone();
+        }
+        let v = json!({"format": TEXT_FORMAT, "kind": "ryucad.feature", "type": "sketch",
+            "plane": "xy", "constraints": {}, "entities": {"p1": {"type": "point", "m": at}, "t1": t}});
+        match crate::doc::files::Feature::from_json(
+            &v,
+            crate::units::Unit::Mm,
+            &crate::expr::Env::new(&BTreeMap::new()),
+        )
+        .unwrap()
+        {
+            crate::doc::files::Feature::Sketch(s) => s,
+            _ => unreachable!(),
+        }
+    }
+
+    fn placed(at: [f64; 2], fields: serde_json::Value) -> Result<Placed> {
+        let s = sketch_with(at, fields);
+        let Geometry::Text(t) = &s.entities[&id("t1", "entity")].geometry else {
+            unreachable!()
+        };
+        place(
+            &id("p", "part"),
+            &id("s", "feature"),
+            &id("t1", "entity"),
+            t,
+            false,
+            at,
+            &BTreeMap::new(),
+        )
+    }
+
+    #[test]
+    fn an_h_is_laid_out_at_its_anchor_at_its_cap_height() {
+        let p = placed([0.01, 0.02], json!({"text": "H", "height": "7 mm"})).unwrap();
+        assert_eq!(p.face.id(), "inter-4.1-regular");
+        assert!((p.layout.height - 0.007).abs() < 1e-15);
+        let (lo, hi) = p.layout.ink_bounds().unwrap();
+        // Baseline start: H stands on the anchor's baseline, a side
+        // bearing to its right.
+        assert!((lo[1] - 0.02).abs() < 1e-12, "{lo:?}");
+        assert!((hi[1] - 0.027).abs() < 1e-12, "{hi:?}");
+        assert!(lo[0] > 0.01 && lo[0] < 0.0115, "{lo:?}");
+        // Centred and middle-aligned, the ink straddles the anchor.
+        let c = placed(
+            [0.01, 0.02],
+            json!({"text": "H", "height": "7 mm", "align": "center", "valign": "middle"}),
+        )
+        .unwrap();
+        let (lo, hi) = c.layout.ink_bounds().unwrap();
+        assert!(((lo[1] + hi[1]) / 2.0 - 0.02).abs() < 1e-12);
+        assert!(((lo[0] + hi[0]) / 2.0 - 0.01).abs() < 1e-4);
+        // 90 degrees: the cap height runs along -x.
+        let r = placed(
+            [0.0, 0.0],
+            json!({"text": "H", "height": "7 mm", "angle": "90 deg"}),
+        )
+        .unwrap();
+        let (lo, hi) = r.layout.ink_bounds().unwrap();
+        assert!(
+            (lo[0] + 0.007).abs() < 1e-12 && hi[0].abs() < 1e-12,
+            "{lo:?} {hi:?}"
+        );
+    }
+
+    #[test]
+    fn layout_faults_are_typed() {
+        let e = placed(
+            [0.0, 0.0],
+            json!({"text": "H\u{F0000}\u{10FFFD}", "height": "7 mm"}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::GlyphMissing);
+        assert_eq!(e.details["entity"], "t1");
+        assert_eq!(e.details["font"], "inter-4.1-regular");
+        assert_eq!(e.details["chars"], json!(["\u{F0000}", "\u{10FFFD}"]));
+        let e = placed(
+            [0.0, 0.0],
+            json!({"text": "HH", "width": "1 mm", "spacing": "5 mm"}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam);
+        assert_eq!(e.details["pointer"], "/entities/t1");
+    }
 
     fn inter_bytes() -> Vec<u8> {
         ryu_draw::font::outline::Bundled::InterRegular
