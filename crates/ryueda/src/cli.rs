@@ -1264,6 +1264,14 @@ enum SymbolCmd {
         #[arg(long)]
         library: Option<String>,
     },
+    /// A symbol alone as the window draws a sheet (ryueda 19.E): its units
+    /// laid out on one sheet, their items and owners, as `scene` answers.
+    Scene {
+        symbol: String,
+        /// light (the default) or dark.
+        #[arg(long, value_parser = ["light", "dark"])]
+        theme: Option<String>,
+    },
     /// Delete a symbol no library component places.
     Delete {
         symbol: String,
@@ -6070,6 +6078,13 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         },
         Command::Symbol(SymbolCmd::List { library }) => Request::SymbolList {
             library: library.clone(),
+        },
+        Command::Symbol(SymbolCmd::Scene { symbol, theme }) => Request::SymbolScene {
+            symbol: symbol.clone(),
+            theme: theme
+                .as_deref()
+                .map(|t| named("theme", t, "light, dark"))
+                .transpose()?,
         },
         Command::Symbol(SymbolCmd::Delete { symbol, expect }) => Request::SymbolDelete {
             symbol: symbol.clone(),

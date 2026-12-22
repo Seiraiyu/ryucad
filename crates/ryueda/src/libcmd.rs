@@ -998,6 +998,70 @@ fn footprint_facts(f: &crate::footprint::Footprint, faults: &[Fault]) -> Value {
     })
 }
 
+/// A symbol of any library laid out alone (ryueda 19.E): each unit that
+/// holds a pin a part of one block, `u<n>`, laid out by the engine on
+/// one sheet. The symbol, its sheet's ID and the layout.
+pub(crate) fn symbol_alone(
+    p: &Project,
+    target: &str,
+) -> Result<(
+    String,
+    Id,
+    String,
+    ryusch::input::Block,
+    ryusch::layout::Layout,
+)> {
+    let (alias, id) = self::target(target, ObjKind::Symbol)?;
+    let lib = p.library(&alias)?;
+    let at = ref_text(&alias, ObjKind::Symbol, &id);
+    let l = lib.symbols.get(&id).ok_or_else(|| {
+        Error::new(Code::NotFound, format!("{at} isn't in the library")).with("reference", &at)
+    })?;
+    let s = l
+        .item
+        .as_ref()
+        .map_err(|e| e.clone().with("reference", &at))?;
+    let errors: Vec<Fault> = l.faults.iter().filter(|x| x.is_error()).cloned().collect();
+    if !errors.is_empty() {
+        return Err(refused(&format!("symbol {id}"), &errors));
+    }
+    let parts: Vec<ryusch::input::Part> = crate::symlint::units(s)
+        .into_iter()
+        .map(|u| crate::schem::unit_part(s, u, format!("u{u}"), "U"))
+        .collect();
+    let block = ryusch::input::Block {
+        name: s.name.clone(),
+        sheet: [420 * 1_000_000, 297 * 1_000_000],
+        parts,
+        ..Default::default()
+    };
+    let out = ryusch::engine::lay_out(&block).map_err(|r| crate::schem::refusal(&id, r))?;
+    let sid = ryusch::canvas::order(&out.layout)
+        .into_iter()
+        .next()
+        .ok_or_else(|| Error::new(Code::Internal, format!("symbol {id} laid out no sheet")))?;
+    Ok((at, id, sid, block, out.layout))
+}
+
+/// A lone symbol's sheet painted in `look`, without the region the
+/// engine draws round its parts: that frame isn't the symbol's.
+fn symbol_painted(
+    block: &ryusch::input::Block,
+    layout: &ryusch::layout::Layout,
+    sid: &str,
+    look: &ryusch::style::Look,
+) -> ryusch::paint::Painted {
+    let mut painted = ryusch::paint::sheet_in(block, layout, sid, look);
+    let (items, keys): (Vec<_>, Vec<_>) = std::mem::take(&mut painted.items)
+        .into_iter()
+        .zip(std::mem::take(&mut painted.owners))
+        .filter(|(_, k)| !k.as_deref().is_some_and(|k| k.starts_with("region:")))
+        .unzip();
+    painted.items = items;
+    painted.owners = keys;
+    painted
+}
+
 /// `libcomp.datasheet` (ryueda 19.E): the datasheet to read for a library
 /// component (`<id>`, `lib/<alias>/libcomp/<id>`) or a placed one
 /// (`<block>/<component>`, its library component's): `url`, the maker's
@@ -1044,6 +1108,77 @@ pub fn libcomp_datasheet(p: &Project, text: &str) -> Result<Value> {
         "source": source,
         "maker_datasheet": c.maker_datasheet,
         "datasheet": c.datasheet,
+    }))
+}
+
+/// `symbol.scene` (ryueda 19.E): a symbol of any library alone, its units
+/// laid out on one sheet and painted as `scene` paints a sheet in
+/// `theme`: the same `items` and `owners` (each unit's reference
+/// `<symbol>/u<n>`), nanometres, y up, with the drawn `bbox`, the paper's
+/// colours and its library's revision.
+pub fn symbol_scene(p: &Project, target: &str, theme: ryusch::style::Theme) -> Result<Value> {
+    use std::collections::BTreeSet;
+    let (at, id, sid, block, layout) = symbol_alone(p, target)?;
+    let lib = p.library(&self::target(target, ObjKind::Symbol)?.0)?;
+    let look = ryusch::style::Look::builtin(theme);
+    let painted = symbol_painted(&block, &layout, &sid, &look);
+    let parts: BTreeSet<&str> = block.parts.iter().map(|x| x.key.as_str()).collect();
+    let owned = crate::scene::owned(
+        &id,
+        &[],
+        [0, 0],
+        &painted,
+        &parts,
+        None,
+        &BTreeSet::new(),
+        &|_| None,
+        &|_| (Vec::new(), Vec::new()),
+    );
+    const STEP: i64 = 2_540_000;
+    let bbox_rect = painted
+        .items
+        .iter()
+        .filter_map(crate::scene::item_box)
+        .reduce(|a, b| a.union(b));
+    let bbox = bbox_rect.map(|r| json!([[r.min[0], r.min[1]], [r.max[0], r.max[1]]]));
+    let items: Value = serde_json::from_str(&owned.items)
+        .map_err(|e| Error::new(Code::Internal, format!("a symbol's items: {e}")))?;
+    let owners: Value = serde_json::from_str(&owned.owners)
+        .map_err(|e| Error::new(Code::Internal, format!("a symbol's owners: {e}")))?;
+    let name = layout
+        .sheets
+        .get(&sid)
+        .map(|s| s.name.clone())
+        .unwrap_or_default();
+    // The paper is what it draws, a grid step round it: the window reads a
+    // scene's paper as its extent.
+    let paper = bbox_rect.map(|r| {
+        [
+            [r.min[0] - STEP, r.min[1] - STEP],
+            [r.max[0] + STEP, r.max[1] + STEP],
+        ]
+    });
+    Ok(json!({
+        "schema": crate::OUTPUT_SCHEMA,
+        "symbol": at,
+        "block": id,
+        "name": name,
+        "units": block.parts.len(),
+        "theme": theme,
+        "sheet": sid,
+        "sheets": [{"sheet": sid, "name": name}],
+        "paper": {
+            "size": paper.map(|[a, b]| [b[0] - a[0], b[1] - a[1]]),
+            "rect": paper,
+            "colour": look.role(ryusch::style::Role::Paper).hex(),
+            "canvas": look.role(ryusch::style::Role::Canvas).hex(),
+        },
+        "pins": [],
+        "findings": [],
+        "bbox": bbox,
+        "items": items,
+        "owners": owners,
+        "revision": lib.revision,
     }))
 }
 

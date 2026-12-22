@@ -2044,6 +2044,9 @@ fn dispatch(
         Request::FootprintScene { footprint } => {
             libcmd::footprint_scene(session.project(), &footprint)
         }
+        Request::SymbolScene { symbol, theme } => {
+            libcmd::symbol_scene(session.project(), &symbol, theme.unwrap_or_default())
+        }
         Request::LibcompDatasheet { libcomp } => {
             libcmd::libcomp_datasheet(session.project(), &libcomp)
         }

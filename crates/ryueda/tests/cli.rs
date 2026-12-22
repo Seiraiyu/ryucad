@@ -27063,3 +27063,25 @@ fn a_footprint_scene_both_ways() {
     );
     p.fails(&["footprint", "scene", "nope"], "not_found", 1);
 }
+
+/// `symbol scene` (ryueda 19.E), alike both ways: a symbol's units laid
+/// out alone in `scene`'s items and owners, in either theme.
+#[test]
+fn a_symbol_scene_both_ways() {
+    let p = Pair::buck_board();
+    let sym = p.ok(&["symbol", "scene", "tps54331"]);
+    assert_eq!(sym["symbol"], "lib/self/symbol/tps54331", "{sym}");
+    assert_eq!(sym["units"], 1, "{sym}");
+    assert!(!sym["items"].as_array().unwrap().is_empty(), "{sym}");
+    assert!(
+        sym["owners"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|o| o["ref"] == "tps54331/u1"),
+        "{sym}"
+    );
+    let dark = p.ok(&["symbol", "scene", "tps54331", "--theme", "dark"]);
+    assert_ne!(dark["paper"]["colour"], sym["paper"]["colour"]);
+    p.fails(&["symbol", "scene", "nope"], "not_found", 1);
+}

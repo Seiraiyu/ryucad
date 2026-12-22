@@ -381,6 +381,14 @@ pub enum Request {
     /// inks and the bounds, for a preview drawn as the board is.
     #[serde(rename = "footprint.scene")]
     FootprintScene { footprint: String },
+    /// A symbol of any library alone as `scene` answers a sheet (ryueda
+    /// 19.E): its units laid out on one sheet, their items and owners.
+    #[serde(rename = "symbol.scene")]
+    SymbolScene {
+        symbol: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        theme: Option<ryusch::style::Theme>,
+    },
     /// The datasheet to read for a library or placed component (ryueda
     /// 19.E): the maker's where given, else the distributor's.
     #[serde(rename = "libcomp.datasheet")]
