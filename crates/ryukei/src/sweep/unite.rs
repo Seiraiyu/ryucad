@@ -480,7 +480,7 @@ pub(super) fn sides(
         t = -t;
     }
     let n = Vector2::new(-t.y, t.x);
-    let mut d = s.start().distance(s.end()).max(4.0 * CUT_GAP) / 4.0;
+    let mut d = reach(s, p).max(4.0 * CUT_GAP) / 4.0;
     while d >= CUT_GAP {
         let (l, r) = (p + n * d, p - n * d);
         if probe_clear(i, r, l, pieces, group, candidates, m)? {
@@ -492,6 +492,15 @@ pub(super) fn sides(
         d /= 2.0;
     }
     None
+}
+
+/// How far a piece reaches from its start: its chord, or, for a closed
+/// piece (a whole circle) whose chord is zero, its middle `p`. A probe a
+/// quarter of that long keeps its ends well off the curve, where windings
+/// certify quickly; one only `CUT_GAP` long, near a whole circle of radius
+/// 4, took 0.14 s to certify (10 s under ASan; the `unite` fuzz target).
+fn reach(s: &Segment, p: Point2) -> f64 {
+    s.start().distance(s.end()).max(s.start().distance(p))
 }
 
 /// Whether the probe from `a` to `b` meets piece `i` once and no piece
@@ -809,5 +818,22 @@ mod tests {
             unite_loops(K, Frame::WORLD, corner).unwrap_err(),
             Error::InvalidProfile(ProfileError::Touching { .. })
         ));
+    }
+
+    #[test]
+    fn a_whole_circles_sides_are_probed_well_off_it() {
+        // The `unite` fuzz target's slow unit: a whole circle round two
+        // small loops. Its one piece's chord is zero; its reach is its
+        // diameter.
+        let loops = vec![
+            circle(1, 0.0, 0.0, 0.1, true),
+            square(2, 0.0, 0.0, 1.0 / 64.0 + 0.1, true),
+            circle(3, 0.0, 0.9375, 4.0 * 60.0 / 64.0 + 0.1, true),
+        ];
+        let whole = &loops[2].segments[0];
+        let mid = whole.curve.point((whole.t0 + whole.t1) / 2.0);
+        assert!((reach(whole, mid) - 2.0 * (4.0 * 60.0 / 64.0 + 0.1)).abs() < 1e-12);
+        let u = unite_loops(K, Frame::WORLD, loops).unwrap();
+        assert_eq!(u.profile.lumps().len(), 1);
     }
 }
