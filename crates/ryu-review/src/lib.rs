@@ -178,7 +178,8 @@ impl Client {
         self.answer(r)
     }
 
-    /// `POST /api/v1{path}` with a JSON body.
+    /// `POST /api/v1{path}` with a JSON body. Sent once: a POST that
+    /// changes something never goes twice (see [`Client::post_read`]).
     pub fn post(&self, path: &str, body: &Value) -> Result<Value> {
         let r = self
             .agent
@@ -187,6 +188,22 @@ impl Client {
             .header("Accept", "application/json")
             .header("Content-Type", "application/json")
             .send(body.to_string());
+        self.answer(r)
+    }
+
+    /// [`Client::post`] for a request that only reads (`documents/has`),
+    /// so may be sent twice: once more on a fresh connection when the
+    /// first try fails before any answer (#1452).
+    pub fn post_read(&self, path: &str, body: &Value) -> Result<Value> {
+        let url = self.api(path);
+        let text = body.to_string();
+        let r = self.again(|a| {
+            a.post(&url)
+                .header("Authorization", &self.bearer())
+                .header("Accept", "application/json")
+                .header("Content-Type", "application/json")
+                .send(text.as_str())
+        });
         self.answer(r)
     }
 

@@ -476,3 +476,25 @@ fn a_put_by_hash_survives_an_http_1_0_server_closing() {
         );
     }
 }
+
+/// #1452: a POST that only reads (`post_read`, `documents/has`) goes again
+/// on a fresh connection when the pooled one is closing; one that isn't
+/// read-only (`post`) is sent once and fails, as before.
+#[test]
+fn only_a_read_only_post_goes_twice() {
+    let body = j!({"schema": 1, "blake3": []});
+    let s = Http10::start(false, Duration::from_millis(300));
+    let c = Client::new(&s.url, "t");
+    for _ in 0..2 {
+        assert_eq!(
+            c.post_read("/repos/acme/w/documents/has", &body).unwrap()["held"],
+            j!([])
+        );
+    }
+    let s = Http10::start(false, Duration::from_millis(300));
+    let c = Client::new(&s.url, "t");
+    c.post("/repos/acme/w/documents/has", &body).unwrap();
+    let e = c.post("/repos/acme/w/documents/has", &body).unwrap_err();
+    assert_eq!(e.code, ryu_doc::error::Code::ReviewUnreachable, "{e}");
+    assert_eq!(s.seen.lock().unwrap().len(), 1, "sent once");
+}
