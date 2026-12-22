@@ -1258,7 +1258,8 @@ enum MergeCmd {
         ours: bool,
         #[arg(long, group = "how")]
         theirs: bool,
-        /// A JSON value to put in place.
+        /// A JSON value to put in place (text that isn't JSON is that string), or @FILE holding
+        /// it, or - to read it from stdin.
         #[arg(long, group = "how", value_name = "JSON")]
         value: Option<String>,
         /// A planned repair's ID.
@@ -1472,6 +1473,7 @@ enum ConfigCmd {
     /// 500, '["/a/project"]'.
     Set {
         key: String,
+        /// The value: JSON, or else a string; @FILE reads it from a file, - from stdin.
         value: String,
         #[command(flatten)]
         scope: ScopeArgs,
@@ -1600,7 +1602,8 @@ enum AssemblyCmd {
         #[arg(long, value_name = "REV")]
         rev: Option<String>,
         /// A mate to solve with, writing nothing, as JSON of the fields
-        /// feature add takes for a mate: {"form": "revolute", "a": REF, "b": REF}.
+        /// feature add takes for a mate: {"form": "revolute", "a": REF, "b": REF}; or @FILE
+        /// holding it, or - to read it from stdin.
         #[arg(long = "mate", value_name = "JSON", value_parser = json_object)]
         mates: Vec<Json<Value>>,
     },
@@ -1632,7 +1635,8 @@ enum AssemblyCmd {
             requires = "mate"
         )]
         to: Option<String>,
-        /// Drives, as a motion file writes them.
+        /// Drives, as a motion file writes them, or @FILE holding them, or - to read them from
+        /// stdin.
         #[arg(long, value_name = "JSON", value_parser = json_array)]
         drives: Option<Json<Value>>,
         /// Steps from start to end, 2 to 1,000 (11 when left out; a saved
@@ -1976,6 +1980,7 @@ enum PdmCmd {
         /// Declare a custom property: finish='{"type":"enum","values":["bare","anodized"]}'.
         /// Types: string, text, integer, number, quantity (with "dim"), boolean, enum (with
         /// "values"); "required" (false) and "revising" (true) are optional.
+        /// NAME=@FILE reads the declaration from a file, NAME=- from stdin.
         #[arg(long = "property", value_name = "NAME=JSON", value_parser = declaration)]
         properties: Vec<(String, Json<Value>)>,
         /// Remove a custom property's declaration.
@@ -1983,6 +1988,7 @@ enum PdmCmd {
         remove: Vec<String>,
         /// Who must approve releases, as ryupdm.json holds it:
         /// '{"rules":[{"count":1,"from":["alice","bob"],"parts":["*"]}]}'.
+        /// Or @FILE holding it, or - to read it from stdin.
         #[arg(long, value_name = "JSON", value_parser = json_object, conflicts_with = "no_approvals")]
         approvals: Option<Json<Value>>,
         /// Remove the approval rules.
@@ -2044,7 +2050,8 @@ enum HoleCmd {
         /// The hole's callout, such as "M6x1.0-6H THRU" or "CBORE ISO4762 M5".
         #[arg(long, value_name = "SPEC")]
         spec: String,
-        /// Hole fields as JSON, laid over the spec's ('{"diameter": "6.9 mm"}').
+        /// Hole fields as JSON, laid over the spec's ('{"diameter": "6.9 mm"}'), or @FILE
+        /// holding them, or - to read them from stdin.
         #[arg(long, value_name = "JSON", value_parser = json_object)]
         fields: Option<Json<Value>>,
         /// Read this part's parameters.
@@ -2268,7 +2275,8 @@ enum ModeArg {
 /// rectangles, then texts, after the JSON's).
 #[derive(Args, Clone, Debug, Default)]
 struct MarkArgs {
-    /// Marks as the file has them, {"part", "list"} (touches optional), or @FILE.
+    /// Marks as the file has them, {"part", "list"} (touches optional), or @FILE holding
+    /// them, or - to read them from stdin.
     #[arg(long, value_name = "JSON|@FILE")]
     marks: Option<String>,
     /// The part or assembly the shorthand marks are drawn on.
@@ -2373,7 +2381,7 @@ enum AnnotationsCmd {
     },
     /// Propose a change: a request run over your draft, kept, not written.
     Propose {
-        /// {"method": …, "params": …}
+        /// {"method": …, "params": …}, or @FILE holding it, or - to read it from stdin.
         #[arg(long, value_name = "JSON")]
         request: String,
         #[arg(long)]
@@ -2536,6 +2544,7 @@ enum ExplodeCmd {
         /// The steps, as the file writes them:
         /// '[{"instances": ["lid"], "translate": [0, 0, "40 mm"]},
         /// {"instances": ["p1"], "rotate": {"axis": [0, 0, 1], "angle": "90 deg"}}]'.
+        /// Or @FILE holding them, or - to read them from stdin.
         #[arg(long, value_name = "JSON", value_parser = json_array)]
         steps: Json<Value>,
         #[command(flatten)]
@@ -2582,6 +2591,7 @@ enum MotionCmd {
         /// '[{"mate": "hinge", "angle": {"from": "-6 deg", "to": "6 deg"}}]' or
         /// '[{"instances": ["p1"], "rotate": {"axis": {"origin": [0, 0, 0],
         /// "direction": "z"}, "from": "0 deg", "to": "90 deg"}}]'.
+        /// Or @FILE holding them, or - to read them from stdin.
         #[arg(long, value_name = "JSON", value_parser = json_array)]
         drives: Json<Value>,
         /// Steps from start to end, 2 to 1,000 (11 when left out).
@@ -2630,7 +2640,7 @@ enum MotionCmd {
         part: String,
         #[arg(conflicts_with = "drives", required_unless_present = "drives")]
         motion: Option<String>,
-        /// Inline drives, as `save --drives` takes them.
+        /// Inline drives, as `save --drives` takes them (@FILE or - for stdin too).
         #[arg(long, value_name = "JSON", value_parser = json_array)]
         drives: Option<Json<Value>>,
         /// Steps of the inline drives (11 when left out).
@@ -2676,6 +2686,7 @@ enum DrawingCmd {
     Edit {
         part: String,
         drawing: String,
+        /// The ops (above) as JSON, or @FILE holding them, or - to read them from stdin.
         #[arg(long, value_name = "JSON", value_parser = json_array)]
         ops: Json<Value>,
         #[command(flatten)]
@@ -3284,8 +3295,8 @@ enum PackageCmd {
 enum SketchCmd {
     /// Apply a batch of edits with one solve, or refuse them all.
     ///
-    /// OPS is a JSON array (or @FILE holding one) of ops. With no ops, re-solves and writes the
-    /// positions. Quantities are strings with units ("10 mm"), expressions over parameters
+    /// OPS is a JSON array of ops, or @FILE holding one, or - to read it from stdin. With no
+    /// ops, re-solves and writes the positions. Quantities are strings with units ("10 mm"), expressions over parameters
     /// ("width / 2"), or bare numbers in the project's default unit.
     ///
     /// Ops:
@@ -3321,6 +3332,7 @@ enum SketchCmd {
     Edit {
         part: String,
         sketch: String,
+        /// The ops (below) as JSON, or @FILE holding them, or - to read them from stdin.
         #[arg(value_name = "OPS", value_parser = ops)]
         ops: Option<Json<Ops>>,
         #[command(flatten)]
@@ -3330,6 +3342,8 @@ enum SketchCmd {
     Solve {
         part: String,
         sketch: String,
+        /// The ops (see sketch edit) as JSON, or @FILE holding them, or - to read them from
+        /// stdin.
         #[arg(value_name = "OPS", value_parser = ops)]
         ops: Option<Json<Ops>>,
     },
@@ -3675,8 +3689,8 @@ struct FieldArgs {
         overrides_with = "propagate"
     )]
     propagate: Option<bool>,
-    /// A fillet's or chamfer's groups as JSON, or @FILE holding them, for more than one
-    /// size: [{"radius": "2 mm", "edges": ["<part>/<solid>/<name>"]}, ...].
+    /// A fillet's or chamfer's groups as JSON, or @FILE holding them, or - for stdin, for more
+    /// than one size: [{"radius": "2 mm", "edges": ["<part>/<solid>/<name>"]}, ...].
     #[arg(long, value_name = "JSON", value_parser = groups)]
     groups: Option<Json<Groups>>,
     /// A point of its sketch a hole drills at; repeat for several. Every point no curve
@@ -3846,10 +3860,10 @@ struct FieldArgs {
     /// --a's offset in its own axes as JSON: {"origin": ["0", "0", "2 mm"], "rotate":
     /// "90 deg", "flip": true}, any part; rotate is a turn about z, or a list of turns
     /// about the frame's own axes in order, [{"about": "y", "angle": "90 deg"}, …]; {}
-    /// for none.
+    /// for none. Or @FILE holding it, or - to read it from stdin.
     #[arg(long, value_name = "JSON", value_parser = json_object)]
     a_offset: Option<Json<Value>>,
-    /// --b's offset, as --a-offset.
+    /// --b's offset, as --a-offset (@FILE or - for stdin too).
     #[arg(long, value_name = "JSON", value_parser = json_object)]
     b_offset: Option<Json<Value>>,
     /// A slider's, cylindrical or planar mate's distance along its axis of --a's frame (z
@@ -8976,6 +8990,39 @@ mod tests {
                 }
             }
             assert!(n > 50, "only {n} commands in the skills");
+        });
+    }
+
+    /// #1196 (design 1366): every ryucad flag that takes JSON says in its
+    /// help that it takes `@FILE` and `-` (stdin), as ryueda's do.
+    #[test]
+    fn every_json_flags_help_names_a_file_and_stdin() {
+        fn walk(c: &clap::Command, path: &str, bad: &mut Vec<String>, seen: &mut usize) {
+            for a in c.get_arguments() {
+                let id = a.get_id().as_str();
+                let names = a.get_value_names().unwrap_or_default();
+                let json = names
+                    .iter()
+                    .any(|n| n.as_str().contains("JSON") || n.as_str() == "OPS")
+                    || (path.ends_with(" config set") && id == "value");
+                if json {
+                    *seen += 1;
+                    let help = a.get_help().map(ToString::to_string).unwrap_or_default();
+                    if !(help.contains("@FILE") && help.contains("stdin")) {
+                        bad.push(format!("{path} {id}"));
+                    }
+                }
+            }
+            for s in c.get_subcommands() {
+                walk(s, &format!("{path} {}", s.get_name()), bad, seen);
+            }
+        }
+        on_cli_stack(|| {
+            use clap::CommandFactory;
+            let (mut bad, mut seen) = (Vec::new(), 0);
+            walk(&Cli::command(), "ryucad", &mut bad, &mut seen);
+            assert!(seen >= 22, "only {seen} JSON flags found");
+            assert!(bad.is_empty(), "{bad:#?}");
         });
     }
 
