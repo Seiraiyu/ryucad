@@ -460,6 +460,8 @@ pcba_format_too_new exit 1 "Pcba format too new"
 pcba_model_missing exit 1 "Pcba model missing"
   occurrence str The part whose model it is.
   file str The file the document names.
+  footprint str The footprint whose model it is, as the design names it (ryueda's `board mcad`).
+  model str The model's path in its library (ryueda's `board mcad`).
 
 pcba_model_changed exit 1 "Pcba model changed"
   occurrence str The part whose model it is.
