@@ -3238,6 +3238,74 @@ fn testbenches_from_the_cli() {
     assert_eq!(back["result"]["bench"], edited["bench"]);
 }
 
+/// ryueda 15.C: a testbench's ops are read typed. One op alone is a list
+/// of one, and a fault names the field at fault and what it takes, in
+/// process and through the daemon alike. Nothing refused is written.
+#[test]
+fn testbench_ops_are_refused_at_their_field() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "sim",
+        "create",
+        "T",
+        "--design",
+        "board",
+        "--ground",
+        "rail:gnd",
+        "--id",
+        "t",
+        "--ops",
+        r#"{"op": "add", "probe": "sda", "net": "sda"}"#,
+    ]);
+    let e = p.fails(
+        &[
+            "sim",
+            "edit",
+            "t",
+            "--ops",
+            r#"[{"op": "set", "probe": "sda", "nett": "scl"}]"#,
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/ops/0/nett");
+    assert_eq!(
+        e["details"]["known"],
+        json!(["probe", "net", "pin", "source"])
+    );
+    let e = p.fails(
+        &[
+            "sim", "create", "U", "--design", "board", "--ground", "rail:gnd", "--id", "u",
+            "--ops",
+            r#"[{"op": "add", "analysis": "tran", "kind": "tran", "stop": "1 us"},
+                {"op": "add", "measure": "m", "of": "sda", "what": "rise", "analysis": "tran", "unit": "ns"}]"#,
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/ops/1/what");
+    assert!(
+        e["details"]["known"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("rise_time")),
+        "{e}"
+    );
+    let e = p.fails(
+        &[
+            "sim",
+            "edit",
+            "t",
+            "--ops",
+            r#"[{"op": "set", "ground": null}]"#,
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/ops/0/ground");
+    assert_eq!(p.ok(&["sim", "list"])["sims"].as_array().unwrap().len(), 1);
+}
+
 impl Pair {
     /// [`Pair::projects`] with a design `d` (root block `top`) for
     /// testbenches: rails `vin` and `gnd`; `l1` (1 uH, inferred) from vin

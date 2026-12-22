@@ -126,6 +126,32 @@ pub const FLAGS: &[Flag] = &[
             {"op": "move", "graphic": "g1", "by": ["0.1 mm", 0]}
         ]
     ),
+    flag!(
+        "sim create",
+        "ops",
+        "/ops",
+        crate::input::Ops<crate::sim::ops::SimOp>,
+        [
+            {"op": "add", "source": "vin", "kind": "v", "at": ["rail:vin", "rail:gnd"],
+             "wave": {"pulse": ["0", "5 V", "0", "1 ns", "1 ns", "1 s", "2 s"]}},
+            {"op": "add", "load": "cl", "kind": "c", "at": ["out", "rail:gnd"], "value": "1 nF"},
+            {"op": "add", "analysis": "tran", "kind": "tran", "stop": "50 us", "max_step": "100 ns"},
+            {"op": "add", "probe": "out", "net": "out"},
+            {"op": "add", "measure": "final", "of": "out", "what": "value_at", "analysis": "tran",
+             "at": "50 us", "unit": "V", "limits": {"min": 2.45, "max": 2.55}}
+        ]
+    ),
+    flag!(
+        "sim edit",
+        "ops",
+        "/ops",
+        crate::input::Ops<crate::sim::ops::SimOp>,
+        [
+            {"op": "set", "measure": "final", "limits": {"max": 2.6}},
+            {"op": "set", "analysis": "tran", "stop": "100 us"},
+            {"op": "remove", "load": "cl"}
+        ]
+    ),
 ];
 
 /// The flag `--long` of `command`.

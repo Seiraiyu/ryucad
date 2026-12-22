@@ -511,8 +511,9 @@ pub enum Request {
         scope: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        ops: Vec<Value>,
+        /// The testbench's ops (`sim::ops::SimOp`): a list, or one op.
+        #[serde(default, skip_serializing_if = "crate::input::Ops::is_empty")]
+        ops: crate::input::Ops<crate::sim::ops::SimOp>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -523,8 +524,9 @@ pub enum Request {
         sim: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        ops: Vec<Value>,
+        /// The testbench's ops (`sim::ops::SimOp`): a list, or one op.
+        #[serde(default, skip_serializing_if = "crate::input::Ops::is_empty")]
+        ops: crate::input::Ops<crate::sim::ops::SimOp>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },

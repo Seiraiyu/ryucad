@@ -1213,4 +1213,39 @@ mod tests {
             assert!(s.contains(word), "{word}: {s}");
         }
     }
+
+    /// `sim create --ops`' and `sim edit --ops`' examples read, and the
+    /// wire reads the same type: a lone op is a list of one, a fault is
+    /// `invalid_document` below the params, and no ops are left out.
+    #[test]
+    fn the_flags_and_the_wire_read_sim_ops_typed() {
+        use crate::proto::Request;
+        for long in ["sim create", "sim edit"] {
+            let f = crate::schema::flag(long, "ops").expect(long);
+            (f.check)((f.example)()).unwrap();
+        }
+        let e = Request::from_rpc(
+            "sim.edit",
+            Some(json!({"sim": "t", "ops": [{"op": "set", "probe": "sda", "nett": "scl"}]})),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::InvalidDocument);
+        assert_eq!(e.details["pointer"], "/ops/0/nett");
+        let op = json!({"op": "add", "probe": "sda", "net": "sda"});
+        let r = Request::from_rpc(
+            "sim.create",
+            Some(json!({"name": "T", "ground": "rail:gnd", "ops": op})),
+        )
+        .unwrap();
+        let Request::SimCreate { ops, .. } = r else {
+            panic!("sim.create")
+        };
+        assert_eq!(values(&ops.0), vec![op]);
+        let r = Request::from_rpc("sim.edit", Some(json!({"sim": "t", "ops": []}))).unwrap();
+        assert!(
+            serde_json::to_value(&r).unwrap()["params"]
+                .get("ops")
+                .is_none()
+        );
+    }
 }

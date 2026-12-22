@@ -2430,7 +2430,7 @@ fn dispatch(
                 ground: &ground,
                 scope: scope.as_deref(),
                 id: id.as_deref(),
-                ops: &ops,
+                ops: &crate::input::values(&ops.0),
             },
             expected_revision.as_deref(),
         ),
@@ -2443,7 +2443,7 @@ fn dispatch(
             session,
             &sim,
             name.as_deref(),
-            &ops,
+            &crate::input::values(&ops.0),
             expected_revision.as_deref(),
         ),
         Request::SimDelete {

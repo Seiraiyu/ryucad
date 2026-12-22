@@ -1977,8 +1977,8 @@ enum SimCmd {
         /// and 0.9 when absent), or both levels with units, absolute
         /// ("0.99 V", "2.31 V": I2C's 30 % and 70 % of a 3.3 V VDD).
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_parser = ops, default_value = "[]")]
-        ops: Ops,
+        #[arg(long, value_name = "JSON", default_value = "[]")]
+        ops: String,
         #[command(flatten)]
         expect: Expect,
     },
@@ -1997,8 +1997,8 @@ enum SimCmd {
         /// the window's range from its least to its greatest value, or
         /// both levels with units, absolute ("0.99 V").
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_parser = ops, default_value = "[]")]
-        ops: Ops,
+        #[arg(long, value_name = "JSON", default_value = "[]")]
+        ops: String,
         #[command(flatten)]
         expect: Expect,
     },
@@ -5109,18 +5109,6 @@ fn json_value(s: &str) -> std::result::Result<Value, String> {
     serde_json::from_str(&json_text(s)?).map_err(|e| format!("not JSON: {e}"))
 }
 
-/// A batch of ops, as JSON.
-#[derive(Clone)]
-struct Ops(Vec<Value>);
-
-fn ops(s: &str) -> core::result::Result<Ops, String> {
-    match serde_json::from_str::<Value>(&json_text(s)?) {
-        Ok(Value::Array(list)) => Ok(Ops(list)),
-        Ok(_) => Err("ops are a JSON list".into()),
-        Err(e) => Err(format!("ops aren't JSON: {e}")),
-    }
-}
-
 /// `NAME=JSON`, the JSON parsed; `NAME=@FILE` and `NAME=-` read it.
 fn declaration(s: &str) -> core::result::Result<(String, Value), String> {
     let (k, v) = pair(s)?;
@@ -5848,7 +5836,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ground: ground.clone(),
             scope: scope.clone(),
             id: id.clone(),
-            ops: ops.0.clone(),
+            ops: json_typed("--ops", "/ops", ops)?,
             expected_revision: expect.expect.clone(),
         },
         Command::Sim(SimCmd::Edit {
@@ -5859,7 +5847,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         }) => Request::SimEdit {
             sim: sim.clone(),
             name: name.clone(),
-            ops: ops.0.clone(),
+            ops: json_typed("--ops", "/ops", ops)?,
             expected_revision: expect.expect.clone(),
         },
         Command::Sim(SimCmd::Run { sim, out, long: _ }) => Request::SimRun {
@@ -9459,7 +9447,7 @@ mod tests {
                     && !path.ends_with(" import kicad")
                     && !path.ends_with(" libcomp sim set")
                     && !path.ends_with(" libcomp create")
-                    && !(path.ends_with(" sim create") || path.ends_with(" sim edit")))
+                    && !(path.ends_with(" sim create") && id == "scope"))
                     || (path.ends_with(" pdm configure") && id == "properties")
                     || (path.ends_with(" standards set") && id == "patch")
                     || (path.ends_with(" merge resolve") && id == "value");
