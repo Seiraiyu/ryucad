@@ -545,6 +545,14 @@ pub fn entity_fault(id: &Id, why: &str) -> Error {
         .with("pointer", format!("/entities/{id}"))
 }
 
+/// The fault of text `id`'s `field`, `why` being one of the text rules'
+/// reasons: `invalid_param` at the field (ryucad 55.B).
+pub fn text_fault(id: &Id, field: &str, why: &str) -> Error {
+    Error::new(Code::InvalidParam, format!("entity {id}: {why}"))
+        .with("entity", id)
+        .with("pointer", format!("/entities/{id}/{field}"))
+}
+
 /// The fault of constraint `id`. It is about its value (`invalid_param` at
 /// `/value`) when the reason speaks of a value or of a negative number, and
 /// about the constraint otherwise.
@@ -728,7 +736,9 @@ impl Sketch {
     /// takes, and that every number is in range. These are the rules
     /// `ryusketch::Sketch::validate` applies, with the errors ryucad has
     /// always given, in the same order: every ID first (entities, then
-    /// constraints), then each entity, then each constraint. They are
+    /// constraints), then each entity, then each constraint, then each
+    /// text ([`Sketch::check_texts`], which the solver never sees and the
+    /// bridge calls after it). They are
     /// checked here on the file's own types, so readers of projects need
     /// no solver (ryucad 48). ryucad's `sketch::Bridge` checks again
     /// through the solver, and a seeded test there holds the two to the
@@ -746,6 +756,7 @@ impl Sketch {
                 if !self.entities.contains_key(e) {
                     return Err(no_entity(e, format!("/constraints/{id}/{f}")));
                 }
+                self.on_text(id, e, f)?;
             }
         }
         for (id, e) in &self.entities {
@@ -755,6 +766,7 @@ impl Sketch {
             self.check_constraint(c)
                 .map_err(|why| constraint_fault(id, why))?;
         }
+        self.check_texts()?;
         Ok(())
     }
 
@@ -766,6 +778,9 @@ impl Sketch {
     }
 
     fn check_entity(&self, e: &Entity) -> std::result::Result<(), &'static str> {
+        if matches!(e.geometry, Geometry::Text(_)) {
+            return Ok(()); // the solver never sees it: see check_texts
+        }
         let pts: Vec<&Id> = e.geometry.points().into_iter().map(|(_, p)| p).collect();
         if pts.iter().any(|p| !self.is(p, &["point"])) {
             return Err("refers to an entity that isn't a point");
@@ -841,6 +856,90 @@ impl Sketch {
             _ if v.abs() > MAX_LENGTH => Err("value is longer than the size box allows (1000 m)"),
             _ => Ok(()),
         }
+    }
+
+    /// Refuses constraint `cid`'s field `f` naming `e` when `e` is a text:
+    /// only its anchor is solver geometry. Checked where an ID is, by the
+    /// file and the solver bridge alike.
+    pub fn on_text(&self, cid: &Id, e: &Id, f: &str) -> Result<()> {
+        let Some(Entity {
+            geometry: Geometry::Text(t),
+            ..
+        }) = self.entities.get(e)
+        else {
+            return Ok(());
+        };
+        Err(Error::new(
+            Code::InvalidParam,
+            format!("constraint {cid}: names a text; constrain its anchor point instead"),
+        )
+        .with("constraint", cid)
+        .with("entity", e)
+        .with("pointer", format!("/constraints/{cid}/{f}"))
+        .with("hint", format!("constrain {e}'s anchor point {}", t.at)))
+    }
+
+    /// Each text's rules, in ID order: its anchor a point, not projected,
+    /// characters and no control character but `\n`, a height or a width,
+    /// and its lengths in range. Last of the file's checks, and the
+    /// bridge's after the solver's own (ryucad 55.B).
+    pub fn check_texts(&self) -> Result<()> {
+        for (id, e) in &self.entities {
+            let Geometry::Text(t) = &e.geometry else {
+                continue;
+            };
+            let fault = |f: &str, why: &str| Err(text_fault(id, f, why));
+            if !self.is(&t.at, &["point"]) {
+                return fault("at", "refers to an entity that isn't a point");
+            }
+            if e.projected.is_some() {
+                return fault("projected", "text can't be projected");
+            }
+            if t.text.trim().is_empty() {
+                return fault("text", "text is empty or only spaces");
+            }
+            if t.text.chars().any(|c| c.is_control() && c != '\n') {
+                return fault(
+                    "text",
+                    "text holds a control character other than a line break",
+                );
+            }
+            if t.height.is_none() && t.width.is_none() {
+                return fault("height", "text needs a height or a width");
+            }
+            let positive = |q: &Option<Quantity>| {
+                q.as_ref().is_none_or(|q| {
+                    let v = si(q);
+                    v.is_finite() && v > 0.0 && v <= MAX_LENGTH
+                })
+            };
+            for (f, name, q) in [
+                ("height", "height", &t.height),
+                ("width", "width", &t.width),
+                ("line_spacing", "line spacing", &t.line_spacing),
+            ] {
+                if !positive(q) {
+                    return Err(text_fault(
+                        id,
+                        f,
+                        &format!("{name} must be positive and within the size box (1000 m)"),
+                    ));
+                }
+            }
+            if t.spacing
+                .as_ref()
+                .is_some_and(|q| !si(q).is_finite() || si(q).abs() > MAX_LENGTH)
+            {
+                return fault(
+                    "spacing",
+                    "spacing is longer than the size box allows (1000 m)",
+                );
+            }
+            if t.angle.as_ref().is_some_and(|q| !si(q).is_finite()) {
+                return fault("angle", "angle is not finite");
+            }
+        }
+        Ok(())
     }
 
     /// The expression strings of its dimensions, from a feature file's
@@ -1216,6 +1315,141 @@ pub(crate) mod tests {
         let mut v = rectangle();
         v["entities"]["t1"] = text;
         v
+    }
+
+    #[test]
+    fn a_texts_rules_are_checked_at_its_fields() {
+        let fault = |t: Value| {
+            let e = read(&with_text(t)).unwrap_err();
+            (
+                e.code,
+                e.details["pointer"].as_str().unwrap_or("").to_owned(),
+                e.message,
+            )
+        };
+        let ok = json!({"type": "text", "text": "A", "at": "p1", "height": "5 mm"});
+        assert!(read(&with_text(ok.clone())).is_ok());
+        let with = |k: &str, v: Value| {
+            let mut t = ok.clone();
+            t[k] = v;
+            t
+        };
+        let cases = [
+            (
+                with("text", json!("")),
+                "/entities/t1/text",
+                "text is empty or only spaces",
+            ),
+            (
+                with("text", json!(" \n ")),
+                "/entities/t1/text",
+                "text is empty or only spaces",
+            ),
+            (
+                with("text", json!("A\tB")),
+                "/entities/t1/text",
+                "text holds a control character other than a line break",
+            ),
+            (
+                with("at", json!("l1")),
+                "/entities/t1/at",
+                "refers to an entity that isn't a point",
+            ),
+            (
+                with("height", json!("0 mm")),
+                "/entities/t1/height",
+                "height must be positive and within the size box (1000 m)",
+            ),
+            (
+                with("height", json!("-2 mm")),
+                "/entities/t1/height",
+                "height must be positive and within the size box (1000 m)",
+            ),
+            (
+                with("height", json!("2000 m")),
+                "/entities/t1/height",
+                "height must be positive and within the size box (1000 m)",
+            ),
+            (
+                with("width", json!("0 mm")),
+                "/entities/t1/width",
+                "width must be positive and within the size box (1000 m)",
+            ),
+            (
+                with("line_spacing", json!("-1 mm")),
+                "/entities/t1/line_spacing",
+                "line spacing must be positive and within the size box (1000 m)",
+            ),
+            (
+                with("spacing", json!("2000 m")),
+                "/entities/t1/spacing",
+                "spacing is longer than the size box allows (1000 m)",
+            ),
+            (
+                with(
+                    "projected",
+                    json!({"feature": "box1", "name": "0123456789abcdef0123456789abcdef"}),
+                ),
+                "/entities/t1/projected",
+                "text can't be projected",
+            ),
+        ];
+        for (t, pointer, why) in cases {
+            let (code, at, msg) = fault(t.clone());
+            assert_eq!((code, at.as_str()), (Code::InvalidParam, pointer), "{t}");
+            assert_eq!(msg, format!("entity t1: {why}"), "{t}");
+        }
+        // A height or a width: either will do, and one is needed.
+        let mut t = ok.clone();
+        t.as_object_mut().unwrap().remove("height");
+        assert_eq!(
+            fault(t.clone()).2,
+            "entity t1: text needs a height or a width"
+        );
+        assert_eq!(fault(t.clone()).1, "/entities/t1/height");
+        t["width"] = json!("90 mm");
+        assert!(read(&with_text(t)).is_ok());
+        // A missing anchor is no_entity, as any missing point is.
+        let e = read(&with_text(with("at", json!("p9")))).unwrap_err();
+        assert_eq!(
+            (e.code, e.details["pointer"].as_str()),
+            (Code::InvalidDocument, Some("/entities/t1/at"))
+        );
+    }
+
+    #[test]
+    fn a_constraint_naming_a_text_says_to_constrain_its_anchor() {
+        let mut v = with_text(json!({"type": "text", "text": "A", "at": "p4", "height": "5 mm"}));
+        for (ty, extra) in [
+            ("fix", json!({})),
+            ("coincident", json!({"b": "p1"})),
+            ("horizontal", json!({})),
+        ] {
+            let mut c = json!({"type": ty, "a": "t1"});
+            for (k, x) in extra.as_object().unwrap() {
+                c[k] = x.clone();
+            }
+            v["constraints"]["c9"] = c;
+            let e = read(&v).unwrap_err();
+            assert_eq!(e.code, Code::InvalidParam, "{ty}");
+            assert_eq!(e.details["pointer"], "/constraints/c9/a", "{ty}");
+            assert_eq!(e.details["entity"], "t1");
+            assert_eq!(
+                e.message,
+                "constraint c9: names a text; constrain its anchor point instead"
+            );
+            assert_eq!(e.details["hint"], "constrain t1's anchor point p4");
+        }
+    }
+
+    #[test]
+    fn a_texts_anchor_isnt_a_free_point() {
+        let mut v = with_text(json!({"type": "text", "text": "A", "at": "p9", "height": "5 mm"}));
+        v["entities"]["p9"] = json!({"m": [0.04, 0], "type": "point"});
+        v["entities"]["p10"] = json!({"m": [0.05, 0], "type": "point"});
+        let s = read(&v).unwrap();
+        let free: Vec<&str> = s.free_points().into_iter().map(Id::as_str).collect();
+        assert_eq!(free, ["p10"]);
     }
 
     #[test]
