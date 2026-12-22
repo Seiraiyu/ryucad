@@ -42,6 +42,8 @@ pub(crate) fn project() -> (tempfile::TempDir, Session) {
                "spec": "M6x1.0-6H 15 DEEP, DRILL 18 DEEP", "targets": ["pl"]}),
     )
     .unwrap();
+    // A sheet-metal tray, for its report and flat.
+    crate::sheet_metal::tests::tray(&mut s, "sm");
     (dir, s)
 }
 
@@ -56,6 +58,8 @@ pub(crate) const WALKED: &[(&str, Params)] = &[
     ("measure", |_| json!({"entities": ["p/pl", "p/c"]})),
     ("check", |_| json!({"part": "p"})),
     ("holes.check", |_| json!({"part": "p", "solid": "pl"})),
+    ("sheet.get", |_| json!({"part": "sm"})),
+    ("flat.get", |_| json!({"part": "sm"})),
 ];
 
 /// Each other method, and a file whose tests call it: `answer_live`'s
@@ -124,11 +128,9 @@ pub(crate) const COVERED: &[(&str, &str)] = &[
     ("measure.edit", "tests/cli.rs"),
     ("measure.delete", "src/annotation.rs"),
     ("clearance", "src/clearance.rs"),
-    ("sheet.get", "src/sheet_metal/tests.rs"),
     ("envelope", "src/client.rs"),
     ("feature_faces.get", "tests/direct_edits.rs"),
     ("blends.get", "src/session.rs"),
-    ("flat.get", "tests/forms_bar.rs"),
     ("mass", "src/mass.rs"),
     ("deps.add", "src/deps.rs"),
     ("deps.fetch", "src/deps.rs"),
@@ -291,6 +293,20 @@ fn every_walked_answer_has_its_lengths_in_the_unit() {
         .unwrap_or_else(|| panic!("{h}"));
     assert_eq!(past["details"]["material"], "12 mm", "{past}");
     assert_eq!(past["details"]["thread"], "15 mm", "{past}");
+    // The sheet-metal report and its flat.
+    let r = call(&mut s, "sheet.get", json!({"part": "sm"})).unwrap();
+    assert!(
+        r["thickness"].as_str().is_some_and(|t| t.ends_with(" mm")),
+        "{r}"
+    );
+    assert!(
+        r["bends"][0]["radius"]
+            .as_str()
+            .is_some_and(|t| t.ends_with(" mm")),
+        "{r}"
+    );
+    let f = call(&mut s, "flat.get", json!({"part": "sm"})).unwrap();
+    assert!(f.to_string().contains(" mm\""), "{f}");
 }
 
 #[test]
