@@ -52,7 +52,7 @@ Build in small steps, and look after each one:
 ryucad feature add plate box --id base --param x=60 --param y=40 --param z=8
 ryucad rebuild plate
 ryucad check plate
-ryucad render plate --no-sketches --out plate.png
+ryucad render plate --out plate.png
 ```
 
 1. **Inspect** what is there: `ryucad feature list plate`, `ryucad inspect plate`.
@@ -60,8 +60,8 @@ ryucad render plate --no-sketches --out plate.png
 3. **Read the answer**: `ok`, the feature's `ok` in `rebuild`, any `warnings`.
    A write that is accepted can still fail to build. `rebuild` says so.
 4. **Check**: `ryucad check plate` exits 1 if anything fails.
-5. **Look**: `render --no-sketches` and open the PNG. Sketches clutter a
-   check render.
+5. **Look**: `render` and open the PNG. It leaves out the sketches features
+   consume; `--sketches` draws them too, `--no-sketches` none.
 6. **Edit** a parameter or a feature and go round again.
 
 Before you say a part is done, `check` passes and you have looked at a render

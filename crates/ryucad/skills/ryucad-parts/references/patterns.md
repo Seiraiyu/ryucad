@@ -15,7 +15,7 @@ ryucad sketch edit housing bolt-sketch '[{"op": "add", "type": "point", "id": "p
 ryucad feature add housing hole --id bolt --sketch bolt-sketch --diameter 6.6 --depth through_all
 ryucad feature add housing pattern --id bolts --seed bolt --form circular --axis z --count 4 --angle 360
 ryucad rebuild housing
-ryucad render housing --no-sketches --view top --out bolts.png
+ryucad render housing --view top --out bolts.png
 ```
 
 `--angle 360` spaces `--count` evenly round a whole turn; less spans the first

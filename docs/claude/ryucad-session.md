@@ -116,3 +116,8 @@ Design 698's phases 1-3, plan 33.A (#849): an open window made a script's ~1,000
 - `server/units.rs` walks methods over one mm project (a plate with a tapped hole, a thin skin, a sheet-metal tray, an assembly with a mate and an explode); every other `Request` method names a file whose tests call it (`COVERED`), and a scan of proto.rs fails on a method in neither.
 - Error details are not answers: they keep their declared keys (`error/details.rs`), metres only. `check`'s report is the exception, given its siblings before it is returned, since a failed check is its report as details.
 - Keys named in another unit (`flat.get`'s `_mm`, the DXF's) and areas and volumes (`volume_m3`) are not lengths in metres alone, and get no sibling.
+
+## Renders leave out consumed sketches (decided in ryucad 52.C, #1641)
+
+- `render`'s `sketches` unset draws only the sketches no feature consumes (`scene::Sketches::Free`; `scene::consumed` reads every feature's profiles and sweeps' sketch paths); `true` draws every one, `false` none. The CLI's `--sketches` and `--no-sketches` send them; neither sends nothing. A release package's render and a pick pass take the same default.
+- Golden sections whose renders drew consumed sketches moved (`coordinate_systems`, `datums`, `lofts`, `surfaces`, `sweeps_along`); `sketch_drawing` draws its sketch on purpose and passes `sketches: true`.

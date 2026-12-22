@@ -7,7 +7,8 @@ feature files, rebuilt the same way every time.
   `ryucad-start` skill is installed, it says the same.
 - **The loop:** inspect (`ryucad feature list <part>`, `ryucad inspect
   <part>`), write, `ryucad rebuild <part>`, `ryucad check`, then `ryucad render
-  <part> --no-sketches --out <file>.png` and look.
+  <part> --out <file>.png` and look (it leaves out the sketches features
+  consume; `--sketches` draws them too, `--no-sketches` none).
 - **For a build of more than a few features**, use the Python client
   (`ryucad docs python`): one `part.ensure` per part in one `batch`.
 - **Units:** bare numbers take the project's unit (`ryucad.json`); answers

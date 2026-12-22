@@ -14,7 +14,7 @@ These are the ones you will meet first.
 | `conflict` | `--expect` was given and the part changed since. | Read the part again, then write with the new `revision`. |
 | `ensure_empties_part` | A `part.ensure` lists no features for a part that has some. | List the features to keep, or send `empty: true` to clear the part. |
 | `no_live_session` | `undo` and live views need the project's daemon. | Drop `--no-daemon` (and `RYUCAD_NO_DAEMON`). |
-| `usage` | Bad arguments. | `ryucad <command> --help`. A negative list needs `=`: `--origin=-40,-40,0`. |
+| `usage` | Bad arguments. | `ryucad <command> --help`. |
 
 An error that names an op (`details.op`) came from that op of a batch; nothing
 in the batch was written.
