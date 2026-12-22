@@ -2377,6 +2377,10 @@ details! {
         key("format", Str, "The format asked for."),
         key("fields", Arr, "Each field body, with its part and feature."),
     ],
+    EnsureEmptiesPart => [
+        key("part", Str, "The part the ensure names."),
+        key("features", Num, "How many features it holds, which the ensure would delete."),
+    ],
 }
 
 /// Words written their own way in titles.

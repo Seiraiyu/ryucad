@@ -131,13 +131,18 @@ class Session:
     def ensure(self, part: str, features: Sequence[Mapping[str, Any]], *,
                kind: str | None = None, params: Mapping[str, Any] | None = None,
                props: Mapping[str, Any] | None = None,
-               expected_revision: str | None = None) -> EnsureAnswer:
-        """``part.ensure`` alone: the part exactly as declared."""
+               expected_revision: str | None = None,
+               empty: bool = False) -> EnsureAnswer:
+        """``part.ensure`` alone: the part exactly as declared. An empty
+        ``features`` for a part that has some is refused
+        (``ensure_empties_part``) unless ``empty`` is true."""
         sent: dict[str, Any] = {"part": part, "features": [dict(f) for f in features]}
         for key, value in (("kind", kind), ("params", params), ("props", props),
                            ("expected_revision", expected_revision)):
             if value is not None:
                 sent[key] = value
+        if empty:
+            sent["empty"] = True
         return cast(EnsureAnswer, self._request("part.ensure", sent))
 
     def undo(self) -> Answer:

@@ -1441,6 +1441,10 @@ pub fn get(
                 fields["entities"][id.as_str()]["projected"].clone();
         }
     }
+    // Every length in the unit too (#1637): an entity's `m` gets `value`,
+    // an arc's `r_m` `r`, and `at` and the frame's `origin` theirs. Drawn
+    // polylines stay metres, as render's are.
+    crate::measure::with_units(&mut v, unit, &["at", "origin"]);
     Ok(v)
 }
 
@@ -2248,6 +2252,48 @@ pub(crate) mod tests {
         )
         .unwrap_err();
         assert_eq!(e.code, Code::InvalidParam);
+    }
+
+    #[test]
+    fn a_sketch_on_an_origin_plane_at_an_offset() {
+        // #1641: an origin plane at an offset, written as the placement
+        // it makes, so the file's format doesn't change.
+        let (_dir, mut s) = fresh();
+        call(&mut s, "part.create", json!({"part": "p"})).unwrap();
+        for (id, plane, off, origin, z) in [
+            ("a", "xy", json!("10 mm"), [0.0, 0.0, 0.01], [0.0, 0.0, 1.0]),
+            ("b", "yz", json!(-4), [-0.004, 0.0, 0.0], [1.0, 0.0, 0.0]),
+            (
+                "c",
+                "zx",
+                json!("2.5 mm"),
+                [0.0, 0.0025, 0.0],
+                [0.0, 1.0, 0.0],
+            ),
+        ] {
+            call(
+                &mut s,
+                "feature.add",
+                json!({"part": "p", "type": "sketch", "id": id, "plane": plane, "offset": off}),
+            )
+            .unwrap();
+            let v = call(&mut s, "sketch.get", json!({"part": "p", "sketch": id})).unwrap();
+            close(&v["frame"]["origin"], origin);
+            close(&v["frame"]["z"], z);
+            let show = call(&mut s, "feature.show", json!({"part": "p", "id": id})).unwrap();
+            assert!(
+                show.get("placement").is_some() && show.get("plane").is_none(),
+                "{show}"
+            );
+        }
+        // An offset goes with an origin plane only.
+        let e = call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "sketch", "id": "d", "offset": "1 mm"}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::Usage, "{e:?}");
     }
 
     #[test]

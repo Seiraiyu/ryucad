@@ -16,5 +16,6 @@ ryucad rebuild bracket
 - `ryucad sketch edit --help` lists every op, entity, constraint and
   dimension. `ryucad sketch solve` tries ops without writing.
 - A cut from an existing solid: `--operation cut --target body`.
-- For a plane at an offset, give a placement instead of `--plane`
-  (`--origin 0,0,10 --z 0,0,1`) (#1641).
+- For a plane at an offset: `--plane xy --offset 10mm` (a quantity or a
+  parameter); it is written as the placement it makes, and `feature show`
+  shows that placement.

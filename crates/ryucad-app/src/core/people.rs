@@ -44,7 +44,7 @@ impl ryu_app::people::View for CadView {
             compare: v["compare"]["rev"].as_str().map(str::to_owned),
             focus: v["focus"].as_str().map(str::to_owned),
             hidden: strings(&v["hidden"]),
-            sections: serde_json::from_value(v["sections"].clone()).unwrap_or_default(),
+            sections: sections(&v["sections"]),
             mode: serde_json::from_value(v["mode"].clone()).unwrap_or_default(),
             explode: crate::core::explode::Shown::from_json(&v["explode"]),
             motion: crate::core::motion::Shown::from_json(&v["motion"]),
@@ -62,6 +62,19 @@ impl ryu_app::people::View for CadView {
 pub type Person = ryu_app::people::Person<CadView>;
 /// Everyone attached, by ID.
 pub type People = ryu_app::people::People<CadView>;
+
+/// A participant's section planes. None given is none; planes the window
+/// can't read are said in the log (as #1637's unit siblings once were,
+/// silently), and the window cuts with none.
+fn sections(v: &Value) -> Vec<ryucad::section::Plane> {
+    if v.is_null() {
+        return Vec::new();
+    }
+    serde_json::from_value(v.clone()).unwrap_or_else(|e| {
+        log::warn!("a participant's sections that can't be read ({e}): {v}");
+        Vec::new()
+    })
+}
 
 #[cfg(test)]
 mod tests {
@@ -152,5 +165,23 @@ mod tests {
         )
         .unwrap();
         assert_eq!(q.measure, None);
+    }
+
+    #[test]
+    fn sections_read_from_an_answer_with_its_units() {
+        // Every answer gains each length's sibling in the unit (#1637);
+        // a section plane is read back strictly, so it keeps none, and
+        // the window still cuts with it.
+        let mut v = json!({"participants": [{"id": "p-1", "kind": "agent", "name": "agent",
+            "sections": [{"origin_m": [0.0, 0.0, 0.002], "normal": [0.0, 0.0, 1.0]}]}]});
+        ryucad::measure::with_units(&mut v, ryucad::units::Unit::Mm, &[]);
+        let p = Person::from_json(&v["participants"][0]).unwrap();
+        assert_eq!(
+            p.sections,
+            [ryucad::section::Plane {
+                origin_m: [0.0, 0.0, 0.002],
+                normal: [0.0, 0.0, 1.0]
+            }]
+        );
     }
 }
