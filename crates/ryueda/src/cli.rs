@@ -343,6 +343,13 @@ enum Command {
         #[command(subcommand)]
         cmd: TitleBlockCmd,
     },
+    /// Harness types (a named set of nets, buses and other harness
+    /// types, as SPI = {SCK MOSI MISO CS[0..1]}): create, edit, show,
+    /// list, remove. A block's harness (block edit --add-harness) is one.
+    Harness {
+        #[command(subcommand)]
+        cmd: HarnessCmd,
+    },
     /// The style (the project's, the organisation's, the built-in one),
     /// or a subcommand.
     Style {
@@ -461,7 +468,8 @@ enum Command {
     /// left|right|top|bottom", "orient X... 0|90|180|270 [mirror]", "text
     /// X... refdes|value|both left|right|above|below", "net N
     /// wire|label|port|grouped|bus" (grouped: wired within regions,
-    /// labelled between), "label N at PIN [left|right|above|below]",
+    /// labelled between), "net N bus BUS" (a net in more than one bus:
+    /// the bus it is drawn in), "label N at PIN [left|right|above|below]",
     /// "label N in REGION|SHEET" (any number a net), "note REGION|SHEET
     /// TEXT", "idiom X...
     /// KIND|none", "flow X... reversed", "shift X... up|down|left|right
@@ -2170,7 +2178,9 @@ enum BlockCmd {
         #[arg(long)]
         description: Option<String>,
         /// NAME:DIRECTION (in, out, bidirectional, power, passive); repeat
-        /// for more.
+        /// for more. A NAME in bus notation (`D[0..7]:bidirectional`) is a
+        /// bus port, making its bus and member nets; NAME:harness=HARNESS a
+        /// harness port of one of the block's harnesses.
         #[arg(long = "add-port", value_name = "NAME:DIRECTION")]
         add_port: Vec<String>,
         /// PORT=NAME
@@ -2185,9 +2195,11 @@ enum BlockCmd {
         port_voltage: Vec<(String, String)>,
         #[arg(long = "remove-port", value_name = "PORT")]
         remove_port: Vec<String>,
-        /// NAME=NET,NET,...
-        #[arg(long = "add-bus", value_parser = pair)]
-        add_bus: Vec<(String, String)>,
+        /// NAME=NET,NET,..., or a bus in notation (`D[0..7]`, `{SDA SCL}`,
+        /// `I2C{SDA SCL}`): the block's nets of those names, and nets made
+        /// for the others.
+        #[arg(long = "add-bus", value_name = "NAME=NET,...|NOTATION")]
+        add_bus: Vec<String>,
         /// BUS=NET,NET,...: the bus's whole list.
         #[arg(long = "bus-nets", value_parser = pair)]
         bus_nets: Vec<(String, String)>,
@@ -2196,6 +2208,17 @@ enum BlockCmd {
         rename_bus: Vec<(String, String)>,
         #[arg(long = "remove-bus", value_name = "BUS")]
         remove_bus: Vec<String>,
+        /// NAME=TYPE: a harness of a harness type (`spi`, `<alias>/spi`),
+        /// each leaf a net made `NAME.<leaf>` unless --bind names one.
+        #[arg(long = "add-harness", value_parser = pair, value_name = "NAME=TYPE")]
+        add_harness: Vec<(String, String)>,
+        /// LEAF=NET (`SPI.SCK=SCLK`): the block's net a leaf of the one
+        /// harness --add-harness adds is.
+        #[arg(long = "bind", value_parser = pair, value_name = "LEAF=NET")]
+        bind: Vec<(String, String)>,
+        /// HARNESS: a harness no port carries; its nets stay.
+        #[arg(long = "remove-harness", value_name = "HARNESS")]
+        remove_harness: Vec<String>,
         #[command(flatten)]
         properties: PropertyFlags,
         #[command(flatten)]
@@ -2325,7 +2348,7 @@ enum PresetCmd {
 enum RulesCmd {
     /// The rules as written and as resolved, each value with where it came from.
     Show { board: String },
-    /// Set rules: KEY=VALUE (clearance, track_width, via=DRILL,DIAMETER, hole_clearance, edge_clearance, courtyard_clearance, placement_grid, pour.clearance, pour.min_width, pour.thermal_gap, pour.thermal_spoke, pair.gap, pair.width, pair.uncoupled_max, pair.skew_max, pair.via_pitch, length.min, length.max, length.match, tune.amplitude, tune.spacing, layer.<L>.track_width, layer.<L>.pair.gap, layer.<L>.pair.width, layer.<top|bottom>.fanout.<field>, pi.sources, pi.loads, pi.drop_max, pi.rise_max, pi.temperature, pi.decoupling_loop_max, fanout.direction, fanout.stub_max, fanout.pads), lengths; impedance_tolerance and pi.drop_max as 10% or ppm; pi.rise_max and pi.temperature in °C; pi.sources and pi.loads as REF/PAD lists (a load REF/PAD=CURRENT). clearance_by.<A>/<B> and same_net.<A>/<B> take two kinds (track, smd_pad, th_pad, via, pour, graphic; same_net: smd_pad/smd_pad, smd_pad/track, smd_pad/via, th_pad/via, track/via, via/via); via_in_pad=forbidden|filled|allowed. mask.expansion, paste.margin and mask_sliver_min are lengths (a negative change shrinks); mask.none and paste.none true|false; paste.ratio as -10% or ppm; via_mask=tented|untented|plugged|filled. silk_to_mask, silk_to_via, silk_to_silk, silk_to_edge, silk_text.height_min and silk_text.stroke_min are lengths; designator_orientation=two|four|any. length.* and layer.* are a class's: give --class. With --class, that net class's.
+    /// Set rules: KEY=VALUE (clearance, track_width, via=DRILL,DIAMETER, hole_clearance, edge_clearance, courtyard_clearance, placement_grid, pour.clearance, pour.min_width, pour.thermal_gap, pour.thermal_spoke, pair.gap, pair.width, pair.uncoupled_max, pair.skew_max, pair.via_pitch, length.min, length.max, length.match, tune.amplitude, tune.spacing, layer.<L>.track_width, layer.<L>.pair.gap, layer.<L>.pair.width, layer.<top|bottom>.fanout.<field>, pi.sources, pi.loads, pi.drop_max, pi.rise_max, pi.temperature, pi.decoupling_loop_max, fanout.direction, fanout.stub_max, fanout.pads), lengths; impedance_tolerance and pi.drop_max as 10% or ppm; pi.rise_max and pi.temperature in °C; pi.sources and pi.loads as REF/PAD lists (a load REF/PAD=CURRENT). clearance_by.<A>/<B> and same_net.<A>/<B> take two kinds (track, smd_pad, th_pad, via, pour, graphic; same_net: smd_pad/smd_pad, smd_pad/track, smd_pad/via, th_pad/via, track/via, via/via); via_in_pad=forbidden|filled|allowed. mask.expansion, paste.margin and mask_sliver_min are lengths (a negative change shrinks); mask.none and paste.none true|false; paste.ratio as -10% or ppm; via_mask=tented|untented|plugged|filled. silk_to_mask, silk_to_via, silk_to_silk, silk_to_edge, silk_text.height_min and silk_text.stroke_min are lengths; designator_orientation=two|four|any. connect.style=thermal|solid|none, connect.spokes=2|3|4, connect.angle=0|45, connect.spoke, connect.gap, plane_clearance, plane_neck_min and return_stitch_max are lengths; return_path=error|warning|off. acute_angle_min is an angle in degrees (30 or 30deg); copper_sliver_min, smd_to_corner and smd_to_plane_max are lengths; layer_pairs=FROM:TO,...; edge_clearance_by.<track|via|pad|pour|hole|silk> are lengths; smd_neck as 100% or ppm of the pad's narrower side; smd_entry.sides=any|ends|sides, smd_entry.corners=allow|forbid, smd_entry.angle=any|axis; neck=width=W,length=L (for the router). length.* and layer.* are a class's: give --class. With --class, that net class's.
     Set {
         board: String,
         #[arg(long)]
@@ -3267,7 +3290,8 @@ enum BoardCmd {
         check: Option<PathBuf>,
     },
     /// The fabrication package into --out: Gerber X2 per layer, Excellon
-    /// drills, the BOM and pick and place, and manifest.json. Refused
+    /// drills, the BOM and pick and place, each of the board's documents
+    /// as a PDF, and manifest.json. Refused
     /// (drc_failed) while the board has a DRC error, unless
     /// --allow-errors, which the manifest records.
     ///
@@ -3291,6 +3315,10 @@ enum BoardCmd {
         /// last commit's when the board is as committed, else now.
         #[arg(long)]
         time_stamp: Option<String>,
+        /// Leave the board's documents (`board document`) out; by default
+        /// each is written as `<board>-<document>.pdf`.
+        #[arg(long)]
+        no_documents: bool,
     },
 }
 
@@ -3577,11 +3605,13 @@ enum DrawingCmd {
 
 #[derive(Subcommand)]
 enum DocumentCmd {
-    /// A complete document in one call: views, dimensions, datum, tables
-    /// and notes, laid out.
+    /// A complete document in one call, laid out: fabrication (views,
+    /// dimensions, datum, drill/stackup/impedance/files tables, notes),
+    /// assembly (top and bottom views of the parts, BOM and DNP tables,
+    /// notes) or custom (a sheet).
     Create {
         board: String,
-        #[arg(long = "type", default_value = "fabrication", value_parser = ["fabrication", "custom"])]
+        #[arg(long = "type", default_value = "fabrication", value_parser = ["fabrication", "assembly", "custom"])]
         kind: String,
         #[arg(long)]
         name: Option<String>,
@@ -3647,6 +3677,17 @@ enum DocumentCmd {
         format: Option<String>,
         #[arg(long)]
         sheet: Option<String>,
+    },
+    /// The drawing lint: each document's findings (each with `fixes`,
+    /// op batches for `board document edit`) and each sheet's score, 100
+    /// less its findings' points; --explain CODE for one rule. Weights and
+    /// severities are lint.json's (`ryueda lint configure`).
+    Lint {
+        board: String,
+        /// One document; every one of the board's without it.
+        document: Option<String>,
+        #[arg(long)]
+        explain: Option<String>,
     },
     /// Delete documents by ID.
     Delete {
@@ -4040,13 +4081,21 @@ enum PourCmd {
         /// No neck narrower than this is left (a length).
         #[arg(long)]
         min_width: Option<String>,
-        /// How it meets its net's pads: thermal (the default) or solid.
+        /// How it meets its net's pads and vias: thermal (the default),
+        /// solid or none.
         #[arg(long)]
         connect: Option<String>,
         #[arg(long)]
         thermal_gap: Option<String>,
         #[arg(long)]
         thermal_spoke: Option<String>,
+        /// The spokes each pad keeps at most and wants: 2, 3 or 4 (ryueda
+        /// 16.C).
+        #[arg(long)]
+        spokes: Option<String>,
+        /// The spokes' turn off the pads' axes: 0 or 45 (degrees).
+        #[arg(long)]
+        spoke_angle: Option<String>,
         /// What it does with copper its net doesn't reach: remove (the
         /// default) or keep.
         #[arg(long)]
@@ -4097,13 +4146,21 @@ enum PourCmd {
         /// No neck narrower than this is left (a length).
         #[arg(long)]
         min_width: Option<String>,
-        /// How it meets its net's pads: thermal (the default) or solid.
+        /// How it meets its net's pads and vias: thermal (the default),
+        /// solid or none.
         #[arg(long)]
         connect: Option<String>,
         #[arg(long)]
         thermal_gap: Option<String>,
         #[arg(long)]
         thermal_spoke: Option<String>,
+        /// The spokes each pad keeps at most and wants: 2, 3 or 4 (ryueda
+        /// 16.C).
+        #[arg(long)]
+        spokes: Option<String>,
+        /// The spokes' turn off the pads' axes: 0 or 45 (degrees).
+        #[arg(long)]
+        spoke_angle: Option<String>,
         /// What it does with copper its net doesn't reach: remove (the
         /// default) or keep.
         #[arg(long)]
@@ -4571,6 +4628,45 @@ enum ErcCmd {
 }
 
 #[derive(Subcommand)]
+enum HarnessCmd {
+    /// Type ID in this project's library: each --member NAME:net,
+    /// NAME:bus (its name bus notation, LED[1..3]), NAME:bus=NOTATION or
+    /// NAME:harness=TYPE (another type, <id> or <alias>/<id>), in order.
+    Create {
+        id: String,
+        #[arg(long)]
+        name: String,
+        #[arg(long = "member", value_name = "NAME:KIND")]
+        member: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// A new name, --remove-member by name, --member added at the end.
+    Edit {
+        id: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long = "member", value_name = "NAME:KIND")]
+        member: Vec<String>,
+        #[arg(long = "remove-member", value_name = "NAME")]
+        remove_member: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// A type (<id> or <alias>/<id>), its leaves (SPI.SCK, LED1) and what
+    /// names it.
+    Show { id: String },
+    /// Every type the project's libraries hold.
+    List,
+    /// Remove a type no other type and no block names.
+    Remove {
+        id: String,
+        #[command(flatten)]
+        expect: Expect,
+    },
+}
+
+#[derive(Subcommand)]
 enum TitleBlockCmd {
     /// Write template ID into this project's library from --json (a file
     /// as @FILE, - for stdin, or the text). Cells read properties as
@@ -4767,6 +4863,174 @@ enum LintCmd {
         #[command(flatten)]
         expect: Expect,
     },
+    /// User rules (ryueda 18.D): add, edit, remove and show them in the
+    /// organisation's, a library's, the project's or your own layer.
+    #[command(subcommand)]
+    Rule(Box<LintRuleCmd>),
+    /// Run each rule's test cases: rules/<id>.test/<case>/, a project
+    /// for each case its examples name, with an expect.json of the
+    /// findings it should give; all file rules', or RULEs' by full ID.
+    Test { rules: Vec<String> },
+}
+
+/// Which layer a rule is written into: the project's by default.
+#[derive(Args)]
+#[group(multiple = false)]
+struct RuleLayer {
+    /// The organisation's library (schematic.style_from).
+    #[arg(long)]
+    org: bool,
+    /// A library project by its alias.
+    #[arg(long, value_name = "ALIAS")]
+    library: Option<String>,
+    /// This project's own rules/ (the default).
+    #[arg(long)]
+    project: bool,
+    /// Your own rules, in this machine's preferences (lint.rules).
+    #[arg(long)]
+    personal: bool,
+}
+
+impl RuleLayer {
+    fn name(&self) -> String {
+        match (&self.library, self.org) {
+            (Some(a), _) => format!("lib/{a}"),
+            (None, true) => "org".into(),
+            _ => "project".into(),
+        }
+    }
+}
+
+/// A rule's fields: its whole JSON, or each by a flag (over the JSON
+/// when both are given).
+#[derive(Args)]
+struct RuleBody {
+    /// The rule as JSON: '{…}', @FILE or - (stdin).
+    #[arg(long, value_name = "JSON")]
+    json: Option<String>,
+    #[arg(long)]
+    id: Option<String>,
+    /// What it selects: query text (kind=net) or JSON.
+    #[arg(long, value_name = "QUERY")]
+    select: Option<String>,
+    /// What it requires, as JSON ('{"name":"*_N"}').
+    #[arg(long, value_name = "JSON")]
+    require: Option<String>,
+    #[arg(long)]
+    what: Option<String>,
+    #[arg(long)]
+    why: Option<String>,
+    #[arg(long)]
+    fix: Option<String>,
+    /// off, warning or error.
+    #[arg(long)]
+    severity: Option<String>,
+    #[arg(long)]
+    weight: Option<i64>,
+    /// design (as it is drawn) or review (in design review only).
+    #[arg(long)]
+    when: Option<String>,
+}
+
+impl RuleBody {
+    /// The fields given, as a rule's JSON object.
+    fn value(&self) -> Result<Value> {
+        let mut v = match &self.json {
+            Some(t) => json_arg("--json", t)?,
+            None => json!({}),
+        };
+        let Some(o) = v.as_object_mut() else {
+            return Err(
+                Error::new(Code::InvalidParam, "--json is a rule: a JSON object")
+                    .with("flag", "--json"),
+            );
+        };
+        let text = [
+            ("id", &self.id),
+            ("what", &self.what),
+            ("why", &self.why),
+            ("fix", &self.fix),
+            ("severity", &self.severity),
+            ("when", &self.when),
+        ];
+        for (k, x) in text {
+            if let Some(x) = x {
+                o.insert(k.into(), json!(x));
+            }
+        }
+        if let Some(w) = self.weight {
+            o.insert("weight".into(), json!(w));
+        }
+        if let Some(q) = &self.select {
+            let given = if q.trim_start().starts_with(['{', '[', '@']) || q == "-" {
+                json_arg("--select", q)?
+            } else {
+                json!(q)
+            };
+            let q = ryueda::select::read(&given)?;
+            o.insert("select".into(), serde_json::to_value(q).unwrap_or_default());
+        }
+        if let Some(r) = &self.require {
+            o.insert("require".into(), json_arg("--require", r)?);
+        }
+        Ok(v)
+    }
+}
+
+#[derive(Subcommand)]
+enum LintRuleCmd {
+    /// Add a rule: --json '{…}'|@FILE|-, or its fields as flags.
+    Add {
+        #[command(flatten)]
+        layer: RuleLayer,
+        /// Start from a recorded review finding (FINDING or
+        /// REVIEW/FINDING): its message as what, an ID from it, what it
+        /// names as select; give --require.
+        #[arg(long, value_name = "FINDING")]
+        from_comment: Option<String>,
+        #[command(flatten)]
+        body: RuleBody,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Set fields of a rule by its full ID (project:led_left, org:…,
+    /// lib/<alias>:…, me:…); in --json, null takes a field off.
+    Edit {
+        full: String,
+        #[command(flatten)]
+        body: RuleBody,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Remove a rule by its full ID.
+    Remove {
+        full: String,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// One rule in effect by its full ID, with its settings after the
+    /// layers.
+    Show { full: String },
+    /// Every rule by layer (built-in, org, each library's, project, me),
+    /// with its state and its findings over the laid-out blocks.
+    List,
+    /// One rule judged over every laid-out block, saving nothing: by its
+    /// full ID, or as JSON ('{…}', @FILE or -), taken as a project rule.
+    Test { rule: String },
+}
+
+impl LintRuleCmd {
+    /// Whether it writes the person's own rules: on this machine, never
+    /// through a session.
+    fn personal(&self) -> bool {
+        match self {
+            LintRuleCmd::Add { layer, .. } => layer.personal,
+            LintRuleCmd::Edit { full, .. } | LintRuleCmd::Remove { full, .. } => {
+                full.starts_with("me:")
+            }
+            LintRuleCmd::Show { .. } | LintRuleCmd::List | LintRuleCmd::Test { .. } => false,
+        }
+    }
 }
 
 /// Properties set and removed, as flags.
@@ -6420,10 +6684,30 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             bus_nets,
             rename_bus,
             remove_bus,
+            add_harness,
+            bind,
+            remove_harness,
             properties,
             expect,
         }) => {
-            use ryueda::topcmd::{BusOp, PortOp};
+            use ryueda::topcmd::{BusOp, HarnessOp, PortOp};
+            if !bind.is_empty() && add_harness.len() != 1 {
+                return Err(Error::new(
+                    Code::Usage,
+                    "--bind binds the leaves of one --add-harness",
+                ));
+            }
+            // Removes first, so a harness is replaced in one call.
+            let mut harnesses: Vec<HarnessOp> = remove_harness
+                .iter()
+                .map(|h| HarnessOp::Remove { harness: h.clone() })
+                .collect();
+            harnesses.extend(add_harness.iter().map(|(name, ty)| HarnessOp::Add {
+                name: name.clone(),
+                ty: ty.clone(),
+                bind: bind.iter().cloned().collect(),
+                id: None,
+            }));
             let mut ports = Vec::new();
             for a in add_port {
                 let (name, dir) = a.split_once(':').ok_or_else(|| {
@@ -6432,11 +6716,30 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                         format!("--add-port {a:?} isn't NAME:DIRECTION"),
                     )
                 })?;
+                // `NAME:harness=H` (plan 18.C).
+                if let Some(h) = dir.strip_prefix("harness=") {
+                    ports.push(PortOp::Add {
+                        name: name.to_owned(),
+                        direction: ryueda::conn::Direction::Bidirectional,
+                        voltage: None,
+                        id: None,
+                        kind: ryueda::conn::PortKind::Harness,
+                        harness: Some(h.to_owned()),
+                    });
+                    continue;
+                }
+                let bus = ryueda::busname::members(name, &Default::default()).is_some();
                 ports.push(PortOp::Add {
                     name: name.to_owned(),
                     direction: direction(dir)?,
                     voltage: None,
                     id: None,
+                    kind: if bus {
+                        ryueda::conn::PortKind::Bus
+                    } else {
+                        ryueda::conn::PortKind::Net
+                    },
+                    harness: None,
                 });
             }
             for (port, name) in rename_port {
@@ -6467,11 +6770,21 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 ports.push(PortOp::Remove { port: port.clone() });
             }
             let mut buses = Vec::new();
-            for (name, list) in add_bus {
-                buses.push(BusOp::Add {
-                    name: name.clone(),
-                    nets: nets(list),
-                    id: None,
+            for a in add_bus {
+                buses.push(match a.split_once('=') {
+                    Some((name, list)) => BusOp::Add {
+                        name: name.to_owned(),
+                        nets: nets(list),
+                        id: None,
+                        expand: false,
+                    },
+                    // In notation (plan 18.C).
+                    None => BusOp::Add {
+                        name: a.clone(),
+                        nets: Vec::new(),
+                        id: None,
+                        expand: true,
+                    },
                 });
             }
             for (bus, list) in bus_nets {
@@ -6497,6 +6810,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 description: description.clone(),
                 ports,
                 buses,
+                harnesses,
                 properties: properties.map(),
                 expected_revision: expect.expect.clone(),
             }
@@ -6700,6 +7014,49 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 dry_run: *dry_run,
             }
         }
+        Command::Lint {
+            explain: _,
+            action: Some(LintCmd::Test { rules }),
+        } => Request::LintTest {
+            rules: rules.clone(),
+        },
+        Command::Lint {
+            explain: _,
+            action: Some(LintCmd::Rule(cmd)),
+        } => match &**cmd {
+            c if c.personal() => return Ok(None),
+            LintRuleCmd::Add {
+                layer,
+                from_comment,
+                body,
+                expect,
+            } => Request::LintRuleAdd {
+                layer: layer.name(),
+                rule: body.value()?,
+                expected_revision: expect.expect.clone(),
+                dry_run: false,
+                from_comment: from_comment.clone(),
+            },
+            LintRuleCmd::Edit { full, body, expect } => Request::LintRuleEdit {
+                full: full.clone(),
+                set: body.value()?,
+                expected_revision: expect.expect.clone(),
+                dry_run: false,
+            },
+            LintRuleCmd::Remove { full, expect } => Request::LintRuleRemove {
+                full: full.clone(),
+                expected_revision: expect.expect.clone(),
+            },
+            LintRuleCmd::Show { full } => Request::LintRuleShow { full: full.clone() },
+            LintRuleCmd::List => Request::LintRuleList {},
+            LintRuleCmd::Test { rule } => Request::LintRuleTest {
+                rule: if ryueda::rulelang::layers::is_full(rule) {
+                    json!(rule)
+                } else {
+                    json_arg("rule", rule)?
+                },
+            },
+        },
         Command::TitleBlock {
             cmd:
                 TitleBlockCmd::Put {
@@ -6758,6 +7115,54 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         Command::TitleBlock {
             cmd: TitleBlockCmd::Show { id },
         } => Request::TitleBlockShow { id: id.clone() },
+        Command::Harness {
+            cmd:
+                HarnessCmd::Create {
+                    id,
+                    name,
+                    member,
+                    expect,
+                },
+        } => Request::HarnessCreate {
+            id: id.clone(),
+            name: name.clone(),
+            members: member
+                .iter()
+                .map(|m| ryueda::harnesscmd::member(m))
+                .collect::<Result<_>>()?,
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Harness {
+            cmd:
+                HarnessCmd::Edit {
+                    id,
+                    name,
+                    member,
+                    remove_member,
+                    expect,
+                },
+        } => Request::HarnessEdit {
+            id: id.clone(),
+            name: name.clone(),
+            add: member
+                .iter()
+                .map(|m| ryueda::harnesscmd::member(m))
+                .collect::<Result<_>>()?,
+            remove: remove_member.clone(),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Harness {
+            cmd: HarnessCmd::Show { id },
+        } => Request::HarnessShow { id: id.clone() },
+        Command::Harness {
+            cmd: HarnessCmd::List,
+        } => Request::HarnessList {},
+        Command::Harness {
+            cmd: HarnessCmd::Remove { id, expect },
+        } => Request::HarnessRemove {
+            id: id.clone(),
+            expected_revision: expect.expect.clone(),
+        },
         Command::TitleBlock {
             cmd: TitleBlockCmd::List,
         } => Request::TitleBlockList {},
@@ -7970,6 +8375,15 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 document: document.clone(),
             }
         }
+        Command::Board(BoardCmd::Document(DocumentCmd::Lint {
+            board,
+            document,
+            explain,
+        })) => Request::BoardDocumentLint {
+            board: board.clone(),
+            document: document.clone(),
+            explain: explain.clone(),
+        },
         Command::Board(BoardCmd::Document(DocumentCmd::Edit {
             board,
             document,
@@ -8322,6 +8736,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             connect,
             thermal_gap,
             thermal_spoke,
+            spokes,
+            spoke_angle,
             islands,
             id,
             ops,
@@ -8339,6 +8755,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             connect: connect.clone(),
             thermal_gap: thermal_gap.clone(),
             thermal_spoke: thermal_spoke.clone(),
+            spokes: spokes.clone(),
+            spoke_angle: spoke_angle.clone(),
             islands: islands.clone(),
             id: id.clone(),
             ops: ops.as_deref().map(|o| json_arg("--ops", o)).transpose()?,
@@ -8359,6 +8777,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             connect,
             thermal_gap,
             thermal_spoke,
+            spokes,
+            spoke_angle,
             islands,
             expect,
         })) => Request::BoardPourEdit {
@@ -8376,6 +8796,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             connect: connect.clone(),
             thermal_gap: thermal_gap.clone(),
             thermal_spoke: thermal_spoke.clone(),
+            spokes: spokes.clone(),
+            spoke_angle: spoke_angle.clone(),
             islands: islands.clone(),
             expected_revision: expect.expect.clone(),
         },
@@ -8562,11 +8984,13 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             board,
             formats,
             time_stamp,
+            no_documents,
             ..
         }) => Request::BoardExport {
             board: board.clone(),
             formats: formats.clone(),
             time_stamp: time_stamp.clone(),
+            no_documents: *no_documents,
         },
         Command::Doctor { repairs } if repairs.is_empty() => Request::Doctor {},
         Command::Merge(MergeCmd::Status { full, .. }) => Request::MergeStatus { full: *full },
@@ -8801,6 +9225,35 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             };
             ryueda::review::run(&here, action)
         }
+        // The person's own rules (ryueda 18.D): their preferences, as
+        // `config set` writes them.
+        Command::Lint {
+            action: Some(LintCmd::Rule(cmd)),
+            ..
+        } if cmd.personal() && cli.dry_run => Err(Error::new(
+            Code::Usage,
+            "--dry-run judges the project's sheets with a project, org or library rule; your own rules count in no score",
+        )),
+        Command::Lint {
+            action: Some(LintCmd::Rule(cmd)),
+            ..
+        } if cmd.personal() => match &**cmd {
+            LintRuleCmd::Add {
+                from_comment: Some(_),
+                ..
+            } => Err(Error::new(
+                Code::Usage,
+                "--from-comment starts a project, org or library rule from the project's review",
+            )),
+            LintRuleCmd::Add { body, .. } => ryueda::rulecmd::personal_add(&body.value()?),
+            LintRuleCmd::Edit { full, body, .. } => {
+                ryueda::rulecmd::personal_edit(full, &body.value()?)
+            }
+            LintRuleCmd::Remove { full, .. } => ryueda::rulecmd::personal_remove(full),
+            LintRuleCmd::Show { .. } | LintRuleCmd::List | LintRuleCmd::Test { .. } => {
+                unreachable!("a request")
+            }
+        },
         // This machine's preferences file, under its lock: never through a
         // daemon or the log.
         Command::Config(ConfigCmd::Get { key }) => ryueda::config::get(key.as_deref()),
@@ -9072,8 +9525,12 @@ fn deliver(cmd: &Command, here: &std::path::Path, a: Answer) -> Result<Value> {
     }
     if let Command::Board(BoardCmd::Export { out, .. }) = cmd {
         let mut result = a.result;
-        write_package(&here.join(out), &mut result)?;
+        let blob = a.binary.unwrap_or_default();
+        write_package(&here.join(out), &mut result, &blob)?;
         result["out"] = json!(out);
+        if let Some(o) = result.as_object_mut() {
+            o.remove("binary");
+        }
         return Ok(result);
     }
     if let Command::Sim(SimCmd::Run { out: Some(out), .. })
@@ -9319,7 +9776,7 @@ fn write_sim_files(dir: &std::path::Path, result: &mut Value) -> Result<()> {
 /// that fails partway leaves the earlier manifest, and the folder is
 /// taken again (5.C's review: it was refused as `invalid_param` until
 /// someone cleared it by hand).
-fn write_package(dir: &std::path::Path, result: &mut Value) -> Result<()> {
+fn write_package(dir: &std::path::Path, result: &mut Value, blob: &[u8]) -> Result<()> {
     use ryueda::board::export::MANIFEST;
     let mut earlier: Vec<String> = Vec::new();
     if dir.exists() {
@@ -9352,20 +9809,41 @@ fn write_package(dir: &std::path::Path, result: &mut Value) -> Result<()> {
         }
     }
     std::fs::create_dir_all(dir).map_err(|e| Error::io(dir, &e))?;
-    let mut files: Vec<(String, String)> = result["files"]
+    // A text file's content is its `text`; a binary one's (a drawing's
+    // PDF, ryueda 20.E) its slice of the answer's bytes at its `offset`.
+    let mut files: Vec<(String, Vec<u8>)> = result["files"]
         .as_array_mut()
         .into_iter()
         .flatten()
         .map(|f| {
             let name = f["name"].as_str().unwrap_or_default().to_owned();
-            let text = f
-                .as_object_mut()
-                .and_then(|o| o.remove("text"))
-                .and_then(|t| t.as_str().map(str::to_owned))
-                .unwrap_or_default();
-            (name, text)
+            let len = f["bytes"].as_u64();
+            let o = f.as_object_mut();
+            let offset = o
+                .as_ref()
+                .and_then(|o| o.get("offset"))
+                .and_then(Value::as_u64);
+            let data = match (offset, len) {
+                (Some(at), Some(n)) => blob
+                    .get(at as usize..(at + n) as usize)
+                    .ok_or_else(|| {
+                        Error::new(
+                            Code::Internal,
+                            format!("{name}'s bytes aren't in the answer"),
+                        )
+                    })?
+                    .to_vec(),
+                _ => o
+                    .and_then(|o| o.remove("text"))
+                    .and_then(|t| t.as_str().map(|s| s.as_bytes().to_vec()))
+                    .unwrap_or_default(),
+            };
+            if let Some(o) = f.as_object_mut() {
+                o.remove("offset");
+            }
+            Ok((name, data))
         })
-        .collect();
+        .collect::<Result<_>>()?;
     // The manifest last; a stable sort keeps the others' order.
     files.sort_by_key(|(name, _)| name == MANIFEST);
     // Every file renamed into place first and synced together after, so
@@ -9373,9 +9851,9 @@ fn write_package(dir: &std::path::Path, result: &mut Value) -> Result<()> {
     // file (#270). All are synced before the answer is printed, a failed
     // export's too.
     ryueda::source::defer_syncs();
-    let written = files.iter().try_for_each(|(name, text)| {
-        ryueda::source::write_atomic(&dir.join(name), text.as_bytes())
-    });
+    let written = files
+        .iter()
+        .try_for_each(|(name, data)| ryueda::source::write_atomic(&dir.join(name), data));
     ryueda::source::flush_syncs();
     written?;
     for name in earlier {

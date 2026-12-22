@@ -328,9 +328,13 @@ pub struct FeatureFields {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extent: Option<Value>,
     /// Extrude against the sketch's normal; a linear pattern against its
-    /// direction; a draft's pull turned round.
+    /// direction; a draft's pull turned round; a hole the other way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reverse: Option<bool>,
+    /// The place of a hole an edit's `reverse` turns; every place when
+    /// left out (ryucad 52.B).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
     /// Sweep the profile's loops and open chains into a sheet of its own
     /// (an extrude, revolve, sweep or loft; ryucad 18); false a solid.
     #[serde(default, skip_serializing_if = "Option::is_none")]

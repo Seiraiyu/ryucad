@@ -5179,6 +5179,7 @@ dependencies = [
  "png",
  "proptest",
  "rayon",
+ "regex-lite",
  "resvg",
  "roxmltree 0.21.2",
  "ryu-board",

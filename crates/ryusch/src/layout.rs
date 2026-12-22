@@ -42,6 +42,9 @@ pub struct Layout {
     /// Each bus drawn as a bus wire, by bus key and sheet (format 4).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub buses: BTreeMap<String, BTreeMap<String, DrawnBus>>,
+    /// Harness lines drawn (plan 18.C): by harness key, by sheet.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub harnesses: BTreeMap<String, BTreeMap<String, DrawnHarness>>,
     /// Each note's place, by its instruction's ID (format 4).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub notes: BTreeMap<String, PlacedNote>,
@@ -69,10 +72,25 @@ pub struct DrawnBus {
     /// connector).
     pub trunk: Vec<Vec<Point>>,
     pub entries: Vec<BusEntry>,
+    /// The bus pins it ends at (plan 18.C): block symbols' bus pins, each
+    /// with the bus's key as its `net`; a trunk run ends at each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pins: Vec<BusEntry>,
     /// Where the members leave the sheet: the bus's off-sheet connector,
     /// at the trunk's far end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connector: Option<BusConnector>,
+}
+
+/// A harness's line on one sheet (plan 18.C): runs joining the pins that
+/// carry it whole, drawn wider than a bus.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DrawnHarness {
+    /// The runs, each joining one more pin to those before it.
+    pub trunk: Vec<Vec<Point>>,
+    /// The pins it joins, each with the harness's key as its `net`.
+    pub pins: Vec<BusEntry>,
 }
 
 /// A member's entry into a drawn bus.
@@ -383,8 +401,14 @@ pub enum Instruction {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         mirror: bool,
     },
-    /// How a net is drawn.
-    Net { net: String, style: NetStyle },
+    /// How a net is drawn; with `bus` (plan 18.C: `net N bus BUS`), the
+    /// bus it is drawn in, where it is a member of more than one.
+    Net {
+        net: String,
+        style: NetStyle,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bus: Option<String>,
+    },
     /// The parts drawn as an idiom, or never as one.
     Idiom {
         parts: Vec<String>,
@@ -579,6 +603,21 @@ impl Layout {
     /// own paper or an instruction format 3 brings; 2 for a lasting
     /// pin-level `align`; else 1.
     pub fn format(&self) -> u64 {
+        // Plan 18.C: a bus of more than two ends (more than one trunk
+        // run), or ending at a bus pin.
+        if self
+            .buses
+            .values()
+            .flat_map(|by| by.values())
+            .any(|b| !b.pins.is_empty() || b.trunk.len() > 1)
+            || !self.harnesses.is_empty()
+            || self
+                .instructions
+                .values()
+                .any(|i| matches!(i, Instruction::Net { bus: Some(_), .. }))
+        {
+            return 7;
+        }
         let six = self.labels.values().flatten().any(Label::on_wire)
             || self.instructions.values().any(|i| {
                 matches!(
@@ -946,6 +985,7 @@ mod tests {
                         at: [-2_540_000, 0],
                         side: Side::Right,
                     }],
+                    pins: vec![],
                     connector: None,
                 },
             )]),
@@ -953,6 +993,14 @@ mod tests {
         assert_eq!(l.format(), 4);
         let json = serde_json::to_value(&l).unwrap();
         assert_eq!(serde_json::from_value::<Layout>(json).unwrap(), l);
+        // Plan 18.C: a bus ending at a bus pin, or of more than two ends,
+        // is format 7.
+        let mut seven = l.clone();
+        let d = seven.buses.get_mut("bus:d").unwrap().get_mut("s1").unwrap();
+        d.trunk.push(vec![[0, 0], [0, 1_270_000]]);
+        assert_eq!(seven.format(), 7);
+        let json = serde_json::to_value(&seven).unwrap();
+        assert_eq!(serde_json::from_value::<Layout>(json).unwrap(), seven);
     }
 
     #[test]

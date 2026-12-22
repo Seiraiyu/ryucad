@@ -2198,6 +2198,45 @@ fn the_qspi_bus_and_a_note_change_only_what_they_name() {
     assert_eq!(before["placed"], after["placed"]);
 }
 
+/// `net N bus BUS` (ryueda 18.C): a net in two buses is drawn in the one
+/// named, and the layout is format 7.
+#[test]
+fn a_net_in_two_buses_is_drawn_in_the_one_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = circuit(dir.path(), "rp2040");
+    ryueda(
+        &board,
+        1,
+        &[
+            "block",
+            "edit",
+            "mitayi",
+            "--add-bus",
+            "PAIR=qspi_sd0,qspi_sd1",
+        ],
+    );
+    ryueda(&board, 1, &["layout"]);
+    ryueda(&board, 1, &["place", "mitayi", "net QSPI_SD0 bus QSPI_SD"]);
+    let after = layout_of(&board, "mitayi");
+    let drawn = after["buses"]
+        .as_object()
+        .unwrap()
+        .values()
+        .flat_map(|by| by.as_object().unwrap().values())
+        .flat_map(|d| d["entries"].as_array().unwrap())
+        .filter(|e| e["net"] == "qspi_sd0")
+        .count();
+    assert!(drawn > 0, "QSPI_SD0 is drawn in a bus: {after}");
+    let raw: Value =
+        serde_json::from_slice(&std::fs::read(board.join("blocks/mitayi/layout.json")).unwrap())
+            .unwrap();
+    assert_eq!(raw["format"], 7);
+    // A net that isn't the bus's member is refused.
+    let out = ryueda_envelope(&board, &["place", "mitayi", "net GND bus PAIR"]);
+    assert_eq!(out["ok"], false, "{out}");
+    assert!(out.to_string().contains("member"), "{out}");
+}
+
 /// Copies a project folder.
 fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
@@ -3828,4 +3867,65 @@ fn corpus_board_branches_merge_by_their_first_repairs() {
     gitrepo::git(&top, &["add", "-A"]);
     let (committed, said) = gitrepo::git_try(&top, &[], &["commit", "-q", "-m", "merge"]);
     assert!(committed, "{said}");
+}
+
+/// ryueda 18.D: a rule file merges by value through ryueda's driver. One
+/// branch sets `project:x`'s weight, the other its fix; the merge takes
+/// both with no conflict, and `check` reads the merged rule.
+#[test]
+fn two_branches_edit_one_rule_by_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let top = dir.path().join("repo");
+    std::fs::create_dir_all(&top).unwrap();
+    gitrepo::git(&top, &["init", "-q"]);
+    let board = circuit(&top, "breakout");
+    ryueda(
+        &board,
+        1,
+        &[
+            "lint",
+            "rule",
+            "add",
+            "--json",
+            r#"{"id":"x","what":"Every net named","select":{"kind":"net"},"require":{"name":"*"}}"#,
+        ],
+    );
+    let out = gitrepo::git_command(&top)
+        .args(["check-attr", "merge", "--", "breakout/rules/x.json"])
+        .output()
+        .unwrap();
+    let attr = String::from_utf8_lossy(&out.stdout);
+    assert!(attr.trim_end().ends_with("merge: ryueda"), "{attr}");
+    let commit = |m: &str| {
+        gitrepo::git(&top, &["add", "-A"]);
+        gitrepo::git(&top, &["commit", "-q", "-m", m]);
+    };
+    commit("base");
+    gitrepo::git(&top, &["checkout", "-q", "-b", "theirs"]);
+    ryueda(
+        &board,
+        1,
+        &["lint", "rule", "edit", "project:x", "--weight", "3"],
+    );
+    commit("theirs");
+    gitrepo::git(&top, &["checkout", "-q", "main"]);
+    ryueda(
+        &board,
+        1,
+        &["lint", "rule", "edit", "project:x", "--fix", "Name it"],
+    );
+    commit("ours");
+    gitrepo::git(&top, &["merge", "-q", "--no-edit", "theirs"]);
+    let text = std::fs::read_to_string(board.join("rules/x.json")).unwrap();
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        (v["weight"].clone(), v["fix"].clone()),
+        (3.into(), "Name it".into()),
+        "{text}"
+    );
+    assert_eq!(text, ryueda::canonical::to_string(&v), "merged canonical");
+    let shown = ryueda(&board, 1, &["lint", "rule", "show", "project:x"]);
+    assert_eq!(shown["effective"]["weight"], 3, "{shown}");
+    let checked = ryueda(&board, 1, &["check"]);
+    assert!(!checked.to_string().contains("rules/x.json"), "{checked}");
 }

@@ -234,10 +234,25 @@ pub(crate) fn end_curve(
                 (a, if z < a { z } else { z - period }),
             ];
         }
-        let score = |(s, e): (f64, f64)| on_face(b.curve.point(wrap((s + e) / 2.0)));
+        let middle = |(s, e): (f64, f64)| b.curve.point(wrap((s + e) / 2.0));
+        let score = |x: (f64, f64)| on_face(middle(x));
         arcs.sort_by(|x, y| score(*y).total_cmp(&score(*x)));
         if arcs.len() == 2 && (score(arcs[0]) - score(arcs[1])).abs() <= 1e-9 {
-            return Err(EndFail::Uncertain);
+            // Both middles on the blend face's surface between its rails
+            // (a chamfer's plane through a corner arc's cylinder meets it
+            // again round the cylinder's back, inside the strip, #1786):
+            // the arc that keeps within `reach` of the crossings and the
+            // vertex, where only one does.
+            let near = |x: (f64, f64)| {
+                let m = middle(x);
+                m.distance(from).min(m.distance(to)).min(m.distance(vertex))
+            };
+            let (d0, d1) = (near(arcs[0]), near(arcs[1]));
+            match (d0 <= reach, d1 <= reach) {
+                (true, false) => {}
+                (false, true) => arcs.swap(0, 1),
+                _ => return Err(EndFail::Uncertain),
+            }
         }
         let (mut s, mut e) = arcs[0];
         if clamped && closed && (s.max(e) > r1 || s.min(e) < r0) {

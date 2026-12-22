@@ -243,7 +243,7 @@ pub(crate) mod tests {
             net: net.into(),
             layer: CopperLayer::at(layer, 4),
             width_nm: w,
-            shape: crate::board::shapes::track_shape(&t).unwrap(),
+            shape: std::sync::Arc::new(crate::board::shapes::track_shape(&t).unwrap()),
             locked: false,
         }
     }
@@ -256,7 +256,9 @@ pub(crate) mod tests {
             centre: Point::new(0, 0),
             dir: ryu_board::geom::Dir::Ccw,
         };
-        if let ryu_board::shape::Piece::Stroke(s) = &mut t.shape.parts[0].piece {
+        if let ryu_board::shape::Piece::Stroke(s) =
+            &mut std::sync::Arc::make_mut(&mut t.shape).parts[0].piece
+        {
             s.path = vec![Edge::Arc(arc)];
         }
         t

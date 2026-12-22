@@ -40,6 +40,8 @@ mod generated;
 mod notch_board;
 #[path = "support/parts.rs"]
 mod parts;
+#[path = "support/projects.rs"]
+mod projects;
 #[path = "support/review_round.rs"]
 mod review_round;
 #[path = "support/rp2040.rs"]
@@ -50,6 +52,8 @@ mod rp2040_board;
 mod rp2040_parts;
 #[path = "support/rp2040_searched.rs"]
 mod rp2040_searched;
+#[path = "support/rules.rs"]
+mod rules;
 #[path = "support/sallen_key.rs"]
 mod sallen_key;
 #[path = "support/usb_si.rs"]
@@ -736,21 +740,10 @@ fn four_layers(golden: &mut Golden, at: &Path) {
 /// The buck laid out in `board` (a new folder): `init`, its footprints,
 /// and the supply's, parts' and board's scripts replayed on `threads`.
 fn make_buck(board: &Path, threads: usize) {
-    std::fs::create_dir_all(board).unwrap();
-    ryueda(board, 1, &["init", "--no-agents-md"]);
-    for (path, text) in buck_parts::footprints() {
-        let at = board.join(path);
-        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-        std::fs::write(at, text).unwrap();
-    }
-    for args in buck::script()
-        .into_iter()
-        .chain(buck_parts::script())
-        .chain(buck_board::script())
-    {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        ryueda(board, threads, &args);
-    }
+    // `init` on one thread, as it always was; the scripts on `threads`.
+    projects::make_buck(board, &|d, a| {
+        ryueda(d, if a[0] == "init" { 1 } else { threads }, a);
+    });
 }
 
 /// `from`'s files copied into `to`, folders and all.
@@ -1350,7 +1343,7 @@ fn buck_documents(golden: &mut Golden, at: &Path) {
         o.remove("revision");
         o.remove("checks");
         got.insert(
-            "show".to_owned(),
+            "fab.show".to_owned(),
             hash(ryueda::canonical::to_string(&show).as_bytes()),
         );
         for (name, out) in [("pdf", "fab.pdf"), ("svg", "fab.svg"), ("dxf", "fab.dxf")] {
@@ -1360,7 +1353,7 @@ fn buck_documents(golden: &mut Golden, at: &Path) {
                 &["board", "document", "export", id, "fab", "--out", out],
             );
             got.insert(
-                name.to_owned(),
+                format!("fab.{name}"),
                 hash(&std::fs::read(board.join(out)).unwrap()),
             );
         }
@@ -1370,8 +1363,55 @@ fn buck_documents(golden: &mut Golden, at: &Path) {
             &["board", "document", "render", id, "fab", "--out", "fab.png"],
         );
         got.insert(
-            "png".to_owned(),
+            "fab.png".to_owned(),
             hash(&std::fs::read(board.join("fab.png")).unwrap()),
+        );
+        // ryueda 20.E: the assembly document, the lint of both and the
+        // package that holds their PDFs.
+        let mut asm = ryueda(
+            &board,
+            threads,
+            &["board", "document", "create", id, "--type", "assembly"],
+        );
+        let o = asm.as_object_mut().unwrap();
+        o.remove("revision");
+        o.remove("checks");
+        got.insert(
+            "asm.show".to_owned(),
+            hash(ryueda::canonical::to_string(&asm).as_bytes()),
+        );
+        for (name, out) in [("pdf", "asm.pdf"), ("svg", "asm.svg"), ("dxf", "asm.dxf")] {
+            ryueda(
+                &board,
+                threads,
+                &["board", "document", "export", id, "asm", "--out", out],
+            );
+            got.insert(
+                format!("asm.{name}"),
+                hash(&std::fs::read(board.join(out)).unwrap()),
+            );
+        }
+        ryueda(
+            &board,
+            threads,
+            &["board", "document", "render", id, "asm", "--out", "asm.png"],
+        );
+        got.insert(
+            "asm.png".to_owned(),
+            hash(&std::fs::read(board.join("asm.png")).unwrap()),
+        );
+        let lint = ryueda(&board, threads, &["board", "document", "lint", id]);
+        got.insert(
+            "lint".to_owned(),
+            hash(ryueda::canonical::to_string(&lint).as_bytes()),
+        );
+        ryueda(&board, threads, &["board", "export", id, "--out", "pkg"]);
+        got.insert(
+            "export.manifest".to_owned(),
+            export_hash(
+                "manifest.json",
+                &std::fs::read(board.join("pkg/manifest.json")).unwrap(),
+            ),
         );
         match &first {
             None => first = Some(got),
@@ -1379,9 +1419,7 @@ fn buck_documents(golden: &mut Golden, at: &Path) {
         }
     }
     for (name, h) in first.unwrap() {
-        golden
-            .got
-            .insert(format!("board.buck.documents.fab.{name}"), h);
+        golden.got.insert(format!("board.buck.documents.{name}"), h);
     }
 }
 
@@ -1720,15 +1758,24 @@ fn rp2040_routed(golden: &mut Golden, at: &Path, key: &str, searched: bool) {
             );
         }
         let drc = strip(ryueda(&board, threads, &["board", "drc", id]));
-        assert_eq!(
-            unwaived(&assert_off_centre(
-                &drc,
-                id,
-                if searched { &[] } else { RP2040_OFF_CENTRE }
-            )),
-            serde_json::json!([]),
-            "{drc}"
-        );
+        // Besides its off-centre entries, the RP2040 holds 16.D's copper
+        // and SMT pad warnings until 16.F's router clears them (#1883;
+        // cli's RP2040_16D counts them). They stay in its DRC, hashed
+        // below: no waiver.
+        let rest: Vec<serde_json::Value> = unwaived(&assert_off_centre(
+            &drc,
+            id,
+            if searched { &[] } else { RP2040_OFF_CENTRE },
+        ))
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| {
+            !(RP2040_16D.contains(&f["code"].as_str().unwrap()) && f["severity"] == "warning")
+        })
+        .cloned()
+        .collect();
+        assert_eq!(rest, Vec::<serde_json::Value>::new(), "{drc}");
         let extra = serde_json::json!({
             "length": strip(ryueda(&board, threads, &["board", "length", id, "--class", "qspi"])),
             "pairs": {
@@ -2895,6 +2942,52 @@ fn the_rp2040_board_is_bit_exact() {
     golden.finish();
 }
 
+/// The rule language (ryueda 18.D): the RP2040 under 200 seeded mixed
+/// rules and `dec_left` (decoupling left of U3, which steers the
+/// layout), on one thread and eight: `layout --dry-run`'s blocks (their
+/// layouts with the derived instructions applied) and `describe`'s
+/// findings and scores, in a golden file of their own, release builds
+/// only.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test determinism"
+)]
+fn the_rules_are_bit_exact() {
+    let mut golden = Golden::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/golden/rules.txt"
+    ));
+    let board = rules::project("rp2040");
+    rules::write_mixed(&board, 200);
+    rules::write(
+        &board,
+        "rules/dec_left.json",
+        &rules::rule(
+            "dec_left",
+            serde_json::json!({"what": "Decoupling left of its IC",
+                "select": {"all": [{"kind": "component"}, {"idiom": "decoupling"}]},
+                "require": {"position": {"of": {"name": "U3"}, "side": "left"}}}),
+        ),
+    );
+    let laid = ryueda(&board, 1, &["layout", "--dry-run", "--relayout", "mitayi"]);
+    assert_eq!(
+        ryueda(&board, 8, &["layout", "--dry-run", "--relayout", "mitayi"]),
+        laid
+    );
+    golden.json("rules.rp2040.layout", &laid);
+    ryueda(&board, 1, &["layout", "--relayout", "mitayi"]);
+    let mut d = ryueda(&board, 1, &["describe", "--block", "mitayi"]);
+    assert_eq!(ryueda(&board, 8, &["describe", "--block", "mitayi"]), d);
+    let o = d.as_object_mut().unwrap();
+    o.remove("revision");
+    o.remove("revisions");
+    let found = d.to_string();
+    assert!(found.contains("user_m"), "the mixed rules find: {found}");
+    golden.json("rules.rp2040.describe", &d);
+    golden.finish();
+}
+
 /// The RP2040 with its Tag-Connect (ryueda 17.D), as agent round 17.D
 /// routed it from the board placed (`support/rp2040_searched.rs`): the
 /// same reads as 8.D's board, in a golden file of its own and in release
@@ -3518,6 +3611,88 @@ fn netlists_and_erc_are_bit_exact() {
     golden.finish();
 }
 
+/// ryueda 16.D: the breakout with its copper and SMT pad rules set, and a
+/// stub with a sharp join and a corner entry put on it by command. Its
+/// DRC holds `copper_acute_angle`, `copper_antenna` and `smd_entry`.
+fn copper(golden: &mut Golden, at: &Path) {
+    let id = breakout_board::BOARD;
+    let mut first: Option<Value> = None;
+    for threads in [1, 8] {
+        let board = at.join(format!("t{threads}")).join("board");
+        std::fs::create_dir_all(&board).unwrap();
+        ryueda(&board, 1, &["init", "--no-agents-md"]);
+        breakout_at(&board);
+        for args in breakout_board::script() {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            ryueda(&board, threads, &args);
+        }
+        for args in [
+            &[
+                "board",
+                "rules",
+                "set",
+                id,
+                "acute_angle_min=75",
+                "layer_pairs=top:bottom",
+                "smd_entry.corners=forbid",
+                "smd_to_plane_max=1.5mm",
+            ][..],
+            &[
+                "board", "track", "add", id, "--net", "sda", "--layer", "top", "--path", "7.7,8.5",
+                "5.8,8.5", "6.5,9.0", "--id", "cu_stub",
+            ][..],
+            &[
+                "board",
+                "track",
+                "add",
+                id,
+                "--net",
+                "rail:v3v3",
+                "--layer",
+                "top",
+                "--path",
+                "6.3,4.17",
+                "R2/2",
+                "--id",
+                "cu_corner",
+            ][..],
+        ] {
+            ryueda(&board, threads, args);
+        }
+        let mut drc = ryueda_out(&board, threads, &["board", "drc", id], &[]);
+        if let Some(o) = drc["result"].as_object_mut() {
+            o.remove("revision");
+        }
+        if let Some(o) = drc["error"]["details"]["report"].as_object_mut() {
+            o.remove("revision");
+        }
+        match &first {
+            None => first = Some(drc),
+            Some(one) => assert_eq!(&drc, one, "one thread and eight"),
+        }
+    }
+    let drc = first.unwrap();
+    let mut codes: Vec<&str> = drc["result"]["findings"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{drc}"))
+        .iter()
+        .map(|f| f["code"].as_str().unwrap())
+        .collect();
+    codes.sort_unstable();
+    assert_eq!(
+        codes,
+        [
+            "copper_acute_angle",
+            "copper_antenna",
+            "copper_antenna",
+            "drc_connect_off_centre",
+            "smd_entry"
+        ],
+        "{drc}"
+    );
+    golden.json("board.copper.drc", &drc);
+}
+
 /// The boards' goldens (ryueda 5 to 8): the breakout's and the four-layer
 /// board's, rules, placement, pours, routes, impedance, pairs and lengths,
 /// footprints and the notch. In a test of their own (#1301): in
@@ -3538,6 +3713,7 @@ fn the_boards_are_bit_exact() {
     batch(&mut golden, &dir.path().join("batch"));
     placed(&mut golden, &dir.path().join("place"));
     pours(&mut golden, &dir.path().join("pours"));
+    copper(&mut golden, &dir.path().join("copper"));
     routes(&mut golden, &dir.path().join("routes"));
     impedance_grid(&mut golden);
     pairs_and_lengths(&mut golden, &dir.path().join("pairs"));
@@ -5593,7 +5769,18 @@ const FOUR_OFF_CENTRE: &[(&str, &str)] = &[
     ("track/gnd_in1", "via/g_stack"),
     ("track/v33_main", "C1/1"),
 ];
-const BUCK_OFF_CENTRE: &[(&str, &str)] = &[("track/onzvuzygf4", "via/cuf6bddyt2")];
+/// The codes of 16.D's copper and SMT pad warnings the RP2040 holds
+/// until 16.F's router clears them (#1883).
+const RP2040_16D: &[&str] = &[
+    "copper_acute_angle",
+    "smd_entry",
+    "smd_neck",
+    "smd_to_corner",
+    "smd_to_plane",
+];
+/// None since 16.D deleted the buck's 1 mm GND track from U1/7, which
+/// the top pour joins already (its smd_neck); the RP2040's still are.
+const BUCK_OFF_CENTRE: &[(&str, &str)] = &[];
 const RP2040_OFF_CENTRE: &[(&str, &str)] = &[
     ("track/r112-0", "J7/1"),
     ("track/r114-0", "C13/1"),

@@ -3,9 +3,6 @@
 Each line names the issue that tracks it. Every recipe repeats the pitfalls
 it meets.
 
-- **A `--coaxial` hole on a circular edge drills away from the solid** (#1633): the write is accepted and `rebuild` answers `rebuild_failed`, whose feature error is `invalid_extent`; add `--reverse` when the edge's circle faces out of the material.
-- **`--face` is ignored when `--coaxial` is given** (#1634): the hole's direction comes from the edge alone; choose the edge on the face you mean to drill.
-- **`feature edit --reverse` is refused on a hole** (#1635): `invalid_param`; delete the hole and add it again with `--reverse`.
 - **Edges and faces are picked by name only** (#1636): no query by geometry yet; read `inspect` and choose by `curve`, `surface` and `origin` (see `ryucad docs edges-and-faces`).
 - **`inspect`, `holes` and `mass` answer in metres in a millimetre project** (#1637): read `value` where there is one, else multiply `m` by 1000.
 - **A `part.ensure` with an empty `features` list deletes the whole part** (#1639): always send the full list; never an empty one to mean "leave it".

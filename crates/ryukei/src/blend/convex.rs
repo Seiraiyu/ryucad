@@ -14,7 +14,7 @@ use crate::geom::pipe::anchor_normal;
 use crate::geom::sheet::Sheet;
 use crate::geom::{Surface, UnitVector3, Vector3};
 use crate::interval::Interval;
-use crate::tol::{ANGULAR_RESOLUTION, LINEAR_RESOLUTION};
+use crate::tol::{ANGULAR_RESOLUTION, LINEAR_RESOLUTION, TOUCH_TOLERANCE};
 use crate::topo::{Body, EdgeId, FinId, Sense, VertexId};
 
 /// Which way an edge bends.
@@ -217,6 +217,34 @@ fn within(a: Vector3, b: Vector3, angle: f64) -> bool {
 pub(crate) fn tangent_directions(a: UnitVector3, b: UnitVector3, slack: f64) -> bool {
     let (a, b) = (a.get(), b.get());
     a.dot(b) < 0.0 && a.cross(b).length() <= ANGULAR_RESOLUTION + slack
+}
+
+/// A certified upper bound on the sine of the kink between two edges
+/// leaving a vertex in directions `a` and `b`: `|a × b|`, enclosed in
+/// interval arithmetic from their components, so the bound is the same
+/// on every platform.
+pub(crate) fn kink(a: UnitVector3, b: UnitVector3) -> f64 {
+    let (a, b) = (a.get(), b.get());
+    let i = Interval::point;
+    let c = [
+        i(a.y) * i(b.z) - i(a.z) * i(b.y),
+        i(a.z) * i(b.x) - i(a.x) * i(b.z),
+        i(a.x) * i(b.y) - i(a.y) * i(b.x),
+    ];
+    (c[0].square() + c[1].square() + c[2].square())
+        .sqrt()
+        .map_or(f64::INFINITY, Interval::hi)
+}
+
+/// Whether two edges leaving a vertex in directions `a` and `b` run on
+/// into each other for a blend of size `size` (a fillet's radius, a
+/// chamfer's larger setback): opposite, with `size` times their certified
+/// kink (see [`kink`]) within [`TOUCH_TOLERANCE`]. Across such a kink the
+/// blend's sections on the two sides lie within that of each other, a
+/// gap an edge's tolerance holds (ryukei 32.B, #1786: a sketch's tangent
+/// points written to four decimals left 1.68e-6 rad at every joint).
+pub(crate) fn tangent_within(a: UnitVector3, b: UnitVector3, size: f64) -> bool {
+    a.get().dot(b.get()) < 0.0 && size * kink(a, b) <= TOUCH_TOLERANCE
 }
 
 /// The direction an edge leaves `v` in, from its curve's tangent at the

@@ -330,6 +330,118 @@ fuzz_target!(|data: &[u8]| {
             let code = SEVERE[b.next() % SEVERE.len()];
             rules["severity"][code] = json!(["error", "warning", "off", "loud"][b.next() % 4]);
         }
+        // ryueda 16.C: connections, planes and return paths, at the
+        // board's level, a class's and a scoped rule's on planes; drawn
+        // last, so older inputs read as they did.
+        let connect = |b: &mut Bytes| -> Value {
+            let mut c = json!({});
+            if b.next() % 2 == 0 {
+                c["style"] = json!(["thermal", "solid", "none"][b.next() % 3]);
+            }
+            if b.next() % 2 == 0 {
+                c["spokes"] = json!(1 + b.next() % 5);
+            }
+            if b.next() % 2 == 0 {
+                c["spoke_nm"] = json!((b.next() as i64) * 4_000);
+            }
+            if b.next() % 2 == 0 {
+                c["gap_nm"] = json!((b.next() as i64) * 4_000);
+            }
+            if b.next() % 2 == 0 {
+                c["angle"] = json!([0, 45, 30][b.next() % 3]);
+            }
+            c
+        };
+        let planes = |b: &mut Bytes, set: &mut Value| {
+            if b.next() % 2 == 0 {
+                set["connect"] = connect(b);
+            }
+            if b.next() % 3 == 0 {
+                set["plane_clearance_nm"] = json!((b.next() as i64) * 8_000);
+            }
+            if b.next() % 3 == 0 {
+                set["plane_neck_min_nm"] = json!((b.next() as i64) * 8_000);
+            }
+            if b.next() % 3 == 0 {
+                set["return_path"] = json!(["error", "warning", "off", "loud"][b.next() % 4]);
+            }
+        };
+        if b.next() % 2 == 0 {
+            let mut set = rules["defaults"].take();
+            planes(&mut b, &mut set);
+            if b.next() % 3 == 0 {
+                set["return_stitch_max_nm"] = json!((b.next() as i64) * 16_000);
+            }
+            rules["defaults"] = set;
+        }
+        if b.next() % 3 == 0 {
+            let mut set = rules["classes"]["power"].take();
+            if set.is_null() {
+                set = json!({});
+            }
+            planes(&mut b, &mut set);
+            rules["classes"]["power"] = set;
+        }
+        if b.next() % 3 == 0 {
+            let mut set = json!({});
+            planes(&mut b, &mut set);
+            let scope = if b.next() % 2 == 0 {
+                json!({"kind": "plane"})
+            } else {
+                json!({"all": [{"kind": "pad"}, {"net": "GND"}]})
+            };
+            rules["scoped"]["planes"] = json!({"priority": b.next() as i64, "scope": scope, "set": set});
+        }
+        // ryueda 16.D's copper and SMT pad keys, drawn after 16.C's so
+        // older inputs read as they did: on the defaults, and on a scoped
+        // rule by smd pads.
+        let copper = |b: &mut Bytes, set: &mut Value| {
+            for key in ["acute_angle_min_mdeg", "copper_sliver_min_nm", "smd_to_corner_nm", "smd_to_plane_max_nm"] {
+                if b.next() % 3 == 0 {
+                    set[key] = json!((b.next() as i64 - 32) * 4_000);
+                }
+            }
+            if b.next() % 3 == 0 {
+                // A layer the board lacks (in7), and a pair of one layer.
+                const PAIR_LAYERS: [&str; 5] = ["top", "in1", "in2", "bottom", "in7"];
+                let pairs: Vec<[&str; 2]> = (0..b.next() % 4)
+                    .map(|_| [PAIR_LAYERS[b.next() % 5], PAIR_LAYERS[b.next() % 5]])
+                    .collect();
+                set["layer_pairs"] = json!(pairs);
+            }
+            if b.next() % 3 == 0 {
+                for kind in ["track", "via", "pad", "pour", "hole", "silk"] {
+                    if b.next() % 2 == 0 {
+                        set["edge_clearance_by"][kind] = json!((b.next() as i64 - 32) * 8_000);
+                    }
+                }
+            }
+            if b.next() % 3 == 0 {
+                set["smd_neck"] = json!({"width_max_ppm": (b.next() as i64) * 8_000});
+            }
+            if b.next() % 3 == 0 {
+                let sides = ["any", "ends", "sides", "diagonal"][b.next() % 4];
+                let corners = ["allow", "forbid"][b.next() % 2];
+                let angle = ["any", "axis"][b.next() % 2];
+                set["smd_entry"] = json!({"sides": sides, "corners": corners, "angle": angle});
+            }
+            if b.next() % 3 == 0 {
+                set["neck"] = json!({"width_min_nm": (b.next() as i64) * 2_000, "length_max_nm": (b.next() as i64) * 8_000});
+            }
+        };
+        if b.next() % 2 == 0 {
+            let mut set = rules["defaults"].take();
+            if set.is_null() {
+                set = json!({});
+            }
+            copper(&mut b, &mut set);
+            rules["defaults"] = set;
+        }
+        if b.next() % 3 == 0 {
+            let mut set = json!({});
+            copper(&mut b, &mut set);
+            rules["scoped"]["copper"] = json!({"priority": b.next() as i64, "scope": {"kind": "smd_pad"}, "set": set});
+        }
         put(&mut files, "boards/f/rules.json", "ryueda.board-rules", rules);
     }
     // Keepouts and drawings (ryueda 7.C).
@@ -396,6 +508,17 @@ fuzz_target!(|data: &[u8]| {
         }
         if b.next() % 3 == 0 {
             pour["islands"] = json!("keep");
+        }
+        // ryueda 16.C: spokes, their angle and `connect none`, out of
+        // range too (judged, never a panic).
+        if b.next() % 3 == 0 {
+            pour["spokes"] = json!(1 + b.next() % 5);
+        }
+        if b.next() % 3 == 0 {
+            pour["spoke_angle"] = json!([0, 45, 90][b.next() % 3]);
+        }
+        if b.next() % 4 == 0 {
+            pour["connect"] = json!("none");
         }
         put(&mut files, &format!("boards/f/pours/p{i}.json"), "ryueda.pour", pour);
     }
@@ -600,7 +723,12 @@ fn read(files: &BTreeMap<String, Vec<u8>>, path: &str) -> Option<Value> {
 /// tracks ending on it following.
 fn edit(files: &mut BTreeMap<String, Vec<u8>>, b: &mut Bytes, nets: &[String]) {
     const LAYERS: [&str; 3] = ["top", "bottom", "in1"];
-    match b.next() % 7 {
+    match b.next() % 8 {
+        // ryueda 16.D: a via removed, leaving its tracks' ends open
+        // (antennae, and their regional keep).
+        7 => {
+            files.remove(&format!("boards/f/vias/v{}.json", b.next() % 5));
+        }
         5 => {
             let path = format!("boards/f/tracks/t{}.json", b.next() % 9);
             if let Some(mut t) = read(files, &path)

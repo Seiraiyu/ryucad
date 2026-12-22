@@ -36,6 +36,9 @@ struct Item<'a> {
     tolerance: f64,
     /// Edges it may touch at its ends.
     allowed: Vec<EdgeId>,
+    /// Edges it may cross anywhere: a capped trim's sharp edge, which the
+    /// narrow blend's rail on its other face carries on past (#1816).
+    through: Vec<EdgeId>,
     /// The blended edge it belongs to, for the error.
     edge: Name,
     /// The chain it belongs to.
@@ -127,6 +130,33 @@ pub(crate) fn check(
                 _ => None,
             })
             .collect();
+        // At a switch (see [`Chain::switches`]) the rail face's rail of the
+        // segment before ends on the smooth edge.
+        let switched: Vec<EdgeId> = chain
+            .switches()
+            .into_iter()
+            .filter_map(|vi| match plan.joints[vi] {
+                Joint::SmoothJoin { smooth, .. } => Some(smooth),
+                _ => None,
+            })
+            .collect();
+        // Where the rail face's cut ran on (#1786 item 2), its rail may
+        // pass the cut it ran on from.
+        let ran: Vec<EdgeId> = plan
+            .joints
+            .iter()
+            .filter_map(|j| match j {
+                Joint::Fan { run: Some(r), .. } => Some(r.cut),
+                _ => None,
+            })
+            .collect();
+        // A capped trim's narrow blend's rail on its other face runs on
+        // past the sharp edge, onto that face carried on (#1816).
+        let through: Vec<(FaceId, EdgeId)> = trims
+            .iter()
+            .filter(|t| t.capped && t.ends[0].chain == ci)
+            .map(|t| (t.ends[0].face, t.sharp))
+            .collect();
         // A trimmed blend's rails may end on the sharp edge there.
         let sharp: Vec<EdgeId> = trims
             .iter()
@@ -140,6 +170,9 @@ pub(crate) fn check(
                 allowed.extend(&sharp);
                 if side == 1 {
                     allowed.extend(&smooth);
+                } else {
+                    allowed.extend(&switched);
+                    allowed.extend(&ran);
                 }
                 let rail = &seg.rails[side];
                 items.push(Item {
@@ -149,6 +182,11 @@ pub(crate) fn check(
                     pcurve: (&rail.pcurve.0, rail.pcurve.1),
                     tolerance: rail.tolerance,
                     allowed,
+                    through: through
+                        .iter()
+                        .filter(|(f, _)| *f == seg.faces[side])
+                        .map(|&(_, e)| e)
+                        .collect(),
                     edge,
                     chain: ci,
                     strip: seg
@@ -203,6 +241,7 @@ pub(crate) fn check(
                             pcurve: (&body.curves2[pc.curve], pc.map),
                             tolerance: e.tolerance.get(),
                             allowed: vec![x.cut],
+                            through: Vec::new(),
                             edge,
                             chain: ci,
                             strip: Vec::new(),
@@ -215,6 +254,7 @@ pub(crate) fn check(
                         pcurve: (&curve.pcurves[1].0, curve.pcurves[1].1),
                         tolerance: curve.tolerance,
                         allowed: cuts.to_vec(),
+                        through: Vec::new(),
                         edge,
                         chain: ci,
                         strip: Vec::new(),
@@ -234,6 +274,7 @@ pub(crate) fn check(
                             pcurve: (&curve.pcurves[1].0, curve.pcurves[1].1),
                             tolerance: curve.tolerance,
                             allowed: vec![edges[k], edges[k + 1]],
+                            through: Vec::new(),
                             edge,
                             chain: ci,
                             strip: Vec::new(),
@@ -256,6 +297,7 @@ pub(crate) fn check(
                 pcurve: (&e.pcurves[1].0, e.pcurves[1].1),
                 tolerance: e.tolerance,
                 allowed: vec![t.sharp],
+                through: Vec::new(),
                 edge: specs[wide.spec].name,
                 chain: wide.chain,
                 strip: Vec::new(),
@@ -319,7 +361,7 @@ pub(crate) fn check(
                     .ok_or(BlendError::Uncertain { at: it.edge })?
                 {
                     let at_end = it.ends().iter().any(|q| q.distance(p) <= wedge);
-                    if !(at_end && it.allowed.contains(&g)) {
+                    if !(at_end && it.allowed.contains(&g)) && !it.through.contains(&g) {
                         return Err(overflow(it));
                     }
                 }

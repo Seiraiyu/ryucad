@@ -18,7 +18,7 @@ use crate::write::{Writes, commit};
 use serde_json::{Value, json};
 
 /// Every key `set` and `unset` take.
-pub const KEYS: [&str; 51] = [
+pub const KEYS: [&str; 69] = [
     "clearance",
     "track_width",
     "via",
@@ -70,6 +70,24 @@ pub const KEYS: [&str; 51] = [
     "silk_text.height_min",
     "silk_text.stroke_min",
     "designator_orientation",
+    "connect.style",
+    "connect.spokes",
+    "connect.spoke",
+    "connect.gap",
+    "connect.angle",
+    "plane_clearance",
+    "plane_neck_min",
+    "return_path",
+    "return_stitch_max",
+    "acute_angle_min",
+    "copper_sliver_min",
+    "layer_pairs",
+    "edge_clearance_by.<track|via|pad|pour|hole|silk>",
+    "smd_to_corner",
+    "smd_neck",
+    "smd_entry.<sides|corners|angle>",
+    "smd_to_plane_max",
+    "neck",
 ];
 
 fn invalid(msg: impl Into<String>, param: &str) -> Error {
@@ -450,9 +468,201 @@ fn apply(s: &mut RuleSet, key: &str, value: Option<&str>, unit: crate::units::Un
                 })
                 .transpose()?;
         }
+        // ryueda 16.C: connections, plane clearance, necks, return paths.
+        (k, v) if k.starts_with("connect.") => {
+            let mut c = s.connect.unwrap_or_default();
+            match &k[8..] {
+                "style" => {
+                    c.style = v
+                        .map(|t| {
+                            serde_json::from_value(json!(t))
+                                .map_err(|_| invalid("connect.style is thermal, solid or none", k))
+                        })
+                        .transpose()?
+                }
+                "spokes" => {
+                    c.spokes = v
+                        .map(|t| {
+                            t.trim()
+                                .parse::<u8>()
+                                .ok()
+                                .filter(|n| (2..=4).contains(n))
+                                .ok_or_else(|| invalid("connect.spokes is 2, 3 or 4", k))
+                        })
+                        .transpose()?
+                }
+                "spoke" => c.spoke_nm = v.map(len).transpose()?,
+                "gap" => c.gap_nm = v.map(len).transpose()?,
+                "angle" => {
+                    c.angle = v
+                        .map(|t| match t.trim().trim_end_matches("deg") {
+                            "0" => Ok(0),
+                            "45" => Ok(45),
+                            _ => Err(invalid("connect.angle is 0 or 45", k)),
+                        })
+                        .transpose()?
+                }
+                _ => return Err(unknown(k)),
+            }
+            s.connect = (c != super::rules::ConnectRule::default()).then_some(c);
+        }
+        ("plane_clearance", v) => s.plane_clearance_nm = v.map(len).transpose()?,
+        ("plane_neck_min", v) => s.plane_neck_min_nm = v.map(len).transpose()?,
+        ("return_stitch_max", v) => s.return_stitch_max_nm = v.map(len).transpose()?,
+        ("return_path", v) => {
+            s.return_path = v
+                .map(|t| {
+                    serde_json::from_value(json!(t))
+                        .map_err(|_| invalid("return_path is error, warning or off", "return_path"))
+                })
+                .transpose()?;
+        }
+        // ryueda 16.D: copper and SMT pads.
+        ("acute_angle_min", v) => {
+            s.acute_angle_min_mdeg = v
+                .map(|t| {
+                    let t = t.trim();
+                    let t = t
+                        .strip_suffix("deg")
+                        .or_else(|| t.strip_suffix('°'))
+                        .unwrap_or(t);
+                    scaled(t, 3).ok_or_else(|| {
+                        invalid("acute_angle_min is an angle in degrees (60, 22.5deg)", key)
+                    })
+                })
+                .transpose()?;
+        }
+        ("copper_sliver_min", v) => s.copper_sliver_min_nm = v.map(len).transpose()?,
+        ("smd_to_corner", v) => s.smd_to_corner_nm = v.map(len).transpose()?,
+        ("smd_to_plane_max", v) => s.smd_to_plane_max_nm = v.map(len).transpose()?,
+        ("smd_neck", v) => {
+            s.smd_neck = v
+                .map(|t| {
+                    let t = t.trim();
+                    match t.strip_suffix('%') {
+                        Some(p) => scaled(p.trim(), 4),
+                        None => t.strip_suffix("ppm").unwrap_or(t).trim().parse().ok(),
+                    }
+                    .map(|width_max_ppm| super::rules::SmdNeck { width_max_ppm })
+                    .ok_or_else(|| {
+                        invalid(
+                            "smd_neck is a share of the pad: a percentage (80%) or ppm (800000)",
+                            key,
+                        )
+                    })
+                })
+                .transpose()?;
+        }
+        ("layer_pairs", v) => {
+            s.layer_pairs = v
+                .map(|t| {
+                    t.split(',')
+                        .map(|p| match p.trim().split_once(':') {
+                            Some((a, b)) if !a.trim().is_empty() && !b.trim().is_empty() => {
+                                Ok([a.trim().to_owned(), b.trim().to_owned()])
+                            }
+                            _ => Err(invalid(
+                                "layer_pairs is FROM:TO pairs by commas (top:in1,top:bottom)",
+                                key,
+                            )),
+                        })
+                        .collect::<Result<Vec<_>>>()
+                })
+                .transpose()?;
+        }
+        (k, v) if k.starts_with("edge_clearance_by.") => {
+            let mut e = s.edge_clearance_by.unwrap_or_default();
+            let x = v.map(len).transpose()?;
+            match &k["edge_clearance_by.".len()..] {
+                "track" => e.track = x,
+                "via" => e.via = x,
+                "pad" => e.pad = x,
+                "pour" => e.pour = x,
+                "hole" => e.hole = x,
+                "silk" => e.silk = x,
+                _ => return Err(unknown(k)),
+            }
+            s.edge_clearance_by = (e != super::rules::EdgeBy::default()).then_some(e);
+        }
+        (k, v) if k.starts_with("smd_entry.") => {
+            use super::rules::SmdEntry;
+            let mut e = s.smd_entry.unwrap_or(SmdEntry::DEFAULT);
+            fn read<T: serde::de::DeserializeOwned>(
+                v: Option<&str>,
+                k: &str,
+                what: &str,
+            ) -> Result<Option<T>> {
+                v.map(|t| serde_json::from_value(json!(t.trim())))
+                    .transpose()
+                    .map_err(|_| invalid(format!("{k} is {what}"), k))
+            }
+            match &k["smd_entry.".len()..] {
+                "sides" => {
+                    e.sides = read(v, k, "any, ends or sides")?.unwrap_or(SmdEntry::DEFAULT.sides)
+                }
+                "corners" => {
+                    e.corners = read(v, k, "allow or forbid")?.unwrap_or(SmdEntry::DEFAULT.corners)
+                }
+                "angle" => e.angle = read(v, k, "any or axis")?.unwrap_or(SmdEntry::DEFAULT.angle),
+                _ => return Err(unknown(k)),
+            }
+            // Unsetting the last field that differs drops the rule; a set
+            // keeps it, even at the default, so a scoped rule can say so
+            // over a class.
+            s.smd_entry = (v.is_some() || e != SmdEntry::DEFAULT).then_some(e);
+        }
+        ("neck", v) => {
+            s.neck = v
+                .map(|t| {
+                    let bad = || invalid("neck is width=W,length=L", key);
+                    let (mut w, mut l) = (None, None);
+                    for part in t.split(',') {
+                        match part.trim().split_once('=') {
+                            Some(("width", x)) => w = Some(len(x.trim())?),
+                            Some(("length", x)) => l = Some(len(x.trim())?),
+                            _ => return Err(bad()),
+                        }
+                    }
+                    match (w, l) {
+                        (Some(width_min_nm), Some(length_max_nm)) => Ok(super::rules::NeckRule {
+                            width_min_nm,
+                            length_max_nm,
+                        }),
+                        _ => Err(bad()),
+                    }
+                })
+                .transpose()?;
+        }
         (k, _) => return Err(unknown(k)),
     }
     Ok(())
+}
+
+/// A non-negative decimal with at most `digits` places, times 10^digits
+/// (`22.5` at 3 is 22 500): read exactly, with no float.
+fn scaled(t: &str, digits: u32) -> Option<i64> {
+    let (whole, frac) = t.split_once('.').unwrap_or((t, ""));
+    if (whole.is_empty() && frac.is_empty())
+        || frac.len() > digits as usize
+        || !whole
+            .chars()
+            .chain(frac.chars())
+            .all(|c| c.is_ascii_digit())
+    {
+        return None;
+    }
+    let w: i64 = if whole.is_empty() {
+        0
+    } else {
+        whole.parse().ok()?
+    };
+    let f: i64 = if frac.is_empty() {
+        0
+    } else {
+        frac.parse().ok()?
+    };
+    let pad = 10i64.pow(digits - frac.len() as u32);
+    w.checked_mul(10i64.pow(digits))?.checked_add(f * pad)
 }
 
 /// `true` or `false` (ryueda 16.B's `mask.none`, `paste.none`).
@@ -874,6 +1084,7 @@ fn subject_of_facts<'a>(
     if let Some(pf) = f.occ.as_ref().and_then(|o| r.parts.get(o)) {
         sub.part = pf.refdes.as_deref();
         sub.footprint = pf.footprint.as_deref();
+        sub.category = pf.category.as_deref();
     }
     sub
 }
@@ -885,12 +1096,22 @@ type Explained = (&'static str, fn(&RuleSet) -> bool);
 /// (`yes`, `no`, or `depends` on a fact the reference doesn't fix) and
 /// which of the explained fields each won.
 fn scoped_json(r: &rules::Rules, sub: &crate::query::Subject) -> Vec<Value> {
-    let fields: [Explained; 5] = [
+    let fields: [Explained; 14] = [
         ("clearance_nm", |s| s.clearance_nm.is_some()),
         ("track_width_nm", |s| s.track_width_nm.is_some()),
         ("edge_clearance_nm", |s| s.edge_clearance_nm.is_some()),
         ("hole_clearance_nm", |s| s.hole_clearance_nm.is_some()),
         ("via", |s| s.via.is_some()),
+        // ryueda 16.D.
+        ("acute_angle_min_mdeg", |s| s.acute_angle_min_mdeg.is_some()),
+        ("copper_sliver_min_nm", |s| s.copper_sliver_min_nm.is_some()),
+        ("layer_pairs", |s| s.layer_pairs.is_some()),
+        ("edge_clearance_by", |s| s.edge_clearance_by.is_some()),
+        ("smd_to_corner_nm", |s| s.smd_to_corner_nm.is_some()),
+        ("smd_neck", |s| s.smd_neck.is_some()),
+        ("smd_entry", |s| s.smd_entry.is_some()),
+        ("smd_to_plane_max_nm", |s| s.smd_to_plane_max_nm.is_some()),
+        ("neck", |s| s.neck.is_some()),
     ];
     let mut taken: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     r.order
@@ -927,9 +1148,8 @@ pub fn explain(session: &mut Session, board: &str, refs: &[String]) -> Result<Va
     let refs: Vec<String> = {
         let p = session.project();
         let design = crate::board::cmd::board_of(&p.boards[&id])?.design.clone();
-        refs.iter()
-            .map(|r| super::route::net_ref(p, &design, id.as_str(), r))
-            .collect::<Result<_>>()?
+        let refs: Vec<&str> = refs.iter().map(String::as_str).collect();
+        super::route::net_refs(p, &design, id.as_str(), &refs)?
     };
     let shapes = session.board_shapes(&id)?;
     let p = session.project();
@@ -1221,6 +1441,172 @@ pub fn waive(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ryueda 16.C: the planes' keys set and clear their fields, and
+    /// refuse what they can't be.
+    #[test]
+    fn plane_keys_apply() {
+        use crate::board::pour::Connect;
+        use crate::board::rules::ReturnPath;
+        let mm = crate::units::Unit::Mm;
+        let mut s = RuleSet::default();
+        for (k, v) in [
+            ("connect.style", "none"),
+            ("connect.spokes", "3"),
+            ("connect.spoke", "0.25"),
+            ("connect.gap", "0.3"),
+            ("connect.angle", "45"),
+            ("plane_clearance", "0.4"),
+            ("plane_neck_min", "0.5"),
+            ("return_path", "error"),
+            ("return_stitch_max", "2"),
+        ] {
+            apply(&mut s, k, Some(v), mm).unwrap();
+        }
+        let c = s.connect.unwrap();
+        assert_eq!(
+            (c.style, c.spokes, c.spoke_nm, c.gap_nm, c.angle),
+            (
+                Some(Connect::None),
+                Some(3),
+                Some(250_000),
+                Some(300_000),
+                Some(45)
+            )
+        );
+        assert_eq!(
+            (s.plane_clearance_nm, s.plane_neck_min_nm),
+            (Some(400_000), Some(500_000))
+        );
+        assert_eq!(
+            (s.return_path, s.return_stitch_max_nm),
+            (Some(ReturnPath::Error), Some(2_000_000))
+        );
+        for (k, v) in [
+            ("connect.spokes", "5"),
+            ("connect.angle", "30"),
+            ("connect.style", "relief"),
+            ("return_path", "maybe"),
+        ] {
+            let e = apply(&mut s, k, Some(v), mm).unwrap_err();
+            assert_eq!(e.code, Code::InvalidParam, "{k}");
+        }
+        for k in [
+            "connect.style",
+            "connect.spokes",
+            "connect.spoke",
+            "connect.gap",
+            "connect.angle",
+        ] {
+            apply(&mut s, k, None, mm).unwrap();
+        }
+        assert_eq!(s.connect, None);
+        for k in KEYS.iter().filter(|k| !k.contains('<')) {
+            assert!(
+                !matches!(apply(&mut RuleSet::default(), k, None, mm), Err(e) if e.message.contains("isn't a rule")),
+                "{k} is listed but not taken"
+            );
+        }
+    }
+
+    /// ryueda 16.D: the copper and SMT pad keys set and clear their
+    /// fields, and refuse what they can't be.
+    #[test]
+    fn copper_and_smt_keys_apply() {
+        use crate::board::rules::{EntryAngle, EntryCorners, EntrySides, NeckRule, SmdEntry};
+        let mm = crate::units::Unit::Mm;
+        let mut s = RuleSet::default();
+        for (k, v) in [
+            ("acute_angle_min", "60"),
+            ("copper_sliver_min", "0.1"),
+            ("layer_pairs", "top:in1, top:bottom"),
+            ("edge_clearance_by.via", "0.4"),
+            ("edge_clearance_by.pour", "0.6"),
+            ("smd_to_corner", "0.25"),
+            ("smd_neck", "80%"),
+            ("smd_entry.sides", "ends"),
+            ("smd_to_plane_max", "1.5"),
+            ("neck", "width=0.1,length=0.5"),
+        ] {
+            apply(&mut s, k, Some(v), mm).unwrap_or_else(|e| panic!("{k}: {e:?}"));
+        }
+        assert_eq!(s.acute_angle_min_mdeg, Some(60_000));
+        assert_eq!(s.copper_sliver_min_nm, Some(100_000));
+        assert_eq!(
+            s.layer_pairs,
+            Some(vec![
+                ["top".to_owned(), "in1".to_owned()],
+                ["top".to_owned(), "bottom".to_owned()]
+            ])
+        );
+        let e = s.edge_clearance_by.unwrap();
+        assert_eq!(
+            (e.via, e.pour, e.track),
+            (Some(400_000), Some(600_000), None)
+        );
+        assert_eq!(s.smd_to_corner_nm, Some(250_000));
+        assert_eq!(s.smd_neck.map(|n| n.width_max_ppm), Some(800_000));
+        // One field set over the default: ends, forbid, axis.
+        assert_eq!(
+            s.smd_entry,
+            Some(SmdEntry {
+                sides: EntrySides::Ends,
+                ..SmdEntry::DEFAULT
+            })
+        );
+        apply(&mut s, "smd_entry.corners", Some("allow"), mm).unwrap();
+        apply(&mut s, "smd_entry.angle", Some("any"), mm).unwrap();
+        assert_eq!(
+            s.smd_entry,
+            Some(SmdEntry {
+                sides: EntrySides::Ends,
+                corners: EntryCorners::Allow,
+                angle: EntryAngle::Any,
+            })
+        );
+        assert_eq!(s.smd_to_plane_max_nm, Some(1_500_000));
+        assert_eq!(
+            s.neck,
+            Some(NeckRule {
+                width_min_nm: 100_000,
+                length_max_nm: 500_000
+            })
+        );
+        apply(&mut s, "acute_angle_min", Some("22.5deg"), mm).unwrap();
+        assert_eq!(s.acute_angle_min_mdeg, Some(22_500));
+        apply(&mut s, "smd_neck", Some("750000ppm"), mm).unwrap();
+        assert_eq!(s.smd_neck.map(|n| n.width_max_ppm), Some(750_000));
+        for (k, v) in [
+            ("acute_angle_min", "wide"),
+            ("layer_pairs", "top"),
+            ("layer_pairs", "top:"),
+            ("edge_clearance_by.board", "1"),
+            ("smd_neck", "a lot"),
+            ("smd_entry.sides", "corners"),
+            ("smd_entry.colour", "red"),
+            ("neck", "width=0.1"),
+        ] {
+            let e = apply(&mut s, k, Some(v), mm).unwrap_err();
+            assert_eq!(e.code, Code::InvalidParam, "{k}={v}");
+        }
+        for k in [
+            "acute_angle_min",
+            "copper_sliver_min",
+            "layer_pairs",
+            "edge_clearance_by.via",
+            "edge_clearance_by.pour",
+            "smd_to_corner",
+            "smd_neck",
+            "smd_entry.sides",
+            "smd_entry.corners",
+            "smd_entry.angle",
+            "smd_to_plane_max",
+            "neck",
+        ] {
+            apply(&mut s, k, None, mm).unwrap();
+        }
+        assert_eq!(s, RuleSet::default());
+    }
 
     #[test]
     fn silk_keys_read_their_values() {

@@ -58,11 +58,102 @@ pub struct Built {
     /// The copper layers' names, by index (`copper.top`, `copper.in1`,
     /// …, `copper.bottom`).
     pub layers: Vec<String>,
+    /// Every item's and hole's key by its reference, and by the owner
+    /// before a `#` in it (`<label>#graphic/<g>` under `<label>`): the
+    /// keys a dirty scope's references name, found without printing every
+    /// key's reference (ryueda 21.C).
+    pub by_ref: std::collections::HashMap<String, std::collections::BTreeSet<Key>>,
+    /// How many items with copper each layer holds, edited with the
+    /// items (ryueda 21.C, #1127): `board_layer_empty` reads it, not
+    /// every item.
+    pub(crate) used: Vec<usize>,
     /// Each net's flattened name by its local ID (ryueda 18.B).
     pub net_names: std::sync::Arc<BTreeMap<String, String>>,
+    /// The whole pours' IDs: planes to rule scopes (ryueda 16.C).
+    pub planes: std::collections::BTreeSet<String>,
+}
+
+/// Whether `it` puts copper on a layer of `n`: what [`Built::used`]
+/// counts.
+pub(crate) fn uses(it: &Item, n: usize) -> Option<usize> {
+    (it.layer < n && !it.shape.parts.is_empty()).then_some(it.layer)
+}
+
+/// Each layer's items with copper, counted.
+pub(crate) fn used_of(l: &Layout<Key>) -> Vec<usize> {
+    let n = l.layers.len();
+    let mut used = vec![0; n];
+    for it in l.items.values() {
+        if let Some(i) = uses(it, n) {
+            used[i] += 1;
+        }
+    }
+    used
 }
 
 impl Built {
+    /// The keys `r` names, as [`crate::board::drc::Scope::reference`]
+    /// matches them: those whose reference is `r` or is `r#…`.
+    pub fn keys_named(&self, r: &str) -> impl Iterator<Item = &Key> {
+        self.by_ref.get(r).into_iter().flatten()
+    }
+
+    fn names(&self, k: &Key) -> (String, Option<String>) {
+        let r = self.reference(k);
+        let owner = r.split_once('#').map(|(a, _)| a.to_owned());
+        (r, owner)
+    }
+
+    /// Indexes a key of the layout by its reference now.
+    pub(crate) fn index_key(&mut self, k: &Key) {
+        let (r, owner) = self.names(k);
+        for n in std::iter::once(r).chain(owner) {
+            self.by_ref.entry(n).or_default().insert(k.clone());
+        }
+    }
+
+    /// Takes a key out of the index, by its reference now.
+    pub(crate) fn unindex_key(&mut self, k: &Key) {
+        let (r, owner) = self.names(k);
+        for n in std::iter::once(r).chain(owner) {
+            if let Some(ks) = self.by_ref.get_mut(&n) {
+                ks.remove(k);
+                if ks.is_empty() {
+                    self.by_ref.remove(&n);
+                }
+            }
+        }
+    }
+
+    /// Every key of a pad by occurrence and pad name: its copper on each
+    /// layer and its drill.
+    pub(crate) fn pad_keys(&self, occ: &str, pad: &str) -> Vec<Key> {
+        let lo = Key::Pad {
+            occ: occ.to_owned(),
+            pad: pad.to_owned(),
+            layer: 0,
+        };
+        let hi = Key::Pad {
+            occ: occ.to_owned(),
+            pad: pad.to_owned(),
+            layer: u8::MAX,
+        };
+        let drill = Key::PadDrill {
+            occ: occ.to_owned(),
+            pad: pad.to_owned(),
+        };
+        let mut out: Vec<Key> = self
+            .layout
+            .items
+            .range(lo..=hi)
+            .map(|(k, _)| k.clone())
+            .collect();
+        if self.layout.holes.contains_key(&drill) {
+            out.push(drill);
+        }
+        out
+    }
+
     /// The reference a key prints as: a pad's (its drill's too),
     /// `<board>:track/<id>`, `<board>:via/<id>`, `<board>:hole/<id>`.
     pub fn reference(&self, k: &Key) -> String {
@@ -140,7 +231,7 @@ pub fn put_items(
                     },
                     Item {
                         layer: usize::from(layer),
-                        shape: shape.clone(),
+                        shape: std::sync::Arc::new(shape.clone()),
                         net: pd.net.clone(),
                     },
                 );
@@ -167,7 +258,7 @@ pub fn put_items(
                     Key::Via(v.id.to_string(), layer),
                     Item {
                         layer: usize::from(layer),
-                        shape: shape.clone(),
+                        shape: std::sync::Arc::new(shape.clone()),
                         net: Some(v.net.clone()),
                     },
                 );
@@ -194,6 +285,49 @@ pub fn put_pour(f: &PourInfo, items: &mut BTreeMap<Key, Item>) {
     }
 }
 
+/// The items of a pour refilled from `was` to `now` (same id, net and
+/// layer) whose places changed: a place whose region is the same `Arc`
+/// in both is left out, the rest go into `before` and `after` as
+/// [`put_pour`] would put them (21.C).
+pub fn put_pour_changed(
+    was: &PourInfo,
+    now: &PourInfo,
+    before: &mut BTreeMap<Key, Item>,
+    after: &mut BTreeMap<Key, Item>,
+) {
+    let old: std::collections::HashMap<&(i64, i64, u32), &std::sync::Arc<ryu_board::shape::Shape>> =
+        was.places.iter().zip(&was.regions).collect();
+    let new: std::collections::HashMap<&(i64, i64, u32), &std::sync::Arc<ryu_board::shape::Shape>> =
+        now.places.iter().zip(&now.regions).collect();
+    let item =
+        |f: &PourInfo, (x, y, n): &(i64, i64, u32), r: &std::sync::Arc<ryu_board::shape::Shape>| {
+            (
+                Key::Pour {
+                    id: f.id.to_string(),
+                    tile: (*x, *y),
+                    n: *n,
+                },
+                Item {
+                    layer: f.layer,
+                    shape: r.clone(),
+                    net: Some(f.net.clone()),
+                },
+            )
+        };
+    for (place, r) in was.places.iter().zip(&was.regions) {
+        if new.get(place).is_none_or(|s| !std::sync::Arc::ptr_eq(s, r)) {
+            let (k, it) = item(was, place, r);
+            before.insert(k, it);
+        }
+    }
+    for (place, r) in now.places.iter().zip(&now.regions) {
+        if old.get(place).is_none_or(|s| !std::sync::Arc::ptr_eq(s, r)) {
+            let (k, it) = item(now, place, r);
+            after.insert(k, it);
+        }
+    }
+}
+
 /// A footprint's copper graphics (#1381) as items claiming no net: they
 /// join whatever copper they touch, and clearance holds their island
 /// apart from every other.
@@ -208,14 +342,14 @@ pub fn put_graphics(n: usize, graphics: &[CopperGraphicInfo], items: &mut BTreeM
             },
             Item {
                 layer: g.layer,
-                shape: g.shape.clone(),
+                shape: std::sync::Arc::new(g.shape.clone()),
                 net: None,
             },
         );
     }
 }
 
-fn hole_key(h: &HoleInfo) -> Key {
+pub(crate) fn hole_key(h: &HoleInfo) -> Key {
     match &h.of {
         HoleOf::Pad { occ, pad } => Key::PadDrill {
             occ: occ.clone(),
@@ -322,13 +456,33 @@ pub fn build(board: &str, s: &BoardShapes) -> Built {
             )
         })
         .collect();
-    Built {
+    let mut b = Built {
         board: board.to_owned(),
         layout,
         pads,
         layers: names,
+        by_ref: Default::default(),
+        used: Vec::new(),
         net_names: s.net_names.clone(),
+        planes: s
+            .pours
+            .iter()
+            .filter(|f| f.whole)
+            .map(|f| f.id.as_str().to_owned())
+            .collect(),
+    };
+    b.used = used_of(&b.layout);
+    let keys: Vec<Key> = b
+        .layout
+        .items
+        .keys()
+        .chain(b.layout.holes.keys())
+        .cloned()
+        .collect();
+    for k in &keys {
+        b.index_key(k);
     }
+    b
 }
 
 #[cfg(test)]

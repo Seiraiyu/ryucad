@@ -42,6 +42,10 @@ pub enum Kind {
     Note,
     Region,
     Sheet,
+    /// A schematic component (ryueda 18.D's rules; selection too).
+    Component,
+    /// A harness in a block (ryueda 18.D).
+    Harness,
 }
 
 impl Kind {
@@ -49,6 +53,8 @@ impl Kind {
     pub fn takes(self, item: Kind) -> bool {
         self == item
             || (self == Kind::Pad && matches!(item, Kind::SmdPad | Kind::ThPad))
+            // ryueda 16.C: a whole pour is a plane, and a pour too.
+            || (self == Kind::Pour && item == Kind::Plane)
             || (self == Kind::Wire && item == Kind::Net)
     }
 
@@ -82,6 +88,8 @@ impl Kind {
             Kind::Note => "note",
             Kind::Region => "region",
             Kind::Sheet => "sheet",
+            Kind::Component => "component",
+            Kind::Harness => "harness",
         }
     }
 
@@ -115,10 +123,29 @@ impl Kind {
         Kind::Note,
         Kind::Region,
         Kind::Sheet,
+        Kind::Component,
+        Kind::Harness,
     ];
 
     pub fn parse(word: &str) -> Option<Kind> {
         Kind::ALL.iter().copied().find(|k| k.as_str() == word)
+    }
+
+    /// A kind a schematic rule may select (ryueda 18.D).
+    pub fn schematic(self) -> bool {
+        matches!(
+            self,
+            Kind::Component
+                | Kind::Pin
+                | Kind::Net
+                | Kind::Rail
+                | Kind::Port
+                | Kind::Label
+                | Kind::Bus
+                | Kind::Harness
+                | Kind::Region
+                | Kind::Sheet
+        )
     }
 
     /// A kind only selection takes; a rule's scope refuses it.
@@ -139,6 +166,8 @@ impl Kind {
                 | Kind::Note
                 | Kind::Region
                 | Kind::Sheet
+                | Kind::Component
+                | Kind::Harness
         )
     }
 }
@@ -187,6 +216,26 @@ pub enum Query {
     Category(String),
     /// Within a distance of what `of` matches (boards only).
     Within(Within),
+    /// Schematic only (ryueda 18.D): a component's library component,
+    /// `alias/id`, by pattern.
+    Libcomp(String),
+    /// Schematic only: the subject's name (a net's, a port's, a
+    /// component's designator…), by pattern.
+    Name(String),
+    /// Schematic only: a pin's name, by pattern.
+    PinName(String),
+    /// Schematic only: a pin's electrical type (`input`, `power_in`…).
+    PinType(String),
+    /// Schematic only: an idiom the layout found the part or pin in
+    /// (`decoupling`, `pull_up`…).
+    Idiom(String),
+    /// Schematic only: whether a component is marked do-not-populate.
+    Dnp(bool),
+    /// Schematic only: the region a component is drawn in, by its title.
+    Region(String),
+    /// Schematic only: comparisons over the subject's attributes
+    /// (`voltage > 3.6 V`, `pins >= 8`; [`crate::rulelang::cmp`]).
+    Where(String),
 }
 
 /// `{name, op, value}`: `op` is `=`, `>=`, `<=` or `~`.
@@ -252,7 +301,22 @@ pub struct Subject<'a> {
     /// The codes of the open findings that name it.
     pub findings: Option<&'a std::collections::BTreeSet<String>>,
     pub category: Option<&'a str>,
+    /// Schematic facts (ryueda 18.D).
+    pub libcomp: Option<&'a str>,
+    pub name: Option<&'a str>,
+    pub pin_name: Option<&'a str>,
+    pub pin_type: Option<&'a str>,
+    pub idiom: Option<&'a [String]>,
+    pub dnp: Option<bool>,
+    pub region: Option<&'a str>,
+    pub attrs: Option<&'a Attrs>,
 }
+
+/// A subject's attributes, for `where`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Attrs(pub std::collections::BTreeMap<String, crate::rulelang::cmp::Attr>);
+
+impl Eq for Attrs {}
 
 impl Subject<'_> {
     /// The side: as given, else an outer layer's.
@@ -265,8 +329,10 @@ impl Subject<'_> {
     }
 }
 
+/// A pattern term against a whole name: a glob, or a `/regex/`
+/// (ryueda 18.D).
 fn whole(pattern: &str, name: &str) -> bool {
-    crate::standards::matches_whole(pattern, name)
+    crate::rulelang::pattern::matches(pattern, name)
 }
 
 impl Query {
@@ -328,6 +394,18 @@ impl Query {
             }
             Query::Not(q) => q.eval(s).map(|b| !b),
             Query::Everything(b) => Some(*b),
+            Query::Libcomp(p) => s.libcomp.map(|l| whole(p, l)),
+            Query::Name(p) => s.name.map(|n| whole(p, n)),
+            Query::PinName(p) => s.pin_name.map(|n| whole(p, n)),
+            Query::PinType(t) => s.pin_type.map(|x| x.eq_ignore_ascii_case(t)),
+            Query::Idiom(i) => s.idiom.map(|v| v.iter().any(|x| x.eq_ignore_ascii_case(i))),
+            Query::Dnp(b) => s.dnp.map(|d| d == *b),
+            Query::Region(p) => s.region.map(|r| whole(p, r)),
+            Query::Where(w) => {
+                let w = crate::rulelang::cmp::Where::parse(w).ok()?;
+                let attrs = s.attrs?;
+                w.eval(&|n| attrs.0.get(n).cloned())
+            }
         }
     }
 
@@ -389,6 +467,25 @@ impl Query {
             Query::Within(w) if !(0..=crate::board::near::NEAR_MAX_NM).contains(&w.distance_nm) => {
                 Some("within reaches 0 to 50 mm".into())
             }
+            Query::Net(p)
+            | Query::DiffPair(p)
+            | Query::Footprint(p)
+            | Query::Part(p)
+            | Query::Finding(p)
+            | Query::Tag(p)
+            | Query::Value(p)
+            | Query::Libcomp(p)
+            | Query::Name(p)
+            | Query::PinName(p)
+            | Query::Region(p) => {
+                if p.trim().is_empty() {
+                    Some("a pattern can't be empty".into())
+                } else {
+                    crate::rulelang::pattern::fault(p)
+                }
+            }
+            Query::PinType(t) | Query::Idiom(t) if t.trim().is_empty() => Some("name one".into()),
+            Query::Where(w) => crate::rulelang::cmp::Where::parse(w).err(),
             _ => None,
         }
     }
@@ -404,6 +501,19 @@ impl Query {
             Query::Param(_) => Some("param"),
             Query::Category(_) => Some("category"),
             Query::Within(_) => Some("within"),
+            Query::Libcomp(_)
+            | Query::Name(_)
+            | Query::PinName(_)
+            | Query::PinType(_)
+            | Query::Idiom(_)
+            | Query::Dnp(_)
+            | Query::Region(_)
+            | Query::Where(_) => {
+                return Some(format!(
+                    "{} is a schematic term; a board rule's scope can't use it",
+                    self.key()
+                ));
+            }
             Query::Kind(k) if k.selection_only() => {
                 return Some(format!(
                     "kind {} is a selection kind; a rule's scope takes track, arc, via, smd_pad, th_pad, pad, pour, plane, graphic, text, silk, hole, courtyard or body",
@@ -414,6 +524,70 @@ impl Query {
         };
         term.map(|t| format!("{t} is a selection term; a rule's scope can't use it"))
             .or_else(|| self.own_fault())
+    }
+
+    /// The term's JSON key.
+    pub fn key(&self) -> &'static str {
+        match self {
+            Query::Net(_) => "net",
+            Query::Class(_) => "class",
+            Query::DiffPair(_) => "diff_pair",
+            Query::Layer(_) => "layer",
+            Query::Side(_) => "side",
+            Query::Kind(_) => "kind",
+            Query::Footprint(_) => "footprint",
+            Query::Part(_) => "part",
+            Query::All(_) => "all",
+            Query::Any(_) => "any",
+            Query::Not(_) => "not",
+            Query::Everything(_) => "everything",
+            Query::Finding(_) => "finding",
+            Query::Tag(_) => "tag",
+            Query::Value(_) => "value",
+            Query::Param(_) => "param",
+            Query::Category(_) => "category",
+            Query::Within(_) => "within",
+            Query::Libcomp(_) => "libcomp",
+            Query::Name(_) => "name",
+            Query::PinName(_) => "pin_name",
+            Query::PinType(_) => "pin_type",
+            Query::Idiom(_) => "idiom",
+            Query::Dnp(_) => "dnp",
+            Query::Region(_) => "region",
+            Query::Where(_) => "where",
+        }
+    }
+
+    /// The first term a schematic rule's `select` can't use (a board
+    /// term or kind), or a term's own fault, with its JSON pointer below
+    /// the query (ryueda 18.D).
+    pub fn schematic_fault(&self) -> Option<(String, String)> {
+        let mut out = None;
+        self.walk("", &mut |at, q| {
+            if out.is_some() {
+                return;
+            }
+            let why = match q {
+                Query::Layer(_)
+                | Query::Side(_)
+                | Query::Footprint(_)
+                | Query::DiffPair(_)
+                | Query::Within(_)
+                | Query::Finding(_) => Some(format!(
+                    "{} is a board term; a schematic rule can't use it",
+                    q.key()
+                )),
+                Query::Kind(k) if !k.schematic() => Some(format!(
+                    "kind {} is a board kind; a schematic rule selects component, pin, net, rail, port, label, bus, harness, region or sheet",
+                    k.as_str()
+                )),
+                _ => q.own_fault(),
+            };
+            if let Some(m) = why {
+                out = Some((at.to_owned(), m));
+            }
+        });
+        out
     }
 
     /// Fills every `within`'s reach, innermost first: `reach(distance,
@@ -476,6 +650,53 @@ mod tests {
 
     fn q(v: serde_json::Value) -> Query {
         serde_json::from_value(v).unwrap()
+    }
+
+    /// ryueda 16.C: `pour` takes a plane (a whole pour), `plane` only that.
+    #[test]
+    fn a_pour_query_takes_a_plane() {
+        assert!(Kind::Pour.takes(Kind::Plane));
+        assert!(Kind::Plane.takes(Kind::Plane));
+        assert!(!Kind::Plane.takes(Kind::Pour));
+    }
+    #[test]
+    fn schematic_terms_read_and_judge() {
+        let sel = q(json!({"all": [
+            {"kind": "component"}, {"libcomp": "stm32/*"}, {"dnp": false},
+            {"where": "pins >= 8"}, {"idiom": "decoupling"}]}));
+        assert!(sel.schematic_fault().is_none());
+        let attrs = Attrs(
+            [("pins".to_owned(), crate::rulelang::cmp::Attr::Count(20))]
+                .into_iter()
+                .collect(),
+        );
+        let idioms = vec!["decoupling".to_owned()];
+        let s = Subject {
+            kind: Some(Kind::Component),
+            libcomp: Some("stm32/stm32g0"),
+            dnp: Some(false),
+            attrs: Some(&attrs),
+            idiom: Some(&idioms),
+            ..Default::default()
+        };
+        assert_eq!(sel.eval(&s), Some(true));
+        // A fact the subject lacks is unknown.
+        assert_eq!(q(json!({"pin_name": "VDD*"})).eval(&s), None);
+        let text = crate::querytext::to_text(&sel);
+        assert_eq!(crate::querytext::parse(&text).unwrap(), sel, "{text}");
+    }
+
+    #[test]
+    fn a_board_term_is_refused_in_a_schematic_rule_and_back() {
+        let sel = q(json!({"all": [{"kind": "pin"}, {"layer": ["top"]}]}));
+        assert_eq!(sel.schematic_fault().unwrap().0, "/all/1");
+        let via = q(json!({"kind": "via"}));
+        assert!(via.schematic_fault().unwrap().1.contains("board kind"));
+        let board = q(json!({"pin_name": "VDD*"}));
+        assert!(board.scope_fault().unwrap().contains("schematic"));
+        let bad = q(json!({"name": "/(/"}));
+        assert_eq!(bad.schematic_fault().unwrap().0, "");
+        assert!(q(json!({"where": "pins >> 2"})).own_fault().is_some());
     }
 
     #[test]

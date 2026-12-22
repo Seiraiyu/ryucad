@@ -236,6 +236,8 @@ pub enum Kind {
     Rail,
     Port,
     Region,
+    /// A harness's line and connectors (plan 18.C).
+    Harness,
 }
 
 /// What a rule applies to: every key given must match.
@@ -493,6 +495,9 @@ pub fn lock_ok(lock: &str) -> bool {
         || ["lint.weights.", "lint.severity."]
             .iter()
             .any(|p| lock.strip_prefix(p).is_some_and(|c| !c.is_empty()))
+        || lock
+            .strip_prefix("lint.rules.")
+            .is_some_and(crate::rulelang::layers::is_full)
 }
 
 impl Style {
@@ -603,7 +608,7 @@ impl Style {
                 if !lock_ok(l) {
                     out.push(bad(
                         format!("/locks/{i}"),
-                        format!("{l:?} isn't a lock: a property, palette.<name>, title_block[.<field>], lint.weights.<code> or lint.severity.<code>"),
+                        format!("{l:?} isn't a lock: a property, palette.<name>, title_block[.<field>], lint.weights.<code>, lint.severity.<code> or lint.rules.<rule's full ID>"),
                     ));
                 }
             }
@@ -688,6 +693,7 @@ fn default_of(kind: Kind, property: &str) -> Option<(&'static str, serde_json::V
         ("colour", Kind::Net) => role(ryusch::style::Role::Wire),
         ("colour", Kind::Rail) => role(ryusch::style::Role::Power),
         ("colour", Kind::Region) => role(ryusch::style::Role::Frame),
+        ("colour", Kind::Harness) => role(ryusch::style::Role::Harness),
         ("fill", Kind::Component) => role(ryusch::style::Role::Body),
         ("fill", Kind::Port) => role(ryusch::style::Role::PortFill),
         ("line_weight", _) => Some(("", json!("normal"))),
@@ -1118,7 +1124,7 @@ pub fn write(
                     return Err(usage(
                         "locks",
                         format!(
-                            "{l:?} isn't a lock: a property, palette.<name>, title_block[.<field>], lint.weights.<code> or lint.severity.<code>"
+                            "{l:?} isn't a lock: a property, palette.<name>, title_block[.<field>], lint.weights.<code>, lint.severity.<code> or lint.rules.<rule's full ID>"
                         ),
                     ));
                 }

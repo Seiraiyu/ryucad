@@ -259,6 +259,202 @@ pub struct RuleSet {
     /// The rotations a designator may read at (ryueda 16.B, format 3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub designator_orientation: Option<Orientation>,
+    /// How a pour meets a pad or via (ryueda 16.C, format 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect: Option<ConnectRule>,
+    /// Other nets' pads and vias through a whole pour clear it by this
+    /// (ryueda 16.C, format 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plane_clearance_nm: Option<i64>,
+    /// A pour narrower than this somewhere is `pour_neck` (ryueda 16.C).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plane_neck_min_nm: Option<i64>,
+    /// What a track crossing a split on its reference layer is (ryueda
+    /// 16.C).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_path: Option<ReturnPath>,
+    /// How near a stitching capacitor must be to a split crossing (ryueda
+    /// 16.C).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_stitch_max_nm: Option<i64>,
+    /// Copper of one net meeting at less than this is `copper_acute_angle`
+    /// (ryueda 16.D; millidegrees, default 90°).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acute_angle_min_mdeg: Option<i64>,
+    /// A net's merged copper narrower than this is `copper_sliver` (ryueda
+    /// 16.D; default the preset's least track width, 0 off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copper_sliver_min_nm: Option<i64>,
+    /// The layer spans a via may take, as `[from, to]` (ryueda 16.D; none
+    /// set, any).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer_pairs: Option<Vec<[String; 2]>>,
+    /// Edge clearance by an object's kind, over `edge_clearance_nm`
+    /// (ryueda 16.D).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge_clearance_by: Option<EdgeBy>,
+    /// A track leaving an SMD pad runs straight at least this far before
+    /// it bends (ryueda 16.D; default 0.2 mm, 0 off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smd_to_corner_nm: Option<i64>,
+    /// How wide a track may be against its SMD pad (ryueda 16.D).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smd_neck: Option<SmdNeck>,
+    /// Where a track may enter an SMD pad (ryueda 16.D).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smd_entry: Option<SmdEntry>,
+    /// An SMD pad lies at most this far along its copper from a via into
+    /// its net's plane (ryueda 16.D; default 2 mm on capacitors, 0 off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smd_to_plane_max_nm: Option<i64>,
+    /// How narrow a track may neck down, and for how long (ryueda 16.D):
+    /// for the router (ryueda 16.F); judged by no check in 16.D.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub neck: Option<NeckRule>,
+}
+
+/// Edge clearance by an object's kind (ryueda 16.D), over
+/// `edge_clearance_nm`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EdgeBy {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pad: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pour: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hole: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silk: Option<i64>,
+}
+
+impl EdgeBy {
+    /// The entry for a subject of `kind`, by its name; pads of either
+    /// kind are `pad`, arcs are `track`, planes are `pour`.
+    pub fn of(&self, kind: crate::query::Kind) -> Option<(i64, &'static str)> {
+        use crate::query::Kind as K;
+        match kind {
+            K::Track | K::Arc => self.track.map(|v| (v, "track")),
+            K::Via => self.via.map(|v| (v, "via")),
+            K::SmdPad | K::ThPad | K::Pad => self.pad.map(|v| (v, "pad")),
+            K::Pour | K::Plane => self.pour.map(|v| (v, "pour")),
+            K::Hole => self.hole.map(|v| (v, "hole")),
+            K::Silk | K::Text | K::Graphic => self.silk.map(|v| (v, "silk")),
+            _ => None,
+        }
+    }
+
+    pub fn entries(&self) -> [(&'static str, Option<i64>); 6] {
+        [
+            ("track", self.track),
+            ("via", self.via),
+            ("pad", self.pad),
+            ("pour", self.pour),
+            ("hole", self.hole),
+            ("silk", self.silk),
+        ]
+    }
+}
+
+/// How wide a track may be against its SMD pad (ryueda 16.D): its width
+/// as a share of the pad's narrower side, in parts per million.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SmdNeck {
+    pub width_max_ppm: i64,
+}
+
+/// How narrow a track may neck down and for how long (ryueda 16.D; the
+/// router's, 16.F).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NeckRule {
+    pub width_min_nm: i64,
+    pub length_max_nm: i64,
+}
+
+/// Which of an SMD pad's sides a track may enter by (ryueda 16.D): its
+/// short `ends`, its long `sides`, or `any`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntrySides {
+    Any,
+    Ends,
+    Sides,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntryCorners {
+    Allow,
+    Forbid,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntryAngle {
+    Any,
+    Axis,
+}
+
+/// Where a track may enter an SMD pad (ryueda 16.D, Q2186).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SmdEntry {
+    pub sides: EntrySides,
+    pub corners: EntryCorners,
+    pub angle: EntryAngle,
+}
+
+impl SmdEntry {
+    /// Any side, never at a corner, along the edge's normal (Q2186).
+    pub const DEFAULT: SmdEntry = SmdEntry {
+        sides: EntrySides::Any,
+        corners: EntryCorners::Forbid,
+        angle: EntryAngle::Axis,
+    };
+}
+
+/// How a pour meets a pad or via (ryueda 16.C): each field resolves on
+/// its own ([`Rules::connect_of`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectRule {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<super::pour::Connect>,
+    /// How many spokes at most, and wanted: 2, 3 or 4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spokes: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spoke_nm: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gap_nm: Option<i64>,
+    /// The spokes' turn off the pad's axes, whole degrees: 0 or 45.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub angle: Option<u16>,
+}
+
+/// What a track crossing a split on its reference layer is (ryueda 16.C).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReturnPath {
+    Error,
+    Warning,
+    Off,
+}
+
+impl ReturnPath {
+    pub fn name(self) -> &'static str {
+        match self {
+            ReturnPath::Error => "error",
+            ReturnPath::Warning => "warning",
+            ReturnPath::Off => "off",
+        }
+    }
 }
 
 /// A designator's least height and stroke (ryueda 16.B).
@@ -591,6 +787,7 @@ fn judge_set(s: &RuleSet, p: &Preset, at: &str, class: bool, out: &mut Vec<Fault
     }
     judge_openings(s, at, out);
     judge_silk(s, at, out);
+    judge_planes(s, at, out);
     if s.via_in_pad == Some(ViaInPad::Filled)
         && p.via_in_pad != super::preset::ViaInPadOffer::FilledCapped
     {
@@ -778,6 +975,15 @@ pub fn has_openings(f: &RulesFile) -> bool {
         .any(|s| s.mask.is_some() || s.paste.is_some() || s.via_mask.is_some())
 }
 
+/// Whether a rules file says anything of pour connections or plane
+/// clearance (ryueda 16.C): only then does the fill resolve by subject.
+pub fn has_planes(f: &RulesFile) -> bool {
+    std::iter::once(&f.defaults)
+        .chain(f.classes.values())
+        .chain(f.scoped.values().map(|r| &r.set))
+        .any(|s| s.connect.is_some() || s.plane_clearance_nm.is_some())
+}
+
 pub fn has_fanout(v: &serde_json::Value) -> bool {
     let set = |s: &serde_json::Value| {
         s.get("fanout").is_some()
@@ -826,6 +1032,117 @@ fn judge_silk(s: &RuleSet, at: &str, out: &mut Vec<Fault>) {
     }
 }
 
+/// A rule set's connection and plane fields (ryueda 16.C): spokes 2 to 4,
+/// angles 0° or 45°, no negative lengths.
+fn judge_planes(s: &RuleSet, at: &str, out: &mut Vec<Fault>) {
+    let mut fault = |field: String, why: String| {
+        out.push(Fault::error(Code::InvalidDocument, why).with("pointer", field));
+    };
+    let mut lengths = vec![
+        ("plane_clearance_nm".to_owned(), s.plane_clearance_nm),
+        ("plane_neck_min_nm".to_owned(), s.plane_neck_min_nm),
+        ("return_stitch_max_nm".to_owned(), s.return_stitch_max_nm),
+    ];
+    if let Some(c) = s.connect {
+        if let Some(n) = c.spokes
+            && !(2..=4).contains(&n)
+        {
+            fault(
+                format!("{at}/connect/spokes"),
+                format!("a connection has 2, 3 or 4 spokes, not {n}"),
+            );
+        }
+        if let Some(a) = c.angle
+            && a != 0
+            && a != 45
+        {
+            fault(
+                format!("{at}/connect/angle"),
+                format!("spokes turn 0 or 45 degrees, not {a}"),
+            );
+        }
+        lengths.push(("connect/spoke_nm".to_owned(), c.spoke_nm));
+        lengths.push(("connect/gap_nm".to_owned(), c.gap_nm));
+    }
+    for (k, v) in lengths {
+        if let Some(v) = v
+            && v < 0
+        {
+            fault(format!("{at}/{k}"), format!("{v} nm is negative"));
+        }
+    }
+}
+
+/// A rule set's copper and SMT pad fields (ryueda 16.D): angles inside
+/// (0°, 180°), shares above 0, no negative lengths, layer pairs of two
+/// different layers the board has.
+fn judge_copper(s: &RuleSet, at: &str, copper: usize, out: &mut Vec<Fault>) {
+    let mut fault = |field: String, why: String| {
+        out.push(Fault::error(Code::InvalidDocument, why).with("pointer", field));
+    };
+    if let Some(a) = s.acute_angle_min_mdeg
+        && !(1..180_000).contains(&a)
+    {
+        fault(
+            format!("{at}/acute_angle_min_mdeg"),
+            format!("a least angle lies between 0 and 180 degrees, not {a} millidegrees"),
+        );
+    }
+    if let Some(n) = s.smd_neck
+        && n.width_max_ppm <= 0
+    {
+        fault(
+            format!("{at}/smd_neck/width_max_ppm"),
+            format!(
+                "a track's share of its pad is above 0, not {}",
+                n.width_max_ppm
+            ),
+        );
+    }
+    let mut lengths = vec![
+        ("copper_sliver_min_nm".to_owned(), s.copper_sliver_min_nm),
+        ("smd_to_corner_nm".to_owned(), s.smd_to_corner_nm),
+        ("smd_to_plane_max_nm".to_owned(), s.smd_to_plane_max_nm),
+    ];
+    if let Some(n) = s.neck {
+        if n.width_min_nm <= 0 {
+            fault(
+                format!("{at}/neck/width_min_nm"),
+                format!("a neck's least width is above 0, not {} nm", n.width_min_nm),
+            );
+        }
+        lengths.push(("neck/length_max_nm".to_owned(), Some(n.length_max_nm)));
+    }
+    if let Some(e) = s.edge_clearance_by {
+        for (k, v) in e.entries() {
+            lengths.push((format!("edge_clearance_by/{k}"), v));
+        }
+    }
+    for (k, v) in lengths {
+        if let Some(v) = v
+            && v < 0
+        {
+            fault(format!("{at}/{k}"), format!("{v} nm is negative"));
+        }
+    }
+    for (i, [a, b]) in s.layer_pairs.iter().flatten().enumerate() {
+        for (j, l) in [a, b].into_iter().enumerate() {
+            if super::file::CopperLayer::parse_short(l, copper).is_none() {
+                fault(
+                    format!("{at}/layer_pairs/{i}/{j}"),
+                    format!("the board has no copper layer {l}"),
+                );
+            }
+        }
+        if a == b {
+            fault(
+                format!("{at}/layer_pairs/{i}"),
+                format!("a layer pair joins two layers, not {a} to itself"),
+            );
+        }
+    }
+}
+
 fn judge_openings(s: &RuleSet, at: &str, out: &mut Vec<Fault>) {
     let mut change = |field: String, v: Option<i64>| {
         if let Some(v) = v
@@ -862,6 +1179,7 @@ fn judge_openings(s: &RuleSet, at: &str, out: &mut Vec<Fault>) {
 pub fn judge(r: &RulesFile, preset: &Preset, classes: &BTreeSet<Id>, copper: usize) -> Vec<Fault> {
     let mut out = Vec::new();
     judge_set(&r.defaults, preset, "/defaults", false, &mut out);
+    judge_copper(&r.defaults, "/defaults", copper, &mut out);
     for (id, s) in &r.classes {
         let at = format!("/classes/{id}");
         if !classes.contains(id) {
@@ -876,6 +1194,7 @@ pub fn judge(r: &RulesFile, preset: &Preset, classes: &BTreeSet<Id>, copper: usi
             continue;
         }
         judge_set(s, preset, &at, true, &mut out);
+        judge_copper(s, &at, copper, &mut out);
     }
     for (id, w) in &r.waivers {
         if NOT_WAIVABLE.contains(&w.code) {
@@ -954,14 +1273,24 @@ fn unscopable(s: &RuleSet) -> (Vec<&'static str>, RuleSet) {
     (v, rest)
 }
 
-/// The fields of a pair rule's set beyond what two items need of each
-/// other (`clearance_nm`; 16.A's `clearance_by` and `same_net` join it).
+/// What a pair rule (`scope2`) may hold: clearances, and a connection
+/// and a plane's clearance, judged item against pour (ryueda 16.C).
+const PAIRWISE: [&str; 5] = [
+    "clearance_nm",
+    "clearance_by",
+    "same_net",
+    "connect",
+    "plane_clearance_nm",
+];
+
+/// The fields of a pair rule's set beyond [`PAIRWISE`]: what a pair
+/// rule can't hold.
 fn not_pairwise(s: &RuleSet) -> Vec<String> {
     let full = serde_json::to_value(s).expect("serialises");
     full.as_object()
         .into_iter()
         .flat_map(|o| o.keys())
-        .filter(|k| !["clearance_nm", "clearance_by", "same_net"].contains(&k.as_str()))
+        .filter(|k| !PAIRWISE.contains(&k.as_str()))
         .cloned()
         .collect()
 }
@@ -1039,11 +1368,15 @@ fn judge_scoped(
             for f in not_pairwise(&rest) {
                 out.push(invalid(
                     format!("{at}/set/{f}"),
-                    format!("a pair rule (scope2) holds clearance_nm, clearance_by and same_net, not {f}"),
+                    format!(
+                        "a pair rule (scope2) holds {}, not {f}",
+                        PAIRWISE.join(", ")
+                    ),
                 ));
             }
         }
         judge_set(&rest, p, &format!("{at}/set"), true, out);
+        judge_copper(&rest, &format!("{at}/set"), copper, out);
     }
     for name in r.severity.keys() {
         let at = format!("/severity/{name}");
@@ -1180,10 +1513,81 @@ pub struct Rules {
 pub struct PartFacts {
     pub refdes: Option<String>,
     pub footprint: Option<String>,
+    /// Its library component's category (`capacitor`), for 16.D's
+    /// `category` scopes and `smd_to_plane`'s default.
+    pub category: Option<String>,
+}
+
+/// Each occurrence's category by its local reference (ryueda 16.D): its
+/// placed library component's, given or from its prefix, as
+/// `board select` reads it.
+pub fn part_categories(
+    p: &crate::project::Project,
+    design: &crate::id::Id,
+    n: &crate::netlist::Netlist,
+) -> BTreeMap<String, String> {
+    n.occurrences
+        .iter()
+        .filter_map(|o| {
+            let lc = crate::erc::placed_libcomp(p, &o.of)?.item.as_ref().ok()?;
+            Some((
+                super::occ::local(design, &o.reference),
+                lc.category().0.as_str().to_owned(),
+            ))
+        })
+        .collect()
 }
 
 /// The placement grid when the rules give none: 0.1 mm.
 pub const PLACEMENT_GRID_NM: i64 = 100_000;
+
+/// What a board's rules read of its design's nets, by local ID: each
+/// net's class, its pair (both halves naming each other) and its
+/// impedance target in mΩ. [`Rules::new`] is made of these, and
+/// `live::rules_key` hashes them, so the rules a check holds are remade
+/// whenever any of them moves (ryueda 21.C).
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct NetTerms {
+    pub class_of: BTreeMap<String, Id>,
+    pub pair_of: BTreeMap<String, (String, crate::conn::Polarity)>,
+    pub target_of: BTreeMap<String, i64>,
+}
+
+impl NetTerms {
+    pub(crate) fn of(n: &crate::netlist::Netlist) -> NetTerms {
+        let local = |id: &str| super::occ::local(&n.design, id);
+        let mut t = NetTerms {
+            class_of: n
+                .nets
+                .iter()
+                .filter_map(|x| Some((local(&x.id), x.class.clone()?)))
+                .collect(),
+            ..NetTerms::default()
+        };
+        let mut by_id: Option<BTreeMap<&str, &crate::netlist::FlatNet>> = None;
+        for x in &n.nets {
+            if let Some(p) = &x.pair {
+                let ids = by_id
+                    .get_or_insert_with(|| n.nets.iter().map(|y| (y.id.as_str(), y)).collect());
+                if let Some(o) = ids.get(p.with.as_str())
+                    && o.pair
+                        .as_ref()
+                        .is_some_and(|b| b.with == x.id && b.polarity != p.polarity)
+                {
+                    t.pair_of.insert(local(&x.id), (local(&o.id), p.polarity));
+                }
+            }
+            if let Some(v) = &x.impedance
+                && let Ok(q) = crate::units::Quantity::electrical(v, crate::units::Dim::RESISTANCE)
+                && q.si() > 0.0
+            {
+                t.target_of
+                    .insert(local(&x.id), (q.si() * 1000.0 + 0.5) as i64);
+            }
+        }
+        t
+    }
+}
 
 impl Rules {
     /// A preset's rules alone: no rules.json, no classes.
@@ -1225,34 +1629,10 @@ impl Rules {
         file: Option<&RulesFile>,
         n: &crate::netlist::Netlist,
     ) -> Rules {
-        let local = |id: &str| super::occ::local(&n.design, id);
-        let class_of = n
-            .nets
-            .iter()
-            .filter_map(|x| Some((local(&x.id), x.class.clone()?)))
-            .collect();
-        let mut r = Rules::from_parts(preset, file.cloned(), class_of);
-        let mut by_id: Option<BTreeMap<&str, &crate::netlist::FlatNet>> = None;
-        for x in &n.nets {
-            if let Some(p) = &x.pair {
-                let ids = by_id
-                    .get_or_insert_with(|| n.nets.iter().map(|y| (y.id.as_str(), y)).collect());
-                if let Some(o) = ids.get(p.with.as_str())
-                    && o.pair
-                        .as_ref()
-                        .is_some_and(|b| b.with == x.id && b.polarity != p.polarity)
-                {
-                    r.pair_of.insert(local(&x.id), (local(&o.id), p.polarity));
-                }
-            }
-            if let Some(t) = &x.impedance
-                && let Ok(q) = crate::units::Quantity::electrical(t, crate::units::Dim::RESISTANCE)
-                && q.si() > 0.0
-            {
-                r.target_of
-                    .insert(local(&x.id), (q.si() * 1000.0 + 0.5) as i64);
-            }
-        }
+        let t = NetTerms::of(n);
+        let mut r = Rules::from_parts(preset, file.cloned(), t.class_of);
+        r.pair_of = t.pair_of;
+        r.target_of = t.target_of;
         r
     }
 
@@ -1582,7 +1962,11 @@ impl Rules {
     }
 
     /// The parts' facts, from the board's occurrences (ryueda 16.A).
-    pub fn with_parts(mut self, occs: &[super::occ::Occ]) -> Rules {
+    pub fn with_parts(
+        mut self,
+        occs: &[super::occ::Occ],
+        categories: &BTreeMap<String, String>,
+    ) -> Rules {
         self.parts = occs
             .iter()
             .map(|o| {
@@ -1591,6 +1975,7 @@ impl Rules {
                     PartFacts {
                         refdes: o.refdes.clone(),
                         footprint: o.footprint_ref.clone(),
+                        category: categories.get(&o.reference).cloned(),
                     },
                 )
             })
@@ -1638,6 +2023,7 @@ impl Rules {
             s.part = Some(label);
             if let Some(f) = labels.get(label) {
                 s.footprint = f.footprint.as_deref();
+                s.category = f.category.as_deref();
             }
         }
         s
@@ -1703,7 +2089,19 @@ impl Rules {
         )
     }
 
+    /// An item's edge clearance: the first level (scoped rule, class,
+    /// board) whose `edge_clearance_by` sets its kind's entry (ryueda
+    /// 16.D), else the plain `edge_clearance_nm`'s answer.
     pub fn edge_clearance_for(&self, s: &crate::query::Subject) -> Resolved {
+        if let Some(kind) = s.kind
+            && let Some(((value, name), source)) =
+                self.level_of(s, |x| x.edge_clearance_by.and_then(|e| e.of(kind)))
+        {
+            return Resolved {
+                value,
+                source: format!("{source} edge_clearance_by.{name}"),
+            };
+        }
         let p = &self.preset;
         self.pick_for(
             s,
@@ -1828,6 +2226,8 @@ impl Rules {
                 s.clearance_nm
                     .into_iter()
                     .chain(s.clearance_by.values().copied())
+                    // ryueda 16.C: the engine is asked the widest.
+                    .chain(s.plane_clearance_nm)
             })
             .chain(std::iter::once(self.preset.clearance_nm))
             .max()
@@ -1863,6 +2263,15 @@ impl Rules {
             .chain(self.file.classes.values())
             .chain(self.order.iter().map(|(_, r)| &r.set))
             .any(|s| s.edge_clearance_nm.is_some())
+    }
+
+    /// Whether any level sets `edge_clearance_by` (ryueda 16.D): then
+    /// every item's edge clearance is resolved by its kind.
+    pub fn has_edge_by(&self) -> bool {
+        std::iter::once(&self.file.defaults)
+            .chain(self.file.classes.values())
+            .chain(self.order.iter().map(|(_, r)| &r.set))
+            .any(|s| s.edge_clearance_by.is_some())
     }
 
     fn set_json(&self, net: Option<&str>) -> serde_json::Value {
@@ -1983,7 +2392,10 @@ pub const SPACING_KINDS: [&str; 6] = ["graphic", "pour", "smd_pad", "th_pad", "t
 /// A pair of kinds' key, the lesser first (`smd_pad/via`), when both
 /// are spacing kinds.
 pub fn kinds_key(a: Option<crate::query::Kind>, b: Option<crate::query::Kind>) -> Option<String> {
-    let (a, b) = (a?.as_str(), b?.as_str());
+    use crate::query::Kind;
+    // ryueda 16.C: a plane is a pour to the matrix.
+    let pour = |k: Kind| if k == Kind::Plane { Kind::Pour } else { k };
+    let (a, b) = (pour(a?).as_str(), pour(b?).as_str());
     if !SPACING_KINDS.contains(&a) || !SPACING_KINDS.contains(&b) {
         return None;
     }
@@ -2027,6 +2439,202 @@ impl Rules {
     /// first, else its clearance), never under the preset; else the
     /// larger of each side's clearance and matrix entry.
     pub fn pair_need(&self, a: &crate::query::Subject, b: &crate::query::Subject) -> Resolved {
+        self.pair_need_kind(a, b).0
+    }
+
+    /// [`Rules::pair_need`] and the kind of rule it came from (ryueda
+    /// 16.C): `plane_clearance` where a whole pour and another net's pad
+    /// or via need more than the clearance, else `clearance`.
+    pub fn pair_need_kind(
+        &self,
+        a: &crate::query::Subject,
+        b: &crate::query::Subject,
+    ) -> (Resolved, &'static str) {
+        use crate::query::Kind;
+        let need = self.clearance_need(a, b);
+        let item =
+            |k: Option<Kind>| matches!(k, Some(Kind::Via | Kind::SmdPad | Kind::ThPad | Kind::Pad));
+        let pair = match (a.kind, b.kind) {
+            (Some(Kind::Plane), k) if item(k) => Some((a, b)),
+            (k, Some(Kind::Plane)) if item(k) => Some((b, a)),
+            _ => None,
+        };
+        if let Some((plane, it)) = pair
+            && let Some(pc) = self.plane_clearance_of(plane, it)
+            && pc.value > need.value
+        {
+            return (pc, "plane_clearance");
+        }
+        (need, "clearance")
+    }
+
+    /// A whole pour's plane clearance against another net's pad or via
+    /// (ryueda 16.C): the larger of the plane's level and the item's
+    /// (scoped rule, class, board); `None` where none sets one.
+    pub fn plane_clearance_of(
+        &self,
+        plane: &crate::query::Subject,
+        item: &crate::query::Subject,
+    ) -> Option<Resolved> {
+        let get = |s: &RuleSet| s.plane_clearance_nm;
+        let pair = self
+            .scoped_pair(plane, item, &get)
+            .map(|(value, source)| Resolved { value, source });
+        if pair.is_some() {
+            return pair;
+        }
+        let x = self
+            .level_of(plane, get)
+            .map(|(value, source)| Resolved { value, source });
+        let y = self
+            .level_of(item, get)
+            .map(|(value, source)| Resolved { value, source });
+        match (x, y) {
+            (Some(x), Some(y)) => Some(if y.value > x.value { y } else { x }),
+            (x, y) => x.or(y),
+        }
+    }
+
+    /// A pour's least neck (ryueda 16.C): its level's (scoped rule,
+    /// class, board), or `None` when nothing sets one or it is 0 (off).
+    pub fn plane_neck_min_of(&self, pour: &crate::query::Subject) -> Option<Resolved> {
+        self.level_of(pour, |s| s.plane_neck_min_nm)
+            .filter(|(v, _)| *v > 0)
+            .map(|(value, source)| Resolved { value, source })
+    }
+
+    /// A split's severity for a track of `net` (ryueda 16.C): the level
+    /// that sets `return_path` (scoped rule, class, board) with its
+    /// source; else an error on a net with an impedance target and a
+    /// warning otherwise, from ryueda. `None` is off.
+    pub fn return_path_of(&self, net: &str) -> Option<(crate::fault::Severity, String)> {
+        let mut s = self.subject_net(Some(net));
+        s.kind = Some(crate::query::Kind::Track);
+        let (rp, source) = self.level_of(&s, |x| x.return_path).unwrap_or_else(|| {
+            let rp = if self.target_of.contains_key(net) {
+                ReturnPath::Error
+            } else {
+                ReturnPath::Warning
+            };
+            (rp, "ryueda".to_owned())
+        });
+        match rp {
+            ReturnPath::Error => Some((crate::fault::Severity::Error, source)),
+            ReturnPath::Warning => Some((crate::fault::Severity::Warning, source)),
+            ReturnPath::Off => None,
+        }
+    }
+
+    /// How far from a split's crossing a stitching capacitor answers it,
+    /// for a track of `net` (ryueda 16.C, Q2102): the level that sets it,
+    /// as for `return_path` (scoped rule, class, board), else 2 mm.
+    pub fn return_stitch_max_of(&self, net: &str) -> i64 {
+        let mut s = self.subject_net(Some(net));
+        s.kind = Some(crate::query::Kind::Track);
+        self.level_of(&s, |x| x.return_stitch_max_nm)
+            .map_or(2_000_000, |x| x.0)
+    }
+
+    /// The least angle copper of one net may meet at (ryueda 16.D): the
+    /// level's, else 90° from ryueda.
+    pub fn acute_angle_min_of(&self, s: &crate::query::Subject) -> Resolved {
+        self.level_of(s, |x| x.acute_angle_min_mdeg).map_or(
+            Resolved {
+                value: 90_000,
+                source: "ryueda".into(),
+            },
+            |(value, source)| Resolved { value, source },
+        )
+    }
+
+    /// The least width of a net's merged copper (ryueda 16.D, Q2184): the
+    /// level's, else the preset's least track width. 0 is off.
+    pub fn copper_sliver_min_of(&self, s: &crate::query::Subject) -> Resolved {
+        self.level_of(s, |x| x.copper_sliver_min_nm).map_or(
+            Resolved {
+                value: self.preset.track_width_min_nm,
+                source: format!("preset:{}", self.preset.name),
+            },
+            |(value, source)| Resolved { value, source },
+        )
+    }
+
+    /// The largest least [`Rules::copper_sliver_min_of`] can give any
+    /// subject: the preset's, the board's, every class's and every scoped
+    /// rule's. Copper at least this wide (less the slack) is never a
+    /// sliver, whatever its net or layer (ryueda 16.D's bars).
+    pub fn copper_sliver_min_max(&self) -> i64 {
+        std::iter::once(&self.file.defaults)
+            .chain(self.file.classes.values())
+            .chain(self.order.iter().map(|(_, r)| &r.set))
+            .filter_map(|x| x.copper_sliver_min_nm)
+            .fold(self.preset.track_width_min_nm, i64::max)
+    }
+
+    /// A track's least straight run out of an SMD pad (ryueda 16.D,
+    /// Q2185): the level's, else 0.2 mm from ryueda; `None` is off (0).
+    pub fn smd_to_corner_of(&self, s: &crate::query::Subject) -> Option<Resolved> {
+        let (value, source) = self
+            .level_of(s, |x| x.smd_to_corner_nm)
+            .unwrap_or((200_000, "ryueda".into()));
+        (value > 0).then_some(Resolved { value, source })
+    }
+
+    /// A track's largest share of its SMD pad's narrower side, in ppm
+    /// (ryueda 16.D): the level's, else 100 % from ryueda.
+    pub fn smd_neck_of(&self, s: &crate::query::Subject) -> Option<Resolved> {
+        let (value, source) = self
+            .level_of(s, |x| x.smd_neck.map(|n| n.width_max_ppm))
+            .unwrap_or((1_000_000, "ryueda".into()));
+        Some(Resolved { value, source })
+    }
+
+    /// Where a track may enter an SMD pad (ryueda 16.D, Q2186): the
+    /// level's, else [`SmdEntry::DEFAULT`] from ryueda.
+    pub fn smd_entry_of(&self, s: &crate::query::Subject) -> Option<(SmdEntry, String)> {
+        Some(
+            self.level_of(s, |x| x.smd_entry)
+                .unwrap_or((SmdEntry::DEFAULT, "ryueda".into())),
+        )
+    }
+
+    /// How far along its copper an SMD pad may lie from a via into its
+    /// net's plane (ryueda 16.D, Q2187): the level's, else 2 mm from
+    /// ryueda for a capacitor's pad only; `None` is off (0).
+    pub fn smd_to_plane_of(&self, s: &crate::query::Subject) -> Option<Resolved> {
+        let (value, source) = self.level_of(s, |x| x.smd_to_plane_max_nm).or_else(|| {
+            (s.category == Some("capacitor")).then(|| (2_000_000, "ryueda".to_owned()))
+        })?;
+        (value > 0).then_some(Resolved { value, source })
+    }
+
+    /// The layer spans a via may take (ryueda 16.D): the level's; `None`
+    /// is any.
+    pub fn layer_pairs_of(&self, s: &crate::query::Subject) -> Option<(Vec<[String; 2]>, String)> {
+        self.level_of(s, |x| x.layer_pairs.clone())
+    }
+
+    /// How narrow a track may neck down (ryueda 16.D): the level's only,
+    /// for the router (16.F).
+    pub fn neck_of(&self, s: &crate::query::Subject) -> Option<(NeckRule, String)> {
+        self.level_of(s, |x| x.neck)
+    }
+
+    /// Whether any level sets a least neck (ryueda 16.C).
+    pub fn has_necks(&self) -> bool {
+        std::iter::once(&self.file.defaults)
+            .chain(self.file.classes.values())
+            .chain(self.order.iter().map(|(_, r)| &r.set))
+            .any(|s| s.plane_neck_min_nm.is_some_and(|v| v > 0))
+    }
+
+    /// Whether the rules say anything of connections or plane clearance
+    /// (ryueda 16.C): then the fill and DRC resolve by subject.
+    pub fn has_planes(&self) -> bool {
+        has_planes(&self.file)
+    }
+
+    fn clearance_need(&self, a: &crate::query::Subject, b: &crate::query::Subject) -> Resolved {
         let floor = self.preset.clearance_nm;
         let key = kinds_key(a.kind, b.kind);
         let by = |s: &RuleSet| key.as_ref().and_then(|k| s.clearance_by.get(k).copied());
@@ -2108,6 +2716,17 @@ impl Rules {
     }
 
     pub fn silk_to_edge_of(&self, owner: &crate::query::Subject) -> Resolved {
+        // An `edge_clearance_by.silk` entry, where a level sets one (ryueda
+        // 16.D), else the silk rule's.
+        if let Some(((value, name), source)) = self.level_of(owner, |x| {
+            x.edge_clearance_by
+                .and_then(|e| e.of(crate::query::Kind::Silk))
+        }) {
+            return Resolved {
+                value,
+                source: format!("{source} edge_clearance_by.{name}"),
+            };
+        }
         self.pick_for(owner, |s| s.silk_to_edge_nm, 0, 0)
     }
 
@@ -2186,6 +2805,145 @@ impl Rules {
     pub fn paste_none_of(&self, pad: &crate::query::Subject) -> bool {
         self.level_of(pad, |s| s.paste.and_then(|m| m.none))
             .is_some_and(|(v, _)| v)
+    }
+
+    /// How `item` (a pad or via of the pour's net, on its layer) meets the
+    /// pour `this`, whose subject is `pour` (ryueda 16.C), field by field:
+    /// the item's own (`zone`; `thermal`, its gap and spoke), a pair rule
+    /// on the two, a rule on the item, a rule on the pour, the pour's
+    /// file, the net's class, the board, ryueda. With nothing said: a pad
+    /// thermal, a via solid, four spokes tried and two wanted, 7.D's gap
+    /// and spoke.
+    pub fn connect_of(
+        &self,
+        item: &crate::query::Subject,
+        pour: &crate::query::Subject,
+        this: &super::pour::Pour,
+        zone: Option<crate::footprint::ZoneConnect>,
+        thermal: Option<(i64, i64)>,
+    ) -> ConnectOf {
+        use super::pour::Connect;
+        use crate::footprint::ZoneConnect;
+        use crate::query::Kind;
+        let via = item.kind == Some(Kind::Via);
+        let through = item.kind == Some(Kind::ThPad);
+        // Scoped: the pair rule, then the item's, then the pour's.
+        fn scoped<T>(
+            r: &Rules,
+            item: &crate::query::Subject,
+            pour: &crate::query::Subject,
+            get: impl Fn(&ConnectRule) -> Option<T>,
+        ) -> Option<(T, String)> {
+            let g = |s: &RuleSet| s.connect.as_ref().and_then(&get);
+            r.scoped_pair(item, pour, &g)
+                .or_else(|| r.scoped_single(item, &g))
+                .or_else(|| r.scoped_single(pour, &g))
+        }
+        // The class's `connect`, then the board's.
+        let below = |get: &dyn Fn(&ConnectRule) -> Option<i64>| -> Option<(i64, String)> {
+            self.class_set(item.net)
+                .and_then(|(id, s)| {
+                    s.connect
+                        .as_ref()
+                        .and_then(get)
+                        .map(|v| (v, format!("class:{id}")))
+                })
+                .or_else(|| {
+                    self.file
+                        .defaults
+                        .connect
+                        .as_ref()
+                        .and_then(get)
+                        .map(|v| (v, "board".to_owned()))
+                })
+        };
+        let code = |c: Connect| match c {
+            Connect::Thermal => 0,
+            Connect::Solid => 1,
+            Connect::None => 2,
+        };
+        let of_code = |v: i64| match v {
+            1 => Connect::Solid,
+            2 => Connect::None,
+            _ => Connect::Thermal,
+        };
+        let own = match zone {
+            Some(ZoneConnect::Solid) => Some(Connect::Solid),
+            Some(ZoneConnect::ThermalThrough) if !through => Some(Connect::Solid),
+            Some(ZoneConnect::None) => Some(Connect::None),
+            Some(_) => Some(Connect::Thermal),
+            None => None,
+        };
+        // A pour file's `thermal` is its default and says nothing.
+        let file = (this.connect != Connect::Thermal).then_some(this.connect);
+        let (style, style_source) = own
+            .map(|c| (c, "pad".to_owned()))
+            .or_else(|| scoped(self, item, pour, |c| c.style))
+            .or_else(|| file.map(|c| (c, "pour".to_owned())))
+            .or_else(|| below(&|c| c.style.map(code)).map(|(v, s)| (of_code(v), s)))
+            .unwrap_or_else(|| {
+                let c = if via {
+                    Connect::Solid
+                } else {
+                    Connect::Thermal
+                };
+                (c, "ryueda".to_owned())
+            });
+        let stated = scoped(self, item, pour, |c| c.spokes)
+            .or_else(|| this.spokes.map(|n| (n, "pour".to_owned())))
+            .or_else(|| below(&|c| c.spokes.map(i64::from)).map(|(v, s)| (v as u8, s)));
+        let (spokes, wanted, spokes_source) = match stated {
+            Some((n, s)) => (n, n, s),
+            None => (4, 2, "ryueda".to_owned()),
+        };
+        let angle = scoped(self, item, pour, |c| c.angle)
+            .map(|x| x.0)
+            .or(this.spoke_angle)
+            .or_else(|| below(&|c| c.angle.map(i64::from)).map(|x| x.0 as u16))
+            .unwrap_or(0);
+        // Gap and spoke: the pad's own as given (as the fill takes them
+        // today), else a scoped rule's, the class's or board's `connect`,
+        // then 7.D's chain ([`Rules::pour`]), floored as it floors them.
+        let r = self.pour(this);
+        // The class's `connect`, then its `pour.thermal_*`, then the
+        // board's two in the same order (the plan's levels 4 and 5).
+        let levels = |get: &dyn Fn(&ConnectRule) -> Option<i64>,
+                      thermal: &dyn Fn(&PourRule) -> Option<i64>|
+         -> Option<(i64, String)> {
+            let of = |s: &RuleSet| {
+                s.connect
+                    .as_ref()
+                    .and_then(get)
+                    .or_else(|| s.pour.as_ref().and_then(thermal))
+            };
+            self.class_set(item.net)
+                .and_then(|(id, s)| of(s).map(|v| (v, format!("class:{id}"))))
+                .or_else(|| of(&self.file.defaults).map(|v| (v, "board".to_owned())))
+        };
+        let (gap_nm, spoke_nm) = match thermal {
+            Some(t) => t,
+            None => {
+                let gap = scoped(self, item, pour, |c| c.gap_nm)
+                    .or_else(|| this.thermal.map(|t| (t.gap_nm, "pour".to_owned())))
+                    .or_else(|| levels(&|c| c.gap_nm, &|p| p.thermal_gap_nm))
+                    .map_or(r.gap.value, |x| x.0.max(r.clearance.value));
+                let spoke = scoped(self, item, pour, |c| c.spoke_nm)
+                    .or_else(|| this.thermal.map(|t| (t.spoke_nm, "pour".to_owned())))
+                    .or_else(|| levels(&|c| c.spoke_nm, &|p| p.thermal_spoke_nm))
+                    .map_or(r.spoke.value, |x| x.0.max(r.min_width.value));
+                (gap, spoke)
+            }
+        };
+        ConnectOf {
+            style,
+            spokes,
+            wanted,
+            spoke_nm,
+            gap_nm,
+            angle,
+            style_source,
+            spokes_source,
+        }
     }
 
     /// How a via is covered, and what said so; `tented` from ryueda.
@@ -2326,9 +3084,10 @@ pub fn of(p: &crate::project::Project, b: &super::load::BoardFiles) -> crate::er
         .unwrap_or_else(|| std::sync::Arc::new(super::preset::DEFAULT.clone()));
     let (n, occs) = super::occ::occurrences(p, &file.design)?;
     let rules = b.rules.as_ref().and_then(|l| l.item.as_ref().ok());
+    let cats = part_categories(p, &file.design, &n);
     Ok(Rules::new(preset, rules, &n)
-        .with_stackup(&super::stackup::of(file))
-        .with_parts(&occs))
+        .with_stackup(&super::stackup::of(&p.presets, file))
+        .with_parts(&occs, &cats))
 }
 
 /// Codes a waiver can't waive: a short is a different circuit from the
@@ -2358,6 +3117,13 @@ pub fn measurement(code: Code, details: &serde_json::Value) -> Option<(i64, bool
         Code::PlacementConstraintUnmet => Some((get("distance_nm")?, true)),
         // 12.E's: a longer decoupling loop is worse.
         Code::PiDecouplingFar => Some((get("loop_nm")?, true)),
+        // 16.D's: a longer stub or plane path, a wider neck, a sharper
+        // angle, a thinner sliver or a shorter exit is worse.
+        Code::CopperAntenna | Code::SmdToPlane => Some((get("length_nm")?, true)),
+        Code::CopperAcuteAngle => Some((get("angle_mdeg")?, false)),
+        Code::CopperSliver => Some((get("width_nm")?, false)),
+        Code::SmdToCorner => Some((get("length_nm")?, false)),
+        Code::SmdNeck => Some((get("share_ppm")?, true)),
         Code::DrcDrill => {
             let d = get("drill_nm")?;
             Some((d, get("max_nm").is_some_and(|m| d > m)))
@@ -2442,6 +3208,22 @@ pub fn apply_waivers(
             )
         })
         .collect()
+}
+
+/// A pad's or via's connection to a pour, resolved (ryueda 16.C).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConnectOf {
+    pub style: super::pour::Connect,
+    /// How many spokes the fill keeps at most.
+    pub spokes: u8,
+    /// How many it wants: `spokes` when a level states it, else 2.
+    pub wanted: u8,
+    pub spoke_nm: i64,
+    pub gap_nm: i64,
+    /// Whole degrees: 0 or 45.
+    pub angle: u16,
+    pub style_source: String,
+    pub spokes_source: String,
 }
 
 /// A pour's resolved rules.
@@ -2533,6 +3315,127 @@ impl Rules {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn copper_and_smt_keys_read_resolve_and_refuse() {
+        use crate::board::preset::JLC_4L;
+        use crate::query::{Kind, Subject};
+        let file: RulesFile = serde_json::from_str(
+            r#"{
+                "defaults":{"acute_angle_min_mdeg":60000,"copper_sliver_min_nm":100000,
+                            "smd_to_corner_nm":250000,"smd_neck":{"width_max_ppm":800000},
+                            "smd_entry":{"sides":"ends","corners":"forbid","angle":"axis"},
+                            "smd_to_plane_max_nm":1500000,
+                            "layer_pairs":[["top","bottom"],["top","in1"]],
+                            "edge_clearance_by":{"via":400000,"pour":600000},
+                            "neck":{"width_min_nm":100000,"length_max_nm":500000}}}"#,
+        )
+        .unwrap();
+        let r = Rules::from_parts(
+            std::sync::Arc::new(JLC_4L.clone()),
+            Some(file),
+            Default::default(),
+        );
+        let t = Subject {
+            kind: Some(Kind::Track),
+            net: Some("a"),
+            ..Default::default()
+        };
+        assert_eq!(r.acute_angle_min_of(&t).value, 60_000);
+        assert_eq!(r.copper_sliver_min_of(&t).value, 100_000);
+        assert_eq!(r.smd_to_corner_of(&t).unwrap().value, 250_000);
+        assert_eq!(r.smd_neck_of(&t).unwrap().value, 800_000);
+        assert_eq!(r.smd_entry_of(&t).unwrap().0.sides, EntrySides::Ends);
+        assert_eq!(r.smd_to_plane_of(&t).unwrap().value, 1_500_000);
+        assert_eq!(r.layer_pairs_of(&t).unwrap().0.len(), 2);
+        assert_eq!(r.neck_of(&t).unwrap().0.width_min_nm, 100_000);
+        let v = Subject {
+            kind: Some(Kind::Via),
+            ..Default::default()
+        };
+        let e = r.edge_clearance_for(&v);
+        assert_eq!(e.value, 400_000);
+        assert_eq!(e.source, "board edge_clearance_by.via");
+        // A track keeps the plain edge clearance: the preset's.
+        assert_eq!(r.edge_clearance_for(&t).value, JLC_4L.edge_clearance_nm);
+        // Defaults with no file: 90°, the preset's least track width, 0.2 mm,
+        // 100 %, corners forbidden on axis, 2 mm on capacitors only.
+        let d = Rules::from_parts(
+            std::sync::Arc::new(JLC_4L.clone()),
+            None,
+            Default::default(),
+        );
+        assert_eq!(d.acute_angle_min_of(&t).value, 90_000);
+        assert_eq!(d.copper_sliver_min_of(&t).value, JLC_4L.track_width_min_nm);
+        assert_eq!(d.smd_to_corner_of(&t).unwrap().value, 200_000);
+        assert_eq!(d.smd_neck_of(&t).unwrap().value, 1_000_000);
+        assert_eq!(d.smd_entry_of(&t).unwrap().0, SmdEntry::DEFAULT);
+        assert!(d.layer_pairs_of(&t).is_none());
+        assert!(d.neck_of(&t).is_none());
+        let cap = Subject {
+            category: Some("capacitor"),
+            ..t
+        };
+        assert!(d.smd_to_plane_of(&t).is_none());
+        assert_eq!(d.smd_to_plane_of(&cap).unwrap().value, 2_000_000);
+        // Refused: an unknown layer, a pair of one layer, a share of 0, an
+        // angle at or past 180°, a negative length.
+        for bad in [
+            r#""layer_pairs":[["top","in9"]]"#,
+            r#""layer_pairs":[["top","top"]]"#,
+            r#""smd_neck":{"width_max_ppm":0}"#,
+            r#""acute_angle_min_mdeg":180000"#,
+            r#""copper_sliver_min_nm":-1"#,
+            r#""edge_clearance_by":{"pad":-1}"#,
+            r#""neck":{"width_min_nm":0,"length_max_nm":1}"#,
+        ] {
+            let f: RulesFile =
+                serde_json::from_str(&format!(r#"{{"defaults":{{{bad}}}}}"#)).unwrap();
+            assert!(
+                !judge(&f, &JLC_4L, &BTreeSet::new(), 4).is_empty(),
+                "{bad} refused"
+            );
+        }
+        // And in a scoped rule.
+        let f: RulesFile = serde_json::from_str(
+            r#"{"scoped":{"x":{"priority":1,
+                "scope":{"kind":"via"},"set":{"layer_pairs":[["top","in7"]]}}}}"#,
+        )
+        .unwrap();
+        assert!(!judge(&f, &JLC_4L, &BTreeSet::new(), 4).is_empty());
+    }
+
+    #[test]
+    fn copper_and_smt_codes_waive_by_their_measurement() {
+        use serde_json::json;
+        let at = |c, d| measurement(c, &d);
+        assert_eq!(
+            at(Code::CopperAntenna, json!({"length_nm": 400000})),
+            Some((400_000, true))
+        );
+        assert_eq!(
+            at(Code::CopperAcuteAngle, json!({"angle_mdeg": 45000})),
+            Some((45_000, false))
+        );
+        assert_eq!(
+            at(Code::CopperSliver, json!({"width_nm": 80000})),
+            Some((80_000, false))
+        );
+        assert_eq!(
+            at(Code::SmdToCorner, json!({"length_nm": 100000})),
+            Some((100_000, false))
+        );
+        assert_eq!(
+            at(Code::SmdNeck, json!({"share_ppm": 1200000})),
+            Some((1_200_000, true))
+        );
+        assert_eq!(
+            at(Code::SmdToPlane, json!({"length_nm": 3000000})),
+            Some((3_000_000, true))
+        );
+        assert_eq!(at(Code::SmdEntry, json!({})), None);
+        assert_eq!(at(Code::DrcLayerPair, json!({})), None);
+    }
+
+    #[test]
     fn silk_rules_resolve_by_scope_and_from_the_preset() {
         use super::*;
         use crate::board::preset;
@@ -2599,6 +3502,290 @@ mod tests {
                 "/defaults/silk_text/stroke_min_nm"
             ]
         );
+    }
+
+    /// ryueda 16.C: a connection resolves field by field: the pad's own,
+    /// a pair rule, the item's rule, the pour's file, the class, the board,
+    /// ryueda.
+    /// Review of ryueda 16.C: a class's `pour.thermal_*` outranks the
+    /// board's `connect` gap and spoke (the class level before the
+    /// board's, each `connect` then `pour`).
+    #[test]
+    fn a_classs_thermal_outranks_the_boards_connect() {
+        use super::*;
+        use crate::board::pour::Pour;
+        use crate::board::preset;
+        use crate::query::Kind;
+        use std::sync::Arc;
+        let text = r#"{"defaults":{"connect":{"gap_nm":200000,"spoke_nm":250000}},"classes":{"power":{"pour":{"thermal_gap_nm":500000,"thermal_spoke_nm":400000}}}}"#;
+        let file: RulesFile = serde_json::from_str(text).unwrap();
+        let rules = Rules::from_parts(
+            Arc::new(preset::JLC_2L.clone()),
+            Some(file),
+            [(
+                "p".to_owned(),
+                crate::id::Id::parse("power", "class").unwrap(),
+            )]
+            .into(),
+        );
+        let pour = Pour::whole("p", crate::board::file::CopperLayer::Bottom);
+        let subject = |net: &'static str, kind: Kind| {
+            let mut s = rules.subject_net(Some(net));
+            s.kind = Some(kind);
+            s.layer = Some("bottom");
+            s
+        };
+        let c = rules.connect_of(
+            &subject("p", Kind::SmdPad),
+            &subject("p", Kind::Plane),
+            &pour,
+            None,
+            None,
+        );
+        assert_eq!((c.gap_nm, c.spoke_nm), (500_000, 400_000));
+        // A net of no class: the board's `connect`.
+        let pour = Pour::whole("q", crate::board::file::CopperLayer::Bottom);
+        let c = rules.connect_of(
+            &subject("q", Kind::SmdPad),
+            &subject("q", Kind::Plane),
+            &pour,
+            None,
+            None,
+        );
+        assert_eq!((c.gap_nm, c.spoke_nm), (200_000, 250_000));
+    }
+
+    #[test]
+    fn a_connection_resolves_field_by_field() {
+        use super::*;
+        use crate::board::pour::{Connect, Pour};
+        use crate::board::preset;
+        use crate::footprint::ZoneConnect;
+        use crate::query::Kind;
+        use std::sync::Arc;
+        let text = r#"{"defaults":{"connect":{"spokes":3}},"classes":{"power":{"connect":{"style":"solid"}}},"scoped":{"vias":{"priority":3,"scope":{"kind":"via"},"set":{"connect":{"style":"thermal","angle":45}}},"pair":{"priority":1,"scope":{"part":"U1"},"scope2":{"kind":"plane"},"set":{"connect":{"spokes":2}}}}}"#;
+        let file: RulesFile = serde_json::from_str(text).unwrap();
+        let rules = Rules::from_parts(
+            Arc::new(preset::JLC_2L.clone()),
+            Some(file),
+            [(
+                "p".to_owned(),
+                crate::id::Id::parse("power", "class").unwrap(),
+            )]
+            .into(),
+        );
+        let pour = Pour::whole("gnd", crate::board::file::CopperLayer::Bottom);
+        fn at<'a>(
+            r: &'a Rules,
+            net: &'static str,
+            kind: Kind,
+            part: Option<&'static str>,
+        ) -> crate::query::Subject<'a> {
+            let mut s = r.subject_net(Some(net));
+            s.kind = Some(kind);
+            s.layer = Some("bottom");
+            s.part = part;
+            s
+        }
+        let plane = at(&rules, "gnd", Kind::Plane, None);
+        // A plain pad: ryueda's thermal, the board's 3 spokes, 3 wanted.
+        let c = rules.connect_of(
+            &at(&rules, "gnd", Kind::SmdPad, None),
+            &plane,
+            &pour,
+            None,
+            None,
+        );
+        assert_eq!(
+            (c.style, c.spokes, c.wanted, c.angle),
+            (Connect::Thermal, 3, 3, 0)
+        );
+        assert_eq!(c.spokes_source, "board");
+        // The pad's own zone connect wins over everything.
+        let c = rules.connect_of(
+            &at(&rules, "gnd", Kind::SmdPad, None),
+            &plane,
+            &pour,
+            Some(ZoneConnect::Solid),
+            None,
+        );
+        assert_eq!((c.style, c.style_source.as_str()), (Connect::Solid, "pad"));
+        // U1's pads on a plane: the pair rule's 2 spokes.
+        let c = rules.connect_of(
+            &at(&rules, "gnd", Kind::SmdPad, Some("U1")),
+            &plane,
+            &pour,
+            None,
+            None,
+        );
+        assert_eq!((c.spokes, c.spokes_source.as_str()), (2, "rule:pair"));
+        // A via: the scoped rule makes it thermal at 45°.
+        let c = rules.connect_of(
+            &at(&rules, "gnd", Kind::Via, None),
+            &plane,
+            &pour,
+            None,
+            None,
+        );
+        assert_eq!(
+            (c.style, c.angle, c.style_source.as_str()),
+            (Connect::Thermal, 45, "rule:vias")
+        );
+        // A power-class pad: the class's solid.
+        let c = rules.connect_of(
+            &at(&rules, "p", Kind::SmdPad, None),
+            &at(&rules, "p", Kind::Plane, None),
+            &pour,
+            None,
+            None,
+        );
+        assert_eq!(
+            (c.style, c.style_source.as_str()),
+            (Connect::Solid, "class:power")
+        );
+        // Nothing said: 4 tried, 2 wanted, 7.D's gap and spoke.
+        let bare = Rules::plain(&preset::JLC_2L);
+        let c = bare.connect_of(
+            &at(&bare, "gnd", Kind::SmdPad, None),
+            &plane,
+            &pour,
+            None,
+            None,
+        );
+        let r = bare.pour(&pour);
+        assert_eq!(
+            (c.style, c.spokes, c.wanted, c.angle),
+            (Connect::Thermal, 4, 2, 0)
+        );
+        assert_eq!((c.gap_nm, c.spoke_nm), (r.gap.value, r.spoke.value));
+        // A via with nothing said is solid, as before 16.C.
+        let c = bare.connect_of(
+            &at(&bare, "gnd", Kind::Via, None),
+            &plane,
+            &pour,
+            None,
+            None,
+        );
+        assert_eq!(c.style, Connect::Solid);
+    }
+
+    /// ryueda 16.C: a plane and another net's via need the plane
+    /// clearance when it is larger, naming it; a pour that isn't whole,
+    /// or a track, doesn't.
+    #[test]
+    fn a_plane_clears_vias_by_its_rule() {
+        use super::*;
+        use crate::board::preset;
+        use crate::query::Kind;
+        use std::sync::Arc;
+        let file: RulesFile =
+            serde_json::from_str(r#"{"defaults":{"plane_clearance_nm":400000}}"#).unwrap();
+        let rules = Rules::from_parts(
+            Arc::new(preset::JLC_2L.clone()),
+            Some(file),
+            BTreeMap::new(),
+        );
+        fn at<'a>(r: &'a Rules, net: &'static str, kind: Kind) -> crate::query::Subject<'a> {
+            let mut s = r.subject_net(Some(net));
+            s.kind = Some(kind);
+            s.layer = Some("in1");
+            s
+        }
+        let (n, kind) = rules.pair_need_kind(
+            &at(&rules, "gnd", Kind::Plane),
+            &at(&rules, "sig", Kind::Via),
+        );
+        assert_eq!(
+            (n.value, n.source.as_str(), kind),
+            (400_000, "board", "plane_clearance")
+        );
+        let (n, kind) = rules.pair_need_kind(
+            &at(&rules, "sig", Kind::ThPad),
+            &at(&rules, "gnd", Kind::Plane),
+        );
+        assert_eq!((n.value, kind), (400_000, "plane_clearance"));
+        let (n, kind) = rules.pair_need_kind(
+            &at(&rules, "gnd", Kind::Pour),
+            &at(&rules, "sig", Kind::Via),
+        );
+        assert_eq!((n.value, kind), (preset::JLC_2L.clearance_nm, "clearance"));
+        let n = rules.pair_need(
+            &at(&rules, "gnd", Kind::Plane),
+            &at(&rules, "sig", Kind::Track),
+        );
+        assert_eq!(n.value, preset::JLC_2L.clearance_nm);
+        assert!(rules.has_planes());
+        assert_eq!(rules.widest_clearance(), 400_000);
+    }
+
+    /// ryueda 16.C: a plane's matrix key is a pour's.
+    #[test]
+    fn a_planes_matrix_key_is_a_pours() {
+        use super::kinds_key;
+        use crate::query::Kind;
+        assert_eq!(
+            kinds_key(Some(Kind::Plane), Some(Kind::Via)).as_deref(),
+            Some("pour/via")
+        );
+        assert_eq!(
+            kinds_key(Some(Kind::Plane), Some(Kind::Plane)).as_deref(),
+            Some("pour/pour")
+        );
+    }
+
+    /// ryueda 16.C: the planes' fields read and write, each scopable, and
+    /// their faults are at their pointers.
+    #[test]
+    fn plane_fields_round_trip() {
+        use super::*;
+        use crate::board::pour::Connect;
+        use crate::board::preset;
+        let text = r#"{"defaults":{"connect":{"style":"thermal","spokes":4,"spoke_nm":250000,"gap_nm":300000,"angle":45},"plane_clearance_nm":400000,"plane_neck_min_nm":500000,"return_path":"error","return_stitch_max_nm":2000000},"scoped":{"vias":{"priority":2,"scope":{"kind":"via"},"set":{"connect":{"style":"solid"}}}}}"#;
+        let f: RulesFile = serde_json::from_str(text).unwrap();
+        let c = f.defaults.connect.unwrap();
+        assert_eq!(
+            (c.style, c.spokes, c.spoke_nm, c.gap_nm, c.angle),
+            (
+                Some(Connect::Thermal),
+                Some(4),
+                Some(250_000),
+                Some(300_000),
+                Some(45)
+            )
+        );
+        assert_eq!(f.defaults.plane_clearance_nm, Some(400_000));
+        assert_eq!(f.defaults.plane_neck_min_nm, Some(500_000));
+        assert_eq!(f.defaults.return_path, Some(ReturnPath::Error));
+        assert_eq!(f.defaults.return_stitch_max_nm, Some(2_000_000));
+        assert_eq!(
+            f.scoped["vias"].set.connect.unwrap().style,
+            Some(Connect::Solid)
+        );
+        assert!(has_planes(&f));
+        assert!(!has_planes(&RulesFile::default()));
+        let none: RulesFile =
+            serde_json::from_str(r#"{"defaults":{"connect":{"style":"none"}}}"#).unwrap();
+        assert_eq!(none.defaults.connect.unwrap().style, Some(Connect::None));
+        // What was read writes back alike.
+        let back: RulesFile = serde_json::from_str(&serde_json::to_string(&f).unwrap()).unwrap();
+        assert_eq!(back, f);
+        // Faults at their pointers: spokes 2..=4, angle 0 or 45, no negatives.
+        let bad: RulesFile = serde_json::from_str(
+            r#"{"defaults":{"connect":{"spokes":5,"angle":30,"gap_nm":-1},"plane_neck_min_nm":-2}}"#,
+        )
+        .unwrap();
+        let ptrs: Vec<String> = judge(&bad, &preset::JLC_2L, &BTreeSet::new(), 2)
+            .iter()
+            .map(|f| f.error.details["pointer"].as_str().unwrap().to_owned())
+            .collect();
+        for p in [
+            "/defaults/connect/spokes",
+            "/defaults/connect/angle",
+            "/defaults/connect/gap_nm",
+            "/defaults/plane_neck_min_nm",
+        ] {
+            assert!(ptrs.iter().any(|x| x == p), "{p}: {ptrs:?}");
+        }
     }
 
     #[test]
@@ -3013,6 +4200,75 @@ mod tests {
     use super::*;
     use crate::board::preset::JLC_2L;
     use std::collections::BTreeSet;
+
+    /// ryueda 16.C: a pair rule holds a connection and a plane's
+    /// clearance besides clearances, and nothing else.
+    #[test]
+    fn a_pair_rule_may_hold_a_connection_and_a_planes_clearance() {
+        let set = RuleSet {
+            clearance_nm: Some(1),
+            connect: Some(ConnectRule::default()),
+            plane_clearance_nm: Some(2),
+            track_width_nm: Some(3),
+            ..RuleSet::default()
+        };
+        assert_eq!(not_pairwise(&set), vec!["track_width_nm".to_owned()]);
+    }
+
+    /// ryueda 16.C: a split's severity: the net's scoped rule, its class,
+    /// the board; with nothing said, an error on a net with an impedance
+    /// target and a warning otherwise.
+    #[test]
+    fn return_path_severity_resolves() {
+        use crate::fault::Severity;
+        let r = controlled();
+        assert_eq!(
+            r.return_path_of("sig"),
+            Some((Severity::Error, "ryueda".into()))
+        );
+        assert_eq!(
+            r.return_path_of("led"),
+            Some((Severity::Warning, "ryueda".into()))
+        );
+        let file: RulesFile = serde_json::from_str(
+            r#"{"classes":{"slow":{"return_path":"off"}},
+                "defaults":{"return_path":"error"},
+                "scoped":{"clk":{"priority":1,"scope":{"net":"sig"},"set":{"return_path":"warning"}}}}"#,
+        )
+        .unwrap();
+        let mut r = Rules::from_parts(
+            std::sync::Arc::new(crate::board::preset::JLC_4L.clone()),
+            Some(file),
+            BTreeMap::from([("led".to_owned(), Id::parse("slow", "class").unwrap())]),
+        );
+        r.target_of.insert("sig".into(), 50_000);
+        assert_eq!(r.return_path_of("led"), None);
+        assert_eq!(
+            r.return_path_of("sig"),
+            Some((Severity::Warning, "rule:clk".into()))
+        );
+        assert_eq!(
+            r.return_path_of("x"),
+            Some((Severity::Error, "board".into()))
+        );
+        assert_eq!(r.return_stitch_max_of("sig"), 2_000_000);
+        // The stitch distance by the same levels (review of 16.C): the
+        // track's scoped rule, its class, the board, else 2 mm.
+        let file: RulesFile = serde_json::from_str(
+            r#"{"classes":{"slow":{"return_stitch_max_nm":3000000}},
+                "defaults":{"return_stitch_max_nm":1000000},
+                "scoped":{"clk":{"priority":1,"scope":{"net":"sig"},"set":{"return_stitch_max_nm":500000}}}}"#,
+        )
+        .unwrap();
+        let r = Rules::from_parts(
+            std::sync::Arc::new(crate::board::preset::JLC_4L.clone()),
+            Some(file),
+            BTreeMap::from([("led".to_owned(), Id::parse("slow", "class").unwrap())]),
+        );
+        assert_eq!(r.return_stitch_max_of("led"), 3_000_000);
+        assert_eq!(r.return_stitch_max_of("sig"), 500_000);
+        assert_eq!(r.return_stitch_max_of("x"), 1_000_000);
+    }
 
     fn controlled() -> Rules {
         let mut r = Rules::from_parts(

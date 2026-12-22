@@ -288,6 +288,12 @@ mod tests {
             scale: Some(Scale { sheet: 1, board: 1 }),
             side: Side::Top,
             content: Content::Fabrication,
+            outlines: None,
+            designators: None,
+            values: None,
+            pin1: None,
+            polarity: None,
+            dnp: None,
         };
         let m = crate::board::document::view::Map::of(&v, &file).unwrap();
         let b = crate::board::document::resolve::Board {

@@ -12,6 +12,10 @@ ryu-math = { path = "../ryu-math" }
 # Bodies are built and pairs judged per item in parallel.
 rayon = "1"
 
+[features]
+# The general boolean beside the fast paths, for the fuzz target.
+testing = []
+
 [dev-dependencies]
 divan = "0.1"
 ryu-board = { path = "../ryu-board", features = ["testing"] }

@@ -92,7 +92,11 @@ pub const HOOK_CHECK: &str = "merge status --hook";
 /// its own config (tests: the user's global config, where installers put
 /// the drivers, must not decide what they see).
 pub fn discover(here: &Path, isolated: bool) -> Option<gix::Repository> {
-    crate::discover_upwards(here, isolated)
+    // Found from `here` made absolute: from a relative folder gix gives a
+    // linked worktree the work tree `""`, which every path starts with
+    // (#1447, #1676).
+    let here = std::path::absolute(here).unwrap_or_else(|_| here.to_path_buf());
+    crate::discover_upwards(&here, isolated)
 }
 
 /// How Git, as configured for the repository at `root`, is set up for a
@@ -202,9 +206,9 @@ fn hook_line_with(exe: &str) -> String {
     format!("{exe} {HOOK_CHECK} || exit 1")
 }
 
-/// Whether `exe` is inside a checkout of `repo`: its own work tree, the
-/// main one, or any linked worktree (#920).
-fn in_checkout(repo: &gix::Repository, exe: &Path) -> bool {
+/// The trees of `repo`'s clone: its own work tree, the main one and every
+/// linked worktree's (#920).
+fn trees(repo: &gix::Repository) -> Vec<PathBuf> {
     let mut trees: Vec<PathBuf> = repo.workdir().map(Path::to_path_buf).into_iter().collect();
     if let Ok(main) = repo.main_repo() {
         trees.extend(main.workdir().map(Path::to_path_buf));
@@ -212,11 +216,26 @@ fn in_checkout(repo: &gix::Repository, exe: &Path) -> bool {
     if let Ok(linked) = repo.worktrees() {
         trees.extend(linked.iter().filter_map(|w| w.base().ok()));
     }
+    trees
+}
+
+/// The first of `trees` holding `exe` (#920). A tree counts only when it
+/// is absolute and is there, and holds `exe` by whole components, each
+/// compared as given and canonical (macOS's `/private/var`). A relative
+/// tree would hold every path: `Path::starts_with("")` is true (#1447,
+/// #1676). The tree is answered canonical: a relative `gitdir`'s base
+/// holds `..` until then.
+fn holding(trees: &[PathBuf], exe: &Path) -> Option<PathBuf> {
     let exes = [exe.to_path_buf(), canonical(exe)];
     trees
         .iter()
-        .flat_map(|t| [t.clone(), canonical(t)])
-        .any(|t| exes.iter().any(|e| e.starts_with(&t)))
+        .filter(|t| t.is_absolute() && t.exists())
+        .find(|t| {
+            [(*t).clone(), canonical(t)]
+                .iter()
+                .any(|t| exes.iter().any(|e| e.starts_with(t)))
+        })
+        .map(|t| canonical(t))
 }
 
 /// Runs `git config` with `args` in `dir` (any folder for `--global`).
@@ -260,7 +279,8 @@ pub fn install(here: &Path, local: bool, d: &Drivers, isolated: bool) -> Result<
 /// checkout of the repository writes nothing: its path would be in the
 /// config and hooks every worktree of the clone shares, and goes when that
 /// checkout's build does (#920). It says so as `skipped:
-/// binary_in_checkout`, with a warning.
+/// binary_in_checkout`, with `tree`, the checkout that holds it, and a
+/// warning.
 pub fn install_with(
     here: &Path,
     local: bool,
@@ -289,13 +309,15 @@ pub fn install_with(
         )
         .with("path", here)
     })?;
-    if in_checkout(&repo, exe) {
+    if let Some(tree) = holding(&trees(&repo), exe) {
         return Ok(json!({
             "scope": "local",
             "skipped": "binary_in_checkout",
+            "tree": tree,
             "warning": format!(
-                "{} is inside a checkout of this repository, so its drivers and hooks, which every worktree of the clone shares, would point at a build that goes away (#920); nothing was written. Run git install from an installed {}.",
+                "{} is inside {}, a checkout of this repository, so its drivers and hooks, which every worktree of the clone shares, would point at a build that goes away (#920); nothing was written. Run git install from an installed {}.",
                 exe.display(),
+                tree.display(),
                 d.product
             ),
         }));
@@ -554,6 +576,7 @@ mod tests {
     /// `target/` under it) writes no driver entries into the shared config
     /// and no hook into the shared hooks, and says why; nor does one in the
     /// main checkout's own tree. A binary elsewhere installs as before.
+    /// The answer names the tree that holds it (`tree`).
     #[test]
     fn a_binary_inside_a_checkout_installs_nothing_shared() {
         let d = tempfile::tempdir().unwrap();
@@ -563,14 +586,18 @@ mod tests {
         git(&main, &["commit", "-q", "--allow-empty", "-m", "x"]);
         let wt = d.path().join("wt");
         git(&main, &["worktree", "add", "-q", wt.to_str().unwrap()]);
-        for (at, exe) in [
-            (&wt, wt.join("target/debug/toy")),
-            (&wt, main.join("target/debug/toy")),
-            (&main, wt.join("target/debug/toy")),
+        for (at, exe, tree) in [
+            (&wt, wt.join("target/debug/toy"), "wt"),
+            (&wt, main.join("target/debug/toy"), "main"),
+            (&main, wt.join("target/debug/toy"), "wt"),
         ] {
             let v = install_with(at, true, &FULL, true, &exe).unwrap();
             assert_eq!(v["skipped"], "binary_in_checkout", "{v}");
             assert!(v["warning"].as_str().unwrap().contains("#920"), "{v}");
+            assert!(
+                Path::new(v["tree"].as_str().unwrap()).ends_with(tree),
+                "{v}"
+            );
             let config = std::fs::read_to_string(main.join(".git/config")).unwrap();
             assert!(!config.contains("toy"), "{config}");
             assert!(!main.join(".git/hooks/pre-commit").exists());
@@ -580,6 +607,66 @@ mod tests {
         assert_eq!(v["scope"], "local", "{v}");
         let config = std::fs::read_to_string(main.join(".git/config")).unwrap();
         assert!(config.contains("bin/toy"), "{config}");
+    }
+
+    /// #1447, #1676: a relative tree holds nothing (`""` among them: gix's
+    /// work tree for a linked worktree found from a relative folder, which
+    /// every path starts with), nor does one that isn't there; an absolute
+    /// one that is holds what is under it, by whole components.
+    #[test]
+    fn only_absolute_trees_that_are_there_hold_a_binary() {
+        let d = tempfile::tempdir().unwrap();
+        let top = canonical(d.path());
+        let wt = top.join("wt");
+        std::fs::create_dir(&wt).unwrap();
+        let inside = wt.join("target/debug/toy");
+        for relative in ["", ".", "wt"] {
+            assert_eq!(
+                holding(&[PathBuf::from(relative)], &inside),
+                None,
+                "{relative:?}"
+            );
+        }
+        assert_eq!(holding(&[top.join("gone")], &top.join("gone/toy")), None);
+        assert_eq!(
+            holding(std::slice::from_ref(&wt), &top.join("wt2/toy")),
+            None
+        );
+        assert_eq!(holding(&[PathBuf::new(), wt.clone()], &inside), Some(wt));
+    }
+
+    /// #1447: the design's other suspects hold nothing they shouldn't. A
+    /// linked worktree that is gone (prunable) holds no binary, and one
+    /// registered with relative paths (Git 2.48's
+    /// `worktree.useRelativePaths`, written here by hand so every Git
+    /// reads it) is found where it is: a binary inside it is skipped, one
+    /// outside installs.
+    #[test]
+    fn gone_and_relative_worktrees_are_where_they_are() {
+        let d = tempfile::tempdir().unwrap();
+        let main = d.path().join("main");
+        std::fs::create_dir(&main).unwrap();
+        git(&main, &["init", "-q"]);
+        git(&main, &["commit", "-q", "--allow-empty", "-m", "x"]);
+        let (wt, gone) = (d.path().join("wt"), d.path().join("gone"));
+        git(&main, &["worktree", "add", "-q", wt.to_str().unwrap()]);
+        git(&main, &["worktree", "add", "-q", gone.to_str().unwrap()]);
+        std::fs::remove_dir_all(&gone).unwrap();
+        std::fs::write(
+            main.join(".git/worktrees/wt/gitdir"),
+            "../../../../wt/.git\n",
+        )
+        .unwrap();
+        std::fs::write(wt.join(".git"), "gitdir: ../main/.git/worktrees/wt\n").unwrap();
+        let v = install_with(&wt, true, &FULL, true, &gone.join("toy")).unwrap();
+        assert_eq!(v["scope"], "local", "{v}");
+        assert!(v.get("skipped").is_none(), "{v}");
+        let v = install_with(&main, true, &FULL, true, &wt.join("target/toy")).unwrap();
+        assert_eq!(v["skipped"], "binary_in_checkout", "{v}");
+        assert!(
+            Path::new(v["tree"].as_str().unwrap()).ends_with("wt"),
+            "{v}"
+        );
     }
 
     #[test]

@@ -89,7 +89,7 @@ fn layout_of(a: &Rings, b: &Rings, scale: i64) -> Layout<u32> {
         if let Some(shape) = region(r, Polarity::Positive) {
             let it = Item {
                 layer: k % 2,
-                shape,
+                shape: shape.into(),
                 net: None,
             };
             l.items.insert(k as u32, it);
@@ -99,7 +99,7 @@ fn layout_of(a: &Rings, b: &Rings, scale: i64) -> Layout<u32> {
         if let Some(shape) = region(r, Polarity::Negative) {
             let it = Item {
                 layer: 0,
-                shape,
+                shape: shape.into(),
                 net: None,
             };
             l.items.insert(100 + k as u32, it);
@@ -122,6 +122,26 @@ fuzz_target!(|data: &[u8]| {
     let Some((a, b, scale)) = operands(data) else {
         return;
     };
+    // Both paths (ryueda 21.D): every fast answer is the sweep's.
+    for op in [Op::Union, Op::Intersection, Op::Difference, Op::Xor] {
+        for rule in [FillRule::NonZero, FillRule::Positive, FillRule::EvenOdd] {
+            for (x, y) in [(&a, &b), (&a, &Rings::default()), (&Rings::default(), &b)] {
+                assert_eq!(
+                    poly::boolean(x, rule, y, FillRule::NonZero, op),
+                    poly::general_boolean(x, rule, y, FillRule::NonZero, op),
+                    "{op:?} {rule:?}"
+                );
+            }
+        }
+        // Each ring alone, as a grow's offset ring is.
+        for r in a.rings.iter().chain(&b.rings) {
+            let one = Rings::new(vec![r.clone()], 0);
+            assert_eq!(
+                poly::boolean(&one, FillRule::Positive, &Rings::default(), FillRule::NonZero, op),
+                poly::general_boolean(&one, FillRule::Positive, &Rings::default(), FillRule::NonZero, op),
+            );
+        }
+    }
     let wind = |r: &Rings, x: Point| -> i32 { r.rings.iter().map(|r| poly::winding(r, x)).sum() };
     let run = |threads: usize| {
         rayon::ThreadPoolBuilder::new()
@@ -175,6 +195,8 @@ fuzz_target!(|data: &[u8]| {
             half: [scale, 2 * scale],
             gap: scale,
             spoke: scale,
+            spokes: 4,
+            angle_mdeg: 0,
         }],
         min_width: byte(5) % 4 * scale / 2,
         own: vec![area.body()],

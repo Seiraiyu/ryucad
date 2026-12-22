@@ -206,10 +206,13 @@ run board track add main --net rail:gnd --layer top --path R2/2 6.51,6 R3/2 --id
 run board status main
 has '"open":0' "every net is routed"
 run board drc main
-# Nothing but the empty bottom layer's warning (ryueda 8.A): every part
-# and track is on the top.
+# No error. The warnings are the empty bottom layer's (ryueda 8.A: every
+# part and track is on the top) and each resistor's own silk near its own
+# mask openings (ryueda 16.B, own_art; #1806). tests/cli.rs's
+# the_smokes_board_finds_what_the_smoke_expects builds this board too.
 has '"errors":0' "DRC finds no error"
-has '"counts":{"board_layer_empty":1}' "DRC's only finding is the empty bottom layer"
+has '"counts":{"board_layer_empty":1,"silk_over_pad":6}' "DRC's warnings are the empty bottom layer and the resistors' own silk"
+has '"own_art":true' "the silk warnings are the footprints' own art"
 # One query language for agents and the window (ryueda 19.C): the
 # tracks of a net, and the parts on a sheet.
 run query "kind=track net=out" --board main
@@ -254,10 +257,11 @@ has '"layer":"in1"' "a track on in1"
 run board drc main
 # t1 (OUT on top, R1/2 to R2/1) runs over both vias away from their
 # centres, which DRC warns of since ryueda 22.B (#1664): Allegro connects
-# only at a via's centre. Nothing else is found.
+# only at a via's centre. Nothing else is found but the resistors' own
+# silk (16.B, #1806).
 has '"errors":0' "four layers, DRC finds no errors"
-has '"counts":{"drc_connect_off_centre":1}' "four layers, DRC warns only of t1 off the vias' centres"
-has '"warnings":1}' "four layers, DRC finds one warning"
+has '"counts":{"drc_connect_off_centre":1,"silk_over_pad":6}' "four layers, DRC warns only of t1 off the vias' centres and the resistors' own silk"
+has '"warnings":7}' "four layers, DRC finds seven warnings"
 has '"message":"track t1 touches main:via/v1 on top 690 ' "four layers, t1 off v1's centre"
 has '"message":"track t1 touches main:via/v2 on top 690 ' "four layers, t1 off v2's centre"
 run board export main --out fab4
@@ -330,7 +334,10 @@ has '"kind":"ryueda.fab-preset"' "a built-in preset as a document"
 # legaliser near R1's pad and grouped; back where its tracks are, the
 # constraint kept and met; a keepout and a text drawn, DRC clean.
 run board unplace main R3
-run board place main R3 --near R1/1 --within 3mm --group pair
+# The legaliser keeps courtyards apart but lands R3's designator on R1's
+# pads, which the guard refuses (#1813), so this interim write is allowed
+# its errors; R3 goes back to 4.5,6 below, clean.
+run board place main R3 --near R1/1 --within 3mm --group pair --allow-errors
 has '"legalised"' "the legaliser placed R3"
 run board group list main
 has '"group":"pair"' "R3 is in its group"
@@ -409,10 +416,11 @@ run board via add main --net rail:gnd --at 6.51,4.5 --id gv
 run board pour add main --net rail:gnd --layer in1 --whole --id gndplane
 run board drc main
 # t1 over v1 and v2 as before, and t3 (GND on top) over gv away from its
-# centre (#1664). Nothing else is found.
+# centre (#1664). 16.B's silk rules add warnings (#1806): the resistors'
+# own silk, R2's silk on gv, and R3's silk over the text drawn above.
 has '"errors":0' "a ground plane on in1, DRC finds no errors"
-has '"counts":{"drc_connect_off_centre":2}' "a ground plane on in1, DRC warns only of tracks off vias' centres"
-has '"warnings":2}' "a ground plane on in1, DRC finds two warnings"
+has '"counts":{"drc_connect_off_centre":2,"silk_over_pad":6,"silk_over_via":1,"silk_overlap":1}' "a ground plane on in1, DRC warns of tracks off vias' centres and of silk"
+has '"warnings":10}' "a ground plane on in1, DRC finds ten warnings"
 has '"message":"track t1 touches main:via/v1 on top 690 ' "a ground plane on in1, t1 off v1's centre"
 has '"message":"track t3 touches main:via/gv on top 1500 ' "a ground plane on in1, t3 off gv's centre"
 run board export main --out fab7
@@ -442,8 +450,11 @@ run connect top/r4/2 dn
 run connect top/r5/1 dp
 run connect top/r5/2 dn
 run net edit top/dp --pair-with dn --polarity p
-run board place main R4 --at 1.5,7.8 --rotation 90
-run board place main R5 --at 7.5,7.8 --rotation 90
+# R4 and R5 sit by the SMOKE text on the small board, their silk and
+# designators over pads (16.B's silk rules, #1806): interim writes,
+# allowed their errors, all undone below.
+run board place main R4 --at 1.5,7.8 --rotation 90 --allow-errors
+run board place main R5 --at 7.5,7.8 --rotation 90 --allow-errors
 run board pair main dp --from R4 --to R5 --layer top --id pr
 has '"pair":["dp","dn"]' "both halves routed as one pair"
 run board status main

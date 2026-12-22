@@ -30,6 +30,10 @@ pub struct Inputs {
     pub impedance: Vec<super::tables::ImpRow>,
     /// The fabrication files `board export` writes, with their content.
     pub files: Vec<(String, String)>,
+    /// The board's placed parts, in designator order (20.E).
+    pub parts: Vec<super::parts::Part>,
+    /// The board's BOM lines, DNP marked (20.E).
+    pub bom: Vec<ryupdm::lines::Line>,
 }
 
 /// One sheet as built.
@@ -44,6 +48,9 @@ pub struct SheetBuilt {
     pub views: Vec<(Key, [P; 2])>,
     /// Each annotation's text and table boxes.
     pub boxes: Vec<(Key, [P; 2])>,
+    /// Each dimension's lines (extension and dimension lines), for the
+    /// lint's crossings (20.E).
+    pub lines: Vec<(Key, [P; 2])>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -138,6 +145,7 @@ pub fn build(doc: &Document, inp: &Inputs) -> Built {
             items: f.items,
             views: Vec::new(),
             boxes: Vec::new(),
+            lines: Vec::new(),
         };
         let mut maps = BTreeMap::new();
         // Each drawn view as drawn (its scale its sheet's when it has
@@ -153,9 +161,19 @@ pub fn build(doc: &Document, inp: &Inputs) -> Built {
             };
             match view::Map::of(v, &inp.file) {
                 Some(m) => {
-                    let d = view::fabrication(&inp.file, &inp.shapes, &m, standard, &|h| {
-                        super::tables::mark_of(&rows, &inp.shapes, h)
-                    });
+                    let d = match &v.content {
+                        super::Content::Fabrication => {
+                            view::fabrication(&inp.file, &inp.shapes, &m, standard, &|h| {
+                                super::tables::mark_of(&rows, &inp.shapes, h)
+                            })
+                        }
+                        super::Content::Assembly => {
+                            view::assembly(&inp.file, &inp.shapes, &inp.parts, v, &m, standard)
+                        }
+                        super::Content::Layers(names) => {
+                            view::layers(&inp.file, &inp.shapes, names, &m, standard)
+                        }
+                    };
                     built.items.extend(d.items);
                     built.views.push((*vk, d.bounds));
                     shown.insert(*vk, (v.clone(), d.bounds));
@@ -199,6 +217,7 @@ pub fn build(doc: &Document, inp: &Inputs) -> Built {
                             let d = super::dims::draw(a, &g, m, unit, p, standard, &room);
                             lowest(&mut low, a.view, &d);
                             built.boxes.extend(d.boxes.iter().map(|b| (*ak, *b)));
+                            built.lines.extend(d.lines.iter().map(|l| (*ak, *l)));
                             built.items.extend(d.items);
                         }
                         Err(e) => out.findings.push(super::dims::finding(&ak.to_string(), e)),
@@ -317,6 +336,16 @@ pub fn inputs(
         Err(_) => Vec::new(),
     };
     let shapes = session.board_shapes(board)?;
+    // The design flattened once for the parts, their marks and the BOM.
+    let (parts, bom) = {
+        let p = session.project();
+        let b = crate::board::cmd::find(p, board.as_str())?;
+        let design = b.board.item.as_ref().map_err(Clone::clone)?.design.clone();
+        let (n, occs) = crate::board::occ::occurrences(p, &design)?;
+        let mut parts = super::parts::of_occurrences(p, board, &occs)?;
+        super::marks::fill_from(&mut parts, &shapes, &design, &n);
+        (parts, crate::board::assembly::bom_lines(session, p, &n))
+    };
     let (revision, date) = super::title::of(session, board);
     let p = session.project();
     let b = crate::board::cmd::find(p, board.as_str())?;
@@ -327,13 +356,15 @@ pub fn inputs(
         .filter_map(|(occ, l)| l.item.as_ref().ok().map(|pl| (occ.clone(), pl.at)))
         .collect();
     let stem = crate::board::file_stem(&file.name, board, &crate::board::other_stems(p, board));
-    let layers = crate::board::fab::layers(board.as_str(), &shapes).unwrap_or_default();
+    // The files table names the layers: never their geometry (ryueda
+    // 20.E, 27 s on a 10,000-part board).
+    let layers = crate::board::fab::layer_names(shapes.n());
     let drills = crate::board::fab::drills(&shapes);
     let files = super::tables::files_of(
         &stem,
         &layers
             .iter()
-            .map(|l| (l.function.as_str(), l.ext.as_str()))
+            .map(|(f, e)| (f.as_str(), e.as_str()))
             .collect::<Vec<_>>(),
         &drills.iter().map(|(f, _)| f.as_str()).collect::<Vec<_>>(),
     );
@@ -342,12 +373,14 @@ pub fn inputs(
         document: document.to_string(),
         design: file.design.to_string(),
         standard: super::project_standard(p),
-        stackup: crate::board::stackup::of(&file),
+        stackup: crate::board::stackup::of(&p.presets, &file),
         impedance,
         files,
         file,
         shapes,
         placements,
+        parts,
+        bom,
         title: crate::pdf::TitleBlock {
             revision,
             date,
@@ -361,14 +394,41 @@ pub(crate) mod tests {
     use super::*;
     use crate::board::document::{DOCUMENT_KIND, Document, FORMAT};
 
+    #[test]
+    fn inputs_name_the_layers_without_building_them() {
+        let (_dir, p, id) = crate::board::shapes::tests::placed_on_disk(&[]);
+        let mut s = crate::session::Session::open(&p.root).unwrap();
+        let shapes = s.board_shapes(&id).unwrap();
+        let names = crate::board::fab::layer_names(shapes.n());
+        let built = crate::board::fab::layers(id.as_str(), &shapes).unwrap();
+        assert_eq!(
+            names,
+            built
+                .iter()
+                .map(|l| (l.function.clone(), l.ext.clone()))
+                .collect::<Vec<_>>()
+        );
+        let before = crate::board::fab::BUILT.with(std::cell::Cell::get);
+        let doc = crate::id::Id::parse("fab", "document").unwrap();
+        let inp = super::inputs(&mut s, &id, &doc).unwrap();
+        assert!(!inp.files.is_empty());
+        assert_eq!(
+            crate::board::fab::BUILT.with(std::cell::Cell::get),
+            before,
+            "inputs built a Gerber layer"
+        );
+    }
+
     /// The resolve fixture as a build's inputs.
     pub(crate) fn inputs() -> Inputs {
         let (file, shapes) = crate::board::document::resolve::tests::fixture();
-        let stackup = crate::board::stackup::of(&file);
+        let stackup = crate::board::stackup::of(&Default::default(), &file);
         Inputs {
             stackup,
             impedance: Vec::new(),
             files: Vec::new(),
+            parts: Vec::new(),
+            bom: Vec::new(),
             board: "b".into(),
             document: "fab".into(),
             design: "d".into(),
@@ -424,6 +484,35 @@ pub(crate) mod tests {
         assert!(caption < low, "caption {caption} over d1 {low}");
         // The same document builds the same items twice.
         assert_eq!(build(&doc(PLACED), &inputs()).sheets[0].items, s.items);
+    }
+
+    #[test]
+    fn an_assembly_view_builds_its_parts() {
+        let text = PLACED
+            .replace("\"type\":\"fabrication\"", "\"type\":\"assembly\"")
+            .replace("\"content\":\"fabrication\"", "\"content\":\"assembly\"");
+        let mut i = inputs();
+        i.parts = vec![crate::board::document::parts::Part {
+            occurrence: "s1/u1".into(),
+            label: "U1".into(),
+            value: None,
+            bottom: false,
+            at: [20_000_000, 15_000_000],
+            rotation_mdeg: 0,
+            dnp: false,
+            owner: "b:U1".into(),
+            marks: Default::default(),
+        }];
+        let b = build(&doc(&text), &i);
+        let has = |t: &str| {
+            b.sheets[0]
+                .items
+                .iter()
+                .any(|it| matches!(it, Item::Text { text, .. } if text == t))
+        };
+        assert!(has("U1"));
+        assert!(has("ASSEMBLY VIEW"));
+        assert!(!has("FABRICATION VIEW"));
     }
 
     #[test]

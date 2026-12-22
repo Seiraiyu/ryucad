@@ -89,6 +89,18 @@ pub struct Translated {
     /// Directives: a marker symbol's uid (one pin where the directive
     /// meets a wire) and the directive's parameters.
     pub directives: Vec<Directive>,
+    /// Each harness bundle's group text (`NAME{A B}`) and its type's
+    /// name and members as the sheet or the project's `.Harness` files
+    /// give them (plan 18.C): what becomes a harness type.
+    pub harness_types: BTreeMap<String, HarnessType>,
+}
+
+/// A harness bundle's type: its name and members, each as written (bus
+/// notation kept), in order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HarnessType {
+    pub name: String,
+    pub members: Vec<String>,
 }
 
 /// A directive: its marker's uid and its parameters.
@@ -365,6 +377,7 @@ pub fn sheet(
     parts: &[Part],
     join: Join,
     power: &BTreeSet<String>,
+    defs: &super::harness_file::Defs,
 ) -> Result<Translated, Error> {
     let snap_pt = |p: [i64; 2], i: usize| snap_point(p, source, &format!("record {i}"));
     let mut s = Sheet {
@@ -485,7 +498,7 @@ pub fn sheet(
         uids.push(uid);
     }
     items.insert(POWER.to_owned(), power_item());
-    let harness = harnesses(source, doc, join)?;
+    let mut harness = harnesses(source, doc, join, defs)?;
     s.buses.extend(harness.lines.iter().cloned());
     s.labels.extend(harness.labels.iter().cloned());
     for (i, r) in doc.recs.iter().enumerate() {
@@ -645,6 +658,7 @@ pub fn sheet(
         stacked,
         uids,
         directives,
+        harness_types: std::mem::take(&mut harness.types),
     })
 }
 
@@ -658,16 +672,20 @@ struct Harnesses {
     labels: Vec<Label>,
     /// Harness ports' texts, by record.
     ports: BTreeMap<usize, String>,
+    /// Bundles' types, by group text.
+    types: BTreeMap<String, HarnessType>,
 }
 
 /// A harness bundle's things: its connectors, harness ports' names,
-/// harness entries' names, net labels' texts and harness ports' records.
+/// harness entries' names, net labels' texts, harness ports' records and
+/// the harness types its ports and entries name.
 type Bundle = (
     Vec<usize>,
     Vec<String>,
     Vec<String>,
     Vec<String>,
     Vec<usize>,
+    Vec<String>,
 );
 
 /// A point on a segment, ends included (exact integers).
@@ -688,7 +706,12 @@ fn on_segment(p: Point, a: Point, b: Point) -> bool {
 /// signal harnesses are a bundle, named by its harness port, else its
 /// harness sheet entry, else a net label on it, else a connector's type
 /// label; its connectors' entries of one name are one net.
-fn harnesses(source: &str, doc: &SchDoc, join: Join) -> Result<Harnesses, Error> {
+fn harnesses(
+    source: &str,
+    doc: &SchDoc,
+    join: Join,
+    defs: &super::harness_file::Defs,
+) -> Result<Harnesses, Error> {
     let mut h = Harnesses::default();
     let a = &doc.additional;
     if a.is_empty() {
@@ -723,7 +746,7 @@ fn harnesses(source: &str, doc: &SchDoc, join: Join) -> Result<Harnesses, Error>
     enum On {
         Connector(usize),
         Port(usize, String),
-        Entry(String),
+        Entry(String, String),
         Label(String),
     }
     let mut on: Vec<(Point, On)> = Vec::new();
@@ -767,7 +790,10 @@ fn harnesses(source: &str, doc: &SchDoc, join: Join) -> Result<Harnesses, Error>
                     let at = entry_point(&doc.recs[o].props, p);
                     on.push((
                         snap_point(at, source, &format!("record {i}"))?,
-                        On::Entry(p.get("Name").unwrap_or("").trim().to_uppercase()),
+                        On::Entry(
+                            p.get("Name").unwrap_or("").trim().to_uppercase(),
+                            p.get("HarnessType").unwrap_or("").trim().to_uppercase(),
+                        ),
                     ));
                 }
             }
@@ -852,8 +878,19 @@ fn harnesses(source: &str, doc: &SchDoc, join: Join) -> Result<Harnesses, Error>
             On::Port(i, name) => {
                 b.1.push(name.clone());
                 b.4.push(*i);
+                b.5.push(
+                    doc.recs[*i]
+                        .props
+                        .get("HarnessType")
+                        .unwrap_or("")
+                        .trim()
+                        .to_uppercase(),
+                );
             }
-            On::Entry(name) => b.2.push(name.clone()),
+            On::Entry(name, ty) => {
+                b.2.push(name.clone());
+                b.5.push(ty.clone());
+            }
             On::Label(name) if touches[k] => b.3.push(name.clone()),
             On::Label(_) => {}
         }
@@ -863,7 +900,7 @@ fn harnesses(source: &str, doc: &SchDoc, join: Join) -> Result<Harnesses, Error>
         Join::Global => LabelKind::Global,
     };
     let mut synthetic = 0;
-    for (g, (conns, ports, entries, labels, port_recs)) in bundles {
+    for (g, (conns, ports, entries, labels, port_recs, tys)) in bundles {
         if conns.is_empty() && ports.is_empty() && entries.is_empty() {
             continue;
         }
@@ -882,12 +919,14 @@ fn harnesses(source: &str, doc: &SchDoc, join: Join) -> Result<Harnesses, Error>
             .or(entries.first())
             .or(labels.first())
             .cloned()
-            .or(type_label)
+            .or(type_label.clone())
             .unwrap_or_else(|| {
                 synthetic += 1;
                 format!("HARNESS{synthetic}")
             });
         let mut members: Vec<String> = Vec::new();
+        // The connectors' entries as written (bus notation kept).
+        let mut conn_members: Vec<String> = Vec::new();
         for &c in &conns {
             let at = sch::raw_point(&a[c].props, "Location");
             let w = sch::raw(&a[c].props, "XSize");
@@ -915,6 +954,9 @@ fn harnesses(source: &str, doc: &SchDoc, join: Join) -> Result<Harnesses, Error>
                     shape: None,
                     uuid: format!("harness:{e}"),
                 });
+                if !conn_members.contains(&m) {
+                    conn_members.push(m.clone());
+                }
                 // A bus entry's members, so the group is KiCad's.
                 let expanded = crate::kicad::hier::bus_members(&m, &BTreeMap::new())
                     .unwrap_or_else(|| vec![m.clone()]);
@@ -925,7 +967,35 @@ fn harnesses(source: &str, doc: &SchDoc, join: Join) -> Result<Harnesses, Error>
                 }
             }
         }
+        // The type its ports and entries name, else its connector's type
+        // label, else the bundle's own name.
+        let ty = tys
+            .iter()
+            .find(|t| !t.is_empty())
+            .cloned()
+            .or(type_label.clone())
+            .unwrap_or_else(|| name.clone());
+        let def = defs.get(&ty);
+        // No connector here: the members are the type's, from the
+        // project's `.Harness` files (titan's sheets pass harnesses
+        // through with no connector of their own).
+        if members.is_empty() && def.is_some() {
+            members = super::harness_file::leaves(&ty, defs, crate::harness::MAX_DEPTH);
+        }
         let group = format!("{name}{{{}}}", members.join(" "));
+        if !members.is_empty() {
+            let typed = match def {
+                Some(d) => d.members.iter().map(|m| m.to_uppercase()).collect(),
+                None => conn_members.clone(),
+            };
+            h.types.insert(
+                group.clone(),
+                HarnessType {
+                    name: def.map_or(ty.clone(), |d| d.name.to_uppercase()),
+                    members: typed,
+                },
+            );
+        }
         // The bundle's own bus label, where its first thing touches it.
         if let Some((pt, _)) = on
             .iter()
@@ -1009,7 +1079,15 @@ mod tests {
     fn joined(recs: &[&str], join: Join) -> (Translated, crate::kicad::connect::Connect) {
         let d = read(&schdoc(recs, None)).unwrap();
         let ps = parts(&d);
-        let t = sheet("a.SchDoc", &d, &ps, join, &["GND".to_owned()].into()).unwrap();
+        let t = sheet(
+            "a.SchDoc",
+            &d,
+            &ps,
+            join,
+            &["GND".to_owned()].into(),
+            &Default::default(),
+        )
+        .unwrap();
         let mut pins = Vec::new();
         for (i, si) in t.sheet.symbols.iter().enumerate() {
             let it = &t.items[&si.lib_name];
@@ -1116,7 +1194,15 @@ mod tests {
             None,
         ))
         .unwrap();
-        let t = sheet("a", &d, &[], Join::Hierarchical, &BTreeSet::new()).unwrap();
+        let t = sheet(
+            "a",
+            &d,
+            &[],
+            Join::Hierarchical,
+            &BTreeSet::new(),
+            &Default::default(),
+        )
+        .unwrap();
         let s = &t.sheet.sheets[0];
         assert_eq!(
             (s.name.as_str(), s.file.as_str()),

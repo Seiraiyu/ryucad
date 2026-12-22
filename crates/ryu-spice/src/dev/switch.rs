@@ -22,7 +22,7 @@
 
 use crate::Error;
 use crate::circuit::{ModelParams, Node};
-use crate::core::{AcLoad, C64, Device, Init, Load, Mode, Var};
+use crate::core::{AcLoad, C64, Device, Init, Load, Mode, Trunc, Var};
 
 /// What controls a switch.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -154,7 +154,7 @@ impl Device for Switch {
     }
 
     fn states(&self) -> usize {
-        1
+        2
     }
 
     fn set_states(&mut self, first: usize) {
@@ -179,7 +179,32 @@ impl Device for Switch {
             ctx.unconverged(&self.name);
         }
         ctx.state0[self.s] = if on { 1.0 } else { 0.0 };
+        ctx.state0[self.s + 1] = control;
         ctx.conductance(self.p, self.n, self.conductance(on));
+    }
+
+    fn trunc(&self, ctx: &Trunc) -> f64 {
+        let [s0, s1, ..] = ctx.states;
+        let control = s0[self.s + 1];
+        let change = control - s1[self.s + 1];
+        let margin = match self.control {
+            Control::Voltage(..) => 0.05,
+            Control::Current(_) => 5e-5,
+        };
+        let on = s0[self.s] != 0.0;
+        let m = self.model;
+        if !on {
+            let to = m.threshold + m.hysteresis;
+            if control < to && change > 0.0 {
+                return ((to - control) * 0.75 + margin) / change * ctx.deltas[0];
+            }
+        } else {
+            let to = m.threshold - m.hysteresis;
+            if control > to && change < 0.0 {
+                return ((to - control) * 0.75 - margin) / change * ctx.deltas[0];
+            }
+        }
+        f64::INFINITY
     }
 
     fn ac_load(&self, ctx: &mut AcLoad) {
@@ -249,5 +274,67 @@ mod tests {
                 "{kind} {values:?}"
             );
         }
+    }
+    use crate::core::Options;
+
+    /// The step `SWtrunc` allows, from states `[on, control]` now and a
+    /// step `delta` back.
+    fn allowed(s: &Switch, now: [f64; 2], before: [f64; 2], delta: f64) -> f64 {
+        let o = Options::default();
+        let none = [0.0; 2];
+        s.trunc(&Trunc {
+            states: [&now, &before, &none, &none],
+            deltas: [delta; 4],
+            integration: crate::core::Integration::default(),
+            options: &o,
+        })
+    }
+
+    /// `SWtrunc` by hand (vt 1, vh 0.5: on at 1.5, off at 0.5). Off with
+    /// the control rising 0.1 V a 10 µs step from 1.4 V, it may go
+    /// `(0.1·0.75 + 0.05)/0.1` steps, 12.5 µs. On and falling from
+    /// 0.6 V, the same. A control moving away from its threshold, or
+    /// past it, doesn't limit the step. A current-controlled switch's
+    /// margin is 5e-5 A.
+    #[test]
+    fn the_step_stops_short_of_the_next_threshold() {
+        let m = SwitchModel {
+            threshold: 1.0,
+            hysteresis: 0.5,
+            ron: 10.0,
+            roff: 1e6,
+        };
+        let s = Switch::new("s1", 1, 0, Control::Voltage(2, 0), m, None);
+        let near = |a: f64, b: f64| (a - b).abs() <= 1e-12 * b;
+        assert!(near(allowed(&s, [0.0, 1.4], [0.0, 1.3], 1e-5), 1.25e-5));
+        assert!(near(allowed(&s, [1.0, 0.6], [1.0, 0.7], 1e-5), 1.25e-5));
+        assert_eq!(allowed(&s, [0.0, 1.3], [0.0, 1.4], 1e-5), f64::INFINITY);
+        assert_eq!(allowed(&s, [1.0, 1.6], [1.0, 1.4], 1e-5), f64::INFINITY);
+        let m = SwitchModel {
+            threshold: 1e-3,
+            hysteresis: 0.0,
+            ron: 10.0,
+            roff: 1e6,
+        };
+        let w = Switch::new("w1", 1, 0, Control::Current(3), m, None);
+        assert!(near(
+            allowed(&w, [0.0, 0.9e-3], [0.0, 0.8e-3], 1e-5),
+            1.25e-5
+        ));
+    }
+
+    /// The control's value is kept beside the state, every load.
+    #[test]
+    fn the_control_is_kept_beside_the_state() {
+        let m = SwitchModel {
+            threshold: 1.0,
+            hysteresis: 0.5,
+            ron: 10.0,
+            roff: 1e6,
+        };
+        let s = Switch::new("s1", 1, 0, Control::Voltage(2, 0), m, None);
+        assert_eq!(s.states(), 2);
+        let states = crate::dev::testing::settle(&s, &[0.0, 0.0, 1.7]);
+        assert_eq!(states, [1.0, 1.7]);
     }
 }

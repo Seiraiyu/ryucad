@@ -20,7 +20,7 @@ ryu-session = { path = "../crates/ryu-session" }
 # Compound files, and the writer the targets build them with (ryueda 11.C).
 ryu-cfb = { path = "../crates/ryu-cfb", features = ["testing"] }
 ryu-ipc2581 = { path = "../crates/ryu-ipc2581", features = ["testing"] }
-ryu-copper = { path = "../crates/ryu-copper" }
+ryu-copper = { path = "../crates/ryu-copper", features = ["testing"] }
 ryu-route = { path = "../crates/ryu-route" }
 # SPICE text and the engine (ryueda 12.A and 12.B).
 ryu-spice = { path = "../crates/ryu-spice" }
@@ -277,6 +277,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "rule"
+path = "fuzz_targets/rule.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "eda_batch"
 path = "fuzz_targets/eda_batch.rs"
 test = false
@@ -486,6 +493,12 @@ doc = false
 [[bin]]
 name = "envelope"
 path = "fuzz_targets/envelope.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "board_document"
+path = "fuzz_targets/board_document.rs"
 test = false
 doc = false
 

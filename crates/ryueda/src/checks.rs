@@ -9,52 +9,80 @@ use crate::fault::Severity;
 use crate::session::Session;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
-/// One board's delta: the board, its findings before the write, the
-/// findings the write added, and the answer's entry (`{board, revision,
-/// drc}`).
+/// One board's delta: the board, its findings before the write (the dry
+/// run's own, shared), the findings the write added, and the answer's
+/// entry (`{board, revision, drc}`).
 pub struct BoardDelta {
     pub board: crate::id::Id,
-    pub before: Vec<Finding>,
+    pub before: Vec<Arc<Finding>>,
     pub added: Vec<Finding>,
     pub json: Value,
 }
 
 /// Each board whose state the write's dry run put aside (every board
 /// whose key the write moved), with its delta, in board order. Empty
-/// outside a dry run.
+/// outside a dry run. The findings before are the dry run's, shared, and
+/// only those the write added are cloned, once (ryueda 21.D: cloning
+/// every finding before and after, and judging the delta twice, was
+/// 112-117 ms of a scale-board write).
 pub fn boards(session: &mut Session) -> Vec<BoardDelta> {
-    let befores: Vec<(crate::id::Id, Vec<Finding>)> = match session.dry_before() {
+    let _s = crate::profile::stage("checks.boards");
+    let mut befores: Vec<(crate::id::Id, Vec<Arc<Finding>>)> = match session.dry_before() {
         Some((_, lives)) => lives
             .into_iter()
             .map(|(i, f)| (i.clone(), f.to_vec()))
             .collect(),
         None => return Vec::new(),
     };
+    // A board only documents were written under kept its state: what it
+    // finds now it found before (ryueda 20.E), so its delta is empty.
+    for id in session.dry_same() {
+        if let Some(now) = drc::now(session, &id) {
+            befores.push((id, now.into_iter().map(Arc::new).collect()));
+        }
+    }
     let mut out = Vec::new();
     for (id, before) in befores {
         // A board the write deleted has nothing to say.
         if !session.project().boards.contains_key(&id) {
             continue;
         }
-        let was: BTreeSet<String> = before.iter().map(|f| f.id.clone()).collect();
-        let mut added: Vec<Finding> = drc::now(session, &id)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|f| !was.contains(&f.id))
-            .collect();
-        // ryueda 16.B: the guard's refusal shows these, fixes and all.
-        if let Ok(c) = session.board_check(&id) {
-            drc::with_fixes(&c, id.as_str(), &mut added);
-        }
         let revision = session
             .project()
             .boards
             .get(&id)
             .map(|b| b.revision.clone());
-        let delta = drc::delta(session, &id, Some(before.clone()));
+        let (added, drc) = match session.board_check(&id) {
+            Ok(c) => {
+                let was: BTreeSet<&str> = before.iter().map(|f| f.id.as_str()).collect();
+                let is: BTreeSet<&str> = c.findings.iter().map(|f| f.id.as_str()).collect();
+                let removed: Vec<&str> = was.iter().copied().filter(|i| !is.contains(i)).collect();
+                let mut added: Vec<Finding> = c
+                    .findings
+                    .iter()
+                    .filter(|f| !was.contains(f.id.as_str()))
+                    .cloned()
+                    .collect();
+                // A brief answer shows the added without their fixes.
+                let brief = (!session.batching && session.brief)
+                    .then(|| drc::delta_json(&c, &added, &removed, true));
+                // ryueda 16.B: the guard's refusal shows these, fixes and all.
+                drc::with_fixes(&c, id.as_str(), &mut added);
+                // A batch's op: the end state is checked once (ryueda 15.B).
+                let drc = if session.batching {
+                    Value::Null
+                } else {
+                    brief.unwrap_or_else(|| drc::delta_json(&c, &added, &removed, false))
+                };
+                (added, drc)
+            }
+            Err(e) if !session.batching => (Vec::new(), json!({"error": e})),
+            Err(_) => (Vec::new(), Value::Null),
+        };
         out.push(BoardDelta {
-            json: json!({"board": format!("board/{id}"), "revision": revision, "drc": delta}),
+            json: json!({"board": format!("board/{id}"), "revision": revision, "drc": drc}),
             board: id,
             before,
             added,
@@ -138,4 +166,38 @@ pub fn erc_brief(full: Vec<Value>) -> Vec<Value> {
             e
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A write's board deltas share the findings before and clone only
+    /// those it added (ryueda 21.D: every finding cloned twice, and the
+    /// delta judged twice, was 112-117 ms of a scale-board write).
+    #[test]
+    fn a_writes_board_deltas_clone_only_what_it_added() {
+        let (_d, mut s) = crate::board::shapes::tests::session_with_via_in_pour();
+        let b = crate::id::Id::parse("b", "board").unwrap();
+        let had = s.board_check(&b).unwrap().findings.len();
+        assert!(had > 0, "the board has findings to clone");
+        s.begin_dry();
+        let mut w = crate::write::Writes::default();
+        w.0.push((
+            "erc.json".into(),
+            Some(crate::validate::tests::erc("warning")),
+        ));
+        crate::write::commit(&mut s, "erc", w).unwrap();
+        let _ = s.board_check(&b).unwrap();
+        let before = drc::CLONES.with(|c| c.get());
+        let out = boards(&mut s);
+        let cloned = drc::CLONES.with(|c| c.get()) - before;
+        let added: usize = out.iter().map(|d| d.added.len()).sum();
+        assert_eq!(out.len(), 1, "the board is put aside");
+        assert!(
+            cloned <= added,
+            "{cloned} clones for {added} added of {had}"
+        );
+        s.end_dry();
+    }
 }

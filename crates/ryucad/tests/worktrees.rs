@@ -456,3 +456,53 @@ fn a_worktree_added_with_dash_c_lands_beside_the_project() {
     assert_eq!(v["path"], json!(side), "{v}");
     assert!(!r.root.join("side").exists());
 }
+
+/// #1676: `ryucad git install` from a linked worktree with a relative
+/// `-C` registers the drivers: the binary is in no checkout of the clone
+/// (ryu-git's `drivers::holding`, which ryucad shares).
+#[test]
+fn git_install_from_a_linked_worktree_with_a_relative_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let top = d.path();
+    let (main, wt) = (top.join("repos/acme/w"), top.join("worktrees/w1"));
+    fs::create_dir_all(&main).unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        let out = ryupdm::git_env::isolated()
+            .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .env("HOME", top)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("GIT_CONFIG_GLOBAL")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&main, &["init", "-q", "-b", "main"]);
+    git(&main, &["commit", "-q", "--allow-empty", "-m", "x"]);
+    git(&main, &["worktree", "add", "-q", wt.to_str().unwrap()]);
+    fs::create_dir(wt.join("mech")).unwrap();
+    let out = Command::cargo_bin("ryucad")
+        .unwrap()
+        .args(["-C", "mech", "git", "install"])
+        .current_dir(&wt)
+        .env("HOME", top)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_CONFIG_GLOBAL")
+        .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+        .env("RYUCAD_NO_DAEMON", "1")
+        .env("RYUCAD_RUNTIME_DIR", top.join("run"))
+        .env("RYUCAD_CONFIG_DIR", top.join("config"))
+        .env("RYUCAD_CACHE_DIR", top.join("cache"))
+        .output()
+        .unwrap();
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["result"]["skipped"], Value::Null, "{v}");
+    let config = fs::read_to_string(main.join(".git/config")).unwrap();
+    assert!(config.contains("[merge \"ryucad\"]"), "{config}");
+}
