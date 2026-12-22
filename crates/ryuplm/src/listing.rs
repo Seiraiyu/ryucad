@@ -79,6 +79,18 @@ pub struct Listing {
     built: u64,
     rows: Vec<Row>,
     orders: BTreeMap<Sort, Arc<Vec<u32>>>,
+    /// Every row's `hay` in row order, each ended by a NUL, and where
+    /// each starts: what a text filter scans once (#1178). Built at the
+    /// first text filter after the rows last changed.
+    text: Option<(String, Vec<u32>)>,
+}
+
+/// A text filter's rows: bit `k` of word `k / 64` is row `k`'s.
+pub type Matches = Vec<u64>;
+
+/// Whether row `k` is among `m`.
+pub fn matched(m: &Matches, k: u32) -> bool {
+    m[(k / 64) as usize] >> (k % 64) & 1 == 1
 }
 
 impl Listing {
@@ -89,6 +101,40 @@ impl Listing {
 
     pub fn built(&self) -> u64 {
         self.built
+    }
+
+    /// The rows whose `hay` holds `needle` (already lower-cased): one
+    /// scan of every row's text, whatever the sort (#1178).
+    pub fn matching(&mut self, needle: &str) -> Matches {
+        let (buf, starts) = self.text.get_or_insert_with(|| {
+            let mut buf = String::with_capacity(self.rows.iter().map(|r| r.hay.len() + 1).sum());
+            let mut starts = Vec::with_capacity(self.rows.len());
+            for r in &self.rows {
+                starts.push(buf.len() as u32);
+                buf.push_str(&r.hay);
+                buf.push('\0');
+            }
+            (buf, starts)
+        });
+        let mut m = vec![0u64; self.rows.len().div_ceil(64)];
+        if needle.contains('\0') {
+            // A NUL could match across rows: each row on its own.
+            for (k, r) in self.rows.iter().enumerate() {
+                if r.hay.contains(needle) {
+                    m[k / 64] |= 1 << (k % 64);
+                }
+            }
+            return m;
+        }
+        let mut k = 0usize;
+        for (at, _) in buf.match_indices(needle) {
+            // The row holding byte `at`: starts only grow, so walk on.
+            while k + 1 < starts.len() && starts[k + 1] as usize <= at {
+                k += 1;
+            }
+            m[k / 64] |= 1 << (k % 64);
+        }
+        m
     }
 
     /// Row indices in `sort`'s order: by its key, then by ID. A key an
@@ -236,6 +282,7 @@ fn build(session: &mut Session, key: Key, built: u64) -> Listing {
         built,
         rows,
         orders: BTreeMap::new(),
+        text: None,
     }
 }
 
@@ -358,6 +405,44 @@ mod tests {
         assert_eq!(Sort::parse("nope"), None);
     }
 
+    /// #1178: one scan of the listing's text finds the rows a search of
+    /// each row's own text finds, a needle with a NUL in it too.
+    #[test]
+    fn the_text_scan_finds_each_rows_own_matches() {
+        let (_d, root) = catalogue();
+        let (files, _) = crate::testing::structure("scan", 150);
+        for (p, b) in files {
+            if p == crate::catalogue::MANIFEST {
+                continue;
+            }
+            let at = root.join(&p);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, b).unwrap();
+        }
+        let mut s = Session::open(&root).unwrap();
+        let mut l = of(&mut s);
+        assert!(l.rows().len() > 100, "{} rows", l.rows().len());
+        for t in [
+            "item",
+            "item 1",
+            "mech",
+            "\n",
+            "0\n",
+            "1\0item",
+            "",
+            "nothing like it",
+        ] {
+            let m = l.matching(t);
+            let own: Vec<bool> = l.rows().iter().map(|r| r.hay.contains(t)).collect();
+            let scanned: Vec<bool> = (0..l.rows().len() as u32).map(|k| matched(&m, k)).collect();
+            assert_eq!(scanned, own, "{t:?}");
+        }
+        assert!(
+            l.matching("item").iter().any(|w| *w != 0),
+            "something matches"
+        );
+    }
+
     #[test]
     fn rows_sort_by_compliance_worst_first() {
         use crate::compliance::Status;
@@ -394,6 +479,7 @@ mod tests {
                 row("0000000000004", vec![Status::Unknown, Status::Compliant]),
             ],
             orders: BTreeMap::new(),
+            text: None,
         };
         let order: Vec<u32> = l.order(Sort::Compliance).to_vec();
         assert_eq!(order, [1, 3, 2, 0]);
