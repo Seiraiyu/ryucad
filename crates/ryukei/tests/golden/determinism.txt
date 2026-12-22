@@ -1,5 +1,5 @@
 analytic 77486439ba83b83f
-bead_ends 53ea0546f066571f
+bead_ends 99188ea1475e0925
 beads_and_offsets 3557a2d78ba661aa
 bend_ends 6caf9355a17b870c
 bent e6534789b55ed891
