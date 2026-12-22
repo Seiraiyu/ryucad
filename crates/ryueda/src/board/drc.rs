@@ -365,7 +365,24 @@ fn copper_in(c: &Connectivity, incomplete: bool, measured: &connect::Measured) -
             }),
         ));
     }
+    let mut mismatched: BTreeSet<usize> = BTreeSet::new();
     for s in &c.report.shorts {
+        // ryueda 16.E: a jumper's or net tie's own copper between its
+        // pads is the tie, not a short; an open jumper's is a mismatch.
+        let nets: BTreeSet<&String> = s.nets.iter().map(|(n, _)| n).collect();
+        // Every item of its island: a net-less graphic makes no contact.
+        let items: Vec<Key> = if c.built.ties.is_empty() {
+            Vec::new()
+        } else {
+            c.copper
+                .island(&Node::Piece(s.island.0.clone(), s.island.1))
+                .map(|i| i.items.to_vec())
+                .unwrap_or_default()
+        };
+        if let Some(t) = own_tie(c, &nets, items.iter()) {
+            tie_mismatch(c, t, &mut mismatched, &mut out);
+            continue;
+        }
         let refs: Vec<String> = s
             .nets
             .iter()
@@ -585,13 +602,75 @@ fn netless(c: &Connectivity, incomplete: bool) -> Vec<Finding> {
 /// Islands no netlist point landed on whose items claim two nets or more:
 /// the compare has no pad to judge them by, and clearance sees one
 /// island, so they are shorts here, with the touching pairs of items.
+/// The tie whose own copper alone makes a short (ryueda 16.E), by its
+/// index in the board's ties: the short's nets are exactly the tie's
+/// pads' nets, two or more, and every item of its island (`keys`) is one
+/// of the tie's pads or a copper graphic of its part. Any other copper (a track,
+/// another part's) makes it a short as before.
+fn own_tie<'a>(
+    c: &Connectivity,
+    nets: &BTreeSet<&String>,
+    keys: impl Iterator<Item = &'a Key> + Clone,
+) -> Option<usize> {
+    if nets.len() < 2 {
+        return None;
+    }
+    c.built.ties.iter().position(|t| {
+        let tied: BTreeSet<&String> = t.pads.iter().filter_map(|p| p.2.as_ref()).collect();
+        if tied != *nets {
+            return false;
+        }
+        let mut any = false;
+        let own = keys.clone().all(|k| {
+            any = true;
+            match k {
+                Key::Pad { occ, pad, .. } | Key::PadDrill { occ, pad } => {
+                    *occ == t.occurrence && t.pads.iter().any(|p| p.0 == *pad)
+                }
+                Key::Graphic { occ, .. } => *occ == t.occurrence,
+                _ => false,
+            }
+        });
+        any && own
+    })
+}
+
+/// An open jumper's copper joining its pads (ryueda 16.E): one
+/// `jumper_state_mismatch` a tie, however many shorts its copper makes.
+/// A bridged one's is its tie, and nothing is said.
+fn tie_mismatch(c: &Connectivity, t: usize, done: &mut BTreeSet<usize>, out: &mut Vec<Finding>) {
+    let tie = &c.built.ties[t];
+    if tie.state != crate::libcomp::JumperState::Open || !done.insert(t) {
+        return;
+    }
+    let pads = tie.numbers();
+    out.push(finding(
+        Code::JumperStateMismatch,
+        Severity::Error,
+        c.built.board.as_str(),
+        vec![tie.owner.clone()],
+        format!(
+            "{} is open, but its copper joins pads {}",
+            tie.owner,
+            pads.join(", ")
+        ),
+        json!({"part": tie.owner, "state": "open", "pads": pads}),
+    ));
+}
+
 fn pad_free_shorts(c: &Connectivity, incomplete: bool) -> Vec<Finding> {
     let board = c.built.board.as_str();
     let net_of = |k: &Key| c.copper.item(k).and_then(|it| it.net.clone());
     let mut out = Vec::new();
+    let mut mismatched: BTreeSet<usize> = BTreeSet::new();
     for island in c.view.iter() {
         let claims: BTreeSet<&String> = island.claims.iter().collect();
         if claims.len() < 2 || pointed(c, &island.id) {
+            continue;
+        }
+        // ryueda 16.E: an island of a jumper's own copper alone.
+        if let Some(t) = own_tie(c, &claims, island.pieces.iter().map(|(k, _)| k)) {
+            tie_mismatch(c, t, &mut mismatched, &mut out);
             continue;
         }
         let mut contacts: BTreeSet<[String; 2]> = BTreeSet::new();
@@ -8835,16 +8914,103 @@ mod tests {
         assert_eq!(cl[0].refs, ["b:track/t1", "b:u1#graphic/g1"]);
     }
 
-    /// Net ties aren't modelled (#1381): copper joining two nets' pads is
-    /// a short, a graphic's as any other's.
+    /// A two-pad jumper `j1` on nets `a` and `b` (ryueda 16.E): pads 1 and
+    /// 2 2 mm apart, joined by its own copper graphic when `bridge` is set.
+    fn jumper(state: Option<crate::libcomp::JumperState>, bridge: bool) -> BoardShapes {
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("j1", "1", (2 * MM, 5 * MM), (600 * UM, 600 * UM), Some("a"))
+            .smd("j1", "2", (4 * MM, 5 * MM), (600 * UM, 600 * UM), Some("b"));
+        if bridge {
+            s.copper_graphic("j1", "g1", 0, (3 * MM, 5 * MM), (1600 * UM, 200 * UM));
+        }
+        if let Some(state) = state {
+            s.ties.push(super::super::shapes::TieInfo {
+                occurrence: "j1".into(),
+                owner: "b:j1".into(),
+                state,
+                pads: ["1", "2"]
+                    .iter()
+                    .zip(["a", "b"])
+                    .map(|(n, net)| ((*n).into(), Some((*n).into()), Some(net.into())))
+                    .collect(),
+            });
+        }
+        s
+    }
+
+    /// ryueda 16.E (was "net ties aren't modelled", #1381): with no
+    /// jumper, copper joining two nets' pads is a short, a graphic's as
+    /// any other's; an open jumper's own bridge is a mismatch instead.
     #[test]
-    fn a_copper_graphic_between_two_nets_pads_is_a_short() {
+    fn an_open_jumpers_bridge_is_a_mismatch_and_a_plain_parts_is_a_short() {
         let mut s = board(20 * MM, 10 * MM);
         s.smd("r1", "1", (2 * MM, 5 * MM), (600 * UM, 600 * UM), Some("a"))
             .smd("r2", "1", (4 * MM, 5 * MM), (600 * UM, 600 * UM), Some("b"))
             .copper_graphic("u1", "g1", 0, (3 * MM, 5 * MM), (1600 * UM, 200 * UM));
         let f = copper(&connect::connect("b", &s), false);
         assert_eq!(codes(&f), [Code::NetShort], "{f:?}");
+        let s = jumper(Some(crate::libcomp::JumperState::Open), true);
+        let f = copper(&connect::connect("b", &s), false);
+        assert_eq!(codes(&f), [Code::JumperStateMismatch], "{f:?}");
+    }
+
+    #[test]
+    fn a_bridged_jumpers_own_bridge_is_its_tie_not_a_short() {
+        let s = jumper(Some(crate::libcomp::JumperState::Bridged), true);
+        let f = copper(&connect::connect("b", &s), false);
+        assert!(f.is_empty(), "{f:?}");
+        // The same copper on a part with no tie is still a short.
+        let s = jumper(None, true);
+        let f = copper(&connect::connect("b", &s), false);
+        assert_eq!(codes(&f), [Code::NetShort], "{f:?}");
+    }
+
+    #[test]
+    fn other_copper_joining_tied_nets_is_still_a_short() {
+        use crate::board::file::CopperLayer;
+        // A track from pad 1 to pad 2 beside the bridge: the short is no
+        // longer the jumper's own copper alone.
+        let mut s = jumper(Some(crate::libcomp::JumperState::Bridged), true);
+        s.track(
+            "t1",
+            "a",
+            CopperLayer::Top,
+            200 * UM,
+            &[(2 * MM, 5 * MM + 250 * UM), (4 * MM, 5 * MM + 250 * UM)],
+        );
+        let f = copper(&connect::connect("b", &s), false);
+        assert!(f.iter().any(|x| x.code == Code::NetShort), "{f:?}");
+        // And with no bridge, the track alone is a short as ever.
+        let mut s = jumper(Some(crate::libcomp::JumperState::Bridged), false);
+        s.track(
+            "t1",
+            "a",
+            CopperLayer::Top,
+            200 * UM,
+            &[(2 * MM, 5 * MM + 250 * UM), (4 * MM, 5 * MM + 250 * UM)],
+        );
+        let f = copper(&connect::connect("b", &s), false);
+        assert!(f.iter().any(|x| x.code == Code::NetShort), "{f:?}");
+    }
+
+    #[test]
+    fn an_open_jumper_with_its_copper_bridged_is_a_mismatch() {
+        let s = jumper(Some(crate::libcomp::JumperState::Open), true);
+        let f = copper(&connect::connect("b", &s), false);
+        assert!(f.iter().all(|x| x.code != Code::NetShort), "{f:?}");
+        let m: Vec<_> = f
+            .iter()
+            .filter(|x| x.code == Code::JumperStateMismatch)
+            .collect();
+        assert_eq!(m.len(), 1, "{f:?}");
+        assert_eq!(m[0].refs, ["b:j1"]);
+        assert_eq!(m[0].details["part"], "b:j1");
+        assert_eq!(m[0].details["state"], "open");
+        assert_eq!(m[0].details["pads"], json!(["1", "2"]));
+        // Open with no bridge: nothing joins, so nothing is said.
+        let s = jumper(Some(crate::libcomp::JumperState::Open), false);
+        let f = copper(&connect::connect("b", &s), false);
+        assert!(f.is_empty(), "{f:?}");
     }
 
     #[test]

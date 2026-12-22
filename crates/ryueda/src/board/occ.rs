@@ -28,6 +28,9 @@ pub struct OccData {
     /// Each pad number's net, as the board names nets.
     pub nets: BTreeMap<String, String>,
     pub dnp: bool,
+    /// A jumper's state and its bridged groups by pad number, empty for
+    /// every pad (ryueda 16.E).
+    pub jumper: Option<(crate::libcomp::JumperState, Vec<Vec<String>>)>,
 }
 
 /// One occurrence of the board's design: its data, shared with the
@@ -156,6 +159,21 @@ impl Held {
                 footprint_error: fp.and_then(|i| errors[i].clone()),
                 nets,
                 dnp: crate::erc::occurrence_dnp(p, o),
+                // Its library component's pin groups, as its pads.
+                jumper: o.jumper.as_ref().map(|(state, j)| {
+                    let groups = j
+                        .groups
+                        .iter()
+                        .map(|g| {
+                            o.pins
+                                .iter()
+                                .filter(|pin| g.contains(&pin.number))
+                                .flat_map(|pin| pin.pads.iter().cloned())
+                                .collect()
+                        })
+                        .collect();
+                    (*state, groups)
+                }),
             };
             occs.push((Arc::new(data), fp));
         }

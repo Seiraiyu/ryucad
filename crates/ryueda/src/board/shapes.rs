@@ -21,6 +21,31 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+/// One group of a part's pads that its jumper or declared net tie joins
+/// (ryueda 16.E): copper of the part's own joining these pads is the tie,
+/// not a short, while the jumper is bridged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TieInfo {
+    /// The placement's occurrence (`s1/u1`).
+    pub occurrence: String,
+    /// `<board>:<label>`.
+    pub owner: String,
+    pub state: crate::libcomp::JumperState,
+    /// Each pad of the group: its name in the footprint, its number and
+    /// its net.
+    pub pads: Vec<(String, Option<String>, Option<String>)>,
+}
+
+impl TieInfo {
+    /// The group's pad numbers, sorted, each once.
+    pub fn numbers(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.pads.iter().filter_map(|p| p.1.clone()).collect();
+        v.sort();
+        v.dedup();
+        v
+    }
+}
+
 /// One pad as an agent routes by it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PadInfo {
@@ -402,6 +427,8 @@ pub struct BoardShapes {
     pub rooms: Vec<RoomInfo>,
     /// Its parts' graphics on copper (#1381).
     pub copper_graphics: Vec<CopperGraphicInfo>,
+    /// Its jumpers' and net ties' pad groups (ryueda 16.E).
+    pub ties: Vec<TieInfo>,
     /// The board's pours as filled (ryueda 7.D).
     pub pours: Vec<super::pour::PourInfo>,
     /// The outline less its cutouts.
@@ -722,6 +749,8 @@ pub struct ObjShapes {
     pub rooms: Vec<RoomInfo>,
     /// Its footprint's graphics on copper, placed (#1381).
     pub copper_graphics: Vec<CopperGraphicInfo>,
+    /// Its jumper's or net tie's pad groups (ryueda 16.E).
+    pub ties: Vec<TieInfo>,
     /// Its footprint's closed `edge` loops, placed (ryueda 9.A), each with
     /// its owner (`<board>:<label>`).
     pub cuts: Vec<(String, Region)>,
@@ -1118,7 +1147,42 @@ fn one(
             });
         }
     }
+    out.ties = ties_of(o, f, &owner, &out.pads);
     out
+}
+
+/// A placement's tie groups (ryueda 16.E): the footprint's declared net
+/// ties, else its library component's jumper groups. A declared net tie
+/// with no jumper state is bridged: joining its nets is its purpose.
+fn ties_of(o: &Occ, f: &Footprint, owner: &str, pads: &[PadInfo]) -> Vec<TieInfo> {
+    let state = o.jumper.as_ref().map(|j| j.0);
+    let (groups, state) = if !f.net_ties.is_empty() {
+        (
+            f.net_ties.clone(),
+            state.unwrap_or(crate::libcomp::JumperState::Bridged),
+        )
+    } else {
+        match &o.jumper {
+            Some((s, g)) => (g.clone(), *s),
+            None => return Vec::new(),
+        }
+    };
+    groups
+        .iter()
+        .filter_map(|g| {
+            let pads: Vec<_> = pads
+                .iter()
+                .filter(|p| p.number.as_ref().is_some_and(|n| g.contains(n)))
+                .map(|p| (p.pad.clone(), p.number.clone(), p.net.clone()))
+                .collect();
+            (pads.len() >= 2).then(|| TieInfo {
+                occurrence: o.reference.clone(),
+                owner: owner.to_owned(),
+                state,
+                pads,
+            })
+        })
+        .collect()
 }
 
 /// What one part would draw at `place`: its pads and its courtyard (the
@@ -1150,6 +1214,7 @@ pub fn footprint_alone(f: &Footprint) -> BoardShapes {
             footprint_error: None,
             nets: BTreeMap::new(),
             dnp: false,
+            jumper: None,
         },
         Some(f),
     );
@@ -1181,6 +1246,7 @@ pub fn footprint_alone(f: &Footprint) -> BoardShapes {
     out.courtyards = one.courtyards;
     out.keepouts = one.keepouts;
     out.copper_graphics = one.copper_graphics;
+    out.ties = one.ties;
     out.notices = one.notices;
     out
 }
@@ -1332,7 +1398,11 @@ fn placement_hash(
         file,
         fp,
         o.reference.as_bytes(),
-        format!("{:?}{:?}{:?}{}", o.refdes, o.value, o.nets, o.dnp).as_bytes(),
+        format!(
+            "{:?}{:?}{:?}{}{:?}",
+            o.refdes, o.value, o.nets, o.dnp, o.jumper
+        )
+        .as_bytes(),
         o.footprint_ref.as_deref().unwrap_or_default().as_bytes(),
         nets.as_bytes(),
     ])
@@ -2007,6 +2077,7 @@ pub fn assemble(
         out.rooms.extend(piece.rooms.iter().cloned());
         out.copper_graphics
             .extend(piece.copper_graphics.iter().cloned());
+        out.ties.extend(piece.ties.iter().cloned());
         notices.extend(piece.notices.iter().cloned());
     }
     drop(concat);
@@ -2051,6 +2122,7 @@ struct Counts {
     keepouts: usize,
     rooms: usize,
     copper_graphics: usize,
+    ties: usize,
     notices: usize,
     /// By layer name, in name order.
     layers: Vec<(String, usize)>,
@@ -2070,6 +2142,7 @@ impl Counts {
             c.keepouts += x.keepouts.len();
             c.rooms += x.rooms.len();
             c.copper_graphics += x.copper_graphics.len();
+            c.ties += x.ties.len();
             c.notices += x.notices.len();
             for (l, _, _) in &x.layers {
                 *layers.entry(l.as_str()).or_default() += 1;
@@ -2362,6 +2435,7 @@ pub fn assemble_edit(
         keepouts: edit!(keepouts),
         rooms: edit!(rooms),
         copper_graphics: edit!(copper_graphics),
+        ties: edit!(ties),
         copper_layers: n,
         name: file.name.clone(),
         id: b.id.to_string(),
@@ -4056,6 +4130,7 @@ pub(crate) mod tests {
                     footprint_error: None,
                     nets: BTreeMap::new(),
                     dnp: false,
+                    jumper: None,
                 },
                 Some(&f),
             );

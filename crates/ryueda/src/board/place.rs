@@ -757,6 +757,7 @@ mod tests {
                 .into_iter()
                 .collect(),
                 dnp: false,
+                jumper: None,
             },
             Some(fp),
         )
