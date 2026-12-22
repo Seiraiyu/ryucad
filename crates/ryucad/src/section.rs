@@ -510,7 +510,9 @@ mod tests {
         .unwrap();
         assert_eq!(
             v["sections"],
-            json!([{"origin_m": [0.0, 0.0, 0.01], "normal": [0.0, 0.0, 1.0]}])
+            // The origin in the project's unit too (#1637).
+            json!([{"origin_m": [0.0, 0.0, 0.01], "origin": "(0 mm, 0 mm, 10 mm)",
+                    "normal": [0.0, 0.0, 1.0]}])
         );
         let agent = v["participant"].as_str().unwrap().to_owned();
         // With one, the human's: an agent shows a person a section.
@@ -526,10 +528,11 @@ mod tests {
         assert_eq!(v["sections"].as_array().unwrap().len(), 3);
         let got = call_live(&mut s, &mut live, None, "section.get", json!({})).unwrap();
         assert_eq!(got["sections"], v["sections"]);
-        assert_eq!(
-            live.get(&human).unwrap().to_json()["sections"],
-            v["sections"]
-        );
+        // What the window holds, as answers give it (#1637: with the
+        // unit's siblings).
+        let mut held = live.get(&human).unwrap().to_json()["sections"].clone();
+        crate::measure::with_units(&mut held, crate::units::Unit::Mm, &[]);
+        assert_eq!(held, v["sections"]);
         // A fourth is refused, and changes nothing.
         let e = set(
             &mut s,

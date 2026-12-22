@@ -6444,7 +6444,7 @@ fn lengths_come_in_the_projects_unit_too() {
     let holes = call(&mut s, "holes.list", json!({"part": "p"})).unwrap();
     let sketch = call(&mut s, "sketch.get", json!({"part": "p", "sketch": "t"})).unwrap();
     for (name, v) in [("inspect", &inspect), ("holes", &holes), ("sketch get", &sketch)] {
-        if let Err(k) = units_left(v) {
+        if let Err(k) = crate::measure::check_units(v) {
             panic!("{name}: {k} has no sibling in the unit");
         }
     }
@@ -6470,36 +6470,4 @@ fn lengths_come_in_the_projects_unit_too() {
     assert_eq!(sketch["entities"]["p1"]["value"], "(20 mm, 20 mm)");
     assert_eq!(sketch["entities"]["p1"]["at_value"], "(20 mm, 20 mm, 12 mm)");
     assert_eq!(sketch["frame"]["origin_value"], "(0 mm, 0 mm, 12 mm)");
-}
-
-/// The first `<k>_m` without `<k>`, or `m` without `value`, holding a
-/// length (Task 20 moves this into `measure::check_units`).
-fn units_left(v: &Value) -> std::result::Result<(), String> {
-    fn go(v: &Value, at: &str) -> std::result::Result<(), String> {
-        match v {
-            Value::Object(o) => {
-                for (k, x) in o {
-                    let lengths = crate::measure::length_text(x, Unit::Mm).is_some();
-                    let want = if k == "m" {
-                        Some("value".to_owned())
-                    } else {
-                        k.strip_suffix("_m").map(str::to_owned)
-                    };
-                    if let Some(w) = want.filter(|_| lengths)
-                        && !o.contains_key(&w)
-                    {
-                        return Err(format!("{at}/{k}"));
-                    }
-                    go(x, &format!("{at}/{k}"))?;
-                }
-                Ok(())
-            }
-            Value::Array(xs) => xs
-                .iter()
-                .enumerate()
-                .try_for_each(|(i, x)| go(x, &format!("{at}/{i}"))),
-            _ => Ok(()),
-        }
-    }
-    go(v, "")
 }

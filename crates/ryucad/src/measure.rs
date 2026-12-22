@@ -245,10 +245,15 @@ pub fn point(p: Point3, unit: Unit) -> Value {
 /// A number is written `"12 mm"`, a list of numbers `"(1 mm, 2 mm, 3 mm)"`,
 /// a list of such lists a list of those texts. Anything else (`null`,
 /// text, an object) is left alone, and so is a sibling already there.
+/// A file's own content (an object whose `kind` is `ryucad.…`, such as a
+/// view) is written back as read, so it never gets one.
 pub fn with_units(v: &mut Value, unit: Unit, bare: &[&str]) {
     match v {
         Value::Array(xs) => xs.iter_mut().for_each(|x| with_units(x, unit, bare)),
         Value::Object(o) => {
+            if is_file(o) {
+                return;
+            }
             for x in o.values_mut() {
                 with_units(x, unit, bare);
             }
@@ -276,6 +281,47 @@ pub fn with_units(v: &mut Value, unit: Unit, bare: &[&str]) {
         }
         _ => {}
     }
+}
+
+/// Whether `o` is a file's own content: its `kind` is `ryucad.…`.
+fn is_file(o: &serde_json::Map<String, Value>) -> bool {
+    o.get("kind")
+        .and_then(Value::as_str)
+        .is_some_and(|k| k.starts_with("ryucad."))
+}
+
+/// The first length [`with_units`] would have given a sibling and that
+/// has none: a `<k>_m` without `<k>`, an `m` without `value`, as its
+/// path. A file's own content is skipped, as `with_units` skips it.
+pub fn check_units(v: &Value) -> std::result::Result<(), String> {
+    fn go(v: &Value, at: &str) -> std::result::Result<(), String> {
+        match v {
+            Value::Object(o) if is_file(o) => Ok(()),
+            Value::Object(o) => {
+                for (k, x) in o {
+                    let want = if k == "m" {
+                        Some("value".to_owned())
+                    } else {
+                        k.strip_suffix("_m").map(str::to_owned)
+                    };
+                    if let Some(w) = want
+                        && length_text(x, Unit::Mm).is_some()
+                        && !o.contains_key(&w)
+                    {
+                        return Err(format!("{at}/{k}"));
+                    }
+                    go(x, &format!("{at}/{k}"))?;
+                }
+                Ok(())
+            }
+            Value::Array(xs) => xs
+                .iter()
+                .enumerate()
+                .try_for_each(|(i, x)| go(x, &format!("{at}/{i}"))),
+            _ => Ok(()),
+        }
+    }
+    go(v, "")
 }
 
 /// A length, a point's lengths, or a list of points, as [`with_units`]

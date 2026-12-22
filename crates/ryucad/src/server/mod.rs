@@ -636,6 +636,18 @@ pub fn answer_live(
         }
         r => r,
     };
+    // Every length in the project's unit too, in every answer (#1637,
+    // Q2213): a batch's ops' and rebuild's reports included. Debug builds
+    // check it, so every test's request is a walk.
+    let result = result.map(|mut a| {
+        let unit = session.project().manifest.default_unit;
+        crate::measure::with_units(&mut a.result, unit, &[]);
+        #[cfg(debug_assertions)]
+        if let Err(k) = crate::measure::check_units(&a.result) {
+            panic!("{method} answers {k} in metres alone (#1637)");
+        }
+        a
+    });
     // A batch whose write pass failed part way has written what it wrote:
     // that is logged too, so `undo` takes it back (design 603). A refused
     // batch wrote nothing, so logs nothing.
@@ -1239,3 +1251,5 @@ fn noted(r: Result<Value>, commit: Option<String>) -> Result<Value> {
 
 #[cfg(test)]
 pub(crate) mod tests;
+#[cfg(test)]
+mod units;
