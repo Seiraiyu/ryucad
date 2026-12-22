@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{call, must, project};
+use common::{must, project};
 use ryucad::doc::id::Id;
 use ryucad::session::Session;
 use serde_json::{Value, json};
@@ -136,9 +136,13 @@ fn merry_christmas_is_embossed_and_engraved() {
 const FACES_RAISED: usize = 184;
 const FACES_CUT: usize = 184;
 
+/// Where a face swept from text came from: its character, contour, run
+/// and piece (none for a whole segment).
+type Place = (u64, u64, u64, Option<u64>);
+
 /// Each lateral face of feature `f` swept from text t1, by its origin
 /// (char, contour, run, piece -- none for a whole segment): its name.
-fn names(s: &mut Session, f: &str) -> BTreeMap<(u64, u64, u64, Option<u64>), String> {
+fn names(s: &mut Session, f: &str) -> BTreeMap<Place, String> {
     let i = must(s, "inspect", json!({"part": "p", "feature": f}));
     let mut out = BTreeMap::new();
     for face in i["bodies"][0]["faces"].as_array().unwrap() {
@@ -190,8 +194,7 @@ fn a_texts_names_survive_geometry_edits_and_follow_its_string() {
             assert_eq!(after.get(k), Some(n), "{k:?}");
         }
     }
-    let last: Vec<(&(u64, u64, u64, Option<u64>), &String)> =
-        after.iter().filter(|(k, _)| k.0 == 4).collect();
+    let last: Vec<(&Place, &String)> = after.iter().filter(|(k, _)| k.0 == 4).collect();
     assert!(!last.is_empty());
     for (k, n) in last {
         assert!(first.iter().all(|(j, m)| m != n || j == k), "{k:?}");
