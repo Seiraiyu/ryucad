@@ -9,6 +9,7 @@ use crate::error::Result;
 use crate::session::Session;
 use ryukei::tol::LINEAR_RESOLUTION;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 /// Every code, in the order findings come out within a joint.
 pub const CODES: [(&str, &str); 7] = [
@@ -58,7 +59,76 @@ fn finding(code: &'static str, joint: Option<&str>, message: String, details: Va
 /// order, then each unholed screw.
 pub fn run(session: &mut Session, asm: &Id, rev: Option<&str>, o: Options) -> Result<Vec<Finding>> {
     let j = super::joints(session, asm, rev, o)?;
-    Ok(findings(asm, &j, &[]))
+    let fits = fitting(session, &j);
+    Ok(with_fixes(asm, findings(asm, &j, &[]), &fits))
+}
+
+/// Each fastened joint's shortest screw on sale that fits, by joint ID:
+/// in the product code its screw was placed as (else its series), and
+/// only where `fasteners.place` would take that length without refusing
+/// (ryucad 50.B).
+fn fitting(session: &Session, j: &Joints) -> BTreeMap<String, f64> {
+    use super::place::{Pick, length_for, on_sale, pick_of, screw_pick, size_of};
+    let table = crate::components::table(session).ok().flatten();
+    let cache = session.components_root().ok();
+    let mut out = BTreeMap::new();
+    for joint in &j.joints {
+        let (Some(s), Some(l)) = (joint.screws.first(), joint.lengths.as_ref()) else {
+            continue;
+        };
+        if l.plus_nut {
+            continue;
+        }
+        let Some(pick) = screw_pick(session, cache.as_deref(), &s.screw.part) else {
+            continue;
+        };
+        let Ok(Pick::Series { series, code }) = pick_of(session, table.as_ref(), &pick) else {
+            continue;
+        };
+        let Some(size) = size_of(joint) else {
+            continue;
+        };
+        let Ok(Some(sale)) = on_sale(
+            cache.as_deref(),
+            table.as_ref(),
+            &series,
+            &size,
+            code.as_deref(),
+        ) else {
+            continue;
+        };
+        if let Ok(fit) = length_for(&joint.id, &sale, l, 0.0, None) {
+            out.insert(joint.id.clone(), fit.length);
+        }
+    }
+    out
+}
+
+/// The fix that places joint `j`'s stack, or re-lengths its screw to `l`.
+fn place_fix(asm: &Id, j: &str, l: Option<f64>) -> Value {
+    let mut params = json!({"part": asm, "joints": [j]});
+    if let Some(l) = l {
+        params["length"] = json!(super::place::mm_text(l));
+    }
+    json!({"method": "fasteners.place", "params": params})
+}
+
+/// `found` with the fixes `fasteners.place` makes: an unfastened joint
+/// placed, a screw too short or too long re-lengthed to one that fits.
+fn with_fixes(asm: &Id, mut found: Vec<Finding>, fits: &BTreeMap<String, f64>) -> Vec<Finding> {
+    for f in &mut found {
+        let Some(id) = f.joint.clone() else { continue };
+        match f.code {
+            "hole_unfastened" => f.fixes = vec![place_fix(asm, &id, None)],
+            "fastener_short" | "fastener_long" if f.details["reason"] != "no_thread" => {
+                if let Some(l) = fits.get(&id) {
+                    f.fixes = vec![place_fix(asm, &id, Some(*l))];
+                }
+            }
+            _ => {}
+        }
+    }
+    found
 }
 
 /// `fasteners.check`: the findings of the joints with a member or screw
@@ -78,7 +148,8 @@ pub fn request(
         .transpose()?
         .unwrap_or_default();
     let j = super::joints(session, &asm, rev, o)?;
-    let found: Vec<Value> = findings(&asm, &j, &under)
+    let fits = fitting(session, &j);
+    let found: Vec<Value> = with_fixes(&asm, findings(&asm, &j, &under), &fits)
         .iter()
         .map(Finding::to_json)
         .collect();
@@ -536,5 +607,52 @@ mod tests {
             .map(|f| f["code"].clone())
             .collect();
         assert_eq!(codes, [json!("fastener_unholed")]);
+    }
+
+    #[test]
+    fn findings_carry_the_fasteners_place_that_fixes_them() {
+        let (_dir, mut s) = stacked();
+        let f = run(&mut s, &frame(), None, Options::default()).unwrap();
+        let u = f.iter().find(|f| f.code == "hole_unfastened").unwrap();
+        assert_eq!(
+            u.fixes,
+            [json!({"method": "fasteners.place",
+                    "params": {"part": "frame", "joints": [u.joint.clone().unwrap()]}})]
+        );
+    }
+
+    #[test]
+    fn a_short_screw_relengths_through_its_fix() {
+        // screwed(4.0), its screw naming ACME's M3 as its series, so the
+        // fix knows ACME's lengths on sale: 6 mm is the shortest that fits.
+        let (dir, mut s) = stacked();
+        let cb = depth(&mut s);
+        screw(&mut s, "screw", 4.0);
+        call(
+            &mut s,
+            "feature.edit",
+            json!({"part": "screw", "id": "component",
+                   "series": {"name": "ACME", "size": "M3"}}),
+        )
+        .unwrap();
+        place(&mut s, "s", "screw", [10.0, 10.0, 15.0 - cb], false);
+        std::fs::write(
+            dir.path().join("components.json"),
+            serde_json::to_string_pretty(&crate::fasteners::place::tests::acme()).unwrap(),
+        )
+        .unwrap();
+        let f = run(&mut s, &frame(), None, Options::default()).unwrap();
+        let short = f.iter().find(|f| f.code == "fastener_short").unwrap();
+        let fix = &short.fixes[0];
+        assert_eq!(fix["params"]["joints"][0], json!(short.joint), "{fix}");
+        assert_eq!(fix["params"]["length"], "6 mm", "{fix}");
+        call(
+            &mut s,
+            fix["method"].as_str().unwrap(),
+            fix["params"].clone(),
+        )
+        .unwrap();
+        let after = run(&mut s, &frame(), None, Options::default()).unwrap();
+        assert!(after.is_empty(), "{after:?}");
     }
 }

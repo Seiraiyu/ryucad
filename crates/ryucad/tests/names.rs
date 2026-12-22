@@ -616,3 +616,31 @@ fn a_components_dimensions_edited_rename_nothing() {
     builds(&mut s);
     assert_eq!(names(&mut s), before);
 }
+
+#[test]
+fn a_hex_nuts_and_a_washers_dimensions_edited_rename_nothing() {
+    for (family, dims, edited) in [
+        (
+            "hex_nut",
+            json!({"across_flats": "5.5 mm", "height": "2.4 mm"}),
+            json!({"across_flats": "6 mm", "height": "1.8 mm"}),
+        ),
+        (
+            "washer",
+            json!({"inner_diameter": "3.2 mm", "outer_diameter": "7 mm", "thickness": "0.5 mm"}),
+            json!({"outer_diameter": "9 mm", "thickness": "0.8 mm"}),
+        ),
+    ] {
+        let (_dir, mut s) = project();
+        add(
+            &mut s,
+            json!({"type": "component", "id": "piece", "family": family,
+                   "dimensions": dims, "thread": "iso_metric:M3"}),
+        );
+        builds(&mut s);
+        let before = names(&mut s);
+        edit(&mut s, "piece", json!({"dimensions": edited}));
+        builds(&mut s);
+        assert_eq!(names(&mut s), before, "{family}");
+    }
+}

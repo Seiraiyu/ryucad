@@ -27,6 +27,8 @@ ryucad bom kit
   moves an instance.
 - `interference` lists pairs that share volume. `clearance` gives the gap
   between two.
+- `fasteners check` finds holes with no screw; `fasteners place --all
+  --screw <SERIES>` places screws, washers and nuts in them.
 - `bom` is the bill of materials. `ryucad export kit --out kit.step` writes
   the whole assembly.
 

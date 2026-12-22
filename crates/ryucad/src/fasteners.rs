@@ -10,6 +10,7 @@
 //! warnings.
 
 pub mod check;
+pub mod place;
 
 use crate::assembly::{Model, Occurrence};
 use crate::doc::assembly::Rev;
@@ -64,6 +65,8 @@ pub enum Kind {
     Hole,
     /// An internal thread: a component's bore, or a cosmetic thread.
     Thread,
+    /// A washer component's bore (ryucad 50.B), from its top face down.
+    Washer,
 }
 
 /// One hole, or one internal thread, of an occurrence, in the
@@ -86,6 +89,8 @@ pub struct Member {
     pub form: Form,
     /// The hole's fastener intent `(standard, size)`.
     pub fastener: Option<(String, String)>,
+    /// The component part its intent names (`hole --fastener-part`).
+    pub fastener_part: Option<Id>,
 }
 
 /// `p`'s fastener intent for hole feature `fid`.
@@ -95,6 +100,18 @@ fn intent(p: &Part, fid: &Id) -> Option<(String, String)> {
             .fastener
             .as_ref()
             .map(|f| (f.standard.clone(), f.size.clone())),
+        _ => None,
+    }
+}
+
+/// The component part hole `fid` of `p` names for its fastener.
+fn intent_part(p: &Part, fid: &Id) -> Option<Id> {
+    match p.features.get(fid) {
+        Some(Ok(Feature::Hole(h))) => h
+            .fastener
+            .as_ref()
+            .and_then(|f| f.part.as_ref())
+            .and_then(|f| Id::parse(&f.part, "part").ok()),
         _ => None,
     }
 }
@@ -136,6 +153,7 @@ fn hole_member(o: &Occurrence, p: &Part, r: &Row) -> Option<Member> {
         thread,
         form,
         fastener: intent(p, &r.feature),
+        fastener_part: intent_part(p, &r.feature),
     })
 }
 
@@ -195,6 +213,7 @@ fn threads_of(o: &Occurrence, p: &Part, holes: &Holes) -> (Vec<Member>, Vec<Scre
                 thread: Some(of),
                 form: Form::Plain,
                 fastener: None,
+                fastener_part: None,
             });
             continue;
         }
@@ -386,6 +405,31 @@ fn part_at(session: &mut Session, part: &Id, rev: &Rev) -> Result<Part> {
 
 /// Every member and screw of `asm`'s occurrences at `rev` (of the
 /// assembly's model), in occurrence order, then row order.
+/// Occurrence `o`'s washer, if its part is a washer component: a member
+/// from its top face down through its thickness, its drill its inner
+/// diameter, so a joint's line runs through it.
+fn washer_member(o: &Occurrence, p: &Part) -> Option<Member> {
+    let (fid, c) = crate::components::component_of(p)?;
+    if c.family != "washer" {
+        return None;
+    }
+    let (t, d) = (c.si("thickness")?, c.si("inner_diameter")?);
+    Some(Member {
+        occurrence: o.path.clone(),
+        part: o.part.clone(),
+        reference: format!("{}/{fid}", p.id),
+        kind: Kind::Washer,
+        mouth: o.pose.apply_point(Point3::new(0.0, 0.0, t)),
+        axis: o.pose.apply_vector(Vector3::new(0.0, 0.0, -1.0)),
+        depth: t,
+        drill: d,
+        thread: None,
+        form: Form::Plain,
+        fastener: None,
+        fastener_part: None,
+    })
+}
+
 pub(crate) fn gather(
     session: &mut Session,
     asm: &Id,
@@ -413,6 +457,7 @@ pub(crate) fn gather(
         let (m, s) = threads_of(o, &at.part, &at.holes);
         members.extend(m);
         screws.extend(s);
+        members.extend(washer_member(o, &at.part));
     }
     Ok((members, screws))
 }
@@ -430,6 +475,8 @@ pub enum Role {
     NutSide,
     /// Past the thread.
     Beyond,
+    /// A washer on the joint's line (ryucad 50.B).
+    Washer,
 }
 
 impl Role {
@@ -440,6 +487,7 @@ impl Role {
             Role::Thread => "thread",
             Role::NutSide => "nut_side",
             Role::Beyond => "beyond",
+            Role::Washer => "washer",
         }
     }
 }
@@ -497,6 +545,10 @@ pub struct Joint {
     /// Unit, from the head into the joint.
     pub axis: Vector3,
     pub members: Vec<InJoint>,
+    /// The washers on its line (ryucad 50.B), along the axis from its
+    /// origin, in order: folded into `seat` and `grip_end`, never its
+    /// members or its ID.
+    pub washers: Vec<InJoint>,
     pub screws: Vec<ScrewIn>,
     pub thread: Option<JointThread>,
     /// Along the axis from the origin.
@@ -602,6 +654,8 @@ pub(crate) fn assemble(asm: &Id, members: Vec<Member>, screws: Vec<Screw>) -> Jo
             .filter(|&&i| i >= n)
             .map(|&i| &screws[i - n])
             .collect();
+        let (ws, ms): (Vec<&Member>, Vec<&Member>) =
+            ms.into_iter().partition(|m| m.kind == Kind::Washer);
         if ms.is_empty() {
             out.unholed.extend(ss.into_iter().cloned());
             continue;
@@ -642,6 +696,20 @@ pub(crate) fn assemble(asm: &Id, members: Vec<Member>, screws: Vec<Screw>) -> Jo
             direction = "none";
         }
         roles(&mut placed, head_ok);
+        let mut washers: Vec<InJoint> = ws
+            .iter()
+            .map(|m| {
+                let a = (m.mouth - origin).dot(axis);
+                let b = a + m.axis.dot(axis) * m.depth;
+                InJoint {
+                    member: (*m).clone(),
+                    role: Role::Washer,
+                    near: a.min(b),
+                    far: a.max(b),
+                }
+            })
+            .collect();
+        washers.sort_by(|a, b| a.near.total_cmp(&b.near));
         let screws_in = ss
             .iter()
             .map(|s| {
@@ -660,6 +728,7 @@ pub(crate) fn assemble(asm: &Id, members: Vec<Member>, screws: Vec<Screw>) -> Jo
             origin,
             axis,
             members: placed,
+            washers,
             screws: screws_in,
             thread: None,
             seat: None,
@@ -788,8 +857,35 @@ impl Joint {
                 from: "screw",
             });
         }
+        // Washers stacked on the seat lift it; those on a nut side's far
+        // face carry its grip end past them (a nut's thread is its own).
+        if let Some(mut s) = self.seat {
+            while let Some(w) = self
+                .washers
+                .iter()
+                .find(|w| (w.far - s).abs() <= STACKED && w.near < s)
+            {
+                s = w.near;
+            }
+            self.seat = Some(s);
+        }
+        let nut_side = self.members.iter().any(|m| m.role == Role::NutSide);
+        if nut_side && let Some(mut g) = self.grip_end {
+            while let Some(w) = self
+                .washers
+                .iter()
+                .find(|w| (w.near - g).abs() <= STACKED && w.far > g)
+            {
+                g = w.far;
+            }
+            self.grip_end = Some(g);
+        }
     }
 }
+
+/// How near a washer's face must be to a seat or a grip end to be
+/// stacked on it.
+const STACKED: f64 = 1e-6;
 
 /// How far past a joint's far end its reach is looked for.
 pub const REACH: f64 = 0.1;
@@ -1015,7 +1111,11 @@ impl Member {
     pub fn to_json(&self, asm: &Id) -> Value {
         json!({"occurrence": occurrence(asm, &self.occurrence), "part": self.part,
                "ref": self.reference,
-               "kind": match self.kind { Kind::Hole => "hole", Kind::Thread => "thread" },
+               "kind": match self.kind {
+                   Kind::Hole => "hole",
+                   Kind::Thread => "thread",
+                   Kind::Washer => "washer",
+               },
                "drill_mm": self.drill * 1e3,
                "thread": self.thread.as_ref().map(|t| t.designation.clone())})
     }
@@ -1068,7 +1168,66 @@ impl Joint {
         if self.uncertain {
             v["uncertain"] = json!(true);
         }
+        if !self.washers.is_empty() {
+            v["washers"] = json!(
+                self.washers
+                    .iter()
+                    .map(|w| {
+                        let mut x = w.member.to_json(asm);
+                        x["role"] = json!(w.role.key());
+                        x["from_mm"] = mm(w.near);
+                        x["to_mm"] = mm(w.far);
+                        x
+                    })
+                    .collect::<Vec<_>>()
+            );
+        }
         v
+    }
+
+    /// An `either` joint from its other end: the last member's far end
+    /// is the origin, the axis turned round, the members in reverse,
+    /// measured again (its reach cast again through `obstacles`). Its ID
+    /// stays its own.
+    pub(crate) fn reversed(&self, o: Options, obstacles: &[Obstacle]) -> Joint {
+        let far = self.members.last().map_or(0.0, |m| m.far);
+        let flip = |m: &InJoint| InJoint {
+            near: far - m.far,
+            far: far - m.near,
+            ..m.clone()
+        };
+        let mut members: Vec<InJoint> = self.members.iter().rev().map(flip).collect();
+        let n = members.len();
+        for (i, m) in members.iter_mut().enumerate() {
+            m.role = if i == 0 {
+                Role::Head
+            } else if i + 1 == n {
+                Role::NutSide
+            } else {
+                Role::Pass
+            };
+        }
+        let mut washers: Vec<InJoint> = self.washers.iter().rev().map(flip).collect();
+        washers.sort_by(|a, b| a.near.total_cmp(&b.near));
+        let mut j = Joint {
+            origin: self.origin + self.axis * far,
+            axis: neg(self.axis),
+            members,
+            washers,
+            screws: Vec::new(),
+            seat: None,
+            grip_end: None,
+            thread_end: None,
+            thread_len: None,
+            free: None,
+            lengths: None,
+            uncertain: false,
+            ..self.clone()
+        };
+        j.measure();
+        j.reach(obstacles, &ryu_session::job::Job::default());
+        j.lengths_by(o);
+        j
     }
 
     /// Whether any member or screw lies under instance path `under`.
@@ -1263,6 +1422,143 @@ pub(crate) mod tests {
                                   "shank_diameter": "4.2 mm", "shank_height": "1 mm"}}),
         )
         .unwrap();
+    }
+
+    /// Component `id`: an M3 flat washer `t` mm thick (3.2 × 7).
+    pub(crate) fn washer(s: &mut Session, id: &str, t: f64) {
+        call(s, "part.create", json!({"part": id})).unwrap();
+        call(
+            s,
+            "feature.add",
+            json!({"part": id, "type": "component", "id": "component",
+                   "family": "washer", "thread": "iso_metric:M3",
+                   "dimensions": {"inner_diameter": "3.2 mm", "outer_diameter": "7 mm",
+                                  "thickness": format!("{t} mm")}}),
+        )
+        .unwrap();
+    }
+
+    /// Component `hex`: an M3 hex nut, 5.5 across flats, 2.4 high.
+    pub(crate) fn hex_nut(s: &mut Session) {
+        call(s, "part.create", json!({"part": "hex"})).unwrap();
+        call(
+            s,
+            "feature.add",
+            json!({"part": "hex", "type": "component", "id": "component",
+                   "family": "hex_nut", "thread": "iso_metric:M3",
+                   "dimensions": {"across_flats": "5.5 mm", "height": "2.4 mm"}}),
+        )
+        .unwrap();
+    }
+
+    /// `place`, with the instance's z along `z`.
+    pub(crate) fn place_z(s: &mut Session, id: &str, of: &str, origin: [f64; 3], z: [f64; 3]) {
+        call(
+            s,
+            "feature.add",
+            json!({"part": "frame", "type": "instance", "id": id, "of": of,
+                   "fixed": false, "placement": {"origin": origin, "z": z}}),
+        )
+        .unwrap();
+    }
+
+    /// Two 5 mm plates through ⌀3.4 at (10, 10), `x` fixed at z 0 and `y`
+    /// on it.
+    pub(crate) fn through_pair(s: &mut Session) {
+        plate(s, "a", [20.0, 20.0, 5.0], [10.0, 10.0], "DIA 3.4 THRU");
+        call(
+            s,
+            "part.create",
+            json!({"part": "frame", "kind": "assembly"}),
+        )
+        .unwrap();
+        place(s, "x", "a", [0.0, 0.0, 0.0], true);
+        place(s, "y", "a", [0.0, 0.0, 5.0], false);
+    }
+
+    #[test]
+    fn a_head_washer_lifts_the_seat_and_a_nut_sides_washer_the_grip_end() {
+        let (_dir, mut s) = fresh();
+        through_pair(&mut s);
+        washer(&mut s, "w", 0.5);
+        hex_nut(&mut s);
+        // A washer on top (z 10 up), one under the bottom plate and the
+        // nut under it, both turned to face down.
+        place_z(&mut s, "hw", "w", [10.0, 10.0, 10.0], [0.0, 0.0, 1.0]);
+        place_z(&mut s, "nw", "w", [10.0, 10.0, 0.0], [0.0, 0.0, -1.0]);
+        place_z(&mut s, "n", "hex", [10.0, 10.0, -0.5], [0.0, 0.0, -1.0]);
+        let j = joints(&mut s, &frame(), None, Options::default()).unwrap();
+        assert_eq!(j.joints.len(), 1, "{:?}", j.joints);
+        let joint = &j.joints[0];
+        // The washers are on the joint, never its members or its ID.
+        assert_eq!(joint.washers.len(), 2, "{joint:?}");
+        assert!(joint.members.iter().all(|m| m.member.kind != Kind::Washer));
+        // Its ends are a hole and the nut's thread, so it runs one way.
+        assert_eq!(joint.members.last().unwrap().role, Role::Thread);
+        assert_eq!(
+            joint.members.last().unwrap().member.occurrence[0].as_str(),
+            "n"
+        );
+        // The seat is the head washer's top, 0.5 mm before the mouth.
+        assert!(
+            (joint.seat.unwrap() + 0.0005).abs() < 1e-9,
+            "{:?}",
+            joint.seat
+        );
+        // The grip: the washer, two plates, the washer: 11 mm.
+        assert!(
+            (joint.grip().unwrap() - 0.011).abs() < 1e-9,
+            "{:?}",
+            joint.grip()
+        );
+        let v = joint.to_json(&frame());
+        assert_eq!(v["washers"].as_array().unwrap().len(), 2);
+        assert_eq!(v["washers"][0]["role"], "washer");
+    }
+
+    #[test]
+    fn a_nut_sides_washer_with_no_nut_carries_the_grip_end() {
+        let (_dir, mut s) = fresh();
+        through_pair(&mut s);
+        washer(&mut s, "w", 0.5);
+        place_z(&mut s, "nw", "w", [10.0, 10.0, 0.0], [0.0, 0.0, -1.0]);
+        let j = joints(&mut s, &frame(), None, Options::default()).unwrap();
+        let joint = &j.joints[0];
+        assert_eq!(joint.members.last().unwrap().role, Role::NutSide);
+        assert!(
+            (joint.grip().unwrap() - 0.0105).abs() < 1e-9,
+            "{:?}",
+            joint.grip()
+        );
+    }
+
+    #[test]
+    fn an_either_joint_reversed_runs_from_its_other_end() {
+        let (_dir, mut s) = fresh();
+        through_pair(&mut s);
+        let j = joints(&mut s, &frame(), None, Options::default()).unwrap();
+        let a = &j.joints[0];
+        assert_eq!(a.direction, "either");
+        let model = s.model(&frame(), &Rev::Working).unwrap();
+        let b = a.reversed(Options::default(), &obstacles(&model));
+        assert!((a.axis + b.axis).length() < 1e-12);
+        assert_eq!(
+            b.members[0].member.occurrence,
+            a.members.last().unwrap().member.occurrence
+        );
+        assert_eq!(b.members[0].role, Role::Head);
+        assert_eq!(b.members.last().unwrap().role, Role::NutSide);
+        assert!((a.grip().unwrap() - b.grip().unwrap()).abs() < 1e-12);
+        assert_eq!(b.id, a.id, "the joint keeps its ID");
+    }
+
+    #[test]
+    fn a_joint_with_no_washer_answers_as_it_did() {
+        let (_dir, mut s) = fresh();
+        through_pair(&mut s);
+        let j = joints(&mut s, &frame(), None, Options::default()).unwrap();
+        assert!(j.joints[0].washers.is_empty());
+        assert!(j.joints[0].to_json(&frame()).get("washers").is_none());
     }
 
     #[test]

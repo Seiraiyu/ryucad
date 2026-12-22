@@ -46,6 +46,9 @@ pub enum Threaded {
     Internal,
     /// Each end's: a stud or a tapped bore (a rubber mount's).
     Ends,
+    /// None of its own: the thread is the one it fits (a washer's), with
+    /// no threaded run and no cosmetic thread (ryucad 50.B).
+    Fits,
 }
 
 /// A family: its generator's name, the dimensions it takes, and which are
@@ -72,8 +75,9 @@ const SCREW: &[&str] = &[
     "socket_depth",
 ];
 
-/// The first cut's families (design 1404, Component parts).
-pub const FAMILIES: [Family; 6] = [
+/// The first cut's families (design 1404, Component parts), and the nut
+/// and washer (design 1500, ryucad 50.B).
+pub const FAMILIES: [Family; 8] = [
     Family {
         name: "socket_head_screw",
         title: "Socket head screw",
@@ -143,6 +147,24 @@ pub const FAMILIES: [Family; 6] = [
         optional: &["stud_length", "bore_depth"],
         angles: &[],
         threaded: Threaded::Ends,
+        fastener: None,
+    },
+    Family {
+        name: "hex_nut",
+        title: "Hex nut",
+        required: &["across_flats", "height"],
+        optional: &[],
+        angles: &[],
+        threaded: Threaded::Internal,
+        fastener: None,
+    },
+    Family {
+        name: "washer",
+        title: "Washer",
+        required: &["inner_diameter", "outer_diameter", "thickness"],
+        optional: &[],
+        angles: &[],
+        threaded: Threaded::Fits,
         fastener: None,
     },
 ];
@@ -323,7 +345,7 @@ impl Component {
     /// mount with a stud or a bore.
     pub fn takes_thread(family: &Family, ends: Option<[End; 2]>) -> bool {
         match family.threaded {
-            Threaded::External | Threaded::Internal => true,
+            Threaded::External | Threaded::Internal | Threaded::Fits => true,
             Threaded::Ends => ends.is_some_and(|e| e.iter().any(|x| *x != End::None)),
         }
     }
@@ -556,6 +578,7 @@ pub fn expression_strings<'a>(k: &str, field: &'a mut Value) -> Vec<&'a mut Stri
 
 #[cfg(test)]
 mod tests {
+    use super::{Component, Threaded, family, family_names};
     use crate::doc::files::Feature;
     use crate::expr::Env;
     use crate::units::Unit;
@@ -676,6 +699,32 @@ mod tests {
         assert!(read(&v).is_err());
         // A component without one keeps format 34 and its bytes.
         assert_eq!(read(&screw()).unwrap().format(), 34);
+    }
+
+    #[test]
+    fn a_hex_nut_and_a_washer_are_families_with_their_threads() {
+        let nut = family("hex_nut").unwrap();
+        assert_eq!(nut.required, ["across_flats", "height"]);
+        assert_eq!(nut.threaded, Threaded::Internal);
+        assert_eq!(nut.fastener, None);
+        let w = family("washer").unwrap();
+        assert_eq!(
+            w.required,
+            ["inner_diameter", "outer_diameter", "thickness"]
+        );
+        assert_eq!(w.threaded, Threaded::Fits);
+        assert!(Component::takes_thread(w, None));
+        // A washer records the thread it fits, as any threaded family does.
+        let f = read(
+            &json!({"format": 34, "kind": "ryucad.feature", "type": "component",
+            "family": "washer", "thread": {"standard": "iso_metric", "size": "M3"},
+            "dimensions": {"inner_diameter": "3.2 mm", "outer_diameter": "7 mm",
+                           "thickness": "0.5 mm"}}),
+        )
+        .unwrap();
+        let c = f.component().unwrap();
+        assert_eq!(c.thread.as_ref().unwrap().text(), "iso_metric:M3");
+        assert_eq!(family_names().len(), 8);
     }
 
     /// The fuzz corpus's 46.D seeds read (nightly isn't needed to know).

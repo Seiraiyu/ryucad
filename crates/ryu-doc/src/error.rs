@@ -1735,6 +1735,13 @@ pub enum Code {
     /// ryucad fastener check finding (a warning): the material along a
     /// joint couldn't be found for certain, so its reach isn't checked.
     FastenerCannotCheck,
+    /// ryucad `fasteners place` refusal (ryucad 50.B): no length on sale
+    /// fits the joint: none between the shortest the rule asks and the
+    /// longest its free reach allows.
+    FastenerNoLength,
+    /// ryucad `fasteners place` refusal: a joint through to a nut side,
+    /// placed with no `--nut`.
+    FastenerNeedsNut,
     /// ryuplm check finding (a warning): lines of an item's
     /// representations name parts no item links; `details.unlinked` lists
     /// them.
@@ -2714,6 +2721,8 @@ impl Code {
         Code::FastenerSizeMismatch,
         Code::FastenerMisaligned,
         Code::FastenerCannotCheck,
+        Code::FastenerNoLength,
+        Code::FastenerNeedsNut,
         Code::BomUnlinked,
         Code::BomLineTwice,
         Code::BomCycle,
@@ -2931,6 +2940,19 @@ mod tests {
             assert_eq!(json!(c), json!(name));
             assert_eq!(c.exit_code(), 1);
             assert!(Code::ALL.contains(&c));
+        }
+    }
+
+    #[test]
+    fn fastener_placing_codes_are_declared() {
+        for (c, name) in [
+            (Code::FastenerNoLength, "fastener_no_length"),
+            (Code::FastenerNeedsNut, "fastener_needs_nut"),
+        ] {
+            assert_eq!(json!(c), json!(name));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c));
+            assert!(c.keys().is_some(), "{name} declares its details");
         }
     }
 

@@ -1469,10 +1469,13 @@ fastener_size_mismatch exit 1 "Fastener size mismatch"
   assembly str The assembly.
   joint str The joint.
   fastener str The screw's occurrence.
-  reason str `thread`, `clearance` or `head`.
+  reason str `thread`, `clearance` or `head` (a check finding), or `screw` or `series` (a placing refusal: the screw named isn't the joint's size, or its series has no entry of that size).
   member str The member that doesn't take it, where one does.
+  size str A placing refusal's: the joint's size.
   screw any The screw's size.
   hole any The member's size.
+  series str A `series` refusal's: the series named.
+  sizes arr A `series` refusal's: the sizes the series has.
 
 fastener_misaligned exit 1 "Fastener misaligned"
   assembly str The assembly.
@@ -1486,6 +1489,22 @@ fastener_misaligned exit 1 "Fastener misaligned"
 fastener_cannot_check exit 1 "Fastener cannot check"
   assembly str The assembly.
   joint str The joint.
+
+fastener_no_length exit 1 "Fastener no length"
+  assembly str The assembly.
+  joint str The joint.
+  series str The screw series whose lengths were looked at.
+  size str Its size.
+  min_mm num The shortest screw the rule asks, with its washers and nut.
+  max_mm any The longest the free reach allows, or null when nothing limits it.
+  on_sale_mm arr The lengths on sale in that size.
+  source str `catalogue`, `components.json` or `part`, where they were read.
+
+fastener_needs_nut exit 1 "Fastener needs nut"
+  assembly str The assembly.
+  joint str The joint.
+  size str The thread a nut must take.
+  series arr The hex nut series components.json or the cache holds in that size.
 
 bom_unlinked exit 1 "BOM unlinked"
   item str The item whose BOM it is.

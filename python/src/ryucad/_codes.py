@@ -590,6 +590,8 @@ class Code(str, Enum):
     FASTENER_SIZE_MISMATCH = "fastener_size_mismatch"
     FASTENER_MISALIGNED = "fastener_misaligned"
     FASTENER_CANNOT_CHECK = "fastener_cannot_check"
+    FASTENER_NO_LENGTH = "fastener_no_length"
+    FASTENER_NEEDS_NUT = "fastener_needs_nut"
     BOM_UNLINKED = "bom_unlinked"
     BOM_LINE_TWICE = "bom_line_twice"
     BOM_CYCLE = "bom_cycle"
@@ -1283,6 +1285,8 @@ EXIT: dict[Code, int] = {
     Code.FASTENER_SIZE_MISMATCH: 1,
     Code.FASTENER_MISALIGNED: 1,
     Code.FASTENER_CANNOT_CHECK: 1,
+    Code.FASTENER_NO_LENGTH: 1,
+    Code.FASTENER_NEEDS_NUT: 1,
     Code.BOM_UNLINKED: 1,
     Code.BOM_LINE_TWICE: 1,
     Code.BOM_CYCLE: 1,
