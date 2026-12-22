@@ -1420,10 +1420,9 @@ struct CompArgs {
     /// Replaces the list.
     #[arg(long = "footprint")]
     footprint: Vec<String>,
-    /// The whole footprint list as JSON, with pin maps:
-    /// [{"footprint": "sot23", "pins": {"1": ["3"]}}].
+    /// The whole footprint list as JSON, with pin maps.
     /// @FILE reads it from FILE, - from stdin.
-    #[arg(long, conflicts_with = "footprint")]
+    #[arg(long, value_name = "JSON", conflicts_with = "footprint")]
     footprints: Option<String>,
 }
 
@@ -1437,16 +1436,11 @@ impl CompArgs {
             params.insert(k.clone(), Value::Null);
         }
         let footprints = match (&self.footprints, self.footprint.is_empty()) {
-            (Some(text), _) => {
-                let text = flag_text("--footprints", text)
-                    .map_err(|e| Error::new(Code::Usage, format!("--footprints: {}", e.message)))?;
-                Some(serde_json::from_str(&text).map_err(|e| {
-                    Error::new(
-                        Code::Usage,
-                        format!("--footprints isn't a list of {{footprint, pins}}: {e}"),
-                    )
-                })?)
-            }
+            (Some(text), _) => Some(json_typed::<Vec<ryueda::libcmd::FootprintArg>>(
+                "--footprints",
+                "/footprints",
+                text,
+            )?),
             (None, false) => Some(
                 self.footprint
                     .iter()

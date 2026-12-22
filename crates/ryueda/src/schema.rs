@@ -49,6 +49,26 @@ macro_rules! flag {
 /// Every JSON-valued flag, one entry each; the typing tasks add theirs.
 pub const FLAGS: &[Flag] = &[
     flag!(
+        "libcomp create",
+        "footprints",
+        "/footprints",
+        Vec<crate::libcmd::FootprintArg>,
+        [
+            {"footprint": "sot23", "pins": {"1": ["3"]}},
+            {"footprint": "lib/passives/footprint/r_0402"}
+        ]
+    ),
+    flag!(
+        "libcomp edit",
+        "footprints",
+        "/footprints",
+        Vec<crate::libcmd::FootprintArg>,
+        [
+            {"footprint": "sot23", "pins": {"1": ["3"]}},
+            {"footprint": "lib/passives/footprint/r_0402"}
+        ]
+    ),
+    flag!(
         "footprint create",
         "ops",
         "/ops",

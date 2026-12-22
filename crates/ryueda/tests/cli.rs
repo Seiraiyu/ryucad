@@ -4728,6 +4728,42 @@ fn footprints_and_library_components_from_the_cli() {
     p.ok(&["symbol", "delete", "r"]);
 }
 
+/// `--footprints` read typed (ryueda 15.C): a fault points at the field
+/// and names the fields a footprint takes.
+#[test]
+fn libcomp_footprints_faults_point_at_the_field() {
+    let p = Pair::projects();
+    let e = p.fails(
+        &[
+            "libcomp",
+            "create",
+            "X",
+            "--symbol",
+            "r",
+            "--prefix",
+            "R",
+            "--footprints",
+            r#"[{"footprint": "r_0402", "pin": {"1": ["1"]}}]"#,
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/footprints/0/pin", "{e}");
+    assert_eq!(e["details"]["known"], json!(["footprint", "pins"]), "{e}");
+    let e = p.fails(
+        &[
+            "libcomp",
+            "edit",
+            "x",
+            "--footprints",
+            r#"[{"footprint": "r_0402", "pins": {"1": "1"}}]"#,
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/footprints/0/pins/1", "{e}");
+}
+
 #[test]
 fn blocks_rails_classes_and_designs_from_the_cli() {
     let p = Pair::projects();
