@@ -306,15 +306,25 @@ impl<'a> Layers<'a> {
         }
     }
 
+    /// The title block's key `f`: its value, the layer that gave it
+    /// (`project`, `organisation`, `builtin`), and whether the
+    /// organisation locks it.
+    pub fn title_field_from(&self, f: crate::style::TitleField) -> (String, &'static str, bool) {
+        let locked =
+            self.locked("title_block") || self.locked(&format!("title_block.{}", f.as_str()));
+        if !locked && let Some(v) = self.own.title_block.get(&f) {
+            return (v.clone(), "project", false);
+        }
+        if let Some(v) = self.org.as_ref().and_then(|(_, s)| s.title_block.get(&f)) {
+            return (v.clone(), "organisation", locked);
+        }
+        (f.default_template().to_owned(), "builtin", locked)
+    }
+
     /// The title block's field `f`'s template: the project's (unless
     /// locked), else the organisation's, else the default.
     pub fn title_field(&self, f: crate::style::TitleField) -> String {
-        let locked =
-            self.locked("title_block") || self.locked(&format!("title_block.{}", f.as_str()));
-        let own = (!locked).then(|| self.own.title_block.get(&f)).flatten();
-        own.or_else(|| self.org.as_ref().and_then(|(_, s)| s.title_block.get(&f)))
-            .cloned()
-            .unwrap_or_else(|| f.default_template().to_owned())
+        self.title_field_from(f).0
     }
 }
 

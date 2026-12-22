@@ -1323,6 +1323,7 @@ impl Project {
                 .with("organisation", layers.org_path().unwrap_or_default()),
             );
         }
+        out.extend(crate::output::title_block_faults(self, &layers));
         out.extend(self.conn.faults());
         for b in self.boards.values() {
             out.extend(b.faults());
