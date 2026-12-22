@@ -12532,9 +12532,9 @@ fn the_catalogue_reads_jlcmc_live() {
 }
 
 /// ryucad 46.D: bought parts placed, updated and listed from the CLI.
-#[test]
-fn fastener_joints_and_their_check_from_the_cli() {
-    let p = Pair::new();
+/// `top` (counterbored for an ISO 4762 M3) on `base` (M3 tapped 6
+/// deep), instances `t` and `b` of assembly `frame`, in both projects.
+fn fastener_frame(p: &Pair) {
     p.ok(&["init", "--unit", "mm"]);
     for (id, z, spec) in [
         ("top", "5", "CBORE ISO4762 M3 THRU"),
@@ -12589,6 +12589,12 @@ fn fastener_joints_and_their_check_from_the_cli() {
     p.ok(&[
         "feature", "add", "frame", "instance", "--id", "t", "--of", "top", "--origin", "0,0,10",
     ]);
+}
+
+#[test]
+fn fastener_joints_and_their_check_from_the_cli() {
+    let p = Pair::new();
+    fastener_frame(&p);
     let v = p.ok(&["fasteners", "frame"]);
     assert_eq!(v["count"], 1, "{v}");
     assert_eq!(v["joints"][0]["id"], "frame/t/top/h/a");
@@ -12602,6 +12608,77 @@ fn fastener_joints_and_their_check_from_the_cli() {
         "invalid_param",
         1,
     );
+}
+
+/// ryucad 50.B: what the check finds placed from the CLI, as an agent
+/// would: dry run, place, check, undo, and the check's own fix.
+#[test]
+fn fasteners_placed_from_the_cli() {
+    let p = Pair::new();
+    fastener_frame(&p);
+    p.write(
+        "components.json",
+        r#"{"format":2,"kind":"ryucad.components","series":{"ACME":{"family":"socket_head_screw","sizes":{"M3":{"thread":"iso_metric:M3","lengths":["6 mm","8 mm","10 mm"],"head_diameter":"5.5 mm","head_height":"3 mm","socket_across_flats":"2.5 mm","socket_depth":"1.3 mm"}}}}}"#,
+    );
+    let v = p.ok(&["fasteners", "check", "frame"]);
+    let found = &v["findings"][0];
+    assert_eq!(found["code"], "hole_unfastened", "{v}");
+    let fix = found["fixes"][0].clone();
+    assert_eq!(fix["method"], "fasteners.place", "{v}");
+    let joint = fix["params"]["joints"][0].as_str().unwrap().to_owned();
+    let files = |root: &Path| -> Vec<(String, Vec<u8>)> {
+        let mut out = Vec::new();
+        let mut stack = vec![root.join("parts")];
+        while let Some(d) = stack.pop() {
+            for e in fs::read_dir(&d).unwrap() {
+                let path = e.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else {
+                    let rel = path
+                        .strip_prefix(root)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    out.push((rel, fs::read(&path).unwrap()));
+                }
+            }
+        }
+        out.sort();
+        out
+    };
+    let before = files(&p.direct);
+    let v = p.ok(&[
+        "fasteners",
+        "place",
+        "frame",
+        "--all",
+        "--screw",
+        "ACME",
+        "--dry-run",
+    ]);
+    assert_eq!(v["placed"][0]["pieces"][0]["part"], "acme-m3-l6", "{v}");
+    assert_eq!(files(&p.direct), before, "a dry run writes nothing");
+    let v = p.ok(&["fasteners", "place", "frame", "--all", "--screw", "ACME"]);
+    assert_eq!(v["placed"][0]["pieces"][0]["instance"], "h-screw", "{v}");
+    let placed = files(&p.direct);
+    assert_ne!(placed, before);
+    let v = p.ok(&["fasteners", "check", "frame"]);
+    assert_eq!(v["findings"], serde_json::json!([]), "{v}");
+    // The daemon logged it as one change: one undo takes it all back.
+    let (code, v) = p.run_in(&p.daemon, "", &["undo"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(files(&p.daemon), before);
+    let (_, v) = p.run_in(&p.daemon, "", &["fasteners", "check", "frame"]);
+    assert_eq!(v["result"]["findings"][0]["code"], "hole_unfastened", "{v}");
+    // The check's fix, as its own command, writes what --all did.
+    let (code, v) = p.run_in(
+        &p.daemon,
+        "",
+        &["fasteners", "place", "frame", "--joint", &joint],
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(files(&p.daemon), placed);
 }
 
 #[test]
