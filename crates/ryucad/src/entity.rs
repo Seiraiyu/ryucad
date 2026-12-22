@@ -75,8 +75,6 @@ impl Target {
     }
 }
 
-/// Whether `s` is a stable name as references write it: 32 lowercase hex
-/// digits.
 /// A part's reference read against the solid keys its model shows
 /// (#1700): `<part>/<key>` is that inserted solid whole, and
 /// `<part>/<key>/<name>` one of its faces, edges or vertices. The longest
@@ -110,6 +108,8 @@ pub fn solid_in_part<'a>(
     best
 }
 
+/// Whether `s` is a stable name as references write it: 32 lowercase hex
+/// digits.
 fn is_name(s: &str) -> bool {
     s.len() == 32
         && s.bytes()

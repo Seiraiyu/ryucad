@@ -305,7 +305,8 @@ pub fn point(p: Point3, unit: Unit) -> Value {
 /// a list of such lists a list of those texts. Anything else (`null`,
 /// text, an object) is left alone, and so is a sibling already there.
 /// A file's own content (an object whose `kind` is `ryucad.…`, such as a
-/// view) is written back as read, so it never gets one.
+/// view, or a fragment an agent copies into a file, such as a pose) is
+/// written back as read, so it never gets one.
 pub fn with_units(v: &mut Value, unit: Unit, bare: &[&str]) {
     match v {
         Value::Array(xs) => xs.iter_mut().for_each(|x| with_units(x, unit, bare)),
@@ -342,9 +343,14 @@ pub fn with_units(v: &mut Value, unit: Unit, bare: &[&str]) {
     }
 }
 
-/// Whether `o` is a file's own content: its `kind` is `ryucad.…`.
+/// Whether `o` is a file's own content: its `kind` is `ryucad.…`, or it
+/// is a pose (`origin_m`, `z` and `x` alone), which an agent copies from
+/// an answer (`assembly.solve`'s) into an instance file, whose reader
+/// refuses any other field.
 fn is_file(o: &serde_json::Map<String, Value>) -> bool {
-    o.get("kind")
+    let pose = o.len() == 3 && ["origin_m", "z", "x"].iter().all(|k| o.contains_key(*k));
+    pose || o
+        .get("kind")
         .and_then(Value::as_str)
         .is_some_and(|k| k.starts_with("ryucad."))
 }

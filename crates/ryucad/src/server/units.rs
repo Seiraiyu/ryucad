@@ -23,6 +23,9 @@ pub(crate) fn project() -> (tempfile::TempDir, Session) {
         // A skin 1 µm thick, which check reports as faces too close.
         json!({"type": "box", "id": "thin", "params": {"x": 5, "y": 5, "z": 0.001},
                "placement": {"origin": [0, 60, 0]}}),
+        // A datum point, whose rebuild report gives its origin in metres.
+        json!({"type": "point", "id": "q", "by": "coordinates",
+               "coordinates": ["1 mm", "2 mm", "3 mm"]}),
     ] {
         f["part"] = json!("p");
         call(&mut s, "feature.add", f).unwrap();
@@ -288,8 +291,16 @@ fn every_walked_answer_has_its_lengths_in_the_unit() {
         }
     }
     // Lengths the walk can see by name, one per answer.
+    // rebuild answers raw text, so its report gets its siblings itself:
+    // the datum point's origin.
     let rebuilt = call(&mut s, "rebuild", json!({"part": "p"})).unwrap();
-    assert!(rebuilt.to_string().contains(" mm\""), "{rebuilt}");
+    let q = rebuilt["parts"][0]["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"] == "q")
+        .unwrap_or_else(|| panic!("{rebuilt}"));
+    assert_eq!(q["datum"]["origin"], "(1 mm, 2 mm, 3 mm)", "{q}");
     let m = call(&mut s, "measure", json!({"entities": ["p/pl", "p/c"]})).unwrap();
     assert!(m.to_string().contains(" mm\""), "{m}");
     // check: a thin wall's distance and its two points.
@@ -336,13 +347,13 @@ fn every_walked_answer_has_its_lengths_in_the_unit() {
     );
     let f = call(&mut s, "flat.get", json!({"part": "sm"})).unwrap();
     assert!(f.to_string().contains(" mm\""), "{f}");
-    // The assembly: the plates' overlap, the mate's solve, the explode.
+    // The assembly: the plates' overlap and the explode. The solve's
+    // lengths are poses alone, which an agent writes back into instance
+    // files, so they keep no sibling (see the next test).
     let i = call(&mut s, "interference", json!({"part": "a"})).unwrap();
     assert!(i.to_string().contains(" mm"), "{i}");
     let e = call(&mut s, "explode.show", json!({"part": "a", "explode": "x"})).unwrap();
     assert!(e.to_string().contains(" mm"), "{e}");
-    let m = call(&mut s, "assembly.solve", json!({"part": "a"})).unwrap();
-    assert!(m.to_string().contains(" mm"), "{m}");
     // mass: its centre's bound and its volume.
     let m = call(&mut s, "mass", json!({"of": "p"})).unwrap();
     assert!(
@@ -399,4 +410,24 @@ fn files_in_answers_are_left_as_stored() {
     assert!(v["view"].get("eye").is_none(), "{v}");
     assert_eq!(v["eye"], "(100 mm, 0 mm, 0 mm)");
     assert!(crate::measure::check_units(&v).is_ok());
+}
+
+#[test]
+fn a_solved_pose_writes_back_into_its_instance_file() {
+    // An agent copies a solve's pose into the instance's file, as the
+    // assembly bar's project does: the file's reader refuses a field it
+    // doesn't know, so a pose keeps no sibling.
+    let (dir, mut s) = project();
+    let solved = call(&mut s, "assembly.solve", json!({"part": "a"})).unwrap();
+    let pose = solved["instances"]["i2"]["pose"].clone();
+    assert!(pose.get("origin_m").is_some(), "{solved}");
+    assert!(pose.get("origin").is_none(), "{pose}");
+    let rel = dir.path().join("parts/a/features/i2.json");
+    let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&rel).unwrap()).unwrap();
+    v["pose"] = pose;
+    // no session: the agent writes the file itself, as the bar does.
+    std::fs::write(&rel, serde_json::to_string(&v).unwrap()).unwrap();
+    s.refresh().unwrap();
+    let rebuilt = call(&mut s, "rebuild", json!({"part": "a"})).unwrap();
+    assert!(rebuilt["parts"][0]["failed"] == 0, "{rebuilt}");
 }

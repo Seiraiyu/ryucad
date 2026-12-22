@@ -642,9 +642,18 @@ pub fn answer_live(
     let result = result.map(|mut a| {
         let unit = session.project().manifest.default_unit;
         crate::measure::with_units(&mut a.result, unit, &[]);
+        // A raw answer (rebuild's) is judged as its text reads.
         #[cfg(debug_assertions)]
-        if let Err(k) = crate::measure::check_units(&a.result) {
-            panic!("{method} answers {k} in metres alone (#1637)");
+        {
+            let text = match &a.raw {
+                Some(crate::proto::Raw::Result(t)) => Some(t),
+                Some(crate::proto::Raw::Error { details, .. }) => Some(details),
+                None => None,
+            };
+            let raw = text.and_then(|t| serde_json::from_str::<Value>(t).ok());
+            if let Err(k) = crate::measure::check_units(raw.as_ref().unwrap_or(&a.result)) {
+                panic!("{method} answers {k} in metres alone (#1637)");
+            }
         }
         a
     });

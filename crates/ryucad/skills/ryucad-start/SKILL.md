@@ -42,7 +42,8 @@ ryucad part create plate
 `init` writes `ryucad.json` and an AGENTS.md. Bare numbers take the project's
 unit (`mm` here). Answers give every length in metres and in that unit
 beside it (`"m"` and `"value"`, `radius_m` and `radius`, `radius` and
-`radius_value`): read the unit's text.
+`radius_value`): read the unit's text. A pose (`origin_m`, `z`, `x`)
+is as an instance file holds it, so it can be copied into one.
 
 ## 4. The loop
 

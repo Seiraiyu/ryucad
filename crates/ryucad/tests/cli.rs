@@ -284,9 +284,6 @@ fn an_agent_session() {
     assert_eq!(p.ok(&["part", "list"])["parts"][0]["features"], 1);
 }
 
-/// Relative paths mean the folder the command runs as: `-C`'s, as
-/// worktree revisions already did (#447), whichever process writes
-/// the file (design 603, 31.A).
 #[test]
 fn a_centred_box_takes_one_command() {
     // #1641: a primitive placed by its centre, not only its corner.
@@ -369,6 +366,9 @@ fn a_centred_box_takes_one_command() {
     assert!(e["message"].as_str().unwrap().contains("align"), "{e}");
 }
 
+/// Relative paths mean the folder the command runs as: `-C`'s, as
+/// worktree revisions already did (#447), whichever process writes
+/// the file (design 603, 31.A).
 #[test]
 fn relative_paths_mean_dash_cs_folder() {
     let p = Pair::new();
