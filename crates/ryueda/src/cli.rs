@@ -4008,8 +4008,6 @@ fn path_arg(list: &[String]) -> Result<Vec<serde_json::Value>> {
     list.iter().map(|p| point_arg("--path", p)).collect()
 }
 
-/// JSON given on the command line, or in `@FILE` or stdin (`-`, #1196),
-/// or `invalid_param` naming the flag.
 /// A JSON argument, or the word `none` (taking a field off) as itself.
 fn json_or_none(flag: &str, text: &str) -> Result<serde_json::Value> {
     if text.trim() == "none" {
@@ -4028,6 +4026,8 @@ fn json_typed<T: serde::de::DeserializeOwned>(flag: &str, at: &str, text: &str) 
     })
 }
 
+/// JSON given on the command line, or in `@FILE` or stdin (`-`, #1196),
+/// or `invalid_param` naming the flag.
 fn json_arg(flag: &str, text: &str) -> Result<serde_json::Value> {
     let text = flag_text(flag, text).map_err(|e| match e.code {
         Code::InvalidParam => e,
