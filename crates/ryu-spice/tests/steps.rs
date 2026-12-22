@@ -119,7 +119,10 @@ fn simulator(text: &str) -> Simulator {
         },
     )
     .unwrap();
-    Simulator::new(flatten(&c, &Overrides::default()).unwrap(), Options::default())
+    Simulator::new(
+        flatten(&c, &Overrides::default()).unwrap(),
+        Options::default(),
+    )
 }
 
 const RC_STEP: &str = "rc\nV1 in 0 PULSE(0 1 1u 1n 1n 1 2)\nR1 in out 1k\nC1 out 0 1n\n";
