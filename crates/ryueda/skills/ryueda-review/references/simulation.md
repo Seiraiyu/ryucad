@@ -30,6 +30,13 @@ ryueda sim list
 
 `sim run` answers each analysis's probes and each measure's `verdict` (`pass` or `fail`), and `passed` for the whole testbench. `sim create --help` gives every op's fields. With `erc configure --check-sims true`, `check` runs every testbench, and a failing measure is `sim_measure`.
 
+- **Nodes of its own.** `{"op":"add","node":ID}` declares a node the design doesn't have, written `node:ID` wherever a net is taken (never `ground`), for a fixture: a driver behind its resistance, a filter on a probe. At least two sources or loads must touch it.
+
+```sh run=divider
+ryueda sim create Driver --design d --ground rail:gnd --id drv --ops '[{"op":"add","node":"drv"},{"op":"add","source":"vdrv","kind":"v","at":["node:drv","rail:gnd"],"dc":"5 V"},{"op":"add","load":"rdrv","kind":"r","at":["node:drv","out"],"value":"1k"},{"op":"add","analysis":"op","kind":"op"},{"op":"add","probe":"out","net":"out"}]'
+ryueda sim run drv
+```
+
 ## Signal integrity (SI)
 
 ```sh run=divider

@@ -9291,6 +9291,10 @@ fn sim_create_and_edit_help_hold_the_op_schema() {
         for word in [
             // Members and their fields.
             "source",
+            // Testbench nodes (22.E).
+            "node: a node of the testbench's own",
+            "node:<id>",
+            "\"at\": [\"node:drv\", \"sda\"]",
             "load",
             "model",
             "analysis",
