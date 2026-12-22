@@ -68,8 +68,8 @@ fn footprint_of<'a>(
         None => lc.footprints.first(),
     }?;
     Some(
-        p.placed_footprint(&c.of, &chosen.footprint)
-            .map(|f| (f, p.home(&c.of).ok())),
+        p.placed_footprint_in(&c.of, &chosen.footprint)
+            .map(|(f, lib)| (f, Some(lib))),
     )
 }
 

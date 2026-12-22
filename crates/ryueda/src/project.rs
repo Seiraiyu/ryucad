@@ -1204,13 +1204,21 @@ impl Project {
 
     /// A footprint placed component `of` lists (`r`, from its library).
     pub fn placed_footprint(&self, of: &LibRef, r: &LibRef) -> Result<&Footprint> {
-        match self.pinned_library(of) {
-            Some(lib) => {
-                let lib = lib?;
-                self.object(lib, &lib.footprints, ObjKind::Footprint, &r.id)
-            }
-            None => self.footprint(of.library.as_ref().map_or(SELF, Id::as_str), r),
-        }
+        self.placed_footprint_in(of, r).map(|(f, _)| f)
+    }
+
+    /// [`Project::placed_footprint`], with the library the footprint was
+    /// read from: a pinned component's snapshot, else the library `r`
+    /// names, which needn't be the component's (#1477).
+    pub fn placed_footprint_in(&self, of: &LibRef, r: &LibRef) -> Result<(&Footprint, &Library)> {
+        let lib = match self.pinned_library(of) {
+            Some(lib) => lib?,
+            None => self.reached(of.library.as_ref().map_or(SELF, Id::as_str), r)?,
+        };
+        Ok((
+            self.object(lib, &lib.footprints, ObjKind::Footprint, &r.id)?,
+            lib,
+        ))
     }
 
     /// The footprint a file in library `from` names.

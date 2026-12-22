@@ -1350,6 +1350,96 @@ fn a_pinned_librarys_models_go_into_the_pcba() {
     );
 }
 
+/// #1477, review: a design library's component whose footprint is in
+/// another library (unpinned, its working tree) has its models looked up
+/// where the footprint was read, not in the component's library.
+#[test]
+fn a_footprint_from_another_library_brings_its_models() {
+    let d = tempfile::tempdir().unwrap();
+    let run = d.path().join("run");
+    let libs = d.path().join("libs");
+    std::fs::create_dir_all(&libs).unwrap();
+    let (lib, parts) = library(&libs, &run, false);
+    let comp = parts.iter().find(|p| p.starts_with("r_")).unwrap().clone();
+    let model = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/models/box_1x2x3.step"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(lib.join("library/models")).unwrap();
+    std::fs::write(lib.join("library/models/box_1x2x3.step"), &model).unwrap();
+    let c: Value = serde_json::from_slice(
+        &std::fs::read(lib.join(format!("library/components/{comp}.json"))).unwrap(),
+    )
+    .unwrap();
+    let fp = c["footprints"][0]["footprint"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    ok(
+        &lib,
+        &run,
+        false,
+        &[
+            "footprint",
+            "edit",
+            &fp,
+            "--ops",
+            r#"[{"op": "add", "model": null, "path": "library/models/box_1x2x3.step"}]"#,
+        ],
+    );
+    let top = d.path().join("boards");
+    std::fs::create_dir_all(&top).unwrap();
+    let board = breakout_in_git(&top, &run);
+    // A library beside the design in its repository, by its path: its
+    // working tree.
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap() {
+            let e = e.unwrap();
+            if e.file_type().unwrap().is_dir() {
+                copy(&e.path(), &to.join(e.file_name()));
+            } else {
+                std::fs::copy(e.path(), to.join(e.file_name())).unwrap();
+            }
+        }
+    }
+    copy(&lib, &top.join("passives"));
+    ok(
+        &board,
+        &run,
+        false,
+        &["lib", "add", "passives", "../passives"],
+    );
+    // The design's own component names the other library's footprint.
+    let own = board.join(format!("library/components/{comp}.json"));
+    let mut v: Value = serde_json::from_slice(&std::fs::read(&own).unwrap()).unwrap();
+    for u in v["footprints"].as_array_mut().unwrap() {
+        u["footprint"]["library"] = json!("passives");
+    }
+    std::fs::write(
+        &own,
+        format!("{}\n", serde_json::to_string_pretty(&v).unwrap()),
+    )
+    .unwrap();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ok(&board, &run, false, &args);
+    }
+    let a = ok(
+        &board,
+        &run,
+        false,
+        &["board", "mcad", breakout_board::BOARD, "--out", "m"],
+    );
+    assert_eq!(a["findings"], json!([]), "{a}");
+    assert_eq!(a["counts"]["models"], 1, "{a}");
+    let b3 = blake3::hash(&model).to_hex().to_string();
+    assert_eq!(
+        std::fs::read(board.join(format!("m/models/{b3}.step"))).unwrap(),
+        model
+    );
+}
+
 /// The buck with its board laid out (ryueda 7.G's fixture), committed in
 /// a repository of its own under `dir`: its top and project folders
 /// (plan 14.D).
