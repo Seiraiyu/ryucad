@@ -1582,6 +1582,83 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
+    /// A board document (ryueda 20.D): `type` fabrication or custom.
+    #[serde(rename = "board.document.create")]
+    BoardDocumentCreate {
+        board: String,
+        #[serde(rename = "type")]
+        kind: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        orientation: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        standard: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    #[serde(rename = "board.document.list")]
+    BoardDocumentList { board: String },
+    #[serde(rename = "board.document.show")]
+    BoardDocumentShow { board: String, document: String },
+    #[serde(rename = "board.document.describe")]
+    BoardDocumentDescribe { board: String, document: String },
+    /// `ops`: a list of `{op: add|remove|set|move, …}`, all or nothing.
+    #[serde(rename = "board.document.edit")]
+    BoardDocumentEdit {
+        board: String,
+        document: String,
+        ops: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    #[serde(rename = "board.document.layout")]
+    BoardDocumentLayout {
+        board: String,
+        document: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// One sheet as `png` or `svg`.
+    #[serde(rename = "board.document.render")]
+    BoardDocumentRender {
+        board: String,
+        document: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sheet: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        format: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scale: Option<f32>,
+    },
+    /// The document as `pdf`, or one sheet as `svg` or `dxf`.
+    #[serde(rename = "board.document.export")]
+    BoardDocumentExport {
+        board: String,
+        document: String,
+        format: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sheet: Option<String>,
+    },
+    #[serde(rename = "board.document.delete")]
+    BoardDocumentDelete {
+        board: String,
+        documents: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    #[serde(rename = "board.document.rename")]
+    BoardDocumentRename {
+        board: String,
+        document: String,
+        to: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
     /// A board's channels (ryueda 12.D): each's kind, net, ends and
     /// faults.
     #[serde(rename = "board.si.channel.list")]
@@ -3184,6 +3261,11 @@ impl Request {
                 | Request::BoardSiChannelDelete { .. }
                 | Request::BoardTextAdd { .. }
                 | Request::BoardDrawingAdd { .. }
+                | Request::BoardDocumentCreate { .. }
+                | Request::BoardDocumentEdit { .. }
+                | Request::BoardDocumentLayout { .. }
+                | Request::BoardDocumentDelete { .. }
+                | Request::BoardDocumentRename { .. }
                 | Request::BoardDrawingEdit { .. }
                 | Request::BoardDrawingDelete { .. }
                 | Request::BoardKeepoutEdit { .. }
@@ -3369,6 +3451,11 @@ pub const WRITES: &[&str] = &[
     "board.drawing.add",
     "board.drawing.edit",
     "board.drawing.delete",
+    "board.document.create",
+    "board.document.edit",
+    "board.document.layout",
+    "board.document.delete",
+    "board.document.rename",
     "board.keepout.edit",
     "board.keepout.delete",
     "board.pour.add",
@@ -3589,6 +3676,40 @@ impl ryu_session::client::Call for Request {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn board_document_requests_read_and_writes_mutate() {
+        let r = Request::from_rpc(
+            "board.document.create",
+            Some(serde_json::json!({"board": "b", "type": "fabrication"})),
+        )
+        .unwrap();
+        assert!(r.mutates());
+        let r = Request::from_rpc(
+            "board.document.edit",
+            Some(serde_json::json!({"board": "b", "document": "fab", "ops": []})),
+        )
+        .unwrap();
+        assert!(r.mutates());
+        let r = Request::from_rpc(
+            "board.document.show",
+            Some(serde_json::json!({"board": "b", "document": "fab"})),
+        )
+        .unwrap();
+        assert!(!r.mutates());
+        let r = Request::from_rpc(
+            "board.document.export",
+            Some(serde_json::json!({"board": "b", "document": "fab", "format": "pdf"})),
+        )
+        .unwrap();
+        assert!(!r.mutates());
+        assert!(
+            Request::from_rpc(
+                "board.document.show",
+                Some(serde_json::json!({"board": "b"}))
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn a_batch_is_a_long_write_of_protocol_two() {

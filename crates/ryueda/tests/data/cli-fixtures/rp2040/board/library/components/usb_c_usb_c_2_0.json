@@ -1,0 +1,16 @@
+{
+  "footprints": [
+    {
+      "footprint": {
+        "id": "usb_c_4105"
+      }
+    }
+  ],
+  "format": 1,
+  "kind": "ryueda.libcomp",
+  "prefix": "J",
+  "symbol": {
+    "id": "usb_c"
+  },
+  "value": "USB-C-2.0"
+}

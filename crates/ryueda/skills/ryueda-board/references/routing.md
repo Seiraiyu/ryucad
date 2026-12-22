@@ -13,11 +13,12 @@ ryueda board route main --connection ratsnest:rail:gnd:0 --layer top --via 6.5,5
 ```
 
 - **Ends.** `--from` and `--to` each take a pad (`R1/1`), a via (`via/<id>`), a track's end (`track/<id>:end`), a point on a track (`track/<id>@X,Y`), or `X,Y`. `--connection ratsnest:<net>:<n>` takes both ends of the n-th unrouted connection (from 0) of `board ratsnest --net <net>`.
-- **Shape.** `--through X,Y` is a waypoint (repeat for several). `--via X,Y` (or `near:REF`, the nearest legal place) changes layer onto its `--to-layer`, in order; the route starts on `--layer`, which must be a layer its first end is on (a top pad: `top`). `--corners 45` (the default), `90`, `any` or `arc` (with `--radius`).
+- **Shape.** `--through X,Y` is a waypoint (repeat for several). `--via X,Y` (or `near:REF`, the nearest legal place) changes layer onto its `--to-layer`, in order; steps follow the command line's order across `--through` and `--via`; the route starts on `--layer`, which must be a layer its first end is on (a top pad: `top`). `--corners 45` (the default), `90`, `any` or `arc` (with `--radius`).
 - **Width and vias.** These come from the rules unless given (`--width`).
 - **`--mode`.** `shove` (the default) pushes other nets' unlocked tracks aside. `walkaround` goes round everything. `strict` refuses any obstacle.
 - **When a route is refused.** A refusal is searched for alternatives first (`--search off` turns that off). When it still fails, the error says why; see the table below.
-- **Order.** When order matters, `--ops` takes `"steps": [{"through": [x, y]}, {"via": [x, y], "to_layer": "bottom"}]`.
+- **Order.** `--ops` takes the same steps as JSON: `"steps": [{"through": [x, y]}, {"via": [x, y], "to_layer": "bottom"}]`.
+- **Unrouting.** `board unroute` takes parts, pads, `track/<id>`, `via/<id>` or `--net` (a comma list works: `--net gnd,SDA`). Its answer's `removed` is what went, and `kept` lists the tracks and vias it met and kept, each with `why`: `locked`, `pour`, `hole` or `graphic` (what it touches, in `by`), or `junction` (it meets three items or more). `board swap`'s `stranded` copper says the same in `stranded_why`.
 
 ## By hand: tracks and vias
 

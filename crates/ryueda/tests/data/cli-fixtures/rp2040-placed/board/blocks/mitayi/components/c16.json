@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "kind": "ryueda.component",
+  "of": {
+    "id": "c_470pf"
+  },
+  "pins": {
+    "1": "n_c16_1",
+    "2": {
+      "rail": "gnd"
+    }
+  },
+  "refdes": "C16"
+}

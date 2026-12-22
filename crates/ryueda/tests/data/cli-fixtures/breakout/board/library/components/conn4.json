@@ -1,0 +1,15 @@
+{
+  "footprints": [
+    {
+      "footprint": {
+        "id": "pinheader_1x04"
+      }
+    }
+  ],
+  "format": 1,
+  "kind": "ryueda.libcomp",
+  "prefix": "J",
+  "symbol": {
+    "id": "conn4"
+  }
+}

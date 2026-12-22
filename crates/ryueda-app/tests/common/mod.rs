@@ -55,6 +55,10 @@ pub fn shared() -> &'static Path {
             // added within one second and three spanning a second's turn
             // were numbered and listed in different orders.
             std::env::set_var("RYUEDA_NOW", "1793964810");
+            // The person at the keyboard (#1644): `whoami` takes `USER`
+            // first, and a runner's step sometimes has `USER=runner`, which
+            // drew "runner (you)" where the snapshot has "person (you)".
+            std::env::set_var("USER", "person");
         }
         // The folder is a repository of its own (#920): `ryueda init`
         // sets up the repository a project is made in, and this folder is

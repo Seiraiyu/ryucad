@@ -36,6 +36,7 @@ pub fn point(tape: &Tape, p: [f64; 3], regs: &mut Vec<f64>) -> f64 {
                 k,
                 limit,
             } => tpms::point(kind, [r(x), r(y), r(z)], k, limit),
+            Op::Distance { x, y, z, src, side } => tape.source(src).point(side, [r(x), r(y), r(z)]),
         };
         regs.push(v);
     }
@@ -98,6 +99,13 @@ pub fn interval(
                 k,
                 limit,
             } => tpms::interval(kind, [r(x), r(y), r(z)], k, limit),
+            Op::Distance { x, y, z, src, side } => {
+                let (v, proved) = tape.source(src).interval(side, [r(x), r(y), r(z)]);
+                if let Some(s) = proved {
+                    choice = Choice::Side(s);
+                }
+                v
+            }
         };
         regs.push(v);
         choices.push(choice);

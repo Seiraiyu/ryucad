@@ -1,0 +1,16 @@
+{
+  "footprints": [
+    {
+      "footprint": {
+        "id": "soic8_5_3"
+      }
+    }
+  ],
+  "format": 1,
+  "kind": "ryueda.libcomp",
+  "prefix": "U",
+  "symbol": {
+    "id": "w25q"
+  },
+  "value": "W25Q32JVSSIQ"
+}

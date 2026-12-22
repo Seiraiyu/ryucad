@@ -1,0 +1,16 @@
+{
+  "at": [
+    16000000,
+    13600000
+  ],
+  "constraints": [
+    {
+      "near": "U2/5",
+      "within_nm": 5000000
+    }
+  ],
+  "format": 2,
+  "kind": "ryueda.placement",
+  "rotation_mdeg": 0,
+  "side": "bottom"
+}

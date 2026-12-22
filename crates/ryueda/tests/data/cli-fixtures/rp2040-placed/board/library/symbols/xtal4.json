@@ -1,0 +1,94 @@
+{
+  "format": 1,
+  "graphics": {
+    "g1": {
+      "end": [
+        762000,
+        -1524000
+      ],
+      "fill": "none",
+      "start": [
+        -762000,
+        1524000
+      ],
+      "type": "rect"
+    },
+    "g2": {
+      "fill": "none",
+      "points": [
+        [
+          -1524000,
+          1270000
+        ],
+        [
+          -1524000,
+          -1270000
+        ]
+      ],
+      "type": "polyline"
+    },
+    "g3": {
+      "fill": "none",
+      "points": [
+        [
+          1524000,
+          1270000
+        ],
+        [
+          1524000,
+          -1270000
+        ]
+      ],
+      "type": "polyline"
+    }
+  },
+  "kind": "ryueda.symbol",
+  "name": "Crystal_GND24",
+  "pins": {
+    "1": {
+      "at": [
+        -3810000,
+        0
+      ],
+      "length_nm": 2286000,
+      "name": "1",
+      "shape": "line",
+      "side": "left",
+      "type": "passive"
+    },
+    "2": {
+      "at": [
+        -1270000,
+        -3810000
+      ],
+      "length_nm": 1270000,
+      "name": "~",
+      "shape": "line",
+      "side": "down",
+      "type": "passive"
+    },
+    "3": {
+      "at": [
+        3810000,
+        0
+      ],
+      "length_nm": 2286000,
+      "name": "3",
+      "shape": "line",
+      "side": "right",
+      "type": "passive"
+    },
+    "4": {
+      "at": [
+        1270000,
+        -3810000
+      ],
+      "length_nm": 1270000,
+      "name": "~",
+      "shape": "line",
+      "side": "down",
+      "type": "passive"
+    }
+  },
+  "units": 1
+}
