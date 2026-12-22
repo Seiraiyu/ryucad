@@ -180,7 +180,7 @@ impl Spec {
             let (n, val) = term.trim().split_once(['x', '×'])?;
             let n: usize = n.trim().parse().ok()?;
             let f = crate::si::channel::quantity(val.trim(), Dim::CAPACITANCE)?;
-            if n == 0 || !(f > 0.0) {
+            if n == 0 || f.is_nan() || f <= 0.0 {
                 return None;
             }
             v.push((n, f));

@@ -485,7 +485,7 @@
           "what": "A rail (not ground), or a reset or debug net (RESET, RUN, SWCLK, SWDIO, TCK and the like), has no test point on it: a test_point part or a footprint-only one."
         },
         {
-          "findings": 0,
+          "findings": 1,
           "full": "sch_name_convention",
           "severity": "warning",
           "state": "on",
@@ -493,12 +493,12 @@
           "what": "A net's, rail's or component's name doesn't follow the project's naming convention in standards.json."
         },
         {
-          "findings": 0,
+          "findings": 7,
           "full": "sch_part_sourcing",
           "severity": "warning",
           "state": "on",
           "weight": 2,
-          "what": "A part's library component has no MPN, or the parts cache says it is out of stock, at end of life or not recommended."
+          "what": "A part's library component has one maker's part number and no alternates (single source), or the parts cache this machine keeps says it is out of stock, at end of life, extended or without data."
         }
       ]
     },

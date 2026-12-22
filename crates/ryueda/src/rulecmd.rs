@@ -626,11 +626,18 @@ pub fn test(p: &Project, rule_or_full: &Value) -> Result<Value> {
     let mut findings = Vec::new();
     for (b, laid) in laid_blocks(p) {
         let (found, _) = crate::rulelang::block_findings_with(p, b, &laid, &one);
-        findings.extend(found.iter().map(|f| {
-            let mut v = crate::rulelang::finding_json(f);
-            v["block"] = json!(b.id);
-            v
-        }));
+        // The one rule's findings only, not the built-ins' that
+        // judge_block adds (ryueda 18.E).
+        findings.extend(
+            found
+                .iter()
+                .filter(|f| crate::correct::rule(&f.code).is_none())
+                .map(|f| {
+                    let mut v = crate::rulelang::finding_json(f);
+                    v["block"] = json!(b.id);
+                    v
+                }),
+        );
     }
     Ok(json!({
         "full": e.full,
