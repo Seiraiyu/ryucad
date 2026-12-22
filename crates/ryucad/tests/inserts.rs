@@ -567,3 +567,40 @@ fn an_inserted_solid_is_reached_by_its_key_at_any_depth() {
     assert!(e.details["solids"].to_string().contains("b/board"), "{e:?}");
 }
 
+/// #1700: an inserted solid, and one of its faces, coloured by its key.
+#[test]
+fn an_inserted_solid_and_its_face_take_a_colour_by_key() {
+    let (_dir, mut s) = board();
+    must(&mut s, "part.create", json!({"part": "r"}));
+    add(
+        &mut s,
+        "r",
+        json!({"type": "insert", "id": "b", "of": "pcb"}),
+    );
+    must(
+        &mut s,
+        "appearance.set",
+        json!({"entities": ["r/b/board"], "colour": "#ff0000"}),
+    );
+    let inspect = must(&mut s, "inspect", json!({"part": "r", "feature": "b"}));
+    let top = face(inserted(&inspect, "b/board"), 1.0);
+    must(
+        &mut s,
+        "appearance.set",
+        json!({"entities": [format!("r/b/board/{top}")], "colour": "#00ff00"}),
+    );
+    let got = must(&mut s, "appearance.get", json!({"part": "r"}));
+    let text = got.to_string();
+    assert!(
+        text.contains("b/board") && text.contains("#ff0000") && text.contains("#00ff00"),
+        "{got}"
+    );
+    // Not a key the model shows: refused, as before.
+    let e = call(
+        &mut s,
+        "appearance.set",
+        json!({"entities": ["r/b/nope"], "colour": "#ff0000"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ryucad::error::Code::NotFound, "{e:?}");
+}
