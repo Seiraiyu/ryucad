@@ -396,6 +396,13 @@ pub const FLAGS: &[Flag] = &[
         {"name": "Acme", "variants": {"first": {"size": [100000000, 20000000],
             "cells": [{"rect": [0, 0, 60000000, 20000000], "label": "TITLE", "text": "{title}", "size": 3500000}]}}}
     ),
+    flag!(
+        "comment add",
+        "suggest",
+        "/suggest",
+        crate::comment::Suggested,
+        {"method": "board.rules.set", "params": {"board": "main", "set": ["clearance=0.15mm"]}}
+    ),
 ];
 
 /// The flag `--long` of `command`.

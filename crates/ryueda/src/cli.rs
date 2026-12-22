@@ -4821,7 +4821,8 @@ enum CommentCmd {
     /// (--area <board>:X0,Y0,X1,Y1 or <block>/<sheet>:X0,Y0,X1,Y1, in mm
     /// unless a unit is given). With --request it asks the agent to do
     /// or answer something, and --suggest gives one write it suggests
-    /// (`{"method": …, "params": …}`, or @FILE), checked as a dry run.
+    /// (`{"method": …, "params": …}`: the text, @FILE, or - for stdin),
+    /// checked as a dry run.
     Add {
         refs: Vec<String>,
         #[arg(long)]
@@ -4946,19 +4947,6 @@ fn asked_refs(refs: &[String], field: Option<&String>) -> Vec<ryueda::comment::A
             field: field.cloned(),
         })
         .collect()
-}
-
-/// A JSON flag's value: the text, or `@FILE`'s.
-fn json_flag(text: &str, param: &str) -> Result<Value> {
-    let text = match text.strip_prefix('@') {
-        Some(path) => {
-            std::fs::read_to_string(path).map_err(|e| Error::io(std::path::Path::new(path), &e))?
-        }
-        None => text.to_owned(),
-    };
-    serde_json::from_str(&text).map_err(|e| {
-        Error::new(Code::InvalidParam, format!("--{param} isn't JSON: {e}")).with("param", param)
-    })
 }
 
 #[derive(Subcommand)]
@@ -5475,7 +5463,10 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                     confirm: None,
                     pins,
                     view: None,
-                    suggest: suggest.as_deref().map(|s| json_flag(s, "suggest")).transpose()?,
+                    suggest: suggest
+                        .as_deref()
+                        .map(|s| json_typed("--suggest", "/suggest", s))
+                        .transpose()?,
                     id: id.clone(),
                 }
             }

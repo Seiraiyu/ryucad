@@ -1784,7 +1784,7 @@ pub enum Request {
         view: Option<Value>,
         /// A request's suggested write: `{method, params}`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        suggest: Option<Value>,
+        suggest: Option<crate::comment::Suggested>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
     },

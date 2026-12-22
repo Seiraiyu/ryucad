@@ -165,6 +165,19 @@ pub struct State {
     pub resolution: Option<Resolution>,
 }
 
+/// What `comment.add`'s `suggest` takes (ryueda 15.C): one write as a
+/// request names it. Its params are checked as that method's own when
+/// the suggestion is judged; other keys (a pasted JSON-RPC envelope's
+/// `jsonrpc` and `id`) are let through unread, as before.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Suggested {
+    /// The write's method: `board.rules.set`, `net.add`, …
+    pub method: String,
+    /// Its params, as the method takes them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params: Option<Value>,
+}
+
 /// A write a request suggests: its method and params, checked as a dry
 /// run when made (its answer kept as `delta`), and the revisions it was
 /// made at.
@@ -1353,5 +1366,37 @@ mod tests {
         assert_eq!(moved["project"]["now"], json!(p.revision));
         let now = BTreeMap::from([("project".to_owned(), p.revision.clone())]);
         assert!(moved_revisions(&p, &now).is_empty());
+    }
+
+    /// ryueda 15.C: a suggested write read typed: its method and params as
+    /// given, a JSON-RPC envelope's other keys let through unread, a fault
+    /// pointing at the field.
+    #[test]
+    fn a_suggestion_reads_typed() {
+        use serde_json::json;
+        let _ = schemars::schema_for!(Suggested);
+        for v in [
+            json!({"method": "net.add", "params": {"block": "breakout", "name": "SUGGESTED"}}),
+            json!({"method": "board.rules.set", "params": {"board": "buck", "set": ["clearance=0.15mm"]}}),
+            json!({"method": "undo"}),
+        ] {
+            let s: Suggested = crate::input::read(v.clone(), "/suggest").unwrap();
+            assert_eq!(serde_json::to_value(&s).unwrap(), v);
+        }
+        let s: Suggested = crate::input::read(
+            json!({"jsonrpc": "2.0", "id": 1, "method": "net.add", "params": {"block": "b", "name": "N"}}),
+            "/suggest",
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(&s).unwrap(),
+            json!({"method": "net.add", "params": {"block": "b", "name": "N"}})
+        );
+        let e = crate::input::read::<Suggested>(json!({"params": {}}), "/suggest").unwrap_err();
+        assert_eq!(e.details["pointer"], "/suggest/method");
+        assert_eq!(e.details["wanted"], "the field");
+        let e = crate::input::read::<Suggested>(json!({"method": 7}), "/suggest").unwrap_err();
+        assert_eq!(e.details["pointer"], "/suggest/method");
+        assert_eq!(e.details["wanted"], "a string");
     }
 }

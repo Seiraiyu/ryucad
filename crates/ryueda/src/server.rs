@@ -953,7 +953,10 @@ pub(crate) fn working(
         } => {
             let by = caller_by(live.as_deref_mut(), me);
             let suggest = match suggest {
-                Some(s) => Some(suggestion(session, live, me, &s, job)?),
+                Some(s) => {
+                    let v = serde_json::to_value(&s).expect("a suggestion serializes");
+                    Some(suggestion(session, live, me, &v, job)?)
+                }
                 None => None,
             };
             crate::comment::add(
