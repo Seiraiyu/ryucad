@@ -442,6 +442,68 @@ fuzz_target!(|data: &[u8]| {
             copper(&mut b, &mut set);
             rules["scoped"]["copper"] = json!({"priority": b.next() as i64, "scope": {"kind": "smd_pad"}, "set": set});
         }
+        // ryueda 16.E's placement keys, drawn after 16.D's: part classes,
+        // spacing (0 to 2 mm, negative now and then), orientations (the
+        // quarter turns, an odd angle or "any"), polarised_same, sides and
+        // under_parts, on the defaults and on a rule scoped by part.
+        if b.next() % 3 == 0 {
+            const QUERIES: [&str; 4] = ["R*", "R1", "U?", "*"];
+            for c in ["small", "big"] {
+                if b.next() % 2 == 0 {
+                    let q = if b.next() % 3 == 0 {
+                        json!({"footprint": (["r_0402", "nope"][b.next() % 2])})
+                    } else {
+                        json!({"part": QUERIES[b.next() % 4]})
+                    };
+                    rules["part_classes"][c] = q;
+                }
+            }
+        }
+        let placement = |b: &mut Bytes, set: &mut Value| {
+            if b.next() % 3 == 0 {
+                let mm = |b: &mut Bytes| (b.next() as i64 % 21) * 100_000 - if b.next() % 9 == 0 { 300_000 } else { 0 };
+                let mut sp = json!({"side_nm": mm(b), "end_nm": mm(b), "side_end_nm": mm(b)});
+                if b.next() % 3 == 0 {
+                    sp["vertical_nm"] = json!(mm(b));
+                }
+                set["component_spacing"] = sp;
+            }
+            if b.next() % 3 == 0 {
+                set["orientations"] = if b.next() % 4 == 0 {
+                    json!("any")
+                } else {
+                    const TURNS: [i64; 6] = [0, 90_000, 180_000, 270_000, 45_000, 400_000];
+                    json!((0..b.next() % 4).map(|_| TURNS[b.next() % 6]).collect::<Vec<_>>())
+                };
+            }
+            if b.next() % 4 == 0 {
+                set["polarised_same"] = json!(b.next() % 2 == 0);
+            }
+            if b.next() % 3 == 0 {
+                set["sides"] = json!((0..b.next() % 3).map(|_| ["top", "bottom"][b.next() % 2]).collect::<Vec<_>>());
+            }
+            if b.next() % 3 == 0 {
+                set["under_parts"] = json!(["allow", "warn", "forbid"][b.next() % 3]);
+            }
+        };
+        if b.next() % 2 == 0 {
+            let mut set = rules["defaults"].take();
+            if set.is_null() {
+                set = json!({});
+            }
+            placement(&mut b, &mut set);
+            rules["defaults"] = set;
+        }
+        if b.next() % 3 == 0 {
+            let mut set = json!({});
+            placement(&mut b, &mut set);
+            let scope = match b.next() % 3 {
+                0 => json!({"part": (["R1", "R*", "U?"][b.next() % 3])}),
+                1 => json!({"part_class": (["small", "ghost"][b.next() % 2])}),
+                _ => json!({"kind": "placement"}),
+            };
+            rules["scoped"]["placing"] = json!({"priority": b.next() as i64, "scope": scope, "set": set});
+        }
         put(&mut files, "boards/f/rules.json", "ryueda.board-rules", rules);
     }
     // Keepouts and drawings (ryueda 7.C).
@@ -521,6 +583,69 @@ fuzz_target!(|data: &[u8]| {
             pour["connect"] = json!("none");
         }
         put(&mut files, &format!("boards/f/pours/p{i}.json"), "ryueda.pour", pour);
+    }
+    // Rooms (ryueda 16.E): 0 to 3, random rectangles (or a contour that
+    // doesn't close), a part query from a fixed list, sides, strict or not.
+    for i in 0..b.next() % 4 {
+        let (x, y, w, h) = (b.coord(), b.coord(), b.length(), b.length());
+        let contour = if b.next() % 6 == 0 {
+            json!({"start": [x, y], "edges": [{"type": "line", "to": [x + w, y]}]})
+        } else {
+            json!({"start": [x, y], "edges": [{"type": "line", "to": [x + w, y]}, {"type": "line", "to": [x + w, y + h]},
+                {"type": "line", "to": [x, y + h]}, {"type": "line", "to": [x, y]}]})
+        };
+        let parts = match b.next() % 5 {
+            0 => json!({"part": "R1"}),
+            1 => json!({"part": "R*"}),
+            2 => json!({"footprint": "r_0402"}),
+            3 => json!({"net": "N1"}),
+            _ => json!({"category": "jumper"}),
+        };
+        let mut room = json!({"contour": contour, "parts": parts});
+        if b.next() % 3 == 0 {
+            room["sides"] = json!((0..1 + b.next() % 2).map(|_| ["top", "bottom"][b.next() % 2]).collect::<Vec<_>>());
+        }
+        if b.next() % 2 == 0 {
+            room["strict"] = json!(true);
+        }
+        put(&mut files, &format!("boards/f/rooms/room{i}.json"), "ryueda.room", room);
+    }
+    // Jumpers (ryueda 16.E): now and then the resistors are solder (or
+    // wire) jumpers, open or bridged by default, with copper bridging
+    // their pads or not, and each component may carry its own state.
+    if b.next() % 4 == 0 {
+        let path = "library/components/r.json";
+        let mut c: Value = serde_json::from_slice(&files[path]).unwrap();
+        c["category"] = json!("jumper");
+        let kind = ["solder", "wire", "header"][b.next() % 3];
+        let default = ["open", "bridged"][b.next() % 2];
+        let mut j = json!({"kind": kind, "default": default});
+        match b.next() % 3 {
+            0 => j["groups"] = json!([["1", "2"]]),
+            1 => j["groups"] = json!([["1"], ["2"]]),
+            _ => {}
+        }
+        c["jumper"] = j;
+        // A jumper needs format 5 (libcomp::format_of), which `put`'s
+        // generic rule doesn't know.
+        c["format"] = json!(5);
+        c["kind"] = json!("ryueda.libcomp");
+        files.insert(path.to_owned(), ryueda::canonical::to_string(&c).into_bytes());
+        if b.next() % 2 == 0 {
+            let path = "library/footprints/r_0402.json";
+            let mut f: Value = serde_json::from_slice(&files[path]).unwrap();
+            f["graphics"]["bridge"] = json!({"layer": "copper.top", "type": "line",
+                "start": [-480_000, 0], "end": [480_000, 0], "width_nm": 200_000});
+            put(&mut files, path, "ryueda.footprint", f);
+        }
+        for i in 0..4 {
+            if b.next() % 3 == 0 {
+                let path = format!("blocks/top/components/r{i}.json");
+                let mut c: Value = serde_json::from_slice(&files[&path]).unwrap();
+                c["jumper_state"] = json!(["open", "bridged"][b.next() % 2]);
+                put(&mut files, &path, "ryueda.component", c);
+            }
+        }
     }
     let p = load(&files);
     let _ = p.faults();

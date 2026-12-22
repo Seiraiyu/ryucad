@@ -45,6 +45,14 @@ fn put(files: &mut BTreeMap<String, Vec<u8>>, path: &str, kind: &str, mut v: Val
     files.insert(path.to_owned(), ryueda::canonical::to_string(&v).into_bytes());
 }
 
+/// As `put`, at the format `conn::format_of` gives (ryueda 16.E's
+/// `jumper_state` needs format 3).
+fn put_new(files: &mut BTreeMap<String, Vec<u8>>, path: &str, kind: &str, mut v: Value) {
+    v["format"] = json!(ryueda::conn::format_of(kind, &v));
+    v["kind"] = json!(kind);
+    files.insert(path.to_owned(), ryueda::canonical::to_string(&v).into_bytes());
+}
+
 /// What a pin or an instance's port connects to in a block of `nets`
 /// nets and `ports` ports, by a byte: nothing, a net, a rail, a port,
 /// `nc`, or something that isn't there.
@@ -89,7 +97,29 @@ fn project(b: &mut Bytes) -> BTreeMap<String, Vec<u8>> {
         .collect();
     put(&mut f, "library/footprints/f.json", "ryueda.footprint", json!({"name": "F", "mount": "smd", "pads": pads}));
     let footprints = if b.next() % 4 == 0 { json!([]) } else { json!([{"footprint": {"id": "f"}}]) };
-    put(&mut f, "library/components/c.json", "ryueda.libcomp", json!({"symbol": {"id": "s"}, "prefix": "U", "footprints": footprints}));
+    let mut lc = json!({"symbol": {"id": "s"}, "prefix": "U", "footprints": footprints});
+    // ryueda 16.E: now and then a jumper, of any kind and default, its
+    // groups none (every pin one group), drawn, or naming a pin it lacks.
+    let jumper = b.next() % 3 == 0;
+    if jumper {
+        lc["category"] = json!("jumper");
+        let mut j = json!({"kind": (["solder", "wire", "header"][b.next() % 3]), "default": (["open", "bridged"][b.next() % 2])});
+        match b.next() % 4 {
+            0 => {}
+            1 => j["groups"] = json!([["1", "2"], ["3", "4"]]),
+            2 => j["groups"] = json!([["1", "2", "3"]]),
+            _ => j["groups"] = json!([["1", "99"], ["1"]]),
+        }
+        lc["jumper"] = j;
+    }
+    if jumper {
+        // A jumper needs format 5 (libcomp::format_of).
+        lc["format"] = json!(5);
+        lc["kind"] = json!("ryueda.libcomp");
+        f.insert("library/components/c.json".to_owned(), ryueda::canonical::to_string(&lc).into_bytes());
+    } else {
+        put(&mut f, "library/components/c.json", "ryueda.libcomp", lc);
+    }
     for r in 0..2 {
         let mut v = json!({"name": format!("R{r}")});
         if let Some(volts) = VOLTAGES[b.next() % VOLTAGES.len()] {
@@ -134,7 +164,11 @@ fn project(b: &mut Bytes) -> BTreeMap<String, Vec<u8>> {
             if b.next() % 5 != 0 {
                 v["refdes"] = json!(format!("U{}", b.next() % 4));
             }
-            put(&mut f, &format!("{dir}/components/u{c}.json"), "ryueda.component", v);
+            if b.next() % 4 == 0 {
+                // Its own jumper state (ryueda 16.E), a jumper's or not.
+                v["jumper_state"] = json!(["open", "bridged"][b.next() % 2]);
+            }
+            put_new(&mut f, &format!("{dir}/components/u{c}.json"), "ryueda.component", v);
         }
         for i in 0..insts {
             let child = b.next() % blocks;
