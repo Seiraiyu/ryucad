@@ -12620,6 +12620,12 @@ fn fasteners_placed_from_the_cli() {
         "components.json",
         r#"{"format":2,"kind":"ryucad.components","series":{"ACME":{"family":"socket_head_screw","sizes":{"M3":{"thread":"iso_metric:M3","lengths":["6 mm","8 mm","10 mm"],"head_diameter":"5.5 mm","head_height":"3 mm","socket_across_flats":"2.5 mm","socket_depth":"1.3 mm"}}}}}"#,
     );
+    // A placed screw's properties give the project an ID: one for both,
+    // so the two ways answer alike.
+    p.write(
+        "ryucad.json",
+        "{\n  \"default_unit\": \"mm\",\n  \"format\": 2,\n  \"kind\": \"ryucad.project\",\n  \"project\": \"0123456789abcdef0123456789abcdef\"\n}\n",
+    );
     let v = p.ok(&["fasteners", "check", "frame"]);
     let found = &v["findings"][0];
     assert_eq!(found["code"], "hole_unfastened", "{v}");
