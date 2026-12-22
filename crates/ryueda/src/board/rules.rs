@@ -311,6 +311,41 @@ pub struct RuleSet {
     /// for the router (ryueda 16.F); judged by no check in 16.D.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub neck: Option<NeckRule>,
+    /// How far apart two parts' bodies stand (ryueda 16.E): off until set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub component_spacing: Option<ComponentSpacing>,
+}
+
+/// How two parts' bodies face (ryueda 16.E).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Facing {
+    Side,
+    End,
+    SideEnd,
+}
+
+/// Altium's Component Clearance, Allegro's DFA matrix (ryueda 16.E): the
+/// gap between two bodies by how they face, and the height gap.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ComponentSpacing {
+    pub side_nm: i64,
+    pub end_nm: i64,
+    pub side_end_nm: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vertical_nm: Option<i64>,
+}
+
+impl ComponentSpacing {
+    /// The gap two bodies facing `f` need.
+    pub fn of(&self, f: Facing) -> i64 {
+        match f {
+            Facing::Side => self.side_nm,
+            Facing::End => self.end_nm,
+            Facing::SideEnd => self.side_end_nm,
+        }
+    }
 }
 
 /// Edge clearance by an object's kind (ryueda 16.D), over
@@ -1030,6 +1065,13 @@ fn judge_silk(s: &RuleSet, at: &str, out: &mut Vec<Fault>) {
     non_negative(format!("{at}/silk_to_via_nm"), s.silk_to_via_nm);
     non_negative(format!("{at}/silk_to_silk_nm"), s.silk_to_silk_nm);
     non_negative(format!("{at}/silk_to_edge_nm"), s.silk_to_edge_nm);
+    if let Some(c) = s.component_spacing {
+        let at = format!("{at}/component_spacing");
+        non_negative(format!("{at}/side_nm"), Some(c.side_nm));
+        non_negative(format!("{at}/end_nm"), Some(c.end_nm));
+        non_negative(format!("{at}/side_end_nm"), Some(c.side_end_nm));
+        non_negative(format!("{at}/vertical_nm"), c.vertical_nm);
+    }
     if let Some(t) = s.silk_text {
         non_negative(format!("{at}/silk_text/height_min_nm"), t.height_min_nm);
         non_negative(format!("{at}/silk_text/stroke_min_nm"), t.stroke_min_nm);
@@ -1279,7 +1321,8 @@ fn unscopable(s: &RuleSet) -> (Vec<&'static str>, RuleSet) {
 
 /// What a pair rule (`scope2`) may hold: clearances, and a connection
 /// and a plane's clearance, judged item against pour (ryueda 16.C).
-const PAIRWISE: [&str; 5] = [
+const PAIRWISE: [&str; 6] = [
+    "component_spacing",
     "clearance_nm",
     "clearance_by",
     "same_net",
@@ -2130,6 +2173,52 @@ impl Rules {
             .iter()
             .filter(|(_, r)| r.scope2.is_none() && r.scope.matches(s))
             .find_map(|(id, r)| get(&r.set).map(|v| (v, format!("rule:{id}"))))
+    }
+
+    /// The spacing two parts' bodies need facing `f` (ryueda 16.E): a pair
+    /// rule matching them, else the larger single-scope rule either side
+    /// matches, else the board's; `None` when nothing sets it.
+    pub fn spacing_need(
+        &self,
+        a: &crate::query::Subject,
+        b: &crate::query::Subject,
+        f: Facing,
+    ) -> Option<Resolved> {
+        let get = |r: &RuleSet| r.component_spacing;
+        if let Some((v, source)) = self.scoped_pair(a, b, &get) {
+            return Some(Resolved {
+                value: v.of(f),
+                source,
+            });
+        }
+        let side = [self.scoped_single(a, &get), self.scoped_single(b, &get)]
+            .into_iter()
+            .flatten()
+            .max_by_key(|(v, _)| v.of(f));
+        if let Some((v, source)) = side {
+            return Some(Resolved {
+                value: v.of(f),
+                source,
+            });
+        }
+        let d = self.file.defaults.component_spacing?;
+        Some(Resolved {
+            value: d.of(f),
+            source: "board".into(),
+        })
+    }
+
+    /// The height gap two parts' rule asks, when it sets one (ryueda 16.E).
+    pub fn spacing_vertical(
+        &self,
+        a: &crate::query::Subject,
+        b: &crate::query::Subject,
+    ) -> Option<i64> {
+        let get = |r: &RuleSet| r.component_spacing;
+        self.scoped_pair(a, b, &get)
+            .map(|(v, _)| v)
+            .or(self.file.defaults.component_spacing)
+            .and_then(|v| v.vertical_nm)
     }
 
     /// Whether any scoped rule sets a field.
@@ -4734,6 +4823,78 @@ mod tests {
         assert_eq!(
             serde_json::to_value(RulesFile::default()).unwrap(),
             serde_json::json!({})
+        );
+    }
+
+    #[test]
+    fn component_spacing_resolves_by_pair_then_side_then_board() {
+        use crate::query::Subject;
+        let file: RulesFile = serde_json::from_value(serde_json::json!({
+            "defaults": {"component_spacing": {"side_nm": 250000, "end_nm": 500000, "side_end_nm": 400000}},
+            "part_classes": {"big": {"part": "U*"}},
+            "scoped": {
+                "big-small": {"priority": 5, "scope": {"part_class": "big"}, "scope2": {"everything": true},
+                    "set": {"component_spacing": {"side_nm": 1000000, "end_nm": 1000000, "side_end_nm": 1000000, "vertical_nm": 2000000}}},
+                "c": {"priority": 4, "scope": {"part": "C*"},
+                    "set": {"component_spacing": {"side_nm": 600000, "end_nm": 100000, "side_end_nm": 100000}}}
+            }
+        }))
+        .unwrap();
+        let rules = Rules::from_parts(
+            std::sync::Arc::new(JLC_2L.clone()),
+            Some(file),
+            BTreeMap::new(),
+        );
+        let big = vec!["big".to_owned()];
+        let none: Vec<String> = vec![];
+        let u = Subject {
+            part: Some("U1"),
+            part_classes: Some(&big),
+            ..Default::default()
+        };
+        let r = Subject {
+            part: Some("R1"),
+            part_classes: Some(&none),
+            ..Default::default()
+        };
+        let c = Subject {
+            part: Some("C1"),
+            part_classes: Some(&none),
+            ..Default::default()
+        };
+        let need = |a: &Subject, b: &Subject, f| {
+            let n = rules.spacing_need(a, b, f).unwrap();
+            (n.value, n.source)
+        };
+        assert_eq!(need(&r, &r, Facing::End), (500000, "board".into()));
+        assert_eq!(
+            need(&u, &r, Facing::Side),
+            (1000000, "rule:big-small".into())
+        );
+        assert_eq!(
+            need(&r, &u, Facing::Side),
+            (1000000, "rule:big-small".into())
+        );
+        assert_eq!(need(&r, &c, Facing::Side), (600000, "rule:c".into()));
+        assert_eq!(need(&c, &r, Facing::End), (100000, "rule:c".into()));
+        assert_eq!(rules.spacing_vertical(&u, &r), Some(2000000));
+        assert_eq!(rules.spacing_vertical(&r, &r), None);
+        assert!(
+            Rules::plain(&JLC_2L)
+                .spacing_need(&r, &r, Facing::Side)
+                .is_none(),
+            "off until set"
+        );
+        let mut bad = RulesFile::default();
+        bad.defaults.component_spacing = Some(ComponentSpacing {
+            side_nm: -1,
+            ..Default::default()
+        });
+        let f = judge(&bad, &JLC_2L, &classes(), 2);
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(
+            f[0].error.details["pointer"],
+            "/defaults/component_spacing/side_nm"
         );
     }
 
