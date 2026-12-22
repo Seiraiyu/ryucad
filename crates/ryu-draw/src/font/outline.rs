@@ -402,15 +402,31 @@ impl Font<'_> {
     }
 }
 
-/// The GPOS lookups of every `kern` feature, deduplicated, in order.
+/// The GPOS lookups of the `kern` features of one language system,
+/// deduplicated, in order: `latn`'s default, else `DFLT`'s, else the first
+/// script's. Text isn't split by script, and lookups of features other
+/// systems list would add a pair twice where two of them hold it.
 fn kern_lookups(face: &ttf_parser::Face<'_>) -> Vec<u16> {
     let Some(gpos) = face.tables().gpos else {
         return Vec::new();
     };
+    let script = |t: &[u8; 4]| {
+        let t = Tag::from_bytes(t);
+        gpos.scripts.into_iter().find(|s| s.tag == t)
+    };
+    let Some(system) = script(b"latn")
+        .or_else(|| script(b"DFLT"))
+        .or_else(|| gpos.scripts.into_iter().next())
+        .and_then(|s| s.default_language)
+    else {
+        return Vec::new();
+    };
     let kern = Tag::from_bytes(b"kern");
-    let mut out: Vec<u16> = gpos
-        .features
+    let mut out: Vec<u16> = system
+        .required_feature
         .into_iter()
+        .chain(system.feature_indices)
+        .filter_map(|i| gpos.features.get(i))
         .filter(|f| f.tag == kern)
         .flat_map(|f| f.lookup_indices.into_iter())
         .collect();
@@ -675,5 +691,52 @@ mod tests {
             !f.kern_lookups.is_empty(),
             "Inter kerns through GPOS, with no kern table"
         );
+    }
+
+    /// A copy of Inter Regular whose `n`th GPOS feature lists no lookups.
+    fn without_feature(n: usize) -> Vec<u8> {
+        let mut b = Bundled::InterRegular.bytes().to_vec();
+        let u16_at = |b: &[u8], i: usize| usize::from(u16::from_be_bytes([b[i], b[i + 1]]));
+        let u32_at = |b: &[u8], i: usize| u32::from_be_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+        let gpos = (0..u16_at(&b, 4))
+            .map(|t| 12 + 16 * t)
+            .find(|&r| &b[r..r + 4] == b"GPOS")
+            .map(|r| u32_at(&b, r + 8) as usize)
+            .unwrap();
+        let list = gpos + u16_at(&b, gpos + 6);
+        assert!(n < u16_at(&b, list));
+        let feature = list + u16_at(&b, list + 2 + 6 * n + 4);
+        b[feature + 2..feature + 4].copy_from_slice(&[0, 0]);
+        b
+    }
+
+    #[test]
+    fn one_language_systems_kern_lookups_are_summed() {
+        // Inter's GPOS has two kern features: 1 for latn, cyrl and grek,
+        // 2 for DFLT, over the same lookups. Each emptied in turn tells
+        // which one the layout reads: latn's, not every feature's.
+        let k = |f: &Font<'_>| f.kerning(f.glyph('A').unwrap(), f.glyph('V').unwrap());
+        let whole = k(&inter());
+        let tags = |b: &[u8]| {
+            let f = ttf_parser::Face::parse(b, 0).unwrap();
+            f.tables()
+                .gpos
+                .unwrap()
+                .features
+                .into_iter()
+                .map(|f| f.tag)
+                .collect::<Vec<_>>()
+        };
+        let kern = Tag::from_bytes(b"kern");
+        assert_eq!(tags(Bundled::InterRegular.bytes())[1], kern);
+        assert_eq!(tags(Bundled::InterRegular.bytes())[2], kern);
+        let no_latn = without_feature(1);
+        assert_eq!(
+            k(&Font::from_bytes(&no_latn).unwrap()),
+            0.0,
+            "latn has no kern lookups"
+        );
+        let no_dflt = without_feature(2);
+        assert_eq!(k(&Font::from_bytes(&no_dflt).unwrap()), whole);
     }
 }
