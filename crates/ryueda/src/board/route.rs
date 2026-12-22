@@ -37,9 +37,10 @@ pub type Nets = crate::netref::Index;
 /// The design's nets as the board names them.
 pub fn nets(p: &Project, design: &Id) -> Result<Nets> {
     let _s = crate::profile::stage("board.nets");
-    Ok(crate::netref::Index::of(&crate::netlist::flatten(
-        p, design,
-    )?))
+    // The project value's memo (ryueda 21.B): a write's flatten, once
+    // (ryueda 21.D).
+    let flat = crate::netlist::flattened(p, design)?;
+    Ok(crate::netref::Index::of(&flat))
 }
 
 /// The net `text` names, as boards store it: `None` when it names none,
@@ -853,6 +854,25 @@ mod net_tests {
             ]
             .map(|(id, name, r)| (format!("ch7buwfeyl:{id}"), name.to_owned(), r)),
         )
+    }
+
+    /// A board's nets read twice flatten the design once (ryueda 21.D:
+    /// `board.nets` was 74-87 ms of a scale-board write, twice in a route).
+    #[test]
+    fn the_nets_read_twice_flatten_once() {
+        let (_d, p, id) = crate::board::shapes::tests::placed();
+        let design = super::board_of(&p.boards[&id]).unwrap().design.clone();
+        let count = || crate::netlist::FLATTENS.with(|c| c.get());
+        let before = count();
+        super::nets(&p, &design).unwrap();
+        let once = count();
+        super::nets(&p, &design).unwrap();
+        assert!(
+            once - before <= 1,
+            "{} flattens for one read",
+            once - before
+        );
+        assert_eq!(count(), once, "the second read flattened again");
     }
 
     #[test]

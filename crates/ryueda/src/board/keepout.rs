@@ -432,6 +432,7 @@ mod tests {
             crate::board::file::CopperLayer::Top,
         ));
         s.pours.push(PourInfo {
+            drawn: Default::default(),
             id: crate::id::Id::parse("p1", "pour").unwrap(),
             net: "gnd".into(),
             whole: true,

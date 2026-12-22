@@ -145,6 +145,32 @@ fn tiled_fills_keep_the_whole_fills_promises() {
     }
 }
 
+/// A fill again from its last, nothing changed, builds no piece's body
+/// and judges no seam (ryueda 21.D: `islands_across` was 70 ms of CPU a
+/// scale-board fill whose tiles were all reused), and equals a fill
+/// from nothing.
+#[test]
+fn a_fill_again_reuses_its_islands_work() {
+    let side = 3 * seeded_fill::MM;
+    for seed in 0..8 {
+        let s = seeded(seed);
+        let first = fill::fill_tiled(&s.ask, side, None);
+        let again = fill::fill_tiled(&s.ask, side, Some(&first));
+        // Each reused tile's bodies are the last fill's own, not built
+        // again (other tests build bodies in parallel, so no counter).
+        for (a, b) in again.tiles.iter().zip(&first.tiles) {
+            assert!(
+                std::sync::Arc::ptr_eq(&a.bodies, &b.bodies),
+                "seed {seed}: tile {:?} built its bodies again",
+                a.at
+            );
+        }
+        assert_eq!(again.joins, first.joins, "seed {seed}");
+        assert_eq!(again, first, "seed {seed}");
+        assert_eq!(again, fill::fill_tiled(&s.ask, side, None), "seed {seed}");
+    }
+}
+
 /// A refill after one obstacle grew by a micrometre (ryueda 7.E) fills
 /// only the tiles whose inputs changed, reuses the rest, and equals a
 /// tiled fill from nothing.

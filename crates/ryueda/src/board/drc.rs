@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 /// One finding on a board.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Debug, PartialEq, Serialize)]
 pub struct Finding {
     pub id: String,
     pub code: Code,
@@ -48,6 +48,31 @@ pub struct Finding {
     /// The recorded measurement of a carried finding that got worse.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub was: Option<i64>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many findings this thread cloned (a test's count, ryueda 21.D).
+    pub(crate) static CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl Clone for Finding {
+    fn clone(&self) -> Finding {
+        #[cfg(test)]
+        CLONES.with(|c| c.set(c.get() + 1));
+        Finding {
+            id: self.id.clone(),
+            code: self.code,
+            severity: self.severity,
+            board: self.board.clone(),
+            refs: self.refs.clone(),
+            message: self.message.clone(),
+            details: self.details.clone(),
+            waived: self.waived.clone(),
+            from_source: self.from_source,
+            was: self.was,
+        }
+    }
 }
 
 impl Finding {
@@ -886,6 +911,7 @@ pub(crate) fn subject_of<'a>(
     {
         s.part = p.refdes.as_deref();
         s.footprint = p.footprint.as_deref();
+        s.category = p.category.as_deref();
     }
     s
 }
@@ -2186,13 +2212,118 @@ pub fn via_in_pad(c: &Connectivity, s: &BoardShapes, rules: &Rules, scope: Scope
 /// Whether a via's disc lies wholly in a pad's copper (ryueda 16.A).
 fn disc_in_pad(disc: &Shape, pad: &Shape) -> bool {
     let opts = FlattenOptions::new(FLAT);
-    let flat = |s: &Shape| poly::merge_layer(&poly::flatten_shape(s, &opts), &[]);
-    poly::covers(&flat(pad), &flat(disc)) == Verdict::Yes
+    let (pad_parts, disc_parts) = (
+        poly::flatten_shape(pad, &opts),
+        poly::flatten_shape(disc, &opts),
+    );
+    if strictly_in_convex(&disc_parts, &pad_parts) {
+        return true;
+    }
+    let pad = poly::merge_layer(&pad_parts, &[]);
+    poly::covers(&pad, &poly::merge_layer(&disc_parts, &[])) == Verdict::Yes
+}
+
+/// Whether every point of `inner`'s rings lies strictly inside `outer`,
+/// where `outer` is one positive, strictly convex ring (ryueda 16.D): then
+/// so does all of `inner`, which lies in its own points' hull, and the
+/// difference `covers` takes is empty, so its answer is `Yes` without the
+/// boolean. Anything else (a negative part, several rings, a bend the
+/// wrong way, a point on or outside the ring) says `false`, and the
+/// boolean decides as before. The orientations are exact integers.
+fn strictly_in_convex(
+    inner: &[(Polarity, poly::Rings)],
+    outer: &[(Polarity, poly::Rings)],
+) -> bool {
+    use ryu_board::geom::{Point, orient};
+    let [(Polarity::Positive, o)] = outer else {
+        return false;
+    };
+    let [ring] = o.rings.as_slice() else {
+        return false;
+    };
+    let n = ring.len();
+    if n < 3 {
+        return false;
+    }
+    let edge = |k: usize| (ring[k], ring[(k + 1) % n]);
+    // The ring's turn, from its first bend that isn't straight.
+    let Some(sign) = (0..n)
+        .map(|k| orient(ring[k], ring[(k + 1) % n], ring[(k + 2) % n]).signum())
+        .find(|&t| t != 0)
+    else {
+        return false;
+    };
+    if (0..n).any(|k| orient(ring[k], ring[(k + 1) % n], ring[(k + 2) % n]).signum() == -sign) {
+        return false;
+    }
+    // A convex ring winds once only if its edges turn through one turn:
+    // a star of bends all the same way would pass the test above.
+    let turns = (0..n)
+        .filter(|&k| {
+            let (a, b) = edge(k);
+            let (c, d) = edge((k + 1) % n);
+            (b.y - a.y).signum() >= 0 && (d.y - c.y).signum() < 0
+                || (b.y - a.y).signum() < 0 && (d.y - c.y).signum() >= 0
+        })
+        .count();
+    if turns > 2 {
+        return false;
+    }
+    // The corners alone, a straight run's middle points dropped, so the
+    // fan from the first corner splits the ring into wedges a point is
+    // found in by halving.
+    // A straight bend that turns back on itself (a spike, a slit or a
+    // repeated point) isn't a straight run: dropping it would hand the
+    // halving a ring the edges don't bound, so the boolean decides.
+    let back = |k: usize| {
+        let (p, q, r) = (ring[(k + n - 1) % n], ring[k], ring[(k + 1) % n]);
+        let dot =
+            (q.x - p.x) as i128 * (r.x - q.x) as i128 + (q.y - p.y) as i128 * (r.y - q.y) as i128;
+        orient(p, q, r) == 0 && dot <= 0
+    };
+    if (0..n).any(back) {
+        return false;
+    }
+    let hull: Vec<Point> = (0..n)
+        .filter(|&k| orient(ring[(k + n - 1) % n], ring[k], ring[(k + 1) % n]) != 0)
+        .map(|k| ring[k])
+        .collect();
+    let m = hull.len();
+    if m < 3 {
+        return false;
+    }
+    let s = |v: i128| v.signum() * sign;
+    let (o, first, last) = (hull[0], hull[1], hull[m - 1]);
+    let strictly_inside = |q: Point| {
+        // Strictly left of the ring's first and last edges, then of the
+        // edge closing the wedge q lies in. The fan's diagonals are
+        // inside the ring, so a point on one is inside its wedges.
+        if s(orient(o, first, q)) <= 0 || s(orient(last, o, q)) <= 0 {
+            return false;
+        }
+        let (mut lo, mut hi) = (1, m - 1);
+        while hi - lo > 1 {
+            let mid = (lo + hi) / 2;
+            if s(orient(o, hull[mid], q)) >= 0 {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        s(orient(hull[lo], hull[hi], q)) > 0
+    };
+    !inner.is_empty()
+        && inner.iter().all(|(pol, r)| {
+            *pol == Polarity::Positive
+                && r.rings
+                    .iter()
+                    .all(|pts| pts.iter().all(|&q| strictly_inside(q)))
+        })
 }
 
 /// A surface pad as a rule's query sees it, on the copper layer `layer`
 /// (`copper.top`, `copper.bottom`).
-fn pad_subject<'a>(
+pub(crate) fn pad_subject<'a>(
     rules: &'a Rules,
     pd: &'a super::shapes::PadInfo,
     layer: &'a str,
@@ -2203,6 +2334,7 @@ fn pad_subject<'a>(
     if let Some(p) = rules.parts.get(&pd.occurrence) {
         s.part = p.refdes.as_deref();
         s.footprint = p.footprint.as_deref();
+        s.category = p.category.as_deref();
     }
     s
 }
@@ -2734,7 +2866,9 @@ pub fn edges(c: &Connectivity, s: &BoardShapes, rules: &Rules, scope: Scope) -> 
     };
     let mut things: BTreeMap<String, (std::borrow::Cow<Body>, super::rules::Resolved)> =
         BTreeMap::new();
-    let by_subject = rules.by_subject();
+    // Each item by its kind where a level sets `edge_clearance_by`
+    // (ryueda 16.D).
+    let by_subject = rules.by_subject() || rules.has_edge_by();
     // `details.rule` and `rule_kind` where a rule of this kind exists, as
     // on clearance findings (plan 1368 Task 8).
     let has_rules = by_subject || rules.has_edge_rules();
@@ -2752,7 +2886,13 @@ pub fn edges(c: &Connectivity, s: &BoardShapes, rules: &Rules, scope: Scope) -> 
                 .or_insert_with(|| (std::borrow::Cow::Borrowed(b), rule));
         }
     }
-    let hole_rule = rules.edge_clearance(None);
+    let hole_rule = if by_subject {
+        let mut h = rules.subject_net(None);
+        h.kind = Some(crate::query::Kind::Hole);
+        rules.edge_clearance_for(&h)
+    } else {
+        rules.edge_clearance(None)
+    };
     for h in &s.holes {
         // A through pad's drill shares its pad's reference: `#hole` keeps
         // the two findings' IDs apart.
@@ -2794,14 +2934,27 @@ pub fn edges(c: &Connectivity, s: &BoardShapes, rules: &Rules, scope: Scope) -> 
                 {
                     let mut x = json!({"distance_nm": d, "outside": outside, "hole": r.ends_with("#hole"), "uncertain": v == Verdict::Uncertain, "rule_nm": rule});
                     if has_rules {
-                        x["rule"] = json!(source);
-                        x["rule_kind"] = json!("edge_clearance");
+                        // `<level> edge_clearance_by.<kind>` where the entry
+                        // decided (ryueda 16.D).
+                        let (level, kind) = edge_rule_kind(source);
+                        x["rule"] = json!(level);
+                        x["rule_kind"] = json!(kind);
                     }
                     x
                 },
             ))
         })
         .collect()
+}
+
+/// A resolved edge rule's level and kind: `rule:x edge_clearance_by.via`
+/// is `rule:x` by `edge_clearance_by.via`; anything else is the plain
+/// `edge_clearance`.
+fn edge_rule_kind(source: &str) -> (&str, &str) {
+    match source.split_once(" edge_clearance_by.") {
+        Some((level, _)) => (level, &source[level.len() + 1..]),
+        None => (source, "edge_clearance"),
+    }
 }
 
 /// Courtyards touching, and courtyards judged by their box.
@@ -2966,6 +3119,21 @@ pub struct Dirty {
     /// moved, and those the copper re-resolved (plan 1478 addendum 7).
     /// `None` where unknown.
     pub(crate) moved: Option<BTreeSet<Key>>,
+}
+
+impl Dirty {
+    /// Whether `at` lies within `reach` of a box the edit marked (ryueda
+    /// 16.D's regional rules): every item whose copper changed is marked,
+    /// before and after, so a place beyond them all sees the same copper.
+    pub fn near(&self, at: ryu_board::geom::Point, reach: i64) -> bool {
+        let r = reach.max(0).saturating_add(1);
+        self.marks.iter().any(|m| {
+            at.x >= m.min.x.saturating_sub(r)
+                && at.x <= m.max.x.saturating_add(r)
+                && at.y >= m.min.y.saturating_sub(r)
+                && at.y <= m.max.y.saturating_add(r)
+        })
+    }
 }
 
 impl Clone for Dirty {
@@ -3189,6 +3357,33 @@ pub enum Scope<'a> {
 }
 
 impl Scope<'_> {
+    /// Whether a regional rule judges a place (ryueda 16.D): everywhere
+    /// in a whole check; in an edit's, within `reach` of a mark.
+    pub fn near(&self, at: ryu_board::geom::Point, reach: i64) -> bool {
+        match self {
+            Scope::All => true,
+            Scope::Dirty(d) => d.near(at, reach),
+        }
+    }
+
+    /// Whether a regional rule emits a finding of `refs` at `at` looking
+    /// `reach` around: everywhere in a whole check; in an edit's, where one
+    /// of its references is dirty or it lies within `reach` of a mark. The
+    /// complement of [`kept_regional`], so a live check neither keeps a
+    /// finding it judges again nor loses one it doesn't.
+    pub fn judges(&self, refs: &[String], at: ryu_board::geom::Point, reach: i64) -> bool {
+        match self {
+            Scope::All => true,
+            Scope::Dirty(d) => {
+                d.near(at, reach)
+                    || refs.iter().any(|r| {
+                        d.refs.contains(r)
+                            || r.split_once('#').is_some_and(|(a, _)| d.refs.contains(a))
+                    })
+            }
+        }
+    }
+
     pub fn key(&self, k: &Key) -> bool {
         match self {
             Scope::All => true,
@@ -3857,10 +4052,18 @@ pub fn silk_edges(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -> 
                 board,
                 vec![owner.clone()],
                 format!("{owner}'s silk on {layer} {what} {}", s.name),
-                json!({"layer": layer, "outside": wholly,
-                       "uncertain": uncertain,
-                       "rule_nm": need.value, "rule": need.source,
-                       "rule_kind": "silk_to_edge"}),
+                {
+                    // An `edge_clearance_by.silk` entry names itself (ryueda
+                    // 16.D); otherwise the silk rule's own kind.
+                    let (rule, kind) = match edge_rule_kind(&need.source) {
+                        (level, "edge_clearance") => (level, "silk_to_edge"),
+                        x => x,
+                    };
+                    json!({"layer": layer, "outside": wholly,
+                           "uncertain": uncertain,
+                           "rule_nm": need.value, "rule": rule,
+                           "rule_kind": kind})
+                },
             ))
         })
         .collect()
@@ -4095,6 +4298,11 @@ pub(crate) type Given = (Vec<Arc<Finding>>, Vec<Finding>);
 /// again. Every other code is the whole-board rules', made again whole.
 const SCOPED: &[Code] = &[
     Code::DrcTrackWidth,
+    Code::CopperAcuteAngle,
+    Code::DrcLayerPair,
+    Code::SmdToCorner,
+    Code::SmdNeck,
+    Code::SmdEntry,
     Code::DrcDrill,
     Code::DrcViaSpan,
     Code::DrcAnnularRing,
@@ -4120,6 +4328,27 @@ const SCOPED: &[Code] = &[
     Code::SilkOffBoard,
     Code::DrcConnectOffCentre,
 ];
+
+/// The codes the regional rules make (ryueda 16.D): their verdicts turn
+/// on any copper near a place, not only on what they name. An edit keeps
+/// such a finding while nothing it names is dirty and its `details.at`
+/// lies beyond every mark grown by its `details.reach_nm`; the rule
+/// judges again exactly those places ([`Scope::near`]).
+pub(crate) const REGIONAL: &[Code] = &[Code::CopperAntenna, Code::CopperSliver];
+
+/// Whether a regional finding stands after an edit: see [`REGIONAL`]. A
+/// finding with no place never does.
+fn kept_regional(f: &Finding, dirty: &DirtyRefs, d: &Dirty) -> bool {
+    let at = match f.details["at"].as_array().map(|a| a.as_slice()) {
+        Some([x, y]) => match (x.as_i64(), y.as_i64()) {
+            (Some(x), Some(y)) => ryu_board::geom::Point::new(x, y),
+            _ => return false,
+        },
+        _ => return false,
+    };
+    let reach = f.details["reach_nm"].as_i64().unwrap_or(0);
+    !dirty.any(&f.refs) && !d.near(at, reach)
+}
 
 /// The tracks touching a dirty via or pad, by ID: [`connect_off_centre`]
 /// judges each again at every via and pad it touches, and the merge drops
@@ -4539,6 +4768,8 @@ impl PourCache {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Kept {
     scoped: bool,
+    /// A regional rule's finding (ryueda 16.D): never `scoped`.
+    regional: bool,
     /// How many of `h` hold; [`Kept::OVER`] when the finding has more.
     n: u8,
     h: [u64; 3],
@@ -4548,8 +4779,12 @@ impl Kept {
     const OVER: u8 = u8::MAX;
 
     fn of(f: &Finding) -> Kept {
+        // A pour's acute corners are judged whole, as its necks are; only
+        // track joins are scoped (ryueda 16.D).
+        let whole = f.code == Code::CopperAcuteAngle && f.details["with"] == "pour";
         let mut k = Kept {
-            scoped: SCOPED.contains(&f.code),
+            scoped: SCOPED.contains(&f.code) && !whole,
+            regional: REGIONAL.contains(&f.code),
             n: 0,
             h: [0; 3],
         };
@@ -4582,7 +4817,16 @@ impl Kept {
     }
 
     /// [`kept_exact`], reading the finding only when it must.
-    fn keeps(&self, f: &Finding, dirty: &DirtyRefs, impedance: Option<&BTreeSet<String>>) -> bool {
+    fn keeps(
+        &self,
+        f: &Finding,
+        dirty: &DirtyRefs,
+        impedance: Option<&BTreeSet<String>>,
+        d: &Dirty,
+    ) -> bool {
+        if self.regional {
+            return kept_regional(f, dirty, d);
+        }
         if self.scoped
             && self.n != Kept::OVER
             && self.h[..self.n as usize].iter().all(|h| !dirty.hashed(*h))
@@ -5030,6 +5274,61 @@ fn via_spans_in(find: &Find, n: usize, board: &str, preset: &Preset, scope: Scop
         .collect()
 }
 
+/// Vias whose span the layer pairs that hold them don't name (ryueda
+/// 16.D): an error, as the board can't be made so. A via
+/// [`via_spans_in`] already refuses (through vias only) is left to it.
+fn layer_pairs_in(
+    find: &Find,
+    n: usize,
+    board: &str,
+    preset: &Preset,
+    rules: &Rules,
+    scope: Scope,
+) -> Vec<Finding> {
+    let name = |l: usize| super::file::CopperLayer::at(l, n).short();
+    let mut out = Vec::new();
+    for v in find.vias() {
+        let r = format!("{board}:via/{}", v.id);
+        if !scope.reference(&r) {
+            continue;
+        }
+        scope.judging();
+        if !preset.blind_vias && (v.from, v.to) != (0, n - 1) {
+            continue;
+        }
+        let mut subject = rules.subject_net(Some(&v.net));
+        subject.kind = Some(crate::query::Kind::Via);
+        let Some((pairs, source)) = rules.layer_pairs_of(&subject) else {
+            continue;
+        };
+        let (a, b) = (name(v.from), name(v.to));
+        let named = pairs
+            .iter()
+            .any(|[x, y]| (x == &a && y == &b) || (x == &b && y == &a));
+        if named {
+            continue;
+        }
+        out.push(finding(
+            Code::DrcLayerPair,
+            Severity::Error,
+            board,
+            vec![r],
+            format!(
+                "via {} runs from {a} to {b}; {source}'s layer pairs don't name that span",
+                v.id
+            ),
+            json!({
+                "from": a,
+                "to": b,
+                "allowed": pairs,
+                "rule": source,
+                "rule_kind": "layer_pairs",
+            }),
+        ));
+    }
+    out
+}
+
 /// What every rule reads.
 struct Ctx<'a> {
     board: &'a str,
@@ -5065,7 +5364,7 @@ thread_local! {
 #[cfg(test)]
 pub(crate) const RULES_LEN: usize = RULES.len();
 
-const RULES: [Rule; 30] = [
+const RULES: [Rule; 36] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance_by(c.conn, c.rules, c.scope, Some(&c.pours)),
@@ -5086,6 +5385,10 @@ const RULES: [Rule; 30] = [
     |c| {
         let f = Find::new(&c.conn.built, c.shapes, c.scope);
         via_spans_in(&f, c.shapes.n(), c.board, c.preset, c.scope)
+    },
+    |c| {
+        let f = Find::new(&c.conn.built, c.shapes, c.scope);
+        layer_pairs_in(&f, c.shapes.n(), c.board, c.preset, c.rules, c.scope)
     },
     |c| rings(c.conn, c.shapes, c.preset, c.scope),
     // Judged whole (#1358): a cluster of overlapping holes is one finding,
@@ -5127,6 +5430,31 @@ const RULES: [Rule; 30] = [
             c.shapes,
         )
     },
+    |c| named(super::ends::antennae(c.shapes, c.board, &c.scope), c.shapes),
+    |c| {
+        named(
+            super::angle::acute_joins(c.shapes, c.board, c.rules, &c.scope),
+            c.shapes,
+        )
+    },
+    |c| {
+        named(
+            super::sliver::slivers(c.shapes, c.board, c.rules, &c.scope),
+            c.shapes,
+        )
+    },
+    |c| {
+        named(
+            super::smd::judge(c.shapes, c.board, c.rules, &c.scope),
+            c.shapes,
+        )
+    },
+    |c| {
+        named(
+            super::smd::to_plane(c.shapes, &c.stackup, c.board, c.rules),
+            c.shapes,
+        )
+    },
     |c| {
         named(
             super::length::judge(c.shapes, &c.stackup, c.board, c.rules),
@@ -5149,8 +5477,11 @@ pub const RAISES: &[Code] = &[
     Code::BoardPlacementOrphan,
     Code::BoardTextMissingGlyph,
     Code::BoardUnplaced,
+    Code::CopperAcuteAngle,
+    Code::CopperAntenna,
     Code::CopperContactUncertain,
     Code::CopperDangling,
+    Code::CopperSliver,
     Code::DesignatorUnderPart,
     Code::DesignatorUnreadable,
     Code::DrcAnnularRing,
@@ -5165,6 +5496,7 @@ pub const RAISES: &[Code] = &[
     Code::DrcImpedance,
     Code::DrcKeepout,
     Code::DrcKeepoutHeight,
+    Code::DrcLayerPair,
     Code::DrcLength,
     Code::DrcMaskClearance,
     Code::DrcMaskOnPad,
@@ -5196,6 +5528,10 @@ pub const RAISES: &[Code] = &[
     Code::SilkOverlap,
     Code::SilkRefOverlap,
     Code::SilkTextSmall,
+    Code::SmdEntry,
+    Code::SmdNeck,
+    Code::SmdToCorner,
+    Code::SmdToPlane,
 ];
 
 /// Findings that name nets by their local IDs, named by their flattened
@@ -5416,7 +5752,10 @@ pub(crate) fn check_edit(
                 &netlist,
             )
             .with_stackup(&stackup)
-            .with_parts(&occs);
+            .with_parts(
+                &occs,
+                &super::rules::part_categories(p, &file.design, &netlist),
+            );
             (preset, rules)
         }
     };
@@ -5460,6 +5799,7 @@ pub(crate) fn check_edit(
         "rule.widths",
         "rule.drills",
         "rule.via_spans",
+        "rule.layer_pairs",
         "rule.rings",
         "rule.hole_spacing",
         "rule.hole_clearance",
@@ -5476,6 +5816,11 @@ pub(crate) fn check_edit(
         "rule.pairs",
         "rule.controlled",
         "rule.splits",
+        "rule.antennae",
+        "rule.acute",
+        "rule.slivers",
+        "rule.smd",
+        "rule.smd_to_plane",
         "rule.length",
         "rule.off_centre",
     ];
@@ -5521,7 +5866,7 @@ pub(crate) fn check_edit(
                 .into_iter()
                 .zip(old_index)
                 .filter(|(f, k)| {
-                    k.keeps(f, &dirty, impedance)
+                    k.keeps(f, &dirty, impedance, d)
                         && (touched.is_empty()
                             || f.code != Code::DrcConnectOffCentre
                             || !f.refs.first().is_some_and(|r| touched.contains(r)))
@@ -5674,7 +6019,19 @@ pub fn delta(
     if !session.brief {
         with_fixes(&after, id.as_str(), &mut added);
     }
-    let removed: Vec<&String> = was.iter().filter(|i| !is.contains(i.as_str())).collect();
+    let removed: Vec<&str> = was
+        .iter()
+        .map(String::as_str)
+        .filter(|i| !is.contains(i))
+        .collect();
+    delta_json(&after, &added, &removed, session.brief)
+}
+
+/// [`delta`]'s answer from the findings a write added and the IDs it
+/// removed, `cut` to counts and the first five when the answer is brief
+/// (ryueda 21.D: factored out so the guard's deltas build it the same
+/// way, without the findings cloned).
+pub fn delta_json(after: &BoardCheck, added: &[Finding], removed: &[&str], cut: bool) -> Value {
     let v = json!({
         "added": added,
         "removed": removed,
@@ -5684,7 +6041,7 @@ pub fn delta(
     // ryueda 8.A (#1170): counts and the first five, when asked. By code,
     // every finding the totals count, not only those this write added: a
     // part still unplaced is an error the write didn't add (#1363).
-    if session.brief {
+    if cut {
         let mut b = brief(&v);
         b["by_code"] = super::cmd::counts(&after.findings);
         b
@@ -5797,6 +6154,91 @@ pub fn section(p: &Project) -> Vec<Value> {
 
 #[cfg(test)]
 mod tests {
+    /// A ring that turns back on itself along a line passes the bends'
+    /// test, but dropping its straight bends would leave a ring its edges
+    /// don't bound: the shortcut leaves such rings to the boolean
+    /// (ryueda 16.D's review: the first ring's point is outside, at
+    /// winding 0, and the halving alone said it was in).
+    #[test]
+    fn a_ring_that_turns_back_on_itself_is_left_to_the_boolean() {
+        use ryu_board::geom::Point;
+        let ring = |pts: &[(i64, i64)]| {
+            vec![(
+                Polarity::Positive,
+                poly::Rings {
+                    rings: vec![pts.iter().map(|&(x, y)| Point::new(x, y)).collect()],
+                    bound: 0,
+                },
+            )]
+        };
+        let spike = ring(&[(4, 5), (-5, 5), (-5, -5), (-2, 1), (-5, 1), (2, 1)]);
+        assert!(!strictly_in_convex(&ring(&[(-3, -2)]), &spike));
+        // A slit into a square, and a repeated corner.
+        let slit = ring(&[(0, 0), (10, 0), (10, 10), (5, 10), (5, 4), (5, 10), (0, 10)]);
+        assert!(!strictly_in_convex(&ring(&[(2, 2)]), &slit));
+        let twice = ring(&[(0, 0), (10, 0), (10, 0), (10, 10), (0, 10)]);
+        assert!(!strictly_in_convex(&ring(&[(2, 2)]), &twice));
+        // A straight run's middle point still takes the shortcut.
+        let run = ring(&[(0, 0), (5, 0), (10, 0), (10, 10), (0, 10)]);
+        assert!(strictly_in_convex(&ring(&[(2, 2)]), &run));
+    }
+
+    /// The convex shortcut says `true` only where the boolean does, over
+    /// discs swept across sharp, rounded and L-shaped pads: inside, on an
+    /// edge, across it and outside (ryueda 16.D).
+    #[test]
+    fn a_disc_is_in_its_pad_by_the_shortcut_only_where_the_boolean_says_so() {
+        use ryu_board::geom::{Point, Region};
+        use ryu_board::shape::{circle, polygon, rect};
+        use ryu_board::symbol::{CornerSet, Corners};
+        let shape = |c| Shape::regions(Polarity::Positive, [Region::solid(c)]);
+        let rounded = Corners {
+            round: 100 * UM,
+            rounded: CornerSet::ALL,
+            ..Corners::SHARP
+        };
+        let pads = [
+            shape(rect(0, 0, 600 * UM, 400 * UM, &Corners::SHARP).unwrap()),
+            shape(rect(0, 0, 600 * UM, 400 * UM, &rounded).unwrap()),
+            shape(circle(Point::new(300 * UM, 200 * UM), 250 * UM).unwrap()),
+            shape(
+                polygon(&[
+                    Point::new(0, 0),
+                    Point::new(600 * UM, 0),
+                    Point::new(600 * UM, 200 * UM),
+                    Point::new(200 * UM, 200 * UM),
+                    Point::new(200 * UM, 400 * UM),
+                    Point::new(0, 400 * UM),
+                ])
+                .unwrap(),
+            ),
+        ];
+        let opts = FlattenOptions::new(FLAT);
+        let flat = |s: &Shape| poly::merge_layer(&poly::flatten_shape(s, &opts), &[]);
+        let (mut fast, mut cases) = (0, 0);
+        for pad in &pads {
+            for x in (-100..=700).step_by(25) {
+                for y in (-100..=500).step_by(25) {
+                    for r in [50 * UM, 100 * UM] {
+                        let disc = shape(circle(Point::new(x * UM, y * UM), r).unwrap());
+                        let boolean = poly::covers(&flat(pad), &flat(&disc)) == Verdict::Yes;
+                        let short = strictly_in_convex(
+                            &poly::flatten_shape(&disc, &opts),
+                            &poly::flatten_shape(pad, &opts),
+                        );
+                        assert!(!short || boolean, "({x}, {y}) r {r}: the shortcut says in");
+                        assert_eq!(disc_in_pad(&disc, pad), boolean, "({x}, {y}) r {r}");
+                        fast += short as usize;
+                        cases += boolean as usize;
+                    }
+                }
+            }
+        }
+        // The shortcut takes most of the discs that are in: all but those
+        // touching an edge, and those in the L, which isn't convex.
+        assert!(fast > cases / 2, "{fast} of {cases}");
+    }
+
     #[test]
     fn a_part_scoped_clearance_judges_that_parts_pairs_alone() {
         use serde_json::json;
@@ -5836,6 +6278,7 @@ mod tests {
             super::super::rules::PartFacts {
                 refdes: Some("U1".into()),
                 footprint: None,
+                category: None,
             },
         );
         rules.parts.insert(
@@ -5843,6 +6286,7 @@ mod tests {
             super::super::rules::PartFacts {
                 refdes: Some("R1".into()),
                 footprint: None,
+                category: None,
             },
         );
         let found = clearance(&conn, &rules, Scope::All);
@@ -6056,6 +6500,80 @@ mod tests {
             ],
             "{f:#?}"
         );
+    }
+
+    /// ryueda 16.D: a regional finding (an antenna, a sliver) stands
+    /// while nothing it names is dirty and its place lies beyond every
+    /// mark of the edit, grown by its reach.
+    #[test]
+    fn a_regional_finding_stands_only_away_from_the_marks() {
+        use ryu_board::geom::{Point, Rect};
+        let f = finding(
+            Code::CopperAntenna,
+            Severity::Warning,
+            "b",
+            vec!["b:track/t1".into()],
+            "x".into(),
+            serde_json::json!({"at": [5_000_000, 5_000_000], "net": "a", "length_nm": 1, "reach_nm": 100_000}),
+        );
+        let k = Kept::of(&f);
+        let mut d = Dirty::default();
+        d.marks.push(Rect::new(
+            Point::new(0, 0),
+            Point::new(1_000_000, 1_000_000),
+        ));
+        assert!(
+            k.keeps(&f, &DirtyRefs::new(&d), None, &d),
+            "far from the mark"
+        );
+        // A mark 50 µm off, within its 100 µm reach: judged again.
+        d.marks.push(Rect::new(
+            Point::new(4_800_000, 4_800_000),
+            Point::new(4_950_000, 4_950_000),
+        ));
+        assert!(
+            !k.keeps(&f, &DirtyRefs::new(&d), None, &d),
+            "within its reach"
+        );
+        // Its own track dirty, far from any mark: judged again.
+        let mut d = Dirty::default();
+        d.refs.insert("b:track/t1".into());
+        assert!(
+            !k.keeps(&f, &DirtyRefs::new(&d), None, &d),
+            "its track dirty"
+        );
+        // A finding with no place is never kept.
+        let g = finding(
+            Code::CopperSliver,
+            Severity::Warning,
+            "b",
+            vec!["b:track/t2".into()],
+            "x".into(),
+            serde_json::json!({}),
+        );
+        let d = Dirty::default();
+        assert!(!Kept::of(&g).keeps(&g, &DirtyRefs::new(&d), None, &d));
+    }
+
+    /// ryueda 16.D: a pad's subject carries its part's category, from
+    /// its library component (the fixture has no capacitor: R1's prefix).
+    #[test]
+    fn a_parts_category_is_its_subjects() {
+        let (_d, p, id) = crate::board::shapes::tests::placed();
+        let c = check(&p, &p.boards[&id]).unwrap();
+        let (occ, _) = c
+            .rules
+            .parts
+            .iter()
+            .find(|(_, f)| f.refdes.as_deref() == Some("R1"))
+            .expect("R1");
+        let pad = Key::Pad {
+            occ: occ.clone(),
+            pad: "1".into(),
+            layer: 0,
+        };
+        let s = subject_of(&c.conn, &c.rules, &pad, 0);
+        assert_eq!(s.category, Some("resistor"));
     }
 
     #[test]
@@ -6358,6 +6876,7 @@ mod tests {
             crate::board::rules::PartFacts {
                 refdes: Some("u2".into()),
                 footprint: None,
+                category: None,
             },
         );
         let f = mask_slivers(&s, "b", &rules, Scope::All);
@@ -7389,6 +7908,14 @@ mod tests {
         assert_eq!(f[0].code, Code::SilkOffBoard);
         assert_eq!(f[0].details["rule_nm"], 300_000);
         assert_eq!(f[0].details["outside"], false);
+        // ryueda 16.D: an `edge_clearance_by.silk` entry holds silk too.
+        let file: crate::board::rules::RulesFile =
+            serde_json::from_str(r#"{"defaults":{"edge_clearance_by":{"silk":300000}}}"#).unwrap();
+        let f = silk_edges(&s, "b", &rules_with(file, &[]), Scope::All);
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].details["rule_nm"], 300_000);
+        assert_eq!(f[0].details["rule_kind"], "edge_clearance_by.silk");
+        assert_eq!(f[0].details["rule"], "board");
     }
 
     #[test]
@@ -8197,6 +8724,7 @@ mod tests {
     fn an_untied_pour_is_its_nets_open() {
         use crate::board::pour::{Pour, PourInfo};
         let pour = || PourInfo {
+            drawn: Default::default(),
             id: crate::id::Id::parse("p1", "pour").unwrap(),
             net: "gnd".into(),
             whole: true,
@@ -8601,6 +9129,54 @@ mod tests {
         assert_eq!(f[0].refs, ["b:hole/h1#hole"]);
     }
 
+    /// ryueda 16.D: `edge_clearance_by` holds each kind of object to its
+    /// own entry; a kind it doesn't name keeps `edge_clearance_nm`.
+    #[test]
+    fn edge_clearance_takes_its_objects_entry() {
+        let mut s = board(20 * MM, 10 * MM);
+        // A via ring, a track's side and a hole's side each 450 µm (the
+        // hole 299 µm) inside the left edge.
+        s.via("v1", "a", (750 * UM, 2 * MM), 300 * UM, 600 * UM);
+        s.track(
+            "t1",
+            "b",
+            CopperLayer::Top,
+            200 * UM,
+            &[(550 * UM, 4 * MM), (550 * UM, 6 * MM)],
+        );
+        s.hole("h1", (500 * UM + 299 * UM, 8 * MM), 1000 * UM);
+        let judged = |json: &str| {
+            let file: crate::board::rules::RulesFile = serde_json::from_str(json).unwrap();
+            let mut f = edges(
+                &connect::connect("b", &s),
+                &s,
+                &rules_with(file, &[]),
+                super::Scope::All,
+            );
+            f.sort_by(|a, b| a.refs.cmp(&b.refs));
+            f
+        };
+        let f = judged(
+            r#"{"defaults":{"edge_clearance_nm":300000,
+                "edge_clearance_by":{"via":600000,"pour":500000}}}"#,
+        );
+        let refs: Vec<&str> = f.iter().map(|x| x.refs[0].as_str()).collect();
+        assert_eq!(refs, ["b:hole/h1#hole", "b:via/v1"], "{f:#?}");
+        assert_eq!(f[1].details["rule_nm"], 600_000);
+        assert_eq!(f[1].details["rule_kind"], "edge_clearance_by.via");
+        assert_eq!(f[1].details["rule"], "board");
+        assert_eq!(f[0].details["rule_nm"], 300_000);
+        assert_eq!(f[0].details["rule_kind"], "edge_clearance");
+        let f = judged(r#"{"defaults":{"edge_clearance_nm":300000}}"#);
+        let refs: Vec<&str> = f.iter().map(|x| x.refs[0].as_str()).collect();
+        assert_eq!(refs, ["b:hole/h1#hole"], "{f:#?}");
+        // A hole entry holds the hole too.
+        let f = judged(
+            r#"{"defaults":{"edge_clearance_nm":300000,"edge_clearance_by":{"hole":200000}}}"#,
+        );
+        assert!(f.is_empty(), "{f:#?}");
+    }
+
     #[test]
     fn copper_beside_a_parts_notch_is_too_close_to_the_edge() {
         // A notch 2 mm wide down to y = 9 mm from the top edge (ryueda 9.A).
@@ -8960,7 +9536,7 @@ mod tests {
                 over += usize::from(k.n == Kept::OVER);
                 let want = kept_exact(&f, &dirty, impedance);
                 assert_eq!(
-                    k.keeps(&f, &dirty, impedance),
+                    k.keeps(&f, &dirty, impedance, &d),
                     want,
                     "{f:?} in {:?}",
                     d.refs

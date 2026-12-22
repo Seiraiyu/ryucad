@@ -341,3 +341,109 @@ pub fn run_case(data: &[u8]) -> Option<BlendCase> {
     }];
     Some(BlendCase { body, blends })
 }
+
+/// Capped trims (ryukei 32.D, #1816): a 6 × 4 × 0.5 plate, a 0.5 thick
+/// upright along its left edge, and between them a 0.6 thick triangle
+/// with its tip angle on a grid from 20° to 70° (legs `4 cos α` and
+/// `4 sin α`), and of its six concave edges the closed loop, or one long
+/// edge and the tip edge it meets, filleted or chamfered: the long edges
+/// at 0.05 to 0.2, the tips at 0.025 to 0.25. `None` where the bytes give
+/// no body.
+pub fn gusset_case(data: &[u8]) -> Option<BlendCase> {
+    use ryukei::boolean::{BooleanOp, Tool, ToolKey};
+    use ryukei::geom::{Curve2, Frame, Line2, Point2, Point3, Rigid, Vector3};
+    use ryukei::sweep::{Loop, LoopKey, Profile, Segment, SegmentKey, ValidProfile, extrude};
+    let mut b = Bytes::new(data);
+    let alpha = [20.0, 30.0, 41.2, 45.0, 55.0, 70.0][b.pick(6)] * core::f64::consts::PI / 180.0;
+    let long = [0.05, 0.1, 0.15, 0.2][b.pick(4)];
+    let tip = [0.025, 0.05, 0.1, 0.2, 0.25][b.pick(5)];
+    let whole = b.pick(3) != 0;
+    let chamfer = b.pick(4) == 0;
+    let (a, c) = (
+        4.0 * ryukei::math::cos(alpha),
+        4.0 * ryukei::math::sin(alpha),
+    );
+    let p = Point2::new;
+    let line = |k: u128, u: Point2, v: Point2| {
+        Some(Segment {
+            key: SegmentKey(k),
+            curve: Curve2::Line2(Line2::through(u, v).ok()?),
+            t0: 0.0,
+            t1: u.distance(v),
+        })
+    };
+    let frame = Frame::new(
+        Point3::new(0.0, 1.7, 0.0),
+        Vector3::new(0.0, -1.0, 0.0),
+        Vector3::new(1.0, 0.0, 0.0),
+    )
+    .ok()?;
+    let (x, z) = (0.5 + a, 0.5 + c);
+    let profile = ValidProfile::new(Profile {
+        frame,
+        loops: vec![Loop {
+            key: LoopKey(1),
+            segments: vec![
+                line(11, p(0.5, 0.5), p(x, 0.5))?,
+                line(12, p(x, 0.5), p(0.5, z))?,
+                line(13, p(0.5, z), p(0.5, 0.5))?,
+            ],
+        }],
+    })
+    .ok()?;
+    let rib = extrude(OpKey(5), &profile, Vector3::new(0.0, 1.0, 0.0), 0.0, 0.6)
+        .ok()?
+        .0;
+    let plate = ryukei::primitive::block(OpKey(1), 6.0, 4.0, 0.5, &Rigid::IDENTITY)
+        .ok()?
+        .0;
+    let upright = ryukei::primitive::block(OpKey(2), 0.5, 4.0, 5.5, &Rigid::IDENTITY)
+        .ok()?
+        .0;
+    let tools = [
+        Tool {
+            key: ToolKey(1),
+            body: &upright,
+            place: Rigid::translation(Vector3::new(0.0, 0.0, 0.5)),
+        },
+        Tool {
+            key: ToolKey(2),
+            body: &rib,
+            place: Rigid::IDENTITY,
+        },
+    ];
+    let body = boolean(OpKey(6), BooleanOp::Unite, &plate, &tools).ok()?.0;
+    let near = |u: f64, v: f64| (u - v).abs() < 1e-9;
+    let side = |y: f64| (1.7 - 1e-9..=2.3 + 1e-9).contains(&y);
+    let mut blends = Vec::new();
+    for e in body.edges() {
+        let ed = body.edge(e)?;
+        let [u, v] = [ed.start, ed.end].map(|w| body.vertex(w).map(|q| q.point));
+        let (u, v) = (u?, v?);
+        if !(side(u.y) && side(v.y)) {
+            continue;
+        }
+        let plate = near(u.z, 0.5) && near(v.z, 0.5);
+        let upright = near(u.x, 0.5) && near(v.x, 0.5);
+        let is_long = (plate || upright) && near(u.y, v.y) && u.distance(v) > 0.1;
+        let is_tip =
+            (plate && near(u.x, x) && near(v.x, x)) || (upright && near(u.z, z) && near(v.z, z));
+        // Without the whole loop: the long edge on the plate at y = 1.7,
+        // and the plate's tip.
+        let picked = whole || (plate && (is_tip || near(u.y, 1.7)));
+        if !(picked && (is_long || is_tip)) {
+            continue;
+        }
+        let size = if is_long { long } else { tip };
+        let kind = if chamfer {
+            BlendKind::Chamfer(Chamfer::Equal { distance: size })
+        } else {
+            BlendKind::Fillet { radius: size }
+        };
+        blends.push(EdgeBlend {
+            edge: ed.name,
+            kind,
+        });
+    }
+    (blends.len() == if whole { 6 } else { 2 }).then_some(BlendCase { body, blends })
+}

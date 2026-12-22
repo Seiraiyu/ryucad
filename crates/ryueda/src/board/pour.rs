@@ -82,6 +82,7 @@ pub(crate) fn item_subject<'a>(
     if let Some(p) = occ.and_then(|o| rules.parts.get(o)) {
         s.part = p.refdes.as_deref();
         s.footprint = p.footprint.as_deref();
+        s.category = p.category.as_deref();
     }
     s
 }
@@ -288,6 +289,13 @@ pub struct PourInfo {
     pub layer: usize,
     pub rules: PourRules,
     pub polygons: Polygons,
+    /// What its designer drew: its boundary (its contour less its
+    /// cutouts, or the board's outline for a plane) less the keepouts of
+    /// pours on its layer, before any clearance. Acid traps are judged
+    /// here, not on the fill (ryueda 16.D, the coxswain's ruling): a wedge
+    /// the fill makes where a clearance arc meets its outline is no
+    /// designer's trap.
+    pub drawn: Polygons,
     /// Each kept polygon as a shape, in the polygons' order.
     pub regions: Vec<std::sync::Arc<Shape>>,
     /// Each region's tile corner and index in its tile (ryueda 7.E).
@@ -525,6 +533,7 @@ fn fill_one(
     let limit = poly::shrink(outline, reach(rules.edge_clearance(Some(net)).value), &opts);
     let mut area = poly::intersection(&boundary, &limit);
     let mut cut: Vec<Polygons> = Vec::new();
+    let mut kept_out: Vec<Polygons> = Vec::new();
     for k in &s.keepouts {
         let keeps = k.keeps.iter().any(|x| {
             matches!(
@@ -534,8 +543,14 @@ fn fill_one(
         });
         if keeps && k.layers.contains(&l) {
             cut.push(poly::grow(&flat(&k.shape), BOUND + 1, &opts));
+            kept_out.push(flat(&k.shape));
         }
     }
+    let drawn = if kept_out.is_empty() {
+        boundary.clone()
+    } else {
+        poly::difference(&boundary, &fill::union_all(&kept_out))
+    };
     // The pour's and its items' layer, by position (`top`, `in1`, …),
     // and whether its neighbours' needs are judged by subject (ryueda 16.C).
     let lname_owned = position_name(l, n);
@@ -843,6 +858,7 @@ fn fill_one(
             })
             .collect(),
         polygons: t.polygons(),
+        drawn,
         tiled: t,
         grown: std::sync::Arc::new(made.into_inner().unwrap()),
     }
@@ -1166,6 +1182,76 @@ pub fn fill_in_order(
 }
 
 /// `pour_empty`, `pour_thermal_starved`, `pour_neck` (ryueda 16.C) and
+/// The corners of a fill where the gap between its copper is sharper
+/// than `least` millidegrees (ryueda 16.D's acid traps): each vertex
+/// where the copper turns more than a half turn, judged against the
+/// points at least 10 µm along each side of it (so a corner the fill
+/// rounded is one corner), one per run of such vertices, the sharpest.
+/// Tiled pieces are merged first. Ordered by point.
+pub(crate) fn acid_traps(fill: &Polygons, least: i64) -> Vec<(Point, i64)> {
+    const D: i128 = 10_000;
+    let merged = poly::simplify(&fill.rings(), poly::FillRule::NonZero);
+    let mut out = Vec::new();
+    for p in &merged.polygons {
+        for (k, ring) in std::iter::once(&p.outer).chain(&p.holes).enumerate() {
+            let m = ring.len();
+            if m < 3 {
+                continue;
+            }
+            let area: i128 = (0..m)
+                .map(|i| {
+                    let (a, b) = (ring[i], ring[(i + 1) % m]);
+                    i128::from(a.x) * i128::from(b.y) - i128::from(b.x) * i128::from(a.y)
+                })
+                .sum();
+            // Copper lies left of an outer ring wound counterclockwise and
+            // right of a hole wound so; `side` is +1 where copper is left.
+            let side = if (area > 0) == (k == 0) { 1 } else { -1 };
+            let far = |i: usize, step: isize| -> Option<Point> {
+                let b = ring[i];
+                (1..m)
+                    .map(|j| ring[(i as isize + step * j as isize).rem_euclid(m as isize) as usize])
+                    .find(|q| q.minus(b).len2() >= D * D)
+            };
+            let mut hits: Vec<(usize, i64)> = Vec::new();
+            for (i, &b) in ring.iter().enumerate() {
+                let (Some(a), Some(c)) = (far(i, -1), far(i, 1)) else {
+                    continue;
+                };
+                // Turning against the copper: the gap is the narrow side.
+                if ryu_board::geom::orient(a, b, c).signum() * side >= 0 {
+                    continue;
+                }
+                let (u, v) = (a.minus(b), c.minus(b));
+                if super::angle::below(u, v, least) {
+                    hits.push((i, super::angle::mdeg(u, v)));
+                }
+            }
+            // One a run of neighbours: the sharpest.
+            let mut run: Option<(usize, usize, i64)> = None;
+            let flush = |r: Option<(usize, usize, i64)>, out: &mut Vec<(Point, i64)>| {
+                if let Some((_, best, angle)) = r {
+                    out.push((ring[best], angle));
+                }
+            };
+            for (i, angle) in hits {
+                run = match run {
+                    Some((last, best, a)) if i == last + 1 => {
+                        Some((i, if angle < a { i } else { best }, a.min(angle)))
+                    }
+                    r => {
+                        flush(r, &mut out);
+                        Some((i, i, angle))
+                    }
+                };
+            }
+            flush(run, &mut out);
+        }
+    }
+    out.sort_by_key(|(p, _)| (p.x, p.y));
+    out
+}
+
 /// `copper_contact_uncertain` of each fill (a DRC rule).
 pub fn findings(s: &BoardShapes, board: &str, rules: &Rules) -> Vec<super::drc::Finding> {
     use crate::fault::Severity;
@@ -1200,6 +1286,37 @@ pub fn findings(s: &BoardShapes, board: &str, rules: &Rules) -> Vec<super::drc::
                         json!({"net": f.net, "layer": lname, "at": [k.at.x, k.at.y],
                                "width_nm": k.width, "rule_nm": least.value,
                                "rule": least.source, "rule_kind": "plane_neck_min"}),
+                    ));
+                }
+            }
+        }
+        // Acid traps: a gap in the copper narrower than the least angle
+        // at a corner (ryueda 16.D), whole-board as necks are.
+        {
+            let mut subject = rules.subject_net(Some(f.net.as_str()));
+            subject.kind = Some(if f.whole { Kind::Plane } else { Kind::Pour });
+            subject.layer = Some(lname.as_str());
+            let least = rules.acute_angle_min_of(&subject);
+            if least.value > 0 {
+                for (at, angle) in acid_traps(&f.drawn, least.value) {
+                    out.push(super::drc::finding(
+                        Code::CopperAcuteAngle,
+                        Severity::Warning,
+                        board,
+                        vec![format!("{me}#corner/{},{}", at.x, at.y)],
+                        format!(
+                            "{me}'s copper meets at {}° round a gap at ({}, {}), under the {}° \
+                             {} asks: an acid trap; move what cuts it, or set acute_angle_min",
+                            super::angle::deg(angle),
+                            crate::textconv::mm(at.x),
+                            crate::textconv::mm(at.y),
+                            super::angle::deg(least.value),
+                            least.source
+                        ),
+                        json!({"net": f.net, "layer": lname, "at": [at.x, at.y],
+                               "angle_mdeg": angle, "rule_mdeg": least.value,
+                               "rule": least.source, "rule_kind": "acute_angle_min",
+                               "with": "pour"}),
                     ));
                 }
             }
@@ -1588,6 +1705,111 @@ mod tests {
         assert!(seen >= 3, "{seen}");
     }
 
+    /// ryueda 16.D: a keepout's 30° point cutting into a plane leaves a
+    /// 30° gap in its copper, an acid trap: `copper_acute_angle` with
+    /// `with: "pour"` at the point; none without the keepout.
+    #[test]
+    fn an_acid_trap_in_a_fill_is_an_acute_angle() {
+        use ryu_board::geom::{Point, Region};
+        use ryu_board::model::Polarity;
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("r1", "1", (3 * MM, 5 * MM), (MM, MM), Some("gnd"));
+        s.id = "b".into();
+        let pours = vec![(Id::parse("p1", "pour").unwrap(), plane("gnd"))];
+        let acute = |s: &BoardShapes| -> Vec<serde_json::Value> {
+            let mut s = s.clone();
+            s.pours = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
+            findings(&s, "b", &rules())
+                .into_iter()
+                .filter(|f| f.code == Code::CopperAcuteAngle)
+                .map(|f| f.details)
+                .collect()
+        };
+        assert!(acute(&s).is_empty(), "{:?}", acute(&s));
+        // A 30° point at (10, 5), opening to the right past the board.
+        let t = 3_215_390; // 12 mm · tan 15°
+        let tri = ryu_board::shape::polygon(&[
+            Point::new(10 * MM, 5 * MM),
+            Point::new(22 * MM, 5 * MM - t),
+            Point::new(22 * MM, 5 * MM + t),
+        ])
+        .unwrap();
+        s.keepouts.push(crate::board::shapes::KeepoutInfo {
+            reference: "b:keepout/k1".into(),
+            part: None,
+            layers: vec![0],
+            keeps: vec![crate::footprint::Keep::Pours],
+            shape: Shape::regions(Polarity::Positive, [Region::solid(tri)]),
+            max_height_nm: None,
+            side: None,
+        });
+        let got = acute(&s);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0]["with"], "pour");
+        let (x, y) = (
+            got[0]["at"][0].as_i64().unwrap() - 10 * MM,
+            got[0]["at"][1].as_i64().unwrap() - 5 * MM,
+        );
+        assert!(x * x + y * y < (MM / 2) * (MM / 2), "{got:?}");
+        let a = got[0]["angle_mdeg"].as_i64().unwrap();
+        assert!((29_000..31_000).contains(&a), "{got:?}");
+    }
+
+    /// ryueda 16.D (the coxswain's ruling): acid traps are judged at the
+    /// corners a pour's designer drew, not where the fill's clearances
+    /// cut its copper: those wedges are silent; a 30° notch drawn in a pour's contour warns. Another net's
+    /// via 0.7 mm from the board's edge cuts the plane's edge clearance, so
+    /// the fill's copper meets itself in two 77° wedges either side of it.
+    #[test]
+    fn acid_traps_are_judged_at_drawn_corners_only() {
+        let acute = |s: &BoardShapes, pours: &[(Id, Pour)]| {
+            let mut s = s.clone();
+            s.pours = fill_all(pours, &s, &rules(), &JLC_2L, &[]);
+            let fill = s.pours[0].polygons.clone();
+            let got: Vec<serde_json::Value> = findings(&s, "b", &rules())
+                .into_iter()
+                .filter(|f| f.code == Code::CopperAcuteAngle)
+                .map(|f| f.details)
+                .collect();
+            (acid_traps(&fill, 90_000), got)
+        };
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("r1", "1", (3 * MM, 5 * MM), (MM, MM), Some("gnd"))
+            .via("v1", "sig", (10 * MM, 700 * UM), 300 * UM, 600 * UM);
+        s.id = "b".into();
+        let plane = vec![(Id::parse("p1", "pour").unwrap(), plane("gnd"))];
+        let (in_fill, got) = acute(&s, &plane);
+        assert!(!in_fill.is_empty(), "the fill makes no wedge to judge");
+        assert!(got.is_empty(), "{got:?}");
+        // A pour whose contour has a 30° notch from its top edge, its tip
+        // at (10, 5): 3 mm · tan 15° = 0.804 mm either side at the top.
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("r1", "1", (3 * MM, 3 * MM), (MM, MM), Some("gnd"));
+        s.id = "b".into();
+        let line = |x: i64, y: i64| crate::board::file::Op::Line { to: [x, y] };
+        let notched = Pour {
+            whole: false,
+            contour: Some(crate::board::file::Contour {
+                start: [2 * MM, 2 * MM],
+                edges: vec![
+                    line(18 * MM, 2 * MM),
+                    line(18 * MM, 8 * MM),
+                    line(10_803_848, 8 * MM),
+                    line(10 * MM, 5 * MM),
+                    line(9_196_152, 8 * MM),
+                    line(2 * MM, 8 * MM),
+                    line(2 * MM, 2 * MM),
+                ],
+            }),
+            ..Pour::whole("gnd", CopperLayer::Top)
+        };
+        let (_, got) = acute(&s, &[(Id::parse("p1", "pour").unwrap(), notched)]);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0]["at"], serde_json::json!([10 * MM, 5 * MM]));
+        let a = got[0]["angle_mdeg"].as_i64().unwrap();
+        assert!((29_000..31_000).contains(&a), "{got:?}");
+    }
+
     /// ryueda 16.C: a plane pinched between two other nets' pads is
     /// `pour_neck` under a 2 mm least, and nothing without one.
     #[test]
@@ -1972,6 +2194,54 @@ mod tests {
             (1..=4).contains(&changed),
             "{changed} tiles changed for one pad"
         );
+    }
+
+    /// A via added through two planes refills, on each, only the tiles
+    /// whose windows meet it, and equals a fill from nothing (ryueda
+    /// 21.D, #1277: design 1374's third via item). One via's pad, with the
+    /// fill's reach, meets at most a 2 by 2 block of 8 mm tiles; with
+    /// their neighbours' windows, 3 by 3. A via of the plane's own net
+    /// changes nothing there.
+    #[test]
+    fn a_vias_planes_refill_only_its_tiles() {
+        for (net, at) in [("sig", (20 * MM, 10 * MM)), ("gnd", (24 * MM, 8 * MM))] {
+            let mut s = board(40 * MM, 20 * MM);
+            s.smd("r1", "1", (5 * MM, 5 * MM), (MM, MM), Some("gnd"))
+                .smd("r1", "2", (35 * MM, 15 * MM), (MM, MM), Some("sig"));
+            let pours = vec![
+                (Id::parse("p1", "pour").unwrap(), plane("gnd")),
+                (
+                    Id::parse("p2", "pour").unwrap(),
+                    Pour::whole("gnd", CopperLayer::Bottom),
+                ),
+            ];
+            let first = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
+            s.via("v1", net, at, 300 * UM, 600 * UM);
+            let again = fill_all(&pours, &s, &rules(), &JLC_2L, &first);
+            assert_eq!(again, fill_all(&pours, &s, &rules(), &JLC_2L, &[]), "{net}");
+            for (was, now) in first.iter().zip(&again) {
+                let changed = now
+                    .tiled
+                    .tiles
+                    .iter()
+                    .filter(|t| {
+                        was.tiled
+                            .tiles
+                            .iter()
+                            .find(|u| u.at == t.at)
+                            .is_none_or(|u| u.key != t.key)
+                    })
+                    .count();
+                // A via of the plane's own net, connected solid, leaves the
+                // plane as it was; another net's via clears a hole in it.
+                let least = usize::from(net != "gnd");
+                assert!(
+                    (least..=9).contains(&changed),
+                    "{net}: {changed} of {} tiles refilled for one via",
+                    now.tiled.tiles.len()
+                );
+            }
+        }
     }
 
     #[test]

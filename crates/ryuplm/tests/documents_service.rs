@@ -179,3 +179,40 @@ fn service_stored_documents_both_ways() {
         json!(answers)
     );
 }
+
+/// #1452: `document upload` to a service answering in HTTP/1.0, which
+/// closes after each answer without saying so and holds the socket a
+/// moment after `has`: the `PUT` sent on the closing connection goes again
+/// on a fresh one, and the upload succeeds.
+#[test]
+fn an_upload_survives_an_http_1_0_service() {
+    let top = tempfile::tempdir().unwrap();
+    let w = way(top.path(), "direct", false);
+    let nowhere = "http://127.0.0.1:9";
+    assert_eq!(run(&w, nowhere, &["init"]).0, 0);
+    std::fs::write(w.root.join("../spec.pdf"), b"%PDF http/1.0").unwrap();
+    let (code, add) = run(
+        &w,
+        nowhere,
+        &[
+            "document",
+            "add",
+            "../spec.pdf",
+            "--number",
+            "D-1",
+            "--title",
+            "Spec",
+            "--storage",
+            "service",
+        ],
+    );
+    assert_eq!(code, 0, "{add}");
+    let stub = ryu_review::testing::Http10::start(false, std::time::Duration::from_millis(300));
+    let (code, up) = run(&w, &stub.url, &["document", "upload", "D-1"]);
+    assert_eq!(code, 0, "{up}");
+    assert_eq!(
+        up["result"]["uploaded"].as_array().map(Vec::len),
+        Some(1),
+        "{up}"
+    );
+}

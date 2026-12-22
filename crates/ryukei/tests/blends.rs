@@ -1105,31 +1105,35 @@ fn a_pointed_ribs_end_is_capped_obliquely() {
     }
 }
 
-/// The issue's real part: a triangular gusset (40 × 35 mm, 6 mm thick)
-/// on an L bracket. Each of its six concave edges alone builds, capped
-/// where it meets the sloped face; the closed loop of all six, where the
-/// tip edges meet the long ones at about 41° and 49°, needs a trim whose
-/// branch runs out past the sharp edge (a capped trim), and stays
-/// refused (#1816).
-#[test]
-#[cfg_attr(
-    debug_assertions,
-    ignore = "slow in a debug build: CI runs it in release"
-)]
-fn a_triangular_gussets_edges_are_capped() {
-    use ryukei::BlendError;
+/// A triangular gusset on an L bracket: the plate, an upright 5 mm thick
+/// along its left edge, and between them a 6 mm thick triangle in the
+/// plane y = 17 with legs `a` along the plate and `b` up the upright (in
+/// mm), and its six concave edges: along the plate, up the upright, and
+/// across at each tip.
+struct Gusset {
+    body: Body,
+    foot: Vec<Name>,
+    up: Vec<Name>,
+    foot_tip: Vec<Name>,
+    up_tip: Vec<Name>,
+    /// Its volume in mm³, and its legs.
+    base: f64,
+    legs: [f64; 2],
+}
+
+fn gusset(a: f64, b: f64) -> Gusset {
     use ryukei::geom::{Curve2, Frame, Line2, Point2, Point3, Vector3};
     use ryukei::sweep::{Loop, LoopKey, Profile, Segment, SegmentKey, ValidProfile, extrude};
-    let line = |key: u128, a: (f64, f64), b: (f64, f64)| {
-        let (a, b) = (
-            Point2::new(a.0 * MM, a.1 * MM),
-            Point2::new(b.0 * MM, b.1 * MM),
+    let line = |key: u128, p: (f64, f64), q: (f64, f64)| {
+        let (p, q) = (
+            Point2::new(p.0 * MM, p.1 * MM),
+            Point2::new(q.0 * MM, q.1 * MM),
         );
         Segment {
             key: SegmentKey(key),
-            curve: Curve2::Line2(Line2::through(a, b).unwrap()),
+            curve: Curve2::Line2(Line2::through(p, q).unwrap()),
             t0: 0.0,
-            t1: a.distance(b),
+            t1: p.distance(q),
         }
     };
     // The gusset's triangle in the plane y = 17: x across, z up.
@@ -1139,18 +1143,19 @@ fn a_triangular_gussets_edges_are_capped() {
         Vector3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
+    let (x, z) = (5.0 + a, 5.0 + b);
     let profile = Profile {
         frame,
         loops: vec![Loop {
             key: LoopKey(1),
             segments: vec![
-                line(11, (5.0, 5.0), (45.0, 5.0)),
-                line(12, (45.0, 5.0), (5.0, 40.0)),
-                line(13, (5.0, 40.0), (5.0, 5.0)),
+                line(11, (5.0, 5.0), (x, 5.0)),
+                line(12, (x, 5.0), (5.0, z)),
+                line(13, (5.0, z), (5.0, 5.0)),
             ],
         }],
     };
-    let gusset = extrude(
+    let rib = extrude(
         OpKey(5),
         &ValidProfile::new(profile).unwrap(),
         Vector3::new(0.0, 1.0, 0.0),
@@ -1160,11 +1165,10 @@ fn a_triangular_gussets_edges_are_capped() {
     .unwrap()
     .0;
     let upright = mm_block(2, [5.0, 40.0, 55.0], [0.0, 0.0, 5.0]);
-    let b = united(mm_plate(), &[upright, (gusset, Rigid::IDENTITY)]);
-    let base = 12000.0 + 5.0 * 40.0 * 55.0 + 0.5 * 40.0 * 35.0 * 6.0;
+    let body = united(mm_plate(), &[upright, (rib, Rigid::IDENTITY)]);
     let side = |y: f64| (17.0 - 1e-6..=23.0 + 1e-6).contains(&y);
     let edge_at = |n: usize, f: &dyn Fn([f64; 3], [f64; 3]) -> bool| {
-        let e = edges_where(&b, |p, q| side(p[1]) && side(q[1]) && f(p, q));
+        let e = edges_where(&body, |p, q| side(p[1]) && side(q[1]) && f(p, q));
         assert_eq!(e.len(), n);
         e
     };
@@ -1176,22 +1180,116 @@ fn a_triangular_gussets_edges_are_capped() {
         at(p[0], 5.0) && at(q[0], 5.0) && at(p[1], q[1]) && (p[2] - q[2]).abs() > 1.0
     });
     let foot_tip = edge_at(1, &|p, q| {
-        at(p[2], 5.0) && at(q[2], 5.0) && at(p[0], 45.0) && at(q[0], 45.0)
+        at(p[2], 5.0) && at(q[2], 5.0) && at(p[0], x) && at(q[0], x)
     });
     let up_tip = edge_at(1, &|p, q| {
-        at(p[0], 5.0) && at(q[0], 5.0) && at(p[2], 40.0) && at(q[2], 40.0)
+        at(p[0], 5.0) && at(q[0], 5.0) && at(p[2], z) && at(q[2], z)
     });
-    let moment = |r: f64| r * r * r * (10.0 - 3.0 * PI) / 12.0;
+    Gusset {
+        body,
+        foot,
+        up,
+        foot_tip,
+        up_tip,
+        base: 12000.0 + 5.0 * 40.0 * 55.0 + 0.5 * a * b * 6.0,
+        legs: [a, b],
+    }
+}
+
+/// A concave fillet's first moment about its edge, in mm⁴: where an end
+/// plane leaves the edge's square by `k` (mm along per mm across), the
+/// fillet gains `k` times it.
+fn moment(r: f64) -> f64 {
+    r * r * r * (10.0 - 3.0 * PI) / 12.0
+}
+
+/// A tip fillet's section, in mm²: radius `r` in a concave edge whose
+/// faces turn by `a` (the gusset's slope against the face it stands on).
+fn tip_section(r: f64, a: f64) -> f64 {
+    r * r * (ryukei::math::tan(a / 2.0) - a / 2.0)
+}
+
+/// What a capped trim at a gusset's tip adds, in mm³, beyond the two
+/// fillets each capped alone: the long fillet (radius `rl`) cut off by
+/// the sloped face carried on, the tip fillet (radius `rt`, the slope at
+/// `a`) cut off square by the gusset's side carried on, and between them
+/// what lies in both fillets' sections beside the gusset and past the
+/// slope (#1816). At height `h` over the face the tip stands on, that is
+/// the tip fillet's section's width there (from the slope to its arc)
+/// times the long fillet's (from its arc to the gusset's side),
+/// integrated up to where the tip fillet's arc meets the slope or the
+/// long fillet's section ends, whichever is lower; Simpson's rule over
+/// 20,000 steps puts it within 1e-12 mm³.
+fn tip_overlap(rl: f64, rt: f64, a: f64) -> f64 {
+    use ryukei::math::{sqrt, tan};
+    let l = rt * tan(a / 2.0);
+    let top = (l * ryukei::math::sin(a)).min(rl);
+    let f = |h: f64| {
+        let across = l - sqrt((rt * rt - (rt - h) * (rt - h)).max(0.0)) + h / tan(a);
+        let beside = rl - sqrt((rl * rl - (h - rl) * (h - rl)).max(0.0));
+        across * beside
+    };
+    let n = 20_000;
+    let step = top / n as f64;
+    let mut sum = f(0.0) + f(top);
+    for i in 1..n {
+        sum += f(i as f64 * step) * if i % 2 == 1 { 4.0 } else { 2.0 };
+    }
+    sum * step / 3.0
+}
+
+/// Two equal concave fillets of radius `r` meeting square in an inside
+/// corner overlap by `r³ (5/3 − π/2)` mm³: at a distance `s` across both,
+/// each leaves `r − √(r² − s²)` of the other's square.
+fn corner_overlap(r: f64) -> f64 {
+    r * r * r * (5.0 / 3.0 - PI / 2.0)
+}
+
+/// A gusset's closed loop in mm³: the long edges at `r`, the tips at
+/// `rt`. Each long fillet is capped by the slope carried on, each tip
+/// fillet square by the sides; the long fillets overlap in the upright's
+/// two inside corners, and each of the four tips adds its capped trim.
+fn loop_volume(g: &Gusset, r: f64, rt: f64) -> f64 {
+    let [a, b] = g.legs;
+    let (a_foot, a_up) = (ryukei::math::atan2(b, a), ryukei::math::atan2(a, b));
+    g.base + 2.0 * (swept(r, a) - a / b * moment(r)) + 2.0 * (swept(r, b) - b / a * moment(r))
+        - 2.0 * corner_overlap(r)
+        + 6.0 * (tip_section(rt, a_foot) + tip_section(rt, a_up))
+        + 2.0 * (tip_overlap(r, rt, a_foot) + tip_overlap(r, rt, a_up))
+}
+
+/// How far a mesh at `capped`'s chord may miss a gusset loop's volume:
+/// its six fillets' chord bounds.
+fn loop_bound(g: &Gusset, r: f64, rt: f64) -> f64 {
+    let [a, b] = g.legs;
+    2.0 * (chord_bound(r, a) + chord_bound(r, b) + chord_bound(rt, 6.0))
+}
+
+/// The issue's real part: a triangular gusset (40 × 35 mm, 6 mm thick)
+/// on an L bracket. Each of its six concave edges alone builds, capped
+/// where it meets the sloped face; the closed loop of all six, where the
+/// tip edges meet the long ones at about 41° and 49°, needs capped trims
+/// (#1816): each tip fillet's rail on the slope runs on past the
+/// gusset's side, onto the slope carried on, where the slope cuts the
+/// long fillet off.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn a_triangular_gussets_edges_are_capped() {
+    let g = gusset(40.0, 35.0);
+    let b = &g.body;
     // A long edge ends on the upright (or the plate) square, and on the
     // sloped face carried on, which leans 8/7 (or 7/8) back with height.
     for r in [2.0, 0.5] {
-        for e in &foot {
-            let want = base + swept(r, 40.0) - 8.0 / 7.0 * moment(r);
-            near(capped(&b, &[mm_fillet(*e, r)]), want, chord_bound(r, 40.0));
+        for e in &g.foot {
+            let want = g.base + swept(r, 40.0) - 8.0 / 7.0 * moment(r);
+            near(capped(b, &[mm_fillet(*e, r)]), want, chord_bound(r, 40.0));
         }
-        for e in &up {
-            let want = base + swept(r, 35.0) - 7.0 / 8.0 * moment(r);
-            near(capped(&b, &[mm_fillet(*e, r)]), want, chord_bound(r, 35.0));
+        for e in &g.up {
+            let want = g.base + swept(r, 35.0) - 7.0 / 8.0 * moment(r);
+            near(capped(b, &[mm_fillet(*e, r)]), want, chord_bound(r, 35.0));
         }
     }
     // A tip edge turns by the slope, about 41.2° on the plate and 48.8°
@@ -1202,32 +1300,130 @@ fn a_triangular_gussets_edges_are_capped() {
         ryukei::math::atan2(40.0, 35.0),
     );
     for r in [2.0, 0.5] {
-        for (edges, a) in [(&foot_tip, a_foot), (&up_tip, a_up)] {
-            let section = r * r * (ryukei::math::tan(a / 2.0) - a / 2.0);
+        for (edges, a) in [(&g.foot_tip, a_foot), (&g.up_tip, a_up)] {
             for e in edges {
                 near(
-                    capped(&b, &[mm_fillet(*e, r)]),
-                    base + 6.0 * section,
+                    capped(b, &[mm_fillet(*e, r)]),
+                    g.base + 6.0 * tip_section(r, a),
                     chord_bound(r, 6.0),
                 );
             }
         }
     }
     // The four long edges together: they trim each other at the upright.
-    let longs: Vec<EdgeBlend> = foot.iter().chain(&up).map(|&e| mm_fillet(e, 2.0)).collect();
-    capped(&b, &longs);
-    // The closed loop, at 2 mm and at 2 mm with 0.5 mm tips: refused.
-    let tips: Vec<Name> = foot_tip.iter().chain(&up_tip).copied().collect();
+    let longs: Vec<EdgeBlend> = g
+        .foot
+        .iter()
+        .chain(&g.up)
+        .map(|&e| mm_fillet(e, 2.0))
+        .collect();
+    let r = 2.0;
+    near(
+        capped(b, &longs),
+        g.base
+            + 2.0 * (swept(r, 40.0) - 8.0 / 7.0 * moment(r))
+            + 2.0 * (swept(r, 35.0) - 7.0 / 8.0 * moment(r))
+            - 2.0 * corner_overlap(r),
+        2.0 * (chord_bound(r, 40.0) + chord_bound(r, 35.0)),
+    );
+    // The closed loop, at 2 mm and at 2 mm with 0.5 mm tips.
+    let tips: Vec<Name> = g.foot_tip.iter().chain(&g.up_tip).copied().collect();
     for tip_r in [2.0, 0.5] {
         let all: Vec<EdgeBlend> = longs
             .iter()
             .cloned()
             .chain(tips.iter().map(|&e| mm_fillet(e, tip_r)))
             .collect();
-        let err = refused(blend(K, &b, &all));
-        assert!(matches!(err, BlendError::Overflow { .. }), "{err:?}");
+        near(
+            capped(b, &all),
+            loop_volume(&g, r, tip_r),
+            loop_bound(&g, r, tip_r),
+        );
     }
 }
+/// Seeded gussets (#1816): legs `40 cos α` and `40 sin α` mm for a tip
+/// angle α from 20° to 70°, the long edges at 0.5 to 2 mm and the tips at
+/// 0.25 to 2.5 mm. Every closed loop builds, checks clean and encloses
+/// [`loop_volume`], or is refused `Uncertain` where the two fillets'
+/// intersection, which touches the face they share where their rails
+/// cross, can't be certified: v0.12.3's trims refuse those alike (5 of
+/// the first 96 seeds, the rest `Overflow` there; #1882), and they
+/// stay rare.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn seeded_gussets_close_their_loops() {
+    use ryukei::{BlendError, Error};
+    let mut rng = ryukei_testkit::Lcg::new(0x6775_7373_6574);
+    let mut uncertain = 0;
+    for case in 0..24 {
+        let alpha = rng.next_f64(20.0, 70.0) * PI / 180.0;
+        let (a, b) = (
+            40.0 * ryukei::math::cos(alpha),
+            40.0 * ryukei::math::sin(alpha),
+        );
+        let r = rng.next_f64(0.5, 2.0);
+        let rt = rng.next_f64(0.25, 2.5);
+        let g = gusset(a, b);
+        let all: Vec<EdgeBlend> = g
+            .foot
+            .iter()
+            .chain(&g.up)
+            .map(|&e| mm_fillet(e, r))
+            .chain(
+                g.foot_tip
+                    .iter()
+                    .chain(&g.up_tip)
+                    .map(|&e| mm_fillet(e, rt)),
+            )
+            .collect();
+        let what = format!(
+            "case {case}: α {:.2}°, r {r:.3}, tips {rt:.3}",
+            alpha * 180.0 / PI
+        );
+        match blend(K, &g.body, &all) {
+            Ok((x, _)) => {
+                assert_eq!(check_intersections(&x), [], "{what}");
+                let got = volume(&x, 1e-6) / (MM * MM * MM);
+                let want = loop_volume(&g, r, rt);
+                assert!(
+                    (got - want).abs() <= loop_bound(&g, r, rt),
+                    "{what}: {got} against {want}"
+                );
+            }
+            Err(Error::InvalidBlend(BlendError::Uncertain { .. })) => uncertain += 1,
+            Err(e) => panic!("{what}: {e:?}"),
+        }
+    }
+    assert!(uncertain <= 2, "{uncertain} of 24 uncertain");
+}
+
+/// A capped trim's carried-on stretch crosses nothing: a 1 × 0.6 ×
+/// 0.4 mm block on the plate under it, beside the gusset's foot tip, lies
+/// in the long fillet's strip there and is refused.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn a_block_under_a_capped_trim_is_refused() {
+    use ryukei::BlendError;
+    let g = gusset(40.0, 35.0);
+    let b = united(g.body, &[mm_block(9, [1.0, 0.6, 0.4], [43.0, 16.1, 5.0])]);
+    let all: Vec<EdgeBlend> = g
+        .foot
+        .iter()
+        .chain(&g.up)
+        .chain(&g.foot_tip)
+        .chain(&g.up_tip)
+        .map(|&e| mm_fillet(e, 2.0))
+        .collect();
+    let err = refused(blend(K, &b, &all));
+    assert!(matches!(err, BlendError::Overflow { .. }), "{err:?}");
+}
+
 /// The end face carried on may not cross another face: a block on the
 /// plate across the carried-on cut is refused, one just past it builds.
 #[test]
