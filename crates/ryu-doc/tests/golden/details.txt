@@ -1396,7 +1396,7 @@ fastener_part_changed exit 1 "Fastener part changed"
   pinned any The head the hole pinned.
   now any The head the part has now, or null when it is gone.
 
-aml_component_missing exit 1 "Aml component missing"
+aml_component_missing exit 1 "AML component missing"
   item str The item whose AML lacks it.
   product str The product the link is to.
   project str The project ID the link names.
@@ -1508,6 +1508,12 @@ import_missing exit 1 "Import missing"
   revision str The revision label the source no longer has.
   line str The BOM line the source no longer has.
   child str The child item of that line.
+
+import_aml_incomplete exit 1 "Import AML incomplete"
+  row num The source's row.
+  key str The row's key in the source.
+  group num The AML group, the n of aml.<n>.
+  missing str What the group lacks: manufacturer, mpn, or manufacturer and mpn.
 
 import_mapping_invalid exit 1 "Import mapping invalid"
   import str The mapping's name.

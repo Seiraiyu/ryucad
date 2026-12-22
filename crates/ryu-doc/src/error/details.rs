@@ -833,6 +833,12 @@ details! {
         key("line", Str, "The BOM line the source no longer has."),
         key("child", Str, "The child item of that line."),
     ],
+    ImportAmlIncomplete => [
+        key("row", Num, "The source's row."),
+        key("key", Str, "The row's key in the source."),
+        key("group", Num, "The AML group, the n of aml.<n>."),
+        key("missing", Str, "What the group lacks: manufacturer, mpn, or manufacturer and mpn."),
+    ],
     ImportMappingInvalid => [
         key("import", Str, "The mapping's name."),
         key("missing", Arr, "The columns the mapping names that the source hasn't."),
@@ -2346,6 +2352,7 @@ const WORDS: &[(&str, &str)] = &[
     ("id", "ID"),
     ("ids", "IDs"),
     ("bom", "BOM"),
+    ("aml", "AML"),
     ("pdm", "PDM"),
     ("odb", "ODB++"),
     ("kicad", "KiCad"),
@@ -2884,6 +2891,7 @@ mod tests {
             Code::DesignatorUnderPart,
             Code::ImportConflict,
             Code::ImportMissing,
+            Code::ImportAmlIncomplete,
             Code::ImportMappingInvalid,
             Code::ItemHistoryLabelForeign,
             Code::PartNumberTaken,
