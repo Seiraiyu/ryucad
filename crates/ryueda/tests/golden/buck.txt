@@ -53,6 +53,11 @@ board.route.candidates 54f90cc602a8bbce9426b69ef0dc4880
 board.route.search 4467f387fae8cef75d1d090eb537f9e3
 board.swap 24c9daed2526b344b9ffe936db993691
 board.unroute faadb0f18d6b7d57ef9fa28088e5c9be
+library.buck.footprint.scene.hsop8_ep 5382976d1de56e37ed1d41cea5cf0ea6
+library.buck.footprint.scene.r_0603 1ee3ff7299ae537911caf6126639ee52
+library.buck.symbol.render.tps54331.svg 83a529c269e3085a843ec339147e92c4
+library.buck.symbol.scene.tps54331.dark f49c2707c480aa0a29f0e8aaa96deb9e
+library.buck.symbol.scene.tps54331.light a1e92262d95b3e4ccbcbaa9ddc7c45a9
 query.buck.parts_c 897d087dc08c9ad15a3a90b52d122b18
 query.buck.sheet_parts 6aec1176d64ce77f87f3181827afb91b
 query.buck.vias_gnd_in1 5563e3e5d070751520fa075ca4e4443e
