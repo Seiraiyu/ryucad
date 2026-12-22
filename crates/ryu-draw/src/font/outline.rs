@@ -115,9 +115,115 @@ impl<'a> Font<'a> {
     }
 }
 
+/// A point in font units (or, once laid out, the caller's units).
+pub type P = [f64; 2];
+
+/// One piece of a contour: a line, a quadratic or a cubic Bézier, by its
+/// control points.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Piece {
+    Line([P; 2]),
+    Quad([P; 3]),
+    Cubic([P; 4]),
+}
+
+impl Piece {
+    pub fn points(&self) -> &[P] {
+        match self {
+            Piece::Line(p) => p,
+            Piece::Quad(p) => p,
+            Piece::Cubic(p) => p,
+        }
+    }
+
+    pub fn degree(&self) -> usize {
+        self.points().len() - 1
+    }
+
+    pub fn start(&self) -> P {
+        self.points()[0]
+    }
+
+    pub fn end(&self) -> P {
+        self.points()[self.degree()]
+    }
+}
+
+/// Collects a glyph's contours from the reader, widening each `f32`
+/// exactly to `f64`. A line of no length is dropped; a contour that
+/// doesn't end at its start is closed by a line; an empty one is dropped.
+#[derive(Default)]
+struct Builder {
+    contours: Vec<Vec<Piece>>,
+    current: Vec<Piece>,
+    at: P,
+    start: P,
+}
+
+fn wide(x: f32, y: f32) -> P {
+    [f64::from(x), f64::from(y)]
+}
+
+impl Builder {
+    fn line(&mut self, p: P) {
+        if p != self.at {
+            self.current.push(Piece::Line([self.at, p]));
+        }
+        self.at = p;
+    }
+}
+
+impl ttf_parser::OutlineBuilder for Builder {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.at = wide(x, y);
+        self.start = self.at;
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.line(wide(x, y));
+    }
+
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        let p = wide(x, y);
+        self.current.push(Piece::Quad([self.at, wide(x1, y1), p]));
+        self.at = p;
+    }
+
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        let p = wide(x, y);
+        self.current
+            .push(Piece::Cubic([self.at, wide(x1, y1), wide(x2, y2), p]));
+        self.at = p;
+    }
+
+    fn close(&mut self) {
+        let s = self.start;
+        self.line(s);
+        let c = std::mem::take(&mut self.current);
+        if !c.is_empty() {
+            self.contours.push(c);
+        }
+    }
+}
+
+impl Font<'_> {
+    /// The glyph for `c`, or `None` where the font has none (glyph 0).
+    pub fn glyph(&self, c: char) -> Option<u16> {
+        self.face.glyph_index(c).map(|g| g.0).filter(|&g| g != 0)
+    }
+
+    /// A glyph's contours as the reader gives them, exactly.
+    pub fn pieces(&self, glyph: u16) -> Vec<Vec<Piece>> {
+        let mut b = Builder::default();
+        let _ = self.face.outline_glyph(ttf_parser::GlyphId(glyph), &mut b);
+        b.contours
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ttf_parser::OutlineBuilder;
 
     #[test]
     fn bundled_faces_are_named_and_read() {
@@ -151,6 +257,78 @@ mod tests {
             FontError::NoCapHeight,
         ] {
             assert!(!e.reason().is_empty());
+        }
+    }
+
+    fn inter() -> Font<'static> {
+        Font::from_bytes(Bundled::InterRegular.bytes()).unwrap()
+    }
+
+    #[test]
+    fn a_glyphs_pieces_are_the_readers_outline_exactly() {
+        let f = inter();
+        let g = f.glyph('O').unwrap();
+        let pieces = f.pieces(g);
+        // Inter's O: an outer contour and a counter, quadratics only.
+        assert_eq!(pieces.len(), 2);
+        let mut raw = Raw::default();
+        f.face.outline_glyph(ttf_parser::GlyphId(g), &mut raw).unwrap();
+        let ours: Vec<Piece> = pieces.iter().flatten().cloned().collect();
+        assert_eq!(ours, raw.0, "every control point, bit for bit");
+        for c in &pieces {
+            // Closed: each piece starts where the last ended.
+            for (a, b) in c.iter().zip(c.iter().cycle().skip(1)) {
+                assert_eq!(a.end(), b.start());
+            }
+        }
+    }
+
+    #[test]
+    fn a_space_has_no_contours_and_lines_of_no_length_are_dropped() {
+        let f = inter();
+        assert!(f.pieces(f.glyph(' ').unwrap()).is_empty());
+        let mut b = Builder::default();
+        b.move_to(0.0, 0.0);
+        b.line_to(0.0, 0.0);
+        b.line_to(10.0, 0.0);
+        b.line_to(10.0, 10.0);
+        b.close();
+        assert_eq!(b.contours.len(), 1);
+        assert_eq!(b.contours[0].len(), 3, "the zero line dropped, the closing line added");
+    }
+
+    /// The reader's outline as it comes, closing lines added where a
+    /// contour doesn't end at its start, zero lines dropped.
+    #[derive(Default)]
+    struct Raw(Vec<Piece>, [f64; 2], [f64; 2]);
+
+    impl ttf_parser::OutlineBuilder for Raw {
+        fn move_to(&mut self, x: f32, y: f32) {
+            self.1 = [f64::from(x), f64::from(y)];
+            self.2 = self.1;
+        }
+        fn line_to(&mut self, x: f32, y: f32) {
+            let p = [f64::from(x), f64::from(y)];
+            if p != self.1 {
+                self.0.push(Piece::Line([self.1, p]));
+            }
+            self.1 = p;
+        }
+        fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+            let (c, p) = ([f64::from(x1), f64::from(y1)], [f64::from(x), f64::from(y)]);
+            self.0.push(Piece::Quad([self.1, c, p]));
+            self.1 = p;
+        }
+        fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+            let c1 = [f64::from(x1), f64::from(y1)];
+            let c2 = [f64::from(x2), f64::from(y2)];
+            let p = [f64::from(x), f64::from(y)];
+            self.0.push(Piece::Cubic([self.1, c1, c2, p]));
+            self.1 = p;
+        }
+        fn close(&mut self) {
+            let s = self.2;
+            self.line_to(s[0] as f32, s[1] as f32);
         }
     }
 }
