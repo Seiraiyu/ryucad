@@ -938,6 +938,9 @@ pub struct CompFields {
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub datasheet: Option<String>,
+    /// The maker's datasheet, a URL (ryueda 19.E); `""` takes it off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maker_datasheet: Option<String>,
     /// Merged into the parameters; `null` removes one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parameters: Option<serde_json::Map<String, Value>>,
@@ -1015,6 +1018,7 @@ fn fill(c: &mut crate::libcomp::LibComp, f: &CompFields) -> Result<()> {
         (&f.value, &mut c.value),
         (&f.description, &mut c.description),
         (&f.datasheet, &mut c.datasheet),
+        (&f.maker_datasheet, &mut c.maker_datasheet),
         (&f.manufacturer, &mut c.manufacturer),
         (&f.mpn, &mut c.mpn),
     ] {

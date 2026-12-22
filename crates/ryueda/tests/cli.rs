@@ -26918,3 +26918,44 @@ fn the_ws2812_case() {
     let f = findings_of(&p, "mitayi", "sch_level_mismatch");
     assert!(f.is_empty(), "{f:?}");
 }
+
+/// The buck with both datasheets on its 47k resistor (R1), written
+/// both ways by `libcomp edit --datasheet` and `--maker-datasheet`.
+fn buck_with_datasheets(env: &[(&str, &str)]) -> Pair {
+    let p = Pair::buck_board_with_env(env);
+    p.ok(&[
+        "libcomp",
+        "edit",
+        "r_47k",
+        "--datasheet",
+        "https://dist.example/r.pdf",
+        "--maker-datasheet",
+        "https://maker.example/r.pdf",
+    ]);
+    p
+}
+
+/// A maker's datasheet (ryueda 19.E), alike both ways: written by
+/// `libcomp edit --maker-datasheet` at format 6, printed by `libcomp
+/// show` beside the distributor's, and taken off again by `""`.
+#[test]
+fn a_makers_datasheet_is_written_both_ways() {
+    let p = buck_with_datasheets(&[]);
+    for top in [&p.direct, &p.daemon] {
+        let file: Value = serde_json::from_str(
+            &fs::read_to_string(top.join("board/library/components/r_47k.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(file["format"], 6, "{file}");
+        assert_eq!(file["maker_datasheet"], "https://maker.example/r.pdf");
+    }
+    let show = p.ok(&["libcomp", "show", "r_47k"]);
+    assert_eq!(
+        show["libcomp"]["maker_datasheet"], "https://maker.example/r.pdf",
+        "{show}"
+    );
+    assert_eq!(show["libcomp"]["datasheet"], "https://dist.example/r.pdf");
+    p.ok(&["libcomp", "edit", "r_47k", "--maker-datasheet", ""]);
+    let show = p.ok(&["libcomp", "show", "r_47k"]);
+    assert_eq!(show["libcomp"].get("maker_datasheet"), None, "{show}");
+}

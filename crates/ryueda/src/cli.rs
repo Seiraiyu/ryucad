@@ -1393,6 +1393,10 @@ struct CompArgs {
     description: Option<String>,
     #[arg(long)]
     datasheet: Option<String>,
+    /// The maker's datasheet, a URL, preferred to --datasheet (the
+    /// distributor's); "" takes it off.
+    #[arg(long, value_name = "URL")]
+    maker_datasheet: Option<String>,
     /// name=value; repeat for more.
     #[arg(long = "param", value_parser = pair)]
     params: Vec<(String, String)>,
@@ -1568,6 +1572,7 @@ impl CompArgs {
             value: self.value.clone(),
             description: self.description.clone(),
             datasheet: self.datasheet.clone(),
+            maker_datasheet: self.maker_datasheet.clone(),
             parameters: (!params.is_empty()).then_some(params),
             manufacturer: self.manufacturer.clone(),
             mpn: self.mpn.clone(),
@@ -9610,7 +9615,6 @@ fn progress_line(print: bool, p: &Value) {
     }
 }
 
-/// A picture's format: as given, else from the file's extension.
 fn picture_format(given: Option<&str>, out: &std::path::Path) -> Result<ryueda::schemcmd::Format> {
     Ok(match given {
         Some("svg") => ryueda::schemcmd::Format::Svg,
