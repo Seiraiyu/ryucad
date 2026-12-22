@@ -2875,7 +2875,12 @@ fn dispatch(
             ask,
             expected_revision,
             ..
-        } => crate::board::paircmd::pair(session, &board, &ask, expected_revision.as_deref()),
+        } => crate::board::paircmd::pair(
+            session,
+            &board,
+            &serde_json::to_value(&ask.0).expect("inputs serialize"),
+            expected_revision.as_deref(),
+        ),
         Request::BoardTrackDrag {
             board,
             ask,

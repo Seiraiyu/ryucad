@@ -207,6 +207,14 @@ pub const FLAGS: &[Flag] = &[
          "steps": [{"through": ["12mm", "8mm"]}, {"via": ["14mm", "8mm"], "to_layer": "bottom"}],
          "width": "0.2mm"}
     ),
+    flag!(
+        "board pair",
+        "ops",
+        "/ops",
+        crate::input::One<crate::board::asks::PairAsk>,
+        {"from": "J2", "to": "U1", "layer": "top",
+         "steps": [{"through": ["10mm", "5mm"]}], "corners": "arc"}
+    ),
 ];
 
 /// The flag `--long` of `command`.

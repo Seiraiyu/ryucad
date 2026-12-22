@@ -1233,11 +1233,12 @@ pub enum Request {
     },
     /// A differential pair routed as one coupled path (ryueda 8.C): `ask`
     /// is `{net, from, to, layer?, steps?, corners?, radius?, posture?,
-    /// mode?, id?}`; `from` and `to` are parts (or pads of them).
+    /// mode?, id?}`, or a list of exactly one; `from` and `to` are parts
+    /// (or pads of them).
     #[serde(rename = "board.pair")]
     BoardPair {
         board: String,
-        ask: Value,
+        ask: crate::input::One<crate::board::asks::PairAsk>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },

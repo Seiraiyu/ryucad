@@ -497,6 +497,36 @@ pub struct RouteAsk {
     pub candidates: Option<u64>,
 }
 
+/// A differential pair (`board pair --ops`): one ask. Its `net` is the
+/// command's NET, set by the CLI over any given; `from` and `to` are a
+/// part, or a pad per half (`J2/A6,J2/A7`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PairAsk {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    /// Top when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<Vec<Step>>,
+    /// 45, 90 or arc (`any` is refused: any-angle legs can't hold a gap).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corners: Option<Corners>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius: Option<Length>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub posture: Option<Posture>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Mode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -702,6 +732,22 @@ mod tests {
             json!(["through", "via", "to_layer", "posture"])
         );
         let e = read::<One<RouteAsk>>(json!([{"net": "a"}, {"net": "b"}]), "/ops").unwrap_err();
+        assert_eq!(e.details["pointer"], "/ops/1");
+    }
+
+    #[test]
+    fn a_pair_is_one_ask() {
+        use crate::input::One;
+        same::<One<PairAsk>>(
+            json!({"from": "J8/1,J9/1", "to": "J6", "layer": "bottom", "mode": "strict",
+            "id": "up", "steps": [{"through": [2900000, 10800000]}, {"via": [45150000, 10600000], "to_layer": "top"}]}),
+        );
+        same::<One<PairAsk>>(json!({"net": "usb_dp", "from": "C7", "to": "J2/A6,J2/A7",
+            "corners": "arc", "radius": "1mm", "posture": "diagonal"}));
+        // Route's own fields aren't a pair's.
+        let e = read::<One<PairAsk>>(json!({"from": "J8", "width": "0.2"}), "/ops").unwrap_err();
+        assert_eq!(e.details["pointer"], "/ops/width");
+        let e = read::<One<PairAsk>>(json!([{"from": "J8"}, {"from": "J9"}]), "/ops").unwrap_err();
         assert_eq!(e.details["pointer"], "/ops/1");
     }
 }

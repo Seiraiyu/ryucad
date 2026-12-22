@@ -2874,10 +2874,11 @@ enum BoardCmd {
         /// Tracks are <ID>-p0, <ID>-n0 …, vias <ID>-pv0, <ID>-nv0 …, numbered in the answer's order.
         #[arg(long)]
         id: Option<String>,
-        /// JSON: {from, to, layer?, steps?, corners?, radius?, posture?, mode?, id?};
-        /// integers are nanometres, strings lengths.
+        /// JSON: one ask {from, to, layer?, steps?, corners?, radius?, posture?, mode?, id?};
+        /// integers are nanometres, strings lengths. NET is the pair's net.
+        /// A list of exactly one is taken too; a second is refused (`ryueda batch` runs several).
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "OPS", conflicts_with_all = ["from", "to", "layer", "through", "via", "to_layer", "corners", "radius", "posture", "mode", "id"])]
+        #[arg(long, value_name = "JSON", conflicts_with_all = ["from", "to", "layer", "through", "via", "to_layer", "corners", "radius", "posture", "mode", "id"])]
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
@@ -7291,29 +7292,37 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         Command::Board(BoardCmd::Pair {
             board, net, from, to, layer, through, via, to_layer, corners, radius, posture, mode, id, ops, expect,
         }) => {
-            let mut ask = match ops {
-                Some(o) => json_arg("--ops", o)?,
+            use ryueda::board::asks;
+            use ryueda::input::{Length, One};
+            let One(mut ask) = match ops {
+                Some(o) => json_typed::<One<asks::PairAsk>>("--ops", "/ops", o)?,
                 None => {
                     if via.len() != to_layer.len() {
                         return Err(Error::new(Code::Usage, "give one --to-layer for each --via").with("flag", "--to-layer"));
                     }
-                    let mut steps: Vec<serde_json::Value> = through
+                    let mut steps = through
                         .iter()
-                        .map(|t| point_arg("--through", t).map(|p| serde_json::json!({"through": p})))
-                        .collect::<Result<_>>()?;
+                        .map(|t| through_arg(t).map(|p| asks::Step { through: Some(p), ..asks::Step::default() }))
+                        .collect::<Result<Vec<_>>>()?;
                     for (v, l) in via.iter().zip(to_layer) {
-                        steps.push(serde_json::json!({"via": point_arg("--via", v)?, "to_layer": l}));
+                        steps.push(asks::Step { via: Some(spot_arg("--via", v)?), to_layer: Some(l.clone()), ..asks::Step::default() });
                     }
-                    let opt = |x: &Option<String>| x.clone().map(serde_json::Value::String).unwrap_or(serde_json::Value::Null);
-                    serde_json::json!({
-                        "from": opt(from), "to": opt(to), "layer": opt(layer), "steps": steps,
-                        "corners": opt(corners), "radius": opt(radius), "posture": opt(posture),
-                        "mode": opt(mode), "id": opt(id),
+                    One(asks::PairAsk {
+                        net: None,
+                        from: from.clone(),
+                        to: to.clone(),
+                        layer: layer.clone(),
+                        steps: (!steps.is_empty()).then_some(steps),
+                        corners: corners.as_deref().map(|c| word_arg("--corners", c)).transpose()?,
+                        radius: radius.clone().map(Length::Text),
+                        posture: posture.as_deref().map(|p| word_arg("--posture", p)).transpose()?,
+                        mode: mode.as_deref().map(|m| word_arg("--mode", m)).transpose()?,
+                        id: id.clone(),
                     })
                 }
             };
-            ask["net"] = serde_json::json!(net);
-            Request::BoardPair { board: board.clone(), ask, expected_revision: expect.expect.clone() }
+            ask.net = Some(net.clone());
+            Request::BoardPair { board: board.clone(), ask: One(ask), expected_revision: expect.expect.clone() }
         }
         Command::Board(BoardCmd::Track(TrackCmd::Add { board, net, layer, width, path, id, ops, expect })) => Request::BoardTrackAdd {
             board: board.clone(),
@@ -9492,6 +9501,55 @@ mod tests {
             .unwrap_err();
         assert_eq!(e.details["flag"], "--mode");
         assert_eq!(e.details["known"], json!(["shove", "walkaround", "strict"]));
+    }
+
+    /// ryueda 15.C: pair's flags make the ask its `--ops` would, NET set
+    /// on both; a list of one is taken (it panicked before), a second refused.
+    #[test]
+    fn a_pairs_flags_and_its_ops_make_one_ask() {
+        let flags = request_of(&[
+            "board",
+            "pair",
+            "main",
+            "usb_dp",
+            "--from",
+            "J8/1,J9/1",
+            "--to",
+            "J6",
+            "--layer",
+            "bottom",
+            "--through",
+            "2.9,10.8",
+            "--via",
+            "45.15,10.6",
+            "--to-layer",
+            "top",
+            "--mode",
+            "strict",
+            "--id",
+            "up",
+        ])
+        .unwrap();
+        let ops = request_of(&[
+            "board", "pair", "main", "usb_dp", "--ops",
+            r#"[{"from": "J8/1,J9/1", "to": "J6", "layer": "bottom", "mode": "strict", "id": "up", "steps": [{"through": ["2.9", "10.8"]}, {"via": ["45.15", "10.6"], "to_layer": "top"}]}]"#,
+        ])
+        .unwrap();
+        assert_eq!(flags, ops);
+        let Request::BoardPair { ask, .. } = &ops else {
+            panic!("{ops:?}")
+        };
+        assert_eq!(ask.0.net.as_deref(), Some("usb_dp"));
+        let e = request_of(&[
+            "board",
+            "pair",
+            "main",
+            "usb_dp",
+            "--ops",
+            r#"[{"from": "J8"}, {"from": "J9"}]"#,
+        ])
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/ops/1");
     }
 
     /// The request a command line makes, parsed on the CLI's own stack.
