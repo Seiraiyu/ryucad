@@ -202,6 +202,11 @@ impl Bridge for Sketch {
                     fixed: fixed.contains(id),
                     construction,
                 },
+                Geometry::Text(t) => {
+                    // Not solver geometry: only its anchor is (ryucad 55.B).
+                    find(&t.at, at("at"))?;
+                    continue;
+                }
             };
             out.entities.insert(i as u32, solver);
         }
@@ -245,7 +250,10 @@ impl Bridge for Sketch {
     fn take_positions(&mut self, solved: &ryusketch::Sketch, index: &Index) {
         for (i, id) in index.entities.iter().enumerate() {
             let e = self.entities.get_mut(id).expect("indexed");
-            match (&mut e.geometry, &solved.entities[&(i as u32)]) {
+            let Some(solved_e) = solved.entities.get(&(i as u32)) else {
+                continue; // a text: no solver entity
+            };
+            match (&mut e.geometry, solved_e) {
                 (Geometry::Point { m }, ryusketch::Entity::Point { at, .. }) => {
                     *m = at.map(clean);
                 }
@@ -512,6 +520,7 @@ impl Projection<'_> {
             Geometry::Line { .. } => "a straight edge",
             Geometry::Arc { .. } => "an arc of a circle",
             Geometry::Circle { .. } => "a whole circle",
+            Geometry::Text(_) => unreachable!("validated: a text isn't projected"),
         };
         let vertex = |v| body.vertex(v).expect("a live vertex").point;
         match (&e.geometry, found) {
@@ -1721,7 +1730,7 @@ pub(crate) mod tests {
             let o = e.as_object_mut().unwrap();
             o.remove("op");
             let id = o.remove("id").unwrap();
-            if let Some(at) = o.remove("at") {
+            if let Some(at) = o.remove("at").filter(|a| a.is_array()) {
                 let at: Vec<f64> = at
                     .as_array()
                     .unwrap()
@@ -1729,6 +1738,10 @@ pub(crate) mod tests {
                     .map(|x| x.as_f64().unwrap() / 1000.0)
                     .collect();
                 o.insert("m".into(), json!(at));
+            }
+            // A text's anchor stays a point's ID.
+            if let Some(Value::String(p)) = op.get("at") {
+                o.insert("at".into(), json!(p));
             }
             entities.insert(id.as_str().unwrap().to_owned(), e);
         }

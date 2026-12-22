@@ -294,6 +294,8 @@ pub fn drawing(solved: &Solved, step: f64, unit: Unit) -> Drawing {
     for (id, e) in &s.entities {
         let state = states[id];
         let flat = match &e.geometry {
+            // Drawn in 55.C (design 1529 phase 5).
+            Geometry::Text(_) => continue,
             Geometry::Point { m } => {
                 grow(*m);
                 out.dots.push(Dot {

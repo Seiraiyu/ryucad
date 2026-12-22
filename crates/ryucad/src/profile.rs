@@ -169,7 +169,7 @@ pub(crate) fn segment(
             let circle = Circle2::new(frame, *r_m).map_err(degenerate)?;
             (Curve2::Circle2(circle), 0.0, TAU)
         }
-        Geometry::Point { .. } => unreachable!("loops hold curves"),
+        Geometry::Point { .. } | Geometry::Text(_) => unreachable!("loops hold curves"),
     };
     let (t0, t1) = if reversed { (t1, t0) } else { (t0, t1) };
     Ok(Segment { key, curve, t0, t1 })
@@ -791,6 +791,36 @@ mod tests {
     use crate::doc::sketch::Sketch;
     use crate::units::Unit;
     use serde_json::json;
+
+    #[test]
+    fn a_text_beside_a_rectangle_leaves_the_rectangles_profile_alone() {
+        let p = Id::parse("p", "part").unwrap();
+        let s = crate::sketch::tests::solve_ops(json!([
+            {"op": "add", "id": "a", "type": "point", "at": [0, 0]},
+            {"op": "add", "id": "b", "type": "point", "at": [40, 0]},
+            {"op": "add", "id": "c", "type": "point", "at": [40, 20]},
+            {"op": "add", "id": "d", "type": "point", "at": [0, 20]},
+            {"op": "add", "id": "l1", "type": "line", "start": "a", "end": "b"},
+            {"op": "add", "id": "l2", "type": "line", "start": "b", "end": "c"},
+            {"op": "add", "id": "l3", "type": "line", "start": "c", "end": "d"},
+            {"op": "add", "id": "l4", "type": "line", "start": "d", "end": "a"},
+            {"op": "add", "id": "q", "type": "point", "at": [100, 100]},
+            {"op": "add", "id": "t1", "type": "text", "text": "HI", "at": "q", "height": "5 mm"}
+        ]));
+        assert!(s.report.converged);
+        // Only the rectangle is a solver loop; the text's loops come in Task 14.
+        assert_eq!(s.report.loops.len(), 1);
+        let (v, _) = profile(&p, &id("s"), &s, &[]).unwrap();
+        assert_eq!(v.lumps().len(), 1);
+        let key = OpKey::from_bytes(b"ryucad.feature\0p\0e");
+        let (body, _) = ryukei::sweep::extrude(key, &v, v.frame().z().get(), 0.0, 0.002).unwrap();
+        assert_eq!(body.faces().count(), 6);
+        // The anchor is where the solve left it, and the text drew nothing.
+        let q = &s.sketch.entities[&id("q")].geometry;
+        assert_eq!(*q, crate::doc::sketch::Geometry::Point { m: [0.1, 0.1] });
+        let view = crate::sketch_view::drawing(&s, 0.1, crate::units::Unit::Mm);
+        assert!(view.curves.iter().all(|c| c.entity.as_str() != "t1"));
+    }
 
     fn id(s: &str) -> Id {
         Id::parse(s, "entity").unwrap()

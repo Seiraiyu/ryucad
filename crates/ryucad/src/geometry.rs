@@ -583,6 +583,9 @@ fn sketch_entity_kinds(s: &crate::sketch::Solved, id: &Id) -> (String, Vec<Geom>
             }
             ("sketch circle".into(), out)
         }
+        // No geometry a reference can use: a text's glyphs aren't named
+        // as references (design 1529, out of scope).
+        Geometry::Text(_) => ("sketch text".into(), Vec::new()),
     }
 }
 
