@@ -82,6 +82,50 @@ const MARGINS: [f64; 4] = [22.0, 8.0, 4.0, 14.0];
 pub const PALETTE: [&str; 8] = [
     "#1f77b4", "#d62728", "#2ca02c", "#ff7f0e", "#9467bd", "#8c564b", "#e377c2", "#17becf",
 ];
+/// The dash patterns of coincident traces, in millimetres, by a trace's
+/// order among those lying on one earlier trace (22.E).
+pub const DASHES: [&[f64]; 3] = [&[1.5, 1.5], &[0.6, 1.2], &[3.0, 1.0, 0.6, 1.0]];
+
+/// A trace's width, and the most two traces may differ, placed, and
+/// still be drawn as one: half of it.
+const TRACE: f64 = 0.35;
+
+/// For each of `panel`'s traces, the earlier trace it coincides with, if
+/// any: every point of both placed by `at` (millimetres) within half a
+/// trace's width of each other over at least 95 % of the x range, the
+/// two having the same x values. The first earlier trace that qualifies
+/// is the one named.
+fn coincident(panel: &Panel, at: &dyn Fn(P) -> Option<P>) -> Vec<Option<usize>> {
+    let placed: Vec<Vec<Option<P>>> = panel
+        .traces
+        .iter()
+        .map(|t| t.points.iter().map(|q| at(*q)).collect())
+        .collect();
+    let on = |a: usize, b: usize| -> bool {
+        let (ta, tb) = (&panel.traces[a].points, &panel.traces[b].points);
+        if ta.len() != tb.len() || ta.len() < 2 || ta.iter().zip(tb).any(|(p, q)| p[0] != q[0]) {
+            return false;
+        }
+        let span = ta[ta.len() - 1][0] - ta[0][0];
+        if !(span > 0.0) {
+            return false;
+        }
+        let near = |k: usize| match (placed[a][k], placed[b][k]) {
+            (Some(p), Some(q)) => (p[1] - q[1]).abs() <= TRACE / 2.0,
+            _ => false,
+        };
+        let mut covered = 0.0;
+        for k in 1..ta.len() {
+            if near(k - 1) && near(k) {
+                covered += ta[k][0] - ta[k - 1][0];
+            }
+        }
+        covered >= 0.95 * span
+    };
+    (0..panel.traces.len())
+        .map(|b| (0..b).find(|a| on(*a, b)))
+        .collect()
+}
 const GRID: Colour = Colour(0xe0, 0xe0, 0xe0);
 const LABEL: f64 = 2.5;
 
@@ -394,6 +438,21 @@ pub fn items(f: &Figure) -> (P, Vec<Item>) {
             Anchor::Middle,
             std::f64::consts::FRAC_PI_2,
         ));
+        let lies_on = coincident(panel, &at);
+        // A coincident trace's order among those on the same trace.
+        let order: Vec<usize> = (0..panel.traces.len())
+            .map(|k| match lies_on[k] {
+                Some(a) => (0..k).filter(|j| lies_on[*j] == Some(a)).count(),
+                None => 0,
+            })
+            .collect();
+        let pen = |k: usize, colour: Colour, width: f64| {
+            let mut s = stroke(colour, width);
+            if lies_on[k].is_some() {
+                s.dash = DASHES[order[k] % DASHES.len()].to_vec();
+            }
+            s
+        };
         // Each trace, broken where a point can't be placed.
         for (k, t) in panel.traces.iter().enumerate() {
             let colour = Colour::hex(PALETTE[k % PALETTE.len()]);
@@ -403,22 +462,30 @@ pub fn items(f: &Figure) -> (P, Vec<Item>) {
                     Some(p) => run.push(p),
                     None => {
                         if run.len() > 1 {
-                            out.push(line(&run, stroke(colour, 0.35)));
+                            out.push(line(&run, pen(k, colour, 0.35)));
                         }
                         run.clear();
                     }
                 }
             }
             if run.len() > 1 {
-                out.push(line(&run, stroke(colour, 0.35)));
+                out.push(line(&run, pen(k, colour, 0.35)));
             }
         }
         // The legend, in the plot area's top right corner.
         if !panel.traces.is_empty() {
-            let w = panel
+            let names: Vec<String> = panel
                 .traces
                 .iter()
-                .map(|t| font::width(&t.name, LABEL))
+                .enumerate()
+                .map(|(k, t)| match lies_on[k] {
+                    Some(a) => format!("{} (on {})", t.name, panel.traces[a].name),
+                    None => t.name.clone(),
+                })
+                .collect();
+            let w = names
+                .iter()
+                .map(|t| font::width(t, LABEL))
                 .fold(0.0, f64::max)
                 + 10.0;
             let h = 3.5 * panel.traces.len() as f64 + 1.5;
@@ -431,14 +498,14 @@ pub fn items(f: &Figure) -> (P, Vec<Item>) {
                 stroke: Some(stroke(GRID, 0.2)),
                 fill: Some(Colour::WHITE),
             });
-            for (k, t) in panel.traces.iter().enumerate() {
+            for k in 0..panel.traces.len() {
                 let y = ly - 3.5 * (k as f64 + 1.0);
                 let colour = Colour::hex(PALETTE[k % PALETTE.len()]);
                 out.push(line(
                     &[[lx + 1.5, y + 0.9], [lx + 7.0, y + 0.9]],
-                    stroke(colour, 0.6),
+                    pen(k, colour, 0.6),
                 ));
-                out.push(text(&t.name, [lx + 8.5, y], LABEL, Anchor::Start, 0.0));
+                out.push(text(&names[k], [lx + 8.5, y], LABEL, Anchor::Start, 0.0));
             }
         }
     }
@@ -454,6 +521,75 @@ pub fn svg(f: &Figure) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Coincident traces (22.E, #1537 item 3): a later trace within half
+    /// a stroke of an earlier one over 95 % of the x range is drawn
+    /// dashed, and the legend says which it lies on; one that departs
+    /// isn't.
+    #[test]
+    fn coincident_traces_are_dashed_and_named() {
+        let ramp = |k: f64| {
+            (0..=100)
+                .map(|i| [i as f64, k * i as f64])
+                .collect::<Vec<P>>()
+        };
+        let f = Figure {
+            title: "t".into(),
+            x: Axis {
+                label: "time".into(),
+                unit: "s".into(),
+                log: false,
+                prefixed: true,
+            },
+            panels: vec![Panel {
+                y: Axis {
+                    label: "v".into(),
+                    unit: "V".into(),
+                    log: false,
+                    prefixed: true,
+                },
+                traces: vec![
+                    Trace {
+                        name: "SDA".into(),
+                        points: ramp(1.0),
+                    },
+                    Trace {
+                        name: "SCL".into(),
+                        points: ramp(1.0),
+                    },
+                    Trace {
+                        name: "INT".into(),
+                        points: ramp(0.5),
+                    },
+                ],
+            }],
+        };
+        let (_, items) = items(&f);
+        let dashed: Vec<&Stroke> = items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Path {
+                    stroke: Some(s), ..
+                } if !s.dash.is_empty() => Some(s),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(dashed.len(), 2, "SCL's trace and its legend sample");
+        assert!(dashed.iter().all(|s| s.dash == DASHES[0]));
+        let texts: Vec<&str> = items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.contains(&"SCL (on SDA)"), "{texts:?}");
+        assert!(texts.contains(&"INT"));
+        assert_eq!(
+            coincident(&f.panels[0], &|q| Some(q)),
+            [None, Some(0), None]
+        );
+    }
 
     fn labels(s: &Scale) -> Vec<&str> {
         s.ticks
