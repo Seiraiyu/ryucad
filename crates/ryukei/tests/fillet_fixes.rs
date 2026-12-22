@@ -1044,9 +1044,10 @@ fn gussets_cap_their_trims() {
         }
     }
     eprintln!("gusset cases: {built} built, filleted loops refused: {refused:?}");
-    assert!(refused.len() <= GUSSET_REFUSED, "{refused:?}");
+    assert!(refused.len() == GUSSET_REFUSED, "{refused:?}");
 }
 
 /// How many of [`gussets_cap_their_trims`]'s 120 filleted loops may stay
-/// `Uncertain`.
-const GUSSET_REFUSED: usize = 2;
+/// `Uncertain`: none since their trims start at their double point
+/// (#1882; bytes `[0, 1, 0, 0, 0, 3, 0, 1, 0, 1]` was the one).
+const GUSSET_REFUSED: usize = 0;
