@@ -2301,7 +2301,7 @@ enum PresetCmd {
         #[command(flatten)]
         expect: Expect,
     },
-    /// Set fields of a project preset: KEY=VALUE, *_nm values lengths (mask_bridge_nm among them), blind_vias true or false, via_in_pad none, filled_capped or plain (what the fab makes of a via in a pad), the rest JSON (stackup, assembly).
+    /// Set fields of a project preset: KEY=VALUE, *_nm values lengths (mask_bridge_nm among them), blind_vias true or false, via_in_pad none, filled_capped or plain (what the fab makes of a via in a pad), the rest JSON (stackup, assembly): the text, @FILE (stackup=@stackup.json), or - for stdin.
     Edit {
         name: String,
         #[arg(required = true, value_name = "KEY=VALUE")]
@@ -4100,6 +4100,30 @@ fn loose_json(flag: &str, given: &str) -> Result<Value> {
         t
     };
     Ok(serde_json::from_str(&t).unwrap_or(Value::String(t)))
+}
+
+/// `preset edit`'s KEY=VALUE pairs with a JSON value given as `@FILE` or
+/// `-` read here (ryueda 15.C), so `stackup=@stackup.json` works; the
+/// wire still carries KEY=VALUE text. Lengths (`*_nm`), `blind_vias`
+/// and `via_in_pad` aren't JSON and stay as given; a JSON value never
+/// starts with `@` or is `-` alone, so no meaning changes.
+fn preset_sets(set: &[String]) -> Result<Vec<String>> {
+    set.iter()
+        .map(|kv| {
+            let Some((k, v)) = kv.split_once('=') else {
+                return Ok(kv.clone());
+            };
+            let json = !(k.ends_with("_nm") || k == "blind_vias" || k == "via_in_pad");
+            if json && (v == "-" || v.starts_with('@')) {
+                let text = json_text(v).map_err(|e| {
+                    Error::new(Code::InvalidParam, format!("{k}: {e}")).with("param", "set")
+                })?;
+                Ok(format!("{k}={text}"))
+            } else {
+                Ok(kv.clone())
+            }
+        })
+        .collect()
 }
 
 thread_local! {
@@ -7077,7 +7101,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         },
         Command::Preset(PresetCmd::Edit { name, set, expect }) => Request::PresetEdit {
             name: name.clone(),
-            set: set.clone(),
+            set: preset_sets(set)?,
             expected_revision: expect.expect.clone(),
         },
         Command::Preset(PresetCmd::Delete { name, expect }) => Request::PresetDelete {

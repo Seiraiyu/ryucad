@@ -14164,6 +14164,45 @@ fn presets_from_the_cli() {
     assert_eq!(l["presets"].as_array().unwrap().len(), 2, "{l}");
 }
 
+/// ryueda 15.C: preset edit's JSON values (stackup, assembly) read from
+/// @FILE or stdin, as the JSON flags do; lengths stay as given.
+#[test]
+fn preset_edit_reads_json_values_from_a_file_and_stdin() {
+    let p = Pair::breakout();
+    p.ok(&["preset", "create", "acme-4l", "--from", "jlc-4l"]);
+    let stackup = p.ok(&["preset", "show", "jlc-4l"])["preset"]["stackup"].clone();
+    assert!(stackup.is_object(), "{stackup}");
+    p.write(
+        "board/stackup.json",
+        &format!("{}\n", serde_json::to_string_pretty(&stackup).unwrap()),
+    );
+    let e = p.ok(&[
+        "preset",
+        "edit",
+        "acme-4l",
+        "stackup=@stackup.json",
+        "clearance_nm=0.15mm",
+    ]);
+    assert_eq!(e["preset"]["stackup"], stackup, "{e}");
+    assert_eq!(e["preset"]["clearance_nm"], 150_000, "{e}");
+    for top in [&p.direct, &p.daemon] {
+        let out = p
+            .command_in(top, "board", &["preset", "edit", "acme-4l", "stackup=-"])
+            .write_stdin(stackup.to_string())
+            .output()
+            .unwrap();
+        let (code, v) = parse(out, top);
+        assert_eq!(code, 0, "{v}");
+        assert_eq!(v["result"]["preset"]["stackup"], stackup, "{v}");
+    }
+    let e = p.fails(
+        &["preset", "edit", "acme-4l", "stackup=@nope.json"],
+        "invalid_param",
+        1,
+    );
+    assert!(e["message"].as_str().unwrap().contains("nope.json"), "{e}");
+}
+
 /// A board's rules from the CLI (ryueda 7.B): a default and a class rule
 /// set, refused under the preset, shown with their sources, explained for
 /// a pair, unset again; a track drawn with no width takes its class's.
