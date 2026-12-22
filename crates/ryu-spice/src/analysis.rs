@@ -53,6 +53,53 @@ pub struct TranSpec {
     pub uic: bool,
 }
 
+/// What a transient that may stop early asks at each print point
+/// (ryueda 22.E): whether it may stop there. Asked at the first
+/// accepted point at or past each print point (`start + k·step`), in
+/// time order, so a run's stop is decided by its accepted points
+/// alone and is the same everywhere.
+pub trait Until {
+    fn stop(&mut self, at: &Partial) -> bool;
+}
+
+/// A transient's answer so far: the accepted points at or after
+/// `start`, each unknown by its vector name.
+pub struct Partial<'a> {
+    /// The accepted point asked about.
+    pub time: f64,
+    /// The last breakpoint a source or device set at or before `time`;
+    /// 0 when there is none.
+    pub since: f64,
+    pub x: &'a [f64],
+    rows: &'a [Vec<f64>],
+    unknowns: &'a [String],
+}
+
+impl<'a> Partial<'a> {
+    pub(crate) fn new(
+        time: f64,
+        since: f64,
+        x: &'a [f64],
+        rows: &'a [Vec<f64>],
+        unknowns: &'a [String],
+    ) -> Partial<'a> {
+        Partial {
+            time,
+            since,
+            x,
+            rows,
+            unknowns,
+        }
+    }
+
+    /// A vector so far (`v(sda)`, `i(v1)`), case-insensitively, one
+    /// value a point of `x`.
+    pub fn column(&self, name: &str) -> Option<Vec<f64>> {
+        let k = (1..self.unknowns.len()).find(|k| self.unknowns[*k].eq_ignore_ascii_case(name))?;
+        Some(self.rows.iter().map(|r| r[k]).collect())
+    }
+}
+
 /// How a run went: every Newton iteration, each continuation tried (in
 /// order: `gmin`, `source`), and the transient's steps.
 #[derive(Clone, Debug, Default, PartialEq)]
