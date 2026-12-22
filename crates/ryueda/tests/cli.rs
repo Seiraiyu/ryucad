@@ -386,6 +386,53 @@ fn schema_answers_every_command() {
     }
 }
 
+/// ryueda 15.C: `--help --json` answers the command tree: words, summary
+/// and method; each flag's name, type, default, values, whether it
+/// repeats and whether it takes @FILE and -, a JSON flag's schema by $ref.
+#[test]
+fn help_json_answers_the_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    let tree = outside_ok(dir.path(), &["--help", "--json"]);
+    assert_eq!(tree["command"], "");
+    let board = tree["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["command"] == "board")
+        .unwrap();
+    let route = board["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["command"] == "board route")
+        .unwrap();
+    assert_eq!(route["method"], "board.route");
+    assert!(route["summary"].as_str().unwrap().len() > 3);
+    let ops = route["flags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == "--ops")
+        .unwrap();
+    assert_eq!(ops["type"], "json");
+    assert_eq!(ops["file"], true);
+    assert_eq!(ops["$ref"], "ryueda schema board route#/flags/--ops");
+    let one = outside_ok(dir.path(), &["board", "route", "--help", "--json"]);
+    assert_eq!(one["command"], "board route");
+    // A switch named json is a switch, not JSON.
+    let query = outside_ok(dir.path(), &["query", "--help", "--json"]);
+    let json = query["flags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == "--json")
+        .unwrap();
+    assert_eq!(json["type"], "switch", "{json}");
+    // `title-block put --json X` keeps its own flag.
+    let e = outside_err(dir.path(), &["title-block", "put", "--json"]);
+    assert_eq!(e["code"], "usage");
+}
+
 #[test]
 fn projects_and_library_projects_from_the_cli() {
     let p = Pair::new();

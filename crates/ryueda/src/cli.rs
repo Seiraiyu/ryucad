@@ -9101,6 +9101,110 @@ fn command() -> clap::Command {
     examples(root, "")
 }
 
+/// The command's words in `args` (the program's name first): every word
+/// that isn't a flag or a global flag's value, as [`guide_of`] skips them.
+fn command_words(args: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut words = args.iter().skip(1);
+    while let Some(w) = words.next() {
+        match w.as_str() {
+            "-C" | "--as" | "--assume" | "--confirm" | "--assume-ref" | "--assume-field" => {
+                words.next();
+            }
+            w if w.starts_with('-') => {}
+            w => out.push(w.to_owned()),
+        }
+    }
+    out
+}
+
+/// The command tree below `words` as JSON (ryueda 15.C): each command's
+/// words, summary and method; each flag's name, summary, type (`json`,
+/// `text` or `switch`), defaults, values, whether it repeats and whether
+/// it takes `@FILE` and `-` (`file`), a JSON flag's schema by `$ref`
+/// into `ryueda schema`. Hidden commands and flags are left out, and the
+/// global flags are listed only at the top.
+fn help_json(words: &[String]) -> Result<Value> {
+    fn flag(a: &clap::Arg, path: &str) -> Value {
+        let takes = a.get_action().takes_values();
+        let json = takes
+            && a.get_value_names()
+                .is_some_and(|v| v.iter().any(|n| n.contains("JSON")));
+        let name = match (a.get_long(), a.get_short()) {
+            (Some(l), _) => format!("--{l}"),
+            (None, Some(c)) => format!("-{c}"),
+            (None, None) => a.get_id().to_string(),
+        };
+        let mut f = json!({
+            "name": name,
+            "summary": a.get_help().map(ToString::to_string),
+            "type": if json { "json" } else if takes { "text" } else { "switch" },
+            "default": a
+                .get_default_values()
+                .iter()
+                .map(|v| v.to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+            "values": a
+                .get_possible_values()
+                .iter()
+                .filter(|v| !v.is_hide_set())
+                .map(|v| v.get_name().to_owned())
+                .collect::<Vec<_>>(),
+            "repeats": matches!(a.get_action(), clap::ArgAction::Append | clap::ArgAction::Count),
+            "file": json,
+        });
+        if json {
+            let name = a
+                .get_long()
+                .map_or_else(|| a.get_id().to_string(), |l| l.to_owned());
+            f["$ref"] = json!(format!("ryueda schema {path}#/flags/--{name}"));
+        }
+        f
+    }
+    fn node(c: &clap::Command, path: &str) -> Value {
+        let ws: Vec<&str> = path.split(' ').filter(|w| !w.is_empty()).collect();
+        json!({
+            "command": path,
+            "summary": c.get_about().map(ToString::to_string),
+            "method": ryueda::schema::method_of(&ws),
+            "flags": c
+                .get_arguments()
+                // The global flags once, at the top.
+                .filter(|a| !a.is_hide_set() && a.get_id() != "help" && a.get_id() != "version")
+                .filter(|a| path.is_empty() || !a.is_global_set())
+                .map(|a| flag(a, path))
+                .collect::<Vec<_>>(),
+            "commands": c
+                .get_subcommands()
+                .filter(|s| !s.is_hide_set() && s.get_name() != "help")
+                .map(|s| {
+                    let p = if path.is_empty() {
+                        s.get_name().to_owned()
+                    } else {
+                        format!("{path} {}", s.get_name())
+                    };
+                    node(s, &p)
+                })
+                .collect::<Vec<_>>(),
+        })
+    }
+    let mut c = command();
+    c.build();
+    for w in words {
+        c = c.find_subcommand(w).cloned().ok_or_else(|| {
+            Error::new(
+                Code::InvalidParam,
+                format!(
+                    "no command `{}`; `ryueda --help --json` lists them",
+                    words.join(" ")
+                ),
+            )
+            .with("param", "words")
+        })?;
+    }
+    Ok(node(&c, &words.join(" ")))
+}
+
 /// A JSON flag's help's example line (ryueda 15.C), from its
 /// `schema::FLAGS` entry: `Example: --ops '[…]'`, `Example: --property
 /// 'NAME={…}'` for a `NAME=JSON` value, `Example: '{…}'` for a
@@ -9241,6 +9345,15 @@ pub fn main() -> ExitCode {
     // Value parsers read `@FILE` relative to `-C` (ryueda 15.C, #1196).
     if let Some(d) = dash_c(&args) {
         HERE.with(|h| *h.borrow_mut() = d);
+    }
+    // `--help --json` (ryueda 15.C): the command tree as JSON. Only the
+    // two together, in this order: `title-block put --json` is a flag.
+    if let Some(i) = args
+        .windows(2)
+        .position(|w| w[0] == "--help" && w[1] == "--json")
+    {
+        let pretty = args.iter().any(|a| a == "--pretty");
+        return finish(help_json(&command_words(&args[..i])), Vec::new(), pretty);
     }
     use clap::FromArgMatches;
     let cli = match command()
