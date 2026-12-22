@@ -50,6 +50,17 @@ macro_rules! flag {
 pub const FLAGS: &[Flag] = &[
     flag!(
         "symbol create",
+        "pins",
+        "/pins",
+        Vec<crate::template::PinSpec>,
+        [
+            {"number": "1", "name": "VDD", "type": "power_in"},
+            {"number": "2", "name": "GND", "type": "power_in"},
+            {"number": "3", "name": "IN", "type": "input"}
+        ]
+    ),
+    flag!(
+        "symbol create",
         "ops",
         "/ops",
         crate::input::Ops<crate::edit::SymbolOp>,

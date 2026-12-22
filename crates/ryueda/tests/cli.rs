@@ -3045,6 +3045,58 @@ fn symbol_ops_are_typed_from_the_cli() {
     assert_eq!(e["details"]["pointer"], "/ops/0/pin");
 }
 
+/// A template's `--pins` are read typed (ryueda 15.C): a bad pin type
+/// points at its field with the types known.
+#[test]
+fn symbol_pins_are_typed_from_the_cli() {
+    let p = Pair::projects();
+    let e = p.fails(
+        &[
+            "symbol",
+            "create",
+            "X",
+            "--template",
+            "ic",
+            "--pins",
+            r#"[{"number": "1", "name": "VDD", "type": "power_in"}, {"number": "2", "type": "inptu"}]"#,
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/pins/1/type");
+    assert!(
+        e["details"]["known"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("input")),
+        "{e}"
+    );
+    let e = p.fails(
+        &[
+            "symbol",
+            "create",
+            "X",
+            "--template",
+            "ic",
+            "--pins",
+            r#"[{"number": "1", "type": "input", "colour": "red"}]"#,
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/pins/0/colour");
+    let made = p.ok(&[
+        "symbol",
+        "create",
+        "U",
+        "--template",
+        "ic",
+        "--pins",
+        r#"[{"number": "1", "name": "VDD", "type": "power_in"}]"#,
+    ]);
+    assert_eq!(made["symbol"]["pins"]["1"]["name"], "VDD");
+}
+
 /// A STEP file that parses.
 const STEP: &str = "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('r','',(''),(''),'','','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n#1=CARTESIAN_POINT('',(0.,0.,0.));\nENDSEC;\nEND-ISO-10303-21;\n";
 

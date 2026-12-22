@@ -1210,12 +1210,12 @@ enum SymbolCmd {
         /// --units 1 to 4, round --pins); --ops apply after.
         #[arg(long)]
         template: Option<String>,
-        /// A box's or op-amp's pins, as JSON: [{"number": "1", "name":
-        /// "VDD", "type": "power_in"}, ...]; an op-amp's amplifier pins
-        /// name their "unit" when there are several, its supplies none.
+        /// A box's or op-amp's pins, as a JSON list of {number, name,
+        /// type}; an op-amp's amplifier pins name their "unit" when there
+        /// are several, its supplies none.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_parser = pin_specs, default_value = "[]")]
-        pins: PinSpecs,
+        #[arg(long, value_name = "JSON", default_value = "[]")]
+        pins: String,
         /// Draw it from a pin table (JSON or CSV: number, name, type, and
         /// optional group, side, unit) as a box laid out by the project's
         /// symbol standards, a box per unit when the pins name units;
@@ -5113,15 +5113,6 @@ fn json_value(s: &str) -> std::result::Result<Value, String> {
     serde_json::from_str(&json_text(s)?).map_err(|e| format!("not JSON: {e}"))
 }
 
-#[derive(Clone)]
-struct PinSpecs(Vec<ryueda::template::PinSpec>);
-
-fn pin_specs(s: &str) -> std::result::Result<PinSpecs, String> {
-    serde_json::from_str(&json_text(s)?)
-        .map(PinSpecs)
-        .map_err(|e| format!("not a list of pins: {e}"))
-}
-
 /// A batch of ops, as JSON.
 #[derive(Clone)]
 struct Ops(Vec<Value>);
@@ -5394,7 +5385,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 ops: json_typed("--ops", "/ops", ops)?,
                 class: class.clone(),
                 template: template.clone(),
-                pins: pins.0.clone(),
+                pins: json_typed("--pins", "/pins", pins)?,
                 pin_table,
                 expected_revision: expect.expect.clone(),
             }
