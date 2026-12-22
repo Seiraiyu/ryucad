@@ -1058,6 +1058,29 @@ fn dispatch(
             label,
             latest,
             working,
+            style: true,
+            expected_revision,
+        } => {
+            let [alias] = components.as_slice() else {
+                return Err(Error::new(
+                    Code::Usage,
+                    "lib pin --style takes one library alias",
+                ));
+            };
+            if label.is_some() || latest || working {
+                return Err(Error::new(
+                    Code::Usage,
+                    "lib pin --style takes none of --label, --latest or --working",
+                ));
+            }
+            crate::libdeps::pin_style(session, alias, expected_revision.as_deref())
+        }
+        Request::LibPin {
+            components,
+            label,
+            latest,
+            working,
+            style: false,
             expected_revision,
         } => {
             use crate::libdeps::Choice;

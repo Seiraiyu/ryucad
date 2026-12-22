@@ -197,6 +197,10 @@ pub enum Request {
         latest: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         working: bool,
+        /// Pin the organisation style of the one alias in `components`
+        /// (#1472).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        style: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -2925,6 +2929,7 @@ mod tests {
                 label: Some("B".into()),
                 latest: false,
                 working: false,
+                style: false,
                 expected_revision: None,
             },
             Request::LibUpdate {

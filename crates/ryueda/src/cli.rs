@@ -905,16 +905,22 @@ enum LibCmd {
     Parts { alias: String },
     /// Pin library components (<alias>/<component>) at a release label,
     /// each one's latest official label, or back to working (a library
-    /// in this repository only).
+    /// in this repository only). With --style, pin <alias>'s style.json
+    /// (the organisation style, `project edit --style-from`) at the newest
+    /// commit of its release branch: a library in another repository has
+    /// no working tree to read it from.
     Pin {
         #[arg(required = true)]
         components: Vec<String>,
-        #[arg(long, conflicts_with_all = ["latest", "working"])]
+        #[arg(long, conflicts_with_all = ["latest", "working", "style"])]
         label: Option<String>,
-        #[arg(long, conflicts_with = "working")]
+        #[arg(long, conflicts_with_all = ["working", "style"])]
         latest: bool,
-        #[arg(long)]
+        #[arg(long, conflicts_with = "style")]
         working: bool,
+        /// Pin the organisation style of <alias> (one alias, no component).
+        #[arg(long)]
+        style: bool,
         #[command(flatten)]
         expect: Expect,
     },
@@ -4052,12 +4058,14 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             label,
             latest,
             working,
+            style,
             expect,
         }) => Request::LibPin {
             components: components.clone(),
             label: label.clone(),
             latest: *latest,
             working: *working,
+            style: *style,
             expected_revision: expect.expect.clone(),
         },
         Command::Lib(LibCmd::Check {
