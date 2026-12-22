@@ -153,4 +153,22 @@ mod tests {
         .unwrap();
         assert_eq!(q.measure, None);
     }
+
+    #[test]
+    fn sections_read_from_an_answer_with_its_units() {
+        // Every answer gains each length's sibling in the unit (#1637);
+        // a section plane is read back strictly, so it keeps none, and
+        // the window still cuts with it.
+        let mut v = json!({"participants": [{"id": "p-1", "kind": "agent", "name": "agent",
+            "sections": [{"origin_m": [0.0, 0.0, 0.002], "normal": [0.0, 0.0, 1.0]}]}]});
+        ryucad::measure::with_units(&mut v, ryucad::units::Unit::Mm, &[]);
+        let p = Person::from_json(&v["participants"][0]).unwrap();
+        assert_eq!(
+            p.sections,
+            [ryucad::section::Plane {
+                origin_m: [0.0, 0.0, 0.002],
+                normal: [0.0, 0.0, 1.0]
+            }]
+        );
+    }
 }

@@ -431,3 +431,37 @@ fn a_solved_pose_writes_back_into_its_instance_file() {
     let rebuilt = call(&mut s, "rebuild", json!({"part": "a"})).unwrap();
     assert!(rebuilt["parts"][0]["failed"] == 0, "{rebuilt}");
 }
+
+#[test]
+fn strict_readers_take_back_what_answers_give() {
+    // Each piece of a file an answer carries bare is read back by a
+    // reader that refuses any other field, so it keeps no sibling: an
+    // annotation's marks and view, as a listing gives them (the app reads
+    // both), here with a mark on a face and one in the view.
+    let (_dir, mut s) = project();
+    call(
+        &mut s,
+        "annotation.create",
+        json!({"pins": [], "comment": "here",
+               "camera": {"eye": [100, -100, 100], "target": [0, 0, 0], "up": [0, 0, 1],
+                          "projection": {"orthographic": {"height": 50}}},
+               "marks": {"part": "p", "list": [
+                   {"kind": "line", "in": "view", "xy_m": [[0, 0], [0.01, 0]]},
+                   {"kind": "stroke", "in": "face", "on": "p/pl",
+                    "points_m": [[0.01, 0.01, 0.012], [0.02, 0.01, 0.012]]}]}}),
+    )
+    .unwrap();
+    let listed = call(&mut s, "annotation.list", json!({})).unwrap();
+    let a = &listed["annotations"][0];
+    let marks = json!({"part": a["marks"]["part"], "list": a["marks"]["list"]});
+    let read = crate::redline::Marks::from_json(&marks, "/marks", true)
+        .unwrap_or_else(|e| panic!("{e:?}: {marks}"));
+    assert_eq!(read.list.len(), 2);
+    let mut view = a["view"].as_object().unwrap().clone();
+    view.insert("kind".into(), crate::doc::views::KIND.into());
+    view.insert("format".into(), 1.into());
+    crate::doc::views::ViewFile::from_json(&Value::Object(view.clone()))
+        .unwrap_or_else(|e| panic!("{e:?}: {view:?}"));
+    // The rest of the answer still has its siblings.
+    assert!(crate::measure::check_units(&listed).is_ok());
+}

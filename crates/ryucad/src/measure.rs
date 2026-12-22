@@ -343,16 +343,33 @@ pub fn with_units(v: &mut Value, unit: Unit, bare: &[&str]) {
     }
 }
 
-/// Whether `o` is a file's own content: its `kind` is `ryucad.…`, or it
-/// is a pose (`origin_m`, `z` and `x` alone), which an agent copies from
-/// an answer (`assembly.solve`'s) into an instance file, whose reader
-/// refuses any other field.
+/// Whether `o` is a file's own content, which a strict reader takes back
+/// from an answer and which must keep no sibling: its `kind` is
+/// `ryucad.…`; or it is one of the pieces of a file that answers carry
+/// bare, each read by a reader that refuses any other field:
+/// - a pose (`origin_m`, `z` and `x` alone), which an agent copies from
+///   `assembly.solve` into an instance file;
+/// - a section plane (`origin_m` and `normal` alone), which a window
+///   reads from a participant's `sections` (`section::Plane`) and a view
+///   file holds;
+/// - a mark (`in` and its `xy_m` or `points_m`), which the app reads
+///   from an annotation's listing and a markup (`redline::Marks`);
+/// - a view (`eye_m`, `target_m` and `up`), which an annotation's
+///   listing gives without its file's header (`views::ViewFile`).
 fn is_file(o: &serde_json::Map<String, Value>) -> bool {
-    let pose = o.len() == 3 && ["origin_m", "z", "x"].iter().all(|k| o.contains_key(*k));
-    pose || o
-        .get("kind")
-        .and_then(Value::as_str)
-        .is_some_and(|k| k.starts_with("ryucad."))
+    let only = |keys: &[&str]| o.len() == keys.len() && keys.iter().all(|k| o.contains_key(*k));
+    let pose = only(&["origin_m", "z", "x"]);
+    let plane = only(&["origin_m", "normal"]);
+    let mark = o.contains_key("in") && (o.contains_key("xy_m") || o.contains_key("points_m"));
+    let view = ["eye_m", "target_m", "up"]
+        .iter()
+        .all(|k| o.contains_key(*k));
+    pose || plane
+        || mark
+        || view
+        || o.get("kind")
+            .and_then(Value::as_str)
+            .is_some_and(|k| k.starts_with("ryucad."))
 }
 
 /// The first length [`with_units`] would have given a sibling and that
