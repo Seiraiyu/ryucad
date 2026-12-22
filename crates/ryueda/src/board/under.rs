@@ -184,6 +184,42 @@ pub fn findings(s: &BoardShapes, rules: &Rules, board: &str, scope: Scope) -> Ve
         vias: Vec<(usize, &'a Shape, String)>,
         via_grid: Grid,
     }
+    // In an edit's check a pair is judged only when its part or its item
+    // is dirty, and a part's items are those whose boxes meet its
+    // courtyard's: so the only items worth indexing are the dirty ones
+    // and those meeting a dirty part's courtyard (exact; the scale
+    // board's live check indexed all 40k tracks for a handful).
+    let dirty: Option<(Vec<ryu_board::geom::Rect>, BTreeSet<&str>, BTreeSet<&str>)> = match scope {
+        Scope::All => None,
+        Scope::Dirty(d) => {
+            let boxes = s
+                .courtyards
+                .iter()
+                .filter(|c| scope.reference(&c.owner))
+                .filter_map(|c| c.shape.bounds())
+                .collect();
+            let ids = |kind: &str| -> BTreeSet<&str> {
+                let pre = format!("{board}:{kind}/");
+                d.refs
+                    .iter()
+                    .filter_map(|r| r.strip_prefix(pre.as_str()))
+                    .collect()
+            };
+            Some((boxes, ids("track"), ids("via")))
+        }
+    };
+    let wanted = |id: &str, b: &ryu_board::geom::Rect, via: bool| match &dirty {
+        None => true,
+        Some((boxes, tracks, vias)) => {
+            (if via { vias } else { tracks }).contains(id)
+                || boxes.iter().any(|c| {
+                    b.min.x <= c.max.x
+                        && c.min.x <= b.max.x
+                        && b.min.y <= c.max.y
+                        && c.min.y <= b.max.y
+                })
+        }
+    };
     let side = |layer: usize| -> Side<'_> {
         let tracks: Vec<(usize, String, ryu_board::geom::Rect)> = s
             .tracks
@@ -191,9 +227,8 @@ pub fn findings(s: &BoardShapes, rules: &Rules, board: &str, scope: Scope) -> Ve
             .enumerate()
             .filter(|(_, t)| t.layer.index(n) == Some(layer))
             .filter_map(|(i, t)| {
-                t.shape
-                    .bounds()
-                    .map(|b| (i, format!("{board}:track/{}", t.id), b))
+                let b = t.shape.bounds()?;
+                wanted(t.id.as_str(), &b, false).then(|| (i, format!("{board}:track/{}", t.id), b))
             })
             .collect();
         let vias: Vec<(usize, &Shape, String, ryu_board::geom::Rect)> = s
@@ -202,8 +237,8 @@ pub fn findings(s: &BoardShapes, rules: &Rules, board: &str, scope: Scope) -> Ve
             .enumerate()
             .filter_map(|(i, v)| {
                 let c = v.copper_on(layer, n)?;
-                c.bounds()
-                    .map(|b| (i, c, format!("{board}:via/{}", v.id), b))
+                let b = c.bounds()?;
+                wanted(v.id.as_str(), &b, true).then(|| (i, c, format!("{board}:via/{}", v.id), b))
             })
             .collect();
         Side {
