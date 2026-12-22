@@ -170,14 +170,16 @@ fn is_name(s: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// A solid by its key: a founder's ID, or an inserted solid's
+/// `<insert>/…/<founder>` (#1700).
 fn check_solid(k: &str, at: &str) -> Result<()> {
-    Id::parse(k, "solid")
+    Id::solid_key(k, "solid")
         .map(drop)
         .map_err(|e| invalid(at, &e.message))
 }
 
 fn check_face(k: &str, at: &str) -> Result<()> {
-    match k.split_once('/') {
+    match k.rsplit_once('/') {
         Some((solid, name)) if is_name(name) => check_solid(solid, at),
         _ => Err(invalid(
             at,

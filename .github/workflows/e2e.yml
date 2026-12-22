@@ -1,0 +1,320 @@
+name: e2e
+
+# Design 1606 (ryucad 56): every published ryucad, ryueda and ryudfm tag,
+# pre-release or final, installed with the release's own installer on
+# macOS ARM, Linux x64 and ARM, and Windows; the product's smoke script
+# and scripts/e2e/<product>/*.sh run against what was installed; one
+# summary a patch member cites as its e2e. workflow_run runs main's copy of
+# this file, so tags of release branches that never had it are covered
+# too. workflow_dispatch re-runs a tag; pull_request tests a change to this
+# file against the newest pre-release of each line. Agent e2e is left only
+# for fixes to the app's window or to drawing on real GPUs.
+on:
+  workflow_run:
+    workflows: ["Release", "ryueda release", "ryudfm release"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "a published tag: v0.13.1-pre.1, ryueda-v0.3.2-pre.1, ryudfm-v0.1.0-pre.1"
+        required: true
+  pull_request:
+    paths: [".github/workflows/e2e.yml"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  resolve:
+    # The tags to test, as JSON targets. A tag with no published release
+    # (its run stopped before publishing) is a notice, never an e2e.
+    name: the tags to test
+    runs-on: ubuntu-latest
+    outputs:
+      targets: ${{ steps.r.outputs.targets }}
+      any: ${{ steps.r.outputs.any }}
+    steps:
+      # This workflow's own helpers (main's, or the PR's), never a tag's.
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
+      - id: r
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          WR_EVENT: ${{ github.event.workflow_run.event }}
+          WR_TAG: ${{ github.event.workflow_run.head_branch }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          case "$EVENT" in
+            workflow_run)
+              tags=""
+              if [ "$WR_EVENT" = push ]; then tags=$WR_TAG; else echo "::notice::not a tag push ($WR_EVENT): no e2e"; fi
+              ;;
+            workflow_dispatch) tags=$INPUT_TAG ;;
+            pull_request)
+              list=$(gh release list -R "$GITHUB_REPOSITORY" -L 200 --json tagName,isPrerelease \
+                -q '.[] | select(.isPrerelease) | .tagName')
+              tags=$(for p in 'v[0-9]' 'ryueda-v' 'ryudfm-v'; do
+                printf '%s\n' "$list" | grep -m 1 "^$p" || echo "::notice::no published $p pre-release to test" >&2
+              done)
+              ;;
+          esac
+          targets='[]'
+          for tag in $tags; do
+            case "$tag" in
+              ryueda-v*) product=ryueda; version=${tag#ryueda-v}; installer=install-ryueda; workflow=ryueda-release.yml; app=true ;;
+              ryudfm-v*) product=ryudfm; version=${tag#ryudfm-v}; installer=install-ryudfm; workflow=ryudfm-release.yml; app=false ;;
+              v[0-9]*) product=ryucad; version=${tag#v}; installer=install; workflow=release.yml; app=true ;;
+              *) echo "::notice::$tag is no ryucad, ryueda or ryudfm tag: no e2e"; continue ;;
+            esac
+            if ! gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              echo "::notice::$tag has no published release: no e2e"
+              echo "$tag has no published release (its run stopped before publishing): no e2e" >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            # Skills only where the release's own installer writes them (ryucad
+            # 49, ryueda 15.F); earlier releases' installers don't.
+            gh release download "$tag" -R "$GITHUB_REPOSITORY" -p "$installer.sh" -O "$RUNNER_TEMP/$tag-installer.sh"
+            skills=$(sh scripts/e2e-skills.sh applies "$RUNNER_TEMP/$tag-installer.sh")
+            sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" -q .sha)
+            run=$(gh run list -R "$GITHUB_REPOSITORY" -w "$workflow" -b "$tag" -e push -L 1 \
+              --json databaseId,url,conclusion -q '.[0] // {}')
+            url=$(jq -r '.url // "none found"' <<<"$run")
+            note="conclusion: $(jq -r '.conclusion // "" | if . == "" then "running" else . end' <<<"$run")"
+            if [ "$product" = ryucad ] && [ "$(jq -r '.databaseId // ""' <<<"$run")" != "" ]; then
+              py=$(gh run view "$(jq -r .databaseId <<<"$run")" -R "$GITHUB_REPOSITORY" --json jobs \
+                -q '[.jobs[] | select(.name | startswith("python on")) | (.conclusion // "running")] | unique | join(",")')
+              note="$note; python-verify: ${py:-none}"
+            fi
+            targets=$(jq -c --arg product "$product" --arg upper "$(tr a-z A-Z <<<"$product")" \
+              --arg tag "$tag" --arg version "$version" --arg sha "$sha" --arg installer "$installer" \
+              --arg app "$app" --arg skills "$skills" --arg url "$url" --arg note "$note" \
+              '. + [{product: $product, upper: $upper, tag: $tag, version: $version, sha: $sha,
+                     sha12: $sha[0:12], installer: $installer, app: $app, skills: $skills,
+                     release_url: $url, release_note: $note}]' <<<"$targets")
+          done
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
+          if [ "$targets" = '[]' ]; then echo "any=false" >> "$GITHUB_OUTPUT"; else echo "any=true" >> "$GITHUB_OUTPUT"; fi
+          jq . <<<"$targets"
+
+  e2e:
+    # One leg per target and runner: the release installed as a user
+    # installs it, then checked. Every check after the install runs
+    # whatever happened before it, so one failure hides none of the rest.
+    name: ${{ matrix.target.tag }} on ${{ matrix.os }}
+    needs: resolve
+    if: needs.resolve.outputs.any == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.resolve.outputs.targets) }}
+        os: [macos-latest, ubuntu-latest, ubuntu-24.04-arm, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PRODUCT: ${{ matrix.target.product }}
+      UPPER: ${{ matrix.target.upper }}
+      TAG: ${{ matrix.target.tag }}
+      VERSION: ${{ matrix.target.version }}
+      SHA: ${{ matrix.target.sha }}
+      INSTALLER: ${{ matrix.target.installer }}
+      APP: ${{ matrix.target.app }}
+      SKILLS: ${{ matrix.target.skills }}
+      LOGS: e2e-logs
+    steps:
+      # The tag's scripts and data (the PCBA, the KiCad files, the
+      # corpus), so they match the binaries (report 1586, erratum 1).
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.target.sha }}
+      # This workflow's own helpers (main's, or the PR's), which a tag cut
+      # before them doesn't have.
+      - uses: actions/checkout@v4
+        with:
+          path: .e2e-tools
+          sparse-checkout: scripts
+      - if: runner.os == 'Linux'
+        # lavapipe, so the app's smoke frame can draw.
+        name: lavapipe
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      - if: runner.os != 'Windows'
+        id: install_unix
+        name: the release's installer
+        shell: bash
+        run: |
+          mkdir -p "$LOGS"
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p "$INSTALLER.sh" -O - | env "${UPPER}_VERSION=$TAG" sh
+      - if: runner.os == 'Windows'
+        id: install_windows
+        name: the release's installer
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force $env:LOGS | Out-Null
+          gh release download $env:TAG -R $env:GITHUB_REPOSITORY -p "$($env:INSTALLER).ps1" -O "$env:RUNNER_TEMP\installer.ps1"
+          if ($LASTEXITCODE) { throw "gh release download failed" }
+          [Environment]::SetEnvironmentVariable("$($env:UPPER)_VERSION", $env:TAG, 'Process')
+          Get-Content -Raw "$env:RUNNER_TEMP\installer.ps1" | Invoke-Expression
+      - if: ${{ !cancelled() }}
+        name: where it was installed
+        shell: bash
+        run: |
+          home=$HOME x=""
+          if [ "$RUNNER_OS" = Windows ]; then home=$(cygpath "$USERPROFILE"); x=.exe; fi
+          app=""
+          [ "$APP" = true ] && app="$home/.$PRODUCT/bin/$PRODUCT-app$x"
+          { echo "USERHOME=$home"; echo "EXE=$home/.$PRODUCT/bin/$PRODUCT$x"; echo "APPEXE=$app"; } >> "$GITHUB_ENV"
+      - if: ${{ !cancelled() && runner.os != 'Windows' }}
+        id: shell_unix
+        name: fresh shells find the tag's version
+        shell: bash
+        run: |
+          check() {
+            echo "$2: $1"
+            case $1 in *"\"$PRODUCT\":\"$VERSION\""*) ;; *) echo "::error::$2 finds no $PRODUCT $VERSION"; return 1 ;; esac
+            case $1 in *'"commit":'*)
+              case $1 in *"\"commit\":\"${SHA::12}\""*) ;; *) echo "::error::$2 runs another commit than ${SHA::12}"; return 1 ;; esac ;;
+            esac
+          }
+          check "$(bash -lc "$PRODUCT version")" "a login bash"
+          if command -v zsh >/dev/null; then check "$(zsh -c "$PRODUCT version")" zsh; fi
+      - if: ${{ !cancelled() && runner.os == 'Windows' }}
+        id: shell_windows
+        name: a fresh shell finds the tag's version
+        shell: pwsh
+        run: |
+          $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+          $out = powershell -NoProfile -Command "`$env:Path = '$userPath;' + `$env:Path; $env:PRODUCT version"
+          $out
+          if ($out -notmatch "`"$($env:PRODUCT)`":`"$([regex]::Escape($env:VERSION))`"") { throw "a fresh shell finds no $env:PRODUCT $env:VERSION" }
+          $sha12 = $env:SHA.Substring(0, 12)
+          if ($out -match '"commit":' -and $out -notmatch "`"commit`":`"$sha12`"") { throw "a fresh shell runs another commit than $sha12" }
+      - if: ${{ !cancelled() && matrix.target.skills == 'true' }}
+        id: skills
+        name: the installed skills carry the version
+        shell: bash
+        run: sh .e2e-tools/scripts/e2e-skills.sh check "$USERHOME" "$PRODUCT" "$VERSION"
+      - if: ${{ !cancelled() }}
+        id: smoke
+        name: the smoke script against the installed binaries
+        shell: bash
+        run: |
+          mkdir -p "$LOGS"
+          case "$PRODUCT" in
+            ryucad) RYUCAD_SMOKE_RELEASE=1 RYUCAD_REQUIRE_GPU=1 sh scripts/smoke.sh "$EXE" "$APPEXE" ;;
+            ryueda) RYUEDA_REQUIRE_GPU=1 sh scripts/smoke-ryueda.sh "$EXE" "" "$APPEXE" ;;
+            ryudfm) sh scripts/smoke-ryudfm.sh "$EXE" ;;
+          esac 2>&1 | tee "$LOGS/smoke.log"
+      - if: ${{ !cancelled() }}
+        id: repros
+        name: the repro scripts (scripts/e2e)
+        shell: bash
+        run: |
+          mkdir -p "$LOGS"
+          root=$(pwd)
+          : > "$LOGS/repros.txt"
+          pass=0 total=0
+          for s in scripts/e2e/"$PRODUCT"/*.sh; do
+            [ -f "$s" ] || continue
+            total=$((total + 1))
+            name=$(basename "$s" .sh)
+            dir=$(mktemp -d)
+            if (cd "$dir" && sh "$root/$s" "$EXE" ${APPEXE:+"$APPEXE"}) >"$root/$LOGS/repro-$name.log" 2>&1; then
+              pass=$((pass + 1))
+              echo "ok   $name" | tee -a "$LOGS/repros.txt"
+            else
+              echo "FAIL $name" | tee -a "$LOGS/repros.txt"
+              sed 's/^/     /' "$LOGS/repro-$name.log"
+            fi
+          done
+          if [ "$total" = 0 ]; then echo none > "$LOGS/repros.count"; else echo "$pass/$total" > "$LOGS/repros.count"; fi
+          [ "$pass" = "$total" ]
+      - if: ${{ !cancelled() }}
+        name: record
+        shell: bash
+        env:
+          INSTALL: ${{ steps.install_unix.outcome }} ${{ steps.install_windows.outcome }}
+          SHELLS: ${{ steps.shell_unix.outcome }} ${{ steps.shell_windows.outcome }}
+          SKILLS_OUTCOME: ${{ steps.skills.outcome }}
+          SMOKE_OUTCOME: ${{ steps.smoke.outcome }}
+          REPROS_OUTCOME: ${{ steps.repros.outcome }}
+        run: |
+          mkdir -p "$LOGS"
+          word() { case "$1" in *failure*) echo FAIL ;; *success*) echo "$2" ;; *) echo "-" ;; esac; }
+          smoke=-
+          if [ -f "$LOGS/smoke.log" ]; then
+            oks=$(grep -c '^ok ' "$LOGS/smoke.log" || true)
+            fails=$(grep -c '^FAIL' "$LOGS/smoke.log" || true)
+            if [ "$SMOKE_OUTCOME" = success ]; then smoke="$oks ok"; else smoke="FAIL ($oks ok, $fails FAIL)"; fi
+          fi
+          frame=n/a
+          if [ "$APP" = true ]; then
+            line=$(grep -- '-app --smoke' "$LOGS/smoke.log" 2>/dev/null | head -n 1 || true)
+            case "$line" in
+              ok*)
+                name=$(printf '%s' "$line" | sed -n 's/.*"adapter":{[^}]*"name":"\([^"]*\)".*/\1/p')
+                backend=$(printf '%s' "$line" | sed -n 's/.*"adapter":{[^}]*"backend":"\([^"]*\)".*/\1/p')
+                frame="${backend:+$backend, }${name:-drawn}"
+                ;;
+              FAIL*) frame="FAIL: $(printf '%s' "$line" | cut -c 6-90)" ;;
+              skip*) frame="FAIL: no adapter" ;;
+              *) frame="FAIL: not drawn" ;;
+            esac
+          fi
+          repros=$(cat "$LOGS/repros.count" 2>/dev/null || echo -)
+          [ "$REPROS_OUTCOME" = failure ] && repros="FAIL $repros"
+          skills=n/a
+          [ "$SKILLS" = true ] && skills=$(word "$SKILLS_OUTCOME" ok)
+          {
+            printf 'installer\t%s\n' "$(word "$INSTALL" ok)"
+            printf 'fresh_shell\t%s\n' "$(word "$SHELLS" "$VERSION")"
+            printf 'skills\t%s\n' "$skills"
+            printf 'smoke\t%s\n' "$smoke"
+            printf 'app_frame\t%s\n' "$frame"
+            printf 'repros\t%s\n' "$repros"
+          } > "$LOGS/record.tsv"
+          cat "$LOGS/record.tsv"
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-${{ matrix.target.product }}-${{ matrix.os }}
+          path: e2e-logs
+          if-no-files-found: error
+
+  summary:
+    # One table per tag, in the run's summary and the e2e-summary
+    # artifact. This workflow's own checkout: main's summary script, not
+    # the tag's.
+    name: summary
+    needs: [resolve, e2e]
+    if: ${{ !cancelled() && needs.resolve.outputs.any == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: e2e-*
+          path: records
+      - name: the summary
+        shell: bash
+        env:
+          TARGETS: ${{ needs.resolve.outputs.targets }}
+        run: |
+          status=0
+          : > e2e-summary.md
+          for i in $(seq 0 $(($(jq length <<<"$TARGETS") - 1))); do
+            t() { jq -r ".[$i].$1" <<<"$TARGETS"; }
+            sh scripts/e2e-summary.sh records "$(t product)" "$(t tag)" "$(t sha12)" \
+              "$(t release_url)" "$(t release_note)" >> e2e-summary.md || status=1
+            echo >> e2e-summary.md
+          done
+          tee -a "$GITHUB_STEP_SUMMARY" < e2e-summary.md
+          exit "$status"
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-summary
+          path: e2e-summary.md

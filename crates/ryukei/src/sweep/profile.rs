@@ -544,6 +544,19 @@ fn lumps(loops: Vec<Loop>, areas: &[f64], places: &[Place]) -> Vec<Lump> {
     lumps
 }
 
+/// A profile's loops checked as [`ValidProfile::new`] checks them, up to
+/// their separation: structure, each segment, closure, the size box.
+pub(super) fn check_loops(p: &Profile) -> Result<(), Error> {
+    check_structure(p, &[])?;
+    for l in &p.loops {
+        check_segments(l)?;
+    }
+    for l in &p.loops {
+        check_closed(l)?;
+    }
+    check_size_box(p, &[])
+}
+
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;

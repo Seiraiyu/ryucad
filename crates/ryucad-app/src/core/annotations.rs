@@ -1159,6 +1159,19 @@ mod tests {
     }
 
     #[test]
+    fn marks_and_views_read_from_a_listing_with_its_units() {
+        // A listing gains each length's sibling in the unit (#1637);
+        // marks and the view are read back strictly, so they keep none.
+        let mut v = json!({"schema": 1, "annotations": [marked()]});
+        ryucad::measure::with_units(&mut v, ryucad::units::Unit::Mm, &[]);
+        let mut a = Annotations::default();
+        a.reset(&v);
+        let e = &a.all["ffffffffff"];
+        assert_eq!(e.mark_count(), 2, "{v}");
+        assert!(e.view.is_some(), "{v}");
+    }
+
+    #[test]
     fn marks_are_read_and_stand_where_they_were_drawn() {
         let mut a = Annotations::default();
         a.reset(&json!({"schema": 1, "annotations": [marked()]}));

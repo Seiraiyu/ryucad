@@ -16,6 +16,9 @@ ryu-name = { path = "../ryu-name" }
 [dev-dependencies]
 proptest = "1"
 ryukei-testkit = { path = "../ryukei-testkit" }
+# Glyph outlines for unite_loops' tests (ryucad 55.A): the variable Inter's
+# overlapping strokes. Tests only: the kernel knows nothing of fonts.
+ryu-draw = { path = "../ryu-draw" }
 
 [features]
 # Records each cap's largest scope (`ryukei::work::stats`), for calibrating

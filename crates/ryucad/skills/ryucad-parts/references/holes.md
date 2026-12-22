@@ -78,4 +78,5 @@ ryucad check housing
 ryucad holes housing
 ```
 
-Diameters and positions there are in metres (#1637).
+Diameters and positions there are in metres, each beside its text in the
+project's unit (`depth.drill_value`, `thread.pitch_value`).

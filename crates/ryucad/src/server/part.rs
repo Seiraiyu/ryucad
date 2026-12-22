@@ -213,6 +213,10 @@ pub(crate) fn rebuild(
     let mut warnings = Vec::new();
     let mut failed = 0;
     let job = session.job().clone();
+    // Its lengths in the project's unit too (#1637): `answer_live` sees
+    // only the text, so the report's parts get theirs here. An
+    // occurrence's text holds a pose alone, which keeps none.
+    let unit = session.project().manifest.default_unit;
     let stage = job.begin(Phase::Rebuild, "parts", ids.len());
     for (i, id) in ids.into_iter().enumerate() {
         stage.step(|| id.to_string())?;
@@ -223,6 +227,7 @@ pub(crate) fn rebuild(
         if let Some(Value::Array(w)) = report.as_object_mut().and_then(|o| o.remove("warnings")) {
             warnings.extend(w);
         }
+        crate::measure::with_units(&mut report, unit, &[]);
         if i > 0 {
             text.push(',');
         }
@@ -259,13 +264,17 @@ pub(crate) fn rebuild(
             }
         }
         if !placed.is_empty() {
+            let mut placed = json!(placed);
+            crate::measure::with_units(&mut placed, unit, &[]);
             text.push_str(r#","placed":"#);
-            text.push_str(&json!(placed).to_string());
+            text.push_str(&placed.to_string());
         }
     }
     if !warnings.is_empty() {
+        let mut warnings = json!(warnings);
+        crate::measure::with_units(&mut warnings, unit, &[]);
         text.push_str(r#","warnings":"#);
-        text.push_str(&json!(warnings).to_string());
+        text.push_str(&warnings.to_string());
     }
     text.push('}');
     if failed > 0 {

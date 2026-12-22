@@ -183,6 +183,10 @@ class Requests(unittest.TestCase):
         self.assertEqual(got, {"method": "part.ensure", "params": {
             "part": "p", "features": features, "kind": "part", "params": {},
             "props": {"name": "P"}, "expected_revision": "r"}})
+        with fake() as cad:
+            self.assertEqual(cad.ensure("p", [], empty=True)["params"],
+                             {"part": "p", "features": [], "empty": True})
+            self.assertEqual(cad.ensure("p", [])["params"], {"part": "p", "features": []})
 
     def test_undo(self):
         with fake() as cad:

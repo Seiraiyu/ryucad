@@ -962,6 +962,10 @@ enum Command {
         /// Leave out edges and silhouettes.
         #[arg(long)]
         no_edges: bool,
+        /// Draw every sketch, those features consume too (by default only the
+        /// others).
+        #[arg(long, conflicts_with = "no_sketches")]
+        sketches: bool,
         /// Leave out sketches.
         #[arg(long)]
         no_sketches: bool,
@@ -2720,10 +2724,11 @@ enum DrawingCmd {
             long,
             value_name = "X,Y",
             conflicts_with = "offset",
-            required_unless_present = "offset"
+            required_unless_present = "offset",
+            allow_hyphen_values = true
         )]
         at: Option<String>,
-        #[arg(long, value_name = "LENGTH")]
+        #[arg(long, value_name = "LENGTH", allow_hyphen_values = true)]
         offset: Option<String>,
         #[command(flatten)]
         expect: Expect,
@@ -2920,7 +2925,7 @@ enum DrawingViewCmd {
         /// A straight edge or planar face the auxiliary view looks along.
         #[arg(long, requires = "from")]
         normal_to: Option<String>,
-        #[arg(long, value_name = "X,Y")]
+        #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
         at: Option<String>,
         #[arg(long, value_name = "SHEET:MODEL")]
         scale: Option<String>,
@@ -3711,7 +3716,8 @@ struct FieldArgs {
     /// or a vertex: <part>/<feature>/<name>.
     #[arg(long, value_name = "REFERENCE")]
     up_to: Option<String>,
-    /// How much further than --up-to's target to go (negative stops short).
+    /// How much further than --up-to's target to go (negative stops short); a
+    /// sketch's, how far along its origin plane's normal it lies.
     #[arg(long, value_name = "QUANTITY", allow_hyphen_values = true)]
     offset: Option<String>,
     /// Extrude against the sketch's normal, or a linear pattern against its direction
@@ -3766,6 +3772,11 @@ struct FieldArgs {
     /// A fillet's radius, or a cylinder's, cone's or sphere's (its radius parameter).
     #[arg(long, value_name = "QUANTITY")]
     radius: Option<String>,
+    /// A primitive's align, per local axis x, y, z: min, center or max of its
+    /// extent at the origin (a box defaults to min,min,min, a cylinder or cone to
+    /// center,center,min, a sphere or torus to center,center,center).
+    #[arg(long, value_name = "X,Y,Z", allow_hyphen_values = true)]
+    align: Option<String>,
     /// An edge a fillet or chamfer rounds or bevels: <part>/<solid>/<name>, as inspect
     /// gives it; repeat for several.
     #[arg(long = "edge", value_name = "REFERENCE")]
@@ -4768,7 +4779,11 @@ impl FieldArgs {
             extent.insert("type".into(), json!("up_to"));
             extent.insert("target".into(), json!(t));
         }
-        if let Some(o) = self.offset.as_ref().filter(|_| !drills) {
+        // A sketch's offset is its plane's (#1641): a new sketch's, or an
+        // edit's that names an origin plane with no --up-to.
+        let sketch =
+            ty == Some("sketch") || (ty.is_none() && self.plane.is_some() && self.up_to.is_none());
+        if let Some(o) = self.offset.as_ref().filter(|_| !drills && !sketch) {
             extent.insert("offset".into(), json!(o));
         }
         let depth = self.depth.as_deref().map(|d| match d {
@@ -4820,6 +4835,7 @@ impl FieldArgs {
             thread_depth: self.thread_depth.clone().map(Value::String),
             tap_drill: self.tap_drill.clone(),
             plane: self.plane.clone(),
+            offset: self.offset.as_ref().filter(|_| sketch).map(|o| json!(o)),
             neutral: self.neutral.clone(),
             parting: (!self.parting.is_empty()).then(|| self.parting.clone()),
             pull: self.pull.clone(),
@@ -4916,6 +4932,7 @@ impl FieldArgs {
             chamfer_face: self.chamfer_face.clone(),
             seeds: None,
             radius: self.radius.clone().map(Value::String),
+            align: self.align.clone().map(Value::String),
             edges: (!self.edges.is_empty() && !ordered).then(|| self.edges.clone()),
             form: self.form.clone(),
             d: self.d.clone().map(Value::String),
@@ -7264,6 +7281,7 @@ fn request(cmd: &Command) -> Option<Request> {
             highlight,
             labels,
             no_edges,
+            sketches,
             no_sketches,
             no_datums,
             no_threads,
@@ -7293,7 +7311,13 @@ fn request(cmd: &Command) -> Option<Request> {
             highlight: highlight.clone(),
             edges: Some(!no_edges),
             labels: Some(*labels),
-            sketches: Some(!no_sketches),
+            sketches: if *no_sketches {
+                Some(false)
+            } else if *sketches {
+                Some(true)
+            } else {
+                None
+            },
             datums: Some(!no_datums),
             threads: Some(!no_threads),
             rev: rev.rev.clone(),
@@ -9303,6 +9327,58 @@ mod tests {
             walk(&Cli::command(), "ryucad", &mut bad, &mut seen);
             assert!(seen >= 22, "only {seen} JSON flags found");
             assert!(bad.is_empty(), "{bad:#?}");
+        });
+    }
+
+    /// #1641: a list or vector whose first number is negative is read
+    /// as the flag's value, never as another flag.
+    #[test]
+    fn every_list_valued_flag_takes_a_leading_minus() {
+        on_cli_stack(|| {
+            use clap::CommandFactory;
+            fn walk(c: &clap::Command, path: &str, bad: &mut Vec<String>) {
+                for a in c.get_arguments() {
+                    // Lists of names (`KIND[,KIND]`, `REFERENCE=FRONT,BACK`, a
+                    // mount's `BOTTOM,TOP` of stud, bore or none) never start
+                    // with a minus.
+                    let words = ["KIND", "ENTITY", "REFERENCE", "BOTTOM,TOP"];
+                    let listy = a.get_value_names().is_some_and(|ns| {
+                        ns.iter().any(|n| {
+                            (n.contains(',') || n.as_str() == "VECTOR")
+                                && !words.iter().any(|w| n.contains(w))
+                        })
+                    });
+                    if listy && a.get_long().is_some() && !a.is_allow_hyphen_values_set() {
+                        bad.push(format!("{path} --{}", a.get_long().unwrap()));
+                    }
+                }
+                for sub in c.get_subcommands() {
+                    walk(sub, &format!("{path} {}", sub.get_name()), bad);
+                }
+            }
+            let mut bad = Vec::new();
+            walk(&Cli::command(), "ryucad", &mut bad);
+            assert!(
+                bad.is_empty(),
+                "flags a negative first number reads as a flag: {bad:?}"
+            );
+            // And the issue's own line parses.
+            Cli::try_parse_from([
+                "ryucad",
+                "feature",
+                "add",
+                "p",
+                "box",
+                "--param",
+                "x=10",
+                "--param",
+                "y=10",
+                "--param",
+                "z=10",
+                "--origin",
+                "-50,-50,0",
+            ])
+            .unwrap();
         });
     }
 

@@ -8,10 +8,12 @@ folder says otherwise.
 
 Third-party material kept under its own licence:
 
-- Fonts embedded in ryucad-app, ryueda and the shared shell (ryu-app):
-  Inter (SIL Open Font License 1.1), JetBrains Mono (SIL Open Font
-  License 1.1) and Phosphor icons (MIT). See
-  crates/ryu-app/fonts/LICENSES.md and crates/ryueda/fonts/LICENSES.md.
+- Fonts embedded in ryucad, ryucad-app, ryueda and the shared shell
+  (ryu-app), and in ryu-draw, which ryucad's drawings and sketch text and
+  ryueda's schematics use: Inter (SIL Open Font License 1.1), JetBrains
+  Mono (SIL Open Font License 1.1) and Phosphor icons (MIT). See
+  crates/ryu-app/fonts/LICENSES.md, crates/ryueda/fonts/LICENSES.md and
+  crates/ryu-draw/fonts/LICENSES.md.
 - On Windows and macOS, ryucad-app reads SpaceMouse devices through
   hidapi-rs (MIT; Copyright 2017 The hidapi-rs Developers) and the HIDAPI
   C library it builds on macOS (taken under its BSD licence, one of the
