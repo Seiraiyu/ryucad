@@ -794,6 +794,35 @@ fn hash(
     h.finalize().to_hex()[..32].to_owned()
 }
 
+/// What `sketch.get` and `sketch.solve` say of a laid-out text: its ink
+/// bounds in the sketch's frame and the model's (each box's two corners),
+/// the widest line's advance, the cap height, its lines and its outlined
+/// glyphs. Its polyline is drawn in 55.C.
+fn text_report(p: &crate::text::Placed, at: &dyn Fn([f64; 2]) -> [f64; 3]) -> Value {
+    let l = &p.layout;
+    let mut v = json!({"advance": l.advance(), "height": l.height, "lines": l.lines,
+                       "glyphs": l.glyphs.len()});
+    if let Some((lo, hi)) = l.ink_bounds() {
+        v["bounds"] = json!({"sketch": [lo, hi], "model": [at(lo), at(hi)]});
+    }
+    v
+}
+
+/// Each report's fields onto its text's entity in `entities`.
+fn report_texts(
+    entities: &mut Value,
+    texts: &BTreeMap<Id, std::sync::Arc<crate::text::Placed>>,
+    at: &dyn Fn([f64; 2]) -> [f64; 3],
+) {
+    for (id, p) in texts {
+        if let Value::Object(r) = text_report(p, at) {
+            for (k, x) in r {
+                entities[id.as_str()][k] = x;
+            }
+        }
+    }
+}
+
 /// The warning for a sketch rebuilt from positions solved in memory.
 pub fn stale_warning(id: &Id) -> Value {
     json!({
@@ -1660,10 +1689,17 @@ pub fn solve_request(
     let applied = apply(&mut s, &pid, ops, unit, &env, &fonts)?;
     let ctx = context_now(session, &pid, &fid, &s)?;
     let (solved, report) = solve_edited(&fid, &s, &applied.moved, &ctx)?;
-    let _placed = crate::text::place_all(&pid, &fid, &solved, &fonts)?;
+    let placed = crate::text::place_all(&pid, &fid, &solved, &fonts)?;
+    let frame = ctx.frame;
+    let at3 = |m: [f64; 2]| {
+        let p = frame.apply_point(ryukei::geom::Point3::new(m[0], m[1], 0.0));
+        [p.x, p.y, p.z]
+    };
+    let mut entities = solved.fields()["entities"].clone();
+    report_texts(&mut entities, &placed, &at3);
     Ok(
         json!({"feature": fid, "added": applied.added, "changed": solved != s,
-              "report": report.to_json(), "entities": solved.fields()["entities"]}),
+              "report": report.to_json(), "entities": entities}),
     )
 }
 
@@ -1695,8 +1731,27 @@ pub fn get(
         let v = frame.apply_vector(ryukei::geom::Vector3::new(x, y, z));
         [v.x, v.y, v.z]
     };
+    let fonts = session.project().fonts.clone();
+    let mut texts = BTreeMap::new();
+    let mut faults = BTreeMap::new();
+    for (id, e) in &solved.entities {
+        let Geometry::Text(t) = &e.geometry else {
+            continue;
+        };
+        let Some(Geometry::Point { m }) = solved.entities.get(&t.at).map(|p| &p.geometry) else {
+            continue;
+        };
+        match crate::text::place(&pid, &fid, id, t, e.construction, *m, &fonts) {
+            Ok(p) => {
+                texts.insert(id.clone(), std::sync::Arc::new(p));
+            }
+            Err(e) => {
+                faults.insert(id.clone(), e);
+            }
+        }
+    }
     let view = Solved {
-        texts: BTreeMap::new(),
+        texts,
         stale: solved != stored,
         hash: String::new(),
         sketch: solved,
@@ -1726,6 +1781,10 @@ pub fn get(
     }
     for c in &drawing.curves {
         entities[c.entity.as_str()]["polyline"] = json!(c.points);
+    }
+    report_texts(&mut entities, &view.texts, &at);
+    for (id, e) in &faults {
+        entities[id.as_str()]["error"] = json!({"code": e.code, "message": e.message});
     }
     let mut constraints = serde_json::Map::new();
     for (id, c) in &solved.constraints {
@@ -2530,6 +2589,75 @@ pub(crate) mod tests {
         let f = file(&dir);
         assert!(f["entities"].get("t1").is_none());
         assert_eq!(f["entities"]["p1"]["type"], "point");
+    }
+
+    /// sketch.get reports a text's ink bounds (sketch and model frames),
+    /// advance, cap height, lines and outlined glyphs; sketch.solve the
+    /// same for a proposal. An `H` at the start of its baseline: its ink
+    /// is its outline's extremes times height / cap, from the anchor.
+    #[test]
+    fn a_texts_bounds_are_reported() {
+        use ryu_draw::font::outline::{Bundled, Font};
+        let (_dir, mut s) = with_sketch();
+        edit(
+            &mut s,
+            json!([{"op": "add", "type": "text", "text": "H", "height": "10 mm",
+                    "at": [3, 4]}]),
+        )
+        .unwrap();
+        let font = Font::from_bytes(Bundled::InterRegular.bytes()).unwrap();
+        let h = font.glyph('H').unwrap();
+        let k = 0.01 / font.cap_height();
+        let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        for c in font.contours(h) {
+            for r in &c.runs {
+                for p in r.pieces() {
+                    for q in p.points() {
+                        for a in 0..2 {
+                            lo[a] = lo[a].min(q[a]);
+                            hi[a] = hi[a].max(q[a]);
+                        }
+                    }
+                }
+            }
+        }
+        let want = [
+            [0.003 + k * lo[0], 0.004 + k * lo[1]],
+            [0.003 + k * hi[0], 0.004 + k * hi[1]],
+        ];
+        let g = call(&mut s, "sketch.get", json!({"part": "p", "sketch": "s"})).unwrap();
+        let t = &g["entities"]["t1"];
+        for c in 0..2 {
+            for a in 0..2 {
+                let got = t["bounds"]["sketch"][c][a].as_f64().unwrap();
+                assert!((got - want[c][a]).abs() <= 1e-15, "{t}");
+            }
+        }
+        // The sketch is on xy at the origin: the model frame adds z = 0.
+        assert_eq!(t["bounds"]["model"][0][2], 0.0);
+        assert_eq!(t["bounds"]["model"][1][0], t["bounds"]["sketch"][1][0]);
+        let adv = t["advance"].as_f64().unwrap();
+        assert!((adv - k * font.advance(h)).abs() <= 1e-15, "{t}");
+        assert_eq!(t["height"], 0.01);
+        assert_eq!(
+            (t["lines"].clone(), t["glyphs"].clone()),
+            (json!(1), json!(1))
+        );
+        assert!(t.get("polyline").is_none(), "drawn in 55.C");
+        // A proposal: twice the height, the same box twice as big about
+        // the anchor.
+        let dry = call(
+            &mut s,
+            "sketch.solve",
+            json!({"part": "p", "sketch": "s",
+                   "ops": [{"op": "set", "id": "t1", "height": "20 mm"}]}),
+        )
+        .unwrap();
+        let x1 = dry["entities"]["t1"]["bounds"]["sketch"][1][0]
+            .as_f64()
+            .unwrap();
+        assert!((x1 - (0.003 + 2.0 * k * hi[0])).abs() <= 1e-15, "{dry}");
+        assert_eq!(dry["entities"]["t1"]["height"], 0.02);
     }
 
     #[test]
