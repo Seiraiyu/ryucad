@@ -402,6 +402,57 @@ pub fn given<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     T::deserialize(d).map(Some)
 }
 
+/// An op's optional field: left out (kept as it is), `null` (taken off),
+/// or given. A field holding one is `#[serde(default, skip_serializing_if
+/// = "Nullable::is_absent")]`, so it writes back as it was read.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Nullable<T> {
+    #[default]
+    Absent,
+    Null,
+    Given(T),
+}
+
+impl<T> Nullable<T> {
+    /// Left out: what its field's `skip_serializing_if` skips.
+    pub fn is_absent(&self) -> bool {
+        matches!(self, Nullable::Absent)
+    }
+}
+
+impl<T: Serialize> Serialize for Nullable<T> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        match self {
+            Nullable::Given(t) => t.serialize(s),
+            // `Absent` is skipped by its field's `skip_serializing_if`.
+            Nullable::Absent | Nullable::Null => s.serialize_none(),
+        }
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Nullable<T> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        Ok(match Option::<T>::deserialize(d)? {
+            Some(t) => Nullable::Given(t),
+            None => Nullable::Null,
+        })
+    }
+}
+
+impl<T: JsonSchema> JsonSchema for Nullable<T> {
+    fn schema_name() -> Cow<'static, str> {
+        format!("Nullable_{}", T::schema_name()).into()
+    }
+
+    fn json_schema(g: &mut SchemaGenerator) -> Schema {
+        let t = g.subschema_for::<T>();
+        json_schema!({
+            "description": "Left out, it is kept; null takes it off.",
+            "anyOf": [t, {"type": "null"}]
+        })
+    }
+}
+
 /// An unknown op name's pointer is its `op` field's.
 pub fn at_op() {
     INNER.with(|i| *i.borrow_mut() = "/op".to_owned());

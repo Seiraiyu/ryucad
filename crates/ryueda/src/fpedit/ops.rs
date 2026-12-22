@@ -1,0 +1,412 @@
+//! The ops `footprint create --ops` and `footprint edit --ops` take,
+//! typed (ryueda 15.C, design 1366 phase 7): each op read as its verb's
+//! and object's fields, a fault pointing at the field at fault
+//! (`/ops/0/drill/shape`) with what was wanted. Each serializes to
+//! exactly the JSON it read, which [`super::apply`] applies as before;
+//! IDs, indexes, geometry and the footprint's own checks are judged
+//! there still.
+
+use crate::footprint::{PadKind, PadProperty, Unused, ZoneConnect};
+use crate::input::{self, Angle, Length, Nullable, given};
+use schemars::JsonSchema;
+use serde::de::{DeserializeOwned, Error as _};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
+
+/// A point `[x, y]`: two lengths.
+pub type Point = [Length; 2];
+
+/// The pad shapes with no fields of their own, which a bare name gives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PadShapeName {
+    Circle,
+    Rect,
+    Oval,
+}
+
+/// A pad's shape: a name (`"rect"`), or the file's own object
+/// (`{"type": "roundrect", "ratio_ppm": 250000}`) for a shape with fields.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum ShapeArg {
+    Name(PadShapeName),
+    /// Read as a footprint's pad shape, kept as given (no defaults
+    /// written), so `apply` sees what was sent.
+    Object(#[schemars(with = "crate::footprint::PadShape")] Value),
+}
+
+impl<'de> Deserialize<'de> for ShapeArg {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        match Value::deserialize(d)? {
+            Value::String(s) => serde_json::from_value(Value::String(s))
+                .map(ShapeArg::Name)
+                .map_err(D::Error::custom),
+            v => {
+                crate::footprint::PadShape::deserialize(&v).map_err(D::Error::custom)?;
+                Ok(ShapeArg::Object(v))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DrillShape {
+    Round,
+    Slot,
+}
+
+/// A pad's drill, replacing its drill whole: `round` by its `diameter`,
+/// or a `slot` by its `size`, `offset` from the pad's centre.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DrillOp {
+    pub shape: DrillShape,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub diameter: Nullable<Length>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub size: Nullable<[Length; 2]>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub offset: Nullable<Point>,
+}
+
+/// A pad's thermal relief: its spokes' width, the gap, their angle.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ThermalOp {
+    pub spoke: Length,
+    pub gap: Length,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub angle: Nullable<Angle>,
+}
+
+/// A through pad's copper on one layer.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LayerPadOp {
+    pub shape: ShapeArg,
+    pub size: [Length; 2],
+}
+
+/// A through pad's stack (ryueda 22.B), replacing its stack whole: every
+/// inner layer, the bottom, or named copper layers (`in1`, `bottom`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StackOp {
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub inner: Nullable<LayerPadOp>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub bottom: Nullable<LayerPadOp>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub layers: Nullable<BTreeMap<String, LayerPadOp>>,
+}
+
+/// `add` a pad: its new ID (`null` for the next free `p<n>`) and its
+/// fields.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AddPad {
+    pub pad: Option<String>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub number: Nullable<String>,
+    pub kind: PadKind,
+    pub shape: ShapeArg,
+    pub at: Point,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub rotation: Nullable<Angle>,
+    pub size: [Length; 2],
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub drill: Nullable<DrillOp>,
+    pub layers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub mask_margin: Nullable<Length>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub paste_margin: Nullable<Length>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub paste_ratio_ppm: Nullable<i64>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub clearance: Nullable<Length>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub zone_connect: Nullable<ZoneConnect>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub thermal: Nullable<ThermalOp>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub property: Nullable<PadProperty>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub die_length: Nullable<Length>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub stack: Nullable<StackOp>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub unused: Nullable<Unused>,
+}
+
+/// `set` a pad's fields (not `at`: move it).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetPad {
+    pub pad: String,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub number: Nullable<String>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub kind: Nullable<PadKind>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub shape: Nullable<ShapeArg>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub rotation: Nullable<Angle>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub size: Nullable<[Length; 2]>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub drill: Nullable<DrillOp>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub layers: Nullable<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub mask_margin: Nullable<Length>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub paste_margin: Nullable<Length>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub paste_ratio_ppm: Nullable<i64>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub clearance: Nullable<Length>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub zone_connect: Nullable<ZoneConnect>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub thermal: Nullable<ThermalOp>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub property: Nullable<PadProperty>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub die_length: Nullable<Length>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub stack: Nullable<StackOp>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub unused: Nullable<Unused>,
+}
+
+/// `move` a pad to `at`, or `by` `[dx, dy]` (one of them).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MovePad {
+    pub pad: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "given"
+    )]
+    #[schemars(with = "Point")]
+    pub at: Option<Point>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "given"
+    )]
+    #[schemars(with = "Point")]
+    pub by: Option<Point>,
+}
+
+/// `remove` a pad.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemovePad {
+    pub pad: String,
+}
+
+/// One op of a footprint batch: a verb (`op`) on one pad, graphic,
+/// keepout, field or model, named by its key.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[serde(tag = "op")]
+#[allow(clippy::large_enum_variant)]
+pub enum FootprintOp {
+    #[serde(rename = "add")]
+    AddPad(AddPad),
+    #[serde(rename = "set")]
+    SetPad(SetPad),
+    #[serde(rename = "move")]
+    MovePad(MovePad),
+    #[serde(rename = "remove")]
+    RemovePad(RemovePad),
+}
+
+/// The objects an op names, one per op.
+const OBJECTS: [&str; 5] = ["pad", "graphic", "keepout", "field", "model"];
+
+/// The verbs, as `apply` names them.
+const VERBS: &[&str] = &["add", "remove", "set", "move"];
+
+/// An op's fields read as a `T` with their path kept for the fault.
+fn fields<'de, D: Deserializer<'de>, T: DeserializeOwned>(
+    body: Value,
+    variant: fn(T) -> FootprintOp,
+) -> Result<FootprintOp, D::Error> {
+    input::nested(body).map(variant).map_err(D::Error::custom)
+}
+
+impl<'de> Deserialize<'de> for FootprintOp {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let mut m = Map::<String, Value>::deserialize(d)?;
+        // The object first, then the verb: `apply`'s order and pointers.
+        let named: Vec<&str> = OBJECTS.into_iter().filter(|k| m.contains_key(*k)).collect();
+        let [object] = named.as_slice() else {
+            return Err(D::Error::custom(
+                "an op names one pad, graphic, keepout, field or model",
+            ));
+        };
+        let verb = match m.remove("op") {
+            Some(Value::String(s)) => s,
+            Some(_) => {
+                input::at_op();
+                return Err(D::Error::custom(
+                    "invalid type: op, expected add, remove, set or move",
+                ));
+            }
+            None => return Err(D::Error::missing_field("op")),
+        };
+        let body = Value::Object(m);
+        match (verb.as_str(), *object) {
+            ("add", "pad") => fields::<D, _>(body, FootprintOp::AddPad),
+            ("set", "pad") => fields::<D, _>(body, FootprintOp::SetPad),
+            ("move", "pad") => fields::<D, _>(body, FootprintOp::MovePad),
+            ("remove", "pad") => fields::<D, _>(body, FootprintOp::RemovePad),
+            _ => {
+                input::at_op();
+                Err(D::Error::unknown_variant(&verb, VERBS))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::{Code, Error};
+    use crate::input::{self, Ops};
+    use serde_json::json;
+
+    /// `ops` read as typed ops and written back: the JSON `apply` sees.
+    pub(super) fn round_trip(ops: Value) {
+        let read: Ops<FootprintOp> =
+            input::read(ops.clone(), "/ops").unwrap_or_else(|e| panic!("{}: {ops}", e.message));
+        assert_eq!(serde_json::to_value(&read).unwrap(), ops);
+    }
+
+    pub(super) fn fault(ops: Value) -> Error {
+        let e = input::read::<Ops<FootprintOp>>(ops, "/ops").unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam, "{}", e.message);
+        e
+    }
+
+    #[test]
+    fn pad_ops_read_and_write_back_as_given() {
+        // fpedit's own tests, `tests/cli.rs` and `tests/determinism.rs`.
+        round_trip(json!([
+            {"op": "add", "pad": null, "number": "1", "kind": "smd",
+             "shape": {"type": "roundrect", "ratio_ppm": 250000},
+             "at": ["-0.51", 0], "size": ["0.54", "0.64"],
+             "layers": ["copper.top", "mask.top", "paste.top"]},
+            {"op": "add", "pad": "ep", "number": "3", "kind": "through", "shape": "circle",
+             "at": [0, "2 mm"], "size": ["1.7", "1.7"], "rotation": "90 deg",
+             "drill": {"shape": "round", "diameter": "1"}, "layers": ["copper.all"],
+             "thermal": {"spoke": "0.3", "gap": "0.25"}, "mask_margin": "0.05"},
+            {"op": "add", "pad": "s", "number": null, "kind": "npth", "shape": "oval",
+             "at": [0, 0], "size": [1000, 2000],
+             "drill": {"shape": "slot", "size": ["0.6", "1.2"], "offset": [0, "0.1"], "diameter": null},
+             "layers": [], "paste_margin": -5000, "paste_ratio_ppm": -100000,
+             "clearance": "0.2 mm", "zone_connect": "thermal_through",
+             "thermal": {"spoke": 300000, "gap": 250000, "angle": "45 deg"},
+             "property": "heatsink", "die_length": "1.5 mm", "unused": "remove"},
+            {"op": "add", "pad": "p1", "number": "1", "kind": "smd", "shape": "rect",
+             "at": [1, -1], "size": [1000, 1000], "layers": ["copper.top"]},
+            {"op": "set", "pad": "p1", "number": "2", "size": ["0.6", "0.64"]},
+            {"op": "set", "pad": "p1", "size": ["1.2mm", "1.2mm"]},
+            {"op": "set", "pad": "ep", "thermal": null, "number": null},
+            {"op": "set", "pad": "j",
+             "stack": {"inner": {"shape": "circle", "size": ["1.2", "1.2"]},
+                       "layers": {"bottom": {"shape": "rect", "size": ["1.8", "1.8"]}}},
+             "unused": "remove"},
+            {"op": "set", "pad": "j", "stack": null, "unused": null},
+            {"op": "set", "pad": "p1", "stack": {"inner": {"shape": "circle", "size": ["1.2", "1.2"]}},
+             "unused": "remove_keep_ends"},
+            {"op": "set", "pad": "p1", "stack": {"bottom": null}},
+            // An object shape is kept as given: no `round_ratio_ppm` written.
+            {"op": "set", "pad": "p1",
+             "shape": {"type": "chamfered", "ratio_ppm": 200000, "corners": ["top_left"]}},
+            {"op": "move", "pad": "p1", "by": ["0.01", 0]},
+            {"op": "move", "pad": "ep", "at": [0, "2.5"]},
+            {"op": "move", "pad": "p1", "by": [i64::MAX, 0]},
+            {"op": "move", "pad": "p1", "by": [0, i64::MIN]},
+            {"op": "remove", "pad": "ep"}
+        ]));
+    }
+
+    #[test]
+    fn a_pad_fault_points_at_its_field() {
+        // #1574: a drill without its shape says so, there.
+        let e = fault(
+            json!([{"op": "add", "pad": null, "number": "1", "kind": "npth",
+            "shape": "circle", "at": [0, 0], "size": ["3", "3"],
+            "drill": {"diameter": "3"}, "layers": ["copper.all"]}]),
+        );
+        assert_eq!(e.details["pointer"], "/ops/0/drill/shape");
+        assert_eq!(e.details["wanted"], "the field");
+        let e = fault(json!([{"op": "set", "pad": "p1", "kind": "smt"}]));
+        assert_eq!(e.details["pointer"], "/ops/0/kind");
+        assert_eq!(
+            e.details["known"],
+            json!(["smd", "through", "connector", "npth"])
+        );
+        let e = fault(json!([{"op": "set", "pad": "p1", "at": [0, 0]}]));
+        assert_eq!(e.details["pointer"], "/ops/0/at");
+        let known = e.details["known"].as_array().unwrap();
+        assert!(
+            known.contains(&json!("size")) && !known.contains(&json!("at")),
+            "{known:?}"
+        );
+        let e = fault(json!([{"op": "set", "pad": "j", "stack": {"middle": {}}}]));
+        assert_eq!(e.details["pointer"], "/ops/0/stack/middle");
+        assert_eq!(e.details["known"], json!(["inner", "bottom", "layers"]));
+        let e = fault(
+            json!([{"op": "add", "pad": null, "kind": "smd", "shape": "roundrect",
+            "at": [0, 0], "size": [1, 1], "layers": []}]),
+        );
+        assert_eq!(e.details["pointer"], "/ops/0/shape");
+        assert_eq!(e.details["known"], json!(["circle", "rect", "oval"]));
+        let e = fault(json!([{"op": "set", "pad": "p1", "size": [1.5, 1]}]));
+        assert_eq!(e.details["pointer"], "/ops/0/size/0");
+        assert_eq!(
+            e.details["wanted"],
+            "whole nanometres or a quantity such as \"0.5 mm\""
+        );
+        let e = fault(json!([{"op": "move", "pad": "p1", "at": null, "by": [0, 0]}]));
+        assert_eq!(e.details["pointer"], "/ops/0/at");
+        // The walker's own pointers for the op's frame.
+        assert_eq!(fault(json!([{"op": "add"}])).details["pointer"], "/ops/0");
+        assert_eq!(
+            fault(json!([{"op": "remove", "pad": "p1", "graphic": "g1"}])).details["pointer"],
+            "/ops/0"
+        );
+        assert_eq!(
+            fault(json!([{"pad": "p1"}])).details["pointer"],
+            "/ops/0/op"
+        );
+        let e = fault(json!([{"op": "remove", "pad": "p1"}, {"op": "explode", "pad": "p1"}]));
+        assert_eq!(e.details["pointer"], "/ops/1/op");
+        assert_eq!(e.details["known"], json!(["add", "remove", "set", "move"]));
+    }
+
+    #[test]
+    fn the_schema_names_pad_kinds_and_drills() {
+        let text = schemars::schema_for!(Ops<FootprintOp>)
+            .to_value()
+            .to_string();
+        for word in [
+            "npth",
+            "connector",
+            "thermal_through",
+            "remove_keep_ends",
+            "slot",
+            "roundrect",
+        ] {
+            assert!(text.contains(word), "{word}: {text}");
+        }
+    }
+}
