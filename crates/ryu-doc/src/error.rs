@@ -1221,6 +1221,30 @@ pub enum Code {
     SchContrast,
     /// ryueda style lint: an override naming an object that is gone.
     SchOverrideUnused,
+    /// ryueda's correctness rules (18.E): a logic input on no net, or on a net nothing drives, pulls or marks.
+    SchInputFloating,
+    /// ryueda's correctness rules (18.E): a supply pin with fewer capacitors to ground near it than its part asks.
+    SchDecouplingMissing,
+    /// ryueda's correctness rules (18.E): an open-collector net with no pull-up, or a reset, enable or boot input with neither a pull nor a driver.
+    SchPullMissing,
+    /// ryueda's correctness rules (18.E): an output driving an input whose working voltage is more than 10% away.
+    SchLevelMismatch,
+    /// ryueda's correctness rules (18.E): a net's level above what an input on it takes.
+    SchInputOvervoltage,
+    /// ryueda's correctness rules (18.E): a capacitor rated under 1.5 times the voltage across it.
+    SchCapRating,
+    /// ryueda's correctness rules (18.E): a resistor between two rails dissipating more than half its rating.
+    SchResistorPower,
+    /// ryueda's correctness rules (18.E): a regulator's input rail above its `max_input_voltage`.
+    SchRegulatorInput,
+    /// ryueda's correctness rules (18.E): a signal leaving through a connector with no ESD part or series element.
+    SchConnectorUnprotected,
+    /// ryueda's correctness rules (18.E): a rail, reset or debug net with no test point (off by default).
+    SchTestpointMissing,
+    /// ryueda's correctness rules (18.E): a net, rail or designator not named as the standards say.
+    SchNameConvention,
+    /// ryueda's correctness rules (18.E): a part's supply judged while designing: single source, or the kept cache's findings.
+    SchPartSourcing,
     /// ryueda: two components locked with one designator, which
     /// `annotate` can't number round; both are in the details (plan 2.F).
     AnnotateConflict,
@@ -2496,6 +2520,18 @@ impl Code {
         Code::TitleBlockImageUnsupported,
         Code::SchContrast,
         Code::SchOverrideUnused,
+        Code::SchInputFloating,
+        Code::SchDecouplingMissing,
+        Code::SchPullMissing,
+        Code::SchLevelMismatch,
+        Code::SchInputOvervoltage,
+        Code::SchCapRating,
+        Code::SchResistorPower,
+        Code::SchRegulatorInput,
+        Code::SchConnectorUnprotected,
+        Code::SchTestpointMissing,
+        Code::SchNameConvention,
+        Code::SchPartSourcing,
         Code::AnnotateConflict,
         Code::GitattributesMissing,
         Code::GitDriversMissing,
@@ -4222,6 +4258,29 @@ mod tests {
             .collect();
         for k in ["source", "item", "field", "reason"] {
             assert!(keys.contains(&k), "{k}");
+        }
+    }
+
+    #[test]
+    fn ryuedas_correctness_codes_read_as_snake_case() {
+        let all = [
+            (Code::SchInputFloating, "sch_input_floating"),
+            (Code::SchDecouplingMissing, "sch_decoupling_missing"),
+            (Code::SchPullMissing, "sch_pull_missing"),
+            (Code::SchLevelMismatch, "sch_level_mismatch"),
+            (Code::SchInputOvervoltage, "sch_input_overvoltage"),
+            (Code::SchCapRating, "sch_cap_rating"),
+            (Code::SchResistorPower, "sch_resistor_power"),
+            (Code::SchRegulatorInput, "sch_regulator_input"),
+            (Code::SchConnectorUnprotected, "sch_connector_unprotected"),
+            (Code::SchTestpointMissing, "sch_testpoint_missing"),
+            (Code::SchNameConvention, "sch_name_convention"),
+            (Code::SchPartSourcing, "sch_part_sourcing"),
+        ];
+        for (c, name) in all {
+            assert_eq!(json!(c), json!(name));
+            assert_eq!(c.exit_code(), 1, "{name}");
+            assert!(c.keys().is_some(), "{name} declares its details");
         }
     }
 

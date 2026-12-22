@@ -1432,6 +1432,65 @@ struct CompArgs {
     /// @FILE reads it from FILE, - from stdin.
     #[arg(long, conflicts_with = "footprint")]
     footprints: Option<String>,
+    /// A pin's I/O data, PIN=FIELD:VALUE,… (domain, tolerant, vih, vil,
+    /// voh, role); repeat for more. A field with no value takes it off.
+    #[arg(long = "pin-data", value_name = "PIN=FIELD:VALUE,…")]
+    pin_data: Vec<String>,
+    /// A pin whose I/O data to take off; repeat for more.
+    #[arg(long = "unset-pin-data", value_name = "PIN")]
+    unset_pin_data: Vec<String>,
+    /// Placed for its copper alone and never bought (Tag-Connect pads,
+    /// test pads, fiducials): no BOM line, no sourcing finding.
+    #[arg(long = "footprint-only", value_name = "true|false")]
+    footprint_only: Option<bool>,
+}
+
+/// `--pin-data` texts and `--unset-pin-data` pins as `CompFields`'
+/// `pin_data` (ryueda 18.E).
+fn pin_data_arg(
+    set: &[String],
+    unset: &[String],
+) -> Result<Option<serde_json::Map<String, Value>>> {
+    const FIELDS: [&str; 6] = ["domain", "tolerant", "vih", "vil", "voh", "role"];
+    let mut out = serde_json::Map::new();
+    for text in set {
+        let usage = || {
+            Error::new(
+                Code::Usage,
+                format!(
+                    "--pin-data is PIN=FIELD:VALUE,… ({}), not {text:?}",
+                    FIELDS.join(", ")
+                ),
+            )
+        };
+        let (pin, rest) = text
+            .split_once('=')
+            .filter(|(p, _)| !p.trim().is_empty())
+            .ok_or_else(usage)?;
+        let entry = out
+            .entry(pin.trim().to_owned())
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
+        if !entry.is_object() {
+            *entry = Value::Object(serde_json::Map::new());
+        }
+        for part in rest.split(',') {
+            let (field, value) = part.split_once(':').unwrap_or((part, ""));
+            let field = field.trim();
+            if !FIELDS.contains(&field) {
+                return Err(usage());
+            }
+            let value = value.trim();
+            entry[field] = if value.is_empty() {
+                Value::Null
+            } else {
+                json!(value)
+            };
+        }
+    }
+    for pin in unset {
+        out.insert(pin.clone(), Value::Null);
+    }
+    Ok((!out.is_empty()).then_some(out))
 }
 
 impl CompArgs {
@@ -1528,6 +1587,8 @@ impl CompArgs {
                 .then(|| self.remove_alternates.clone()),
             add_alternates: (!alternates.is_empty()).then_some(alternates),
             alternate_offers: (!alternate_offers.is_empty()).then_some(alternate_offers),
+            pin_data: pin_data_arg(&self.pin_data, &self.unset_pin_data)?,
+            footprint_only: self.footprint_only,
         })
     }
 }
@@ -3514,18 +3575,30 @@ enum ViaCmd {
 
 #[derive(Subcommand)]
 enum HoleCmd {
-    /// An unplated hole: --at and --drill, or --ops for several (all or nothing); refused, as route is, when it adds a DRC error (--allow-errors writes anyway).
+    /// A hole of no part: --at and --drill, unplated, or --plated with --pad (its ring) and an optional --net (a stitched mounting hole); or --ops for several (all or nothing); refused, as route is, when it adds a DRC error (--allow-errors writes anyway).
     Add {
         board: String,
         #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
         at: Option<String>,
         #[arg(long)]
         drill: Option<String>,
+        /// Plated through, with a ring of --pad on every copper layer.
+        #[arg(long, requires = "pad")]
+        plated: bool,
+        /// The ring's diameter: a plated hole's copper (with --plated).
+        #[arg(long, requires = "plated")]
+        pad: Option<String>,
+        /// The plated hole's net (with --plated); none for copper of no net.
+        #[arg(long, requires = "plated")]
+        net: Option<String>,
+        /// Its ring where nothing of its net connects (with --plated): keep (default), remove, remove_keep_ends.
+        #[arg(long, requires = "plated")]
+        unused: Option<String>,
         #[arg(long)]
         id: Option<String>,
-        /// JSON: [{at, drill, id?}]; integers are nanometres, strings lengths.
+        /// JSON: [{at, drill, plated?, pad?, net?, unused?, id?}]; integers are nanometres, strings lengths.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "OPS", conflicts_with_all = ["at", "drill", "id"])]
+        #[arg(long, value_name = "OPS", conflicts_with_all = ["at", "drill", "plated", "pad", "net", "unused", "id"])]
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
@@ -8064,10 +8137,14 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             vias: vias.clone(),
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Hole(HoleCmd::Add { board, at, drill, id, ops, expect })) => Request::BoardHoleAdd {
+        Command::Board(BoardCmd::Hole(HoleCmd::Add { board, at, drill, plated, pad, net, unused, id, ops, expect })) => Request::BoardHoleAdd {
             board: board.clone(),
             at: at.as_deref().map(|a| point_arg("--at", a)).transpose()?,
             drill: drill.clone(),
+            plated: *plated,
+            pad: pad.clone(),
+            net: net.clone(),
+            unused: unused.clone(),
             id: id.clone(),
             ops: ops.as_deref().map(|o| json_arg("--ops", o)).transpose()?,
             expected_revision: expect.expect.clone(),

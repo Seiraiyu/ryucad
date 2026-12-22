@@ -2620,6 +2620,7 @@ dependencies = [
  "ryu-standards",
  "ryucad-doc",
  "ryueda-parts",
+ "ryufield",
  "ryuformats",
  "ryukei",
  "ryumate",
@@ -2681,6 +2682,7 @@ dependencies = [
  "miniz_oxide 0.8.9",
  "pdf-writer",
  "rayon",
+ "regex-lite",
  "resvg",
  "ryu-board",
  "ryu-cfb",
@@ -2720,6 +2722,14 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "tar",
+]
+
+[[package]]
+name = "ryufield"
+version = "0.0.0"
+dependencies = [
+ "rayon",
+ "ryukei",
 ]
 
 [[package]]
@@ -2766,6 +2776,7 @@ dependencies = [
  "ryudfm",
  "ryueda",
  "ryueda-parts",
+ "ryufield",
  "ryuformats",
  "ryukei",
  "ryukei-testkit",

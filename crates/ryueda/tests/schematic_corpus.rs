@@ -36,30 +36,65 @@ mod rp2040_parts;
 #[path = "support/usb_si.rs"]
 mod usb_si;
 
-use assert_cmd::Command;
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::Path;
 
-/// `ryueda` in `dir`, in process, its IDs a fixed sequence.
-fn ryueda(dir: &Path, threads: usize, args: &[&str]) -> Value {
-    let mut cmd = Command::cargo_bin("ryueda").unwrap();
-    // No repository above the test's folder is found (#1004).
+/// `ryueda` in `dir` with nothing of this machine's: no repository above
+/// it (#1004), the preferences and the parts cache in `beside`'s `config`
+/// and `cache` (no catalogue this machine holds reaches the manifest or a
+/// score: `sch_part_sourcing` reads the cache), no person's distributor
+/// keys and no KiCad (a scenario sets its own).
+fn hermetic(dir: &Path, beside: &Path) -> std::process::Command {
+    use assert_cmd::cargo::CommandCargoExt;
+    let mut cmd = std::process::Command::cargo_bin("ryueda").unwrap();
     cmd.env("GIT_CEILING_DIRECTORIES", std::env::temp_dir());
     cmd.current_dir(dir)
-        .env("RYUEDA_NO_DAEMON", "1")
-        .env("RYUEDA_ID_SEED", "corpus")
-        .env("RAYON_NUM_THREADS", threads.to_string())
-        .env("RYUEDA_CONFIG_DIR", dir.join("..").join("config"));
-    // No person's distributor keys or API.
+        .env("RYUEDA_CONFIG_DIR", beside.join("config"))
+        .env("RYUEDA_CACHE_DIR", beside.join("cache"));
     for v in ryueda_parts::distributor::env_vars() {
         cmd.env_remove(v);
     }
-    // No KiCad of this machine's: a scenario sets its own.
     for v in ryueda_parts::kicad::env_vars() {
         cmd.env_remove(v);
     }
     cmd.env(ryueda_parts::kicad::INSTALLS_VAR, "");
+    cmd
+}
+
+/// The review of #1929: every way the corpus runs ryueda names its own
+/// parts cache, so the correctness manifest and the scores never read
+/// the machine's.
+#[test]
+fn the_corpus_reads_no_parts_cache_of_this_machines() {
+    let dir = tempfile::tempdir().unwrap();
+    let cmd = hermetic(dir.path(), dir.path());
+    let envs: Vec<(String, Option<String>)> = cmd
+        .get_envs()
+        .map(|(k, v)| {
+            (
+                k.to_string_lossy().into_owned(),
+                v.map(|v| v.to_string_lossy().into_owned()),
+            )
+        })
+        .collect();
+    let cache = envs
+        .iter()
+        .find(|(k, _)| k == "RYUEDA_CACHE_DIR")
+        .and_then(|(_, v)| v.clone());
+    assert_eq!(
+        cache.as_deref(),
+        Some(dir.path().join("cache").to_str().unwrap()),
+        "{envs:?}"
+    );
+}
+
+/// `ryueda` in `dir`, in process, its IDs a fixed sequence.
+fn ryueda(dir: &Path, threads: usize, args: &[&str]) -> Value {
+    let mut cmd = hermetic(dir, &dir.join(".."));
+    cmd.env("RYUEDA_NO_DAEMON", "1")
+        .env("RYUEDA_ID_SEED", "corpus")
+        .env("RAYON_NUM_THREADS", threads.to_string());
     let out = cmd.args(args).output().unwrap();
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["ok"], true, "{args:?}: {v}");
@@ -474,22 +509,10 @@ fn a_scene_is_drawn_within_its_bar() {
     let run = dir.path().join("run");
     let through = |args: &[&str]| {
         let t = Instant::now();
-        let mut cmd = Command::cargo_bin("ryueda").unwrap();
-        // No repository above the test's folder is found (#1004).
-        cmd.env("GIT_CEILING_DIRECTORIES", std::env::temp_dir());
-        cmd.current_dir(&board)
-            .env("RYUEDA_RUNTIME_DIR", &run)
+        let mut cmd = hermetic(&board, dir.path());
+        cmd.env("RYUEDA_RUNTIME_DIR", &run)
             .env("RYUEDA_IDLE_TIMEOUT", "60")
-            .env("RYUEDA_CONFIG_DIR", dir.path().join("config"))
             .env_remove("RYUEDA_NO_DAEMON");
-        for v in ryueda_parts::distributor::env_vars() {
-            cmd.env_remove(v);
-        }
-        // No KiCad of this machine's: a scenario sets its own.
-        for v in ryueda_parts::kicad::env_vars() {
-            cmd.env_remove(v);
-        }
-        cmd.env(ryueda_parts::kicad::INSTALLS_VAR, "");
         let out = cmd.args(args).output().unwrap();
         let took = t.elapsed();
         let v: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -715,9 +738,11 @@ fn nets_are_named_by_name_in_every_command() {
 /// Plan 3.A: titling the front end's three untitled regions gives back
 /// exactly design 519's sch_region_untitled points, so that fall is the
 /// titles alone, not a worse drawing. Since ryueda 18.B's readable IDs
-/// order its nets by name, IV_L_N's wires jog once (`sch_jog`, 2 points):
-/// 92 untitled, 98 titled, and the jog the only finding left. Release
-/// only.
+/// order its nets by name, IV_L_N's wires jog once (`sch_jog`, 2 points).
+/// Since ryueda 18.E the built-in `sch_name_convention` counts too: the
+/// rails +5VA and -5VA and the two `_N` nets aren't in the standard's
+/// form (4 findings, 8 points). So 84 untitled, 90 titled, and the jog
+/// and those four the only findings left. Release only.
 #[test]
 #[cfg_attr(debug_assertions, ignore)]
 fn amp_titled_scores_full() {
@@ -725,7 +750,7 @@ fn amp_titled_scores_full() {
     let (board, _) = fresh(dir.path(), "frontend");
     let d = ryueda(&board, 1, &["describe", "--block", "amp"]);
     let sheet = &d["blocks"][0]["sheets"][0];
-    assert_eq!(sheet["score"], 92, "{}", sheet["findings"]);
+    assert_eq!(sheet["score"], 84, "{}", sheet["findings"]);
     let untitled: Vec<String> = sheet["regions"]
         .as_array()
         .unwrap()
@@ -743,14 +768,25 @@ fn amp_titled_scores_full() {
     ryueda(&board, 1, &args);
     let d = ryueda(&board, 1, &["describe", "--block", "amp"]);
     let sheet = &d["blocks"][0]["sheets"][0];
-    assert_eq!(sheet["score"], 98, "{}", sheet["findings"]);
+    assert_eq!(sheet["score"], 90, "{}", sheet["findings"]);
     let left: Vec<&str> = sheet["findings"]
         .as_array()
         .unwrap()
         .iter()
         .map(|f| f["code"].as_str().unwrap())
         .collect();
-    assert_eq!(left, ["sch_jog"], "{}", sheet["findings"]);
+    assert_eq!(
+        left,
+        [
+            "sch_jog",
+            "sch_name_convention",
+            "sch_name_convention",
+            "sch_name_convention",
+            "sch_name_convention"
+        ],
+        "{}",
+        sheet["findings"]
+    );
 }
 
 /// `v` without its revisions, at any depth.
@@ -861,23 +897,10 @@ fn a_dry_run_is_the_commit() {
 /// `ryueda` in `dir` as `ryueda` does, its whole envelope, whether or not
 /// it succeeds.
 fn ryueda_envelope(dir: &Path, args: &[&str]) -> Value {
-    let mut cmd = Command::cargo_bin("ryueda").unwrap();
-    // No repository above the test's folder is found (#1004).
-    cmd.env("GIT_CEILING_DIRECTORIES", std::env::temp_dir());
-    cmd.current_dir(dir)
-        .env("RYUEDA_NO_DAEMON", "1")
+    let mut cmd = hermetic(dir, &dir.join(".."));
+    cmd.env("RYUEDA_NO_DAEMON", "1")
         .env("RYUEDA_ID_SEED", "corpus")
-        .env("RAYON_NUM_THREADS", "1")
-        .env("RYUEDA_CONFIG_DIR", dir.join("..").join("config"));
-    // No person's distributor keys or API.
-    for v in ryueda_parts::distributor::env_vars() {
-        cmd.env_remove(v);
-    }
-    // No KiCad of this machine's: a scenario sets its own.
-    for v in ryueda_parts::kicad::env_vars() {
-        cmd.env_remove(v);
-    }
-    cmd.env(ryueda_parts::kicad::INSTALLS_VAR, "");
+        .env("RAYON_NUM_THREADS", "1");
     let out = cmd.args(args).output().unwrap();
     serde_json::from_slice(&out.stdout).unwrap()
 }
@@ -3928,4 +3951,92 @@ fn two_branches_edit_one_rule_by_value() {
     assert_eq!(shown["effective"]["weight"], 3, "{shown}");
     let checked = ryueda(&board, 1, &["check"]);
     assert!(!checked.to_string().contains("rules/x.json"), "{checked}");
+}
+
+/// A committed fixture's folders (`tests/data/cli-fixtures/<name>`: its
+/// board and the passives library it names) copied under `dir`; the
+/// board's folder.
+fn committed(dir: &Path, name: &str) -> std::path::PathBuf {
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap() {
+            let e = e.unwrap();
+            let at = to.join(e.file_name());
+            if e.file_type().unwrap().is_dir() {
+                copy(&e.path(), &at);
+            } else {
+                std::fs::copy(e.path(), at).unwrap();
+            }
+        }
+    }
+    let from = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/cli-fixtures")
+        .join(name);
+    copy(&from, dir);
+    dir.join("board")
+}
+
+/// ryueda 18.E: each built-in correctness rule's findings on the
+/// committed designs (the fixtures, parts data and all), by code, count
+/// and refs, against a reviewed manifest. UPDATE_MANIFEST=1 writes it
+/// after a deliberate change (review it).
+#[test]
+fn the_correctness_rules_on_the_committed_designs() {
+    let mut lines = Vec::new();
+    for name in ["rp2040", "rp2040-tc", "breakout", "buck"] {
+        let dir = tempfile::tempdir().unwrap();
+        let at = committed(dir.path(), name);
+        ryueda(
+            &at,
+            1,
+            &[
+                "lint",
+                "configure",
+                "--severity",
+                "sch_testpoint_missing=warning",
+            ],
+        );
+        ryueda(&at, 1, &["layout"]);
+        let d = ryueda(&at, 1, &["describe"]);
+        let mut by: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+        for b in d["blocks"].as_array().unwrap() {
+            for s in b["sheets"].as_array().unwrap() {
+                for f in s["findings"].as_array().into_iter().flatten() {
+                    let Some(c) = f["code"]
+                        .as_str()
+                        .filter(|c| ryueda::correct::rule(c).is_some())
+                    else {
+                        continue;
+                    };
+                    let refs: Vec<&str> = f["refs"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .collect();
+                    by.entry(c.to_owned()).or_default().push(refs.join("+"));
+                }
+            }
+        }
+        for r in ryueda::correct::RULES.iter() {
+            let mut refs = by.remove(r.code).unwrap_or_default();
+            refs.sort();
+            lines.push(
+                format!("{name} {} {} {}", r.code, refs.len(), refs.join(" "))
+                    .trim_end()
+                    .to_owned(),
+            );
+        }
+    }
+    let text = lines.join("\n") + "\n";
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/corpus/correctness.txt");
+    if std::env::var_os("UPDATE_MANIFEST").is_some() {
+        std::fs::create_dir_all(Path::new(path).parent().unwrap()).unwrap();
+        std::fs::write(path, &text).unwrap();
+    }
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap_or_default(),
+        text,
+        "UPDATE_MANIFEST=1 after a deliberate change"
+    );
 }
