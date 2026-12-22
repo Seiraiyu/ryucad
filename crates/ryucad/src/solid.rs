@@ -384,6 +384,7 @@ pub(crate) mod tests {
             imports: BTreeMap::new(),
             views: BTreeMap::new(),
             appearance: None,
+            manufacture: None,
             explodes: Default::default(),
             explode_uses: Default::default(),
             motions: Default::default(),
