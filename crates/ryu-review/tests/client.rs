@@ -1,8 +1,10 @@
 //! The client against the stand-in service.
 
+use ryu_review::testing::Http10;
 use ryu_review::testing::{Fake, json};
 use ryu_review::{Client, Product};
 use serde_json::json as j;
+use std::time::Duration;
 
 #[test]
 fn a_product_names_itself_and_finds_its_service() {
@@ -442,4 +444,35 @@ fn the_spool_keeps_bytes_as_files_and_links_them() {
 
 fn blake3_hex(b: &[u8]) -> String {
     ryu_review::testing::blake3_hex(b)
+}
+
+/// #1452: an HTTP/1.0 server closes after each answer without saying so,
+/// and holds the socket a moment after `has`. The `PUT` that follows goes
+/// on the closing connection, fails before any answer, and goes again on
+/// a fresh one, so it is stored once. With `Connection: close` it goes
+/// on a new connection from the start.
+#[test]
+fn a_put_by_hash_survives_an_http_1_0_server_closing() {
+    let h = "ab".repeat(32);
+    for close in [false, true] {
+        let s = Http10::start(close, Duration::from_millis(300));
+        let c = Client::new(&s.url, "t");
+        let has = c
+            .post(
+                "/repos/acme/w/documents/has",
+                &j!({"schema": 1, "blake3": [h]}),
+            )
+            .unwrap();
+        assert_eq!(has["held"], j!([]));
+        let put = c
+            .put_bytes(&format!("/repos/acme/w/documents/{h}"), b"pdf")
+            .unwrap_or_else(|e| panic!("close {close}: {e}"));
+        assert_eq!(put["schema"], 1, "{put}");
+        let seen = s.seen.lock().unwrap().clone();
+        assert_eq!(
+            seen.iter().filter(|(m, _)| m == "PUT").count(),
+            1,
+            "{seen:?}"
+        );
+    }
 }

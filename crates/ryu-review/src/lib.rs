@@ -98,13 +98,29 @@ pub fn token_from(
         })
 }
 
-/// A client of the hosted review service: its URL, the token it sends
-/// and the HTTP agent.
+/// A client of the hosted review service: its URL, the token it sends,
+/// its user agent and the HTTP agent.
 #[derive(Clone)]
 pub struct Client {
     base: String,
     token: String,
+    user_agent: String,
     agent: ureq::Agent,
+}
+
+/// What sending a request gives.
+type Sent = core::result::Result<ureq::http::Response<ureq::Body>, ureq::Error>;
+
+/// An agent of ours: answers of any status, a minute in all, as
+/// `user_agent`. A new one has no connections, so its first request opens
+/// one.
+fn agent(user_agent: &str) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(60)))
+        .user_agent(user_agent)
+        .build()
+        .into()
 }
 
 impl Client {
@@ -119,16 +135,11 @@ impl Client {
 
     /// [`Client::new`] naming itself `agent` (`ryucad/0.10.0`).
     pub fn with_agent(base: &str, token: &str, agent: &str) -> Client {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .timeout_global(Some(Duration::from_secs(60)))
-            .user_agent(agent)
-            .build()
-            .into();
         Client {
             base: base.trim_end_matches('/').to_owned(),
             token: token.to_owned(),
-            agent,
+            user_agent: agent.to_owned(),
+            agent: self::agent(agent),
         }
     }
 
@@ -140,14 +151,30 @@ impl Client {
         format!("Bearer {}", self.token)
     }
 
+    /// `send` on the client's agent and, when that fails with an I/O error
+    /// before any answer, once more on a fresh agent, so on a new
+    /// connection. An HTTP/1.0 server closes after each answer without
+    /// saying so, and ureq 3.5 (ureq-proto 0.6.5) pools such a connection,
+    /// so the next request can go on one the server is closing (#1452).
+    /// Only for requests that may run twice: GETs, PUTs by content hash
+    /// and read-only POSTs ([`Client::post_read`]). The retry shows in no
+    /// answer.
+    fn again(&self, send: impl Fn(&ureq::Agent) -> Sent) -> Sent {
+        match send(&self.agent) {
+            Err(ureq::Error::Io(_)) => send(&agent(&self.user_agent)),
+            r => r,
+        }
+    }
+
     /// `GET /api/v1{path}`.
     pub fn get(&self, path: &str) -> Result<Value> {
-        let r = self
-            .agent
-            .get(&self.api(path))
-            .header("Authorization", &self.bearer())
-            .header("Accept", "application/json")
-            .call();
+        let url = self.api(path);
+        let r = self.again(|a| {
+            a.get(&url)
+                .header("Authorization", &self.bearer())
+                .header("Accept", "application/json")
+                .call()
+        });
         self.answer(r)
     }
 
@@ -164,31 +191,37 @@ impl Client {
     }
 
     /// `PUT /api/v1{path}` with `bytes` as the body
-    /// (`application/octet-stream`).
+    /// (`application/octet-stream`): a path naming the bytes' hash, so it
+    /// may be sent twice.
     pub fn put_bytes(&self, path: &str, bytes: &[u8]) -> Result<Value> {
-        let r = self
-            .agent
-            .put(&self.api(path))
-            .header("Authorization", &self.bearer())
-            .header("Accept", "application/json")
-            .header("Content-Type", "application/octet-stream")
-            .send(bytes);
+        let url = self.api(path);
+        let r = self.again(|a| {
+            a.put(&url)
+                .header("Authorization", &self.bearer())
+                .header("Accept", "application/json")
+                .header("Content-Type", "application/octet-stream")
+                .send(bytes)
+        });
         self.answer(r)
     }
 
     /// [`Client::put_bytes`] with the file at `file` streamed as the body,
-    /// never read whole into memory.
+    /// never read whole into memory, and opened again for a second try.
     pub fn put_file(&self, path: &str, file: &std::path::Path) -> Result<Value> {
-        let mut f = std::fs::File::open(file).map_err(|e| Error::io(file, &e))?;
-        let len = f.metadata().map_err(|e| Error::io(file, &e))?.len();
-        let r = self
-            .agent
-            .put(&self.api(path))
-            .header("Authorization", &self.bearer())
-            .header("Accept", "application/json")
-            .header("Content-Type", "application/octet-stream")
-            .header("Content-Length", &len.to_string())
-            .send(ureq::SendBody::from_reader(&mut f));
+        let len = std::fs::File::open(file)
+            .and_then(|f| f.metadata())
+            .map_err(|e| Error::io(file, &e))?
+            .len();
+        let url = self.api(path);
+        let r = self.again(|a| {
+            let mut f = std::fs::File::open(file).map_err(ureq::Error::Io)?;
+            a.put(&url)
+                .header("Authorization", &self.bearer())
+                .header("Accept", "application/json")
+                .header("Content-Type", "application/octet-stream")
+                .header("Content-Length", &len.to_string())
+                .send(ureq::SendBody::from_reader(&mut f))
+        });
         self.answer(r)
     }
 
@@ -218,11 +251,15 @@ impl Client {
         } else {
             url.to_owned()
         };
-        let mut req = self.agent.get(&full);
-        if full.starts_with(&format!("{}/", self.base)) {
-            req = req.header("Authorization", &self.bearer());
-        }
-        let mut resp = req.call().map_err(|e| self.unreachable(&e))?;
+        let ours = full.starts_with(&format!("{}/", self.base));
+        let r = self.again(|a| {
+            let mut req = a.get(&full);
+            if ours {
+                req = req.header("Authorization", &self.bearer());
+            }
+            req.call()
+        });
+        let mut resp = r.map_err(|e| self.unreachable(&e))?;
         let status = resp.status().as_u16();
         if !(200..300).contains(&status) {
             let text = resp.body_mut().read_to_string().unwrap_or_default();
