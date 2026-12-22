@@ -89,8 +89,10 @@ fn rectangle(w: &str, h: &str, at: [f64; 2]) -> Value {
 /// smaller one `lb` on a datum plane `dl` 10 mm above it as `lf` (circles:
 /// a loft of squares is four spline faces whose self-intersection check
 /// takes a debug build tens of seconds on every rebuild from nothing); a
-/// box `tb` split by a surface wall `tw` across it as `tsp`; and a
-/// reference import of OCCT's box, which edits make a solid and back.
+/// box `tb` split by a surface wall `tw` across it as `tsp`; a text
+/// `label` on xy (cap height `h / 2`, tracking `r / 10`) extruded down as
+/// `te`; and a reference import of OCCT's box, which edits make a solid
+/// and back.
 fn project() -> (tempfile::TempDir, Session) {
     let dir = tempfile::tempdir().unwrap();
     ryucad::server::init(dir.path(), None).unwrap();
@@ -350,6 +352,24 @@ fn project() -> (tempfile::TempDir, Session) {
         &mut s,
         json!({"type": "split", "id": "tsp", "target": "tb", "tool": "tw"}),
     );
+    // A text `label` on xy below the box, its cap height and tracking
+    // read from h and r, extruded down as `te` (ryucad 55.B).
+    add(&mut s, json!({"type": "sketch", "id": "tt"}));
+    must(
+        &mut s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "tt", "ops": [
+            {"op": "add", "id": "ta", "type": "point", "at": [2, 2]},
+            {"op": "add", "type": "fix", "a": "ta"},
+            {"op": "add", "id": "label", "type": "text", "text": "RYU", "height": "h / 2",
+             "spacing": "r / 10", "at": "ta"}
+        ]}),
+    );
+    add(
+        &mut s,
+        json!({"type": "extrude", "id": "te", "sketch": "tt", "reverse": true,
+               "extent": {"type": "blind", "length": "1 mm"}}),
+    );
     // A reference import of OCCT's box, which edits convert and back.
     let file = format!(
         "{}/../ryustep/tests/data/occt/box_ap214.stp",
@@ -370,10 +390,20 @@ fn mm(g: &mut Lcg, lo: u64, hi: u64) -> String {
 fn edit(g: &mut Lcg, s: &mut Session) {
     let (method, params) = match g.next_u64() % 28 {
         0 => ("param.set", json!({"parameters": {"w": mm(g, 15, 30)}})),
-        1 => (
-            "param.set",
-            json!({"parameters": {"h": mm(g, 6, 14), "d": mm(g, 2, 8)}}),
-        ),
+        1 => {
+            // h, then d, as the parameters' object drew them before.
+            let h = mm(g, 6, 14);
+            let d = mm(g, 2, 8);
+            // The label's string follows h, drawing nothing more.
+            let text = if h.len() % 2 == 0 { "RYU" } else { "RYUCAD" };
+            let _ = call(
+                s,
+                "sketch.edit",
+                json!({"part": "p", "sketch": "tt",
+                       "ops": [{"op": "set", "id": "label", "text": text}]}),
+            );
+            ("param.set", json!({"parameters": {"h": h, "d": d}}))
+        }
         2 => ("param.set", json!({"parameters": {"r": mm(g, 1, 4)}})),
         3 => (
             "sketch.edit",
