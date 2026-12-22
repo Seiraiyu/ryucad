@@ -342,8 +342,9 @@ pub enum Request {
         /// Its height above the board, a length (ryueda 9.C).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         height: Option<String>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        ops: Vec<Value>,
+        /// The batch's ops (`fpedit::FootprintOp`): a list, or one op.
+        #[serde(default, skip_serializing_if = "crate::input::Ops::is_empty")]
+        ops: crate::input::Ops<crate::fpedit::FootprintOp>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -367,8 +368,9 @@ pub enum Request {
         /// Its height above the board, a length, or `none` (ryueda 9.C).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         height: Option<String>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        ops: Vec<Value>,
+        /// The batch's ops (`fpedit::FootprintOp`): a list, or one op.
+        #[serde(default, skip_serializing_if = "crate::input::Ops::is_empty")]
+        ops: crate::input::Ops<crate::fpedit::FootprintOp>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },

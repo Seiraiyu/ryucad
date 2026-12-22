@@ -2006,7 +2006,7 @@ fn dispatch(
             id.as_deref(),
             mount.as_deref(),
             height.as_deref(),
-            &ops,
+            &crate::input::values(&ops.0),
             expected_revision.as_deref(),
         ),
         Request::FootprintEdit {
@@ -2030,7 +2030,7 @@ fn dispatch(
                 flags,
                 height,
             },
-            &ops,
+            &crate::input::values(&ops.0),
             expected_revision.as_deref(),
         ),
         Request::FootprintDelete {

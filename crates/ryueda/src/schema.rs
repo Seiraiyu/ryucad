@@ -49,6 +49,33 @@ macro_rules! flag {
 /// Every JSON-valued flag, one entry each; the typing tasks add theirs.
 pub const FLAGS: &[Flag] = &[
     flag!(
+        "footprint create",
+        "ops",
+        "/ops",
+        crate::input::Ops<crate::fpedit::FootprintOp>,
+        [
+            {"op": "add", "pad": null, "number": "1", "kind": "smd", "shape": "rect",
+             "at": [0, 0], "size": ["1 mm", "1 mm"], "layers": ["copper.top", "mask.top"]},
+            {"op": "add", "graphic": null, "type": "rect", "layer": "courtyard.top",
+             "start": ["-1", "1"], "end": ["1", "-1"], "width": "0.05"},
+            {"op": "add", "field": "reference", "layer": "silk.top",
+             "at": [0, "1.5"], "size": ["1", "1"]}
+        ]
+    ),
+    flag!(
+        "footprint edit",
+        "ops",
+        "/ops",
+        crate::input::Ops<crate::fpedit::FootprintOp>,
+        [
+            {"op": "set", "pad": "p1", "size": ["0.6", "0.7"]},
+            {"op": "move", "pad": "p2", "by": ["0.1", 0]},
+            {"op": "add", "pad": null, "number": "3", "kind": "npth", "shape": "circle",
+             "at": [0, "2"], "size": ["3", "3"], "drill": {"shape": "round", "diameter": "3"},
+             "layers": ["copper.all"]}
+        ]
+    ),
+    flag!(
         "symbol create",
         "pins",
         "/pins",

@@ -1289,9 +1289,10 @@ enum FootprintCmd {
         /// height keepouts judge.
         #[arg(long)]
         height: Option<String>,
-        /// A JSON list of ops. @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_parser = ops, default_value = "[]")]
-        ops: Ops,
+        /// A JSON list of ops on pads, graphics, keepouts, fields and
+        /// models, or one op. @FILE reads it from FILE, - from stdin.
+        #[arg(long, value_name = "JSON", default_value = "[]")]
+        ops: String,
         #[command(flatten)]
         expect: Expect,
     },
@@ -1328,9 +1329,10 @@ enum FootprintCmd {
         /// No flags.
         #[arg(long)]
         no_flags: bool,
-        /// A JSON list of ops. @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_parser = ops, default_value = "[]")]
-        ops: Ops,
+        /// A JSON list of ops on pads, graphics, keepouts, fields and
+        /// models, or one op. @FILE reads it from FILE, - from stdin.
+        #[arg(long, value_name = "JSON", default_value = "[]")]
+        ops: String,
         #[command(flatten)]
         expect: Expect,
     },
@@ -5680,7 +5682,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 id: id.clone(),
                 mount: mount.clone(),
                 height: height.clone(),
-                ops: ops.0.clone(),
+                ops: json_typed("--ops", "/ops", ops)?,
                 expected_revision: expect.expect.clone(),
             }
         }
@@ -5700,7 +5702,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 mount: mount.clone(),
                 flags: list(*no_flags, flags),
                 height: height.clone(),
-                ops: ops.0.clone(),
+                ops: json_typed("--ops", "/ops", ops)?,
                 expected_revision: expect.expect.clone(),
             }
         }

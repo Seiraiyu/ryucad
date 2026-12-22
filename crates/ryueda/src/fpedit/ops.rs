@@ -895,4 +895,33 @@ mod tests {
         let e = fault(json!([{"op": "set", "model": 0, "ryucad": {}}]));
         assert_eq!(e.details["pointer"], "/ops/0/ryucad");
     }
+
+    /// The wire reads the same types: a fault points below the params,
+    /// and the server applies exactly what was sent.
+    #[test]
+    fn the_wire_reads_footprint_ops_typed() {
+        use crate::proto::Request;
+        let e = Request::from_rpc(
+            "footprint.edit",
+            Some(json!({"footprint": "f", "ops": [{"op": "set", "pad": "p1", "kind": "smt"}]})),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::InvalidDocument);
+        assert_eq!(e.details["pointer"], "/ops/0/kind");
+        let op = json!({"op": "add", "pad": null, "kind": "smd", "shape": "rect",
+            "at": [0, 0], "size": ["1", "1"], "layers": ["copper.top"]});
+        let r =
+            Request::from_rpc("footprint.create", Some(json!({"name": "F", "ops": op}))).unwrap();
+        let Request::FootprintCreate { ops, .. } = r else {
+            panic!("footprint.create")
+        };
+        assert_eq!(input::values(&ops.0), vec![op]);
+        // No ops: none written into the activity log's params.
+        let r = Request::from_rpc("footprint.create", Some(json!({"name": "F"}))).unwrap();
+        assert!(
+            serde_json::to_value(&r).unwrap()["params"]
+                .get("ops")
+                .is_none()
+        );
+    }
 }

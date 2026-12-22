@@ -15607,6 +15607,37 @@ fn a_footprint_is_created_from_the_cli() {
     );
 }
 
+/// `--ops` read typed (ryueda 15.C): a fault names the field at fault
+/// and what it wanted (#1574's drill), and one op alone is a list of one.
+#[test]
+fn footprint_ops_faults_point_at_the_field() {
+    let p = Pair::projects();
+    let e = p.fails(
+        &["footprint", "create", "Hole", "--ops", r#"[{"op": "add", "pad": null, "kind": "npth", "shape": "circle", "at": [0, 0], "size": ["3", "3"], "drill": {"diameter": "3"}, "layers": ["copper.all"]}]"#],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/ops/0/drill/shape", "{e}");
+    let e = p.fails(
+        &["footprint", "create", "X", "--ops", r#"[{"op": "add", "graphic": null, "type": "rect", "layer": "courtyard.top", "keeps": ["tracks"]}]"#],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/ops/0/keeps", "{e}");
+    assert!(
+        e["details"]["known"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("width")),
+        "{e}"
+    );
+    let made = p.ok(&[
+        "footprint", "create", "One", "--ops",
+        r#"{"op": "add", "pad": null, "number": "1", "kind": "smd", "shape": "rect", "at": [0, 0], "size": ["1", "1"], "layers": ["copper.top"]}"#,
+    ]);
+    assert_eq!(made["added"], json!(["p1"]), "{made}");
+}
+
 #[test]
 fn a_footprint_is_edited_and_its_boards_are_checked_again() {
     let p = Pair::breakout();
