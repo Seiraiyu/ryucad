@@ -314,6 +314,24 @@ impl EntityRef {
         // in the solid as the model shows it.
         let shown = built.shown(&solids);
         let Some(shown) = shown.iter().find(|s| *s.solid == self.feature) else {
+            // An insert's own ID names no solid: its solids are keyed
+            // `<insert>/<source key>` (#1700).
+            let inserted: Vec<&str> = shown
+                .iter()
+                .map(|s| s.solid)
+                .filter(|k| k.is_path() && k.founder_str() == self.feature.as_str())
+                .map(|k| k.as_str())
+                .collect();
+            if !inserted.is_empty() {
+                return Err(missing(&format!(
+                    "{} inserts solids {}; name one as <part>/<key>, its entity as <part>/<key>/<name>",
+                    self.feature,
+                    inserted.join(", ")
+                ))
+                .with("part", &self.part)
+                .with("feature", &self.feature)
+                .with("solids", inserted));
+            }
             let what = match solids.consumer(&self.feature) {
                 Some(by) => format!("{by} consumed its solid"),
                 None => "the feature founds no solid; name a solid by the feature that founded it"

@@ -70,6 +70,46 @@ pub fn locate_at(
 ) -> Result<Vec<Located>> {
     let r = EntityRef::parse(reference)?;
     let assembly = crate::part::part_kind(session.project().part(&r.part)?) == PartKind::Assembly;
+    // A part's inserted solid by its key, whole or with a name, at any
+    // depth (#1700): read against the keys its model shows, before the
+    // segment count would read it as something else.
+    if !assembly {
+        let model = session.model(&r.part, rev)?;
+        let keys = shown_keys(&model);
+        if let Some((key, name)) = crate::entity::solid_in_part(reference, &keys) {
+            let mut out = Vec::new();
+            for o in model.occurrences.iter().filter(|o| o.path.is_empty()) {
+                for s in o.solids.iter().filter(|s| s.founder == key) {
+                    let (entity, kind) = match &name {
+                        None => (Entity::Body, "solid"),
+                        Some(n) => match named(&s.built.body, n) {
+                            Some(e @ Entity::Face(_)) => (e, "face"),
+                            Some(e @ Entity::Edge(_)) => (e, "edge"),
+                            Some(e) => (e, "vertex"),
+                            None => continue,
+                        },
+                    };
+                    out.push(Located {
+                        part: o.part.clone(),
+                        solid: s.founder.clone(),
+                        built: s.built.clone(),
+                        entity,
+                        pose: o.pose,
+                        kind,
+                    });
+                }
+            }
+            if out.is_empty() {
+                return Err(Error::new(
+                    Code::NotFound,
+                    format!("{reference}: solid {key} has no such entity"),
+                )
+                .with("entity", reference)
+                .with("solids", &keys));
+            }
+            return Ok(out);
+        }
+    }
     let whole_solid = !assembly && (r.is_occurrence() || !r.path.is_empty());
     // Resolving judges the working files; at another revision the model's
     // own names decide (a sketch entity there reaches no solid).
@@ -130,12 +170,31 @@ pub fn locate_at(
         }
     }
     if out.is_empty() {
-        return Err(
-            Error::new(Code::NotFound, format!("{reference} reaches no solid"))
-                .with("entity", reference),
-        );
+        let mut e = Error::new(Code::NotFound, format!("{reference} reaches no solid"))
+            .with("entity", reference);
+        if !assembly {
+            let keys = shown_keys(&model);
+            let list: Vec<&str> = keys.iter().map(Id::as_str).collect();
+            e.message = format!(
+                "{reference} reaches no solid; the part's solids are {}",
+                list.join(", ")
+            );
+            e = e.with("solids", list);
+        }
+        return Err(e);
     }
     Ok(out)
+}
+
+/// The solid keys a part's model shows: its founders' and its inserted
+/// solids' (`<insert>/<key>`, #1700).
+fn shown_keys(model: &crate::assembly::Model) -> Vec<Id> {
+    model
+        .occurrences
+        .iter()
+        .filter(|o| o.path.is_empty())
+        .flat_map(|o| o.solids.iter().map(|s| s.founder.clone()))
+        .collect()
 }
 
 /// `measure_failed` for a kernel refusal, naming the references.
