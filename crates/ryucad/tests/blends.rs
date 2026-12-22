@@ -630,3 +630,55 @@ fn the_kernels_pedestal_is_this_builders() {
         path.display()
     );
 }
+
+/// #1835 through the protocol: a cylinder of radius 10 mm cut by a plane
+/// tilted 0.3 rad through z = 15 mm, so its rim is an ellipse whose least
+/// curvature radius is 10 cos 0.3 = 9.553 mm. At 5 mm, past half of it,
+/// the fillet is a pipe banded between its feet and builds. At 9 mm the
+/// section leans past the rim's centres of curvature and is refused
+/// `radius_too_large`, its hint giving the rim's least curvature radius.
+#[test]
+fn a_slanted_rim_is_filleted_past_half_its_curvature_or_says_how_curved_it_is() {
+    let t: f64 = 0.3;
+    for r in [5.0, 9.0] {
+        let (_dir, mut s) = project();
+        add(
+            &mut s,
+            json!({"type": "cylinder", "id": "c", "params": {"radius": 10, "height": 20}}),
+        );
+        add(
+            &mut s,
+            json!({"type": "box", "id": "cut", "operation": "cut", "targets": ["c"],
+                   "params": {"x": 60, "y": 60, "z": 30},
+                   "placement": {"origin": [-30, -30.0 * t.cos(), 15.0 - 30.0 * t.sin()],
+                                 "z": [0, -t.sin(), t.cos()], "x": [1, 0, 0]}}),
+        );
+        let rim: Vec<String> = edge_ends(&mut s, "cut", "c")
+            .into_iter()
+            .filter(|(_, p, q)| p[2] > 10.0 && q[2] > 10.0)
+            .map(|(e, ..)| e)
+            .collect();
+        assert_eq!(rim.len(), 1);
+        add(
+            &mut s,
+            json!({"type": "fillet", "id": "f", "radius": r, "edges": rim}),
+        );
+        if r == 5.0 {
+            must(&mut s, "rebuild", json!({"part": "p"}));
+            solid_body(&mut s, "f", "c");
+            continue;
+        }
+        let e = call(&mut s, "rebuild", json!({"part": "p"})).unwrap_err();
+        let f = &e.details["parts"][0]["features"][2]["error"];
+        assert_eq!(
+            (f["code"].as_str(), f["details"]["reason"].as_str()),
+            (Some("blend_failed"), Some("radius_too_large")),
+            "{f}"
+        );
+        let hint = f["details"]["hint"].as_str().expect("a hint");
+        assert!(
+            hint.contains("past half this edge's least curvature radius (about 9.5"),
+            "{hint}"
+        );
+    }
+}
