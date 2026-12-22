@@ -298,6 +298,17 @@ enum Why {
     DocEdit(&'static str),
     /// `board.document.export` to this file: its bytes are written there.
     DocExport(String),
+    /// The Library tile's reads (ryueda 19.E): `lib.list`, a library's
+    /// list of one kind, a search with its params, and the chosen
+    /// object's page and previews, by reference.
+    LibList,
+    LibRows(String, crate::core::library::Kind),
+    LibSearch(Value),
+    LibShow(String),
+    LibSymbol(String),
+    LibFootprint(String),
+    /// `release.list --part` of this project's own component.
+    LibRelease(String),
     Quiet,
 }
 
@@ -453,6 +464,10 @@ pub struct Window {
     /// Documents were opened: the app opens the Documents tile
     /// ([`Window::take_open_documents`]).
     open_documents: bool,
+    /// The Library tile's libraries, filter and page (ryueda 19.E).
+    pub library: crate::core::library::Library,
+    /// The Library tile was asked for ([`Window::take_open_library`]).
+    open_library: bool,
     /// The Lint rules tile's rows (ryueda 18.D): `lint.rule.list`.
     pub lint_rules: crate::core::lintrules::LintRules,
     /// What a headless test's detached link was sent.
@@ -624,6 +639,8 @@ impl Window {
             unit: ryueda::units::Unit::Mm,
             documents: Default::default(),
             open_documents: false,
+            library: Default::default(),
+            open_library: false,
             lint_rules: Default::default(),
             #[cfg(test)]
             test: None,
@@ -724,7 +741,14 @@ impl Window {
     /// Starts a comment of `kind` pinned to the selection (none: the
     /// draft waits for an area or pins).
     pub fn comment_on_selection(&mut self, kind: crate::core::comments::Type) {
-        self.comments.draft = Some(crate::core::comments::Draft::on(kind, &self.selection));
+        let refs = self.selection.clone();
+        self.comment_on(kind, &refs);
+    }
+
+    /// Starts a comment of `kind` pinned to `refs` in the Comments tile
+    /// (the Library tile's Request…, ryueda 19.E).
+    pub fn comment_on(&mut self, kind: crate::core::comments::Type, refs: &[String]) {
+        self.comments.draft = Some(crate::core::comments::Draft::on(kind, refs));
         self.open_comments = true;
     }
 
@@ -1409,6 +1433,68 @@ impl Window {
 
     /// Whether documents were opened since the last call: the app opens
     /// the Documents tile.
+    /// View > Library (ryueda 19.E): the tile, its libraries asked again.
+    pub fn open_library(&mut self) {
+        self.open_library = true;
+        self.send(req("lib.list", json!({})), Why::LibList);
+    }
+
+    pub fn take_open_library(&mut self) -> bool {
+        std::mem::take(&mut self.open_library)
+    }
+
+    /// The Library tile's filter moved: its conditions searched again
+    /// when they changed, the rows narrowed to what the search finds.
+    pub fn library_search(&mut self) {
+        let ask = self.library.filter.search();
+        if ask == self.library.searched {
+            return;
+        }
+        self.library.searched = ask.clone();
+        self.library.found = None;
+        if let Some(a) = ask {
+            self.send(req("parts.search", a.clone()), Why::LibSearch(a));
+        }
+    }
+
+    /// Chooses a library object for the Library tile's page: a
+    /// component's `libcomp.show` (its previews follow it), a symbol's or
+    /// a footprint's preview.
+    pub fn library_choose(&mut self, kind: crate::core::library::Kind, reference: &str) {
+        use crate::core::library::Kind;
+        self.library.choose(kind, reference);
+        let r = reference.to_owned();
+        match kind {
+            Kind::Libcomp => {
+                self.send(req("libcomp.show", json!({"libcomp": r})), Why::LibShow(r));
+            }
+            Kind::Symbol => self.ask_library_symbol(&r),
+            Kind::Footprint => self.ask_library_footprint(&r),
+        }
+    }
+
+    fn ask_library_symbol(&mut self, r: &str) {
+        let theme = if self.dark { "dark" } else { "light" };
+        self.send(
+            req("symbol.scene", json!({"symbol": r, "theme": theme})),
+            Why::LibSymbol(r.to_owned()),
+        );
+    }
+
+    fn ask_library_footprint(&mut self, r: &str) {
+        self.send(
+            req("footprint.scene", json!({"footprint": r})),
+            Why::LibFootprint(r.to_owned()),
+        );
+    }
+
+    /// Where the open design places library component `reference`, by
+    /// designator (ryueda 19.E).
+    pub fn library_where_used(&self, reference: &str) -> Vec<(String, String)> {
+        let design = self.shown.design.clone().unwrap_or_default();
+        crate::core::library::where_used(self.nav.occurrences_of(&design), reference)
+    }
+
     pub fn take_open_documents(&mut self) -> bool {
         std::mem::take(&mut self.open_documents)
     }
@@ -2414,6 +2500,17 @@ impl Window {
                     Why::DocList(b) if self.documents.board.as_deref() == Some(b.as_str()) => {
                         self.documents.error = Some(e);
                     }
+                    Why::LibList => self.library.error = Some(e),
+                    // A search that fails narrows to nothing, and says why.
+                    Why::LibSearch(a) if self.library.searched.as_ref() == Some(&a) => {
+                        self.library.found = Some(Default::default());
+                        self.library.page.error = Some(e);
+                    }
+                    Why::LibShow(r) | Why::LibSymbol(r) | Why::LibFootprint(r)
+                        if self.library.page.reference == r =>
+                    {
+                        self.library.page.error = Some(e);
+                    }
                     Why::DocEdit(title) => {
                         self.documents.saving = false;
                         self.documents.added_from = None;
@@ -2644,6 +2741,66 @@ impl Window {
             }
             // For a board or document no longer shown.
             Why::DocList(_) | Why::DocShow(..) | Why::DocLint(..) => {}
+            Why::LibList => {
+                self.library.listed(&v);
+                for (alias, kind) in self.library.unlisted() {
+                    let p = if alias == "self" {
+                        json!({})
+                    } else {
+                        json!({"library": alias})
+                    };
+                    self.send(req(kind.list().0, p), Why::LibRows(alias, kind));
+                }
+            }
+            Why::LibRows(alias, kind) => self.library.rows_of(&alias, kind, &v),
+            Why::LibSearch(a) if self.library.searched.as_ref() == Some(&a) => {
+                self.library.found = Some(crate::core::library::found(&v));
+            }
+            Why::LibShow(r) if self.library.page.reference == r => {
+                // This project's own component may be a released part.
+                if let ["lib", "self", "libcomp", id] = r.split('/').collect::<Vec<_>>()[..] {
+                    self.send(
+                        req("release.list", json!({"part": id})),
+                        Why::LibRelease(r.clone()),
+                    );
+                }
+                self.library.page.show = Some(v);
+                let (symbol, footprint) = self.library.page.parts();
+                if let Some(s) = symbol {
+                    self.ask_library_symbol(&s);
+                }
+                if let Some(f) = footprint {
+                    self.ask_library_footprint(&f);
+                }
+            }
+            Why::LibSymbol(r)
+                if self.library.page.reference == r
+                    || self.library.page.parts().0.as_deref() == Some(r.as_str()) =>
+            {
+                self.library.page.symbol = crate::core::scene::Scene::from_json(&v);
+            }
+            Why::LibFootprint(r)
+                if self.library.page.reference == r
+                    || self.library.page.parts().1.as_deref() == Some(r.as_str()) =>
+            {
+                self.library.page.facts = crate::core::library::Facts::of(&v);
+                match crate::core::board::Board::from_json(&v) {
+                    Ok(b) => self.library.page.footprint = Some(b),
+                    Err(m) => {
+                        self.library.page.error =
+                            Some(ryu_doc::error::Error::new(Code::Internal, m));
+                    }
+                }
+            }
+            Why::LibRelease(r) if self.library.page.reference == r => {
+                self.library.page.release = crate::core::library::release_of(&v);
+            }
+            // For a search or an object no longer the tile's.
+            Why::LibSearch(_)
+            | Why::LibShow(_)
+            | Why::LibSymbol(_)
+            | Why::LibFootprint(_)
+            | Why::LibRelease(_) => {}
             // `handle` wrote it, with its bytes.
             Why::DocExport(_) => {}
             Why::LintRules => self.lint_rules.set(&v),
