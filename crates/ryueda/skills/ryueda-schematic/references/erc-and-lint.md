@@ -56,3 +56,31 @@ ryueda lint configure --weight sch_crossings=4 --severity sch_density=off --pref
 ```
 
 The weights score the drawn sheet. They don't steer the layout: use place instructions for that.
+
+## Correctness rules
+
+Twelve built-in `sch_*` rules judge the schematic's electrical correctness while it is drawn. Their findings are in `ryueda lint`, `describe` (they cost the sheet's score) and `check` (all but `sch_part_sourcing`). DNP and footprint-only parts are never their subject.
+
+| Code | Default | Finds |
+| --- | --- | --- |
+| `sch_input_floating` | error | an input on no net, or on a net nothing drives |
+| `sch_decoupling_missing` | warning | a part's supply pins short of bypass capacitors (its `decoupling` parameter, else one per supply pin) |
+| `sch_pull_missing` | warning | an open-drain output, or a reset, enable or boot pin, with no pull to a rail |
+| `sch_level_mismatch` | warning | an input whose high threshold the driving level doesn't clear by ten percent |
+| `sch_input_overvoltage` | error | a net more than 0.3 V over a pin's limit (its `tolerant`, else its domain) |
+| `sch_cap_rating` | warning | a capacitor rated under 1.5 times the voltage across it |
+| `sch_resistor_power` | warning | a resistor between two rails dissipating over half its rating |
+| `sch_regulator_input` | error | a regulator's input above its `max_input_voltage` |
+| `sch_connector_unprotected` | warning | a USB or `external` connector's signal with no TVS, diode or series part |
+| `sch_testpoint_missing` | off | a rail, reset or debug net with no test point |
+| `sch_name_convention` | warning | a name not in `standards.json`'s `naming` or `active_low` form |
+| `sch_part_sourcing` | warning | a single-source part, or one the parts cache says is out of stock or at end of life |
+
+They read a library component's per-pin I/O data: give a pin its domain, limits and role, then explain a rule or turn one on.
+
+```text
+ryueda libcomp edit rp2040_rp2040 --pin-data GPIO0=domain:IOVDD,tolerant:3.63V
+ryueda lint configure --severity sch_testpoint_missing=warning
+ryueda lint --explain sch_level_mismatch
+```
+

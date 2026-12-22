@@ -3337,7 +3337,23 @@ fn the_bucks_search_and_sites_are_within_their_bars() {
         "--candidates",
         "3",
     ]);
+    // The via site is asked for TP3/1 (ryueda 16.D): the buck's repair
+    // (16.D's Task 22, the coxswain's ruling 2) put a filled via in C4's
+    // own ground pad, so C4/1's search starts beside a via and judges
+    // about twice the candidates. TP3/1's search on main is C4/1's old
+    // one (113 ms each, worst of five, cox-worker-2); C4/1 is still
+    // timed and printed, not judged, so the in-pad vias' cost stays seen.
     let via = time(&[
+        "board",
+        "find-site",
+        id,
+        "--via",
+        "--net",
+        "rail:gnd",
+        "--for",
+        "TP3/1",
+    ]);
+    let via_in_pad = time(&[
         "board",
         "find-site",
         id,
@@ -3350,7 +3366,7 @@ fn the_bucks_search_and_sites_are_within_their_bars() {
     let des = time(&["board", "find-site", id, "--designator", "C4"]);
     let part = time(&["board", "find-site", id, "--part", "C4", "--near", "U1"]);
     println!(
-        "buck search {search:?}, candidates {cands:?}, via site {via:?}, designator {des:?}, part {part:?}, worst of five"
+        "buck search {search:?}, candidates {cands:?}, via site {via:?} (C4/1 beside its in-pad via, recorded: {via_in_pad:?}), designator {des:?}, part {part:?}, worst of five"
     );
     assert!(search < bar(Duration::from_millis(250)), "{search:?}");
     assert!(cands < bar(Duration::from_millis(600)), "{cands:?}");
@@ -5148,6 +5164,15 @@ fn rule_rounds(
             .sum::<usize>()
     };
     let found = judge(); // warm
+    // The built-in correctness rules (ryueda 18.E) judge inside the bar:
+    // their findings are among the rounds', so a bar can't pass by
+    // skipping them.
+    let builtins = laid
+        .iter()
+        .flat_map(|(b, l)| ryueda::rulelang::block_findings(p, b, l, None).0)
+        .filter(|f| f.code.starts_with("sch_") && ryueda::correct::rule(&f.code).is_some())
+        .count();
+    assert!(builtins > 0, "the built-ins judged inside the bar");
     let rounds = (0..11)
         .map(|_| {
             let start = Instant::now();
@@ -5156,6 +5181,17 @@ fn rule_rounds(
         })
         .collect();
     (rounds, found)
+}
+
+/// `lint.json` turning `sch_testpoint_missing` on, as `lint configure
+/// --severity sch_testpoint_missing=warning` writes it, so all twelve
+/// built-in correctness rules judge (ryueda 18.E).
+fn every_builtin_on(board: &std::path::Path) {
+    std::fs::write(
+        board.join("lint.json"),
+        r#"{"format":1,"kind":"ryueda.lint","severity":{"sch_testpoint_missing":"warning"}}"#,
+    )
+    .unwrap();
 }
 
 /// Design 1360's (plan 18.D) first rule bar: 200 mixed rules (naming,
@@ -5168,6 +5204,7 @@ fn rule_rounds(
 fn two_hundred_rules_judge_the_rp2040_within_the_bar() {
     let dir = rules::project("rp2040");
     rules::write_mixed(&dir, 200);
+    every_builtin_on(&dir);
     let p = ryueda::project::Project::load(&dir).unwrap();
     assert_eq!(ryueda::rulelang::project_faults(&p), vec![]);
     assert_eq!(ryueda::rulelang::cache::layers(&p, None).rules.len(), 200);
@@ -5190,6 +5227,7 @@ fn rules_judge_the_ten_thousand_occurrence_project_within_the_bar() {
     let board = dir.path().join("board");
     generated::write(&board, 100, 100);
     rules::write_mixed(&board, 20);
+    every_builtin_on(&board);
     let p = ryueda::project::Project::load(&board).unwrap();
     assert_eq!(ryueda::rulelang::project_faults(&p), vec![]);
     let laid = laid_blocks(&p, &["ch", "top"]);

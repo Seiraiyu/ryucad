@@ -158,5 +158,17 @@ pub fn script() -> Vec<Vec<String>> {
         out.push(args(&["rail", "edit", rail, "--class", "power"]));
     }
     out.push(args(&["net", "edit", "buck/ph", "--class", "power"]));
+    // The converter's SS and COMP are analog pins its symbol calls inputs:
+    // the soft-start capacitor and the compensation network hold them
+    // (ryueda 18.E, sch_input_floating).
+    out.push(args(&[
+        "libcomp",
+        "edit",
+        "tps54331_tps54331",
+        "--pin-data",
+        "SS=role:analog",
+        "--pin-data",
+        "COMP=role:analog",
+    ]));
     out
 }

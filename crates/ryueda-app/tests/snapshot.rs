@@ -215,6 +215,76 @@ fn board_looks_as_it_did_dark() {
     looks_as_it_did(&img, "board-dark");
 }
 
+/// The buck's fabrication document in the Documents tile (ryueda 20.F):
+/// the sheet painted by ryu-app's sheet painter, its drill table chosen
+/// (in the accent), the forms, findings and export row under it, every
+/// one of their controls named.
+#[test]
+fn documents_look_as_they_did() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("snapshot-documents");
+    common::cli(
+        &root,
+        &[
+            "board",
+            "document",
+            "create",
+            common::buck_board::BOARD,
+            "--type",
+            "fabrication",
+        ],
+    );
+    let mut h = board_loaded(&root, false);
+    h.get_by_label("Documents").click();
+    let end = Instant::now() + Duration::from_secs(60);
+    while !h
+        .state()
+        .opened()
+        .is_some_and(|w| w.idle() && w.documents.sheet.is_some() && w.documents.camera.is_some())
+    {
+        assert!(Instant::now() < end, "the document never drew");
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let w = h.state_mut().opened_mut().unwrap();
+    let drill = w
+        .documents
+        .sheet
+        .as_ref()
+        .unwrap()
+        .annotations
+        .iter()
+        .find(|f| f.kind == "table")
+        .map(|f| f.key.clone());
+    w.documents.choose(drill);
+    for _ in 0..4 {
+        h.step();
+    }
+    for label in [
+        "Document sheet",
+        "Document",
+        "Fit sheet",
+        "Add note",
+        "Export as",
+        "Export",
+        "Browse",
+    ] {
+        assert!(h.query_by_label(label).is_some(), "nothing named {label}");
+    }
+    let unnamed = h
+        .query_all_by(|n| {
+            n.role() == egui::accesskit::Role::Button
+                && n.label().is_none_or(|l| l.trim().is_empty())
+        })
+        .count();
+    assert_eq!(unnamed, 0, "unnamed buttons");
+    let img = h.render().unwrap();
+    looks_as_it_did(&img, "documents");
+}
+
 /// The buck's board with in1 current and the other layers dimmed
 /// (ryueda 19.B, #1582): the ground plane on top, its vias' holes cut and
 /// their edges ringed, the layer bar over the tile.

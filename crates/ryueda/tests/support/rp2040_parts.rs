@@ -639,6 +639,15 @@ pub fn script() -> Vec<Vec<String>> {
     for (libcomp, fp) in ASSIGNED {
         out.push(args(&["libcomp", "edit", libcomp, "--footprint", fp]));
     }
+    // The regulator's BP is a bypass pin its symbol calls an input: its
+    // capacitor holds it (ryueda 18.E, sch_input_floating).
+    out.push(args(&[
+        "libcomp",
+        "edit",
+        "mic5219_mic5219_3_3ym5",
+        "--pin-data",
+        "BP=role:bypass",
+    ]));
     for (p, n) in [("usb_dp", "usb_dm"), ("n_r5_2", "n_r6_2")] {
         out.push(args(&[
             "net",

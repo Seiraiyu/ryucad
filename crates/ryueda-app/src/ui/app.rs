@@ -172,6 +172,7 @@ impl App {
             "view.comments" => w.open_comments(),
             "view.rules" => w.open_rules(),
             "view.stackup" => w.open_stackup(),
+            "view.documents" => w.open_documents(),
             _ => {}
         }
     }
@@ -489,6 +490,12 @@ impl App {
 
     /// The Comments tile opens when a comment is begun or chosen (ryueda
     /// 19.A).
+    fn follow_documents(&mut self) {
+        if self.opened_mut().is_some_and(|w| w.take_open_documents()) {
+            shell::open(&SPEC, &mut self.tree, "documents");
+        }
+    }
+
     fn follow_comments(&mut self) {
         if self.opened_mut().is_some_and(|w| w.take_open_comments()) {
             shell::open(&SPEC, &mut self.tree, "comments");
@@ -548,6 +555,7 @@ impl App {
         self.follow_board();
         self.follow_comments();
         self.follow_rules_and_stackup();
+        self.follow_documents();
         let title = self.title();
         if self.titled.as_ref() != Some(&title) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
