@@ -756,9 +756,19 @@ fn text_from_the_cli() {
     assert!((b[0][1].as_f64().unwrap() - 0.01).abs() < 1e-4, "{g}");
     assert_eq!(g["entities"]["t1"]["height"], 0.005);
     // A font that isn't there is refused by its code.
-    p.write("bad.json", r#"[{"op": "set", "id": "t1", "font": "fonts/none.ttf"}]"#);
-    let e = p.fails(&["sketch", "edit", "p", "s", "@bad.json"], "font_missing", 1);
-    assert!(e["details"]["bundled"].as_array().unwrap().len() >= 2, "{e}");
+    p.write(
+        "bad.json",
+        r#"[{"op": "set", "id": "t1", "font": "fonts/none.ttf"}]"#,
+    );
+    let e = p.fails(
+        &["sketch", "edit", "p", "s", "@bad.json"],
+        "font_missing",
+        1,
+    );
+    assert!(
+        e["details"]["bundled"].as_array().unwrap().len() >= 2,
+        "{e}"
+    );
 }
 
 #[test]
@@ -1416,8 +1426,16 @@ fn sketch_edit_help_lists_every_type() {
         assert!(help.contains(t.as_str()), "{}: {help}", t.as_str());
     }
     for t in [
-        "point", "line", "arc", "circle", "\"r\": Q", "text", "\"font\"", "\"valign\"",
-        "\"line_spacing\"", "\"width\"",
+        "point",
+        "line",
+        "arc",
+        "circle",
+        "\"r\": Q",
+        "text",
+        "\"font\"",
+        "\"valign\"",
+        "\"line_spacing\"",
+        "\"width\"",
     ] {
         assert!(help.contains(t), "{t}: {help}");
     }

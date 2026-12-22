@@ -158,13 +158,13 @@ fn arrangement(
     }
     let ends = vertices(&pieces);
     let groups = stretches(&pieces, &ends, &overlaps);
-    let all: Vec<usize> = (0..pieces.len()).collect();
+    let all = Boxes::new(&pieces);
     // Each kept stretch: its first piece, turned so the region is on its left.
     let mut kept: Vec<(Segment, usize, usize, usize)> = Vec::new(); // (segment, from, to, piece)
-    for g in &groups {
+    let found = m.par_map(&groups, |m, g| sides(g[0], &pieces, g, chains, &all, m));
+    for (g, found) in groups.iter().zip(found) {
         let i = g[0];
-        let (l, r) = sides(i, &pieces, g, chains, &all, m)
-            .ok_or_else(|| degenerate(profile.loops[owner[pieces[i].seg]].key))?;
+        let (l, r) = found.ok_or_else(|| degenerate(profile.loops[owner[pieces[i].seg]].key))?;
         if (l == 0) == (r == 0) {
             continue;
         }
@@ -304,15 +304,18 @@ pub(super) fn cuts_of(
     let boxes: Vec<(Vector2, Vector2)> = chains.iter().map(|c| (c.lo, c.hi)).collect();
     let mut cuts = vec![Vec::new(); segs.len()];
     let mut overlaps = Vec::new();
-    for (i, j) in intersect2::overlapping_pairs(&boxes) {
+    let pairs = intersect2::overlapping_pairs(&boxes);
+    let found = m.par_map(&pairs, |m, &(i, j)| {
         let (a, b) = (segs[i], segs[j]);
-        let meets = intersect2::crossings_in(
+        intersect2::crossings_in(
             (&a.curve, [a.t0, a.t1]),
             (&b.curve, [b.t0, b.t1]),
             LINEAR_RESOLUTION,
             m,
         )
-        .ok_or_else(|| touching(a.key, b.key))?;
+    });
+    for (&(i, j), meets) in pairs.iter().zip(found) {
+        let meets = meets.ok_or_else(|| touching(segs[i].key, segs[j].key))?;
         for meet in meets {
             match meet {
                 Meet2::Point { ta, tb, .. } => {
@@ -469,7 +472,7 @@ pub(super) fn sides(
     pieces: &[Piece],
     group: &[usize],
     loops: &[Vec<Chain2>],
-    candidates: &[usize],
+    candidates: &Boxes,
     m: &Meter<'_>,
 ) -> Option<(i64, i64)> {
     let s = &pieces[i].segment;
@@ -495,7 +498,27 @@ pub(super) fn sides(
         }
         delta += if u.dot(t) > 0.0 { 1 } else { -1 };
     }
-    let wind = |q: Point2| -> Option<i64> { loops.iter().map(|c| winding(q.to_vector(), c)).sum() };
+    // A loop whose box, grown by the winding's slack, misses `q` winds
+    // about it zero times: every piece's hull misses it too.
+    let boxes: Vec<(Vector2, Vector2)> = loops
+        .iter()
+        .map(|c| {
+            c.iter().fold(
+                (Vector2::new(f64::INFINITY, f64::INFINITY), Vector2::new(f64::NEG_INFINITY, f64::NEG_INFINITY)),
+                |(lo, hi), ch| (Vector2::new(lo.x.min(ch.lo.x), lo.y.min(ch.lo.y)), Vector2::new(hi.x.max(ch.hi.x), hi.y.max(ch.hi.y))),
+            )
+        })
+        .collect();
+    let wind = |q: Point2| -> Option<i64> {
+        let v = q.to_vector();
+        let g = 1e-6;
+        loops
+            .iter()
+            .zip(&boxes)
+            .filter(|(_, (lo, hi))| lo.x - g <= v.x && v.x <= hi.x + g && lo.y - g <= v.y && v.y <= hi.y + g)
+            .map(|(c, _)| winding(v, c))
+            .sum()
+    };
     let mut d = reach(s, p).max(4.0 * CUT_GAP) / 4.0;
     while d >= CUT_GAP {
         let (l, r) = (p + n * d, p - n * d);
@@ -510,6 +533,49 @@ pub(super) fn sides(
         d /= 2.0;
     }
     None
+}
+
+/// The pieces' boxes, ordered by their least `x`, so a probe's candidates
+/// are found without a pass over every piece; candidates come in piece
+/// order, as a pass over them all would meet them.
+pub(super) struct Boxes {
+    boxes: Vec<(Vector2, Vector2)>,
+    by_x: Vec<usize>,
+    widest: f64,
+}
+
+impl Boxes {
+    pub(super) fn new(pieces: &[Piece]) -> Boxes {
+        let boxes: Vec<(Vector2, Vector2)> = pieces
+            .iter()
+            .map(|p| {
+                let c = Chain2::new(&p.segment.curve, p.segment.t0, p.segment.t1);
+                (c.lo, c.hi)
+            })
+            .collect();
+        let mut by_x: Vec<usize> = (0..boxes.len()).collect();
+        by_x.sort_by(|&i, &j| boxes[i].0.x.total_cmp(&boxes[j].0.x).then(i.cmp(&j)));
+        let widest = boxes.iter().map(|b| b.1.x - b.0.x).fold(0.0, f64::max);
+        Boxes { boxes, by_x, widest }
+    }
+
+    /// The pieces whose boxes meet `[lo, hi]`, in piece order.
+    pub(super) fn meeting(&self, lo: Vector2, hi: Vector2) -> Vec<usize> {
+        let from = self
+            .by_x
+            .partition_point(|&i| self.boxes[i].0.x < lo.x - self.widest);
+        let mut out: Vec<usize> = self.by_x[from..]
+            .iter()
+            .copied()
+            .take_while(|&i| self.boxes[i].0.x <= hi.x)
+            .filter(|&i| {
+                let (l, h) = self.boxes[i];
+                !(h.x < lo.x || l.x > hi.x || h.y < lo.y || l.y > hi.y)
+            })
+            .collect();
+        out.sort_unstable();
+        out
+    }
 }
 
 /// How far a piece reaches from its start: its chord, or, for a closed
@@ -529,7 +595,7 @@ fn probe_clear(
     b: Point2,
     pieces: &[Piece],
     group: &[usize],
-    candidates: &[usize],
+    candidates: &Boxes,
     m: &Meter<'_>,
 ) -> Option<bool> {
     let probe = Curve2::Line2(Line2::through(a, b).ok()?);
@@ -538,12 +604,8 @@ fn probe_clear(
         Vector2::new(a.x.min(b.x), a.y.min(b.y)),
         Vector2::new(a.x.max(b.x), a.y.max(b.y)),
     );
-    for &j in candidates {
+    for j in candidates.meeting(lo, hi) {
         let s = &pieces[j].segment;
-        let c = Chain2::new(&s.curve, s.t0, s.t1);
-        if c.hi.x < lo.x || c.lo.x > hi.x || c.hi.y < lo.y || c.lo.y > hi.y {
-            continue;
-        }
         if j != i && group.contains(&j) {
             continue;
         }
@@ -761,7 +823,7 @@ mod tests {
         // unmetered: a test's own small arrangement
         let (cuts, _) = cuts_of(&segs, &Meter::free()).unwrap();
         let pieces = cut(&segs, &cuts);
-        let all: Vec<usize> = (0..pieces.len()).collect();
+        let all = Boxes::new(&pieces);
         let mut seen = std::collections::BTreeSet::new();
         for (i, p) in pieces.iter().enumerate() {
             // unmetered: a test's own small arrangement
