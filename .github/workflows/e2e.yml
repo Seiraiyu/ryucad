@@ -190,3 +190,89 @@ jobs:
           f="$USERHOME/.claude/skills/$PRODUCT-start/SKILL.md"
           grep -q "^  $PRODUCT-version: \"$VERSION\"" "$f" || { echo "::error::$f isn't stamped $VERSION"; exit 1; }
           echo "$f is stamped $VERSION"
+      - if: ${{ !cancelled() }}
+        id: smoke
+        name: the smoke script against the installed binaries
+        shell: bash
+        run: |
+          mkdir -p "$LOGS"
+          case "$PRODUCT" in
+            ryucad) RYUCAD_SMOKE_RELEASE=1 RYUCAD_REQUIRE_GPU=1 sh scripts/smoke.sh "$EXE" "$APPEXE" ;;
+            ryueda) RYUEDA_REQUIRE_GPU=1 sh scripts/smoke-ryueda.sh "$EXE" "" "$APPEXE" ;;
+            ryudfm) sh scripts/smoke-ryudfm.sh "$EXE" ;;
+          esac 2>&1 | tee "$LOGS/smoke.log"
+      - if: ${{ !cancelled() }}
+        id: repros
+        name: the repro scripts (scripts/e2e)
+        shell: bash
+        run: |
+          mkdir -p "$LOGS"
+          root=$(pwd)
+          : > "$LOGS/repros.txt"
+          pass=0 total=0
+          for s in scripts/e2e/"$PRODUCT"/*.sh; do
+            [ -f "$s" ] || continue
+            total=$((total + 1))
+            name=$(basename "$s" .sh)
+            dir=$(mktemp -d)
+            if (cd "$dir" && sh "$root/$s" "$EXE" ${APPEXE:+"$APPEXE"}) >"$root/$LOGS/repro-$name.log" 2>&1; then
+              pass=$((pass + 1))
+              echo "ok   $name" | tee -a "$LOGS/repros.txt"
+            else
+              echo "FAIL $name" | tee -a "$LOGS/repros.txt"
+              sed 's/^/     /' "$LOGS/repro-$name.log"
+            fi
+          done
+          if [ "$total" = 0 ]; then echo none > "$LOGS/repros.count"; else echo "$pass/$total" > "$LOGS/repros.count"; fi
+          [ "$pass" = "$total" ]
+      - if: ${{ !cancelled() }}
+        name: record
+        shell: bash
+        env:
+          INSTALL: ${{ steps.install_unix.outcome }} ${{ steps.install_windows.outcome }}
+          SHELLS: ${{ steps.shell_unix.outcome }} ${{ steps.shell_windows.outcome }}
+          SKILLS_OUTCOME: ${{ steps.skills.outcome }}
+          SMOKE_OUTCOME: ${{ steps.smoke.outcome }}
+          REPROS_OUTCOME: ${{ steps.repros.outcome }}
+        run: |
+          mkdir -p "$LOGS"
+          word() { case "$1" in *failure*) echo FAIL ;; *success*) echo "$2" ;; *) echo "-" ;; esac; }
+          smoke=-
+          if [ -f "$LOGS/smoke.log" ]; then
+            oks=$(grep -c '^ok ' "$LOGS/smoke.log" || true)
+            fails=$(grep -c '^FAIL' "$LOGS/smoke.log" || true)
+            if [ "$SMOKE_OUTCOME" = success ]; then smoke="$oks ok"; else smoke="FAIL ($oks ok, $fails FAIL)"; fi
+          fi
+          frame=n/a
+          if [ "$APP" = true ]; then
+            line=$(grep -- '-app --smoke' "$LOGS/smoke.log" 2>/dev/null | head -n 1 || true)
+            case "$line" in
+              ok*)
+                name=$(printf '%s' "$line" | sed -n 's/.*"adapter":{[^}]*"name":"\([^"]*\)".*/\1/p')
+                backend=$(printf '%s' "$line" | sed -n 's/.*"adapter":{[^}]*"backend":"\([^"]*\)".*/\1/p')
+                frame="${backend:+$backend, }${name:-drawn}"
+                ;;
+              FAIL*) frame="FAIL: $(printf '%s' "$line" | cut -c 6-90)" ;;
+              skip*) frame="FAIL: no adapter" ;;
+              *) frame="FAIL: not drawn" ;;
+            esac
+          fi
+          repros=$(cat "$LOGS/repros.count" 2>/dev/null || echo -)
+          [ "$REPROS_OUTCOME" = failure ] && repros="FAIL $repros"
+          skills=n/a
+          [ "$SKILLS" = true ] && skills=$(word "$SKILLS_OUTCOME" ok)
+          {
+            printf 'installer\t%s\n' "$(word "$INSTALL" ok)"
+            printf 'fresh_shell\t%s\n' "$(word "$SHELLS" "$VERSION")"
+            printf 'skills\t%s\n' "$skills"
+            printf 'smoke\t%s\n' "$smoke"
+            printf 'app_frame\t%s\n' "$frame"
+            printf 'repros\t%s\n' "$repros"
+          } > "$LOGS/record.tsv"
+          cat "$LOGS/record.tsv"
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-${{ matrix.target.product }}-${{ matrix.os }}
+          path: e2e-logs
+          if-no-files-found: error
