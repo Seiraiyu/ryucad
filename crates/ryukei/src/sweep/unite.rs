@@ -707,6 +707,7 @@ mod tests {
             square(2, 1.0, 1.0, 2.0, true),
         ];
         let segs: Vec<&Segment> = loops.iter().flat_map(|l| &l.segments).collect();
+        // unmetered: a test's own small arrangement
         let (cuts, overlaps) = cuts_of(&segs, &Meter::free()).unwrap();
         assert!(overlaps.is_empty());
         let pieces = cut(&segs, &cuts);
@@ -729,6 +730,7 @@ mod tests {
             square(2, 1.0, 0.0, 1.0, true),
         ];
         let segs: Vec<&Segment> = loops.iter().flat_map(|l| &l.segments).collect();
+        // unmetered: a test's own small arrangement
         let (cuts, overlaps) = cuts_of(&segs, &Meter::free()).unwrap();
         assert_eq!(overlaps.len(), 1);
         let pieces = cut(&segs, &cuts);
@@ -756,11 +758,13 @@ mod tests {
             })
             .collect();
         let segs: Vec<&Segment> = loops.iter().flat_map(|l| &l.segments).collect();
+        // unmetered: a test's own small arrangement
         let (cuts, _) = cuts_of(&segs, &Meter::free()).unwrap();
         let pieces = cut(&segs, &cuts);
         let all: Vec<usize> = (0..pieces.len()).collect();
         let mut seen = std::collections::BTreeSet::new();
         for (i, p) in pieces.iter().enumerate() {
+            // unmetered: a test's own small arrangement
             let (l, r) = sides(i, &pieces, &[i], &chains, &all, &Meter::free()).unwrap();
             seen.insert((l, r));
             // Counterclockwise loops: their inside is on the left.
