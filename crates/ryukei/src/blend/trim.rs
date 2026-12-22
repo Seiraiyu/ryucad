@@ -115,6 +115,60 @@ fn surface_of(
     Ok(s)
 }
 
+/// The trim curve's branch where no trace certifies its way through the
+/// double point `q` (#1882): of the four ways out of `q` the surfaces'
+/// second fundamental forms give ([`intersect::double_rays`]), the one
+/// heading most nearly towards the vertex `vp`, ahead of the next by a
+/// clear margin, and its branch from `q`
+/// ([`intersect::from_double_point`]). `Ok(None)` where either can't be
+/// had; the meter's own failures pass through.
+fn double_start(
+    surfaces: &[Surface; 2],
+    q: Point3,
+    vp: Point3,
+    region: &Box3,
+    meter: &crate::work::Meter,
+) -> Result<Option<Vec<intersect::Branch>>, Error> {
+    let fail = |f: Failure| -> Error {
+        match f {
+            Failure::Unsupported => BlendError::Unsupported {
+                at: crate::name::Name::from_u128(0),
+            }
+            .into(),
+            Failure::Uncertain => BlendError::Uncertain {
+                at: crate::name::Name::from_u128(0),
+            }
+            .into(),
+        }
+    };
+    let Some(toward) = (vp - q).normalize() else {
+        return Ok(None);
+    };
+    let toward = toward.get();
+    let e = surfaces[0].project(q).param;
+    let ev = surfaces[0].eval(e.0, e.1);
+    let Some(rays) = intersect::double_rays(&surfaces[0], &surfaces[1], q, ev.du.cross(ev.dv))
+    else {
+        return Ok(None);
+    };
+    let mut cos: Vec<(f64, usize)> = rays
+        .iter()
+        .enumerate()
+        .map(|(i, r)| (r.dot(toward), i))
+        .collect();
+    cos.sort_by(|x, y| y.0.total_cmp(&x.0));
+    // The choice is the topology's: refused unless clearly first.
+    if (cos[0].0 - cos[1].0).partial_cmp(&1e-3) != Some(core::cmp::Ordering::Greater) {
+        return Ok(None);
+    }
+    let ray = rays[cos[0].1];
+    match intersect::from_double_point(&surfaces[0], &surfaces[1], q, ray, region, meter) {
+        Ok(Some(b)) => Ok(Some(vec![b])),
+        Ok(None) | Err(Failure::Uncertain) => Ok(None),
+        Err(f) => Err(fail(f)),
+    }
+}
+
 /// The trim at `v`, between the chain ends there.
 fn trim(
     body: &Body,
@@ -180,7 +234,9 @@ fn trim(
         Ok(SurfaceHit::Coincident { .. }) | Err(Failure::Unsupported) => {
             return Err(unsupported());
         }
-        Err(Failure::Uncertain) => return Err(uncertain()),
+        Err(Failure::Uncertain) => {
+            double_start(&surfaces, q, vp, &region, meter)?.ok_or_else(uncertain)?
+        }
     };
     // Both surfaces touch the shared face where their rails cross, so two
     // branches cross there (or one passes twice): the trim curve leaves

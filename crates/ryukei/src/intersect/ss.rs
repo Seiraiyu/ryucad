@@ -1003,7 +1003,6 @@ fn with_pcurves(raw: Raw, surfaces: [&Surface; 2], m: &Meter) -> Result<Branch, 
 /// along its null directions. Any two surfaces with second derivatives
 /// at `q`. `None` where either surface's parameters are degenerate at
 /// `q`, or the form isn't clearly a saddle (no crossing branches).
-#[allow(dead_code)] // used by Task 4's trim
 pub(crate) fn double_rays(
     a: &Surface,
     b: &Surface,
@@ -1086,7 +1085,6 @@ const DOUBLE_STEPS: [f64; 11] = [
 /// that end, after `q`, are fitted again as one branch from `q`. The
 /// first step that settles so answers; `Ok(None)` where none does. A
 /// failure of the meter's passes through.
-#[allow(dead_code)] // used by Task 4's trim
 pub(crate) fn from_double_point(
     a: &Surface,
     b: &Surface,
