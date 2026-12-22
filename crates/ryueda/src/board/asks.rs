@@ -239,6 +239,39 @@ pub struct DielectricAsk {
     pub er_at_hz: Option<i64>,
 }
 
+/// The side a height keepout judges parts on; `both` takes it off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum KeepoutSide {
+    Top,
+    Bottom,
+    Both,
+}
+
+/// One keepout (`board keepout add --ops`): a contour or a rectangle, the
+/// copper layers it covers (every one when none), what it keeps out, and
+/// for a height keepout the tallest part allowed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KeepoutAsk {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contour: Option<ContourAsk>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rect: Option<RectAsk>,
+    /// `top`, `in1` …, `bottom`, or `all`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep: Option<Vec<crate::footprint::Keep>>,
+    /// A length (`"2 mm"`), or `none`: a string, as the handler reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_height: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<KeepoutSide>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+}
+
 /// A track's path: points (a pad's or via's reference standing for its
 /// centre), or a contour with arcs.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -924,6 +957,81 @@ mod tests {
             read::<StackupAsk>(json!({"layers": [{"kind": "copper"}]}), "/stackup").unwrap_err();
         assert_eq!(
             e.details["pointer"], "/stackup/layers/0/thickness_nm",
+            "{e:?}"
+        );
+    }
+
+    #[test]
+    fn keepout_asks_round_trip_and_point_at_their_faults() {
+        let c = contours().remove(3);
+        for v in [
+            json!([{"rect": [1, 1, 2, 2], "keep": ["vias"], "layer": ["top"]}]),
+            json!([{"rect": ["4", "1", "6", "3"], "keep": ["vias", "tracks"], "id": "k1"},
+                   {"contour": c, "layer": ["top", "in1"], "keep": ["copper"]},
+                   {"rect": [-100, -100, 100, 100], "layer": ["top"], "max_height": "0.5mm", "side": "top", "id": "lid"},
+                   {"rect": [0, 0, 1, 1], "keep": ["placements", "holes", "pads", "pours"], "max_height": "none", "side": "both"}]),
+        ] {
+            let ops: crate::input::Ops<KeepoutAsk> = read(v.clone(), "/ops").unwrap();
+            assert_eq!(serde_json::to_value(&ops).unwrap(), v);
+        }
+        // One ask alone is a list of one.
+        let one: crate::input::Ops<KeepoutAsk> =
+            read(json!({"rect": [1, 1, 2, 2], "keep": ["vias"]}), "/ops").unwrap();
+        assert_eq!(one.0.len(), 1);
+        // ryueda 8.D's `layers` for `layer`, now with the keys known.
+        let e = read::<crate::input::Ops<KeepoutAsk>>(
+            json!([{"rect": [1, 1, 2, 2], "keep": ["vias"], "layers": ["top"]}]),
+            "/ops",
+        )
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/ops/0/layers", "{e:?}");
+        assert_eq!(
+            e.details["known"],
+            json!([
+                "contour",
+                "rect",
+                "layer",
+                "keep",
+                "max_height",
+                "side",
+                "id"
+            ]),
+            "{e:?}"
+        );
+        let e = read::<crate::input::Ops<KeepoutAsk>>(
+            json!([{"rect": [1, 1, 2, 2], "keep": ["via"]}]),
+            "/ops",
+        )
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/ops/0/keep/0", "{e:?}");
+        assert!(
+            e.details["known"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("vias")),
+            "{e:?}"
+        );
+        let e = read::<crate::input::Ops<KeepoutAsk>>(
+            json!([{"rect": [1, 1, 2], "keep": ["vias"]}]),
+            "/ops",
+        )
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/ops/0/rect", "{e:?}");
+        let e = read::<crate::input::Ops<KeepoutAsk>>(
+            json!([{"contour": {"start": [0, 0], "edges": [{"type": "lin", "to": [1, 0]}]}, "keep": ["vias"]}]),
+            "/ops",
+        )
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/ops/0/contour/edges/0/type", "{e:?}");
+        let e = read::<crate::input::Ops<KeepoutAsk>>(
+            json!([{"rect": [0, 0, 1, 1], "side": "left"}]),
+            "/ops",
+        )
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/ops/0/side", "{e:?}");
+        assert_eq!(
+            e.details["known"],
+            json!(["top", "bottom", "both"]),
             "{e:?}"
         );
     }

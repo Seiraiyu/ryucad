@@ -12619,7 +12619,15 @@ fn a_keepouts_unknown_key_is_refused() {
         "invalid_param",
         1,
     );
-    assert_eq!(e["details"]["param"], "layers", "{e}");
+    // ryueda 15.C: the typed read refuses it, pointing at it with the keys.
+    assert_eq!(e["details"]["pointer"], "/ops/0/layers", "{e}");
+    assert!(
+        e["details"]["known"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("layer")),
+        "{e}"
+    );
     let ops = r#"[{"rect":[1,1,2,2],"keep":["vias"],"layer":["top"]}]"#;
     p.ok(&["board", "keepout", "add", "b", "--ops", ops]);
 }

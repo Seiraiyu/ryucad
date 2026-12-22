@@ -1884,7 +1884,7 @@ pub enum Request {
         board: String,
         /// `{start, edges}` as an outline is written.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        contour: Option<Value>,
+        contour: Option<crate::board::asks::ContourAsk>,
         /// `[x0, y0, x1, y1]` lengths.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rect: Option<Vec<String>>,
@@ -1902,9 +1902,9 @@ pub enum Request {
         side: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
-        /// `[{contour | rect, layer?, keep, id?}]`.
+        /// `[{contour | rect, layer?, keep, id?}]`; one alone is a list of one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        ops: Option<Value>,
+        ops: Option<crate::input::Ops<crate::board::asks::KeepoutAsk>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -1914,7 +1914,7 @@ pub enum Request {
         board: String,
         keepout: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        contour: Option<Value>,
+        contour: Option<crate::board::asks::ContourAsk>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rect: Option<Vec<String>>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -257,6 +257,34 @@ pub const FLAGS: &[Flag] = &[
             {"kind": "dielectric", "thickness_nm": "1.53 mm", "material": "FR-4", "er_ppm": 4400000},
             {"kind": "copper", "thickness_nm": "35 um"}]}
     ),
+    flag!(
+        "board keepout add",
+        "contour",
+        "/contour",
+        crate::board::asks::ContourAsk,
+        {"start": ["1 mm", "1 mm"], "edges": [
+            {"type": "line", "to": ["3 mm", "1 mm"]},
+            {"type": "line", "to": ["3 mm", "3 mm"]},
+            {"type": "line", "to": ["1 mm", "1 mm"]}]}
+    ),
+    flag!(
+        "board keepout add",
+        "ops",
+        "/ops",
+        crate::input::Ops<crate::board::asks::KeepoutAsk>,
+        [{"rect": ["0 mm", "0 mm", "2 mm", "2 mm"], "keep": ["vias", "tracks"], "id": "k1"},
+         {"rect": ["7 mm", "7 mm", "9 mm", "9 mm"], "layer": ["top"], "keep": ["placements"]}]
+    ),
+    flag!(
+        "board keepout edit",
+        "contour",
+        "/contour",
+        crate::board::asks::ContourAsk,
+        {"start": [0, 0], "edges": [
+            {"type": "line", "to": ["2 mm", 0]},
+            {"type": "arc", "mid": ["3 mm", "1 mm"], "to": ["2 mm", "2 mm"]},
+            {"type": "line", "to": [0, 0]}]}
+    ),
 ];
 
 /// The flag `--long` of `command`.

@@ -3768,9 +3768,10 @@ enum KeepoutCmd {
         side: Option<String>,
         #[arg(long)]
         id: Option<String>,
-        /// JSON: [{contour | rect: [x0, y0, x1, y1], layer?: [..], keep: [..], id?}].
+        /// JSON: [{contour | rect: [x0, y0, x1, y1], layer?: [..], keep: [..],
+        /// max_height?, side?, id?}]; one object alone is a list of one.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "OPS", conflicts_with_all = ["contour", "rect", "layers", "keeps", "id"])]
+        #[arg(long, value_name = "JSON", conflicts_with_all = ["contour", "rect", "layers", "keeps", "id"])]
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
@@ -7835,12 +7836,12 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             max_height: max_height.clone(),
             side: side.clone(),
             board: board.clone(),
-            contour: contour.as_deref().map(|c| json_arg("--contour", c)).transpose()?,
+            contour: contour.as_deref().map(|c| json_typed("--contour", "/contour", c)).transpose()?,
             rect: rect.as_deref().map(|r| quad_arg("--rect", r)).transpose()?,
             layer: layers.clone(),
             keep: keeps.clone(),
             id: id.clone(),
-            ops: ops.as_deref().map(|o| json_arg("--ops", o)).transpose()?,
+            ops: ops.as_deref().map(|o| json_typed("--ops", "/ops", o)).transpose()?,
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Keepout(KeepoutCmd::Edit {
@@ -7858,7 +7859,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             side: side.clone(),
             board: board.clone(),
             keepout: keepout.clone(),
-            contour: contour.as_deref().map(|c| json_arg("--contour", c)).transpose()?,
+            contour: contour.as_deref().map(|c| json_typed("--contour", "/contour", c)).transpose()?,
             rect: rect.as_deref().map(|r| quad_arg("--rect", r)).transpose()?,
             layer: layers.clone(),
             keep: keeps.clone(),
