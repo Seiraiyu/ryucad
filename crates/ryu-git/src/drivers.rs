@@ -92,7 +92,11 @@ pub const HOOK_CHECK: &str = "merge status --hook";
 /// its own config (tests: the user's global config, where installers put
 /// the drivers, must not decide what they see).
 pub fn discover(here: &Path, isolated: bool) -> Option<gix::Repository> {
-    crate::discover_upwards(here, isolated)
+    // Found from `here` made absolute: from a relative folder gix gives a
+    // linked worktree the work tree `""`, which every path starts with
+    // (#1447, #1676).
+    let here = std::path::absolute(here).unwrap_or_else(|_| here.to_path_buf());
+    crate::discover_upwards(&here, isolated)
 }
 
 /// How Git, as configured for the repository at `root`, is set up for a
@@ -202,9 +206,9 @@ fn hook_line_with(exe: &str) -> String {
     format!("{exe} {HOOK_CHECK} || exit 1")
 }
 
-/// Whether `exe` is inside a checkout of `repo`: its own work tree, the
-/// main one, or any linked worktree (#920).
-fn in_checkout(repo: &gix::Repository, exe: &Path) -> bool {
+/// The trees of `repo`'s clone: its own work tree, the main one and every
+/// linked worktree's (#920).
+fn trees(repo: &gix::Repository) -> Vec<PathBuf> {
     let mut trees: Vec<PathBuf> = repo.workdir().map(Path::to_path_buf).into_iter().collect();
     if let Ok(main) = repo.main_repo() {
         trees.extend(main.workdir().map(Path::to_path_buf));
@@ -212,11 +216,26 @@ fn in_checkout(repo: &gix::Repository, exe: &Path) -> bool {
     if let Ok(linked) = repo.worktrees() {
         trees.extend(linked.iter().filter_map(|w| w.base().ok()));
     }
+    trees
+}
+
+/// The first of `trees` holding `exe` (#920). A tree counts only when it
+/// is absolute and is there, and holds `exe` by whole components, each
+/// compared as given and canonical (macOS's `/private/var`). A relative
+/// tree would hold every path: `Path::starts_with("")` is true (#1447,
+/// #1676). The tree is answered canonical: a relative `gitdir`'s base
+/// holds `..` until then.
+fn holding(trees: &[PathBuf], exe: &Path) -> Option<PathBuf> {
     let exes = [exe.to_path_buf(), canonical(exe)];
     trees
         .iter()
-        .flat_map(|t| [t.clone(), canonical(t)])
-        .any(|t| exes.iter().any(|e| e.starts_with(&t)))
+        .filter(|t| t.is_absolute() && t.exists())
+        .find(|t| {
+            [(*t).clone(), canonical(t)]
+                .iter()
+                .any(|t| exes.iter().any(|e| e.starts_with(t)))
+        })
+        .map(|t| canonical(t))
 }
 
 /// Runs `git config` with `args` in `dir` (any folder for `--global`).
@@ -289,7 +308,7 @@ pub fn install_with(
         )
         .with("path", here)
     })?;
-    if in_checkout(&repo, exe) {
+    if let Some(_tree) = holding(&trees(&repo), exe) {
         return Ok(json!({
             "scope": "local",
             "skipped": "binary_in_checkout",
@@ -580,6 +599,32 @@ mod tests {
         assert_eq!(v["scope"], "local", "{v}");
         let config = std::fs::read_to_string(main.join(".git/config")).unwrap();
         assert!(config.contains("bin/toy"), "{config}");
+    }
+
+    /// #1447, #1676: a relative tree holds nothing (`""` among them: gix's
+    /// work tree for a linked worktree found from a relative folder, which
+    /// every path starts with), nor does one that isn't there; an absolute
+    /// one that is holds what is under it, by whole components.
+    #[test]
+    fn only_absolute_trees_that_are_there_hold_a_binary() {
+        let d = tempfile::tempdir().unwrap();
+        let top = canonical(d.path());
+        let wt = top.join("wt");
+        std::fs::create_dir(&wt).unwrap();
+        let inside = wt.join("target/debug/toy");
+        for relative in ["", ".", "wt"] {
+            assert_eq!(
+                holding(&[PathBuf::from(relative)], &inside),
+                None,
+                "{relative:?}"
+            );
+        }
+        assert_eq!(holding(&[top.join("gone")], &top.join("gone/toy")), None);
+        assert_eq!(
+            holding(std::slice::from_ref(&wt), &top.join("wt2/toy")),
+            None
+        );
+        assert_eq!(holding(&[PathBuf::new(), wt.clone()], &inside), Some(wt));
     }
 
     #[test]
