@@ -371,3 +371,124 @@ fn a_cut_through_leaves_counters_as_islands_and_says_so() {
     assert_eq!(lumps(&mut s, "cut"), 1);
     assert!(warnings(&mut s).iter().all(|w| w["code"] != "text_islands"));
 }
+
+/// Writes `bytes` into the project as `rel`, and has the session read it.
+fn put(dir: &tempfile::TempDir, s: &mut Session, rel: &str, bytes: &[u8]) {
+    let path = dir.path().join(rel);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, bytes).unwrap();
+    s.refresh().unwrap();
+}
+
+const OTF: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../ryu-draw/tests/data/Inter-Regular.otf"
+);
+
+#[test]
+fn a_cff_project_font_is_set_united_and_embossed() {
+    let (dir, mut s) = plate("A", "0 mm");
+    let otf = std::fs::read(OTF).unwrap();
+    put(&dir, &mut s, "fonts/inter.otf", &otf);
+    edit(
+        &mut s,
+        "s",
+        json!([{"op": "set", "id": "t1", "text": "MERRY CHRISTMAS", "font": "fonts/inter.otf"}]),
+    );
+    let file: Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.path().join("parts/p/features/s.json")).unwrap(),
+    )
+    .unwrap();
+    let hash = blake3::hash(&otf).to_hex().to_string();
+    assert_eq!(
+        file["entities"]["t1"]["font"],
+        json!({"file": "fonts/inter.otf", "blake3": hash})
+    );
+    let a = area(&mut s, "s");
+    add(
+        &mut s,
+        json!({"type": "extrude", "id": "raised", "sketch": "s", "operation": "join",
+               "targets": ["plate"], "extent": {"type": "blind", "length": "1 mm"}}),
+    );
+    let (v, _) = checked(&mut s, "raised");
+    assert!(
+        (v - (PLATE + a * 0.001)).abs() <= 1e-4 * a * 0.001,
+        "{v} {a}"
+    );
+}
+
+#[test]
+fn font_faults_come_back_from_writes() {
+    use ryucad::error::Code;
+    let (dir, mut s) = plate("A", "0 mm");
+    let set = |s: &mut Session, op: Value| {
+        common::call(
+            s,
+            "sketch.edit",
+            json!({"part": "p", "sketch": "s", "ops": [op]}),
+        )
+    };
+    let e = set(
+        &mut s,
+        json!({"op": "set", "id": "t1", "font": "Comic Sans"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, Code::FontMissing, "{e}");
+    let e = set(
+        &mut s,
+        json!({"op": "set", "id": "t1", "font": "fonts/absent.ttf"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, Code::FontMissing, "{e}");
+    put(&dir, &mut s, "fonts/bad.ttf", b"not a font at all");
+    let e = set(
+        &mut s,
+        json!({"op": "set", "id": "t1", "font": "fonts/bad.ttf"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, Code::FontUnsupported, "{e}");
+    assert!(e.details["reason"].is_string(), "{e:?}");
+    let e = set(
+        &mut s,
+        json!({"op": "set", "id": "t1", "text": "A\u{F0000}B"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, Code::GlyphMissing, "{e}");
+    assert_eq!(e.details["chars"], json!(["\u{F0000}"]));
+    // A font replaced behind its hash: refused by the next write and by
+    // the rebuild, until doctor re-records it.
+    let otf = std::fs::read(OTF).unwrap();
+    put(&dir, &mut s, "fonts/inter.otf", &otf);
+    set(
+        &mut s,
+        json!({"op": "set", "id": "t1", "font": "fonts/inter.otf"}),
+    )
+    .unwrap();
+    put(
+        &dir,
+        &mut s,
+        "fonts/inter.otf",
+        ryu_draw::font::outline::Bundled::InterRegular.bytes(),
+    );
+    let e = set(&mut s, json!({"op": "set", "id": "t1", "height": "6 mm"})).unwrap_err();
+    assert_eq!(e.code, Code::FontMismatch, "{e}");
+    assert_eq!(
+        e.details["recorded"],
+        blake3::hash(&otf).to_hex().to_string()
+    );
+    let part = Id::parse("p", "part").unwrap();
+    let r = s.rebuilt(&part).unwrap();
+    let (_, sketch) = r.features.iter().find(|(i, _)| i.as_str() == "s").unwrap();
+    assert_eq!(sketch.as_ref().unwrap_err().code, Code::FontMismatch);
+    let d = must(&mut s, "doctor", json!({}));
+    let id = d["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["code"] == "font_file_changed")
+        .and_then(|i| i["repairs"][0]["id"].as_str())
+        .expect("a rehash")
+        .to_owned();
+    must(&mut s, "doctor.repair", json!({"repairs": [id]}));
+    set(&mut s, json!({"op": "set", "id": "t1", "height": "6 mm"})).unwrap();
+}

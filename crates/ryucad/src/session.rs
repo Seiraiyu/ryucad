@@ -1844,7 +1844,7 @@ pub(crate) fn names_of_all(parts: &[(&Id, &PartResult)]) -> Vec<Vec<Name>> {
 
 /// Whether an event's path (relative, with `/`) can matter to a project's
 /// state: the root files, and anything under `parts/`, `releases/`,
-/// `imports/`, `annotations/` and `templates/` ([`listed`] decides which
+/// `imports/`, `fonts/`, `annotations/` and `templates/` ([`listed`] decides which
 /// files there do).
 pub(crate) fn tracked(rel: &str) -> bool {
     let first = rel.split('/').next().unwrap_or_default();
@@ -1852,6 +1852,7 @@ pub(crate) fn tracked(rel: &str) -> bool {
         || first == "parts"
         || first == crate::doc::project::RELEASES
         || first == crate::doc::project::IMPORTS
+        || first == crate::doc::project::FONTS
         || first == crate::doc::annotation::ANNOTATIONS
         || first == crate::doc::measure::MEASURES
         || first == crate::doc::drawing_template::TEMPLATES
@@ -1860,7 +1861,7 @@ pub(crate) fn tracked(rel: &str) -> bool {
 /// Whether `rel` has the shape of a file [`listed`] gives: a root file, a
 /// part's file or one a folder below it (`parts/<p>/<f>`,
 /// `parts/<p>/<d>/<f>`), a release record (`releases/<p>/<f>`), and a
-/// file directly in `imports/`, `annotations/` or `templates/`.
+/// file directly in `imports/`, `fonts/`, `annotations/` or `templates/`.
 pub(crate) fn tracks(rel: &str) -> bool {
     use crate::doc::project::{IMPORTS, RELEASES, ROOT_FILES};
     let p: Vec<&str> = rel.split('/').collect();
@@ -1873,6 +1874,7 @@ pub(crate) fn tracks(rel: &str) -> bool {
         [r, _, _] => *r == RELEASES,
         [d, _] => {
             *d == IMPORTS
+                || *d == crate::doc::project::FONTS
                 || *d == crate::doc::annotation::ANNOTATIONS
                 || *d == crate::doc::measure::MEASURES
                 || *d == crate::doc::drawing_template::TEMPLATES
@@ -2017,6 +2019,7 @@ fn listed(root: &Path) -> Result<Vec<(PathBuf, fs::Metadata)>> {
     out.extend(parts_in(&root.join("parts"))?);
     out.extend(releases_in(&root.join(crate::doc::project::RELEASES))?);
     out.extend(files_in(&root.join(crate::doc::project::IMPORTS))?);
+    out.extend(files_in(&root.join(crate::doc::project::FONTS))?);
     out.extend(files_in(&root.join(crate::doc::annotation::ANNOTATIONS))?);
     out.extend(files_in(&root.join(crate::doc::measure::MEASURES))?);
     out.extend(files_in(
@@ -2104,6 +2107,8 @@ fn listed_at(root: &Path, rel: &str) -> Result<Vec<(PathBuf, fs::Metadata)>> {
         [r, _, _] if *r == RELEASES && file => one(),
         [i] if *i == IMPORTS => files_in(&path),
         [i, _] if *i == IMPORTS && file => one(),
+        [f] if *f == crate::doc::project::FONTS => files_in(&path),
+        [f, _] if *f == crate::doc::project::FONTS && file => one(),
         [a] if *a == crate::doc::annotation::ANNOTATIONS || *a == crate::doc::measure::MEASURES => {
             files_in(&path)
         }
@@ -2535,12 +2540,14 @@ mod tests {
             "parts/p/properties.json",
             "releases/p/A.json",
             "imports/x.step",
+            "fonts/f.ttf",
             // Not listed.
             "README.md",
             "parts/x.json",
             "parts/p/a/b/c.json",
             "releases/x.json",
             "imports/d/x.step",
+            "fonts/d/f.ttf",
             "other/z.json",
         ]
         .map(String::from)
@@ -2562,6 +2569,8 @@ mod tests {
             ("parts/p/a/b/c.json", false),
             ("releases/x.json", false),
             ("imports/d/x.step", false),
+            ("fonts/f.ttf", true),
+            ("fonts/d/f.ttf", false),
         ] {
             assert_eq!(tracks(rel), want, "{rel}");
         }
