@@ -1193,6 +1193,21 @@ pub enum Code {
     /// the organisation's style locks; the `lock` and the organisation's
     /// `path` are in the details.
     StyleLocked,
+    /// ryueda: a user rule's finding in `check` (ryueda 18.D):
+    /// `details.rule` is its full layered ID, `details.code` its
+    /// `user_<id>`.
+    LintRule,
+    /// ryueda: a mandatory user rule's finding, an error a project can't
+    /// lower (ryueda 18.D).
+    LintMandatory,
+    /// ryueda: a rule file (or a personal rule) whose values its checks
+    /// refuse; its `path` and a JSON `pointer` are in the details
+    /// (ryueda 18.D).
+    RuleInvalid,
+    /// ryueda: a note, a rule's derived instruction dropped for an
+    /// instruction the agent wrote, or a more specific rule's (ryueda
+    /// 18.D).
+    RuleOverridden,
     /// ryueda: a title-block template (`library/title_blocks/<id>.json`)
     /// whose values its checks refuse, or an image it names that
     /// doesn't read; its `path` and a JSON `pointer` are in the details
@@ -1612,6 +1627,10 @@ pub enum Code {
     /// ryuplm check finding (a warning): a linked representation's
     /// `number` property isn't its item's number.
     ItemNumberMismatch,
+    /// ryuplm check finding (a warning): an item links a ryucad PCBA
+    /// assembly imported from one ryueda project and a ryueda design of
+    /// another (ryuplm 10.A, #1659).
+    ItemPcbaMismatch,
     /// ryucad check finding (a warning): a component part with no
     /// supplier part number (ryucad 46.D), so its BOM row says nothing
     /// to buy by.
@@ -2443,6 +2462,10 @@ impl Code {
         Code::SymActiveLow,
         Code::StyleInvalid,
         Code::StyleLocked,
+        Code::LintRule,
+        Code::LintMandatory,
+        Code::RuleInvalid,
+        Code::RuleOverridden,
         Code::TitleBlockInvalid,
         Code::TitleBlockImageUnsupported,
         Code::SchContrast,
@@ -2588,6 +2611,7 @@ impl Code {
         Code::ItemLinkDuplicate,
         Code::ItemLinkUnresolved,
         Code::ItemNumberMismatch,
+        Code::ItemPcbaMismatch,
         Code::ComponentUnsourced,
         Code::ComponentSeriesUnsupported,
         Code::FastenerPartChanged,
@@ -2799,6 +2823,14 @@ pub type Result<T, E = Error> = core::result::Result<T, E>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pcbas_mismatch_is_a_code() {
+        // ryuplm 10.A (#1659).
+        let c: Code = serde_json::from_value(serde_json::json!("item_pcba_mismatch")).unwrap();
+        assert!(Code::ALL.contains(&c));
+        assert_eq!(c.exit_code(), 1);
+    }
 
     #[test]
     fn field_codes_are_declared() {
@@ -3094,6 +3126,7 @@ mod tests {
             (Code::ItemLinkDuplicate, "item_link_duplicate"),
             (Code::ItemLinkUnresolved, "item_link_unresolved"),
             (Code::ItemNumberMismatch, "item_number_mismatch"),
+            (Code::ItemPcbaMismatch, "item_pcba_mismatch"),
             (Code::ComponentUnsourced, "component_unsourced"),
             (
                 Code::ComponentSeriesUnsupported,
@@ -3966,6 +3999,20 @@ mod tests {
             (Code::HarnessMemberExtra, "harness_member_extra"),
             (Code::HarnessPortUnmapped, "harness_port_unmapped"),
             (Code::SchHarnessUnbundled, "sch_harness_unbundled"),
+        ] {
+            assert_eq!(json!(c), json!(s));
+            assert!(Code::ALL.contains(&c), "{c:?} isn't in Code::ALL");
+            assert_eq!(c.exit_code(), 1);
+        }
+    }
+
+    #[test]
+    fn ryuedas_rule_codes_read_as_snake_case() {
+        for (c, s) in [
+            (Code::LintRule, "lint_rule"),
+            (Code::LintMandatory, "lint_mandatory"),
+            (Code::RuleInvalid, "rule_invalid"),
+            (Code::RuleOverridden, "rule_overridden"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert!(Code::ALL.contains(&c), "{c:?} isn't in Code::ALL");

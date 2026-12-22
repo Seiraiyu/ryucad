@@ -565,7 +565,7 @@ pub struct Project {
     /// boards naming a design the project doesn't have.
     pub board_faults: Vec<Fault>,
     /// A project's own fab presets (design 924), by ID; in the revision.
-    pub presets: BTreeMap<Id, Loaded<crate::board::preset::Preset>>,
+    pub presets: crate::board::preset::Presets,
     /// Design imports' records (design 1145), by name; in the revision.
     pub imports: BTreeMap<Id, Loaded<crate::import::record::Record>>,
     /// Testbenches (design 1144, 12.C), by ID, each with its own faults;
@@ -586,6 +586,11 @@ pub struct Project {
     pub comments: BTreeMap<Id, Loaded<crate::comment::Comment>>,
     /// The faults of files in `comments/` that aren't comments.
     pub comment_faults: Vec<Fault>,
+    /// The project's schematic rules (ryueda 18.D), `rules/<id>.json`,
+    /// by ID, each with its own faults; `project:` in effect.
+    pub rules: BTreeMap<Id, Loaded<crate::rulelang::rule::Rule>>,
+    /// The faults of files in `rules/` that aren't rules.
+    pub rule_faults: Vec<Fault>,
     /// [`Project::board_faults`] in its parts, so a board write re-judges
     /// only its board (ryueda 21.B).
     pub(crate) board_parts: BoardFaultParts,
@@ -792,11 +797,13 @@ impl Project {
         let stage = crate::profile::stage("load.design");
         let mut conn = design::load(src)?;
         drop(stage);
+        // Presets before boards: a board on a project preset judges its
+        // routes on that preset's copper layers (#1617).
+        let (presets, preset_faults) = crate::board::preset::load(src)?;
         let stage = crate::profile::stage("load.boards");
-        let (boards, board_loads) = crate::board::load::load_parts(src)?;
+        let (boards, board_loads) = crate::board::load::load_parts(src, &presets)?;
         drop(stage);
         let _stage = crate::profile::stage("load.rest");
-        let (presets, preset_faults) = crate::board::preset::load(src)?;
         let mut board_rest = preset_faults;
         // Design imports' records (design 1145): their faults beside the
         // boards' as the presets' are.
@@ -808,6 +815,8 @@ impl Project {
         review_faults.extend(record_faults);
         // Comments (ryueda 19.A) are read, never hashed into the revision.
         let (comments, comment_faults) = crate::comment::load(src)?;
+        let (rules, rule_faults, rules_digest) =
+            crate::rulelang::rule::load(src, crate::rulelang::rule::DIR)?;
         let mut h = blake3::Hasher::new();
         h.update(b"ryueda.project.1");
         design::piece(&mut h, &bytes);
@@ -823,6 +832,11 @@ impl Project {
         if let Some(l) = &lint {
             h.update(b"ryueda.lint");
             design::piece(&mut h, l);
+        }
+        // Likewise its schematic rules (ryueda 18.D).
+        if let Some(d) = &rules_digest {
+            h.update(b"ryueda.rules");
+            h.update(d.as_bytes());
         }
         // Likewise its sourcing.
         if let Some(b) = &parts {
@@ -1040,6 +1054,8 @@ impl Project {
             review_faults,
             comments,
             comment_faults,
+            rules,
+            rule_faults,
             board_parts: BoardFaultParts::default(),
             memo: Memo::default(),
         };
@@ -1207,7 +1223,7 @@ impl Project {
         for (name, rels) in by {
             let id = Id::parse(name, "board").ok();
             let carried = match id.as_ref().and_then(|i| self.boards.get(i)) {
-                Some(old) => crate::board::load::update(src, old, &rels)?,
+                Some(old) => crate::board::load::update(src, old, &rels, &self.presets)?,
                 None => None,
             };
             let kept = carried.is_some();
@@ -1227,7 +1243,8 @@ impl Project {
                         .find(|(n, _)| n == name)
                         .map(|(_, k)| k);
                     if let Some(kind) = kind {
-                        let (b, f) = crate::board::load::load_entry(src, name, kind)?;
+                        let (b, f) =
+                            crate::board::load::load_entry(src, name, kind, &self.presets)?;
                         p.board_parts.loaded.insert(name.to_owned(), f);
                         if let Some(b) = b {
                             p.boards.insert(b.id.clone(), b);
@@ -1308,7 +1325,7 @@ impl Project {
                 r,
                 &preset,
                 &classes,
-                crate::board::stackup::of(board).copper(),
+                crate::board::stackup::of(&p.presets, board).copper(),
             ) {
                 out.push(f.with("path", &path));
             }
@@ -1836,6 +1853,7 @@ impl Project {
             crate::sim::bench::SIMS,
             crate::dreview::record::REVIEW,
             crate::comment::COMMENTS,
+            crate::rulelang::rule::DIR,
         ] {
             out.extend(files_of(root, folder));
         }

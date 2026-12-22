@@ -16,6 +16,7 @@ invalid_document exit 1 "Invalid document"
   line num The line at fault, from 1 (a batch file's JSON lines, ryueda 15.B).
   eco str The ECO whose file is at fault.
   design str The design whose file is at fault.
+  block str The block whose file is at fault (ryueda: a block laid out or drawn).
 
 invalid_param exit 1 "Invalid param"
   param str The parameter at fault, by its name in the request or the file.
@@ -143,6 +144,7 @@ duplicate_id exit 1 "Duplicate ID"
   class str The class taken.
   board str The board taken.
   dependency str The dependency taken.
+  rule str The user rule's full layered ID taken (ryueda 18.D).
   project str The project ID taken.
   view str The view taken.
 
@@ -167,6 +169,8 @@ not_found exit 1 "Not found"
   layers arr The layers there are.
   board str The board asked for.
   boards arr The boards there are.
+  rule str The user rule asked for, by its full layered ID (ryueda 18.D).
+  rules arr The user rules in effect, by full ID.
   after str The feature to insert after.
   before str The feature to insert before.
   finding str The finding asked for.
@@ -222,6 +226,7 @@ not_found exit 1 "Not found"
   unresolved any What didn't resolve.
   errors any Why each place looked failed.
   hole str The hole asked for.
+  places arr The places there are: a hole's place keys.
   reason str Why, as a word agents branch on (`no_hole`).
   seed any The reference's seed.
   axis any The axis asked for.
@@ -261,6 +266,7 @@ profile_invalid exit 1 "Profile invalid"
 
 invalid_extent exit 1 "Invalid extent"
   feature str The feature whose extent it is.
+  place str The hole's place that drills away from its targets.
   role str The role at fault (`axis`).
   reference str The reference it extends to.
   kernel str What ryukei said, as text.
@@ -651,6 +657,30 @@ sym_active_low exit 1 "Sym active low"
   name str The pin's name as written.
   want str The name in the standards' active-low form.
   fixes arr The ops that rename the pin so.
+
+lint_rule exit 1 "Lint rule"
+  rule str The rule's full layered ID (`org:active_low_n`, `lib/parts:vdd_decoupling`, `project:led_left`).
+  layer str The rule's layer: `org`, `lib/<alias>` or `project`.
+  code str The finding's lint code, `user_<id>`.
+  refs arr What the finding names, by key.
+  block str The block it was judged in.
+  sheet str The sheet it is bound to.
+
+lint_mandatory exit 1 "Lint mandatory"
+  rule str The rule's full layered ID.
+  layer str The rule's layer: `org` or `lib/<alias>`.
+  code str The finding's lint code, `user_<id>`.
+  refs arr What the finding names, by key.
+  block str The block it was judged in.
+  sheet str The sheet it is bound to.
+
+rule_invalid exit 1 "Rule invalid"
+  rule str The rule's full layered ID, when its file names one.
+
+rule_overridden exit 1 "Rule overridden"
+  rule str The rule whose derived instruction gave way.
+  instruction str That instruction, in the agent's words.
+  by any The instruction it gave way to, by ID; null where it couldn't hold at all.
 
 title_block_invalid exit 1 "Title block invalid"
 
@@ -1192,6 +1222,12 @@ item_number_mismatch exit 1 "Item number mismatch"
   project str The project ID of the representation.
   part str The representation's part.
   number str The number the representation says.
+
+item_pcba_mismatch exit 1 "Item pcba mismatch"
+  item str The item whose links disagree.
+  pcba str The ryueda project the PCBA document came from.
+  project str The ryueda project the item's design link names.
+  part str The ryucad PCBA assembly the item links.
 
 component_unsourced exit 1 "Component unsourced"
   part str The component part.

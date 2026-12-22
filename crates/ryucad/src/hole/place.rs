@@ -44,8 +44,10 @@ pub fn mouth(
             at_point(at, key, &role, point, face.as_ref(), targets)?
         }
         PlaceKind::Edges { face, from } => from_edges(at, key, &role, face, from)?,
-        PlaceKind::Coaxial { of } => {
-            return coaxial(at, key, &role, of, p.reverse, targets, work);
+        PlaceKind::Coaxial { of, face } => {
+            let m = coaxial(at, key, &role, of, face.as_ref(), p.reverse, targets, work)?;
+            away(at, key, &m, targets)?;
+            return Ok(m);
         }
     };
     let mut down = match &p.direction {
@@ -56,11 +58,38 @@ pub fn mouth(
         down = -down;
     }
     let along = down.cross(m.down).length() <= ANGULAR_RESOLUTION && down.dot(m.down) > 0.0;
-    Ok(Mouth {
+    let m = Mouth {
         at: m.at,
         down,
         flush: m.flush && along,
-    })
+    };
+    away(at, key, &m, targets)?;
+    Ok(m)
+}
+
+/// Refuses a mouth whose targets all lie behind it along the way it
+/// drills (ryucad 52.B): a mouth that isn't flush reaches back past its
+/// targets, so its tool would cut back through them, never into air.
+/// By the targets' boxes, which hold them: a hole that would cut is
+/// never refused.
+fn away(at: &At<'_>, key: &Id, m: &Mouth, targets: &[&Built]) -> Result<()> {
+    if targets.is_empty() {
+        return Ok(());
+    }
+    let (_, hi) = crate::rebuild::span(m.at, m.down, targets);
+    if hi > LINEAR_RESOLUTION {
+        return Ok(());
+    }
+    Err(Error::new(
+        Code::InvalidExtent,
+        format!(
+            "hole {}: place {key} drills away from its targets: everything it would cut lies behind its mouth; turn it with reverse",
+            at.owner
+        ),
+    )
+    .with("feature", at.owner)
+    .with("place", key)
+    .with("pointer", format!("/places/{key}")))
 }
 
 pub(crate) fn off_face(at: &At<'_>, key: &Id, msg: String, distance: Option<f64>) -> Error {
@@ -347,24 +376,66 @@ fn from_edges(
     }
 }
 
-/// A place on the axis `of` gives, drilling along it (`reverse` turns
-/// it): from the first, along it, of a face's circular edges' centres,
-/// a circular edge's own centre, or where any other axis first enters
-/// the targets. Never flush.
+/// A place on the axis `of` gives, drilling into its targets (#1633):
+/// from the first of a face's circular edges' centres or a circular
+/// edge's own centre, the way along the axis whose first step enters a
+/// target, else the axis's own; `reverse` drills against the axis, as
+/// it always has. With no circle, from where the axis first enters the
+/// targets. Never flush, except from a planar `face` (#1634): flush where
+/// the axis crosses it, drilled along its inward normal (`reverse` turns
+/// it), which must lie along the axis.
 #[allow(clippy::too_many_arguments)]
 fn coaxial(
     at: &At<'_>,
     key: &Id,
     role: &dyn Fn(&str) -> String,
     of: &GeomRef,
+    face: Option<&GeomRef>,
     reverse: bool,
     targets: &[&Built],
     work: &ryukei::work::Work,
 ) -> Result<Mouth> {
     let line = one(at, &role("coaxial"), of, Want::Axis)?.axis();
-    let (o, mut down) = (line.origin, line.dir.get());
-    if reverse {
-        down = -down;
+    let (o, axis) = (line.origin, line.dir.get());
+    // On a face (#1634): flush where the axis crosses it, drilled along
+    // its inward normal, which must lie along the axis.
+    if let Some(g) = face {
+        let (b, f) = face_of(at, &role("face"), g)?;
+        let (s, q, n, _) = foot(&b.body, f, o);
+        let Surface::Plane(_) = s else {
+            return Err(at.fail(
+                Code::ReferenceWrongKind,
+                &role("face"),
+                g,
+                "is no planar face".into(),
+            ));
+        };
+        if n.cross(axis).length() > ANGULAR_RESOLUTION {
+            return Err(off_face(
+                at,
+                key,
+                "has an axis that doesn't cross its face square".into(),
+                None,
+            ));
+        }
+        // The plane's point on the axis: from the axis's origin, along the
+        // axis to the plane through its foot `q`.
+        let p = o + axis * ((q - o).dot(n) / axis.dot(n));
+        let (_, _, _, inside) = foot(&b.body, f, p);
+        if inside == Some(false) {
+            return Err(off_face(
+                at,
+                key,
+                "crosses its face outside it".into(),
+                Some(0.0),
+            ));
+        }
+        let down = if reverse { n } else { -n };
+        return Ok(Mouth {
+            at: p,
+            down,
+            flush: !reverse,
+        });
     }
     // Centres on the axis of the entity's circles: a face's rims, or a
     // circular edge itself.
@@ -396,12 +467,32 @@ fn coaxial(
             }
         }
     }
-    let first = centres
-        .into_iter()
-        .map(|c| ((c - o).dot(down), c))
-        .min_by(|a, b| a.0.total_cmp(&b.0));
-    let at_p = match first {
-        Some((_, c)) => c,
+    // The first centre along `d`.
+    let first_along = |d: Vector3| {
+        centres
+            .iter()
+            .map(|c| ((*c - o).dot(d), *c))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, c)| c)
+    };
+    // Into the targets (#1633): from the first centre along the axis, the
+    // way whose first step enters a target; the axis's own way when both
+    // or neither do. Reverse drills against the axis, as it always has
+    // (ryucad 52.B), so a file that drilled into its material keeps its
+    // meaning.
+    let down = if reverse {
+        -axis
+    } else {
+        match first_along(axis) {
+            Some(m) => {
+                let (ahead, behind) = sides(at, key, m, axis, targets, work)?;
+                if behind && !ahead { -axis } else { axis }
+            }
+            None => axis,
+        }
+    };
+    let at_p = match first_along(down) {
+        Some(c) => c,
         None => {
             // Where the axis first enters the targets, along `down`.
             let mut best: Option<f64> = None;
@@ -439,6 +530,38 @@ fn coaxial(
         down,
         flush: false,
     })
+}
+
+/// Whether a target's material lies just ahead of `m` along `d`, and
+/// just behind it: from `exits`' stretches of the line through `m`, the
+/// certified classification, within `ON` of the mouth.
+fn sides(
+    at: &At<'_>,
+    key: &Id,
+    m: Point3,
+    d: Vector3,
+    targets: &[&Built],
+    work: &ryukei::work::Work,
+) -> Result<(bool, bool)> {
+    let (mut ahead, mut behind) = (false, false);
+    for t in targets {
+        let s = super::exits::exits(&t.body, m, d, work).map_err(|_| {
+            Error::new(
+                Code::RebuildFailed,
+                format!(
+                    "hole {}: which side of place {key}'s mouth its targets lie is uncertain",
+                    at.owner
+                ),
+            )
+            .with("feature", at.owner)
+            .with("place", key)
+        })?;
+        for [a, b] in s {
+            ahead |= a <= ON && b > ON;
+            behind |= a < -ON && b >= -ON;
+        }
+    }
+    Ok((ahead, behind))
 }
 
 #[cfg(test)]
@@ -663,6 +786,21 @@ pub(crate) mod tests {
             .unwrap()
     }
 
+    /// The name of cylinder `c`'s circular edge at height `z` (m).
+    pub(crate) fn rim(s: &mut Session, z: f64) -> String {
+        let c = call(s, "inspect", json!({"part": "p", "feature": "c"})).unwrap();
+        c["bodies"][0]["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| {
+                e["curve"]["type"] == "circle"
+                    && (e["curve"]["frame"]["origin"][2].as_f64().unwrap() - z).abs() < 1e-12
+            })
+            .map(|e| e["name"].as_str().unwrap().to_owned())
+            .unwrap()
+    }
+
     #[test]
     fn radial_on_a_cylinder_drills_toward_its_axis() {
         let (_dir, mut s, _) = part();
@@ -736,6 +874,100 @@ pub(crate) mod tests {
         let m = mouth_of(&mut s, json!({"coaxial": of, "reverse": true}), true).unwrap();
         close(m.at, [0.040, 0.0, 0.010]);
         close(Point3::ORIGIN + m.down, [0.0, 0.0, -1.0]);
+    }
+
+    #[test]
+    fn coaxial_with_a_rim_drills_into_its_targets() {
+        // #1633: each rim's circle faces out of the cylinder; the hole
+        // drills from its centre the way the cylinder lies, with or
+        // without reverse (reverse drills against the circle's own
+        // normal, which is into the cylinder on both rims).
+        let (_dir, mut s, _) = part();
+        for (z, down) in [(0.010, -1.0), (0.0, 1.0)] {
+            let of = json!({"feature": "c", "name": rim(&mut s, z)});
+            for reverse in [false, true] {
+                let m = mouth_of(&mut s, json!({"coaxial": of, "reverse": reverse}), true).unwrap();
+                close(m.at, [0.040, 0.0, z]);
+                close(Point3::ORIGIN + m.down, [0.0, 0.0, down]);
+                assert!(!m.flush, "rim at {z}, reverse {reverse}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_place_that_drills_away_from_its_targets_is_refused() {
+        // pt (5, 5, 5) mm is on box b's top face: reversed, it drills up,
+        // and everything it would cut lies behind its mouth (52.B).
+        let (_dir, mut s, _) = part();
+        let e = mouth_of(
+            &mut s,
+            json!({"at": {"feature": "pt"}, "reverse": true}),
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(
+            (
+                e.code,
+                e.details["place"].as_str(),
+                e.details["pointer"].as_str()
+            ),
+            (Code::InvalidExtent, Some("a"), Some("/places/a")),
+            "{e}"
+        );
+        // Every detail is declared for its code, as it leaves the product.
+        crate::error::details::check(&e);
+        // A coaxial place on cylinder c's top rim, reversed: against the
+        // circle's normal, which is down into c, so it is not refused.
+        let of = json!({"feature": "c", "name": rim(&mut s, 0.010)});
+        assert!(mouth_of(&mut s, json!({"coaxial": of, "reverse": true}), true).is_ok());
+    }
+
+    /// Cylinder c's planar face whose outward normal is `z` along z.
+    fn cap(s: &mut Session, z: f64) -> String {
+        let c = call(s, "inspect", json!({"part": "p", "feature": "c"})).unwrap();
+        c["bodies"][0]["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| {
+                let sign = if f["reversed"] == true { -1.0 } else { 1.0 };
+                f["surface"]["type"] == "plane"
+                    && f["surface"]["frame"]["z"][2].as_f64().unwrap() * sign == z
+            })
+            .map(|f| f["name"].as_str().unwrap().to_owned())
+            .unwrap()
+    }
+
+    #[test]
+    fn coaxial_on_a_face_starts_flush_where_the_axis_crosses_it() {
+        // #1634: on c's side face, from its top face: flush at (40, 0, 10)
+        // mm drilling down, whatever the side face's first rim.
+        let (_dir, mut s, body) = part();
+        let side = json!({"feature": "c", "name": side(&mut s)});
+        let top = json!({"feature": "c", "name": cap(&mut s, 1.0)});
+        let m = mouth_of(&mut s, json!({"coaxial": side, "face": top}), true).unwrap();
+        close(m.at, [0.040, 0.0, 0.010]);
+        close(Point3::ORIGIN + m.down, [0.0, 0.0, -1.0]);
+        assert!(m.flush);
+        // A face the axis doesn't cross square: box b's side at y = 0.
+        let wall = body["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| {
+                let sign = if f["reversed"] == true { -1.0 } else { 1.0 };
+                f["surface"]["type"] == "plane"
+                    && f["surface"]["frame"]["z"][1].as_f64().unwrap() * sign == -1.0
+            })
+            .map(|f| f["name"].as_str().unwrap().to_owned())
+            .unwrap();
+        let e = mouth_of(
+            &mut s,
+            json!({"coaxial": side, "face": {"feature": "b", "name": wall}}),
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::HolePlaceOffFace, "{e}");
     }
 
     #[test]

@@ -4869,6 +4869,174 @@ enum LintCmd {
         #[command(flatten)]
         expect: Expect,
     },
+    /// User rules (ryueda 18.D): add, edit, remove and show them in the
+    /// organisation's, a library's, the project's or your own layer.
+    #[command(subcommand)]
+    Rule(Box<LintRuleCmd>),
+    /// Run each rule's test cases: rules/<id>.test/<case>/, a project
+    /// for each case its examples name, with an expect.json of the
+    /// findings it should give; all file rules', or RULEs' by full ID.
+    Test { rules: Vec<String> },
+}
+
+/// Which layer a rule is written into: the project's by default.
+#[derive(Args)]
+#[group(multiple = false)]
+struct RuleLayer {
+    /// The organisation's library (schematic.style_from).
+    #[arg(long)]
+    org: bool,
+    /// A library project by its alias.
+    #[arg(long, value_name = "ALIAS")]
+    library: Option<String>,
+    /// This project's own rules/ (the default).
+    #[arg(long)]
+    project: bool,
+    /// Your own rules, in this machine's preferences (lint.rules).
+    #[arg(long)]
+    personal: bool,
+}
+
+impl RuleLayer {
+    fn name(&self) -> String {
+        match (&self.library, self.org) {
+            (Some(a), _) => format!("lib/{a}"),
+            (None, true) => "org".into(),
+            _ => "project".into(),
+        }
+    }
+}
+
+/// A rule's fields: its whole JSON, or each by a flag (over the JSON
+/// when both are given).
+#[derive(Args)]
+struct RuleBody {
+    /// The rule as JSON: '{…}', @FILE or - (stdin).
+    #[arg(long, value_name = "JSON")]
+    json: Option<String>,
+    #[arg(long)]
+    id: Option<String>,
+    /// What it selects: query text (kind=net) or JSON.
+    #[arg(long, value_name = "QUERY")]
+    select: Option<String>,
+    /// What it requires, as JSON ('{"name":"*_N"}').
+    #[arg(long, value_name = "JSON")]
+    require: Option<String>,
+    #[arg(long)]
+    what: Option<String>,
+    #[arg(long)]
+    why: Option<String>,
+    #[arg(long)]
+    fix: Option<String>,
+    /// off, warning or error.
+    #[arg(long)]
+    severity: Option<String>,
+    #[arg(long)]
+    weight: Option<i64>,
+    /// design (as it is drawn) or review (in design review only).
+    #[arg(long)]
+    when: Option<String>,
+}
+
+impl RuleBody {
+    /// The fields given, as a rule's JSON object.
+    fn value(&self) -> Result<Value> {
+        let mut v = match &self.json {
+            Some(t) => json_arg("--json", t)?,
+            None => json!({}),
+        };
+        let Some(o) = v.as_object_mut() else {
+            return Err(
+                Error::new(Code::InvalidParam, "--json is a rule: a JSON object")
+                    .with("flag", "--json"),
+            );
+        };
+        let text = [
+            ("id", &self.id),
+            ("what", &self.what),
+            ("why", &self.why),
+            ("fix", &self.fix),
+            ("severity", &self.severity),
+            ("when", &self.when),
+        ];
+        for (k, x) in text {
+            if let Some(x) = x {
+                o.insert(k.into(), json!(x));
+            }
+        }
+        if let Some(w) = self.weight {
+            o.insert("weight".into(), json!(w));
+        }
+        if let Some(q) = &self.select {
+            let given = if q.trim_start().starts_with(['{', '[', '@']) || q == "-" {
+                json_arg("--select", q)?
+            } else {
+                json!(q)
+            };
+            let q = ryueda::select::read(&given)?;
+            o.insert("select".into(), serde_json::to_value(q).unwrap_or_default());
+        }
+        if let Some(r) = &self.require {
+            o.insert("require".into(), json_arg("--require", r)?);
+        }
+        Ok(v)
+    }
+}
+
+#[derive(Subcommand)]
+enum LintRuleCmd {
+    /// Add a rule: --json '{…}'|@FILE|-, or its fields as flags.
+    Add {
+        #[command(flatten)]
+        layer: RuleLayer,
+        /// Start from a recorded review finding (FINDING or
+        /// REVIEW/FINDING): its message as what, an ID from it, what it
+        /// names as select; give --require.
+        #[arg(long, value_name = "FINDING")]
+        from_comment: Option<String>,
+        #[command(flatten)]
+        body: RuleBody,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Set fields of a rule by its full ID (project:led_left, org:…,
+    /// lib/<alias>:…, me:…); in --json, null takes a field off.
+    Edit {
+        full: String,
+        #[command(flatten)]
+        body: RuleBody,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Remove a rule by its full ID.
+    Remove {
+        full: String,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// One rule in effect by its full ID, with its settings after the
+    /// layers.
+    Show { full: String },
+    /// Every rule by layer (built-in, org, each library's, project, me),
+    /// with its state and its findings over the laid-out blocks.
+    List,
+    /// One rule judged over every laid-out block, saving nothing: by its
+    /// full ID, or as JSON ('{…}', @FILE or -), taken as a project rule.
+    Test { rule: String },
+}
+
+impl LintRuleCmd {
+    /// Whether it writes the person's own rules: on this machine, never
+    /// through a session.
+    fn personal(&self) -> bool {
+        match self {
+            LintRuleCmd::Add { layer, .. } => layer.personal,
+            LintRuleCmd::Edit { full, .. } | LintRuleCmd::Remove { full, .. } => {
+                full.starts_with("me:")
+            }
+            LintRuleCmd::Show { .. } | LintRuleCmd::List | LintRuleCmd::Test { .. } => false,
+        }
+    }
 }
 
 /// Properties set and removed, as flags.
@@ -6852,6 +7020,49 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 dry_run: *dry_run,
             }
         }
+        Command::Lint {
+            explain: _,
+            action: Some(LintCmd::Test { rules }),
+        } => Request::LintTest {
+            rules: rules.clone(),
+        },
+        Command::Lint {
+            explain: _,
+            action: Some(LintCmd::Rule(cmd)),
+        } => match &**cmd {
+            c if c.personal() => return Ok(None),
+            LintRuleCmd::Add {
+                layer,
+                from_comment,
+                body,
+                expect,
+            } => Request::LintRuleAdd {
+                layer: layer.name(),
+                rule: body.value()?,
+                expected_revision: expect.expect.clone(),
+                dry_run: false,
+                from_comment: from_comment.clone(),
+            },
+            LintRuleCmd::Edit { full, body, expect } => Request::LintRuleEdit {
+                full: full.clone(),
+                set: body.value()?,
+                expected_revision: expect.expect.clone(),
+                dry_run: false,
+            },
+            LintRuleCmd::Remove { full, expect } => Request::LintRuleRemove {
+                full: full.clone(),
+                expected_revision: expect.expect.clone(),
+            },
+            LintRuleCmd::Show { full } => Request::LintRuleShow { full: full.clone() },
+            LintRuleCmd::List => Request::LintRuleList {},
+            LintRuleCmd::Test { rule } => Request::LintRuleTest {
+                rule: if ryueda::rulelang::layers::is_full(rule) {
+                    json!(rule)
+                } else {
+                    json_arg("rule", rule)?
+                },
+            },
+        },
         Command::TitleBlock {
             cmd:
                 TitleBlockCmd::Put {
@@ -9023,6 +9234,35 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             };
             ryueda::review::run(&here, action)
         }
+        // The person's own rules (ryueda 18.D): their preferences, as
+        // `config set` writes them.
+        Command::Lint {
+            action: Some(LintCmd::Rule(cmd)),
+            ..
+        } if cmd.personal() && cli.dry_run => Err(Error::new(
+            Code::Usage,
+            "--dry-run judges the project's sheets with a project, org or library rule; your own rules count in no score",
+        )),
+        Command::Lint {
+            action: Some(LintCmd::Rule(cmd)),
+            ..
+        } if cmd.personal() => match &**cmd {
+            LintRuleCmd::Add {
+                from_comment: Some(_),
+                ..
+            } => Err(Error::new(
+                Code::Usage,
+                "--from-comment starts a project, org or library rule from the project's review",
+            )),
+            LintRuleCmd::Add { body, .. } => ryueda::rulecmd::personal_add(&body.value()?),
+            LintRuleCmd::Edit { full, body, .. } => {
+                ryueda::rulecmd::personal_edit(full, &body.value()?)
+            }
+            LintRuleCmd::Remove { full, .. } => ryueda::rulecmd::personal_remove(full),
+            LintRuleCmd::Show { .. } | LintRuleCmd::List | LintRuleCmd::Test { .. } => {
+                unreachable!("a request")
+            }
+        },
         // This machine's preferences file, under its lock: never through a
         // daemon or the log.
         Command::Config(ConfigCmd::Get { key }) => ryueda::config::get(key.as_deref()),

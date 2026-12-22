@@ -52,6 +52,8 @@ mod rp2040;
 mod rp2040_board;
 #[path = "support/rp2040_parts.rs"]
 mod rp2040_parts;
+#[path = "support/rules.rs"]
+mod rules;
 #[path = "support/sallen_key.rs"]
 mod sallen_key;
 #[path = "support/usb_si.rs"]
@@ -160,6 +162,55 @@ fn recorded_over_of(
     strict: bool,
 ) -> Option<String> {
     recorded_of(judged(rounds, strict), want, issues, strict)
+}
+
+/// A bar ryueda 21.D met (#1112, #1277): with `RYUEDA_BARS=1` a miss
+/// fails, as every met bar does; loose, printed and not asserted, as
+/// [`recorded`] is, since the time follows a shared runner's cores (#1200).
+fn held(got: Duration, want: Duration, issues: &str) {
+    if let Some(line) = held_of(got, want, issues, strict()) {
+        println!("{line}");
+    }
+}
+
+/// [`held`] on a given strictness: the line it prints, if any; strict,
+/// a miss panics.
+fn held_of(got: Duration, want: Duration, issues: &str, strict: bool) -> Option<String> {
+    if strict {
+        assert!(got < want, "{got:?} against {want:?} ({issues})");
+        None
+    } else {
+        recorded_of(got, want, issues, false)
+    }
+}
+
+/// [`held`] over several rounds: the worst with `RYUEDA_BARS=1`, else the median.
+fn held_over(rounds: &[Duration], want: Duration, issues: &str) {
+    held(judged(rounds, strict()), want, issues);
+}
+
+#[test]
+#[should_panic(expected = "against 3s")]
+fn a_held_bar_missed_strict_fails() {
+    held_of(
+        Duration::from_millis(3_100),
+        Duration::from_secs(3),
+        "#1112",
+        true,
+    );
+}
+
+#[test]
+fn a_held_bar_is_printed_loose_and_quiet_when_met() {
+    let ms = Duration::from_millis;
+    let want = Duration::from_secs(3);
+    assert_eq!(held_of(ms(2_900), want, "#1112", true), None);
+    assert_eq!(held_of(ms(2_900), want, "#1112", false), None);
+    // Loose, a miss of the strict bar is no failure, and one of ten times
+    // it is printed, not asserted, as a recorded bar is.
+    assert_eq!(held_of(ms(3_100), want, "#1112", false), None);
+    let line = held_of(PRE1_COLD, want, "#1112", false);
+    assert!(line.unwrap().contains("recorded, not asserted"));
 }
 
 // v0.10.0-pre.1's scale board cold check on ubuntu-latest: 41.03 s
@@ -1917,9 +1968,10 @@ fn a_scale_board_is_checked_and_edited_within_its_bars() {
         "scale board: a part on the in1 plane's net moved: worst {worst:?}, median {:?}, rounds {each:?}",
         judged(&each, false)
     );
-    // The worst of five with RYUEDA_BARS=1; loose, the median, recorded
-    // only: the in1 plane's refill follows the runner's cores (#1200).
-    recorded_over(
+    // The worst of five with RYUEDA_BARS=1, met since ryueda 21.D (#1112);
+    // loose, the median, printed only: the in1 plane's refill follows the
+    // runner's cores (#1200).
+    held_over(
         &each,
         Duration::from_millis(250),
         "#1126 to #1130, #1112, #1200",
@@ -1978,14 +2030,11 @@ fn a_scale_board_is_checked_and_edited_within_its_bars() {
         each.iter().max().unwrap(),
         judged(&each, false)
     );
-    // The worst of five with RYUEDA_BARS=1; loose, the median, recorded
-    // only: the route's write refills the board's pours, whose time
-    // follows the runner's cores (#1241, as #1200 for the other writes).
-    recorded_over(
-        &each,
-        Duration::from_millis(920),
-        "#1126 to #1130, #1112, #1241",
-    );
+    // The worst of five with RYUEDA_BARS=1, held since ryueda 21.D at
+    // design 1374's decision, the write bar plus 100 ms (#1112, #1241);
+    // loose, the median, printed only: the route's write refills the
+    // board's pours, whose time follows the runner's cores (#1200).
+    held_over(&each, Duration::from_millis(250), "#1112, #1241");
     ryueda(&["daemon", "stop"]);
 }
 
@@ -2898,10 +2947,10 @@ fn the_rp2040s_pair_and_route_are_within_their_bars() {
     for (what, want, reals, drys) in &got {
         let want = Duration::from_millis(*want);
         if *what == "route" {
-            // A route with a via through both planes misses on a quiet
-            // box (86-91 ms on cox-worker-3): the board's write floor,
-            // recorded as 7.E's misses are (#1277).
-            recorded_over(reals, want, "#1277");
+            // A route with a via through both planes, met since ryueda
+            // 21.D took a via's holes in after its pads (#1277): the
+            // worst round with RYUEDA_BARS=1, else the median, printed.
+            held_over(reals, want, "#1277");
         } else {
             // The worst round with RYUEDA_BARS=1, else the median (#1406:
             // one stalled `pair` round of 1.62 s on windows-latest among
@@ -5017,4 +5066,93 @@ fn the_scale_boards_assembly_document() {
     assert!(cold < bar(Duration::from_secs(2)), "cold {cold:?}");
     assert!(s < bar(Duration::from_millis(250)), "show {s:?}");
     assert!(p < bar(Duration::from_millis(500)), "pdf {p:?}");
+}
+
+/// The blocks `ids` of `p`, each laid out as its files have it.
+fn laid_blocks(
+    p: &ryueda::project::Project,
+    ids: &[&str],
+) -> Vec<(ryueda::design::BlockFiles, ryueda::schem::Laid)> {
+    ids.iter()
+        .map(|id| {
+            let b = p.conn.blocks[&ryueda::id::Id::parse(id, "block").unwrap()].clone();
+            let l = ryueda::schem::lay(p, &b, None, &[], ryusch::input::Relayout::None).unwrap();
+            (b, l)
+        })
+        .collect()
+}
+
+/// Rule findings judged warm, as a daemon's describe and lint judge them
+/// after the first: the rules read and the netlist flattened once (the
+/// session's caches), every given block laid out once beforehand; the
+/// rounds' times, eleven of judging every block.
+fn rule_rounds(
+    p: &ryueda::project::Project,
+    laid: &[(ryueda::design::BlockFiles, ryueda::schem::Laid)],
+) -> (Vec<Duration>, usize) {
+    let judge = || {
+        laid.iter()
+            .map(|(b, l)| ryueda::rulelang::block_findings(p, b, l, None).0.len())
+            .sum::<usize>()
+    };
+    let found = judge(); // warm
+    let rounds = (0..11)
+        .map(|_| {
+            let start = Instant::now();
+            assert_eq!(judge(), found);
+            start.elapsed()
+        })
+        .collect();
+    (rounds, found)
+}
+
+/// Design 1360's (plan 18.D) first rule bar: 200 mixed rules (naming,
+/// electrical, placement and text) judged warm on the RP2040 within 50 ms.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn two_hundred_rules_judge_the_rp2040_within_the_bar() {
+    let dir = rules::project("rp2040");
+    rules::write_mixed(&dir, 200);
+    let p = ryueda::project::Project::load(&dir).unwrap();
+    assert_eq!(ryueda::rulelang::project_faults(&p), vec![]);
+    assert_eq!(ryueda::rulelang::cache::layers(&p, None).rules.len(), 200);
+    let (rounds, found) = rule_rounds(&p, &laid_blocks(&p, &["mitayi"]));
+    let got = judged(&rounds, strict());
+    println!("200 rules on the RP2040: {found} findings, judged {got:?} of {rounds:?} (bar 50 ms)");
+    assert!(found > 0);
+    assert!(got < bar(Duration::from_millis(50)), "{got:?}");
+}
+
+/// The second: 20 of the same rules over design 157's 10,000-occurrence
+/// project, both its blocks judged warm within 1 s.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn rules_judge_the_ten_thousand_occurrence_project_within_the_bar() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    generated::write(&board, 100, 100);
+    rules::write_mixed(&board, 20);
+    let p = ryueda::project::Project::load(&board).unwrap();
+    assert_eq!(ryueda::rulelang::project_faults(&p), vec![]);
+    let laid = laid_blocks(&p, &["ch", "top"]);
+    let design = ryueda::id::Id::parse("d", "design").unwrap();
+    assert_eq!(
+        ryueda::netlist::flattened(&p, &design)
+            .unwrap()
+            .occurrences
+            .len(),
+        10_000
+    );
+    let (rounds, found) = rule_rounds(&p, &laid);
+    let got = judged(&rounds, strict());
+    println!(
+        "20 rules on 10,000 occurrences: {found} findings, judged {got:?} of {rounds:?} (bar 1 s)"
+    );
+    assert!(got < bar(Duration::from_secs(1)), "{got:?}");
 }

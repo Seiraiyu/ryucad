@@ -32,14 +32,16 @@ pub fn project_id(src: &dyn Source, manifest: &str) -> Option<ProjectId> {
 
 /// Whether `part` is a part of the product's project `src` holds: a
 /// ryucad part or assembly (`parts/<id>/part.json`), a ryueda design
-/// (`designs/<id>.json`) or library component
-/// (`library/components/<id>.json`).
+/// (`designs/<id>.json`), library component
+/// (`library/components/<id>.json`) or board (`boards/<id>/board.json`,
+/// #1657).
 pub fn part_exists(src: &dyn Source, product: &str, part: &Id) -> bool {
     let paths = match product {
         "ryucad" => vec![format!("parts/{part}/part.json")],
         "ryueda" => vec![
             format!("designs/{part}.json"),
             format!("library/components/{part}.json"),
+            format!("boards/{part}/board.json"),
         ],
         _ => Vec::new(),
     };
@@ -250,6 +252,21 @@ pub struct RepLine {
 pub struct Read {
     pub lines: Vec<RepLine>,
     pub rev: String,
+    /// What it is ([`Shape`]).
+    pub shape: Shape,
+}
+
+/// What a representation is, besides its lines (ryuplm 10.A): a ryucad
+/// assembly a PCBA import made, naming the ryueda project its document
+/// came from when that reads (#1659); a ryueda design; anything else.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Shape {
+    #[default]
+    Plain,
+    Pcba {
+        project: Option<ProjectId>,
+    },
+    Design,
 }
 
 /// Which revision of the catalogue lines are read for.
@@ -288,10 +305,14 @@ pub fn unresolved(link: &crate::item::Link, why: &str) -> Error {
     .with("part", &link.part)
 }
 
-/// Representation lines held in memory, by what a link names: for tests,
-/// the golden and fuzzing.
+/// Representation lines held in memory, by what a link names, and each
+/// one's shape when it isn't [`Shape::Plain`]: for tests, the golden and
+/// fuzzing.
 #[derive(Clone, Debug, Default)]
-pub struct Fixed(pub BTreeMap<(String, ProjectId, Id), Vec<RepLine>>);
+pub struct Fixed(
+    pub BTreeMap<(String, ProjectId, Id), Vec<RepLine>>,
+    pub BTreeMap<(String, ProjectId, Id), Shape>,
+);
 
 impl Reps for Fixed {
     fn lines(&mut self, link: &crate::item::Link, at: &At) -> Result<Read> {
@@ -308,6 +329,7 @@ impl Reps for Fixed {
         Ok(Read {
             lines,
             rev: at.text().to_owned(),
+            shape: self.1.get(&k).cloned().unwrap_or_default(),
         })
     }
 }
@@ -318,7 +340,8 @@ pub const RYUEDA_EXE: &str = "RYUEDA_EXE";
 /// The lines of `ryueda bom`'s answer (`schema` 1) for a design of the
 /// project `own`: `self/<id>` lines are `own`'s components,
 /// `<project>:<id>` another project's, `<alias>/<id>` of no known
-/// project. A line whose every occurrence is DNP (quantity 0) buys
+/// project. A line of `kind` `board` (`board/<id>`) is the design's own
+/// project's bare board (#1657). A line whose every occurrence is DNP (quantity 0) buys
 /// nothing and is left out. Anything else is `item_link_unresolved`.
 pub fn eda_answer(stdout: &[u8], own: &ProjectId) -> Result<Vec<RepLine>> {
     let bad = |why: String| {
@@ -357,7 +380,15 @@ pub fn eda_answer(stdout: &[u8], own: &ProjectId) -> Result<Vec<RepLine>> {
         if quantity == 0 {
             continue;
         }
-        let (project, id) = if let Some(id) = part_text.strip_prefix("self/") {
+        let kind = l.get("kind").and_then(Value::as_str);
+        let (project, id) = if kind == Some("board") {
+            // The design's own board, whatever an alias named `board`
+            // would say (#1657).
+            let id = part_text
+                .strip_prefix("board/")
+                .ok_or_else(|| bad(format!("line {i} is a board but names {part_text:?}")))?;
+            (Some(own.clone()), id)
+        } else if let Some(id) = part_text.strip_prefix("self/") {
             (Some(own.clone()), id)
         } else if let Some((p, id)) = part_text.split_once(':') {
             let p =
@@ -424,21 +455,21 @@ pub fn eda_lines_with(
     eda_answer(&out.stdout, own)
 }
 
-/// The direct children of ryucad's `part` (in `src`, loaded as if at
-/// `root`) as lines: ryupdm's indented BOM one level deep, each row its
+/// The direct children of ryucad's `part` (in `src`, already loaded as
+/// `project`) as lines: ryupdm's indented BOM one level deep, each row its
 /// part, project (`own` for the project's own parts), instance count and
-/// item number. A plain part has none.
+/// item number. A plain part has none. `cache` is the structure reader's,
+/// kept by the caller across the parts of one project (#1656).
 #[cfg(feature = "cad")]
 pub fn cad_lines(
     src: &dyn Source,
-    root: &Path,
+    project: &ryucad_doc::doc::project::Project,
+    cache: &mut ryupdm::structure::Cache,
     own: &ProjectId,
     part: &Id,
 ) -> Result<Vec<RepLine>> {
     use ryucad_doc::doc::assembly::Rev;
-    let project = ryucad_doc::doc::project::Project::load_from(root, src)?;
-    let mut cache = ryupdm::structure::Cache::new();
-    let mut reader = ryupdm::structure::Reader::new(src, &project, None, None, &mut cache);
+    let mut reader = ryupdm::structure::Reader::new(src, project, None, None, cache);
     let tree = ryupdm::bom::tree(&mut reader, part, &Rev::Working, Some(1))?;
     Ok(tree
         .children
@@ -452,6 +483,30 @@ pub fn cad_lines(
             refdes: None,
         })
         .collect())
+}
+
+/// The PCBA document a ryucad part's instances place occurrences of,
+/// when a PCBA import made it (an instance carries `pcba`, feature format
+/// 28): the first such instance's, in feature ID order (`Part::features`
+/// is a `BTreeMap`).
+#[cfg(feature = "cad")]
+fn pcba_file(project: &ryucad_doc::doc::project::Project, part: &Id) -> Option<String> {
+    use ryucad_doc::doc::files::Feature;
+    let p = project.part(part).ok()?;
+    p.features.values().find_map(|f| match f {
+        Ok(Feature::Instance(i)) => i.pcba.as_ref().map(|u| u.file.clone()),
+        _ => None,
+    })
+}
+
+/// A ryucad project read once for a run (#1656): its files at a commit
+/// (`None`: the working files, read from its folder), the project loaded
+/// from them, and the structure reader's cache.
+#[cfg(feature = "cad")]
+struct Loaded {
+    files: Option<BTreeMap<String, Vec<u8>>>,
+    project: ryucad_doc::doc::project::Project,
+    cache: ryupdm::structure::Cache,
 }
 
 /// The commit `rev` names in `repo`, in hex (ryupdm's own rule).
@@ -479,6 +534,14 @@ pub struct Disk {
     repo: Option<gix::Repository>,
     workdir: Option<PathBuf>,
     memo: BTreeMap<(String, ProjectId, Id, At), std::result::Result<Read, Error>>,
+    /// ryucad projects loaded for this run, by folder and commit (`None`
+    /// for the working files): each once, however many links name it
+    /// (#1656: a deep BOM loaded the project once per linked part).
+    #[cfg(feature = "cad")]
+    projects: BTreeMap<(PathBuf, Option<String>), std::result::Result<Loaded, Error>>,
+    /// How many ryucad projects this reader loaded: what the tests count.
+    #[cfg(all(test, feature = "cad"))]
+    loads: usize,
 }
 
 impl Disk {
@@ -494,6 +557,10 @@ impl Disk {
             repo,
             workdir,
             memo: BTreeMap::new(),
+            #[cfg(feature = "cad")]
+            projects: BTreeMap::new(),
+            #[cfg(all(test, feature = "cad"))]
+            loads: 0,
         }
     }
 
@@ -512,7 +579,7 @@ impl Disk {
         })
     }
 
-    fn read(&self, link: &crate::item::Link, at: &At) -> Result<Read> {
+    fn read(&mut self, link: &crate::item::Link, at: &At) -> Result<Read> {
         let dir = self
             .index
             .dir(&link.product, &link.project)
@@ -530,24 +597,25 @@ impl Disk {
         // Whatever a product's reader refuses with (its own not-found, a
         // file that doesn't read, ryueda's answer) is this link's
         // `item_link_unresolved`, the reader's error kept as its cause.
-        let lines = self
+        let (lines, shape) = self
             .product_lines(&dir, link, commit.as_deref())
             .map_err(|e| unresolved(link, &e.message).with("cause", &e))?;
         Ok(Read {
             lines,
             rev: commit.unwrap_or_else(|| "working".to_owned()),
+            shape,
         })
     }
 
-    /// The lines of `link`'s representation in `dir`, at `commit` when
+    /// The lines and shape of `link`'s representation in `dir`, at `commit` when
     /// given (the catalogue's commit, the representation being in its work
     /// tree), else its working files.
     fn product_lines(
-        &self,
+        &mut self,
         dir: &Path,
         link: &crate::item::Link,
         commit: Option<&str>,
-    ) -> Result<Vec<RepLine>> {
+    ) -> Result<(Vec<RepLine>, Shape)> {
         match link.product.as_str() {
             "ryueda" => {
                 // Only a design has a BOM; a library component is a leaf.
@@ -562,9 +630,11 @@ impl Disk {
                     _ => crate::source::Folder(dir).read(&design)?.is_some(),
                 };
                 if there {
-                    eda_lines_with(&ryueda_exe(), dir, &link.project, &link.part, commit)
+                    let lines =
+                        eda_lines_with(&ryueda_exe(), dir, &link.project, &link.part, commit)?;
+                    Ok((lines, Shape::Design))
                 } else {
-                    Ok(Vec::new())
+                    Ok((Vec::new(), Shape::Plain))
                 }
             }
             "ryucad" => self.cad(dir, link, commit),
@@ -577,28 +647,96 @@ impl Disk {
 
     #[cfg(feature = "cad")]
     fn cad(
-        &self,
+        &mut self,
         dir: &Path,
         link: &crate::item::Link,
         commit: Option<&str>,
-    ) -> Result<Vec<RepLine>> {
+    ) -> Result<(Vec<RepLine>, Shape)> {
+        let key = (dir.to_path_buf(), commit.map(str::to_owned));
+        if !self.projects.contains_key(&key) {
+            let loaded = self.load(dir, commit);
+            #[cfg(test)]
+            {
+                self.loads += 1;
+            }
+            self.projects.insert(key.clone(), loaded);
+        }
+        let (lines, pcba) = {
+            let loaded = match self.projects.get_mut(&key) {
+                Some(Ok(l)) => l,
+                Some(Err(e)) => return Err(e.clone()),
+                None => unreachable!("loaded above"),
+            };
+            let folder = crate::source::Folder(dir);
+            let src: &dyn Source = match &loaded.files {
+                Some(files) => files,
+                None => &folder,
+            };
+            let lines = cad_lines(
+                src,
+                &loaded.project,
+                &mut loaded.cache,
+                &link.project,
+                &link.part,
+            )?;
+            (lines, pcba_file(&loaded.project, &link.part))
+        };
+        let shape = match pcba {
+            Some(path) => Shape::Pcba {
+                project: self.pcba_source(dir, commit, &path),
+            },
+            None => Shape::Plain,
+        };
+        Ok((lines, shape))
+    }
+
+    /// The ryueda project the PCBA document at `path` came from (its
+    /// `source.project`), read at `commit` when given, else from the
+    /// working files: `None` when it doesn't read.
+    #[cfg(feature = "cad")]
+    fn pcba_source(&self, dir: &Path, commit: Option<&str>, path: &str) -> Option<ProjectId> {
+        let bytes = match (commit, &self.repo) {
+            (Some(c), Some(repo)) => {
+                let prefix = self.prefix(dir).unwrap_or_default();
+                ryupdm::history::file_at(repo, c, &prefix, path).ok()??
+            }
+            _ => crate::source::Folder(dir).read(path).ok()??,
+        };
+        let v: Value = serde_json::from_slice(&bytes).ok()?;
+        ProjectId::parse(v.pointer("/source/project")?.as_str()?).ok()
+    }
+
+    /// The ryucad project in `dir`, at `commit` when given (inside the
+    /// catalogue's work tree), else its working files.
+    #[cfg(feature = "cad")]
+    fn load(&self, dir: &Path, commit: Option<&str>) -> Result<Loaded> {
+        use ryucad_doc::doc::project::Project;
         match (commit, &self.repo) {
             (Some(c), Some(repo)) => {
                 let prefix = self.prefix(dir).unwrap_or_default();
                 let files = ryupdm::history::files_for::<ryupdm::cad::Cad>(repo, c, &prefix)?;
-                cad_lines(&files, Path::new(""), &link.project, &link.part)
+                let project = Project::load_from(Path::new(""), &files)?;
+                Ok(Loaded {
+                    files: Some(files),
+                    project,
+                    cache: ryupdm::structure::Cache::new(),
+                })
             }
-            _ => cad_lines(&crate::source::Folder(dir), dir, &link.project, &link.part),
+            _ => Ok(Loaded {
+                files: None,
+                project: Project::load_from(dir, &crate::source::Folder(dir))?,
+                cache: ryupdm::structure::Cache::new(),
+            }),
         }
     }
 
     #[cfg(not(feature = "cad"))]
     fn cad(
-        &self,
+        &mut self,
         _dir: &Path,
         _link: &crate::item::Link,
         _commit: Option<&str>,
-    ) -> Result<Vec<RepLine>> {
+    ) -> Result<(Vec<RepLine>, Shape)> {
         Err(Error::new(
             Code::ItemLinkUnresolved,
             "this ryuplm was built without ryucad's reader (feature cad)",
@@ -678,6 +816,87 @@ pub(crate) mod tests {
                 serde_json::json!({"features": ids, "format": 2, "kind": "ryucad.part", "part_kind": "assembly"}),
             );
         }
+    }
+
+    /// A ryucad project at `dir` laid out as `ryucad import buck.pcba.json`
+    /// writes it (feature format 28, ryueda 9.B): a part `r0603`; a part
+    /// `buck-board` holding the board blank; and the assembly `buck`,
+    /// placing the board and two occurrences' models. The document is
+    /// ryucad's committed fixture, whose source names project `00…0`
+    /// (`pid(0)`).
+    #[cfg(feature = "cad")]
+    pub(crate) fn pcba_project(dir: &Path, project: &ProjectId) {
+        let doc: &[u8] = include_bytes!("../../ryucad/tests/data/pcba/buck.pcba.json");
+        cad_project(dir, project, &["r0603"], &[]);
+        let put = |rel: &str, v: serde_json::Value| {
+            let p = dir.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, crate::canonical::to_string(&v)).unwrap();
+        };
+        fs::create_dir_all(dir.join("imports")).unwrap();
+        fs::write(dir.join("imports/buck.pcba.json"), doc).unwrap();
+        let hash = blake3::hash(doc).to_hex().to_string();
+        put(
+            "parts/buck-board/part.json",
+            serde_json::json!({"features": ["board"], "format": 1, "kind": "ryucad.part"}),
+        );
+        put(
+            "parts/buck-board/features/board.json",
+            serde_json::json!({"format": 28, "kind": "ryucad.feature", "type": "board_blank",
+                "file": {"blake3": hash, "path": "imports/buck.pcba.json"}}),
+        );
+        let pose = serde_json::json!({"origin_m": [0, 0, 0], "z": [0, 0, 1], "x": [1, 0, 0]});
+        put(
+            "parts/buck/features/board.json",
+            serde_json::json!({"format": 28, "kind": "ryucad.feature", "type": "instance",
+                "part": "buck-board", "rev": "working", "fixed": true, "pose": pose}),
+        );
+        for occ in ["r1", "r2"] {
+            put(
+                &format!("parts/buck/features/{occ}.json"),
+                serde_json::json!({"format": 28, "kind": "ryucad.feature", "type": "instance",
+                    "part": "r0603", "rev": "working", "fixed": true, "pose": pose,
+                    "pcba": {"file": "imports/buck.pcba.json", "occurrence": occ}}),
+            );
+        }
+        put(
+            "parts/buck/part.json",
+            serde_json::json!({"features": ["board", "r1", "r2"], "format": 2,
+                "kind": "ryucad.part", "part_kind": "assembly"}),
+        );
+    }
+
+    /// #1658: an assembly a PCBA import made (feature format 28) reads;
+    /// and (#1659) it says it is a PCBA's, naming the document's project.
+    #[cfg(feature = "cad")]
+    #[test]
+    fn a_pcba_import_reads_as_a_pcba_assembly() {
+        let d = tempfile::tempdir().unwrap();
+        let top = d.path().canonicalize().unwrap();
+        pcba_project(&top.join("mech"), &pid(3));
+        let mut disk = Disk::new(Index::scan(std::slice::from_ref(&top)), &top);
+        let link = |part: &str| crate::item::Link {
+            product: "ryucad".into(),
+            project: pid(3),
+            part: Id::parse(part, "part").unwrap(),
+        };
+        let r = disk.lines(&link("buck"), &At::Working).unwrap();
+        let got: Vec<(String, u64)> = r
+            .lines
+            .iter()
+            .map(|l| (l.part.to_string(), l.quantity))
+            .collect();
+        assert_eq!(got, [("buck-board".to_owned(), 1), ("r0603".to_owned(), 2)]);
+        assert_eq!(
+            r.shape,
+            Shape::Pcba {
+                project: Some(pid(0))
+            }
+        );
+        let plain = disk.lines(&link("r0603"), &At::Working).unwrap();
+        assert_eq!(plain.shape, Shape::Plain);
+        // What ryuplm reads is the newest format ryucad writes.
+        const { assert!(ryucad_doc::doc::files::FEATURE_FORMAT >= ryucad_doc::doc::blank::FORMAT) };
     }
 
     /// #1044: scans sharing their walks answer what separate scans do, in
@@ -874,6 +1093,41 @@ pub(crate) mod tests {
         assert!(e.message.contains("RYUEDA_EXE"), "{}", e.message);
     }
 
+    /// #1657: a ryueda board (`boards/<id>/board.json`) is a part links name.
+    #[test]
+    fn a_ryueda_board_is_a_part_links_name() {
+        let d = tempfile::tempdir().unwrap();
+        fs::create_dir_all(d.path().join("boards/mi637mewmf")).unwrap();
+        fs::write(d.path().join("boards/mi637mewmf/board.json"), "{}").unwrap();
+        let src = crate::source::Folder(d.path());
+        let id = Id::parse("mi637mewmf", "part").unwrap();
+        assert!(part_exists(&src, "ryueda", &id));
+        assert!(!part_exists(&src, "ryucad", &id));
+    }
+
+    /// #1657: ryueda's line for a bare board (`kind: board`) is the
+    /// design's own project's board; without the kind, `board/` is a
+    /// library alias of no known project.
+    #[test]
+    fn a_bare_boards_line_is_the_designs_own_board() {
+        let out = serde_json::json!({"ok": true, "result": {"schema": 1, "lines": [
+            {"part": "board/mi637mewmf", "quantity": 1, "value": "buck", "footprint": "",
+                "refdes": "", "kind": "board"},
+            {"part": "board/r10k", "quantity": 2, "value": "10k", "footprint": "R0603",
+                "refdes": "R1,R2"},
+        ]}});
+        let lines = eda_answer(out.to_string().as_bytes(), &pid(4)).unwrap();
+        assert_eq!(
+            (lines[0].project.clone(), lines[0].part.to_string()),
+            (Some(pid(4)), "mi637mewmf".to_owned())
+        );
+        assert_eq!(
+            (lines[1].project.clone(), lines[1].part.to_string()),
+            (None, "r10k".to_owned())
+        );
+        assert_ne!(lines[0].key, lines[1].key);
+    }
+
     #[cfg(feature = "cad")]
     #[test]
     fn ryucad_lines_are_the_assemblys_children() {
@@ -887,7 +1141,10 @@ pub(crate) mod tests {
         );
         let src = crate::source::Folder(&top.join("mech"));
         let id = |s: &str| Id::parse(s, "part").unwrap();
-        let lines = cad_lines(&src, &top.join("mech"), &pid(3), &id("frame")).unwrap();
+        let project =
+            ryucad_doc::doc::project::Project::load_from(&top.join("mech"), &src).unwrap();
+        let mut cache = ryupdm::structure::Cache::new();
+        let lines = cad_lines(&src, &project, &mut cache, &pid(3), &id("frame")).unwrap();
         let got: Vec<(String, Option<ProjectId>, u64)> = lines
             .iter()
             .map(|l| (l.part.to_string(), l.project.clone(), l.quantity))
@@ -901,7 +1158,7 @@ pub(crate) mod tests {
         );
         // A plain part has no lines.
         assert!(
-            cad_lines(&src, &top.join("mech"), &pid(3), &id("bolt"))
+            cad_lines(&src, &project, &mut cache, &pid(3), &id("bolt"))
                 .unwrap()
                 .is_empty()
         );
@@ -937,6 +1194,49 @@ pub(crate) mod tests {
             part: id("r10k"),
         };
         assert!(disk.lines(&comp, &At::Working).unwrap().lines.is_empty());
+    }
+
+    /// #1656: forty links into one ryucad project load it once at the
+    /// working files and once at a commit, however many parts they name.
+    #[cfg(feature = "cad")]
+    #[test]
+    fn a_project_is_loaded_once_per_revision_however_many_links_name_it() {
+        let d = tempfile::tempdir().unwrap();
+        let top = d.path().canonicalize().unwrap();
+        let parts: Vec<String> = (0..40).map(|k| format!("p{k}")).collect();
+        let names: Vec<&str> = parts.iter().map(String::as_str).collect();
+        cad_project(&top.join("mech"), &pid(3), &names, &[]);
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .current_dir(&top)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "forty parts"]);
+        let repo = gix::discover(&top).unwrap();
+        let commit = commit_hex(&repo, "HEAD").unwrap();
+        let mut disk = Disk::new(Index::scan(std::slice::from_ref(&top)), &top);
+        for at in [At::Working, At::Commit(commit)] {
+            for p in &parts {
+                let link = crate::item::Link {
+                    product: "ryucad".into(),
+                    project: pid(3),
+                    part: Id::parse(p, "part").unwrap(),
+                };
+                let r = disk.lines(&link, &at).unwrap();
+                assert!(r.lines.is_empty(), "a plain part is a leaf");
+            }
+        }
+        assert_eq!(
+            disk.loads, 2,
+            "once at the working files, once at the commit"
+        );
     }
 
     #[cfg(not(feature = "cad"))]

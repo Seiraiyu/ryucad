@@ -35,6 +35,11 @@ fn rule(name: &str) -> bool {
 }
 
 /// Every rule: the sheet lint's, the symbol lint's, then the look's.
+/// Every built-in rule: the layout's, symbols' and the style's.
+pub fn builtin() -> impl Iterator<Item = &'static ryusch::lint::Rule> {
+    all_rules()
+}
+
 fn all_rules() -> impl Iterator<Item = &'static ryusch::lint::Rule> {
     ryusch::lint::RULES
         .iter()
@@ -76,8 +81,11 @@ fn rules() -> Vec<Value> {
 /// weights aren't negative.
 pub fn check(prefs: &Prefs) -> Vec<Fault> {
     let mut out = Vec::new();
+    // User rules' full IDs (ryueda 18.D) are judged against the rules in
+    // effect, where the libraries are read: `rulelang::Layers::of`.
+    let user = crate::rulelang::layers::is_full;
     for (name, w) in &prefs.weights {
-        if !rule(name) {
+        if !rule(name) && !user(name) {
             out.push(
                 Fault::error(Code::InvalidDocument, format!("{name} isn't a lint rule"))
                     .with("pointer", format!("/weights/{name}")),
@@ -93,7 +101,7 @@ pub fn check(prefs: &Prefs) -> Vec<Fault> {
         }
     }
     for name in prefs.severity.keys() {
-        if !rule(name) {
+        if !rule(name) && !user(name) {
             out.push(
                 Fault::error(Code::InvalidDocument, format!("{name} isn't a lint rule"))
                     .with("pointer", format!("/severity/{name}")),
@@ -155,6 +163,29 @@ fn save(session: &mut crate::session::Session, prefs: &Prefs) -> Result<()> {
     crate::write::commit(session, "lint.json", w)
 }
 
+/// The user rules in effect (ryueda 18.D) as `lint.get` lists them, and
+/// the faults of those left out.
+pub fn user_rules(l: &crate::rulelang::Layers) -> Value {
+    let list: Vec<Value> = l
+        .rules
+        .iter()
+        .map(|r| {
+            json!({
+                "full": r.full,
+                "layer": r.layer.name(),
+                "what": r.rule.what,
+                "severity": r.severity.as_str(),
+                "weight": r.weight,
+                "locked": r.locked,
+                "mandatory": r.rule.mandatory,
+                "when": r.rule.when,
+                "path": r.path,
+            })
+        })
+        .collect();
+    json!({"rules": list, "faults": crate::fault::list(&l.faults)})
+}
+
 /// `lint.get`: the project's preferences, the rules (default weights,
 /// what each finds, why, how to fix it, its evidence), and the project's
 /// revision; with `explain`, one rule and the project's weight and
@@ -162,6 +193,10 @@ fn save(session: &mut crate::session::Session, prefs: &Prefs) -> Result<()> {
 pub fn get(p: &Project, explain: Option<&str>) -> Result<Value> {
     p.lint.item.as_ref().map_err(|e| e.clone())?;
     if let Some(code) = explain {
+        // A user rule's full ID (ryueda 18.D): `org:…`, `project:…`.
+        if code.contains(':') {
+            return crate::rulecmd::explain(p, code);
+        }
         let Some(rule) = all_rules().find(|r| r.code == canonical(code)) else {
             return Err(
                 Error::new(Code::NotFound, format!("{code} isn't a lint rule"))
@@ -189,10 +224,12 @@ pub fn get(p: &Project, explain: Option<&str>) -> Result<Value> {
         }
         return Ok(v);
     }
+    let users = crate::rulelang::Layers::of(p, crate::rulelang::layers::personal().as_ref());
     Ok(json!({
         "prefs": prefs(p),
         "own": p.lint.item.clone().unwrap_or_default(),
         "rules": rules(),
+        "user_rules": user_rules(&users),
         "revision": p.revision,
     }))
 }
@@ -238,9 +275,35 @@ pub fn configure(
             .with("param", format!("{what}/{name}"))
             .with("rules", all_rules().map(|r| r.code).collect::<Vec<_>>())
     };
+    // User rules by full ID (ryueda 18.D): one in effect, not mandatory
+    // or locked whole by the organisation.
+    let users = crate::rulelang::Layers::of(p, None);
+    let user = |name: &str, what: &str| -> Result<bool> {
+        if !crate::rulelang::layers::is_full(name) {
+            return Ok(false);
+        }
+        let Some(r) = users
+            .get(name)
+            .filter(|r| r.layer != crate::rulelang::Layer::Person)
+        else {
+            return Err(unknown(name, what));
+        };
+        if r.locked {
+            let lock = format!("lint.rules.{name}");
+            let why = if r.rule.mandatory {
+                format!("{name} is mandatory")
+            } else {
+                format!("the organisation's style locks {lock}")
+            };
+            return Err(Error::new(Code::StyleLocked, why)
+                .with("lock", &lock)
+                .with("path", layers.org_path().unwrap_or(&r.path)));
+        }
+        Ok(true)
+    };
     for (name, v) in weights {
         let name = &canonical(name).to_owned();
-        if !rule(name) {
+        if !user(name, "weights")? && !rule(name) {
             return Err(unknown(name, "weights"));
         }
         match v {
@@ -261,7 +324,7 @@ pub fn configure(
     }
     for (name, v) in severity {
         let name = &canonical(name).to_owned();
-        if !rule(name) {
+        if !user(name, "severity")? && !rule(name) {
             return Err(unknown(name, "severity"));
         }
         match v {

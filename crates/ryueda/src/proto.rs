@@ -2535,6 +2535,57 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         dry_run: bool,
     },
+    /// Add a user rule (ryueda 18.D) to a layer: `project`, `org` or
+    /// `lib/<alias>`; its ID must be new there.
+    #[serde(rename = "lint.rule.add")]
+    LintRuleAdd {
+        layer: String,
+        rule: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+        /// Each laid-out sheet's score with and without it, written
+        /// nowhere.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        /// A recorded review finding the rule starts from (`<finding>` or
+        /// `<review>/<finding>`): `rule`'s fields over what it gives.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_comment: Option<String>,
+    },
+    /// Set fields of a user rule by its full ID (`null` takes one off).
+    #[serde(rename = "lint.rule.edit")]
+    LintRuleEdit {
+        full: String,
+        set: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+    },
+    /// Remove a user rule's file, by its full ID.
+    #[serde(rename = "lint.rule.remove")]
+    LintRuleRemove {
+        full: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// One user rule in effect, with its settings after the layers.
+    #[serde(rename = "lint.rule.show")]
+    LintRuleShow { full: String },
+    /// Every rule by layer, with its state and findings.
+    #[serde(rename = "lint.rule.list")]
+    LintRuleList {},
+    /// One rule, by its full ID or as JSON, judged over every laid-out
+    /// block: its findings, or its faults where it doesn't judge.
+    #[serde(rename = "lint.rule.test")]
+    LintRuleTest { rule: Value },
+    /// Each rule's test cases (`rules/<id>.test/<case>/`, named in its
+    /// examples): all file rules', or those by full ID.
+    #[serde(rename = "lint.test")]
+    LintTest {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        rules: Vec<String>,
+    },
     /// Write a title-block template into this project's own library
     /// (plan 18.A): its JSON, and logos (PNG copied beside it; SVG
     /// converted to shapes) each into a rect of a variant.
@@ -3374,6 +3425,9 @@ impl Request {
                 | Request::ErcWaive { .. }
                 | Request::ErcConfigure { .. }
                 | Request::LintConfigure { .. }
+                | Request::LintRuleAdd { .. }
+                | Request::LintRuleEdit { .. }
+                | Request::LintRuleRemove { .. }
                 | Request::StandardsSet { .. }
                 | Request::PartsConfigure { .. }
                 | Request::PdmInit { .. }
@@ -3565,6 +3619,9 @@ pub const WRITES: &[&str] = &[
     "erc.waive",
     "erc.configure",
     "lint.configure",
+    "lint.rule.add",
+    "lint.rule.edit",
+    "lint.rule.remove",
     "standards.set",
     "parts.configure",
     "pdm.init",
@@ -3581,7 +3638,7 @@ pub const WRITES: &[&str] = &[
 
 /// Requests whose own `dry_run` field is theirs (each runs its dry run
 /// itself): the key stays in their params.
-pub const OWN_DRY: [&str; 11] = [
+pub const OWN_DRY: [&str; 13] = [
     "lib.update",
     "libcomp.create",
     "release.propose",
@@ -3590,6 +3647,8 @@ pub const OWN_DRY: [&str; 11] = [
     "import.design",
     "import.update",
     "lint.configure",
+    "lint.rule.add",
+    "lint.rule.edit",
     "layout",
     "layout.place",
     "annotate",

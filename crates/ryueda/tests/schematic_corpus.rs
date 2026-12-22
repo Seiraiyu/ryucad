@@ -3868,3 +3868,64 @@ fn corpus_board_branches_merge_by_their_first_repairs() {
     let (committed, said) = gitrepo::git_try(&top, &[], &["commit", "-q", "-m", "merge"]);
     assert!(committed, "{said}");
 }
+
+/// ryueda 18.D: a rule file merges by value through ryueda's driver. One
+/// branch sets `project:x`'s weight, the other its fix; the merge takes
+/// both with no conflict, and `check` reads the merged rule.
+#[test]
+fn two_branches_edit_one_rule_by_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let top = dir.path().join("repo");
+    std::fs::create_dir_all(&top).unwrap();
+    gitrepo::git(&top, &["init", "-q"]);
+    let board = circuit(&top, "breakout");
+    ryueda(
+        &board,
+        1,
+        &[
+            "lint",
+            "rule",
+            "add",
+            "--json",
+            r#"{"id":"x","what":"Every net named","select":{"kind":"net"},"require":{"name":"*"}}"#,
+        ],
+    );
+    let out = gitrepo::git_command(&top)
+        .args(["check-attr", "merge", "--", "breakout/rules/x.json"])
+        .output()
+        .unwrap();
+    let attr = String::from_utf8_lossy(&out.stdout);
+    assert!(attr.trim_end().ends_with("merge: ryueda"), "{attr}");
+    let commit = |m: &str| {
+        gitrepo::git(&top, &["add", "-A"]);
+        gitrepo::git(&top, &["commit", "-q", "-m", m]);
+    };
+    commit("base");
+    gitrepo::git(&top, &["checkout", "-q", "-b", "theirs"]);
+    ryueda(
+        &board,
+        1,
+        &["lint", "rule", "edit", "project:x", "--weight", "3"],
+    );
+    commit("theirs");
+    gitrepo::git(&top, &["checkout", "-q", "main"]);
+    ryueda(
+        &board,
+        1,
+        &["lint", "rule", "edit", "project:x", "--fix", "Name it"],
+    );
+    commit("ours");
+    gitrepo::git(&top, &["merge", "-q", "--no-edit", "theirs"]);
+    let text = std::fs::read_to_string(board.join("rules/x.json")).unwrap();
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        (v["weight"].clone(), v["fix"].clone()),
+        (3.into(), "Name it".into()),
+        "{text}"
+    );
+    assert_eq!(text, ryueda::canonical::to_string(&v), "merged canonical");
+    let shown = ryueda(&board, 1, &["lint", "rule", "show", "project:x"]);
+    assert_eq!(shown["effective"]["weight"], 3, "{shown}");
+    let checked = ryueda(&board, 1, &["check"]);
+    assert!(!checked.to_string().contains("rules/x.json"), "{checked}");
+}

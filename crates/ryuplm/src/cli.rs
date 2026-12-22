@@ -1183,8 +1183,8 @@ enum ItemCmd {
         product: String,
         /// The representation's project ID, or its folder.
         project: String,
-        /// The representation: a ryucad part's ID, or a ryueda design's or
-        /// library component's.
+        /// The representation: a ryucad part's ID, or a ryueda design's,
+        /// library component's or board's.
         part: String,
         #[command(flatten)]
         expect: Expect,

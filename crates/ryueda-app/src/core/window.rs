@@ -257,6 +257,8 @@ enum Why {
     },
     /// `comment.list`, for the Comments tile and the pins (ryueda 19.A).
     Comments,
+    /// `lint.rule.list`, for the Lint rules tile (ryueda 18.D).
+    LintRules,
     /// A comment's write: its failure toasts; posted, the draft goes.
     Comment(&'static str),
     /// `board.document.list` of this board (ryueda 20.F).
@@ -404,6 +406,8 @@ pub struct Window {
     /// Documents were opened: the app opens the Documents tile
     /// ([`Window::take_open_documents`]).
     open_documents: bool,
+    /// The Lint rules tile's rows (ryueda 18.D): `lint.rule.list`.
+    pub lint_rules: crate::core::lintrules::LintRules,
     /// What a headless test's detached link was sent.
     #[cfg(test)]
     test: Option<tests::Line>,
@@ -564,6 +568,7 @@ impl Window {
             open_comments: false,
             documents: Default::default(),
             open_documents: false,
+            lint_rules: Default::default(),
             #[cfg(test)]
             test: None,
         }
@@ -600,6 +605,29 @@ impl Window {
         self.ask_merge();
         self.send(req("project.info", json!({})), Why::ProjectInfo);
         self.ask_comments();
+        self.ask_lint_rules();
+    }
+
+    /// Reads the rules by layer again (ryueda 18.D).
+    fn ask_lint_rules(&mut self) {
+        self.send(req("lint.rule.list", json!({})), Why::LintRules);
+    }
+
+    /// Makes a Lint rules row's write: a person's own rule in their
+    /// preferences on this machine (as `ryueda lint rule edit me:…`
+    /// does), never through the daemon; anything else as a request,
+    /// whose `project.changed` asks the rows again.
+    pub fn lint_rule_write(&mut self, ask: crate::core::lintrules::Ask) {
+        let full = ask.params["full"].as_str().unwrap_or_default().to_owned();
+        if ask.method == "lint.rule.edit" && full.starts_with("me:") {
+            if let Err(e) = ryueda::rulecmd::personal_edit(&full, &ask.params["set"]) {
+                self.toasts.error("Lint rules", &e, 0, Instant::now());
+            }
+            self.ask_lint_rules();
+            self.ask_scene();
+            return;
+        }
+        self.send(req(ask.method, ask.params), Why::Write("Lint rules"));
     }
 
     /// Reads the comments again (ryueda 19.A).
@@ -2321,6 +2349,7 @@ impl Window {
             Why::DocList(_) | Why::DocShow(..) | Why::DocLint(..) => {}
             // `handle` wrote it, with its bytes.
             Why::DocExport(_) => {}
+            Why::LintRules => self.lint_rules.set(&v),
             Why::Comment(title) => {
                 // Posted: the draft goes and the new comment is chosen.
                 if title == "Comment" {
@@ -2484,6 +2513,10 @@ impl Window {
                 // Pins follow what moved (ryueda 19.A).
                 if !self.comments.list.is_empty() {
                     self.ask_comments();
+                }
+                // The rules by layer, and their findings (ryueda 18.D).
+                if crate::core::lintrules::moved_by(changed) {
+                    self.ask_lint_rules();
                 }
                 if self.blink.of.is_some() {
                     self.ask_changes();

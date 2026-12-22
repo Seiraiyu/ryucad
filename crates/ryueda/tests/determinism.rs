@@ -52,6 +52,8 @@ mod rp2040_board;
 mod rp2040_parts;
 #[path = "support/rp2040_searched.rs"]
 mod rp2040_searched;
+#[path = "support/rules.rs"]
+mod rules;
 #[path = "support/sallen_key.rs"]
 mod sallen_key;
 #[path = "support/usb_si.rs"]
@@ -2928,6 +2930,52 @@ fn the_rp2040_board_is_bit_exact() {
     ));
     let dir = tempfile::tempdir().unwrap();
     rp2040_board(&mut golden, &dir.path().join("rp2040"));
+    golden.finish();
+}
+
+/// The rule language (ryueda 18.D): the RP2040 under 200 seeded mixed
+/// rules and `dec_left` (decoupling left of U3, which steers the
+/// layout), on one thread and eight: `layout --dry-run`'s blocks (their
+/// layouts with the derived instructions applied) and `describe`'s
+/// findings and scores, in a golden file of their own, release builds
+/// only.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test determinism"
+)]
+fn the_rules_are_bit_exact() {
+    let mut golden = Golden::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/golden/rules.txt"
+    ));
+    let board = rules::project("rp2040");
+    rules::write_mixed(&board, 200);
+    rules::write(
+        &board,
+        "rules/dec_left.json",
+        &rules::rule(
+            "dec_left",
+            serde_json::json!({"what": "Decoupling left of its IC",
+                "select": {"all": [{"kind": "component"}, {"idiom": "decoupling"}]},
+                "require": {"position": {"of": {"name": "U3"}, "side": "left"}}}),
+        ),
+    );
+    let laid = ryueda(&board, 1, &["layout", "--dry-run", "--relayout", "mitayi"]);
+    assert_eq!(
+        ryueda(&board, 8, &["layout", "--dry-run", "--relayout", "mitayi"]),
+        laid
+    );
+    golden.json("rules.rp2040.layout", &laid);
+    ryueda(&board, 1, &["layout", "--relayout", "mitayi"]);
+    let mut d = ryueda(&board, 1, &["describe", "--block", "mitayi"]);
+    assert_eq!(ryueda(&board, 8, &["describe", "--block", "mitayi"]), d);
+    let o = d.as_object_mut().unwrap();
+    o.remove("revision");
+    o.remove("revisions");
+    let found = d.to_string();
+    assert!(found.contains("user_m"), "the mixed rules find: {found}");
+    golden.json("rules.rp2040.describe", &d);
     golden.finish();
 }
 

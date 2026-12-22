@@ -12,7 +12,7 @@ pub use crate::project::ATTRIBUTES;
 /// The lines ryueda needs, beside its manifest. `eol=lf` keeps files
 /// canonical where Git for Windows checks text out with CRLF; model files
 /// are kept byte for byte (their BLAKE3s name them).
-pub const LINES: [&str; 22] = [
+pub const LINES: [&str; 23] = [
     "ryueda.json merge=ryueda diff=ryueda text eol=lf",
     "erc.json merge=ryueda diff=ryueda text eol=lf",
     "lint.json merge=ryueda diff=ryueda text eol=lf",
@@ -28,6 +28,7 @@ pub const LINES: [&str; 22] = [
     "sims/*.json merge=ryueda diff=ryueda text eol=lf",
     "review/**/*.json merge=ryueda diff=ryueda text eol=lf",
     "comments/*.json merge=ryueda diff=ryueda text eol=lf",
+    "rules/*.json merge=ryueda diff=ryueda text eol=lf",
     "library/**/*.json merge=ryueda diff=ryueda text eol=lf",
     "ryupdm.json merge=ryueda diff=ryueda text eol=lf",
     "properties/*.json merge=ryueda diff=ryueda text eol=lf",
@@ -124,6 +125,7 @@ mod tests {
             "sims/*.json merge=ryueda diff=ryueda text eol=lf",
             "review/**/*.json merge=ryueda diff=ryueda text eol=lf",
             "comments/*.json merge=ryueda diff=ryueda text eol=lf",
+            "rules/*.json merge=ryueda diff=ryueda text eol=lf",
             "library/**/*.json merge=ryueda diff=ryueda text eol=lf",
             "library/models/** binary",
             ".gitattributes text eol=lf",

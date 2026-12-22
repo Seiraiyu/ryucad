@@ -403,6 +403,10 @@ class Code(str, Enum):
     SYM_ACTIVE_LOW = "sym_active_low"
     STYLE_INVALID = "style_invalid"
     STYLE_LOCKED = "style_locked"
+    LINT_RULE = "lint_rule"
+    LINT_MANDATORY = "lint_mandatory"
+    RULE_INVALID = "rule_invalid"
+    RULE_OVERRIDDEN = "rule_overridden"
     TITLE_BLOCK_INVALID = "title_block_invalid"
     TITLE_BLOCK_IMAGE_UNSUPPORTED = "title_block_image_unsupported"
     SCH_CONTRAST = "sch_contrast"
@@ -548,6 +552,7 @@ class Code(str, Enum):
     ITEM_LINK_DUPLICATE = "item_link_duplicate"
     ITEM_LINK_UNRESOLVED = "item_link_unresolved"
     ITEM_NUMBER_MISMATCH = "item_number_mismatch"
+    ITEM_PCBA_MISMATCH = "item_pcba_mismatch"
     COMPONENT_UNSOURCED = "component_unsourced"
     COMPONENT_SERIES_UNSUPPORTED = "component_series_unsupported"
     FASTENER_PART_CHANGED = "fastener_part_changed"
@@ -1067,6 +1072,10 @@ EXIT: dict[Code, int] = {
     Code.SYM_ACTIVE_LOW: 1,
     Code.STYLE_INVALID: 1,
     Code.STYLE_LOCKED: 1,
+    Code.LINT_RULE: 1,
+    Code.LINT_MANDATORY: 1,
+    Code.RULE_INVALID: 1,
+    Code.RULE_OVERRIDDEN: 1,
     Code.TITLE_BLOCK_INVALID: 1,
     Code.TITLE_BLOCK_IMAGE_UNSUPPORTED: 1,
     Code.SCH_CONTRAST: 1,
@@ -1212,6 +1221,7 @@ EXIT: dict[Code, int] = {
     Code.ITEM_LINK_DUPLICATE: 1,
     Code.ITEM_LINK_UNRESOLVED: 1,
     Code.ITEM_NUMBER_MISMATCH: 1,
+    Code.ITEM_PCBA_MISMATCH: 1,
     Code.COMPONENT_UNSOURCED: 1,
     Code.COMPONENT_SERIES_UNSUPPORTED: 1,
     Code.FASTENER_PART_CHANGED: 1,

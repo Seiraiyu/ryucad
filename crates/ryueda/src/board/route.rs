@@ -37,9 +37,10 @@ pub type Nets = crate::netref::Index;
 /// The design's nets as the board names them.
 pub fn nets(p: &Project, design: &Id) -> Result<Nets> {
     let _s = crate::profile::stage("board.nets");
-    Ok(crate::netref::Index::of(&crate::netlist::flatten(
-        p, design,
-    )?))
+    // The project value's memo (ryueda 21.B): a write's flatten, once
+    // (ryueda 21.D).
+    let flat = crate::netlist::flattened(p, design)?;
+    Ok(crate::netref::Index::of(&flat))
 }
 
 /// The net `text` names, as boards store it: `None` when it names none,
@@ -374,7 +375,10 @@ pub fn track_add(
             .and_then(Value::as_str)
             .ok_or_else(|| invalid(format!("track {i} needs a net"), "net"))?;
         let net = net_of(&nets, &file.design, net)?;
-        let layer = layer_of(field(a, "layer"), super::stackup::copper_count(file))?;
+        let layer = layer_of(
+            field(a, "layer"),
+            super::stackup::copper_count(&p.presets, file),
+        )?;
         let width = match field(a, "width") {
             None => rules.track_width_default(Some(net.as_str())).value,
             Some(v) => positive(v, unit, "width")?,
@@ -452,7 +456,10 @@ pub fn track_edit(
         t.net = net_of(&nets(p, &file.design)?, &file.design, n)?;
     }
     if let Some(l) = layer {
-        t.layer = layer_of(Some(&json!(l)), super::stackup::copper_count(file))?;
+        t.layer = layer_of(
+            Some(&json!(l)),
+            super::stackup::copper_count(&p.presets, file),
+        )?;
     }
     if let Some(wd) = width {
         t.width_nm = positive(&json!(wd), unit, "width")?;
@@ -575,7 +582,7 @@ pub fn via_edit(
     let p = session.project();
     let unit = p.manifest.default_unit;
     let b = &p.boards[&id];
-    let n = super::stackup::copper_count(board_of(b)?);
+    let n = super::stackup::copper_count(&p.presets, board_of(b)?);
     let vid = Id::parse(via, "via")?;
     let mut v = b
         .vias
@@ -678,7 +685,7 @@ pub fn via_add(
             taken.contains(s)
         })?;
         taken.insert(vid.to_string());
-        let n = super::stackup::copper_count(file);
+        let n = super::stackup::copper_count(&p.presets, file);
         let end = |param: &str| -> Result<Option<CopperLayer>> {
             field(a, param)
                 .map(|v| {
@@ -789,6 +796,25 @@ mod net_tests {
             ]
             .map(|(id, name, r)| (format!("ch7buwfeyl:{id}"), name.to_owned(), r)),
         )
+    }
+
+    /// A board's nets read twice flatten the design once (ryueda 21.D:
+    /// `board.nets` was 74-87 ms of a scale-board write, twice in a route).
+    #[test]
+    fn the_nets_read_twice_flatten_once() {
+        let (_d, p, id) = crate::board::shapes::tests::placed();
+        let design = super::board_of(&p.boards[&id]).unwrap().design.clone();
+        let count = || crate::netlist::FLATTENS.with(|c| c.get());
+        let before = count();
+        super::nets(&p, &design).unwrap();
+        let once = count();
+        super::nets(&p, &design).unwrap();
+        assert!(
+            once - before <= 1,
+            "{} flattens for one read",
+            once - before
+        );
+        assert_eq!(count(), once, "the second read flattened again");
     }
 
     #[test]

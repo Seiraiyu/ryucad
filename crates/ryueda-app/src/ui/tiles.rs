@@ -10,7 +10,7 @@ use ryu_app::layout::{Dir, Home, Node, Spec, tabs};
 use ryu_app::shell::Pane;
 use std::time::Instant;
 
-const TILES: [(&str, &str); 12] = [
+const TILES: [(&str, &str); 13] = [
     ("navigator", "Navigator"),
     ("canvas", "Sheet"),
     ("board", "Board"),
@@ -23,6 +23,8 @@ const TILES: [(&str, &str); 12] = [
     ("conflicts", "Conflicts"),
     ("comments", "Comments"),
     ("documents", "Documents"),
+    // Apart from a board's rules: the schematic lint's (ryueda 18.D).
+    ("lint_rules", "Lint rules"),
 ];
 
 fn home(id: &str) -> Home {
@@ -104,6 +106,7 @@ impl egui_tiles::Behavior<Pane> for Behavior<'_> {
                 "conflicts" => conflicts(ui, self.w, self.local, self.copy),
                 "comments" => crate::ui::comments::show(ui, self.w),
                 "documents" => crate::ui::documents::show(ui, self.w),
+                "lint_rules" => crate::ui::lintrules::show(ui, self.w, self.copy),
                 _ => {}
             });
         egui_tiles::UiResponse::None
@@ -733,6 +736,10 @@ fn findings(ui: &mut egui::Ui, w: &mut Window) {
                         show_button(ui, w, &refs, &f.code);
                         ui.strong(format!("{} {}", f.severity, f.code));
                         ui.label(&f.message);
+                        if let Some(rule) = &f.rule {
+                            ui.weak(egui::RichText::new(rule).monospace())
+                                .on_hover_text("A user rule's: the Lint rules tile lists it");
+                        }
                     });
                     if !f.what.is_empty() {
                         ui.collapsing("What, why, fix", |ui| {

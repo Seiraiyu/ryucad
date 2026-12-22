@@ -495,6 +495,9 @@ pub fn lock_ok(lock: &str) -> bool {
         || ["lint.weights.", "lint.severity."]
             .iter()
             .any(|p| lock.strip_prefix(p).is_some_and(|c| !c.is_empty()))
+        || lock
+            .strip_prefix("lint.rules.")
+            .is_some_and(crate::rulelang::layers::is_full)
 }
 
 impl Style {
@@ -605,7 +608,7 @@ impl Style {
                 if !lock_ok(l) {
                     out.push(bad(
                         format!("/locks/{i}"),
-                        format!("{l:?} isn't a lock: a property, palette.<name>, title_block[.<field>], lint.weights.<code> or lint.severity.<code>"),
+                        format!("{l:?} isn't a lock: a property, palette.<name>, title_block[.<field>], lint.weights.<code>, lint.severity.<code> or lint.rules.<rule's full ID>"),
                     ));
                 }
             }
@@ -1121,7 +1124,7 @@ pub fn write(
                     return Err(usage(
                         "locks",
                         format!(
-                            "{l:?} isn't a lock: a property, palette.<name>, title_block[.<field>], lint.weights.<code> or lint.severity.<code>"
+                            "{l:?} isn't a lock: a property, palette.<name>, title_block[.<field>], lint.weights.<code>, lint.severity.<code> or lint.rules.<rule's full ID>"
                         ),
                     ));
                 }
