@@ -305,6 +305,53 @@ fn copper_and_smt_faults_give_exactly_their_findings() {
     }
 }
 
+/// ryueda 16.E's placement, assembly and jumper faults (plan 1584 Task
+/// 25): each, drawn on a seeded board that is clean without it, gives
+/// exactly its code, on one thread and eight.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: seeded boards")]
+fn placement_faults_give_exactly_their_findings() {
+    let on = |spec: &Spec, threads: usize| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| check(spec))
+    };
+    for seed in 0..8u64 {
+        let base = board_gen::seeded(seed);
+        let f = check(&base);
+        assert!(f.is_empty(), "seed {seed}: {f:#?}");
+        let n = base.count() / 2;
+        let cases = [
+            (Fault::SpacingTooClose, Code::DrcComponentSpacing),
+            (Fault::TurnedWrong(n), Code::PlacementOrientation),
+            (Fault::WrongSide(n), Code::PlacementSide),
+            (Fault::OutOfRoom(n), Code::RoomOutside),
+            (Fault::IntoStrictRoom(n), Code::RoomIntruder),
+            (Fault::UnderPart, Code::DrcUnderPart),
+            (Fault::OpenJumperBridged, Code::JumperStateMismatch),
+            (Fault::LegsKeepout(n), Code::DrcKeepoutHeight),
+        ];
+        for (fault, code) in cases {
+            let spec = Spec {
+                fault: Some(fault),
+                ..base.clone()
+            };
+            for threads in [1, 8] {
+                let f = on(&spec, threads);
+                let mut c = codes(&f);
+                c.dedup();
+                assert_eq!(
+                    c,
+                    &[code][..],
+                    "seed {seed}, {fault:?}, {threads} threads: {f:#?}"
+                );
+            }
+        }
+    }
+}
+
 /// ryueda 16.B: mask, paste and designator faults on seeded boards each
 /// give exactly their code, on one thread and eight.
 #[test]

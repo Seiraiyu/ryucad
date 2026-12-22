@@ -162,19 +162,28 @@ impl Held {
                 footprint_error: fp.and_then(|i| errors[i].clone()),
                 nets,
                 dnp: crate::erc::occurrence_dnp(p, o),
-                // Its library component's pin groups, as its pads.
+                // Its library component's pin groups, as its pads: none
+                // listed, every pin is one group.
                 jumper: o.jumper.as_ref().map(|(state, j)| {
-                    let groups = j
-                        .groups
-                        .iter()
-                        .map(|g| {
+                    let groups = if j.groups.is_empty() {
+                        vec![
                             o.pins
                                 .iter()
-                                .filter(|pin| g.contains(&pin.number))
                                 .flat_map(|pin| pin.pads.iter().cloned())
-                                .collect()
-                        })
-                        .collect();
+                                .collect(),
+                        ]
+                    } else {
+                        j.groups
+                            .iter()
+                            .map(|g| {
+                                o.pins
+                                    .iter()
+                                    .filter(|pin| g.contains(&pin.number))
+                                    .flat_map(|pin| pin.pads.iter().cloned())
+                                    .collect()
+                            })
+                            .collect()
+                    };
                     (*state, groups)
                 }),
                 jumper_kind: o.jumper.as_ref().map(|(_, j)| j.kind),
