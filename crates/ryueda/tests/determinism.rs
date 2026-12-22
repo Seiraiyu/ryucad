@@ -1116,6 +1116,27 @@ fn buck_board(golden: &mut Golden, at: &Path) {
     golden.json("board.buck.scene", &scene);
     golden.json("board.buck.scene.copper", &scene_copper);
     golden.json("board.buck.scene.token", &token);
+    // ryueda 19.D: the stackup as a table, a proposal with a plane, and
+    // jlc-4l's builds. Read from the one-thread board.
+    let board = at.join("t1").join("board");
+    let t = ryueda(&board, 1, &["board", "stackup", id]);
+    golden.json("stackup.buck.table", &t);
+    let mut plane = serde_json::json!({"layers": t["layers"]});
+    for l in plane["layers"].as_array_mut().unwrap() {
+        l.as_object_mut()
+            .unwrap()
+            .retain(|k, _| !["layer", "weight_oz", "role", "nets"].contains(&k.as_str()));
+    }
+    plane["layers"][2]["role"] = serde_json::json!("plane");
+    plane["layers"][2]["nets"] = serde_json::json!(["rail:gnd"]);
+    let proposed = ryueda(
+        &board,
+        1,
+        &["board", "stackup", id, "--stackup", &plane.to_string()],
+    );
+    golden.json("stackup.buck.proposed", &proposed);
+    let presets = ryueda(&board, 1, &["preset", "stackups", "jlc-4l"]);
+    golden.json("stackup.jlc-4l.templates", &presets);
 }
 
 /// The plate's envelope (`tests/data/envelope/plate.envelope.json`,

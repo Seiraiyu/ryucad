@@ -918,7 +918,11 @@ pub enum Request {
         expected_revision: Option<String>,
     },
     #[serde(rename = "class.list")]
-    ClassList {},
+    ClassList {
+        /// Each class's nets and rails too (ryueda 19.D).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        members: bool,
+    },
     /// A design: a name and its root block.
     #[serde(rename = "design.create")]
     DesignCreate {
@@ -951,6 +955,9 @@ pub enum Request {
     PresetList {},
     #[serde(rename = "preset.show")]
     PresetShow { name: String },
+    /// The builds a preset offers (ryueda 19.D).
+    #[serde(rename = "preset.stackups")]
+    PresetStackups { name: String },
     /// A project preset copied from another (`presets/<name>.json`).
     #[serde(rename = "preset.create")]
     PresetCreate {
@@ -2168,6 +2175,14 @@ pub enum Request {
         net: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         class: Option<String>,
+    },
+    /// A board's stackup as a table, or a proposed one in its place,
+    /// written nowhere (ryueda 19.D).
+    #[serde(rename = "board.stackup")]
+    BoardStackup {
+        board: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stackup: Option<Value>,
     },
     /// A net's impedance, layer by layer, or the calculator (ryueda 8.C):
     /// `ask` is `{net?, layer?, calc?, width?, gap?}`.

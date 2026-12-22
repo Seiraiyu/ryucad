@@ -1228,6 +1228,58 @@ fn a_compare_scene_is_within_its_bar() {
     );
 }
 
+/// A rule edit's dry-run delta on the RP2040 (design 1361's bar: 150 ms,
+/// ryueda 19.D): what the Rules tile asks after each keystroke, through a
+/// warm daemon. The times include the CLI's start.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn a_rule_edits_dry_run_is_within_its_bar() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["init"]);
+    for (path, text) in rp2040_parts::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in rp2040::script()
+        .into_iter()
+        .chain(rp2040_parts::script())
+        .chain(rp2040_board::script())
+    {
+        ryueda(&args.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+    let id = rp2040_board::BOARD;
+    ryueda(&["board", "rules", "show", id]);
+    ryueda(&["board", "drc", id]);
+    let mut rounds = Vec::new();
+    for w in ["0.1mm", "0.11mm", "0.12mm", "0.1mm", "0.13mm"] {
+        let t = Instant::now();
+        let a = ryueda(&[
+            "board",
+            "rules",
+            "set",
+            id,
+            &format!("clearance={w}"),
+            "--dry-run",
+        ]);
+        rounds.push(t.elapsed());
+        assert!(a["checks"]["boards"][0]["drc"].is_object(), "{a}");
+    }
+    let got = judged(&rounds, strict());
+    eprintln!("rule edit dry run, RP2040: {got:?} (rounds {rounds:?})");
+    assert!(
+        got <= bar(Duration::from_millis(150)),
+        "{got:?} over the bar"
+    );
+}
+
 /// Design 688's bar: a 500-part block's compare scene drawn again within
 /// 150 ms of a value edit, through a warm daemon (ten times looser
 /// without RYUEDA_BARS=1). Met in ryueda 21.A (#802; see the test above).

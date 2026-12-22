@@ -47,6 +47,7 @@ fn dielectric(subs: &[&StackupLayer]) -> StackLayer {
     };
     StackLayer::Dielectric {
         thickness_nm: t,
+        form: None,
         material: subs.iter().find_map(|s| s.material.clone()),
         er_ppm: weighted(|s| s.er_ppm),
         loss_ppm: weighted(|s| s.loss_ppm),
@@ -77,9 +78,9 @@ fn stackup(doc: &Doc, copper: &[String]) -> Result<Stackup, &'static str> {
                     layers.push(dielectric(&subs));
                 }
                 subs.clear();
-                layers.push(StackLayer::Copper {
-                    thickness_nm: s.thickness.filter(|t| *t > 0).unwrap_or(COPPER_NM),
-                });
+                layers.push(StackLayer::copper(
+                    s.thickness.filter(|t| *t > 0).unwrap_or(COPPER_NM),
+                ));
                 seen.push(s.layer.clone());
             }
             Some(Function::Dielectric) if !seen.is_empty() => {
@@ -110,7 +111,7 @@ fn stackup(doc: &Doc, copper: &[String]) -> Result<Stackup, &'static str> {
     // IPC-2581 carries no copper roughness ryueda reads.
     let s = Stackup {
         layers,
-        roughness_nm: None,
+        ..Stackup::default()
     };
     if judge(&s).is_empty() {
         Ok(s)
@@ -490,16 +491,12 @@ mod tests {
         );
         let s = l.stackup.unwrap();
         assert_eq!(s.layers.len(), 11);
-        assert_eq!(
-            s.layers[0],
-            StackLayer::Copper {
-                thickness_nm: 25_400
-            }
-        );
+        assert_eq!(s.layers[0], StackLayer::copper(25_400));
         assert_eq!(
             s.layers[1],
             StackLayer::Dielectric {
                 thickness_nm: 203_200,
+                form: None,
                 material: Some("FR-4".into()),
                 er_ppm: Some(4_200_000),
                 loss_ppm: Some(20_000),
@@ -528,6 +525,7 @@ mod tests {
             dielectric(&[&a, &b]),
             StackLayer::Dielectric {
                 thickness_nm: 400,
+                form: None,
                 material: Some("core".into()),
                 er_ppm: Some(3_250_000),
                 loss_ppm: None,
@@ -553,6 +551,7 @@ mod tests {
             s.layers[1],
             StackLayer::Dielectric {
                 thickness_nm: 203_200,
+                form: None,
                 material: Some("FR-4".into()),
                 er_ppm: None,
                 loss_ppm: None,

@@ -89,9 +89,18 @@ fn differs(img: &image::RgbaImage, name: &str) -> Option<String> {
         );
         return None;
     }
-    let want = image::open(&path)
-        .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-        .to_rgba8();
+    // A snapshot not yet committed: the picture is written as its
+    // `.new.png`, which CI uploads, so a new one is taken from there.
+    let want = match image::open(&path) {
+        Ok(want) => want.to_rgba8(),
+        Err(e) => {
+            img.save(path.with_extension("new.png")).unwrap();
+            return Some(format!(
+                "{}: {e}; see {name}-lavapipe.new.png",
+                path.display()
+            ));
+        }
+    };
     assert_eq!(want.dimensions(), img.dimensions(), "{name}");
     let differ = img
         .pixels()
@@ -125,9 +134,20 @@ fn the_canvas_looks_as_it_did_in_both_themes() {
 /// The buck's board in the Board tile: seen from the top, every layer,
 /// flashes off, fitted.
 fn board_loaded(root: &Path, dark: bool) -> Harness<'static, App> {
+    board_loaded_in(root, dark, ("supply", "Board: buck"), egui::vec2(W, H))
+}
+
+/// `design`'s board named by its navigator `label`, as [`board_loaded`]
+/// draws the buck's, in a window `size` big.
+fn board_loaded_in(
+    root: &Path,
+    dark: bool,
+    (design, label): (&str, &str),
+    size: egui::Vec2,
+) -> Harness<'static, App> {
     let root = root.to_owned();
     let mut h = Harness::builder()
-        .with_size(egui::vec2(W, H))
+        .with_size(size)
         .wgpu()
         .build_eframe(move |cc| App::open(&cc.egui_ctx, &root, daemon()));
     h.ctx.set_theme(if dark {
@@ -139,14 +159,14 @@ fn board_loaded(root: &Path, dark: bool) -> Harness<'static, App> {
     while !h
         .state()
         .opened()
-        .is_some_and(|w| w.idle() && w.nav.boards_of("supply").next().is_some())
+        .is_some_and(|w| w.idle() && w.nav.boards_of(design).next().is_some())
     {
         assert!(Instant::now() < end, "the navigator never listed the board");
         h.step();
         std::thread::sleep(Duration::from_millis(20));
     }
     h.step();
-    h.get_by_label("Board: buck").click();
+    h.get_by_label(label).click();
     while !h.state().opened().is_some_and(|w| {
         w.idle()
             && w.board
@@ -733,4 +753,217 @@ fn every_comment_control_is_named() {
         })
         .count();
     assert_eq!(unnamed, 0, "unnamed buttons");
+}
+
+/// The buck's board with the Rules tile open at its defaults (ryueda
+/// 19.D): the tree, each rule's row with its source and floor.
+fn rules_loaded(root: &Path) -> Harness<'static, App> {
+    rules_shown(board_loaded(root, false))
+}
+
+/// The Rules tile opened at the board's defaults in `h`'s window.
+fn rules_shown(mut h: Harness<'static, App>) -> Harness<'static, App> {
+    {
+        let w = h.state_mut().opened_mut().unwrap();
+        w.open_rules();
+        w.rules.choose(ryueda_app::core::rules::Node::Board);
+    }
+    let end = Instant::now() + Duration::from_secs(30);
+    while !h.state().opened().is_some_and(|w| {
+        w.idle()
+            && w.rules.show.is_some()
+            && !w.rules.classes.is_empty()
+            && !w.rules.labels.is_empty()
+    }) {
+        assert!(Instant::now() < end, "the rules never came");
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    for _ in 0..4 {
+        h.step();
+    }
+    h
+}
+
+/// The buck's board with a GND plane on In1 and ENIG, the Stackup tile
+/// open (ryueda 19.D): the cross-section and the table. The buck pours
+/// GND on In1 already, so no empty-plane warning shows here; the
+/// RP2040's review picture is the one that has it.
+fn stackup_loaded(root: &Path) -> Harness<'static, App> {
+    stackup_planed(root, "buck", &[2]);
+    stackup_shown(board_loaded(root, false))
+}
+
+/// `board`'s copper layers at `planes` (indices into the stackup's
+/// layers: 2 is In1, 4 is In2) made GND planes and its finish ENIG, by
+/// the agent.
+fn stackup_planed(root: &Path, board: &str, planes: &[usize]) {
+    let t = agent(root, "board.stackup", json!({"board": board}));
+    let mut s = json!({"layers": t["layers"]});
+    for l in s["layers"].as_array_mut().unwrap() {
+        l.as_object_mut()
+            .unwrap()
+            .retain(|k, _| !["layer", "weight_oz", "role", "nets"].contains(&k.as_str()));
+    }
+    for &i in planes {
+        s["layers"][i]["role"] = json!("plane");
+        s["layers"][i]["nets"] = json!(["rail:gnd"]);
+    }
+    s["finish"] = json!("enig");
+    agent(
+        root,
+        "board.edit",
+        json!({"board": board, "stackup": s, "allow_errors": true}),
+    );
+}
+
+/// The Stackup tile opened in `h`'s window.
+fn stackup_shown(mut h: Harness<'static, App>) -> Harness<'static, App> {
+    h.state_mut().opened_mut().unwrap().open_stackup();
+    let end = Instant::now() + Duration::from_secs(30);
+    while !h
+        .state()
+        .opened()
+        .is_some_and(|w| w.idle() && w.stackup.answer.is_some())
+    {
+        assert!(Instant::now() < end, "the stackup never came");
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    for _ in 0..4 {
+        h.step();
+    }
+    h
+}
+
+#[test]
+fn rules_look_as_they_did_light() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("snapshot-rules");
+    let mut h = rules_loaded(&root);
+    looks_as_it_did(&h.render().unwrap(), "rules-light");
+}
+
+#[test]
+fn stackup_looks_as_it_did_light() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("snapshot-stackup");
+    let mut h = stackup_loaded(&root);
+    looks_as_it_did(&h.render().unwrap(), "stackup-light");
+}
+
+/// The Rules and Stackup tiles' controls are named (ryueda 19.D).
+#[test]
+fn every_rules_and_stackup_control_is_named() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let unnamed = |h: &Harness<'static, App>| {
+        h.query_all_by(|n| {
+            n.role() == egui::accesskit::Role::Button
+                && n.label().is_none_or(|l| l.trim().is_empty())
+        })
+        .count()
+    };
+    let root = buck_board("names-rules");
+    let h = rules_loaded(&root);
+    for label in [
+        "Rules",
+        "Board defaults",
+        "Clearance between nets",
+        "Apply",
+        "Revert",
+        "ERC",
+        "Lint",
+    ] {
+        assert!(
+            h.query_all_by_label(label).next().is_some(),
+            "nothing named {label}"
+        );
+    }
+    assert_eq!(unnamed(&h), 0, "unnamed buttons in the Rules tile");
+    drop(h);
+    let root = buck_board("names-stackup");
+    let h = stackup_loaded(&root);
+    for label in [
+        "Stackup",
+        "Build",
+        "Thickness",
+        "Plane nets",
+        "Finish",
+        "Mask",
+        "Silk",
+        "Change preset…",
+        "Add a layer pair",
+    ] {
+        assert!(
+            h.query_all_by_label(label).next().is_some(),
+            "nothing named {label}"
+        );
+    }
+    assert_eq!(unnamed(&h), 0, "unnamed buttons in the Stackup tile");
+}
+
+/// Task 25's review pictures (ryueda 19.D): the Rules and Stackup tiles
+/// on the RP2040's board, light on the left and dark on the right, a row
+/// each, as `review-19d.png` in `RYUEDA_REVIEW_DIR`. The window is wider
+/// than the snapshots' so the table's εr and Loss columns and the
+/// Tolerance field show. In1 and In2 are made GND planes, so the
+/// impedance rows drop both; the RP2040 pours GND on In1 but only V3V3
+/// on In2, so In2's empty-plane warning shows (In1 alone, as the plan's
+/// e2e has it, gives none: the board already pours GND there). The
+/// board's script takes minutes in a debug build:
+/// `RYUEDA_REVIEW_DIR=… cargo test -p ryueda-app --release --test
+/// snapshot -- --ignored rules_and_stackup_review_pictures`.
+#[test]
+#[ignore = "review pictures: RYUEDA_REVIEW_DIR=<dir>"]
+fn rules_and_stackup_review_pictures() {
+    let _one = one_at_a_time();
+    assert!(gpu(), "the review needs an adapter");
+    let dir =
+        std::path::PathBuf::from(std::env::var("RYUEDA_REVIEW_DIR").expect("RYUEDA_REVIEW_DIR"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let size = egui::vec2(1800.0, 1000.0);
+    let pico = ("pico", "Board: pico");
+    let root = common::rp2040_board("review-19d");
+    let mut shots = Vec::new();
+    for dark in [false, true] {
+        let mut h = rules_shown(board_loaded_in(&root, dark, pico, size));
+        shots.push(h.render().unwrap());
+    }
+    stackup_planed(&root, "pico", &[2, 4]);
+    for dark in [false, true] {
+        let mut h = stackup_shown(board_loaded_in(&root, dark, pico, size));
+        let warned = h
+            .state()
+            .opened()
+            .unwrap()
+            .stackup
+            .answer
+            .as_ref()
+            .is_some_and(|a| {
+                a["warnings"]
+                    .as_array()
+                    .is_some_and(|w| w.iter().any(|w| w["code"] == "stackup_plane_empty"))
+            });
+        assert!(
+            warned,
+            "the RP2040's In2 GND plane has no empty-plane warning"
+        );
+        shots.push(h.render().unwrap());
+    }
+    let (w, h) = shots[0].dimensions();
+    let mut sheet = image::RgbaImage::new(w * 2, h * 2);
+    for (i, img) in shots.iter().enumerate() {
+        let (x, y) = (w * (i as u32 % 2), h * (i as u32 / 2));
+        image::imageops::overlay(&mut sheet, img, i64::from(x), i64::from(y));
+    }
+    sheet.save(dir.join("review-19d.png")).unwrap();
 }

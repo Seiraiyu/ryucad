@@ -11,5 +11,7 @@ pub mod filter;
 pub mod find;
 pub mod lintrules;
 pub mod platform;
+pub mod rules;
 pub mod smoke;
+pub mod stackup;
 pub mod tiles;

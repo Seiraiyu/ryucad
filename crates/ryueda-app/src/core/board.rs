@@ -50,6 +50,9 @@ pub struct Finding {
     pub refs: Vec<String>,
     pub at: Option<[i64; 2]>,
     pub waived: bool,
+    /// The rule that judged it (16.A's `details.rule`, as the scene
+    /// answers it, ryueda 19.D): its Rule button opens the Rules tile.
+    pub rule: Option<Value>,
 }
 
 /// One ratsnest line: the nearest points of two islands of a net.
@@ -1043,6 +1046,7 @@ fn parse_finding(v: &Value) -> Finding {
             Value::Null => false,
             _ => true,
         },
+        rule: v.get("rule").cloned(),
     }
 }
 
@@ -1830,6 +1834,14 @@ pub(crate) mod tests {
                           "at": [500, 600], "waived": false}],
             "unplaced": ["b:C1"], "errors": 1, "warnings": 0
         })
+    }
+
+    #[test]
+    fn a_findings_rule_is_read_when_the_scene_gives_one() {
+        let with = parse_finding(&json!({"id": "f", "code": "drc_clearance", "rule": "board"}));
+        assert_eq!(with.rule, Some(json!("board")));
+        let without = parse_finding(&json!({"id": "f", "code": "drc_clearance"}));
+        assert_eq!(without.rule, None);
     }
 
     #[test]
@@ -2836,6 +2848,7 @@ pub(crate) mod tests {
             refs: vec![],
             at: Some([5_000_000, 5_000_000]),
             waived,
+            rule: None,
         };
         b.findings = vec![
             finding("warning", false),

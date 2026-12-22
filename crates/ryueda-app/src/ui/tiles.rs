@@ -10,7 +10,7 @@ use ryu_app::layout::{Dir, Home, Node, Spec, tabs};
 use ryu_app::shell::Pane;
 use std::time::Instant;
 
-const TILES: [(&str, &str); 13] = [
+const TILES: [(&str, &str); 15] = [
     ("navigator", "Navigator"),
     ("canvas", "Sheet"),
     ("board", "Board"),
@@ -22,6 +22,8 @@ const TILES: [(&str, &str); 13] = [
     ("history", "History"),
     ("conflicts", "Conflicts"),
     ("comments", "Comments"),
+    ("rules", "Rules"),
+    ("stackup", "Stackup"),
     ("documents", "Documents"),
     // Apart from a board's rules: the schematic lint's (ryueda 18.D).
     ("lint_rules", "Lint rules"),
@@ -31,7 +33,7 @@ fn home(id: &str) -> Home {
     match id {
         "navigator" => Home::Left,
         "canvas" | "board" | "documents" => Home::Centre,
-        "properties" | "conflicts" | "comments" => Home::Right,
+        "properties" | "conflicts" | "comments" | "rules" | "stackup" => Home::Right,
         _ => Home::Bottom,
     }
 }
@@ -105,6 +107,8 @@ impl egui_tiles::Behavior<Pane> for Behavior<'_> {
                 "history" => history(ui, self.w, self.copy),
                 "conflicts" => conflicts(ui, self.w, self.local, self.copy),
                 "comments" => crate::ui::comments::show(ui, self.w),
+                "rules" => crate::ui::rules::show(ui, self.w),
+                "stackup" => crate::ui::stackup::show(ui, self.w),
                 "documents" => crate::ui::documents::show(ui, self.w),
                 "lint_rules" => crate::ui::lintrules::show(ui, self.w, self.copy),
                 _ => {}
@@ -720,6 +724,15 @@ fn findings(ui: &mut egui::Ui, w: &mut Window) {
                                 let b = ui.add(egui::Button::new("Show").small());
                                 if b.on_hover_text(&f.code).clicked() {
                                     w.show_board_finding(f);
+                                }
+                                // The rule that judged it (ryueda 19.D).
+                                if f.rule.is_some()
+                                    && ui
+                                        .add(egui::Button::new("Rule").small())
+                                        .on_hover_text("Open the rule that judged it")
+                                        .clicked()
+                                {
+                                    w.show_rule_of(f);
                                 }
                                 ui.strong(head);
                                 ui.label(&f.message);

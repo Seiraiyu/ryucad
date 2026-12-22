@@ -104,6 +104,9 @@ pub static COMMANDS: &[Command<Here>] = &[
     cmd("comment.assume", "Assume…", Category::Edit).context(&[Here::Canvas, Here::Row]),
     cmd("comment.area", "Comment on area…", Category::Edit),
     cmd("view.comments", "Comments", Category::View).icon("chats"),
+    // The Rules and Stackup tiles (ryueda 19.D).
+    cmd("view.rules", "Rules", Category::View).icon("ruler"),
+    cmd("view.stackup", "Stackup", Category::View).icon("table"),
     cmd("view.documents", "Documents", Category::View).icon("files"),
     // Help (ryueda 19.B, #1578).
     cmd("help.about", "About ryueda", Category::Help).icon("info"),
@@ -223,6 +226,18 @@ mod tests {
             "tools.check",
         ] {
             assert!(ryu_app::command::get(COMMANDS, want).is_some(), "{want}");
+        }
+    }
+
+    #[test]
+    fn rules_and_stackup_are_view_commands() {
+        for (id, title) in [("view.rules", "Rules"), ("view.stackup", "Stackup")] {
+            let c = COMMANDS
+                .iter()
+                .find(|c| c.id == id)
+                .unwrap_or_else(|| panic!("{id}"));
+            assert_eq!(c.title, title);
+            assert_eq!(c.category, Category::View);
         }
     }
 
