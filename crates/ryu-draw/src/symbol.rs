@@ -40,6 +40,9 @@ pub enum Symbol {
     TotalRunout,
     /// A letter in a circle: Ⓜ, Ⓛ, Ⓟ, …
     Circled(char),
+    /// The `n`th drill mark of a drill table (design 1357): sixteen
+    /// stroked marks by size, largest first, then letters `A`, `B`, ….
+    Drill(u8),
 }
 
 /// How tall Inter's capitals stand, in em.
@@ -76,6 +79,84 @@ fn arc(c: P, r: f64, from: f64, sweep: f64) -> Path {
         }],
         closed: false,
     }
+}
+
+/// A regular `k`-gon about `c` of circumradius `r`, its first corner at
+/// angle `phase`.
+fn ngon(c: P, r: f64, k: usize, phase: f64) -> Path {
+    let pts: Vec<P> = (0..k)
+        .map(|i| {
+            let a = phase + 2.0 * std::f64::consts::PI * i as f64 / k as f64;
+            let (s, co) = ryu_math::sin_cos(a);
+            [c[0] + r * co, c[1] + r * s]
+        })
+        .collect();
+    poly(&pts, true)
+}
+
+/// The sixteen drill marks' strokes about `c`, `r` across half; none past
+/// them (a letter is drawn instead).
+fn drill_strokes(n: u8, c: P, r: f64) -> Vec<Path> {
+    use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
+    let plus = || {
+        vec![
+            line([c[0] - r, c[1]], [c[0] + r, c[1]]),
+            line([c[0], c[1] - r], [c[0], c[1] + r]),
+        ]
+    };
+    let d = r * std::f64::consts::FRAC_1_SQRT_2;
+    let cross = || {
+        vec![
+            line([c[0] - d, c[1] - d], [c[0] + d, c[1] + d]),
+            line([c[0] - d, c[1] + d], [c[0] + d, c[1] - d]),
+        ]
+    };
+    let square = || ngon(c, r, 4, FRAC_PI_4);
+    let diamond = || ngon(c, r, 4, 0.0);
+    let up = || ngon(c, r, 3, FRAC_PI_2);
+    let hexagon = || ngon(c, r, 6, 0.0);
+    let ring = || circle(c, r);
+    let with = |mut a: Vec<Path>, b: Path| {
+        a.push(b);
+        a
+    };
+    match n {
+        0 => plus(),
+        1 => cross(),
+        2 => vec![square()],
+        3 => vec![up()],
+        4 => vec![diamond()],
+        5 => with(plus(), ring()),
+        6 => vec![hexagon()],
+        7 => with(cross(), ring()),
+        8 => with(cross(), square()),
+        9 => vec![ngon(c, r, 3, -FRAC_PI_2)],
+        10 => {
+            let mut v = plus();
+            v.extend(cross());
+            v
+        }
+        11 => vec![ring()],
+        12 => with(plus(), square()),
+        13 => with(plus(), diamond()),
+        14 => with(plus(), hexagon()),
+        15 => vec![up(), line([c[0], c[1] - r / 2.0], [c[0], c[1] + r])],
+        _ => Vec::new(),
+    }
+}
+
+/// The letter drill mark `n` is past the sixteen strokes: `A` for 16, …,
+/// `Z`, `AA`, …; none for a stroked one.
+pub fn drill_letter(n: u8) -> Option<String> {
+    let mut i = usize::from(n.checked_sub(16)?) + 1;
+    let mut s = Vec::new();
+    while i > 0 {
+        i -= 1;
+        s.push(b'A' + (i % 26) as u8);
+        i /= 26;
+    }
+    s.reverse();
+    String::from_utf8(s).ok()
 }
 
 impl Symbol {
@@ -156,6 +237,7 @@ impl Symbol {
                 poly(&[[0.27, 0.6], [0.47, 0.66], [0.52, 0.45]], false),
                 poly(&[[0.62, 0.6], [0.82, 0.66], [0.87, 0.45]], false),
             ],
+            Symbol::Drill(n) => drill_strokes(n, [0.45, m], 0.34),
             Symbol::Circled(_) => vec![circle([0.45, m], 0.42)],
         }
     }
@@ -212,6 +294,20 @@ impl Symbol {
             let y = (CAP / 2.0 - CAP * 0.62 / 2.0) * size;
             out.push(Item::Text {
                 text: l.to_string(),
+                at: [at[0] + c * x - s * y, at[1] + s * x + c * y],
+                size: size * 0.62,
+                angle,
+                anchor: Anchor::Middle,
+                colour: stroke.colour,
+            });
+        }
+        if let Symbol::Drill(n) = self
+            && let Some(l) = drill_letter(n)
+        {
+            let x = 0.45 * size;
+            let y = (CAP / 2.0 - CAP * 0.62 / 2.0) * size;
+            out.push(Item::Text {
+                text: l,
                 at: [at[0] + c * x - s * y, at[1] + s * x + c * y],
                 size: size * 0.62,
                 angle,
@@ -412,5 +508,32 @@ mod tests {
         assert_eq!(fill, Some(Colour::BLACK));
         assert!(path.closed);
         assert_eq!(path.bounds(), [[-3.0, -0.5], [0.0, 0.5]]);
+    }
+    #[test]
+    fn sixteen_drill_marks_then_letters() {
+        let stroke = crate::Standard::Asme.stroke(crate::LineKind::Thin);
+        let mut seen = Vec::new();
+        for n in 0..16u8 {
+            let items = Symbol::Drill(n).items([0.0, 0.0], 2.0, 0.0, &stroke);
+            assert!(!items.is_empty(), "{n}");
+            assert!(items.iter().all(|i| matches!(i, Item::Path { .. })), "{n}");
+            // Inside its em box: x 0..1, y -0.1..0.85.
+            for i in &items {
+                let [lo, hi] = i.bounds();
+                assert!(
+                    lo[0] >= -0.05 && hi[0] <= 2.05 && lo[1] >= -0.25 && hi[1] <= 1.75,
+                    "{n}"
+                );
+            }
+            assert!(!seen.contains(&items), "mark {n} repeats one before it");
+            seen.push(items);
+        }
+        assert_eq!(drill_letter(15), None);
+        assert_eq!(drill_letter(16).as_deref(), Some("A"));
+        assert_eq!(drill_letter(41).as_deref(), Some("Z"));
+        assert_eq!(drill_letter(42).as_deref(), Some("AA"));
+        let a = Symbol::Drill(16).items([0.0, 0.0], 2.0, 0.0, &stroke);
+        assert!(matches!(&a[..], [Item::Text { text, .. }] if text == "A"));
+        assert_eq!(Symbol::Drill(3).advance(), 0.9);
     }
 }

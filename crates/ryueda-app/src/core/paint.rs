@@ -39,6 +39,8 @@ fn owners_of<'a>(scene: &'a Scene, r: &'a str) -> impl Iterator<Item = usize> + 
         .enumerate()
         .filter(move |(_, o)| o.reference == r || o.net.as_deref() == Some(r))
         .map(|(i, _)| i)
+        // A harness member (plan 18.C): what carries it, and its net.
+        .chain(scene.lit_by(r))
 }
 
 pub use ryu_app::style::contrast;

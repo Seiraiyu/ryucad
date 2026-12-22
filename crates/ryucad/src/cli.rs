@@ -169,6 +169,17 @@ enum Command {
     /// list the families and their dimensions.
     #[command(subcommand)]
     Components(ComponentsCmd),
+    /// An assembly's fastener joints (ryucad 50.A): aligned holes across its parts, each
+    /// with its grip, free reach and the screw lengths that fit; `fasteners check` finds
+    /// unfastened holes, unholed screws, and screws too short, too long, the wrong size or
+    /// out of line.
+    #[command(args_conflicts_with_subcommands = true)]
+    Fasteners {
+        #[command(subcommand)]
+        cmd: Option<FastenersCmd>,
+        #[command(flatten)]
+        show: FastenersShow,
+    },
     /// The project's material library: densities (and colours) that mass properties read,
     /// each part's named by its PDM `material` property.
     #[command(subcommand)]
@@ -369,6 +380,10 @@ enum Command {
         /// With --holes: a thread's least engagement, times its diameter.
         #[arg(long, requires = "holes", value_name = "K")]
         min_engagement: Option<f64>,
+        /// Also run the fastener checks (unfastened joints, unholed screws, screws too
+        /// short, too long, the wrong size or out of line) on each assembly: only when asked.
+        #[arg(long)]
+        fasteners: bool,
     },
     /// An assembly's bill of materials, from its files alone: indented (each
     /// assembly's children with how many it places), or flat (every part
@@ -3409,6 +3424,10 @@ struct Ops(Vec<Value>);
 #[derive(Clone)]
 struct Groups(Value);
 
+/// A field's tree, parsed from one argument (ryufield 1.B).
+#[derive(Clone)]
+struct NodeTree(Value);
+
 #[derive(Args)]
 struct ImportArgs {
     /// The STEP file (.step or .stp), or a ryueda PCBA document (.pcba.json).
@@ -3530,6 +3549,92 @@ enum BomCmd {
 }
 
 #[derive(Args)]
+struct FastenersShow {
+    /// The assembly.
+    part: Option<String>,
+    /// Only joints with a member or screw under this instance path (a/b).
+    #[arg(long, value_name = "PATH")]
+    instance: Option<String>,
+    /// Also list the lone holes: holes in one part with nothing on their line.
+    #[arg(long)]
+    holes: bool,
+    /// A thread's least engagement, times its diameter (1.0; 1.5 for soft materials).
+    #[arg(long, value_name = "K")]
+    min_engagement: Option<f64>,
+    /// How many pitches a screw passes a nut by (2).
+    #[arg(long, value_name = "P")]
+    protrusion: Option<f64>,
+    #[command(flatten)]
+    rev: RevArg,
+}
+
+#[derive(Subcommand)]
+enum FastenersCmd {
+    /// The fastener checks (warnings): unfastened joints, unholed screws, screws too short,
+    /// too long, the wrong size or out of line.
+    Check {
+        /// The assembly.
+        part: String,
+        /// Only joints with a member or screw under this instance path (a/b).
+        #[arg(long, value_name = "PATH")]
+        instance: Option<String>,
+        /// A thread's least engagement, times its diameter (1.0; 1.5 for soft materials).
+        #[arg(long, value_name = "K")]
+        min_engagement: Option<f64>,
+        /// How many pitches a screw passes a nut by (2).
+        #[arg(long, value_name = "P")]
+        protrusion: Option<f64>,
+        #[command(flatten)]
+        rev: RevArg,
+    },
+    /// Place fastener stacks: each joint's screw (the shortest length on sale that fits),
+    /// washers and nut, their parts made the first time, held by fastened mates, and patterned
+    /// once over a hole pattern. One write, one undo.
+    Place {
+        /// The assembly.
+        part: String,
+        /// A joint's ID (`ryucad fasteners <asm>`); give it again for more.
+        #[arg(long = "joint", value_name = "ID")]
+        joints: Vec<String>,
+        /// Every joint with no screw and a head hole.
+        #[arg(long)]
+        all: bool,
+        /// The screw: a series, a product code, a part number or a component part (default: the
+        /// head hole's fastener intent).
+        #[arg(long, value_name = "SERIES|MPN|PART")]
+        screw: Option<String>,
+        /// One length instead of the shortest that fits; on a fastened joint, its screw
+        /// re-lengthed.
+        #[arg(long, value_name = "L")]
+        length: Option<String>,
+        /// A washer under the nut (or under the head, into a thread).
+        #[arg(long, value_name = "SERIES|MPN|PART")]
+        washer: Option<String>,
+        /// A washer under the head as well.
+        #[arg(long, requires = "washer")]
+        head_washer: bool,
+        /// The nut a through joint needs.
+        #[arg(long, value_name = "SERIES|MPN|PART")]
+        nut: Option<String>,
+        /// Which end of a joint with clearance at both ends the head goes at.
+        #[arg(long, value_parser = ["head", "other"])]
+        from: Option<String>,
+        /// Each joint's stack on its own, never a following pattern.
+        #[arg(long)]
+        no_pattern: bool,
+        /// A thread's least engagement, times its diameter (1.0).
+        #[arg(long, value_name = "K")]
+        min_engagement: Option<f64>,
+        /// How many pitches a screw passes a nut by (2).
+        #[arg(long, value_name = "P")]
+        protrusion: Option<f64>,
+        /// Say what would be placed, and write nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Args)]
 struct RevArg {
     /// Read the project as this Git revision has it (main, HEAD~2, a hash)
     /// instead of the working files.
@@ -3610,7 +3715,8 @@ struct FieldArgs {
     #[arg(long, value_name = "QUANTITY", allow_hyphen_values = true)]
     offset: Option<String>,
     /// Extrude against the sketch's normal, or a linear pattern against its direction
-    /// (or --reverse false); a draft's pull, turned round.
+    /// (or --reverse false); a draft's pull, turned round; a hole the other way (a
+    /// coaxial place against its axis's own way).
     #[arg(long, value_name = "BOOL", num_args = 0..=1, default_missing_value = "true")]
     reverse: Option<bool>,
     /// Sweep the profile's loops and open chains into a sheet of its own: an
@@ -3955,12 +4061,17 @@ struct FieldArgs {
     #[arg(long, value_name = "LENGTH")]
     margin: Option<String>,
     /// A hole's place from an edge of --face: REFERENCE=LENGTH; give two.
-    #[arg(long = "from-edge", value_name = "REFERENCE=LENGTH", value_parser = param)]
+    #[arg(long = "from-edge", value_name = "REFERENCE=LENGTH", value_parser = param,
+          conflicts_with = "at")]
     from_edge: Vec<(String, String)>,
     /// A hole's place on the axis of a cylindrical or conical face, a
-    /// circular edge or any axis.
-    #[arg(long, value_name = "REFERENCE")]
+    /// circular edge or any axis, drilled into its targets; with --face, from
+    /// that planar face, flush. --reverse drills against the axis's own way.
+    #[arg(long, value_name = "REFERENCE", conflicts_with_all = ["at", "from_edge"])]
     coaxial: Option<String>,
+    /// The place of a hole --reverse turns on an edit; every place when left out.
+    #[arg(long, value_name = "KEY", requires = "reverse")]
+    place: Option<String>,
     /// A plane a midplane or a planes axis is between, or what an intersection point
     /// meets; repeat for the second.
     #[arg(long = "between", value_name = "REFERENCE")]
@@ -4147,7 +4258,7 @@ struct FieldArgs {
     /// A loft's end tangent's weight, as --start-weight.
     #[arg(long, value_name = "NUMBER")]
     end_weight: Option<String>,
-    /// A shell's wall thickness.
+    /// A shell's wall thickness; a field's TPMS wall with --tpms.
     #[arg(long, value_name = "QUANTITY")]
     thickness: Option<String>,
     /// Shell outwards: the wall grows out of the solid (--direction inward goes back).
@@ -4310,6 +4421,34 @@ struct FieldArgs {
     /// The unfold a refold folds back by.
     #[arg(long, value_name = "UNFOLD")]
     unfold: Option<String>,
+    /// A field's tree as JSON, @FILE holding it, or - for stdin: {"node": "intersect", "of": [...]}.
+    /// `ryucad feature types field` lists every node and its fields.
+    #[arg(long, value_name = "JSON", value_parser = node_tree)]
+    node: Option<Json<NodeTree>>,
+    /// A field's body's resolution (0.2mm): it founds a field body sampled that finely;
+    /// "" makes it a field other fields reuse, founding nothing.
+    #[arg(long, value_name = "LENGTH")]
+    resolution: Option<String>,
+    /// A field's TPMS (gyroid, schwarz_p, diamond): with --cell and --thickness (its
+    /// wall), and --fill, --skin, --keep-out and --clearance, writes design 1480's
+    /// infill tree, which --node or `feature edit` then change as JSON.
+    #[arg(long, value_name = "KIND", requires_all = ["cell", "thickness"], conflicts_with = "node")]
+    tpms: Option<String>,
+    /// A field TPMS's cell (8mm, or a parameter).
+    #[arg(long, value_name = "LENGTH", requires = "tpms")]
+    cell: Option<String>,
+    /// The solid a field's TPMS fills: inside it, set in by half of --skin.
+    #[arg(long, value_name = "SOLID", requires = "tpms")]
+    fill: Option<String>,
+    /// The skin of the solid --fill names (1.2mm): the infill reaches halfway into it.
+    #[arg(long, value_name = "LENGTH", requires = "fill")]
+    skin: Option<String>,
+    /// A solid a field's TPMS keeps out of, by --clearance (repeat for more).
+    #[arg(long = "keep-out", value_name = "SOLID", requires = "tpms")]
+    keep_out: Vec<String>,
+    /// How far a field keeps from each --keep-out solid (2mm).
+    #[arg(long, value_name = "LENGTH", requires = "keep_out")]
+    clearance: Option<String>,
 }
 
 /// Which `--segment`s each `--propagate` follows, in order, read from the
@@ -4508,11 +4647,51 @@ impl FieldArgs {
         if let Some(g) = &mut self.groups {
             g.read("--groups", here, stdin, groups_now)?;
         }
+        if let Some(n) = &mut self.node {
+            n.read("--node", here, stdin, node_tree_now)?;
+        }
         Ok(())
     }
 }
 
 impl FieldArgs {
+    /// The tree --tpms and its flags write (design 1480, "Feature files").
+    fn field_template(&self) -> Option<Value> {
+        let kind = self.tpms.as_ref()?;
+        let sheet = json!({"node": "sheet", "thickness": self.thickness,
+            "of": {"node": "tpms", "kind": kind, "cell": self.cell}});
+        let distance = |body: &str| json!({"node": "distance", "body": body});
+        let mut tree = match &self.fill {
+            None => sheet,
+            Some(f) => {
+                let inside = match &self.skin {
+                    None => distance(f),
+                    Some(k) => {
+                        json!({"node": "offset", "by": format!("-({k}) / 2"), "of": distance(f)})
+                    }
+                };
+                json!({"node": "intersect", "of": [sheet, inside]})
+            }
+        };
+        if !self.keep_out.is_empty() {
+            let outs: Vec<Value> = self
+                .keep_out
+                .iter()
+                .map(|k| match &self.clearance {
+                    None => distance(k),
+                    Some(c) => json!({"node": "offset", "by": c, "of": distance(k)}),
+                })
+                .collect();
+            let minus = if outs.len() == 1 {
+                outs.into_iter().next().expect("one")
+            } else {
+                json!({"node": "union", "of": outs})
+            };
+            tree = json!({"node": "subtract", "from": tree, "minus": minus});
+        }
+        Some(tree)
+    }
+
     fn to_fields(&self, ty: Option<&str>) -> FeatureFields {
         // A hole's places (ryucad 28.C): a hole's flags, or on an edit
         // (whose type the CLI doesn't know) --from-edge, --coaxial, several
@@ -4532,23 +4711,36 @@ impl FieldArgs {
             }
             p
         };
+        // A place's face: one, or the list given so the server refuses it
+        // rather than this dropping all but the first (#1634).
+        let place_face = || -> Option<Value> {
+            match self.face.as_slice() {
+                [] => None,
+                [f] => Some(json!(f)),
+                many => Some(json!(many)),
+            }
+        };
         let places = if !hole_places {
             None
         } else if let Some(c) = &self.coaxial {
-            Some(json!({"a": shared(json!({"coaxial": c}))}))
+            let mut p = json!({"coaxial": c});
+            if let Some(f) = place_face() {
+                p["face"] = f;
+            }
+            Some(json!({"a": shared(p)}))
         } else if !self.from_edge.is_empty() {
             let from: Vec<Value> = self
                 .from_edge
                 .iter()
                 .map(|(e, d)| json!({"edge": e, "distance": d}))
                 .collect();
-            Some(json!({"a": shared(json!({"face": self.face.first(), "from": from}))}))
+            Some(json!({"a": shared(json!({"face": place_face(), "from": from}))}))
         } else if !self.at.is_empty() {
             let mut m = Map::new();
             for (i, a) in self.at.iter().enumerate() {
                 let mut p = json!({"at": a});
-                if let Some(f) = self.face.first() {
-                    p["face"] = json!(f);
+                if let Some(f) = place_face() {
+                    p["face"] = f;
                 }
                 m.insert(place_key(i), shared(p));
             }
@@ -4687,6 +4879,7 @@ impl FieldArgs {
             },
             extent: (!extent.is_empty()).then_some(Value::Object(extent)),
             reverse: if built { None } else { self.reverse },
+            place: self.place.clone(),
             surface: self.surface,
             axis: self.axis.clone(),
             angle: self.angle.clone().map(Value::String),
@@ -4932,7 +5125,12 @@ impl FieldArgs {
             start_weight: self.start_weight.clone().map(Value::String),
             end_tangent: self.end_tangent.clone(),
             end_weight: self.end_weight.clone().map(Value::String),
-            thickness: self.thickness.clone().map(Value::String),
+            // A field's TPMS wall is in its tree (--tpms), not the shell's.
+            thickness: if self.tpms.is_some() {
+                None
+            } else {
+                self.thickness.clone().map(Value::String)
+            },
             open: if self.no_open {
                 Some(Vec::new())
             } else {
@@ -5016,6 +5214,12 @@ impl FieldArgs {
                 (!self.bends.is_empty()).then(|| Value::Array(self.bends.clone()))
             },
             unfold: self.unfold.clone(),
+            node: self
+                .node
+                .as_ref()
+                .map(|n| n.get().0.clone())
+                .or_else(|| self.field_template()),
+            resolution: self.resolution.clone(),
         }
     }
 }
@@ -5248,6 +5452,21 @@ fn ops_now(s: &str) -> core::result::Result<Ops, String> {
     serde_json::from_str(s)
         .map(Ops)
         .map_err(|e| format!("OPS must be a JSON array of ops: {e}"))
+}
+
+/// A field's tree from one argument's JSON text: a node object.
+fn node_tree_now(s: &str) -> core::result::Result<NodeTree, String> {
+    match serde_json::from_str(s) {
+        Ok(v @ Value::Object(_)) => Ok(NodeTree(v)),
+        Ok(_) => Err("JSON must be a node object: {\"node\": \"tpms\", ...}".to_owned()),
+        Err(e) => Err(format!("JSON must be a node object: {e}")),
+    }
+}
+
+/// A field's tree as a JSON object, or `@FILE` or `-` holding one (read
+/// by [`read_json_flags`] against `-C`'s folder, #1196).
+fn node_tree(s: &str) -> core::result::Result<Json<NodeTree>, String> {
+    later(s, node_tree_now)
 }
 
 /// A JSON array of sketch ops, or `@FILE` or `-` holding one (read by
@@ -5826,6 +6045,64 @@ fn request(cmd: &Command) -> Option<Request> {
             solid: solid.clone(),
             csv: *csv,
             rev: rev.rev.clone(),
+        },
+        Command::Fasteners {
+            cmd:
+                Some(FastenersCmd::Check {
+                    part,
+                    instance,
+                    min_engagement,
+                    protrusion,
+                    rev,
+                }),
+            ..
+        } => Request::FastenersCheck {
+            part: part.clone(),
+            instance: instance.clone(),
+            min_engagement: *min_engagement,
+            protrusion: *protrusion,
+            rev: rev.rev.clone(),
+        },
+        Command::Fasteners {
+            cmd:
+                Some(FastenersCmd::Place {
+                    part,
+                    joints,
+                    all,
+                    screw,
+                    length,
+                    washer,
+                    head_washer,
+                    nut,
+                    from,
+                    no_pattern,
+                    min_engagement,
+                    protrusion,
+                    dry_run,
+                }),
+            ..
+        } => Request::FastenersPlace {
+            part: part.clone(),
+            joints: joints.clone(),
+            all: *all,
+            screw: screw.clone(),
+            length: length.clone(),
+            washer: washer.clone(),
+            head_washer: *head_washer,
+            nut: nut.clone(),
+            from: from.clone(),
+            no_pattern: *no_pattern,
+            min_engagement: *min_engagement,
+            protrusion: *protrusion,
+            dry_run: *dry_run,
+        },
+        Command::Fasteners { cmd: None, show } => Request::FastenersList {
+            part: show.part.clone().unwrap_or_default(),
+            instance: show.instance.clone(),
+            holes: show.holes,
+            min_engagement: show.min_engagement,
+            protrusion: show.protrusion,
+            rev: show.rev.rev.clone(),
         },
         Command::Holes {
             part,
@@ -6857,6 +7134,7 @@ fn request(cmd: &Command) -> Option<Request> {
             holes,
             edge_factor,
             min_engagement,
+            fasteners,
         } => Request::Check {
             part: part.clone(),
             against: against.clone(),
@@ -6865,6 +7143,7 @@ fn request(cmd: &Command) -> Option<Request> {
             holes: *holes,
             edge_factor: *edge_factor,
             min_engagement: *min_engagement,
+            fasteners: *fasteners,
         },
         Command::Diff {
             from,
@@ -8621,6 +8900,7 @@ const HELP_TOPICS: &[(&str, &str)] = &[
     ("motion", "assemblies"),
     ("explode", "assemblies"),
     ("components", "assemblies/components"),
+    ("fasteners", "assemblies/checks"),
     ("bom", "assemblies"),
     ("where-used", "assemblies"),
     ("interference", "assemblies/checks"),
@@ -9057,6 +9337,60 @@ mod tests {
                 }
             }
             walk(&cmd, "ryucad");
+        });
+    }
+
+    #[test]
+    fn fasteners_parses_to_its_requests() {
+        on_cli_stack(|| {
+            let of = |args: &[&str]| request(&Cli::try_parse_from(args).unwrap().command).unwrap();
+            let r = of(&["ryucad", "fasteners", "frame", "--holes", "--instance", "t"]);
+            assert_eq!(r.method(), "fasteners.list");
+            assert_eq!(r.params()["holes"], true);
+            assert_eq!(r.params()["instance"], "t");
+            let r = of(&[
+                "ryucad",
+                "fasteners",
+                "check",
+                "frame",
+                "--min-engagement",
+                "1.5",
+            ]);
+            assert_eq!(r.method(), "fasteners.check");
+            assert_eq!(r.params()["min_engagement"], 1.5);
+            let r = of(&[
+                "ryucad",
+                "fasteners",
+                "place",
+                "frame",
+                "--joint",
+                "frame/t/h/a",
+                "--joint",
+                "frame/t/h/b",
+                "--screw",
+                "EDLA-S1",
+                "--length",
+                "8mm",
+                "--washer",
+                "EPDA",
+                "--head-washer",
+                "--nut",
+                "EMLA",
+                "--from",
+                "other",
+                "--no-pattern",
+                "--dry-run",
+            ]);
+            assert_eq!(r.method(), "fasteners.place");
+            assert_eq!(
+                r.params(),
+                json!({"part": "frame", "joints": ["frame/t/h/a", "frame/t/h/b"],
+                       "screw": "EDLA-S1", "length": "8mm", "washer": "EPDA",
+                       "head_washer": true, "nut": "EMLA", "from": "other",
+                       "no_pattern": true, "dry_run": true})
+            );
+            let r = of(&["ryucad", "fasteners", "place", "frame", "--all"]);
+            assert_eq!(r.params(), json!({"part": "frame", "all": true}));
         });
     }
 
@@ -9772,6 +10106,168 @@ mod tests {
             }
             _ => panic!("not a feature write"),
         }
+    }
+
+    #[test]
+    fn a_fields_template_flags_write_its_tree() {
+        on_cli_stack(|| {
+            let f = sent(&[
+                "ryucad",
+                "feature",
+                "add",
+                "b",
+                "field",
+                "--id",
+                "infill",
+                "--tpms",
+                "gyroid",
+                "--cell",
+                "8mm",
+                "--thickness",
+                "0.6mm",
+                "--fill",
+                "bracket",
+                "--skin",
+                "1.2mm",
+                "--keep-out",
+                "bosses",
+                "--clearance",
+                "2mm",
+                "--resolution",
+                "0.2mm",
+            ])
+            .unwrap();
+            assert_eq!(f.thickness, None);
+            assert_eq!(f.resolution.as_deref(), Some("0.2mm"));
+            assert_eq!(
+                f.node,
+                Some(json!({"node": "subtract",
+                    "from": {"node": "intersect", "of": [
+                        {"node": "sheet", "thickness": "0.6mm",
+                         "of": {"node": "tpms", "kind": "gyroid", "cell": "8mm"}},
+                        {"node": "offset", "by": "-(1.2mm) / 2",
+                         "of": {"node": "distance", "body": "bracket"}}]},
+                    "minus": {"node": "offset", "by": "2mm",
+                              "of": {"node": "distance", "body": "bosses"}}}))
+            );
+            let two = sent(&[
+                "ryucad",
+                "feature",
+                "add",
+                "b",
+                "field",
+                "--tpms",
+                "diamond",
+                "--cell",
+                "5mm",
+                "--thickness",
+                "1mm",
+                "--keep-out",
+                "a",
+                "--keep-out",
+                "c",
+            ])
+            .unwrap();
+            assert_eq!(two.node.unwrap()["minus"]["node"], json!("union"));
+            assert!(sent(&["ryucad", "feature", "add", "b", "field", "--tpms", "gyroid"]).is_err());
+        });
+    }
+
+    #[test]
+    fn every_hole_place_flag_reaches_the_request_or_is_refused() {
+        // #1634: --face, --direction and --reverse with each kind of place
+        // either land in the place or the command is refused; never
+        // dropped. Two kinds of place at once are refused.
+        on_cli_stack(|| {
+            let kinds: [&[&str]; 3] = [
+                &["--at", "p/pt"],
+                &["--from-edge", "p/b/e1=1mm", "--from-edge", "p/b/e2=2mm"],
+                &["--coaxial", "p/c/s"],
+            ];
+            let flags: [(&[&str], &str, Value); 3] = [
+                (
+                    &["--face", "p/b/f"],
+                    "face",
+                    json!({"feature": "b", "name": "f"}),
+                ),
+                (&["--direction", "x"], "direction", json!("x")),
+                (&["--reverse"], "reverse", json!(true)),
+            ];
+            for kind in kinds {
+                for (flag, key, want) in &flags {
+                    let mut args = vec![
+                        "ryucad",
+                        "feature",
+                        "add",
+                        "p",
+                        "hole",
+                        "--id",
+                        "h",
+                        "--diameter",
+                        "2",
+                        "--depth",
+                        "through_all",
+                    ];
+                    args.extend_from_slice(kind);
+                    args.extend_from_slice(flag);
+                    match sent(&args) {
+                        Err(e) => assert_eq!(e.code, Code::Usage, "{args:?}: {e}"),
+                        Ok(f) => {
+                            let p = &f.places.as_ref().expect("places")["a"];
+                            let got = &p[*key];
+                            // A reference reaches the request as text; the
+                            // server makes it a reference.
+                            let ok = got == want
+                                || got.as_str().is_some_and(|t| {
+                                    t.ends_with(want["name"].as_str().unwrap_or("x"))
+                                });
+                            assert!(ok, "{args:?}: {key} is {got}, in {p}");
+                        }
+                    }
+                }
+            }
+            for (a, b) in [(0, 1), (0, 2), (1, 2)] {
+                let mut args = vec![
+                    "ryucad",
+                    "feature",
+                    "add",
+                    "p",
+                    "hole",
+                    "--id",
+                    "h",
+                    "--diameter",
+                    "2",
+                    "--depth",
+                    "through_all",
+                ];
+                args.extend_from_slice(kinds[a]);
+                args.extend_from_slice(kinds[b]);
+                assert!(sent(&args).is_err(), "{args:?} is two kinds of place");
+            }
+            // Two faces for one place reach it as a list (the server refuses
+            // it), never one of them.
+            let f = sent(&[
+                "ryucad",
+                "feature",
+                "add",
+                "p",
+                "hole",
+                "--id",
+                "h",
+                "--diameter",
+                "2",
+                "--depth",
+                "through_all",
+                "--at",
+                "p/pt",
+                "--face",
+                "p/b/f",
+                "--face",
+                "p/b/g",
+            ])
+            .unwrap();
+            assert_eq!(f.places.unwrap()["a"]["face"], json!(["p/b/f", "p/b/g"]));
+        });
     }
 
     #[test]

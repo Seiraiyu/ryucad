@@ -35,8 +35,7 @@ pub const SITE_TRIES: usize = 64;
 /// How far a part's site may lie from its `--near` target, by default.
 pub const PART_NEAR_NM: i64 = 5_000_000;
 /// A designator's step outward from its part, and how far it goes.
-pub const DESIGNATOR_STEP_NM: i64 = 250_000;
-pub const DESIGNATOR_REACH_NM: i64 = 3_000_000;
+pub use super::refsite::{REACH_NM as DESIGNATOR_REACH_NM, STEP_NM as DESIGNATOR_STEP_NM};
 
 fn invalid(msg: impl Into<String>, param: &str) -> Error {
     Error::new(Code::InvalidParam, msg.into()).with("param", param)
@@ -360,11 +359,9 @@ fn occurrence<'a>(
     super::occ::resolve(occs, design, r)
 }
 
-/// Designator sites: round the part's courtyard in its own frame (n, s,
-/// e, w, then the corners), at 0° then 90°, stepping out by
-/// `DESIGNATOR_STEP_NM`; each clear of other parts' designators and
-/// silk, every pad's mask opening on its side, and the outline; ranked
-/// by step, then position, then reading order.
+/// Designator sites: [`super::refsite::sites`]' candidates (round the
+/// part's box in its own frame, clear of every silk rule and the
+/// outline), each confirmed by DRC: no new designator finding names it.
 fn designators(
     session: &mut Session,
     id: &Id,
@@ -384,147 +381,48 @@ fn designators(
         field(ask, "designator").and_then(Value::as_str),
         "designator",
     )?;
-    let f = o
-        .footprint
-        .ok_or_else(|| invalid(format!("{} has no footprint", o.label()), "designator"))?;
+    if o.footprint.is_none() {
+        return Err(invalid(
+            format!("{} has no footprint", o.label()),
+            "designator",
+        ));
+    }
     let pl = b
         .placements
         .get(&o.reference)
         .and_then(|x| x.item.as_ref().ok())
         .cloned()
         .ok_or_else(|| invalid(format!("{} isn't placed", o.label()), "designator"))?;
-    let n = check.shapes.n();
-    let preset = check.preset.clone();
-    let opts = BodyOptions::default();
     let owner = format!("{board_s}:{}", o.label());
-    let place = Place {
-        at: Point::new(pl.at[0], pl.at[1]),
-        rot: Mdeg::new(pl.rotation_mdeg),
-        mirror: pl.side == PlacementSide::Bottom,
-        scale: None,
-    };
-    let frame = Place {
-        at: Point::new(0, 0),
-        rot: Mdeg::new(0),
-        mirror: false,
-        scale: None,
-    };
-    // The courtyard (else the pads) in the part's own frame.
-    let (pads0, court0) =
-        super::shapes::part(&board_s, o, f, frame, &preset, n, &Default::default());
-    let own = court0
-        .map(|c| c.shape)
-        .unwrap_or_else(|| super::place::union(pads0.iter().map(|x| &x.copper)));
-    let Some(bx) = own.bounds() else {
+    let Some(d) = check
+        .shapes
+        .designators
+        .iter()
+        .find(|d| d.owner == owner)
+        .cloned()
+    else {
         return Err(invalid(
-            format!("{} draws nothing", o.label()),
+            format!("{} shows no designator", o.label()),
             "designator",
         ));
     };
-    // What a designator must clear.
-    let side = if pl.side == PlacementSide::Bottom {
-        "bottom"
-    } else {
-        "top"
-    };
-    let si = usize::from(pl.side == PlacementSide::Bottom);
-    let mut avoid: Vec<Body> = Vec::new();
-    for d in check.shapes.designators.iter().filter(|d| d.owner != owner) {
-        avoid.push(Body::of_shape(&d.shape, &opts));
-    }
-    for (who, shape) in check
-        .shapes
-        .layers
-        .get(&format!("silk.{side}"))
+    let candidates = super::refsite::sites(&check.shapes, &board_s, &check.rules, &d, SITE_TRIES);
+    let tried = candidates.len();
+    let geometric: Vec<(Point, i64, i64, Placement)> = candidates
         .into_iter()
-        .flatten()
-    {
-        if *who != owner {
-            avoid.push(Body::of_shape(shape, &opts));
-        }
-    }
-    for pd in &check.shapes.pads {
-        if let Some(m) = &pd.mask[si] {
-            avoid.push(Body::of_shape(m, &opts));
-        }
-    }
-    let outline = Body::of_shape(&check.shapes.outline, &opts);
-    let edges = Body::of_shape(&check.shapes.edges, &opts);
-    let mut geometric: Vec<(Point, i64, i64, Placement)> = Vec::new();
-    let mut tried = 0usize;
-    let base = pl.fields.reference.clone().unwrap_or_default();
-    let steps = DESIGNATOR_REACH_NM / DESIGNATOR_STEP_NM;
-    'all: for k in 0..=steps {
-        let gap = 100_000 + k * DESIGNATOR_STEP_NM;
-        for rot in [0i64, 90_000] {
-            // The text's half extents at this rotation, from a trial draw.
-            let probe = super::file::PartFields {
-                reference: Some(super::file::FieldPlace {
-                    at: Some([0, 0]),
-                    rotation_mdeg: Some(rot),
-                    ..base.clone()
-                }),
-                value: pl.fields.value.clone(),
-            };
-            let Some(d0) = super::shapes::designator(&board_s, o, f, frame, &preset, n, &probe)
-            else {
-                return Err(invalid(
-                    format!("{} shows no designator", o.label()),
-                    "designator",
-                ));
-            };
-            let Some(tb) = d0.shape.bounds() else {
-                continue;
-            };
-            let (hw, hh) = ((tb.max.x - tb.min.x) / 2, (tb.max.y - tb.min.y) / 2);
-            let cx = (bx.min.x + bx.max.x) / 2;
-            let cy = (bx.min.y + bx.max.y) / 2;
-            let positions = [
-                Point::new(cx, bx.max.y + gap + hh),
-                Point::new(cx, bx.min.y - gap - hh),
-                Point::new(bx.max.x + gap + hw, cy),
-                Point::new(bx.min.x - gap - hw, cy),
-                Point::new(bx.max.x + gap + hw, bx.max.y + gap + hh),
-                Point::new(bx.min.x - gap - hw, bx.max.y + gap + hh),
-                Point::new(bx.max.x + gap + hw, bx.min.y - gap - hh),
-                Point::new(bx.min.x - gap - hw, bx.min.y - gap - hh),
-            ];
-            for at in positions {
-                tried += 1;
-                let fields = super::file::PartFields {
-                    reference: Some(super::file::FieldPlace {
-                        at: Some([at.x, at.y]),
-                        rotation_mdeg: Some(rot),
-                        ..base.clone()
-                    }),
-                    value: pl.fields.value.clone(),
-                };
-                let Some(d) = super::shapes::designator(&board_s, o, f, place, &preset, n, &fields)
-                else {
-                    continue;
-                };
-                let db = Body::of_shape(&d.shape, &opts);
-                let inside = db
-                    .solids
-                    .iter()
-                    .all(|x| measure::contains(&outline, x.probe()).is_yes())
-                    && measure::touches(&db, &edges) == Verdict::No;
-                if !inside
-                    || avoid
-                        .iter()
-                        .any(|a| measure::touches(&db, a) != Verdict::No)
-                {
-                    continue;
-                }
-                let mut np = pl.clone();
-                np.fields = fields;
-                geometric.push((at, rot, gap, np));
-                if geometric.len() >= SITE_TRIES {
-                    break 'all;
-                }
-            }
-        }
-    }
+        .map(|c| {
+            let mut np = pl.clone();
+            let r = np.fields.reference.get_or_insert_with(Default::default);
+            r.at = Some(c.ref_at);
+            r.rotation_mdeg = Some(c.rotation_mdeg);
+            (
+                Point::new(c.ref_at[0], c.ref_at[1]),
+                c.rotation_mdeg,
+                c.step_nm,
+                np,
+            )
+        })
+        .collect();
     let (label, reference) = (o.label().to_owned(), o.reference.clone());
     drop(check);
     // Judged by DRC as it would be, in order: no silk finding names it.
@@ -536,7 +434,7 @@ fn designators(
         let silk = as_if(session, id, w, |after| {
             after.findings.iter().any(|x| {
                 !old.contains(&x.id)
-                    && matches!(x.code, Code::SilkRefOverlap | Code::SilkOffBoard)
+                    && super::drc::DESIGNATOR_CODES.contains(&x.code)
                     && x.refs.iter().any(|r| r == &owner)
             })
         })?;
@@ -548,7 +446,7 @@ fn designators(
             "rotation_mdeg": rot,
             "step_nm": gap,
             "command": "board place",
-            "ops": [{"ref": label, "ref_at": [at.x, at.y], "ref_rotation": rot}],
+            "ops": [{"ref": label, "ref_at": [at.x, at.y], "ref_rotation": format!("{} deg", crate::coord::degrees(rot))}],
         }));
         if found.len() >= count {
             break;
@@ -569,6 +467,7 @@ fn designators(
 /// part stood there and nowhere else. The findings the board has now that
 /// name the part (its present place may be bad) excuse nothing, and an
 /// error naming one of its pads or holes (`J11/@p2#hole`) is its own.
+/// Designators' findings are left out: a designator moves apart.
 fn part_errors(
     session: &mut Session,
     id: &Id,
@@ -596,7 +495,11 @@ fn part_errors(
             .filter(|r| mine(r))
             .cloned()
             .collect();
-        added_errors(&base, &after.findings, &ours)
+        // A designator is placed apart (`--ref-at`, its own find-site):
+        // where it lands decides no part's site (ryueda 16.B).
+        let mut e = added_errors(&base, &after.findings, &ours);
+        e.retain(|f| !super::drc::about_a_designator(f));
+        e
     })
 }
 
@@ -750,7 +653,7 @@ fn parts(
             "side": if side == PlacementSide::Bottom { "bottom" } else { "top" },
             "ratsnest_nm": score,
             "command": "board place",
-            "ops": [{"ref": label, "at": [at.x, at.y], "rotation": rot}],
+            "ops": [{"ref": label, "at": [at.x, at.y], "rotation": format!("{} deg", crate::coord::degrees(*rot))}],
         }));
     }
     if out.is_empty() {

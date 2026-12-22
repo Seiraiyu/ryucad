@@ -423,6 +423,7 @@ pub fn read_project(
             .into(),
             rails: Default::default(),
             classes: Default::default(),
+            harnesses: Default::default(),
         });
         let built = super::hier::Built {
             design: model::Design {
@@ -431,6 +432,7 @@ pub fn read_project(
                 blocks: Default::default(),
                 rails: Default::default(),
                 classes: Default::default(),
+                harnesses: Default::default(),
             },
             comps,
             notes: Vec::new(),
@@ -523,6 +525,7 @@ mod tests {
             blocks: [(Key::new("block", "/"), b)].into(),
             rails: Default::default(),
             classes: Default::default(),
+            harnesses: Default::default(),
         };
         let mut notes = Vec::new();
         apply(&pf, &mut d, &mut notes, "demo.kicad_pro");

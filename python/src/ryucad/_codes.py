@@ -158,6 +158,16 @@ class Code(str, Enum):
     PORT_NOT_FOUND = "port_not_found"
     NET_NOT_FOUND = "net_not_found"
     NET_AMBIGUOUS = "net_ambiguous"
+    BUS_MEMBER_DUPLICATE = "bus_member_duplicate"
+    BUS_WIDTH_MISMATCH = "bus_width_mismatch"
+    BUS_PORT_UNMAPPED = "bus_port_unmapped"
+    BUS_MEMBER_UNUSED = "bus_member_unused"
+    HARNESS_INVALID = "harness_invalid"
+    HARNESS_TYPE_MISMATCH = "harness_type_mismatch"
+    HARNESS_MEMBER_MISSING = "harness_member_missing"
+    HARNESS_MEMBER_EXTRA = "harness_member_extra"
+    HARNESS_PORT_UNMAPPED = "harness_port_unmapped"
+    SCH_HARNESS_UNBUNDLED = "sch_harness_unbundled"
     NET_NAME_DUPLICATE = "net_name_duplicate"
     NET_HAS_PINS = "net_has_pins"
     PIN_CONFLICT = "pin_conflict"
@@ -359,11 +369,22 @@ class Code(str, Enum):
     HOLE_PLACE_AMBIGUOUS = "hole_place_ambiguous"
     EXPORT_SHEET_BREP_SKIPPED = "export_sheet_brep_skipped"
     DRAWING_NOT_FOUND = "drawing_not_found"
+    BOARD_DOCUMENT_NOT_FOUND = "board_document_not_found"
     DRAWING_VIEW_FAILED = "drawing_view_failed"
     DRAWING_VIEW_UNCERTAIN = "drawing_view_uncertain"
     DRAWING_REFERENCE_UNRESOLVED = "drawing_reference_unresolved"
     DRAWING_REFERENCE_NOT_SHOWN = "drawing_reference_not_shown"
     TEMPLATE_NOT_FOUND = "template_not_found"
+    DWG_VIEW_OVERLAP = "dwg_view_overlap"
+    DWG_OUTSIDE = "dwg_outside"
+    DWG_TEXT_OVERLAP = "dwg_text_overlap"
+    DWG_DIMENSION_CROSSING = "dwg_dimension_crossing"
+    DWG_OVERALL_UNDIMENSIONED = "dwg_overall_undimensioned"
+    DWG_DRILL_TABLE_MISSING = "dwg_drill_table_missing"
+    DWG_STACKUP_MISSING = "dwg_stackup_missing"
+    DWG_BOTTOM_VIEW_MISSING = "dwg_bottom_view_missing"
+    DWG_BOM_MISSING = "dwg_bom_missing"
+    DWG_FIELD_MISSING = "dwg_field_missing"
     PACKAGES_FORMAT_UNKNOWN = "packages_format_unknown"
     PACKAGE_FAILED = "package_failed"
     PACKAGE_INVALID = "package_invalid"
@@ -382,10 +403,26 @@ class Code(str, Enum):
     SYM_ACTIVE_LOW = "sym_active_low"
     STYLE_INVALID = "style_invalid"
     STYLE_LOCKED = "style_locked"
+    LINT_RULE = "lint_rule"
+    LINT_MANDATORY = "lint_mandatory"
+    RULE_INVALID = "rule_invalid"
+    RULE_OVERRIDDEN = "rule_overridden"
     TITLE_BLOCK_INVALID = "title_block_invalid"
     TITLE_BLOCK_IMAGE_UNSUPPORTED = "title_block_image_unsupported"
     SCH_CONTRAST = "sch_contrast"
     SCH_OVERRIDE_UNUSED = "sch_override_unused"
+    SCH_INPUT_FLOATING = "sch_input_floating"
+    SCH_DECOUPLING_MISSING = "sch_decoupling_missing"
+    SCH_PULL_MISSING = "sch_pull_missing"
+    SCH_LEVEL_MISMATCH = "sch_level_mismatch"
+    SCH_INPUT_OVERVOLTAGE = "sch_input_overvoltage"
+    SCH_CAP_RATING = "sch_cap_rating"
+    SCH_RESISTOR_POWER = "sch_resistor_power"
+    SCH_REGULATOR_INPUT = "sch_regulator_input"
+    SCH_CONNECTOR_UNPROTECTED = "sch_connector_unprotected"
+    SCH_TESTPOINT_MISSING = "sch_testpoint_missing"
+    SCH_NAME_CONVENTION = "sch_name_convention"
+    SCH_PART_SOURCING = "sch_part_sourcing"
     ANNOTATE_CONFLICT = "annotate_conflict"
     GITATTRIBUTES_MISSING = "gitattributes_missing"
     GIT_DRIVERS_MISSING = "git_drivers_missing"
@@ -455,6 +492,10 @@ class Code(str, Enum):
     DRC_MASK_CLEARANCE = "drc_mask_clearance"
     DRC_SAME_NET_SPACING = "drc_same_net_spacing"
     DRC_VIA_IN_PAD = "drc_via_in_pad"
+    DRC_MASK_SLIVER = "drc_mask_sliver"
+    DRC_MASK_ON_PAD = "drc_mask_on_pad"
+    DRC_PASTE_FORBIDDEN = "drc_paste_forbidden"
+    DRC_PASTE_OFF_PAD = "drc_paste_off_pad"
     DRC_TRACK_WIDTH = "drc_track_width"
     DRC_DRILL = "drc_drill"
     DRC_ANNULAR_RING = "drc_annular_ring"
@@ -471,6 +512,9 @@ class Code(str, Enum):
     BOARD_CLASS_NOT_FOUND = "board_class_not_found"
     BOARD_PRESET_NOT_FOUND = "board_preset_not_found"
     PRESET_LAYERS_MISMATCH = "preset_layers_mismatch"
+    BOARD_STACKUP_UNOFFERED = "board_stackup_unoffered"
+    STACKUP_ROLE = "stackup_role"
+    STACKUP_PLANE_EMPTY = "stackup_plane_empty"
     RULE_BELOW_PRESET = "rule_below_preset"
     WAIVER_EXCEEDED = "waiver_exceeded"
     FINDING_NOT_FOUND = "finding_not_found"
@@ -482,6 +526,15 @@ class Code(str, Enum):
     BOARD_CONTOUR_INVALID = "board_contour_invalid"
     POUR_EMPTY = "pour_empty"
     POUR_THERMAL_STARVED = "pour_thermal_starved"
+    POUR_NECK = "pour_neck"
+    COPPER_ANTENNA = "copper_antenna"
+    COPPER_ACUTE_ANGLE = "copper_acute_angle"
+    COPPER_SLIVER = "copper_sliver"
+    DRC_LAYER_PAIR = "drc_layer_pair"
+    SMD_TO_CORNER = "smd_to_corner"
+    SMD_NECK = "smd_neck"
+    SMD_ENTRY = "smd_entry"
+    SMD_TO_PLANE = "smd_to_plane"
     ROUTE_BLOCKED = "route_blocked"
     ROUTE_AMBIGUOUS = "route_ambiguous"
     ROUTE_NO_ROOM = "route_no_room"
@@ -489,6 +542,12 @@ class Code(str, Enum):
     ROUTE_CROSSES = "route_crosses"
     BOARD_LAYER_EMPTY = "board_layer_empty"
     SILK_OFF_BOARD = "silk_off_board"
+    SILK_OVER_PAD = "silk_over_pad"
+    SILK_OVER_VIA = "silk_over_via"
+    SILK_OVERLAP = "silk_overlap"
+    SILK_TEXT_SMALL = "silk_text_small"
+    DESIGNATOR_UNREADABLE = "designator_unreadable"
+    DESIGNATOR_UNDER_PART = "designator_under_part"
     PAIR_CROSSED = "pair_crossed"
     PAIR_NOT_FOUND = "pair_not_found"
     TUNE_NO_ROOM = "tune_no_room"
@@ -499,6 +558,7 @@ class Code(str, Enum):
     DRC_LENGTH = "drc_length"
     DRC_IMPEDANCE = "drc_impedance"
     DRC_REFERENCE_VOID = "drc_reference_void"
+    DRC_REFERENCE_SPLIT = "drc_reference_split"
     IMPEDANCE_UNREACHABLE = "impedance_unreachable"
     IMPEDANCE_NO_DATA = "impedance_no_data"
     IMPEDANCE_OUT_OF_RANGE = "impedance_out_of_range"
@@ -515,6 +575,7 @@ class Code(str, Enum):
     ITEM_LINK_DUPLICATE = "item_link_duplicate"
     ITEM_LINK_UNRESOLVED = "item_link_unresolved"
     ITEM_NUMBER_MISMATCH = "item_number_mismatch"
+    ITEM_PCBA_MISMATCH = "item_pcba_mismatch"
     COMPONENT_UNSOURCED = "component_unsourced"
     COMPONENT_SERIES_UNSUPPORTED = "component_series_unsupported"
     FASTENER_PART_CHANGED = "fastener_part_changed"
@@ -522,12 +583,22 @@ class Code(str, Enum):
     COMPONENTS_SOURCE_UNREACHABLE = "components_source_unreachable"
     COMPONENTS_SOURCE_REFUSED = "components_source_refused"
     COMPONENTS_CACHE_STALE = "components_cache_stale"
+    HOLE_UNFASTENED = "hole_unfastened"
+    FASTENER_UNHOLED = "fastener_unholed"
+    FASTENER_SHORT = "fastener_short"
+    FASTENER_LONG = "fastener_long"
+    FASTENER_SIZE_MISMATCH = "fastener_size_mismatch"
+    FASTENER_MISALIGNED = "fastener_misaligned"
+    FASTENER_CANNOT_CHECK = "fastener_cannot_check"
+    FASTENER_NO_LENGTH = "fastener_no_length"
+    FASTENER_NEEDS_NUT = "fastener_needs_nut"
     BOM_UNLINKED = "bom_unlinked"
     BOM_LINE_TWICE = "bom_line_twice"
     BOM_CYCLE = "bom_cycle"
     BOM_AMOUNT_MISSING = "bom_amount_missing"
     IMPORT_CONFLICT = "import_conflict"
     IMPORT_MISSING = "import_missing"
+    IMPORT_AML_INCOMPLETE = "import_aml_incomplete"
     IMPORT_MAPPING_INVALID = "import_mapping_invalid"
     DOCUMENT_NOT_FOUND = "document_not_found"
     DOCUMENT_BYTES_MISSING = "document_bytes_missing"
@@ -628,6 +699,9 @@ class Code(str, Enum):
     COMMENT_OUTDATED = "comment_outdated"
     ASSUMPTION_OPEN = "assumption_open"
     QUERY_INVALID = "query_invalid"
+    FIELD_UNBOUNDED = "field_unbounded"
+    FIELD_TOO_LARGE = "field_too_large"
+    EXPORT_FIELD_UNSUPPORTED = "export_field_unsupported"
 
 
 #: Each code's exit class.
@@ -779,6 +853,16 @@ EXIT: dict[Code, int] = {
     Code.PORT_NOT_FOUND: 1,
     Code.NET_NOT_FOUND: 1,
     Code.NET_AMBIGUOUS: 1,
+    Code.BUS_MEMBER_DUPLICATE: 1,
+    Code.BUS_WIDTH_MISMATCH: 1,
+    Code.BUS_PORT_UNMAPPED: 1,
+    Code.BUS_MEMBER_UNUSED: 1,
+    Code.HARNESS_INVALID: 1,
+    Code.HARNESS_TYPE_MISMATCH: 1,
+    Code.HARNESS_MEMBER_MISSING: 1,
+    Code.HARNESS_MEMBER_EXTRA: 1,
+    Code.HARNESS_PORT_UNMAPPED: 1,
+    Code.SCH_HARNESS_UNBUNDLED: 1,
     Code.NET_NAME_DUPLICATE: 1,
     Code.NET_HAS_PINS: 1,
     Code.PIN_CONFLICT: 1,
@@ -980,11 +1064,22 @@ EXIT: dict[Code, int] = {
     Code.HOLE_PLACE_AMBIGUOUS: 1,
     Code.EXPORT_SHEET_BREP_SKIPPED: 1,
     Code.DRAWING_NOT_FOUND: 1,
+    Code.BOARD_DOCUMENT_NOT_FOUND: 1,
     Code.DRAWING_VIEW_FAILED: 1,
     Code.DRAWING_VIEW_UNCERTAIN: 1,
     Code.DRAWING_REFERENCE_UNRESOLVED: 1,
     Code.DRAWING_REFERENCE_NOT_SHOWN: 1,
     Code.TEMPLATE_NOT_FOUND: 1,
+    Code.DWG_VIEW_OVERLAP: 1,
+    Code.DWG_OUTSIDE: 1,
+    Code.DWG_TEXT_OVERLAP: 1,
+    Code.DWG_DIMENSION_CROSSING: 1,
+    Code.DWG_OVERALL_UNDIMENSIONED: 1,
+    Code.DWG_DRILL_TABLE_MISSING: 1,
+    Code.DWG_STACKUP_MISSING: 1,
+    Code.DWG_BOTTOM_VIEW_MISSING: 1,
+    Code.DWG_BOM_MISSING: 1,
+    Code.DWG_FIELD_MISSING: 1,
     Code.PACKAGES_FORMAT_UNKNOWN: 1,
     Code.PACKAGE_FAILED: 1,
     Code.PACKAGE_INVALID: 1,
@@ -1003,10 +1098,26 @@ EXIT: dict[Code, int] = {
     Code.SYM_ACTIVE_LOW: 1,
     Code.STYLE_INVALID: 1,
     Code.STYLE_LOCKED: 1,
+    Code.LINT_RULE: 1,
+    Code.LINT_MANDATORY: 1,
+    Code.RULE_INVALID: 1,
+    Code.RULE_OVERRIDDEN: 1,
     Code.TITLE_BLOCK_INVALID: 1,
     Code.TITLE_BLOCK_IMAGE_UNSUPPORTED: 1,
     Code.SCH_CONTRAST: 1,
     Code.SCH_OVERRIDE_UNUSED: 1,
+    Code.SCH_INPUT_FLOATING: 1,
+    Code.SCH_DECOUPLING_MISSING: 1,
+    Code.SCH_PULL_MISSING: 1,
+    Code.SCH_LEVEL_MISMATCH: 1,
+    Code.SCH_INPUT_OVERVOLTAGE: 1,
+    Code.SCH_CAP_RATING: 1,
+    Code.SCH_RESISTOR_POWER: 1,
+    Code.SCH_REGULATOR_INPUT: 1,
+    Code.SCH_CONNECTOR_UNPROTECTED: 1,
+    Code.SCH_TESTPOINT_MISSING: 1,
+    Code.SCH_NAME_CONVENTION: 1,
+    Code.SCH_PART_SOURCING: 1,
     Code.ANNOTATE_CONFLICT: 1,
     Code.GITATTRIBUTES_MISSING: 1,
     Code.GIT_DRIVERS_MISSING: 1,
@@ -1076,6 +1187,10 @@ EXIT: dict[Code, int] = {
     Code.DRC_MASK_CLEARANCE: 1,
     Code.DRC_SAME_NET_SPACING: 1,
     Code.DRC_VIA_IN_PAD: 1,
+    Code.DRC_MASK_SLIVER: 1,
+    Code.DRC_MASK_ON_PAD: 1,
+    Code.DRC_PASTE_FORBIDDEN: 1,
+    Code.DRC_PASTE_OFF_PAD: 1,
     Code.DRC_TRACK_WIDTH: 1,
     Code.DRC_DRILL: 1,
     Code.DRC_ANNULAR_RING: 1,
@@ -1092,6 +1207,9 @@ EXIT: dict[Code, int] = {
     Code.BOARD_CLASS_NOT_FOUND: 1,
     Code.BOARD_PRESET_NOT_FOUND: 1,
     Code.PRESET_LAYERS_MISMATCH: 1,
+    Code.BOARD_STACKUP_UNOFFERED: 1,
+    Code.STACKUP_ROLE: 1,
+    Code.STACKUP_PLANE_EMPTY: 1,
     Code.RULE_BELOW_PRESET: 1,
     Code.WAIVER_EXCEEDED: 1,
     Code.FINDING_NOT_FOUND: 1,
@@ -1103,6 +1221,15 @@ EXIT: dict[Code, int] = {
     Code.BOARD_CONTOUR_INVALID: 1,
     Code.POUR_EMPTY: 1,
     Code.POUR_THERMAL_STARVED: 1,
+    Code.POUR_NECK: 1,
+    Code.COPPER_ANTENNA: 1,
+    Code.COPPER_ACUTE_ANGLE: 1,
+    Code.COPPER_SLIVER: 1,
+    Code.DRC_LAYER_PAIR: 1,
+    Code.SMD_TO_CORNER: 1,
+    Code.SMD_NECK: 1,
+    Code.SMD_ENTRY: 1,
+    Code.SMD_TO_PLANE: 1,
     Code.ROUTE_BLOCKED: 1,
     Code.ROUTE_AMBIGUOUS: 1,
     Code.ROUTE_NO_ROOM: 1,
@@ -1110,6 +1237,12 @@ EXIT: dict[Code, int] = {
     Code.ROUTE_CROSSES: 1,
     Code.BOARD_LAYER_EMPTY: 1,
     Code.SILK_OFF_BOARD: 1,
+    Code.SILK_OVER_PAD: 1,
+    Code.SILK_OVER_VIA: 1,
+    Code.SILK_OVERLAP: 1,
+    Code.SILK_TEXT_SMALL: 1,
+    Code.DESIGNATOR_UNREADABLE: 1,
+    Code.DESIGNATOR_UNDER_PART: 1,
     Code.PAIR_CROSSED: 1,
     Code.PAIR_NOT_FOUND: 1,
     Code.TUNE_NO_ROOM: 1,
@@ -1120,6 +1253,7 @@ EXIT: dict[Code, int] = {
     Code.DRC_LENGTH: 1,
     Code.DRC_IMPEDANCE: 1,
     Code.DRC_REFERENCE_VOID: 1,
+    Code.DRC_REFERENCE_SPLIT: 1,
     Code.IMPEDANCE_UNREACHABLE: 1,
     Code.IMPEDANCE_NO_DATA: 1,
     Code.IMPEDANCE_OUT_OF_RANGE: 1,
@@ -1136,6 +1270,7 @@ EXIT: dict[Code, int] = {
     Code.ITEM_LINK_DUPLICATE: 1,
     Code.ITEM_LINK_UNRESOLVED: 1,
     Code.ITEM_NUMBER_MISMATCH: 1,
+    Code.ITEM_PCBA_MISMATCH: 1,
     Code.COMPONENT_UNSOURCED: 1,
     Code.COMPONENT_SERIES_UNSUPPORTED: 1,
     Code.FASTENER_PART_CHANGED: 1,
@@ -1143,12 +1278,22 @@ EXIT: dict[Code, int] = {
     Code.COMPONENTS_SOURCE_UNREACHABLE: 4,
     Code.COMPONENTS_SOURCE_REFUSED: 1,
     Code.COMPONENTS_CACHE_STALE: 1,
+    Code.HOLE_UNFASTENED: 1,
+    Code.FASTENER_UNHOLED: 1,
+    Code.FASTENER_SHORT: 1,
+    Code.FASTENER_LONG: 1,
+    Code.FASTENER_SIZE_MISMATCH: 1,
+    Code.FASTENER_MISALIGNED: 1,
+    Code.FASTENER_CANNOT_CHECK: 1,
+    Code.FASTENER_NO_LENGTH: 1,
+    Code.FASTENER_NEEDS_NUT: 1,
     Code.BOM_UNLINKED: 1,
     Code.BOM_LINE_TWICE: 1,
     Code.BOM_CYCLE: 1,
     Code.BOM_AMOUNT_MISSING: 1,
     Code.IMPORT_CONFLICT: 1,
     Code.IMPORT_MISSING: 1,
+    Code.IMPORT_AML_INCOMPLETE: 1,
     Code.IMPORT_MAPPING_INVALID: 1,
     Code.DOCUMENT_NOT_FOUND: 1,
     Code.DOCUMENT_BYTES_MISSING: 1,
@@ -1249,4 +1394,7 @@ EXIT: dict[Code, int] = {
     Code.COMMENT_OUTDATED: 1,
     Code.ASSUMPTION_OPEN: 1,
     Code.QUERY_INVALID: 1,
+    Code.FIELD_UNBOUNDED: 1,
+    Code.FIELD_TOO_LARGE: 1,
+    Code.EXPORT_FIELD_UNSUPPORTED: 1,
 }

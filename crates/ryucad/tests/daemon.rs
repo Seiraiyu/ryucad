@@ -382,6 +382,36 @@ fn a_daemon_asked_to_stop_goes_while_a_request_holds_its_lock() {
     drop(holder);
 }
 
+/// #1803: a request that runs past the idle timeout is answered, and the
+/// daemon stays for the next one. The watcher waited on the lock the
+/// request held; once it was free it found the request's start more than
+/// the timeout ago and exited before the answer went out, so the client
+/// read the end of its socket ("the daemon stopped answering").
+#[test]
+fn a_request_longer_than_the_idle_timeout_is_answered() {
+    let f = fixture();
+    let mut d = f.start_with(1, &[(ryucad::daemon::TEST_HOLD_VAR, "1")]);
+    for round in 0..3 {
+        let conn = f.connect().expect("the daemon still listens");
+        // Three seconds with the lock, three times the idle timeout.
+        let hold = r#"{"jsonrpc":"2.0","id":1,"method":"daemon.hold","params":{"ms":3000}}"#;
+        (&conn).write_all(format!("{hold}\n").as_bytes()).unwrap();
+        let mut line = String::new();
+        BufReader::new(&conn).read_line(&mut line).unwrap();
+        assert!(
+            !line.is_empty(),
+            "round {round}: no answer, the daemon went"
+        );
+        assert!(
+            d.try_wait().unwrap().is_none(),
+            "round {round}: the daemon exited after answering"
+        );
+    }
+    // Idle after the last answer, it still goes: within 30 s, as above,
+    // since a loaded box's fsyncs at exit took over 10 s once in 100 runs.
+    assert!(exited(&mut d, Duration::from_secs(30)));
+}
+
 #[test]
 fn a_daemon_of_another_version_is_replaced() {
     let f = fixture();

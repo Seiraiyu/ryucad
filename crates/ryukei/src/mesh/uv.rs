@@ -123,7 +123,11 @@ fn stretched(
             }
         }
         let w = e.du.cross(e.dv);
-        let Some(n) = w.normalize() else {
+        // The normal from the partials' directions, so whether it is
+        // defined doesn't hang on the face's size: `w` is an area per
+        // parameter squared, under resolution on a face a few microns
+        // across (#1695).
+        let Some(n) = unit_normal(e.du, e.dv) else {
             return speed;
         };
         let n = n.get();
@@ -198,6 +202,18 @@ fn stretched(
         }
         _ => speed,
     }
+}
+
+/// The unit normal `S_u × S_v` points along, from the partials'
+/// directions: `None` where either partial is under resolution or they
+/// are parallel to within `LINEAR_RESOLUTION` radians. Unlike normalizing
+/// `S_u × S_v` itself, this doesn't depend on the face's size.
+fn unit_normal(
+    du: crate::geom::Vector3,
+    dv: crate::geom::Vector3,
+) -> Option<crate::geom::UnitVector3> {
+    let (a, b) = (du.normalize()?, dv.normalize()?);
+    a.get().cross(b.get()).normalize()
 }
 
 /// How many triangles' sizes across the more curved direction the
@@ -589,6 +605,16 @@ fn open_unwound(
         wrap: [None; 2],
         seams: [None; 2],
     };
+    // A face that meets itself along an edge running on an iso-line of a
+    // periodic direction is closed that way there: the seam goes on the
+    // edge, so its two fins fall on the period's two sides (#1767).
+    if let Some(seams) = seam_edges(b, f, surface, periods) {
+        return Opened {
+            periods,
+            wrap: [None; 2],
+            seams,
+        };
+    }
     let [Some(pu), Some(pv)] = periods else {
         return none;
     };
@@ -748,6 +774,71 @@ fn open_unwound(
         wrap,
         seams: [None; 2],
     }
+}
+
+/// Where to put each periodic direction's seam for a face that meets
+/// itself along an edge (both of the edge's fins in the face's loops)
+/// lying on an iso-line of that direction, to within the edge's
+/// tolerance and resolution: on that edge, or exactly on the surface's
+/// own seam where the edge lies on it, so a cylinder's file seam on
+/// `u = 0` meshes as it did. `None` where the face has no such edge.
+/// Elsewhere [`open_unwound`] puts the seam in a gap
+/// of the face's loops, which for a band closed along such an edge is
+/// the face's own interior: both fins then land on one line, and the
+/// triangles beside it are marked inside and outside at once (#1767: a
+/// torus band whose shared arcs lie on `v = π`, seamed at `v ≈ 5.61`).
+fn seam_edges(
+    b: &Body,
+    f: FaceId,
+    surface: &Surface,
+    periods: [Option<f64>; 2],
+) -> Option<[Option<f64>; 2]> {
+    const SAMPLES: usize = 8;
+    let mut count: std::collections::BTreeMap<crate::topo::EdgeId, u32> =
+        std::collections::BTreeMap::new();
+    for l in b.face_loops(f) {
+        for fin in b.loop_fins(l) {
+            *count.entry(b.fins[fin].edge).or_default() += 1;
+        }
+    }
+    let domain = surface.domain();
+    let mut seams = [None; 2];
+    for (&e, _) in count.iter().filter(|&(_, &n)| n == 2) {
+        let edge = &b.edges[e];
+        let curve = &b.curves[edge.curve];
+        let [t0, t1] = edge.interval;
+        let reach = edge.tolerance.get() + LINEAR_RESOLUTION;
+        let samples: Vec<([f64; 2], [f64; 2])> = (0..=SAMPLES)
+            .map(|i| {
+                let t = t0 + (t1 - t0) * i as f64 / SAMPLES as f64;
+                let (u, v) = surface.project(curve.point(t)).param;
+                let e = surface.eval(u, v);
+                ([u, v], [e.du.length(), e.dv.length()])
+            })
+            .collect();
+        for k in 0..2 {
+            let Some(period) = periods[k] else {
+                continue;
+            };
+            if seams[k].is_some() {
+                continue;
+            }
+            let c = samples[0].0[k];
+            let iso = samples.iter().all(|(x, speed)| {
+                (super::edge::unwrap(x[k], c, Some(period)) - c).abs() * speed[k] <= reach
+            });
+            // On the surface's own seam, that seam exactly.
+            let own = super::edge::unwrap(domain[k][0], c, Some(period));
+            if iso {
+                seams[k] = Some(if (own - c).abs() * samples[0].1[k] <= reach {
+                    domain[k][0]
+                } else {
+                    c
+                });
+            }
+        }
+    }
+    seams.iter().any(Option::is_some).then_some(seams)
 }
 
 /// How far past a seam (as a share of the period) a loop that winds

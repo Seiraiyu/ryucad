@@ -18,6 +18,7 @@ pub mod drawing_lint;
 pub mod drawing_template;
 pub mod edit;
 pub mod explode;
+pub mod field;
 pub mod files;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]

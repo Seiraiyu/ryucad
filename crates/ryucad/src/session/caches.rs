@@ -59,6 +59,9 @@ pub struct Caches {
     sweeps: crate::motion::Cache,
     /// The last merge status, by the key of what it was computed from.
     merge_status: Option<(String, serde_json::Value)>,
+    /// Git's merge stamp (`Repo::merge_stamp`) when the session last
+    /// rescanned for a merge (#1804): rescanned again only once it moves.
+    merge_scanned: Option<String>,
     /// The release branch as last read, by the key of the refs it was
     /// read from (see [`crate::release::history`]).
     releases: Option<(String, ryupdm::history::Releases)>,
@@ -97,6 +100,7 @@ impl Caches {
             clearance: self.clearance.clone(),
             sweeps: self.sweeps.clone(),
             merge_status: None,
+            merge_scanned: None,
             releases: None,
             states: None,
             release_results: BTreeMap::new(),
@@ -220,6 +224,14 @@ impl Caches {
 
     pub(crate) fn put_merge_status(&mut self, key: String, v: Value) {
         self.merge_status = Some((key, v));
+    }
+
+    pub(crate) fn merge_scanned(&self) -> Option<&str> {
+        self.merge_scanned.as_deref()
+    }
+
+    pub(crate) fn set_merge_scanned(&mut self, stamp: String) {
+        self.merge_scanned = Some(stamp);
     }
 
     /// The release branch as read from the refs `key` names, if kept.

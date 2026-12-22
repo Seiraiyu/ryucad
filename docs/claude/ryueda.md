@@ -145,3 +145,14 @@ The design is document 1362 in the Coxswain planning project `ryucad-ryukei`; pl
 
 - **`library/title_blocks/`** holds title-block templates (`<id>.json`) and their PNG logos (`[a-z0-9_-].png`), loaded into `Library::title_blocks` and `title_images` and hashed into the library's revision like every file. See `ryueda-schematic.md`'s Paper and names.
 - **Active low.** The standards' `active_low` (`overline`, `suffix_n`, `suffix_hash`, `prefix_n`) says how active-low pins are written. `sym_active_low` holds names to it; a pin name's `~{…}` is drawn with a bar.
+
+## Harness types in libraries (decided in ryueda 18.C)
+
+- A library's `library/harnesses/<id>.json` (kind `ryueda.harness`, format 1) is a harness type, read with the library's other kinds (`Library.harnesses`) and checked by `harness::Type::check` (names one line of 1 to 60 characters with no dot; a bus member's notation may hold dots). A block names a type as `<id>` (its own library's) or `<alias>/<id>`; `harness::types_of` keys every type `<alias>/<id>`, `self/<id>` for the project's own. What harnesses do in blocks and on sheets is `ryueda-schematic.md`'s "Buses and harnesses".
+
+## Pin data, footprint-only parts and one DNP (decided in ryueda 18.E)
+
+- **`pin_data`.** A library component (format 5, `libcomp::FORMAT`) may carry `pin_data`, by pin number or name: `domain` (the supply pin whose rail sets the pin's levels), `tolerant` (the most it takes, when more than its domain's voltage), `vih`, `vil`, `voh`, and `role` (`reset`, `enable`, `boot`, `analog`, `bypass`, `reference`). The correctness rules read it (see ryueda-schematic.md). `libcomp edit --pin-data PIN=field:value,…` writes it by field and `--unset-pin-data PIN` takes a pin's off. `libcomp::pin_data_faults` refuses a voltage that doesn't read as one, or a `decoupling` parameter that doesn't read as a count of capacitors, as `parameter_invalid` with its JSON pointer (`/pin_data/GPIO0/tolerant`). A pin the symbol hasn't is refused too. `format_of` writes format 5 only when a file needs it.
+- **`footprint_only`.** A library component placed for its copper and never bought: Tag-Connect pads, test pads, fiducials. It has no BOM line (`pdm::bom`), no sourcing finding, and no decoupling or rating demand, but its pads count where copper does. `conn::footprint_only` is the one answer.
+- **One DNP.** `conn::dnp` is the one answer for every reader: the component's `dnp` tag (what `tag --add dnp` and KiCad's import write), else a `dnp` parameter on the component or its library component (the component's own first) with any value but `false`, `no` or `0`. A DNP part is electrically absent.
+

@@ -14,10 +14,13 @@
 //! two edges share, and the edge on the other side of every blended edge
 //! becomes the rail there (see [`super::build`]).
 
-use super::convex::{Bend, BendFail, bend, leaving, tangent_directions};
+use super::convex::{
+    Bend, BendFail, bend, leaving, tangent_along, tangent_directions, tangent_within,
+};
 use super::spec::Spec;
 use super::{BlendKind, Chamfer};
 use crate::name::Name;
+use crate::tol::TOUCH_TOLERANCE;
 use crate::topo::{Body, EdgeId, FaceId, VertexId};
 use crate::{BlendError, Error};
 use std::collections::BTreeMap;
@@ -128,14 +131,55 @@ pub(crate) struct Chain {
     /// Each vertex's class.
     pub(crate) classes: Vec<Class>,
     pub(crate) closed: bool,
-    /// The face the chain's new rails lie on: a face of every edge.
-    pub(crate) rail_face: FaceId,
+    /// The face each edge's new rail lies on, by its place along the
+    /// chain. It may change at a smooth join (a switch, see
+    /// [`Chain::switches`]): each segment's is the face the two edges
+    /// share at the smooth join it starts at, or for an open chain's
+    /// first at the one it ends at.
+    pub(crate) rail_faces: Vec<FaceId>,
 }
 
 impl Chain {
-    /// Which of spec `k`'s faces is the rail face: 0 or 1.
+    /// Which of spec `k`'s faces is its rail face: 0 or 1.
     pub(crate) fn rail_side(&self, specs: &[Spec], k: usize) -> usize {
-        usize::from(specs[k].faces[1] == self.rail_face)
+        let p = self
+            .edges
+            .iter()
+            .position(|&(j, _)| j == k)
+            .expect("an edge of the chain");
+        usize::from(specs[k].faces[1] == self.rail_faces[p])
+    }
+
+    /// The chain railed on its edges' other faces, where it is free to:
+    /// open, one face's edges only (no join between its edges but plain
+    /// ones), and ending at ends. `None` otherwise.
+    pub(crate) fn flipped(&self, specs: &[Spec]) -> Option<Chain> {
+        let n = self.edges.len();
+        let free = !self.closed
+            && matches!(self.classes.first(), Some(Class::End { .. }))
+            && matches!(self.classes.last(), Some(Class::End { .. }))
+            && self.classes[1..n].iter().all(|c| matches!(c, Class::Join));
+        if !free {
+            return None;
+        }
+        let mut c = self.clone();
+        for (p, &(k, _)) in self.edges.iter().enumerate() {
+            c.rail_faces[p] = specs[k].faces[1 - self.rail_side(specs, k)];
+        }
+        Some(c)
+    }
+
+    /// The vertices (by place along the chain) where the rail face
+    /// changes: smooth joins whose edge before (round a closed chain, the
+    /// last edge before the first) rails on another face than the one the
+    /// two edges share there. The edge after always rails on that shared
+    /// face. A closed chain has none or at least two.
+    pub(crate) fn switches(&self) -> Vec<usize> {
+        let n = self.edges.len();
+        let from = usize::from(!self.closed);
+        (from..n)
+            .filter(|&vi| self.rail_faces[(vi + n - 1) % n] != self.rail_faces[vi])
+            .collect()
     }
 }
 
@@ -147,10 +191,14 @@ impl Chain {
 /// a box's edge runs straight on through a vertex, a boss's foot circle
 /// leaving it 4e-11 rad off (inside its slack of 2e-6) is no fork (#477;
 /// ryucad's `tests/paths.rs` pins it).
-fn next_tangent(body: &Body, edge: EdgeId, v: VertexId) -> Option<EdgeId> {
+///
+/// Past those, for a blend of size `size` (0 for none), an edge within
+/// [`tangent_within`] of it runs on, when it is the only one.
+pub(crate) fn next_tangent(body: &Body, edge: EdgeId, v: VertexId, size: f64) -> Option<EdgeId> {
     let (here, slack) = leaving(body, edge, v)?;
     let mut exact = Vec::new();
     let mut loose = Vec::new();
+    let mut kinked = Vec::new();
     for g in body.vertex_edges(v) {
         if g == edge {
             continue;
@@ -162,12 +210,80 @@ fn next_tangent(body: &Body, edge: EdgeId, v: VertexId) -> Option<EdgeId> {
             exact.push(g);
         } else if tangent_directions(here, d, slack + s) {
             loose.push(g);
+        } else if size > 0.0 && tangent_within(here, d, size) {
+            kinked.push(g);
         }
     }
-    match (exact.as_slice(), loose.as_slice()) {
-        ([g], _) | ([], [g]) => Some(*g),
+    match (exact.as_slice(), loose.as_slice(), kinked.as_slice()) {
+        ([g], _, _) | ([], [g], _) | ([], [], [g]) => Some(*g),
         _ => None,
     }
+}
+
+/// A cut that runs on past its far end (#1786 item 2): where cut `cut`
+/// of a blend ending at `v`, between the rail's face `rail` and the end
+/// face `end`, ends at a vertex of three edges at which it runs on
+/// tangentially (for a blend of size `size`) into `next`, an edge
+/// between `rail` and another face `face`, and the third edge `smooth`,
+/// between `end` and `face`, is smooth for the blend.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Run {
+    /// The cut, and its far end.
+    pub(crate) cut: EdgeId,
+    pub(crate) vertex: VertexId,
+    pub(crate) next: EdgeId,
+    pub(crate) smooth: EdgeId,
+    pub(crate) face: FaceId,
+}
+
+/// The run on from cut `cut` past its far end from `v`, if it has one
+/// (see [`Run`]).
+pub(crate) fn run_on(
+    body: &Body,
+    cut: EdgeId,
+    v: VertexId,
+    rail: FaceId,
+    end: FaceId,
+    size: f64,
+) -> Option<Run> {
+    let w = other_end(body, cut, v);
+    if w == v {
+        return None;
+    }
+    let around = body.vertex_edges(w);
+    if around.len() != 3 {
+        return None;
+    }
+    let faces_of = |e: EdgeId| -> Vec<FaceId> {
+        body.edge_fins(e)
+            .map(|f| body.loops[body.fins[f].loop_].face)
+            .collect()
+    };
+    let next = next_tangent(body, cut, w, size)?;
+    let smooth = *around.iter().find(|&&g| g != cut && g != next)?;
+    let (nf, sf) = (faces_of(next), faces_of(smooth));
+    let [a, b] = nf[..] else { return None };
+    let face = if a == rail {
+        b
+    } else if b == rail {
+        a
+    } else {
+        return None;
+    };
+    if face == end || !(sf.contains(&end) && sf.contains(&face)) || sf.len() != 2 {
+        return None;
+    }
+    let smooth_for = match bend(body, smooth) {
+        Ok(Bend::Smooth) => true,
+        _ => size > 0.0 && tangent_along(body, smooth, TOUCH_TOLERANCE / size) == Some(true),
+    };
+    smooth_for.then_some(Run {
+        cut,
+        vertex: w,
+        next,
+        smooth,
+        face,
+    })
 }
 
 /// The far end of `edge` from `v`.
@@ -181,13 +297,23 @@ fn other_end(body: &Body, edge: EdgeId, v: VertexId) -> VertexId {
 /// end to the other for an open chain, from `edge` along its direction
 /// for a closed one. Fails with `DeadEntity` for a dead edge.
 pub(crate) fn tangent_chain(body: &Body, edge: EdgeId) -> Result<Vec<EdgeId>, Error> {
+    tangent_chain_within(body, edge, 0.0)
+}
+
+/// As [`tangent_chain`], for a blend of size `size`: edges kinked within
+/// [`tangent_within`] for it run on too, as [`chains`] joins them.
+pub(crate) fn tangent_chain_within(
+    body: &Body,
+    edge: EdgeId,
+    size: f64,
+) -> Result<Vec<EdgeId>, Error> {
     let e = crate::euler::live(&body.edges, edge)?;
     let (start, end) = (e.start, e.end);
     let limit = body.edges().count();
     let walk = |from: VertexId| -> (Vec<EdgeId>, bool) {
         let (mut out, mut cur, mut v) = (Vec::new(), edge, from);
         while out.len() < limit {
-            match next_tangent(body, cur, v) {
+            match next_tangent(body, cur, v, size) {
                 Some(g) if g == edge => return (out, true),
                 Some(g) => {
                     out.push(g);
@@ -282,10 +408,20 @@ fn classify(
         (Some(a), Some(b)) => tangent_directions(a.0, b.0, a.1 + b.1),
         _ => false,
     };
+    // Past the size-free rule, edges kinked within what a blend of `size`
+    // spans meet tangentially for it (see [`tangent_within`]).
+    let tangent_for = |i: usize, j: usize, size: f64| {
+        tangent(i, j)
+            || match (dirs[i], dirs[j]) {
+                (Some(a), Some(b)) => tangent_within(a.0, b.0, size),
+                _ => false,
+            }
+    };
+    let size_of = |e: EdgeId| specs[index[&e]].kind.reach();
     let pos = |e: EdgeId| edges.iter().position(|&x| x == e).expect("at v");
     for &e in &blended {
         for (j, &g) in edges.iter().enumerate() {
-            if !index.contains_key(&g) && tangent(pos(e), j) {
+            if !index.contains_key(&g) && tangent_for(pos(e), j, size_of(e)) {
                 return Err(BlendError::OpenTangentChain {
                     blended: body.edges[e].name,
                     open: body.edges[g].name,
@@ -335,8 +471,15 @@ fn classify(
             }
             Ok(Class::End { face: third, cuts })
         }
-        (2, n @ (2 | 3)) if tangent(pos(blended[0]), pos(blended[1])) => {
+        (2, n @ (2 | 3))
+            if tangent_for(
+                pos(blended[0]),
+                pos(blended[1]),
+                size_of(blended[0]).max(size_of(blended[1])),
+            ) =>
+        {
             let (a, b) = (blended[0], blended[1]);
+            let size = size_of(a).max(size_of(b));
             same_size(body, specs, index[&a], index[&b])?;
             if n == 2 {
                 return Ok(Class::Join);
@@ -360,8 +503,15 @@ fn classify(
             // fillet, creased by 1.2e-4 rad: NIST FTC 07's edge #1869,
             // #378), but a smooth join needs it smooth all along, so the
             // vertex is one no blend here builds, whichever way it bends.
+            // Past that, faces kinked along it within what the blend spans
+            // are smooth for it, as its edges are at the vertex.
             match bend(body, smooth) {
                 Ok(Bend::Smooth) if between => Ok(Class::SmoothJoin { smooth, common }),
+                _ if between
+                    && tangent_along(body, smooth, TOUCH_TOLERANCE / size) == Some(true) =>
+                {
+                    Ok(Class::SmoothJoin { smooth, common })
+                }
                 _ => Err(unsupported()),
             }
         }
@@ -575,7 +725,7 @@ fn walk(
             vertices: vec![e.start],
             classes: vec![Class::Closed],
             closed: true,
-            rail_face,
+            rail_faces: vec![rail_face],
         });
     }
     // The next blended edge on past `v` from spec `j`, at a join.
@@ -621,32 +771,36 @@ fn walk(
     }
     let chain_classes: Vec<Class> = vertices.iter().map(|v| classes[v]).collect();
     let members: Vec<usize> = edges.iter().map(|&(j, _)| j).collect();
-    let commons: Vec<(VertexId, FaceId)> = vertices
+    let commons: Vec<Option<FaceId>> = chain_classes
         .iter()
-        .zip(&chain_classes)
-        .filter_map(|(&v, c)| match c {
-            Class::SmoothJoin { common, .. } => Some((v, *common)),
+        .map(|c| match c {
+            Class::SmoothJoin { common, .. } => Some(*common),
             _ => None,
         })
         .collect();
-    let rail_face = match commons.first() {
-        Some(&(_, f)) => {
-            for &(v, g) in &commons {
-                if g != f {
-                    let at = body.vertices[v].name;
-                    return Err(BlendError::Unsupported { at }.into());
-                }
-            }
-            f
-        }
-        None => choose_rail_face(body, specs, &members),
+    // Each edge rails on the face shared at the smooth join its segment
+    // starts at: for a closed chain the last one before it round the
+    // chain, for an open one the last before it or, in the first
+    // segment, the first after it.
+    let last = commons.iter().rev().find_map(|&c| c);
+    let first = commons.iter().find_map(|&c| c);
+    let mut current = match (closed, last, first) {
+        (true, Some(f), _) | (false, _, Some(f)) => f,
+        _ => choose_rail_face(body, specs, &members),
     };
+    let mut rail_faces = Vec::with_capacity(edges.len());
+    for c in commons.iter().take(edges.len()) {
+        if let Some(c) = *c {
+            current = c;
+        }
+        rail_faces.push(current);
+    }
     Ok(Chain {
         edges,
         vertices,
         classes: chain_classes,
         closed,
-        rail_face,
+        rail_faces,
     })
 }
 
@@ -787,7 +941,7 @@ mod tests {
         assert!(c[0].closed);
         assert_eq!(c[0].edges.len(), 4);
         assert_eq!(c[0].vertices.len(), 4);
-        let top = c[0].rail_face;
+        let top = c[0].rail_faces[0];
         for class in &c[0].classes {
             assert!(matches!(class, Class::SmoothJoin { common, .. } if *common == top));
         }

@@ -1,0 +1,549 @@
+{
+  "faults": [],
+  "layers": [
+    {
+      "layer": "builtin",
+      "rules": [
+        {
+          "findings": 0,
+          "full": "sch_crossings",
+          "severity": "warning",
+          "state": "on",
+          "weight": 2,
+          "what": "Two wires of different nets cross on the sheet."
+        },
+        {
+          "findings": 0,
+          "full": "sch_bends",
+          "severity": "warning",
+          "state": "on",
+          "weight": 1,
+          "what": "A net's wires bend more than three times past the fewest bends its pins' places allow."
+        },
+        {
+          "findings": 0,
+          "full": "sch_long_wire",
+          "severity": "warning",
+          "state": "on",
+          "weight": 4,
+          "what": "One run of a net's wire is longer than a quarter of the sheet's width."
+        },
+        {
+          "findings": 0,
+          "full": "sch_label_where_wire",
+          "severity": "warning",
+          "state": "on",
+          "weight": 2,
+          "what": "A net drawn by labels whose labelled pins all lie within 12 grid steps of each other."
+        },
+        {
+          "findings": 0,
+          "full": "sch_label_crowded",
+          "severity": "warning",
+          "state": "on",
+          "weight": 2,
+          "what": "Two labels of one net stand closer than 16 grid steps on one wire."
+        },
+        {
+          "findings": 1,
+          "full": "sch_wire_where_label",
+          "severity": "warning",
+          "state": "on",
+          "weight": 2,
+          "what": "A signal net's wires run longer than a fifth of the sheet's width, or cross more than four other wires."
+        },
+        {
+          "findings": 0,
+          "full": "sch_density",
+          "severity": "warning",
+          "state": "on",
+          "weight": 1,
+          "what": "The sheet's ink (bodies, wires and text over its area) passes 300 per mille."
+        },
+        {
+          "findings": 0,
+          "full": "sch_flow_reversed",
+          "severity": "warning",
+          "state": "on",
+          "weight": 3,
+          "what": "A signal runs from right to left: its driver stands more than four steps right of what it drives, with no flow instruction."
+        },
+        {
+          "findings": 0,
+          "full": "sch_pin_off_grid",
+          "severity": "warning",
+          "state": "on",
+          "weight": 1,
+          "what": "A symbol's pin ends off the 50 mil grid."
+        },
+        {
+          "findings": 1,
+          "full": "sch_idiom_missed",
+          "severity": "warning",
+          "state": "on",
+          "weight": 3,
+          "what": "A part of an idiom (a decoupling capacitor, a pull resistor, a divider, a crystal's capacitors) stands more than 16 grid steps from the part it serves; a bypass capacitor on its pin's line and a pull wired on its pin's row are the pin's however far out."
+        },
+        {
+          "findings": 0,
+          "full": "sch_power_sideways",
+          "severity": "warning",
+          "state": "on",
+          "weight": 3,
+          "what": "A supply's port points anywhere but up."
+        },
+        {
+          "findings": 0,
+          "full": "sch_ground_sideways",
+          "severity": "warning",
+          "state": "on",
+          "weight": 3,
+          "what": "A ground's port points anywhere but down."
+        },
+        {
+          "findings": 0,
+          "full": "sch_label_vertical",
+          "severity": "warning",
+          "state": "on",
+          "weight": 15,
+          "what": "A net label or a port's flag reads up or down the page."
+        },
+        {
+          "findings": 1,
+          "full": "sch_jog",
+          "severity": "warning",
+          "state": "on",
+          "weight": 2,
+          "what": "A wire steps aside and carries on the way it went (a Z of two turns) where it could run straight."
+        },
+        {
+          "findings": 0,
+          "full": "sch_bypass_apart",
+          "severity": "warning",
+          "state": "on",
+          "weight": 3,
+          "what": "A decoupling capacitor isn't wired to the pin it serves (it reaches its supply by a port of its own)."
+        },
+        {
+          "findings": 0,
+          "full": "sch_pin_name_outside",
+          "severity": "warning",
+          "state": "on",
+          "weight": 3,
+          "what": "A pin's name runs past its symbol's body, or into another pin's name."
+        },
+        {
+          "findings": 0,
+          "full": "sch_port_bent",
+          "severity": "warning",
+          "state": "on",
+          "weight": 3,
+          "what": "A port's flag reaches its pin by a wire that turns."
+        },
+        {
+          "findings": 1,
+          "full": "sch_floating",
+          "severity": "warning",
+          "state": "on",
+          "weight": 8,
+          "what": "A part's signal pins all reach their nets by labels, though one of those nets has another pin on its sheet and none leaves it, or a pin on a net that leaves the sheet carries no label of its own and is wired to none of its region's off-sheet connectors. A stack's pin on a net per layer, which only a label can draw, isn't judged."
+        },
+        {
+          "findings": 0,
+          "full": "sch_bus_unbundled",
+          "severity": "warning",
+          "state": "on",
+          "weight": 2,
+          "what": "Four or more members of a bus run between the same two parts' sides on a sheet but are drawn as separate labels or wires."
+        },
+        {
+          "findings": 0,
+          "full": "sch_harness_unbundled",
+          "severity": "warning",
+          "state": "on",
+          "weight": 2,
+          "what": "Two or more leaves of a harness run between the same two parts on a sheet, wire by wire or label by label, where the harness has no line on that sheet."
+        },
+        {
+          "findings": 0,
+          "full": "sch_off_sheet_local",
+          "severity": "warning",
+          "state": "on",
+          "weight": 4,
+          "what": "An off-sheet connector on a net with no pin on another sheet, or a net that continues on another sheet drawn in some region of this one by local labels alone."
+        },
+        {
+          "findings": 1,
+          "full": "sch_out_of_line",
+          "severity": "warning",
+          "state": "on",
+          "weight": 2,
+          "what": "A part's body middle, or a two-pin part's pin axis, lines up with no other part across or down."
+        },
+        {
+          "findings": 0,
+          "full": "sch_bank_not_in_row",
+          "severity": "warning",
+          "state": "on",
+          "weight": 3,
+          "what": "Parts of one prefix between the same two nets (a bank of capacitors, of pull-ups) aren't in one row or column."
+        },
+        {
+          "findings": 0,
+          "full": "sch_topology",
+          "severity": "warning",
+          "state": "on",
+          "weight": 10,
+          "what": "A recognised circuit (a buck converter, an op-amp stage) is drawn out of its standard shape."
+        },
+        {
+          "findings": 0,
+          "full": "sch_part_flipped",
+          "severity": "warning",
+          "state": "on",
+          "weight": 3,
+          "what": "A two-pin part has its ground end up or its supply end down."
+        },
+        {
+          "findings": 0,
+          "full": "sch_wire_wraps",
+          "severity": "warning",
+          "state": "on",
+          "weight": 3,
+          "what": "A wire goes round two opposite sides of the part it ends on."
+        },
+        {
+          "findings": 0,
+          "full": "sch_paper_fit",
+          "severity": "warning",
+          "state": "on",
+          "weight": 5,
+          "what": "A sheet on paper larger than its drawing needs, or emptier than the references: a smaller paper of the project's series would hold it, or it fills under the references' 115 per mille of its 10 mm cells where a fix is on offer (paper larger than the series' smallest, or another sheet of the block whose drawing fits beside it)."
+        },
+        {
+          "findings": 0,
+          "full": "sch_function_split",
+          "severity": "warning",
+          "state": "on",
+          "weight": 6,
+          "what": "One function's parts (a recognised circuit, a dense IC with its satellites and guests, a connector and its breakout) are in more than one region, or some in none."
+        },
+        {
+          "findings": 2,
+          "full": "sch_region_untitled",
+          "severity": "warning",
+          "state": "on",
+          "weight": 2,
+          "what": "A region with no title, or titled Misc (files written before plan 3.A): nothing in it names its function."
+        },
+        {
+          "findings": 0,
+          "full": "sym_pin_off_grid",
+          "severity": "warning",
+          "state": "on",
+          "weight": 2,
+          "what": "A pin's connection point isn't on the standards' grid (50 mil by default) from the symbol's origin."
+        },
+        {
+          "findings": 0,
+          "full": "sym_pin_side",
+          "severity": "warning",
+          "state": "on",
+          "weight": 3,
+          "what": "A pin stands on a side its class's standards don't put its role on: a supply off the top, ground off the bottom, an input on the right, an output on the left (a regulator's supply runs left to right)."
+        },
+        {
+          "findings": 0,
+          "full": "sym_pin_inward",
+          "severity": "warning",
+          "state": "on",
+          "weight": 10,
+          "what": "A pin points into its own body: its connection point lies on the body's side of where the pin meets the body, so the pin runs back across it."
+        },
+        {
+          "findings": 0,
+          "full": "sym_pin_group",
+          "severity": "warning",
+          "state": "on",
+          "weight": 2,
+          "what": "A function's pins (I2C, SPI, USB, GPIO, by the standards' groups) stand on more than one side or with other pins between them, or a numbered group isn't in order down its side."
+        },
+        {
+          "findings": 0,
+          "full": "sym_pin_length",
+          "severity": "warning",
+          "state": "on",
+          "weight": 1,
+          "what": "A pin of a part whose class judges lengths (an IC, a regulator, an op-amp) isn't the standards' length (100 mil by default)."
+        },
+        {
+          "findings": 0,
+          "full": "sym_shape",
+          "severity": "warning",
+          "state": "on",
+          "weight": 1,
+          "what": "A resistor is drawn to the other standard than its library's: the IEC box under ANSI standards, or the US zigzag under IEC ones."
+        },
+        {
+          "findings": 0,
+          "full": "sym_body_margin",
+          "severity": "warning",
+          "state": "on",
+          "weight": 2,
+          "what": "A pin's name, as drawn, comes nearer its body's far edge, or another pin's name, than the standards' margin (25 mil by default)."
+        },
+        {
+          "findings": 0,
+          "full": "sym_units",
+          "severity": "warning",
+          "state": "on",
+          "weight": 2,
+          "what": "A unit of a symbol has more pins than its class draws in one (64 for an IC by default)."
+        },
+        {
+          "findings": 0,
+          "full": "sym_active_low",
+          "severity": "warning",
+          "state": "on",
+          "weight": 2,
+          "what": "An active-low pin's name is written another way than the standards' active_low says: PB#, nPB or PB_N where the standard is the overline ~{PB}, or the reverse."
+        },
+        {
+          "findings": 0,
+          "full": "sch_contrast",
+          "severity": "warning",
+          "state": "on",
+          "weight": 2,
+          "what": "A colour the style draws with stands under 3:1 against the paper, a symbol's body or a port's flag it is drawn on, in the light or the dark theme."
+        },
+        {
+          "findings": 0,
+          "full": "sch_override_unused",
+          "severity": "warning",
+          "state": "on",
+          "weight": 1,
+          "what": "An override in style.json names a component, net, port, region or rail that is gone."
+        },
+        {
+          "findings": 0,
+          "full": "dwg_view_overlap",
+          "severity": "warning",
+          "state": "on",
+          "weight": 10,
+          "what": "Two views' boxes overlap on a sheet."
+        },
+        {
+          "findings": 0,
+          "full": "dwg_outside",
+          "severity": "warning",
+          "state": "on",
+          "weight": 5,
+          "what": "Something drawn past the sheet's drawing area or into its title block."
+        },
+        {
+          "findings": 0,
+          "full": "dwg_text_overlap",
+          "severity": "warning",
+          "state": "on",
+          "weight": 3,
+          "what": "Two annotations' texts or tables overlap."
+        },
+        {
+          "findings": 0,
+          "full": "dwg_dimension_crossing",
+          "severity": "warning",
+          "state": "on",
+          "weight": 3,
+          "what": "Two dimensions' lines cross."
+        },
+        {
+          "findings": 0,
+          "full": "dwg_overall_undimensioned",
+          "severity": "warning",
+          "state": "on",
+          "weight": 10,
+          "what": "A fabrication document whose outline has no overall dimension in x or y."
+        },
+        {
+          "findings": 0,
+          "full": "dwg_drill_table_missing",
+          "severity": "warning",
+          "state": "on",
+          "weight": 10,
+          "what": "A fabrication document of a drilled board with no drill table."
+        },
+        {
+          "findings": 0,
+          "full": "dwg_stackup_missing",
+          "severity": "warning",
+          "state": "on",
+          "weight": 5,
+          "what": "A fabrication document of a board with more than two layers and no stackup table."
+        },
+        {
+          "findings": 0,
+          "full": "dwg_bottom_view_missing",
+          "severity": "warning",
+          "state": "on",
+          "weight": 10,
+          "what": "An assembly document of a board with parts on the bottom and no bottom view."
+        },
+        {
+          "findings": 0,
+          "full": "dwg_bom_missing",
+          "severity": "warning",
+          "state": "on",
+          "weight": 10,
+          "what": "An assembly document with no BOM table."
+        },
+        {
+          "findings": 0,
+          "full": "dwg_field_missing",
+          "severity": "warning",
+          "state": "on",
+          "weight": 2,
+          "what": "A note's {field} the document doesn't fill."
+        },
+        {
+          "findings": 0,
+          "full": "sch_input_floating",
+          "severity": "error",
+          "state": "on",
+          "weight": 10,
+          "what": "An input pin is on no net, or on a net that nothing drives: no output, no rail, no pull resistor, no connector pin."
+        },
+        {
+          "findings": 0,
+          "full": "sch_decoupling_missing",
+          "severity": "warning",
+          "state": "on",
+          "weight": 5,
+          "what": "A part's supply pins have fewer bypass capacitors between their rail and ground than its decoupling parameter asks for (one per supply rail when it has none)."
+        },
+        {
+          "findings": 0,
+          "full": "sch_pull_missing",
+          "severity": "warning",
+          "state": "on",
+          "weight": 5,
+          "what": "An open-drain or open-collector output, or a reset, enable or boot pin, is on a net with no pull resistor to a rail."
+        },
+        {
+          "findings": 0,
+          "full": "sch_level_mismatch",
+          "severity": "warning",
+          "state": "on",
+          "weight": 8,
+          "what": "An input's high threshold is above, or within ten percent under, the level of the output that drives its net."
+        },
+        {
+          "findings": 0,
+          "full": "sch_input_overvoltage",
+          "severity": "error",
+          "state": "on",
+          "weight": 10,
+          "what": "A pin's net sits more than 0.3 V above the pin's limit: its tolerant voltage, or its domain's supply when it has none."
+        },
+        {
+          "findings": 0,
+          "full": "sch_cap_rating",
+          "severity": "warning",
+          "state": "on",
+          "weight": 5,
+          "what": "A capacitor's voltage rating is under 1.5 times the voltage across it, from its two nets' levels."
+        },
+        {
+          "findings": 0,
+          "full": "sch_resistor_power",
+          "severity": "warning",
+          "state": "on",
+          "weight": 5,
+          "what": "A resistor straight between two rails dissipates more than half its power rating."
+        },
+        {
+          "findings": 0,
+          "full": "sch_regulator_input",
+          "severity": "error",
+          "state": "on",
+          "weight": 10,
+          "what": "A regulator's input pin is on a net whose level is above the regulator's max_input_voltage."
+        },
+        {
+          "findings": 0,
+          "full": "sch_connector_unprotected",
+          "severity": "warning",
+          "state": "on",
+          "weight": 3,
+          "what": "An external connector's signal pin (a USB connector, or one tagged external) is on a net with no TVS or diode to a rail and no series resistor, ferrite or inductor before the parts behind it."
+        },
+        {
+          "findings": 0,
+          "full": "sch_testpoint_missing",
+          "severity": "off",
+          "state": "off",
+          "weight": 1,
+          "what": "A rail (not ground), or a reset or debug net (RESET, RUN, SWCLK, SWDIO, TCK and the like), has no test point on it: a test_point part or a footprint-only one."
+        },
+        {
+          "findings": 1,
+          "full": "sch_name_convention",
+          "severity": "warning",
+          "state": "on",
+          "weight": 2,
+          "what": "A net's, rail's or component's name doesn't follow the project's naming convention in standards.json."
+        },
+        {
+          "findings": 7,
+          "full": "sch_part_sourcing",
+          "severity": "warning",
+          "state": "on",
+          "weight": 2,
+          "what": "A part's library component has one maker's part number and no alternates (single source), or the parts cache this machine keeps says it is out of stock, at end of life, extended or without data."
+        }
+      ]
+    },
+    {
+      "layer": "org",
+      "rules": [
+        {
+          "findings": 0,
+          "full": "org:upper",
+          "path": "../passives/library/rules/upper.json",
+          "severity": "warning",
+          "state": "locked",
+          "weight": 1,
+          "what": "Nets are in capitals"
+        }
+      ]
+    },
+    {
+      "layer": "project",
+      "rules": [
+        {
+          "findings": 0,
+          "full": "project:r1_left",
+          "path": "rules/r1_left.json",
+          "severity": "warning",
+          "state": "on",
+          "weight": 1,
+          "what": "R1 left of J1"
+        }
+      ]
+    },
+    {
+      "layer": "me",
+      "rules": [
+        {
+          "findings": 0,
+          "full": "me:bus_straight",
+          "path": "preferences:lint.rules.bus_straight",
+          "severity": "preference",
+          "state": "on",
+          "weight": 1,
+          "what": "Buses drawn straight"
+        }
+      ]
+    }
+  ],
+  "revision": "-"
+}

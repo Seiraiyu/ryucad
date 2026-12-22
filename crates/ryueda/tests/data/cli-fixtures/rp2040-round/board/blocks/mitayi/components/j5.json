@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "kind": "ryueda.component",
+  "of": {
+    "id": "conn3_swd"
+  },
+  "pins": {
+    "1": "swclk",
+    "2": {
+      "rail": "gnd"
+    },
+    "3": "swdio"
+  },
+  "refdes": "J5"
+}

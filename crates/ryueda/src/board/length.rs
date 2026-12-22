@@ -47,7 +47,7 @@ fn depths_of(s: &Stackup) -> Vec<f64> {
     let (mut c, mut d) = (Vec::new(), Vec::new());
     for l in &s.layers {
         match l {
-            StackLayer::Copper { thickness_nm } => c.push(*thickness_nm),
+            StackLayer::Copper { thickness_nm, .. } => c.push(*thickness_nm),
             StackLayer::Dielectric { thickness_nm, .. } => d.push(*thickness_nm),
         }
     }
@@ -475,12 +475,14 @@ pub(crate) mod tests {
             bottom,
             inner: false,
             net: Some(net.into()),
-            copper: square(at),
+            copper: std::sync::Arc::new(square(at)),
             mask: [None, None],
+            openings: Default::default(),
             connect: None,
             thermal: None,
             layers: Vec::new(),
             unused: Default::default(),
+            hole: None,
         }
     }
 
@@ -497,11 +499,12 @@ pub(crate) mod tests {
             at: Point::new(at[0], at[1]),
             drill_nm: 300_000,
             diameter_nm: 600_000,
-            shape: ryu_board::shape::Shape::default(),
+            shape: std::sync::Arc::new(ryu_board::shape::Shape::default()),
             locked: false,
             layers: Vec::new(),
             diameters: Vec::new(),
             unused: Default::default(),
+            mask: Default::default(),
         }
     }
 

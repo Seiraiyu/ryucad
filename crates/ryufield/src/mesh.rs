@@ -137,19 +137,33 @@ fn odd(p: [usize; 4]) -> bool {
 /// oriented) with corner signs `inside`, as pairs of tetrahedron corner
 /// indices naming edges, each counterclockwise seen from outside.
 fn tet_triangles(inside: [bool; 4], out: &mut Vec<[(usize, usize); 3]>) {
-    let ins: Vec<usize> = (0..4).filter(|&i| inside[i]).collect();
-    let outs: Vec<usize> = (0..4).filter(|&i| !inside[i]).collect();
-    match ins.len() {
+    // Fixed arrays, not vectors: a tetrahedron of six for every leaf
+    // (#1849).
+    let (mut ins, mut outs) = ([0usize; 4], [0usize; 4]);
+    let (mut n_in, mut n_out) = (0, 0);
+    for (i, &is_in) in inside.iter().enumerate() {
+        if is_in {
+            ins[n_in] = i;
+            n_in += 1;
+        } else {
+            outs[n_out] = i;
+            n_out += 1;
+        }
+    }
+    match n_in {
         1 | 3 => {
             // The lone corner: inside for one, outside for three.
-            let lone = if ins.len() == 1 { ins[0] } else { outs[0] };
-            let mut rest: Vec<usize> = (0..4).filter(|&i| i != lone).collect();
+            let lone = if n_in == 1 { ins[0] } else { outs[0] };
+            let mut rest = [0usize; 3];
+            for (k, i) in (0..4).filter(|&i| i != lone).enumerate() {
+                rest[k] = i;
+            }
             if odd([lone, rest[0], rest[1], rest[2]]) {
                 rest.swap(1, 2);
             }
             // Facing away from the lone corner: outward when it is inside.
             let mut tri = [(lone, rest[0]), (lone, rest[1]), (lone, rest[2])];
-            if ins.len() == 3 {
+            if n_in == 3 {
                 tri.swap(1, 2);
             }
             out.push(tri);
@@ -188,19 +202,31 @@ impl Field {
     /// The mesh of a classification: closed, oriented and manifold.
     pub fn mesh(&self, c: &Classified, work: &Work) -> Result<FieldMesh, FieldError> {
         let kuhn = oriented_kuhn();
-        // Every mixed leaf's corners, once each, with their signs.
-        let mut corners: Vec<u64> = c
+        // Every mixed leaf's corners, once each, with the leaf of least
+        // index holding it: its tape gives the corner's bits. The leaf is
+        // packed under the key, so the sort's memory is a key's alone.
+        let mut cl: Vec<u128> = c
             .leaves
-            .iter()
-            .flat_map(|l| (0..8u8).map(move |k| corner_key([0, 1, 2].map(|a| l[a] + offset(k)[a]))))
+            .par_iter()
+            .enumerate()
+            .flat_map_iter(|(i, l)| {
+                (0..8u8).map(move |k| {
+                    let key = corner_key([0, 1, 2].map(|a| l[a] + offset(k)[a]));
+                    (u128::from(key) << 32) | i as u128
+                })
+            })
             .collect();
-        corners.par_sort_unstable();
-        corners.dedup();
-        let signs: Vec<(bool, bool)> = corners
+        cl.par_sort_unstable();
+        cl.dedup_by_key(|x| *x >> 32);
+        let corners: Vec<u64> = cl.iter().map(|x| (*x >> 32) as u64).collect();
+        let signs: Vec<(bool, bool)> = cl
             .par_iter()
             .map_init(
                 || (Vec::new(), Vec::new()),
-                |(r, ch), &k| self.corner_sign(corner_unpack(k), r, ch),
+                |(r, ch), &x| {
+                    let leaf = (x & 0xffff_ffff) as usize;
+                    self.corner_sign(&c.tapes[leaf], corner_unpack((x >> 32) as u64), r, ch)
+                },
             )
             .collect();
         if work.cancelled() {
@@ -276,25 +302,42 @@ impl Field {
             .flatten()
             .collect::<Vec<_>>();
         let uncertain = signs.iter().filter(|(_, certified)| !certified).count() as u64;
-        let mut keys: Vec<u128> = per_leaf
-            .iter()
-            .flat_map(|(t, _)| t.iter().flatten().copied())
+        // Each edge with its leaf of least index, packed as the corners
+        // are: an edge's key is 66 bits.
+        let mut kl: Vec<u128> = per_leaf
+            .par_iter()
+            .enumerate()
+            .flat_map_iter(|(i, (t, _))| {
+                t.iter().flatten().map(move |&k| {
+                    debug_assert!(k < 1 << 96, "an edge key of 66 bits");
+                    (k << 32) | i as u128
+                })
+            })
             .collect();
-        keys.par_sort_unstable();
-        keys.dedup();
+        kl.par_sort_unstable();
+        kl.dedup_by_key(|x| *x >> 32);
+        let keys: Vec<u128> = kl.iter().map(|x| *x >> 32).collect();
         if work.cancelled() {
             return Err(FieldError::Cancelled);
         }
-        let placed: Vec<([f64; 3], f64)> = keys
+        let placed: Vec<([f64; 3], f64)> = kl
             .par_iter()
             .map_init(
-                || (Vec::new(), Vec::new()),
-                |(r, ch), &k| {
-                    let (lower, step) = edge_unpack(k);
+                || (Vec::new(), Vec::new(), Vec::new()),
+                |(r, ch, regs), &x| {
+                    let li = (x & 0xffff_ffff) as usize;
+                    let (lower, step) = edge_unpack(x >> 32);
                     let upper = [0, 1, 2].map(|a| lower[a] + offset(step)[a]);
                     let (inside_lower, cert_lower) = sign_of(lower);
                     let certified = cert_lower && sign_of(upper).1;
-                    self.vertex(lower, upper, inside_lower, certified, r, ch)
+                    self.vertex(
+                        &c.tapes[li],
+                        lower,
+                        upper,
+                        inside_lower,
+                        certified,
+                        (r, ch, regs),
+                    )
                 },
             )
             .collect();
@@ -304,9 +347,10 @@ impl Field {
             .filter(|e| e.is_finite())
             .fold(0.0, f64::max);
         let index = |k: u128| keys.binary_search(&k).expect("a vertex") as u32;
+        // In leaf order: rayon's collect keeps it.
         let triangles: Vec<[u32; 3]> = per_leaf
-            .iter()
-            .flat_map(|(t, _)| t.iter().map(|tri| tri.map(index)))
+            .par_iter()
+            .flat_map_iter(|(t, _)| t.iter().map(|tri| tri.map(index)))
             .collect();
         Ok(FieldMesh {
             positions: placed.into_iter().map(|p| p.0).collect(),
@@ -320,14 +364,19 @@ impl Field {
     /// The vertex on the edge from `lower` to `upper` (leaf units), whose
     /// ends differ in sign, `lower` inside when `inside_lower`; and its
     /// error bound (infinite when the ends' signs aren't certified).
+    #[allow(clippy::too_many_arguments)]
     fn vertex(
         &self,
+        tape: &crate::tape::Tape,
         lower: [u32; 3],
         upper: [u32; 3],
         inside_lower: bool,
         certified: bool,
-        r: &mut Vec<Interval>,
-        ch: &mut Vec<crate::tape::Choice>,
+        (r, ch, regs): (
+            &mut Vec<Interval>,
+            &mut Vec<crate::tape::Choice>,
+            &mut Vec<f64>,
+        ),
     ) -> ([f64; 3], f64) {
         let a = [0, 1, 2].map(|i| self.at(i, lower[i]));
         let b = [0, 1, 2].map(|i| self.at(i, upper[i]));
@@ -335,13 +384,12 @@ impl Field {
         // Bisect by point values, which are cheap, then certify the
         // bracket's ends by intervals; where rounding misled the point
         // values, bisect again by intervals alone.
-        let mut regs = Vec::new();
-        let inside_at =
-            |t: f64, regs: &mut Vec<f64>| eval::point(self.tape(), along(t), regs) < 0.0;
+        // Point registers are reused from vertex to vertex (#1849).
+        let inside_at = |t: f64, regs: &mut Vec<f64>| eval::point(tape, along(t), regs) < 0.0;
         let (mut lo, mut hi) = (0.0f64, 1.0f64);
         for _ in 0..BISECTIONS {
             let mid = lo + (hi - lo) / 2.0;
-            if inside_at(mid, &mut regs) == inside_lower {
+            if inside_at(mid, regs) == inside_lower {
                 lo = mid;
             } else {
                 hi = mid;
@@ -349,13 +397,13 @@ impl Field {
         }
         let holds =
             |t: f64, want: bool, r: &mut Vec<Interval>, ch: &mut Vec<crate::tape::Choice>| {
-                t == 0.0 || t == 1.0 || eval::sign(self.tape(), along(t), r, ch) == Some(want)
+                t == 0.0 || t == 1.0 || eval::sign(tape, along(t), r, ch) == Some(want)
             };
         if !(holds(lo, inside_lower, r, ch) && holds(hi, !inside_lower, r, ch)) {
             (lo, hi) = (0.0, 1.0);
             for _ in 0..BISECTIONS {
                 let mid = lo + (hi - lo) / 2.0;
-                match eval::sign(self.tape(), along(mid), r, ch) {
+                match eval::sign(tape, along(mid), r, ch) {
                     Some(inside) if inside == inside_lower => lo = mid,
                     Some(_) => hi = mid,
                     // Within rounding of zero: the vertex goes here, and
@@ -378,13 +426,15 @@ impl Field {
     }
 
     /// The mesh's outward normals, one per position, from the field's
-    /// gradient by central differences a sixteenth of a resolution wide.
-    pub fn normals(&self, m: &FieldMesh) -> Vec<[f64; 3]> {
+    /// gradient by central differences a sixteenth of a resolution wide,
+    /// each on the shortest kept tape holding its stencil.
+    pub fn normals(&self, m: &FieldMesh, c: &Classified) -> Vec<[f64; 3]> {
         let h = self.resolution() / 16.0;
         m.positions
             .par_iter()
             .map_init(Vec::new, |r, &p| {
-                let g = eval::gradient(self.tape(), p, h, r);
+                let tape = self.tape_for(c, p.map(|x| x - h), p.map(|x| x + h));
+                let g = eval::gradient(tape, p, h, r);
                 let n = ryukei::math::sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
                 if n > 0.0 {
                     g.map(|x| x / n)
@@ -562,6 +612,26 @@ mod tests {
     /// A ball meshes closed, and its mesh's volume lies within the
     /// classification's certified bound.
     #[test]
+    fn leaf_tapes_mesh_the_same_bits_and_are_shorter() {
+        let node = crate::testing::infill_bracket_miniature();
+        let f = Field::new(&node, 2.5e-4).unwrap();
+        let c = f.classify(&Work::unlimited()).unwrap();
+        assert_eq!(c.tapes.len(), c.leaves.len());
+        let full = f.tape().len();
+        let short = c.tapes.iter().map(|t| t.len()).sum::<usize>() / c.tapes.len();
+        assert!(short * 2 < full, "leaves' tapes average {short} of {full}");
+        let m = f.mesh(&c, &Work::unlimited()).unwrap();
+        // The whole tape at every corner and vertex, as 1.B meshed.
+        let whole = Classified {
+            tapes: vec![std::sync::Arc::clone(f.tape()); c.leaves.len()],
+            upper: Vec::new(),
+            ..c.clone()
+        };
+        assert_eq!(m, f.mesh(&whole, &Work::unlimited()).unwrap());
+        assert_eq!(f.normals(&m, &c), f.normals(&m, &whole));
+    }
+
+    #[test]
     fn a_ball_meshes_closed_within_its_volume_bound() {
         let ball = Node::Ball {
             place: Rigid::IDENTITY,
@@ -580,7 +650,7 @@ mod tests {
         assert!(m.vertex_error < 5e-4 * 3f64.sqrt() / 1000.0);
         let truth = 4.0 / 3.0 * core::f64::consts::PI * 1e-6;
         assert!((m.volume() - truth).abs() / truth < 0.01);
-        let n = f.normals(&m);
+        let n = f.normals(&m, &c);
         for (p, n) in m.positions.iter().zip(&n) {
             let r = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
             let dot = (p[0] * n[0] + p[1] * n[1] + p[2] * n[2]) / r;

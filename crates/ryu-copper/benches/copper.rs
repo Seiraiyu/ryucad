@@ -85,7 +85,7 @@ fn layout(count: usize) -> Layout<u32> {
                 k as u32,
                 Item {
                     layer: 0,
-                    shape: shape.clone(),
+                    shape: std::sync::Arc::new(shape.clone()),
                     net: None,
                 },
             );
@@ -181,7 +181,7 @@ fn merge_a_layer_of_2000_traces_and_pads(bencher: divan::Bencher) {
                 k,
                 Item {
                     layer: 0,
-                    shape: Shape::regions(Polarity::Positive, [r]),
+                    shape: std::sync::Arc::new(Shape::regions(Polarity::Positive, [r])),
                     net: None,
                 },
             );
@@ -250,7 +250,7 @@ fn connected_board() -> Layout<u32> {
             k,
             Item {
                 layer: (k % 2) as usize,
-                shape,
+                shape: std::sync::Arc::new(shape),
                 net: None,
             },
         );
@@ -288,7 +288,7 @@ fn connect_edit_and_query(bencher: divan::Bencher) {
     let mut c = Copper::new(&connected_board(), BodyOptions::default());
     let trace = Item {
         layer: 0,
-        shape: Shape {
+        shape: std::sync::Arc::new(Shape {
             parts: vec![Part {
                 polarity: Polarity::Positive,
                 piece: Piece::Stroke(Stroke {
@@ -300,7 +300,7 @@ fn connect_edit_and_query(bencher: divan::Bencher) {
                 }),
             }],
             ..Shape::default()
-        },
+        }),
         net: None,
     };
     bencher.bench_local(|| {

@@ -11,18 +11,27 @@ use crate::geom::{GRID, Nm, Point, Side};
 use crate::input::{Block, PartKind};
 use std::collections::BTreeMap;
 
-/// The fewest members drawn as a bus.
+/// The fewest members drawn as a bus, unless `net BUS bus` asks for it
+/// (then [`MIN_ASKED`]).
 pub const MIN_MEMBERS: usize = 4;
+/// The fewest members of a bus asked to be drawn as one (plan 18.C).
+pub const MIN_ASKED: usize = 2;
+/// The most ends a bundle has (plan 18.C): a side of a part, a block
+/// symbol's bus pin or a bus port's flag each.
+pub const MAX_ENDS: usize = 4;
 /// A member pin's stub, from its end to its entry.
 pub const STUB: Nm = 2 * GRID;
 /// An entry's run along the stub and across it: 45°.
 pub const ENTRY: Nm = GRID;
 
-/// One side of one part on a sheet: where a bundle may end.
+/// One side of one part on a sheet: where a bundle may end. A bus pin's
+/// end (`bus_pin`, plan 18.C) is the part's one pin carrying the whole
+/// bus: a block symbol's bus port, or a bus port's flag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct End {
     pub part: usize,
     pub side: Side,
+    pub bus_pin: bool,
 }
 
 /// A bus drawn on a sheet: its members and each member's pin at each end.
@@ -31,8 +40,9 @@ pub struct Bundle {
     /// Members drawn, by net index, in the bus's order.
     pub members: Vec<usize>,
     /// Each end, and each member's pin there (by pin index on the end's
-    /// part), in `members`' order. One end where the members leave the
-    /// sheet; two otherwise.
+    /// part), in `members`' order; at a bus pin's end, that pin for every
+    /// member. One end where the members leave the sheet; two to
+    /// [`MAX_ENDS`] otherwise.
     pub ends: Vec<(End, Vec<usize>)>,
 }
 
@@ -53,10 +63,25 @@ pub fn sides_on_sheet(block: &Block, on: &[usize]) -> BTreeMap<usize, Vec<(usize
     out
 }
 
+/// The pins of parts `on` carrying bus `bus` whole (plan 18.C): block
+/// symbols' bus pins and bus ports' flags.
+pub fn bus_pins_on(block: &Block, on: &[usize], bus: usize) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    for &p in on {
+        for (k, pin) in block.parts[p].pins.iter().enumerate() {
+            if pin.bus == Some(bus) {
+                out.push((p, k));
+            }
+        }
+    }
+    out
+}
+
 /// Bus `bus`'s bundle on a sheet whose pins `pins` gives: the members
-/// whose pins there are exactly one on each of two ends (or one, where
-/// `leaves` says the net continues on another sheet), at least
-/// [`MIN_MEMBERS`] of them sharing the same ends; `None` otherwise.
+/// whose pins there are each on another part (or one, where `leaves`
+/// says the net continues on another sheet), with the sheet's bus pins of
+/// the bus, two to [`MAX_ENDS`] ends in all, at least [`MIN_MEMBERS`] of
+/// them sharing the same ends; `None` otherwise.
 /// Pin sides are read in the part's own frame (a part turned turns its
 /// sides with it: the engine reads placed sides through [`bundle_with`]).
 pub fn bundle(
@@ -64,26 +89,55 @@ pub fn bundle(
     bus: usize,
     pins: &BTreeMap<usize, Vec<(usize, usize)>>,
 ) -> Option<Bundle> {
-    bundle_with(block, bus, pins, &|_| false, &|p, k| {
-        block.parts[p].pins[k].side
-    })
+    let all: Vec<usize> = (0..block.parts.len()).collect();
+    bundle_with(
+        block,
+        bus,
+        pins,
+        &bus_pins_on(block, &all, bus),
+        &|_| false,
+        &|p, k| block.parts[p].pins[k].side,
+        MIN_MEMBERS,
+    )
 }
 
-/// [`bundle`], with which nets continue on another sheet and each pin's
-/// side as placed.
+/// [`bundle`], with the sheet's bus pins of the bus, which nets continue
+/// on another sheet, each pin's side as placed, and the fewest members.
 pub fn bundle_with(
     block: &Block,
     bus: usize,
     pins: &BTreeMap<usize, Vec<(usize, usize)>>,
+    bus_pins: &[(usize, usize)],
     leaves: &dyn Fn(usize) -> bool,
     side_of: &dyn Fn(usize, usize) -> Side,
+    min: usize,
 ) -> Option<Bundle> {
-    // Each member's ends, grouped by the pair of ends they make.
+    let whole: Vec<(End, usize)> = bus_pins
+        .iter()
+        .map(|&(p, k)| {
+            (
+                End {
+                    part: p,
+                    side: side_of(p, k),
+                    bus_pin: true,
+                },
+                k,
+            )
+        })
+        .collect();
+    // Each member's ends, grouped by the ends they make.
     let mut by_ends: BTreeMap<Vec<End>, Vec<(usize, Vec<usize>)>> = BTreeMap::new();
     for &n in &block.buses[bus].members {
         let Some(list) = pins.get(&n) else { continue };
-        let want = if leaves(n) { 1 } else { 2 };
-        if list.len() != want {
+        // A member leaving the sheet has one end here, at its connector's
+        // side; any other two to `MAX_ENDS`, bus pins included.
+        let count = list.len() + whole.len();
+        let fits = if leaves(n) {
+            count == 1
+        } else {
+            (2..=MAX_ENDS).contains(&count)
+        };
+        if !fits || list.is_empty() {
             continue;
         }
         let mut ends: Vec<(End, usize)> = list
@@ -93,16 +147,22 @@ pub fn bundle_with(
                     End {
                         part: p,
                         side: side_of(p, k),
+                        bus_pin: false,
                     },
                     k,
                 )
             })
+            .chain(whole.iter().copied())
             .collect();
         ends.sort();
-        if ends.len() == 2 && ends[0].0.part == ends[1].0.part {
+        if ends.windows(2).any(|w| w[0].0.part == w[1].0.part) {
             continue;
         }
         if ends.iter().any(|(e, _)| !e.side.horizontal()) {
+            continue;
+        }
+        // A bus pin's end alone with the members leaving: nothing to join.
+        if ends.len() == 1 && ends[0].0.bus_pin {
             continue;
         }
         let key: Vec<End> = ends.iter().map(|(e, _)| *e).collect();
@@ -113,7 +173,7 @@ pub fn bundle_with(
     let (ends, members) = by_ends
         .into_iter()
         .max_by(|a, b| a.1.len().cmp(&b.1.len()).then(b.0.cmp(&a.0)))?;
-    if members.len() < MIN_MEMBERS {
+    if members.len() < min {
         return None;
     }
     Some(Bundle {
@@ -286,6 +346,50 @@ mod tests {
             .push(testing::resistor("r1", "R1", "1k", [Some(3), Some(4)]));
         let ends = sides_on_sheet(&b, &every_part(&b));
         assert!(bundle(&b, 0, &ends).is_none(), "three members aren't a bus");
+    }
+
+    #[test]
+    fn a_member_on_three_parts_makes_a_three_ended_bundle() {
+        // u1's right to both u2's and u3's left: three ends (plan 18.C).
+        let mut b = named(&["D0", "D1", "D2", "D3"]);
+        let side = io_pins();
+        b.parts.push(testing::ic("u1", "U1", "A", &[], &side));
+        b.parts.push(testing::ic("u2", "U2", "B", &side, &[]));
+        b.parts.push(testing::ic("u3", "U3", "C", &side, &[]));
+        let ends = sides_on_sheet(&b, &every_part(&b));
+        let found = bundle(&b, 0, &ends).expect("a bundle");
+        assert_eq!(found.members, vec![0, 1, 2, 3]);
+        assert_eq!(found.ends.len(), 3);
+        assert!(found.ends.iter().all(|(e, _)| !e.bus_pin));
+        // Five ends are more than a bus is drawn with.
+        b.parts.push(testing::ic("u4", "U4", "D", &side, &[]));
+        b.parts.push(testing::ic("u5", "U5", "E", &side, &[]));
+        let ends = sides_on_sheet(&b, &every_part(&b));
+        assert!(bundle(&b, 0, &ends).is_none(), "five ends");
+    }
+
+    #[test]
+    fn a_bus_pin_is_an_end_for_every_member() {
+        // u1's four pins, and a block symbol's one bus pin carrying them.
+        let mut b = named(&["D0", "D1", "D2", "D3"]);
+        b.parts.push(testing::ic("u1", "U1", "A", &[], &io_pins()));
+        let mut sym = testing::ic(
+            "k1",
+            "K1",
+            "Bank",
+            &[("D", crate::input::PinKind::Bidirectional, None)],
+            &[],
+        );
+        sym.pins[0].bus = Some(0);
+        b.parts.push(sym);
+        assert_eq!(bus_pins_on(&b, &every_part(&b), 0), vec![(1, 0)]);
+        let ends = sides_on_sheet(&b, &every_part(&b));
+        let found = bundle(&b, 0, &ends).expect("a bundle");
+        assert_eq!(found.members, vec![0, 1, 2, 3]);
+        assert_eq!(found.ends.len(), 2);
+        let pin_end = found.ends.iter().find(|(e, _)| e.bus_pin).expect("its pin");
+        assert_eq!(pin_end.0.part, 1);
+        assert_eq!(pin_end.1, vec![0, 0, 0, 0]);
     }
 
     /// Four IO pins on nets 0 to 3.

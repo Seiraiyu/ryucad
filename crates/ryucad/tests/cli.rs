@@ -1653,6 +1653,9 @@ fn every_protocol_method_has_a_command() {
         ("holes.list", &["holes"]),
         ("forms.list", &["forms"]),
         ("holes.check", &["holes"]),
+        ("fasteners.list", &["fasteners"]),
+        ("fasteners.check", &["fasteners", "check"]),
+        ("fasteners.place", &["fasteners", "place"]),
         ("mass", &["mass"]),
         ("sheet.get", &["sheet"]),
         ("envelope", &["envelope"]),
@@ -1784,6 +1787,63 @@ fn every_protocol_method_has_a_command() {
 
 /// `feature types`: the registry read back, the same in process and
 /// through the daemon; `feature add --help` names every type (design 541).
+#[test]
+fn a_gyroid_block_from_the_cli() {
+    let p = Pair::new();
+    p.ok(&["init"]);
+    p.ok(&["part", "create", "p"]);
+    let tree = r#"{"node": "intersect", "of": [
+        {"node": "sheet", "thickness": "1 mm", "of": {"node": "tpms", "kind": "gyroid", "cell": "8 mm"}},
+        {"node": "box", "size": ["16 mm", "16 mm", "8 mm"]}]}"#;
+    p.ok(&[
+        "feature",
+        "add",
+        "p",
+        "field",
+        "--id",
+        "infill",
+        "--node",
+        tree,
+        "--resolution",
+        "0.5mm",
+    ]);
+    let types = p.ok(&["feature", "types", "field"]);
+    let t = &types["types"][0];
+    assert_eq!(t["fields"], json!(["node", "resolution"]));
+    let nodes: Vec<&str> = t["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["node"].as_str().unwrap())
+        .collect();
+    assert_eq!(nodes.len(), 15);
+    assert!(nodes.contains(&"tpms") && nodes.contains(&"field") && nodes.contains(&"distance"));
+    p.fails(
+        &[
+            "feature", "add", "p", "field", "--id", "bad", "--node", "[1]",
+        ],
+        "usage",
+        2,
+    );
+    p.fails(
+        &[
+            "feature",
+            "add",
+            "p",
+            "field",
+            "--id",
+            "g",
+            "--resolution",
+            "1mm",
+            "--node",
+            r#"{"node": "tpms", "kind": "gyroid", "cell": "8 mm"}"#,
+        ],
+        "field_unbounded",
+        1,
+    );
+    p.ok(&["feature", "edit", "p", "infill", "--resolution", ""]);
+}
+
 #[test]
 fn feature_types_lists_what_each_type_takes() {
     let p = Pair::new();
@@ -12038,7 +12098,7 @@ fn skills_install_where_asked_and_list_their_state() {
     };
     let (_, v) = run(&["skills", "list"]);
     let states = v["result"]["installed"].as_array().unwrap();
-    assert_eq!(states.len(), 5, "{v}");
+    assert_eq!(states.len(), 6, "{v}");
     assert!(states.iter().all(|s| s["state"] == "missing"), "{v}");
     // A foreign folder of a shipped name is left alone, with a warning.
     let skills = claude.join("skills");
@@ -12059,7 +12119,7 @@ fn skills_install_where_asked_and_list_their_state() {
     // Into --dir (relative to the folder it runs in): every skill, stamped
     // and marked.
     let (_, v) = run(&["skills", "install", "--dir", "other"]);
-    assert_eq!(v["result"]["installed"].as_array().unwrap().len(), 5, "{v}");
+    assert_eq!(v["result"]["installed"].as_array().unwrap().len(), 6, "{v}");
     let other = dir.path().join("other");
     let md = fs::read_to_string(other.join("ryucad-start/SKILL.md")).unwrap();
     assert!(
@@ -12544,6 +12604,161 @@ fn the_catalogue_reads_jlcmc_live() {
 }
 
 /// ryucad 46.D: bought parts placed, updated and listed from the CLI.
+/// `top` (counterbored for an ISO 4762 M3) on `base` (M3 tapped 6
+/// deep), instances `t` and `b` of assembly `frame`, in both projects.
+fn fastener_frame(p: &Pair) {
+    p.ok(&["init", "--unit", "mm"]);
+    for (id, z, spec) in [
+        ("top", "5", "CBORE ISO4762 M3 THRU"),
+        ("base", "10", "M3x0.5-6H 6 DEEP, DRILL 8 DEEP 118DEG"),
+    ] {
+        p.ok(&["part", "create", id]);
+        p.ok(&[
+            "feature",
+            "add",
+            id,
+            "box",
+            "--id",
+            "b",
+            "--param",
+            "x=20",
+            "--param",
+            "y=20",
+            "--param",
+            &format!("z={z}"),
+        ]);
+        p.ok(&[
+            "feature",
+            "add",
+            id,
+            "point",
+            "--id",
+            "c",
+            "--by",
+            "coordinates",
+            "--coordinates",
+            &format!("10mm,10mm,{z}mm"),
+        ]);
+        p.ok(&[
+            "feature",
+            "add",
+            id,
+            "hole",
+            "--id",
+            "h",
+            "--spec",
+            spec,
+            "--target",
+            "b",
+            "--at",
+            &format!("{id}/c"),
+        ]);
+    }
+    p.ok(&["part", "create", "frame", "--assembly"]);
+    p.ok(&[
+        "feature", "add", "frame", "instance", "--id", "b", "--of", "base", "--fixed",
+    ]);
+    p.ok(&[
+        "feature", "add", "frame", "instance", "--id", "t", "--of", "top", "--origin", "0,0,10",
+    ]);
+}
+
+#[test]
+fn fastener_joints_and_their_check_from_the_cli() {
+    let p = Pair::new();
+    fastener_frame(&p);
+    let v = p.ok(&["fasteners", "frame"]);
+    assert_eq!(v["count"], 1, "{v}");
+    assert_eq!(v["joints"][0]["id"], "frame/t/top/h/a");
+    let v = p.ok(&["fasteners", "check", "frame"]);
+    assert_eq!(v["findings"][0]["code"], "hole_unfastened", "{v}");
+    let v = p.ok(&["check", "--fasteners"]);
+    assert!(v.to_string().contains("hole_unfastened"), "{v}");
+    p.fails(&["fasteners", "top"], "wrong_part_kind", 1);
+    p.fails(
+        &["fasteners", "frame", "--protrusion", "0"],
+        "invalid_param",
+        1,
+    );
+}
+
+/// ryucad 50.B: what the check finds placed from the CLI, as an agent
+/// would: dry run, place, check, undo, and the check's own fix.
+#[test]
+fn fasteners_placed_from_the_cli() {
+    let p = Pair::new();
+    fastener_frame(&p);
+    p.write(
+        "components.json",
+        r#"{"format":2,"kind":"ryucad.components","series":{"ACME":{"family":"socket_head_screw","sizes":{"M3":{"thread":"iso_metric:M3","lengths":["6 mm","8 mm","10 mm"],"head_diameter":"5.5 mm","head_height":"3 mm","socket_across_flats":"2.5 mm","socket_depth":"1.3 mm"}}}}}"#,
+    );
+    // A placed screw's properties give the project an ID: one for both,
+    // so the two ways answer alike.
+    p.write(
+        "ryucad.json",
+        "{\n  \"default_unit\": \"mm\",\n  \"format\": 2,\n  \"kind\": \"ryucad.project\",\n  \"project\": \"0123456789abcdef0123456789abcdef\"\n}\n",
+    );
+    let v = p.ok(&["fasteners", "check", "frame"]);
+    let found = &v["findings"][0];
+    assert_eq!(found["code"], "hole_unfastened", "{v}");
+    let fix = found["fixes"][0].clone();
+    assert_eq!(fix["method"], "fasteners.place", "{v}");
+    let joint = fix["params"]["joints"][0].as_str().unwrap().to_owned();
+    let files = |root: &Path| -> Vec<(String, Vec<u8>)> {
+        let mut out = Vec::new();
+        let mut stack = vec![root.join("parts")];
+        while let Some(d) = stack.pop() {
+            for e in fs::read_dir(&d).unwrap() {
+                let path = e.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else {
+                    let rel = path
+                        .strip_prefix(root)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    out.push((rel, fs::read(&path).unwrap()));
+                }
+            }
+        }
+        out.sort();
+        out
+    };
+    let before = files(&p.direct);
+    let v = p.ok(&[
+        "fasteners",
+        "place",
+        "frame",
+        "--all",
+        "--screw",
+        "ACME",
+        "--dry-run",
+    ]);
+    assert_eq!(v["placed"][0]["pieces"][0]["part"], "acme-m3-l6", "{v}");
+    assert_eq!(files(&p.direct), before, "a dry run writes nothing");
+    let v = p.ok(&["fasteners", "place", "frame", "--all", "--screw", "ACME"]);
+    assert_eq!(v["placed"][0]["pieces"][0]["instance"], "h-screw", "{v}");
+    let placed = files(&p.direct);
+    assert_ne!(placed, before);
+    let v = p.ok(&["fasteners", "check", "frame"]);
+    assert_eq!(v["findings"], serde_json::json!([]), "{v}");
+    // The daemon logged it as one change: one undo takes it all back.
+    let (code, v) = p.run_in(&p.daemon, "", &["undo"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(files(&p.daemon), before);
+    let (_, v) = p.run_in(&p.daemon, "", &["fasteners", "check", "frame"]);
+    assert_eq!(v["result"]["findings"][0]["code"], "hole_unfastened", "{v}");
+    // The check's fix, as its own command, writes what --all did.
+    let (code, v) = p.run_in(
+        &p.daemon,
+        "",
+        &["fasteners", "place", "frame", "--joint", &joint],
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(files(&p.daemon), placed);
+}
+
 #[test]
 fn components_are_placed_from_the_cli() {
     let p = Pair::new();
@@ -12617,5 +12832,5 @@ fn components_are_placed_from_the_cli() {
     ]);
     assert_eq!(u["changed"], serde_json::json!(["length"]));
     let f = p.ok(&["components", "families"]);
-    assert_eq!(f["families"].as_array().unwrap().len(), 6);
+    assert_eq!(f["families"].as_array().unwrap().len(), 8);
 }

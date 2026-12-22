@@ -17,6 +17,8 @@ invalid_document exit 1 "Invalid document"
   expected any An older spelling of `wanted`, carried beside it.
   line num The line at fault, from 1 (a batch file's JSON lines, ryueda 15.B).
   eco str The ECO whose file is at fault.
+  design str The design whose file is at fault.
+  block str The block whose file is at fault (ryueda: a block laid out or drawn).
 
 invalid_param exit 1 "Invalid param"
   param str The parameter at fault, by its name in the request or the file.
@@ -144,6 +146,7 @@ duplicate_id exit 1 "Duplicate ID"
   class str The class taken.
   board str The board taken.
   dependency str The dependency taken.
+  rule str The user rule's full layered ID taken (ryueda 18.D).
   project str The project ID taken.
   view str The view taken.
 
@@ -168,6 +171,8 @@ not_found exit 1 "Not found"
   layers arr The layers there are.
   board str The board asked for.
   boards arr The boards there are.
+  rule str The user rule asked for, by its full layered ID (ryueda 18.D).
+  rules arr The user rules in effect, by full ID.
   after str The feature to insert after.
   before str The feature to insert before.
   finding str The finding asked for.
@@ -223,6 +228,7 @@ not_found exit 1 "Not found"
   unresolved any What didn't resolve.
   errors any Why each place looked failed.
   hole str The hole asked for.
+  places arr The places there are: a hole's place keys.
   reason str Why, as a word agents branch on (`no_hole`).
   seed any The reference's seed.
   axis any The axis asked for.
@@ -262,6 +268,7 @@ profile_invalid exit 1 "Profile invalid"
 
 invalid_extent exit 1 "Invalid extent"
   feature str The feature whose extent it is.
+  place str The hole's place that drills away from its targets.
   role str The role at fault (`axis`).
   reference str The reference it extends to.
   kernel str What ryukei said, as text.
@@ -340,6 +347,61 @@ net_ambiguous exit 1 "Net ambiguous"
   nets arr Each net it names: `{id, name}`, by ID.
   design str The design whose nets were searched, for a design's net.
   block str The block whose nets were searched, for a block's net.
+
+bus_member_duplicate exit 1 "Bus member duplicate"
+  block str The block holding the bus.
+  bus str The bus, by its name.
+  member str The member listed twice.
+
+bus_width_mismatch exit 1 "Bus width mismatch"
+  instance str The instance whose port is mapped.
+  port str The bus port, by its name.
+  port_width num How many members the port's bus has.
+  bus str The parent's bus it is mapped to, by its name.
+  bus_width num How many members that bus has.
+  param str The request parameter that mapped it, for a write refused.
+
+bus_port_unmapped exit 1 "Bus port unmapped"
+  block str The block whose bus port it is.
+  port str The bus port, by its name.
+  instances arr The instances that leave it unmapped.
+
+bus_member_unused exit 1 "Bus member unused"
+  block str The block holding the bus.
+  bus str The bus, by its name.
+  net str The member net no pin or port uses, by its name.
+
+harness_invalid exit 1 "Harness invalid"
+  harness str The harness type, by its reference.
+  cycle arr For a cycle, the types it passes through, the first again last.
+
+harness_type_mismatch exit 1 "Harness type mismatch"
+  instance str The instance whose port is mapped.
+  port str The harness port, by its name.
+  port_type str The port's harness type, by its reference.
+  harness str The parent's harness it is mapped to, by its name.
+  harness_type str That harness's type, by its reference.
+  param str The request parameter that mapped it, for a write refused.
+
+harness_member_missing exit 1 "Harness member missing"
+  block str The block holding the harness.
+  harness str The harness, by its name.
+  member str The leaf member bound to no net (`SPI.SCK`).
+
+harness_member_extra exit 1 "Harness member extra"
+  block str The block holding the harness.
+  harness str The harness, by its name.
+  binding str The binding naming no member of the type.
+
+harness_port_unmapped exit 1 "Harness port unmapped"
+  block str The block whose harness port it is.
+  port str The harness port, by its name.
+  instances arr The instances that leave it unmapped.
+
+sch_harness_unbundled exit 1 "Sch harness unbundled"
+  sheet str The sheet, by its block.
+  harness str The harness, by its name.
+  members arr Its members drawn as separate nets.
 
 import_exists exit 1 "Import exists"
   name str The import's name, as `imports/<name>.json` records it.
@@ -492,6 +554,100 @@ measure_check_failed exit 1 "Measure check failed"
   range any Its range as written (null without one).
   status str Its status now: fail, failed, measured or outdated.
 
+board_document_not_found exit 1 "Board document not found"
+  board str The board the document was asked of.
+  document str The document ID asked for.
+  documents arr The documents the board has, by ID.
+
+dwg_view_overlap exit 1 "Dwg view overlap"
+  board str The board the document is of.
+  document str The board document.
+  sheet str The sheet, by key.
+  views arr The two views, by key.
+  lint bool Always true: a drawing lint finding.
+  points num What the finding takes from its sheet's score.
+  fixes arr Op batches for `board document edit` that each fix it.
+
+dwg_outside exit 1 "Dwg outside"
+  board str The board the document is of.
+  document str The board document.
+  sheet str The sheet, by key.
+  annotation str The annotation or view past the drawing area, by key.
+  lint bool Always true: a drawing lint finding.
+  points num What the finding takes from its sheet's score.
+  fixes arr Op batches for `board document edit` that each fix it.
+
+dwg_text_overlap exit 1 "Dwg text overlap"
+  board str The board the document is of.
+  document str The board document.
+  sheet str The sheet, by key.
+  annotations arr The two annotations, by key.
+  lint bool Always true: a drawing lint finding.
+  points num What the finding takes from its sheet's score.
+  fixes arr Op batches for `board document edit` that each fix it.
+
+dwg_dimension_crossing exit 1 "Dwg dimension crossing"
+  board str The board the document is of.
+  document str The board document.
+  sheet str The sheet, by key.
+  annotations arr The two dimensions, by key.
+  lint bool Always true: a drawing lint finding.
+  points num What the finding takes from its sheet's score.
+  fixes arr Op batches for `board document edit` that each fix it.
+
+dwg_overall_undimensioned exit 1 "Dwg overall undimensioned"
+  board str The board the document is of.
+  document str The board document.
+  sheet str The sheet, by key.
+  extent str The extent with no dimension: x or y.
+  lint bool Always true: a drawing lint finding.
+  points num What the finding takes from its sheet's score.
+  fixes arr Op batches for `board document edit` that each fix it.
+
+dwg_drill_table_missing exit 1 "Dwg drill table missing"
+  board str The board the document is of.
+  document str The board document.
+  sheet str The sheet, by key.
+  lint bool Always true: a drawing lint finding.
+  points num What the finding takes from its sheet's score.
+  fixes arr Op batches for `board document edit` that each fix it.
+
+dwg_stackup_missing exit 1 "Dwg stackup missing"
+  board str The board the document is of.
+  document str The board document.
+  sheet str The sheet, by key.
+  layers num The board's copper layers.
+  lint bool Always true: a drawing lint finding.
+  points num What the finding takes from its sheet's score.
+  fixes arr Op batches for `board document edit` that each fix it.
+
+dwg_bottom_view_missing exit 1 "Dwg bottom view missing"
+  board str The board the document is of.
+  document str The board document.
+  sheet str The sheet, by key.
+  parts num The parts placed on the bottom.
+  lint bool Always true: a drawing lint finding.
+  points num What the finding takes from its sheet's score.
+  fixes arr Op batches for `board document edit` that each fix it.
+
+dwg_bom_missing exit 1 "Dwg BOM missing"
+  board str The board the document is of.
+  document str The board document.
+  sheet str The sheet, by key.
+  lint bool Always true: a drawing lint finding.
+  points num What the finding takes from its sheet's score.
+  fixes arr Op batches for `board document edit` that each fix it.
+
+dwg_field_missing exit 1 "Dwg field missing"
+  board str The board the document is of.
+  document str The board document.
+  sheet str The sheet, by key.
+  field str The field a note asks for.
+  annotation str The note, by key.
+  lint bool Always true: a drawing lint finding.
+  points num What the finding takes from its sheet's score.
+  fixes arr Op batches for `board document edit` that each fix it.
+
 sym_pin_inward exit 1 "Sym pin inward"
   at arr The pin's connection point, [x, y] nm in the symbol's frame.
   side str The side it points to now, back across its body.
@@ -504,11 +660,112 @@ sym_active_low exit 1 "Sym active low"
   want str The name in the standards' active-low form.
   fixes arr The ops that rename the pin so.
 
+lint_rule exit 1 "Lint rule"
+  rule str The rule's full layered ID (`org:active_low_n`, `lib/parts:vdd_decoupling`, `project:led_left`).
+  layer str The rule's layer: `org`, `lib/<alias>` or `project`.
+  code str The finding's lint code, `user_<id>`.
+  refs arr What the finding names, by key.
+  block str The block it was judged in.
+  sheet str The sheet it is bound to.
+
+lint_mandatory exit 1 "Lint mandatory"
+  rule str The rule's full layered ID.
+  layer str The rule's layer: `org` or `lib/<alias>`.
+  code str The finding's lint code, `user_<id>`.
+  refs arr What the finding names, by key.
+  block str The block it was judged in.
+  sheet str The sheet it is bound to.
+
+rule_invalid exit 1 "Rule invalid"
+  rule str The rule's full layered ID, when its file names one.
+
+rule_overridden exit 1 "Rule overridden"
+  rule str The rule whose derived instruction gave way.
+  instruction str That instruction, in the agent's words.
+  by any The instruction it gave way to, by ID; null where it couldn't hold at all.
+
 title_block_invalid exit 1 "Title block invalid"
 
 title_block_image_unsupported exit 1 "Title block image unsupported"
   source str The source file, as the import names it.
   item str The source item left out of the title block.
+
+sch_input_floating exit 1 "Sch input floating"
+  occurrence str The occurrence the finding is about, by its flattened reference.
+  block str The block that draws it.
+  no_net bool Whether the input is on no net (lint only: ERC's pin_unconnected says it in check).
+
+sch_decoupling_missing exit 1 "Sch decoupling missing"
+  occurrence str The occurrence the finding is about, by its flattened reference.
+  block str The block that draws it.
+  want str What the part's decoupling asks for (`2x100nF+1x4.7uF`).
+  found str The capacitors to ground found near the pin.
+
+sch_pull_missing exit 1 "Sch pull missing"
+  occurrence str The occurrence the finding is about, by its flattened reference.
+  block str The block that draws it.
+  net str The net, by its flattened name.
+
+sch_level_mismatch exit 1 "Sch level mismatch"
+  occurrence str The occurrence the finding is about, by its flattened reference.
+  block str The block that draws it.
+  driver str Where the driver's level comes from (its domain rail).
+  driver_level str The driver's level (`3.3 V`).
+  input_level str The input's working voltage (`5 V`).
+
+sch_input_overvoltage exit 1 "Sch input overvoltage"
+  occurrence str The occurrence the finding is about, by its flattened reference.
+  block str The block that draws it.
+  level str The net's level.
+  limit str The most the input takes.
+  limit_from str Where the limit comes from: its pin data's tolerance, or its working voltage plus 0.3 V.
+
+sch_cap_rating exit 1 "Sch cap rating"
+  occurrence str The occurrence the finding is about, by its flattened reference.
+  block str The block that draws it.
+  rating str The capacitor's voltage_rating.
+  across str The voltage across it.
+  factor num The margin asked for, times the voltage across it.
+
+sch_resistor_power exit 1 "Sch resistor power"
+  occurrence str The occurrence the finding is about, by its flattened reference.
+  block str The block that draws it.
+  dissipates str What it dissipates between its two rails.
+  rating str Its power_rating.
+  factor num The share of its rating it may dissipate.
+
+sch_regulator_input exit 1 "Sch regulator input"
+  occurrence str The occurrence the finding is about, by its flattened reference.
+  block str The block that draws it.
+  level str The input rail's level.
+  max str The regulator's max_input_voltage.
+
+sch_connector_unprotected exit 1 "Sch connector unprotected"
+  occurrence str The occurrence the finding is about, by its flattened reference.
+  block str The block that draws it.
+  connector str The connector, by designator.
+  pin str The connector's pin the net leaves by.
+  net str The net, by its flattened name.
+
+sch_testpoint_missing exit 1 "Sch testpoint missing"
+  occurrence str The occurrence the finding is about, by its flattened reference.
+  block str The block that draws it.
+  net str The net, by its flattened name.
+
+sch_name_convention exit 1 "Sch name convention"
+  occurrence str The occurrence the finding is about, by its flattened reference.
+  block str The block that draws it.
+  kind str Which convention: `active_low`, `rail` or `prefix`.
+  name str The name as written.
+  want str What the standards ask for.
+
+sch_part_sourcing exit 1 "Sch part sourcing"
+  occurrence str The occurrence the finding is about, by its flattened reference.
+  block str The block that draws it.
+  libcomp str The library component, by its reference.
+  kind str `single_source`, or the supply code carried.
+  mpn str Its manufacturer part number.
+  supply_code str The supply finding's code, when one is carried.
 
 board_clash exit 1 "Board clash"
   board str The board, by ID.
@@ -671,6 +928,31 @@ drc_via_in_pad exit 1 "DRC via in pad"
   rule_kind str `via_in_pad`.
   fix str How to clear it.
 
+drc_mask_sliver exit 1 "DRC mask sliver"
+  layer str The mask layer (`mask.top`, `mask.bottom`).
+  width_nm num The mask web between the openings, in nanometres.
+  rule_nm num The least web the rule asks, in nanometres.
+  rule str Where that came from: `rule:<id>`, `class:<id>`, `board` or `preset:<name>`.
+  rule_kind str `mask_sliver_min`.
+  at arr The web's narrowest point's two ends, in nanometres.
+  uncertain bool Whether the verdict is uncertain.
+
+drc_mask_on_pad exit 1 "DRC mask on pad"
+  layer str The mask layer.
+  change_nm num The opening's change from the pad on each side (negative: smaller), in nanometres.
+  rule str Where the change came from: `pad`, `footprint`, `rule:<id>`, `class:<id>`, `board` or `preset:<name>`.
+  rule_kind str `mask.expansion`.
+
+drc_paste_forbidden exit 1 "DRC paste forbidden"
+  layer str The paste layer.
+  fix str How to clear it.
+
+drc_paste_off_pad exit 1 "DRC paste off pad"
+  layer str The paste layer.
+  change_nm num The paste opening's change from the pad on each side, in nanometres.
+  rule str Where the change came from, as `drc_mask_on_pad`'s.
+  rule_kind str `paste.margin`.
+
 silk_ref_overlap exit 1 "Silk ref overlap"
   layer str The silk layer the two designators overlap on.
   uncertain bool Whether the verdict is uncertain.
@@ -711,6 +993,20 @@ preset_layers_mismatch exit 1 "Preset layers mismatch"
   preset_layers num Its copper layers.
   layers num The board's copper layers.
   presets arr The presets with the board's count: `board edit --preset` takes one.
+
+board_stackup_unoffered exit 1 "Board stackup unoffered"
+  preset str The board's preset.
+  offered arr The builds it offers: `board edit --stackup template:<id>` takes one.
+
+stackup_role exit 1 "Stackup role"
+  layer str The plane layer.
+  nets arr Its plane's nets.
+  net str The net whose tracks it carries.
+  tracks num How many of that net's tracks it carries.
+
+stackup_plane_empty exit 1 "Stackup plane empty"
+  layer str The plane layer.
+  net str The plane net with no pour on it.
 
 rule_below_preset exit 1 "Rule below preset"
   floor_nm num The preset's floor, in nanometres.
@@ -753,7 +1049,90 @@ pour_empty exit 1 "Pour empty"
 
 pour_thermal_starved exit 1 "Pour thermal starved"
   spokes num The thermal spokes that reach the pad.
-  wanted num The spokes wanted: 2.
+  wanted num The spokes wanted: the connection's resolved count, else 2 (ryueda 16.C).
+  rule str Where the wanted count came from: `pad`, `rule:<id>`, `pour`, `class:<id>`, `board` or `ryueda`.
+
+pour_neck exit 1 "Pour neck"
+  net str The pour's net.
+  layer str The copper layer.
+  at arr Where the neck is: `[x, y]`, nanometres.
+  width_nm num The fill's narrowest neck there, to 1 µm below.
+  rule_nm num The least neck the rule asks, in nanometres.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `plane_neck_min`.
+
+copper_antenna exit 1 "Track end touching nothing"
+  net str The net.
+  layer str The copper layer.
+  at arr The open end: `[x, y]`, nanometres.
+  length_nm num The stub's length from its last junction, in nanometres.
+  via str The via, by ID, when the antenna is a via.
+  reach_nm num How far from `at` the finding looks, in nanometres: an edit nearer judges it again.
+
+copper_acute_angle exit 1 "Acute copper angle"
+  net str The net.
+  layer str The copper layer.
+  at arr The angle's corner: `[x, y]`, nanometres.
+  angle_mdeg num The angle, in millidegrees.
+  rule_mdeg num The least angle the rule asks, in millidegrees.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `acute_angle_min`.
+  with str What the track meets there: `track`, `pad` or `pour`.
+
+copper_sliver exit 1 "Copper sliver"
+  net str The net.
+  layer str The copper layer.
+  at arr Where the sliver is: `[x, y]`, nanometres.
+  width_nm num The sliver's width, to 1 µm below.
+  rule_nm num The least width the rule asks, in nanometres.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `copper_sliver_min`.
+  reach_nm num How far from `at` the finding looks, in nanometres: an edit nearer judges it again.
+
+drc_layer_pair exit 1 "Via span outside the layer pairs"
+  from str The via's first layer.
+  to str Its last layer.
+  allowed arr The layer pairs the rule allows, as `[from, to]` names.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `layer_pairs`.
+
+smd_to_corner exit 1 "Pad exit shorter than its straight run"
+  net str The net.
+  layer str The copper layer.
+  at arr The bend: `[x, y]`, nanometres.
+  length_nm num The straight run from the pad's edge to the bend.
+  rule_nm num The least straight run the rule asks, in nanometres.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `smd_to_corner`.
+
+smd_neck exit 1 "Track wider than its pad allows"
+  net str The net.
+  width_nm num The track's width, in nanometres.
+  pad_nm num The pad's narrower side, in nanometres.
+  share_ppm num The track's width as a share of that side, in parts per million.
+  rule_ppm num The largest share the rule allows, in parts per million.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `smd_neck`.
+
+smd_entry exit 1 "Track entering a pad where it shouldn't"
+  net str The net.
+  side str Where the track enters: `end`, `side` or `round`.
+  corner bool Whether it enters at a corner.
+  angle_mdeg num Its angle off the edge's normal, in millidegrees.
+  at arr Where it enters: `[x, y]`, nanometres.
+  wanted obj The rule's `sides`, `corners` and `angle`.
+  broken arr Which of them the entry breaks: `sides`, `corner`, `angle`.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `smd_entry`.
+
+smd_to_plane exit 1 "Pad far from its plane's via"
+  net str The net.
+  length_nm num The copper path from the pad to the plane's via, or null when none reaches.
+  reached bool Whether any via into the plane was reached.
+  via str The nearest via into the plane, by ID, or null.
+  rule_nm num The longest path the rule allows, in nanometres.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `smd_to_plane_max`.
 
 route_blocked exit 1 "Route blocked"
   by str What blocked the route, by its board reference.
@@ -790,6 +1169,70 @@ silk_off_board exit 1 "Silk off board"
   layer str The silk layer it's on.
   outside bool Whether it lies wholly outside the outline, rather than across it.
   uncertain bool Whether the verdict is uncertain.
+  rule_nm num The silk to edge clearance asked, in nanometres (ryueda 16.B).
+  rule str Where that came from.
+  rule_kind str `silk_to_edge`.
+  fixes arr Up to three `board place … --ref-at … --ref-rotation …` commands that land the designator clean, in the part's frame (#1488), each with `ref_at`, `ref_rotation_mdeg` and `board_at`.
+  fixes_none str Why there are no fixes: `no_room` (no site within 3 mm clears the silk rules).
+
+silk_over_pad exit 1 "Silk over pad"
+  layer str The silk layer.
+  distance_nm num The silk's distance from the opening, 0 where it touches or overlaps, in nanometres.
+  rule_nm num The silk to mask clearance asked, in nanometres.
+  rule str Where that came from.
+  rule_kind str `silk_to_mask`.
+  designator bool Whether the silk is the part's designator.
+  uncertain bool Whether the verdict is uncertain.
+  fixes arr Up to three `board place … --ref-at … --ref-rotation …` commands that land the designator clean, in the part's frame (#1488), each with `ref_at`, `ref_rotation_mdeg` and `board_at`.
+  fixes_none str Why there are no fixes: `no_room` (no site within 3 mm clears the silk rules).
+
+silk_over_via exit 1 "Silk over via"
+  layer str The silk layer.
+  distance_nm num The silk's distance from the via's disc, 0 where it touches, in nanometres.
+  rule_nm num The silk to via clearance asked, in nanometres.
+  rule str Where that came from.
+  rule_kind str `silk_to_via`.
+  designator bool Whether the silk is the part's designator.
+  uncertain bool Whether the verdict is uncertain.
+  fixes arr Up to three `board place … --ref-at … --ref-rotation …` commands that land the designator clean, in the part's frame (#1488), each with `ref_at`, `ref_rotation_mdeg` and `board_at`.
+  fixes_none str Why there are no fixes: `no_room` (no site within 3 mm clears the silk rules).
+
+silk_overlap exit 1 "Silk overlap"
+  layer str The silk layer.
+  distance_nm num The two silks' distance, 0 where they touch, in nanometres.
+  rule_nm num The silk to silk clearance asked, in nanometres.
+  rule str Where that came from.
+  rule_kind str `silk_to_silk`.
+  designators arr Whether each of the two (in `refs` order) is a designator.
+  uncertain bool Whether the verdict is uncertain.
+  fixes arr Up to three `board place … --ref-at … --ref-rotation …` commands that land the designator clean, in the part's frame (#1488), each with `ref_at`, `ref_rotation_mdeg` and `board_at`.
+  fixes_none str Why there are no fixes: `no_room` (no site within 3 mm clears the silk rules).
+
+silk_text_small exit 1 "Silk text small"
+  layer str The silk layer.
+  height_nm num The designator's height, in nanometres.
+  stroke_nm num Its stroke, in nanometres.
+  height_min_nm any The least height asked, in nanometres; null when none is.
+  stroke_min_nm any The least stroke asked, in nanometres; null when none is.
+  rule any Where the rule it misses came from.
+  rule_kind str `silk_text`.
+
+designator_unreadable exit 1 "Designator unreadable"
+  layer str The silk layer.
+  reading_mdeg num The designator's angle as read from its side, millidegrees.
+  field_mdeg num Its field's rotation in the part's frame, millidegrees.
+  orientation str What the rule allows: `two` or `four`.
+  rule str Where that came from.
+  rule_kind str `designator_orientation`.
+  fixes arr Up to three `board place … --ref-at … --ref-rotation …` commands that land the designator clean, in the part's frame (#1488), each with `ref_at`, `ref_rotation_mdeg` and `board_at`.
+  fixes_none str Why there are no fixes: `no_room` (no site within 3 mm clears the silk rules).
+
+designator_under_part exit 1 "Designator under part"
+  layer str The silk layer.
+  under str The part whose courtyard covers it, as `<board>:<designator>`.
+  uncertain bool Whether the verdict is uncertain.
+  fixes arr Up to three `board place … --ref-at … --ref-rotation …` commands that land the designator clean, in the part's frame (#1488), each with `ref_at`, `ref_rotation_mdeg` and `board_at`.
+  fixes_none str Why there are no fixes: `no_room` (no site within 3 mm clears the silk rules).
 
 pair_crossed exit 1 "Pair crossed"
   nets arr The pair's two nets.
@@ -855,6 +1298,17 @@ drc_reference_void exit 1 "DRC reference void"
   layer str The track's layer.
   reference str The reference layer that doesn't cover it.
   uncertain bool Whether the cover is within the fill's error bound.
+
+drc_reference_split exit 1 "DRC reference split"
+  track str The track, by ID.
+  net str The track's net.
+  layer str The track's copper layer.
+  reference str The reference layer the split is on.
+  pours arr The pours it lies over, by ID, in the order the track meets them: the first of each net, two or more.
+  nets arr The nets the reference changes between, one per pour in `pours`.
+  at arr The last sample over the first pour before the next: `[x, y]`, nanometres.
+  rule str Where the severity came from: `rule:<id>`, `class:<id>`, `board`, or `ryueda`.
+  rule_kind str `return_path`.
 
 impedance_unreachable exit 1 "Impedance unreachable"
   net str The net.
@@ -935,6 +1389,12 @@ item_number_mismatch exit 1 "Item number mismatch"
   part str The representation's part.
   number str The number the representation says.
 
+item_pcba_mismatch exit 1 "Item pcba mismatch"
+  item str The item whose links disagree.
+  pcba str The ryueda project the PCBA document came from.
+  project str The ryueda project the item's design link names.
+  part str The ryucad PCBA assembly the item links.
+
 component_unsourced exit 1 "Component unsourced"
   part str The component part.
   feature str Its component feature.
@@ -952,7 +1412,7 @@ fastener_part_changed exit 1 "Fastener part changed"
   pinned any The head the hole pinned.
   now any The head the part has now, or null when it is gone.
 
-aml_component_missing exit 1 "Aml component missing"
+aml_component_missing exit 1 "AML component missing"
   item str The item whose AML lacks it.
   product str The product the link is to.
   project str The project ID the link names.
@@ -977,6 +1437,76 @@ components_cache_stale exit 1 "Components cache stale"
   series arr The series concerned.
   age_days num How many days old the oldest is.
   command str The sync to run.
+
+hole_unfastened exit 1 "Hole unfastened"
+  assembly str The assembly.
+  joint str The joint: its head hole's reference under its occurrence.
+  members arr Each member's reference and role.
+  lengths any The screw lengths that fit, or null when the thread is unknown.
+
+fastener_unholed exit 1 "Fastener unholed"
+  assembly str The assembly.
+  fastener str The screw's occurrence.
+  part str Its component part.
+
+fastener_short exit 1 "Fastener short"
+  assembly str The assembly.
+  joint str The joint.
+  fastener str The screw's occurrence.
+  reason str `engagement` or `no_thread`.
+  length_mm num The screw's length.
+  engaged_mm num How far it engages its thread.
+  needed_mm num How far the rule asks.
+  lengths any The lengths that fit.
+
+fastener_long exit 1 "Fastener long"
+  assembly str The assembly.
+  joint str The joint.
+  fastener str The screw's occurrence.
+  length_mm num The screw's length.
+  max_mm num The longest that fits.
+  lengths any The lengths that fit.
+
+fastener_size_mismatch exit 1 "Fastener size mismatch"
+  assembly str The assembly.
+  joint str The joint.
+  fastener str The screw's occurrence.
+  reason str `thread`, `clearance` or `head` (a check finding), or `screw` or `series` (a placing refusal: the screw named isn't the joint's size, or its series has no entry of that size).
+  member str The member that doesn't take it, where one does.
+  size str A placing refusal's: the joint's size.
+  screw any The screw's size.
+  hole any The member's size.
+  series str A `series` refusal's: the series named.
+  sizes arr A `series` refusal's: the sizes the series has.
+
+fastener_misaligned exit 1 "Fastener misaligned"
+  assembly str The assembly.
+  joint str The joint.
+  fastener str The screw's occurrence, or null for a joint with none.
+  reason str `clearance`, `thread` or `not_seated`.
+  member str The member it doesn't pass, where one.
+  offset_mm num How far the axis is off.
+  room_mm num How far it may be off.
+
+fastener_cannot_check exit 1 "Fastener cannot check"
+  assembly str The assembly.
+  joint str The joint.
+
+fastener_no_length exit 1 "Fastener no length"
+  assembly str The assembly.
+  joint str The joint.
+  series str The screw series whose lengths were looked at.
+  size str Its size.
+  min_mm num The shortest screw the rule asks, with its washers and nut.
+  max_mm any The longest the free reach allows, or null when nothing limits it.
+  on_sale_mm arr The lengths on sale in that size.
+  source str `catalogue`, `components.json` or `part`, where they were read.
+
+fastener_needs_nut exit 1 "Fastener needs nut"
+  assembly str The assembly.
+  joint str The joint.
+  size str The thread a nut must take.
+  series arr The hex nut series components.json or the cache holds in that size.
 
 bom_unlinked exit 1 "BOM unlinked"
   item str The item whose BOM it is.
@@ -1013,6 +1543,12 @@ import_missing exit 1 "Import missing"
   revision str The revision label the source no longer has.
   line str The BOM line the source no longer has.
   child str The child item of that line.
+
+import_aml_incomplete exit 1 "Import AML incomplete"
+  row num The source's row.
+  key str The row's key in the source.
+  group num The AML group, the n of aml.<n>.
+  missing str What the group lacks: manufacturer, mpn, or manufacturer and mpn.
 
 import_mapping_invalid exit 1 "Import mapping invalid"
   import str The mapping's name.
@@ -1585,3 +2121,18 @@ query_invalid exit 1 "Query invalid"
   at num Its byte offset in the text form, when it was text.
   keys arr The keys a query takes, when the key was unknown.
   kinds arr The kinds `kind` takes, when the kind was unknown.
+
+field_unbounded exit 1 "Field unbounded"
+  feature str The field feature; `pointer` is the node with no bound.
+
+field_too_large exit 1 "Field too large"
+  feature str The field feature.
+  depth num The octree levels its box needs, when that is why.
+  max_depth num The most ryufield takes.
+  spent num The cells judged before the level that would pass the budget.
+  budget num The cells a field body's sampling may judge.
+
+export_field_unsupported exit 1 "Export field unsupported"
+  part str The part exported.
+  format str The format asked for.
+  fields arr Each field body, with its part and feature.

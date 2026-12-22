@@ -170,7 +170,7 @@ mod tests {
         let site = jlcmc::fixture_fake(BASE);
         let v = run(&site, dir.path(), &[], &Job::default()).unwrap();
         assert_eq!(v["source"], "jlcmc");
-        assert_eq!(v["listed"], 4);
+        assert_eq!(v["listed"], 6);
         assert_eq!(v["fetched_at"], "2025-12-06T05:46:40Z");
         let synced: Vec<&str> = v["synced"]
             .as_array()
@@ -179,7 +179,7 @@ mod tests {
             .map(|s| s["series"].as_str().unwrap())
             .collect();
         // Decoded and listed, in the connector's order; DSBA isn't decoded.
-        assert_eq!(synced, ["EDLA", "TPAA", "HGYG"]);
+        assert_eq!(synced, ["EDLA", "TPAA", "HGYG", "EMLA", "EPDA"]);
         assert_eq!(v["synced"][0]["models"], 4);
         let calls = site.calls();
         assert_eq!(calls[0], "http://site.test/sitemap-index.xml");
@@ -189,7 +189,7 @@ mod tests {
             "{calls:?}"
         );
         assert_eq!(calls[3], format!("{BASE}{}", jlcmc::PAGES));
-        assert_eq!(calls.len(), 6, "{calls:?}");
+        assert_eq!(calls.len(), 8, "{calls:?}");
         // The page request is the site's own.
         let sent = site.sent();
         let body: Value = serde_json::from_slice(&sent[0].body).unwrap();
@@ -206,7 +206,7 @@ mod tests {
         let root = dir.path();
         assert_eq!(
             cache::synced(root, "jlcmc").unwrap(),
-            ["EDLA", "HGYG", "TPAA"]
+            ["EDLA", "EMLA", "EPDA", "HGYG", "TPAA"]
         );
         let edla = cache::read_series(root, "jlcmc", "EDLA").unwrap().unwrap();
         assert_eq!(edla.models.len(), 4);
@@ -224,7 +224,7 @@ mod tests {
                 .unwrap()
                 .series
                 .len(),
-            4
+            6
         );
     }
 

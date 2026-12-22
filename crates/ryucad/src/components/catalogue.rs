@@ -471,14 +471,14 @@ pub(crate) mod tests {
         let dir = synced_root();
         let v = sources(dir.path(), NOW + DAY, 30 * DAY).unwrap();
         let s = &v["sources"][0];
-        assert_eq!(s["index"]["listed"], 4);
+        assert_eq!(s["index"]["listed"], 6);
         let codes: Vec<&str> = s["synced"]
             .as_array()
             .unwrap()
             .iter()
             .map(|x| x["series"].as_str().unwrap())
             .collect();
-        assert_eq!(codes, ["EDLA", "HGYG", "TPAA"]);
+        assert_eq!(codes, ["EDLA", "EMLA", "EPDA", "HGYG", "TPAA"]);
         assert_eq!(s["synced"][0]["models"], 4);
         assert_eq!(s["synced"][0]["age_days"], 1);
         assert_eq!(s["synced"][0]["fetched_at"], "2025-12-06T05:46:40Z");
@@ -494,7 +494,7 @@ pub(crate) mod tests {
             .find(|w| w["reason"] == "stale")
             .unwrap();
         assert_eq!(w["age_days"], 40);
-        assert_eq!(w["series"], json!(["EDLA", "HGYG", "TPAA"]));
+        assert_eq!(w["series"], json!(["EDLA", "EMLA", "EPDA", "HGYG", "TPAA"]));
         assert_eq!(w["command"], "ryucad components sync");
         // A series synced by name that no decoder reads is named in its sync.
         let x = warnings_for(&jlcmc::CONNECTOR, &[("DSBA".into(), None)], NOW, 30 * DAY);

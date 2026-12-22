@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-mod reference;
+pub(crate) mod reference;
 
 /// Mass properties already worked out, by body hash, density and
 /// tolerance.
@@ -121,6 +121,31 @@ pub fn run(
     }
     let (commit, s) = session.at(rev)?;
     let unit = s.project().manifest.default_unit;
+    // A field body alone (ryufield 1.B).
+    if let Some((pid, fid, b)) = crate::field::of_ref(s, of)? {
+        let dens = densities(s, [pid.clone()])?;
+        let job = s.job().clone();
+        let props = crate::field::mass(&fid, &b, dens[&pid].1.unwrap_or(1.0), &job)?;
+        let share = Share {
+            part: pid.clone(),
+            density: dens[&pid].1,
+            props: Arc::new(props),
+            pose: ryukei::geom::Rigid::IDENTITY,
+        };
+        let mut v = combine(&[share], unit);
+        v["of"] = json!(of);
+        v["kind"] = json!("field");
+        v["solids"] = json!(1);
+        if let Some(c) = commit {
+            v["commit"] = json!(c);
+        }
+        v["unit"] = json!(unit.as_str());
+        return Ok(v);
+    }
+    // A part's field bodies, weighed beside its solids; an assembly's
+    // placed parts' field bodies, left out with a warning (ryufield 1.B).
+    let mut fields: Vec<(Id, Id, Arc<crate::field::FieldBuilt>)> = Vec::new();
+    let mut skipped: Vec<Value> = Vec::new();
     let (kind, located): (&str, Vec<Located>) = if of.contains('/') {
         let l = locate(s, of)?;
         if l.iter().any(|l| l.entity != Entity::Body) {
@@ -129,6 +154,19 @@ pub fn run(
                 format!("{of} is a face, edge or vertex: mass properties are a solid's, a part's or an assembly's"),
             )
             .with("of", of));
+        }
+        // An occurrence's parts' field bodies are left out, as an
+        // assembly's are.
+        if l[0].kind == "occurrence" {
+            let r = crate::entity::EntityRef::parse(of)?.in_assembly();
+            let model = s.model(&r.part, &crate::doc::assembly::Rev::Working)?;
+            let placed: Vec<(Id, crate::doc::assembly::Rev)> = model
+                .occurrences
+                .iter()
+                .filter(|o| o.path.starts_with(&r.path))
+                .map(|o| (o.part.clone(), o.rev.clone()))
+                .collect();
+            skipped = field_skips(s, placed)?;
         }
         (l[0].kind, l)
     } else {
@@ -153,7 +191,28 @@ pub fn run(
                 })
             })
             .collect();
-        if l.is_empty() {
+        if kind == "part" {
+            let p = s.project().part(&id)?.clone();
+            let founders = crate::field::founders(&p);
+            if !founders.is_empty() {
+                let r = s.rebuilt(&id)?;
+                for (fid, b) in crate::field::bodies(&founders, r) {
+                    fields.push((
+                        id.clone(),
+                        fid.clone(),
+                        Arc::clone(b.map_err(Clone::clone)?),
+                    ));
+                }
+            }
+        } else {
+            let placed: Vec<(Id, crate::doc::assembly::Rev)> = model
+                .occurrences
+                .iter()
+                .map(|o| (o.part.clone(), o.rev.clone()))
+                .collect();
+            skipped = field_skips(s, placed)?;
+        }
+        if l.is_empty() && fields.is_empty() {
             return Err(Error::new(Code::NotFound, format!("{of} shows no solid")).with("of", of));
         }
         (kind, l)
@@ -165,7 +224,7 @@ pub fn run(
     let (located, sheets): (Vec<Located>, Vec<Located>) = located
         .into_iter()
         .partition(|l| l.built.reference || l.built.body.kind() != ryukei::topo::BodyKind::Sheet);
-    if located.is_empty() {
+    if located.is_empty() && fields.is_empty() {
         let l = &sheets[0];
         return Err(crate::kind::wrong(
             &l.solid,
@@ -177,7 +236,13 @@ pub fn run(
         )
         .with("of", of));
     }
-    let dens = densities(s, located.iter().map(|l| l.part.clone()))?;
+    let dens = densities(
+        s,
+        located
+            .iter()
+            .map(|l| l.part.clone())
+            .chain(fields.iter().map(|(p, ..)| p.clone())),
+    )?;
     // Work out what the cache lacks in parallel, each body once.
     let wanted: Vec<(String, &Located, f64)> = located
         .iter()
@@ -220,7 +285,7 @@ pub fn run(
         .filter(|l| l.built.reference)
         .map(|l| &l.part)
         .collect();
-    let shares: Vec<Share> = wanted
+    let mut shares: Vec<Share> = wanted
         .iter()
         .map(|(k, l, _)| Share {
             part: l.part.clone(),
@@ -229,6 +294,16 @@ pub fn run(
             pose: l.pose,
         })
         .collect();
+    let job = s.job().clone();
+    for (part, fid, b) in &fields {
+        let d = dens[part].1;
+        shares.push(Share {
+            part: part.clone(),
+            density: d,
+            props: Arc::new(crate::field::mass(fid, b, d.unwrap_or(1.0), &job)?),
+            pose: ryukei::geom::Rigid::IDENTITY,
+        });
+    }
     let mut v = combine(&shares, unit);
     v["of"] = json!(of);
     v["kind"] = json!(kind);
@@ -246,7 +321,7 @@ pub fn run(
         e.1 = add(e.1, sh.props.volume);
         e.2 = add(e.2, sh.props.mass);
     }
-    let mut warnings = Vec::new();
+    let mut warnings = skipped;
     for l in &sheets {
         warnings.push(json!({
             "code": "mass_sheet_skipped",
@@ -291,6 +366,28 @@ pub fn run(
     }
     v["unit"] = json!(unit.as_str());
     Ok(v)
+}
+
+/// `mass_field_skipped`, once for each field body of each part at its
+/// revision in `placed` (ryufield 1.B): assemblies weigh solids only.
+fn field_skips(
+    s: &mut Session,
+    placed: impl IntoIterator<Item = (Id, crate::doc::assembly::Rev)>,
+) -> Result<Vec<Value>> {
+    let placed: std::collections::BTreeSet<_> = placed.into_iter().collect();
+    let mut out = Vec::new();
+    for (part, rev) in placed {
+        let (p, ..) = s.node(&part, &rev)?;
+        for fid in crate::field::founders(&p) {
+            out.push(json!({
+                "code": "mass_field_skipped",
+                "part": part,
+                "solid": fid,
+                "message": format!("{part}/{fid} is a field body: assemblies weigh solids only, for now"),
+            }));
+        }
+    }
+    Ok(out)
 }
 
 fn add(a: Measured, b: Measured) -> Measured {

@@ -7,7 +7,7 @@
 
 use crate::Error;
 use crate::circuit::Node;
-use crate::core::{AcLoad, C64, Device, Load, Mode, Var};
+use crate::core::{AcLoad, C64, Conv, Device, Load, Mode, Var};
 use crate::expr::{Compiled, Expr};
 
 fn invalid(element: &str, message: String) -> Error {
@@ -326,7 +326,7 @@ impl Device for Behavioural {
     }
 
     fn states(&self) -> usize {
-        self.f.deps().len() + 1
+        2 * self.f.deps().len() + 1
     }
 
     fn set_states(&mut self, first: usize) {
@@ -355,6 +355,7 @@ impl Device for Behavioural {
                 *g = 0.0;
             }
             ctx.state0[self.s + 1 + k] = *g;
+            ctx.state0[self.s + 1 + deps.len() + k] = ctx.x[deps[k]];
             rest -= *g * ctx.x[deps[k]];
         }
         if open {
@@ -376,6 +377,30 @@ impl Device for Behavioural {
                 ctx.add(n, d, -g);
             }
             ctx.current(p, n, rest);
+        }
+    }
+
+    /// `ASRCconvTest`'s comparison, at the new solution: the
+    /// expression's value there against its linearisation's,
+    /// `f(x⁰) + Σ g_k·(x_k − x⁰_k)`, within `vntol` for a voltage source
+    /// and `abstol` for a current one.
+    fn conv_test(&self, ctx: &Conv) -> bool {
+        let deps = self.f.deps();
+        let s0 = &ctx.state0[self.s..];
+        let mut predicted = s0[0];
+        for (k, &d) in deps.iter().enumerate() {
+            predicted += s0[1 + k] * (ctx.x[d] - s0[1 + deps.len() + k]);
+        }
+        let mut grad = vec![0.0; deps.len()];
+        let value = self.f.eval(ctx.x, ctx.time, &mut grad);
+        if !(value.is_finite() && predicted.is_finite()) {
+            // The check of states refuses a value that isn't finite.
+            return true;
+        }
+        if self.voltage {
+            ctx.voltage(predicted, value)
+        } else {
+            ctx.current(predicted, value)
         }
     }
 
@@ -427,11 +452,26 @@ mod tests {
         let e = expr::parse("V(a)*V(b) + time").unwrap();
         let b = Behavioural::new("b1", 1, 0, true, &e, &nodes, &no_branch).unwrap();
         assert_eq!(b.deps(), [1, 2]);
-        assert_eq!((b.states(), b.branches()), (3, 1));
+        assert_eq!((b.states(), b.branches()), (5, 1));
         let e = expr::parse("V(c)").unwrap();
         assert!(matches!(
             Behavioural::new("b2", 1, 0, false, &e, &nodes, &no_branch),
             Err(Error::Invalid { element, .. }) if element == "b2"
         ));
+    }
+    /// `ASRCconvTest`'s comparison by hand: `i = V(a)²` linearised at
+    /// V(a) = 1 V predicts `1 + 2·Δ`, against `(1 + Δ)²`, an error of
+    /// `Δ²`: 1e-3 V off is 1e-6 A (within reltol 1e-3 of 1 mA… of 1 A:
+    /// passes), 0.1 V off is 1e-2 A (fails).
+    #[test]
+    fn a_behavioural_sources_test_compares_with_its_linearisation() {
+        use crate::dev::testing::{conv, settle};
+        let e = expr::parse("V(a)^2").unwrap();
+        let b = Behavioural::new("b1", 2, 0, false, &e, &nodes, &no_branch).unwrap();
+        let x = [0.0, 1.0, 0.0];
+        let states = settle(&b, &x);
+        assert!(conv(&b, &x, &states));
+        assert!(conv(&b, &[0.0, 1.001, 0.0], &states));
+        assert!(!conv(&b, &[0.0, 1.1, 0.0], &states));
     }
 }

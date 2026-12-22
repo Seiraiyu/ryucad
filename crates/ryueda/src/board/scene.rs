@@ -382,7 +382,7 @@ fn puts<'a>(s: &'a BoardShapes, nets: &'a HashMap<String, String>) -> Vec<Put<'a
         }
     }
     // In parallel, in order.
-    let entries: Vec<(&String, &(String, Shape))> = s
+    let entries: Vec<(&String, &(String, std::sync::Arc<Shape>))> = s
         .layers
         .iter()
         .flat_map(|(layer, list)| list.iter().map(move |e| (layer, e)))
@@ -393,7 +393,7 @@ fn puts<'a>(s: &'a BoardShapes, nets: &'a HashMap<String, String>) -> Vec<Put<'a
             .filter_map(|(layer, (owner, shape))| {
                 if of_pads
                     .get(&(owner.as_str(), layer.as_str()))
-                    .is_some_and(|x| x.contains(&shape))
+                    .is_some_and(|x| x.contains(&&**shape))
                 {
                     return None;
                 }
@@ -781,7 +781,7 @@ pub(crate) fn assemble(
         .iter()
         .map(|f| {
             let at = super::cmd::place_of(s, &f.refs).map(|p| json!([p.x, p.y]));
-            json!({
+            let mut v = json!({
                 "id": f.id,
                 "code": f.code,
                 "severity": f.severity,
@@ -789,7 +789,13 @@ pub(crate) fn assemble(
                 "message": f.message,
                 "at": at,
                 "waived": f.waived.is_some(),
-            })
+            });
+            // The rule that judged it, for the Findings tile's Rule
+            // button (ryueda 19.D); absent when no rule did.
+            if let Some(r) = f.details.get("rule") {
+                v["rule"] = r.clone();
+            }
+            v
         })
         .collect();
     let mut v = json!({

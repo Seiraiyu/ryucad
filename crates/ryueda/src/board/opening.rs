@@ -17,27 +17,90 @@ use ryu_copper::poly::{self, FillRule, FlattenOptions, Rings, flatten_shape};
 pub const BOUND_NM: Nm = 10;
 
 pub fn mask_margin(f: &Footprint, p: &Pad, preset: &Preset) -> Nm {
-    p.margins
-        .mask_margin_nm
-        .or(f.margins.mask_margin_nm)
-        .unwrap_or(preset.mask_expansion_nm)
+    mask_change(f, p, preset, None).change_nm
 }
 
 /// The paste opening's change on each side: the margin plus the ratio
 /// of the pad's smaller side, rounded to the nanometre.
 pub fn paste_margin(f: &Footprint, p: &Pad, preset: &Preset) -> Nm {
-    let margin = p
-        .margins
-        .paste_margin_nm
-        .or(f.margins.paste_margin_nm)
-        .unwrap_or(preset.paste_margin_nm);
-    let ratio = p
-        .margins
-        .paste_ratio_ppm
-        .or(f.margins.paste_ratio_ppm)
-        .unwrap_or(0);
+    paste_change(f, p, preset, None, None).change_nm
+}
+
+/// An opening's change from its pad, and what set it (ryueda 16.B).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Change {
+    pub change_nm: Nm,
+    /// `pad`, `footprint`, `rule:<id>`, `class:<id>`, `board`, `preset:<name>`.
+    pub source: String,
+}
+
+/// The mask change: the pad's, its footprint's, the rules', the preset's
+/// (ryueda 16.B: the footprint author's statement wins over the board's).
+pub fn mask_change(
+    f: &Footprint,
+    p: &Pad,
+    preset: &Preset,
+    ruled: Option<&super::rules::Resolved>,
+) -> Change {
+    if let Some(v) = p.margins.mask_margin_nm {
+        return Change {
+            change_nm: v,
+            source: "pad".into(),
+        };
+    }
+    if let Some(v) = f.margins.mask_margin_nm {
+        return Change {
+            change_nm: v,
+            source: "footprint".into(),
+        };
+    }
+    match ruled {
+        Some(r) => Change {
+            change_nm: r.value,
+            source: r.source.clone(),
+        },
+        None => Change {
+            change_nm: preset.mask_expansion_nm,
+            source: format!("preset:{}", preset.name),
+        },
+    }
+}
+
+/// The paste change: margin and ratio each the pad's, its footprint's,
+/// the rules', else the preset's margin and no ratio. The source is the
+/// margin's, or the ratio's where the ratio's is closer to the pad.
+pub fn paste_change(
+    f: &Footprint,
+    p: &Pad,
+    preset: &Preset,
+    margin: Option<&super::rules::Resolved>,
+    ratio: Option<&super::rules::Resolved>,
+) -> Change {
+    let rank = |s: &str| match s {
+        "pad" => 0,
+        "footprint" => 1,
+        _ => 2,
+    };
+    let (m, ms) = match (p.margins.paste_margin_nm, f.margins.paste_margin_nm, margin) {
+        (Some(v), _, _) => (v, "pad".to_owned()),
+        (None, Some(v), _) => (v, "footprint".to_owned()),
+        (None, None, Some(r)) => (r.value, r.source.clone()),
+        (None, None, None) => (preset.paste_margin_nm, format!("preset:{}", preset.name)),
+    };
+    let (r, rs) = match (p.margins.paste_ratio_ppm, f.margins.paste_ratio_ppm, ratio) {
+        (Some(v), _, _) => (v, "pad".to_owned()),
+        (None, Some(v), _) => (v, "footprint".to_owned()),
+        (None, None, Some(x)) => (x.value, x.source.clone()),
+        (None, None, None) => (0, format!("preset:{}", preset.name)),
+    };
     let side = p.size[0].min(p.size[1]);
-    margin + div_round(i128::from(side) * i128::from(ratio), 1_000_000) as Nm
+    let change_nm = m + div_round(i128::from(side) * i128::from(r), 1_000_000) as Nm;
+    let source = if r != 0 && rank(&rs) < rank(&ms) {
+        rs
+    } else {
+        ms
+    };
+    Change { change_nm, source }
 }
 
 /// `p`'s copper changed by `by` on every side, in the footprint's frame.

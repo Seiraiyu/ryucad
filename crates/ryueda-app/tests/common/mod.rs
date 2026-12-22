@@ -18,6 +18,10 @@ pub mod buck_parts;
 pub mod draw;
 #[path = "../../../ryueda/tests/support/rp2040.rs"]
 pub mod rp2040;
+#[path = "../../../ryueda/tests/support/rp2040_board.rs"]
+pub mod rp2040_board;
+#[path = "../../../ryueda/tests/support/rp2040_parts.rs"]
+pub mod rp2040_parts;
 
 use ryueda::proto::{Call, Request};
 use ryueda_app::core::link::Daemon;
@@ -51,6 +55,10 @@ pub fn shared() -> &'static Path {
             // added within one second and three spanning a second's turn
             // were numbered and listed in different orders.
             std::env::set_var("RYUEDA_NOW", "1793964810");
+            // The person at the keyboard (#1644): `whoami` takes `USER`
+            // first, and a runner's step sometimes has `USER=runner`, which
+            // drew "runner (you)" where the snapshot has "person (you)".
+            std::env::set_var("USER", "person");
         }
         // The folder is a repository of its own (#920): `ryueda init`
         // sets up the repository a project is made in, and this folder is
@@ -501,6 +509,28 @@ pub fn manifest_merging(name: &str) -> (PathBuf, PathBuf) {
 /// repository of its own, then edited: C1's value, C8 deleted, C2 moved.
 /// `ryueda init` runs before the board's `git init`, as `breakout` does
 /// (into `shared()`'s repository, never the clone: #920).
+/// The RP2040 with its routed board (`rp2040_board::script()`), as
+/// ryueda's own tests make it: minutes in a debug build.
+pub fn rp2040_board(name: &str) -> PathBuf {
+    let board = shared().join(name);
+    let _ = std::fs::remove_dir_all(&board);
+    std::fs::create_dir_all(&board).unwrap();
+    cli(&board, &["init"]);
+    for (path, text) in rp2040_parts::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in rp2040::script()
+        .into_iter()
+        .chain(rp2040_parts::script())
+        .chain(rp2040_board::script())
+    {
+        cli(&board, &args.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+    std::fs::canonicalize(board).unwrap()
+}
+
 pub fn rp2040_in_git(name: &str) -> PathBuf {
     let board = shared().join(name);
     let _ = std::fs::remove_dir_all(&board);

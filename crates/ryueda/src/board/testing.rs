@@ -107,13 +107,66 @@ impl BoardShapes {
             bottom: false,
             inner: false,
             net: net.map(Into::into),
-            mask: [Some(copper.clone()), None],
+            mask: [Some(std::sync::Arc::new(copper.clone())), None],
+            openings: super::shapes::PadOpenings {
+                mask: [
+                    Some(super::opening::Change {
+                        change_nm: 0,
+                        source: format!("preset:{}", super::preset::DEFAULT.name),
+                    }),
+                    None,
+                ],
+                ..Default::default()
+            },
             connect: None,
             thermal: None,
             layers: Vec::new(),
             unused: Default::default(),
-            copper,
+            hole: None,
+            copper: std::sync::Arc::new(copper),
         });
+        self.relayer();
+        self
+    }
+
+    /// An SMD pad of its own size `size`, turned `rotation_mdeg` (quarter
+    /// turns only) (ryueda 16.D).
+    pub fn smd_turned(
+        &mut self,
+        occ: &str,
+        pad: &str,
+        at: (i64, i64),
+        size: (i64, i64),
+        rotation_mdeg: i64,
+        net: Option<&str>,
+    ) -> &mut Self {
+        assert_eq!(rotation_mdeg % 90_000, 0, "quarter turns only");
+        let placed = if rotation_mdeg.rem_euclid(180_000) == 90_000 {
+            (size.1, size.0)
+        } else {
+            size
+        };
+        self.smd(occ, pad, at, placed, net);
+        let p = self.pads.last_mut().unwrap();
+        p.rotation_mdeg = rotation_mdeg;
+        p.size = [size.0, size.1];
+        self
+    }
+
+    /// A round SMD pad of diameter `d` (ryueda 16.D).
+    pub fn round_smd(
+        &mut self,
+        occ: &str,
+        pad: &str,
+        at: (i64, i64),
+        d: i64,
+        net: Option<&str>,
+    ) -> &mut Self {
+        self.smd(occ, pad, at, (d, d), net);
+        let disc = super::shapes::disc(Point::new(at.0, at.1), d);
+        let p = self.pads.last_mut().unwrap();
+        p.copper = std::sync::Arc::new(disc.clone());
+        p.mask = [Some(std::sync::Arc::new(disc)), None];
         self.relayer();
         self
     }
@@ -142,12 +195,29 @@ impl BoardShapes {
             bottom: true,
             inner: true,
             net: net.map(Into::into),
-            mask: [Some(copper.clone()), Some(copper.clone())],
+            mask: [
+                Some(std::sync::Arc::new(copper.clone())),
+                Some(std::sync::Arc::new(copper.clone())),
+            ],
+            openings: super::shapes::PadOpenings {
+                mask: [
+                    Some(super::opening::Change {
+                        change_nm: 0,
+                        source: format!("preset:{}", super::preset::DEFAULT.name),
+                    }),
+                    Some(super::opening::Change {
+                        change_nm: 0,
+                        source: format!("preset:{}", super::preset::DEFAULT.name),
+                    }),
+                ],
+                ..Default::default()
+            },
             connect: None,
             thermal: None,
             layers: Vec::new(),
             unused: Default::default(),
-            copper,
+            hole: None,
+            copper: std::sync::Arc::new(copper),
         });
         self.relayer();
         self.holes.push(HoleInfo {
@@ -185,7 +255,7 @@ impl BoardShapes {
             net: net.into(),
             layer,
             width_nm: width,
-            shape: shapes::track_shape(&t).expect("a test track has edges"),
+            shape: std::sync::Arc::new(shapes::track_shape(&t).expect("a test track has edges")),
             locked: false,
         });
         self
@@ -214,12 +284,23 @@ impl BoardShapes {
             bottom: false,
             inner: false,
             net: net.map(Into::into),
-            mask: [Some(copper.clone()), None],
+            mask: [Some(std::sync::Arc::new(copper.clone())), None],
+            openings: super::shapes::PadOpenings {
+                mask: [
+                    Some(super::opening::Change {
+                        change_nm: 0,
+                        source: format!("preset:{}", super::preset::DEFAULT.name),
+                    }),
+                    None,
+                ],
+                ..Default::default()
+            },
             connect: None,
             thermal: None,
             layers: Vec::new(),
             unused: Default::default(),
-            copper,
+            hole: None,
+            copper: std::sync::Arc::new(copper),
         });
         self.relayer();
         self
@@ -255,7 +336,7 @@ impl BoardShapes {
             net: net.into(),
             layer,
             width_nm: width,
-            shape: shapes::track_shape(&t).expect("a test arc has an edge"),
+            shape: std::sync::Arc::new(shapes::track_shape(&t).expect("a test arc has an edge")),
             locked: false,
         });
         self
@@ -278,11 +359,12 @@ impl BoardShapes {
             at: p,
             drill_nm: drill,
             diameter_nm: diameter,
-            shape: shapes::disc(p, diameter),
+            shape: std::sync::Arc::new(shapes::disc(p, diameter)),
             locked: false,
             layers: Vec::new(),
             diameters: Vec::new(),
             unused: Default::default(),
+            mask: Default::default(),
         });
         self.relayer();
         self.holes.push(HoleInfo {
@@ -292,6 +374,39 @@ impl BoardShapes {
             of: HoleOf::Via(id(vid, "via")),
             span: (0, self.n() - 1),
         });
+        self
+    }
+
+    /// A plated hole of no part (#1383): a ring `pad` wide on every
+    /// layer, of net `net` or none, its mask the ring itself.
+    pub fn plated_hole(
+        &mut self,
+        hid: &str,
+        at: (i64, i64),
+        drill: i64,
+        pad: i64,
+        net: Option<&str>,
+    ) -> &mut Self {
+        let h = super::file::Hole {
+            at: [at.0, at.1],
+            drill_nm: drill,
+            plated: true,
+            pad_nm: Some(pad),
+            net: net.map(Into::into),
+            unused: Default::default(),
+            mcad: None,
+        };
+        let n = self.n();
+        let mask = super::opening::Change {
+            change_nm: 0,
+            source: format!("preset:{}", super::preset::DEFAULT.name),
+        };
+        let (hole, ring, layers) = shapes::board_hole("b", &id(hid, "hole"), &h, &mask, n);
+        self.holes.push(hole);
+        self.pads.extend(ring);
+        for (l, owner, s) in layers {
+            self.layers.entry(l).or_default().push((owner, s));
+        }
         self
     }
 
@@ -390,13 +505,56 @@ impl BoardShapes {
     /// A part's designator `refdes`, 1 mm high, centred on `at`, on
     /// `layer` (`silk.top` or `silk.bottom`).
     pub fn designator(&mut self, refdes: &str, at: (i64, i64), layer: &str) -> &mut Self {
-        let shape = super::text::centred(refdes, [at.0, at.1], 0, [MM, MM], 150 * UM).unwrap();
+        self.designator_turned(refdes, at, layer, 0)
+    }
+
+    /// The same, its field turned `rot` (the part unturned).
+    pub fn designator_turned(
+        &mut self,
+        refdes: &str,
+        at: (i64, i64),
+        layer: &str,
+        rot: i64,
+    ) -> &mut Self {
+        let shape = super::text::centred(refdes, [at.0, at.1], rot, [MM, MM], 150 * UM).unwrap();
+        let bottom = layer == "silk.bottom";
+        self.layers
+            .entry(layer.to_owned())
+            .or_default()
+            .push((format!("b:{refdes}"), shape.clone().into()));
         self.designators.push(super::shapes::DesignatorInfo {
             owner: format!("b:{refdes}"),
+            occurrence: refdes.into(),
             refdes: refdes.into(),
             layer: layer.into(),
             shape,
+            reading_mdeg: super::shapes::reading(rot, 0, bottom),
+            field_mdeg: rot,
+            width_nm: MM,
+            height_nm: MM,
+            stroke_nm: 150 * UM,
+            bottom,
+            // The test designator stands for an unturned part at the
+            // origin: its field place is its board place.
+            part_at: [0, 0],
+            part_mdeg: 0,
         });
+        self
+    }
+
+    /// Silk art `size` centred on `at` on `layer`, owned by `owner`
+    /// (`b:R1`, or `b:drawing/<id>`).
+    pub fn silk(
+        &mut self,
+        owner: &str,
+        at: (i64, i64),
+        size: (i64, i64),
+        layer: &str,
+    ) -> &mut Self {
+        self.layers.entry(layer.to_owned()).or_default().push((
+            owner.to_owned(),
+            rect(Point::new(at.0, at.1), size.0, size.1).into(),
+        ));
         self
     }
 

@@ -1013,6 +1013,13 @@ fn what_the_merge_broke_blocks_the_commit_until_fixed() {
         .unwrap_or_else(|| panic!("what the merge broke: {list:?}"));
     assert_eq!(c["id"], "faults:blocks/breakout/nets/sda.json#/class");
     assert_eq!(c["cause"], "both");
+    // #1615: an item that offers nothing says so, and how it settles.
+    let id = c["id"].as_str().unwrap().to_owned();
+    let (code, v) = ryueda(&board, &run, false, &["merge", "resolve", &id, "--ours"]);
+    assert_ne!(code, 0, "{v}");
+    let msg = v["error"]["message"].as_str().unwrap();
+    assert!(msg.contains("offers no choice or repair"), "{msg}");
+    assert!(!msg.ends_with("it takes "), "{msg}");
     git(&top, &["add", "-A"]);
     let (committed, _) = git_try(&top, &[], &["commit", "-q", "-m", "merge"]);
     assert!(!committed);
@@ -1352,11 +1359,12 @@ fn a_board_clash_settles_by_either_repair_and_says_what_it_did_to_drc() {
                 .join(format!("boards/main/tracks/{gone}.json"))
                 .exists()
         );
-        // The clash, and the deleted track's own copper_dangling: the
-        // test's tracks reach no pad (#1388).
+        // The clash, and the deleted track's own copper_dangling and its
+        // two copper_antenna ends (16.D): the test's tracks reach no pad
+        // (#1388).
         let removed = v["boards"]["main"]["removed"].as_array().unwrap();
         assert!(removed.contains(&json!(fid)), "{v}");
-        assert_eq!(removed.len(), 2, "{v}");
+        assert_eq!(removed.len(), 4, "{v}");
         assert!(items(&board, &run, daemon).is_empty());
         if daemon {
             // Undone through the daemon: the clash is back.

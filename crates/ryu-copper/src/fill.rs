@@ -42,6 +42,27 @@ pub struct ThermalPad {
     pub half: [Nm; 2],
     pub gap: Nm,
     pub spoke: Nm,
+    /// How many spokes are kept at most, opposite ones first (2 to 4;
+    /// ryueda 16.C).
+    pub spokes: u8,
+    /// Their turn off the pad's axes, millidegrees (0 or 45°; ryueda 16.C).
+    pub angle_mdeg: i64,
+}
+
+/// The order spokes are taken in when fewer than four are kept: opposite
+/// ones first (ryueda 16.C).
+const ORDER: [usize; 4] = [0, 2, 1, 3];
+
+/// Of the candidates `kept` (a bit each), the first `n` in [`ORDER`].
+fn limit(kept: u8, n: u8) -> u8 {
+    let mut out = 0u8;
+    for k in ORDER {
+        if out.count_ones() as u8 >= n {
+            break;
+        }
+        out |= kept & (1 << k);
+    }
+    out
 }
 
 /// What to fill.
@@ -90,16 +111,23 @@ pub fn union_all(ps: &[Polygons]) -> Polygons {
     poly::simplify(&all_rings(ps), FillRule::Positive)
 }
 
-/// A thermal pad's four spokes, along its axes from its centre out past
-/// its gap by the least width.
+/// A thermal pad's four candidate spokes, along its axes (turned by its
+/// angle) from its centre out past its gap by the least width; a
+/// diagonal one from its corner (ryueda 16.C).
 fn spokes(t: &ThermalPad, min_width: Nm) -> Vec<Polygons> {
     let w = t.spoke / 2;
+    let diagonal = t.angle_mdeg.rem_euclid(90_000) != 0;
+    let corner = ryu_board::geom::ceil_sqrt(
+        i128::from(t.half[0]) * i128::from(t.half[0])
+            + i128::from(t.half[1]) * i128::from(t.half[1]),
+    ) as Nm;
     (0..4)
         .map(|k| {
-            let length = t.half[k % 2] + t.gap + min_width.max(t.spoke);
+            let reach = if diagonal { corner } else { t.half[k % 2] };
+            let length = reach + t.gap + min_width.max(t.spoke);
             let place = Place {
                 at: t.at,
-                rot: Mdeg::new(t.rotation_mdeg + 90_000 * k as i64),
+                rot: Mdeg::new(t.rotation_mdeg + t.angle_mdeg + 90_000 * k as i64),
                 mirror: false,
                 scale: None,
             };
@@ -198,6 +226,131 @@ fn spoke_kept(s: &Polygons, opened: &Rings, blocked: &[(&Polygons, Option<Rect>)
             .all(|(o, _)| poly::intersection(s, o).is_empty())
 }
 
+/// A place a fill narrows below a width (ryueda 16.C's `pour_neck`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Neck {
+    /// A point of the narrow piece.
+    pub at: Point,
+    /// Its width, to 1 µm below: the widest opening that keeps any of it.
+    pub width: Nm,
+}
+
+/// The necks of `fill` narrower than `width`: the pieces the opening by
+/// `width` removes that touch two or more of the pieces it keeps, so that
+/// current crossing them passes through less than `width` of copper.
+/// Corners the opening rounds touch one kept piece and aren't necks. A
+/// passage shorter than `width` isn't one either: the copper either side
+/// reaches across it. A tiled fill's pieces are merged first. Ordered by point, so the answer is the same everywhere.
+pub fn necks(fill: &Polygons, width: Nm) -> Vec<Neck> {
+    let o = opts();
+    // A tiled fill's pieces meet at the seams: one figure first.
+    let fill = &poly::simplify(&fill.rings(), FillRule::NonZero);
+    let opened = poly::open(fill, width / 2, &o);
+    let lost = poly::difference(fill, &opened);
+    let touch = opened.bound + lost.bound + 2;
+    let kept: Vec<Polygons> = opened
+        .polygons
+        .iter()
+        .map(|p| Polygons {
+            polygons: vec![p.clone()],
+            bound: opened.bound,
+        })
+        .collect();
+    let mut out = Vec::new();
+    for p in &lost.polygons {
+        let piece = Polygons {
+            polygons: vec![p.clone()],
+            bound: lost.bound,
+        };
+        let near = poly::grow(&piece, touch, &o);
+        let Some(nb) = near.bounds() else { continue };
+        let touches = kept
+            .iter()
+            .filter(|k| k.bounds().is_some_and(|kb| tree::meets(&kb, &nb)))
+            .filter(|k| !poly::intersection(&near, k).is_empty())
+            .count();
+        if touches < 2 {
+            continue;
+        }
+        out.push(Neck {
+            at: inside(&piece, p),
+            width: widest_opening(&piece, width, &o),
+        });
+    }
+    out.sort_by_key(|n| (n.at.x, n.at.y, n.width));
+    out
+}
+
+/// The widest opening under `width` that keeps any of `piece`, to 1 µm
+/// below.
+fn widest_opening(piece: &Polygons, width: Nm, o: &FlattenOptions) -> Nm {
+    let (mut lo, mut hi) = (0, width);
+    while hi - lo > 1_000 {
+        let mid = lo + (hi - lo) / 2;
+        if poly::open(piece, mid / 2, o).is_empty() {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    lo
+}
+
+/// A point of `p`: its box's centre where `piece` surely holds it, else
+/// its first vertex.
+fn inside(piece: &Polygons, p: &poly::Polygon) -> Point {
+    let b = p.bounds();
+    let c = Point::new(b.min.x / 2 + b.max.x / 2, b.min.y / 2 + b.max.y / 2);
+    if piece.contains(c) == Verdict::Yes {
+        c
+    } else {
+        p.outer[0]
+    }
+}
+
+/// A piece of copper narrower than a width ([`slivers`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sliver {
+    /// A point of the piece.
+    pub at: Point,
+    /// Its width, to 1 µm below: the widest opening that keeps any of it.
+    pub width: Nm,
+    /// The piece's box.
+    pub bounds: Rect,
+}
+
+/// Copper of `fill` narrower than `width` (ryueda 16.D's `copper_sliver`):
+/// the pieces the opening by `width` removes whose box's longer side
+/// exceeds `width`. A convex corner of at least 90° leaves a remnant
+/// within a `width/2` box, so rounded corners aren't slivers; a corner
+/// sharper than about 50° leaves a longer one, which is a sliver of copper
+/// as much as an acid trap is. Necks ([`necks`]) are slivers too. Width
+/// to 1 µm below, as `necks`; ordered by point.
+pub fn slivers(fill: &Polygons, width: Nm) -> Vec<Sliver> {
+    let o = opts();
+    let fill = &poly::simplify(&fill.rings(), FillRule::NonZero);
+    let opened = poly::open(fill, width / 2, &o);
+    let lost = poly::difference(fill, &opened);
+    let mut out = Vec::new();
+    for p in &lost.polygons {
+        let b = p.bounds();
+        if (b.max.x - b.min.x).max(b.max.y - b.min.y) <= width {
+            continue;
+        }
+        let piece = Polygons {
+            polygons: vec![p.clone()],
+            bound: lost.bound,
+        };
+        out.push(Sliver {
+            at: inside(&piece, p),
+            width: widest_opening(&piece, width, &o),
+            bounds: b,
+        });
+    }
+    out.sort_by_key(|n| (n.at.x, n.at.y, n.width));
+    out
+}
+
 /// The fill.
 pub fn fill(ask: &Ask) -> Fill {
     let obstacles: Vec<&Polygons> = ask.obstacles.iter().map(|o| &**o).collect();
@@ -211,16 +364,22 @@ pub fn fill(ask: &Ask) -> Fill {
     let mut kept = opened_rings.clone();
     let mut counts = Vec::with_capacity(ask.thermals.len());
     for t in &ask.thermals {
-        let mut n = 0u8;
-        for s in spokes(t, ask.min_width) {
-            if spoke_kept(&s, &opened_rings, &blocked) {
+        let all = spokes(t, ask.min_width);
+        let mut bits = 0u8;
+        for (k, s) in all.iter().enumerate() {
+            if spoke_kept(s, &opened_rings, &blocked) {
+                bits |= 1 << k;
+            }
+        }
+        let bits = limit(bits, t.spokes);
+        for (k, s) in all.iter().enumerate() {
+            if bits & (1 << k) != 0 {
                 let r = s.rings();
                 kept.bound = kept.bound.max(r.bound);
                 kept.rings.extend(r.rings);
-                n += 1;
             }
         }
-        counts.push(n);
+        counts.push(bits.count_ones() as u8);
     }
     // The fill and its spokes joined and clipped to the area in one
     // boolean: the opening's grow and the spokes may reach past it (by a
@@ -299,6 +458,9 @@ pub struct TileFill {
     pub choices: Vec<([u8; 16], u8)>,
     /// Its polygons (by index) dropped as islands.
     pub dropped: Vec<usize>,
+    /// Each polygon's body, built once with the fill and carried with it
+    /// while the tile is reused (ryueda 21.D).
+    pub bodies: std::sync::Arc<Vec<Body>>,
 }
 
 /// A fill by tiles.
@@ -313,6 +475,10 @@ pub struct Tiled {
     pub uncertain: Vec<(usize, usize)>,
     /// Spokes kept per thermal pad, in the ask's order.
     pub spokes: Vec<u8>,
+    /// The seam joins between neighbouring tiles' pieces: (tile corner,
+    /// piece, tile corner, piece), the first corner the lesser, sorted
+    /// (ryueda 21.D: a pair of reused tiles keeps its joins).
+    pub joins: Vec<(Point, u32, Point, u32)>,
 }
 
 impl Tiled {
@@ -489,6 +655,8 @@ fn thermal_hash(t: &ThermalPad) -> [u8; 16] {
         t.half[1],
         t.gap,
         t.spoke,
+        i64::from(t.spokes),
+        t.angle_mdeg,
     ] {
         h.int(v);
     }
@@ -541,6 +709,7 @@ pub fn fill_tiled_counted(ask: &Ask, side: Nm, prev: Option<&Tiled>) -> (Tiled, 
                 islands_removed: 0,
                 uncertain: Vec::new(),
                 spokes: vec![0; ask.thermals.len()],
+                joins: Vec::new(),
             },
             0,
         );
@@ -698,7 +867,10 @@ pub fn fill_tiled_counted(ask: &Ask, side: Nm, prev: Option<&Tiled>) -> (Tiled, 
     let mut counts = Vec::with_capacity(ask.thermals.len());
     let mut kept_spokes: Vec<(Polygons, Rect)> = Vec::new();
     for th in &ask.thermals {
-        let bits = chosen.get(&thermal_hash(th)).copied().unwrap_or(0);
+        let bits = limit(
+            chosen.get(&thermal_hash(th)).copied().unwrap_or(0),
+            th.spokes,
+        );
         counts.push(bits.count_ones() as u8);
         for (k, s) in spokes(th, ask.min_width).into_iter().enumerate() {
             if bits & (1 << k) != 0
@@ -734,6 +906,7 @@ pub fn fill_tiled_counted(ask: &Ask, side: Nm, prev: Option<&Tiled>) -> (Tiled, 
                     fill: old.fill.clone(),
                     choices: x.choices,
                     dropped: Vec::new(),
+                    bodies: old.bodies.clone(),
                 };
             }
             let opened = match x.opened {
@@ -766,6 +939,7 @@ pub fn fill_tiled_counted(ask: &Ask, side: Nm, prev: Option<&Tiled>) -> (Tiled, 
                 at: x.at,
                 key_a: x.key_a,
                 key,
+                bodies: bodies_of(&fill),
                 fill,
                 choices: x.choices,
                 dropped: Vec::new(),
@@ -778,34 +952,59 @@ pub fn fill_tiled_counted(ask: &Ask, side: Nm, prev: Option<&Tiled>) -> (Tiled, 
         islands_removed: 0,
         uncertain: Vec::new(),
         spokes: counts,
+        joins: Vec::new(),
     };
-    islands_across(&mut out, ask);
+    islands_across(&mut out, ask, prev);
     (out, filled.into_inner())
+}
+
+/// Each of a tile's polygons' bodies, built with its fill.
+fn bodies_of(fill: &Polygons) -> std::sync::Arc<Vec<Body>> {
+    std::sync::Arc::new(
+        fill.polygons
+            .iter()
+            .map(|p| {
+                Polygons {
+                    polygons: vec![p.clone()],
+                    bound: fill.bound,
+                }
+                .body()
+            })
+            .collect(),
+    )
 }
 
 /// Joins the tiles' pieces into regions by their contacts across seams,
 /// and drops the regions no copper of the pour's net touches (unless the
-/// ask keeps islands).
-fn islands_across(t: &mut Tiled, ask: &Ask) {
-    // Each piece, its body (built in parallel) and its box.
-    let spots: Vec<(usize, usize)> = t
+/// ask keeps islands). A pair of neighbouring tiles both reused from
+/// `prev` (their keys held) keeps the joins `prev` judged between them
+/// (ryueda 21.D); the contact with the pour's copper is judged again.
+fn islands_across(t: &mut Tiled, ask: &Ask, prev: Option<&Tiled>) {
+    // Each piece, its body (carried with its tile's fill) and its box.
+    let bodies: Vec<std::sync::Arc<Vec<Body>>> = t.tiles.iter().map(|x| x.bodies.clone()).collect();
+    let pieces: Vec<(usize, usize, &Body, Rect)> = t
         .tiles
         .iter()
         .enumerate()
-        .flat_map(|(ti, tile)| (0..tile.fill.polygons.len()).map(move |i| (ti, i)))
-        .collect();
-    let pieces: Vec<(usize, usize, Body, Rect)> = spots
-        .par_iter()
-        .map(|&(ti, i)| {
-            let tile = &t.tiles[ti];
-            let p = &tile.fill.polygons[i];
-            let one = Polygons {
-                polygons: vec![p.clone()],
-                bound: tile.fill.bound,
-            };
-            (ti, i, one.body(), p.bounds())
+        .flat_map(|(ti, tile)| {
+            let bodies = &bodies[ti];
+            tile.fill
+                .polygons
+                .iter()
+                .enumerate()
+                .map(move |(i, p)| (ti, i, &bodies[i], p.bounds()))
         })
         .collect();
+    // The tiles whose fills `prev` had, unchanged.
+    let prev_keys: std::collections::HashMap<Point, [u8; 16]> = prev
+        .map(|p| p.tiles.iter().map(|x| (x.at, x.key)).collect())
+        .unwrap_or_default();
+    let held: Vec<bool> = t
+        .tiles
+        .iter()
+        .map(|x| prev_keys.get(&x.at) == Some(&x.key))
+        .collect();
+    let prev_joins: &[(Point, u32, Point, u32)] = prev.map(|p| &p.joins[..]).unwrap_or(&[]);
     let n = pieces.len();
     let mut root: Vec<usize> = (0..n).collect();
     fn find(root: &mut [usize], mut i: usize) -> usize {
@@ -845,10 +1044,16 @@ fn islands_across(t: &mut Tiled, ask: &Ask) {
                     }
                     for &b in by.get(&(ix + dx, iy + dy)).into_iter().flatten() {
                         let pb = &ps[b];
-                        if b > a
-                            && tree::meets(&tree::grown(&pa.3, 1), &pb.3)
-                            && measure::touches(&pa.2, &pb.2) != Verdict::No
-                        {
+                        if b <= a {
+                            continue;
+                        }
+                        let joined = if held[pa.0] && held[pb.0] {
+                            prev_joins.binary_search(&join_key(tiles, pa, pb)).is_ok()
+                        } else {
+                            tree::meets(&tree::grown(&pa.3, 1), &pb.3)
+                                && measure::touches(pa.2, pb.2) != Verdict::No
+                        };
+                        if joined {
                             out.push((a, b));
                         }
                     }
@@ -857,6 +1062,11 @@ fn islands_across(t: &mut Tiled, ask: &Ask) {
             out
         })
         .collect();
+    let mut kept: Vec<(Point, u32, Point, u32)> = joins
+        .iter()
+        .map(|&(a, b)| join_key(tiles, &ps[a], &ps[b]))
+        .collect();
+    kept.sort_unstable();
     for (a, b) in joins {
         let (ra, rb) = (find(&mut root, a), find(&mut root, b));
         if ra != rb {
@@ -877,7 +1087,7 @@ fn islands_across(t: &mut Tiled, ask: &Ask) {
     let contact: Vec<Verdict> = pieces
         .par_iter()
         .map(|p| {
-            own.near_body(0, &p.2, 0)
+            own.near_body(0, p.2, 0)
                 .into_iter()
                 .map(|x| x.verdict)
                 .fold(Verdict::No, |acc, v| match (acc, v) {
@@ -912,6 +1122,19 @@ fn islands_across(t: &mut Tiled, ask: &Ask) {
         }
     }
     t.islands_removed = removed.len();
+    t.joins = kept;
+}
+
+/// A seam join's key: (tile corner, piece, tile corner, piece), the lesser
+/// corner first.
+fn join_key(
+    tiles: &[TileFill],
+    a: &(usize, usize, &Body, Rect),
+    b: &(usize, usize, &Body, Rect),
+) -> (Point, u32, Point, u32) {
+    let (x, y) = ((tiles[a.0].at, a.1 as u32), (tiles[b.0].at, b.1 as u32));
+    let (x, y) = if x <= y { (x, y) } else { (y, x) };
+    (x.0, x.1, y.0, y.1)
 }
 
 #[cfg(test)]
@@ -931,6 +1154,28 @@ pub(crate) mod tests {
         poly::simplify(&Rings::new(vec![ring], 0), FillRule::NonZero)
     }
 
+    #[test]
+    fn a_thin_finger_is_a_sliver_and_a_rounded_corner_isnt() {
+        const UM: Nm = 1_000;
+        // A 4 mm square with a 0.1 mm × 2 mm finger off its right side.
+        let square = rect(0, 0, 4 * MM, 4 * MM);
+        let finger = rect(4 * MM, 2 * MM - 50 * UM, 6 * MM, 2 * MM + 50 * UM);
+        let copper = union_all(&[square.clone(), finger]);
+        let got = slivers(&copper, 150 * UM);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(got[0].at.x > 4 * MM && got[0].at.x < 6 * MM, "{got:?}");
+        assert!((99 * UM..=100 * UM).contains(&got[0].width), "{got:?}");
+        // The square alone: its corners round, nothing is a sliver.
+        assert!(slivers(&square, 150 * UM).is_empty());
+        // A neck between two squares is a sliver too.
+        let necked = union_all(&[
+            rect(0, 0, 4 * MM, 4 * MM),
+            rect(4 * MM, 2 * MM - 50 * UM, 5 * MM, 2 * MM + 50 * UM),
+            rect(5 * MM, 0, 9 * MM, 4 * MM),
+        ]);
+        assert_eq!(slivers(&necked, 150 * UM).len(), 1);
+    }
+
     pub(crate) fn ask(area: Polygons) -> Ask {
         Ask {
             area,
@@ -941,6 +1186,32 @@ pub(crate) mod tests {
             own: Vec::new(),
             keep_islands: true,
         }
+    }
+
+    /// A tile split far from its seam renumbers its pieces while its
+    /// neighbour is reused: the seam's joins are judged again, not taken
+    /// from the last fill by the old pieces' numbers (ryueda 21.D).
+    #[test]
+    fn a_tile_split_far_from_its_seam_joins_its_pieces_again() {
+        let side = 4 * MM;
+        let a = ask(rect(0, 0, 2 * side, MM));
+        let first = fill_tiled(&a, side, None);
+        assert_eq!(first.joins.len(), 1, "{:?}", first.joins);
+        // A strip across the left tile at 1 mm, far from the seam at 4 mm.
+        let mut b = a.clone();
+        b.obstacles
+            .push(std::sync::Arc::new(rect(MM, -MM, MM + MM / 10, 2 * MM)));
+        let again = fill_tiled(&b, side, Some(&first));
+        assert_eq!(again.tiles[0].fill.polygons.len(), 2);
+        assert_eq!(
+            again.tiles[1].key, first.tiles[1].key,
+            "the right tile is reused"
+        );
+        assert_eq!(again, fill_tiled(&b, side, None));
+        assert_eq!(
+            again.joins[0].1, 1,
+            "the right piece of the split tile meets the seam"
+        );
     }
 
     /// A tile's grown obstacle asked for again while it is being grown:
@@ -988,6 +1259,71 @@ pub(crate) mod tests {
         );
         assert!(fill(&ask(Polygons::default())).polygons.is_empty());
     }
+    /// ryueda 16.C: a pad in an open fill keeps the spokes it is allowed,
+    /// opposite ones first, tiled or not; at 45° each spoke reaches past
+    /// the pad's corner grown by the gap.
+    #[test]
+    fn spokes_by_count_and_angle() {
+        let pad = |spokes: u8, angle_mdeg: i64| ThermalPad {
+            at: Point::new(0, 0),
+            rotation_mdeg: 0,
+            half: [MM / 2, 3 * MM / 10],
+            gap: MM / 4,
+            spoke: MM / 5,
+            spokes,
+            angle_mdeg,
+        };
+        let body = rect(-MM / 2, -3 * MM / 10, MM / 2, 3 * MM / 10);
+        for (n, angle) in [(4, 0), (3, 0), (2, 0), (4, 45_000), (2, 45_000)] {
+            let mut a = ask(rect(-5 * MM, -5 * MM, 5 * MM, 5 * MM));
+            a.obstacles.push(poly::grow(&body, MM / 4, &opts()).into());
+            a.thermals.push(pad(n, angle));
+            a.min_width = MM / 10;
+            assert_eq!(fill(&a).spokes, [n], "{n} at {angle}");
+            assert_eq!(
+                fill_tiled(&a, 2 * MM, None).spokes,
+                [n],
+                "tiled, {n} at {angle}"
+            );
+        }
+        // Two spokes are opposite: along the pad's x axis, both ways.
+        assert_eq!(limit(0b1111, 2), 0b0101);
+        assert_eq!(limit(0b1111, 3), 0b0111);
+        assert_eq!(limit(0b1110, 2), 0b0110);
+        let d = spokes(&pad(4, 45_000), MM / 10);
+        let corner = ryu_board::geom::ceil_sqrt(
+            i128::from(MM / 2) * i128::from(MM / 2)
+                + i128::from(3 * MM / 10) * i128::from(3 * MM / 10),
+        );
+        let b = d[0].bounds().unwrap();
+        let far = i128::from(b.max.x).pow(2) + i128::from(b.max.y).pow(2);
+        assert!(far > (corner + i128::from(MM / 4)).pow(2), "{b:?}");
+        // At 0°, spoke 0 runs along +x past the half width and gap.
+        let s0 = spokes(&pad(4, 0), MM / 10)[0].bounds().unwrap();
+        assert!(s0.max.x > MM / 2 + MM / 4, "{s0:?}");
+    }
+
+    /// ryueda 16.C: two plates joined by a 0.3 mm bridge have one neck at
+    /// the bridge, 0.3 mm wide; under 0.2 mm least there is none, and a
+    /// plain plate has none.
+    #[test]
+    fn a_bridge_is_a_neck() {
+        let plate = union_all(&[
+            rect(-5 * MM, -2 * MM, -MM / 2, 2 * MM),
+            rect(MM / 2, -2 * MM, 5 * MM, 2 * MM),
+            rect(-MM / 2 - 1, -150_000, MM / 2 + 1, 150_000),
+        ]);
+        let n = necks(&plate, MM / 2);
+        assert_eq!(n.len(), 1, "{n:?}");
+        assert!(
+            n[0].at.x.abs() <= MM / 2 && n[0].at.y.abs() <= 150_000,
+            "{n:?}"
+        );
+        assert!((n[0].width - 300_000).abs() <= 2_000, "{n:?}");
+        assert!(necks(&plate, MM / 5).is_empty());
+        assert!(necks(&rect(0, 0, 4 * MM, 4 * MM), MM).is_empty());
+    }
+
     #[test]
     fn necks_under_the_least_width_go() {
         // Two 4 mm squares joined by a 0.1 mm neck.
@@ -1013,6 +1349,8 @@ pub(crate) mod tests {
             half: [MM / 2, MM / 2],
             gap: MM / 2,
             spoke: MM / 4,
+            spokes: 4,
+            angle_mdeg: 0,
         }
     }
 
@@ -1075,6 +1413,8 @@ pub(crate) mod tests {
             half: [s, 2 * s],
             gap: s,
             spoke: s,
+            spokes: 4,
+            angle_mdeg: 0,
         }];
         x.min_width = s;
         x.own = vec![area.body()];
@@ -1107,6 +1447,8 @@ pub(crate) mod tests {
             half: [s, 2 * s],
             gap: s,
             spoke: s,
+            spokes: 4,
+            angle_mdeg: 0,
         }];
         x.min_width = s;
         x.own = vec![area.body()];

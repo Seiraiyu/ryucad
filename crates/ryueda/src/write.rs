@@ -145,7 +145,7 @@ pub fn commit_with(
     writes: Writes,
     blobs: Vec<(String, Arc<[u8]>)>,
 ) -> Result<()> {
-    commit_judged(session, what, writes, blobs, true)
+    commit_judged(session, what, writes, blobs, true).map(drop)
 }
 
 /// [`commit`] of a write its caller has judged already (a library
@@ -153,7 +153,22 @@ pub fn commit_with(
 /// (a symbol's new pin reported against the components using it) is
 /// reported there, never refused. Dry, kept and logged as any write.
 pub fn commit_own(session: &mut Session, what: &str, writes: Writes) -> Result<()> {
-    commit_judged(session, what, writes, Vec::new(), false)
+    commit_judged(session, what, writes, Vec::new(), false).map(drop)
+}
+
+/// [`commit`], answering the blocks it laid out again in the same change
+/// (their drawings changed: ryueda 18.D's rule writes), by ID.
+pub fn commit_laying(session: &mut Session, what: &str, writes: Writes) -> Result<Vec<String>> {
+    let laid = commit_judged(session, what, writes, Vec::new(), true)?;
+    Ok(laid
+        .iter()
+        .filter_map(|p| {
+            p.strip_prefix(&format!("{}/", crate::conn::BLOCKS))?
+                .split('/')
+                .next()
+                .map(str::to_owned)
+        })
+        .collect())
 }
 
 fn commit_judged(
@@ -162,7 +177,7 @@ fn commit_judged(
     mut writes: Writes,
     mut blobs: Vec<(String, Arc<[u8]>)>,
     judge: bool,
-) -> Result<()> {
+) -> Result<Vec<String>> {
     blobs.sort_by(|a, b| a.0.cmp(&b.0));
     let t = std::time::Instant::now();
     let mut after = {
@@ -179,6 +194,7 @@ fn commit_judged(
     let current: Vec<(String, Option<String>)> =
         crate::schemcmd::keep_current(session.project(), &after, &written);
     drop(keeping);
+    let laid: Vec<String> = current.iter().map(|(p, _)| p.clone()).collect();
     if !current.is_empty() {
         writes.0.extend(current);
         let _s = crate::profile::stage("proposed");
@@ -213,7 +229,7 @@ fn commit_judged(
             )
             .collect();
         session.preview(after, &written, bytes);
-        return Ok(());
+        return Ok(laid);
     }
     let t = std::time::Instant::now();
     let root = session.root().to_path_buf();
@@ -236,7 +252,7 @@ fn commit_judged(
         session.adopt(after, &written)
     };
     session.phase("write.adopt", t.elapsed());
-    adopted
+    adopted.map(|_| laid)
 }
 
 /// Puts `writes` on disk: each path's last write (`None` deletes). Many
@@ -411,10 +427,42 @@ pub fn pin<'a>(p: &'a Project, text: &str) -> Result<(&'a BlockFiles, Id, String
 }
 
 /// What a request's text names in `b`: `nc`, `rail:<id or name>`,
-/// `port:<id or name>`, or a net of the block by ID or name.
+/// `port:<id or name>`, `bus:<id or name>` and `harness:<id or name>`
+/// (an instance's bus and harness ports, plan 18.C), or a net of the
+/// block by ID or name.
 pub fn node(p: &Project, b: &BlockFiles, text: &str) -> Result<Node> {
     if text == NC {
         return Ok(Node::Nc);
+    }
+    let block = b.block.item.as_ref().ok();
+    if let Some(name) = text.strip_prefix("bus:") {
+        let found = block.and_then(|x| {
+            x.buses
+                .keys()
+                .find(|k| k.as_str() == name)
+                .or_else(|| x.buses.iter().find(|(_, y)| y.name == name).map(|(k, _)| k))
+        });
+        return found.cloned().map(Node::Bus).ok_or_else(|| {
+            Error::new(Code::NotFound, format!("block {} has no bus {name}", b.id))
+                .with("bus", name)
+        });
+    }
+    if let Some(name) = text.strip_prefix("harness:") {
+        let found = block.and_then(|x| {
+            x.harnesses.keys().find(|k| k.as_str() == name).or_else(|| {
+                x.harnesses
+                    .iter()
+                    .find(|(_, y)| y.name == name)
+                    .map(|(k, _)| k)
+            })
+        });
+        return found.cloned().map(Node::Harness).ok_or_else(|| {
+            Error::new(
+                Code::NotFound,
+                format!("block {} has no harness {name}", b.id),
+            )
+            .with("harness", name)
+        });
     }
     if let Some(r) = text.strip_prefix("rail:") {
         return p.conn.rail(r).cloned().map(Node::Rail).ok_or_else(|| {
@@ -446,6 +494,8 @@ pub fn node_text(b: &Id, n: &Node) -> String {
         Node::Net(id) => format!("{b}/{id}"),
         Node::Rail(id) => format!("rail/{id}"),
         Node::Port(id) => format!("{b}/port:{id}"),
+        Node::Bus(id) => format!("{b}/bus:{id}"),
+        Node::Harness(id) => format!("{b}/harness:{id}"),
         Node::Nc => NC.to_owned(),
     }
 }
@@ -475,6 +525,31 @@ pub fn node_name(p: &Project, block: &Id, n: &Node) -> String {
                 .and_then(|x| x.ports.get(id))
                 .map_or_else(|| id.to_string(), |x| x.name.clone())
         ),
+        Node::Bus(id) => format!(
+            "bus {}",
+            b.and_then(|b| b.block.item.as_ref().ok())
+                .and_then(|x| x.buses.get(id))
+                .map_or_else(|| id.to_string(), |x| x.name.clone())
+        ),
+        Node::Harness(id) => format!(
+            "harness {}",
+            b.and_then(|b| b.block.item.as_ref().ok())
+                .and_then(|x| x.harnesses.get(id))
+                .map_or_else(|| id.to_string(), |x| x.name.clone())
+        ),
+    }
+}
+
+/// `invalid_param` for a pin given a bus or a harness: a pin meets one
+/// net (plan 18.C).
+pub fn one_net(n: Node, param: &str) -> Result<Node> {
+    match n {
+        Node::Bus(_) | Node::Harness(_) => Err(Error::new(
+            Code::InvalidParam,
+            "a pin connects to one net, a rail, a port or nc; a bus or harness maps an instance's bus or harness port (instance edit --port)",
+        )
+        .with("param", param)),
+        n => Ok(n),
     }
 }
 

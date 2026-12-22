@@ -16,7 +16,13 @@ use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
 pub const KIND: &str = "ryueda.standards";
-pub const FORMAT: u64 = 1;
+/// Format 2 (ryueda 18.E) adds `naming`; a file without it is written
+/// as format 1, so files that don't use it never move.
+pub const FORMAT: u64 = 2;
+/// The format a file of `v` (its reduced form) needs.
+pub fn format_of(v: &Value) -> u64 {
+    if v.get("naming").is_some() { 2 } else { 1 }
+}
 /// The file's name in a library's folder.
 pub const FILE: &str = "standards.json";
 
@@ -311,6 +317,52 @@ pub struct Standards {
     /// Function groups by name: name patterns whose pins stand together.
     pub groups: BTreeMap<String, Vec<String>>,
     pub classes: BTreeMap<Class, ClassRule>,
+    /// How rails and designators are named (ryueda 18.E).
+    pub naming: Naming,
+}
+
+/// How names are written (ryueda 18.E): what `sch_name_convention` holds
+/// rails and designators to. The active-low form is `active_low`, beside
+/// it. A field left out keeps its built-in value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Naming {
+    /// A regular expression a rail's name matches whole (ground names,
+    /// `ground`'s patterns, always pass).
+    pub rail: String,
+    /// Each category's designator prefix. `other` has none and isn't
+    /// judged.
+    pub prefixes: BTreeMap<ryueda_parts::category::Category, String>,
+}
+
+impl Default for Naming {
+    fn default() -> Self {
+        use ryueda_parts::category::Category as C;
+        let prefixes = [
+            (C::Resistor, "R"),
+            (C::Capacitor, "C"),
+            (C::Inductor, "L"),
+            (C::Diode, "D"),
+            (C::Led, "D"),
+            (C::Transistor, "Q"),
+            (C::Ic, "U"),
+            (C::Regulator, "U"),
+            (C::Connector, "J"),
+            (C::Crystal, "Y"),
+            (C::Switch, "SW"),
+            (C::Tvs, "D"),
+            (C::TestPoint, "TP"),
+            (C::FerriteBead, "FB"),
+            (C::Fuse, "F"),
+        ]
+        .into_iter()
+        .map(|(c, p)| (c, p.to_owned()))
+        .collect();
+        Naming {
+            rail: r"^\+?\d+V\d*$".to_owned(),
+            prefixes,
+        }
+    }
 }
 
 impl Default for Standards {
@@ -377,6 +429,7 @@ impl Default for Standards {
             .map(|(k, v)| (k.to_owned(), v))
             .collect(),
             classes,
+            naming: Naming::default(),
         }
     }
 }
@@ -540,6 +593,23 @@ impl Standards {
                 }
             }
         }
+        if let Err(e) = regex_lite::Regex::new(&self.naming.rail) {
+            out.push(bad(
+                "/naming/rail".into(),
+                format!("{:?} isn't a regular expression: {e}", self.naming.rail),
+            ));
+        }
+        for (c, prefix) in &self.naming.prefixes {
+            if prefix.is_empty() || !prefix.chars().all(|ch| ch.is_ascii_uppercase()) {
+                out.push(bad(
+                    format!("/naming/prefixes/{}", c.as_str()),
+                    format!(
+                        "{}'s prefix is {prefix:?}; a prefix is capital letters",
+                        c.as_str()
+                    ),
+                ));
+            }
+        }
         for (class, rule) in &self.classes {
             if rule.max_pins_per_unit == Some(0) {
                 out.push(bad(
@@ -661,6 +731,34 @@ pub struct Patch {
         skip_serializing_if = "Option::is_none"
     )]
     pub classes: Option<Option<BTreeMap<Class, Option<ClassPatch>>>>,
+    /// How rails and designators are named (ryueda 18.E); `null` puts
+    /// the built-in naming back.
+    #[serde(
+        default,
+        deserialize_with = "crate::input::nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub naming: Option<Option<NamingPatch>>,
+}
+
+/// [`Naming`] in a [`Patch`]: a field left out keeps its value, `null`
+/// puts it back.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NamingPatch {
+    #[serde(
+        default,
+        deserialize_with = "crate::input::nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub rail: Option<Option<String>>,
+    /// By category (`resistor`, `capacitor`, …); `null` puts one back.
+    #[serde(
+        default,
+        deserialize_with = "crate::input::nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub prefixes: Option<Option<BTreeMap<String, Option<String>>>>,
 }
 
 impl Serialize for Patch {
@@ -782,7 +880,8 @@ pub fn set(
     match reduced(&s) {
         Value::Object(o) if o.is_empty() => w.delete(path),
         v => {
-            w.0.push((path, Some(crate::doc::to_string(&v, KIND, FORMAT))))
+            let format = format_of(&v);
+            w.0.push((path, Some(crate::doc::to_string(&v, KIND, format))))
         }
     }
     crate::write::commit(session, "library/standards.json", w)?;
@@ -794,6 +893,29 @@ mod tests {
     use super::*;
     use crate::doc;
     use serde_json::json;
+
+    /// Whole standards, every field written (`naming` among them), read
+    /// back as a patch unchanged: a field a later change adds to the file
+    /// fails here until the patch takes it (the review of #1947).
+    #[test]
+    fn whole_standards_read_as_a_patch() {
+        let mut whole = Standards::default();
+        whole.active_low = ActiveLow::SuffixN;
+        whole.groups.insert("power".into(), vec!["VDD*".into()]);
+        let v = serde_json::to_value(&whole).unwrap();
+        for k in ["shapes", "active_low", "naming", "classes", "groups"] {
+            assert!(v.get(k).is_some(), "{k} isn't written: {v}");
+        }
+        let p: Patch =
+            crate::input::read(v.clone(), "/patch").unwrap_or_else(|e| panic!("{}", e.message));
+        assert_eq!(serde_json::to_value(&p).unwrap(), v);
+        let p: Patch = crate::input::read(
+            json!({"naming": {"rail": "^V.*$", "prefixes": {"resistor": null}}}),
+            "/patch",
+        )
+        .unwrap();
+        assert_eq!(p.naming.unwrap().unwrap().rail, Some(Some("^V.*$".into())));
+    }
 
     /// ryueda 15.C: `standards set`'s patch read typed: every shape the merge
     /// takes reads and writes back as given (so the merge sees the same
@@ -948,6 +1070,33 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(e.code, Code::InvalidDocument);
+    }
+
+    #[test]
+    fn a_format_one_file_reads_with_default_naming() {
+        let s: Standards = doc::from_value(
+            json!({"kind": KIND, "format": 1, "shapes": "iec"}),
+            "library/standards.json",
+            KIND,
+            FORMAT,
+        )
+        .unwrap();
+        assert_eq!(s.naming, Naming::default());
+        assert_eq!(format_of(&reduced(&s)), 1);
+        // A patch of naming.rail keeps the prefixes.
+        let two: Standards = doc::from_value(
+            json!({"kind": KIND, "format": 2, "naming": {"rail": "^VCC_.*$"}}),
+            "library/standards.json",
+            KIND,
+            FORMAT,
+        )
+        .unwrap();
+        assert_eq!(two.naming.prefixes, Naming::default().prefixes);
+        assert_eq!(format_of(&reduced(&two)), 2);
+        let mut bad = Standards::default();
+        bad.naming.rail = "(".into();
+        let f = bad.check();
+        assert_eq!(f[0].error.details["pointer"], "/naming/rail", "{f:?}");
     }
 
     #[test]

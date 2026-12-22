@@ -117,6 +117,9 @@ pub struct Meshed {
     /// the hash of the mesh its mesh is moved from and the pose that
     /// moves it (#813). `mesh.get` says them as `shape` and `pose`.
     pub shape: Option<(String, ryukei::geom::Rigid)>,
+    /// A field body's name (ryufield 1.B): its mesh has no B-rep faces,
+    /// so it is written as one face spanning the whole mesh, by this name.
+    pub field: Option<ryukei::name::Name>,
 }
 
 /// What [`Meshed::shape`] says of `b`: its source's hash and its pose,
@@ -126,6 +129,20 @@ pub fn shape_of(b: &Built) -> Option<(String, ryukei::geom::Rigid)> {
 }
 
 impl Meshed {
+    /// Its mesh as `mesh.get`'s JSON ([`to_json`]); a field body's is one
+    /// face spanning the whole mesh, by its name, and says `kind: field`
+    /// (ryufield 1.B).
+    pub fn json(&self) -> Value {
+        let mut v = to_json(&self.body, &self.mesh);
+        if let (Some(n), Ok(mesh)) = (self.field, &self.mesh.mesh) {
+            v["faces"] = json!([{"name": n.to_string(),
+                                 "corners": [0, mesh.corners.len()],
+                                 "triangles": [0, mesh.triangles.len()]}]);
+            v["kind"] = json!("field");
+        }
+        v
+    }
+
     /// Adds `shape` and `pose` to `v`, a body of `mesh.get`'s JSON, when
     /// this body is moved: bodies with one `shape` share one mesh, moved
     /// by each one's `pose`. Additive JSON only: the binary encodings
@@ -344,6 +361,29 @@ impl Cache {
             }
         }
         self.evict(budget);
+    }
+
+    /// Tests only: every display mesh held of the body `hash` gets a fault
+    /// on `face`, as a reference whose face doesn't mesh has. No file is
+    /// sure to keep a face unmeshed: kernel work fixed FTC 07's (#1779).
+    #[cfg(test)]
+    pub(crate) fn fault_face(&mut self, hash: &str, face: ryukei::topo::FaceId) {
+        for ((h, key), (_, m)) in self.entries.iter_mut() {
+            if h != hash || !matches!(key, Key::Display(_)) {
+                continue;
+            }
+            if let Ok(mesh) = &m.mesh {
+                let mut faulted = BodyMesh::clone(mesh);
+                faulted.faults.push(ryukei::mesh::FaceFault {
+                    face,
+                    kind: ryukei::mesh::MeshFaultKind::BadDomain,
+                });
+                *m = Arc::new(DisplayMesh {
+                    params: m.params,
+                    mesh: Ok(Arc::new(faulted)),
+                });
+            }
+        }
     }
 
     /// `b`'s mesh under `key`: held, or moved from its source's (which is
@@ -1004,20 +1044,29 @@ fn encode_as<K: AsRef<str>>(bodies: &[(K, Result<Meshed>)], compact: bool) -> Ve
             .flatten()
             .for_each(|i| w.index(*i, wc));
         let named = |w: &mut Writer, hex: String| w.0.extend_from_slice(&name_bytes(&hex));
-        w.len(mesh.faces.len());
-        for f in &mesh.faces {
-            named(
-                &mut w,
-                body.face(f.face).expect("live face").name.to_string(),
-            );
-            [
-                f.corners.start,
-                f.corners.end,
-                f.triangles.start,
-                f.triangles.end,
-            ]
-            .into_iter()
-            .for_each(|x| w.u32(x));
+        if let Some(n) = m.field {
+            // A field body (ryufield 1.B): one face, the whole mesh.
+            w.len(1);
+            named(&mut w, n.to_string());
+            [0, mesh.corners.len(), 0, mesh.triangles.len()]
+                .into_iter()
+                .for_each(|x| w.u32(x as u32));
+        } else {
+            w.len(mesh.faces.len());
+            for f in &mesh.faces {
+                named(
+                    &mut w,
+                    body.face(f.face).expect("live face").name.to_string(),
+                );
+                [
+                    f.corners.start,
+                    f.corners.end,
+                    f.triangles.start,
+                    f.triangles.end,
+                ]
+                .into_iter()
+                .for_each(|x| w.u32(x));
+            }
         }
         w.len(mesh.edges.len());
         for e in &mesh.edges {
@@ -1526,6 +1575,7 @@ pub(crate) mod tests {
         let (f, b) = sphere("10 mm");
         let mut cache = Cache::default();
         let m = Meshed {
+            field: None,
             body: b.body.clone(),
             hash: b.hash.clone(),
             mesh: cache.get(&f, &b, Quality::Coarse, usize::MAX),
@@ -1616,6 +1666,7 @@ pub(crate) mod tests {
     fn the_compact_encoding_carries_the_same_mesh_in_about_half() {
         let (f, b) = sphere("10 mm");
         let m = Meshed {
+            field: None,
             body: b.body.clone(),
             hash: b.hash.clone(),
             mesh: Cache::default().get(&f, &b, Quality::Normal, usize::MAX),
@@ -1643,6 +1694,7 @@ pub(crate) mod tests {
         let mesh = ryukei::mesh::tessellate(&b.body, &params).unwrap();
         assert!(wide(mesh.positions.len()) && wide(mesh.corners.len()));
         let m = Meshed {
+            field: None,
             body: b.body.clone(),
             hash: b.hash.clone(),
             mesh: Arc::new(DisplayMesh {

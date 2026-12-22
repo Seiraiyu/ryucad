@@ -57,6 +57,19 @@ enum Stop {
     Fixed([u32; 2]),
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Triangles seen walking round vertices' fans, for tests of their cost.
+    static FAN_STEPS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+}
+
+/// Counts one triangle seen round a fan (tests only).
+#[inline]
+fn fan_step() {
+    #[cfg(test)]
+    FAN_STEPS.with(|s| s.set(s.get() + 1));
+}
+
 pub(crate) fn next(i: usize) -> usize {
     (i + 1) % 3
 }
@@ -469,6 +482,7 @@ impl Cdt {
                 .expect("touching")
         };
         let mut out = vec![(start, index(start))];
+        fan_step();
         // Counterclockwise: across the edge from a to the next corner.
         let mut t = start;
         loop {
@@ -481,6 +495,7 @@ impl Cdt {
                 return out;
             }
             out.push((n, index(n)));
+            fan_step();
             t = n;
         }
         // Reached a side: go clockwise from the start too.
@@ -492,6 +507,7 @@ impl Cdt {
                 break;
             }
             out.push((n, index(n)));
+            fan_step();
             t = n;
         }
         out
@@ -563,10 +579,88 @@ impl Cdt {
     /// The triangle with the directed edge `a → b`, and the corner the edge
     /// is opposite.
     pub(crate) fn find_edge(&self, a: u32, b: u32) -> Option<(u32, usize)> {
-        self.around(a)
-            .into_iter()
-            .find(|&(t, i)| self.tris[t as usize].v[next(i)] == b)
-            .map(|(t, i)| (t, prev(i)))
+        // Walk both ends' fans, each up to a budget that doubles, so the
+        // cost is the smaller fan's: a hub's fan can hold thousands.
+        let mut budget = 8;
+        loop {
+            let mut hit = None;
+            let whole = self.walk_around(a, budget, |t, i| {
+                let found = self.tris[t as usize].v[next(i)] == b;
+                if found {
+                    hit = Some((t, prev(i)));
+                }
+                found
+            });
+            if hit.is_some() || whole {
+                return hit;
+            }
+            let whole = self.walk_around(b, budget, |t, j| {
+                let found = self.tris[t as usize].v[prev(j)] == a;
+                if found {
+                    hit = Some((t, next(j)));
+                }
+                found
+            });
+            if hit.is_some() || whole {
+                return hit;
+            }
+            budget *= 2;
+        }
+    }
+
+    /// Calls `f` on the triangles around `a`, in [`Self::around`]'s order,
+    /// with `a`'s corner index, until `f` returns true or `budget`
+    /// triangles are seen. True when the whole fan was seen without `f`
+    /// returning true.
+    fn walk_around(&self, a: u32, budget: usize, mut f: impl FnMut(u32, usize) -> bool) -> bool {
+        let start = self.touch[a as usize];
+        let index = |t: u32| {
+            self.tris[t as usize]
+                .v
+                .iter()
+                .position(|&x| x == a)
+                .expect("touching")
+        };
+        let mut seen = 1;
+        fan_step();
+        if f(start, index(start)) {
+            return false;
+        }
+        let mut t = start;
+        loop {
+            let n = self.tris[t as usize].n[prev(index(t))];
+            if n == NONE {
+                break;
+            }
+            if n == start {
+                return true;
+            }
+            if seen == budget {
+                return false;
+            }
+            seen += 1;
+            fan_step();
+            if f(n, index(n)) {
+                return false;
+            }
+            t = n;
+        }
+        let mut t = start;
+        loop {
+            let n = self.tris[t as usize].n[next(index(t))];
+            if n == NONE {
+                return true;
+            }
+            if seen == budget {
+                return false;
+            }
+            seen += 1;
+            fan_step();
+            if f(n, index(n)) {
+                return false;
+            }
+            t = n;
+        }
     }
 
     /// Marks the edge between `a` and `b` fixed on both sides.
@@ -808,6 +902,40 @@ mod tests {
         assert_eq!(c.triangle_count(), 2);
         assert_eq!(c.point_count(), 4);
         assert!(c.is_delaunay());
+    }
+
+    #[test]
+    fn a_hubs_edges_are_found_from_their_rim_ends() {
+        // A hub joined to every point of a ring round it: its fan holds
+        // them all, so an edge looked for from the hub's side alone walks
+        // the whole fan each time (#1602: a domain's segments crossing a
+        // fan of 1,800 edges took 0.5 s at 80,000 points).
+        let mut c = square();
+        let hub = c.insert(Point2::new(0.5, 0.5)).unwrap();
+        let n = 2000;
+        let rim: Vec<u32> = (0..n)
+            .map(|k| {
+                let a = core::f64::consts::TAU * k as f64 / n as f64;
+                let p = Point2::new(
+                    0.5 + 0.4 * crate::math::cos(a),
+                    0.5 + 0.4 * crate::math::sin(a),
+                );
+                c.insert(p).unwrap()
+            })
+            .collect();
+        FAN_STEPS.with(|s| s.set(0));
+        for &x in &rim {
+            assert!(c.find_edge(hub, x).is_some() || c.find_edge(x, hub).is_some());
+        }
+        let steps = FAN_STEPS.with(|s| s.get());
+        assert!(steps < 64 * n as u64, "{steps} fan steps for {n} edges");
+        // Every directed edge is found, in its triangle, opposite its corner.
+        for t in 0..c.triangle_count() as u32 {
+            let v = c.corners(t);
+            for k in 0..3 {
+                assert_eq!(c.find_edge(v[next(k)], v[prev(k)]), Some((t, k)));
+            }
+        }
     }
 
     #[test]

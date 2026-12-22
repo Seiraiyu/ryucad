@@ -118,6 +118,160 @@ pub const CATALOGUE: &[Kind] = &[
         &[],
     ),
     k(
+        "mask.expansion",
+        "Solder mask expansion",
+        "length",
+        Single,
+        &["drc_mask_on_pad", "drc_mask_sliver", "drc_mask_clearance"],
+        PerObject,
+        &["Solder Mask Expansion"],
+        &["Mask: pad-to-mask, sliver, pad not covered, via tenting"],
+        &["solder_mask_margin", "pad_to_mask_clearance"],
+    ),
+    k(
+        "mask.none",
+        "No mask opening",
+        "bool",
+        Single,
+        &[],
+        Not,
+        &["Solder Mask Expansion"],
+        &[],
+        &[],
+    ),
+    k(
+        "via_mask",
+        "Via tenting",
+        "tented|untented|plugged|filled",
+        Single,
+        &[],
+        Not,
+        &["Solder Mask Expansion"],
+        &["Mask: pad-to-mask, sliver, pad not covered, via tenting"],
+        &["tenting"],
+    ),
+    k(
+        "paste.margin",
+        "Paste margin",
+        "length",
+        Single,
+        &["drc_paste_off_pad"],
+        PerObject,
+        &["Paste Mask Expansion"],
+        &["Paste: paste to pad, no-paste pads"],
+        &["solder_paste_margin"],
+    ),
+    k(
+        "paste.ratio",
+        "Paste ratio",
+        "ppm",
+        Single,
+        &["drc_paste_off_pad"],
+        PerObject,
+        &["Paste Mask Expansion"],
+        &[],
+        &["solder_paste_margin_ratio"],
+    ),
+    k(
+        "paste.none",
+        "No paste opening",
+        "bool",
+        Single,
+        &["drc_paste_forbidden"],
+        PerObject,
+        &[],
+        &["Paste: paste to pad, no-paste pads"],
+        &[],
+    ),
+    k(
+        "mask_sliver_min",
+        "Mask sliver",
+        "length",
+        Single,
+        &["drc_mask_sliver"],
+        Pairwise,
+        &["Minimum Solder Mask Sliver"],
+        &["Mask: pad-to-mask, sliver, pad not covered, via tenting"],
+        &["solder_mask_min_width"],
+    ),
+    k(
+        "silk_to_mask",
+        "Silk to solder mask",
+        "length",
+        Single,
+        &["silk_over_pad"],
+        Pairwise,
+        &["Silk To Solder Mask Clearance"],
+        &["Silkscreen: silk to pad/mask"],
+        &["silk_clearance"],
+    ),
+    k(
+        "silk_to_via",
+        "Silk to via",
+        "length",
+        Single,
+        &["silk_over_via"],
+        Pairwise,
+        &[],
+        &[],
+        &[],
+    ),
+    k(
+        "silk_to_silk",
+        "Silk to silk",
+        "length",
+        Single,
+        &["silk_overlap"],
+        Pairwise,
+        &["Silk To Silk Clearance"],
+        &[],
+        &["silk_clearance"],
+    ),
+    k(
+        "silk_to_edge",
+        "Silk to board edge",
+        "length",
+        Single,
+        &["silk_off_board"],
+        PerObject,
+        &[],
+        &[],
+        &[],
+    ),
+    k(
+        "silk_text.height_min",
+        "Designator height",
+        "length",
+        Single,
+        &["silk_text_small"],
+        PerObject,
+        &[],
+        &["Silkscreen: text size"],
+        &["text_height"],
+    ),
+    k(
+        "silk_text.stroke_min",
+        "Designator stroke",
+        "length",
+        Single,
+        &["silk_text_small"],
+        PerObject,
+        &[],
+        &["Silkscreen: text size"],
+        &["text_thickness"],
+    ),
+    k(
+        "designator_orientation",
+        "Designator reading",
+        "two|four|any",
+        Single,
+        &["designator_unreadable"],
+        PerObject,
+        &[],
+        &[],
+        &[],
+    ),
+    k(
         "track_width",
         "Track width",
         "length",
@@ -226,6 +380,105 @@ pub const CATALOGUE: &[Kind] = &[
         &["Polygon Connect Style"],
         &["Thermal relief"],
         &["thermal_spoke_width"],
+    ),
+    k(
+        "connect.style",
+        "Pour connect style",
+        "enum",
+        Single,
+        &["pour_thermal_starved"],
+        PerObject,
+        &["Polygon Connect Style", "Power Plane Connect Style"],
+        &["Thermal relief"],
+        &["zone_connection"],
+    ),
+    k(
+        "connect.spokes",
+        "Thermal spokes",
+        "count",
+        Single,
+        &["pour_thermal_starved"],
+        PerObject,
+        &["Polygon Connect Style", "Power Plane Connect Style"],
+        &["Thermal relief"],
+        &["min_resolved_spokes"],
+    ),
+    k(
+        "connect.spoke",
+        "Thermal spoke width (by scope)",
+        "length",
+        Single,
+        &["pour_thermal_starved"],
+        PerObject,
+        &["Polygon Connect Style", "Power Plane Connect Style"],
+        &["Thermal relief"],
+        &["thermal_spoke_width"],
+    ),
+    k(
+        "connect.gap",
+        "Thermal gap (by scope)",
+        "length",
+        Single,
+        &["pour_thermal_starved"],
+        PerObject,
+        &["Polygon Connect Style", "Power Plane Connect Style"],
+        &["Thermal relief"],
+        &["thermal_relief_gap"],
+    ),
+    k(
+        "connect.angle",
+        "Thermal spoke angle",
+        "angle",
+        Single,
+        &[],
+        Not,
+        &["Polygon Connect Style"],
+        &[],
+        &[],
+    ),
+    k(
+        "plane_clearance",
+        "Plane clearance",
+        "length",
+        Single,
+        &["drc_clearance"],
+        Pairwise,
+        &["Power Plane Clearance"],
+        &[],
+        &[],
+    ),
+    k(
+        "plane_neck_min",
+        "Least pour neck",
+        "length",
+        Single,
+        &["pour_neck"],
+        Whole,
+        &[],
+        &[],
+        &[],
+    ),
+    k(
+        "return_path",
+        "Return path across a split",
+        "enum",
+        Single,
+        &["drc_reference_split"],
+        Whole,
+        &["Return Path"],
+        &["Return path / reference plane"],
+        &[],
+    ),
+    k(
+        "return_stitch_max",
+        "Stitching capacitor distance",
+        "length",
+        Single,
+        &["drc_reference_split"],
+        Whole,
+        &["Return Path"],
+        &["Return path / reference plane"],
+        &[],
     ),
     k(
         "pair.gap",
@@ -425,6 +678,117 @@ pub const CATALOGUE: &[Kind] = &[
         &[],
         &[],
     ),
+    // ryueda 16.D: copper and SMT pads.
+    k(
+        "antennae",
+        "Net antennae",
+        "none",
+        Board,
+        &["copper_antenna"],
+        Whole,
+        &["Net Antennae"],
+        &["Dangling lines", "Dangling vias"],
+        &[],
+    ),
+    k(
+        "acute_angle_min",
+        "Least angle between copper",
+        "angle",
+        Single,
+        &["copper_acute_angle"],
+        PerObject,
+        &["Acute Angle"],
+        &["Acute angle"],
+        &[],
+    ),
+    k(
+        "copper_sliver_min",
+        "Least copper width",
+        "length",
+        Single,
+        &["copper_sliver"],
+        Whole,
+        &[],
+        &["Copper sliver", "Minimum feature"],
+        &[],
+    ),
+    k(
+        "layer_pairs",
+        "Allowed via spans",
+        "layer pairs",
+        Single,
+        &["drc_layer_pair"],
+        PerObject,
+        &["Layer Pairs"],
+        &["Allowed via spans"],
+        &[],
+    ),
+    k(
+        "edge_clearance_by",
+        "Edge clearance by object kind",
+        "length per kind",
+        Single,
+        &["drc_edge_clearance"],
+        PerObject,
+        &[],
+        &["Route to outline", "Shape to outline", "Via to outline"],
+        &[],
+    ),
+    k(
+        "smd_to_corner",
+        "SMD pad to a track's first bend",
+        "length",
+        Single,
+        &["smd_to_corner"],
+        PerObject,
+        &["SMD To Corner"],
+        &[],
+        &[],
+    ),
+    k(
+        "smd_neck",
+        "Track width into an SMD pad",
+        "share",
+        Single,
+        &["smd_neck"],
+        PerObject,
+        &["SMD Neck-Down"],
+        &[],
+        &[],
+    ),
+    k(
+        "smd_entry",
+        "How a track enters an SMD pad",
+        "sides, corners, angle",
+        Single,
+        &["smd_entry"],
+        PerObject,
+        &["SMD Entry"],
+        &[],
+        &[],
+    ),
+    k(
+        "smd_to_plane_max",
+        "SMD pad to its plane's via",
+        "length",
+        Single,
+        &["smd_to_plane"],
+        Whole,
+        &["SMD To Plane"],
+        &[],
+        &[],
+    ),
+    k(
+        "neck",
+        "Track neck-down (used by the router, 16.F)",
+        "width, length",
+        Single,
+        &[],
+        Not,
+        &[],
+        &["Neck width", "Neck length"],
+        &[],
+    ),
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -478,19 +842,50 @@ pub const ALTIUM: &[(&str, &str, Status)] = &[
         "Routing",
         Status::Covered(&["pair.gap", "pair.width", "pair.uncoupled_max"]),
     ),
-    ("SMD To Corner", "SMT", Status::Planned("16.D")),
-    ("SMD To Plane", "SMT", Status::Planned("16.D")),
-    ("SMD Neck-Down", "SMT", Status::Planned("16.D")),
-    ("SMD Entry", "SMT", Status::Planned("16.D")),
-    ("Solder Mask Expansion", "Mask", Status::Planned("16.B")),
-    ("Paste Mask Expansion", "Mask", Status::Planned("16.B")),
+    ("SMD To Corner", "SMT", Status::Covered(&["smd_to_corner"])),
+    (
+        "SMD To Plane",
+        "SMT",
+        Status::Covered(&["smd_to_plane_max"]),
+    ),
+    ("SMD Neck-Down", "SMT", Status::Covered(&["smd_neck"])),
+    ("SMD Entry", "SMT", Status::Covered(&["smd_entry"])),
+    (
+        "Solder Mask Expansion",
+        "Mask",
+        Status::Covered(&["mask.expansion", "mask.none", "via_mask"]),
+    ),
+    (
+        "Paste Mask Expansion",
+        "Mask",
+        Status::Covered(&["paste.margin", "paste.ratio", "paste.none"]),
+    ),
     (
         "Power Plane Connect Style",
         "Plane",
-        Status::Planned("16.C"),
+        Status::Covered(&[
+            "connect.style",
+            "connect.spokes",
+            "connect.spoke",
+            "connect.gap",
+        ]),
     ),
-    ("Power Plane Clearance", "Plane", Status::Planned("16.C")),
-    ("Polygon Connect Style", "Plane", Status::Planned("16.C")),
+    (
+        "Power Plane Clearance",
+        "Plane",
+        Status::Covered(&["plane_clearance"]),
+    ),
+    (
+        "Polygon Connect Style",
+        "Plane",
+        Status::Covered(&[
+            "connect.style",
+            "connect.spokes",
+            "connect.spoke",
+            "connect.gap",
+            "connect.angle",
+        ]),
+    ),
     (
         "Fabrication Testpoint Style",
         "Testpoint",
@@ -518,13 +913,21 @@ pub const ALTIUM: &[(&str, &str, Status)] = &[
             "the preset's floor, always judged (drc_annular_ring); 16.J decides whether a scope may raise it",
         ),
     ),
-    ("Acute Angle", "Manufacturing", Status::Planned("16.D")),
+    (
+        "Acute Angle",
+        "Manufacturing",
+        Status::Covered(&["acute_angle_min"]),
+    ),
     (
         "Hole Size",
         "Manufacturing",
         Status::NotApplicable("the preset's range, always judged (drc_drill)"),
     ),
-    ("Layer Pairs", "Manufacturing", Status::Planned("16.D")),
+    (
+        "Layer Pairs",
+        "Manufacturing",
+        Status::Covered(&["layer_pairs"]),
+    ),
     (
         "Hole To Hole Clearance",
         "Manufacturing",
@@ -533,19 +936,23 @@ pub const ALTIUM: &[(&str, &str, Status)] = &[
     (
         "Minimum Solder Mask Sliver",
         "Manufacturing",
-        Status::Planned("16.B"),
+        Status::Covered(&["mask_sliver_min"]),
     ),
     (
         "Silk To Solder Mask Clearance",
         "Manufacturing",
-        Status::Planned("16.B"),
+        Status::Covered(&["silk_to_mask"]),
     ),
     (
         "Silk To Silk Clearance",
         "Manufacturing",
-        Status::Planned("16.B"),
+        Status::Covered(&["silk_to_silk"]),
     ),
-    ("Net Antennae", "Manufacturing", Status::Planned("16.D")),
+    (
+        "Net Antennae",
+        "Manufacturing",
+        Status::Covered(&["antennae"]),
+    ),
     (
         "Board Outline Clearance",
         "Manufacturing",
@@ -578,7 +985,11 @@ pub const ALTIUM: &[(&str, &str, Status)] = &[
         "High Speed",
         Status::Planned("16.F"),
     ),
-    ("Return Path", "High Speed", Status::Planned("16.C")),
+    (
+        "Return Path",
+        "High Speed",
+        Status::Covered(&["return_path", "return_stitch_max"]),
+    ),
     ("Room Definition", "Placement", Status::Planned("16.E")),
     ("Component Clearance", "Placement", Status::Planned("16.E")),
     (
@@ -621,7 +1032,7 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
         "Physical",
         Status::Covered(&["track_width"]),
     ),
-    ("Neck width/length", "Physical", Status::Planned("16.D")),
+    ("Neck width/length", "Physical", Status::Covered(&["neck"])),
     ("Vias list per class", "Physical", Status::Planned("16.F")),
     (
         "Blind/buried and micro via rules",
@@ -706,7 +1117,7 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
     (
         "Return path / reference plane",
         "Electrical",
-        Status::Planned("16.C"),
+        Status::Covered(&["return_path", "return_stitch_max"]),
     ),
     (
         "Component spacing matrix (DFA)",
@@ -723,12 +1134,12 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
     (
         "Outline: route/shape/via to outline",
         "Fabrication",
-        Status::Planned("16.D"),
+        Status::Covered(&["edge_clearance_by"]),
     ),
     (
         "Mask: pad-to-mask, sliver, pad not covered, via tenting",
         "Fabrication",
-        Status::Planned("16.B"),
+        Status::Covered(&["mask.expansion", "mask_sliver_min", "via_mask"]),
     ),
     (
         "Annular ring",
@@ -738,13 +1149,26 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
     (
         "Copper features: acute angle, sliver, minimum width",
         "Fabrication",
-        Status::Planned("16.D"),
+        Status::Covered(&["acute_angle_min", "copper_sliver_min"]),
     ),
-    ("Thermal relief", "Fabrication", Status::Planned("16.C")),
+    (
+        "Thermal relief",
+        "Fabrication",
+        Status::Covered(&[
+            "connect.style",
+            "connect.spokes",
+            "connect.spoke",
+            "connect.gap",
+        ]),
+    ),
     (
         "Silkscreen: silk to pad/mask, silk over part, text size",
         "Fabrication",
-        Status::Planned("16.B"),
+        Status::Covered(&[
+            "silk_to_mask",
+            "silk_text.height_min",
+            "silk_text.stroke_min",
+        ]),
     ),
     (
         "Drill: size, hole to hole, drill to copper",
@@ -754,7 +1178,7 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
     (
         "Paste: paste to pad, no-paste pads",
         "Fabrication",
-        Status::Planned("16.B"),
+        Status::Covered(&["paste.margin", "paste.none"]),
     ),
     (
         "Test points: probe spacing, testpoint to component",
@@ -764,7 +1188,7 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
     (
         "Dangling lines / vias",
         "Fabrication",
-        Status::Planned("16.D"),
+        Status::Covered(&["antennae"]),
     ),
     (
         "Route / via keepouts in packages, routing under parts",
@@ -812,11 +1236,40 @@ pub fn json(only: Option<&str>) -> serde_json::Value {
 mod tests {
     use super::*;
 
+    /// #1746: every code the catalogue names is one DRC raises, but the
+    /// SI and PI analyses' (judged by `board drc --si`/`--pi`, outside DRC).
+    #[test]
+    fn every_catalogued_code_is_one_drc_raises() {
+        for k in CATALOGUE {
+            for c in k.codes {
+                if c.starts_with("si_") || c.starts_with("pi_") {
+                    continue;
+                }
+                let code: crate::error::Code = serde_json::from_value(serde_json::json!(c))
+                    .unwrap_or_else(|_| panic!("{} names {c}, not a code", k.key));
+                assert!(
+                    crate::board::drc::RAISES.contains(&code),
+                    "{} names {c}, which DRC doesn't raise",
+                    k.key
+                );
+            }
+        }
+    }
+
     /// `rules set`'s keys as the catalogue names them: placeholders
     /// dropped, alternatives (`pair.gap|width`) spelled out.
     fn settable() -> Vec<String> {
         let mut out = Vec::new();
         for k in crate::board::rulecmd::KEYS {
+            // `stem.<a|b|c>` (ryueda 16.D): the stem and each of its keys.
+            if let Some((stem, rest)) = k.split_once(".<")
+                && let Some(alts) = rest.strip_suffix('>')
+                && alts.contains('|')
+            {
+                out.push(stem.to_owned());
+                out.extend(alts.split('|').map(|a| format!("{stem}.{a}")));
+                continue;
+            }
             let k = k.replace(".<L>", "").replace(".<A>/<B>", "");
             match k.split_once('|') {
                 Some((a, b)) => {
@@ -831,9 +1284,35 @@ mod tests {
     }
 
     #[test]
+    fn copper_and_smt_kinds_are_catalogued() {
+        for key in [
+            "acute_angle_min",
+            "copper_sliver_min",
+            "layer_pairs",
+            "edge_clearance_by",
+            "smd_to_corner",
+            "smd_neck",
+            "smd_entry",
+            "smd_to_plane_max",
+            "neck",
+        ] {
+            assert!(CATALOGUE.iter().any(|k| k.key == key), "{key}");
+        }
+        assert!(
+            CATALOGUE
+                .iter()
+                .any(|k| k.codes.contains(&"copper_antenna"))
+        );
+    }
+
+    /// Kinds no `rules set` key sets (ryueda 16.D): antennae are on with
+    /// no value; set its severity.
+    const NOT_SET: &[&str] = &["antennae"];
+
+    #[test]
     fn every_kind_is_a_key_rules_set_takes() {
         let keys = settable();
-        for k in CATALOGUE {
+        for k in CATALOGUE.iter().filter(|k| !NOT_SET.contains(&k.key)) {
             assert!(
                 keys.iter().any(|x| x == k.key),
                 "{} isn't a key `board rules set` takes: {keys:?}",
@@ -868,7 +1347,8 @@ mod tests {
                     }
                 }
                 Status::Planned(plan) => assert!(
-                    ["16.B", "16.C", "16.D", "16.E", "16.F", "16.G", "16.J", "17"].contains(plan),
+                    // ryueda 16.D: nothing waits for 16.C or 16.D any more.
+                    ["16.E", "16.F", "16.G", "16.J", "17"].contains(plan),
                     "{name}: {plan}"
                 ),
                 Status::NotApplicable(why) => assert!(!why.is_empty(), "{name}"),

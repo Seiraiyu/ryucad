@@ -1503,6 +1503,16 @@ fn the_boms_last_line_is_the_bare_board() {
     };
     let (l, v) = last(&["bom"]);
     assert_eq!(l["part"], format!("board/{b}"), "{l}");
+    // ryuplm 10.A: a bare board's line says so, apart from any library
+    // alias named `board`; the others say nothing.
+    assert_eq!(l["kind"], "board", "{l}");
+    let lines = v["lines"].as_array().unwrap();
+    assert!(
+        lines[..lines.len() - 1]
+            .iter()
+            .all(|x| x.get("kind").is_none()),
+        "{v}"
+    );
     assert!(
         v["findings"]
             .as_array()
@@ -1770,6 +1780,61 @@ fn a_designs_package_holds_its_bom_assembly_schematic_and_board() {
     assert_eq!(
         with.manifest.children[0].package.as_deref(),
         Some(board_pkg.manifest.hash().as_str())
+    );
+}
+
+/// A board's documents go into release packages by type (ryueda 20.E):
+/// fabrication drawings into the board's `fab/`, assembly drawings into
+/// its design's `assembly/<board>/`, custom ones into neither.
+#[test]
+fn a_boards_documents_go_into_its_fab_and_its_designs_assembly() {
+    let dir = tempfile::tempdir().unwrap();
+    let (top, board) = buck_board_project(dir.path());
+    let run = dir.path().join("run");
+    let b = buck_board::BOARD;
+    for kind in ["fabrication", "assembly", "custom"] {
+        ok(
+            &board,
+            &run,
+            false,
+            &["board", "document", "create", b, "--type", kind],
+        );
+    }
+    release_buck_board(&top, &board, &run);
+    release_buck_design(&top, &board, &run);
+    let mut s = ryueda::session::Session::open(&board).unwrap();
+    let this = ryueda::pdm::package::this_build();
+    let paths = |s: &mut ryueda::session::Session, part: &str| -> Vec<(String, Vec<u8>)> {
+        let id = ryueda::id::Id::parse(part, "part").unwrap();
+        ryueda::pdm::package::build(s, &id, None, None, &this, false)
+            .unwrap()
+            .files
+    };
+    let board_files = paths(&mut s, b);
+    let names: Vec<&str> = board_files.iter().map(|(p, _)| p.as_str()).collect();
+    let fab = board_files
+        .iter()
+        .find(|(p, _)| p.starts_with("fab/") && p.ends_with("-fab.pdf"))
+        .unwrap_or_else(|| panic!("{names:?}"));
+    assert!(fab.1.starts_with(b"%PDF"), "{}", fab.0);
+    assert!(
+        !names
+            .iter()
+            .any(|n| n.ends_with("-asm.pdf") || n.ends_with("-doc.pdf")),
+        "{names:?}"
+    );
+    let design_files = paths(&mut s, "supply");
+    let names: Vec<&str> = design_files.iter().map(|(p, _)| p.as_str()).collect();
+    let asm = design_files
+        .iter()
+        .find(|(p, _)| p.starts_with(&format!("assembly/{b}/")) && p.ends_with("-asm.pdf"))
+        .unwrap_or_else(|| panic!("{names:?}"));
+    assert!(asm.1.starts_with(b"%PDF"), "{}", asm.0);
+    assert!(
+        !names
+            .iter()
+            .any(|n| n.ends_with("-fab.pdf") || n.ends_with("-doc.pdf")),
+        "{names:?}"
     );
 }
 

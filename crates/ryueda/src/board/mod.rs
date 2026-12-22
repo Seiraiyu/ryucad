@@ -2,6 +2,7 @@
 //! loaded with the project, their shapes built through `ryu-board`, and
 //! the `board.*` commands.
 
+pub mod angle;
 pub mod asks;
 pub mod assembly;
 pub mod clash;
@@ -12,19 +13,23 @@ pub mod courtyard;
 pub mod cut;
 pub mod describe;
 pub mod diff;
+pub mod document;
 pub mod drawcmd;
 pub mod drawing;
 pub mod drc;
+pub mod ends;
 pub mod envelope;
 pub mod export;
 pub mod fab;
 pub mod fanoutcmd;
 pub mod file;
 pub mod graphic;
+pub(crate) mod grid;
 pub mod group;
 pub mod ipc;
 pub mod keepcmd;
 pub mod keepout;
+pub mod kept;
 pub mod kinds;
 pub mod layout;
 pub mod length;
@@ -38,6 +43,7 @@ pub mod occ;
 pub mod opening;
 pub mod outline;
 pub mod pad;
+pub mod pad_frame;
 pub mod paircmd;
 pub mod pairs;
 pub mod pi;
@@ -48,6 +54,7 @@ pub mod pourcmd;
 pub mod preset;
 pub mod presetcmd;
 pub mod redundant;
+pub mod refsite;
 pub mod render;
 pub mod route;
 pub mod routecmd;
@@ -58,7 +65,10 @@ pub mod scene;
 pub mod select;
 pub mod shapes;
 pub mod sitecmd;
+pub mod sliver;
+pub mod smd;
 pub mod stackup;
+pub mod stackupcmd;
 #[cfg(test)]
 pub(crate) mod testing;
 pub mod text;

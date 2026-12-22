@@ -638,7 +638,7 @@ fn placed(p: &crate::project::Project) -> Vec<Value> {
                 .entry((alias.to_string(), r.id.to_string(), label))
                 .or_default();
             e.1 += 1;
-            if !crate::erc::occurrence_dnp(p, o) {
+            if !crate::conn::dnp(p, o) {
                 e.0 += 1;
             }
         }

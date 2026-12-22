@@ -3,8 +3,8 @@
 
 use super::cmd::{board_of, find};
 use super::rules::{
-    self, FanoutDirection, FanoutPads, FanoutRule, LayerPair, LayerRule, LengthRule, PairRule,
-    PiRule, PourRule, RuleSet, RulesFile, TuneRule, ViaRule,
+    self, FanoutDirection, FanoutPads, FanoutRule, LayerPair, LayerRule, LengthRule, MaskRule,
+    PairRule, PasteRule, PiRule, PourRule, RuleSet, RulesFile, SilkTextRule, TuneRule, ViaRule,
 };
 use super::{RULES_FILE, RULES_KIND};
 use crate::coord;
@@ -18,7 +18,7 @@ use crate::write::{Writes, commit};
 use serde_json::{Value, json};
 
 /// Every key `set` and `unset` take.
-pub const KEYS: [&str; 37] = [
+pub const KEYS: [&str; 69] = [
     "clearance",
     "track_width",
     "via",
@@ -56,6 +56,38 @@ pub const KEYS: [&str; 37] = [
     "clearance_by.<A>/<B>",
     "same_net.<A>/<B>",
     "via_in_pad",
+    "mask.expansion",
+    "mask.none",
+    "via_mask",
+    "paste.margin",
+    "paste.ratio",
+    "paste.none",
+    "mask_sliver_min",
+    "silk_to_mask",
+    "silk_to_via",
+    "silk_to_silk",
+    "silk_to_edge",
+    "silk_text.height_min",
+    "silk_text.stroke_min",
+    "designator_orientation",
+    "connect.style",
+    "connect.spokes",
+    "connect.spoke",
+    "connect.gap",
+    "connect.angle",
+    "plane_clearance",
+    "plane_neck_min",
+    "return_path",
+    "return_stitch_max",
+    "acute_angle_min",
+    "copper_sliver_min",
+    "layer_pairs",
+    "edge_clearance_by.<track|via|pad|pour|hole|silk>",
+    "smd_to_corner",
+    "smd_neck",
+    "smd_entry.<sides|corners|angle>",
+    "smd_to_plane_max",
+    "neck",
 ];
 
 fn invalid(msg: impl Into<String>, param: &str) -> Error {
@@ -379,9 +411,314 @@ fn apply(s: &mut RuleSet, key: &str, value: Option<&str>, unit: crate::units::Un
                 })
                 .transpose()?;
         }
+        (k, v) if k.starts_with("mask.") => {
+            let mut m = s.mask.unwrap_or_default();
+            match &k[5..] {
+                "expansion" => m.expansion_nm = v.map(len).transpose()?,
+                "none" => m.none = v.map(|t| boolean(t, k)).transpose()?,
+                _ => return Err(unknown(k)),
+            }
+            s.mask = (m != MaskRule::default()).then_some(m);
+        }
+        (k, v) if k.starts_with("paste.") => {
+            let mut m = s.paste.unwrap_or_default();
+            match &k[6..] {
+                "margin" => m.margin_nm = v.map(len).transpose()?,
+                "ratio" => m.ratio_ppm = v.map(ratio).transpose()?,
+                "none" => m.none = v.map(|t| boolean(t, k)).transpose()?,
+                _ => return Err(unknown(k)),
+            }
+            s.paste = (m != PasteRule::default()).then_some(m);
+        }
+        ("via_mask", v) => {
+            s.via_mask = v
+                .map(|t| {
+                    serde_json::from_value(json!(t)).map_err(|_| {
+                        invalid(
+                            "via_mask is tented, untented, plugged or filled",
+                            "via_mask",
+                        )
+                    })
+                })
+                .transpose()?;
+        }
+        ("mask_sliver_min", v) => s.mask_sliver_min_nm = v.map(len).transpose()?,
+        ("silk_to_mask", v) => s.silk_to_mask_nm = v.map(len).transpose()?,
+        ("silk_to_via", v) => s.silk_to_via_nm = v.map(len).transpose()?,
+        ("silk_to_silk", v) => s.silk_to_silk_nm = v.map(len).transpose()?,
+        ("silk_to_edge", v) => s.silk_to_edge_nm = v.map(len).transpose()?,
+        (k, v) if k.starts_with("silk_text.") => {
+            let mut t = s.silk_text.unwrap_or_default();
+            match &k[10..] {
+                "height_min" => t.height_min_nm = v.map(len).transpose()?,
+                "stroke_min" => t.stroke_min_nm = v.map(len).transpose()?,
+                _ => return Err(unknown(k)),
+            }
+            s.silk_text = (t != SilkTextRule::default()).then_some(t);
+        }
+        ("designator_orientation", v) => {
+            s.designator_orientation = v
+                .map(|t| {
+                    serde_json::from_value(json!(t)).map_err(|_| {
+                        invalid(
+                            "designator_orientation is two, four or any",
+                            "designator_orientation",
+                        )
+                    })
+                })
+                .transpose()?;
+        }
+        // ryueda 16.C: connections, plane clearance, necks, return paths.
+        (k, v) if k.starts_with("connect.") => {
+            let mut c = s.connect.unwrap_or_default();
+            match &k[8..] {
+                "style" => {
+                    c.style = v
+                        .map(|t| {
+                            serde_json::from_value(json!(t))
+                                .map_err(|_| invalid("connect.style is thermal, solid or none", k))
+                        })
+                        .transpose()?
+                }
+                "spokes" => {
+                    c.spokes = v
+                        .map(|t| {
+                            t.trim()
+                                .parse::<u8>()
+                                .ok()
+                                .filter(|n| (2..=4).contains(n))
+                                .ok_or_else(|| invalid("connect.spokes is 2, 3 or 4", k))
+                        })
+                        .transpose()?
+                }
+                "spoke" => c.spoke_nm = v.map(len).transpose()?,
+                "gap" => c.gap_nm = v.map(len).transpose()?,
+                "angle" => {
+                    c.angle = v
+                        .map(|t| match t.trim().trim_end_matches("deg") {
+                            "0" => Ok(0),
+                            "45" => Ok(45),
+                            _ => Err(invalid("connect.angle is 0 or 45", k)),
+                        })
+                        .transpose()?
+                }
+                _ => return Err(unknown(k)),
+            }
+            s.connect = (c != super::rules::ConnectRule::default()).then_some(c);
+        }
+        ("plane_clearance", v) => s.plane_clearance_nm = v.map(len).transpose()?,
+        ("plane_neck_min", v) => s.plane_neck_min_nm = v.map(len).transpose()?,
+        ("return_stitch_max", v) => s.return_stitch_max_nm = v.map(len).transpose()?,
+        ("return_path", v) => {
+            s.return_path = v
+                .map(|t| {
+                    serde_json::from_value(json!(t))
+                        .map_err(|_| invalid("return_path is error, warning or off", "return_path"))
+                })
+                .transpose()?;
+        }
+        // ryueda 16.D: copper and SMT pads.
+        ("acute_angle_min", v) => {
+            s.acute_angle_min_mdeg = v
+                .map(|t| {
+                    let t = t.trim();
+                    let t = t
+                        .strip_suffix("deg")
+                        .or_else(|| t.strip_suffix('°'))
+                        .unwrap_or(t);
+                    scaled(t, 3).ok_or_else(|| {
+                        invalid("acute_angle_min is an angle in degrees (60, 22.5deg)", key)
+                    })
+                })
+                .transpose()?;
+        }
+        ("copper_sliver_min", v) => s.copper_sliver_min_nm = v.map(len).transpose()?,
+        ("smd_to_corner", v) => s.smd_to_corner_nm = v.map(len).transpose()?,
+        ("smd_to_plane_max", v) => s.smd_to_plane_max_nm = v.map(len).transpose()?,
+        ("smd_neck", v) => {
+            s.smd_neck = v
+                .map(|t| {
+                    let t = t.trim();
+                    match t.strip_suffix('%') {
+                        Some(p) => scaled(p.trim(), 4),
+                        None => t.strip_suffix("ppm").unwrap_or(t).trim().parse().ok(),
+                    }
+                    .map(|width_max_ppm| super::rules::SmdNeck { width_max_ppm })
+                    .ok_or_else(|| {
+                        invalid(
+                            "smd_neck is a share of the pad: a percentage (80%) or ppm (800000)",
+                            key,
+                        )
+                    })
+                })
+                .transpose()?;
+        }
+        ("layer_pairs", v) => {
+            s.layer_pairs = v
+                .map(|t| {
+                    t.split(',')
+                        .map(|p| match p.trim().split_once(':') {
+                            Some((a, b)) if !a.trim().is_empty() && !b.trim().is_empty() => {
+                                Ok([a.trim().to_owned(), b.trim().to_owned()])
+                            }
+                            _ => Err(invalid(
+                                "layer_pairs is FROM:TO pairs by commas (top:in1,top:bottom)",
+                                key,
+                            )),
+                        })
+                        .collect::<Result<Vec<_>>>()
+                })
+                .transpose()?;
+        }
+        (k, v) if k.starts_with("edge_clearance_by.") => {
+            let mut e = s.edge_clearance_by.unwrap_or_default();
+            let x = v.map(len).transpose()?;
+            match &k["edge_clearance_by.".len()..] {
+                "track" => e.track = x,
+                "via" => e.via = x,
+                "pad" => e.pad = x,
+                "pour" => e.pour = x,
+                "hole" => e.hole = x,
+                "silk" => e.silk = x,
+                _ => return Err(unknown(k)),
+            }
+            s.edge_clearance_by = (e != super::rules::EdgeBy::default()).then_some(e);
+        }
+        (k, v) if k.starts_with("smd_entry.") => {
+            use super::rules::SmdEntry;
+            let mut e = s.smd_entry.unwrap_or(SmdEntry::DEFAULT);
+            fn read<T: serde::de::DeserializeOwned>(
+                v: Option<&str>,
+                k: &str,
+                what: &str,
+            ) -> Result<Option<T>> {
+                v.map(|t| serde_json::from_value(json!(t.trim())))
+                    .transpose()
+                    .map_err(|_| invalid(format!("{k} is {what}"), k))
+            }
+            match &k["smd_entry.".len()..] {
+                "sides" => {
+                    e.sides = read(v, k, "any, ends or sides")?.unwrap_or(SmdEntry::DEFAULT.sides)
+                }
+                "corners" => {
+                    e.corners = read(v, k, "allow or forbid")?.unwrap_or(SmdEntry::DEFAULT.corners)
+                }
+                "angle" => e.angle = read(v, k, "any or axis")?.unwrap_or(SmdEntry::DEFAULT.angle),
+                _ => return Err(unknown(k)),
+            }
+            // Unsetting the last field that differs drops the rule; a set
+            // keeps it, even at the default, so a scoped rule can say so
+            // over a class.
+            s.smd_entry = (v.is_some() || e != SmdEntry::DEFAULT).then_some(e);
+        }
+        ("neck", v) => {
+            s.neck = v
+                .map(|t| {
+                    let bad = || invalid("neck is width=W,length=L", key);
+                    let (mut w, mut l) = (None, None);
+                    for part in t.split(',') {
+                        match part.trim().split_once('=') {
+                            Some(("width", x)) => w = Some(len(x.trim())?),
+                            Some(("length", x)) => l = Some(len(x.trim())?),
+                            _ => return Err(bad()),
+                        }
+                    }
+                    match (w, l) {
+                        (Some(width_min_nm), Some(length_max_nm)) => Ok(super::rules::NeckRule {
+                            width_min_nm,
+                            length_max_nm,
+                        }),
+                        _ => Err(bad()),
+                    }
+                })
+                .transpose()?;
+        }
         (k, _) => return Err(unknown(k)),
     }
     Ok(())
+}
+
+/// A non-negative decimal with at most `digits` places, times 10^digits
+/// (`22.5` at 3 is 22 500): read exactly, with no float.
+fn scaled(t: &str, digits: u32) -> Option<i64> {
+    let (whole, frac) = t.split_once('.').unwrap_or((t, ""));
+    if (whole.is_empty() && frac.is_empty())
+        || frac.len() > digits as usize
+        || !whole
+            .chars()
+            .chain(frac.chars())
+            .all(|c| c.is_ascii_digit())
+    {
+        return None;
+    }
+    let w: i64 = if whole.is_empty() {
+        0
+    } else {
+        whole.parse().ok()?
+    };
+    let f: i64 = if frac.is_empty() {
+        0
+    } else {
+        frac.parse().ok()?
+    };
+    let pad = 10i64.pow(digits - frac.len() as u32);
+    w.checked_mul(10i64.pow(digits))?.checked_add(f * pad)
+}
+
+/// `true` or `false` (ryueda 16.B's `mask.none`, `paste.none`).
+fn boolean(t: &str, key: &str) -> Result<bool> {
+    match t.trim() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(invalid(format!("{key} is true or false"), key)),
+    }
+}
+
+/// A paste ratio (ryueda 16.B): a signed percentage with up to four
+/// decimals (`-10%`, `-12.5%`) or millionths (`-100000`, `-100000ppm`),
+/// read with integers.
+fn ratio(t: &str) -> Result<i64> {
+    let bad = || {
+        invalid(
+            "paste.ratio is a percentage (-10%) or ppm (-100000)",
+            "paste.ratio",
+        )
+    };
+    let t = t.trim();
+    let Some(pct) = t.strip_suffix('%') else {
+        return t
+            .strip_suffix("ppm")
+            .unwrap_or(t)
+            .trim()
+            .parse::<i64>()
+            .map_err(|_| bad());
+    };
+    let pct = pct.trim();
+    let (neg, digits) = match pct.strip_prefix('-') {
+        Some(d) => (true, d),
+        None => (false, pct),
+    };
+    let (whole, frac) = digits.split_once('.').unwrap_or((digits, ""));
+    if (whole.is_empty() && frac.is_empty())
+        || frac.len() > 4
+        || !whole
+            .chars()
+            .chain(frac.chars())
+            .all(|c| c.is_ascii_digit())
+    {
+        return Err(bad());
+    }
+    let w: i64 = if whole.is_empty() {
+        0
+    } else {
+        whole.parse().map_err(|_| bad())?
+    };
+    let f: i64 = format!("{frac:0<4}").parse().map_err(|_| bad())?;
+    let v = w
+        .checked_mul(10_000)
+        .and_then(|x| x.checked_add(f))
+        .ok_or_else(bad)?;
+    Ok(if neg { -v } else { v })
 }
 
 fn write(session: &mut Session, id: &Id, f: &RulesFile, what: &str) -> Result<()> {
@@ -405,7 +742,8 @@ pub fn show(p: &Project, board: &str) -> Result<Value> {
         }
     };
     Ok(
-        json!({"board": format!("board/{}", b.id), "revision": b.revision, "path": path(&b.id), "file": file, "rules": r.to_json()}),
+        json!({"board": format!("board/{}", b.id), "revision": b.revision, "path": path(&b.id), "file": file, "rules": r.to_json(),
+               "floors": rules::floors(&r.preset).into_iter().map(|(k, v)| (k.to_owned(), json!(v))).collect::<serde_json::Map<String, Value>>()}),
     )
 }
 
@@ -627,6 +965,16 @@ pub fn severity(
                         "severity",
                     )
                 })?;
+                // #1746: DRC's codes only; another's would do nothing.
+                let code: crate::error::Code = serde_json::from_value(json!(c))
+                    .map_err(|_| invalid(format!("{c} isn't a code"), "severity"))?;
+                if !super::drc::RAISES.contains(&code) {
+                    return Err(invalid(
+                        format!("{c} isn't a code DRC raises: a board's severity sets DRC's codes only (`ryueda errors` lists every code)"),
+                        "severity",
+                    )
+                    .with("codes", rules::severable()));
+                }
                 f.severity.insert(c.to_owned(), level);
             }
         }
@@ -737,6 +1085,7 @@ fn subject_of_facts<'a>(
     if let Some(pf) = f.occ.as_ref().and_then(|o| r.parts.get(o)) {
         sub.part = pf.refdes.as_deref();
         sub.footprint = pf.footprint.as_deref();
+        sub.category = pf.category.as_deref();
     }
     sub
 }
@@ -748,12 +1097,22 @@ type Explained = (&'static str, fn(&RuleSet) -> bool);
 /// (`yes`, `no`, or `depends` on a fact the reference doesn't fix) and
 /// which of the explained fields each won.
 fn scoped_json(r: &rules::Rules, sub: &crate::query::Subject) -> Vec<Value> {
-    let fields: [Explained; 5] = [
+    let fields: [Explained; 14] = [
         ("clearance_nm", |s| s.clearance_nm.is_some()),
         ("track_width_nm", |s| s.track_width_nm.is_some()),
         ("edge_clearance_nm", |s| s.edge_clearance_nm.is_some()),
         ("hole_clearance_nm", |s| s.hole_clearance_nm.is_some()),
         ("via", |s| s.via.is_some()),
+        // ryueda 16.D.
+        ("acute_angle_min_mdeg", |s| s.acute_angle_min_mdeg.is_some()),
+        ("copper_sliver_min_nm", |s| s.copper_sliver_min_nm.is_some()),
+        ("layer_pairs", |s| s.layer_pairs.is_some()),
+        ("edge_clearance_by", |s| s.edge_clearance_by.is_some()),
+        ("smd_to_corner_nm", |s| s.smd_to_corner_nm.is_some()),
+        ("smd_neck", |s| s.smd_neck.is_some()),
+        ("smd_entry", |s| s.smd_entry.is_some()),
+        ("smd_to_plane_max_nm", |s| s.smd_to_plane_max_nm.is_some()),
+        ("neck", |s| s.neck.is_some()),
     ];
     let mut taken: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     r.order
@@ -790,9 +1149,8 @@ pub fn explain(session: &mut Session, board: &str, refs: &[String]) -> Result<Va
     let refs: Vec<String> = {
         let p = session.project();
         let design = crate::board::cmd::board_of(&p.boards[&id])?.design.clone();
-        refs.iter()
-            .map(|r| super::route::net_ref(p, &design, id.as_str(), r))
-            .collect::<Result<_>>()?
+        let refs: Vec<&str> = refs.iter().map(String::as_str).collect();
+        super::route::net_refs(p, &design, id.as_str(), &refs)?
     };
     let shapes = session.board_shapes(&id)?;
     let p = session.project();
@@ -1084,6 +1442,277 @@ pub fn waive(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ryueda 16.C: the planes' keys set and clear their fields, and
+    /// refuse what they can't be.
+    #[test]
+    fn plane_keys_apply() {
+        use crate::board::pour::Connect;
+        use crate::board::rules::ReturnPath;
+        let mm = crate::units::Unit::Mm;
+        let mut s = RuleSet::default();
+        for (k, v) in [
+            ("connect.style", "none"),
+            ("connect.spokes", "3"),
+            ("connect.spoke", "0.25"),
+            ("connect.gap", "0.3"),
+            ("connect.angle", "45"),
+            ("plane_clearance", "0.4"),
+            ("plane_neck_min", "0.5"),
+            ("return_path", "error"),
+            ("return_stitch_max", "2"),
+        ] {
+            apply(&mut s, k, Some(v), mm).unwrap();
+        }
+        let c = s.connect.unwrap();
+        assert_eq!(
+            (c.style, c.spokes, c.spoke_nm, c.gap_nm, c.angle),
+            (
+                Some(Connect::None),
+                Some(3),
+                Some(250_000),
+                Some(300_000),
+                Some(45)
+            )
+        );
+        assert_eq!(
+            (s.plane_clearance_nm, s.plane_neck_min_nm),
+            (Some(400_000), Some(500_000))
+        );
+        assert_eq!(
+            (s.return_path, s.return_stitch_max_nm),
+            (Some(ReturnPath::Error), Some(2_000_000))
+        );
+        for (k, v) in [
+            ("connect.spokes", "5"),
+            ("connect.angle", "30"),
+            ("connect.style", "relief"),
+            ("return_path", "maybe"),
+        ] {
+            let e = apply(&mut s, k, Some(v), mm).unwrap_err();
+            assert_eq!(e.code, Code::InvalidParam, "{k}");
+        }
+        for k in [
+            "connect.style",
+            "connect.spokes",
+            "connect.spoke",
+            "connect.gap",
+            "connect.angle",
+        ] {
+            apply(&mut s, k, None, mm).unwrap();
+        }
+        assert_eq!(s.connect, None);
+        for k in KEYS.iter().filter(|k| !k.contains('<')) {
+            assert!(
+                !matches!(apply(&mut RuleSet::default(), k, None, mm), Err(e) if e.message.contains("isn't a rule")),
+                "{k} is listed but not taken"
+            );
+        }
+    }
+
+    /// ryueda 16.D: the copper and SMT pad keys set and clear their
+    /// fields, and refuse what they can't be.
+    #[test]
+    fn copper_and_smt_keys_apply() {
+        use crate::board::rules::{EntryAngle, EntryCorners, EntrySides, NeckRule, SmdEntry};
+        let mm = crate::units::Unit::Mm;
+        let mut s = RuleSet::default();
+        for (k, v) in [
+            ("acute_angle_min", "60"),
+            ("copper_sliver_min", "0.1"),
+            ("layer_pairs", "top:in1, top:bottom"),
+            ("edge_clearance_by.via", "0.4"),
+            ("edge_clearance_by.pour", "0.6"),
+            ("smd_to_corner", "0.25"),
+            ("smd_neck", "80%"),
+            ("smd_entry.sides", "ends"),
+            ("smd_to_plane_max", "1.5"),
+            ("neck", "width=0.1,length=0.5"),
+        ] {
+            apply(&mut s, k, Some(v), mm).unwrap_or_else(|e| panic!("{k}: {e:?}"));
+        }
+        assert_eq!(s.acute_angle_min_mdeg, Some(60_000));
+        assert_eq!(s.copper_sliver_min_nm, Some(100_000));
+        assert_eq!(
+            s.layer_pairs,
+            Some(vec![
+                ["top".to_owned(), "in1".to_owned()],
+                ["top".to_owned(), "bottom".to_owned()]
+            ])
+        );
+        let e = s.edge_clearance_by.unwrap();
+        assert_eq!(
+            (e.via, e.pour, e.track),
+            (Some(400_000), Some(600_000), None)
+        );
+        assert_eq!(s.smd_to_corner_nm, Some(250_000));
+        assert_eq!(s.smd_neck.map(|n| n.width_max_ppm), Some(800_000));
+        // One field set over the default: ends, forbid, axis.
+        assert_eq!(
+            s.smd_entry,
+            Some(SmdEntry {
+                sides: EntrySides::Ends,
+                ..SmdEntry::DEFAULT
+            })
+        );
+        apply(&mut s, "smd_entry.corners", Some("allow"), mm).unwrap();
+        apply(&mut s, "smd_entry.angle", Some("any"), mm).unwrap();
+        assert_eq!(
+            s.smd_entry,
+            Some(SmdEntry {
+                sides: EntrySides::Ends,
+                corners: EntryCorners::Allow,
+                angle: EntryAngle::Any,
+            })
+        );
+        assert_eq!(s.smd_to_plane_max_nm, Some(1_500_000));
+        assert_eq!(
+            s.neck,
+            Some(NeckRule {
+                width_min_nm: 100_000,
+                length_max_nm: 500_000
+            })
+        );
+        apply(&mut s, "acute_angle_min", Some("22.5deg"), mm).unwrap();
+        assert_eq!(s.acute_angle_min_mdeg, Some(22_500));
+        apply(&mut s, "smd_neck", Some("750000ppm"), mm).unwrap();
+        assert_eq!(s.smd_neck.map(|n| n.width_max_ppm), Some(750_000));
+        for (k, v) in [
+            ("acute_angle_min", "wide"),
+            ("layer_pairs", "top"),
+            ("layer_pairs", "top:"),
+            ("edge_clearance_by.board", "1"),
+            ("smd_neck", "a lot"),
+            ("smd_entry.sides", "corners"),
+            ("smd_entry.colour", "red"),
+            ("neck", "width=0.1"),
+        ] {
+            let e = apply(&mut s, k, Some(v), mm).unwrap_err();
+            assert_eq!(e.code, Code::InvalidParam, "{k}={v}");
+        }
+        for k in [
+            "acute_angle_min",
+            "copper_sliver_min",
+            "layer_pairs",
+            "edge_clearance_by.via",
+            "edge_clearance_by.pour",
+            "smd_to_corner",
+            "smd_neck",
+            "smd_entry.sides",
+            "smd_entry.corners",
+            "smd_entry.angle",
+            "smd_to_plane_max",
+            "neck",
+        ] {
+            apply(&mut s, k, None, mm).unwrap();
+        }
+        assert_eq!(s, RuleSet::default());
+    }
+
+    #[test]
+    fn silk_keys_read_their_values() {
+        use crate::board::rules::{Orientation, SilkTextRule};
+        let mm = crate::units::Unit::Mm;
+        let mut s = RuleSet::default();
+        for (k, v) in [
+            ("silk_to_mask", "0.2"),
+            ("silk_to_via", "0.1"),
+            ("silk_to_silk", "0.05"),
+            ("silk_to_edge", "0.3"),
+            ("silk_text.height_min", "0.8"),
+            ("silk_text.stroke_min", "0.12"),
+            ("designator_orientation", "four"),
+        ] {
+            apply(&mut s, k, Some(v), mm).unwrap();
+        }
+        assert_eq!(s.silk_to_mask_nm, Some(200_000));
+        assert_eq!(s.silk_to_via_nm, Some(100_000));
+        assert_eq!(s.silk_to_silk_nm, Some(50_000));
+        assert_eq!(s.silk_to_edge_nm, Some(300_000));
+        assert_eq!(
+            s.silk_text,
+            Some(SilkTextRule {
+                height_min_nm: Some(800_000),
+                stroke_min_nm: Some(120_000)
+            })
+        );
+        assert_eq!(s.designator_orientation, Some(Orientation::Four));
+        for (k, v) in [("designator_orientation", "three"), ("silk_text.size", "1")] {
+            assert_eq!(
+                apply(&mut s, k, Some(v), mm).unwrap_err().code,
+                Code::InvalidParam,
+                "{k}"
+            );
+        }
+        for k in [
+            "silk_to_mask",
+            "silk_to_via",
+            "silk_to_silk",
+            "silk_to_edge",
+            "silk_text.height_min",
+            "silk_text.stroke_min",
+            "designator_orientation",
+        ] {
+            apply(&mut s, k, None, mm).unwrap();
+        }
+        assert_eq!(s, RuleSet::default());
+    }
+
+    #[test]
+    fn mask_and_paste_keys_read_their_values() {
+        use crate::board::rules::{MaskRule, PasteRule, ViaMask};
+        let mm = crate::units::Unit::Mm;
+        let mut s = RuleSet::default();
+        apply(&mut s, "mask.expansion", Some("-0.01"), mm).unwrap();
+        apply(&mut s, "mask.none", Some("true"), mm).unwrap();
+        apply(&mut s, "paste.margin", Some("-0.02"), mm).unwrap();
+        apply(&mut s, "paste.ratio", Some("-10%"), mm).unwrap();
+        apply(&mut s, "paste.none", Some("false"), mm).unwrap();
+        apply(&mut s, "via_mask", Some("untented"), mm).unwrap();
+        apply(&mut s, "mask_sliver_min", Some("0.12"), mm).unwrap();
+        assert_eq!(
+            s.mask,
+            Some(MaskRule {
+                expansion_nm: Some(-10_000),
+                none: Some(true)
+            })
+        );
+        assert_eq!(
+            s.paste,
+            Some(PasteRule {
+                margin_nm: Some(-20_000),
+                ratio_ppm: Some(-100_000),
+                none: Some(false)
+            })
+        );
+        assert_eq!(s.via_mask, Some(ViaMask::Untented));
+        assert_eq!(s.mask_sliver_min_nm, Some(120_000));
+        apply(&mut s, "paste.ratio", Some("-12.5%"), mm).unwrap();
+        assert_eq!(s.paste.unwrap().ratio_ppm, Some(-125_000));
+        apply(&mut s, "paste.ratio", Some("-50000ppm"), mm).unwrap();
+        assert_eq!(s.paste.unwrap().ratio_ppm, Some(-50_000));
+        for (k, v) in [
+            ("via_mask", "open"),
+            ("paste.ratio", "ten"),
+            ("mask.none", "yes"),
+            ("mask.width", "1"),
+        ] {
+            let e = apply(&mut s, k, Some(v), mm).unwrap_err();
+            assert_eq!(e.code, Code::InvalidParam, "{k}={v}");
+        }
+        for k in [
+            "mask.expansion",
+            "mask.none",
+            "paste.margin",
+            "paste.ratio",
+            "paste.none",
+            "via_mask",
+            "mask_sliver_min",
+        ] {
+            apply(&mut s, k, None, mm).unwrap();
+        }
+        assert_eq!(s, RuleSet::default());
+    }
 
     #[test]
     fn fanout_keys_read_their_values() {

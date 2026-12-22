@@ -684,7 +684,7 @@ fn sheet_json(s: &SheetBuilt, items: bool) -> Value {
             .iter()
             .enumerate()
             .map(|(i, it)| {
-                let mut v = item_json(it);
+                let mut v = ryu_draw::json::item(it);
                 if let Some(e) = s.sources.get(&i) {
                     v["entity"] = json!(e);
                 }
@@ -694,56 +694,6 @@ fn sheet_json(s: &SheetBuilt, items: bool) -> Value {
         out["items"] = json!(items);
     }
     out
-}
-
-fn item_json(it: &ryu_draw::Item) -> Value {
-    use ryu_draw::{Item, Segment};
-    match it {
-        Item::Path { path, stroke, fill } => {
-            let segments: Vec<Value> = path
-                .segments
-                .iter()
-                .map(|s| match s {
-                    Segment::Line(p) => json!({"line": p}),
-                    Segment::Arc { centre, radius, from, sweep } => {
-                        json!({"arc": {"centre": centre, "radius": radius, "from": from, "sweep": sweep}})
-                    }
-                    Segment::Ellipse { centre, a, b, from, sweep } => {
-                        json!({"ellipse": {"centre": centre, "a": a, "b": b, "from": from, "sweep": sweep}})
-                    }
-                    Segment::Bezier { points, weights } => {
-                        json!({"bezier": {"points": points, "weights": weights}})
-                    }
-                })
-                .collect();
-            let mut v =
-                json!({"path": {"start": path.start, "segments": segments, "closed": path.closed}});
-            if let Some(s) = stroke {
-                v["stroke"] =
-                    json!({"colour": s.colour.to_hex(), "width": s.width, "dash": s.dash});
-            }
-            if let Some(f) = fill {
-                v["fill"] = json!(f.to_hex());
-            }
-            v
-        }
-        Item::Text {
-            text,
-            at,
-            size,
-            angle,
-            anchor,
-            colour,
-        } => json!({
-            "text": text, "at": at, "size": size, "angle": angle,
-            "anchor": match anchor {
-                ryu_draw::Anchor::Start => "start",
-                ryu_draw::Anchor::Middle => "middle",
-                ryu_draw::Anchor::End => "end",
-            },
-            "colour": colour.to_hex(),
-        }),
-    }
 }
 
 /// What a write answers: each sheet and view, and the findings.
@@ -1212,6 +1162,43 @@ mod tests {
         let scale = file(&s)["sheets"]["s1"]["scale"].clone();
         assert_ne!(scale, "10:1", "{}", file(&s));
         assert!(scale.is_string());
+    }
+
+    #[test]
+    fn a_drawing_of_a_part_with_a_field_body_says_it_isnt_shown() {
+        let (_d, mut s) = crate::field::tests::gyroid_part();
+        let call = crate::testing::call;
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "box", "id": "b", "params": {"x": 40, "y": 30, "z": 20}}),
+        )
+        .unwrap();
+        call(
+            &mut s,
+            "drawing.create",
+            json!({"part": "p", "drawing": "d"}),
+        )
+        .unwrap();
+        let v = call(
+            &mut s,
+            "drawing.edit",
+            json!({"part": "p", "drawing": "d", "ops": [{"op": "add", "kind": "view",
+                "value": {"type": "base", "sheet": "s1", "orient": "top", "at": ["120 mm", "150 mm"]}}]}),
+        )
+        .unwrap();
+        let f: Vec<&Value> = v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["code"] == "drawing_field_not_shown")
+            .collect();
+        assert_eq!(f.len(), 1, "{v}");
+        assert_eq!(
+            (&f[0]["part"], &f[0]["solid"]),
+            (&json!("p"), &json!("infill"))
+        );
+        assert_eq!(f[0]["severity"], json!("warning"));
     }
 
     #[test]

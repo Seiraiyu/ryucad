@@ -32,6 +32,7 @@ fn dielectric(items: &[&StackItem]) -> StackLayer {
     };
     StackLayer::Dielectric {
         thickness_nm: thickness,
+        form: None,
         material: items.first().and_then(|i| i.material.clone()),
         er_ppm: weighted(|i| i.epsilon_r),
         loss_ppm: weighted(|i| i.loss_tangent),
@@ -53,9 +54,7 @@ pub fn stackup(b: &Pcb, notes: &mut Vec<Note>, source: &str) -> Option<Stackup> 
                     layers.push(dielectric(&refs));
                     run.clear();
                 }
-                layers.push(StackLayer::Copper {
-                    thickness_nm: it.thickness.unwrap_or(35_000),
-                });
+                layers.push(StackLayer::copper(it.thickness.unwrap_or(35_000)));
             } else if matches!(it.kind.as_str(), "core" | "prepreg")
                 || it.name.starts_with("dielectric")
             {
@@ -82,15 +81,14 @@ pub fn stackup(b: &Pcb, notes: &mut Vec<Note>, source: &str) -> Option<Stackup> 
         if i > 0 {
             layers.push(StackLayer::Dielectric {
                 thickness_nm: d,
+                form: None,
                 material: None,
                 er_ppm: None,
                 loss_ppm: None,
                 er_at_hz: None,
             });
         }
-        layers.push(StackLayer::Copper {
-            thickness_nm: 35_000,
-        });
+        layers.push(StackLayer::copper(35_000));
     }
     notes.push(
         Note::warning(
@@ -303,10 +301,16 @@ pub fn preset(b: &Pcb, pf: Option<&ProjectFile>, stackup: Option<&Stackup>, w: &
         p.mask_trace_clearance_nm = v;
     }
     p.paste_margin_nm = b.pad_to_paste.unwrap_or(0);
+    // ryueda 16.B: KiCad's silk figures, as imports carry their rules.
+    // Its silk clearance is a setting (0 is "touching only"); its text
+    // minimums are floors (absent: not judged).
+    p.silk_to_mask_nm = Some(setting(pf, "min_silk_clearance").unwrap_or(0));
+    p.silk_text_height_min_nm = minimum(pf, "min_text_height");
+    p.silk_stroke_min_nm = minimum(pf, "min_text_thickness");
     if let Some(t) = b.thickness {
         p.board_thickness_nm = t;
     }
-    if let Some(StackLayer::Copper { thickness_nm }) = stackup.and_then(|s| s.layers.first()) {
+    if let Some(StackLayer::Copper { thickness_nm, .. }) = stackup.and_then(|s| s.layers.first()) {
         p.copper_thickness_nm = *thickness_nm;
     }
     p.blind_vias = p.blind_vias
@@ -330,6 +334,25 @@ mod tests {
         ))
         .unwrap()
         .0
+    }
+
+    #[test]
+    fn kicads_silk_clearance_and_text_minimums_become_the_presets() {
+        let b = board("");
+        let pf = super::super::project::read(
+            r#"{"board": {"design_settings": {"rules": {"min_silk_clearance": 0.05, "min_text_height": 0.8, "min_text_thickness": 0.12}}}}"#,
+        )
+        .unwrap();
+        let p = preset(&b, Some(&pf), None, &Written::default());
+        assert_eq!(p.silk_to_mask_nm, Some(50_000));
+        assert_eq!(p.silk_text_height_min_nm, Some(800_000));
+        assert_eq!(p.silk_stroke_min_nm, Some(120_000));
+        // Unsaid: KiCad's own defaults are no silk rule, so none is judged
+        // but silk touching an opening (0).
+        let p = preset(&b, None, None, &Written::default());
+        assert_eq!(p.silk_to_mask_nm, Some(0));
+        assert_eq!(p.silk_text_height_min_nm, None);
+        assert_eq!(p.silk_stroke_min_nm, None);
     }
 
     #[test]

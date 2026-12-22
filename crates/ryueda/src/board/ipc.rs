@@ -16,7 +16,7 @@ use ryu_board::shape::{Piece, Shape};
 use ryu_copper::layout::HoleShape;
 use ryu_ipc2581 as ipc;
 use ryupdm::lines::Line;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The board `id` (its file `file`, its kept shapes `s`, its design's
 /// occurrences and BOM lines) as one IPC-2581 step named `name`.
@@ -25,11 +25,13 @@ pub fn board(
     id: &str,
     name: &str,
     file: &super::file::Board,
+    presets: &super::preset::Presets,
     b: &BoardFiles,
     s: &BoardShapes,
     occs: &[Occ],
     lines: &[Line],
     time: &str,
+    capped: &BTreeSet<String>,
 ) -> Result<ipc::Board> {
     let n = s.n();
     // Copper layers by the names ryueda's commands give them: `top`,
@@ -108,11 +110,11 @@ pub fn board(
         time: time.to_owned(),
         profile,
         layers,
-        stackup: stackup(&super::stackup::of(file), &names),
+        stackup: stackup(&super::stackup::of(presets, file), &names),
         packages: packages(&placed),
         components: components(&placed, &mpn),
         bom: bom(lines),
-        drills: drills(s, &names),
+        drills: drills(s, &names, capped),
     })
 }
 
@@ -318,7 +320,7 @@ fn stackup(st: &super::stackup::Stackup, names: &[String]) -> Vec<ipc::StackLaye
     st.layers
         .iter()
         .map(|l| match l {
-            super::stackup::StackLayer::Copper { thickness_nm } => ipc::StackLayer::Copper {
+            super::stackup::StackLayer::Copper { thickness_nm, .. } => ipc::StackLayer::Copper {
                 layer: copper.next().cloned().unwrap_or_default(),
                 thickness: *thickness_nm,
             },
@@ -345,7 +347,7 @@ fn stackup(st: &super::stackup::Stackup, names: &[String]) -> Vec<ipc::StackLaye
 /// The holes by drill file, named as the Excellon files are: plated
 /// through the board (`drill.pth`), each other via span
 /// (`drill.pth-l<a>-l<b>`), and unplated (`drill.npth`).
-fn drills(s: &BoardShapes, names: &[String]) -> Vec<ipc::DrillLayer> {
+fn drills(s: &BoardShapes, names: &[String], capped: &BTreeSet<String>) -> Vec<ipc::DrillLayer> {
     let n = s.n();
     let whole = (0, n - 1);
     let mut by: BTreeMap<(u8, usize, usize), Vec<ipc::Hole>> = BTreeMap::new();
@@ -359,12 +361,17 @@ fn drills(s: &BoardShapes, names: &[String]) -> Vec<ipc::DrillLayer> {
             (true, false) => (1, h.span.0, h.span.1),
             (false, _) => (2, whole.0, whole.1),
         };
+        let capped_via = match &h.of {
+            HoleOf::Via(id) => capped.contains(id.as_str()),
+            _ => false,
+        };
         by.entry(key).or_default().push(ipc::Hole {
             at,
             to,
             diameter,
             plated: h.plated,
             via: matches!(h.of, HoleOf::Via(_)),
+            capped: capped_via,
         });
     }
     by.into_iter()
@@ -396,11 +403,13 @@ mod tests {
             id.as_str(),
             &file.name,
             file,
+            &p.presets,
             b,
             &s,
             &occs,
             &[],
             "2026-11-30T00:00:00Z",
+            &BTreeSet::new(),
         )
         .unwrap();
         let placed: std::collections::BTreeSet<&str> =
@@ -450,11 +459,13 @@ mod tests {
             id.as_str(),
             &file.name,
             file,
+            &p.presets,
             b,
             &s,
             &occs,
             &[],
             "2026-11-30T00:00:00Z",
+            &BTreeSet::new(),
         )
         .unwrap();
         let text = ryu_ipc2581::write(&ipc, &crate::board::export::ipc_software("t")).unwrap();

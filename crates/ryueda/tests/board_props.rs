@@ -25,7 +25,21 @@ fn check(spec: &Spec) -> Vec<drc::Finding> {
     let p = ryueda::project::Project::load(d.path()).unwrap();
     assert!(p.faults().iter().all(|f| !f.is_error()), "{:?}", p.faults());
     let id = ryueda::id::Id::parse("main", "board").unwrap();
-    drc::check(&p, &p.boards[&id]).unwrap().findings
+    let c = drc::check(&p, &p.boards[&id]).unwrap();
+    raised(&c.findings);
+    c.findings
+}
+
+/// #1746: every finding DRC gives has its code in `drc::RAISES`, the
+/// codes a board's severity can set.
+fn raised(found: &[drc::Finding]) {
+    for f in found {
+        assert!(
+            drc::RAISES.contains(&f.code) || f.code == Code::WaiverUnused,
+            "{:?} isn't in drc::RAISES: add it (#1746)",
+            f.code
+        );
+    }
 }
 
 /// The findings' codes, but `drc_connect_off_centre` (ryueda 22.B): a
@@ -64,8 +78,15 @@ fn seeded_boards_are_clean_and_each_fault_is_exactly_its_finding() {
                 fault: Some(Fault::Overlap(m)),
                 ..spec.clone()
             });
+            // The moved part's tracks stay where they were, so they now
+            // enter its pads off their axis (ryueda 16.D's smd_entry and
+            // smd_to_corner): not the fault judged here.
+            let over_codes: Vec<Code> = codes(&over)
+                .into_iter()
+                .filter(|c| !matches!(c, Code::SmdEntry | Code::SmdToCorner))
+                .collect();
             assert_eq!(
-                codes(&over),
+                over_codes,
                 [Code::DrcCourtyardOverlap],
                 "seed {seed}: {over:?}"
             );
@@ -85,7 +106,8 @@ fn seeded_boards_are_clean_and_each_fault_is_exactly_its_finding() {
 }
 
 /// Spacing faults give exactly their findings (ryueda 16.A): a via 60 µm
-/// from its own pad is one `drc_same_net_spacing`, and one on its pad's
+/// from its own pad is one `drc_same_net_spacing` (and, since 16.B, one
+/// `drc_mask_clearance`), and one on its pad's
 /// centre one `drc_via_in_pad` (jlc-2l), on one thread and eight, with and without inert scoped rules; the clean board under
 /// those rules is still clean.
 #[test]
@@ -111,9 +133,19 @@ fn spacing_faults_give_exactly_their_findings() {
             let Some(n) = (0..spec.count() - 1).find(|&n| spec.by_vias(n)) else {
                 continue;
             };
-            for (fault, code) in [
-                (Fault::ViaAtPad(n), Code::DrcSameNetSpacing),
-                (Fault::ViaInPad(n), Code::DrcViaInPad),
+            // ryueda 16.B (#1567's note): a same-net via 60 µm off its pad
+            // is also under the mask rule from the pad's opening.
+            for (fault, code, all) in [
+                (
+                    Fault::ViaAtPad(n),
+                    Code::DrcSameNetSpacing,
+                    &[Code::DrcMaskClearance, Code::DrcSameNetSpacing][..],
+                ),
+                (
+                    Fault::ViaInPad(n),
+                    Code::DrcViaInPad,
+                    &[Code::DrcViaInPad][..],
+                ),
             ] {
                 let spec = Spec {
                     fault: Some(fault),
@@ -123,7 +155,7 @@ fn spacing_faults_give_exactly_their_findings() {
                     let f = on(&spec, threads);
                     assert_eq!(
                         codes(&f),
-                        [code],
+                        all,
                         "seed {seed}, scoped {scoped}, {threads} threads: {f:?}"
                     );
                     let e = f.iter().find(|x| x.code == code).unwrap();
@@ -137,6 +169,223 @@ fn spacing_faults_give_exactly_their_findings() {
                 }
             }
         }
+    }
+}
+
+/// ryueda 16.C: a split under a track, a neck in a plane and starved
+/// spokes, each seeded on a four-layer board with planes, give exactly
+/// their code beyond the clean board's findings, on one thread and eight.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: seeded boards checked")]
+fn plane_faults_give_exactly_their_findings() {
+    let on = |spec: &Spec, threads: usize| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| check(spec))
+    };
+    for seed in 0..8u64 {
+        // The planes' nets are connections 0 (through vias), 4 (by
+        // `in1`) and 8 (by the bottom): six columns and every fourth
+        // connection by vias, as the scale board has them.
+        let seeded = board_gen::seeded(seed);
+        let base = Spec {
+            layers: 4,
+            planes: true,
+            cols: 6,
+            via_every: 4,
+            parts: seeded.parts.max(12),
+            ..seeded
+        };
+        let clean = check(&base);
+        assert!(clean.is_empty(), "seed {seed}: {clean:#?}");
+        let mut cases = vec![
+            (Fault::Neck, Code::PourNeck),
+            (Fault::Starved, Code::PourThermalStarved),
+        ];
+        // A split is a change of the reference's net (review of 16.C):
+        // not connection 0, whose net is `in2`'s plane.
+        let n = (1..base.count() - 1)
+            .find(|&n| base.by_vias(n) && !base.inner(n))
+            .expect("a connection by vias off the inner layers");
+        cases.push((Fault::SplitRef(n), Code::DrcReferenceSplit));
+        for (fault, code) in cases {
+            let spec = Spec {
+                fault: Some(fault),
+                ..base.clone()
+            };
+            for threads in [1, 8] {
+                let f = on(&spec, threads);
+                assert!(!f.is_empty(), "seed {seed}, {fault:?}: nothing found");
+                let mut c = codes(&f);
+                c.dedup();
+                assert_eq!(
+                    c,
+                    &[code][..],
+                    "seed {seed}, {fault:?}, {threads} threads: {f:#?}"
+                );
+                for x in f.iter().filter(|x| x.code == code) {
+                    match fault {
+                        Fault::Starved => assert_eq!(x.details["wanted"], 4, "{x:?}"),
+                        Fault::Neck => {
+                            assert_eq!(x.details["rule_nm"], 500_000, "{x:?}");
+                            assert!(x.details["width_nm"].as_i64().unwrap() < 500_000, "{x:?}");
+                        }
+                        _ => assert_eq!(x.details["reference"], "in2", "{x:?}"),
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// ryueda 16.D's copper and SMT faults (plan 1546 Task 20): each, drawn on
+/// a seeded board that is clean without it, gives exactly its code, on
+/// one thread and eight.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: seeded boards")]
+fn copper_and_smt_faults_give_exactly_their_findings() {
+    let on = |spec: &Spec, threads: usize| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| check(spec))
+    };
+    for seed in 0..8u64 {
+        let base = board_gen::seeded(seed);
+        let n = (0..base.count())
+            .find(|&n| base.straight(n))
+            .expect("a straight connection");
+        let four = Spec {
+            layers: 4,
+            ..base.clone()
+        };
+        let seeded = board_gen::seeded(seed);
+        let planes = Spec {
+            layers: 4,
+            planes: true,
+            cols: 6,
+            via_every: 4,
+            parts: seeded.parts.max(12),
+            ..seeded
+        };
+        for clean in [&base, &four, &planes] {
+            let f = check(clean);
+            assert!(f.is_empty(), "seed {seed}: {f:#?}");
+        }
+        let cases = [
+            (&base, Fault::Antenna(n), Code::CopperAntenna),
+            (&base, Fault::AcuteJoin(n), Code::CopperAcuteAngle),
+            (&base, Fault::Sliver, Code::CopperSliver),
+            (&four, Fault::LayerPair, Code::DrcLayerPair),
+            (&base, Fault::CornerBend(n), Code::SmdToCorner),
+            (&base, Fault::NeckDown(n), Code::SmdNeck),
+            (&base, Fault::CornerEntry(n), Code::SmdEntry),
+            // Connection 0 goes by through vias, its net `in2`'s plane.
+            (&planes, Fault::FarCap(0), Code::SmdToPlane),
+        ];
+        for (spec, fault, code) in cases {
+            let spec = Spec {
+                fault: Some(fault),
+                ..spec.clone()
+            };
+            for threads in [1, 8] {
+                let f = on(&spec, threads);
+                let mut c = codes(&f);
+                c.dedup();
+                assert_eq!(
+                    c,
+                    &[code][..],
+                    "seed {seed}, {fault:?}, {threads} threads: {f:#?}"
+                );
+            }
+        }
+    }
+}
+
+/// ryueda 16.B: mask, paste and designator faults on seeded boards each
+/// give exactly their code, on one thread and eight.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: seeded boards checked")]
+fn opening_and_designator_faults_give_exactly_their_findings() {
+    for seed in 0..16u64 {
+        let base = board_gen::seeded(seed);
+        let Some(n) = (0..base.count()).find(|&n| !base.bottom(n)) else {
+            continue;
+        };
+        let cases: Vec<(Spec, Code)> = vec![
+            (
+                Spec {
+                    fault: Some(Fault::RefOnPad(n)),
+                    ..base.clone()
+                },
+                Code::SilkOverPad,
+            ),
+            (
+                Spec {
+                    fault: Some(Fault::RefTurned(n)),
+                    ..base.clone()
+                },
+                Code::DesignatorUnreadable,
+            ),
+            (
+                Spec {
+                    rules: Some(
+                        serde_json::json!({"defaults": {"mask": {"expansion_nm": -10000}}}),
+                    ),
+                    ..base.clone()
+                },
+                Code::DrcMaskOnPad,
+            ),
+            (
+                Spec {
+                    rules: Some(serde_json::json!({"defaults": {"paste": {"margin_nm": 50000}}})),
+                    ..base.clone()
+                },
+                Code::DrcPasteOffPad,
+            ),
+        ];
+        for (spec, code) in cases {
+            for threads in [1, 8] {
+                let f = rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .build()
+                    .unwrap()
+                    .install(|| check(&spec));
+                // A designator on pad 1 spans pad 2 too: one code, perhaps twice.
+                let mut c = codes(&f);
+                c.dedup();
+                assert_eq!(c, [code], "seed {seed}, {threads} threads: {f:?}");
+            }
+        }
+    }
+}
+
+/// ryueda 16.B's departure: designators shown [`board_gen::ABOVE`] their
+/// parts, 1.175 mm, lie under no part and on no pad on any seeded board;
+/// at 1.5 mm the text touched the row above's courtyard
+/// (designator_under_part). Side by side they may overlap (`silk_overlap`,
+/// a warning): the rows' pitch, not their height, sets that.
+#[test]
+fn designators_above_their_parts_lie_under_no_part_and_on_no_pad() {
+    for seed in 0..16u64 {
+        let spec = Spec {
+            designators: true,
+            ..board_gen::seeded(seed)
+        };
+        let f = check(&spec);
+        let bad: Vec<&drc::Finding> = f
+            .iter()
+            .filter(|x| {
+                matches!(
+                    x.code,
+                    Code::DesignatorUnderPart | Code::SilkOverPad | Code::SilkTextSmall
+                )
+            })
+            .collect();
+        assert!(bad.is_empty(), "seed {seed}: {bad:?}");
     }
 }
 
@@ -245,10 +494,17 @@ fn each_seeded_layer_fault_gives_its_finding() {
                 .filter(|f| f.code == Code::CopperDangling)
                 .count();
             assert_eq!(stranded, 1, "seed {seed}: {moved:?}");
+            // And four antennae (ryueda 16.D): the stranded leg's two ends,
+            // and both blind vias, now joined on the top alone.
+            let antennae = moved
+                .iter()
+                .filter(|f| f.code == Code::CopperAntenna)
+                .count();
+            assert_eq!(antennae, 4, "seed {seed}: {moved:?}");
             assert_eq!(
                 moved.len(),
-                4,
-                "seed {seed}: the two spans, the open and the stranded leg: {moved:?}"
+                8,
+                "seed {seed}: the two spans, the open, the stranded leg and its antennae: {moved:?}"
             );
             inner_moves += 1;
         }
@@ -257,9 +513,11 @@ fn each_seeded_layer_fault_gives_its_finding() {
                 fault: Some(Fault::ViaToIn1(v)),
                 ..spec.clone()
             });
+            // The cut-off bottom leg's end and the via, joined on the top
+            // alone, are antennae too (ryueda 16.D).
             assert_eq!(
                 set(&cut),
-                ["NetOpen", "DrcViaSpan"]
+                ["NetOpen", "DrcViaSpan", "CopperAntenna"]
                     .map(String::from)
                     .into_iter()
                     .collect(),
@@ -276,8 +534,13 @@ fn each_seeded_layer_fault_gives_its_finding() {
             });
             // The stub is another net's track on its own, so it is also
             // copper reaching none of its net's pads (#1388).
+            // Its two ends touch nothing: antennae (ryueda 16.D).
+            let (ends, rest): (Vec<Code>, Vec<Code>) = codes(&gap)
+                .into_iter()
+                .partition(|c| *c == Code::CopperAntenna);
+            assert_eq!(ends.len(), 2, "seed {seed}: {gap:?}");
             assert_eq!(
-                codes(&gap),
+                rest,
                 [Code::CopperDangling, Code::DrcHoleClearance],
                 "seed {seed}: {gap:?}"
             );
@@ -297,8 +560,12 @@ fn each_seeded_layer_fault_gives_its_finding() {
                 ..spec.clone()
             });
             assert!(!flipped.is_empty(), "seed {seed}");
+            // Its tracks, left on the top, now end on nothing: antennae
+            // (ryueda 16.D).
             assert!(
-                flipped.iter().all(|f| f.code == Code::NetOpen),
+                flipped
+                    .iter()
+                    .all(|f| matches!(f.code, Code::NetOpen | Code::CopperAntenna)),
                 "seed {seed}: {flipped:?}"
             );
         }
@@ -356,7 +623,9 @@ fn check_all(spec: &Spec) -> drc::BoardCheck {
     let p = ryueda::project::Project::load(d.path()).unwrap();
     assert!(p.faults().iter().all(|f| !f.is_error()), "{:?}", p.faults());
     let id = ryueda::id::Id::parse("main", "board").unwrap();
-    drc::check(&p, &p.boards[&id]).unwrap()
+    let c = drc::check(&p, &p.boards[&id]).unwrap();
+    raised(&c.findings);
+    c
 }
 
 fn tracks_of(spec: &Spec) -> usize {
@@ -414,21 +683,39 @@ fn rules_raise_exactly_the_findings_they_should() {
         assert_eq!(wide.findings.len(), tracks_of(&spec), "seed {seed}");
 
         // Every gap waived at its own distance: no errors, none unused.
-        let waivers: serde_json::Map<String, serde_json::Value> = c
-            .findings
-            .iter()
-            .map(|f| {
-                (
+        // Past the cap (#1358) a code lists its first thousand, unwaived
+        // ones first, so the waivers are written in rounds, as an agent
+        // would: each round waives what the check lists, and the next
+        // lists the gaps still unwaived.
+        let total = c.findings.len() + c.truncated.values().map(|t| t.count).sum::<usize>();
+        let mut waivers = serde_json::Map::new();
+        let mut rules = serde_json::json!({"defaults": {"clearance_nm": gap + 1}});
+        let mut last: Option<drc::BoardCheck> = None;
+        for round in 0.. {
+            assert!(round < 10, "seed {seed}: waivers don't converge");
+            let before = waivers.len();
+            let listed = last.as_ref().unwrap_or(&c);
+            for f in listed.findings.iter().filter(|f| f.waived.is_none()) {
+                waivers.insert(
                     f.id.clone(),
                     serde_json::json!({"code": f.code, "refs": f.refs, "reason": "seeded",
                         "by": "agent", "limit": f.details["distance_nm"]}),
-                )
-            })
-            .collect();
-        let rules = serde_json::json!({"defaults": {"clearance_nm": gap + 1}, "waivers": waivers});
-        let waived = check_all(&ruled(rules.clone()));
-        assert_eq!(waived.errors(), 0, "seed {seed}");
-        assert_eq!(waived.waived(), c.findings.len(), "seed {seed}");
+                );
+            }
+            rules = serde_json::json!({"defaults": {"clearance_nm": gap + 1}, "waivers": waivers});
+            assert!(
+                waivers.len() > before,
+                "seed {seed}: round {round} waived nothing"
+            );
+            let now = check_all(&ruled(rules.clone()));
+            let done = now.errors() == 0;
+            last = Some(now);
+            if done {
+                break;
+            }
+        }
+        let waived = last.unwrap();
+        assert_eq!(waived.waived(), total, "seed {seed}");
         assert!(
             waived.findings.iter().all(|f| f.code != Code::WaiverUnused),
             "seed {seed}"
@@ -702,8 +989,12 @@ fn the_legaliser_finds_room_or_says_why() {
         std::fs::write(&path, text).unwrap();
         let p = ryueda::project::Project::load(d.path()).unwrap();
         let moved = drc::check(&p, &p.boards[&id]).unwrap();
+        // Its tracks now end where its pads were: antennae (ryueda 16.D).
         assert!(
-            moved.findings.iter().all(|f| f.code == Code::NetOpen),
+            moved
+                .findings
+                .iter()
+                .all(|f| matches!(f.code, Code::NetOpen | Code::CopperAntenna)),
             "seed {seed}: {:?}",
             moved.findings
         );
@@ -993,12 +1284,33 @@ fn live_equals_a_rebuild_after_every_edit() {
     use ryueda::board::live::{Live, Update, said};
     let mut how = std::collections::BTreeMap::new();
     let mut renames_named = 0;
+    // How often each of 16.D's edit-judged codes stood after an edit: the
+    // property proves their live scoping only where they come up.
+    let mut seen_16d = std::collections::BTreeMap::new();
     let id = ryueda::id::Id::parse("main", "board").unwrap();
     for seed in 0..16u64 {
         // Half the seeds under inert scoped rules (ryueda 16.A), so live
         // edits are judged through scoped resolution and the matrix.
+        // Every third seed shows designators under rules with openings and
+        // silk (ryueda 16.B), so part moves carry them, with fixes.
         let spec = board_gen::Spec {
             scoped: seed % 2 == 1,
+            designators: seed % 3 == 0,
+            // And every third but one under 16.C's plane rules: stated
+            // spokes, a plane clearance, a least neck and a return path.
+            rules: match seed % 3 {
+                0 => Some(serde_json::json!({"defaults": {
+                "mask": {"expansion_nm": 20000}, "via_mask": "untented", "silk_to_silk_nm": 100000}})),
+                1 => Some(serde_json::json!({"defaults": {
+                "connect": {"spokes": 3, "angle": 45}, "plane_clearance_nm": 250000,
+                "plane_neck_min_nm": 200000, "return_path": "warning"}})),
+                // And the rest under 16.D's: a layer pair, a wider least
+                // sliver, a longer straight run out of pads, and an SMD
+                // capacitor's plane distance on every part.
+                _ => Some(serde_json::json!({"defaults": {
+                "layer_pairs": [["top", "bottom"]], "copper_sliver_min_nm": 200000,
+                "smd_to_corner_nm": 400000, "smd_to_plane_max_nm": 3000000}})),
+            },
             ..board_gen::seeded_multilayer(seed)
         };
         let d = tempfile::tempdir().unwrap();
@@ -1055,11 +1367,13 @@ fn live_equals_a_rebuild_after_every_edit() {
             }
             let before = files.clone();
             // Kinds 8 and 9 are what a shove, a drag and a via move write
-            // (ryueda 8.B).
+            // (ryueda 8.B); 12 and 13 move a pour's islands and open a net
+            // (ryueda 21.C: the kept view, compare and measures).
             // Kind 11 renames a net (ryueda 18.B): the carried pieces
-            // must not keep the old names in the findings.
+            // must not keep the old names in the findings. Kind 14 adds a
+            // stub off a track (ryueda 16.D's antennae, angles and pads).
             let mut renamed = false;
-            match board_gen::next(&mut r) % 12 {
+            match board_gen::next(&mut r) % 15 {
                 10 if history.len() > 1 => {
                     history.pop();
                     files = history.last().unwrap().clone();
@@ -1070,7 +1384,8 @@ fn live_equals_a_rebuild_after_every_edit() {
                     renamed = true;
                 }
                 k => {
-                    board_gen::edit(&mut files, &spec, k.min(9), &mut r);
+                    let kind = if k >= 12 { k } else { k.min(9) };
+                    board_gen::edit(&mut files, &spec, kind, &mut r);
                     history.push(files.clone());
                 }
             }
@@ -1087,6 +1402,22 @@ fn live_equals_a_rebuild_after_every_edit() {
             *how.entry(format!("{:?}", live.update(&p, b).unwrap()))
                 .or_insert(0) += 1;
             let fresh = ryueda::board::drc::check(&p, b).unwrap();
+            for f in &fresh.findings {
+                let code = serde_json::to_value(f.code).unwrap();
+                let code = code.as_str().unwrap().to_owned();
+                if [
+                    "copper_acute_angle",
+                    "copper_antenna",
+                    "copper_sliver",
+                    "smd_to_corner",
+                    "smd_entry",
+                    "smd_neck",
+                ]
+                .contains(&code.as_str())
+                {
+                    *seen_16d.entry(code).or_insert(0) += 1;
+                }
+            }
             let now = said(&fresh);
             assert_eq!(said(live.check()), now, "seed {seed} step {step}");
             // A rename moves no copper, so what the check says moves
@@ -1123,6 +1454,19 @@ fn live_equals_a_rebuild_after_every_edit() {
     // Some rename must reach a finding's message, or the step proves
     // nothing about the names carried.
     assert!(renames_named > 0, "no renamed net named by a finding");
+    println!("16.D codes after edits: {seen_16d:?}");
+    for code in ["copper_acute_angle", "copper_antenna", "copper_sliver"] {
+        assert!(
+            seen_16d.contains_key(code),
+            "no {code} after an edit: {seen_16d:?}"
+        );
+    }
+    assert!(
+        ["smd_to_corner", "smd_entry", "smd_neck"]
+            .iter()
+            .any(|c| seen_16d.contains_key(*c)),
+        "no SMD pad finding after an edit: {seen_16d:?}"
+    );
     // The property is of the edit path: most steps must take it.
     let edited = how
         .get(&format!("{:?}", Update::Edited))
@@ -1130,6 +1474,86 @@ fn live_equals_a_rebuild_after_every_edit() {
         .unwrap_or(0);
     println!("updates: {how:?}");
     assert!(edited * 2 > 16 * 12, "{how:?}");
+
+    // Holes added, moved and deleted through clusters of overlapping ones
+    // (#1358): a cluster is judged whole, so a hole that bridges two
+    // clusters, leaves one or joins one changes findings that name only
+    // holes the edit never touched.
+    let hole = |files: &mut std::collections::BTreeMap<String, Vec<u8>>,
+                name: &str,
+                at: Option<(i64, i64)>| {
+        let rel = format!("boards/main/holes/{name}.json");
+        let Some((x, y)) = at else {
+            files.remove(&rel);
+            return;
+        };
+        let mut v = serde_json::json!({"at": [x, y], "drill_nm": 1_000_000});
+        v["format"] = serde_json::json!(ryueda::conn::format_of("ryueda.hole", &v));
+        v["kind"] = serde_json::json!("ryueda.hole");
+        files.insert(rel, ryueda::canonical::to_string(&v).into_bytes());
+    };
+    // In the outline's left margin, clear of every part's copper (the
+    // chain is of holes and holes alone; a hole cutting copper is #1745).
+    const MM: i64 = 1_000_000;
+    let at = |k: f64| Some((900_000, MM + (k * 800_000.0) as i64));
+    #[allow(clippy::type_complexity)]
+    let chain: &[&[(&str, Option<(i64, i64)>)]] = &[
+        // h1-h2-h3 one cluster, h2 the bridge; h5-h6 a second, apart.
+        &[("h1", at(0.0)), ("h2", at(1.0)), ("h3", at(2.0))],
+        &[("h5", at(5.0)), ("h6", at(6.0))],
+        // The bridge deleted: h1 and h3 are no longer one cluster.
+        &[("h2", None)],
+        // Put back, then moved off between the clusters, near both.
+        &[("h2", at(1.0))],
+        &[("h2", at(3.5))],
+        // A hole joining h3 and h2, and one growing the second cluster.
+        &[("h4", at(3.0))],
+        &[("h7", at(7.0))],
+        // A hole joining the two clusters, then h2 back as h1's bridge.
+        &[("h8", at(4.0))],
+        &[("h2", at(1.0))],
+        &[("h8", None), ("h4", None)],
+    ];
+    for seed in 0..4u64 {
+        let spec = board_gen::seeded_multilayer(seed);
+        let d = tempfile::tempdir().unwrap();
+        board_gen::write(d.path(), &spec);
+        let mut files = board_gen::files(d.path());
+        let load = |f: &std::collections::BTreeMap<String, Vec<u8>>| {
+            ryueda::project::Project::load_from(
+                d.path(),
+                f,
+                &Default::default(),
+                &ryueda::pin::NoPins,
+            )
+            .unwrap()
+        };
+        let p = load(&files);
+        let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+        for (step, edits) in chain.iter().enumerate() {
+            for (name, at) in *edits {
+                hole(&mut files, name, *at);
+            }
+            let p = load(&files);
+            let b = &p.boards[&id];
+            live.update(&p, b).unwrap();
+            let fresh = ryueda::board::drc::check(&p, b).unwrap();
+            assert_eq!(
+                said(live.check()),
+                said(&fresh),
+                "holes: seed {seed} step {step}"
+            );
+            // Clear of copper: no chain hole's wall is near any.
+            assert!(
+                fresh
+                    .findings
+                    .iter()
+                    .filter(|f| f.code == Code::DrcHoleClearance)
+                    .all(|f| !f.refs.iter().any(|r| r.contains(":hole/h"))),
+                "seed {seed} step {step}: a chain hole is near copper"
+            );
+        }
+    }
 }
 
 /// The same seeded multilayer boards and edits, written to disk: after
@@ -1597,7 +2021,21 @@ fn fanouts_add_no_drc_error() {
                 .iter()
                 .map(|f| json!([f["pad"], f["site"], f["via"]["at"], f["stub"]["length_nm"]]))
                 .collect();
-            json!([f, v["left"], v["drc"]])
+            // The delta's findings by code and place: a fanned via's
+            // antenna (ryueda 16.D) names the via, whose ID a dry run
+            // makes afresh.
+            let mut drc = v["drc"].clone();
+            for k in ["added", "removed"] {
+                if let Some(list) = v["drc"][k].as_array() {
+                    let mut x: Vec<Value> = list
+                        .iter()
+                        .map(|f| json!([f["code"], f["details"]["at"]]))
+                        .collect();
+                    x.sort_by_key(|y| y.to_string());
+                    drc[k] = json!(x);
+                }
+            }
+            json!([f, v["left"], drc])
         };
         s.begin_dry();
         let dry = ryueda::board::fanoutcmd::fanout(&mut s, "main", &ask, None);
@@ -2344,8 +2782,8 @@ fn with_writes_equals_load_from() {
                     // board's folder that is none of its kinds.
                     next.insert("boards/notes.txt".into(), b"x".to_vec());
                     next.insert("boards/main/tracks/Bad Name.json".into(), b"{}".to_vec());
-                    // And a track naming a net its design lacks, then
-                    // that track fixed: its fault comes and goes alone.
+                    // And a track naming a net its design lacks: its
+                    // fault comes with it, carried as a load reads it.
                     let bad = |net: &str| {
                         format!(
                             r#"{{"format":1,"kind":"ryueda.track","layer":"top","net":"{net}","points":[[1000000,1000000],[2000000,1000000]],"width_nm":250000}}"#
@@ -2354,14 +2792,14 @@ fn with_writes_equals_load_from() {
                     };
                     let key = format!("boards/main/tracks/zz{step}.json");
                     next.insert(key.clone(), bad("no-such-net"));
-                    let fixed = carry(&p, &files, &next, &written);
+                    let bad_net = carry(&p, &files, &next, &written);
                     assert_eq!(
-                        format!("{fixed:#?}"),
+                        format!("{bad_net:#?}"),
                         format!("{:#?}", load(&next)),
                         "seed {seed} step {step}: a bad net"
                     );
                     assert!(
-                        fixed
+                        bad_net
                             .board_faults
                             .iter()
                             .any(|f| f.error.code == ryueda::error::Code::BoardNetNotFound),

@@ -4,6 +4,11 @@
 //! writes left out, every ID the round was answered pinned with `--id`).
 //! Replayed after `breakout::script()`, the board is DRC clean and
 //! exports. Change it by running a round again, not by hand.
+//! Ryueda 16.B (silk rules): where a designator then sat on a pad, a via,
+//! another's silk, the outline or under a part, the board's last writes
+//! move it to the first fix `board drc` gave (one at a time, checked
+//! again after each), or hide it where DRC found no room; writes it
+//! refused before those moves take `--allow-errors`.
 
 #![allow(dead_code)]
 
@@ -67,9 +72,19 @@ pub fn script() -> Vec<Vec<String>> {
             "270",
         ],
         // Not the round's: R2's turned designator touched U2's, a
-        // `silk_ref_overlap` warning since #1095, so it goes to R2's
-        // other side and the board stays clean.
-        &["board", "place", "q7smdsgi6u", "R2", "--ref-at", "0,-2.2"],
+        // `silk_ref_overlap` warning since #1095, so it went to R2's other
+        // side; there it lay on C2's pads (silk_over_pad, ryueda 16.B), so
+        // it takes DRC's first fix, reading the right way up.
+        &[
+            "board",
+            "place",
+            "q7smdsgi6u",
+            "R2",
+            "--ref-at",
+            "0,1.9225",
+            "--ref-rotation",
+            "90",
+        ],
         &[
             "board",
             "via",
@@ -115,6 +130,106 @@ pub fn script() -> Vec<Vec<String>> {
             "q7smdsgi6u",
             "--outline",
             "{\"start\":[\"0\",\"0\"],\"edges\":[{\"type\":\"line\",\"to\":[\"16.3\",\"0\"]},{\"type\":\"line\",\"to\":[\"16.3\",\"10.7\"]},{\"type\":\"line\",\"to\":[\"0\",\"10.7\"]},{\"type\":\"line\",\"to\":[\"0\",\"0\"]}]}",
+        ],
+        // 16.B: each designator DRC found on a pad, a via, another's silk,
+        // the outline or under a part, moved by the first of its fixes
+        // (`board drc`'s `details.fixes[0]`), one at a time.
+        &[
+            "board",
+            "place",
+            "q7smdsgi6u",
+            "C2",
+            "--ref-at",
+            "0,-1.235001",
+            "--ref-rotation",
+            "180",
+        ],
+        &[
+            "board",
+            "place",
+            "q7smdsgi6u",
+            "U2",
+            "--ref-at",
+            "-3.095001,0",
+            "--ref-rotation",
+            "90",
+        ],
+        &[
+            "board",
+            "place",
+            "q7smdsgi6u",
+            "C3",
+            "--ref-at",
+            "0,1.922501",
+            "--ref-rotation",
+            "90",
+        ],
+        &[
+            "board",
+            "place",
+            "q7smdsgi6u",
+            "C1",
+            "--ref-at",
+            "0,-2.2975",
+            "--ref-rotation",
+            "90",
+        ],
+        &[
+            "board",
+            "place",
+            "q7smdsgi6u",
+            "R1",
+            "--ref-at",
+            "0,-1.235",
+            "--ref-rotation",
+            "0",
+        ],
+        // 16.B: no room within 3 mm for these designators (DRC gave no fix):
+        // hidden, as a crowded board's are.
+        &[
+            "board",
+            "place",
+            "q7smdsgi6u",
+            "--ops",
+            "[{\"ref\":\"J1\",\"fields\":{\"reference\":{\"hidden\":true}}}]",
+        ],
+        // 16.D (smd_entry, copper_acute_angle): the three tracks that met
+        // their pads at an angle re-pathed to leave each along its axis
+        // and bend 0.2 mm or more out; vin_c2's new run also meets
+        // vin_loop square at U2/1, not at 74 degrees.
+        &[
+            "board",
+            "track",
+            "edit",
+            "q7smdsgi6u",
+            "gnd_c2",
+            "--path",
+            "1.6,4.23",
+            "1.67,4.3",
+            "C2/2",
+        ],
+        &[
+            "board",
+            "track",
+            "edit",
+            "q7smdsgi6u",
+            "gnd_u1_1",
+            "--path",
+            "U1/1",
+            "10.45,8.475",
+            "10.2,8.6",
+        ],
+        &[
+            "board",
+            "track",
+            "edit",
+            "q7smdsgi6u",
+            "vin_c2",
+            "--path",
+            "C2/1",
+            "5.48,3.77",
+            "5.86,3.5",
+            "U2/1",
         ],
     ];
     commands

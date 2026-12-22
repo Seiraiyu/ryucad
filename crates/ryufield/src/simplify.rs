@@ -11,22 +11,26 @@
 //! - each new triangle's centroid is within the chord of the surface by
 //!   the field's first-order distance `|f| / |∇f|` (an estimate).
 //!
-//! Each round judges every vertex's collapse in parallel and keeps them
-//! in vertex order, one per neighbourhood, and rounds repeat until none
-//! is kept: the same bits on any thread count.
+//! The mesh's vertices are split into cubes of [`BLOCK`] leaves (Morton
+//! blocks with fixed seams, ryufield 1.C). Each cube collapses its own
+//! vertices one after another, in vertex order, from a queue; a vertex is
+//! eligible only when its triangles and its ring's are all in the cube.
+//! The cubes run in parallel and no two touch a vertex the other may, so
+//! the result is the same bits on any thread count. The seams left between
+//! cubes are taken by the next passes, the cubes shifted by half a cube
+//! along each set of axes in turn ([`SHIFTS`]); cycles of the eight repeat
+//! while one removes more than a thousandth of the vertices, at most
+//! [`MAX_CYCLES`].
 
 use crate::error::FieldError;
 use crate::eval;
 use crate::mesh::FieldMesh;
-use crate::octree::Field;
+use crate::octree::{Classified, Field};
 use rayon::prelude::*;
 use ryukei::work::Work;
 
 /// A collapse may turn a triangle's normal by at most 60 degrees.
 pub const MAX_TURN_COS: f64 = 0.5;
-
-/// Rounds at most; each removes a share of what is left.
-const MAX_ROUNDS: usize = 64;
 
 type P = [f64; 3];
 
@@ -93,152 +97,55 @@ pub fn point_triangle(p: P, a: P, b: P, c: P) -> f64 {
     ])
 }
 
+/// A block's side, in leaves.
+pub const BLOCK: u32 = 32;
+
+/// The blocks' shifts by half a block, in the order passes take them: as
+/// bits, x 1, y 2, z 4.
+const SHIFTS: [u32; 8] = [0, 7, 1, 6, 2, 5, 3, 4];
+
+/// Cycles of the eight shifts at most. One: on the gate's bracket the
+/// first cycle takes 3.15 M vertices to 238 k and a second removed 43 more
+/// for 2.5 s of its 16 (four threads, davids-m4), so later cycles are
+/// kept for a cap raised later, not run.
+const MAX_CYCLES: usize = 1;
+
 impl FieldMesh {
     /// The mesh with edges collapsed while the chord holds (see the
-    /// module's rules). `field` is the field it was made from.
-    ///
-    /// Each round, every vertex's first valid collapse (its ring in
-    /// order) is found on the round's mesh, in parallel; then, in vertex
-    /// order, a collapse `u → v` is kept when neither `u` nor any vertex
-    /// of its ring is taken yet, and takes them. A collapse writes only
-    /// triangles of `u`, `v`'s points and the rings of `u`'s ring, and
-    /// reads only the fans of its own ring: two kept collapses' taken
-    /// sets are apart, so neither reads what the other writes. Keeping
-    /// them is the same as judging each after the others, and the result
-    /// is the same bits on any thread count.
+    /// module's rules). `field` and `c` are what it was meshed from.
     pub fn simplify(
         &self,
         field: &Field,
+        c: &Classified,
         chord: f64,
         work: &Work,
     ) -> Result<FieldMesh, FieldError> {
         let mut pos = self.positions.clone();
         let mut tris = self.triangles.clone();
-        // The mesher's vertices each vertex now stands for.
-        let mut absorbed: Vec<Vec<P>> = pos.iter().map(|&p| vec![p]).collect();
-        let h = field.resolution() / 16.0;
-        // Each vertex's verdict from the round before, while nothing within
-        // two rings of it has changed since: judging it again would give
-        // the same answer, which is all it reads.
-        let mut known: Vec<Option<Option<u32>>> = vec![None; pos.len()];
-        for _ in 0..MAX_ROUNDS {
-            if work.cancelled() {
-                return Err(FieldError::Cancelled);
+        // The mesher's vertices each vertex now stands for, each with its
+        // witness in the block that holds it.
+        let mut absorbed: Vec<Vec<Absorbed>> = pos.iter().map(|&p| vec![(p, NO_WITNESS)]).collect();
+        let side = field.resolution() * f64::from(BLOCK);
+        let o = field.origin();
+        for _cycle in 0..MAX_CYCLES {
+            let start = pos.len();
+            for shift in SHIFTS {
+                if work.cancelled() {
+                    return Err(FieldError::Cancelled);
+                }
+                let half = [0, 1, 2].map(|a| if shift >> a & 1 == 1 { side / 2.0 } else { 0.0 });
+                let block_of = |p: P| -> [i64; 3] {
+                    [0, 1, 2].map(|a| ((p[a] - o[a] + half[a]) / side).floor() as i64)
+                };
+                let pass = Pass::new(&pos, &tris, block_of);
+                let done = pass.run(&pos, &tris, &mut absorbed, field, c, chord);
+                // Always applied: the blocks hold every absorbed list, moved
+                // out, even when none removed anything.
+                apply(&mut pos, &mut tris, &mut absorbed, done);
             }
-            let n = pos.len();
-            if n <= 4 {
+            if (start - pos.len()) * 1000 <= start {
                 break;
             }
-            let mut around: Vec<Vec<u32>> = vec![Vec::new(); n];
-            for (k, t) in tris.iter().enumerate() {
-                for &v in t {
-                    around[v as usize].push(k as u32);
-                }
-            }
-            let rings: Vec<Vec<u32>> = (0..n)
-                .into_par_iter()
-                .map(|v| {
-                    let mut r: Vec<u32> = around[v]
-                        .iter()
-                        .flat_map(|&t| tris[t as usize])
-                        .filter(|&w| w as usize != v)
-                        .collect();
-                    r.sort_unstable();
-                    r.dedup();
-                    r
-                })
-                .collect();
-            let round = Round {
-                pos: &pos,
-                tris: &tris,
-                around: &around,
-                rings: &rings,
-                absorbed: &absorbed,
-                field,
-                chord,
-                h,
-            };
-            let proposed: Vec<Option<u32>> = (0..n)
-                .into_par_iter()
-                .map_init(Vec::new, |regs, u| {
-                    known[u].unwrap_or_else(|| round.first_collapse(u, regs))
-                })
-                .collect();
-            let mut locked = vec![false; n];
-            let mut gone = vec![false; tris.len()];
-            let mut removed = vec![false; n];
-            let mut kept = 0usize;
-            for u in 0..n {
-                let Some(v) = proposed[u] else { continue };
-                let v = v as usize;
-                if locked[u] || rings[u].iter().any(|&w| locked[w as usize]) || n - kept <= 4 {
-                    continue;
-                }
-                for &t in &around[u] {
-                    let tri = tris[t as usize];
-                    if tri.contains(&(v as u32)) {
-                        gone[t as usize] = true;
-                    } else {
-                        tris[t as usize] = tri.map(|w| if w as usize == u { v as u32 } else { w });
-                    }
-                }
-                let mine = std::mem::take(&mut absorbed[u]);
-                absorbed[v].extend(mine);
-                removed[u] = true;
-                locked[u] = true;
-                for &w in &rings[u] {
-                    locked[w as usize] = true;
-                }
-                kept += 1;
-            }
-            if kept == 0 {
-                break;
-            }
-            // Whatever lies within two rings of a collapse's ends is judged
-            // again next round; the rest keeps its verdict.
-            let mut dirty = vec![false; n];
-            for u in (0..n).filter(|&u| removed[u]) {
-                let v = proposed[u].expect("a kept collapse") as usize;
-                for &w in rings[u]
-                    .iter()
-                    .chain(&rings[v])
-                    .chain([u as u32, v as u32].iter())
-                {
-                    dirty[w as usize] = true;
-                    for &x in &rings[w as usize] {
-                        dirty[x as usize] = true;
-                    }
-                }
-            }
-            // Compact: drop removed vertices and gone triangles, in order.
-            let mut new_index = vec![u32::MAX; n];
-            let mut next_pos = Vec::with_capacity(n - kept);
-            let mut next_abs = Vec::with_capacity(n - kept);
-            for v in 0..n {
-                if !removed[v] {
-                    new_index[v] = next_pos.len() as u32;
-                    next_pos.push(pos[v]);
-                    next_abs.push(std::mem::take(&mut absorbed[v]));
-                }
-            }
-            tris = tris
-                .iter()
-                .zip(&gone)
-                .filter(|(_, g)| !**g)
-                .map(|(t, _)| t.map(|w| new_index[w as usize]))
-                .collect();
-            known = (0..n)
-                .filter(|&v| !removed[v])
-                .map(|v| {
-                    if dirty[v] {
-                        None
-                    } else {
-                        Some(proposed[v].map(|w| new_index[w as usize]))
-                    }
-                })
-                .collect();
-            pos = next_pos;
-            absorbed = next_abs;
         }
         Ok(FieldMesh {
             positions: pos,
@@ -250,95 +157,343 @@ impl FieldMesh {
     }
 }
 
-/// One round's mesh, read only while collapses are judged.
-struct Round<'a> {
+/// One pass's blocks: each block's vertices and the triangles whose three
+/// vertices are in it, in index order, and each vertex's triangle count.
+struct Pass {
+    blocks: Vec<(Vec<u32>, Vec<u32>)>,
+    count: Vec<u32>,
+}
+
+impl Pass {
+    fn new(pos: &[P], tris: &[[u32; 3]], block_of: impl Fn(P) -> [i64; 3] + Sync) -> Pass {
+        let keys: Vec<[i64; 3]> = pos.par_iter().map(|&p| block_of(p)).collect();
+        let mut order: Vec<u32> = (0..pos.len() as u32).collect();
+        order.par_sort_by_key(|&v| (keys[v as usize], v));
+        let mut index = vec![0u32; pos.len()];
+        let mut blocks: Vec<(Vec<u32>, Vec<u32>)> = Vec::new();
+        for (i, &v) in order.iter().enumerate() {
+            if i == 0 || keys[v as usize] != keys[order[i - 1] as usize] {
+                blocks.push((Vec::new(), Vec::new()));
+            }
+            index[v as usize] = blocks.len() as u32 - 1;
+            blocks.last_mut().expect("one").0.push(v);
+        }
+        let mut count = vec![0u32; pos.len()];
+        for (k, t) in tris.iter().enumerate() {
+            for &v in t {
+                count[v as usize] += 1;
+            }
+            let b = index[t[0] as usize];
+            if index[t[1] as usize] == b && index[t[2] as usize] == b {
+                blocks[b as usize].1.push(k as u32);
+            }
+        }
+        Pass { blocks, count }
+    }
+
+    /// Every block collapsed, in parallel; each block's absorbed lists are
+    /// moved into it and back, never copied.
+    fn run(
+        self,
+        pos: &[P],
+        tris: &[[u32; 3]],
+        absorbed: &mut [Vec<Absorbed>],
+        field: &Field,
+        c: &Classified,
+        chord: f64,
+    ) -> Vec<Done> {
+        let Pass { blocks, count } = self;
+        let lists: Vec<Vec<Vec<Absorbed>>> = blocks
+            .iter()
+            .map(|(verts, _)| {
+                verts
+                    .iter()
+                    .map(|&v| std::mem::take(&mut absorbed[v as usize]))
+                    .collect()
+            })
+            .collect();
+        let done: Vec<Done> = blocks
+            .into_par_iter()
+            .zip(lists)
+            .map_init(Scratch::default, |scratch, ((verts, inside), lists)| {
+                let mut b = Block::new(pos, tris, &count, verts, inside, lists, field, c, chord);
+                b.run(scratch);
+                b.done(tris)
+            })
+            .collect();
+        done
+    }
+}
+
+/// What one block did: its vertices with their absorbed lists (empty
+/// for those removed), the vertices it removed, and the triangles it
+/// rewrote (`None` when gone).
+struct Done {
+    verts: Vec<u32>,
+    lists: Vec<Vec<Absorbed>>,
+    removed: Vec<u32>,
+    tris: Vec<(u32, Option<[u32; 3]>)>,
+}
+
+/// The blocks' results written back, and the mesh compacted in order.
+fn apply(
+    pos: &mut Vec<P>,
+    tris: &mut Vec<[u32; 3]>,
+    absorbed: &mut Vec<Vec<Absorbed>>,
+    done: Vec<Done>,
+) {
+    let n = pos.len();
+    let mut removed = vec![false; n];
+    let mut gone = vec![false; tris.len()];
+    for d in done {
+        for (v, l) in d.verts.into_iter().zip(d.lists) {
+            absorbed[v as usize] = l;
+        }
+        for v in d.removed {
+            removed[v as usize] = true;
+        }
+        for (k, t) in d.tris {
+            match t {
+                Some(t) => tris[k as usize] = t,
+                None => gone[k as usize] = true,
+            }
+        }
+    }
+    let mut new_index = vec![u32::MAX; n];
+    let mut kept = 0u32;
+    for v in 0..n {
+        if !removed[v] {
+            new_index[v] = kept;
+            pos.swap(kept as usize, v);
+            absorbed.swap(kept as usize, v);
+            kept += 1;
+        }
+    }
+    pos.truncate(kept as usize);
+    absorbed.truncate(kept as usize);
+    let mut k = 0;
+    tris.retain(|_| {
+        k += 1;
+        !gone[k - 1]
+    });
+    for t in tris.iter_mut() {
+        *t = t.map(|w| new_index[w as usize]);
+    }
+}
+
+/// No witness: the point is checked against its whole fan.
+const NO_WITNESS: u64 = u64::MAX;
+
+/// A mesher's vertex a vertex stands for, and its witness.
+type Absorbed = (P, u64);
+
+/// A witness: a triangle and its version, packed.
+fn witness(t: u32, version: u32) -> u64 {
+    (u64::from(t) << 32) | u64::from(version)
+}
+
+/// One block's collapses. Every absorbed point keeps a witness, a
+/// triangle of its vertex's fan (and that triangle's version) it was
+/// found within the chord of; a triangle's version moves whenever its
+/// corners do. While a witness's triangle is alive, at its version and
+/// untouched by a collapse, the point is still within the chord of the
+/// fan it is checked against, so the chord rule needn't scan the fan for
+/// it: a shortcut, never a different answer (issue #1849).
+struct Block<'a> {
     pos: &'a [P],
-    tris: &'a [[u32; 3]],
-    around: &'a [Vec<u32>],
-    rings: &'a [Vec<u32>],
-    absorbed: &'a [Vec<P>],
+    gid: Vec<u32>,
+    inside: Vec<u32>,
+    tris: Vec<[u32; 3]>,
+    alive: Vec<bool>,
+    version: Vec<u32>,
+    around: Vec<Vec<u32>>,
+    full: Vec<bool>,
+    removed: Vec<bool>,
+    /// Each vertex's absorbed points, with their witnesses:
+    /// [`NO_WITNESS`] until one is found in this block.
+    absorbed: Vec<Vec<Absorbed>>,
     field: &'a Field,
+    c: &'a Classified,
     chord: f64,
     h: f64,
 }
 
-impl Round<'_> {
-    /// `u`'s first neighbour it may collapse onto, in ring order.
-    fn first_collapse(&self, u: usize, regs: &mut Vec<f64>) -> Option<u32> {
-        let ru = &self.rings[u];
-        ru.iter()
-            .copied()
-            .find(|&v| self.may_collapse(u, v as usize, regs))
+/// What [`Block::may`] reuses from one call to the next, so the hot loop
+/// allocates nothing.
+#[derive(Default)]
+struct Scratch {
+    regs: Vec<f64>,
+    rv: Vec<u32>,
+    moved: Vec<[P; 3]>,
+    fan: Vec<(u32, [P; 3])>,
+    /// Witnesses found by a scan: the vertex whose list holds the point,
+    /// its index there, and the triangle.
+    found: Vec<(u32, u32, u32)>,
+}
+
+impl<'a> Block<'a> {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        pos: &'a [P],
+        tris: &[[u32; 3]],
+        count: &[u32],
+        gid: Vec<u32>,
+        inside: Vec<u32>,
+        mut absorbed: Vec<Vec<Absorbed>>,
+        field: &'a Field,
+        c: &'a Classified,
+        chord: f64,
+    ) -> Block<'a> {
+        // `gid` is sorted (Pass::new sorts by block, then vertex).
+        let local = |v: u32| gid.binary_search(&v).expect("a block's vertex") as u32;
+        let ltris: Vec<[u32; 3]> = inside
+            .iter()
+            .map(|&t| tris[t as usize].map(local))
+            .collect();
+        // Sized to the vertex's triangles, so building it never grows it.
+        let mut around: Vec<Vec<u32>> = gid
+            .iter()
+            .map(|&g| Vec::with_capacity(count[g as usize] as usize))
+            .collect();
+        for (k, t) in ltris.iter().enumerate() {
+            for &v in t {
+                around[v as usize].push(k as u32);
+            }
+        }
+        let full = (0..gid.len())
+            .map(|i| around[i].len() as u32 == count[gid[i] as usize])
+            .collect();
+        // The last block's witnesses name its triangles, not these.
+        for l in &mut absorbed {
+            for x in l {
+                x.1 = NO_WITNESS;
+            }
+        }
+        Block {
+            pos,
+            alive: vec![true; ltris.len()],
+            version: vec![0; ltris.len()],
+            removed: vec![false; gid.len()],
+            tris: ltris,
+            around,
+            full,
+            absorbed,
+            gid,
+            inside,
+            field,
+            c,
+            chord,
+            h: field.resolution() / 16.0,
+        }
     }
 
-    fn may_collapse(&self, u: usize, v: usize, regs: &mut Vec<f64>) -> bool {
-        let (ru, rv) = (&self.rings[u], &self.rings[v]);
-        // The link condition: u and v share exactly the two vertices
-        // opposite their edge, and v keeps three neighbours or more.
-        let shared = ru.iter().filter(|w| rv.binary_search(w).is_ok()).count();
-        if shared != 2 || ru.len() + rv.len() < 7 {
+    fn p(&self, w: u32) -> P {
+        self.pos[self.gid[w as usize] as usize]
+    }
+
+    /// The vertices beside `v`, sorted, into `r`.
+    fn ring(&self, v: usize, r: &mut Vec<u32>) {
+        r.clear();
+        r.extend(
+            self.around[v]
+                .iter()
+                .flat_map(|&t| self.tris[t as usize])
+                .filter(|&w| w as usize != v),
+        );
+        r.sort_unstable();
+        r.dedup();
+    }
+
+    /// Triangle `t` after collapsing `u → v`, `None` when it goes.
+    fn after(&self, t: u32, u: usize, v: usize) -> Option<[u32; 3]> {
+        let tri = self.tris[t as usize];
+        if tri.contains(&(u as u32)) && tri.contains(&(v as u32)) {
+            None
+        } else {
+            Some(tri.map(|w| if w as usize == u { v as u32 } else { w }))
+        }
+    }
+
+    /// Whether witness `x` still holds for a collapse moving `u`.
+    fn holds(&self, x: u64, u: usize) -> bool {
+        if x == NO_WITNESS {
             return false;
         }
-        let pos = |w: u32| self.pos[w as usize];
-        let after = |t: u32| -> Option<[u32; 3]> {
-            let tri = self.tris[t as usize];
-            if tri.contains(&(u as u32)) && tri.contains(&(v as u32)) {
-                None
-            } else {
-                Some(tri.map(|w| if w as usize == u { v as u32 } else { w }))
-            }
-        };
-        // No moved triangle flips or turns too far.
-        let mut moved = Vec::new();
+        let t = (x >> 32) as usize;
+        self.alive[t] && self.version[t] == x as u32 && !self.tris[t].contains(&(u as u32))
+    }
+
+    /// 1.B's rules for `u → v`: link condition, turn, chord over every
+    /// changed fan, then the centroid estimate on the shortest tape. Each
+    /// rule is a pure test, so their order doesn't change the answer: the
+    /// turn goes first, as it refuses most and needs no ring. The
+    /// witnesses its scans found are left in `s.found`.
+    fn may(&self, u: usize, v: usize, ru: &[u32], s: &mut Scratch) -> bool {
+        s.found.clear();
+        s.moved.clear();
         for &t in &self.around[u] {
-            let tri = self.tris[t as usize];
-            let Some(new) = after(t) else { continue };
-            let [a, b, c] = tri.map(pos);
-            let [na, nb, nc] = new.map(pos);
+            let Some(new) = self.after(t, u, v) else {
+                continue;
+            };
+            let [a, b, c] = self.tris[t as usize].map(|w| self.p(w));
+            let [na, nb, nc] = new.map(|w| self.p(w));
             let n0 = cross(sub(b, a), sub(c, a));
             let n1 = cross(sub(nb, na), sub(nc, na));
             let (l0, l1) = (dot(n0, n0), dot(n1, n1));
             if l1 <= 0.0 || dot(n0, n1) <= MAX_TURN_COS * ryukei::math::sqrt(l0 * l1) {
                 return false;
             }
-            moved.push([na, nb, nc]);
+            s.moved.push([na, nb, nc]);
         }
-        // Every fan the collapse changes (v's, and those of u's ring)
-        // keeps the points its vertex stands for within the chord; u's
-        // go to v.
+        self.ring(v, &mut s.rv);
+        let shared = ru.iter().filter(|w| s.rv.binary_search(w).is_ok()).count();
+        if shared != 2 || ru.len() + s.rv.len() < 7 {
+            return false;
+        }
         for &w in ru {
-            let w = w as usize;
-            let mut fan: Vec<[P; 3]> = self.around[w]
-                .iter()
-                .filter_map(|&t| after(t))
-                .map(|t| t.map(pos))
-                .collect();
-            if w == v {
-                fan.extend(
-                    self.around[u]
-                        .iter()
-                        .filter_map(|&t| after(t))
-                        .map(|t| t.map(pos)),
-                );
-            }
-            let extra: &[P] = if w == v { &self.absorbed[u] } else { &[] };
-            for &p in self.absorbed[w].iter().chain(extra) {
-                if !fan
+            let wi = w as usize;
+            s.fan.clear();
+            let fan_of = |x: usize| {
+                self.around[x]
                     .iter()
-                    .any(|&[a, b, c]| point_triangle(p, a, b, c) <= self.chord)
-                {
-                    return false;
+                    .filter_map(|&t| self.after(t, u, v).map(|n| (t, n.map(|y| self.p(y)))))
+            };
+            s.fan.extend(fan_of(wi));
+            if wi == v {
+                s.fan.extend(fan_of(u));
+            }
+            let lists: &[(u32, &[Absorbed])] = &[
+                (w, &self.absorbed[wi]),
+                (u as u32, if wi == v { &self.absorbed[u] } else { &[] }),
+            ];
+            for &(owner, points) in lists {
+                for (i, &(q, x)) in points.iter().enumerate() {
+                    // A witness is the owner's own fan's: never for u's
+                    // points, checked against v's.
+                    if owner == w && self.holds(x, u) {
+                        continue;
+                    }
+                    let Some(&(t, _)) = s
+                        .fan
+                        .iter()
+                        .find(|&&(_, [a, b, c])| point_triangle(q, a, b, c) <= self.chord)
+                    else {
+                        return false;
+                    };
+                    s.found.push((owner, i as u32, t));
                 }
             }
         }
-        // Each moved triangle's centroid near the surface, by estimate.
-        for [a, b, c] in moved {
+        for [a, b, c] in s.moved.iter().copied() {
             let centroid = [0, 1, 2].map(|k| (a[k] + b[k] + c[k]) / 3.0);
-            let f = eval::point(self.field.tape(), centroid, regs);
+            let tape = self
+                .field
+                .tape_for(self.c, centroid, centroid.map(|x| x + self.h));
+            let f = eval::point(tape, centroid, &mut s.regs);
             let g = [0, 1, 2].map(|k| {
                 let mut q = centroid;
                 q[k] += self.h;
-                (eval::point(self.field.tape(), q, regs) - f) / self.h
+                (eval::point(tape, q, &mut s.regs) - f) / self.h
             });
             let gl = ryukei::math::sqrt(dot(g, g));
             if !(gl > 0.0 && f.abs() / gl <= self.chord) {
@@ -346,6 +501,125 @@ impl Round<'_> {
             }
         }
         true
+    }
+
+    /// Keeps the witnesses `may` found that hold whatever it answered:
+    /// the owner's own, on a triangle the collapse doesn't touch.
+    fn keep_untouched(&mut self, found: &[(u32, u32, u32)], u: usize) {
+        for &(owner, i, t) in found {
+            if owner as usize != u && !self.tris[t as usize].contains(&(u as u32)) {
+                self.absorbed[owner as usize][i as usize].1 = witness(t, self.version[t as usize]);
+            }
+        }
+    }
+
+    /// Collapses from a queue in vertex order, each collapse queueing the
+    /// rings it changed, until none is left.
+    fn run(&mut self, s: &mut Scratch) {
+        let n = self.gid.len();
+        let mut queued = vec![true; n];
+        let mut q: std::collections::VecDeque<u32> = (0..n as u32).collect();
+        let (mut ru, mut rv, mut rw) = (Vec::new(), Vec::new(), Vec::new());
+        // Every rule `may` applies to `u → v` reads only the fans of `u`
+        // and its ring (`v` among them) and fixed positions, so a vertex
+        // none of whose collapses passed, all of those fans unchanged
+        // since, would fail again: it is skipped (issue #1849). A fan
+        // changes only when a collapse rewrites one of its triangles, so
+        // each collapse stamps the vertices of its own fan.
+        let mut epoch = 0u64;
+        let mut stamp = vec![0u64; n];
+        let mut failed = vec![u64::MAX; n];
+        while let Some(u) = q.pop_front() {
+            let u = u as usize;
+            queued[u] = false;
+            if self.removed[u] || !self.full[u] {
+                continue;
+            }
+            self.ring(u, &mut ru);
+            if !ru.iter().all(|&w| self.full[w as usize]) {
+                continue;
+            }
+            let f = failed[u];
+            if f != u64::MAX && stamp[u] <= f && ru.iter().all(|&w| stamp[w as usize] <= f) {
+                continue;
+            }
+            let mut to = None;
+            for &v in &ru {
+                let ok = self.may(u, v as usize, &ru, s);
+                let found = std::mem::take(&mut s.found);
+                self.keep_untouched(&found, u);
+                s.found = found;
+                if ok {
+                    to = Some(v as usize);
+                    break;
+                }
+            }
+            let Some(v) = to else {
+                failed[u] = epoch;
+                continue;
+            };
+            epoch += 1;
+            for &w in ru.iter().chain([&(u as u32)]) {
+                stamp[w as usize] = epoch;
+            }
+            for t in std::mem::take(&mut self.around[u]) {
+                let tri = self.tris[t as usize];
+                self.version[t as usize] += 1;
+                if tri.contains(&(v as u32)) {
+                    self.alive[t as usize] = false;
+                    for &w in &tri {
+                        if w as usize != u {
+                            self.around[w as usize].retain(|&x| x != t);
+                        }
+                    }
+                } else {
+                    self.tris[t as usize] = tri.map(|w| if w as usize == u { v as u32 } else { w });
+                    self.around[v].push(t);
+                }
+            }
+            self.around[v].sort_unstable();
+            // The accepted collapse's scans found every point a triangle
+            // of its fan now, moved ones too.
+            for &(owner, i, t) in &s.found {
+                self.absorbed[owner as usize][i as usize].1 = witness(t, self.version[t as usize]);
+            }
+            let mine = std::mem::take(&mut self.absorbed[u]);
+            self.absorbed[v].extend(mine);
+            self.removed[u] = true;
+            self.ring(v, &mut rv);
+            rv.push(v as u32);
+            for &w in &rv {
+                self.ring(w as usize, &mut rw);
+                for x in std::iter::once(w).chain(rw.iter().copied()) {
+                    if !queued[x as usize] && !self.removed[x as usize] {
+                        queued[x as usize] = true;
+                        q.push_back(x);
+                    }
+                }
+            }
+        }
+    }
+
+    fn done(self, tris: &[[u32; 3]]) -> Done {
+        let removed: Vec<u32> = (0..self.gid.len())
+            .filter(|&i| self.removed[i])
+            .map(|i| self.gid[i])
+            .collect();
+        let mut out = Vec::new();
+        if !removed.is_empty() {
+            for (k, &g) in self.inside.iter().enumerate() {
+                let t = self.alive[k].then(|| self.tris[k].map(|x| self.gid[x as usize]));
+                if t != Some(tris[g as usize]) {
+                    out.push((g, t));
+                }
+            }
+        }
+        Done {
+            verts: self.gid,
+            lists: self.absorbed,
+            removed,
+            tris: out,
+        }
     }
 }
 
@@ -369,7 +643,7 @@ mod tests {
         let f = Field::new(node, res).unwrap();
         let c = f.classify(&Work::unlimited()).unwrap();
         let m = f.mesh(&c, &Work::unlimited()).unwrap();
-        let s = m.simplify(&f, chord, &Work::unlimited()).unwrap();
+        let s = m.simplify(&f, &c, chord, &Work::unlimited()).unwrap();
         (m, s)
     }
 
@@ -442,5 +716,58 @@ mod tests {
             m.triangles.len()
         );
         assert_eq!((m, s), run(4));
+    }
+
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "seconds in release, minutes in debug")]
+    fn the_gates_miniature_simplifies_closed_within_its_chord_and_alike_on_any_thread_count() {
+        let node = crate::testing::infill_bracket_miniature();
+        let chord = 4e-6;
+        let run = |n: usize| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(n)
+                .build()
+                .unwrap()
+                .install(|| {
+                    let f = Field::new(&node, 4e-5).unwrap();
+                    let c = f.classify(&Work::unlimited()).unwrap();
+                    let m = f.mesh(&c, &Work::unlimited()).unwrap();
+                    let s = m.simplify(&f, &c, chord, &Work::unlimited()).unwrap();
+                    (m, s)
+                })
+        };
+        let (m, s) = run(1);
+        s.check().unwrap();
+        assert!(
+            s.triangles.len() * 4 < m.triangles.len(),
+            "{} from {}",
+            s.triangles.len(),
+            m.triangles.len()
+        );
+        // Every mesher vertex within the chord of the simplified mesh
+        // (by a nearest-point tree; `point_triangle` agrees with it, the
+        // ball's test checks against it directly).
+        let tree = ryukei::measure::MeshTree::new(
+            s.triangles
+                .iter()
+                .map(|t| {
+                    t.map(|w| {
+                        let p = s.positions[w as usize];
+                        ryukei::geom::Point3::new(p[0], p[1], p[2])
+                    })
+                })
+                .collect(),
+        );
+        for &p in &m.positions {
+            let d = tree
+                .nearest_point(ryukei::geom::Point3::new(p[0], p[1], p[2]))
+                .unwrap()
+                .0;
+            assert!(
+                d <= chord * (1.0 + 1e-9),
+                "{p:?} is {d} from the simplified mesh"
+            );
+        }
+        assert_eq!(s, run(4).1);
     }
 }

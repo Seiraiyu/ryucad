@@ -6,7 +6,7 @@
 mod common;
 
 use common::buck_board::BOARD;
-use common::{agent, buck_board, daemon, gpu, one_at_a_time};
+use common::{agent, buck_board, cli, daemon, gpu, one_at_a_time};
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -122,6 +122,114 @@ fn a_board_opens_from_the_navigator() {
         .filter(|(x, y, p)| inside(*x, *y) && p.0[..3] != background)
         .count();
     assert!(drawn > 20_000, "the tile drew {drawn} pixels of board");
+}
+
+/// The buck's GND stitching vias seen from the top: the top pour covers
+/// their in2 ring, as the scene's layers say (`copper.top` is solid
+/// round them), and waiving a finding changes no layer's pixels, only the
+/// findings (#1624). Hiding `copper.top` uncovers the ring, so the
+/// picture is the top pour's.
+#[test]
+fn a_stitching_via_is_drawn_as_its_layers_say_waived_or_not() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("board-stitching");
+    let mut h = opened(&root);
+    let via = format!("{}:via/eqp436vur5", common::buck_board::BOARD);
+    let pixel = |h: &mut Harness<'static, App>| {
+        let b = h.state().opened().unwrap().board.as_ref().unwrap();
+        let o = &b.scene.as_ref().unwrap().owners[&via];
+        // A point on the ring: an eighth of the via's box in from its left.
+        let x = o.bbox[0] + (o.bbox[2] - o.bbox[0]) / 8;
+        let y = (o.bbox[1] + o.bbox[3]) / 2;
+        let rect = tile(h).unwrap();
+        let cam = b.camera.unwrap();
+        let q = cam.to_screen(
+            [x as f64 / 1e6, y as f64 / 1e6],
+            [f64::from(rect.width()), f64::from(rect.height())],
+        );
+        let at = rect.left_top() + egui::vec2(q[0] as f32, q[1] as f32);
+        let img = h.render().unwrap();
+        let ppp = h.ctx.pixels_per_point();
+        img.get_pixel((at.x * ppp) as u32, (at.y * ppp) as u32).0
+    };
+    // The pour beside it: a millimetre to its left, on the same GND pour.
+    let pour = |h: &mut Harness<'static, App>| {
+        let b = h.state().opened().unwrap().board.as_ref().unwrap();
+        let o = &b.scene.as_ref().unwrap().owners[&via];
+        let rect = tile(h).unwrap();
+        let cam = b.camera.unwrap();
+        let q = cam.to_screen(
+            [
+                (o.bbox[0] - 1_000_000) as f64 / 1e6,
+                (o.bbox[1] + o.bbox[3]) as f64 / 2e6,
+            ],
+            [f64::from(rect.width()), f64::from(rect.height())],
+        );
+        let at = rect.left_top() + egui::vec2(q[0] as f32, q[1] as f32);
+        let img = h.render().unwrap();
+        let ppp = h.ctx.pixels_per_point();
+        img.get_pixel((at.x * ppp) as u32, (at.y * ppp) as u32).0
+    };
+    let near = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 24);
+    let (ring, beside) = (pixel(&mut h), pour(&mut h));
+    assert!(
+        near(ring, beside),
+        "the top pour covers the ring: {ring:?} vs {beside:?}"
+    );
+    // Waive one of the board's findings, and the same pixels. The buck
+    // checks clean since its 16.D repair, so a rule that changes no
+    // copper gives it some: its pours' drawn corners are under 170°.
+    cli(
+        &root,
+        &[
+            "board",
+            "rules",
+            "set",
+            common::buck_board::BOARD,
+            "acute_angle_min=170",
+        ],
+    );
+    let drc = cli(&root, &["board", "drc", common::buck_board::BOARD]);
+    let id = drc["findings"][0]["id"].as_str().unwrap().to_owned();
+    cli(
+        &root,
+        &[
+            "board",
+            "waive",
+            common::buck_board::BOARD,
+            &id,
+            "--reason",
+            "test",
+        ],
+    );
+    frames(&mut h, |a| {
+        scene(a).is_some_and(|s| s.findings.iter().any(|f| f.id == id && f.waived))
+    });
+    for _ in 0..4 {
+        h.step();
+    }
+    assert_eq!(pixel(&mut h), ring, "a waived finding changes no layer");
+    // And it is the top pour that covers it: hidden, the ring shows
+    // through (the inner layers alone look alike at both points).
+    h.state_mut()
+        .opened_mut()
+        .unwrap()
+        .board
+        .as_mut()
+        .unwrap()
+        .layers
+        .hide("copper.top");
+    for _ in 0..4 {
+        h.step();
+    }
+    let under = pixel(&mut h);
+    assert!(
+        !near(under, ring),
+        "copper.top is what's drawn over the ring: {under:?} vs {ring:?}"
+    );
 }
 
 #[test]

@@ -5,6 +5,7 @@ The design is document 213 in the Coxswain planning project `ryucad-ryukei`; thi
 - **Crate.** `ryu-board` is product-neutral. It depends on `ryu-math` and `rayon` only, and `tests/deps.rs` holds it to that. It knows no ODB++, project or session, and ryueda and ryudfm both build on it. Its `testing` feature holds a seeded generator, golden hashes, seeded symbols and features, and checks on shapes.
 - **Numbers.**
   - `geom::Nm` is `i64` nanometres within ±2^40 (`COORD_LIMIT`). `Mdeg` is integer millidegrees in `[0, 360000)`, counterclockwise, with y up.
+  - No feature or symbol is wider than 2^31 nm (`geom::MAX_SPAN`, ryucad 51.E, #1441), about 2.1 m, past any board or panel. A standard symbol name with a dimension past it is no standard symbol (its features are `UnknownSymbol`, and its drills are left out of copper), and a feature whose shape spans more is `ShapeError::TooLarge`. Copper cuts arcs into chords by radius, so the `odb` target's 110 m drill round took 21 s and 4.9 GB to build; at 2 m it takes 0.85 s and 177 MB.
   - `geom::decimal` reads decimal text exactly, with no floating point (`nm`, `mdeg`, `millionths`). Finer digits round half to even, and `Exact` says by how much.
   - An odd size puts its extra nanometre on the positive side (`span`). A radius from an odd diameter rounds half to even (`half`).
 - **Arcs.**

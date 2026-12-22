@@ -174,6 +174,11 @@ pub fn connector(name: &str) -> Option<&'static Connector> {
     CONNECTORS.iter().find(|c| c.name == name)
 }
 
+/// The connector that decodes series `series`, if any does.
+pub fn connector_of_series(series: &str) -> Option<&'static Connector> {
+    CONNECTORS.iter().find(|c| c.decoded.contains(&series))
+}
+
 /// The source of a supplier's name, as a placed part records it (case aside).
 pub fn by_supplier(supplier: &str) -> Option<&'static Connector> {
     CONNECTORS.iter().find(|c| {
@@ -478,6 +483,7 @@ pub fn families() -> Value {
             Threaded::External => "external",
             Threaded::Internal => "internal",
             Threaded::Ends => "ends",
+            Threaded::Fits => "fits",
         },
     })).collect::<Vec<_>>()})
 }
@@ -486,6 +492,17 @@ pub fn families() -> Value {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn families_say_a_washers_thread_is_what_it_fits() {
+        let v = families();
+        let f = v["families"].as_array().unwrap();
+        assert_eq!(f.len(), 8);
+        let w = f.iter().find(|x| x["family"] == "washer").unwrap();
+        assert_eq!(w["thread"], "fits");
+        let n = f.iter().find(|x| x["family"] == "hex_nut").unwrap();
+        assert_eq!(n["thread"], "internal");
+    }
 
     fn table() -> Components {
         crate::doc::components::from_json(&json!({"format": 1, "kind": "ryucad.components",
@@ -696,7 +713,9 @@ mod tests {
         assert!(decode("DSBA-12-50").is_none());
         assert_eq!(
             connector("jlcmc").unwrap().decoded,
-            ["EDLA", "EDLG", "EDLJ", "TPAA", "EMJM", "HGYG"]
+            [
+                "EDLA", "EDLG", "EDLJ", "TPAA", "EMJM", "HGYG", "EMLA", "EPDA"
+            ]
         );
         assert!(connector("misumi").is_none());
         assert_eq!(by_supplier("jlcmc").unwrap().name, "jlcmc");

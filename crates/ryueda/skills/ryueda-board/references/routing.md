@@ -13,11 +13,12 @@ ryueda board route main --connection ratsnest:rail:gnd:0 --layer top --via 6.5,5
 ```
 
 - **Ends.** `--from` and `--to` each take a pad (`R1/1`), a via (`via/<id>`), a track's end (`track/<id>:end`), a point on a track (`track/<id>@X,Y`), or `X,Y`. `--connection ratsnest:<net>:<n>` takes both ends of the n-th unrouted connection (from 0) of `board ratsnest --net <net>`.
-- **Shape.** `--through X,Y` is a waypoint (repeat for several). `--via X,Y` (or `near:REF`, the nearest legal place) changes layer onto its `--to-layer`, in order; the route starts on `--layer`, which must be a layer its first end is on (a top pad: `top`). `--corners 45` (the default), `90`, `any` or `arc` (with `--radius`).
+- **Shape.** `--through X,Y` is a waypoint (repeat for several). `--via X,Y` (or `near:REF`, the nearest legal place) changes layer onto its `--to-layer`, in order; steps follow the command line's order across `--through` and `--via`; the route starts on `--layer`, which must be a layer its first end is on (a top pad: `top`). `--corners 45` (the default), `90`, `any` or `arc` (with `--radius`).
 - **Width and vias.** These come from the rules unless given (`--width`).
 - **`--mode`.** `shove` (the default) pushes other nets' unlocked tracks aside. `walkaround` goes round everything. `strict` refuses any obstacle.
 - **When a route is refused.** A refusal is searched for alternatives first (`--search off` turns that off). When it still fails, the error says why; see the table below.
-- **Order.** When order matters, `--ops` takes `"steps": [{"through": [x, y]}, {"via": [x, y], "to_layer": "bottom"}]`.
+- **Order.** `--ops` takes the same steps as JSON: `"steps": [{"through": [x, y]}, {"via": [x, y], "to_layer": "bottom"}]`.
+- **Unrouting.** `board unroute` takes parts, pads, `track/<id>`, `via/<id>` or `--net` (a comma list works: `--net gnd,SDA`). Its answer's `removed` is what went, and `kept` lists the tracks and vias it met and kept, each with `why`: `locked`, `pour`, `hole` or `graphic` (what it touches, in `by`), or `junction` (it meets three items or more). `board swap`'s `stranded` copper says the same in `stranded_why`.
 
 ## By hand: tracks and vias
 
@@ -50,3 +51,18 @@ ryueda board tune main clk --target 30mm --side both
 | `route_ambiguous` | walkaround could go either side | `--through X,Y` on the side you want |
 | `tune_no_room` | the meanders aren't legal where they would go | another side, segment or amplitude |
 | `tune_short` | the segment can't reach the target | tune a longer segment, or route longer first |
+
+## Copper and SMT pad findings
+
+Warnings unless a severity says otherwise; `drc_layer_pair` is an error. Rules in `stackup-and-rules.md`.
+
+| Code | It means | Do this |
+|---|---|---|
+| `copper_antenna` | a track end touches nothing (`details.at`, `details.length_nm`) | route it on to what it should reach, or delete the stub |
+| `copper_acute_angle` | a joint or a pour's drawn corner is sharper than `acute_angle_min` (`details.angle_mdeg`, `details.with`) | round the joint with another vertex, or reshape the pour's corner |
+| `copper_sliver` | merged copper is narrower than `copper_sliver_min` somewhere (`details.at`, `details.width_nm`) | move the items apart or together so no thin strip is left |
+| `drc_layer_pair` | a via spans layers `layer_pairs` doesn't name | delete it and `board via add` it again with `--from`/`--to` of a named pair, or name its span in the rules |
+| `smd_to_corner` | a track bends nearer the pad than `smd_to_corner` (`details.at`) | leave the pad straight for that far before the bend |
+| `smd_neck` | a track is wider than `smd_neck` of the pad face it enters | narrow the track at the pad (`board track edit --width`), or relax `smd_neck` for the part |
+| `smd_entry` | a track enters a pad at a corner, a side the rule forbids, or off its axis (`details.broken`) | enter through the middle of a face the rule allows, along the pad's axis |
+| `smd_to_plane` | a decoupling capacitor's pad is far from a via into its plane, or reaches none (`details.length_nm`, `details.via`) | add a via by the pad, or in it where `via_in_pad` allows |

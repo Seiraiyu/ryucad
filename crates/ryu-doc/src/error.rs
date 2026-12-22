@@ -415,6 +415,29 @@ pub enum Code {
     /// ryueda: net text that names more than one net (a name two nets
     /// share); `nets` lists each with its ID (plan 18.B).
     NetAmbiguous,
+    /// ryueda: a bus lists one member twice (plan 18.C).
+    BusMemberDuplicate,
+    /// ryueda: a bus port mapped to a bus of another width: members match by
+    /// position, so the widths must agree (plan 18.C).
+    BusWidthMismatch,
+    /// ryueda: a bus port no parent maps, outside a root's edge (plan 18.C).
+    BusPortUnmapped,
+    /// ryueda: a bus member net with no pin in its block and no port (plan 18.C).
+    BusMemberUnused,
+    /// ryueda: a harness type that can't be read: a cycle, a duplicate member,
+    /// a member whose `of` names nothing; `pointer` says where (plan 18.C).
+    HarnessInvalid,
+    /// ryueda: a harness port mapped to a harness of another type (plan 18.C).
+    HarnessTypeMismatch,
+    /// ryueda: a harness type's leaf member bound to no net of its block (plan 18.C).
+    HarnessMemberMissing,
+    /// ryueda: a harness binding naming no member of its type (plan 18.C).
+    HarnessMemberExtra,
+    /// ryueda: a harness port no parent maps, outside a root's edge (plan 18.C).
+    HarnessPortUnmapped,
+    /// ryueda's schematic lint: a harness's members drawn as separate nets
+    /// where a harness line could carry them (plan 18.C).
+    SchHarnessUnbundled,
     /// Two nets, or a net and a port, of one block share a name, or a
     /// block's net takes a rail's name.
     NetNameDuplicate,
@@ -1063,6 +1086,10 @@ pub enum Code {
     /// No drawing of that ID in the part (design 417); the details name
     /// the part and the drawings it has (`drawings`).
     DrawingNotFound,
+    /// No board document of that ID on the board (ryueda 20.D, design
+    /// 1357): the details name the board, the document asked for and the
+    /// documents it has.
+    BoardDocumentNotFound,
     /// A view the kernel couldn't project (`ViewError::Uncertain` at a
     /// face, an edge whose image couldn't be found): its `reason`, the
     /// kernel's text (`kernel`) and the faces it names as references
@@ -1081,6 +1108,32 @@ pub enum Code {
     /// A sheet's template that is neither built in nor in `templates/`;
     /// the details name it (`template`).
     TemplateNotFound,
+    /// Drawing lint (ryueda 20.E, design 1357; ryucad's codes of the same
+    /// name): two views' boxes overlap on a sheet.
+    DwgViewOverlap,
+    /// Drawing lint: something drawn past its sheet's drawing area or into
+    /// its title block.
+    DwgOutside,
+    /// Drawing lint: two annotations' texts or tables overlap.
+    DwgTextOverlap,
+    /// Drawing lint: two dimensions' lines cross.
+    DwgDimensionCrossing,
+    /// Board drawing lint: a fabrication document whose outline has no
+    /// overall dimension in x, or in y.
+    DwgOverallUndimensioned,
+    /// Board drawing lint: a fabrication document of a drilled board with
+    /// no drill table.
+    DwgDrillTableMissing,
+    /// Board drawing lint: a fabrication document of a board with more
+    /// than two layers and no stackup table.
+    DwgStackupMissing,
+    /// Board drawing lint: an assembly document of a board with parts on
+    /// the bottom and no bottom view.
+    DwgBottomViewMissing,
+    /// Board drawing lint: an assembly document with no BOM table.
+    DwgBomMissing,
+    /// Board drawing lint: a note's `{field}` the document doesn't fill.
+    DwgFieldMissing,
     /// `packages.formats` in `ryupdm.json` naming a format a package can't
     /// hold (design 436): the name and its pointer are in the details.
     PackagesFormatUnknown,
@@ -1140,6 +1193,21 @@ pub enum Code {
     /// the organisation's style locks; the `lock` and the organisation's
     /// `path` are in the details.
     StyleLocked,
+    /// ryueda: a user rule's finding in `check` (ryueda 18.D):
+    /// `details.rule` is its full layered ID, `details.code` its
+    /// `user_<id>`.
+    LintRule,
+    /// ryueda: a mandatory user rule's finding, an error a project can't
+    /// lower (ryueda 18.D).
+    LintMandatory,
+    /// ryueda: a rule file (or a personal rule) whose values its checks
+    /// refuse; its `path` and a JSON `pointer` are in the details
+    /// (ryueda 18.D).
+    RuleInvalid,
+    /// ryueda: a note, a rule's derived instruction dropped for an
+    /// instruction the agent wrote, or a more specific rule's (ryueda
+    /// 18.D).
+    RuleOverridden,
     /// ryueda: a title-block template (`library/title_blocks/<id>.json`)
     /// whose values its checks refuse, or an image it names that
     /// doesn't read; its `path` and a JSON `pointer` are in the details
@@ -1153,6 +1221,30 @@ pub enum Code {
     SchContrast,
     /// ryueda style lint: an override naming an object that is gone.
     SchOverrideUnused,
+    /// ryueda's correctness rules (18.E): a logic input on no net, or on a net nothing drives, pulls or marks.
+    SchInputFloating,
+    /// ryueda's correctness rules (18.E): a supply pin with fewer capacitors to ground near it than its part asks.
+    SchDecouplingMissing,
+    /// ryueda's correctness rules (18.E): an open-collector net with no pull-up, or a reset, enable or boot input with neither a pull nor a driver.
+    SchPullMissing,
+    /// ryueda's correctness rules (18.E): an output driving an input whose working voltage is more than 10% away.
+    SchLevelMismatch,
+    /// ryueda's correctness rules (18.E): a net's level above what an input on it takes.
+    SchInputOvervoltage,
+    /// ryueda's correctness rules (18.E): a capacitor rated under 1.5 times the voltage across it.
+    SchCapRating,
+    /// ryueda's correctness rules (18.E): a resistor between two rails dissipating more than half its rating.
+    SchResistorPower,
+    /// ryueda's correctness rules (18.E): a regulator's input rail above its `max_input_voltage`.
+    SchRegulatorInput,
+    /// ryueda's correctness rules (18.E): a signal leaving through a connector with no ESD part or series element.
+    SchConnectorUnprotected,
+    /// ryueda's correctness rules (18.E): a rail, reset or debug net with no test point (off by default).
+    SchTestpointMissing,
+    /// ryueda's correctness rules (18.E): a net, rail or designator not named as the standards say.
+    SchNameConvention,
+    /// ryueda's correctness rules (18.E): a part's supply judged while designing: single source, or the kept cache's findings.
+    SchPartSourcing,
     /// ryueda: two components locked with one designator, which
     /// `annotate` can't number round; both are in the details (plan 2.F).
     AnnotateConflict,
@@ -1341,6 +1433,18 @@ pub enum Code {
     /// ryueda DRC finding (an error): a via in a surface pad of its own
     /// net, on a preset that doesn't fill and cap vias in pads (#1475).
     DrcViaInPad,
+    /// ryueda DRC finding (an error): solder mask between two openings
+    /// narrower than the sliver rule, and wider than nothing (ryueda 16.B).
+    DrcMaskSliver,
+    /// ryueda DRC finding (a warning): a pad's mask opening smaller than the
+    /// pad, so mask lies on its copper (ryueda 16.B).
+    DrcMaskOnPad,
+    /// ryueda DRC finding (an error): a paste opening on a pad its
+    /// footprint says must never take paste (ryueda 16.B).
+    DrcPasteForbidden,
+    /// ryueda DRC finding (a warning): a paste opening larger than its pad,
+    /// so paste lies off the copper (ryueda 16.B).
+    DrcPasteOffPad,
     /// ryueda DRC finding (an error): a track narrower than the preset's
     /// minimum.
     DrcTrackWidth,
@@ -1361,8 +1465,8 @@ pub enum Code {
     /// ryueda DRC finding (a warning): a courtyard whose graphics don't
     /// close, judged by its box.
     DrcCourtyardOpen,
-    /// ryueda DRC finding (a warning): two parts' designators overlap on
-    /// one silk layer (#1095).
+    /// ryueda DRC finding, no longer raised (ryueda 16.B): `silk_overlap`'s
+    /// old name, read as it through the ryueda 0.4 line (#1095's).
     SilkRefOverlap,
     /// A board's stackup doesn't start and end with copper, doesn't
     /// alternate copper and dielectric, has fewer than 2 or more than 32
@@ -1390,6 +1494,15 @@ pub enum Code {
     /// ryueda board edit warning: a board's copper layers aren't its
     /// preset's (#1487); the presets of that count are named.
     PresetLayersMismatch,
+    /// A board's stackup is none of the builds its preset offers (ryueda
+    /// 19.D): a warning, since a custom stackup is legitimate, but the
+    /// fab may not build it.
+    BoardStackupUnoffered,
+    /// A plane copper layer carries tracks of a net that isn't one of its
+    /// plane's nets (ryueda 19.D): a warning.
+    StackupRole,
+    /// A plane net has no pour on its plane layer (ryueda 19.D): a warning.
+    StackupPlaneEmpty,
     /// A board's rule is under its preset's floor.
     RuleBelowPreset,
     /// The detail on a finding that has got worse than its waiver's limit:
@@ -1415,9 +1528,40 @@ pub enum Code {
     BoardContourInvalid,
     /// ryueda DRC finding (a warning): a pour whose fill is nothing.
     PourEmpty,
-    /// ryueda DRC finding (a warning): a pad a pour reaches by fewer than
-    /// two thermal spokes (`details.spokes`).
+    /// ryueda DRC finding (a warning): a pad a pour reaches by fewer
+    /// thermal spokes than its connection wants (`details.spokes`,
+    /// `details.wanted`; ryueda 16.C: the resolved count).
     PourThermalStarved,
+    /// ryueda DRC finding (a warning): a pour's fill narrower somewhere
+    /// than its rule's least neck, so opening it by that width splits it
+    /// (ryueda 16.C).
+    PourNeck,
+    /// ryueda DRC finding (a warning): a track end, or a via, that touches
+    /// nothing of its net but its own track: a stub left by an edit
+    /// (ryueda 16.D).
+    CopperAntenna,
+    /// ryueda DRC finding (a warning): two pieces of copper of one net
+    /// meeting at an angle below the rule's least, where acid traps
+    /// (ryueda 16.D).
+    CopperAcuteAngle,
+    /// ryueda DRC finding (a warning): a piece of a net's merged copper
+    /// narrower than the rule's least sliver (ryueda 16.D).
+    CopperSliver,
+    /// ryueda DRC finding (an error): a via spanning two layers that the
+    /// board's layer pairs don't list (ryueda 16.D).
+    DrcLayerPair,
+    /// ryueda DRC finding (a warning): a track leaving an SMD pad that
+    /// bends before its straight run is long enough (ryueda 16.D).
+    SmdToCorner,
+    /// ryueda DRC finding (a warning): a track wider, as a share of its
+    /// SMD pad's narrower side, than the neck rule allows (ryueda 16.D).
+    SmdNeck,
+    /// ryueda DRC finding (a warning): a track entering an SMD pad by a
+    /// side, a corner or an angle its entry rule forbids (ryueda 16.D).
+    SmdEntry,
+    /// ryueda DRC finding (a warning): an SMD pad farther along its copper
+    /// from a via into its net's plane than the rule allows (ryueda 16.D).
+    SmdToPlane,
     /// `board route` (ryueda 8.A) found no legal path: an obstacle it
     /// can't go round (`details.by`), or DRC's own findings against the
     /// would-be route (`details.findings`).
@@ -1441,6 +1585,25 @@ pub enum Code {
     /// that crosses the board's outline or lies outside it
     /// (`details.layer`, `details.outside`).
     SilkOffBoard,
+    /// ryueda DRC finding: silk over, or closer than the rule to, a solder
+    /// mask opening; the fabricator clips it (ryueda 16.B). An error,
+    /// except a footprint's own art by that footprint's own openings,
+    /// which is a warning (`details.own_art`).
+    SilkOverPad,
+    /// ryueda DRC finding (a warning): silk over a tented via (ryueda 16.B).
+    SilkOverVia,
+    /// ryueda DRC finding (a warning): silk of two owners touching, or
+    /// closer than the rule (ryueda 16.B; `silk_ref_overlap` widened).
+    SilkOverlap,
+    /// ryueda DRC finding (an error): a designator lower or thinner than
+    /// the fabricator prints legibly (ryueda 16.B).
+    SilkTextSmall,
+    /// ryueda DRC finding (a warning): a designator that doesn't read left
+    /// to right or bottom to top from its side (ryueda 16.B).
+    DesignatorUnreadable,
+    /// ryueda DRC finding (a warning): a designator under another part's
+    /// courtyard, hidden once the part is fitted (ryueda 16.B).
+    DesignatorUnderPart,
     /// `board pair` (ryueda 8.C): the pair's pads are crossed at the far
     /// end (`details.at`: where one half can change layer to swap).
     PairCrossed,
@@ -1471,6 +1634,11 @@ pub enum Code {
     /// ryueda DRC finding: a controlled track's reference copper doesn't
     /// cover it (`details.reference`).
     DrcReferenceVoid,
+    /// ryueda DRC finding: a track whose reference layer's pour changes
+    /// under it, so its return current has no path across the split
+    /// (ryueda 16.C). An error on a controlled-impedance net, a warning
+    /// else, by the `return_path` rule.
+    DrcReferenceSplit,
     /// ryueda DRC finding (a warning): no width or gap on a layer meets
     /// a net's impedance target (`details.closest_mohm`).
     ImpedanceUnreachable,
@@ -1518,6 +1686,10 @@ pub enum Code {
     /// ryuplm check finding (a warning): a linked representation's
     /// `number` property isn't its item's number.
     ItemNumberMismatch,
+    /// ryuplm check finding (a warning): an item links a ryucad PCBA
+    /// assembly imported from one ryueda project and a ryueda design of
+    /// another (ryuplm 10.A, #1659).
+    ItemPcbaMismatch,
     /// ryucad check finding (a warning): a component part with no
     /// supplier part number (ryucad 46.D), so its BOM row says nothing
     /// to buy by.
@@ -1540,6 +1712,36 @@ pub enum Code {
     /// A warning: a catalogue series asked of the machine's cache isn't
     /// there, or is older than `components.max_age`.
     ComponentsCacheStale,
+    /// ryucad fastener check finding (a warning, ryucad 50.A): a joint of
+    /// an assembly (aligned holes across two or more occurrences) with no
+    /// fastener in it.
+    HoleUnfastened,
+    /// ryucad fastener check finding (a warning): a screw whose shank
+    /// lies in no hole.
+    FastenerUnholed,
+    /// ryucad fastener check finding (a warning): a screw that engages
+    /// its thread less than the rule asks, or has nothing to thread into.
+    FastenerShort,
+    /// ryucad fastener check finding (a warning): a screw whose tip
+    /// passes the joint's free reach (it bottoms or meets material).
+    FastenerLong,
+    /// ryucad fastener check finding (a warning): a screw whose thread
+    /// isn't its joint's, a clearance drill narrower than it, or a head
+    /// its counterbore or countersink doesn't take.
+    FastenerSizeMismatch,
+    /// ryucad fastener check finding (a warning): a joint's bores overlap
+    /// but its screw doesn't pass through every one, or doesn't seat.
+    FastenerMisaligned,
+    /// ryucad fastener check finding (a warning): the material along a
+    /// joint couldn't be found for certain, so its reach isn't checked.
+    FastenerCannotCheck,
+    /// ryucad `fasteners place` refusal (ryucad 50.B): no length on sale
+    /// fits the joint: none between the shortest the rule asks and the
+    /// longest its free reach allows.
+    FastenerNoLength,
+    /// ryucad `fasteners place` refusal: a joint through to a nut side,
+    /// placed with no `--nut`.
+    FastenerNeedsNut,
     /// ryuplm check finding (a warning): lines of an item's
     /// representations name parts no item links; `details.unlinked` lists
     /// them.
@@ -1565,6 +1767,12 @@ pub enum Code {
     /// ryuplm import finding (a warning): an item or a BOM line an import
     /// made before is no longer in its source. Nothing is deleted.
     ImportMissing,
+    /// ryuplm import finding (a warning): under a mapping's
+    /// `aml.incomplete: skip`, a row's AML group lacks its manufacturer or
+    /// its MPN (or both, beside a status or a declaration), so the row is
+    /// imported without that entry. `details` has `row`, `key`, `group`
+    /// and `missing` (#1445).
+    ImportAmlIncomplete,
     /// An import mapping (`imports/<name>.json`) that doesn't read, names
     /// a column the source hasn't, or a property, class or scheme the
     /// catalogue doesn't declare (an error).
@@ -1914,6 +2122,18 @@ pub enum Code {
     /// a term a canvas can't answer (`details.term`, `details.keys`,
     /// `details.kinds`, `details.at`).
     QueryInvalid,
+    /// ryucad: a field feature that founds a body has a tree with no
+    /// bound (a bare TPMS, a half-space): the node is in the details, to
+    /// intersect with something bounded (ryufield 1.B).
+    FieldUnbounded,
+    /// ryucad: a field body too large to sample: its box needs more
+    /// octree levels than ryufield's deepest at its resolution, or
+    /// sampling it would pass the cell budget (ryufield 1.B).
+    FieldTooLarge,
+    /// ryucad: an export to a format that can't hold a field body (STEP,
+    /// USD; in ryufield 1.B every format) of a part that has one. The
+    /// field bodies are in the details.
+    ExportFieldUnsupported,
 }
 
 impl Code {
@@ -2069,6 +2289,16 @@ impl Code {
         Code::PortNotFound,
         Code::NetNotFound,
         Code::NetAmbiguous,
+        Code::BusMemberDuplicate,
+        Code::BusWidthMismatch,
+        Code::BusPortUnmapped,
+        Code::BusMemberUnused,
+        Code::HarnessInvalid,
+        Code::HarnessTypeMismatch,
+        Code::HarnessMemberMissing,
+        Code::HarnessMemberExtra,
+        Code::HarnessPortUnmapped,
+        Code::SchHarnessUnbundled,
         Code::NetNameDuplicate,
         Code::NetHasPins,
         Code::PinConflict,
@@ -2270,11 +2500,22 @@ impl Code {
         Code::HolePlaceAmbiguous,
         Code::ExportSheetBrepSkipped,
         Code::DrawingNotFound,
+        Code::BoardDocumentNotFound,
         Code::DrawingViewFailed,
         Code::DrawingViewUncertain,
         Code::DrawingReferenceUnresolved,
         Code::DrawingReferenceNotShown,
         Code::TemplateNotFound,
+        Code::DwgViewOverlap,
+        Code::DwgOutside,
+        Code::DwgTextOverlap,
+        Code::DwgDimensionCrossing,
+        Code::DwgOverallUndimensioned,
+        Code::DwgDrillTableMissing,
+        Code::DwgStackupMissing,
+        Code::DwgBottomViewMissing,
+        Code::DwgBomMissing,
+        Code::DwgFieldMissing,
         Code::PackagesFormatUnknown,
         Code::PackageFailed,
         Code::PackageInvalid,
@@ -2293,10 +2534,26 @@ impl Code {
         Code::SymActiveLow,
         Code::StyleInvalid,
         Code::StyleLocked,
+        Code::LintRule,
+        Code::LintMandatory,
+        Code::RuleInvalid,
+        Code::RuleOverridden,
         Code::TitleBlockInvalid,
         Code::TitleBlockImageUnsupported,
         Code::SchContrast,
         Code::SchOverrideUnused,
+        Code::SchInputFloating,
+        Code::SchDecouplingMissing,
+        Code::SchPullMissing,
+        Code::SchLevelMismatch,
+        Code::SchInputOvervoltage,
+        Code::SchCapRating,
+        Code::SchResistorPower,
+        Code::SchRegulatorInput,
+        Code::SchConnectorUnprotected,
+        Code::SchTestpointMissing,
+        Code::SchNameConvention,
+        Code::SchPartSourcing,
         Code::AnnotateConflict,
         Code::GitattributesMissing,
         Code::GitDriversMissing,
@@ -2366,6 +2623,10 @@ impl Code {
         Code::DrcMaskClearance,
         Code::DrcSameNetSpacing,
         Code::DrcViaInPad,
+        Code::DrcMaskSliver,
+        Code::DrcMaskOnPad,
+        Code::DrcPasteForbidden,
+        Code::DrcPasteOffPad,
         Code::DrcTrackWidth,
         Code::DrcDrill,
         Code::DrcAnnularRing,
@@ -2382,6 +2643,9 @@ impl Code {
         Code::BoardClassNotFound,
         Code::BoardPresetNotFound,
         Code::PresetLayersMismatch,
+        Code::BoardStackupUnoffered,
+        Code::StackupRole,
+        Code::StackupPlaneEmpty,
         Code::RuleBelowPreset,
         Code::WaiverExceeded,
         Code::FindingNotFound,
@@ -2393,6 +2657,15 @@ impl Code {
         Code::BoardContourInvalid,
         Code::PourEmpty,
         Code::PourThermalStarved,
+        Code::PourNeck,
+        Code::CopperAntenna,
+        Code::CopperAcuteAngle,
+        Code::CopperSliver,
+        Code::DrcLayerPair,
+        Code::SmdToCorner,
+        Code::SmdNeck,
+        Code::SmdEntry,
+        Code::SmdToPlane,
         Code::RouteBlocked,
         Code::RouteAmbiguous,
         Code::RouteNoRoom,
@@ -2400,6 +2673,12 @@ impl Code {
         Code::RouteCrosses,
         Code::BoardLayerEmpty,
         Code::SilkOffBoard,
+        Code::SilkOverPad,
+        Code::SilkOverVia,
+        Code::SilkOverlap,
+        Code::SilkTextSmall,
+        Code::DesignatorUnreadable,
+        Code::DesignatorUnderPart,
         Code::PairCrossed,
         Code::PairNotFound,
         Code::TuneNoRoom,
@@ -2410,6 +2689,7 @@ impl Code {
         Code::DrcLength,
         Code::DrcImpedance,
         Code::DrcReferenceVoid,
+        Code::DrcReferenceSplit,
         Code::ImpedanceUnreachable,
         Code::ImpedanceNoData,
         Code::ImpedanceOutOfRange,
@@ -2426,6 +2706,7 @@ impl Code {
         Code::ItemLinkDuplicate,
         Code::ItemLinkUnresolved,
         Code::ItemNumberMismatch,
+        Code::ItemPcbaMismatch,
         Code::ComponentUnsourced,
         Code::ComponentSeriesUnsupported,
         Code::FastenerPartChanged,
@@ -2433,12 +2714,22 @@ impl Code {
         Code::ComponentsSourceUnreachable,
         Code::ComponentsSourceRefused,
         Code::ComponentsCacheStale,
+        Code::HoleUnfastened,
+        Code::FastenerUnholed,
+        Code::FastenerShort,
+        Code::FastenerLong,
+        Code::FastenerSizeMismatch,
+        Code::FastenerMisaligned,
+        Code::FastenerCannotCheck,
+        Code::FastenerNoLength,
+        Code::FastenerNeedsNut,
         Code::BomUnlinked,
         Code::BomLineTwice,
         Code::BomCycle,
         Code::BomAmountMissing,
         Code::ImportConflict,
         Code::ImportMissing,
+        Code::ImportAmlIncomplete,
         Code::ImportMappingInvalid,
         Code::DocumentNotFound,
         Code::DocumentBytesMissing,
@@ -2539,6 +2830,9 @@ impl Code {
         Code::CommentOutdated,
         Code::AssumptionOpen,
         Code::QueryInvalid,
+        Code::FieldUnbounded,
+        Code::FieldTooLarge,
+        Code::ExportFieldUnsupported,
     ];
 
     /// The CLI's exit code: 1 the agent can fix it, 2 usage, 3 not a
@@ -2627,6 +2921,58 @@ pub type Result<T, E = Error> = core::result::Result<T, E>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pcbas_mismatch_is_a_code() {
+        // ryuplm 10.A (#1659).
+        let c: Code = serde_json::from_value(serde_json::json!("item_pcba_mismatch")).unwrap();
+        assert!(Code::ALL.contains(&c));
+        assert_eq!(c.exit_code(), 1);
+    }
+
+    #[test]
+    fn field_codes_are_declared() {
+        for (c, name) in [
+            (Code::FieldUnbounded, "field_unbounded"),
+            (Code::FieldTooLarge, "field_too_large"),
+            (Code::ExportFieldUnsupported, "export_field_unsupported"),
+        ] {
+            assert_eq!(json!(c), json!(name));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c));
+        }
+    }
+
+    #[test]
+    fn fastener_placing_codes_are_declared() {
+        for (c, name) in [
+            (Code::FastenerNoLength, "fastener_no_length"),
+            (Code::FastenerNeedsNut, "fastener_needs_nut"),
+        ] {
+            assert_eq!(json!(c), json!(name));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c));
+            assert!(c.keys().is_some(), "{name} declares its details");
+        }
+    }
+
+    #[test]
+    fn fastener_check_codes_are_declared() {
+        for (c, name) in [
+            (Code::HoleUnfastened, "hole_unfastened"),
+            (Code::FastenerUnholed, "fastener_unholed"),
+            (Code::FastenerShort, "fastener_short"),
+            (Code::FastenerLong, "fastener_long"),
+            (Code::FastenerSizeMismatch, "fastener_size_mismatch"),
+            (Code::FastenerMisaligned, "fastener_misaligned"),
+            (Code::FastenerCannotCheck, "fastener_cannot_check"),
+        ] {
+            assert_eq!(json!(c), json!(name));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c));
+            assert!(c.keys().is_some(), "{name} declares its details");
+        }
+    }
 
     #[test]
     fn component_parts_codes_are_declared() {
@@ -2891,6 +3237,7 @@ mod tests {
             (Code::ItemLinkDuplicate, "item_link_duplicate"),
             (Code::ItemLinkUnresolved, "item_link_unresolved"),
             (Code::ItemNumberMismatch, "item_number_mismatch"),
+            (Code::ItemPcbaMismatch, "item_pcba_mismatch"),
             (Code::ComponentUnsourced, "component_unsourced"),
             (
                 Code::ComponentSeriesUnsupported,
@@ -2904,6 +3251,7 @@ mod tests {
             (Code::BomAmountMissing, "bom_amount_missing"),
             (Code::ImportConflict, "import_conflict"),
             (Code::ImportMissing, "import_missing"),
+            (Code::ImportAmlIncomplete, "import_aml_incomplete"),
             (Code::ImportMappingInvalid, "import_mapping_invalid"),
             (Code::ItemHistoryLabelForeign, "item_history_label_foreign"),
             (Code::BomItemMissing, "bom_item_missing"),
@@ -2932,6 +3280,16 @@ mod tests {
             (Code::DrcCourtyardOverlap, "drc_courtyard_overlap"),
             (Code::DrcCourtyardOpen, "drc_courtyard_open"),
             (Code::SilkRefOverlap, "silk_ref_overlap"),
+            (Code::DrcMaskSliver, "drc_mask_sliver"),
+            (Code::DrcMaskOnPad, "drc_mask_on_pad"),
+            (Code::DrcPasteForbidden, "drc_paste_forbidden"),
+            (Code::DrcPasteOffPad, "drc_paste_off_pad"),
+            (Code::SilkOverPad, "silk_over_pad"),
+            (Code::SilkOverVia, "silk_over_via"),
+            (Code::SilkOverlap, "silk_overlap"),
+            (Code::SilkTextSmall, "silk_text_small"),
+            (Code::DesignatorUnreadable, "designator_unreadable"),
+            (Code::DesignatorUnderPart, "designator_under_part"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);
@@ -2996,10 +3354,34 @@ mod tests {
         for (c, s) in [
             (Code::PourEmpty, "pour_empty"),
             (Code::PourThermalStarved, "pour_thermal_starved"),
+            (Code::PourNeck, "pour_neck"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);
             assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+        }
+    }
+
+    fn copper_codes() -> Vec<(Code, &'static str)> {
+        vec![
+            (Code::CopperAntenna, "copper_antenna"),
+            (Code::CopperAcuteAngle, "copper_acute_angle"),
+            (Code::CopperSliver, "copper_sliver"),
+            (Code::DrcLayerPair, "drc_layer_pair"),
+            (Code::SmdToCorner, "smd_to_corner"),
+            (Code::SmdNeck, "smd_neck"),
+            (Code::SmdEntry, "smd_entry"),
+            (Code::SmdToPlane, "smd_to_plane"),
+        ]
+    }
+
+    #[test]
+    fn copper_and_smt_codes_are_named_findings_with_details() {
+        for (c, name) in copper_codes() {
+            assert_eq!(serde_json::to_value(c).unwrap(), serde_json::json!(name));
+            assert_eq!(c.exit_code(), 1, "{name}");
+            assert!(Code::ALL.contains(&c), "{name}");
+            assert!(c.keys().is_some(), "{name} declares its details");
         }
     }
 
@@ -3061,6 +3443,20 @@ mod tests {
             (Code::ReviewNote, "review_note"),
             (Code::ReviewStale, "review_stale"),
             (Code::ReviewRecordNotFound, "review_record_not_found"),
+        ] {
+            assert_eq!(json!(c), json!(s));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+            assert!(c.keys().is_some(), "{c:?} declares its details");
+        }
+    }
+
+    #[test]
+    fn stackup_codes() {
+        for (c, s) in [
+            (Code::BoardStackupUnoffered, "board_stackup_unoffered"),
+            (Code::StackupRole, "stackup_role"),
+            (Code::StackupPlaneEmpty, "stackup_plane_empty"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);
@@ -3222,6 +3618,7 @@ mod tests {
             (Code::DrcLength, "drc_length"),
             (Code::DrcImpedance, "drc_impedance"),
             (Code::DrcReferenceVoid, "drc_reference_void"),
+            (Code::DrcReferenceSplit, "drc_reference_split"),
             (Code::ImpedanceUnreachable, "impedance_unreachable"),
             (Code::ImpedanceNoData, "impedance_no_data"),
             (Code::ImpedanceOutOfRange, "impedance_out_of_range"),
@@ -3344,9 +3741,31 @@ mod tests {
     }
 
     #[test]
+    fn drawing_lint_codes() {
+        for (c, name) in [
+            (Code::DwgViewOverlap, "dwg_view_overlap"),
+            (Code::DwgOutside, "dwg_outside"),
+            (Code::DwgTextOverlap, "dwg_text_overlap"),
+            (Code::DwgDimensionCrossing, "dwg_dimension_crossing"),
+            (Code::DwgOverallUndimensioned, "dwg_overall_undimensioned"),
+            (Code::DwgDrillTableMissing, "dwg_drill_table_missing"),
+            (Code::DwgStackupMissing, "dwg_stackup_missing"),
+            (Code::DwgBottomViewMissing, "dwg_bottom_view_missing"),
+            (Code::DwgBomMissing, "dwg_bom_missing"),
+            (Code::DwgFieldMissing, "dwg_field_missing"),
+        ] {
+            assert_eq!(json!(c), json!(name));
+            assert!(Code::ALL.contains(&c), "{name}");
+            assert_eq!(c.exit_code(), 1, "{name}");
+            assert!(c.keys().is_some(), "{name} declares its details");
+        }
+    }
+
+    #[test]
     fn drawing_codes_are_the_agents_to_fix() {
         for (c, name) in [
             (Code::DrawingNotFound, "drawing_not_found"),
+            (Code::BoardDocumentNotFound, "board_document_not_found"),
             (Code::DrawingViewFailed, "drawing_view_failed"),
             (Code::DrawingViewUncertain, "drawing_view_uncertain"),
             (
@@ -3717,6 +4136,40 @@ mod tests {
     }
 
     #[test]
+    fn ryuedas_bus_and_harness_codes_read_as_snake_case() {
+        for (c, s) in [
+            (Code::BusMemberDuplicate, "bus_member_duplicate"),
+            (Code::BusWidthMismatch, "bus_width_mismatch"),
+            (Code::BusPortUnmapped, "bus_port_unmapped"),
+            (Code::BusMemberUnused, "bus_member_unused"),
+            (Code::HarnessInvalid, "harness_invalid"),
+            (Code::HarnessTypeMismatch, "harness_type_mismatch"),
+            (Code::HarnessMemberMissing, "harness_member_missing"),
+            (Code::HarnessMemberExtra, "harness_member_extra"),
+            (Code::HarnessPortUnmapped, "harness_port_unmapped"),
+            (Code::SchHarnessUnbundled, "sch_harness_unbundled"),
+        ] {
+            assert_eq!(json!(c), json!(s));
+            assert!(Code::ALL.contains(&c), "{c:?} isn't in Code::ALL");
+            assert_eq!(c.exit_code(), 1);
+        }
+    }
+
+    #[test]
+    fn ryuedas_rule_codes_read_as_snake_case() {
+        for (c, s) in [
+            (Code::LintRule, "lint_rule"),
+            (Code::LintMandatory, "lint_mandatory"),
+            (Code::RuleInvalid, "rule_invalid"),
+            (Code::RuleOverridden, "rule_overridden"),
+        ] {
+            assert_eq!(json!(c), json!(s));
+            assert!(Code::ALL.contains(&c), "{c:?} isn't in Code::ALL");
+            assert_eq!(c.exit_code(), 1);
+        }
+    }
+
+    #[test]
     fn ryuedas_net_name_and_label_codes_read_as_snake_case() {
         assert_eq!(json!(Code::NetAmbiguous), json!("net_ambiguous"));
         assert_eq!(json!(Code::SchLabelCrowded), json!("sch_label_crowded"));
@@ -3861,6 +4314,29 @@ mod tests {
             .collect();
         for k in ["source", "item", "field", "reason"] {
             assert!(keys.contains(&k), "{k}");
+        }
+    }
+
+    #[test]
+    fn ryuedas_correctness_codes_read_as_snake_case() {
+        let all = [
+            (Code::SchInputFloating, "sch_input_floating"),
+            (Code::SchDecouplingMissing, "sch_decoupling_missing"),
+            (Code::SchPullMissing, "sch_pull_missing"),
+            (Code::SchLevelMismatch, "sch_level_mismatch"),
+            (Code::SchInputOvervoltage, "sch_input_overvoltage"),
+            (Code::SchCapRating, "sch_cap_rating"),
+            (Code::SchResistorPower, "sch_resistor_power"),
+            (Code::SchRegulatorInput, "sch_regulator_input"),
+            (Code::SchConnectorUnprotected, "sch_connector_unprotected"),
+            (Code::SchTestpointMissing, "sch_testpoint_missing"),
+            (Code::SchNameConvention, "sch_name_convention"),
+            (Code::SchPartSourcing, "sch_part_sourcing"),
+        ];
+        for (c, name) in all {
+            assert_eq!(json!(c), json!(name));
+            assert_eq!(c.exit_code(), 1, "{name}");
+            assert!(c.keys().is_some(), "{name} declares its details");
         }
     }
 

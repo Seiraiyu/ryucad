@@ -246,6 +246,55 @@ fn init_in_a_repository_sets_the_clone_up_and_install_is_idempotent() {
     assert!(global.contains("git merge-driver"), "{global}");
 }
 
+/// #1447, #1676: `ryueda git install` from a linked worktree with a
+/// relative `-C` registers the drivers: the binary is in no checkout of
+/// the clone (ryu-git's `drivers::holding`, which ryueda shares).
+#[test]
+fn git_install_from_a_linked_worktree_with_a_relative_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let top = d.path();
+    let (main, wt) = (top.join("repos/acme/w"), top.join("worktrees/w1"));
+    std::fs::create_dir_all(&main).unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .env("HOME", top)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("GIT_CONFIG_GLOBAL")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&main, &["init", "-q", "-b", "main"]);
+    git(&main, &["commit", "-q", "--allow-empty", "-m", "x"]);
+    git(&main, &["worktree", "add", "-q", wt.to_str().unwrap()]);
+    std::fs::create_dir(wt.join("eda")).unwrap();
+    let out = assert_cmd::Command::cargo_bin("ryueda")
+        .unwrap()
+        .args(["-C", "eda", "git", "install"])
+        .current_dir(&wt)
+        .env("HOME", top)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_CONFIG_GLOBAL")
+        .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+        .env("RYUEDA_NO_DAEMON", "1")
+        .env("RYUEDA_RUNTIME_DIR", top.join("run"))
+        .env("RYUEDA_CONFIG_DIR", top.join("config"))
+        .output()
+        .unwrap();
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["result"]["skipped"], Value::Null, "{v}");
+    let config = std::fs::read_to_string(main.join(".git/config")).unwrap();
+    assert!(config.contains("[merge \"ryueda\"]"), "{config}");
+}
+
 #[test]
 fn git_diff_reads_values() {
     let dir = tempfile::tempdir().unwrap();

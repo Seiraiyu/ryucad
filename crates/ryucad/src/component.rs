@@ -4,7 +4,9 @@
 //! as a hole's tool is (`hole::tool`): across is the radius, along runs
 //! down −z from the origin. A screw's origin is where it seats: under a
 //! socket or button head, on top of a countersunk one. A T-nut is an
-//! extrude of its section along y. Sockets and a T-nut's bore are cut by
+//! extrude of its section along y. A hex nut is an extrude of its
+//! hexagon up +z from its seat, and a washer a revolve of its ring, each
+//! seated on the origin (ryucad 50.B). Sockets and a T-nut's bore are cut by
 //! a boolean. Every segment, loop and operation is keyed
 //! `ryucad.component\0<part>\0<feature>\0<name>`, so a dimension edited
 //! renames nothing. Simplified as suppliers' own models are: no threads
@@ -488,6 +490,87 @@ fn press_in_nut(part: &Id, id: &Id, c: &Component, r: &Radii) -> Result<Built> {
     )
 }
 
+/// A hex nut: a hexagon `across_flats` across its flats, its seat on the
+/// origin and its body `height` up +z, less a tapped bore (the tap
+/// drill's) through it. Its flats face ±x.
+fn hex_nut(part: &Id, id: &Id, c: &Component, r: &Radii) -> Result<Built> {
+    const SIDES: [&str; 6] = ["flat_1", "flat_2", "flat_3", "flat_4", "flat_5", "flat_6"];
+    let (s, h) = (dim(c, "across_flats"), dim(c, "height"));
+    if 2.0 * r.bore >= s {
+        return Err(extent(
+            id,
+            "across_flats",
+            "its bore is as wide as its flats",
+        ));
+    }
+    let rho = s / ryukei::math::sqrt(3.0);
+    let corners: Vec<Corner> = (0..6)
+        .map(|i| {
+            let a = core::f64::consts::FRAC_PI_6 + core::f64::consts::FRAC_PI_3 * f64::from(i);
+            line(
+                (rho * ryukei::math::cos(a), rho * ryukei::math::sin(a)),
+                SIDES[i as usize],
+            )
+        })
+        .collect();
+    let frame = Frame::new(
+        Point3::ORIGIN,
+        Vector3::new(0.0, 0.0, 1.0),
+        Vector3::new(1.0, 0.0, 0.0),
+    )
+    .expect("a horizontal plane");
+    let body = swept(
+        part,
+        id,
+        "hexagon",
+        frame,
+        &corners,
+        Vector3::new(0.0, 0.0, 1.0),
+        0.0,
+        h,
+    )?;
+    let tool = turned(
+        part,
+        id,
+        "bore_tool",
+        &[
+            line((0.0, -h - PAST), "bore_top"),
+            line((r.bore, -h - PAST), "bore"),
+            line((r.bore, PAST), "bore_bottom"),
+            line((0.0, PAST), "bore_axis"),
+        ],
+    )?;
+    cut(part, id, "bore", &body, &tool)
+}
+
+/// A flat washer: a ring `inner_diameter` to `outer_diameter`, its seat on
+/// the origin and its body `thickness` up +z.
+fn washer(part: &Id, id: &Id, c: &Component) -> Result<Built> {
+    let (ri, ro) = (
+        dim(c, "inner_diameter") / 2.0,
+        dim(c, "outer_diameter") / 2.0,
+    );
+    let t = dim(c, "thickness");
+    if ro <= ri {
+        return Err(extent(
+            id,
+            "outer_diameter",
+            "its outside is no wider than its hole",
+        ));
+    }
+    turned(
+        part,
+        id,
+        "outline",
+        &[
+            line((ri, -t), "top"),
+            line((ro, -t), "outside"),
+            line((ro, 0.0), "seat"),
+            line((ri, 0.0), "inside"),
+        ],
+    )
+}
+
 /// A rubber mount: a cylinder `diameter` × `height` from its bottom face
 /// at the origin up, each end (`[bottom, top]`) a stud `stud_length` long,
 /// a tapped bore `bore_depth` deep, or flat.
@@ -548,6 +631,8 @@ pub fn build(part: &Id, id: &Id, c: &Component) -> Result<Built> {
         "slot_t_nut" => t_nut(part, id, c, r.as_ref().expect("a nut has a thread")),
         "press_in_nut" => press_in_nut(part, id, c, r.as_ref().expect("a nut has a thread")),
         "rubber_mount" => rubber_mount(part, id, c, r.as_ref()),
+        "hex_nut" => hex_nut(part, id, c, r.as_ref().expect("a nut has a thread")),
+        "washer" => washer(part, id, c),
         _ => unreachable!("every family has a generator"),
     }
 }
@@ -560,6 +645,8 @@ fn runs(c: &Component) -> Vec<(&'static str, bool, bool)> {
             vec![("shank", false, false)]
         }
         "slot_t_nut" | "press_in_nut" => vec![("bore", true, false)],
+        "hex_nut" => vec![("bore", true, true)],
+        "washer" => Vec::new(),
         _ => {
             let [bottom, top] = c.ends.expect("a rubber mount has its ends");
             let mut out = Vec::new();
@@ -812,6 +899,67 @@ pub(crate) mod tests {
         let want =
             PI * (0.0032 * 0.0032 - rb * rb) * 0.0015 + PI * (0.0021 * 0.0021 - rb * rb) * 0.001;
         close(volume(&b), want);
+    }
+
+    #[test]
+    fn a_hex_nut_is_its_hexagon_less_its_tapped_bore() {
+        let (p, f) = ids();
+        let c = component(json!({"family": "hex_nut",
+            "dimensions": {"across_flats": "5.5 mm", "height": "2.4 mm"},
+            "thread": {"standard": "iso_metric", "size": "M3"}}));
+        let b = build(&p, &f, &c).unwrap();
+        // A hexagon's area is (√3 / 2) × s², s its across flats.
+        let s = 0.0055;
+        let rb = 0.0025 / 2.0; // M3's 2.5 mm tap drill
+        let want = (ryukei::math::sqrt(3.0) / 2.0 * s * s - PI * rb * rb) * 0.0024;
+        close(volume(&b), want);
+        // Its seat is on the origin and its body above it.
+        let bx = crate::interference::world_box(&b.body, &Rigid::IDENTITY).unwrap();
+        assert!(
+            bx.min().z.abs() < 1e-8 && (bx.max().z - 0.0024).abs() < 1e-8,
+            "{bx:?}"
+        );
+        // Its tapped bore is one internal run, up +z from the seat, and
+        // its faces are the bore's.
+        assert_eq!(runs(&c), vec![("bore", true, true)]);
+        assert!(b.origins.iter().any(|(_, o)| o["segment"] == "bore"));
+        // A bore as wide as its flats is refused at its dimension.
+        let thin = component(json!({"family": "hex_nut",
+            "dimensions": {"across_flats": "2 mm", "height": "2.4 mm"},
+            "thread": {"standard": "iso_metric", "size": "M3"}}));
+        let e = build(&p, &f, &thin).unwrap_err();
+        assert_eq!(e.details["pointer"], "/dimensions/across_flats");
+    }
+
+    #[test]
+    fn a_washer_is_a_ring_on_its_origin_with_no_thread() {
+        let (p, f) = ids();
+        let c = component(json!({"family": "washer",
+            "dimensions": {"inner_diameter": "3.2 mm", "outer_diameter": "7 mm",
+                           "thickness": "0.5 mm"},
+            "thread": {"standard": "iso_metric", "size": "M3"}}));
+        let b = build(&p, &f, &c).unwrap();
+        close(
+            volume(&b),
+            PI * (0.0035 * 0.0035 - 0.0016 * 0.0016) * 0.0005,
+        );
+        let bx = crate::interference::world_box(&b.body, &Rigid::IDENTITY).unwrap();
+        assert!(
+            bx.min().z.abs() < 1e-8 && (bx.max().z - 0.0005).abs() < 1e-8,
+            "{bx:?}"
+        );
+        // It fits M3 but has no threaded run.
+        assert!(runs(&c).is_empty());
+        let e = build(
+            &p,
+            &f,
+            &component(json!({"family": "washer",
+            "dimensions": {"inner_diameter": "7 mm", "outer_diameter": "7 mm",
+                           "thickness": "0.5 mm"},
+            "thread": {"standard": "iso_metric", "size": "M3"}})),
+        )
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/dimensions/outer_diameter");
     }
 
     #[test]

@@ -8,8 +8,8 @@ use super::rules::{PourRules, Rules};
 use super::shapes::{BoardShapes, HoleOf};
 use crate::error::Code;
 use crate::fault::Fault;
-use crate::footprint::ZoneConnect;
 use crate::id::Id;
+use crate::query::Kind;
 use rayon::prelude::*;
 use ryu_board::geom::{Point, Rect, Region};
 use ryu_board::model::Polarity;
@@ -21,7 +21,8 @@ use serde::{Deserialize, Serialize};
 
 pub use super::file::{POUR_KIND, POURS};
 
-/// How a pour meets its net's pads.
+/// How a pour meets its net's pads and vias (ryueda 16.C: `none` too, an
+/// item left unconnected and cleared by the gap).
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
 )]
@@ -30,12 +31,62 @@ pub enum Connect {
     #[default]
     Thermal,
     Solid,
+    None,
 }
 
 impl Connect {
     fn is_thermal(&self) -> bool {
         *self == Connect::Thermal
     }
+}
+
+/// A pad or via a fill reaches by spokes (ryueda 16.C: what it wants
+/// too).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Thermal {
+    /// Its reference: `<board>:<refdes>/<pad>` or `<board>:via/<id>`.
+    pub pad: String,
+    pub kept: u8,
+    pub wanted: u8,
+    /// Where `wanted` came from ([`super::rules::ConnectOf::spokes_source`]).
+    pub source: String,
+}
+
+/// A pour's subject to the rules (ryueda 16.C): its net, `plane` when
+/// whole, its layer by position.
+pub(crate) fn pour_subject<'a>(
+    rules: &'a Rules,
+    p: &'a Pour,
+    layer: &'a str,
+) -> crate::query::Subject<'a> {
+    let mut s = rules.subject_net(Some(p.net.as_str()));
+    s.kind = Some(if p.whole {
+        crate::query::Kind::Plane
+    } else {
+        crate::query::Kind::Pour
+    });
+    s.layer = Some(layer);
+    s
+}
+
+/// A pad's or via's subject on a layer, as DRC's `subject_of` makes it
+/// (ryueda 16.C).
+pub(crate) fn item_subject<'a>(
+    rules: &'a Rules,
+    net: Option<&'a str>,
+    kind: crate::query::Kind,
+    layer: &'a str,
+    occ: Option<&str>,
+) -> crate::query::Subject<'a> {
+    let mut s = rules.subject_net(net);
+    s.kind = Some(kind);
+    s.layer = Some(layer);
+    if let Some(p) = occ.and_then(|o| rules.parts.get(o)) {
+        s.part = p.refdes.as_deref();
+        s.footprint = p.footprint.as_deref();
+        s.category = p.category.as_deref();
+    }
+    s
 }
 
 /// What a pour does with copper its net doesn't reach.
@@ -89,6 +140,13 @@ pub struct Pour {
     pub connect: Connect,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thermal: Option<ThermalRule>,
+    /// ryueda 16.C: the spokes this pour's connections keep at most and
+    /// want (2, 3 or 4); absent, as the rules say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spokes: Option<u8>,
+    /// Their turn off the pads' axes, whole degrees: 0 or 45 (ryueda 16.C).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spoke_angle: Option<u16>,
     #[serde(default, skip_serializing_if = "Islands::is_remove")]
     pub islands: Islands,
 }
@@ -107,6 +165,8 @@ impl Pour {
             min_width_nm: None,
             connect: Connect::Thermal,
             thermal: None,
+            spokes: None,
+            spoke_angle: None,
             islands: Islands::Remove,
         }
     }
@@ -178,6 +238,20 @@ pub fn judge(p: &Pour, n: usize) -> Vec<Fault> {
             out.push(invalid("a pour's lengths are positive", ptr));
         }
     }
+    if let Some(k) = p.spokes
+        && !(2..=4).contains(&k)
+    {
+        out.push(invalid("a pour's spokes are 2, 3 or 4", "/spokes"));
+    }
+    if let Some(a) = p.spoke_angle
+        && a != 0
+        && a != 45
+    {
+        out.push(invalid(
+            "a pour's spokes turn 0 or 45 degrees",
+            "/spoke_angle",
+        ));
+    }
     out
 }
 
@@ -213,19 +287,29 @@ pub fn floors(p: &Pour, preset: &super::preset::Preset) -> Vec<Fault> {
 pub struct PourInfo {
     pub id: Id,
     pub net: String,
+    /// Whether it is a whole pour: a plane to rule scopes (ryueda 16.C).
+    pub whole: bool,
     /// Its copper layer, by index.
     pub layer: usize,
     pub rules: PourRules,
     pub polygons: Polygons,
+    /// What its designer drew: its boundary (its contour less its
+    /// cutouts, or the board's outline for a plane) less the keepouts of
+    /// pours on its layer, before any clearance. Acid traps are judged
+    /// here, not on the fill (ryueda 16.D, the coxswain's ruling): a wedge
+    /// the fill makes where a clearance arc meets its outline is no
+    /// designer's trap.
+    pub drawn: Polygons,
     /// Each kept polygon as a shape, in the polygons' order.
-    pub regions: Vec<Shape>,
+    pub regions: Vec<std::sync::Arc<Shape>>,
     /// Each region's tile corner and index in its tile (ryueda 7.E).
     pub places: Vec<(i64, i64, u32)>,
     pub islands_removed: usize,
     /// Regions (by index) whose contact with the net's copper was uncertain.
     pub uncertain: Vec<usize>,
-    /// Each thermal pad's reference and its kept spokes.
-    pub thermals: Vec<(String, u8)>,
+    /// Each thermal pad's or via's reference, its kept spokes and those
+    /// wanted (ryueda 16.C).
+    pub thermals: Vec<Thermal>,
     /// The fill by tile (ryueda 7.E): the next fill reuses the tiles
     /// whose inputs held.
     pub tiled: fill::Tiled,
@@ -304,6 +388,32 @@ impl Eq for Grown {}
 /// A shape flattened at the fill's bound.
 pub(crate) fn flat(shape: &Shape) -> Polygons {
     poly::merge_layer(&poly::flatten_shape(shape, &fill::opts()), &[])
+}
+
+/// The last fill's regions by place, each with its tile's key and
+/// dropped pieces: a tile that holds both gives the same region there.
+type KeptRegion<'a> = ([u8; 16], &'a [usize], std::sync::Arc<Shape>);
+
+fn kept_regions(
+    prev: Option<&PourInfo>,
+) -> std::collections::HashMap<(i64, i64, u32), KeptRegion<'_>> {
+    let Some(prev) = prev else {
+        return std::collections::HashMap::new();
+    };
+    let tiles: std::collections::HashMap<(i64, i64), &fill::TileFill> = prev
+        .tiled
+        .tiles
+        .iter()
+        .map(|t| ((t.at.x, t.at.y), t))
+        .collect();
+    prev.places
+        .iter()
+        .zip(&prev.regions)
+        .filter_map(|(&(x, y, n), r)| {
+            let t = tiles.get(&(x, y))?;
+            Some(((x, y, n), (t.key, t.dropped.as_slice(), r.clone())))
+        })
+        .collect()
 }
 
 /// A polygon as a region shape: its outer ring and holes as contours.
@@ -427,6 +537,7 @@ fn fill_one(
     let limit = poly::shrink(outline, reach(rules.edge_clearance(Some(net)).value), &opts);
     let mut area = poly::intersection(&boundary, &limit);
     let mut cut: Vec<Polygons> = Vec::new();
+    let mut kept_out: Vec<Polygons> = Vec::new();
     for k in &s.keepouts {
         let keeps = k.keeps.iter().any(|x| {
             matches!(
@@ -436,16 +547,29 @@ fn fill_one(
         });
         if keeps && k.layers.contains(&l) {
             cut.push(poly::grow(&flat(&k.shape), BOUND + 1, &opts));
+            kept_out.push(flat(&k.shape));
         }
     }
+    let drawn = if kept_out.is_empty() {
+        boundary.clone()
+    } else {
+        poly::difference(&boundary, &fill::union_all(&kept_out))
+    };
+    // The pour's and its items' layer, by position (`top`, `in1`, …),
+    // and whether its neighbours' needs are judged by subject (ryueda 16.C).
+    let lname_owned = position_name(l, n);
+    let lname = lname_owned.as_str();
+    let me = pour_subject(rules, p, lname);
+    let by_subject = rules.by_subject() || rules.has_planes();
+    let need_of = |their: Option<&str>, kind: Kind, occ: Option<&str>| -> i64 {
+        other_need(rules, &r, net, &me, by_subject, lname, their, kind, occ)
+    };
     for d in done {
         if d.net == net {
             cut.push(d.polygons.clone());
         } else {
-            let need = rules
-                .pair_clearance(&[net], &[d.net.as_str()])
-                .value
-                .max(r.clearance.value);
+            let kind = if d.whole { Kind::Plane } else { Kind::Pour };
+            let need = need_of(Some(d.net.as_str()), kind, None);
             cut.push(poly::grow(&d.polygons, reach(need), &opts));
         }
     }
@@ -480,39 +604,41 @@ fn fill_one(
     let body_opts = BodyOptions::default();
     // Another net's copper grown by the pair's clearance: an obstacle,
     // and in the spokes' way.
-    let other = |shape: &Shape, their: Option<&str>| -> std::sync::Arc<Polygons> {
-        let need = rules
-            .pair_clearance(&[net], &their.into_iter().collect::<Vec<_>>())
-            .value
-            .max(r.clearance.value);
+    let other = |shape: &Shape, need: i64| -> std::sync::Arc<Polygons> {
         grow(GrowRef::Shape(shape, reach(need)))
     };
     let pads_stage = crate::profile::stage("pour.pads");
     // Other nets' copper, grown in parallel below, in this order.
-    let mut others: Vec<(&Shape, Option<&str>)> = Vec::new();
+    let mut others: Vec<(&Shape, i64)> = Vec::new();
     for pd in s.pads.iter() {
         let Some(pc) = pd.copper_on(l, n) else {
             continue;
         };
         if pd.net.as_deref() != Some(net) {
-            others.push((pc, pd.net.as_deref()));
+            let kind = if pd.top && pd.bottom {
+                Kind::ThPad
+            } else {
+                Kind::SmdPad
+            };
+            let need = need_of(pd.net.as_deref(), kind, Some(pd.occurrence.as_str()));
+            others.push((pc, need));
             continue;
         }
         own.push(Body::of_shape(pc, &body_opts));
-        let through = pd.top && pd.bottom;
-        let connect = match pd.connect {
-            Some(ZoneConnect::Solid) => Connect::Solid,
-            Some(ZoneConnect::ThermalThrough) if !through => Connect::Solid,
-            Some(ZoneConnect::None) => {
-                let gap = pd.thermal.map_or(r.gap.value, |t| t.0);
-                obstacles.push(grow(GrowRef::Shape(pc, reach(gap))));
-                continue;
-            }
-            Some(_) => Connect::Thermal,
-            None => p.connect,
+        // ryueda 16.C: the rules decide each connection, field by field.
+        let kind = if pd.top && pd.bottom {
+            Kind::ThPad
+        } else {
+            Kind::SmdPad
         };
-        if connect == Connect::Thermal {
-            let (gap, spoke) = pd.thermal.unwrap_or((r.gap.value, r.spoke.value));
+        let item = item_subject(rules, Some(net), kind, lname, Some(pd.occurrence.as_str()));
+        let c = rules.connect_of(&item, &me, p, pd.connect, pd.thermal);
+        let (gap, spoke) = (c.gap_nm, c.spoke_nm);
+        if c.style == Connect::None {
+            obstacles.push(grow(GrowRef::Shape(pc, reach(gap))));
+            continue;
+        }
+        if c.style == Connect::Thermal {
             obstacles.push(grow(GrowRef::Shape(pc, reach(gap))));
             // Only a pad the area reaches within its spokes' length has
             // thermals: another's are no starved connection.
@@ -529,30 +655,64 @@ fn fill_one(
                 half: [pd.size[0] / 2, pd.size[1] / 2],
                 gap,
                 spoke,
+                spokes: c.spokes,
+                angle_mdeg: i64::from(c.angle) * 1_000,
             });
-            names.push(pd.reference.clone());
+            names.push((pd.reference.clone(), c.wanted, c.spokes_source));
         }
     }
     for t in s.tracks.iter().filter(|t| t.layer.index(n) == Some(l)) {
         if t.net == net {
             own.push(Body::of_shape(&t.shape, &body_opts));
         } else {
-            others.push((&t.shape, Some(&t.net)));
+            others.push((&t.shape, need_of(Some(&t.net), Kind::Track, None)));
         }
     }
     for v in s.vias.iter() {
         let Some(vc) = v.copper_on(l, n) else {
             continue;
         };
-        if v.net == net {
-            own.push(Body::of_shape(vc, &body_opts));
-        } else {
-            others.push((vc, Some(&v.net)));
+        if v.net != net {
+            others.push((vc, need_of(Some(&v.net), Kind::Via, None)));
+            continue;
+        }
+        own.push(Body::of_shape(vc, &body_opts));
+        // ryueda 16.C: a via is solid unless the rules say otherwise.
+        let item = item_subject(rules, Some(net), Kind::Via, lname, None);
+        let c = rules.connect_of(&item, &me, p, None, None);
+        match c.style {
+            Connect::Solid => {}
+            Connect::None => obstacles.push(grow(GrowRef::Shape(vc, reach(c.gap_nm)))),
+            Connect::Thermal => {
+                obstacles.push(grow(GrowRef::Shape(vc, reach(c.gap_nm))));
+                let spokes_reach = grow(GrowRef::Shape(
+                    vc,
+                    reach(c.gap_nm) + c.spoke_nm.max(r.min_width.value),
+                ));
+                if poly::intersection(&spokes_reach, &area).is_empty() {
+                    continue;
+                }
+                let d = v.diameter_on_board(l);
+                thermals.push(ThermalPad {
+                    at: v.at,
+                    rotation_mdeg: 0,
+                    half: [d / 2, d / 2],
+                    gap: c.gap_nm,
+                    spoke: c.spoke_nm,
+                    spokes: c.spokes,
+                    angle_mdeg: i64::from(c.angle) * 1_000,
+                });
+                names.push((
+                    format!("{}:via/{}", s.id, v.id.as_str()),
+                    c.wanted,
+                    c.spokes_source,
+                ));
+            }
         }
     }
     // Footprints' copper graphics (#1381) claim no net: another's copper.
     for g in s.copper_graphics.iter().filter(|g| g.layer == l) {
-        others.push((&g.shape, None));
+        others.push((&g.shape, need_of(None, Kind::Graphic, None)));
     }
     drop(pads_stage);
     let others_stage = crate::profile::stage("pour.others");
@@ -574,17 +734,13 @@ fn fill_one(
             ),
         })
     });
-    others.retain(|(shape, their)| {
-        let need = rules
-            .pair_clearance(&[net], &their.iter().copied().collect::<Vec<_>>())
-            .value
-            .max(r.clearance.value);
-        let (b, by) = (shape.bounds(), reach(need) + 1);
+    others.retain(|(shape, need)| {
+        let (b, by) = (shape.bounds(), reach(*need) + 1);
         reaches(b, by) || (spokes_box.is_some() && meets(spokes_box, b, by))
     });
     let grown: Vec<std::sync::Arc<Polygons>> = others
         .par_iter()
-        .map(|(shape, their)| other(shape, *their))
+        .map(|(shape, need)| other(shape, *need))
         .collect();
     obstacles.extend(grown.iter().cloned());
     blocked.extend(grown);
@@ -660,11 +816,24 @@ fn fill_one(
     // Each kept piece is a region, tile by tile; an uncertain piece's
     // region index is its place among them.
     let pieces: Vec<(usize, usize)> = t.pieces().map(|(ti, i, _)| (ti, i)).collect();
-    let (regions, places): (Vec<Shape>, Vec<(i64, i64, u32)>) = t
+    // A tile whose inputs and dropped islands held is the last fill's
+    // tile, so its pieces are the same polygons: their regions keep the
+    // last fill's `Arc`, which the layout's diff reads by pointer (21.C).
+    let kept = kept_regions(prev);
+    type Place = (i64, i64, u32);
+    let (regions, places): (Vec<std::sync::Arc<Shape>>, Vec<Place>) = t
         .pieces()
         .filter_map(|(ti, i, p)| {
-            let at = t.tiles[ti].at;
-            region(p).map(|r| (r, (at.x, at.y, i as u32)))
+            let tile = &t.tiles[ti];
+            let at = tile.at;
+            let place = (at.x, at.y, i as u32);
+            if let Some(r) = kept
+                .get(&place)
+                .filter(|(k, d, _)| *k == tile.key && *d == tile.dropped.as_slice())
+            {
+                return Some((r.2.clone(), place));
+            }
+            region(p).map(|r| (std::sync::Arc::new(r), place))
         })
         .unzip();
     let uncertain = t
@@ -675,14 +844,25 @@ fn fill_one(
     PourInfo {
         id: id.clone(),
         net: p.net.clone(),
+        whole: p.whole,
         layer: l,
         rules: r,
         regions,
         places,
         islands_removed: t.islands_removed,
         uncertain,
-        thermals: names.into_iter().zip(t.spokes.iter().copied()).collect(),
+        thermals: names
+            .into_iter()
+            .zip(t.spokes.iter().copied())
+            .map(|((pad, wanted, source), kept)| Thermal {
+                pad,
+                kept,
+                wanted,
+                source,
+            })
+            .collect(),
         polygons: t.polygons(),
+        drawn,
         tiled: t,
         grown: std::sync::Arc::new(made.into_inner().unwrap()),
     }
@@ -824,6 +1004,41 @@ pub fn fill_all(
     done.into_iter()
         .map(|f| f.expect("every pour filled"))
         .collect()
+}
+
+/// What another net's copper needs of a pour (ryueda 16.C): by subject
+/// (scoped rules, the clearance matrix, plane clearance) when the rules
+/// call for it, else by net as before; never under the pour's own.
+#[allow(clippy::too_many_arguments)]
+fn other_need(
+    rules: &Rules,
+    r: &PourRules,
+    net: &str,
+    me: &crate::query::Subject,
+    by_subject: bool,
+    layer: &str,
+    their: Option<&str>,
+    kind: Kind,
+    occ: Option<&str>,
+) -> i64 {
+    let need = if by_subject && their.is_some() {
+        let it = item_subject(rules, their, kind, layer, occ);
+        rules.pair_need(me, &it).value
+    } else {
+        rules
+            .pair_clearance(&[net], &their.into_iter().collect::<Vec<_>>())
+            .value
+    };
+    need.max(r.clearance.value)
+}
+
+/// The layer name of copper layer `l` of `n` by position (`top`, `in1`,
+/// …, `bottom`).
+fn position_name(l: usize, n: usize) -> String {
+    super::stackup::names(n)
+        .get(l)
+        .map(|x| x.trim_start_matches("copper.").to_owned())
+        .unwrap_or_default()
 }
 
 /// The obstacles of other nets' copper `p` will grow, grown into
@@ -970,14 +1185,146 @@ pub fn fill_in_order(
     out
 }
 
-/// `pour_empty`, `pour_thermal_starved` and `copper_contact_uncertain` of
-/// each fill (a DRC rule).
-pub fn findings(s: &BoardShapes, board: &str) -> Vec<super::drc::Finding> {
+/// `pour_empty`, `pour_thermal_starved`, `pour_neck` (ryueda 16.C) and
+/// The corners of a fill where the gap between its copper is sharper
+/// than `least` millidegrees (ryueda 16.D's acid traps): each vertex
+/// where the copper turns more than a half turn, judged against the
+/// points at least 10 µm along each side of it (so a corner the fill
+/// rounded is one corner), one per run of such vertices, the sharpest.
+/// Tiled pieces are merged first. Ordered by point.
+pub(crate) fn acid_traps(fill: &Polygons, least: i64) -> Vec<(Point, i64)> {
+    const D: i128 = 10_000;
+    let merged = poly::simplify(&fill.rings(), poly::FillRule::NonZero);
+    let mut out = Vec::new();
+    for p in &merged.polygons {
+        for (k, ring) in std::iter::once(&p.outer).chain(&p.holes).enumerate() {
+            let m = ring.len();
+            if m < 3 {
+                continue;
+            }
+            let area: i128 = (0..m)
+                .map(|i| {
+                    let (a, b) = (ring[i], ring[(i + 1) % m]);
+                    i128::from(a.x) * i128::from(b.y) - i128::from(b.x) * i128::from(a.y)
+                })
+                .sum();
+            // Copper lies left of an outer ring wound counterclockwise and
+            // right of a hole wound so; `side` is +1 where copper is left.
+            let side = if (area > 0) == (k == 0) { 1 } else { -1 };
+            let far = |i: usize, step: isize| -> Option<Point> {
+                let b = ring[i];
+                (1..m)
+                    .map(|j| ring[(i as isize + step * j as isize).rem_euclid(m as isize) as usize])
+                    .find(|q| q.minus(b).len2() >= D * D)
+            };
+            let mut hits: Vec<(usize, i64)> = Vec::new();
+            for (i, &b) in ring.iter().enumerate() {
+                let (Some(a), Some(c)) = (far(i, -1), far(i, 1)) else {
+                    continue;
+                };
+                // Turning against the copper: the gap is the narrow side.
+                if ryu_board::geom::orient(a, b, c).signum() * side >= 0 {
+                    continue;
+                }
+                let (u, v) = (a.minus(b), c.minus(b));
+                if super::angle::below(u, v, least) {
+                    hits.push((i, super::angle::mdeg(u, v)));
+                }
+            }
+            // One a run of neighbours: the sharpest.
+            let mut run: Option<(usize, usize, i64)> = None;
+            let flush = |r: Option<(usize, usize, i64)>, out: &mut Vec<(Point, i64)>| {
+                if let Some((_, best, angle)) = r {
+                    out.push((ring[best], angle));
+                }
+            };
+            for (i, angle) in hits {
+                run = match run {
+                    Some((last, best, a)) if i == last + 1 => {
+                        Some((i, if angle < a { i } else { best }, a.min(angle)))
+                    }
+                    r => {
+                        flush(r, &mut out);
+                        Some((i, i, angle))
+                    }
+                };
+            }
+            flush(run, &mut out);
+        }
+    }
+    out.sort_by_key(|(p, _)| (p.x, p.y));
+    out
+}
+
+/// `copper_contact_uncertain` of each fill (a DRC rule).
+pub fn findings(s: &BoardShapes, board: &str, rules: &Rules) -> Vec<super::drc::Finding> {
     use crate::fault::Severity;
     use serde_json::json;
     let mut out = Vec::new();
+    let n = s.n();
+    let necks = rules.has_necks();
     for f in &s.pours {
         let me = format!("{board}:pour/{}", f.id);
+        let lname = position_name(f.layer, n);
+        if necks {
+            let mut subject = rules.subject_net(Some(f.net.as_str()));
+            subject.kind = Some(if f.whole { Kind::Plane } else { Kind::Pour });
+            subject.layer = Some(lname.as_str());
+            if let Some(least) = rules.plane_neck_min_of(&subject) {
+                for k in ryu_copper::fill::necks(&f.polygons, least.value) {
+                    out.push(super::drc::finding(
+                        Code::PourNeck,
+                        Severity::Warning,
+                        board,
+                        vec![me.clone()],
+                        format!(
+                            "{me} narrows to {} at ({}, {}), under the {} it should hold \
+                             ({}): move the copper or keepouts that pinch it, or set \
+                             plane_neck_min lower",
+                            crate::textconv::mm(k.width),
+                            crate::textconv::mm(k.at.x),
+                            crate::textconv::mm(k.at.y),
+                            crate::textconv::mm(least.value),
+                            least.source
+                        ),
+                        json!({"net": f.net, "layer": lname, "at": [k.at.x, k.at.y],
+                               "width_nm": k.width, "rule_nm": least.value,
+                               "rule": least.source, "rule_kind": "plane_neck_min"}),
+                    ));
+                }
+            }
+        }
+        // Acid traps: a gap in the copper narrower than the least angle
+        // at a corner (ryueda 16.D), whole-board as necks are.
+        {
+            let mut subject = rules.subject_net(Some(f.net.as_str()));
+            subject.kind = Some(if f.whole { Kind::Plane } else { Kind::Pour });
+            subject.layer = Some(lname.as_str());
+            let least = rules.acute_angle_min_of(&subject);
+            if least.value > 0 {
+                for (at, angle) in acid_traps(&f.drawn, least.value) {
+                    out.push(super::drc::finding(
+                        Code::CopperAcuteAngle,
+                        Severity::Warning,
+                        board,
+                        vec![format!("{me}#corner/{},{}", at.x, at.y)],
+                        format!(
+                            "{me}'s copper meets at {}° round a gap at ({}, {}), under the {}° \
+                             {} asks: an acid trap; move what cuts it, or set acute_angle_min",
+                            super::angle::deg(angle),
+                            crate::textconv::mm(at.x),
+                            crate::textconv::mm(at.y),
+                            super::angle::deg(least.value),
+                            least.source
+                        ),
+                        json!({"net": f.net, "layer": lname, "at": [at.x, at.y],
+                               "angle_mdeg": angle, "rule_mdeg": least.value,
+                               "rule": least.source, "rule_kind": "acute_angle_min",
+                               "with": "pour"}),
+                    ));
+                }
+            }
+        }
         if f.polygons.is_empty() {
             out.push(super::drc::finding(
                 Code::PourEmpty,
@@ -988,19 +1335,25 @@ pub fn findings(s: &BoardShapes, board: &str) -> Vec<super::drc::Finding> {
                 json!({"net": f.net, "islands_removed": f.islands_removed}),
             ));
         }
-        for (pad, spokes) in &f.thermals {
-            if *spokes < 2 {
+        for t in &f.thermals {
+            if t.kept < t.wanted {
+                let (pad, kept, wanted, source) = (&t.pad, t.kept, t.wanted, &t.source);
                 out.push(super::drc::finding(
                     Code::PourThermalStarved,
                     Severity::Warning,
                     board,
                     vec![me.clone(), pad.clone()],
                     format!(
-                        "{pad} meets {me} by {spokes} thermal spoke(s), and at least 2 are wanted: \
-                         clear the copper or keepout blocking the pad's other sides, or connect \
-                         the pour solid (board pour edit … --connect solid)"
+                        "{pad} meets {me} by {kept} thermal spoke(s), and at least {wanted} are \
+                         wanted{}: clear the copper or keepout blocking the pad's other sides, or \
+                         connect the pour solid (board pour edit … --connect solid)",
+                        if source == "ryueda" {
+                            String::new()
+                        } else {
+                            format!(" ({source})")
+                        }
                     ),
-                    json!({"spokes": spokes, "wanted": 2}),
+                    json!({"spokes": kept, "wanted": wanted, "rule": source}),
                 ));
             }
         }
@@ -1273,6 +1626,391 @@ mod tests {
         );
     }
 
+    /// ryueda 16.C: the rules decide each connection: with nothing said
+    /// a pad is thermal and a via solid; a scoped rule makes vias thermal
+    /// at two spokes and the board's makes pads solid; a pour's `none`
+    /// leaves its pads cleared by the gap.
+    #[test]
+    fn the_fill_connects_as_the_rules_say() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("r1", "1", (5 * MM, 5 * MM), (MM, 600 * UM), Some("gnd"))
+            .via("v1", "gnd", (12 * MM, 5 * MM), 300 * UM, 600 * UM);
+        s.id = "b".into();
+        let pours = vec![(Id::parse("p1", "pour").unwrap(), plane("gnd"))];
+        let of = |f: &PourInfo| -> Vec<(String, u8, u8)> {
+            f.thermals
+                .iter()
+                .map(|t| (t.pad.clone(), t.kept, t.wanted))
+                .collect()
+        };
+        let f = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
+        assert_eq!(of(&f[0]), [("b:r1/1".to_owned(), 4, 2)]);
+        let file: super::super::rules::RulesFile = serde_json::from_str(
+            r#"{"defaults":{"connect":{"style":"solid"}},"scoped":{"v":{"priority":1,"scope":{"kind":"via"},"set":{"connect":{"style":"thermal","spokes":2}}}}}"#,
+        )
+        .unwrap();
+        let said = Rules::from_parts(std::sync::Arc::new(JLC_2L), Some(file), Default::default());
+        let f = fill_all(&pours, &s, &said, &JLC_2L, &[]);
+        assert_eq!(of(&f[0]), [("b:via/v1".to_owned(), 2, 2)]);
+        // The pour's `none`: no thermals, and the pad cleared by the gap.
+        let mut none = plane("gnd");
+        none.connect = Connect::None;
+        let pours = vec![(Id::parse("p1", "pour").unwrap(), none)];
+        let f = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
+        assert!(f[0].thermals.is_empty());
+        let pad = Body::of_shape(&s.pads[0].copper, &BodyOptions::default());
+        assert_eq!(measure::touches(&f[0].polygons.body(), &pad), Verdict::No);
+    }
+
+    /// ryueda 16.C: the fill's subjects are DRC's, so a rule the fill
+    /// obeys is the rule DRC judges by.
+    #[test]
+    fn the_fills_subjects_are_drcs() {
+        use crate::board::layout::Key;
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("r1", "1", (5 * MM, 5 * MM), (MM, 600 * UM), Some("gnd"))
+            .via("v1", "gnd", (12 * MM, 5 * MM), 300 * UM, 600 * UM);
+        s.id = "b".into();
+        let pours = vec![(Id::parse("p1", "pour").unwrap(), plane("gnd"))];
+        let r = rules();
+        s.pours = fill_all(&pours, &s, &r, &JLC_2L, &[]);
+        let c = crate::board::connect::connect("b", &s);
+        fn rule_part(x: crate::query::Subject<'_>) -> String {
+            format!(
+                "{:?}",
+                (
+                    x.net,
+                    x.class,
+                    x.diff_pair,
+                    x.kind,
+                    x.layer,
+                    x.part,
+                    x.footprint
+                )
+            )
+        }
+        let mut seen = 0;
+        for (k, it) in &c.built.layout.items {
+            if it.layer != 0 {
+                continue;
+            }
+            let drc = rule_part(crate::board::drc::subject_of(&c, &r, k, 0));
+            let ours = match k {
+                Key::Pad { occ, .. } => {
+                    item_subject(&r, Some("gnd"), Kind::SmdPad, "top", Some(occ.as_str()))
+                }
+                Key::Via(..) => item_subject(&r, Some("gnd"), Kind::Via, "top", None),
+                Key::Pour { .. } => pour_subject(&r, &pours[0].1, "top"),
+                _ => continue,
+            };
+            assert_eq!(drc, rule_part(ours), "{k:?}");
+            seen += 1;
+        }
+        assert!(seen >= 3, "{seen}");
+    }
+
+    /// ryueda 16.D: a keepout's 30° point cutting into a plane leaves a
+    /// 30° gap in its copper, an acid trap: `copper_acute_angle` with
+    /// `with: "pour"` at the point; none without the keepout.
+    #[test]
+    fn an_acid_trap_in_a_fill_is_an_acute_angle() {
+        use ryu_board::geom::{Point, Region};
+        use ryu_board::model::Polarity;
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("r1", "1", (3 * MM, 5 * MM), (MM, MM), Some("gnd"));
+        s.id = "b".into();
+        let pours = vec![(Id::parse("p1", "pour").unwrap(), plane("gnd"))];
+        let acute = |s: &BoardShapes| -> Vec<serde_json::Value> {
+            let mut s = s.clone();
+            s.pours = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
+            findings(&s, "b", &rules())
+                .into_iter()
+                .filter(|f| f.code == Code::CopperAcuteAngle)
+                .map(|f| f.details)
+                .collect()
+        };
+        assert!(acute(&s).is_empty(), "{:?}", acute(&s));
+        // A 30° point at (10, 5), opening to the right past the board.
+        let t = 3_215_390; // 12 mm · tan 15°
+        let tri = ryu_board::shape::polygon(&[
+            Point::new(10 * MM, 5 * MM),
+            Point::new(22 * MM, 5 * MM - t),
+            Point::new(22 * MM, 5 * MM + t),
+        ])
+        .unwrap();
+        s.keepouts.push(crate::board::shapes::KeepoutInfo {
+            reference: "b:keepout/k1".into(),
+            part: None,
+            layers: vec![0],
+            keeps: vec![crate::footprint::Keep::Pours],
+            shape: Shape::regions(Polarity::Positive, [Region::solid(tri)]),
+            max_height_nm: None,
+            side: None,
+        });
+        let got = acute(&s);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0]["with"], "pour");
+        let (x, y) = (
+            got[0]["at"][0].as_i64().unwrap() - 10 * MM,
+            got[0]["at"][1].as_i64().unwrap() - 5 * MM,
+        );
+        assert!(x * x + y * y < (MM / 2) * (MM / 2), "{got:?}");
+        let a = got[0]["angle_mdeg"].as_i64().unwrap();
+        assert!((29_000..31_000).contains(&a), "{got:?}");
+    }
+
+    /// ryueda 16.D (the coxswain's ruling): acid traps are judged at the
+    /// corners a pour's designer drew, not where the fill's clearances
+    /// cut its copper: those wedges are silent; a 30° notch drawn in a pour's contour warns. Another net's
+    /// via 0.7 mm from the board's edge cuts the plane's edge clearance, so
+    /// the fill's copper meets itself in two 77° wedges either side of it.
+    #[test]
+    fn acid_traps_are_judged_at_drawn_corners_only() {
+        let acute = |s: &BoardShapes, pours: &[(Id, Pour)]| {
+            let mut s = s.clone();
+            s.pours = fill_all(pours, &s, &rules(), &JLC_2L, &[]);
+            let fill = s.pours[0].polygons.clone();
+            let got: Vec<serde_json::Value> = findings(&s, "b", &rules())
+                .into_iter()
+                .filter(|f| f.code == Code::CopperAcuteAngle)
+                .map(|f| f.details)
+                .collect();
+            (acid_traps(&fill, 90_000), got)
+        };
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("r1", "1", (3 * MM, 5 * MM), (MM, MM), Some("gnd"))
+            .via("v1", "sig", (10 * MM, 700 * UM), 300 * UM, 600 * UM);
+        s.id = "b".into();
+        let plane = vec![(Id::parse("p1", "pour").unwrap(), plane("gnd"))];
+        let (in_fill, got) = acute(&s, &plane);
+        assert!(!in_fill.is_empty(), "the fill makes no wedge to judge");
+        assert!(got.is_empty(), "{got:?}");
+        // A pour whose contour has a 30° notch from its top edge, its tip
+        // at (10, 5): 3 mm · tan 15° = 0.804 mm either side at the top.
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("r1", "1", (3 * MM, 3 * MM), (MM, MM), Some("gnd"));
+        s.id = "b".into();
+        let line = |x: i64, y: i64| crate::board::file::Op::Line { to: [x, y] };
+        let notched = Pour {
+            whole: false,
+            contour: Some(crate::board::file::Contour {
+                start: [2 * MM, 2 * MM],
+                edges: vec![
+                    line(18 * MM, 2 * MM),
+                    line(18 * MM, 8 * MM),
+                    line(10_803_848, 8 * MM),
+                    line(10 * MM, 5 * MM),
+                    line(9_196_152, 8 * MM),
+                    line(2 * MM, 8 * MM),
+                    line(2 * MM, 2 * MM),
+                ],
+            }),
+            ..Pour::whole("gnd", CopperLayer::Top)
+        };
+        let (_, got) = acute(&s, &[(Id::parse("p1", "pour").unwrap(), notched)]);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0]["at"], serde_json::json!([10 * MM, 5 * MM]));
+        let a = got[0]["angle_mdeg"].as_i64().unwrap();
+        assert!((29_000..31_000).contains(&a), "{got:?}");
+    }
+
+    /// ryueda 16.C: a plane pinched between two other nets' pads is
+    /// `pour_neck` under a 2 mm least, and nothing without one.
+    #[test]
+    fn a_planes_neck_is_found_under_its_least() {
+        let mut s = board(20 * MM, 10 * MM);
+        // Two pads of another net, 4 mm wide and running past the board's
+        // top and bottom edges, leave a 2 mm gap across its middle; the plane narrows there to that less the
+        // clearances, for longer than the least neck.
+        s.smd("r1", "1", (10 * MM, 2 * MM), (4 * MM, 5 * MM), Some("sig"))
+            .smd(
+                "r1",
+                "2",
+                (10 * MM, 8500 * UM),
+                (4 * MM, 4 * MM),
+                Some("sig"),
+            )
+            // Its own net either side, so neither half is an island.
+            .smd("r2", "1", (3 * MM, 5 * MM), (MM, MM), Some("gnd"))
+            .smd("r3", "1", (17 * MM, 5 * MM), (MM, MM), Some("gnd"));
+        s.id = "b".into();
+        let pours = vec![(Id::parse("p1", "pour").unwrap(), plane("gnd"))];
+        let necks = |r: &Rules| -> Vec<serde_json::Value> {
+            let mut s = s.clone();
+            s.pours = fill_all(&pours, &s, r, &JLC_2L, &[]);
+            findings(&s, "b", r)
+                .into_iter()
+                .filter(|f| f.code == Code::PourNeck)
+                .map(|f| f.details)
+                .collect()
+        };
+        assert!(necks(&rules()).is_empty());
+        let file: super::super::rules::RulesFile =
+            serde_json::from_str(r#"{"defaults":{"plane_neck_min_nm":2000000}}"#).unwrap();
+        let said = Rules::from_parts(std::sync::Arc::new(JLC_2L), Some(file), Default::default());
+        let got = necks(&said);
+        assert_eq!(got.len(), 1, "{got:?}");
+        let w = got[0]["width_nm"].as_i64().unwrap();
+        // The pads' 2 mm gap less a clearance each side.
+        assert!((1_500_000..2_000_000).contains(&w), "{got:?}");
+        assert_eq!(
+            (&got[0]["rule_nm"], &got[0]["rule"], &got[0]["layer"]),
+            (
+                &serde_json::json!(2_000_000),
+                &serde_json::json!("board"),
+                &serde_json::json!("top")
+            )
+        );
+    }
+
+    /// ryueda 16.C (Q2102): a track over two pours of different nets on
+    /// the layer below is `drc_reference_split`; a capacitor joining the
+    /// two nets within `return_stitch_max` of the crossing answers it, and
+    /// one farther off doesn't.
+    #[test]
+    fn a_stitched_split_is_answered() {
+        use crate::board::file::CopperLayer;
+        let mut s = board(20 * MM, 10 * MM);
+        s.through("r2", "1", (3 * MM, 5 * MM), MM, 300 * UM, Some("gnd"))
+            .through("r3", "1", (17 * MM, 5 * MM), MM, 300 * UM, Some("vin"))
+            // At y = 8 mm, on a seam between the fill's tiles: each piece
+            // holds its samples only uncertainly, and the pour still does.
+            .track(
+                "t",
+                "sig",
+                CopperLayer::Top,
+                200 * UM,
+                &[(2 * MM, 8 * MM), (17 * MM, 8 * MM)],
+            );
+        s.id = "b".into();
+        let bottom = |net: &str, x0: i64| Pour {
+            layer: CopperLayer::Bottom,
+            ..boxed(net, x0, 0)
+        };
+        let pours = vec![
+            (Id::parse("pa", "pour").unwrap(), bottom("gnd", MM)),
+            (Id::parse("pb", "pour").unwrap(), bottom("vin", 10 * MM)),
+        ];
+        s.pours = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
+        let splits = |s: &BoardShapes, r: &Rules| {
+            super::super::controlled::splits(s, "b", r)
+                .into_iter()
+                .map(|f| f.details)
+                .collect::<Vec<_>>()
+        };
+        let got = splits(&s, &rules());
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0]["pours"], serde_json::json!(["pa", "pb"]));
+        assert_eq!(got[0]["nets"], serde_json::json!(["gnd", "vin"]));
+        // C9 from gnd to vin, about 1.5 mm from the crossing at x = 9 mm.
+        let mut stitched = s.clone();
+        stitched
+            .smd(
+                "C9",
+                "1",
+                (9 * MM, 9 * MM),
+                (500 * UM, 500 * UM),
+                Some("gnd"),
+            )
+            .smd(
+                "C9",
+                "2",
+                (10 * MM, 9 * MM),
+                (500 * UM, 500 * UM),
+                Some("vin"),
+            );
+        assert!(splits(&stitched, &rules()).is_empty());
+        // Not a capacitor's designator: no answer.
+        let mut resistor = s.clone();
+        resistor
+            .smd(
+                "R9",
+                "1",
+                (9 * MM, 9 * MM),
+                (500 * UM, 500 * UM),
+                Some("gnd"),
+            )
+            .smd(
+                "R9",
+                "2",
+                (10 * MM, 9 * MM),
+                (500 * UM, 500 * UM),
+                Some("vin"),
+            );
+        assert_eq!(splits(&resistor, &rules()).len(), 1);
+        // Within 1 mm only: found again.
+        let file: super::super::rules::RulesFile =
+            serde_json::from_str(r#"{"defaults":{"return_stitch_max_nm":1000000}}"#).unwrap();
+        let near = Rules::from_parts(std::sync::Arc::new(JLC_2L), Some(file), Default::default());
+        assert_eq!(splits(&stitched, &near).len(), 1);
+    }
+
+    /// Review of ryueda 16.C: a split is a change of the reference's net,
+    /// not of its pour. Two pours of one net under a track are continuous
+    /// copper, and raise nothing.
+    #[test]
+    fn two_pours_of_one_net_are_no_split() {
+        use crate::board::file::CopperLayer;
+        let mut s = board(20 * MM, 10 * MM);
+        s.through("r2", "1", (3 * MM, 5 * MM), MM, 300 * UM, Some("gnd"))
+            .through("r3", "1", (17 * MM, 5 * MM), MM, 300 * UM, Some("gnd"))
+            .track(
+                "t",
+                "sig",
+                CopperLayer::Top,
+                200 * UM,
+                &[(2 * MM, 8 * MM), (17 * MM, 8 * MM)],
+            );
+        s.id = "b".into();
+        let bottom = |net: &str, x0: i64| Pour {
+            layer: CopperLayer::Bottom,
+            ..boxed(net, x0, 0)
+        };
+        let pours = vec![
+            (Id::parse("pa", "pour").unwrap(), bottom("gnd", MM)),
+            (Id::parse("pb", "pour").unwrap(), bottom("gnd", 10 * MM)),
+        ];
+        s.pours = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
+        let got = super::super::controlled::splits(&s, "b", &rules());
+        assert!(got.is_empty(), "{got:?}");
+    }
+
+    /// ryueda 16.C: a connection that states four spokes and keeps three
+    /// is starved; one that states nothing wants two, as before.
+    #[test]
+    fn starved_by_the_resolved_count() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("r1", "1", (5 * MM, 5 * MM), (MM, 600 * UM), Some("gnd"))
+            // Another net's track across the pad's +x spoke.
+            .track(
+                "t",
+                "sig",
+                CopperLayer::Top,
+                200 * UM,
+                &[(6 * MM, 3 * MM), (6 * MM, 7 * MM)],
+            );
+        s.id = "b".into();
+        let pours = vec![(Id::parse("p1", "pour").unwrap(), plane("gnd"))];
+        s.pours = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
+        let starved = |s: &BoardShapes| -> Vec<serde_json::Value> {
+            findings(s, "b", &rules())
+                .into_iter()
+                .filter(|f| f.code == Code::PourThermalStarved)
+                .map(|f| f.details.clone())
+                .collect()
+        };
+        assert_eq!(s.pours[0].thermals[0].kept, 3);
+        assert!(starved(&s).is_empty());
+        let file: super::super::rules::RulesFile =
+            serde_json::from_str(r#"{"defaults":{"connect":{"spokes":4}}}"#).unwrap();
+        let said = Rules::from_parts(std::sync::Arc::new(JLC_2L), Some(file), Default::default());
+        s.pours = fill_all(&pours, &s, &said, &JLC_2L, &[]);
+        assert_eq!(
+            starved(&s),
+            [serde_json::json!({"spokes": 3, "wanted": 4, "rule": "board"})]
+        );
+    }
+
     #[test]
     fn a_plane_avoids_other_nets_and_reaches_its_own() {
         let mut s = board(20 * MM, 10 * MM);
@@ -1289,7 +2027,13 @@ mod tests {
         // Exactly the clearance away from the other net's pad, at least.
         assert_eq!(measure::closer(&fill, &sig, 100 * UM), Verdict::No);
         // Its own pad by four spokes, and touching it.
-        assert_eq!(p.thermals, vec![("b:r1/1".to_owned(), 4)]);
+        assert_eq!(
+            p.thermals
+                .iter()
+                .map(|t| (t.pad.as_str(), t.kept, t.wanted))
+                .collect::<Vec<_>>(),
+            [("b:r1/1", 4, 2)]
+        );
         let gnd = Body::of_shape(&s.pads[0].copper, &opts);
         assert_ne!(measure::touches(&fill, &gnd), Verdict::No);
         // Inside the edge clearance.
@@ -1384,7 +2128,7 @@ mod tests {
         };
         let pours = vec![(Id::parse("p1", "pour").unwrap(), tiny)];
         s.pours = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
-        let f = findings(&s, "b");
+        let f = findings(&s, "b", &rules());
         assert_eq!(
             f.iter().map(|x| x.code).collect::<Vec<_>>(),
             [Code::PourEmpty]
@@ -1401,7 +2145,7 @@ mod tests {
             .smd("r4", "1", (5 * MM, 34 * MM / 10), (MM, MM), Some("sig"));
         let pours = vec![(Id::parse("p1", "pour").unwrap(), plane("gnd"))];
         s.pours = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
-        let f = findings(&s, "b");
+        let f = findings(&s, "b", &rules());
         let starved: Vec<_> = f
             .iter()
             .filter(|x| x.code == Code::PourThermalStarved)
@@ -1454,5 +2198,151 @@ mod tests {
             (1..=4).contains(&changed),
             "{changed} tiles changed for one pad"
         );
+    }
+
+    /// A via added through two planes refills, on each, only the tiles
+    /// whose windows meet it, and equals a fill from nothing (ryueda
+    /// 21.D, #1277: design 1374's third via item). One via's pad, with the
+    /// fill's reach, meets at most a 2 by 2 block of 8 mm tiles; with
+    /// their neighbours' windows, 3 by 3. A via of the plane's own net
+    /// changes nothing there.
+    #[test]
+    fn a_vias_planes_refill_only_its_tiles() {
+        for (net, at) in [("sig", (20 * MM, 10 * MM)), ("gnd", (24 * MM, 8 * MM))] {
+            let mut s = board(40 * MM, 20 * MM);
+            s.smd("r1", "1", (5 * MM, 5 * MM), (MM, MM), Some("gnd"))
+                .smd("r1", "2", (35 * MM, 15 * MM), (MM, MM), Some("sig"));
+            let pours = vec![
+                (Id::parse("p1", "pour").unwrap(), plane("gnd")),
+                (
+                    Id::parse("p2", "pour").unwrap(),
+                    Pour::whole("gnd", CopperLayer::Bottom),
+                ),
+            ];
+            let first = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
+            s.via("v1", net, at, 300 * UM, 600 * UM);
+            let again = fill_all(&pours, &s, &rules(), &JLC_2L, &first);
+            assert_eq!(again, fill_all(&pours, &s, &rules(), &JLC_2L, &[]), "{net}");
+            for (was, now) in first.iter().zip(&again) {
+                let changed = now
+                    .tiled
+                    .tiles
+                    .iter()
+                    .filter(|t| {
+                        was.tiled
+                            .tiles
+                            .iter()
+                            .find(|u| u.at == t.at)
+                            .is_none_or(|u| u.key != t.key)
+                    })
+                    .count();
+                // A via of the plane's own net, connected solid, leaves the
+                // plane as it was; another net's via clears a hole in it.
+                let least = usize::from(net != "gnd");
+                assert!(
+                    (least..=9).contains(&changed),
+                    "{net}: {changed} of {} tiles refilled for one via",
+                    now.tiled.tiles.len()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_refill_keeps_the_regions_of_tiles_it_reused() {
+        let mut s = board(40 * MM, 20 * MM);
+        s.smd("r1", "1", (5 * MM, 5 * MM), (MM, MM), Some("gnd"))
+            .smd("r1", "2", (35 * MM, 15 * MM), (MM, MM), Some("sig"));
+        let pours = vec![(Id::parse("p1", "pour").unwrap(), plane("gnd"))];
+        let first = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
+        s.smd("r2", "1", (35 * MM, 5 * MM), (MM, MM), Some("sig"));
+        let again = fill_all(&pours, &s, &rules(), &JLC_2L, &first);
+        let fresh = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
+        // Every region is what a fresh fill makes, place by place.
+        assert_eq!(again, fresh);
+        let (was, now) = (&first[0], &again[0]);
+        let tile = |f: &PourInfo, x: i64, y: i64| {
+            f.tiled
+                .tiles
+                .iter()
+                .find(|t| (t.at.x, t.at.y) == (x, y))
+                .map(|t| (t.key, t.dropped.clone()))
+        };
+        let (mut kept, mut made) = (0, 0);
+        for (place, r) in now.places.iter().zip(&now.regions) {
+            let old = was
+                .places
+                .iter()
+                .position(|p| p == place)
+                .map(|i| &was.regions[i]);
+            let held = tile(was, place.0, place.1).is_some()
+                && tile(was, place.0, place.1) == tile(now, place.0, place.1);
+            if held {
+                // A tile that held keeps the last fill's `Arc` there.
+                assert!(
+                    old.is_some_and(|o| std::sync::Arc::ptr_eq(o, r)),
+                    "{place:?} held but its region is new"
+                );
+                kept += 1;
+            } else {
+                assert!(
+                    old.is_none_or(|o| !std::sync::Arc::ptr_eq(o, r)),
+                    "{place:?} refilled but kept its region"
+                );
+                made += 1;
+            }
+        }
+        assert!(kept > 0 && made > 0, "kept {kept}, made {made}");
+        // A fill without a last one shares nothing with it.
+        assert!(
+            fresh[0]
+                .regions
+                .iter()
+                .all(|r| !was.regions.iter().any(|o| std::sync::Arc::ptr_eq(o, r)))
+        );
+    }
+
+    #[test]
+    fn the_pour_diff_puts_only_the_places_that_changed() {
+        use super::super::layout::{put_pour, put_pour_changed};
+        use std::collections::{BTreeMap, BTreeSet};
+        let mut s = board(40 * MM, 20 * MM);
+        s.smd("r1", "1", (5 * MM, 5 * MM), (MM, MM), Some("gnd"))
+            .smd("r1", "2", (35 * MM, 15 * MM), (MM, MM), Some("sig"));
+        let pours = vec![(Id::parse("p1", "pour").unwrap(), plane("gnd"))];
+        let first = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
+        s.smd("r2", "1", (35 * MM, 5 * MM), (MM, MM), Some("sig"));
+        let again = fill_all(&pours, &s, &rules(), &JLC_2L, &first);
+        // Whole: every place both ways, those alike dropped.
+        let (mut a, mut b) = (BTreeMap::new(), BTreeMap::new());
+        put_pour(&first[0], &mut a);
+        put_pour(&again[0], &mut b);
+        let whole: BTreeSet<_> = a
+            .keys()
+            .chain(b.keys())
+            .filter(|k| a.get(*k) != b.get(*k))
+            .cloned()
+            .collect();
+        // By place: only the places whose `Arc` changed.
+        let (mut c, mut d) = (BTreeMap::new(), BTreeMap::new());
+        put_pour_changed(&first[0], &again[0], &mut c, &mut d);
+        let by_place: BTreeSet<_> = c
+            .keys()
+            .chain(d.keys())
+            .filter(|k| c.get(*k) != d.get(*k))
+            .cloned()
+            .collect();
+        assert!(!whole.is_empty());
+        assert_eq!(by_place, whole);
+        assert!(
+            c.len() + d.len() < a.len() + b.len(),
+            "nothing was left out"
+        );
+        for (k, it) in &c {
+            assert_eq!(a.get(k), Some(it));
+        }
+        for (k, it) in &d {
+            assert_eq!(b.get(k), Some(it));
+        }
     }
 }

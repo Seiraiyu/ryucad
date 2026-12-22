@@ -513,18 +513,24 @@ mod tests {
 
     #[test]
     fn what_a_write_takes_away_leaves_every_selection() {
+        eprintln!("#1778: catalogue");
         let (_d, root) = catalogue();
+        eprintln!("#1778: create A-1");
         let a = create(&root, "A-1");
+        eprintln!("#1778: create B-1");
         let b = create(&root, "B-1");
         let mut slot = None;
         let mut live = Live::<crate::Plm>::new();
+        eprintln!("#1778: hello");
         let dana = live.hello(Kind::Human, Some("Dana"), None).unwrap();
+        eprintln!("#1778: select");
         live.select(
             &dana,
             vec![format!("item/{a}"), format!("item/{b}")],
             SelectMode::Replace,
         )
         .unwrap();
+        eprintln!("#1778: first handle_safely");
         handle_safely(
             &mut slot,
             Some(&mut live),
@@ -541,7 +547,9 @@ mod tests {
         let path = root.join(crate::ids::item_path(
             &crate::id::Id::parse(&a, "item").unwrap(),
         ));
+        eprintln!("#1778: remove_file");
         std::fs::remove_file(path).unwrap();
+        eprintln!("#1778: second handle_safely");
         handle_safely(
             &mut slot,
             Some(&mut live),
@@ -551,5 +559,8 @@ mod tests {
         )
         .unwrap();
         assert!(live.get(&dana).unwrap().selection.is_empty());
+        eprintln!("#1778: drop");
+        drop(slot);
+        eprintln!("#1778: end");
     }
 }

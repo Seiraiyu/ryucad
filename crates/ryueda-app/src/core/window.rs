@@ -44,6 +44,12 @@ pub fn req(method: &str, params: Value) -> Request {
     Request::from_rpc(method, Some(params)).expect("a request this build knows")
 }
 
+/// A request with its preview (ryueda 15.A): `dry_run` and the rest read
+/// from the params' top level, as the daemon reads them.
+pub fn call(method: &str, params: Value) -> Call {
+    Call::from_rpc(method, Some(params)).expect("a request this build knows")
+}
+
 /// A camera as `view.set` takes it.
 pub fn to_nm(c: &Camera) -> Value {
     json!({
@@ -257,8 +263,41 @@ enum Why {
     },
     /// `comment.list`, for the Comments tile and the pins (ryueda 19.A).
     Comments,
+    /// `lint.rule.list`, for the Lint rules tile (ryueda 18.D).
+    LintRules,
     /// A comment's write: its failure toasts; posted, the draft goes.
     Comment(&'static str),
+    /// The Rules tile's reads (ryueda 19.D).
+    BoardRules,
+    RuleKinds,
+    Classes,
+    /// A dry run of the Rules tile's edits, for the edits it was asked with.
+    RulesPreview(BTreeMap<String, String>),
+    /// A rule, class, ERC or lint write: its failure toasts under the title.
+    RulesWrite(&'static str),
+    /// `board.rules.explain` for the Rules tile's Why?.
+    Explain,
+    /// `preset.show` of the board's preset, for the Rules tile.
+    PresetShow,
+    /// A dry run of `lint.configure` from the Rules tile.
+    LintPreview,
+    /// The Stackup tile's reads and writes (ryueda 19.D).
+    Stackup,
+    StackupApply,
+    PresetPreview,
+    PresetApply,
+    Presets,
+    /// `board.document.list` of this board (ryueda 20.F).
+    DocList(String),
+    /// `board.document.show --items` of this board's document.
+    DocShow(String, String),
+    /// `board.document.lint` of this board's document.
+    DocLint(String, String),
+    /// A document's write from the Documents tile: its failure toasts
+    /// under the title, and the document is read again.
+    DocEdit(&'static str),
+    /// `board.document.export` to this file: its bytes are written there.
+    DocExport(String),
     Quiet,
 }
 
@@ -387,6 +426,35 @@ pub struct Window {
     /// A comment was chosen or made: the app opens the Comments tile
     /// ([`Window::take_open_comments`]).
     open_comments: bool,
+    /// The Rules tile's model (ryueda 19.D).
+    pub rules: crate::core::rules::Rules,
+    /// The Rules tile was asked for: the app opens it
+    /// ([`Window::take_open_rules`]).
+    open_rules: bool,
+    /// When the Rules tile's edits are dry-run: 300 ms after the last.
+    rules_due: Option<Instant>,
+    /// When the Lint page's weights are dry-run, and with what.
+    lint_due: Option<(Instant, Value)>,
+    /// The Stackup tile's model (ryueda 19.D).
+    pub stackup: crate::core::stackup::Stackup,
+    /// The Stackup tile was asked for ([`Window::take_open_stackup`]).
+    open_stackup: bool,
+    /// When the Stackup tile's proposal is asked: 300 ms after the last
+    /// edit.
+    stackup_due: Option<Instant>,
+    /// `preset.list`'s names, for Change preset.
+    pub presets: Vec<String>,
+    /// The project's default unit (`project.info`), what a length typed
+    /// without one is read in.
+    pub unit: ryueda::units::Unit,
+    /// The Documents tile's board, document, sheet and forms (ryueda
+    /// 20.F).
+    pub documents: crate::core::documents::Documents,
+    /// Documents were opened: the app opens the Documents tile
+    /// ([`Window::take_open_documents`]).
+    open_documents: bool,
+    /// The Lint rules tile's rows (ryueda 18.D): `lint.rule.list`.
+    pub lint_rules: crate::core::lintrules::LintRules,
     /// What a headless test's detached link was sent.
     #[cfg(test)]
     test: Option<tests::Line>,
@@ -545,6 +613,18 @@ impl Window {
             board_active: false,
             comments: Default::default(),
             open_comments: false,
+            rules: Default::default(),
+            open_rules: false,
+            rules_due: None,
+            lint_due: None,
+            stackup: Default::default(),
+            open_stackup: false,
+            stackup_due: None,
+            presets: Vec::new(),
+            unit: ryueda::units::Unit::Mm,
+            documents: Default::default(),
+            open_documents: false,
+            lint_rules: Default::default(),
             #[cfg(test)]
             test: None,
         }
@@ -556,6 +636,13 @@ impl Window {
 
     fn send(&mut self, r: Request, why: Why) -> u64 {
         let t = self.link.send(Call::from(r));
+        self.pending.insert(t, why);
+        t
+    }
+
+    /// Sends a request with its preview (a dry run).
+    fn send_call(&mut self, c: Call, why: Why) -> u64 {
+        let t = self.link.send(c);
         self.pending.insert(t, why);
         t
     }
@@ -581,6 +668,29 @@ impl Window {
         self.ask_merge();
         self.send(req("project.info", json!({})), Why::ProjectInfo);
         self.ask_comments();
+        self.ask_lint_rules();
+    }
+
+    /// Reads the rules by layer again (ryueda 18.D).
+    fn ask_lint_rules(&mut self) {
+        self.send(req("lint.rule.list", json!({})), Why::LintRules);
+    }
+
+    /// Makes a Lint rules row's write: a person's own rule in their
+    /// preferences on this machine (as `ryueda lint rule edit me:…`
+    /// does), never through the daemon; anything else as a request,
+    /// whose `project.changed` asks the rows again.
+    pub fn lint_rule_write(&mut self, ask: crate::core::lintrules::Ask) {
+        let full = ask.params["full"].as_str().unwrap_or_default().to_owned();
+        if ask.method == "lint.rule.edit" && full.starts_with("me:") {
+            if let Err(e) = ryueda::rulecmd::personal_edit(&full, &ask.params["set"]) {
+                self.toasts.error("Lint rules", &e, 0, Instant::now());
+            }
+            self.ask_lint_rules();
+            self.ask_scene();
+            return;
+        }
+        self.send(req(ask.method, ask.params), Why::Write("Lint rules"));
     }
 
     /// Reads the comments again (ryueda 19.A).
@@ -695,6 +805,174 @@ impl Window {
     /// opens the Comments tile.
     pub fn take_open_comments(&mut self) -> bool {
         std::mem::take(&mut self.open_comments)
+    }
+
+    /// Opens the Rules tile and reads what it shows (ryueda 19.D): the
+    /// board's rules (the shown board's, else the first), the kinds and
+    /// the classes with their members.
+    pub fn open_rules(&mut self) {
+        self.open_rules = true;
+        self.send(req("board.rules.kinds", json!({})), Why::RuleKinds);
+        self.ask_rules();
+    }
+
+    /// Opens the Rules tile at the rule that judged `f` (ryueda 19.D):
+    /// 16.A's `details.rule` is `{id?, kind, source}` or a source string
+    /// (`rule:u1`, `class:power`, `board`, `preset:jlc-4l`).
+    pub fn show_rule_of(&mut self, f: &crate::core::board::Finding) {
+        use crate::core::rules::Node;
+        let Some(r) = &f.rule else { return };
+        let source = r["source"].as_str().or(r.as_str()).unwrap_or_default();
+        let node = match (r["id"].as_str(), source.split_once(':')) {
+            (Some(id), _) => Node::Scoped(id.to_owned()),
+            (None, Some(("rule", id))) => Node::Scoped(id.to_owned()),
+            (None, Some(("class", id))) => Node::Class(id.to_owned()),
+            (None, Some(("preset", _))) => Node::Preset,
+            _ => Node::Board,
+        };
+        self.open_rules();
+        self.rules.choose(node);
+    }
+
+    /// `board.rules.explain` of the two selected board items: each rule
+    /// between them, its value and its source.
+    pub fn explain_selection(&mut self) {
+        let Some(b) = self.board.as_ref().map(|b| b.id.clone()) else {
+            return;
+        };
+        let refs: Vec<String> = self
+            .selection
+            .iter()
+            .filter_map(|r| r.strip_prefix(&format!("{b}:")).map(str::to_owned))
+            .collect();
+        if refs.len() == 2 {
+            self.open_rules();
+            self.send(
+                req("board.rules.explain", json!({"board": b, "refs": refs})),
+                Why::Explain,
+            );
+        }
+    }
+
+    /// The preset page's "Change the board's preset…": the Stackup tile
+    /// opens at Change preset, the board's preset chosen.
+    pub fn open_stackup_at_preset(&mut self) {
+        self.open_stackup();
+        let now = self
+            .rules
+            .show
+            .as_ref()
+            .and_then(|s| s["rules"]["preset"].as_str());
+        self.stackup.preset_to = Some(now.unwrap_or_default().to_owned());
+    }
+
+    /// Opens the Stackup tile and reads the board's stackup and the
+    /// presets (ryueda 19.D).
+    pub fn open_stackup(&mut self) {
+        self.open_stackup = true;
+        self.ask_stackup();
+        self.send(req("preset.list", json!({})), Why::Presets);
+    }
+
+    /// Whether the Stackup tile was asked for since the last call.
+    pub fn take_open_stackup(&mut self) -> bool {
+        std::mem::take(&mut self.open_stackup)
+    }
+
+    fn ask_stackup(&mut self) {
+        let board = self
+            .board
+            .as_ref()
+            .map(|b| b.id.clone())
+            .or_else(|| self.nav.boards.first().map(|b| b.0.clone()));
+        let Some(b) = board else { return };
+        match self.stackup.ask(&b) {
+            Ok(p) => {
+                self.send(req("board.stackup", p), Why::Stackup);
+            }
+            Err(why) => self
+                .toasts
+                .note(&format!("Stackup: {why}"), true, Instant::now()),
+        }
+    }
+
+    /// A Stackup tile edit: the proposal is asked 300 ms after typing
+    /// stops, for its impedance and warnings.
+    pub fn stackup_edited(&mut self, now: Instant) {
+        self.stackup_due = Some(now + Duration::from_millis(300));
+    }
+
+    /// `board.edit --stackup`: the proposal written.
+    pub fn apply_stackup(&mut self) {
+        match self.stackup.apply(false) {
+            Ok(p) => {
+                self.send_call(call("board.edit", p), Why::StackupApply);
+            }
+            Err(why) => self
+                .toasts
+                .note(&format!("Stackup: {why}"), true, Instant::now()),
+        }
+    }
+
+    /// "Change preset…": its dry run first, then Apply sends it.
+    pub fn preview_preset(&mut self) {
+        if let Some(p) = self.stackup.change_preset(true) {
+            self.send_call(call("board.edit", p), Why::PresetPreview);
+        }
+    }
+
+    pub fn apply_preset(&mut self) {
+        if let Some(p) = self.stackup.change_preset(false) {
+            self.send_call(call("board.edit", p), Why::PresetApply);
+        }
+    }
+
+    /// Whether the Rules tile was asked for since the last call.
+    pub fn take_open_rules(&mut self) -> bool {
+        std::mem::take(&mut self.open_rules)
+    }
+
+    fn ask_rules(&mut self) {
+        let board = self
+            .board
+            .as_ref()
+            .map(|b| b.id.clone())
+            .or_else(|| self.nav.boards.first().map(|b| b.0.clone()));
+        if let Some(b) = board {
+            self.send(
+                req("board.rules.show", json!({"board": b})),
+                Why::BoardRules,
+            );
+        }
+        self.send(req("class.list", json!({"members": true})), Why::Classes);
+    }
+
+    /// A Rules tile edit: its dry run goes 300 ms after typing stops.
+    pub fn rules_edited(&mut self, now: Instant) {
+        self.rules.preview = None;
+        self.rules_due = Some(now + Duration::from_millis(300));
+    }
+
+    /// Sends the Rules tile's edits for real; the answer reads the rules
+    /// again and clears the edits.
+    pub fn apply_rules(&mut self) {
+        if let Some((method, p)) = self.rules.writes(false) {
+            self.send_call(call(method, p), Why::RulesWrite("Rules"));
+        }
+    }
+
+    /// A Lint page edit: `lint.configure` with `params` is dry-run 300 ms
+    /// after typing stops, its `before` and `after` score shown.
+    pub fn lint_edited(&mut self, params: Value, now: Instant) {
+        self.rules.lint_preview = None;
+        self.lint_due = Some((now + Duration::from_millis(300), params));
+    }
+
+    /// One of the Rules tile's other writes (`net.edit`, `rail.edit`,
+    /// `class.add`, `erc.configure`, `lint.configure`, `board.rules.add`…),
+    /// with the project's or the board's revision expected by the caller.
+    pub fn rules_write(&mut self, method: &str, params: Value, title: &'static str) {
+        self.send_call(call(method, params), Why::RulesWrite(title));
     }
 
     /// Reads the merge's status again, aside.
@@ -1096,6 +1374,193 @@ impl Window {
     /// Board tile.
     pub fn take_open_board(&mut self) -> bool {
         std::mem::take(&mut self.open_board)
+    }
+
+    /// Shows board `id`'s documents in the Documents tile, which opens
+    /// (ryueda 20.F): their list is asked, and the chosen one's sheet and
+    /// findings. Another board's start afresh.
+    pub fn show_documents(&mut self, id: &str) {
+        if self.documents.board.as_deref() != Some(id) {
+            self.documents = crate::core::documents::Documents {
+                board: Some(id.to_owned()),
+                ..Default::default()
+            };
+        }
+        self.ask_documents();
+        self.open_documents = true;
+    }
+
+    /// View > Documents: the Board tile's board's, else the first board
+    /// listed; a note when the project has none.
+    pub fn open_documents(&mut self) {
+        let id = self
+            .documents
+            .board
+            .clone()
+            .or_else(|| self.board.as_ref().map(|b| b.id.clone()))
+            .or_else(|| self.nav.boards.first().map(|b| b.0.clone()));
+        match id {
+            Some(id) => self.show_documents(&id),
+            None => self
+                .toasts
+                .note("Documents: the project has no board", true, Instant::now()),
+        }
+    }
+
+    /// Whether documents were opened since the last call: the app opens
+    /// the Documents tile.
+    pub fn take_open_documents(&mut self) -> bool {
+        std::mem::take(&mut self.open_documents)
+    }
+
+    /// Asks the shown board's documents, and the chosen one's.
+    pub fn ask_documents(&mut self) {
+        let Some(b) = self.documents.board.clone() else {
+            return;
+        };
+        self.send(
+            req("board.document.list", json!({"board": b})),
+            Why::DocList(b),
+        );
+        self.ask_document();
+    }
+
+    /// Asks the chosen document's sheet (with its items) and findings.
+    pub fn ask_document(&mut self) {
+        let (Some(b), Some(d)) = (self.documents.board.clone(), self.documents.chosen.clone())
+        else {
+            return;
+        };
+        self.send(
+            req(
+                "board.document.show",
+                json!({"board": b, "document": d, "items": true}),
+            ),
+            Why::DocShow(b.clone(), d.clone()),
+        );
+        self.send(
+            req("board.document.lint", json!({"board": b, "document": d})),
+            Why::DocLint(b, d),
+        );
+    }
+
+    /// Chooses document `id` of the shown board: its first sheet is asked.
+    pub fn choose_document(&mut self, id: &str) {
+        let d = &mut self.documents;
+        d.chosen = Some(id.to_owned());
+        d.want_sheet = None;
+        d.sheet = None;
+        d.camera = None;
+        d.selected = None;
+        d.added_from = None;
+        // The last document's findings and scores: an Apply fix before
+        // this one's lint answers mustn't send them here.
+        d.findings.clear();
+        d.scores.clear();
+        d.error = None;
+        // The tile names the export for this document again.
+        d.export_path.clear();
+        self.ask_document();
+    }
+
+    /// Chooses sheet `key` of the chosen document.
+    pub fn choose_document_sheet(&mut self, key: &str) {
+        self.documents.want_sheet = Some(key.to_owned());
+        self.documents.camera = None;
+        self.ask_document();
+    }
+
+    /// One `board.document.edit` of the shown document, guarded by the
+    /// revision its sheet was built at; refused here when the board held
+    /// is a revision's, as every edit of the window is.
+    pub fn document_edit(&mut self, ops: Value, title: &'static str) {
+        if self.board_read_only() || self.blink.read_only() {
+            self.toasts.note(
+                &format!("{title}: a revision is read only"),
+                true,
+                Instant::now(),
+            );
+            return;
+        }
+        let Some(sh) = &self.documents.sheet else {
+            return;
+        };
+        let params = json!({
+            "board": sh.board, "document": sh.document, "ops": ops,
+            "expected_revision": sh.revision,
+        });
+        self.documents.saving = true;
+        self.send(req("board.document.edit", params), Why::DocEdit(title));
+    }
+
+    /// A note added at `at` (sheet mm) on the shown sheet, reading
+    /// `NOTE`: selected once the sheet is read again.
+    pub fn document_add_note(&mut self, at: [f64; 2]) {
+        let Some(sh) = &self.documents.sheet else {
+            return;
+        };
+        let ops = crate::core::documents::note_at(&sh.sheet, at, "NOTE");
+        let before = self.documents.annotation_keys();
+        self.document_edit(ops, "Add note");
+        if self.documents.saving {
+            self.documents.added_from = Some(before);
+        }
+    }
+
+    /// A drag of `key` by `d` sheet mm, let go: one move, or a note why
+    /// it moves nothing.
+    pub fn document_drag(&mut self, key: &str, d: [f64; 2]) {
+        let Some(sh) = &self.documents.sheet else {
+            return;
+        };
+        match crate::core::documents::drag_ops(sh, key, d) {
+            Ok(ops) => self.document_edit(ops, "Move"),
+            Err("nothing moved") => {}
+            Err(why) => self
+                .toasts
+                .note(&format!("Move: {why}"), true, Instant::now()),
+        }
+    }
+
+    /// The shown document exported in the format and to the file the
+    /// tile chose.
+    pub fn document_export(&mut self) {
+        let Some(sh) = &self.documents.sheet else {
+            return;
+        };
+        let format = crate::core::documents::FORMATS[self
+            .documents
+            .export_format
+            .min(crate::core::documents::FORMATS.len() - 1)];
+        let named = self.documents.export_path.trim();
+        let path = crate::core::documents::export_file(&self.root, named)
+            .display()
+            .to_string();
+        if named.is_empty() {
+            self.toasts
+                .note("Export: name the file", true, Instant::now());
+            return;
+        }
+        let params = json!({"board": sh.board, "document": sh.document, "format": format});
+        self.send(req("board.document.export", params), Why::DocExport(path));
+    }
+
+    /// An export's answer: its bytes written to `path`.
+    fn document_exported(&mut self, path: &str, a: Result<Answer>) {
+        let now = Instant::now();
+        match a.and_then(Answer::into_json) {
+            Ok(Answer {
+                binary: Some(bytes),
+                ..
+            }) => match std::fs::write(path, &bytes) {
+                Ok(()) => self.toasts.note(&format!("Exported {path}"), false, now),
+                Err(e) => self.toasts.note(&format!("Export: {path}: {e}"), true, now),
+            },
+            Ok(_) => self
+                .toasts
+                .note("Export: the daemon sent no file", true, now),
+            Err(e) => self.toasts.error("Export", &e, 0, now),
+        }
     }
 
     /// Asks the shown board's scene, if a board is shown: its polygons
@@ -1658,6 +2123,13 @@ impl Window {
     /// What kind of owner a reference is on the shown sheet, or by its
     /// shape.
     pub fn kind_of(&self, reference: &str) -> String {
+        // A harness member (plan 18.C): not an owner, but its harness's.
+        if reference
+            .split_once("/harness:")
+            .is_some_and(|(_, rest)| rest.contains('/'))
+        {
+            return "harness".into();
+        }
         if let Some(sc) = &self.scene {
             if sc.pins.iter().any(|p| p.reference == reference) {
                 return "pin".into();
@@ -1718,6 +2190,22 @@ impl Window {
             }
             Subject::Net(n) => {
                 self.send(req("net.show", json!({"net": n})), Why::Net(r.clone()));
+            }
+            // A harness (plan 18.C): its members, from the scene, each a
+            // reference the Properties tile selects (and so lights what
+            // carries it).
+            Subject::Harness { harness, .. } => {
+                let members = self
+                    .scene
+                    .as_ref()
+                    .and_then(|sc| sc.owner(&harness).map(|i| sc.owners[i].members.clone()))
+                    .unwrap_or_default();
+                if let Some(props) = self.props.as_mut() {
+                    props.members = members
+                        .into_iter()
+                        .map(|m| (m.clone(), format!("{harness}/{m}")))
+                        .collect();
+                }
             }
             Subject::Other => {}
         }
@@ -1856,6 +2344,8 @@ impl Window {
                 match self.pending.remove(&ticket) {
                     // Its planes come as bytes.
                     Some(Why::Board(id)) => self.board_answered(&id, answer),
+                    // So does an export's file.
+                    Some(Why::DocExport(path)) => self.document_exported(&path, answer),
                     Some(why) => self.answered(why, result(answer)),
                     None => {}
                 }
@@ -1904,6 +2394,35 @@ impl Window {
                         self.scene_error = Some(e);
                     }
                     Why::Write(title) | Why::Comment(title) => self.toasts.error(title, &e, 0, now),
+                    Why::BoardRules => self.rules.error = Some(e),
+                    Why::RulesPreview(_) => self.rules.preview = None,
+                    Why::LintPreview => self.rules.lint_preview = None,
+                    Why::Stackup => self.stackup.error = Some(e),
+                    Why::StackupApply => self.toasts.error("Stackup", &e, 0, now),
+                    Why::PresetPreview | Why::PresetApply => {
+                        self.toasts.error("Change preset", &e, 0, now)
+                    }
+                    Why::RulesWrite(title) => self.toasts.error(title, &e, 0, now),
+                    Why::Explain => self.toasts.error("Why?", &e, 0, now),
+                    Why::DocShow(b, d) | Why::DocLint(b, d)
+                        if self.documents.board.as_deref() == Some(b.as_str())
+                            && self.documents.chosen.as_deref() == Some(d.as_str()) =>
+                    {
+                        self.documents.error = Some(e);
+                    }
+                    // Said, not taken for a board with no documents.
+                    Why::DocList(b) if self.documents.board.as_deref() == Some(b.as_str()) => {
+                        self.documents.error = Some(e);
+                    }
+                    Why::DocEdit(title) => {
+                        self.documents.saving = false;
+                        self.documents.added_from = None;
+                        self.toasts.error(title, &e, 0, now);
+                        // Moved meanwhile: what is shown is read again.
+                        if e.code == Code::Conflict {
+                            self.ask_documents();
+                        }
+                    }
                     Why::Find(t) => self.find.answered(&t, Err(e)),
                     Why::FindSelect => self.toasts.error("Find", &e, 0, now),
                     Why::Act => self.chain_refused(&e),
@@ -2039,8 +2558,14 @@ impl Window {
                 self.nav.block(&v);
                 self.ask_blocks();
             }
-            Why::Rules => self.findings.rules(&v),
-            Why::Erc => self.findings.erc(&v),
+            Why::Rules => {
+                self.findings.rules(&v);
+                self.rules.lint = Some(v);
+            }
+            Why::Erc => {
+                self.findings.erc(&v);
+                self.rules.read_erc(&v);
+            }
             Why::Check => {
                 self.findings.check(&v);
                 self.checked = Some(true);
@@ -2052,6 +2577,76 @@ impl Window {
             }
             Why::Activity => self.activity = lists::activity(&v),
             Why::Comments => self.comments.read(&v),
+            Why::BoardRules => {
+                self.rules.read(&v);
+                if let Some(name) = v["rules"]["preset"].as_str() {
+                    self.send(req("preset.show", json!({"name": name})), Why::PresetShow);
+                }
+            }
+            Why::PresetShow => self.rules.preset = Some(v),
+            Why::LintPreview => self.rules.lint_preview = Some(v),
+            Why::Stackup => self.stackup.read(&v),
+            Why::StackupApply | Why::PresetApply => {
+                // Back to the board's last answer, so the one asked next
+                // replaces every field with what the board now holds.
+                self.stackup.revert();
+                self.stackup.preset_to = None;
+                self.stackup.preset_preview = None;
+                self.ask_stackup();
+                if self.rules.show.is_some() {
+                    self.ask_rules();
+                }
+            }
+            Why::PresetPreview => self.stackup.preset_preview = Some(v),
+            Why::Presets => {
+                self.presets = v["presets"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|p| p["name"].as_str().or(p.as_str()).map(str::to_owned))
+                    .collect();
+            }
+            Why::RuleKinds => self.rules.read_kinds(&v),
+            Why::Classes => self.rules.read_classes(&v),
+            Why::RulesPreview(asked) => self.rules.previewed(asked, &v),
+            Why::RulesWrite(_) => {
+                self.rules.edits.clear();
+                self.rules.preview = None;
+                self.rules.lint_preview = None;
+                self.rules.fields.clear();
+                self.ask_rules();
+                self.send(req("lint.get", json!({})), Why::Rules);
+            }
+            Why::Explain => self.rules.explained = Some(v),
+            Why::DocList(b) if self.documents.board.as_deref() == Some(b.as_str()) => {
+                let was = self.documents.chosen.clone();
+                self.documents.listed(&v);
+                if self.documents.chosen != was {
+                    self.ask_document();
+                }
+            }
+            Why::DocShow(b, d)
+                if self.documents.board.as_deref() == Some(b.as_str())
+                    && self.documents.chosen.as_deref() == Some(d.as_str()) =>
+            {
+                self.documents.shown(&v);
+            }
+            Why::DocLint(b, d)
+                if self.documents.board.as_deref() == Some(b.as_str())
+                    && self.documents.chosen.as_deref() == Some(d.as_str()) =>
+            {
+                (self.documents.findings, self.documents.scores) =
+                    crate::core::documents::findings(&v, &d);
+            }
+            Why::DocEdit(_) => {
+                self.documents.saving = false;
+                self.ask_documents();
+            }
+            // For a board or document no longer shown.
+            Why::DocList(_) | Why::DocShow(..) | Why::DocLint(..) => {}
+            // `handle` wrote it, with its bytes.
+            Why::DocExport(_) => {}
+            Why::LintRules => self.lint_rules.set(&v),
             Why::Comment(title) => {
                 // Posted: the draft goes and the new comment is chosen.
                 if title == "Comment" {
@@ -2138,6 +2733,9 @@ impl Window {
             }
             Why::MergeStatus => self.merge_now(Merge::answered(self.merge.as_ref(), Ok(v))),
             Why::ProjectInfo => {
+                if let Ok(u) = serde_json::from_value(v["default_unit"].clone()) {
+                    self.unit = u;
+                }
                 self.revisions = Revisions::read(&v);
                 self.revisions_read();
             }
@@ -2199,12 +2797,26 @@ impl Window {
                 if self.scene.as_ref().is_some_and(|s| s.moved_by(changed)) {
                     self.ask_scene();
                 }
+                // The Documents tile's board: its documents read again.
+                if let Some(id) = self.documents.board.as_ref().map(|b| format!("board/{b}"))
+                    && changed
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|k| k.as_str() == Some(id.as_str()))
+                {
+                    self.ask_documents();
+                }
                 self.send(req("design.list", json!({})), Why::Designs);
                 self.send(req("erc", json!({})), Why::Erc);
                 self.send(req("project.info", json!({})), Why::ProjectInfo);
                 // Pins follow what moved (ryueda 19.A).
                 if !self.comments.list.is_empty() {
                     self.ask_comments();
+                }
+                // The rules by layer, and their findings (ryueda 18.D).
+                if crate::core::lintrules::moved_by(changed) {
+                    self.ask_lint_rules();
                 }
                 if self.blink.of.is_some() {
                     self.ask_changes();
@@ -2231,6 +2843,13 @@ impl Window {
                     .any(|k| k.as_str().is_some_and(|k| k.starts_with("board/")))
                 {
                     self.send(req("board.list", json!({})), Why::Boards);
+                }
+                // The Rules and Stackup tiles follow what moved (ryueda 19.D).
+                if self.rules.show.is_some() {
+                    self.ask_rules();
+                }
+                if self.stackup.answer.is_some() {
+                    self.ask_stackup();
                 }
             }
             "participant.changed" => {
@@ -2438,6 +3057,30 @@ impl Window {
                 self.send(req("view.set", p), Why::Quiet);
             }
         }
+        if self.rules_due.is_some_and(|t| now >= t) {
+            self.rules_due = None;
+            let asked = self.rules.edits.clone();
+            if let Some((method, p)) = self.rules.writes(true) {
+                self.send_call(call(method, p), Why::RulesPreview(asked));
+            }
+        }
+        if self.stackup_due.is_some_and(|t| now >= t) {
+            self.stackup_due = None;
+            self.ask_stackup();
+        }
+        if self.lint_due.as_ref().is_some_and(|(t, _)| now >= *t)
+            && let Some((_, mut p)) = self.lint_due.take()
+        {
+            p["dry_run"] = json!(true);
+            self.send_call(call("lint.configure", p), Why::LintPreview);
+        }
+        let rules = self
+            .rules_due
+            .into_iter()
+            .chain(self.lint_due.as_ref().map(|(t, _)| *t))
+            .chain(self.stackup_due)
+            .min()
+            .map(|t| t.saturating_duration_since(now));
         let flash = self.flash.due().then_some(Duration::from_millis(33));
         let compare = self.blink.of.as_ref().map(|_| COMPARE_EVERY);
         let unloaded = self.unloaded.then_some(COMPARE_EVERY);
@@ -2447,6 +3090,7 @@ impl Window {
             flash,
             compare,
             unloaded,
+            rules,
         ]
         .into_iter()
         .flatten()
@@ -2707,6 +3351,13 @@ pub(crate) mod tests {
             self.board_moved(from_nm((centre, zoom)));
         }
 
+        /// Ticks at `d` from now and says what that sent.
+        pub fn tick_after_for_test(&mut self, d: Duration) -> Vec<Asked> {
+            self.sent_for_test();
+            self.tick(Instant::now() + d);
+            self.sent_for_test()
+        }
+
         /// Ticks as a frame would, well after the last, and says what
         /// that sent.
         pub fn tick_for_test(&mut self) -> Vec<Asked> {
@@ -2720,15 +3371,20 @@ pub(crate) mod tests {
         /// Answers the newest unanswered `board.scene` with `v` and the
         /// bytes after it, as the link hands a bytes answer over.
         pub fn answer_bytes_for_test(&mut self, v: Value, bytes: Vec<u8>) {
+            self.answer_bytes_of_for_test("board.scene", v, bytes);
+        }
+
+        /// Answers the newest unanswered `method` with `v` and bytes.
+        pub fn answer_bytes_of_for_test(&mut self, method: &str, v: Value, bytes: Vec<u8>) {
             let line = self.test.as_mut().expect("a test's window");
             line.drain();
             let ticket = line
                 .all
                 .iter()
                 .rev()
-                .find(|(t, s)| s.method == "board.scene" && self.pending.contains_key(t))
+                .find(|(t, s)| s.method == method && self.pending.contains_key(t))
                 .map(|(t, _)| *t)
-                .expect("the window has no board.scene waiting");
+                .unwrap_or_else(|| panic!("the window has no {method} waiting"));
             self.handle(Event::Answer {
                 ticket,
                 answer: Ok(Answer {
@@ -2858,6 +3514,250 @@ pub(crate) mod tests {
         );
     }
 
+    /// The Documents tile's asks (ryueda 20.F): a board's list, then the
+    /// chosen document's sheet with its items and its lint, each read
+    /// back; a project change naming the board asks them again.
+    #[test]
+    fn documents_are_listed_shown_and_linted_and_asked_again_on_a_change() {
+        let mut w = Window::for_test();
+        w.sent_for_test();
+        w.show_documents("buck");
+        assert!(w.take_open_documents(), "the tile opens");
+        let sent = w.sent_for_test();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].method, "board.document.list");
+        assert_eq!(sent[0].params, json!({"board": "buck"}));
+        w.answer_for_test(
+            "board.document.list",
+            json!({"board": "board/buck", "documents": [{"id": "fab", "name": "Fab", "type": "fabrication", "sheets": 1}]}),
+        );
+        let sent = w.sent_for_test();
+        let methods: Vec<&str> = sent.iter().map(|a| a.method.as_str()).collect();
+        assert_eq!(methods, ["board.document.show", "board.document.lint"]);
+        assert_eq!(sent[0].params["items"], true);
+        w.answer_for_test(
+            "board.document.show",
+            crate::core::documents::tests::answer(),
+        );
+        w.answer_for_test(
+            "board.document.lint",
+            json!({"documents": [{"document": "fab", "scores": {"s1": 92}, "findings": []}]}),
+        );
+        let sh = w.documents.sheet.as_ref().expect("the sheet is read");
+        assert_eq!(
+            (sh.document.as_str(), sh.revision.as_deref()),
+            ("fab", Some("r1"))
+        );
+        assert_eq!(w.documents.scores.get("s1"), Some(&92), "by sheet");
+        // Another board's change asks nothing; this board's asks again.
+        w.note_for_test("project.changed", json!({"changed": ["board/other"]}));
+        let docs = |sent: Vec<Asked>| {
+            sent.into_iter()
+                .filter(|a| a.method.starts_with("board.document."))
+                .count()
+        };
+        assert_eq!(docs(w.sent_for_test()), 0);
+        w.note_for_test("project.changed", json!({"changed": ["board/buck"]}));
+        let methods: Vec<String> = w.sent_for_test().into_iter().map(|a| a.method).collect();
+        assert!(
+            methods.contains(&"board.document.list".to_owned()),
+            "{methods:?}"
+        );
+    }
+
+    /// A drag let go is one `board.document.edit` at the sheet's revision;
+    /// a datum's drag moves nothing and says so; a conflict asks again.
+    #[test]
+    fn a_drag_is_one_move_at_the_sheets_revision_and_a_conflict_asks_again() {
+        let mut w = Window::for_test();
+        w.show_documents("buck");
+        w.documents.chosen = Some("fab".into());
+        w.documents.shown(&crate::core::documents::tests::answer());
+        w.sent_for_test();
+        w.document_drag("t1", [-10.0, 0.0]);
+        let sent = w.sent_for_test();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].method, "board.document.edit");
+        assert_eq!(
+            sent[0].params,
+            json!({"board": "buck", "document": "fab", "expected_revision": "r1",
+                   "ops": [{"op": "move", "id": "t1", "at": ["290mm", "200mm"]}]})
+        );
+        assert!(w.documents.saving);
+        w.refuse_for_test(
+            "board.document.edit",
+            Error::new(Code::Conflict, "the board moved on"),
+        );
+        assert!(!w.documents.saving);
+        let methods: Vec<String> = w.sent_for_test().into_iter().map(|a| a.method).collect();
+        assert!(
+            methods.contains(&"board.document.show".to_owned()),
+            "{methods:?}"
+        );
+        // Nothing moved: nothing sent.
+        w.document_drag("t1", [0.0, 0.0]);
+        assert!(w.sent_for_test().is_empty());
+    }
+
+    /// Export asks the daemon for the document's bytes and writes them to
+    /// the file the tile names.
+    #[test]
+    fn an_export_writes_the_answers_bytes_to_the_named_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("fab.svg");
+        let mut w = Window::for_test();
+        w.show_documents("buck");
+        w.documents.chosen = Some("fab".into());
+        w.documents.shown(&crate::core::documents::tests::answer());
+        w.documents.export_format = 1;
+        w.documents.export_path = out.display().to_string();
+        w.sent_for_test();
+        w.document_export();
+        let sent = w.sent_for_test();
+        assert_eq!(sent[0].method, "board.document.export");
+        assert_eq!(
+            sent[0].params,
+            json!({"board": "buck", "document": "fab", "format": "svg"})
+        );
+        w.answer_bytes_of_for_test(
+            "board.document.export",
+            json!({"format": "svg", "bytes": 5}),
+            b"<svg>".to_vec(),
+        );
+        assert_eq!(std::fs::read(&out).unwrap(), b"<svg>");
+        // No file named: nothing asked.
+        w.documents.export_path = " ".into();
+        w.document_export();
+        assert!(w.sent_for_test().is_empty());
+    }
+
+    /// Review of #1921: a document chosen keeps none of the last one's
+    /// findings or scores, so an Apply fix before its lint answers can't
+    /// send the old document's ops to it; nor does a list that drops
+    /// the chosen one.
+    #[test]
+    fn another_document_shows_none_of_the_last_ones_findings() {
+        let lint = json!({"documents": [{"document": "fab", "scores": {"s1": 92},
+            "findings": [{"code": "dwg_field_missing", "severity": "warning", "message": "class has no value",
+                "details": {"sheet": "s1", "annotation": "n1", "field": "class", "points": 8,
+                            "fixes": [[{"op": "set", "fields": {"fields": {"class": "2"}}}]]}}]}]});
+        let mut w = Window::for_test();
+        w.show_documents("buck");
+        w.answer_for_test(
+            "board.document.list",
+            json!({"board": "board/buck", "documents": [
+                {"id": "fab", "name": "Fab", "type": "fabrication", "sheets": 1},
+                {"id": "asm", "name": "Asm", "type": "assembly", "sheets": 1}]}),
+        );
+        w.answer_for_test("board.document.lint", lint.clone());
+        assert_eq!(w.documents.findings.len(), 1);
+        w.choose_document("asm");
+        assert!(w.documents.findings.is_empty(), "fab's findings went");
+        assert!(w.documents.scores.is_empty());
+        // A list without the chosen document: the same.
+        w.choose_document("fab");
+        w.answer_for_test("board.document.lint", lint);
+        w.documents.export_path = "buck-fab.pdf".into();
+        w.ask_documents();
+        w.answer_for_test(
+            "board.document.list",
+            json!({"board": "board/buck", "documents": [
+                {"id": "asm", "name": "Asm", "type": "assembly", "sheets": 1}]}),
+        );
+        assert_eq!(w.documents.chosen.as_deref(), Some("asm"));
+        assert!(w.documents.findings.is_empty() && w.documents.scores.is_empty());
+        assert_eq!(w.documents.export_path, "");
+    }
+
+    /// Review of #1921: a refused list or lint is said, not taken for a
+    /// board with no documents; before the list answers, it isn't read.
+    #[test]
+    fn a_refused_list_or_lint_is_said() {
+        let mut w = Window::for_test();
+        w.show_documents("buck");
+        assert_eq!(w.documents.list, None, "not read yet");
+        w.refuse_for_test(
+            "board.document.list",
+            Error::new(Code::NotFound, "no board buck"),
+        );
+        assert_eq!(w.documents.list, None);
+        assert_eq!(
+            w.documents.error.as_ref().map(|e| e.message.as_str()),
+            Some("no board buck")
+        );
+        w.show_documents("buck");
+        w.answer_for_test(
+            "board.document.list",
+            json!({"board": "board/buck", "documents": [{"id": "fab", "name": "Fab", "type": "fabrication", "sheets": 1}]}),
+        );
+        w.answer_for_test(
+            "board.document.show",
+            crate::core::documents::tests::answer(),
+        );
+        assert!(w.documents.error.is_none());
+        w.refuse_for_test(
+            "board.document.lint",
+            Error::new(Code::Internal, "lint broke"),
+        );
+        assert_eq!(
+            w.documents.error.as_ref().map(|e| e.message.as_str()),
+            Some("lint broke"),
+            "said over the sheet still shown"
+        );
+        assert!(w.documents.sheet.is_some());
+    }
+
+    /// The 20.F round: choosing fab after asm left Export naming
+    /// `<board>-asm.pdf`; another document names its own file.
+    #[test]
+    fn choosing_another_document_names_its_own_export_file() {
+        let mut w = Window::for_test();
+        w.show_documents("buck");
+        w.documents.chosen = Some("asm".into());
+        w.documents.export_path = "buck-asm.pdf".into();
+        w.choose_document("fab");
+        assert_eq!(w.documents.export_path, "", "the tile names fab's again");
+    }
+
+    /// The 20.F round: after Add note the form still showed n1; the note
+    /// added is selected, its form open, once the sheet is read again.
+    #[test]
+    fn a_note_added_is_selected_when_the_sheet_comes_back() {
+        let mut w = Window::for_test();
+        w.show_documents("buck");
+        w.documents.chosen = Some("fab".into());
+        w.documents.shown(&crate::core::documents::tests::answer());
+        w.documents.choose(Some("n1".into()));
+        w.sent_for_test();
+        w.document_add_note([50.0, 40.0]);
+        let sent = w.sent_for_test();
+        assert_eq!(sent[0].method, "board.document.edit");
+        assert_eq!(sent[0].params["ops"][0]["value"]["text"], "NOTE");
+        let mut after = crate::core::documents::tests::answer();
+        after["file"]["annotations"]["n2"] =
+            json!({"type": "note", "sheet": "s1", "at": [50_000_000, 40_000_000], "text": "NOTE"});
+        after["sheets"][0]["annotations"]
+            .as_array_mut()
+            .unwrap()
+            .push(
+                json!({"annotation": "n2", "type": "note", "view": null, "items": [[5, 6]],
+                         "placed": {"at_mm": [50.0, 40.0], "offset_mm": null, "normal": null}}),
+            );
+        // A show from before the write lands changes nothing.
+        w.documents.shown(&crate::core::documents::tests::answer());
+        assert_eq!(w.documents.selected.as_deref(), Some("n1"));
+        w.documents.shown(&after);
+        assert_eq!(w.documents.selected.as_deref(), Some("n2"));
+        assert_eq!(
+            w.documents.note.as_ref().map(|f| f.text.as_str()),
+            Some("NOTE")
+        );
+        // Once: the next show keeps what the person picks.
+        w.documents.choose(Some("t1".into()));
+        w.documents.shown(&after);
+        assert_eq!(w.documents.selected.as_deref(), Some("t1"));
+    }
+
     #[test]
     fn every_request_the_window_sends_parses() {
         for (m, p) in [
@@ -2894,6 +3794,25 @@ pub(crate) mod tests {
                 json!({"board": "b", "tracks": ["t1"], "expected_revision": "r"}),
             ),
             ("board.via.delete", json!({"board": "b", "vias": ["v1"]})),
+            // ryueda 20.F: the Documents tile.
+            ("board.document.list", json!({"board": "b"})),
+            (
+                "board.document.show",
+                json!({"board": "b", "document": "fab", "items": true}),
+            ),
+            (
+                "board.document.lint",
+                json!({"board": "b", "document": "fab"}),
+            ),
+            (
+                "board.document.edit",
+                json!({"board": "b", "document": "fab", "expected_revision": "r1",
+                       "ops": [{"op": "move", "id": "t1", "at": ["290mm", "200mm"]}]}),
+            ),
+            (
+                "board.document.export",
+                json!({"board": "b", "document": "fab", "format": "pdf"}),
+            ),
             (
                 "board.drawing.delete",
                 json!({"board": "b", "drawings": ["d"]}),
@@ -2944,9 +3863,192 @@ pub(crate) mod tests {
                 json!({"board": "b", "planes": "binary", "rev": "HEAD"}),
             ),
             ("diff", json!({"from": "HEAD", "boards": true})),
+            // ryueda 19.D: the Rules tile's reads, dry runs and writes.
+            ("board.rules.kinds", json!({})),
+            ("board.rules.show", json!({"board": "b"})),
+            ("class.list", json!({"members": true})),
+            (
+                "board.rules.set",
+                json!({"board": "b", "set": ["clearance=0.1mm"], "expected_revision": "r", "dry_run": true}),
+            ),
+            (
+                "board.rules.unset",
+                json!({"board": "b", "class": "power", "keys": ["clearance"], "expected_revision": "r"}),
+            ),
+            (
+                "board.rules.explain",
+                json!({"board": "b", "refs": ["track/t1", "track/t2"]}),
+            ),
+            ("preset.list", json!({})),
+            ("preset.show", json!({"name": "jlc-4l"})),
+            ("board.stackup", json!({"board": "b"})),
+            (
+                "board.stackup",
+                json!({"board": "b", "stackup": "template:jlc04161h-7628"}),
+            ),
+            (
+                "board.edit",
+                json!({"board": "b", "preset": "jlc-4l", "expected_revision": "r", "dry_run": true}),
+            ),
+            (
+                "lint.configure",
+                json!({"weights": {"x": 1.0}, "expected_revision": "r", "dry_run": true}),
+            ),
         ] {
-            assert!(Request::from_rpc(m, Some(p.clone())).is_ok(), "{m} {p}");
+            assert!(Call::from_rpc(m, Some(p.clone())).is_ok(), "{m} {p}");
         }
+    }
+
+    #[test]
+    fn a_findings_rule_opens_its_page_and_two_items_explain() {
+        let mut w = Window::for_test();
+        let f = crate::core::board::Finding {
+            id: "f1".into(),
+            code: "drc_clearance".into(),
+            severity: "error".into(),
+            message: "too close".into(),
+            refs: vec!["b1:track/t1".into(), "b1:track/t2".into()],
+            at: None,
+            waived: false,
+            rule: Some(json!({"id": "u1", "kind": "clearance", "source": "rule:u1"})),
+        };
+        w.show_rule_of(&f);
+        assert_eq!(
+            w.rules.chosen,
+            Some(crate::core::rules::Node::Scoped("u1".into()))
+        );
+        assert!(w.take_open_rules());
+        let g = crate::core::board::Finding {
+            rule: Some(json!("class:power")),
+            ..f.clone()
+        };
+        w.show_rule_of(&g);
+        assert_eq!(
+            w.rules.chosen,
+            Some(crate::core::rules::Node::Class("power".into()))
+        );
+        w.show_board("b1");
+        w.selection = vec!["b1:track/t1".into(), "b1:track/t2".into()];
+        w.sent_for_test();
+        w.explain_selection();
+        let ex = w
+            .sent_for_test()
+            .into_iter()
+            .find(|a| a.method == "board.rules.explain")
+            .unwrap();
+        assert_eq!(ex.params["refs"], json!(["track/t1", "track/t2"]));
+    }
+
+    #[test]
+    fn the_stackup_tile_proposes_applies_and_changes_preset() {
+        let mut w = Window::for_test();
+        w.answer_for_test(
+            "board.list",
+            json!({"boards": [{"id": "b1", "name": "buck"}]}),
+        );
+        w.sent_for_test();
+        w.open_stackup();
+        let asked = w.sent_for_test();
+        assert!(
+            asked
+                .iter()
+                .any(|a| a.method == "board.stackup" && a.params == json!({"board": "b1"}))
+        );
+        assert!(asked.iter().any(|a| a.method == "preset.list"));
+        assert!(w.take_open_stackup());
+        w.answer_for_test(
+            "board.stackup",
+            json!({"board": "board/b1", "revision": "r1", "layers": [
+            {"kind": "copper", "layer": "top", "thickness_nm": 35000},
+            {"kind": "dielectric", "thickness_nm": 1530000},
+            {"kind": "copper", "layer": "bottom", "thickness_nm": 35000}], "warnings": []}),
+        );
+        w.stackup.take_template("jlc04161h-7628");
+        w.stackup_edited(Instant::now());
+        let asked = w.tick_after_for_test(Duration::from_millis(400));
+        let p = asked.iter().find(|a| a.method == "board.stackup").unwrap();
+        assert_eq!(p.params["stackup"], json!("template:jlc04161h-7628"));
+        w.apply_stackup();
+        let e = w
+            .sent_for_test()
+            .into_iter()
+            .find(|a| a.method == "board.edit")
+            .unwrap();
+        assert_eq!(e.params["expected_revision"], json!("r1"));
+        w.stackup.preset_to = Some("jlc-4l".into());
+        w.preview_preset();
+        let e = w
+            .sent_for_test()
+            .into_iter()
+            .find(|a| a.method == "board.edit")
+            .unwrap();
+        assert_eq!(
+            e.params,
+            json!({"board": "b1", "preset": "jlc-4l", "expected_revision": "r1", "dry_run": true})
+        );
+        w.answer_for_test(
+            "board.edit",
+            json!({"drc": {"added": []}, "warnings": [{"code": "preset_layers_mismatch"}]}),
+        );
+        assert_eq!(
+            w.stackup.preset_preview.as_ref().unwrap()["warnings"][0]["code"],
+            json!("preset_layers_mismatch")
+        );
+    }
+
+    #[test]
+    fn the_rules_tile_asks_previews_and_applies() {
+        let mut w = Window::for_test();
+        w.answer_for_test(
+            "board.list",
+            json!({"boards": [{"id": "b1", "name": "buck"}]}),
+        );
+        w.sent_for_test();
+        w.open_rules();
+        let asked: Vec<String> = w.sent_for_test().into_iter().map(|a| a.method).collect();
+        assert!(asked.contains(&"board.rules.kinds".to_owned()), "{asked:?}");
+        assert!(asked.contains(&"board.rules.show".to_owned()), "{asked:?}");
+        assert!(asked.contains(&"class.list".to_owned()), "{asked:?}");
+        assert!(w.take_open_rules());
+        w.answer_for_test(
+            "board.rules.show",
+            json!({"board": "board/b1", "revision": "r1", "file": {"defaults": {}}, "rules": {"preset": "jlc-4l", "board": {}}, "floors": {"clearance_nm": 90000}}),
+        );
+        w.rules.choose(crate::core::rules::Node::Board);
+        w.rules.edits.insert("clearance".into(), "0.1mm".into());
+        w.rules_edited(Instant::now());
+        // Nothing yet: the dry run waits for typing to stop.
+        assert!(
+            w.sent_for_test()
+                .iter()
+                .all(|a| a.method != "board.rules.set")
+        );
+        let asked = w.tick_after_for_test(Duration::from_millis(400));
+        let set = asked
+            .iter()
+            .find(|a| a.method == "board.rules.set")
+            .expect("a dry run");
+        assert_eq!(set.params["dry_run"], json!(true));
+        assert_eq!(set.params["expected_revision"], json!("r1"));
+        w.answer_for_test(
+            "board.rules.set",
+            json!({"drc": {"added": [], "removed": ["f1"]}}),
+        );
+        assert_eq!(
+            w.rules.preview.as_ref().unwrap().1["removed"],
+            json!(["f1"])
+        );
+        w.apply_rules();
+        let set = w
+            .sent_for_test()
+            .into_iter()
+            .find(|a| a.method == "board.rules.set")
+            .unwrap();
+        assert!(set.params.get("dry_run").is_none());
+        // A refusal toasts and keeps the edit.
+        w.refuse_for_test("board.rules.set", Error::new(Code::Conflict, "moved"));
+        assert_eq!(w.rules.edits["clearance"], "0.1mm");
+        assert!(!w.toasts.shown().is_empty());
     }
 
     #[test]

@@ -11,6 +11,14 @@ edition = "2024"
 repository = "https://github.com/seiraiyu/ryucad"
 license = "Apache-2.0"
 
+# Members' builds and full.yml's native job (ryucad 53.A, design 1573,
+# Q2235): line tables only, so backtraces keep their files and lines while
+# a debugger loses variables and types. Locally it roughly halves the dev
+# test builds (ryucad's lib (test) 194 -> 99 CPU-s) and shrinks ryucad's
+# test binaries about threefold on disk. ci and release keep their own.
+[profile.dev]
+debug = "line-tables-only"
+
 # Exact reference arithmetic dominates test time; optimize it even in dev.
 [profile.dev.package.num-bigint]
 opt-level = 3
@@ -25,6 +33,13 @@ opt-level = 3
 [profile.dev.package.blake3]
 opt-level = 3
 
+# A field's mesh is simplified vertex by vertex, each collapse checked
+# against the chord (ryufield's simplify): unoptimised, the fields golden's
+# miniature bracket takes twice as long. The bits are the same at every
+# level.
+[profile.dev.package.ryufield]
+opt-level = 3
+
 # PR CI's tests (.github/workflows/ci.yml): the dev profile, a little
 # optimized and without debug info, so the workspace builds and tests in
 # minutes rather than the hour a debug build takes. The golden hashes hold
@@ -34,3 +49,12 @@ inherits = "dev"
 opt-level = 1
 debug = false
 incremental = false
+
+# ryucad is much of CI's build work and little of its test work (ryucad
+# 53.A, design 1573), and most of its build is codegen. ryueda was tried
+# at 0 too, but its CLI tests took 1.86 times as long on Linux (PR #1893's
+# first run), so it stays at 1 with ryukei and every other crate, where
+# the tests' time is spent. The bits are the same at every level; the
+# goldens run on this build.
+[profile.ci.package.ryucad]
+opt-level = 0

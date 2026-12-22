@@ -349,11 +349,12 @@ fn latest(tag: &str, released: &str) -> String {
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    c.stdin
-        .take()
-        .unwrap()
-        .write_all(released.as_bytes())
-        .unwrap();
+    // The script decides a pre-release without reading stdin, so it may
+    // be gone before the write: a broken pipe is that, not a failure.
+    match c.stdin.take().unwrap().write_all(released.as_bytes()) {
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
+        r => r.unwrap(),
+    }
     let out = c.wait_with_output().unwrap();
     assert!(out.status.success(), "latest-release.sh {tag} failed");
     String::from_utf8(out.stdout).unwrap().trim().to_owned()

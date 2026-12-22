@@ -19,6 +19,8 @@ mod gate_altium;
 mod gate_kicad;
 #[path = "support/gerbv.rs"]
 mod gerbv_support;
+#[path = "support/strokes.rs"]
+mod strokes;
 
 use assert_cmd::Command;
 use serde_json::{Value, json};
@@ -213,10 +215,12 @@ const KNOWN_ALTIUM: &[(&str, usize, &str)] = &[
     ),
     (
         "titan",
-        64,
+        57,
         "Automatic, resolved hierarchical (22.B: the top sheet's symbols carry 34 sheet \
-         entries; read as Flat, 284 pins differ), and the rest are pins only harnesses reach: \
-         harness ports' members are in .Harness files (#1396, 18.C)",
+         entries; read as Flat, 284 pins differ). 18.C read its .Harness files and the first \
+         connector's entries (no OwnerIndex): 64 to 57. Left: the DDR3 data groups' DB[0..7] \
+         entries meet buses whose members no label names (32 pins), the FPGA side of DDR3_CLK, \
+         and a few GPIO_EXPANSION and decoupling pins",
     ),
 ];
 
@@ -395,7 +399,11 @@ fn pinned_altium_projects_import_check_and_update_clean() {
             let differs = netlist_differs(&sn, &bn);
             if std::env::var_os("RYUEDA_DETAIL").is_some() {
                 let (a, b) = (partition(&sn), partition(&bn));
-                for p in differs.iter().take(8) {
+                let n = std::env::var("RYUEDA_DETAIL")
+                    .ok()
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or(8);
+                for p in differs.iter().take(n) {
                     println!("  {p}: ours {:?}\n      board {:?}", a.get(p), b.get(p));
                 }
             }
@@ -1007,12 +1015,17 @@ fn summary(m: &ryueda::import::model::Import) -> Summary {
         nets: &mut BTreeMap<String, BTreeSet<String>>,
     ) {
         let b = &d.blocks[block];
+        // `ports` also holds a bus port's member nets (plan 18.C), each by
+        // its net's key: what the parent's bus member in its place is.
         let node = |to: &To| -> Option<String> {
             match to {
-                To::Net(k) => Some(format!("{path:?}/{k:?}")),
+                To::Net(k) => ports
+                    .get(k)
+                    .cloned()
+                    .unwrap_or_else(|| Some(format!("{path:?}/{k:?}"))),
                 To::Rail(r) => Some(format!("rail {r}")),
                 To::Port(p) => ports.get(p).cloned().flatten(),
-                To::Nc => None,
+                To::Bus(_) | To::Harness(_) | To::Nc => None,
             }
         };
         for (k, c) in &b.components {
@@ -1032,11 +1045,31 @@ fn summary(m: &ryueda::import::model::Import) -> Summary {
         for (k, i) in &b.instances {
             let mut full = path.to_vec();
             full.push(k.clone());
-            let inner = i
+            let mut inner: BTreeMap<_, _> = i
                 .ports
                 .iter()
                 .map(|(p, to)| (p.clone(), node(to)))
                 .collect();
+            let child = &d.blocks[&i.of];
+            for (p, to) in &i.ports {
+                if let (To::Bus(pb), Some(cb)) =
+                    (to, child.ports.get(p).and_then(|x| x.bus.as_ref()))
+                {
+                    for (cn, pn) in child.buses[cb].nets.iter().zip(&b.buses[pb].nets) {
+                        inner.insert(cn.clone(), node(&To::Net(pn.clone())));
+                    }
+                }
+                // A harness port's leaves likewise, by leaf.
+                if let (To::Harness(ph), Some(ch)) =
+                    (to, child.ports.get(p).and_then(|x| x.bus.as_ref()))
+                {
+                    for (leaf, cn) in &child.harnesses[ch].bind {
+                        if let Some(pn) = b.harnesses[ph].bind.get(leaf) {
+                            inner.insert(cn.clone(), node(&To::Net(pn.clone())));
+                        }
+                    }
+                }
+            }
             let mut o = overrides.to_vec();
             o.push((full.len(), &i.overrides));
             walk(d, &i.of, &full, &inner, &o, refdes, nets);
@@ -1820,10 +1853,8 @@ const KNOWN_GERBER: &[(&str, &str, &str)] = &[
     // osm-l-bmc-som's inner rings (#1382) are gone: ryueda 22.B reads
     // its vias' remove_unused_layers, and In2/In4/In5/In7 differ by 28,
     // 226, 384 and 2 pixels, under FEW_PX.
-    // The plated mounting holes' rings.
-    ("lpddr4-test-board", "F.Cu", "#1383"),
-    ("lpddr4-test-board", "B.Cu", "#1383"),
-    ("lpddr4-test-board", "In2.Cu", "#1383"),
+    // lpddr4-test-board's plated mounting holes (#1383) have their rings:
+    // its board-only plated pads import as plated holes.
 ];
 
 /// Differing pixels too few to judge a layer's share by (about a square
@@ -2528,6 +2559,102 @@ fn pinned_altium_projects_against_their_outputs() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
+/// ryueda 16.C (#1549, the design's gate): gbpp's polygon rules come in
+/// as rules (none of its PolygonConnect or PlaneConnect rules dropped,
+/// some scoped), and its pours filled under them give each copper layer
+/// within 1% of the copper area of Altium's own Gerbers.
+/// `RYUEDA_REQUIRE_ALTIUM=1 cargo test -p ryueda --release --test
+/// import_corpus -- --ignored gbpp_pours --nocapture`.
+#[test]
+#[ignore = "needs scripts/fetch-import-corpus.sh, and gerbv: the devcontainer"]
+fn gbpp_pours_match_altiums_copper() {
+    let require = std::env::var("RYUEDA_REQUIRE_ALTIUM").is_ok_and(|v| v == "1");
+    let dir = corpus().join("altium-projects/gbpp");
+    let prj = dir.join("001/gbpp.PrjPcb");
+    if !prj.is_file() {
+        assert!(
+            !require,
+            "no {}: run scripts/fetch-import-corpus.sh",
+            prj.display()
+        );
+        println!("gbpp: not fetched, skipped");
+        return;
+    }
+    assert!(
+        gerbv_support::have_gerbv(),
+        "gerbv: the devcontainer has it"
+    );
+    let doc =
+        ryueda::altium::pcb::read(&std::fs::read(dir.join("001/main.PcbDoc")).unwrap()).unwrap();
+    let origin = [
+        doc.board
+            .get("ORIGINX")
+            .and_then(altium_length)
+            .unwrap_or(0),
+        doc.board
+            .get("ORIGINY")
+            .and_then(altium_length)
+            .unwrap_or(0),
+    ];
+    // The rules that shape poured copper: clearances and connections.
+    let shaping = |k: &str| matches!(k, "Clearance" | "PolygonConnect" | "PlaneConnect");
+    for r in &doc.rules {
+        let kind = r.get("RULEKIND").unwrap_or("");
+        if shaping(kind) {
+            println!(
+                "gbpp rule {kind} {}: {}",
+                r.get("NAME").unwrap_or(""),
+                r.0.iter()
+                    .map(|(k, v)| format!("{k}={v}"))
+                    .collect::<Vec<_>>()
+                    .join("|")
+            );
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("p");
+    std::fs::create_dir_all(&root).unwrap();
+    ok(&root, &["init"]);
+    let a = ok(&root, &["import", "design", prj.to_str().unwrap()]);
+    let board = a["boards"][0].as_str().expect("a board").to_owned();
+    // The import's notes are its answer's (`notes.list`), not the record's.
+    let notes = a["notes"]["list"].as_array().expect("the import's notes");
+    let dropped: Vec<&Value> = notes
+        .iter()
+        .filter(|n| {
+            n["code"] == "import_rule_dropped" && n["details"]["kind"].as_str().is_some_and(shaping)
+        })
+        .collect();
+    for n in notes.iter().filter(|n| n["code"] == "import_rule_dropped") {
+        println!("gbpp dropped: {n}");
+    }
+    assert!(dropped.is_empty(), "{dropped:#?}");
+    let rules: Value = serde_json::from_slice(
+        &std::fs::read(root.join("boards").join(&board).join("rules.json")).unwrap(),
+    )
+    .unwrap();
+    println!("gbpp rules: {rules}");
+    assert!(
+        rules["scoped"].as_object().is_some_and(|s| !s.is_empty()),
+        "{rules}"
+    );
+    let show = ok(&root, &["board", "show", &board]);
+    let zip = dir.join("gbpp-001_rev0_20210808_gerber.zip.d");
+    let mut failed = Vec::new();
+    altium_copper(
+        "gbpp",
+        &root,
+        &board,
+        &show,
+        &zip,
+        origin,
+        tmp.path(),
+        &mut failed,
+        true,
+    );
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
 /// Every file under `dir`, sorted.
 fn files_under(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
@@ -2559,10 +2686,42 @@ fn altium_gerbers(
     tmp: &Path,
     failed: &mut Vec<String>,
 ) {
+    altium_copper(
+        set, root, board, show, theirs_dir, origin, tmp, failed, false,
+    );
+}
+
+/// The layers whose copper the owner accepted beyond the gate's 1%
+/// (ryueda 16.C, option (a), 2026-12-20): gbpp measured bottom 1.21% and
+/// in1 1.08% from Altium's, put down to Altium removing islands under
+/// about 1.6 mm², which ryueda's pours can't yet (#1787). Each bound is
+/// the measured miss and a little; every other layer keeps 1%. When #1787
+/// lands, delete these and the gate is 1% again.
+const AREA_BOUNDS: [(&str, f64); 2] = [("bottom", 0.0125), ("in1", 0.0110)];
+
+/// [`altium_gerbers`], or with `area` (ryueda 16.C, gbpp's gate) the
+/// pours kept, filled under the imported rules, and each layer's copper
+/// area held within 1% of Altium's (or its [`AREA_BOUNDS`]).
+#[allow(clippy::too_many_arguments)]
+fn altium_copper(
+    set: &str,
+    root: &Path,
+    board: &str,
+    show: &Value,
+    theirs_dir: &Path,
+    origin: [i64; 2],
+    tmp: &Path,
+    failed: &mut Vec<String>,
+    area: bool,
+) {
     use gerbv_support::gerbv_raster;
     // Our copper without its pours (refilled by design, so compared with
-    // nothing): every pour deleted before the export.
-    let pours = ok(root, &["board", "show", board, "--pours"]);
+    // nothing): every pour deleted before the export, unless by area.
+    let pours = if area {
+        serde_json::json!({})
+    } else {
+        ok(root, &["board", "show", board, "--pours"])
+    };
     let ids: Vec<String> = pours["pours"]
         .as_array()
         .into_iter()
@@ -2692,27 +2851,49 @@ fn altium_gerbers(
             failed.push(format!("{set}: {layer}: no copper of ours to compare"));
             continue;
         }
-        let (n, bbox) = match offset {
+        let (n, bbox, theirs) = match offset {
             Some(o) => {
                 let (t, _) = gerbv_raster(theirs_file, dpi, Some((window(o[0], o[1]), w, h)), tmp);
-                missing(&t)
+                let (n, b) = missing(&t);
+                (n, b, t)
             }
             None => {
-                let mut best: Option<(usize, [i64; 4], [i64; 2])> = None;
+                let mut best: Option<(usize, [i64; 4], [i64; 2], gerbv_support::Raster)> = None;
                 for o in [[0, 0], origin] {
                     let (t, _) =
                         gerbv_raster(theirs_file, dpi, Some((window(o[0], o[1]), w, h)), tmp);
                     let (n, b) = missing(&t);
-                    if best.is_none_or(|x| n < x.0) {
-                        best = Some((n, b, o));
+                    if best.as_ref().is_none_or(|x| n < x.0) {
+                        best = Some((n, b, o, t));
                     }
                 }
-                let (n, b, o) = best.unwrap();
+                let (n, b, o, t) = best.unwrap();
                 offset = Some(o);
                 println!("{set}: Altium's Gerbers from {o:?} nm");
-                (n, b)
+                (n, b, t)
             }
         };
+        if area {
+            let theirs_ink = theirs.ink.iter().filter(|i| **i).count();
+            let px = (npp / 1e6) * (npp / 1e6);
+            let (a, b) = (ink as f64 * px, theirs_ink as f64 * px);
+            let off = if b > 0.0 { (a - b).abs() / b } else { 1.0 };
+            println!(
+                "{set}: {layer}: ours {a:.1} mm², Altium's {b:.1} mm², {:.2}% apart",
+                off * 100.0
+            );
+            let bound = AREA_BOUNDS
+                .iter()
+                .find(|(l, _)| *l == layer.as_str())
+                .map_or(0.01, |(_, b)| *b);
+            if off >= bound {
+                failed.push(format!(
+                    "{set}: {layer}: copper {:.2}% from Altium's",
+                    off * 100.0
+                ));
+            }
+            continue;
+        }
         let mm = |px: i64, py: i64| {
             (
                 (minx as f64 + (px as f64 + 0.5) * npp) / 1e6,
@@ -2835,6 +3016,113 @@ fn the_gate_rounds_replay() {
             drc["result"]["warnings"]
         );
     }
+}
+
+/// gbpp's board text, imported and exported, sits where its designer's
+/// own Gerbers draw it (#1685). For each board-level text on the top and
+/// bottom silk, the strokes about its place in ryueda's silk Gerber and
+/// in Altium's (after the outlines' offset) are boxed: across the
+/// reading direction their edges are within 0.1 mm, and along it the
+/// box's nearer end is within 0.35 mm. Only one end is held, because
+/// ryueda's stroke font is longer than Altium's. And ryueda draws
+/// mirrored text unmirrored, so a mirrored string's glyphs run the other
+/// way in its box (CHG5V+'s `+`, inset 0.32 mm, sits where Altium's `C`
+/// does). Before ryueda 23.B every string was centred on its corner:
+/// 0.4 mm off across, and half its length along.
+#[test]
+#[ignore = "needs the fetched import corpus: scripts/fetch-import-corpus.sh --no-kicad"]
+fn pinned_gbpp_text_sits_where_altium_draws_it() {
+    let src = corpus().join("altium-projects/gbpp/001/gbpp.PrjPcb");
+    let gerbers = corpus().join("altium-projects/gbpp/gbpp-001_rev0_20210808_gerber.zip.d");
+    if !src.exists() || !gerbers.exists() {
+        assert!(
+            std::env::var("RYUEDA_REQUIRE_ALTIUM").as_deref() != Ok("1"),
+            "gbpp isn't fetched: run scripts/fetch-import-corpus.sh"
+        );
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("p");
+    std::fs::create_dir_all(&root).unwrap();
+    ok(&root, &["init"]);
+    let a = ok(&root, &["import", "design", src.to_str().unwrap()]);
+    let board = a["boards"][0].as_str().unwrap().to_owned();
+    let fab = tmp.path().join("fab");
+    ok(
+        &root,
+        &[
+            "board",
+            "export",
+            &board,
+            "--out",
+            fab.to_str().unwrap(),
+            "--allow-errors",
+        ],
+    );
+    let read = |p: &Path| strokes::read(&std::fs::read_to_string(p).unwrap());
+    // The offset from Altium's frame to ryueda's: the outlines' lower lefts.
+    let (alt_o, ryu_o) = (
+        strokes::lower_left(&read(&gerbers.join("main.GM1"))),
+        strokes::lower_left(&read(&fab.join("main-profile.gm1"))),
+    );
+    let off = [ryu_o[0] - alt_o[0], ryu_o[1] - alt_o[1]];
+    let mut seen = 0;
+    for (layer, alt, ryu) in [
+        ("silk.top", "main.GTO", "main-silk-top.gto"),
+        ("silk.bottom", "main.GBO", "main-silk-bottom.gbo"),
+    ] {
+        let a: Vec<strokes::Seg> = read(&gerbers.join(alt))
+            .into_iter()
+            .map(|s| [s[0] + off[0], s[1] + off[1], s[2] + off[0], s[3] + off[1]])
+            .collect();
+        let r = read(&fab.join(ryu));
+        let dir = root.join("boards").join(&board).join("drawings");
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        files.sort();
+        for f in files {
+            let d: Value = serde_json::from_slice(&std::fs::read(f).unwrap()).unwrap();
+            if d["type"] != "text" || d["layer"] != layer {
+                continue;
+            }
+            let text = d["text"].as_str().unwrap();
+            let at = [
+                d["at"][0].as_f64().unwrap() / 1e6,
+                d["at"][1].as_f64().unwrap() / 1e6,
+            ];
+            let rot = d["rotation_mdeg"].as_i64().unwrap();
+            let size = d["size_nm"][0].as_f64().unwrap() / 1e6;
+            // A window about the place, wider than either font's string.
+            let n = text.chars().count() as f64;
+            let half = [n * size * 0.6 + 0.3, size / 2.0 + 0.15];
+            let deg = rot as f64 / 1000.0;
+            let (Some(ab), Some(rb)) = (
+                strokes::within(&a, at, deg, half),
+                strokes::within(&r, at, deg, half),
+            ) else {
+                panic!("{layer} {text}: no strokes about {at:?} in one of the Gerbers");
+            };
+            let along_x = rot.rem_euclid(180_000) == 0;
+            let (u, v) = if along_x { (0, 1) } else { (1, 0) };
+            let along = (ab[u] - rb[u]).abs().min((ab[u + 2] - rb[u + 2]).abs());
+            let across = (ab[v] - rb[v]).abs().max((ab[v + 2] - rb[v + 2]).abs());
+            println!(
+                "{layer} {text:>8} ryueda {rb:.2?} Altium {ab:.2?} along {along:.3} across {across:.3} mm"
+            );
+            assert!(
+                across < 0.1,
+                "{layer} {text}: {across:.3} mm across from Altium's"
+            );
+            assert!(
+                along < 0.35,
+                "{layer} {text}: {along:.3} mm along from Altium's"
+            );
+            seen += 1;
+        }
+    }
+    assert_eq!(seen, 6, "gbpp's six board texts");
 }
 
 /// LimeSDR-USB's vias as its PcbDoc stores them (ryueda 22.B, #1402's

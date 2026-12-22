@@ -28,12 +28,23 @@ pub fn list<T: Serialize>(ops: Option<Ops<T>>) -> Option<Value> {
     ops.map(|o| Value::Array(crate::input::values(&o.0)))
 }
 
-/// An unplated hole (`board hole add --ops`).
+/// A hole (`board hole add --ops`): unplated, or plated with its ring.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HoleAsk {
     pub at: Point,
     pub drill: Length,
+    /// Plated, with a ring `pad` wide (#1383).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plated: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pad: Option<Length>,
+    /// A plated hole's net (#1383).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net: Option<String>,
+    /// A plated hole's ring where nothing of its net connects (#1382).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unused: Option<crate::footprint::Unused>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
 }
@@ -206,6 +217,92 @@ pub struct StackupAsk {
     pub layers: Vec<StackLayerAsk>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roughness_nm: Option<i64>,
+    /// The via spans the board may make (ryueda 19.D).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spans: Option<Vec<SpanAsk>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish: Option<super::stackup::Finish>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask_colour: Option<super::stackup::Colour>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silk_colour: Option<super::stackup::Colour>,
+    /// The finished board's thickness tolerance, millionths.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thickness_tolerance_ppm: Option<i64>,
+}
+
+/// A via span a stackup allows (ryueda 19.D): its copper layers (`top`,
+/// `in1` …, `bottom`), kind, and drill and diameter as lengths.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SpanAsk {
+    pub id: String,
+    pub from: String,
+    pub to: String,
+    pub kind: super::stackup::SpanKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drill_nm: Option<Length>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diameter_nm: Option<Length>,
+}
+
+/// `board edit --stackup`: a stackup, or `template:<name>`, a template
+/// fitted to the board (ryueda 19.D).
+#[derive(Clone, Debug, PartialEq)]
+pub enum StackupArg {
+    Template(String),
+    Stack(StackupAsk),
+}
+
+impl Serialize for StackupArg {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        match self {
+            StackupArg::Template(t) => s.serialize_str(t),
+            StackupArg::Stack(x) => x.serialize(s),
+        }
+    }
+}
+
+impl JsonSchema for StackupArg {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "StackupArg".into()
+    }
+
+    fn json_schema(g: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let stack = g.subschema_for::<StackupAsk>();
+        schemars::json_schema!({
+            "description": "A stackup, or \"template:<name>\" (`preset stackups` lists them).",
+            "anyOf": [stack, {"type": "string", "pattern": "^template:"}]
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for StackupArg {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<StackupArg, D::Error> {
+        use serde::de::{self, MapAccess, Visitor};
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = StackupArg;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a stackup object, or \"template:<name>\"")
+            }
+            fn visit_str<E: de::Error>(self, s: &str) -> std::result::Result<StackupArg, E> {
+                if s.starts_with("template:") {
+                    Ok(StackupArg::Template(s.to_owned()))
+                } else {
+                    Err(E::invalid_value(de::Unexpected::Str(s), &self))
+                }
+            }
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> std::result::Result<StackupArg, A::Error> {
+                StackupAsk::deserialize(de::value::MapAccessDeserializer::new(map))
+                    .map(StackupArg::Stack)
+            }
+        }
+        d.deserialize_any(V)
+    }
 }
 
 /// One layer of a stackup.
@@ -222,6 +319,12 @@ crate::tagged_by!(StackLayerAsk, "kind" { "copper" => Copper, "dielectric" => Di
 #[serde(deny_unknown_fields)]
 pub struct CopperAsk {
     pub thickness_nm: Length,
+    /// What it carries (ryueda 19.D): signal when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<super::stackup::Role>,
+    /// A plane's nets, by board net name (`rail:gnd`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nets: Option<Vec<String>>,
 }
 
 /// A dielectric layer.
@@ -229,6 +332,9 @@ pub struct CopperAsk {
 #[serde(deny_unknown_fields)]
 pub struct DielectricAsk {
     pub thickness_nm: Length,
+    /// A core or a prepreg (ryueda 19.D).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub form: Option<super::stackup::Form>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -300,6 +406,13 @@ pub struct PourAsk {
     pub thermal_gap: Option<Length>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thermal_spoke: Option<Length>,
+    /// The spokes its connections keep at most and want: 2, 3 or 4
+    /// (ryueda 16.C).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spokes: Option<crate::input::Whole>,
+    /// Their turn off the pads' axes, whole degrees: 0 or 45.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spoke_angle: Option<crate::input::Whole>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub islands: Option<super::pour::Islands>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -848,7 +961,10 @@ mod tests {
         assert_eq!(e.details["pointer"], "/ops/1/at");
         let e = read::<Ops<HoleAsk>>(json!([{"at": ["1", "1"], "dril": "1"}]), "/ops").unwrap_err();
         assert_eq!(e.details["pointer"], "/ops/0/dril");
-        assert_eq!(e.details["known"], json!(["at", "drill", "id"]));
+        assert_eq!(
+            e.details["known"],
+            json!(["at", "drill", "plated", "pad", "net", "unused", "id"])
+        );
         let e = read::<Ops<HoleAsk>>(json!([{"at": ["1", "1"]}]), "/ops").unwrap_err();
         assert_eq!(e.details["pointer"], "/ops/0/drill");
         // The list the code that applies them reads.
@@ -1153,7 +1269,15 @@ mod tests {
         assert_eq!(e.details["pointer"], "/stackup/layer", "{e:?}");
         assert_eq!(
             e.details["known"],
-            json!(["layers", "roughness_nm"]),
+            json!([
+                "layers",
+                "roughness_nm",
+                "spans",
+                "finish",
+                "mask_colour",
+                "silk_colour",
+                "thickness_tolerance_ppm"
+            ]),
             "{e:?}"
         );
         let e =
@@ -1257,7 +1381,11 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(e.details["pointer"], "/ops/0/connect", "{e:?}");
-        assert_eq!(e.details["known"], json!(["thermal", "solid"]), "{e:?}");
+        assert_eq!(
+            e.details["known"],
+            json!(["thermal", "solid", "none"]),
+            "{e:?}"
+        );
         let e =
             read::<crate::input::Ops<PourAsk>>(json!([{"layer": "top", "whole": true}]), "/ops")
                 .unwrap_err();
@@ -1354,5 +1482,194 @@ mod tests {
                 .contains(&json!("text")),
             "{e:?}"
         );
+    }
+
+    /// The property names of `T`'s schema.
+    fn properties<T: JsonSchema>() -> std::collections::BTreeSet<String> {
+        let v = schemars::schema_for!(T).to_value();
+        v["properties"]
+            .as_object()
+            .unwrap_or_else(|| panic!("{v}"))
+            .keys()
+            .cloned()
+            .collect()
+    }
+
+    /// Every key a file value serializes, each mapped to the ask field
+    /// (or fields) that sets it: a field a later change adds to the file
+    /// fails here until the ask takes it (the review of #1947).
+    fn every_key_is_asked(
+        file: &Value,
+        asked: &std::collections::BTreeSet<String>,
+        map: &[(&str, &[&str])],
+        what: &str,
+    ) {
+        for k in file.as_object().unwrap().keys() {
+            let to: Vec<&str> = match map.iter().find(|(f, _)| f == k) {
+                Some((_, to)) => to.to_vec(),
+                None => vec![k.as_str()],
+            };
+            for t in to {
+                assert!(
+                    asked.contains(t),
+                    "{what}: the file's {k} has no ask field {t}: add it to the ask"
+                );
+            }
+        }
+    }
+
+    /// A stackup with every field main's file type has, written as the
+    /// file writes it, reads back as the ask unchanged (spans, finish,
+    /// colours, tolerance, copper roles and nets, dielectric forms).
+    #[test]
+    fn a_full_stackup_file_reads_as_the_ask() {
+        use super::super::file::CopperLayer;
+        use super::super::stackup::{
+            Colour, Finish, Form, Role, Span, SpanKind, StackLayer, Stackup,
+        };
+        let file = Stackup {
+            layers: vec![
+                StackLayer::Copper {
+                    thickness_nm: 35_000,
+                    role: Role::Mixed,
+                    nets: vec!["rail:gnd".into()],
+                },
+                StackLayer::Dielectric {
+                    thickness_nm: 1_500_000,
+                    form: Some(Form::Core),
+                    material: Some("FR-4".into()),
+                    er_ppm: Some(4_500_000),
+                    loss_ppm: Some(20_000),
+                    er_at_hz: Some(1_000_000_000),
+                },
+                StackLayer::copper(35_000),
+            ],
+            roughness_nm: Some(500),
+            spans: Some(vec![Span {
+                id: "through".into(),
+                from: CopperLayer::Top,
+                to: CopperLayer::Bottom,
+                kind: SpanKind::Through,
+                drill_nm: Some(300_000),
+                diameter_nm: Some(600_000),
+            }]),
+            finish: Some(Finish::Enig),
+            mask_colour: Some(Colour::Black),
+            silk_colour: Some(Colour::White),
+            thickness_tolerance_ppm: Some(100_000),
+        };
+        let v = serde_json::to_value(&file).unwrap();
+        same::<StackupAsk>(v.clone());
+        same::<StackupArg>(v);
+        same::<StackupArg>(json!("template:jlc-4l"));
+    }
+
+    /// A pour with every field set: each of its keys is an ask field
+    /// (spokes and spoke_angle among them), and so is every key
+    /// `pourcmd` reads from an ask.
+    #[test]
+    fn every_pour_field_is_asked() {
+        use super::super::file::{Contour, CopperLayer};
+        use super::super::pour::{Connect, Islands, Pour, ThermalRule};
+        let file = Pour {
+            net: "gnd".into(),
+            layer: CopperLayer::Bottom,
+            contour: Some(Contour {
+                start: [0, 0],
+                edges: Vec::new(),
+            }),
+            cutouts: vec![Contour {
+                start: [0, 0],
+                edges: Vec::new(),
+            }],
+            whole: true,
+            priority: 2,
+            clearance_nm: Some(200_000),
+            min_width_nm: Some(150_000),
+            connect: Connect::Solid,
+            thermal: Some(ThermalRule {
+                gap_nm: 250_000,
+                spoke_nm: 300_000,
+            }),
+            spokes: Some(3),
+            spoke_angle: Some(45),
+            islands: Islands::Keep,
+        };
+        let asked = properties::<PourAsk>();
+        every_key_is_asked(
+            &serde_json::to_value(&file).unwrap(),
+            &asked,
+            &[
+                ("clearance_nm", &["clearance"]),
+                ("min_width_nm", &["min_width"]),
+                ("thermal", &["thermal_gap", "thermal_spoke"]),
+                // `pour edit --cutouts`' alone: no ask makes them.
+                ("cutouts", &[]),
+            ],
+            "pour",
+        );
+        let walker = include_str!("pourcmd.rs");
+        for k in keys_read(walker) {
+            assert!(
+                k == "cutouts" || asked.contains(&k),
+                "pourcmd reads {k}, which PourAsk lacks"
+            );
+        }
+        same::<PourAsk>(
+            json!({"net": "gnd", "layer": "top", "whole": true, "spokes": 2, "spoke_angle": "45"}),
+        );
+    }
+
+    /// A plated hole with every field set: each of its keys is an ask
+    /// field (plated, pad, net, unused), and so is every key `hole_add`
+    /// reads from an ask.
+    #[test]
+    fn every_hole_field_is_asked() {
+        use super::super::file::{Hole, McadItem};
+        let file = Hole {
+            at: [1, 2],
+            drill_nm: 3_000_000,
+            plated: true,
+            pad_nm: Some(5_000_000),
+            net: Some("gnd".into()),
+            unused: crate::footprint::Unused::Remove,
+            mcad: Some(McadItem { item: "h1".into() }),
+        };
+        let asked = properties::<HoleAsk>();
+        every_key_is_asked(
+            &serde_json::to_value(&file).unwrap(),
+            &asked,
+            &[
+                ("drill_nm", &["drill"]),
+                ("pad_nm", &["pad"]),
+                // An envelope's holes alone carry it (ryueda 9.C).
+                ("mcad", &[]),
+            ],
+            "hole",
+        );
+        let route = include_str!("route.rs");
+        let start = route.find("pub fn hole_add(").unwrap();
+        let end = start + route[start..].find("\n}\n").unwrap();
+        for k in keys_read(&route[start..end]) {
+            assert!(
+                asked.contains(&k),
+                "hole_add reads {k}, which HoleAsk lacks"
+            );
+        }
+        same::<HoleAsk>(
+            json!({"at": ["1", "1"], "drill": "1", "plated": true, "pad": "2", "net": "gnd", "unused": "remove"}),
+        );
+    }
+
+    /// The keys `field(a, "…")` and `parsed::<…>(a, "…", …)` read.
+    fn keys_read(src: &str) -> std::collections::BTreeSet<String> {
+        let mut out = std::collections::BTreeSet::new();
+        for (i, _) in src.match_indices("(a, \"") {
+            let rest = &src[i + 5..];
+            if let Some(end) = rest.find('"') {
+                out.insert(rest[..end].to_owned());
+            }
+        }
+        out
     }
 }

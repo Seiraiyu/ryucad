@@ -4,8 +4,8 @@
 //! Latin-1 spreadsheet, a PLM's JSON item export, a JSON Lines dump and a
 //! nested XML BOM in windows-1252, and a revision history for the item
 //! master (dates in two patterns, released and in-work revisions, labels in
-//! and out of the letters scheme), each read through a mapping written for
-//! it. Written by us, nothing from a customer or vendor.
+//! and out of the letters scheme), and an ECAD component export with
+//! partial maker data, each read through a mapping written for it. Written by us, nothing from a customer or vendor.
 //! `UPDATE_FIXTURES=1` writes them.
 
 use ryuplm::proto::Request;
@@ -26,6 +26,14 @@ const KICAD: &str = "\"Id\";\"Designator\";\"Footprint\";\"Quantity\";\"Designat
 1;\"R1,R2\";\"Resistor_SMD:R_0603\";2;\"4k7\";;\"OD-0603-4K7\"\n\
 2;\"C1\";\"Capacitor_SMD:C_0402\";1;\"1u\";;\"FD-0402-105\"\n\
 3;\"J1\";\"Connector:USB_C\";1;\"USB-C\";;\"CN-USBC-16\"\n";
+
+/// An ECAD tool's component export (#1445, #1446): maker data for some
+/// parts only, a lifecycle for all, no make/buy column.
+const ECAD: &str = "\"Library Ref\",\"Description\",\"Manufacturer 1\",\"Manufacturer Part Number 1\",\"Lifecycle\"\r\n\
+\"RES-0603-22R\",\"Resistor, 22R, 0603\",\"Ohmcraft Demo\",\"OD-0603-22R\",\"Production\"\r\n\
+\"CAP-0402-1U\",\"Capacitor, 1u, 0402\",\"\",\"FD-0402-105\",\"Production\"\r\n\
+\"CON-HDR-2X5\",\"Header, 2x5, 1.27 mm\",\"\",\"\",\"Production\"\r\n\
+\"IC-LDO-3V3\",\"LDO regulator, 3.3 V\",\"Silicon Demo\",\"SD-LDO-33\",\"Production\"\r\n";
 
 const INDENTED: &str = "Level,Part Number,Description,Qty,Find\n\
 0,ASM-1000,Gearbox,,\n\
@@ -230,6 +238,18 @@ fn mappings() -> Vec<(&'static str, Value)> {
             "bom": {"root": "PCBA-200", "quantity": "Quantity", "refdes": "Designator"}}),
         ),
         (
+            "ecad",
+            json!({"format": 4, "kind": "ryuplm.import",
+            "reader": {"type": "csv", "file": "ecad*.csv", "delimiter": ","},
+            "key": "Library Ref",
+            "fields": {"name": {"from": "Library Ref"}, "description": {"from": "Description"},
+                "make_buy": {"value": "buy"},
+                "aml.0.manufacturer": {"from": "Manufacturer 1"}, "aml.0.mpn": {"from": "Manufacturer Part Number 1"},
+                "aml.0.status": {"from": "Lifecycle", "values": {"Production": "active"}}},
+            "class": "electronic", "numbers": "assign", "scheme": "elec",
+            "aml": {"incomplete": "skip"}}),
+        ),
+        (
             "indented",
             json!({"format": 1, "kind": "ryuplm.import",
             "reader": {"type": "csv", "file": "indented*.csv"},
@@ -346,6 +366,7 @@ fn fixtures() -> Vec<(String, Vec<u8>)> {
     let mut f = vec![
         ("altium-bom.csv".to_owned(), ALTIUM.as_bytes().to_vec()),
         ("kicad-bom.csv".to_owned(), KICAD.as_bytes().to_vec()),
+        ("ecad-parts.csv".to_owned(), ECAD.as_bytes().to_vec()),
         ("indented-bom.csv".to_owned(), INDENTED.as_bytes().to_vec()),
         ("item-master.xlsx".to_owned(), master()),
         ("latin1-items.csv".to_owned(), latin1(LATIN1)),
@@ -581,6 +602,57 @@ fn each_fixture_imports_through_its_mapping_and_again_writes_nothing() {
         .filter_map(|f| f["code"].as_str())
         .collect();
     assert!(!codes.contains(&"part_number_unschemed"), "{c}");
+}
+
+/// #1445, #1446: an ECAD export with partial maker data and no make/buy
+/// column imports through its mapping alone, with no script before it.
+#[test]
+fn an_ecad_export_with_partial_maker_data_imports_through_its_mapping_alone() {
+    let (_d, root) = catalogue();
+    let e = run(&root, "ecad", "ecad-parts.csv");
+    let checked = ask(
+        &root,
+        Request::ImportCheck {
+            name: "ecad".into(),
+            file: dir().join("ecad-parts.csv").display().to_string(),
+            limit: Some(1),
+        },
+    )
+    .unwrap();
+    assert_eq!(checked["aml_incomplete"]["count"], 2, "check says it too");
+    assert_eq!(
+        checked["aml_incomplete"]["first"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(e["created"]["count"], 4, "{e}");
+    assert_eq!(e["aml_incomplete"]["count"], 2, "{e}");
+    let missing: Vec<(&Value, &Value)> = e["aml_incomplete"]["first"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| (&w["details"]["key"], &w["details"]["missing"]))
+        .collect();
+    assert_eq!(
+        missing,
+        [
+            (&json!("CAP-0402-1U"), &json!("manufacturer")),
+            (&json!("CON-HDR-2X5"), &json!("manufacturer and mpn"))
+        ]
+    );
+    for c in e["created"]["first"].as_array().unwrap() {
+        let it = ask(
+            &root,
+            Request::ItemShow {
+                item: c["number"].as_str().unwrap().into(),
+            },
+        )
+        .unwrap()["item"]
+            .clone();
+        assert_eq!(it["make_buy"], "buy", "{it}");
+        let entries = it["aml"].as_array().map_or(0, Vec::len);
+        let partial = matches!(c["key"].as_str(), Some("CAP-0402-1U" | "CON-HDR-2X5"));
+        assert_eq!(entries, usize::from(!partial), "{it}");
+    }
 }
 
 #[test]

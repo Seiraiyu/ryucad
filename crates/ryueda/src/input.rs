@@ -25,22 +25,17 @@ thread_local! {
 /// `/ops`).
 pub fn read<T: DeserializeOwned>(value: serde_json::Value, at: &str) -> Result<T> {
     INNER.with(|i| i.borrow_mut().clear());
-    serde_path_to_error::deserialize(value).map_err(|e| fault(&e, at, Code::InvalidParam))
+    serde_path_to_error::deserialize(value).map_err(|e| fault(&e, at, "", Code::InvalidParam))
 }
 
 /// A request's params read from the wire: a fault is `invalid_document`,
 /// as it was, now with its pointer below the params.
 pub fn read_request<T: DeserializeOwned>(value: serde_json::Value) -> Result<T> {
     INNER.with(|i| i.borrow_mut().clear());
-    serde_path_to_error::deserialize(value).map_err(|e| {
-        let mut err = fault(&e, "", Code::InvalidDocument);
-        // `{"method", "params"}`: the pointer is the params'.
-        if let Some(p) = err.details.get("pointer").and_then(|p| p.as_str()) {
-            let p = p.strip_prefix("/params").unwrap_or(p).to_owned();
-            err = err.with("pointer", if p.is_empty() { "/".to_owned() } else { p });
-        }
-        err
-    })
+    // `{"method", "params"}`: the pointer is the params', in the message
+    // and the details alike.
+    serde_path_to_error::deserialize(value)
+        .map_err(|e| fault(&e, "", "/params", Code::InvalidDocument))
 }
 
 /// An internally tagged op's fields (`{"op": "add", …}` less its `op`) read
@@ -102,12 +97,25 @@ fn names_after(text: &str, marker: &str) -> Vec<String> {
         .collect()
 }
 
-/// The error for a fault read below `at`: its pointer, what was wanted
-/// and, for an unknown field or variant, the names known.
-fn fault(e: &serde_path_to_error::Error<serde_json::Error>, at: &str, code: Code) -> Error {
+/// The error for a fault read below `at`, `strip` taken off the front of
+/// its path (a request's `/params`): its pointer, what was wanted and,
+/// for an unknown field or variant, the names known.
+fn fault(
+    e: &serde_path_to_error::Error<serde_json::Error>,
+    at: &str,
+    strip: &str,
+    code: Code,
+) -> Error {
     let msg = message(e.inner());
     let below = INNER.with(|i| std::mem::take(&mut *i.borrow_mut()));
-    let mut pointer = format!("{at}{}{below}", pointer_of(e.path()));
+    let path = format!("{}{below}", pointer_of(e.path()));
+    let path = match path.strip_prefix(strip) {
+        Some(rest) if !strip.is_empty() && (rest.is_empty() || rest.starts_with('/')) => {
+            rest.to_owned()
+        }
+        _ => path,
+    };
+    let mut pointer = format!("{at}{path}");
     let quoted = |m: &str| m.split('`').nth(1).map(str::to_owned);
     // An unknown field is in the path already; a missing one isn't.
     let named = msg
@@ -234,6 +242,53 @@ impl<'de> Deserialize<'de> for Angle {
             }
             fn visit_str<E: de::Error>(self, s: &str) -> std::result::Result<Angle, E> {
                 Ok(Angle::Text(s.to_owned()))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+/// A whole number, or its text (`"3"`), as the walkers read counts:
+/// their ranges are the walkers' to judge, with their own messages.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum Whole {
+    N(i64),
+    Text(String),
+}
+
+impl JsonSchema for Whole {
+    fn schema_name() -> Cow<'static, str> {
+        "Whole".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "description": "A whole number, or its text.",
+            "type": ["integer", "string"],
+            "examples": [3, "3"]
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for Whole {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Whole, D::Error> {
+        struct V;
+        impl Visitor<'_> for V {
+            type Value = Whole;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a whole number")
+            }
+            fn visit_i64<E: de::Error>(self, n: i64) -> std::result::Result<Whole, E> {
+                Ok(Whole::N(n))
+            }
+            fn visit_u64<E: de::Error>(self, n: u64) -> std::result::Result<Whole, E> {
+                i64::try_from(n)
+                    .map(Whole::N)
+                    .map_err(|_| E::custom("a number past i64"))
+            }
+            fn visit_str<E: de::Error>(self, s: &str) -> std::result::Result<Whole, E> {
+                Ok(Whole::Text(s.to_owned()))
             }
         }
         d.deserialize_any(V)

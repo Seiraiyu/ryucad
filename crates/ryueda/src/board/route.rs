@@ -36,9 +36,11 @@ pub type Nets = crate::netref::Index;
 
 /// The design's nets as the board names them.
 pub fn nets(p: &Project, design: &Id) -> Result<Nets> {
-    Ok(crate::netref::Index::of(&crate::netlist::flatten(
-        p, design,
-    )?))
+    let _s = crate::profile::stage("board.nets");
+    // The project value's memo (ryueda 21.B): a write's flatten, once
+    // (ryueda 21.D).
+    let flat = crate::netlist::flattened(p, design)?;
+    Ok(crate::netref::Index::of(&flat))
 }
 
 /// The net `text` names, as boards store it: `None` when it names none,
@@ -54,24 +56,37 @@ pub fn nets_named(p: &Project, design: &Id, texts: &[String]) -> Result<Vec<Stri
         return Ok(Vec::new());
     }
     let n = nets(p, design)?;
-    texts.iter().map(|t| net_of(&n, design, t)).collect()
+    net_list(&n, design, texts)
 }
 
 /// A board reference with its net read as `net_of` reads it (ryueda
 /// 18.B): `net:<text>` and `<board>:net:<text>` name the net by its ID
 /// after; any other reference is itself.
 pub fn net_ref(p: &Project, design: &Id, board: &str, r: &str) -> Result<String> {
-    let (head, text) = if let Some(t) = r.strip_prefix("net:") {
-        ("net:".to_owned(), t)
-    } else if let Some(t) = r.strip_prefix(board).and_then(|x| x.strip_prefix(":net:")) {
-        (format!("{board}:net:"), t)
-    } else {
-        return Ok(r.to_owned());
-    };
-    Ok(format!(
-        "{head}{}",
-        net_of(&nets(p, design)?, design, text)?
-    ))
+    Ok(net_refs(p, design, board, &[r])?.remove(0))
+}
+
+/// [`net_ref`] of each of `refs`, the design's nets read once, and only
+/// when one of them names a net (#1757).
+pub fn net_refs(p: &Project, design: &Id, board: &str, refs: &[&str]) -> Result<Vec<String>> {
+    let mut nets_read: Option<Nets> = None;
+    let mut out = Vec::with_capacity(refs.len());
+    for r in refs {
+        let (head, text) = if let Some(t) = r.strip_prefix("net:") {
+            ("net:".to_owned(), t)
+        } else if let Some(t) = r.strip_prefix(board).and_then(|x| x.strip_prefix(":net:")) {
+            (format!("{board}:net:"), t)
+        } else {
+            out.push((*r).to_owned());
+            continue;
+        };
+        if nets_read.is_none() {
+            nets_read = Some(nets(p, design)?);
+        }
+        let n = nets_read.as_ref().expect("read above");
+        out.push(format!("{head}{}", net_of(n, design, text)?));
+    }
+    Ok(out)
 }
 
 /// The net `text` names: its ID (with or without the design's prefix),
@@ -85,6 +100,38 @@ pub fn net_of(nets: &Nets, design: &Id, text: &str) -> Result<String> {
         format!("design {design} has no net {text}; `ryueda netlist` lists its nets (a rail by its name, `rail:<name>` or `rail:<id>`) and `ryueda board show B --pads` each pad's"),
     )
     .with("net", text))
+}
+
+/// Each of `texts` read as `net_of` reads it, but a text that names no
+/// net and holds commas is read as a list (#1706): `--net rail:gnd,SDA`
+/// as two repeats. A whole text naming a net is that net, so a net whose
+/// name holds a comma still works; a part of a list that names none is
+/// refused by its own name.
+pub fn net_list(nets: &Nets, design: &Id, texts: &[String]) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    for t in texts {
+        if let Some(id) = net_named(nets, design, t)? {
+            out.push(id);
+            continue;
+        }
+        if !t.contains(',') {
+            out.push(net_of(nets, design, t)?);
+            continue;
+        }
+        for part in t.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            match net_named(nets, design, part)? {
+                Some(id) => out.push(id),
+                None => {
+                    return Err(Error::new(
+                        Code::BoardNetNotFound,
+                        format!("design {design} has no net {part} (in the list {t}); `ryueda netlist` lists its nets, and a net whose name holds a comma takes a --net of its own"),
+                    )
+                    .with("net", part));
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn layer_of(v: Option<&Value>, n: usize) -> Result<CopperLayer> {
@@ -328,7 +375,10 @@ pub fn track_add(
             .and_then(Value::as_str)
             .ok_or_else(|| invalid(format!("track {i} needs a net"), "net"))?;
         let net = net_of(&nets, &file.design, net)?;
-        let layer = layer_of(field(a, "layer"), super::stackup::copper_count(file))?;
+        let layer = layer_of(
+            field(a, "layer"),
+            super::stackup::copper_count(&p.presets, file),
+        )?;
         let width = match field(a, "width") {
             None => rules.track_width_default(Some(net.as_str())).value,
             Some(v) => positive(v, unit, "width")?,
@@ -406,7 +456,10 @@ pub fn track_edit(
         t.net = net_of(&nets(p, &file.design)?, &file.design, n)?;
     }
     if let Some(l) = layer {
-        t.layer = layer_of(Some(&json!(l)), super::stackup::copper_count(file))?;
+        t.layer = layer_of(
+            Some(&json!(l)),
+            super::stackup::copper_count(&p.presets, file),
+        )?;
     }
     if let Some(wd) = width {
         t.width_nm = positive(&json!(wd), unit, "width")?;
@@ -465,6 +518,7 @@ pub(crate) fn delete(
             DRAWINGS => b.drawings.contains_key(&rid),
             super::file::POURS => b.pours.contains_key(&rid),
             crate::si::channel::CHANNELS => b.channels.contains_key(&rid),
+            crate::board::document::DOCUMENTS => b.documents.contains_key(&rid),
             _ => b.holes.contains_key(&rid),
         };
         if !held {
@@ -528,7 +582,7 @@ pub fn via_edit(
     let p = session.project();
     let unit = p.manifest.default_unit;
     let b = &p.boards[&id];
-    let n = super::stackup::copper_count(board_of(b)?);
+    let n = super::stackup::copper_count(&p.presets, board_of(b)?);
     let vid = Id::parse(via, "via")?;
     let mut v = b
         .vias
@@ -631,7 +685,7 @@ pub fn via_add(
             taken.contains(s)
         })?;
         taken.insert(vid.to_string());
-        let n = super::stackup::copper_count(file);
+        let n = super::stackup::copper_count(&p.presets, file);
         let end = |param: &str| -> Result<Option<CopperLayer>> {
             field(a, param)
                 .map(|v| {
@@ -684,6 +738,8 @@ pub fn hole_add(
     let p = session.project();
     let unit = p.manifest.default_unit;
     let b = &p.boards[&id];
+    let file = board_of(b)?;
+    let nets = nets(p, &file.design)?;
     let mut taken: BTreeSet<String> = b.holes.keys().map(ToString::to_string).collect();
     let mut w = Writes::default();
     let mut made = Vec::new();
@@ -697,6 +753,58 @@ pub fn hole_add(
             unit,
             "drill",
         )?;
+        // #1383: plated, with a ring and perhaps a net.
+        let plated = field(a, "plated").and_then(Value::as_bool).unwrap_or(false);
+        let pad = field(a, "pad")
+            .filter(|v| !v.is_null())
+            .map(|v| positive(v, unit, "pad"))
+            .transpose()?;
+        let net = field(a, "net")
+            .and_then(Value::as_str)
+            .map(|n| net_of(&nets, &file.design, n))
+            .transpose()?;
+        match (plated, pad) {
+            (true, None) => {
+                return Err(invalid(
+                    format!("hole {i} is plated: give --pad, its ring's diameter"),
+                    "pad",
+                ));
+            }
+            (false, Some(_)) => {
+                return Err(invalid(
+                    format!("hole {i}: --pad is a plated hole's (add --plated)"),
+                    "pad",
+                ));
+            }
+            (true, Some(d)) if d <= drill => {
+                return Err(invalid(
+                    format!("hole {i}'s --pad is wider than its --drill"),
+                    "pad",
+                ));
+            }
+            _ => {}
+        }
+        if net.is_some() && !plated {
+            return Err(invalid(
+                format!("hole {i}: --net is a plated hole's (add --plated)"),
+                "net",
+            ));
+        }
+        let unused = match field(a, "unused").and_then(Value::as_str) {
+            None => crate::footprint::Unused::Keep,
+            Some(text) => crate::footprint::Unused::parse(text).ok_or_else(|| {
+                invalid(
+                    format!("--unused is keep, remove or remove_keep_ends, not {text}"),
+                    "unused",
+                )
+            })?,
+        };
+        if !unused.is_keep() && !plated {
+            return Err(invalid(
+                format!("hole {i}: --unused is a plated hole's (add --plated)"),
+                "unused",
+            ));
+        }
         let hid = new_id(field(a, "id").and_then(Value::as_str), "hole", |s| {
             taken.contains(s)
         })?;
@@ -705,6 +813,10 @@ pub fn hole_add(
             mcad: None,
             at,
             drill_nm: drill,
+            plated,
+            pad_nm: pad,
+            net,
+            unused,
         };
         w.put(route_path(&id, HOLES, &hid), &h, HOLE_KIND);
         made.push(json!({"id": hid, "reference": format!("{id}:hole/{hid}"), "hole": super::file::value(&h, HOLE_KIND)}));
@@ -744,6 +856,25 @@ mod net_tests {
         )
     }
 
+    /// A board's nets read twice flatten the design once (ryueda 21.D:
+    /// `board.nets` was 74-87 ms of a scale-board write, twice in a route).
+    #[test]
+    fn the_nets_read_twice_flatten_once() {
+        let (_d, p, id) = crate::board::shapes::tests::placed();
+        let design = super::board_of(&p.boards[&id]).unwrap().design.clone();
+        let count = || crate::netlist::FLATTENS.with(|c| c.get());
+        let before = count();
+        super::nets(&p, &design).unwrap();
+        let once = count();
+        super::nets(&p, &design).unwrap();
+        assert!(
+            once - before <= 1,
+            "{} flattens for one read",
+            once - before
+        );
+        assert_eq!(count(), once, "the second read flattened again");
+    }
+
     #[test]
     fn a_net_is_named_by_its_id_a_rail_by_its_name() {
         // gate-kicad-1: `--net rail:+5V` and `rail:GND` were refused.
@@ -764,6 +895,29 @@ mod net_tests {
         // a rail's.
         assert_eq!(net_of(&n, &d, "GND").unwrap(), "rail:vutgvrxr72");
         assert!(net_of(&n, &d, "rail:A0").is_err());
+    }
+
+    /// #1706: a list's text that names no net is read as nets by commas;
+    /// a whole text naming a net is that net; a missing part is named.
+    #[test]
+    fn a_net_list_reads_commas() {
+        let d = Id::parse("ch7buwfeyl", "design").unwrap();
+        let n = nets();
+        assert_eq!(
+            net_list(&n, &d, &["a0,rail:gnd".into()]).unwrap(),
+            [
+                net_of(&n, &d, "a0").unwrap(),
+                net_of(&n, &d, "rail:gnd").unwrap()
+            ]
+        );
+        assert_eq!(
+            net_list(&n, &d, &["a0".into(), "rail:gnd".into()]).unwrap(),
+            net_list(&n, &d, &["a0, rail:gnd".into()]).unwrap()
+        );
+        let e = net_list(&n, &d, &["a0,nope".into()]).unwrap_err();
+        assert_eq!(e.code, Code::BoardNetNotFound);
+        assert_eq!(e.details["net"], "nope");
+        assert!(e.message.contains("--net"), "{}", e.message);
     }
 
     #[test]

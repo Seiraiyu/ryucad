@@ -11,6 +11,9 @@ impl Workspace {
     pub fn load_branches(&mut self) {
         self.branches.branches_at = Some(Instant::now());
         self.branches.branches_waiting = true;
+        // The status line's branch comes from this reading too (#1756):
+        // its own waits for the answer.
+        self.branches.branch_list_waiting = true;
         self.send(
             Request::BranchList {},
             Route::Branches(branches::Asked::BranchList),

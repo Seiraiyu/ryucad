@@ -256,7 +256,7 @@ fn controlled(session: &mut Session, bid: &Id) -> Result<Vec<(Id, Channel, Optio
     let p = session.project();
     let b = &p.boards[bid];
     let file = crate::board::cmd::board_of(b)?;
-    let st = crate::board::stackup::of(file);
+    let st = crate::board::stackup::of(&p.presets, file);
     let has: std::collections::BTreeSet<String> = b
         .channels
         .values()

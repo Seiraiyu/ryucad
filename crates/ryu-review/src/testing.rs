@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 #[derive(Clone, Debug)]
 pub struct Seen {
@@ -107,6 +108,88 @@ impl Fake {
             }
         });
         Fake { url, seen }
+    }
+}
+
+/// An HTTP/1.0 stand-in for `POST …/documents/has` and
+/// `PUT …/documents/<blake3>` (#1452), answering as Python's
+/// `BaseHTTPRequestHandler` does: HTTP/1.0, no `Connection` header unless
+/// `close`, and the connection closed after each answer. After a `has` it
+/// holds the socket open `linger` without reading, so a client that
+/// pooled the connection sends its next request on one that is closing.
+/// `seen` is each request's method and path, as read.
+pub struct Http10 {
+    pub url: String,
+    pub seen: Arc<Mutex<Vec<(String, String)>>>,
+}
+
+impl Http10 {
+    pub fn start(close: bool, linger: Duration) -> Http10 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&seen);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let log = Arc::clone(&log);
+                // A connection each: one lingering never holds up the next.
+                std::thread::spawn(move || {
+                    let mut r = BufReader::new(stream.try_clone().unwrap());
+                    let mut line = String::new();
+                    if r.read_line(&mut line).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let mut words = line.split_whitespace();
+                    let method = words.next().unwrap_or("").to_owned();
+                    let path = words.next().unwrap_or("").to_owned();
+                    let mut len = 0usize;
+                    loop {
+                        let mut h = String::new();
+                        if r.read_line(&mut h).unwrap_or(0) == 0 {
+                            break;
+                        }
+                        let h = h.trim_end();
+                        if h.is_empty() {
+                            break;
+                        }
+                        if let Some((k, v)) = h.split_once(':')
+                            && k.eq_ignore_ascii_case("content-length")
+                        {
+                            len = v.trim().parse().unwrap_or(0);
+                        }
+                    }
+                    let mut body = vec![0; len];
+                    let _ = r.read_exact(&mut body);
+                    let has = path.ends_with("/has");
+                    let out = if has {
+                        json!({"schema": 1, "held": []})
+                    } else {
+                        json!({"schema": 1, "stored": true})
+                    }
+                    .to_string();
+                    log.lock().unwrap().push((method, path));
+                    let mut head = format!(
+                        "HTTP/1.0 {} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
+                        if has { 200 } else { 201 },
+                        out.len()
+                    );
+                    if close {
+                        head.push_str("Connection: close\r\n");
+                    }
+                    head.push_str("\r\n");
+                    let _ = stream.write_all(head.as_bytes());
+                    let _ = stream.write_all(out.as_bytes());
+                    let _ = stream.flush();
+                    if has {
+                        std::thread::sleep(linger);
+                    }
+                    // Dropped here, whatever was sent after the answer
+                    // unread: the close HTTP/1.0 implies.
+                });
+            }
+        });
+        Http10 { url, seen }
     }
 }
 

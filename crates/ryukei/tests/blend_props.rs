@@ -203,3 +203,142 @@ fn blends_of_random_primitives() {
     assert!(overflow >= 1, "{overflow}");
     assert!(other <= 4, "{other} refused");
 }
+
+/// Ribs on plates (#1758): a 60 × 40 × 5 mm plate, a rib of random
+/// length, width and height anywhere on it, a wall at a random gap past
+/// its end half the time, and a 1 mm block near the end a third of the
+/// time. A random fillet up to half the rib's height on its front root
+/// edge: both ends are free, so both are capped. Without the block every
+/// case builds, checks clean and adds the fillet's exact swept volume;
+/// with it, a case builds the same or refuses `Overflow` where the block
+/// stands on the carried-on cut. One thread gives the same bits.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "minutes in a debug build: CI runs it in release"
+)]
+fn capped_ends_of_ribs_on_plates() {
+    use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
+    use ryukei::name::Name;
+    const MM: f64 = 1e-3;
+    let mm_volume = |b: &Body| {
+        let m = tessellate(b, &MeshParams::new(1e-6, 0.1)).unwrap();
+        assert!(m.faults.is_empty(), "{:?}", m.faults);
+        check_mesh(b, &m).unwrap();
+        let v: f64 = m
+            .welded_triangles()
+            .map(|t| {
+                let [a, b, c] = t.map(|i| m.positions[i as usize].to_vector());
+                a.dot(b.cross(c)) / 6.0
+            })
+            .sum();
+        v / (MM * MM * MM)
+    };
+    let block = |key: u128, s: [f64; 3], at: [f64; 3]| {
+        let b = primitive::block(
+            OpKey(key),
+            s[0] * MM,
+            s[1] * MM,
+            s[2] * MM,
+            &Rigid::IDENTITY,
+        )
+        .unwrap()
+        .0;
+        (
+            b,
+            Rigid::translation(Vector3::new(at[0] * MM, at[1] * MM, at[2] * MM)),
+        )
+    };
+    let at = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    let mut g = Lcg::new(0x7269_6273);
+    let (mut built, mut refused) = (0, 0);
+    for case in 0..32u64 {
+        let (x0, y0) = (g.next_f64(5.0, 20.0), g.next_f64(10.0, 25.0));
+        let (len, w, h) = (
+            g.next_f64(10.0, 25.0),
+            g.next_f64(3.0, 8.0),
+            g.next_f64(4.0, 12.0),
+        );
+        let r = g.next_f64(0.1, 0.5) * h;
+        let mut tools = vec![block(2, [len, w, h], [x0, y0, 5.0])];
+        if g.next_u64().is_multiple_of(2) {
+            let gap = g.next_f64(0.5, 8.0);
+            tools.push(block(3, [3.0, 40.0, 15.0], [x0 + len + gap, 0.0, 5.0]));
+        }
+        let boss = g.next_u64().is_multiple_of(3);
+        if boss {
+            let (x, y) = (
+                x0 + len + g.next_f64(-2.0, 1.0),
+                y0 - r + g.next_f64(-1.5, 1.0),
+            );
+            tools.push(block(4, [1.0, 1.0, 1.0], [x, y, 5.0]));
+        }
+        let plate = primitive::block(OpKey(1), 60.0 * MM, 40.0 * MM, 5.0 * MM, &Rigid::IDENTITY)
+            .unwrap()
+            .0;
+        let tools: Vec<Tool> = tools
+            .iter()
+            .enumerate()
+            .map(|(i, (body, place))| Tool {
+                key: ToolKey(i as u128 + 1),
+                body,
+                place: *place,
+            })
+            .collect();
+        let b = boolean(OpKey(99), BooleanOp::Unite, &plate, &tools)
+            .unwrap()
+            .0;
+        let root: Vec<Name> = b
+            .edges()
+            .filter(|&e| {
+                let ed = b.edge(e).unwrap();
+                let [p, q] =
+                    [ed.start, ed.end].map(|v| b.vertex(v).unwrap().point.to_vector() / MM);
+                at(p.y, y0)
+                    && at(q.y, y0)
+                    && at(p.z, 5.0)
+                    && at(q.z, 5.0)
+                    && [p.x, q.x]
+                        .iter()
+                        .all(|&x| x > x0 - 1e-6 && x < x0 + len + 1e-6)
+            })
+            .map(|e| b.edge(e).unwrap().name)
+            .collect();
+        assert_eq!(root.len(), 1, "case {case}");
+        let blends = [EdgeBlend {
+            edge: root[0],
+            kind: BlendKind::Fillet { radius: r * MM },
+        }];
+        let key = OpKey(0xb0 + u128::from(case));
+        match blend(key, &b, &blends) {
+            Ok((o, _)) => {
+                built += 1;
+                assert_eq!(check(&o), [], "case {case}");
+                assert_eq!(check_intersections(&o), [], "case {case}");
+                let want = mm_volume(&b) + (1.0 - PI / 4.0) * r * r * len;
+                let got = mm_volume(&o);
+                let bound = 1e-3 * PI / 2.0 * r * len;
+                assert!(
+                    (got - want).abs() <= bound,
+                    "case {case}: {got} against {want}"
+                );
+                let pool = rayon::ThreadPoolBuilder::new()
+                    .num_threads(1)
+                    .build()
+                    .unwrap();
+                let (one, _) = pool.install(|| blend(key, &b, &blends)).unwrap();
+                assert_eq!(one.dump(), o.dump(), "case {case}");
+            }
+            Err(Error::InvalidBlend(BlendError::Overflow { edge, .. })) if boss => {
+                assert_eq!(edge, root[0], "case {case}");
+                refused += 1;
+            }
+            Err(e) => panic!("case {case}: {e:?}"),
+        }
+    }
+    eprintln!("built {built}, refused {refused}");
+    assert!(
+        built >= 24 && refused >= 1,
+        "{built} built, {refused} refused"
+    );
+}

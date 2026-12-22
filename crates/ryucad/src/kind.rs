@@ -149,6 +149,9 @@ pub(crate) const SHELL: &str = "a sheet has no inside to hollow: thicken it inst
 pub(crate) const COPY: &str =
     "a sheet's mirror image can't be joined, cut or intersected: make it new";
 pub(crate) const SHEET_METAL: &str = "sheet metal is a solid: thicken a sheet into one first";
+pub(crate) const DISTANCE: &str = "a signed distance measures to a solid's inside; measure to a sheet \"side\": \"unsigned\", and to a field body by reusing its field (a `field` node)";
+pub(crate) const FIELD: &str =
+    "a field body is combined by another field feature, `union`/`subtract` nodes";
 
 /// The bodies feature `f` names, each with what it wants of it: the one
 /// table of design 388's "Sheets through other features". A join's

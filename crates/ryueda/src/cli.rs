@@ -354,6 +354,13 @@ enum Command {
         #[command(subcommand)]
         cmd: TitleBlockCmd,
     },
+    /// Harness types (a named set of nets, buses and other harness
+    /// types, as SPI = {SCK MOSI MISO CS[0..1]}): create, edit, show,
+    /// list, remove. A block's harness (block edit --add-harness) is one.
+    Harness {
+        #[command(subcommand)]
+        cmd: HarnessCmd,
+    },
     /// The style (the project's, the organisation's, the built-in one),
     /// or a subcommand.
     Style {
@@ -472,7 +479,8 @@ enum Command {
     /// left|right|top|bottom", "orient X... 0|90|180|270 [mirror]", "text
     /// X... refdes|value|both left|right|above|below", "net N
     /// wire|label|port|grouped|bus" (grouped: wired within regions,
-    /// labelled between), "label N at PIN [left|right|above|below]",
+    /// labelled between), "net N bus BUS" (a net in more than one bus:
+    /// the bus it is drawn in), "label N at PIN [left|right|above|below]",
     /// "label N in REGION|SHEET" (any number a net), "note REGION|SHEET
     /// TEXT", "idiom X...
     /// KIND|none", "flow X... reversed", "shift X... up|down|left|right
@@ -1436,6 +1444,65 @@ struct CompArgs {
     /// @FILE reads it from FILE, - from stdin.
     #[arg(long, value_name = "JSON", conflicts_with = "footprint")]
     footprints: Option<String>,
+    /// A pin's I/O data, PIN=FIELD:VALUE,… (domain, tolerant, vih, vil,
+    /// voh, role); repeat for more. A field with no value takes it off.
+    #[arg(long = "pin-data", value_name = "PIN=FIELD:VALUE,…")]
+    pin_data: Vec<String>,
+    /// A pin whose I/O data to take off; repeat for more.
+    #[arg(long = "unset-pin-data", value_name = "PIN")]
+    unset_pin_data: Vec<String>,
+    /// Placed for its copper alone and never bought (Tag-Connect pads,
+    /// test pads, fiducials): no BOM line, no sourcing finding.
+    #[arg(long = "footprint-only", value_name = "true|false")]
+    footprint_only: Option<bool>,
+}
+
+/// `--pin-data` texts and `--unset-pin-data` pins as `CompFields`'
+/// `pin_data` (ryueda 18.E).
+fn pin_data_arg(
+    set: &[String],
+    unset: &[String],
+) -> Result<Option<serde_json::Map<String, Value>>> {
+    const FIELDS: [&str; 6] = ["domain", "tolerant", "vih", "vil", "voh", "role"];
+    let mut out = serde_json::Map::new();
+    for text in set {
+        let usage = || {
+            Error::new(
+                Code::Usage,
+                format!(
+                    "--pin-data is PIN=FIELD:VALUE,… ({}), not {text:?}",
+                    FIELDS.join(", ")
+                ),
+            )
+        };
+        let (pin, rest) = text
+            .split_once('=')
+            .filter(|(p, _)| !p.trim().is_empty())
+            .ok_or_else(usage)?;
+        let entry = out
+            .entry(pin.trim().to_owned())
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
+        if !entry.is_object() {
+            *entry = Value::Object(serde_json::Map::new());
+        }
+        for part in rest.split(',') {
+            let (field, value) = part.split_once(':').unwrap_or((part, ""));
+            let field = field.trim();
+            if !FIELDS.contains(&field) {
+                return Err(usage());
+            }
+            let value = value.trim();
+            entry[field] = if value.is_empty() {
+                Value::Null
+            } else {
+                json!(value)
+            };
+        }
+    }
+    for pin in unset {
+        out.insert(pin.clone(), Value::Null);
+    }
+    Ok((!out.is_empty()).then_some(out))
 }
 
 impl CompArgs {
@@ -1527,6 +1594,8 @@ impl CompArgs {
                 .then(|| self.remove_alternates.clone()),
             add_alternates: (!alternates.is_empty()).then_some(alternates),
             alternate_offers: (!alternate_offers.is_empty()).then_some(alternate_offers),
+            pin_data: pin_data_arg(&self.pin_data, &self.unset_pin_data)?,
+            footprint_only: self.footprint_only,
         })
     }
 }
@@ -2177,7 +2246,9 @@ enum BlockCmd {
         #[arg(long)]
         description: Option<String>,
         /// NAME:DIRECTION (in, out, bidirectional, power, passive); repeat
-        /// for more.
+        /// for more. A NAME in bus notation (`D[0..7]:bidirectional`) is a
+        /// bus port, making its bus and member nets; NAME:harness=HARNESS a
+        /// harness port of one of the block's harnesses.
         #[arg(long = "add-port", value_name = "NAME:DIRECTION")]
         add_port: Vec<String>,
         /// PORT=NAME
@@ -2192,9 +2263,11 @@ enum BlockCmd {
         port_voltage: Vec<(String, String)>,
         #[arg(long = "remove-port", value_name = "PORT")]
         remove_port: Vec<String>,
-        /// NAME=NET,NET,...
-        #[arg(long = "add-bus", value_parser = pair)]
-        add_bus: Vec<(String, String)>,
+        /// NAME=NET,NET,..., or a bus in notation (`D[0..7]`, `{SDA SCL}`,
+        /// `I2C{SDA SCL}`): the block's nets of those names, and nets made
+        /// for the others.
+        #[arg(long = "add-bus", value_name = "NAME=NET,...|NOTATION")]
+        add_bus: Vec<String>,
         /// BUS=NET,NET,...: the bus's whole list.
         #[arg(long = "bus-nets", value_parser = pair)]
         bus_nets: Vec<(String, String)>,
@@ -2203,6 +2276,17 @@ enum BlockCmd {
         rename_bus: Vec<(String, String)>,
         #[arg(long = "remove-bus", value_name = "BUS")]
         remove_bus: Vec<String>,
+        /// NAME=TYPE: a harness of a harness type (`spi`, `<alias>/spi`),
+        /// each leaf a net made `NAME.<leaf>` unless --bind names one.
+        #[arg(long = "add-harness", value_parser = pair, value_name = "NAME=TYPE")]
+        add_harness: Vec<(String, String)>,
+        /// LEAF=NET (`SPI.SCK=SCLK`): the block's net a leaf of the one
+        /// harness --add-harness adds is.
+        #[arg(long = "bind", value_parser = pair, value_name = "LEAF=NET")]
+        bind: Vec<(String, String)>,
+        /// HARNESS: a harness no port carries; its nets stay.
+        #[arg(long = "remove-harness", value_name = "HARNESS")]
+        remove_harness: Vec<String>,
         #[command(flatten)]
         properties: PropertyFlags,
         #[command(flatten)]
@@ -2295,7 +2379,12 @@ enum ClassCmd {
         #[command(flatten)]
         expect: Expect,
     },
-    List,
+    /// The classes; with --members, each class's nets
+    /// (`<block>/<net>`) and rails (`rail/<id>`).
+    List {
+        #[arg(long)]
+        members: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -2304,6 +2393,9 @@ enum PresetCmd {
     List,
     /// A preset's document.
     Show { name: String },
+    /// The fab's published builds a preset offers, each with its layers and
+    /// where it was read: `board edit --stackup template:<ID>` takes one.
+    Stackups { name: String },
     /// A project preset copied from another: presets/<NAME>.json.
     Create {
         name: String,
@@ -2332,7 +2424,7 @@ enum PresetCmd {
 enum RulesCmd {
     /// The rules as written and as resolved, each value with where it came from.
     Show { board: String },
-    /// Set rules: KEY=VALUE (clearance, track_width, via=DRILL,DIAMETER, hole_clearance, edge_clearance, courtyard_clearance, placement_grid, pour.clearance, pour.min_width, pour.thermal_gap, pour.thermal_spoke, pair.gap, pair.width, pair.uncoupled_max, pair.skew_max, pair.via_pitch, length.min, length.max, length.match, tune.amplitude, tune.spacing, layer.<L>.track_width, layer.<L>.pair.gap, layer.<L>.pair.width, pi.sources, pi.loads, pi.drop_max, pi.rise_max, pi.temperature, pi.decoupling_loop_max), lengths; impedance_tolerance and pi.drop_max as 10% or ppm; pi.rise_max and pi.temperature in °C; pi.sources and pi.loads as REF/PAD lists (a load REF/PAD=CURRENT). clearance_by.<A>/<B> and same_net.<A>/<B> take two kinds (track, smd_pad, th_pad, via, pour, graphic; same_net: smd_pad/smd_pad, smd_pad/track, smd_pad/via, th_pad/via, track/via, via/via); via_in_pad=forbidden|filled|allowed. length.* and layer.* are a class's: give --class. With --class, that net class's.
+    /// Set rules: KEY=VALUE (clearance, track_width, via=DRILL,DIAMETER, hole_clearance, edge_clearance, courtyard_clearance, placement_grid, pour.clearance, pour.min_width, pour.thermal_gap, pour.thermal_spoke, pair.gap, pair.width, pair.uncoupled_max, pair.skew_max, pair.via_pitch, length.min, length.max, length.match, tune.amplitude, tune.spacing, layer.<L>.track_width, layer.<L>.pair.gap, layer.<L>.pair.width, layer.<top|bottom>.fanout.<field>, pi.sources, pi.loads, pi.drop_max, pi.rise_max, pi.temperature, pi.decoupling_loop_max, fanout.direction, fanout.stub_max, fanout.pads), lengths; impedance_tolerance and pi.drop_max as 10% or ppm; pi.rise_max and pi.temperature in °C; pi.sources and pi.loads as REF/PAD lists (a load REF/PAD=CURRENT). clearance_by.<A>/<B> and same_net.<A>/<B> take two kinds (track, smd_pad, th_pad, via, pour, graphic; same_net: smd_pad/smd_pad, smd_pad/track, smd_pad/via, th_pad/via, track/via, via/via); via_in_pad=forbidden|filled|allowed. mask.expansion, paste.margin and mask_sliver_min are lengths (a negative change shrinks); mask.none and paste.none true|false; paste.ratio as -10% or ppm; via_mask=tented|untented|plugged|filled. silk_to_mask, silk_to_via, silk_to_silk, silk_to_edge, silk_text.height_min and silk_text.stroke_min are lengths; designator_orientation=two|four|any. connect.style=thermal|solid|none, connect.spokes=2|3|4, connect.angle=0|45, connect.spoke, connect.gap, plane_clearance, plane_neck_min and return_stitch_max are lengths; return_path=error|warning|off. acute_angle_min is an angle in degrees (30 or 30deg); copper_sliver_min, smd_to_corner and smd_to_plane_max are lengths; layer_pairs=FROM:TO,...; edge_clearance_by.<track|via|pad|pour|hole|silk> are lengths; smd_neck as 100% or ppm of the pad's narrower side; smd_entry.sides=any|ends|sides, smd_entry.corners=allow|forbid, smd_entry.angle=any|axis; neck=width=W,length=L (for the router). length.* and layer.* are a class's: give --class. With --class, that net class's.
     Set {
         board: String,
         #[arg(long)]
@@ -2508,15 +2600,19 @@ enum BoardCmd {
         /// filling its board thickness; 2 drops the board's own stackup.
         #[arg(long, value_name = "N", conflicts_with = "stackup")]
         layers: Option<u32>,
-        /// The stackup as JSON: {layers: [{kind: copper, thickness_nm} | {kind:
-        /// dielectric, thickness_nm, material?, er_ppm?, loss_ppm?,
-        /// er_at_hz?}], roughness_nm?}, top to bottom; integers are
-        /// nanometres, strings lengths. loss_ppm is the loss tangent in
-        /// millionths, er_at_hz the frequency εr and it were measured at
-        /// (then the Djordjevic-Sarkar model), roughness_nm the copper's RMS
-        /// roughness: what channels lose (board si run).
+        /// The stackup as JSON: {layers: [{kind: copper, thickness_nm, role?:
+        /// signal|plane|mixed, nets?} | {kind: dielectric, thickness_nm,
+        /// form?: core|prepreg, material?, er_ppm?, loss_ppm?, er_at_hz?}],
+        /// roughness_nm?, spans?: [{id, from, to, kind:
+        /// through|blind|buried|micro, drill_nm?, diameter_nm?}], finish?,
+        /// mask_colour?, silk_colour?, thickness_tolerance_ppm?}, top to
+        /// bottom; integers are nanometres, strings lengths. loss_ppm is the
+        /// loss tangent in millionths, er_at_hz the frequency εr and it were
+        /// measured at (then the Djordjevic-Sarkar model), roughness_nm the
+        /// copper's RMS roughness: what channels lose (board si run).
+        /// template:<ID> takes a build the preset offers (preset stackups).
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "JSON")]
+        #[arg(long, value_name = "JSON|template:ID")]
         stackup: Option<String>,
         /// The board's preset (jlc-2l, jlc-4l or the project's own): its
         /// rules, capabilities and default stackup apply from now on; a
@@ -2586,8 +2682,9 @@ enum BoardCmd {
         #[arg(long, conflicts_with = "group")]
         ungroup: bool,
         /// The designator's place relative to the part: DX,DY, in the part's
-        /// own frame, turned and mirrored with it (as the footprint's field
-        /// is); --ref-rotation likewise.
+        /// frame: its origin, unturned and unmirrored (#1488), turned and
+        /// mirrored with it (as the footprint's field is); --ref-rotation
+        /// likewise.
         #[arg(long, value_name = "DX,DY", allow_hyphen_values = true)]
         ref_at: Option<String>,
         /// The designator's rotation relative to the part, degrees.
@@ -2600,11 +2697,16 @@ enum BoardCmd {
         #[arg(long, conflicts_with = "ref_hide")]
         ref_show: bool,
         /// JSON: [{ref, at?: [x, y], rotation?, side?, near?, edge?, within?,
+        /// ref_at?: [dx, dy], ref_rotation?, ref_hide?, ref_show?,
         /// constraints?: [{near, within} | {edge, within} | {side}], group?,
         /// fields?: {reference?: {at?, rotation?, hidden?, size?}, value?: …}}],
         /// a field's at and rotation in the part's frame, turned and mirrored with it;
-        /// integers are nanometres (a rotation millidegrees), strings lengths
-        /// (a rotation degrees): "90", not 90.
+        /// fields.reference and fields.value merge key by key (at, rotation, size,
+        /// hidden) over the placement's;
+        /// integers are nanometres and every angle's integer millidegrees
+        /// (rotation, ref_rotation: 90000); a string carries its unit
+        /// ("1.5mm", "90 deg", or "90" in the project's unit and degrees),
+        /// as find-site's ops write them.
         /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "JSON", conflicts_with_all = ["ref", "at", "rotation", "side", "near", "edge", "within", "hold_side", "unconstrain", "group", "ungroup", "ref_at", "ref_rotation", "ref_hide", "ref_show"])]
         ops: Option<String>,
@@ -2753,8 +2855,8 @@ enum BoardCmd {
     /// with DRC's findings) if it would add an error. --dry-run answers
     /// without writing. A refusal is searched first (--search), unless
     /// --search off or --mode strict, or waypoints or vias were given.
-    /// Waypoints from --through come before vias from
-    /// --via; when their order matters, give --ops with "steps":
+    /// Steps follow the command line's order across --through and --via
+    /// (#1707); --ops takes them as "steps":
     /// [{"through": [x, y]}, {"via": [x, y] | "near:R1/1", "to_layer": "bottom"}].
     Route {
         board: String,
@@ -2824,6 +2926,10 @@ enum BoardCmd {
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
+        /// The order --through and --via were given in, true for a via
+        /// (#1707): filled by `main` from clap's indices.
+        #[arg(skip)]
+        order: Vec<bool>,
     },
     /// Route a differential pair as one coupled path (ryueda 8.C).
     ///
@@ -2894,6 +3000,10 @@ enum BoardCmd {
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
+        /// The order --through and --via were given in, true for a via
+        /// (#1707): filled by `main` from clap's indices.
+        #[arg(skip)]
+        order: Vec<bool>,
     },
     /// Tune a net's length with meanders (ryueda 8.C).
     ///
@@ -2949,8 +3059,9 @@ enum BoardCmd {
     Hole(HoleCmd),
     /// The board's DRC findings; exits 1 when any is an error.
     ///
-    /// Two parts' designators on one silk layer are a warning
-    /// (`silk_ref_overlap`); `board place BOARD REF --ref-at X,Y` moves one.
+    /// Two owners' silk touching on one layer is a warning (`silk_overlap`;
+    /// `silk_ref_overlap`, its old name, still selects it);
+    /// `board place BOARD REF --ref-at X,Y` moves a designator.
     Drc {
         board: String,
         /// Only findings of this code; repeat for more.
@@ -2998,6 +3109,10 @@ enum BoardCmd {
     /// rectangles, arcs, circles, polygons, Béziers, text.
     #[command(subcommand)]
     Drawing(DrawingCmd),
+    /// Fabrication drawings of the board (board documents): sheets laid
+    /// out by ryueda, edited by ops, exported as PDF, SVG and DXF.
+    #[command(subcommand)]
+    Document(DocumentCmd),
     /// Routed lengths (ryueda 8.C).
     ///
     /// Each net's longest pad-to-pad path along its tracks' centrelines,
@@ -3013,6 +3128,20 @@ enum BoardCmd {
         net: Option<String>,
         #[arg(long)]
         class: Option<String>,
+    },
+    /// The board's stackup as a table (ryueda 19.D): each copper layer's
+    /// weight, role and plane nets, each dielectric's form, εr and loss,
+    /// the total against the preset's thickness, the via spans, the finish
+    /// and colours, the fab's build it matches and those it offers, each
+    /// impedance class's solved widths per signal layer, and the
+    /// stackup's warnings. With --stackup JSON|template:ID, the same for
+    /// that stackup in the board's place, written nowhere.
+    Stackup {
+        board: String,
+        /// A stackup to show in the board's place, or template:ID for one
+        /// of the preset's builds. @FILE reads it from FILE, - from stdin.
+        #[arg(long, value_name = "JSON|template:ID")]
+        stackup: Option<String>,
     },
     /// A net's impedance, layer by layer, or the calculator (ryueda 8.C).
     ///
@@ -3257,7 +3386,8 @@ enum BoardCmd {
         check: Option<PathBuf>,
     },
     /// The fabrication package into --out: Gerber X2 per layer, Excellon
-    /// drills, the BOM and pick and place, and manifest.json. Refused
+    /// drills, the BOM and pick and place, each of the board's documents
+    /// as a PDF, and manifest.json. Refused
     /// (drc_failed) while the board has a DRC error, unless
     /// --allow-errors, which the manifest records.
     ///
@@ -3281,6 +3411,10 @@ enum BoardCmd {
         /// last commit's when the board is as committed, else now.
         #[arg(long)]
         time_stamp: Option<String>,
+        /// Leave the board's documents (`board document`) out; by default
+        /// each is written as `<board>-<document>.pdf`.
+        #[arg(long)]
+        no_documents: bool,
     },
 }
 
@@ -3477,18 +3611,30 @@ enum ViaCmd {
 
 #[derive(Subcommand)]
 enum HoleCmd {
-    /// An unplated hole: --at and --drill, or --ops for several (all or nothing); refused, as route is, when it adds a DRC error (--allow-errors writes anyway).
+    /// A hole of no part: --at and --drill, unplated, or --plated with --pad (its ring) and an optional --net (a stitched mounting hole); or --ops for several (all or nothing); refused, as route is, when it adds a DRC error (--allow-errors writes anyway).
     Add {
         board: String,
         #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
         at: Option<String>,
         #[arg(long)]
         drill: Option<String>,
+        /// Plated through, with a ring of --pad on every copper layer.
+        #[arg(long, requires = "pad")]
+        plated: bool,
+        /// The ring's diameter: a plated hole's copper (with --plated).
+        #[arg(long, requires = "plated")]
+        pad: Option<String>,
+        /// The plated hole's net (with --plated); none for copper of no net.
+        #[arg(long, requires = "plated")]
+        net: Option<String>,
+        /// Its ring where nothing of its net connects (with --plated): keep (default), remove, remove_keep_ends.
+        #[arg(long, requires = "plated")]
+        unused: Option<String>,
         #[arg(long)]
         id: Option<String>,
-        /// JSON: [{at, drill, id?}]; integers are nanometres, strings lengths.
+        /// JSON: [{at, drill, plated?, pad?, net?, unused?, id?}]; integers are nanometres, strings lengths.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "JSON", conflicts_with_all = ["at", "drill", "id"])]
+        #[arg(long, value_name = "JSON", conflicts_with_all = ["at", "drill", "plated", "pad", "net", "unused", "id"])]
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
@@ -3565,6 +3711,203 @@ enum DrawingCmd {
         board: String,
         #[arg(required = true)]
         drawings: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+}
+
+#[derive(Subcommand)]
+enum DocumentCmd {
+    /// A complete document in one call, laid out: fabrication (views,
+    /// dimensions, datum, drill/stackup/impedance/files tables, notes),
+    /// assembly (top and bottom views of the parts, BOM and DNP tables,
+    /// notes) or custom (a sheet).
+    Create {
+        board: String,
+        #[arg(long = "type", default_value = "fabrication", value_parser = ["fabrication", "assembly", "custom"])]
+        kind: String,
+        #[arg(long)]
+        name: Option<String>,
+        /// ansi_a … ansi_e, iso_a4 … iso_a0.
+        #[arg(long)]
+        size: Option<String>,
+        #[arg(long, value_parser = ["landscape", "portrait"])]
+        orientation: Option<String>,
+        #[arg(long, value_parser = ["asme", "iso"])]
+        standard: Option<String>,
+        #[arg(long)]
+        id: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// The board's documents: ID, name, type and sheets.
+    List { board: String },
+    /// The document, its tables' rows, places, and fields its notes lack;
+    /// with --items, every sheet's drawn items and who drew them.
+    Show {
+        board: String,
+        document: String,
+        #[arg(long)]
+        items: bool,
+    },
+    /// Each sheet in words.
+    Describe { board: String, document: String },
+    /// Ops, all or nothing: [{"op":"add","kind":"annotation","value":{…}},
+    /// {"op":"set","id":"v1","fields":{…}}, {"op":"move","id":"t1","at":["300mm","200mm"]},
+    /// {"op":"remove","id":"d2"}].
+    Edit {
+        board: String,
+        document: String,
+        /// JSON, @FILE or - for stdin.
+        #[arg(long)]
+        ops: String,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Every place and scale chosen again.
+    Layout {
+        board: String,
+        document: String,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// One sheet as PNG or SVG (by --out's extension, or --format).
+    Render {
+        board: String,
+        document: String,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        sheet: Option<String>,
+        #[arg(long, value_parser = ["png", "svg"])]
+        format: Option<String>,
+        /// Pixels a millimetre, 0.5 to 40 (PNG).
+        #[arg(long)]
+        scale: Option<f32>,
+    },
+    /// The document as PDF, or one sheet as SVG or DXF (by --out's
+    /// extension, or --format).
+    Export {
+        board: String,
+        document: String,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, value_parser = ["pdf", "svg", "dxf"])]
+        format: Option<String>,
+        #[arg(long)]
+        sheet: Option<String>,
+    },
+    /// The drawing lint: each document's findings (each with `fixes`,
+    /// op batches for `board document edit`) and each sheet's score, 100
+    /// less its findings' points; --explain CODE for one rule. Weights and
+    /// severities are lint.json's (`ryueda lint configure`).
+    Lint {
+        board: String,
+        /// One document; every one of the board's without it.
+        document: Option<String>,
+        #[arg(long)]
+        explain: Option<String>,
+    },
+    /// Delete documents by ID.
+    Delete {
+        board: String,
+        #[arg(required = true)]
+        documents: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Give a document a new ID.
+    Rename {
+        board: String,
+        document: String,
+        to: String,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// A dimension, as an add op.
+    #[command(subcommand)]
+    Dim(DocumentDimCmd),
+    /// A note, as an add op.
+    #[command(subcommand)]
+    Note(DocumentNoteCmd),
+    /// A derived table, as an add op.
+    #[command(subcommand)]
+    Table(DocumentTableCmd),
+}
+
+#[derive(Subcommand)]
+enum DocumentDimCmd {
+    /// A dimension on a view: linear (--a and --b, or --a outline
+    /// --extent x|y), ordinate (--of), radius or diameter (--of).
+    Add {
+        board: String,
+        document: String,
+        #[arg(long, value_parser = ["linear", "ordinate", "radius", "diameter"])]
+        r#type: String,
+        #[arg(long)]
+        view: String,
+        /// A board reference: outline, outline/e2, cutout/c1, hole/h1,
+        /// via/v1, pad/U1/1, part/R1.
+        #[arg(long)]
+        a: Option<String>,
+        #[arg(long)]
+        b: Option<String>,
+        #[arg(long)]
+        of: Option<String>,
+        #[arg(long, value_parser = ["x", "y"])]
+        extent: Option<String>,
+        #[arg(long, value_parser = ["horizontal", "vertical", "aligned"])]
+        along: Option<String>,
+        #[arg(long)]
+        datum: Option<String>,
+        #[arg(long)]
+        id: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+}
+
+#[derive(Subcommand)]
+enum DocumentNoteCmd {
+    /// A note on a sheet: --text with {field}s, or --template fab-notes.
+    Add {
+        board: String,
+        document: String,
+        #[arg(
+            long,
+            conflicts_with = "template",
+            required_unless_present = "template"
+        )]
+        text: Option<String>,
+        /// fab-notes.
+        #[arg(long)]
+        template: Option<String>,
+        #[arg(long, default_value = "s1")]
+        sheet: String,
+        /// The first line's start on the sheet, X,Y (millimetres unless a unit is given).
+        #[arg(long)]
+        at: Option<String>,
+        #[arg(long)]
+        id: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+}
+
+#[derive(Subcommand)]
+enum DocumentTableCmd {
+    /// A table read from the board: drill, stackup, impedance or layers.
+    Add {
+        board: String,
+        document: String,
+        #[arg(long, value_parser = ["drill", "stackup", "impedance", "layers"])]
+        table: String,
+        #[arg(long, default_value = "s1")]
+        sheet: String,
+        #[arg(long)]
+        at: Option<String>,
+        #[arg(long)]
+        id: Option<String>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -3865,13 +4208,21 @@ enum PourCmd {
         /// No neck narrower than this is left (a length).
         #[arg(long)]
         min_width: Option<String>,
-        /// How it meets its net's pads: thermal (the default) or solid.
+        /// How it meets its net's pads and vias: thermal (the default),
+        /// solid or none.
         #[arg(long)]
         connect: Option<String>,
         #[arg(long)]
         thermal_gap: Option<String>,
         #[arg(long)]
         thermal_spoke: Option<String>,
+        /// The spokes each pad keeps at most and wants: 2, 3 or 4 (ryueda
+        /// 16.C).
+        #[arg(long)]
+        spokes: Option<String>,
+        /// The spokes' turn off the pads' axes: 0 or 45 (degrees).
+        #[arg(long)]
+        spoke_angle: Option<String>,
         /// What it does with copper its net doesn't reach: remove (the
         /// default) or keep.
         #[arg(long)]
@@ -3923,13 +4274,21 @@ enum PourCmd {
         /// No neck narrower than this is left (a length).
         #[arg(long)]
         min_width: Option<String>,
-        /// How it meets its net's pads: thermal (the default) or solid.
+        /// How it meets its net's pads and vias: thermal (the default),
+        /// solid or none.
         #[arg(long)]
         connect: Option<String>,
         #[arg(long)]
         thermal_gap: Option<String>,
         #[arg(long)]
         thermal_spoke: Option<String>,
+        /// The spokes each pad keeps at most and wants: 2, 3 or 4 (ryueda
+        /// 16.C).
+        #[arg(long)]
+        spokes: Option<String>,
+        /// The spokes' turn off the pads' axes: 0 or 45 (degrees).
+        #[arg(long)]
+        spoke_angle: Option<String>,
         /// What it does with copper its net doesn't reach: remove (the
         /// default) or keep.
         #[arg(long)]
@@ -3992,6 +4351,79 @@ enum GroupCmd {
         #[command(flatten)]
         expect: Expect,
     },
+}
+
+/// --through and --via as a route's steps, in the order given (#1707):
+/// `order` holds true for a via and false for a waypoint, as `main` read
+/// them. Without it (a request built without a command line), waypoints
+/// come first, as before. `via_at` reads a via's place.
+fn steps_of(
+    through: &[String],
+    via: &[String],
+    to_layer: &[String],
+    order: &[bool],
+    via_at: impl Fn(&String) -> Result<ryueda::board::asks::Spot>,
+) -> Result<Vec<ryueda::board::asks::Step>> {
+    if via.len() != to_layer.len() {
+        return Err(
+            Error::new(Code::Usage, "give one --to-layer for each --via")
+                .with("flag", "--to-layer"),
+        );
+    }
+    let first: Vec<bool> = std::iter::repeat_n(false, through.len())
+        .chain(std::iter::repeat_n(true, via.len()))
+        .collect();
+    let order = if order.len() == through.len() + via.len() {
+        order
+    } else {
+        &first
+    };
+    let (mut t, mut v) = (through.iter(), via.iter().zip(to_layer));
+    order
+        .iter()
+        .map(|is_via| {
+            if *is_via {
+                let (at, l) = v.next().expect("counted");
+                Ok(ryueda::board::asks::Step {
+                    via: Some(via_at(at)?),
+                    to_layer: Some(l.clone()),
+                    ..ryueda::board::asks::Step::default()
+                })
+            } else {
+                let p = t.next().expect("counted");
+                through_arg(p).map(|p| ryueda::board::asks::Step {
+                    through: Some(p),
+                    ..ryueda::board::asks::Step::default()
+                })
+            }
+        })
+        .collect()
+}
+
+/// Which of a route's or pair's --through and --via came first (#1707):
+/// true for a via, in command-line order.
+fn step_order(r: &clap::ArgMatches) -> Vec<bool> {
+    let mut at: Vec<(usize, bool)> = r
+        .indices_of("through")
+        .into_iter()
+        .flatten()
+        .map(|i| (i, false))
+        .chain(r.indices_of("via").into_iter().flatten().map(|i| (i, true)))
+        .collect();
+    at.sort_unstable();
+    at.into_iter().map(|(_, v)| v).collect()
+}
+
+/// `cli` with its route's or pair's step order read from `m` (#1707).
+fn with_step_order(mut cli: Cli, m: &clap::ArgMatches) -> Cli {
+    if let Command::Board(BoardCmd::Route { order, .. } | BoardCmd::Pair { order, .. }) =
+        &mut cli.command
+        && let Some((_, b)) = m.subcommand()
+        && let Some((_, r)) = b.subcommand()
+    {
+        *order = step_order(r);
+    }
+    cli
 }
 
 /// A point on the command line: `X,Y` as two lengths, else a reference.
@@ -4384,6 +4816,45 @@ enum ErcCmd {
 }
 
 #[derive(Subcommand)]
+enum HarnessCmd {
+    /// Type ID in this project's library: each --member NAME:net,
+    /// NAME:bus (its name bus notation, LED[1..3]), NAME:bus=NOTATION or
+    /// NAME:harness=TYPE (another type, <id> or <alias>/<id>), in order.
+    Create {
+        id: String,
+        #[arg(long)]
+        name: String,
+        #[arg(long = "member", value_name = "NAME:KIND")]
+        member: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// A new name, --remove-member by name, --member added at the end.
+    Edit {
+        id: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long = "member", value_name = "NAME:KIND")]
+        member: Vec<String>,
+        #[arg(long = "remove-member", value_name = "NAME")]
+        remove_member: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// A type (<id> or <alias>/<id>), its leaves (SPI.SCK, LED1) and what
+    /// names it.
+    Show { id: String },
+    /// Every type the project's libraries hold.
+    List,
+    /// Remove a type no other type and no block names.
+    Remove {
+        id: String,
+        #[command(flatten)]
+        expect: Expect,
+    },
+}
+
+#[derive(Subcommand)]
 enum TitleBlockCmd {
     /// Write template ID into this project's library from --json (a file
     /// as @FILE, - for stdin, or the text). Cells read properties as
@@ -4582,6 +5053,174 @@ enum LintCmd {
         #[command(flatten)]
         expect: Expect,
     },
+    /// User rules (ryueda 18.D): add, edit, remove and show them in the
+    /// organisation's, a library's, the project's or your own layer.
+    #[command(subcommand)]
+    Rule(Box<LintRuleCmd>),
+    /// Run each rule's test cases: rules/<id>.test/<case>/, a project
+    /// for each case its examples name, with an expect.json of the
+    /// findings it should give; all file rules', or RULEs' by full ID.
+    Test { rules: Vec<String> },
+}
+
+/// Which layer a rule is written into: the project's by default.
+#[derive(Args)]
+#[group(multiple = false)]
+struct RuleLayer {
+    /// The organisation's library (schematic.style_from).
+    #[arg(long)]
+    org: bool,
+    /// A library project by its alias.
+    #[arg(long, value_name = "ALIAS")]
+    library: Option<String>,
+    /// This project's own rules/ (the default).
+    #[arg(long)]
+    project: bool,
+    /// Your own rules, in this machine's preferences (lint.rules).
+    #[arg(long)]
+    personal: bool,
+}
+
+impl RuleLayer {
+    fn name(&self) -> String {
+        match (&self.library, self.org) {
+            (Some(a), _) => format!("lib/{a}"),
+            (None, true) => "org".into(),
+            _ => "project".into(),
+        }
+    }
+}
+
+/// A rule's fields: its whole JSON, or each by a flag (over the JSON
+/// when both are given).
+#[derive(Args)]
+struct RuleBody {
+    /// The rule as JSON: '{…}', @FILE or - (stdin).
+    #[arg(long, value_name = "JSON")]
+    json: Option<String>,
+    #[arg(long)]
+    id: Option<String>,
+    /// What it selects: query text (kind=net) or JSON.
+    #[arg(long, value_name = "QUERY")]
+    select: Option<String>,
+    /// What it requires, as JSON ('{"name":"*_N"}').
+    #[arg(long, value_name = "JSON")]
+    require: Option<String>,
+    #[arg(long)]
+    what: Option<String>,
+    #[arg(long)]
+    why: Option<String>,
+    #[arg(long)]
+    fix: Option<String>,
+    /// off, warning or error.
+    #[arg(long)]
+    severity: Option<String>,
+    #[arg(long)]
+    weight: Option<i64>,
+    /// design (as it is drawn) or review (in design review only).
+    #[arg(long)]
+    when: Option<String>,
+}
+
+impl RuleBody {
+    /// The fields given, as a rule's JSON object.
+    fn value(&self) -> Result<Value> {
+        let mut v = match &self.json {
+            Some(t) => json_arg("--json", t)?,
+            None => json!({}),
+        };
+        let Some(o) = v.as_object_mut() else {
+            return Err(
+                Error::new(Code::InvalidParam, "--json is a rule: a JSON object")
+                    .with("flag", "--json"),
+            );
+        };
+        let text = [
+            ("id", &self.id),
+            ("what", &self.what),
+            ("why", &self.why),
+            ("fix", &self.fix),
+            ("severity", &self.severity),
+            ("when", &self.when),
+        ];
+        for (k, x) in text {
+            if let Some(x) = x {
+                o.insert(k.into(), json!(x));
+            }
+        }
+        if let Some(w) = self.weight {
+            o.insert("weight".into(), json!(w));
+        }
+        if let Some(q) = &self.select {
+            let given = if q.trim_start().starts_with(['{', '[', '@']) || q == "-" {
+                json_arg("--select", q)?
+            } else {
+                json!(q)
+            };
+            let q = ryueda::select::read(&given)?;
+            o.insert("select".into(), serde_json::to_value(q).unwrap_or_default());
+        }
+        if let Some(r) = &self.require {
+            o.insert("require".into(), json_arg("--require", r)?);
+        }
+        Ok(v)
+    }
+}
+
+#[derive(Subcommand)]
+enum LintRuleCmd {
+    /// Add a rule: --json '{…}'|@FILE|-, or its fields as flags.
+    Add {
+        #[command(flatten)]
+        layer: RuleLayer,
+        /// Start from a recorded review finding (FINDING or
+        /// REVIEW/FINDING): its message as what, an ID from it, what it
+        /// names as select; give --require.
+        #[arg(long, value_name = "FINDING")]
+        from_comment: Option<String>,
+        #[command(flatten)]
+        body: RuleBody,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Set fields of a rule by its full ID (project:led_left, org:…,
+    /// lib/<alias>:…, me:…); in --json, null takes a field off.
+    Edit {
+        full: String,
+        #[command(flatten)]
+        body: RuleBody,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Remove a rule by its full ID.
+    Remove {
+        full: String,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// One rule in effect by its full ID, with its settings after the
+    /// layers.
+    Show { full: String },
+    /// Every rule by layer (built-in, org, each library's, project, me),
+    /// with its state and its findings over the laid-out blocks.
+    List,
+    /// One rule judged over every laid-out block, saving nothing: by its
+    /// full ID, or as JSON ('{…}', @FILE or -), taken as a project rule.
+    Test { rule: String },
+}
+
+impl LintRuleCmd {
+    /// Whether it writes the person's own rules: on this machine, never
+    /// through a session.
+    fn personal(&self) -> bool {
+        match self {
+            LintRuleCmd::Add { layer, .. } => layer.personal,
+            LintRuleCmd::Edit { full, .. } | LintRuleCmd::Remove { full, .. } => {
+                full.starts_with("me:")
+            }
+            LintRuleCmd::Show { .. } | LintRuleCmd::List | LintRuleCmd::Test { .. } => false,
+        }
+    }
 }
 
 /// Properties set and removed, as flags.
@@ -6204,10 +6843,30 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             bus_nets,
             rename_bus,
             remove_bus,
+            add_harness,
+            bind,
+            remove_harness,
             properties,
             expect,
         }) => {
-            use ryueda::topcmd::{BusOp, PortOp};
+            use ryueda::topcmd::{BusOp, HarnessOp, PortOp};
+            if !bind.is_empty() && add_harness.len() != 1 {
+                return Err(Error::new(
+                    Code::Usage,
+                    "--bind binds the leaves of one --add-harness",
+                ));
+            }
+            // Removes first, so a harness is replaced in one call.
+            let mut harnesses: Vec<HarnessOp> = remove_harness
+                .iter()
+                .map(|h| HarnessOp::Remove { harness: h.clone() })
+                .collect();
+            harnesses.extend(add_harness.iter().map(|(name, ty)| HarnessOp::Add {
+                name: name.clone(),
+                ty: ty.clone(),
+                bind: bind.iter().cloned().collect(),
+                id: None,
+            }));
             let mut ports = Vec::new();
             for a in add_port {
                 let (name, dir) = a.split_once(':').ok_or_else(|| {
@@ -6216,11 +6875,30 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                         format!("--add-port {a:?} isn't NAME:DIRECTION"),
                     )
                 })?;
+                // `NAME:harness=H` (plan 18.C).
+                if let Some(h) = dir.strip_prefix("harness=") {
+                    ports.push(PortOp::Add {
+                        name: name.to_owned(),
+                        direction: ryueda::conn::Direction::Bidirectional,
+                        voltage: None,
+                        id: None,
+                        kind: ryueda::conn::PortKind::Harness,
+                        harness: Some(h.to_owned()),
+                    });
+                    continue;
+                }
+                let bus = ryueda::busname::members(name, &Default::default()).is_some();
                 ports.push(PortOp::Add {
                     name: name.to_owned(),
                     direction: direction(dir)?,
                     voltage: None,
                     id: None,
+                    kind: if bus {
+                        ryueda::conn::PortKind::Bus
+                    } else {
+                        ryueda::conn::PortKind::Net
+                    },
+                    harness: None,
                 });
             }
             for (port, name) in rename_port {
@@ -6251,11 +6929,21 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 ports.push(PortOp::Remove { port: port.clone() });
             }
             let mut buses = Vec::new();
-            for (name, list) in add_bus {
-                buses.push(BusOp::Add {
-                    name: name.clone(),
-                    nets: nets(list),
-                    id: None,
+            for a in add_bus {
+                buses.push(match a.split_once('=') {
+                    Some((name, list)) => BusOp::Add {
+                        name: name.to_owned(),
+                        nets: nets(list),
+                        id: None,
+                        expand: false,
+                    },
+                    // In notation (plan 18.C).
+                    None => BusOp::Add {
+                        name: a.clone(),
+                        nets: Vec::new(),
+                        id: None,
+                        expand: true,
+                    },
                 });
             }
             for (bus, list) in bus_nets {
@@ -6281,6 +6969,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 description: description.clone(),
                 ports,
                 buses,
+                harnesses,
                 properties: properties.map(),
                 expected_revision: expect.expect.clone(),
             }
@@ -6484,6 +7173,49 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 dry_run: *dry_run,
             }
         }
+        Command::Lint {
+            explain: _,
+            action: Some(LintCmd::Test { rules }),
+        } => Request::LintTest {
+            rules: rules.clone(),
+        },
+        Command::Lint {
+            explain: _,
+            action: Some(LintCmd::Rule(cmd)),
+        } => match &**cmd {
+            c if c.personal() => return Ok(None),
+            LintRuleCmd::Add {
+                layer,
+                from_comment,
+                body,
+                expect,
+            } => Request::LintRuleAdd {
+                layer: layer.name(),
+                rule: body.value()?,
+                expected_revision: expect.expect.clone(),
+                dry_run: false,
+                from_comment: from_comment.clone(),
+            },
+            LintRuleCmd::Edit { full, body, expect } => Request::LintRuleEdit {
+                full: full.clone(),
+                set: body.value()?,
+                expected_revision: expect.expect.clone(),
+                dry_run: false,
+            },
+            LintRuleCmd::Remove { full, expect } => Request::LintRuleRemove {
+                full: full.clone(),
+                expected_revision: expect.expect.clone(),
+            },
+            LintRuleCmd::Show { full } => Request::LintRuleShow { full: full.clone() },
+            LintRuleCmd::List => Request::LintRuleList {},
+            LintRuleCmd::Test { rule } => Request::LintRuleTest {
+                rule: if ryueda::rulelang::layers::is_full(rule) {
+                    json!(rule)
+                } else {
+                    json_arg("rule", rule)?
+                },
+            },
+        },
         Command::TitleBlock {
             cmd:
                 TitleBlockCmd::Put {
@@ -6542,6 +7274,54 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         Command::TitleBlock {
             cmd: TitleBlockCmd::Show { id },
         } => Request::TitleBlockShow { id: id.clone() },
+        Command::Harness {
+            cmd:
+                HarnessCmd::Create {
+                    id,
+                    name,
+                    member,
+                    expect,
+                },
+        } => Request::HarnessCreate {
+            id: id.clone(),
+            name: name.clone(),
+            members: member
+                .iter()
+                .map(|m| ryueda::harnesscmd::member(m))
+                .collect::<Result<_>>()?,
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Harness {
+            cmd:
+                HarnessCmd::Edit {
+                    id,
+                    name,
+                    member,
+                    remove_member,
+                    expect,
+                },
+        } => Request::HarnessEdit {
+            id: id.clone(),
+            name: name.clone(),
+            add: member
+                .iter()
+                .map(|m| ryueda::harnesscmd::member(m))
+                .collect::<Result<_>>()?,
+            remove: remove_member.clone(),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Harness {
+            cmd: HarnessCmd::Show { id },
+        } => Request::HarnessShow { id: id.clone() },
+        Command::Harness {
+            cmd: HarnessCmd::List,
+        } => Request::HarnessList {},
+        Command::Harness {
+            cmd: HarnessCmd::Remove { id, expect },
+        } => Request::HarnessRemove {
+            id: id.clone(),
+            expected_revision: expect.expect.clone(),
+        },
         Command::TitleBlock {
             cmd: TitleBlockCmd::List,
         } => Request::TitleBlockList {},
@@ -7080,7 +7860,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             class: class.clone(),
             expected_revision: expect.expect.clone(),
         },
-        Command::Class(ClassCmd::List) => Request::ClassList {},
+        Command::Class(ClassCmd::List { members }) => Request::ClassList { members: *members },
         Command::Design(DesignCmd::Create {
             name,
             root,
@@ -7110,6 +7890,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         Command::Design(DesignCmd::List) => Request::DesignList {},
         Command::Preset(PresetCmd::List) => Request::PresetList {},
         Command::Preset(PresetCmd::Show { name }) => Request::PresetShow { name: name.clone() },
+        Command::Preset(PresetCmd::Stackups { name }) => Request::PresetStackups { name: name.clone() },
         Command::Preset(PresetCmd::Create { name, from, expect }) => Request::PresetCreate {
             name: name.clone(),
             from: from.clone(),
@@ -7172,7 +7953,10 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             layers: *layers,
             stackup: stackup
                 .as_deref()
-                .map(|s| json_typed("--stackup", "/stackup", s))
+                .map(|s| match s.strip_prefix("template:") {
+                    Some(_) => Ok(ryueda::board::asks::StackupArg::Template(s.to_owned())),
+                    None => json_typed("--stackup", "/stackup", s).map(ryueda::board::asks::StackupArg::Stack),
+                })
                 .transpose()?,
             expected_revision: expect.expect.clone(),
         },
@@ -7298,24 +8082,16 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             rev: rev.rev.clone(),
         },
         Command::Board(BoardCmd::Route {
-            board, net, from, to, connection, layer, through, via, to_layer, width, corners, radius, posture, mode, id, search, candidates, ops, expect,
+            board, net, from, to, connection, layer, through, via, to_layer, width, corners, radius, posture, mode, id, search, candidates, ops, expect, order,
         }) => {
             use ryueda::board::asks;
             use ryueda::input::{Length, One};
             let ask = match ops {
                 Some(o) => json_typed::<One<asks::RouteAsk>>("--ops", "/ops", o)?,
                 None => {
-                    if via.len() != to_layer.len() {
-                        return Err(Error::new(Code::Usage, "give one --to-layer for each --via").with("flag", "--to-layer"));
-                    }
-                    let mut steps = through
-                        .iter()
-                        .map(|t| through_arg(t).map(|p| asks::Step { through: Some(p), ..asks::Step::default() }))
-                        .collect::<Result<Vec<_>>>()?;
-                    for (v, l) in via.iter().zip(to_layer) {
-                        let at = if v.starts_with("near:") { asks::Spot::Ref(v.clone()) } else { spot_arg("--via", v)? };
-                        steps.push(asks::Step { via: Some(at), to_layer: Some(l.clone()), ..asks::Step::default() });
-                    }
+                    let steps = steps_of(through, via, to_layer, order, |v| {
+                        if v.starts_with("near:") { Ok(asks::Spot::Ref(v.clone())) } else { spot_arg("--via", v) }
+                    })?;
                     One(asks::RouteAsk {
                         net: net.clone(),
                         from: from.as_deref().map(|t| spot_arg("--from", t)).transpose()?,
@@ -7352,23 +8128,14 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Pair {
-            board, net, from, to, layer, through, via, to_layer, corners, radius, posture, mode, id, ops, expect,
+            board, net, from, to, layer, through, via, to_layer, corners, radius, posture, mode, id, ops, expect, order,
         }) => {
             use ryueda::board::asks;
             use ryueda::input::{Length, One};
             let One(mut ask) = match ops {
                 Some(o) => json_typed::<One<asks::PairAsk>>("--ops", "/ops", o)?,
                 None => {
-                    if via.len() != to_layer.len() {
-                        return Err(Error::new(Code::Usage, "give one --to-layer for each --via").with("flag", "--to-layer"));
-                    }
-                    let mut steps = through
-                        .iter()
-                        .map(|t| through_arg(t).map(|p| asks::Step { through: Some(p), ..asks::Step::default() }))
-                        .collect::<Result<Vec<_>>>()?;
-                    for (v, l) in via.iter().zip(to_layer) {
-                        steps.push(asks::Step { via: Some(spot_arg("--via", v)?), to_layer: Some(l.clone()), ..asks::Step::default() });
-                    }
+                    let steps = steps_of(through, via, to_layer, order, |v| spot_arg("--via", v))?;
                     One(asks::PairAsk {
                         net: None,
                         from: from.clone(),
@@ -7472,10 +8239,14 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             vias: vias.clone(),
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Hole(HoleCmd::Add { board, at, drill, id, ops, expect })) => Request::BoardHoleAdd {
+        Command::Board(BoardCmd::Hole(HoleCmd::Add { board, at, drill, plated, pad, net, unused, id, ops, expect })) => Request::BoardHoleAdd {
             board: board.clone(),
             at: at.as_deref().map(|a| point_arg("--at", a)).transpose()?,
             drill: drill.clone(),
+            plated: *plated,
+            pad: pad.clone(),
+            net: net.clone(),
+            unused: unused.clone(),
             id: id.clone(),
             ops: ops.as_deref().map(|o| json_typed("--ops", "/ops", o)).transpose()?,
             expected_revision: expect.expect.clone(),
@@ -7548,6 +8319,14 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             board: board.clone(),
             net: net.clone(),
             class: class.clone(),
+        },
+        Command::Board(BoardCmd::Stackup { board, stackup }) => Request::BoardStackup {
+            board: board.clone(),
+            stackup: match stackup {
+                Some(t) if t.starts_with("template:") => Some(serde_json::Value::String(t.clone())),
+                Some(t) => Some(json_arg("--stackup", t)?),
+                None => None,
+            },
         },
         Command::Board(BoardCmd::Impedance { board, net, layer, calc, width, gap }) => Request::BoardImpedance {
             board: board.clone(),
@@ -7678,6 +8457,211 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             thickness: thickness.clone(),
             rotation: rotation.clone(),
             id: id.clone(),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Document(DocumentCmd::Dim(DocumentDimCmd::Add {
+            board, document, r#type, view, a, b, of, extent, along, datum, id, expect,
+        }))) => {
+            let mut value = json!({"type": r#type, "view": view});
+            for (k, x) in [("a", a), ("b", b), ("of", of), ("extent", extent), ("along", along), ("datum", datum)] {
+                if let Some(x) = x {
+                    value[k] = json!(x);
+                }
+            }
+            let mut op = json!({"op": "add", "kind": "annotation", "value": value});
+            if let Some(id) = id {
+                op["id"] = json!(id);
+            }
+            Request::BoardDocumentEdit {
+                board: board.clone(),
+                document: document.clone(),
+                ops: json!([op]),
+                expected_revision: expect.expect.clone(),
+            }
+        }
+        Command::Board(BoardCmd::Document(DocumentCmd::Note(DocumentNoteCmd::Add {
+            board,
+            document,
+            text,
+            template,
+            sheet,
+            at,
+            id,
+            expect,
+        }))) => {
+            let mut value = json!({"type": "note", "sheet": sheet});
+            if let Some(t) = text {
+                value["text"] = json!(t);
+            }
+            if let Some(t) = template {
+                value["template"] = json!(t);
+            }
+            if let Some(at) = at {
+                value["at"] = json!(sheet_at(at)?);
+            }
+            let mut op = json!({"op": "add", "kind": "annotation", "value": value});
+            if let Some(id) = id {
+                op["id"] = json!(id);
+            }
+            Request::BoardDocumentEdit {
+                board: board.clone(),
+                document: document.clone(),
+                ops: json!([op]),
+                expected_revision: expect.expect.clone(),
+            }
+        }
+        Command::Board(BoardCmd::Document(DocumentCmd::Table(DocumentTableCmd::Add {
+            board,
+            document,
+            table,
+            sheet,
+            at,
+            id,
+            expect,
+        }))) => {
+            let mut value = json!({"type": "table", "sheet": sheet, "table": table});
+            if let Some(at) = at {
+                value["at"] = json!(sheet_at(at)?);
+            }
+            let mut op = json!({"op": "add", "kind": "annotation", "value": value});
+            if let Some(id) = id {
+                op["id"] = json!(id);
+            }
+            Request::BoardDocumentEdit {
+                board: board.clone(),
+                document: document.clone(),
+                ops: json!([op]),
+                expected_revision: expect.expect.clone(),
+            }
+        }
+        Command::Board(BoardCmd::Document(DocumentCmd::Create {
+            board,
+            kind,
+            name,
+            size,
+            orientation,
+            standard,
+            id,
+            expect,
+        })) => Request::BoardDocumentCreate {
+            board: board.clone(),
+            kind: kind.clone(),
+            name: name.clone(),
+            size: size.clone(),
+            orientation: orientation.clone(),
+            standard: standard.clone(),
+            id: id.clone(),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Document(DocumentCmd::List { board })) => {
+            Request::BoardDocumentList { board: board.clone() }
+        }
+        Command::Board(BoardCmd::Document(DocumentCmd::Show {
+            board,
+            document,
+            items,
+        })) => Request::BoardDocumentShow {
+            board: board.clone(),
+            document: document.clone(),
+            items: *items,
+        },
+        Command::Board(BoardCmd::Document(DocumentCmd::Describe { board, document })) => {
+            Request::BoardDocumentDescribe {
+                board: board.clone(),
+                document: document.clone(),
+            }
+        }
+        Command::Board(BoardCmd::Document(DocumentCmd::Lint {
+            board,
+            document,
+            explain,
+        })) => Request::BoardDocumentLint {
+            board: board.clone(),
+            document: document.clone(),
+            explain: explain.clone(),
+        },
+        Command::Board(BoardCmd::Document(DocumentCmd::Edit {
+            board,
+            document,
+            ops,
+            expect,
+        })) => Request::BoardDocumentEdit {
+            board: board.clone(),
+            document: document.clone(),
+            ops: json_arg("--ops", ops)?,
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Document(DocumentCmd::Layout {
+            board,
+            document,
+            expect,
+        })) => Request::BoardDocumentLayout {
+            board: board.clone(),
+            document: document.clone(),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Document(DocumentCmd::Render {
+            board,
+            document,
+            out,
+            sheet,
+            format,
+            scale,
+        })) => Request::BoardDocumentRender {
+            board: board.clone(),
+            document: document.clone(),
+            sheet: sheet.clone(),
+            format: Some(
+                match picture_format(format.as_deref(), out)? {
+                    ryueda::schemcmd::Format::Png => "png",
+                    ryueda::schemcmd::Format::Svg => "svg",
+                }
+                .to_owned(),
+            ),
+            scale: *scale,
+        },
+        Command::Board(BoardCmd::Document(DocumentCmd::Export {
+            board,
+            document,
+            out,
+            format,
+            sheet,
+        })) => Request::BoardDocumentExport {
+            board: board.clone(),
+            document: document.clone(),
+            format: match format {
+                Some(f) => f.clone(),
+                None => match out.extension().and_then(|e| e.to_str()) {
+                    Some(e @ ("pdf" | "svg" | "dxf")) => e.to_owned(),
+                    _ => {
+                        return Err(Error::new(
+                            Code::InvalidParam,
+                            "--out ends .pdf, .svg or .dxf, or --format names one",
+                        )
+                        .with("param", "format"));
+                    }
+                },
+            },
+            sheet: sheet.clone(),
+        },
+        Command::Board(BoardCmd::Document(DocumentCmd::Delete {
+            board,
+            documents,
+            expect,
+        })) => Request::BoardDocumentDelete {
+            board: board.clone(),
+            documents: documents.clone(),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Document(DocumentCmd::Rename {
+            board,
+            document,
+            to,
+            expect,
+        })) => Request::BoardDocumentRename {
+            board: board.clone(),
+            document: document.clone(),
+            to: to.clone(),
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Drawing(DrawingCmd::Add { board, ops, expect })) => {
@@ -7948,6 +8932,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             connect,
             thermal_gap,
             thermal_spoke,
+            spokes,
+            spoke_angle,
             islands,
             id,
             ops,
@@ -7965,6 +8951,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             connect: connect.clone(),
             thermal_gap: thermal_gap.clone(),
             thermal_spoke: thermal_spoke.clone(),
+            spokes: spokes.clone(),
+            spoke_angle: spoke_angle.clone(),
             islands: islands.clone(),
             id: id.clone(),
             ops: ops.as_deref().map(|o| json_typed("--ops", "/ops", o)).transpose()?,
@@ -7985,6 +8973,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             connect,
             thermal_gap,
             thermal_spoke,
+            spokes,
+            spoke_angle,
             islands,
             expect,
         })) => Request::BoardPourEdit {
@@ -8002,6 +8992,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             connect: connect.clone(),
             thermal_gap: thermal_gap.clone(),
             thermal_spoke: thermal_spoke.clone(),
+            spokes: spokes.clone(),
+            spoke_angle: spoke_angle.clone(),
             islands: islands.clone(),
             expected_revision: expect.expect.clone(),
         },
@@ -8188,11 +9180,13 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             board,
             formats,
             time_stamp,
+            no_documents,
             ..
         }) => Request::BoardExport {
             board: board.clone(),
             formats: formats.clone(),
             time_stamp: time_stamp.clone(),
+            no_documents: *no_documents,
         },
         Command::Doctor { repairs } if repairs.is_empty() => Request::Doctor {},
         Command::Merge(MergeCmd::Status { full, .. }) => Request::MergeStatus { full: *full },
@@ -8418,6 +9412,35 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             };
             ryueda::review::run(&here, action)
         }
+        // The person's own rules (ryueda 18.D): their preferences, as
+        // `config set` writes them.
+        Command::Lint {
+            action: Some(LintCmd::Rule(cmd)),
+            ..
+        } if cmd.personal() && cli.dry_run => Err(Error::new(
+            Code::Usage,
+            "--dry-run judges the project's sheets with a project, org or library rule; your own rules count in no score",
+        )),
+        Command::Lint {
+            action: Some(LintCmd::Rule(cmd)),
+            ..
+        } if cmd.personal() => match &**cmd {
+            LintRuleCmd::Add {
+                from_comment: Some(_),
+                ..
+            } => Err(Error::new(
+                Code::Usage,
+                "--from-comment starts a project, org or library rule from the project's review",
+            )),
+            LintRuleCmd::Add { body, .. } => ryueda::rulecmd::personal_add(&body.value()?),
+            LintRuleCmd::Edit { full, body, .. } => {
+                ryueda::rulecmd::personal_edit(full, &body.value()?)
+            }
+            LintRuleCmd::Remove { full, .. } => ryueda::rulecmd::personal_remove(full),
+            LintRuleCmd::Show { .. } | LintRuleCmd::List | LintRuleCmd::Test { .. } => {
+                unreachable!("a request")
+            }
+        },
         // This machine's preferences file, under its lock: never through a
         // daemon or the log.
         Command::Config(ConfigCmd::Get { key }) => ryueda::config::get(key.as_deref()),
@@ -8669,6 +9692,13 @@ fn picture_format(given: Option<&str>, out: &std::path::Path) -> Result<ryueda::
 
 /// The result to print; bytes the answer carries go to `--out` (relative
 /// to where the CLI runs as if started), atomically.
+/// `--at X,Y` on a sheet: two lengths, millimetres unless a unit is given.
+fn sheet_at(at: &str) -> Result<[String; 2]> {
+    let v: Vec<String> = at.split(',').map(|s| s.trim().to_owned()).collect();
+    <[String; 2]>::try_from(v)
+        .map_err(|_| Error::new(Code::InvalidParam, "--at is X,Y").with("param", "at"))
+}
+
 fn deliver(cmd: &Command, here: &std::path::Path, a: Answer) -> Result<Value> {
     // A report written as text (lib check's, #711) is read back here, in
     // a process that ends once it prints it.
@@ -8681,8 +9711,12 @@ fn deliver(cmd: &Command, here: &std::path::Path, a: Answer) -> Result<Value> {
     }
     if let Command::Board(BoardCmd::Export { out, .. }) = cmd {
         let mut result = a.result;
-        write_package(&here.join(out), &mut result)?;
+        let blob = a.binary.unwrap_or_default();
+        write_package(&here.join(out), &mut result, &blob)?;
         result["out"] = json!(out);
+        if let Some(o) = result.as_object_mut() {
+            o.remove("binary");
+        }
         return Ok(result);
     }
     if let Command::Sim(SimCmd::Run { out: Some(out), .. })
@@ -8774,6 +9808,8 @@ fn deliver(cmd: &Command, here: &std::path::Path, a: Answer) -> Result<Value> {
     };
     let (Command::Render { out, .. }
     | Command::Board(BoardCmd::Render { out, .. })
+    | Command::Board(BoardCmd::Document(DocumentCmd::Render { out, .. }))
+    | Command::Board(BoardCmd::Document(DocumentCmd::Export { out, .. }))
     | Command::Board(BoardCmd::Scene { out: Some(out), .. })
     | Command::Footprint(FootprintCmd::Render { out, .. })
     | Command::Output { out, .. }
@@ -8926,7 +9962,7 @@ fn write_sim_files(dir: &std::path::Path, result: &mut Value) -> Result<()> {
 /// that fails partway leaves the earlier manifest, and the folder is
 /// taken again (5.C's review: it was refused as `invalid_param` until
 /// someone cleared it by hand).
-fn write_package(dir: &std::path::Path, result: &mut Value) -> Result<()> {
+fn write_package(dir: &std::path::Path, result: &mut Value, blob: &[u8]) -> Result<()> {
     use ryueda::board::export::MANIFEST;
     let mut earlier: Vec<String> = Vec::new();
     if dir.exists() {
@@ -8959,20 +9995,41 @@ fn write_package(dir: &std::path::Path, result: &mut Value) -> Result<()> {
         }
     }
     std::fs::create_dir_all(dir).map_err(|e| Error::io(dir, &e))?;
-    let mut files: Vec<(String, String)> = result["files"]
+    // A text file's content is its `text`; a binary one's (a drawing's
+    // PDF, ryueda 20.E) its slice of the answer's bytes at its `offset`.
+    let mut files: Vec<(String, Vec<u8>)> = result["files"]
         .as_array_mut()
         .into_iter()
         .flatten()
         .map(|f| {
             let name = f["name"].as_str().unwrap_or_default().to_owned();
-            let text = f
-                .as_object_mut()
-                .and_then(|o| o.remove("text"))
-                .and_then(|t| t.as_str().map(str::to_owned))
-                .unwrap_or_default();
-            (name, text)
+            let len = f["bytes"].as_u64();
+            let o = f.as_object_mut();
+            let offset = o
+                .as_ref()
+                .and_then(|o| o.get("offset"))
+                .and_then(Value::as_u64);
+            let data = match (offset, len) {
+                (Some(at), Some(n)) => blob
+                    .get(at as usize..(at + n) as usize)
+                    .ok_or_else(|| {
+                        Error::new(
+                            Code::Internal,
+                            format!("{name}'s bytes aren't in the answer"),
+                        )
+                    })?
+                    .to_vec(),
+                _ => o
+                    .and_then(|o| o.remove("text"))
+                    .and_then(|t| t.as_str().map(|s| s.as_bytes().to_vec()))
+                    .unwrap_or_default(),
+            };
+            if let Some(o) = f.as_object_mut() {
+                o.remove("offset");
+            }
+            Ok((name, data))
         })
-        .collect();
+        .collect::<Result<_>>()?;
     // The manifest last; a stable sort keeps the others' order.
     files.sort_by_key(|(name, _)| name == MANIFEST);
     // Every file renamed into place first and synced together after, so
@@ -8980,9 +10037,9 @@ fn write_package(dir: &std::path::Path, result: &mut Value) -> Result<()> {
     // file (#270). All are synced before the answer is printed, a failed
     // export's too.
     ryueda::source::defer_syncs();
-    let written = files.iter().try_for_each(|(name, text)| {
-        ryueda::source::write_atomic(&dir.join(name), text.as_bytes())
-    });
+    let written = files
+        .iter()
+        .try_for_each(|(name, data)| ryueda::source::write_atomic(&dir.join(name), data));
     ryueda::source::flush_syncs();
     written?;
     for name in earlier {
@@ -9358,7 +10415,7 @@ pub fn main() -> ExitCode {
     use clap::FromArgMatches;
     let cli = match command()
         .try_get_matches_from(&args)
-        .and_then(|m| Cli::from_arg_matches(&m))
+        .and_then(|m| Cli::from_arg_matches(&m).map(|c| with_step_order(c, &m)))
     {
         Ok(cli) => cli,
         Err(e) => {
@@ -9682,6 +10739,89 @@ mod tests {
             .join()
             .unwrap();
         assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    /// #1707: --through and --via become steps in the order given.
+    #[test]
+    fn steps_follow_the_command_line() {
+        let argv = [
+            "ryueda",
+            "board",
+            "route",
+            "b",
+            "--from",
+            "R1/1",
+            "--to",
+            "R2/1",
+            "--layer",
+            "top",
+            "--through",
+            "1,1",
+            "--via",
+            "2,2",
+            "--to-layer",
+            "bottom",
+            "--through",
+            "3,3",
+        ];
+        let order = std::thread::Builder::new()
+            .stack_size(crate::STACK)
+            .spawn(move || {
+                let m = command().try_get_matches_from(argv).unwrap();
+                let (_, b) = m.subcommand().unwrap();
+                let (_, r) = b.subcommand().unwrap();
+                step_order(r)
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(order, [false, true, false]);
+        let s = steps_of(
+            &["1,1".into(), "3,3".into()],
+            &["2,2".into()],
+            &["bottom".into()],
+            &order,
+            |v| spot_arg("--via", v),
+        )
+        .unwrap();
+        assert!(s[0].through.is_some(), "{s:?}");
+        assert!(s[1].via.is_some(), "{s:?}");
+        assert!(s[2].through.is_some(), "{s:?}");
+        // No order (a request built without argv): waypoints first.
+        let s = steps_of(
+            &["1,1".into()],
+            &["2,2".into()],
+            &["bottom".into()],
+            &[],
+            |v| spot_arg("--via", v),
+        )
+        .unwrap();
+        assert!(s[0].through.is_some() && s[1].via.is_some(), "{s:?}");
+    }
+
+    /// #1706: `board rules set --help` names every plain key `set` takes.
+    #[test]
+    fn rules_set_help_names_every_key() {
+        let help = std::thread::Builder::new()
+            .stack_size(crate::STACK)
+            .spawn(|| {
+                let mut c = Cli::command();
+                let set = c
+                    .find_subcommand_mut("board")
+                    .and_then(|b| b.find_subcommand_mut("rules"))
+                    .and_then(|r| r.find_subcommand_mut("set"))
+                    .expect("board rules set");
+                set.render_long_help().to_string()
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        for k in ryueda::board::rulecmd::KEYS {
+            if k.contains('<') || k.contains('|') {
+                continue;
+            }
+            assert!(help.contains(k), "{k} isn't in `board rules set --help`");
+        }
     }
 
     /// #1196: `@FILE` reads FILE, other text is itself; a missing file is
