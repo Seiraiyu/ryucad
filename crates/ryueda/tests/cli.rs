@@ -3927,6 +3927,57 @@ impl Pair {
     }
 }
 
+/// A testbench's own node (22.E, #1532): a 10 V source behind 1 kΩ, its
+/// output `node:drv`, drives the divider's `out` (10 kΩ to ground
+/// through r2), so `out` is 10·10/11 V. The node is `bench_drv` in the
+/// text, its probe reads it, it merges into a refusal's names, and a
+/// design net whose SPICE name is `bench_drv` refuses the testbench.
+#[test]
+fn a_testbench_drives_a_net_through_its_own_node() {
+    let p = Pair::with_testbench_design();
+    let ops = json!([
+        {"op": "add", "node": "drv", "description": "the driver's output"},
+        {"op": "add", "source": "vdrv", "kind": "v", "at": ["node:drv", "rail:gnd"], "dc": "10 V"},
+        {"op": "add", "load": "rdrv", "kind": "r", "at": ["node:drv", "out"], "value": "1k"},
+        {"op": "add", "analysis": "op", "kind": "op"},
+        {"op": "add", "probe": "out", "net": "out"},
+        {"op": "add", "probe": "drv", "net": "node:drv"}
+    ])
+    .to_string();
+    let made = p.ok(&[
+        "sim", "create", "Driver", "--ground", "rail:gnd", "--id", "drv", "--ops", &ops,
+    ]);
+    assert_eq!(made["bench"]["nodes"], json!([{"id": "drv", "description": "the driver's output"}]));
+    let file = fs::read_to_string(p.direct.join("board/sims/drv.json")).unwrap();
+    assert!(file.contains("\"format\": 2"), "{file}");
+    let ran = p.ok(&["sim", "run", "drv"]);
+    let op = &ran["analyses"][0];
+    let at = |probe: &str| op["probes"][probe][0].as_f64().unwrap();
+    assert!((at("out") - 100.0 / 11.0).abs() < 1e-9, "{op}");
+    assert!((at("drv") - 10.0).abs() < 1e-9, "{op}");
+    let text = p.ok(&["sim", "netlist", "drv"])["text"].as_str().unwrap().to_owned();
+    assert!(text.contains("* node bench_drv = node:drv\n"), "{text}");
+    assert!(text.contains("r_rdrv bench_drv out 1000\n"), "{text}");
+    // A node no second element touches is refused at its pointer.
+    let e = p.fails(
+        &["sim", "edit", "drv", "--ops", r#"[{"op": "remove", "load": "rdrv"}]"#],
+        "invalid_document",
+        1,
+    );
+    assert_eq!(
+        (&e["details"]["pointer"], &e["details"]["reason"]),
+        (&json!("/nodes/0"), &json!("node_dangling"))
+    );
+    // A design net named as the node would be refuses the run, naming it.
+    p.ok(&["net", "add", "top", "BENCH_DRV", "--id", "bench_drv"]);
+    p.ok(&["connect", "top/u1/1", "BENCH_DRV"]);
+    let e = p.fails(&["sim", "run", "drv"], "invalid_document", 1);
+    assert_eq!(
+        (&e["details"]["reason"], &e["details"]["entity"]),
+        (&json!("node_taken"), &json!("bench_drv"))
+    );
+}
+
 /// Testbenches run (ryueda 12.C), in process and through the daemon: a
 /// divider's operating point with a pin's and a source's current, the
 /// parts inferred, excluded and left out, a placed value over a

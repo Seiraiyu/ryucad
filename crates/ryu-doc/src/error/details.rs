@@ -1907,6 +1907,19 @@ details! {
         key("net", Str, "The reference as written."),
         key("sim", Str, "The testbench."),
         key("design", Str, "The design it was looked for in."),
+        key("closest", Arr, "Up to three of the design's nets nearest it by edit distance, as a testbench writes them (22.E)."),
+        key("forms", Arr, "For a `node:` reference, the testbench's own nodes (`node:drv`)."),
+    ],
+    SimNetTied => [
+        key("sim", Str, "The testbench."),
+        key("net", Str, "The net tied, as a testbench writes it (`rail:vin`)."),
+        key("left_out", Arr, "The parts left out that touched it: `{component, refdes, how}`."),
+        key("ohms", Num, "The tie's resistance to ground."),
+    ],
+    SimUnsettled => [
+        key("sim", Str, "The testbench."),
+        key("analysis", Str, "The transient."),
+        key("max", Num, "Where it stopped, its `max`, in seconds."),
     ],
     // Signal integrity (ryueda 12.D, design 1144): Touchstone files,
     // channels from the routed board, and their findings.

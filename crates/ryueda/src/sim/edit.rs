@@ -29,13 +29,14 @@ use serde_json::{Map, Value};
 /// Each collection: the key an op names a member by, the file's list,
 /// and the member's own key; in the order an op's member is looked for,
 /// those whose members have fields named like a collection first.
-const COLLECTIONS: [(&str, &str, &str); 6] = [
+const COLLECTIONS: [(&str, &str, &str); 7] = [
     ("measure", "measures", "id"),
     ("probe", "probes", "id"),
     ("analysis", "analyses", "id"),
     ("load", "loads", "id"),
     ("source", "sources", "id"),
     ("model", "models", "file"),
+    ("node", "nodes", "id"),
 ];
 
 /// The testbench's own fields a `set` without a member may change.
