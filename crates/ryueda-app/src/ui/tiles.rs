@@ -472,6 +472,11 @@ fn properties(ui: &mut egui::Ui, w: &mut Window, copy: &mut Option<String>) {
             ui.end_row();
         }
     });
+    // A component's datasheets (ryueda 19.E): the maker's first, opened
+    // in the browser.
+    for (title, url) in &p.links {
+        ui.hyperlink_to(title, url);
+    }
     if !p.pins.is_empty() {
         ui.separator();
         for (pin, net) in &p.pins {
