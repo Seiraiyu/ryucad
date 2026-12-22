@@ -37,8 +37,27 @@ pub fn json_text(flag: &str, given: &str, here: &Path, stdin: &mut bool) -> Resu
 /// A file's or stdin's text: UTF-8 (its byte order mark dropped), UTF-16
 /// with its byte order mark (Windows PowerShell 5.1's `>` and `Out-File`
 /// write UTF-16LE), else Windows-1252, as ryuplm's import reader reads a
-/// file it isn't told the encoding of.
+/// file it isn't told the encoding of. Text holding a control character
+/// but tab, CR and LF (NUL, C0, C1) is refused, whatever it decoded as:
+/// it is no text file (a PNG, UTF-16 without its byte order mark), and
+/// a flag that keeps its text as a string would store it silently.
 pub fn decode(b: &[u8]) -> std::result::Result<String, String> {
+    let text = decode_any(b)?;
+    match text
+        .char_indices()
+        .find(|(_, c)| c.is_control() && !matches!(c, '\t' | '\r' | '\n'))
+    {
+        Some((at, c)) => Err(format!(
+            "isn't text: it holds the control character U+{:04X} at character {}; save it as UTF-8 (or UTF-16 with its byte order mark)",
+            u32::from(c),
+            text[..at].chars().count()
+        )),
+        None => Ok(text),
+    }
+}
+
+/// [`decode`] before its check for control characters.
+fn decode_any(b: &[u8]) -> std::result::Result<String, String> {
     fn utf16(b: &[u8], le: bool) -> std::result::Result<String, String> {
         let (pairs, rest) = b.as_chunks::<2>();
         if !rest.is_empty() {
@@ -132,5 +151,30 @@ mod tests {
     #[test]
     fn odd_utf16_is_refused() {
         assert!(decode(&[0xFF, 0xFE, 0x41]).is_err());
+    }
+
+    /// The review of #1947: bytes that aren't text are refused, not read
+    /// as Windows-1252 (a PNG's head), and so is UTF-16 without its byte
+    /// order mark, which reads as UTF-8 with NULs; tabs, CRs and LFs stay.
+    #[test]
+    fn bytes_that_are_not_text_are_refused() {
+        let png = [0x89, b'P', b'N', b'G', 0, 0xFF, 0x81];
+        let e = decode(&png).unwrap_err();
+        assert!(e.contains("U+0000") && e.contains("character 4"), "{e}");
+        let mut le = Vec::new();
+        for u in "dark".encode_utf16() {
+            le.extend(u.to_le_bytes());
+        }
+        assert!(decode(&le).unwrap_err().contains("U+0000"));
+        // A C1 control Windows-1252 leaves undefined (0x81), alone.
+        assert!(decode(b"[\"\x81\"]").unwrap_err().contains("U+0081"));
+        assert!(decode(b"\x1b[0m").unwrap_err().contains("U+001B"));
+        assert_eq!(decode(b"{\"a\":\t1}\r\n").unwrap(), "{\"a\":\t1}\r\n");
+        // Through the reader: a fault names the flag.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("p.png"), png).unwrap();
+        let e = json_text("--value", "@p.png", dir.path(), &mut false).unwrap_err();
+        assert_eq!(e.code, Code::InvalidJson, "{e:?}");
+        assert_eq!(e.details["flag"], "--value");
     }
 }
