@@ -185,10 +185,13 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
                     "{}\n{}\nnet {}",
                     o.kind,
                     o.reference,
-                    o.net.as_deref().unwrap_or("none")
+                    o.net.as_deref().map_or_else(
+                        || "none".to_owned(),
+                        |n| crate::core::board::net_label(&scene.nets, n)
+                    )
                 ),
                 None => match crate::core::board::net_of(&h) {
-                    Some(n) => format!("net\n{n}"),
+                    Some(n) => format!("net\n{}", crate::core::board::net_label(&scene.nets, n)),
                     None => h.clone(),
                 },
             };
