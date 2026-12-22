@@ -395,7 +395,7 @@ fn edit(g: &mut Lcg, s: &mut Session) {
             let h = mm(g, 6, 14);
             let d = mm(g, 2, 8);
             // The label's string follows h, drawing nothing more.
-            let text = if h.len() % 2 == 0 { "RYU" } else { "RYUCAD" };
+            let text = if h.len().is_multiple_of(2) { "RYU" } else { "RYUCAD" };
             let _ = call(
                 s,
                 "sketch.edit",
