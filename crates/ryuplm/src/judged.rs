@@ -676,3 +676,174 @@ fn tally(
         }
     }
 }
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::item::{ItemRef, Line, Link};
+    use serde_json::Value;
+
+    /// xorshift64: the same writes on every platform.
+    fn next(s: &mut u64) -> u64 {
+        *s ^= *s << 13;
+        *s ^= *s >> 7;
+        *s ^= *s << 17;
+        *s
+    }
+
+    fn pick<'a, T>(s: &mut u64, v: &'a [T]) -> &'a T {
+        &v[(next(s) % v.len() as u64) as usize]
+    }
+
+    /// A seeded write of one to three item files over `cat`: a name, a
+    /// number (another item's, a scheme's, a fresh one), a class, a BOM
+    /// line added (to an item, to an ID no item has) or the lines dropped,
+    /// a link (one another item has too) or the links dropped, a document
+    /// no catalogue has named or the documents dropped, the item deleted,
+    /// a new item, or a file that doesn't read.
+    pub(crate) fn write(s: &mut u64, cat: &Catalogue) -> Vec<(String, Option<String>)> {
+        let ids: Vec<&Id> = cat.items.keys().collect();
+        let mut out = Vec::new();
+        for _ in 0..1 + next(s) % 3 {
+            let id = (*pick(s, &ids)).clone();
+            let other = (*pick(s, &ids)).clone();
+            let mut item = Item::clone(&cat.items[&id]);
+            let path = crate::ids::item_path(&id);
+            match next(s) % 14 {
+                0 => item.name = Some(format!("Renamed {}", next(s) % 1000)),
+                1 => item.number = cat.items[&other].number.clone(),
+                2 => item.number = format!("MECH-{:05}", next(s) % 100_000),
+                3 => item.number = format!("Fresh {}", next(s)),
+                4 => item.class = Some(pick(s, &["fastener", "machined", "gizmo"]).to_string()),
+                5 | 6 => {
+                    let child = if next(s).is_multiple_of(4) {
+                        Id::parse(&crate::ids::text(next(s) << 8), "item").unwrap()
+                    } else {
+                        other.clone()
+                    };
+                    item.bom.push(Line {
+                        line: Id::parse(&crate::ids::text(next(s) << 8), "line").unwrap(),
+                        item: ItemRef {
+                            catalogue: None,
+                            item: child,
+                        },
+                        quantity: pick(s, &["1", "2", "0", "x"]).to_string(),
+                        unit: None,
+                        find: None,
+                        refdes: None,
+                        notes: None,
+                    });
+                }
+                7 => item.bom.clear(),
+                8 => match cat.items[&other].links.first() {
+                    Some(l) => item.links = vec![l.clone()],
+                    None => item.links.push(Link {
+                        product: "ryucad".into(),
+                        project: crate::id::ProjectId::from_bytes([3; 16]),
+                        part: Id::parse(&crate::ids::text((next(s) % 50) << 8), "part").unwrap(),
+                    }),
+                },
+                9 => {
+                    out.push((path, None));
+                    continue;
+                }
+                10 => {
+                    let new = Id::parse(&crate::ids::text(next(s) << 8), "item").unwrap();
+                    let mut n = Item::new(&cat.items[&other].number);
+                    n.class = Some("label".into());
+                    out.push((crate::ids::item_path(&new), Some(n.to_text())));
+                    continue;
+                }
+                11 => item.documents.push(crate::document::DocRef {
+                    catalogue: None,
+                    document: Id::parse(&crate::ids::text(next(s) << 8), "document").unwrap(),
+                }),
+                12 => item.documents.clear(),
+                _ => {
+                    out.push((path, Some("{\"format\": 1".into())));
+                    continue;
+                }
+            }
+            out.push((path, Some(item.to_text())));
+        }
+        out
+    }
+
+    fn json(v: &[Fault]) -> Vec<Value> {
+        v.iter().map(Fault::to_json).collect()
+    }
+
+    /// #1310: each of 300 seeded writes judged by what it reaches gives
+    /// the findings, the refusals and the item counts a whole judge gives,
+    /// and the written catalogue is the one read whole.
+    #[test]
+    fn writes_judged_by_what_they_reach_are_judged_as_a_whole() {
+        let (mut files, _) = crate::testing::structure("judged", 240);
+        let mut cat = Catalogue::load(&files).unwrap();
+        let cx = Context::default();
+        let mut j = Judged::of(&files, &cat, &cx);
+        assert_eq!(
+            json(&j.faults()),
+            json(&crate::judge::all(&files, &cat, &cx))
+        );
+        let mut s = 0x9e37_79b9_7f4a_7c15u64;
+        let mut refused = 0;
+        for step in 0..300 {
+            let writes = write(&mut s, &cat);
+            let before = format!("{cat:?}");
+            let undo = cat.apply_writes(&writes).expect("item files only");
+            if step % 5 == 4 {
+                cat.undo(undo);
+                assert_eq!(format!("{cat:?}"), before, "step {step}: undone");
+                continue;
+            }
+            let mut after_files = files.clone();
+            for (p, t) in &writes {
+                match t {
+                    Some(t) => {
+                        after_files.insert(p.clone(), t.clone().into_bytes());
+                    }
+                    None => {
+                        after_files.remove(p);
+                    }
+                }
+            }
+            let read = Catalogue::load(&after_files).unwrap();
+            assert_eq!(
+                format!("{cat:?}"),
+                format!("{read:?}"),
+                "step {step}: the catalogue"
+            );
+            let u = j.after(&after_files, &undo.items, &cat);
+            let whole = crate::judge::all(&after_files, &cat, &cx);
+            let added = j.added_errors(&u);
+            assert_eq!(
+                json(&added),
+                json(&crate::write::added_errors(&j.faults(), &whole)),
+                "step {step}: what is refused"
+            );
+            if !added.is_empty() {
+                refused += 1;
+            }
+            j.apply(u);
+            assert_eq!(json(&j.faults()), json(&whole), "step {step}: the findings");
+            let mut counts: BTreeMap<String, (u32, u32)> = BTreeMap::new();
+            for f in &whole {
+                if let Some(i) = f.error.details["item"].as_str() {
+                    let c = counts.entry(i.to_owned()).or_default();
+                    if f.is_error() {
+                        c.0 += 1;
+                    } else {
+                        c.1 += 1;
+                    }
+                }
+            }
+            assert_eq!(j.counts(), &counts, "step {step}: the counts");
+            files = after_files;
+        }
+        assert!(
+            refused > 25 && refused < 220,
+            "both kinds of write: {refused} refused"
+        );
+    }
+}
