@@ -2134,6 +2134,10 @@ pub enum Code {
     /// USD; in ryufield 1.B every format) of a part that has one. The
     /// field bodies are in the details.
     ExportFieldUnsupported,
+    /// ryucad: a `part.ensure` given no features for a part that has
+    /// some, which would delete them all (#1639); `empty: true` says it is
+    /// meant.
+    EnsureEmptiesPart,
 }
 
 impl Code {
@@ -2833,6 +2837,7 @@ impl Code {
         Code::FieldUnbounded,
         Code::FieldTooLarge,
         Code::ExportFieldUnsupported,
+        Code::EnsureEmptiesPart,
     ];
 
     /// The CLI's exit code: 1 the agent can fix it, 2 usage, 3 not a
@@ -2921,6 +2926,14 @@ pub type Result<T, E = Error> = core::result::Result<T, E>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_ensure_that_would_empty_a_part_exits_one() {
+        let c = Code::EnsureEmptiesPart;
+        assert_eq!(json!(c), json!("ensure_empties_part"));
+        assert_eq!(c.exit_code(), 1);
+        assert!(Code::ALL.contains(&c));
+    }
 
     #[test]
     fn a_pcbas_mismatch_is_a_code() {

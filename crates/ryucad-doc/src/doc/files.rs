@@ -97,7 +97,8 @@ pub const THIN_WALL: f64 = 1e-5;
 /// (ryucad 45.A), 33 a coordinate system (ryucad 46.C), 34 a component or
 /// a hole's fastener part (ryucad 46.D), 35 a component from a catalogue
 /// (ryucad 46.E), 36 a field (ryufield 1.B), 37 which way a hole drills: a
-/// coaxial place's face or a sketch hole's reverse (ryucad 52.B). A
+/// coaxial place's face or a sketch hole's reverse (ryucad 52.B), 38 a
+/// primitive's align (ryucad 52.C). A
 /// feature is written at the lowest format that holds it, so one with
 /// only literals stays 1.
 pub const FEATURE_FORMAT: u64 = {
@@ -129,6 +130,7 @@ pub const FEATURE_FORMAT: u64 = {
         super::component::CATALOGUE_FORMAT,
         super::field::FORMAT,
         super::hole::DIRECTION_FORMAT,
+        ALIGN_FORMAT,
     ];
     let (mut max, mut i) = (0, 0);
     while i < all.len() {
@@ -311,6 +313,71 @@ pub struct Primitive {
     pub placement: Placement,
     /// A solid of its own, or what it does to others.
     pub combine: Combine,
+    /// Where its extent sits at the origin, per local axis; `None` for its
+    /// natural placement (a box from its corner, the round ones centred
+    /// on their axis), which is all a file before format 38 knows.
+    pub align: Option<[Align; 3]>,
+}
+
+/// Feature format 38: a primitive aligned otherwise than its natural
+/// placement (ryucad 52.C, #1641).
+pub const ALIGN_FORMAT: u64 = 38;
+
+/// Where a primitive's own extent sits on one local axis of its placement:
+/// its least, its middle or its greatest coordinate at the origin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Align {
+    Min,
+    Center,
+    Max,
+}
+
+impl Align {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Align::Min => "min",
+            Align::Center => "center",
+            Align::Max => "max",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Align> {
+        match s {
+            "min" => Ok(Align::Min),
+            "center" => Ok(Align::Center),
+            "max" => Ok(Align::Max),
+            _ => Err(invalid(
+                "/align",
+                &format!("unknown align {s:?}; use min, center or max"),
+            )),
+        }
+    }
+
+    /// Three of them from `["center","center","min"]` (a file's) or
+    /// `"center,center,min"` (the CLI's).
+    pub fn three(v: &Value) -> Result<[Align; 3]> {
+        let words: Vec<String> = match v {
+            Value::String(s) => s.split(',').map(|w| w.trim().to_owned()).collect(),
+            Value::Array(xs) => xs
+                .iter()
+                .map(|x| x.as_str().map(str::to_owned))
+                .collect::<Option<_>>()
+                .ok_or_else(|| invalid("/align", "align is three words: min, center or max"))?,
+            _ => {
+                return Err(invalid(
+                    "/align",
+                    "align is three words: min, center or max",
+                ));
+            }
+        };
+        let [a, b, c] = words.as_slice() else {
+            return Err(invalid(
+                "/align",
+                "align is three words, one per axis: x, y and z",
+            ));
+        };
+        Ok([Align::parse(a)?, Align::parse(b)?, Align::parse(c)?])
+    }
 }
 
 /// Where a feature's local frame sits: an origin, an axis `z` and a
@@ -868,7 +935,13 @@ pub fn manifest_format(v: &Value) -> u64 {
 /// expression.
 pub fn feature_format(v: &Value) -> u64 {
     let ty = v.get("type").and_then(Value::as_str);
-    // Highest first: which way a hole drills is 37 (ryucad 52.B).
+    // Highest first: a primitive aligned otherwise is 38 (ryucad 52.C).
+    if matches!(ty, Some("box" | "cylinder" | "cone" | "sphere" | "torus"))
+        && v.get("align").is_some()
+    {
+        return ALIGN_FORMAT;
+    }
+    // Then which way a hole drills is 37 (ryucad 52.B).
     if ty == Some("hole") && super::hole::Hole::json_has_direction(v) {
         return super::hole::DIRECTION_FORMAT;
     }
@@ -1360,8 +1433,14 @@ impl Feature {
 
     /// The lowest format that holds this feature.
     pub fn format(&self) -> u64 {
-        // Highest first, as `feature_format`: which way a hole drills
-        // is 37 (ryucad 52.B).
+        // Highest first, as `feature_format`: a primitive aligned
+        // otherwise is 38 (ryucad 52.C), which way a hole drills 37
+        // (ryucad 52.B).
+        if let Feature::Primitive(p) = self
+            && p.align.is_some()
+        {
+            return ALIGN_FORMAT;
+        }
         if let Feature::Hole(h) = self
             && h.has_direction()
         {
@@ -2146,6 +2225,9 @@ impl Feature {
 
 impl Primitive {
     fn format(&self) -> u64 {
+        if self.align.is_some() {
+            return ALIGN_FORMAT;
+        }
         let literal = self.params.values().all(Quantity::is_literal)
             && self.placement.origin.iter().all(Quantity::is_literal);
         if literal { 1 } else { 2 }
@@ -2159,19 +2241,72 @@ impl Primitive {
             .map(|(k, q)| (k.clone(), Value::String(q.text())))
             .collect();
         let mut v = json!({"params": params, "placement": self.placement.to_json()});
+        if let Some(a) = self.align {
+            v["align"] = json!(a.map(Align::as_str));
+        }
         self.combine.write(&mut v);
         v
+    }
+
+    /// The placement it has with no align: a box from its corner, a
+    /// cylinder or cone centred on its axis from its base, a sphere or
+    /// torus centred.
+    pub fn natural_align(ty: PrimitiveType) -> [Align; 3] {
+        use Align::*;
+        match ty {
+            PrimitiveType::Box => [Min, Min, Min],
+            PrimitiveType::Cylinder | PrimitiveType::Cone => [Center, Center, Min],
+            PrimitiveType::Sphere | PrimitiveType::Torus => [Center, Center, Center],
+        }
+    }
+
+    /// Its own extent in its local frame, before any align, in meters.
+    pub fn local_extent(&self) -> ([f64; 3], [f64; 3]) {
+        let m = |k| self.meters(k);
+        match self.ty {
+            PrimitiveType::Box => ([0.0; 3], [m("x"), m("y"), m("z")]),
+            PrimitiveType::Cylinder | PrimitiveType::Cone => {
+                let r = m("radius").max(m("top_radius"));
+                ([-r, -r, 0.0], [r, r, m("height")])
+            }
+            PrimitiveType::Sphere => {
+                let r = m("radius");
+                ([-r; 3], [r; 3])
+            }
+            PrimitiveType::Torus => {
+                let (a, b) = (m("major_radius") + m("minor_radius"), m("minor_radius"));
+                ([-a, -a, -b], [a, a, b])
+            }
+        }
+    }
+
+    /// The shift, in its local frame, that `align` makes: zero with none.
+    pub fn align_shift(&self) -> [f64; 3] {
+        let Some(align) = self.align else {
+            return [0.0; 3];
+        };
+        let (lo, hi) = self.local_extent();
+        std::array::from_fn(|k| match align[k] {
+            Align::Min => -lo[k],
+            Align::Center => -(lo[k] + hi[k]) / 2.0,
+            Align::Max => -hi[k],
+        })
     }
 
     fn from_fields(ty: PrimitiveType, o: &mut Obj, default: Unit, env: &Env) -> Result<Primitive> {
         let params = o.take("params")?;
         let params = Primitive::params_from_json(ty, &params, default, env)?;
         let placement = Placement::from_json(&o.take("placement")?, default, "/placement", env)?;
+        let align = match o.take_opt("align") {
+            Some(v) => Some(Align::three(&v)?).filter(|a| *a != Primitive::natural_align(ty)),
+            None => None,
+        };
         Ok(Primitive {
             ty,
             params,
             placement,
             combine: Combine::from_fields(o)?,
+            align,
         })
     }
 
@@ -3491,6 +3626,37 @@ mod tests {
         let mut bare = v.clone();
         bare["places"]["a"].as_object_mut().unwrap().remove("face");
         assert_eq!(feature_format(&bare), super::super::hole::PLACES_FORMAT);
+    }
+
+    #[test]
+    fn a_primitive_aligned_otherwise_than_today_is_format_38() {
+        use crate::units::Unit;
+        const { assert!(FEATURE_FORMAT >= ALIGN_FORMAT) };
+        let env = crate::expr::Env::empty();
+        let v = json!({"format": 38, "kind": "ryucad.feature", "type": "box",
+                       "params": {"x": "10 mm", "y": "10 mm", "z": "4 mm"},
+                       "placement": {"origin": ["0 mm", "0 mm", "0 mm"], "z": [0, 0, 1], "x": [1, 0, 0]},
+                       "align": ["center", "center", "min"]});
+        assert_eq!(feature_format(&v), ALIGN_FORMAT);
+        let f = Feature::from_json(&v, Unit::Mm, &env).unwrap();
+        let p = f.primitive().unwrap();
+        assert_eq!(p.align, Some([Align::Center, Align::Center, Align::Min]));
+        assert_eq!(f.format(), ALIGN_FORMAT);
+        assert_eq!(f.to_json()["align"], json!(["center", "center", "min"]));
+        // Today's own placement is not written: the file keeps format 1.
+        let mut same = v.clone();
+        same["align"] = json!(["min", "min", "min"]);
+        let f = Feature::from_json(&same, Unit::Mm, &env).unwrap();
+        assert_eq!(f.primitive().unwrap().align, None);
+        assert_eq!(f.format(), 1);
+        assert!(f.to_json().get("align").is_none());
+        // A bad word or a wrong count names the field.
+        for bad in [json!(["centre", "min", "min"]), json!(["min", "min"])] {
+            let mut b = v.clone();
+            b["align"] = bad;
+            let e = Feature::from_json(&b, Unit::Mm, &env).unwrap_err();
+            assert_eq!(e.details["pointer"], "/align", "{e:?}");
+        }
     }
 
     #[test]

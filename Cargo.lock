@@ -5294,6 +5294,7 @@ dependencies = [
  "num-bigint",
  "proptest",
  "rayon",
+ "ryu-draw",
  "ryu-math",
  "ryu-name",
  "ryukei-testkit",

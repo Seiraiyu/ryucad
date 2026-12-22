@@ -318,7 +318,7 @@ pub(crate) struct RenderAsk {
     pub(crate) highlight: Vec<String>,
     pub(crate) edges: bool,
     pub(crate) labels: bool,
-    pub(crate) sketches: bool,
+    pub(crate) sketches: Sketches,
     /// Draw the shown parts' datums.
     pub(crate) datums: bool,
     /// Draw tapped holes' cosmetic threads, a ring at each end.
@@ -357,7 +357,8 @@ pub(crate) struct RenderAsk {
 
 impl RenderAsk {
     /// What a pick pass draws of `part` seen through `camera`: the
-    /// working model (or the session's draft), every edge and sketch,
+    /// working model (or the session's draft), every edge and the
+    /// sketches a render draws (those no feature consumes),
     /// no datums, labels, appearance, compare or explode, cut by
     /// `sections` and leaving out `hidden`.
     pub(crate) fn pick(
@@ -375,7 +376,7 @@ impl RenderAsk {
             highlight: Vec::new(),
             edges: true,
             labels: false,
-            sketches: true,
+            sketches: Sketches::Free,
             datums: false,
             threads: false,
             rev: None,
@@ -675,7 +676,7 @@ pub(crate) fn render_for_package(session: &mut Session, part: &Id, commit: &str)
         highlight: Vec::new(),
         edges: true,
         labels: false,
-        sketches: true,
+        sketches: Sketches::Free,
         datums: true,
         threads: true,
         rev: Some(commit.to_owned()),
@@ -1024,8 +1025,10 @@ pub(crate) fn render_scene(
                 return Err(render_past_budget(part, 1, 1, bytes, budget));
             }
         }
-        if ask.sketches {
-            sketches(session, part, &marks, ask.labels, &mut g)?;
+        if ask.sketches != Sketches::None {
+            let skip = (ask.sketches == Sketches::Free)
+                .then(|| consumed(session.project().part(part).expect("built")));
+            sketches(session, part, &marks, ask.labels, skip.as_ref(), &mut g)?;
         }
         if ask.datums {
             let drawn = (
@@ -1618,20 +1621,87 @@ pub(crate) fn bounds(positions: &[[f64; 3]]) -> ([f64; 3], [f64; 3]) {
     }
 }
 
-/// Draws `part`'s sketches into `g`: curves in their solve states'
-/// colours (construction dashed), points as dots, highlighted ones in
-/// their marks' colours, and with `labels` each dimension's label.
+/// Which sketches a render draws: by default the ones no feature
+/// consumes (#1641), every one when asked, or none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Sketches {
+    Free,
+    All,
+    None,
+}
+
+impl From<Option<bool>> for Sketches {
+    fn from(v: Option<bool>) -> Sketches {
+        match v {
+            None => Sketches::Free,
+            Some(true) => Sketches::All,
+            Some(false) => Sketches::None,
+        }
+    }
+}
+
+/// The sketches a part's features consume: extrudes', revolves', holes',
+/// sweeps' (their profile and a sketch path), lofts', planars', flanges'
+/// and forms'.
+pub(crate) fn consumed(p: &crate::doc::project::Part) -> BTreeSet<Id> {
+    use crate::doc::geometry::GeomRef;
+    let mut out = BTreeSet::new();
+    for f in p.features.values().filter_map(|f| f.as_ref().ok()) {
+        out.extend(f.profiles().into_iter().cloned());
+        if let Some(w) = f.sweep() {
+            match &w.path {
+                GeomRef::Feature(id) => {
+                    out.insert(id.clone());
+                }
+                GeomRef::Sketch { feature, .. } => {
+                    out.insert(feature.clone());
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// The sketch IDs [`sketches`] draws for `ask`, in the rebuild's order.
+#[cfg(test)]
+pub(crate) fn drawn_sketches(session: &mut Session, ask: &RenderAsk) -> Result<Vec<String>> {
+    let part = part_id(ask.part.as_deref().expect("a part"))?;
+    let used = consumed(session.project().part(&part)?);
+    let built = session.rebuilt(&part)?;
+    Ok(built
+        .features
+        .iter()
+        .filter(|(_, o)| o.as_ref().ok().and_then(|o| o.sketch()).is_some())
+        .map(|(id, _)| id)
+        .filter(|id| match ask.sketches {
+            Sketches::All => true,
+            Sketches::Free => !used.contains(*id),
+            Sketches::None => false,
+        })
+        .map(|id| id.to_string())
+        .collect())
+}
+
+/// Draws `part`'s sketches into `g`, but those in `skip`: curves in their
+/// solve states' colours (construction dashed), points as dots,
+/// highlighted ones in their marks' colours, and with `labels` each
+/// dimension's label.
 pub(crate) fn sketches(
     session: &mut Session,
     part: &Id,
     marks: &BTreeMap<String, (crate::render::Rgb, Option<String>)>,
     labels: bool,
+    skip: Option<&BTreeSet<Id>>,
     g: &mut crate::render::Geometry,
 ) -> Result<()> {
     use crate::render::{self as r, Label, Line};
     let unit = session.project().manifest.default_unit;
     let built = session.rebuilt(part)?;
     for (fid, out) in &built.features {
+        if skip.is_some_and(|s| s.contains(fid)) {
+            continue;
+        }
         let Some(sk) = out.as_ref().ok().and_then(|o| o.sketch()) else {
             continue;
         };
