@@ -156,7 +156,9 @@ pub struct Solved {
 /// back. This is ryucad's half of a sketch. ryucad-doc leaves it out, so
 /// readers of projects build without the solver (ryucad 48).
 pub trait Bridge {
-    /// The sketch as the solver takes it, with the IDs it uses.
+    /// The sketch as the solver takes it, with the IDs it uses. Texts
+    /// aren't solver geometry: the bridge checks them as the file does
+    /// ([`Sketch::on_text`], [`Sketch::check_texts`]) and leaves them out.
     fn solver(&self) -> Result<(ryusketch::Sketch, Index)>;
 
     /// [`Bridge::solver`], with the points and circles in `fixed` held
@@ -215,7 +217,11 @@ impl Bridge for Sketch {
                 .entities
                 .iter()
                 .zip(ENTITY_FIELDS)
-                .map(|(e, f)| find(e, format!("/constraints/{id}/{f}")))
+                .map(|(e, f)| {
+                    let i = find(e, format!("/constraints/{id}/{f}"))?;
+                    self.on_text(id, e, f)?;
+                    Ok(i)
+                })
                 .collect::<Result<_>>()?;
             let v = c.value.as_ref().map_or(0.0, si);
             use ConstraintType as T;
@@ -244,6 +250,8 @@ impl Bridge for Sketch {
             out.constraints.insert(i as u32, solver);
         }
         out.validate().map_err(|e| solver_fault(&index, e))?;
+        // What the solver never sees, in the file check's place: last.
+        self.check_texts()?;
         Ok((out, index))
     }
 
@@ -1584,7 +1592,7 @@ pub(crate) mod tests {
         use crate::doc::sketch::Entity as DocEntity;
         use ryukei_testkit::Lcg;
         let ids = [
-            "l1", "l2", "l3", "l4", "l5", "p1", "p2", "p3", "p4", "k1", "c1", "p9",
+            "l1", "l2", "l3", "l4", "l5", "p1", "p2", "p3", "p4", "k1", "c1", "p9", "t1",
         ];
         let numbers = [
             0.0,
@@ -1602,14 +1610,16 @@ pub(crate) mod tests {
         ];
         let id = |s: &str| Id::parse(s, "entity").unwrap();
         let mut g = Lcg::new(48);
-        let mut pick = move |n: usize| (g.next_u64() % n as u64) as usize;
+        // The high bits: an LCG's low bits repeat with a short period, so
+        // an even `n` would tie one draw's parity to the next's.
+        let mut pick = move |n: usize| ((g.next_u64() >> 33) % n as u64) as usize;
         let env = Env::new(&BTreeMap::new());
         let (mut accepted, mut refused) = (0, 0);
         let mut reasons = BTreeSet::new();
         for _ in 0..4000 {
             let mut s = rectangle();
             for _ in 0..1 + pick(3) {
-                match pick(5) {
+                match pick(6) {
                     0 => {
                         let p = id(["p1", "p2", "p3", "p4"][pick(4)]);
                         let m = [numbers[pick(numbers.len())], numbers[pick(numbers.len())]];
@@ -1651,6 +1661,44 @@ pub(crate) mod tests {
                             projected: None,
                         };
                         s.entities.insert(id("k1"), e);
+                    }
+                    4 => {
+                        use crate::doc::sketch::{
+                            DEFAULT_FONT, FontRef, Text, TextAlign, TextVAlign,
+                        };
+                        let texts = ["MERRY", "", "  ", "A\u{7}B", "two\nlines"];
+                        let lengths = ["7 mm", "0 mm", "-1 mm", "2000 m"];
+                        let q = |s: &str| crate::units::Quantity::parse(s, Unit::Mm).unwrap();
+                        let text = texts[pick(texts.len())].to_owned();
+                        let height = if pick(3) == 0 {
+                            None
+                        } else {
+                            Some(q(lengths[pick(lengths.len())]))
+                        };
+                        let width = if pick(3) == 0 {
+                            Some(q(lengths[pick(lengths.len())]))
+                        } else {
+                            None
+                        };
+                        let at = id(ids[pick(ids.len())]);
+                        let t = Text {
+                            text,
+                            font: FontRef::Bundled(DEFAULT_FONT.to_owned()),
+                            height,
+                            at,
+                            align: TextAlign::Start,
+                            valign: TextVAlign::Baseline,
+                            angle: None,
+                            spacing: None,
+                            line_spacing: None,
+                            width,
+                        };
+                        let e = DocEntity {
+                            geometry: Geometry::Text(Box::new(t)),
+                            construction: false,
+                            projected: None,
+                        };
+                        s.entities.insert(id("t1"), e);
                     }
                     _ => {
                         let ty = ConstraintType::ALL[pick(ConstraintType::ALL.len())];
@@ -1695,6 +1743,11 @@ pub(crate) mod tests {
             "refers to entities of the wrong kind, or missing ones",
             "a distance, length or radius can't be negative",
             "value is longer than the size box allows (1000 m)",
+            "text is empty or only spaces",
+            "text holds a control character other than a line break",
+            "text needs a height or a width",
+            "height must be positive and within the size box (1000 m)",
+            "names a text; constrain its anchor point instead",
         ] {
             assert!(
                 reasons.contains(why),
