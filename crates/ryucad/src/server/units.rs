@@ -89,6 +89,7 @@ pub(crate) const WALKED: &[(&str, Params)] = &[
     ("assembly.tree", |_| json!({"part": "a"})),
     ("explode.list", |_| json!({"part": "a"})),
     ("explode.show", |_| json!({"part": "a", "explode": "x"})),
+    ("mass", |_| json!({"of": "p"})),
 ];
 
 /// Each other method, and a file whose tests call it: `answer_live`'s
@@ -157,7 +158,6 @@ pub(crate) const COVERED: &[(&str, &str)] = &[
     ("envelope", "src/client.rs"),
     ("feature_faces.get", "tests/direct_edits.rs"),
     ("blends.get", "src/session.rs"),
-    ("mass", "src/mass.rs"),
     ("deps.add", "src/deps.rs"),
     ("deps.fetch", "src/deps.rs"),
     ("deps.list", "src/deps.rs"),
@@ -343,6 +343,20 @@ fn every_walked_answer_has_its_lengths_in_the_unit() {
     assert!(e.to_string().contains(" mm"), "{e}");
     let m = call(&mut s, "assembly.solve", json!({"part": "a"})).unwrap();
     assert!(m.to_string().contains(" mm"), "{m}");
+    // mass: its centre's bound and its volume.
+    let m = call(&mut s, "mass", json!({"of": "p"})).unwrap();
+    assert!(
+        m["centre_bound"]
+            .as_str()
+            .is_some_and(|t| t.ends_with(" mm")),
+        "{m}"
+    );
+    assert!(
+        m["volume"]["value"]
+            .as_str()
+            .is_some_and(|t| t.ends_with("mm^3")),
+        "{m}"
+    );
 }
 
 #[test]
