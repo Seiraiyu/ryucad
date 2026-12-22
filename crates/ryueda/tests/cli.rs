@@ -26959,3 +26959,56 @@ fn a_makers_datasheet_is_written_both_ways() {
     let show = p.ok(&["libcomp", "show", "r_47k"]);
     assert_eq!(show["libcomp"].get("maker_datasheet"), None, "{show}");
 }
+
+/// `libcomp datasheet` (ryueda 19.E), alike both ways: nothing for a
+/// component with neither, the distributor's when it is the only one,
+/// the maker's when given, for a library component and for a placed one;
+/// `--open` hands the URL to `RYUEDA_BROWSER` (here this test's own
+/// binary, which ignores it).
+#[test]
+fn a_makers_datasheet_is_preferred_both_ways() {
+    let p = Pair::buck_board_with_env(&[("RYUEDA_BROWSER", env!("CARGO_BIN_EXE_ryueda"))]);
+    let none = p.ok(&["libcomp", "datasheet", "r_47k"]);
+    assert_eq!(
+        (&none["url"], &none["source"]),
+        (&Value::Null, &Value::Null)
+    );
+    p.ok(&[
+        "libcomp",
+        "edit",
+        "r_47k",
+        "--datasheet",
+        "https://dist.example/r.pdf",
+    ]);
+    let dist = p.ok(&["libcomp", "datasheet", "r_47k"]);
+    assert_eq!(
+        (&dist["url"], &dist["source"]),
+        (&json!("https://dist.example/r.pdf"), &json!("distributor")),
+        "{dist}"
+    );
+    p.ok(&[
+        "libcomp",
+        "edit",
+        "r_47k",
+        "--maker-datasheet",
+        "https://maker.example/r.pdf",
+    ]);
+    for target in ["r_47k", "lib/self/libcomp/r_47k", "buck/r1"] {
+        let d = p.ok(&["libcomp", "datasheet", target]);
+        assert_eq!(d["libcomp"], "lib/self/libcomp/r_47k", "{target}: {d}");
+        assert_eq!(d["url"], "https://maker.example/r.pdf", "{target}: {d}");
+        assert_eq!(d["source"], "maker");
+        assert_eq!(d["datasheet"], "https://dist.example/r.pdf");
+    }
+    let opened = p.ok(&["libcomp", "datasheet", "r_47k", "--open"]);
+    assert_eq!(opened["opened"], true, "{opened}");
+    p.fails(&["libcomp", "datasheet", "nope"], "not_found", 1);
+}
+
+/// `--open` with no datasheet to open is refused (ryueda 19.E).
+#[test]
+fn opening_no_datasheet_is_not_found() {
+    let p = Pair::buck_board();
+    let e = p.fails(&["libcomp", "datasheet", "r_47k", "--open"], "not_found", 1);
+    assert_eq!(e["details"]["reference"], "lib/self/libcomp/r_47k", "{e}");
+}

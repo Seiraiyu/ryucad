@@ -917,6 +917,55 @@ pub fn footprint_render(
     Ok(ryu_session::rpc::Answer::bytes(v, mime, bytes))
 }
 
+/// `libcomp.datasheet` (ryueda 19.E): the datasheet to read for a library
+/// component (`<id>`, `lib/<alias>/libcomp/<id>`) or a placed one
+/// (`<block>/<component>`, its library component's): `url`, the maker's
+/// where given else the distributor's (null with neither), `source`
+/// (`maker`, `distributor`), both as written, and the library
+/// component's reference.
+pub fn libcomp_datasheet(p: &Project, text: &str) -> Result<Value> {
+    let not_found = |what: String| Error::new(Code::NotFound, what).with("reference", text);
+    let (at, c) = if text.starts_with("lib/") || !text.contains('/') {
+        let (alias, id) = self::target(text, ObjKind::Libcomp)?;
+        let at = ref_text(&alias, ObjKind::Libcomp, &id);
+        let l = p
+            .library(&alias)?
+            .components
+            .get(&id)
+            .ok_or_else(|| not_found(format!("{at} isn't in the library")))?;
+        let c = l
+            .item
+            .as_ref()
+            .map_err(|e| e.clone().with("reference", &at))?;
+        (at, c)
+    } else {
+        let (b, id) = crate::write::in_block(p, text, "component")?;
+        let placed = b
+            .components
+            .get(&id)
+            .ok_or_else(|| not_found(format!("block {} has no component {id}", b.id)))?
+            .item
+            .as_ref()
+            .map_err(|e| e.clone().with("reference", text))?;
+        let alias = placed.of.library.as_ref().map_or(SELF, Id::as_str);
+        (
+            ref_text(alias, ObjKind::Libcomp, &placed.of.id),
+            p.libcomp(SELF, &placed.of)?,
+        )
+    };
+    let (url, source) = match c.datasheet_url() {
+        Some((u, s)) => (Some(u), Some(s)),
+        None => (None, None),
+    };
+    Ok(json!({
+        "libcomp": at,
+        "url": url,
+        "source": source,
+        "maker_datasheet": c.maker_datasheet,
+        "datasheet": c.datasheet,
+    }))
+}
+
 /// What a request gives of a library component: every field may be
 /// left out (an edit keeps what it doesn't give).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, serde::Deserialize)]

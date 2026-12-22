@@ -376,6 +376,10 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
+    /// The datasheet to read for a library or placed component (ryueda
+    /// 19.E): the maker's where given, else the distributor's.
+    #[serde(rename = "libcomp.datasheet")]
+    LibcompDatasheet { libcomp: String },
     /// A footprint alone as PNG or SVG, drawn as a board draws it.
     #[serde(rename = "footprint.render")]
     FootprintRender {

@@ -1987,6 +1987,15 @@ enum LibcompCmd {
         #[arg(long)]
         library: Option<String>,
     },
+    /// The datasheet to read (ryueda 19.E): the maker's, else the
+    /// distributor's, of a library component (<id>,
+    /// lib/<alias>/libcomp/<id>) or a placed one (<block>/<component>).
+    Datasheet {
+        libcomp: String,
+        /// Open it in the browser too.
+        #[arg(long)]
+        open: bool,
+    },
     /// Delete a library component.
     Delete {
         libcomp: String,
@@ -6462,6 +6471,9 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         Command::Libcomp(LibcompCmd::List { library }) => Request::LibcompList {
             library: library.clone(),
         },
+        Command::Libcomp(LibcompCmd::Datasheet { libcomp, .. }) => Request::LibcompDatasheet {
+            libcomp: libcomp.clone(),
+        },
         Command::Libcomp(LibcompCmd::Delete { libcomp, expect }) => Request::LibcompDelete {
             libcomp: libcomp.clone(),
             expected_revision: expect.expect.clone(),
@@ -9615,6 +9627,30 @@ fn progress_line(print: bool, p: &Value) {
     }
 }
 
+/// A picture's format: as given, else from the file's extension.
+/// Opens `url` in the browser, not waiting for it (ryueda 19.E):
+/// `RYUEDA_BROWSER` names the program when set (tests set it), else the
+/// platform's opener.
+fn open_url(url: &str) -> Result<()> {
+    let mut c = match std::env::var_os("RYUEDA_BROWSER").filter(|v| !v.is_empty()) {
+        Some(b) => std::process::Command::new(b),
+        None if cfg!(windows) => {
+            let mut c = std::process::Command::new("cmd");
+            c.args(["/C", "start", ""]);
+            c
+        }
+        None if cfg!(target_os = "macos") => std::process::Command::new("open"),
+        None => std::process::Command::new("xdg-open"),
+    };
+    c.arg(url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(drop)
+        .map_err(|e| Error::new(Code::Io, format!("opening {url}: {e}")).with("url", url))
+}
+
 fn picture_format(given: Option<&str>, out: &std::path::Path) -> Result<ryueda::schemcmd::Format> {
     Ok(match given {
         Some("svg") => ryueda::schemcmd::Format::Svg,
@@ -9645,6 +9681,22 @@ fn deliver(cmd: &Command, here: &std::path::Path, a: Answer) -> Result<Value> {
     // A report written as text (lib check's, #711) is read back here, in
     // a process that ends once it prints it.
     let a = a.into_json()?;
+    if let Command::Libcomp(LibcompCmd::Datasheet { open: true, .. }) = cmd {
+        let mut result = a.result;
+        let Some(url) = result["url"].as_str().map(str::to_owned) else {
+            return Err(Error::new(
+                Code::NotFound,
+                format!(
+                    "{} has no datasheet to open",
+                    result["libcomp"].as_str().unwrap_or("it")
+                ),
+            )
+            .with("reference", &result["libcomp"]));
+        };
+        open_url(&url)?;
+        result["opened"] = json!(true);
+        return Ok(result);
+    }
     if let Command::Board(BoardCmd::Mcad { out: Some(out), .. }) = cmd {
         let mut result = a.result;
         write_mcad(&here.join(out), &mut result)?;
