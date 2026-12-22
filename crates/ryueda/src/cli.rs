@@ -2504,6 +2504,9 @@ enum BoardCmd {
     /// effective one (parts' edge cuts included); vias' holes only with
     /// --vias. With --check FILE nothing is written: it answers whether
     /// FILE is what would be written now (mcad_stale names what differs).
+    /// ryucad v0.12.0 or later imports it (`ryucad import <board>.pcba.json`)
+    /// and refreshes an import (`ryucad import <file> --update <name>`);
+    /// running ryucad's installer again updates ryucad.
     Mcad {
         board: String,
         /// The folder to write into; required unless --check.

@@ -9820,6 +9820,24 @@ fn a_placed_part_keeps_its_place_where_its_constraint_holds() {
     assert!(msg.ends_with("to meet near R1/2"), "{msg}");
 }
 
+/// #1478: the MCAD commands' help names the ryucad that has their other
+/// half, and how to update it.
+#[test]
+fn board_mcad_help_names_ryucad_v0_12() {
+    for args in [
+        &["create"][..],
+        &["envelope"],
+        &["envelope", "apply"],
+        &["mcad"],
+    ] {
+        let h = board_help(args);
+        assert!(h.contains("ryucad v0.12.0 or later"), "{args:?}: {h}");
+    }
+    let m = board_help(&["mcad"]);
+    assert!(m.contains("--update"), "{m}");
+    assert!(m.contains("installer again"), "{m}");
+}
+
 /// `board place --help` says a part a constraint moves says so (#1263).
 #[test]
 fn board_place_help_says_a_moved_part_says_so() {
