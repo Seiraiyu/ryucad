@@ -335,7 +335,9 @@ pub fn check(config: &Config, unit: Unit, part: &Id, props: &Properties) -> Vec<
             );
             continue;
         }
+        // A reference's number, when it has one, is its own business.
         if name == "number"
+            && !props.reference()
             && let (Some(p), Some(n)) = (&config.pattern, value.as_str())
             && !p.matches(n)
         {
@@ -360,8 +362,11 @@ pub fn check(config: &Config, unit: Unit, part: &Id, props: &Properties) -> Vec<
 
 /// The properties `props` lacks that a release needs: each required one
 /// under `config`, then `amount` for a part counted in anything but
-/// `each`.
+/// `each`; none for a reference, which no BOM lists.
 pub fn missing(config: &Config, props: &Properties) -> Vec<String> {
+    if props.reference() {
+        return Vec::new();
+    }
     let mut out: Vec<String> = config
         .decls()
         .into_iter()
@@ -520,7 +525,12 @@ impl Pdm {
             let numbers: Vec<(Id, String)> = parts
                 .iter()
                 .filter_map(|(id, p)| {
-                    let n = p.file.as_ref().ok()?.number()?;
+                    let file = p.file.as_ref().ok()?;
+                    // A reference's number names no item.
+                    if file.reference() {
+                        return None;
+                    }
+                    let n = file.number()?;
                     // A number that is itself faulty isn't compared.
                     (!p.faults.iter().any(|f| f.details["property"] == "number"))
                         .then(|| (id.clone(), n.to_owned()))
@@ -777,6 +787,63 @@ mod tests {
         }
         let p = Project::load_from(std::path::Path::new("/p"), &src).unwrap();
         (p, src)
+    }
+
+    #[test]
+    fn a_reference_needs_no_number_and_writes_format_3() {
+        let r = props(json!({"role": "reference"}));
+        assert!(r.reference());
+        assert_eq!(r.to_json()["format"], 3);
+        assert!(!props(json!({"role": "product"})).reference());
+        assert!(!props(json!({})).reference());
+        assert_eq!(codes(json!({"role": "reference"})), []);
+        assert_eq!(
+            codes(json!({"role": "fixture"})),
+            [(Code::PropertyInvalid, "role".to_owned())]
+        );
+        // Off the pattern: a product's fault, a reference's own business.
+        assert_eq!(
+            codes(json!({"number": "REF-1"})),
+            [(Code::PartNumberInvalid, "number".to_owned())]
+        );
+        assert_eq!(codes(json!({"role": "reference", "number": "REF-1"})), []);
+        // Nothing required, not even an amount.
+        let config = Config::from_json(&json!({
+            "format": 1, "kind": "ryupdm.config",
+            "properties": {"finish": {"type": "string", "required": true}}
+        }))
+        .unwrap();
+        assert_eq!(
+            missing(&config, &props(json!({"uom": "m"}))),
+            ["number", "finish", "amount"]
+        );
+        assert_eq!(
+            missing(&config, &props(json!({"uom": "m", "role": "reference"}))),
+            Vec::<String>::new()
+        );
+        // A project can't declare its own role.
+        let e = Config::from_json(&json!({
+            "format": 1, "kind": "ryupdm.config",
+            "properties": {"role": {"type": "string"}}
+        }))
+        .unwrap_err();
+        assert_eq!(e.code, Code::PropertyInvalid);
+    }
+
+    #[cfg(feature = "cad")]
+    #[test]
+    fn a_references_number_is_never_a_duplicate() {
+        let (p, src) = project(&[
+            (
+                "parts/a/properties.json",
+                json!({"format": 1, "kind": KIND, "number": "100-0001"}),
+            ),
+            (
+                "parts/b/properties.json",
+                json!({"format": 3, "kind": KIND, "number": "100-0001", "role": "reference"}),
+            ),
+        ]);
+        assert_eq!(Pdm::read(&src, &p).faults(), []);
     }
 
     #[cfg(feature = "cad")]
