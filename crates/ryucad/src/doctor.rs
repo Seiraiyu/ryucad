@@ -3558,6 +3558,9 @@ pub(crate) mod tests {
             "/dev/zero".to_owned(),
             "../secret.ttf".to_owned(),
             up,
+            // Windows' separator and drives: outside the project there.
+            r"fonts/..\..\..\secret.ttf".to_owned(),
+            "fonts/C:secret.ttf".to_owned(),
         ] {
             let sketch = canonical::to_string(&json!({
                 "format": crate::doc::sketch::TEXT_FORMAT, "kind": "ryucad.feature",

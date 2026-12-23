@@ -63,13 +63,18 @@ pub const IMPORTS: &str = "imports";
 pub const FONTS: &str = "fonts";
 
 /// Whether `path` is a project font's: `fonts/<name>.ttf` or `.otf`,
-/// directly in the folder.
+/// directly in the folder, `<name>` a plain file name on every platform:
+/// no separator of any (`/`, `\`), no drive or stream (`:`), none of
+/// Windows' other reserved characters and no control characters, so
+/// joined to the project's folder it never leaves `fonts/` (#1972's
+/// review).
 pub fn is_font_path(path: &str) -> bool {
     path.strip_prefix("fonts/").is_some_and(|name| {
-        !name.contains('/')
-            && [".ttf", ".otf"]
-                .iter()
-                .any(|x| name.strip_suffix(x).is_some_and(|stem| !stem.is_empty()))
+        !name.chars().any(|c| {
+            c.is_control() || matches!(c, '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*')
+        }) && [".ttf", ".otf"]
+            .iter()
+            .any(|x| name.strip_suffix(x).is_some_and(|stem| !stem.is_empty()))
     })
 }
 
@@ -1911,6 +1916,11 @@ mod tests {
         assert!(is_font_path("fonts/a.otf"));
         for p in [
             "fonts/.ttf",
+            "fonts/..\\..\\x.ttf",
+            "fonts/C:x.ttf",
+            "fonts/a:b.otf",
+            "fonts/a\u{0}.ttf",
+            "fonts/a?.ttf",
             "fonts/a.TTF",
             "fonts/a.woff2",
             "fonts/sub/a.ttf",
