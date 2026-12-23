@@ -1622,6 +1622,8 @@ fn every_protocol_method_has_a_command() {
         ("release.sync", &["release", "sync"]),
         ("release.package", &["release", "package"]),
         ("release.package.verify", &["release", "package", "verify"]),
+        ("manufacture.set", &["manufacture", "set"]),
+        ("manufacture.package", &["manufacture", "package"]),
         ("release.propose", &["release", "propose"]),
         ("release.obsolete", &["release", "obsolete"]),
         ("sketch.edit", &["sketch", "edit"]),
