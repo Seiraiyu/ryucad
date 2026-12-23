@@ -292,15 +292,30 @@ pub fn open_in_ryucad(
             &[os("-C"), dir.as_os_str(), os("import"), file.as_os_str()],
         )?;
     }
-    Command::new(ryucad)
-        .arg("open")
+    let mut open = Command::new(ryucad);
+    open.arg("open")
         .arg(dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
+        .stderr(Stdio::null());
+    spawn_reaped(&mut open)
         .map_err(|e| Error::new(Code::Io, format!("ryucad open can't be run: {e}")))?;
     Ok(dir.to_path_buf())
+}
+
+/// `cmd` started and not waited for here: a thread of its own waits for
+/// it, so it never stays a zombie of the caller's (the window clicks Open
+/// in ryucad as often as it likes). Its pid, and the thread, which ends
+/// when the child does.
+fn spawn_reaped(cmd: &mut Command) -> std::io::Result<(u32, std::thread::JoinHandle<()>)> {
+    let mut child = cmd.spawn()?;
+    let pid = child.id();
+    let reaper = std::thread::Builder::new()
+        .name("ryucad open".into())
+        .spawn(move || {
+            let _ = child.wait();
+        })?;
+    Ok((pid, reaper))
 }
 
 #[cfg(test)]
@@ -481,5 +496,20 @@ mod tests {
         std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o755)).unwrap();
         let e = open_in_ryucad(&bad, &ryucad, project, "x", &out).unwrap_err();
         assert_eq!(e.code, Code::NotFound);
+    }
+
+    /// Open in ryucad's child is reaped once it ends: no `<defunct>` is
+    /// left behind a click (the e2e of ryueda 19.F, F1).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_started_child_is_reaped_when_it_ends() {
+        let (pid, reaper) = spawn_reaped(&mut Command::new("true")).unwrap();
+        reaper.join().unwrap();
+        // Waited for: its pid is gone, not a zombie.
+        assert!(
+            !Path::new(&format!("/proc/{pid}")).exists(),
+            "{:?}",
+            std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        );
     }
 }
