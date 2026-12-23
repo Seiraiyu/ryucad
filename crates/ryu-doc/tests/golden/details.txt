@@ -1177,6 +1177,13 @@ drc_via_style exit 1 "Via of no allowed style"
   rule str Where they came from: `rule:<id>`, `class:<id>` or `board`.
   rule_kind str `via_styles`.
 
+route_via_count exit 1 "Net over its via count"
+  net str The net.
+  count num How many vias it holds.
+  max num The most its rule allows.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `vias_max`.
+
 smd_to_corner exit 1 "Pad exit shorter than its straight run"
   net str The net.
   layer str The copper layer.

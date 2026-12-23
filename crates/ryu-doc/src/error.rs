@@ -1592,6 +1592,9 @@ pub enum Code {
     /// ryueda DRC finding (an error): a via matching none of its net's
     /// via styles (ryueda 16.F).
     DrcViaStyle,
+    /// ryueda DRC finding (a warning): a net holding more vias than its
+    /// rule's `vias_max` (ryueda 16.F).
+    RouteViaCount,
     /// ryueda DRC finding (a warning): a track leaving an SMD pad that
     /// bends before its straight run is long enough (ryueda 16.D).
     SmdToCorner,
@@ -2747,6 +2750,7 @@ impl Code {
         Code::DrcLayerPair,
         Code::RouteLayer,
         Code::DrcViaStyle,
+        Code::RouteViaCount,
         Code::SmdToCorner,
         Code::SmdNeck,
         Code::SmdEntry,
@@ -3499,6 +3503,7 @@ mod tests {
             (Code::DrcLayerPair, "drc_layer_pair"),
             (Code::RouteLayer, "route_layer"),
             (Code::DrcViaStyle, "drc_via_style"),
+            (Code::RouteViaCount, "route_via_count"),
             (Code::SmdToCorner, "smd_to_corner"),
             (Code::SmdNeck, "smd_neck"),
             (Code::SmdEntry, "smd_entry"),

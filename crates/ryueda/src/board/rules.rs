@@ -336,6 +336,10 @@ pub struct RuleSet {
     /// (ryueda 16.F): none set, any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layers_allowed: Option<Vec<String>>,
+    /// The most vias a net may hold (ryueda 16.F): more is
+    /// `route_via_count`, at its vias.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vias_max: Option<u32>,
 }
 
 /// One via a rule allows (ryueda 16.F): its drill, its diameter, its span
@@ -3287,6 +3291,11 @@ impl Rules {
     /// level's; `None` is any.
     pub fn layers_allowed_of(&self, s: &crate::query::Subject) -> Option<(Vec<String>, String)> {
         self.level_of(s, |x| x.layers_allowed.clone())
+    }
+
+    /// The most vias `s`'s net may hold (ryueda 16.F), and its source.
+    pub fn vias_max_of(&self, s: &crate::query::Subject) -> Option<(u32, String)> {
+        self.level_of(s, |x| x.vias_max)
     }
 
     /// The via styles `s` may use (ryueda 16.F), and the level's source.

@@ -5748,6 +5748,48 @@ fn layer_pairs_in(
 /// Tracks on a layer their net's routing layers don't allow (ryueda
 /// 16.F): an error, one per track. Vias aren't judged: a via passes
 /// through layers it isn't routed on.
+/// Nets holding more vias than their `vias_max` (ryueda 16.F): one
+/// warning a net, at its vias. A whole-board rule: counting a net's vias
+/// is cheaper than knowing which nets an edit's deleted vias left.
+fn via_counts(find: &Find, board: &str, rules: &Rules) -> Vec<Finding> {
+    if !rules.sets(|s| s.vias_max.is_some()) {
+        return Vec::new();
+    }
+    let mut by_net: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for v in find.vias() {
+        by_net
+            .entry(v.net.as_str())
+            .or_default()
+            .push(format!("{board}:via/{}", v.id));
+    }
+    let mut out = Vec::new();
+    for (net, mut refs) in by_net {
+        let Some((max, source)) = rules.vias_max_of(&rules.subject_net(Some(net))) else {
+            continue;
+        };
+        let count = refs.len();
+        if count <= max as usize {
+            continue;
+        }
+        refs.sort();
+        out.push(finding(
+            Code::RouteViaCount,
+            Severity::Warning,
+            board,
+            refs,
+            format!("{net} holds {count} vias; {source} allows {max}"),
+            json!({
+                "net": net,
+                "count": count,
+                "max": max,
+                "rule": source,
+                "rule_kind": "vias_max",
+            }),
+        ));
+    }
+    out
+}
+
 /// Vias of no style their net may use (ryueda 16.F): one finding a via,
 /// judged only where some level sets `via_styles`.
 fn via_styles_in(find: &Find, n: usize, board: &str, rules: &Rules, scope: Scope) -> Vec<Finding> {
@@ -5890,7 +5932,7 @@ thread_local! {
 #[cfg(test)]
 pub(crate) const RULES_LEN: usize = RULES.len();
 
-const RULES: [Rule; 42] = [
+const RULES: [Rule; 43] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance_by(c.conn, c.rules, c.scope, Some(&c.pours)),
@@ -6007,6 +6049,10 @@ const RULES: [Rule; 42] = [
         let f = Find::new(&c.conn.built, c.shapes, c.scope);
         via_styles_in(&f, c.shapes.n(), c.board, c.rules, c.scope)
     },
+    |c| {
+        let f = Find::new(&c.conn.built, c.shapes, c.scope);
+        via_counts(&f, c.board, c.rules)
+    },
 ];
 
 /// Every code DRC's rules give (ryueda 23.A, #1746): the codes a board's
@@ -6016,6 +6062,7 @@ const RULES: [Rule; 42] = [
 /// which severities still take (16.B).
 pub const RAISES: &[Code] = &[
     Code::RouteLayer,
+    Code::RouteViaCount,
     Code::DrcViaStyle,
     Code::BoardEdgeCutOutside,
     Code::BoardFootprintUnsupported,
@@ -6375,6 +6422,7 @@ pub(crate) fn check_edit(
         "rule.under",
         "rule.route_layers",
         "rule.via_styles",
+        "rule.via_counts",
     ];
     let ran = std::sync::atomic::AtomicUsize::new(0);
     let mut raw: Vec<Finding> = RULES
@@ -10959,6 +11007,31 @@ mod tests {
             Some(serde_json::from_value(file).unwrap()),
             Default::default(),
         )
+    }
+
+    /// ryueda 16.F: a net with more vias than its vias_max is one
+    /// route_via_count at its vias; at the limit it is clean.
+    #[test]
+    fn a_net_over_its_via_count_is_route_via_count() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.layers(4)
+            .via("a", "sig", (2 * MM, 2 * MM), 300 * UM, 600 * UM)
+            .via("b", "sig", (4 * MM, 2 * MM), 300 * UM, 600 * UM)
+            .via("c", "sig", (6 * MM, 2 * MM), 300 * UM, 600 * UM)
+            .via("d", "pwr", (8 * MM, 2 * MM), 300 * UM, 600 * UM);
+        let run = |s: &BoardShapes, r: &Rules| via_counts(&Find::whole(s), "b", r);
+        assert!(run(&s, &rules_16f(json!({}))).is_empty(), "off until set");
+        let r = rules_16f(json!({"defaults": {"vias_max": 2}}));
+        let f = run(&s, &r);
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].code, Code::RouteViaCount);
+        assert_eq!(f[0].severity, Severity::Warning);
+        assert_eq!(f[0].refs, ["b:via/a", "b:via/b", "b:via/c"]);
+        assert_eq!(f[0].details["count"], 3);
+        assert_eq!(f[0].details["max"], 2);
+        s.vias.pop();
+        s.vias.pop();
+        assert!(run(&s, &r).is_empty(), "two vias at a max of two");
     }
 
     /// ryueda 16.F: a via a micron off a style's drill or diameter is

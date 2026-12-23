@@ -545,6 +545,7 @@ class Code(str, Enum):
     DRC_LAYER_PAIR = "drc_layer_pair"
     ROUTE_LAYER = "route_layer"
     DRC_VIA_STYLE = "drc_via_style"
+    ROUTE_VIA_COUNT = "route_via_count"
     SMD_TO_CORNER = "smd_to_corner"
     SMD_NECK = "smd_neck"
     SMD_ENTRY = "smd_entry"
@@ -1262,6 +1263,7 @@ EXIT: dict[Code, int] = {
     Code.DRC_LAYER_PAIR: 1,
     Code.ROUTE_LAYER: 1,
     Code.DRC_VIA_STYLE: 1,
+    Code.ROUTE_VIA_COUNT: 1,
     Code.SMD_TO_CORNER: 1,
     Code.SMD_NECK: 1,
     Code.SMD_ENTRY: 1,

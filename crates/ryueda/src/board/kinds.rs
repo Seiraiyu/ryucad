@@ -918,6 +918,17 @@ pub const CATALOGUE: &[Kind] = &[
         &["Vias list per class", "Blind/buried and micro via rules"],
         &[],
     ),
+    k(
+        "vias_max",
+        "Most vias a net",
+        "count",
+        Single,
+        &["route_via_count"],
+        Whole,
+        &["Maximum Via Count"],
+        &["Max via count"],
+        &[],
+    ),
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -1118,7 +1129,11 @@ pub const ALTIUM: &[(&str, &str, Status)] = &[
         "High Speed",
         Status::Covered(&["via_in_pad"]),
     ),
-    ("Maximum Via Count", "High Speed", Status::Planned("16.F")),
+    (
+        "Maximum Via Count",
+        "High Speed",
+        Status::Covered(&["vias_max"]),
+    ),
     (
         "Max Via Stub Length (Back Drilling)",
         "High Speed",
@@ -1248,7 +1263,11 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
         "Electrical",
         Status::Covered(&["length.min", "length.max"]),
     ),
-    ("Max via count", "Electrical", Status::Planned("16.F")),
+    (
+        "Max via count",
+        "Electrical",
+        Status::Covered(&["vias_max"]),
+    ),
     (
         "Impedance",
         "Electrical",

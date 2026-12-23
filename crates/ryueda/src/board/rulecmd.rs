@@ -18,7 +18,7 @@ use crate::write::{Writes, commit};
 use serde_json::{Value, json};
 
 /// Every key `set` and `unset` take.
-pub const KEYS: [&str; 76] = [
+pub const KEYS: [&str; 77] = [
     "clearance",
     "track_width",
     "via",
@@ -97,6 +97,7 @@ pub const KEYS: [&str; 76] = [
     // ryueda 16.F.
     "layers_allowed",
     "via_styles",
+    "vias_max",
 ];
 
 fn invalid(msg: impl Into<String>, param: &str) -> Error {
@@ -569,6 +570,15 @@ fn apply(s: &mut RuleSet, key: &str, value: Option<&str>, unit: crate::units::Un
                     .filter(|l| !l.is_empty())
                     .collect()
             });
+        }
+        ("vias_max", v) => {
+            s.vias_max = v
+                .map(|t| {
+                    t.trim()
+                        .parse::<u32>()
+                        .map_err(|_| invalid("vias_max is a whole number of vias", key))
+                })
+                .transpose()?;
         }
         // ryueda 16.F: ID,DRILL,DIAMETER[,FROM-TO][,MASK] by semicolons.
         ("via_styles", v) => {
@@ -1261,7 +1271,7 @@ type Explained = (&'static str, fn(&RuleSet) -> bool);
 /// (`yes`, `no`, or `depends` on a fact the reference doesn't fix) and
 /// which of the explained fields each won.
 fn scoped_json(r: &rules::Rules, sub: &crate::query::Subject) -> Vec<Value> {
-    let fields: [Explained; 21] = [
+    let fields: [Explained; 22] = [
         ("clearance_nm", |s| s.clearance_nm.is_some()),
         ("track_width_nm", |s| s.track_width_nm.is_some()),
         ("edge_clearance_nm", |s| s.edge_clearance_nm.is_some()),
@@ -1286,6 +1296,7 @@ fn scoped_json(r: &rules::Rules, sub: &crate::query::Subject) -> Vec<Value> {
         // ryueda 16.F.
         ("layers_allowed", |s| s.layers_allowed.is_some()),
         ("via_styles", |s| s.via_styles.is_some()),
+        ("vias_max", |s| s.vias_max.is_some()),
     ];
     let mut taken: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     r.order
@@ -2184,6 +2195,18 @@ mod tests {
         );
         apply(&mut s, "layers_allowed", None, mm).unwrap();
         assert_eq!(s.layers_allowed, None);
+    }
+
+    /// ryueda 16.F: `vias_max` takes a whole number, and clears.
+    #[test]
+    fn vias_max_applies() {
+        let mm = crate::units::Unit::Mm;
+        let mut s = RuleSet::default();
+        apply(&mut s, "vias_max", Some("4"), mm).unwrap();
+        assert_eq!(s.vias_max, Some(4));
+        assert!(apply(&mut s, "vias_max", Some("-1"), mm).is_err());
+        apply(&mut s, "vias_max", None, mm).unwrap();
+        assert_eq!(s.vias_max, None);
     }
 
     /// ryueda 16.F: `via_styles` takes styles by semicolons, a span and

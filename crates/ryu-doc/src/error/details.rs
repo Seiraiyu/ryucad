@@ -1696,6 +1696,13 @@ details! {
             "How far from `at` the finding looks, in nanometres: an edit nearer judges it again.",
         ),
     ],
+    RouteViaCount => [
+        key("net", Str, "The net."),
+        key("count", Num, "How many vias it holds."),
+        key("max", Num, "The most its rule allows."),
+        key("rule", Str, "Where that came from: `rule:<id>`, `class:<id>` or `board`."),
+        key("rule_kind", Str, "`vias_max`."),
+    ],
     DrcViaStyle => [
         key("drill_nm", Num, "The via's drill, in nanometres."),
         key("diameter_nm", Num, "The via's diameter, in nanometres."),
@@ -2556,6 +2563,7 @@ const TITLES: &[(Code, &str)] = &[
     (Code::DrcLayerPair, "Via span outside the layer pairs"),
     (Code::RouteLayer, "Track off its routing layers"),
     (Code::DrcViaStyle, "Via of no allowed style"),
+    (Code::RouteViaCount, "Net over its via count"),
     (Code::SmdToCorner, "Pad exit shorter than its straight run"),
     (Code::SmdNeck, "Track wider than its pad allows"),
     (Code::SmdEntry, "Track entering a pad where it shouldn't"),
