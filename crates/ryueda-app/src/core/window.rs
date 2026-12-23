@@ -5511,6 +5511,32 @@ pub(crate) mod tests {
         }
 
         #[test]
+        fn a_pick_in_3d_selects_and_a_selection_marks_its_part() {
+            let mut w = shown();
+            w.answer_for_test("board.model3d", answer("t1", &[]));
+            w.sent_for_test();
+            // What the tile does with a pick: the Board tile's click.
+            w.board_click(Some("b1:R1".into()), false);
+            // Sent on the next tick, as any pick's selection is.
+            let r: Vec<Asked> = w
+                .tick_for_test()
+                .into_iter()
+                .filter(|r| r.method.starts_with("selection."))
+                .collect();
+            assert_eq!(r.len(), 1, "{r:?}");
+            assert!(
+                r[0].params.to_string().contains("b1:R1"),
+                "{:?}",
+                r[0].params
+            );
+            assert_eq!(w.selection, ["b1:R1"]);
+            let m = w.view3d.model.as_ref().unwrap();
+            let shown = w.view3d.controls.shown(m, &w.selection, None);
+            assert_eq!(shown[0].marked, Some(crate::core::view3d::SELECTED));
+            assert_eq!(shown[1].marked, None);
+        }
+
+        #[test]
         fn a_refusal_greys_the_tile_and_no_mesher_shows() {
             let mut w = shown();
             w.refuse_for_test("board.model3d", Error::new(Code::NotFound, "no board b"));
