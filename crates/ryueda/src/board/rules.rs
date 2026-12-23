@@ -347,6 +347,14 @@ pub struct RuleSet {
     /// The order a net's pads are routed in (ryueda 16.F): off until set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topology: Option<super::topology::TopologyRule>,
+    /// The longest branch a daisy-chain or fly-by net's load may hang
+    /// off its chain by (ryueda 16.F): longer is `route_stub`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stub_max_nm: Option<i64>,
+    /// The most a net may run on the outer copper layers (ryueda 16.F):
+    /// longer is `route_exposed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exposed_max_nm: Option<i64>,
 }
 
 /// A corner style (ryueda 16.F).
@@ -1285,6 +1293,8 @@ fn judge_planes(s: &RuleSet, at: &str, out: &mut Vec<Fault>) {
         ("plane_clearance_nm".to_owned(), s.plane_clearance_nm),
         ("plane_neck_min_nm".to_owned(), s.plane_neck_min_nm),
         ("return_stitch_max_nm".to_owned(), s.return_stitch_max_nm),
+        ("stub_max_nm".to_owned(), s.stub_max_nm),
+        ("exposed_max_nm".to_owned(), s.exposed_max_nm),
     ];
     if let Some(c) = s.connect {
         if let Some(n) = c.spokes
@@ -3351,6 +3361,18 @@ impl Rules {
         s: &crate::query::Subject,
     ) -> Option<(super::topology::TopologyRule, String)> {
         self.level_of(s, |x| x.topology.clone())
+    }
+
+    /// `s`'s net's longest stub off its chain (ryueda 16.F), and the
+    /// level's source.
+    pub fn stub_max_of(&self, s: &crate::query::Subject) -> Option<(i64, String)> {
+        self.level_of(s, |x| x.stub_max_nm)
+    }
+
+    /// The most `s`'s net may run on the outer layers (ryueda 16.F),
+    /// and the level's source.
+    pub fn exposed_max_of(&self, s: &crate::query::Subject) -> Option<(i64, String)> {
+        self.level_of(s, |x| x.exposed_max_nm)
     }
 
     /// How `s`'s tracks turn (ryueda 16.F), and the level's source.

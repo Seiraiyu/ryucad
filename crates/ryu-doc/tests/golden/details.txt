@@ -1207,6 +1207,21 @@ route_topology exit 1 "Net off its topology"
   rule str Where the rule came from: `rule:<id>`, `class:<id>` or `board`.
   rule_kind str `topology`.
 
+route_stub exit 1 "Stub off its chain too long"
+  net str The net.
+  pad str The load's pad.
+  length_nm num Its branch off the chain, along the copper, in nanometres.
+  max_nm num The longest its rule allows.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `stub_max_nm`.
+
+route_exposed exit 1 "Net too long on the outer layers"
+  net str The net.
+  length_nm num Its tracks on the top and bottom layers, summed, in nanometres.
+  max_nm num The most its rule allows.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `exposed_max_nm`.
+
 smd_to_corner exit 1 "Pad exit shorter than its straight run"
   net str The net.
   layer str The copper layer.

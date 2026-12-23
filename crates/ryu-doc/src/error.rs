@@ -1601,6 +1601,12 @@ pub enum Code {
     /// ryueda DRC finding (a warning): a net whose routing breaks its
     /// topology rule's kind or order (ryueda 16.F).
     RouteTopology,
+    /// ryueda DRC finding (a warning): a load hanging off its daisy-chain or
+    /// fly-by net's chain by more than its `stub_max_nm` (ryueda 16.F).
+    RouteStub,
+    /// ryueda DRC finding (a warning): a net running longer on the outer copper
+    /// layers than its `exposed_max_nm` (ryueda 16.F).
+    RouteExposed,
     /// ryueda DRC finding (a warning): a track leaving an SMD pad that
     /// bends before its straight run is long enough (ryueda 16.D).
     SmdToCorner,
@@ -2759,6 +2765,8 @@ impl Code {
         Code::RouteViaCount,
         Code::RouteCorner,
         Code::RouteTopology,
+        Code::RouteStub,
+        Code::RouteExposed,
         Code::SmdToCorner,
         Code::SmdNeck,
         Code::SmdEntry,
@@ -3514,6 +3522,8 @@ mod tests {
             (Code::RouteViaCount, "route_via_count"),
             (Code::RouteCorner, "route_corner"),
             (Code::RouteTopology, "route_topology"),
+            (Code::RouteStub, "route_stub"),
+            (Code::RouteExposed, "route_exposed"),
             (Code::SmdToCorner, "smd_to_corner"),
             (Code::SmdNeck, "smd_neck"),
             (Code::SmdEntry, "smd_entry"),

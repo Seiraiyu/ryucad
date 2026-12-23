@@ -5941,6 +5941,57 @@ fn via_counts(find: &Find, board: &str, rules: &Rules) -> Vec<Finding> {
     out
 }
 
+/// Nets routed longer on the outer layers than their `exposed_max_nm`
+/// (ryueda 16.F): one warning a net, at its outer tracks. Each layer's
+/// tracks summed as `length::of_net`'s `per_layer` sums them; inner
+/// layers aren't counted. A whole-board rule, like the via count.
+fn exposed(s: &BoardShapes, board: &str, rules: &Rules) -> Vec<Finding> {
+    if !rules.sets(|x| x.exposed_max_nm.is_some()) {
+        return Vec::new();
+    }
+    let mut by_net: BTreeMap<&str, (i64, Vec<String>)> = BTreeMap::new();
+    for t in &s.tracks {
+        if !matches!(
+            t.layer,
+            super::file::CopperLayer::Top | super::file::CopperLayer::Bottom
+        ) {
+            continue;
+        }
+        let e = by_net.entry(t.net.as_str()).or_default();
+        e.0 += ryu_route::length::edges(&super::pairs::edges(t));
+        e.1.push(format!("{board}:track/{}", t.id));
+    }
+    let mut out = Vec::new();
+    for (net, (length, mut refs)) in by_net {
+        let Some((max, source)) = rules.exposed_max_of(&rules.subject_net(Some(net))) else {
+            continue;
+        };
+        if length <= max {
+            continue;
+        }
+        refs.sort();
+        out.push(finding(
+            Code::RouteExposed,
+            Severity::Warning,
+            board,
+            refs,
+            format!(
+                "{net} runs {:.3} mm on the outer layers; {source} allows {:.3} mm",
+                length as f64 / 1e6,
+                max as f64 / 1e6
+            ),
+            json!({
+                "net": net,
+                "length_nm": length,
+                "max_nm": max,
+                "rule": source,
+                "rule_kind": "exposed_max_nm",
+            }),
+        ));
+    }
+    out
+}
+
 /// Vias of no style their net may use (ryueda 16.F): one finding a via,
 /// judged only where some level sets `via_styles`.
 fn via_styles_in(find: &Find, n: usize, board: &str, rules: &Rules, scope: Scope) -> Vec<Finding> {
@@ -6083,7 +6134,7 @@ thread_local! {
 #[cfg(test)]
 pub(crate) const RULES_LEN: usize = RULES.len();
 
-const RULES: [Rule; 45] = [
+const RULES: [Rule; 46] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance_by(c.conn, c.rules, c.scope, Some(&c.pours)),
@@ -6209,6 +6260,7 @@ const RULES: [Rule; 45] = [
         corners_in(&f, c.shapes.n(), c.board, c.rules, c.scope)
     },
     |c| super::topology::findings(c.shapes, &c.stackup, c.board, c.rules),
+    |c| exposed(c.shapes, c.board, c.rules),
 ];
 
 /// Every code DRC's rules give (ryueda 23.A, #1746): the codes a board's
@@ -6219,6 +6271,8 @@ const RULES: [Rule; 45] = [
 pub const RAISES: &[Code] = &[
     Code::RouteLayer,
     Code::RouteTopology,
+    Code::RouteStub,
+    Code::RouteExposed,
     Code::RouteCorner,
     Code::RouteViaCount,
     Code::DrcViaStyle,
@@ -6587,6 +6641,7 @@ pub(crate) fn check_edit(
         "rule.via_counts",
         "rule.corners",
         "rule.topology",
+        "rule.exposed",
     ];
     let ran = std::sync::atomic::AtomicUsize::new(0);
     let mut raw: Vec<Finding> = RULES
@@ -11317,6 +11372,58 @@ mod tests {
         s.vias.pop();
         s.vias.pop();
         assert!(run(&s, &r).is_empty(), "two vias at a max of two");
+    }
+
+    /// ryueda 16.F: a net longer on the outer layers than its
+    /// exposed_max_nm is route_exposed; its inner-layer length isn't
+    /// counted.
+    #[test]
+    fn a_net_routed_too_long_on_outer_layers_is_route_exposed() {
+        let mut s = board(40 * MM, 10 * MM);
+        s.layers(4)
+            .track(
+                "a",
+                "sig",
+                CopperLayer::Top,
+                200 * UM,
+                &[(MM, MM), (6 * MM, MM)],
+            )
+            .track(
+                "b",
+                "sig",
+                CopperLayer::Bottom,
+                200 * UM,
+                &[(MM, 2 * MM), (5 * MM, 2 * MM)],
+            )
+            .track(
+                "c",
+                "sig",
+                CopperLayer::Inner(1),
+                200 * UM,
+                &[(MM, 3 * MM), (31 * MM, 3 * MM)],
+            );
+        assert!(
+            exposed(&s, "b", &rules_16f(json!({}))).is_empty(),
+            "off until set"
+        );
+        // 9 mm outside, 30 mm inside.
+        let f = exposed(
+            &s,
+            "b",
+            &rules_16f(json!({"defaults": {"exposed_max_nm": 9 * MM - 1}})),
+        );
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].code, Code::RouteExposed);
+        assert_eq!(f[0].refs, ["b:track/a", "b:track/b"]);
+        assert_eq!(f[0].details["length_nm"], 9 * MM);
+        assert!(
+            exposed(
+                &s,
+                "b",
+                &rules_16f(json!({"defaults": {"exposed_max_nm": 9 * MM}}))
+            )
+            .is_empty()
+        );
     }
 
     /// ryueda 16.F: a via a micron off a style's drill or diameter is

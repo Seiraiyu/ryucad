@@ -951,6 +951,28 @@ pub const CATALOGUE: &[Kind] = &[
         &["Topology / wiring schedule"],
         &[],
     ),
+    k(
+        "stub_max",
+        "Longest stub off a daisy chain",
+        "length",
+        Single,
+        &["route_stub"],
+        Whole,
+        &["Daisy Chain Stub Length"],
+        &["Stub length"],
+        &[],
+    ),
+    k(
+        "exposed_max",
+        "Most a net runs on the outer layers",
+        "length",
+        Single,
+        &["route_exposed"],
+        Whole,
+        &[],
+        &["Exposed length"],
+        &[],
+    ),
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -1148,7 +1170,7 @@ pub const ALTIUM: &[(&str, &str, Status)] = &[
     (
         "Daisy Chain Stub Length",
         "High Speed",
-        Status::Planned("16.F"),
+        Status::Covered(&["stub_max"]),
     ),
     (
         "Vias Under SMD",
@@ -1277,8 +1299,12 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
         "Electrical",
         Status::Covered(&["topology"]),
     ),
-    ("Stub length", "Electrical", Status::Planned("16.F")),
-    ("Exposed length", "Electrical", Status::Planned("16.F")),
+    ("Stub length", "Electrical", Status::Covered(&["stub_max"])),
+    (
+        "Exposed length",
+        "Electrical",
+        Status::Covered(&["exposed_max"]),
+    ),
     (
         "Propagation delay / match groups",
         "Electrical",

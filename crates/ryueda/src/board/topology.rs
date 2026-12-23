@@ -433,14 +433,45 @@ pub fn findings(s: &BoardShapes, stackup: &Stackup, board: &str, rules: &Rules) 
         if n.pads.len() < 2 || n.pads.iter().any(|(k, _)| d[*k].is_none()) {
             continue;
         }
-        let broken = if rule.kind == Kind::Shortest {
-            shortest(s, &g)
-        } else {
-            match order(&rule, &n, &rules.roles) {
-                Ok(ord) => judge_net(&rule, &n, &ord, &rules.roles),
-                Err(_) => None,
-            }
+        let ord = match rule.kind {
+            Kind::Shortest => None,
+            _ => order(&rule, &n, &rules.roles).ok(),
         };
+        let broken = match &ord {
+            None if rule.kind == Kind::Shortest => shortest(s, &g),
+            None => None,
+            Some(ord) => judge_net(&rule, &n, ord, &rules.roles),
+        };
+        // A chain's stubs (Task 11): each pad's branch off the path from
+        // its first pad to its last.
+        if matches!(rule.kind, Kind::DaisyChain | Kind::FlyBy)
+            && let Some(ord) = &ord
+            && ord.len() >= 2
+            && let Some((max, src)) = rules.stub_max_of(&rules.subject_net(Some(net)))
+            && let Some(at) = places(&n, (n.pads[ord[0]].0, n.pads[ord[ord.len() - 1]].0))
+        {
+            for &i in ord {
+                let len = at[i].1;
+                if len > max as f64 {
+                    let pad = n.pads[i].1;
+                    out.push(finding(
+                        Code::RouteStub,
+                        Severity::Warning,
+                        board,
+                        vec![pad.to_owned()],
+                        format!(
+                            "{pad}'s stub off {net}'s chain is {:.3} mm, over the {:.3} mm {src} allows",
+                            len / 1e6,
+                            max as f64 / 1e6
+                        ),
+                        json!({
+                            "net": net, "pad": pad, "length_nm": len.round() as i64,
+                            "max_nm": max, "rule": src, "rule_kind": "stub_max_nm",
+                        }),
+                    ));
+                }
+            }
+        }
         let Some(b) = broken else { continue };
         let mut refs: Vec<String> = n.pads.iter().map(|(_, r)| (*r).to_owned()).collect();
         refs.sort();
@@ -739,6 +770,46 @@ mod tests {
         let f = run(&chain(true), &r);
         assert_eq!(f.len(), 1, "{f:#?}");
         assert_eq!(f[0].details["expected"], json!(["20000000"]));
+    }
+
+    /// ryueda 16.F Task 11: a load's branch off its chain longer than
+    /// `stub_max_nm` is `route_stub`; a micron either side.
+    #[test]
+    fn a_branch_over_stub_max_is_route_stub() {
+        // U1 at 0 and R2 at 20 mm on the chain; R1 3 mm off it at 10 mm.
+        let s = shapes(
+            vec![
+                pad("b:U1/1", 0, 0),
+                pad("b:R1/1", 10 * MM, 3 * MM),
+                pad("b:R2/1", 20 * MM, 0),
+            ],
+            vec![
+                track("t1", "d", &[(0, 0), (10 * MM, 0), (20 * MM, 0)]),
+                track("t2", "d", &[(10 * MM, 0), (10 * MM, 3 * MM)]),
+            ],
+            vec![],
+        );
+        let with = |max: i64| {
+            let mut r = Rules::from_parts(
+                std::sync::Arc::new(crate::board::preset::JLC_4L.clone()),
+                Some(
+                    serde_json::from_value(json!({"defaults": {
+                        "topology": {"kind": "daisy_chain", "schedule": ["U1/1", "R1/1", "R2/1"]},
+                        "stub_max_nm": max,
+                    }}))
+                    .unwrap(),
+                ),
+                Default::default(),
+            );
+            r.roles = std::sync::Arc::new(Roles::default());
+            run(&s, &r)
+        };
+        let f = with(3 * MM - 1_000);
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].code, Code::RouteStub);
+        assert_eq!(f[0].details["pad"], "b:R1/1");
+        assert_eq!(f[0].details["length_nm"], 3 * MM);
+        assert!(with(3 * MM + 1_000).is_empty());
     }
 
     #[test]

@@ -548,6 +548,8 @@ class Code(str, Enum):
     ROUTE_VIA_COUNT = "route_via_count"
     ROUTE_CORNER = "route_corner"
     ROUTE_TOPOLOGY = "route_topology"
+    ROUTE_STUB = "route_stub"
+    ROUTE_EXPOSED = "route_exposed"
     SMD_TO_CORNER = "smd_to_corner"
     SMD_NECK = "smd_neck"
     SMD_ENTRY = "smd_entry"
@@ -1268,6 +1270,8 @@ EXIT: dict[Code, int] = {
     Code.ROUTE_VIA_COUNT: 1,
     Code.ROUTE_CORNER: 1,
     Code.ROUTE_TOPOLOGY: 1,
+    Code.ROUTE_STUB: 1,
+    Code.ROUTE_EXPOSED: 1,
     Code.SMD_TO_CORNER: 1,
     Code.SMD_NECK: 1,
     Code.SMD_ENTRY: 1,

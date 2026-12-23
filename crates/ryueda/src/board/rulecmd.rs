@@ -18,7 +18,7 @@ use crate::write::{Writes, commit};
 use serde_json::{Value, json};
 
 /// Every key `set` and `unset` take.
-pub const KEYS: [&str; 79] = [
+pub const KEYS: [&str; 81] = [
     "clearance",
     "track_width",
     "via",
@@ -100,6 +100,8 @@ pub const KEYS: [&str; 79] = [
     "vias_max",
     "corners",
     "topology",
+    "stub_max",
+    "exposed_max",
 ];
 
 fn invalid(msg: impl Into<String>, param: &str) -> Error {
@@ -521,6 +523,8 @@ fn apply(s: &mut RuleSet, key: &str, value: Option<&str>, unit: crate::units::Un
         ("plane_clearance", v) => s.plane_clearance_nm = v.map(len).transpose()?,
         ("plane_neck_min", v) => s.plane_neck_min_nm = v.map(len).transpose()?,
         ("return_stitch_max", v) => s.return_stitch_max_nm = v.map(len).transpose()?,
+        ("stub_max", v) => s.stub_max_nm = v.map(len).transpose()?,
+        ("exposed_max", v) => s.exposed_max_nm = v.map(len).transpose()?,
         ("return_path", v) => {
             s.return_path = v
                 .map(|t| {
@@ -1329,7 +1333,7 @@ type Explained = (&'static str, fn(&RuleSet) -> bool);
 /// (`yes`, `no`, or `depends` on a fact the reference doesn't fix) and
 /// which of the explained fields each won.
 fn scoped_json(r: &rules::Rules, sub: &crate::query::Subject) -> Vec<Value> {
-    let fields: [Explained; 24] = [
+    let fields: [Explained; 26] = [
         ("clearance_nm", |s| s.clearance_nm.is_some()),
         ("track_width_nm", |s| s.track_width_nm.is_some()),
         ("edge_clearance_nm", |s| s.edge_clearance_nm.is_some()),
@@ -1357,6 +1361,8 @@ fn scoped_json(r: &rules::Rules, sub: &crate::query::Subject) -> Vec<Value> {
         ("vias_max", |s| s.vias_max.is_some()),
         ("corners", |s| s.corners.is_some()),
         ("topology", |s| s.topology.is_some()),
+        ("stub_max", |s| s.stub_max_nm.is_some()),
+        ("exposed_max", |s| s.exposed_max_nm.is_some()),
     ];
     let mut taken: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     r.order
@@ -2291,6 +2297,19 @@ mod tests {
         assert!(apply(&mut s, "topology", Some("ring"), mm).is_err());
         apply(&mut s, "topology", None, mm).unwrap();
         assert_eq!(s.topology, None);
+    }
+
+    /// ryueda 16.F: `stub_max` takes a length, and clears.
+    #[test]
+    fn stub_max_applies() {
+        let mm = crate::units::Unit::Mm;
+        let mut s = RuleSet::default();
+        apply(&mut s, "stub_max", Some("1.5"), mm).unwrap();
+        assert_eq!(s.stub_max_nm, Some(1_500_000));
+        apply(&mut s, "stub_max", None, mm).unwrap();
+        assert_eq!(s.stub_max_nm, None);
+        apply(&mut s, "exposed_max", Some("20"), mm).unwrap();
+        assert_eq!(s.exposed_max_nm, Some(20_000_000));
     }
 
     /// ryueda 16.F: `vias_max` takes a whole number, and clears.
