@@ -22390,6 +22390,33 @@ fn check_answers_a_failing_report_and_exits_1() {
     }
 }
 
+/// `check --brief` (ryueda 22.F): each section's counts by code and its
+/// first references, exiting as `check` does.
+#[test]
+fn check_brief_is_short_and_exits_as_check_does() {
+    let p = Pair::breakout();
+    let b = p.ok(&["check", "--brief"]);
+    assert_eq!(b["passed"], true, "{b}");
+    assert!(b.get("erc").is_none(), "{b}");
+    p.write("board/rails/x.json", "{");
+    let (code, v) = p.both_in("board", &["check", "--brief"]);
+    assert_eq!((code, &v["ok"]), (1, &json!(true)), "{v}");
+    let b = &v["result"];
+    assert_eq!(b["passed"], false, "{b}");
+    let faults = &b["sections"]["faults"];
+    assert_eq!(faults["errors"], 1, "{b}");
+    assert_eq!(faults["codes"][0]["code"], "invalid_json", "{b}");
+    assert!(
+        faults["codes"][0]["first"].as_array().unwrap().len() <= 3,
+        "{b}"
+    );
+    let full = p.check_fails(&["check"]);
+    assert!(
+        b.to_string().len() < full.to_string().len(),
+        "brief {b} vs full {full}"
+    );
+}
+
 #[test]
 fn check_passes_with_passed_true() {
     let p = Pair::breakout();

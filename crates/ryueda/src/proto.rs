@@ -3476,6 +3476,10 @@ pub enum Request {
         /// asks always: a `sims` section, its unwaived errors failing.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         sims: bool,
+        /// Each section's counts by code with its first references, not
+        /// every finding (ryueda 22.F, [`crate::erc::brief`]).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
     },
     /// What the project folder needs that no one file says, with repairs.
     #[serde(rename = "doctor")]
@@ -4126,7 +4130,7 @@ pub const OWN_DRY: [&str; 13] = [
 ];
 
 /// Reads whose own `brief` field is theirs.
-const OWN_BRIEF: [&str; 2] = ["board.drc", "sim.run"];
+const OWN_BRIEF: [&str; 3] = ["board.drc", "sim.run", "check"];
 
 impl Call {
     /// Reads a request and its preview from its method and params.
@@ -4203,7 +4207,7 @@ impl Call {
         if brief && !writes && !own_brief {
             return Err(Error::new(
                 Code::InvalidParam,
-                "--brief is for writes, board drc and sim run",
+                "--brief is for writes, board drc, sim run and check",
             )
             .with("flag", "--brief"));
         }

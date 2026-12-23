@@ -1337,7 +1337,7 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
             "--against compares the working files with a revision; leave out --rev",
         )
         .with("param", "against")),
-        Request::Check { sims, .. } => {
+        Request::Check { sims, brief, .. } => {
             let cats = session.catalogues()?;
             let sims = (sims || crate::erc::config(p).check.is_some_and(|c| c.sims))
                 .then(|| crate::sim::run::all_in(p, &ryu_session::job::Job::default()))
@@ -1353,6 +1353,7 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
                 sims.as_deref(),
                 &Default::default(),
             )
+            .map(|r| if brief { crate::erc::brief(&r) } else { r })
             .map(Answer::json)
         }
         Request::Describe {
@@ -3983,7 +3984,12 @@ fn dispatch(
                 layers: drc,
             },
         ),
-        Request::Check { against, sims, .. } => {
+        Request::Check {
+            against,
+            sims,
+            brief,
+            ..
+        } => {
             let diff = match &against {
                 Some(rev) => Some(crate::diff::between(
                     session,
@@ -4043,6 +4049,7 @@ fn dispatch(
                 }
                 (r, _) => r,
             }
+            .map(|r| if brief { crate::erc::brief(&r) } else { r })
         }
         Request::LintGet { explain } => crate::lint::get(session.project(), explain.as_deref()),
         Request::LintConfigure {

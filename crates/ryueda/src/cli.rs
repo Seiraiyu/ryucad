@@ -41,7 +41,9 @@ struct Cli {
     #[arg(long = "dry-run", global = true)]
     dry_run: bool,
     /// For any write, `board drc` or `sim run`: counts of findings by
-    /// code and the first five added and removed, not every finding.
+    /// code and the first five added and removed, not every finding. For
+    /// `check`: each section's counts by code, with its first three
+    /// references.
     #[arg(long, global = true)]
     brief: bool,
     /// For any write: write it even if it adds DRC errors; without it, a
@@ -8048,6 +8050,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             against: against.clone(),
             rev: rev.rev.clone(),
             sims: *sims,
+            brief: false,
         },
         Command::Diff {
             from,
