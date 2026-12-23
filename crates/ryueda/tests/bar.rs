@@ -5073,11 +5073,13 @@ fn the_refresh_split_reads_the_status_and_its_timings() {
 }
 
 /// The session bar: asserted on Linux (strict with `RYUEDA_BARS=1`, else
-/// ten times over), printed elsewhere as indicative. On macOS each write's
-/// freshness check pays ryu-session's write barrier (#1373, ryucad 47),
-/// about 23 ms a write on davids-m4 against 0.06 ms on Linux, so a session
-/// of single writes can't meet 10 ms a request there; `batch` is the bulk
-/// path. Returns the line to print, if any.
+/// ten times over), printed elsewhere as indicative (the coxswain's
+/// 2026-12-17 ruling). On macOS each write's freshness check used to pay
+/// ryu-session's write barrier (#1373, ryucad 47), about 23 ms a write on
+/// davids-m4 (sessions of 27.1 to 27.6 s); since ryucad 52.G (#1750) a
+/// writing check there waits for no marker, and davids-m4 measured 4.6 to
+/// 4.8 s. `batch` is still the bulk path. Returns the line to print, if
+/// any.
 fn session_judged(got: Duration, strict: bool, linux: bool) -> Option<String> {
     if linux {
         assert!(
@@ -5088,7 +5090,7 @@ fn session_judged(got: Duration, strict: bool, linux: bool) -> Option<String> {
     } else {
         Some(format!(
             "  indicative, not asserted off Linux: one stdio session {got:?} against {SESSION_BAR:?} \
-             (ryu-session's write barrier on macOS, #1373; batch is the bulk path)"
+             (judged on Linux; macOS measured 4.6 to 4.8 s on davids-m4 after ryucad 52.G, #1750)"
         ))
     }
 }
