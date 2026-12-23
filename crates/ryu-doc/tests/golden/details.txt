@@ -2177,6 +2177,7 @@ manufacture_inserts_differ exit 1 "Manufacture inserts differ"
 ambiguous_ref exit 1 "Ambiguous ref"
   given str The reference as given.
   candidates arr Each object it names, in the form the command reads.
+  param str The parameter it was given for, when one: `board` for a value that names a board and an item.
 
 ref_spelling exit 1 "Ref spelling"
   given str The reference as given.

@@ -1249,6 +1249,7 @@ details! {
     AmbiguousRef => [
         key("given", Str, "The reference as given."),
         key("candidates", Arr, "Each object it names, in the form the command reads."),
+        key("param", Str, "The parameter it was given for, when one: `board` for a value that names a board and an item."),
     ],
     RefSpelling => [
         key("given", Str, "The reference as given."),
