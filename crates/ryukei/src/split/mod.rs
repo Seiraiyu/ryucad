@@ -416,6 +416,40 @@ impl Arrangement<'_> {
         project(v, n)
     }
 
+    /// How far a dart's point a fraction `k` along it lies from its end
+    /// `end` (0 its start).
+    fn reach(&self, d: &Dart, end: usize, k: f64) -> f64 {
+        let uv = d.uv(end);
+        let at = if end == 0 { d.at(k) } else { d.at(1.0 - k) };
+        self.surface
+            .point(at.x, at.y)
+            .distance(self.surface.point(uv.x, uv.y))
+    }
+
+    /// The fraction along a dart from its end `end`, at most `k`, where
+    /// it is `r` from that end, as [`Arrangement::chord`] measures. Tied
+    /// darts are compared at one distance, not at one fraction of each:
+    /// a long arc's point a fraction along lies farther out, where it has
+    /// turned more, and a less curved arc leaving tangent to a more
+    /// curved one could be ordered past it (#1948: the R200 wall's circle
+    /// on the underside, 300 mm long, against its R19.25 corner's,
+    /// 14 mm, at their tangent vertex).
+    fn chord_out_to(&self, d: &Dart, end: usize, r: f64, k: f64) -> f64 {
+        if self.reach(d, end, k) <= r {
+            return k;
+        }
+        let (mut lo, mut hi) = (0.0, k);
+        for _ in 0..48 {
+            let mid = 0.5 * (lo + hi);
+            if self.reach(d, end, mid) < r {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        hi
+    }
+
     /// The angle within which arcs leaving a vertex of tolerance `t` are
     /// tied: the touch rule's tangent wedge, `sqrt(2 t / size)`, where two
     /// arcs within `t` of each other may leave at angles that far apart
@@ -639,10 +673,16 @@ impl Arrangement<'_> {
                                     self.toward(&self.darts[db], eb, g, at(outs[b]), n),
                                 )
                             }
-                            None => (
-                                self.chord(&self.darts[da], ea, k, n),
-                                self.chord(&self.darts[db], eb, k, n),
-                            ),
+                            // At one distance from the vertex: the nearer
+                            // of the two darts' points `k` along (#1948).
+                            None => {
+                                let (a, b) = (&self.darts[da], &self.darts[db]);
+                                let r = self.reach(a, ea, k).min(self.reach(b, eb, k));
+                                (
+                                    self.chord(a, ea, self.chord_out_to(a, ea, r, k), n),
+                                    self.chord(b, eb, self.chord_out_to(b, eb, r, k), n),
+                                )
+                            }
                         };
                         // Both near one direction: compare by the turn
                         // from one to the other.
