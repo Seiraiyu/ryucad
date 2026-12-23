@@ -28,8 +28,9 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
 pub const KIND: &str = "ryupdm.properties";
-/// The newest format: 2 adds `amount`. A file without one stays at 1.
-pub const FORMAT: u64 = 2;
+/// The newest format: 2 adds `amount`, 3 `role` (ryucad 52.E). A file
+/// without either stays at 1.
+pub const FORMAT: u64 = 3;
 
 /// A part's properties as written.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -44,8 +45,10 @@ impl Properties {
             .iter()
             .map(|(k, x)| (k.clone(), x.clone()))
             .collect();
-        let format = if self.values.contains_key("amount") {
-            FORMAT
+        let format = if self.values.contains_key("role") {
+            3
+        } else if self.values.contains_key("amount") {
+            2
         } else {
             1
         };
@@ -76,6 +79,12 @@ impl Properties {
     /// The part number, when it is set to a string.
     pub fn number(&self) -> Option<&str> {
         self.values.get("number").and_then(Value::as_str)
+    }
+
+    /// It is reference geometry (`role: reference`): no BOM line, no
+    /// number needed, no required property.
+    pub fn reference(&self) -> bool {
+        self.values.get("role").and_then(Value::as_str) == Some("reference")
     }
 
     /// The unit of measure it is counted in: `each` unless set.
@@ -599,7 +608,7 @@ mod tests {
             Code::InvalidDocument
         );
         assert_eq!(
-            Properties::from_json(&json!({"format": 3, "kind": KIND}))
+            Properties::from_json(&json!({"format": 4, "kind": KIND}))
                 .unwrap_err()
                 .code,
             Code::FormatTooNew
