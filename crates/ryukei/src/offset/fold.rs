@@ -576,6 +576,7 @@ pub(crate) mod tests {
     fn the_elliptic_prism_splits_in_four() {
         let names = |key: OpKey| {
             let b = elliptic_prism(OpKey(7), 1.0);
+            // unmetered: a test
             let st = split(key, &b, -0.45, &Meter::free()).unwrap().unwrap();
             assert_eq!(crate::check::check(&st.body), []);
             assert_eq!(st.body.counts().faces, 6);
@@ -605,6 +606,7 @@ pub(crate) mod tests {
     #[test]
     fn the_ellipsoid_splits_off_two_caps() {
         let b = ellipsoid_body(OpKey(7));
+        // unmetered: a test
         let st = split(OpKey(9), &b, -0.4, &Meter::free()).unwrap().unwrap();
         assert_eq!(crate::check::check_topology(&st.body), []);
         assert_eq!(st.body.counts().faces, 3);
@@ -640,7 +642,9 @@ pub(crate) mod tests {
     #[test]
     fn a_face_that_doesnt_fold_isnt_split() {
         let b = elliptic_prism(OpKey(7), 1.0);
+        // unmetered: a test
         assert!(split(OpKey(9), &b, -0.3, &Meter::free()).unwrap().is_none());
+        // unmetered: a test
         assert!(split(OpKey(9), &b, 0.3, &Meter::free()).unwrap().is_none());
     }
 
