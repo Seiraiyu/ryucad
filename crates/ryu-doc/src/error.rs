@@ -1620,6 +1620,9 @@ pub enum Code {
     /// ryueda DRC finding (a warning): a pair whose halves' delays from the start
     /// differ, where both turn, by more than its phase_max_ps (ryueda 16.F).
     DrcPairPhase,
+    /// ryueda DRC finding (an error): two nets' copper nearer over an outer layer's
+    /// surface, round the board's cut-outs, than their creepage_nm (ryueda 16.F).
+    DrcCreepage,
     /// ryueda DRC finding (a warning): a track leaving an SMD pad that
     /// bends before its straight run is long enough (ryueda 16.D).
     SmdToCorner,
@@ -2784,6 +2787,7 @@ impl Code {
         Code::ViaStub,
         Code::DrcDelay,
         Code::DrcPairPhase,
+        Code::DrcCreepage,
         Code::SmdToCorner,
         Code::SmdNeck,
         Code::SmdEntry,
@@ -3545,6 +3549,7 @@ mod tests {
             (Code::ViaStub, "via_stub"),
             (Code::DrcDelay, "drc_delay"),
             (Code::DrcPairPhase, "drc_pair_phase"),
+            (Code::DrcCreepage, "drc_creepage"),
             (Code::SmdToCorner, "smd_to_corner"),
             (Code::SmdNeck, "smd_neck"),
             (Code::SmdEntry, "smd_entry"),

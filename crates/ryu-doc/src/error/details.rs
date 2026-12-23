@@ -1774,6 +1774,14 @@ details! {
         key("at", Arr, "Where, on the P half, [x, y] nm."),
         key("rule", Str, "The rule's source."),
     ],
+    DrcCreepage => [
+        key("nets", Arr, "The two nets."),
+        key("layer", Str, "The outer layer."),
+        key("distance_nm", Num, "The shortest path over the surface, nanometres."),
+        key("min_nm", Num, "The least its rule allows."),
+        key("points", Arr, "The path's points, [[x, y], …] nm."),
+        key("rule", Str, "Where that came from."),
+    ],
     RouteViaCount => [
         key("net", Str, "The net."),
         key("count", Num, "How many vias it holds."),
@@ -2650,6 +2658,7 @@ const TITLES: &[(Code, &str)] = &[
     (Code::ViaStub, "Via stub too long"),
     (Code::DrcDelay, "Net delay out of its bounds"),
     (Code::DrcPairPhase, "Pair out of phase"),
+    (Code::DrcCreepage, "Creepage too short"),
     (Code::SmdToCorner, "Pad exit shorter than its straight run"),
     (Code::SmdNeck, "Track wider than its pad allows"),
     (Code::SmdEntry, "Track entering a pad where it shouldn't"),

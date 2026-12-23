@@ -400,6 +400,12 @@ pub struct RuleSet {
     /// `via_stub`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via_stub_max_nm: Option<i64>,
+    /// The least path over an outer layer's surface between two nets'
+    /// copper, round the board's cut-outs (ryueda 16.F): shorter is
+    /// `drc_creepage`. A pair rule (`scope2`) names the two nets; set on
+    /// a level, it holds a net against every other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creepage_nm: Option<i64>,
 }
 
 /// One entry of a parallel rule (ryueda 16.F): two nets' runs whose
@@ -1457,6 +1463,7 @@ fn judge_planes(s: &RuleSet, at: &str, out: &mut Vec<Fault>) {
         ("stub_max_nm".to_owned(), s.stub_max_nm),
         ("exposed_max_nm".to_owned(), s.exposed_max_nm),
         ("via_stub_max_nm".to_owned(), s.via_stub_max_nm),
+        ("creepage_nm".to_owned(), s.creepage_nm),
     ];
     for (k, p) in s.parallel.iter().flatten().enumerate() {
         lengths.push((format!("parallel/{k}/gap_nm"), Some(p.gap_nm)));
@@ -1736,8 +1743,9 @@ fn unscopable(s: &RuleSet) -> (Vec<&'static str>, RuleSet) {
 
 /// What a pair rule (`scope2`) may hold: clearances, and a connection
 /// and a plane's clearance, judged item against pour (ryueda 16.C).
-const PAIRWISE: [&str; 7] = [
+const PAIRWISE: [&str; 8] = [
     "parallel",
+    "creepage_nm",
     "component_spacing",
     "clearance_nm",
     "clearance_by",
@@ -3587,6 +3595,26 @@ impl Rules {
             .or_else(|| self.level_of(&sb, get))
     }
 
+    /// The least creepage between two nets (ryueda 16.F): a pair rule
+    /// naming both first, else either net's level (the first's first),
+    /// and its source.
+    pub fn creepage_of(&self, a: &str, b: &str) -> Option<(i64, String)> {
+        let (sa, sb) = (self.subject_net(Some(a)), self.subject_net(Some(b)));
+        let get = |x: &RuleSet| x.creepage_nm;
+        self.scoped_pair(&sa, &sb, &get)
+            .or_else(|| self.level_of(&sa, get))
+            .or_else(|| self.level_of(&sb, get))
+    }
+
+    /// The longest creepage any rule asks (ryueda 16.F).
+    pub fn widest_creepage(&self) -> Option<i64> {
+        std::iter::once(&self.file.defaults)
+            .chain(self.file.classes.values())
+            .chain(self.order.iter().map(|(_, r)| &r.set))
+            .filter_map(|s| s.creepage_nm)
+            .max()
+    }
+
     /// The longest stub `s`'s vias may leave (ryueda 16.F), and its
     /// source.
     pub fn via_stub_max_of(&self, s: &crate::query::Subject) -> Option<(i64, String)> {
@@ -4141,7 +4169,8 @@ pub fn measurement(code: Code, details: &serde_json::Value) -> Option<(i64, bool
         | Code::DrcHoleClearance
         | Code::DrcEdgeClearance
         | Code::DrcHoleSpacing
-        | Code::DrcComponentSpacing => Some((get("distance_nm")?, false)),
+        | Code::DrcComponentSpacing
+        | Code::DrcCreepage => Some((get("distance_nm")?, false)),
         Code::DrcTrackWidth | Code::DrcMaskSliver => Some((get("width_nm")?, false)),
         // 8.C's: worse is past the bound broken, further off the gap or
         // target, or more skew or uncoupled length.

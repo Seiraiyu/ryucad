@@ -18,7 +18,7 @@ use crate::write::{Writes, commit};
 use serde_json::{Value, json};
 
 /// Every key `set` and `unset` take.
-pub const KEYS: [&str; 89] = [
+pub const KEYS: [&str; 90] = [
     "clearance",
     "track_width",
     "via",
@@ -109,6 +109,7 @@ pub const KEYS: [&str; 89] = [
     "exposed_max",
     "parallel",
     "via_stub_max",
+    "creepage",
     "match_groups.<ID>",
 ];
 
@@ -591,6 +592,7 @@ fn apply(s: &mut RuleSet, key: &str, value: Option<&str>, unit: crate::units::Un
         ("stub_max", v) => s.stub_max_nm = v.map(len).transpose()?,
         ("exposed_max", v) => s.exposed_max_nm = v.map(len).transpose()?,
         ("via_stub_max", v) => s.via_stub_max_nm = v.map(len).transpose()?,
+        ("creepage", v) => s.creepage_nm = v.map(len).transpose()?,
         // ryueda 16.F: GAP,LENGTH[,adjacent] by semicolons.
         ("parallel", v) => {
             let bad = || {
@@ -1459,7 +1461,7 @@ type Explained = (&'static str, fn(&RuleSet) -> bool);
 /// (`yes`, `no`, or `depends` on a fact the reference doesn't fix) and
 /// which of the explained fields each won.
 fn scoped_json(r: &rules::Rules, sub: &crate::query::Subject) -> Vec<Value> {
-    let fields: [Explained; 28] = [
+    let fields: [Explained; 29] = [
         ("clearance_nm", |s| s.clearance_nm.is_some()),
         ("track_width_nm", |s| s.track_width_nm.is_some()),
         ("edge_clearance_nm", |s| s.edge_clearance_nm.is_some()),
@@ -1491,6 +1493,7 @@ fn scoped_json(r: &rules::Rules, sub: &crate::query::Subject) -> Vec<Value> {
         ("exposed_max", |s| s.exposed_max_nm.is_some()),
         ("parallel", |s| s.parallel.is_some()),
         ("via_stub_max", |s| s.via_stub_max_nm.is_some()),
+        ("creepage", |s| s.creepage_nm.is_some()),
     ];
     let mut taken: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     r.order
@@ -2459,6 +2462,8 @@ mod tests {
         assert_eq!(s.exposed_max_nm, Some(20_000_000));
         apply(&mut s, "via_stub_max", Some("0.25"), mm).unwrap();
         assert_eq!(s.via_stub_max_nm, Some(250_000));
+        apply(&mut s, "creepage", Some("6.4"), mm).unwrap();
+        assert_eq!(s.creepage_nm, Some(6_400_000));
     }
 
     /// ryueda 16.F: a match group is set whole from its JSON, only on the

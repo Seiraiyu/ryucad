@@ -1061,6 +1061,17 @@ pub const CATALOGUE: &[Kind] = &[
         &[],
         &[],
     ),
+    k(
+        "creepage",
+        "Creepage over the surface",
+        "length",
+        Pair,
+        &["drc_creepage"],
+        Pairwise,
+        &["Creepage Distance"],
+        &[],
+        &["creepage"],
+    ),
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -1093,7 +1104,11 @@ pub const ALTIUM: &[(&str, &str, Status)] = &[
         "Electrical",
         Status::NotApplicable("fills are derived on every write, never stale (7.D)"),
     ),
-    ("Creepage Distance", "Electrical", Status::Planned("16.F")),
+    (
+        "Creepage Distance",
+        "Electrical",
+        Status::Covered(&["creepage"]),
+    ),
     (
         "Width",
         "Routing",

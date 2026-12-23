@@ -1259,6 +1259,14 @@ drc_pair_phase exit 1 "Pair out of phase"
   at arr Where, on the P half, [x, y] nm.
   rule str The rule's source.
 
+drc_creepage exit 1 "Creepage too short"
+  nets arr The two nets.
+  layer str The outer layer.
+  distance_nm num The shortest path over the surface, nanometres.
+  min_nm num The least its rule allows.
+  points arr The path's points, [[x, y], …] nm.
+  rule str Where that came from.
+
 smd_to_corner exit 1 "Pad exit shorter than its straight run"
   net str The net.
   layer str The copper layer.

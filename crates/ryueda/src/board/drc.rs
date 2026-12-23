@@ -5949,6 +5949,109 @@ fn via_counts(find: &Find, board: &str, rules: &Rules) -> Vec<Finding> {
 /// centre of the copper as `length::graph_of` counts barrels. A via its
 /// net meets on no layer isn't judged. Whole-board: a stub moves with
 /// any track or pour that meets the via, not only the via's own edits.
+/// `drc_creepage` (ryueda 16.F): on each outer layer, every two nets a
+/// creepage rule holds whose copper lies within it of each other, the
+/// shortest path over the surface between them round the board's
+/// cut-outs (`ryu_copper::measure::creepage`); shorter than the rule is a
+/// finding with the path. Inner layers are under dielectric: not judged.
+/// Layers run under rayon; findings in layer order.
+pub(crate) fn creepage(
+    conn: &Connectivity,
+    s: &BoardShapes,
+    board: &str,
+    rules: &Rules,
+) -> Vec<Finding> {
+    use ryu_board::geom::{Point, Rect};
+    let Some(widest) = rules.widest_creepage() else {
+        return Vec::new();
+    };
+    let _stage = crate::profile::stage("drc.creepage");
+    let n = s.n();
+    let layout = &conn.built.layout;
+    let opts = ryu_copper::poly::FlattenOptions::default();
+    let obstacles: Vec<Vec<Point>> = super::pour::flat(&s.outline)
+        .polygons
+        .iter()
+        .flat_map(|p| p.holes.iter().cloned())
+        .collect();
+    let mut outer = vec![0];
+    if n > 1 {
+        outer.push(n - 1);
+    }
+    let per: Vec<Vec<Finding>> = outer
+        .par_iter()
+        .map(|&l| {
+            let lname = super::file::CopperLayer::at(l, n).short();
+            let Some(li) = layout
+                .layers
+                .iter()
+                .position(|x| x.name == format!("copper.{lname}"))
+            else {
+                return Vec::new();
+            };
+            // Each net's copper on the layer, merged, with its box.
+            let mut parts: BTreeMap<&str, Vec<_>> = BTreeMap::new();
+            for it in layout.items.values().filter(|it| it.layer == li) {
+                if let Some(net) = it.net.as_deref() {
+                    parts
+                        .entry(net)
+                        .or_default()
+                        .extend(ryu_copper::poly::flatten_shape(&it.shape, &opts));
+                }
+            }
+            let nets: Vec<(&str, Vec<Vec<Point>>, Rect)> = parts
+                .into_iter()
+                .filter_map(|(net, p)| {
+                    let m = ryu_copper::poly::merge_layer(&p, &[]);
+                    let rings: Vec<Vec<Point>> = m
+                        .polygons
+                        .iter()
+                        .flat_map(|x| x.rings().cloned())
+                        .collect();
+                    let b = m.bounds()?;
+                    Some((net, rings, b))
+                })
+                .collect();
+            let mut out = Vec::new();
+            for (i, (a, ra, ba)) in nets.iter().enumerate() {
+                for (b, rb, bb) in &nets[i + 1..] {
+                    if bb.min.x > ba.max.x + widest
+                        || ba.min.x > bb.max.x + widest
+                        || bb.min.y > ba.max.y + widest
+                        || ba.min.y > bb.max.y + widest
+                    {
+                        continue;
+                    }
+                    let Some((min, source)) = rules.creepage_of(a, b) else {
+                        continue;
+                    };
+                    let Some(path) = ryu_copper::measure::creepage::creepage(ra, rb, &obstacles, min)
+                    else {
+                        continue;
+                    };
+                    out.push(finding(
+                        Code::DrcCreepage,
+                        Severity::Error,
+                        board,
+                        vec![format!("{board}:net:{a}"), format!("{board}:net:{b}")],
+                        format!(
+                            "nets {a} and {b} are {:.3} mm apart over {lname}'s surface, under their {:.3} mm creepage",
+                            path.length_nm as f64 / 1e6,
+                            min as f64 / 1e6
+                        ),
+                        json!({"nets": [a, b], "layer": lname, "distance_nm": path.length_nm,
+                               "min_nm": min,
+                               "points": path.points.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>(),
+                               "rule": source}),
+                    ));
+                }
+            }
+            out
+        })
+        .collect();
+    per.into_iter().flatten().collect()
+}
+
 fn via_stubs(
     s: &BoardShapes,
     stackup: &super::stackup::Stackup,
@@ -6221,7 +6324,7 @@ thread_local! {
 #[cfg(test)]
 pub(crate) const RULES_LEN: usize = RULES.len();
 
-const RULES: [Rule; 48] = [
+const RULES: [Rule; 49] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance_by(c.conn, c.rules, c.scope, Some(&c.pours)),
@@ -6357,6 +6460,7 @@ const RULES: [Rule; 48] = [
         };
         via_stubs(c.shapes, &c.stackup, &pours, c.board, c.rules)
     },
+    |c| creepage(c.conn, c.shapes, c.board, c.rules),
 ];
 
 /// Every code DRC's rules give (ryueda 23.A, #1746): the codes a board's
@@ -6411,6 +6515,7 @@ pub const RAISES: &[Code] = &[
     Code::DrcLength,
     Code::DrcDelay,
     Code::DrcPairPhase,
+    Code::DrcCreepage,
     Code::DrcMaskClearance,
     Code::DrcMaskOnPad,
     Code::DrcMaskSliver,
@@ -6744,6 +6849,7 @@ pub(crate) fn check_edit(
         "rule.exposed",
         "rule.parallel",
         "rule.via_stubs",
+        "rule.creepage",
     ];
     let ran = std::sync::atomic::AtomicUsize::new(0);
     let mut raw: Vec<Finding> = RULES
@@ -11319,6 +11425,74 @@ mod tests {
                 &[(2 * MM, 5 * MM), (10 * MM, 5 * MM)],
             );
         assert!(copper(&connect::connect("b", &s), false).is_empty());
+    }
+
+    /// ryueda 16.F: two pads of nets a creepage rule holds, 2 mm apart,
+    /// on a 20 x 10 mm board with `cuts`.
+    fn hv(cuts: &[(i64, i64, i64, i64)], layers: usize) -> BoardShapes {
+        let mut s = crate::board::testing::cut_board(20 * MM, 10 * MM, cuts);
+        s.layers(layers);
+        s.smd("j1", "1", (8 * MM, 5 * MM), (MM, MM), Some("hv"))
+            .smd("j2", "1", (11 * MM, 5 * MM), (MM, MM), Some("lv"));
+        s.relayer();
+        s
+    }
+
+    fn creeping(s: &BoardShapes, mm: f64) -> Vec<Finding> {
+        let r = rules_16f(json!({"classes": {}, "scoped": {"hv": {
+            "priority": 1, "scope": {"net": "hv"}, "scope2": {"net": "lv"}, "set": {"creepage_nm": (mm * 1e6) as i64}}}}));
+        creepage(&connect::connect("b", s), s, "b", &r)
+    }
+
+    /// ryueda 16.F: two nets nearer over the surface than their rule.
+    #[test]
+    fn two_hv_nets_too_close_over_the_surface_are_drc_creepage() {
+        let s = hv(&[], 2);
+        let f = creeping(&s, 2.5);
+        assert_eq!(codes(&f), [Code::DrcCreepage], "{f:?}");
+        assert_eq!(f[0].details["distance_nm"], json!(2 * MM));
+        assert_eq!(f[0].details["min_nm"], json!(2_500_000));
+        assert_eq!(f[0].details["layer"], "top");
+        assert_eq!(f[0].details["points"].as_array().unwrap().len(), 2);
+        assert!(creeping(&s, 2.0).is_empty(), "exactly the rule is clean");
+    }
+
+    /// ryueda 16.F: a slot between them lengthens the path past the rule.
+    #[test]
+    fn a_slot_lengthens_the_path_past_the_rule() {
+        // A 1 mm slot across x = 9.5 mm from y = 2 mm to 8 mm: round its
+        // end from (8.5, 5.5) to (9, 8) to (10, 8) to (10.5, 5.5).
+        let s = hv(&[(9 * MM, 2 * MM, 10 * MM, 8 * MM)], 2);
+        let leg = ryu_math::sqrt(0.5 * 0.5 + 2.5 * 2.5) * 1e6;
+        let round = (2.0 * leg + 1e6).round() as i64;
+        let f = creeping(&s, 7.0);
+        assert_eq!(codes(&f), [Code::DrcCreepage], "{f:?}");
+        assert_eq!(f[0].details["distance_nm"], json!(round));
+        assert_eq!(f[0].details["points"].as_array().unwrap().len(), 4);
+        assert!(creeping(&s, 2.5).is_empty(), "{round} nm is past 2.5 mm");
+    }
+
+    /// ryueda 16.F: copper under dielectric isn't judged for creepage.
+    #[test]
+    fn inner_layers_are_not_judged() {
+        let mut s = crate::board::testing::cut_board(20 * MM, 10 * MM, &[]);
+        s.layers(4)
+            .track(
+                "a",
+                "hv",
+                CopperLayer::Inner(1),
+                200 * UM,
+                &[(2 * MM, 5 * MM), (8 * MM, 5 * MM)],
+            )
+            .track(
+                "b",
+                "lv",
+                CopperLayer::Inner(1),
+                200 * UM,
+                &[(9 * MM, 5 * MM), (15 * MM, 5 * MM)],
+            );
+        s.relayer();
+        assert!(creeping(&s, 5.0).is_empty());
     }
 
     /// ryueda 16.F: rules from JSON over JLC's two-layer preset.
