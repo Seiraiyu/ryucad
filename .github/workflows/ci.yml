@@ -10,14 +10,25 @@ name: CI
 # every platform, the release suites, CPU levels, the devcontainer, the
 # installers) is full.yml's. Pushes to main run these checks too, and
 # only main saves the caches pull requests start from.
+#
+# main's merge queue runs the same jobs on each merge group (its commit
+# is the pull request merged onto the queue's main), so a pull request
+# lands only after passing against the main it lands on. Nothing below
+# is skipped by event: a merge group runs every job a pull request
+# does. Merge groups read main's caches and never save their own
+# (their ref is gh-readonly-queue/main/..., not main).
 on:
   push:
     branches: [main]
   pull_request:
+  merge_group:
 
 concurrency:
-  # A new push to a pull request cancels its run in progress.
-  group: ci-${{ github.event.pull_request.number || github.sha }}
+  # A new push to a pull request cancels its run in progress. A merge
+  # group has no pull request number, so its group is its own commit;
+  # the event keeps it apart from main's push of that same commit after
+  # the queue lands it.
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 env:
@@ -30,6 +41,8 @@ env:
   # draws new ones (its number); main draws full.yml's (ryucad 51.B,
   # design 1504 R3a). A case that fails under a pull request's seed is a
   # bug: fixed, or committed as a regression case, never re-run away.
+  # A merge group draws main's cases (it has no pull request number), so
+  # the queue checks what main will draw once the pull request lands.
   # Local runs and the nightly fuzzing draw at random as before.
   PROPTEST_RNG_SEED: ${{ github.event.pull_request.number || '7275' }}
 
