@@ -868,4 +868,66 @@ mod tests {
         .unwrap_err();
         assert_eq!(e.code, Code::Usage);
     }
+
+    /// One batch builds a box and fillets its vertical edges (#1636):
+    /// the fillet's query reads the box the op before it added.
+    #[test]
+    fn one_batch_builds_and_fillets() {
+        let (_dir, mut s) = fresh();
+        let v = call(
+            &mut s,
+            "batch",
+            json!({"ops": [
+                {"method": "part.create", "params": {"part": "p"}},
+                {"method": "feature.add", "params": {"part": "p", "type": "box", "id": "b",
+                    "params": {"x": "20", "y": "10", "z": "5"}}},
+                {"method": "feature.add", "params": {"part": "p", "type": "fillet", "id": "f",
+                    "radius": "1", "edges": ["query:type=line parallel=z"]}}]}),
+        )
+        .unwrap();
+        assert_eq!(v["rebuild"]["failed"], 0, "{v}");
+        let f = call(
+            &mut s,
+            "inspect",
+            json!({"part": "p", "faces": "type=cylinder radius=1mm"}),
+        )
+        .unwrap();
+        assert_eq!(f["count"], 4, "{f}");
+    }
+
+    /// #1665's manifold, by one `part.ensure` at width 80 and then 90:
+    /// its four vertical edges filleted by a query, the same four names
+    /// both times.
+    #[test]
+    fn the_manifold_keeps_its_fillets_through_a_width_change() {
+        let (dir, mut s) = fresh();
+        let ensure = |s: &mut crate::session::Session, w: &str| {
+            call(
+                s,
+                "part.ensure",
+                json!({"part": "manifold", "params": {"w": w}, "features": [
+                    {"id": "stock", "type": "box", "params": {"x": "w", "y": "50 mm", "z": "24 mm"}},
+                    {"id": "round", "type": "fillet", "groups": [{"radius": "2 mm",
+                        "edges": ["query:type=line parallel=z feature=stock"]}]}]}),
+            )
+            .unwrap()
+        };
+        let file = || {
+            std::fs::read_to_string(dir.path().join("parts/manifold/features/round.json")).unwrap()
+        };
+        ensure(&mut s, "80 mm");
+        let at_80 = file();
+        let v = ensure(&mut s, "90 mm");
+        assert_eq!(v["features"]["round"], "unchanged", "{v}");
+        assert_eq!(file(), at_80);
+        let r = call(&mut s, "rebuild", json!({"part": "manifold"})).unwrap();
+        assert_eq!(r["parts"][0]["failed"], 0, "{r}");
+        let fillet = call(
+            &mut s,
+            "inspect",
+            json!({"part": "manifold", "faces": "type=cylinder radius=2mm"}),
+        )
+        .unwrap();
+        assert_eq!(fillet["count"], 4, "{fillet}");
+    }
 }
