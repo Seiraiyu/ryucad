@@ -1007,6 +1007,11 @@ details! {
         key("uncertain", Bool, "Whether the verdict is uncertain."),
         key("fixes", Arr, "Up to three `board place … --ref-at … --ref-rotation …` commands that land the designator clean, in the part's frame (#1488), each with `ref_at`, `ref_rotation_mdeg` and `board_at`."),
         key("fixes_none", Str, "Why there are no fixes: `no_room` (no site within 3 mm clears the silk rules)."),
+        key("moved", Str, "The designator the advice moves, by its reference (#1488)."),
+        key("ref_at_nm", Arr, "Its field's offset from its part, in the part's frame (`--ref-at`), in nanometres."),
+        key("part_at_nm", Arr, "Its part's place on the board, in nanometres."),
+        key("part_rotation_mdeg", Num, "Its part's rotation, in millidegrees: what `--ref-at` turns with."),
+        key("bottom", Bool, "Whether its part is on the bottom, so `--ref-at` is mirrored."),
     ],
     SilkTextSmall => [
         key("layer", Str, "The silk layer."),
