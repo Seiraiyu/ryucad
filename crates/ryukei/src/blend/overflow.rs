@@ -441,7 +441,14 @@ fn in_strip(body: &Body, rail: &Item, q: Point3) -> bool {
         // Outside, the nearer end: on a periodic curve the shift above
         // can leave `t` past the far one (#1844).
         let (pa, pb) = (c.point(a), c.point(b));
-        (if pa.distance(q) <= pb.distance(q) { pa } else { pb }, false)
+        (
+            if pa.distance(q) <= pb.distance(q) {
+                pa
+            } else {
+                pb
+            },
+            false,
+        )
     };
     let (r, on_rail) = nearest_to(rail.curve, rail.interval, q);
     // The section through `q`: the rail's nearest point, and the edges'
