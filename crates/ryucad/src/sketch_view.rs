@@ -251,6 +251,54 @@ fn arc_points(c: [f64; 2], r: f64, a0: f64, sweep: f64, step: f64) -> Vec<[f64; 
         .collect()
 }
 
+/// A laid-out text's contours as closed polylines in its sketch's plane,
+/// glyph by glyph: each Bézier piece in as many equal steps of its
+/// parameter as its control polygon turns by `step` radians, at least
+/// one, ending exactly on the piece's end. For display only: profiles
+/// take the exact curves.
+pub fn text_polylines(layout: &ryu_draw::font::layout::Layout, step: f64) -> Vec<Vec<[f64; 2]>> {
+    let mut out = Vec::new();
+    for g in &layout.glyphs {
+        for c in &g.contours {
+            let mut line: Vec<[f64; 2]> = Vec::new();
+            for run in &c.runs {
+                for piece in run.pieces() {
+                    if line.is_empty() {
+                        line.push(piece.start());
+                    }
+                    let n = piece_steps(&piece, step);
+                    for k in 1..n {
+                        line.push(ryu_draw::font::layout::at(&piece, k as f64 / n as f64));
+                    }
+                    line.push(piece.end());
+                }
+            }
+            if line.len() > 1 {
+                out.push(line);
+            }
+        }
+    }
+    out
+}
+
+/// How many steps a Bézier piece is drawn in: the turn of its control
+/// polygon (which bounds the curve's own) over `step`, at least one.
+fn piece_steps(p: &ryu_draw::font::outline::Piece, step: f64) -> usize {
+    let mut turn = 0.0;
+    let mut prev: Option<[f64; 2]> = None;
+    for w in p.points().windows(2) {
+        let d = sub(w[1], w[0]);
+        if d[0] == 0.0 && d[1] == 0.0 {
+            continue;
+        }
+        if let Some(u) = prev {
+            turn += math::atan2((u[0] * d[1] - u[1] * d[0]).abs(), u[0] * d[0] + u[1] * d[1]);
+        }
+        prev = Some(d);
+    }
+    ((turn / step).ceil() as usize).max(1)
+}
+
 /// An arc's center, radius, start angle and counterclockwise sweep.
 fn arc(
     m: &dyn Fn(&Id) -> [f64; 2],
@@ -294,8 +342,23 @@ pub fn drawing(solved: &Solved, step: f64, unit: Unit) -> Drawing {
     for (id, e) in &s.entities {
         let state = states[id];
         let flat = match &e.geometry {
-            // Drawn in 55.C (design 1529 phase 5).
-            Geometry::Text(_) => continue,
+            // Each contour of its placed glyphs, flattened for display
+            // only: a text whose layout failed draws nothing.
+            Geometry::Text(_) => {
+                let Some(placed) = solved.texts.get(id) else {
+                    continue;
+                };
+                for flat in text_polylines(&placed.layout, step) {
+                    flat.iter().for_each(|q| grow(*q));
+                    out.curves.push(Curve {
+                        entity: id.clone(),
+                        construction: e.construction,
+                        state,
+                        points: flat.into_iter().map(lift).collect(),
+                    });
+                }
+                continue;
+            }
             Geometry::Point { m } => {
                 grow(*m);
                 out.dots.push(Dot {
@@ -433,6 +496,111 @@ mod tests {
 
     fn id(s: &str) -> Id {
         Id::parse(s, "entity").unwrap()
+    }
+
+    /// A rectangle's sketch with text `t1` anchored at point `p9` (`at`
+    /// in mm), `fields` the text's own; laid out with the bundled fonts
+    /// when `laid`.
+    fn with_text(at: [f64; 2], fields: serde_json::Value, laid: bool) -> Solved {
+        use serde_json::json;
+        let mut t = json!({"type": "text", "at": "p9"});
+        for (k, v) in fields.as_object().unwrap() {
+            t[k] = v.clone();
+        }
+        let mut f = crate::doc::fixtures::rectangle();
+        f["format"] = json!(crate::doc::sketch::TEXT_FORMAT);
+        f["entities"]["p9"] = json!({"type": "point", "m": [at[0] / 1000.0, at[1] / 1000.0]});
+        f["entities"]["t1"] = t;
+        let p = [(
+            "width".to_owned(),
+            crate::expr::Expr::parse("20 mm").unwrap(),
+        )]
+        .into();
+        let env = crate::expr::Env::new(&p);
+        let s = match crate::doc::files::Feature::from_json(&f, Unit::Mm, &env).unwrap() {
+            crate::doc::files::Feature::Sketch(s) => s,
+            _ => unreachable!("a sketch"),
+        };
+        let sid = Id::parse("s", "feature").unwrap();
+        let solved = crate::sketch::solve(&sid, &s).unwrap();
+        if !laid {
+            return solved;
+        }
+        solved
+            .with_texts(&Id::parse("p", "part").unwrap(), &sid, &BTreeMap::new())
+            .unwrap()
+    }
+
+    #[test]
+    fn texts_draw_as_closed_polylines_of_their_contours() {
+        use crate::mesh::Quality;
+        let s = with_text(
+            [10.0, 5.0],
+            serde_json::json!({"text": "Ro", "height": "5 mm"}),
+            true,
+        );
+        let layout = &s.texts[&id("t1")].layout;
+        let contours: usize = layout.glyphs.iter().map(|g| g.contours.len()).sum();
+        assert_eq!(contours, 4, "R and o have two each");
+        let drawn = |q: Quality| -> Vec<Curve> {
+            drawing(&s, q.angle(), Unit::Mm)
+                .curves
+                .into_iter()
+                .filter(|c| c.entity == id("t1"))
+                .collect()
+        };
+        let normal = drawn(Quality::Normal);
+        assert_eq!(normal.len(), contours);
+        for c in &normal {
+            // Closed exactly, in the anchor's state (free: under).
+            assert_eq!(c.points.first(), c.points.last());
+            assert_eq!(c.state, EntityState::Under);
+            assert!(!c.construction);
+        }
+        // Finer qualities draw more points, never fewer.
+        let count = |cs: &[Curve]| cs.iter().map(|c| c.points.len()).sum::<usize>();
+        let (coarse, fine) = (drawn(Quality::Coarse), drawn(Quality::Fine));
+        assert!(count(&coarse) < count(&normal) && count(&normal) < count(&fine));
+        // Every point lies on the outlines, so within their exact box,
+        // and the drawing reaches the box's sides.
+        let (lo, hi) = layout.ink_bounds().unwrap();
+        let flat = text_polylines(layout, Quality::Normal.angle());
+        let (mut plo, mut phi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        for q in flat.iter().flatten() {
+            for k in 0..2 {
+                assert!(lo[k] - 1e-12 <= q[k] && q[k] <= hi[k] + 1e-12, "{q:?}");
+                plo[k] = plo[k].min(q[k]);
+                phi[k] = phi[k].max(q[k]);
+            }
+        }
+        for k in 0..2 {
+            assert!(
+                plo[k] - lo[k] < 1e-5 && hi[k] - phi[k] < 1e-5,
+                "{plo:?} {phi:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn construction_text_is_dashed_and_unlaid_text_draws_nothing() {
+        let s = with_text(
+            [0.0, 0.0],
+            serde_json::json!({"text": "I", "height": "5 mm", "construction": true}),
+            true,
+        );
+        let d = drawing(&s, PI / 12.0, Unit::Mm);
+        let t: Vec<&Curve> = d.curves.iter().filter(|c| c.entity == id("t1")).collect();
+        assert_eq!(t.len(), 1);
+        assert!(t[0].construction);
+        // Solved but never laid out (no fonts read): no curves, and no
+        // fault.
+        let s = with_text(
+            [0.0, 0.0],
+            serde_json::json!({"text": "I", "height": "5 mm"}),
+            false,
+        );
+        let d = drawing(&s, PI / 12.0, Unit::Mm);
+        assert!(d.curves.iter().all(|c| c.entity != id("t1")));
     }
 
     #[test]

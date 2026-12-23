@@ -223,8 +223,10 @@ fn price_total(rows: &[bom::Flat], p: &Prices) -> Value {
 }
 
 /// `bom.get`: `{schema, root, rev, commit?, tree | flat, csv?, columns,
-/// problems, findings}`, `columns` the CSV's (its declared properties in
-/// the settings' order), whatever the format.
+/// problems, findings, references}`, `columns` the CSV's (its declared
+/// properties in the settings' order), whatever the format;
+/// `references` the reference parts no line lists, with their totals
+/// (ryucad 52.E).
 pub fn get(session: &mut Session, ask: &Ask) -> Result<Value> {
     read(session, ask).map(|(v, _)| v)
 }
@@ -290,6 +292,7 @@ pub(crate) fn read(session: &mut Session, ask: &Ask) -> Result<(Value, Option<Ve
             "rev": ask.rev.unwrap_or("working"),
             "problems": bom::problems(&whole),
             "findings": bom::findings(&whole),
+            "references": bom::references_json(&whole),
             "columns": bom::columns_with(
                 &g.config,
                 bom::has_foreign(&whole),
@@ -784,6 +787,69 @@ mod tests {
         assert_eq!(v["items"], json!({"kit": 1, "p": 2}));
         let e = call(&mut s, "bom.renumber", json!({"part": "asm"})).unwrap_err();
         assert_eq!(e.code, crate::error::Code::Usage);
+    }
+
+    #[test]
+    fn a_reference_part_is_listed_apart_from_the_lines() {
+        let (_dir, mut s) = assembly();
+        call(&mut s, "part.create", json!({"part": "can"})).unwrap();
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "can", "type": "cylinder", "id": "c",
+                   "params": {"radius": 33, "height": 120}}),
+        )
+        .unwrap();
+        call(
+            &mut s,
+            "props.set",
+            json!({"part": "can", "properties": {"role": "reference"}}),
+        )
+        .unwrap();
+        for id in ["c1", "c2", "c3"] {
+            call(
+                &mut s,
+                "feature.add",
+                json!({"part": "asm", "type": "instance", "id": id, "of": "can"}),
+            )
+            .unwrap();
+        }
+        let v = call(&mut s, "bom.get", json!({"part": "asm"})).unwrap();
+        let kids: Vec<&Value> = v["tree"]["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| &c["part"])
+            .collect();
+        assert_eq!(kids, [&json!("p"), &json!("kit")]);
+        assert_eq!(
+            v["references"],
+            json!([{"part": "can", "rev": "working", "count": 3}])
+        );
+        let flat = call(
+            &mut s,
+            "bom.get",
+            json!({"part": "asm", "flat": true, "format": "csv"}),
+        )
+        .unwrap();
+        assert!(
+            !flat["csv"].as_str().unwrap().contains("can"),
+            "{}",
+            flat["csv"]
+        );
+        assert_eq!(flat["references"][0]["count"], 3);
+        // Its properties hold no fault for wanting a number.
+        let pdm = call(&mut s, "props.get", json!({"part": "can"})).unwrap();
+        let role = pdm["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == "role")
+            .unwrap();
+        assert_eq!(
+            (&role["value"], &role["faults"]),
+            (&json!("reference"), &json!([]))
+        );
     }
 
     #[test]

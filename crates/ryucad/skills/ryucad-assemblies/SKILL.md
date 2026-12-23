@@ -33,6 +33,10 @@ ryucad bom kit
   it as a workbook: the indented and the flat BOM, and a JLCMC sheet ready
   for JLCMC's Upload BOM. `ryucad export kit --out kit.step` writes the
   whole assembly.
+- A part placed only for fit (the stock a machine acts on, the wall it
+  mounts to) is a reference: `ryucad props set <part> role=reference`.
+  It still mates, interferes and renders, but `bom` lists it under
+  `references`, not as a line, and it needs no part number to release.
 
 | To | Read |
 |---|---|

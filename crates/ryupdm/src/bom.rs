@@ -56,6 +56,9 @@ pub struct Row {
     pub bought: bool,
     /// What it places, when it is an assembly.
     pub children: Vec<Row>,
+    /// The reference parts it places (`role: reference`, ryucad 52.E):
+    /// set aside from `children`, never expanded, in no BOM's lines.
+    pub references: Vec<Row>,
     /// Its children were left out below the depth asked for.
     pub truncated: bool,
     /// Its own features that place nothing that can be read.
@@ -80,6 +83,14 @@ impl Row {
         self.node
             .as_ref()
             .is_ok_and(|n| n.text("make_buy") == Some("buy"))
+    }
+
+    /// It is reference geometry (`role: reference`): placed for fit,
+    /// in no BOM.
+    pub fn reference(&self) -> bool {
+        self.node
+            .as_ref()
+            .is_ok_and(|n| n.text("role") == Some("reference"))
     }
 
     pub fn is_assembly(&self) -> bool {
@@ -133,6 +144,7 @@ pub fn tree(reader: &mut Reader, part: &Id, rev: &Rev, depth: Option<usize>) -> 
         node: Ok(node),
         bought: false,
         children: Vec::new(),
+        references: Vec::new(),
         truncated: false,
         problems: Vec::new(),
     };
@@ -222,9 +234,14 @@ fn expand(
             node,
             bought,
             children: Vec::new(),
+            references: Vec::new(),
             truncated: false,
             problems: Vec::new(),
         };
+        if child.reference() {
+            row.references.push(child);
+            continue;
+        }
         stack.push((part, rev.clone()));
         expand(
             reader,
@@ -318,6 +335,7 @@ pub fn flat(root: &Row, config: &crate::config::Config) -> Vec<Flat> {
                     out.push(Flat {
                         row: Row {
                             children: Vec::new(),
+                            references: Vec::new(),
                             ..row.clone()
                         },
                         total,
@@ -369,6 +387,53 @@ pub fn flat(root: &Row, config: &crate::config::Config) -> Vec<Flat> {
         ))
     });
     out
+}
+
+/// The reference parts under `root` (`role: reference`), which no BOM
+/// lists: each by project, part and revision, with how many occurrences
+/// every path from the root makes, in the order the walk meets them.
+pub fn references(root: &Row) -> Vec<Flat> {
+    fn walk(row: &Row, times: u64, out: &mut Vec<Flat>) {
+        let times = times * row.count;
+        for r in &row.references {
+            let total = times * r.count;
+            match out
+                .iter_mut()
+                .find(|f| f.row.part == r.part && f.row.rev == r.rev)
+            {
+                Some(f) => f.total += total,
+                None => out.push(Flat {
+                    row: r.clone(),
+                    total,
+                    items: Vec::new(),
+                }),
+            }
+        }
+        for c in &row.children {
+            walk(c, times, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, 1, &mut out);
+    out
+}
+
+/// [`references`] as `bom.get` answers them: `[{part, rev, count,
+/// project?, dependency?}]`.
+pub fn references_json(root: &Row) -> Value {
+    references(root)
+        .iter()
+        .map(|f| {
+            let mut v = json!({"part": f.row.part, "rev": f.row.rev.to_json(), "count": f.total});
+            if let Some(p) = f.row.project() {
+                v["project"] = json!(p);
+            }
+            if let Some(d) = &f.row.dependency {
+                v["dependency"] = json!(d);
+            }
+            v
+        })
+        .collect()
 }
 
 /// A quantity as output gives it: the count, and for a part counted in
@@ -1401,6 +1466,59 @@ pub(crate) mod tests {
         );
         assert_eq!(v["children"][0]["properties"]["material"], "6061-T6");
         assert_eq!(v["children"][3]["children"][0]["bought"], true);
+    }
+
+    #[test]
+    fn references_are_set_aside_with_their_totals() {
+        let w = || json!("working");
+        let mut f = files(&[
+            ("can", &[("b", block())]),
+            ("plate", &[("b", block())]),
+            (
+                "sub",
+                &[("p", instance("plate", w())), ("c", instance("can", w()))],
+            ),
+            (
+                "top",
+                &[
+                    ("s1", instance("sub", w())),
+                    ("s2", instance("sub", w())),
+                    ("c1", instance("can", w())),
+                    ("c2", instance("can", w())),
+                ],
+            ),
+        ]);
+        f.insert(
+            "parts/can/properties.json".into(),
+            canonical::to_string(&json!({"format": 3, "kind": "ryupdm.properties",
+                                         "role": "reference"}))
+            .into_bytes(),
+        );
+        with_items(&mut f, "top", json!({"sub": 1, "can": 2}));
+        with_items(&mut f, "sub", json!({"plate": 1, "can": 2}));
+        let root = read(&f, "top", None);
+        let kids =
+            |r: &Row| -> Vec<String> { r.children.iter().map(|c| c.part.to_string()).collect() };
+        assert_eq!(kids(&root), ["sub"]);
+        assert_eq!(kids(&root.children[0]), ["plate"]);
+        let totals = |l: Vec<Flat>| -> Vec<String> {
+            l.iter()
+                .map(|f| format!("{} {}", f.row.part, f.total))
+                .collect()
+        };
+        assert_eq!(totals(references(&root)), ["can 4"]);
+        assert_eq!(
+            totals(flat(&root, &crate::config::Config::default())),
+            ["plate 2"]
+        );
+        assert_eq!(
+            references_json(&root),
+            json!([{"part": "can", "rev": "working", "count": 4}])
+        );
+        assert!(findings(&root).is_empty());
+        assert!(problems(&root).is_empty());
+        // A reference's own BOM is itself.
+        assert_eq!(read(&f, "can", None).part.as_str(), "can");
     }
 
     #[test]

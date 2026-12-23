@@ -1399,6 +1399,45 @@ fn renders_draw_sketches() {
     drop(s);
 }
 
+/// 55.C: a sketch's text is drawn in its anchor's state colour, in the
+/// highlight's when chosen, and dashed (fewer pixels) when construction.
+#[test]
+fn renders_draw_sketch_text() {
+    use crate::render::{NOTE, SKETCH_WELL};
+    let (dir, mut s) = crate::sketch::tests::with_sketch();
+    crate::sketch::tests::edit(
+        &mut s,
+        json!([{"op": "add", "type": "text", "text": "HI", "height": "8 mm", "at": [0, 0]},
+               {"op": "add", "type": "fix", "a": "p1"}]),
+    )
+    .unwrap();
+    let px = |c: crate::render::Rgb| c.map(|x| (x * 255.0 + 0.5) as u8);
+    let count = |params: Value, c: [u8; 3]| {
+        let s = Session::open(dir.path()).unwrap();
+        render_pixels(dir.path(), s, params)
+            .into_iter()
+            .filter(|p| *p == c)
+            .count()
+    };
+    let base = json!({"view": "top", "width": 120, "height": 90});
+    let solid = count(base.clone(), px(SKETCH_WELL));
+    assert!(solid > 50, "{solid}");
+    let mut off = base.clone();
+    off["sketches"] = json!(false);
+    assert_eq!(count(off, px(SKETCH_WELL)), 0);
+    let mut lit = base.clone();
+    lit["highlight"] = json!(["p/s/t1"]);
+    assert!(count(lit, px(NOTE)) > 20);
+    crate::sketch::tests::edit(
+        &mut s,
+        json!([{"op": "set", "id": "t1", "construction": true}]),
+    )
+    .unwrap();
+    let dashed = count(base, px(SKETCH_WELL));
+    assert!(0 < dashed && dashed < solid, "{dashed} of {solid}");
+    drop(s);
+}
+
 #[test]
 fn init_once() {
     let dir = tempfile::tempdir().unwrap();

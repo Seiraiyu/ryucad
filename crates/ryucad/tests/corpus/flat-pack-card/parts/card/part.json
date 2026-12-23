@@ -1,0 +1,12 @@
+{
+  "features": [
+    "card",
+    "banner",
+    "greeting",
+    "lettering",
+    "number",
+    "engraving"
+  ],
+  "format": 1,
+  "kind": "ryucad.part"
+}

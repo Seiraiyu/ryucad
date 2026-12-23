@@ -15,7 +15,7 @@ coordinate_systems 32026198869124f1
 datums 852791a2c0481a65
 deletes e1918cdbcf13cfd2
 deps 009688e76b92122f
-deps_structure 5bdb14dac47749ae
+deps_structure 8166975c7f2a3cd2
 diff 32e7b04fdf2b838e
 display 0c2d81ffd3edf644
 draft_reports 384e08ae47e9729a
@@ -58,7 +58,7 @@ motion_renders c5a83234114f3fcc
 motions c8fb443c43ee184d
 offsets 59b1e190da325b47
 open_flat ecbe537fdde542c5
-packages c43e4cf7450273a4
+packages a7d9f3a3e9e2f125
 partial_blend_delete e6c56f32868ecec1
 paths 77e4d146ce429a2f
 patterns 758e30a84c1d73f1
@@ -66,7 +66,7 @@ pcba 533aba76f2e875f4
 pdm 634d72f32565f931
 pdm_teams 8ccabf2afcfda44b
 placement ff1d621ede04abf2
-properties 4581f79e666a0beb
+properties b74f148272ff9943
 rebuild f95f3bea0fc4987d
 redlines 3c9b49878eb26e2f
 reference_imports df34524f278bc4d6
@@ -88,6 +88,7 @@ surfaces 0951f9d3c1e13594
 sweeps 4262bec88e684141
 sweeps_along dc7748fd4b063f0e
 text bd1246dafeed46e5
+text_drawing 0e82d31543b7731e
 thickens b31c962f13e3124c
 topology_tweaks cae8a25b040cdbc3
 transfer dc18acecee18f03f

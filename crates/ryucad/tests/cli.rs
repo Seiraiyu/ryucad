@@ -837,6 +837,21 @@ fn text_from_the_cli() {
     assert!(x0 < 0.01 && 0.01 < x1, "{g}");
     assert!((b[0][1].as_f64().unwrap() - 0.01).abs() < 1e-4, "{g}");
     assert_eq!(g["entities"]["t1"]["height"], 0.005);
+    // Drawn as a closed polyline a contour (R two, Y and U one each), in
+    // the model's frame; finer at a finer quality. No single polyline.
+    let contours = |q: &str| -> Vec<Vec<Value>> {
+        let g = p.ok(&["sketch", "get", "p", "s", "--quality", q]);
+        assert!(g["entities"]["t1"].get("polyline").is_none(), "{g}");
+        serde_json::from_value(g["entities"]["t1"]["polylines"].clone()).unwrap()
+    };
+    let normal = contours("normal");
+    assert_eq!(normal.len(), 4);
+    for c in &normal {
+        assert_eq!(c.first(), c.last());
+        assert!(c.iter().all(|q| q[2] == 0.0), "{c:?}");
+    }
+    let points = |cs: &[Vec<Value>]| cs.iter().map(Vec::len).sum::<usize>();
+    assert!(points(&contours("coarse")) < points(&normal));
     // A font that isn't there is refused by its code.
     p.write(
         "bad.json",
