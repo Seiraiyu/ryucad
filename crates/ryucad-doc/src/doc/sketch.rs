@@ -262,8 +262,9 @@ impl FontRef {
         }
     }
 
-    /// Reads one, at `at`. A file is `fonts/<name>.ttf` or `.otf`, with
-    /// no `..`, and its hash is 64 lowercase hex digits.
+    /// Reads one, at `at`. A file is `fonts/<name>.ttf` or `.otf`, directly
+    /// in `fonts/` ([`super::project::is_font_path`]), and its hash is 64
+    /// lowercase hex digits.
     pub fn from_json(v: &Value, at: &str) -> Result<FontRef> {
         let bad =
             |why: &str| Error::new(Code::InvalidParam, format!("{at}: {why}")).with("pointer", at);
@@ -277,12 +278,12 @@ impl FontRef {
                 Ok(FontRef::Bundled(id.clone()))
             }
             (None, Some(Value::String(path)), Some(Value::String(hash)), 2) => {
-                let lower = path.to_ascii_lowercase();
-                let named = path.strip_prefix("fonts/").is_some_and(|n| {
-                    !n.is_empty() && !n.split('/').any(|c| c.is_empty() || c == "." || c == "..")
-                });
-                if !named || !(lower.ends_with(".ttf") || lower.ends_with(".otf")) {
-                    return Err(bad("a project font is a .ttf or .otf file under fonts/"));
+                // The one rule for a project font's path, as the project
+                // loads fonts (#1972's review).
+                if !super::project::is_font_path(path) {
+                    return Err(bad(
+                        "a project font is fonts/<name>.ttf or fonts/<name>.otf, directly in fonts/",
+                    ));
                 }
                 if hash.len() != 64
                     || !hash

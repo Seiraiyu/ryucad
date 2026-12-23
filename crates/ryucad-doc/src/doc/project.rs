@@ -704,11 +704,17 @@ fn load_imports(
     let mut out = BTreeMap::new();
     for (name, kind) in src.list(IMPORTS)? {
         let at = join(IMPORTS, &name);
+        // Only a file is read: a link to a device (`/dev/zero`) would
+        // never end (#1972's review).
+        if kind != Kind::File || !super::import::is_import_path(&at) {
+            unknown.push(at);
+            continue;
+        }
         match src.read_shared(&at)? {
-            Some(bytes) if kind == Kind::File && super::import::is_import_path(&at) => {
+            Some(bytes) => {
                 out.insert(at, ImportFile::new(bytes));
             }
-            _ => unknown.push(at),
+            None => unknown.push(at),
         }
     }
     Ok(out)
@@ -719,11 +725,17 @@ fn load_fonts(src: &dyn Source, unknown: &mut Vec<String>) -> Result<BTreeMap<St
     let mut out = BTreeMap::new();
     for (name, kind) in src.list(FONTS)? {
         let at = join(FONTS, &name);
+        // Only a file is read: a link to a device (`/dev/zero`) would
+        // never end (#1972's review).
+        if kind != Kind::File || !is_font_path(&at) {
+            unknown.push(at);
+            continue;
+        }
         match src.read_shared(&at)? {
-            Some(bytes) if kind == Kind::File && is_font_path(&at) => {
+            Some(bytes) => {
                 out.insert(at, ImportFile::new(bytes));
             }
-            _ => unknown.push(at),
+            None => unknown.push(at),
         }
     }
     Ok(out)
@@ -1845,6 +1857,22 @@ mod tests {
         );
         assert_eq!(project.fonts.len(), 2);
         assert_eq!(rev(), r3);
+    }
+
+    /// #1972's review: a font or import that links to a device is never
+    /// read (it would never end); it is unknown, as any non-file there.
+    #[cfg(unix)]
+    #[test]
+    fn links_to_devices_are_unknown_and_never_read() {
+        let dir = sample();
+        let root = dir.path();
+        for at in ["fonts/zero.ttf", "imports/zero.step"] {
+            fs::create_dir_all(root.join(at).parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink("/dev/zero", root.join(at)).unwrap();
+        }
+        let project = Project::load(root).unwrap();
+        assert_eq!(project.unknown, ["imports/zero.step", "fonts/zero.ttf"]);
+        assert!(project.fonts.is_empty() && project.imports.is_empty());
     }
 
     #[test]

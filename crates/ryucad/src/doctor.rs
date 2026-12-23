@@ -700,8 +700,12 @@ fn diagnose_fonts(root: &Path, parts: &[&str], issues: &mut Vec<Issue>) {
                 if e["type"] != "text" {
                     continue;
                 }
+                // Only a project font's path, as the project reads it:
+                // anything else (absolute, `..`, outside `fonts/`) fails
+                // the sketch's own read, and is never followed here.
                 if let (Some(p), Some(h)) =
                     (e["font"]["file"].as_str(), e["font"]["blake3"].as_str())
+                    && is_font_path(p)
                 {
                     let by = readers.entry(p.to_owned()).or_default();
                     if !by.iter().any(|(f, x)| *f == rel && x == h) {
@@ -715,12 +719,12 @@ fn diagnose_fonts(root: &Path, parts: &[&str], issues: &mut Vec<Issue>) {
     for (path, by) in &readers {
         let mut features: Vec<String> = by.iter().map(|(f, _)| f.clone()).collect();
         features.dedup();
-        let Ok(bytes) = fs::read(root.join(path)) else {
+        let Some(bytes) = font_bytes(root, path) else {
             issues.push(issue(
                 "font_file_missing",
                 [features.clone(), vec![path.clone()]].concat(),
                 format!(
-                    "{path} is missing, and {} set text in it: restore it from Git, or copy the font into fonts/ again",
+                    "{path} is missing or isn't a regular file, and {} set text in it: restore it from Git, or copy the font into fonts/ again",
                     features.join(", ")
                 ),
             ));
@@ -768,6 +772,18 @@ fn diagnose_fonts(root: &Path, parts: &[&str], issues: &mut Vec<Issue>) {
             ));
         }
     }
+}
+
+/// The bytes of project font `path` (`fonts/<name>.ttf` or `.otf`), when
+/// it names one and is a file there, as the project loads it
+/// ([`crate::doc::project::is_font_path`]; a link is followed, and a
+/// device is no font): never a file outside the project's names, nor
+/// one that never ends.
+fn font_bytes(root: &Path, path: &str) -> Option<Vec<u8>> {
+    let at = root.join(path);
+    (crate::doc::project::is_font_path(path) && fs::metadata(&at).is_ok_and(|m| m.is_file()))
+        .then(|| fs::read(&at).ok())
+        .flatten()
 }
 
 /// Each assembly with fixed instances an import made that aren't where
@@ -2659,7 +2675,7 @@ fn plan(
         }
         "font_file_changed" => {
             let path = i.files.last().expect("the font file");
-            if let Ok(bytes) = fs::read(root.join(path)) {
+            if let Some(bytes) = font_bytes(root, path) {
                 let now = blake3::hash(&bytes).to_hex().to_string();
                 let mut changes = Vec::new();
                 for rel in &i.files[..i.files.len() - 1] {
@@ -3510,6 +3526,92 @@ pub(crate) mod tests {
         assert_eq!(fonts(r), [("font_untracked", vec![path.clone()])]);
         git(&["add", "fonts/inter.ttf"]);
         assert_eq!(fonts(r), []);
+    }
+
+    /// #1972's review: a text's font path that isn't a project font's
+    /// (absolute, through `..`, a device) is never read, hashed, nor
+    /// re-recorded by a repair; and a project font that is a link to a
+    /// device is no file, there or in the project's load.
+    #[test]
+    fn font_paths_outside_the_project_are_never_read() {
+        let dir = healthy();
+        let r = dir.path();
+        let outside = tempfile::tempdir().unwrap();
+        let theirs = outside.path().join("secret.ttf");
+        fs::write(&theirs, b"not yours").unwrap();
+        let zero = "0".repeat(64);
+        let t = "parts/p/features/t.json";
+        w(
+            r,
+            "parts/p/part.json",
+            &canonical::to_string(&json!({"features": ["a", "b", "t"], "format": 1,
+                                          "kind": "ryucad.part"})),
+        );
+        let up = format!(
+            "fonts/{}/secret.ttf",
+            std::iter::repeat_n("..", r.components().count() + 1)
+                .collect::<Vec<_>>()
+                .join("/")
+        );
+        for path in [
+            theirs.to_str().unwrap().to_owned(),
+            "/dev/zero".to_owned(),
+            "../secret.ttf".to_owned(),
+            up,
+        ] {
+            let sketch = canonical::to_string(&json!({
+                "format": crate::doc::sketch::TEXT_FORMAT, "kind": "ryucad.feature",
+                "type": "sketch", "plane": "xy", "constraints": {},
+                "entities": {
+                    "p1": {"type": "point", "m": [0, 0]},
+                    "t1": {"type": "text", "text": "A", "height": "3 mm", "at": "p1",
+                           "font": {"file": path, "blake3": zero}}}}));
+            w(r, t, &sketch);
+            let issues = diagnose(r);
+            assert!(
+                issues
+                    .iter()
+                    .all(|i| !i.code.starts_with("font_file") && !i.files.contains(&path)),
+                "{path}: {:?}",
+                issues
+                    .iter()
+                    .map(|i| (i.code, &i.files))
+                    .collect::<Vec<_>>()
+            );
+            let repairs = offered(r);
+            assert!(
+                repairs.keys().all(|k| !k.starts_with("font_file")),
+                "{path}: {repairs:?}"
+            );
+            assert_eq!(fs::read_to_string(r.join(t)).unwrap(), sketch, "{path}");
+        }
+        // A project font that links to a device is missing, not read.
+        #[cfg(unix)]
+        {
+            let path = "fonts/zero.ttf".to_owned();
+            fs::create_dir_all(r.join("fonts")).unwrap();
+            std::os::unix::fs::symlink("/dev/zero", r.join(&path)).unwrap();
+            w(
+                r,
+                t,
+                &canonical::to_string(&json!({
+                    "format": crate::doc::sketch::TEXT_FORMAT, "kind": "ryucad.feature",
+                    "type": "sketch", "plane": "xy", "constraints": {},
+                    "entities": {
+                        "p1": {"type": "point", "m": [0, 0]},
+                        "t1": {"type": "text", "text": "A", "height": "3 mm", "at": "p1",
+                               "font": {"file": path, "blake3": zero}}}})),
+            );
+            let c = codes(r);
+            assert!(
+                c.contains(&("font_file_missing", vec![t.to_owned(), path.clone()])),
+                "{c:?}"
+            );
+            assert!(
+                !c.iter().any(|(code, _)| *code == "font_file_changed"),
+                "{c:?}"
+            );
+        }
     }
 
     #[test]
