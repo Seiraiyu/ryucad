@@ -18,9 +18,13 @@
 //! ([`crate::core::view3d::skin`]), again only when their key changes.
 
 use crate::core::view3d::{
-    Board3d, GHOST_ALPHA, MeshDraw, Orbit, PLACEHOLDER, PLACEHOLDER_ALPHA, Shown3d,
+    Board3d, Dnp, GHOST_ALPHA, MeshDraw, Orbit, PLACEHOLDER, PLACEHOLDER_ALPHA, SKIN_LAYERS,
+    Shown3d, View,
 };
+use crate::core::window::Window;
 use crate::ui::board::{Frame, Gpu, fit_texture, linear};
+use eframe::egui;
+use eframe::egui_wgpu::RenderState;
 use eframe::wgpu;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -1219,10 +1223,348 @@ impl Gpu3d {
     }
 }
 
+/// What the 3D tile keeps between frames: its pass and its texture.
+#[derive(Default)]
+pub struct Kept {
+    gpu: Option<Gpu3d>,
+    texture: Option<egui::TextureId>,
+}
+
+/// The note shown over the 3D view when there is nothing to draw, or
+/// greying what was drawn.
+fn note(w: &Window, has_gpu: bool) -> Option<String> {
+    let v = &w.view3d;
+    if !has_gpu {
+        Some("The 3D view needs a GPU".to_owned())
+    } else if w.lost {
+        Some("Lost the daemon: reconnecting".to_owned())
+    } else if let Some(e) = &v.error {
+        Some(format!(
+            "Can't show this board in 3D: {} ({})",
+            e.message,
+            crate::ui::canvas::code_word(e.code)
+        ))
+    } else if v.board.is_none() {
+        Some("Open a board from the Navigator".to_owned())
+    } else if v.model.is_none() {
+        Some("Building the 3D board…".to_owned())
+    } else {
+        None
+    }
+}
+
+/// The strip over the view: the views, components, DNP, layers and the
+/// substrate's opacity. Every control has a name.
+fn strip(ui: &mut egui::Ui, v: &mut crate::core::view3d::View3d, aspect: f64) {
+    ui.horizontal_wrapped(|ui| {
+        for view in View::ALL {
+            if ui
+                .button(view.title())
+                .on_hover_text(format!(
+                    "Look at the board from the {}",
+                    view.title().to_lowercase()
+                ))
+                .clicked()
+            {
+                let mut o = v.orbit.unwrap_or_default();
+                o.view(view);
+                if let Some(m) = &v.model {
+                    let meshes = |k: &str| v.meshes.get(k).map(|m| &m.geom);
+                    let (lo, hi) = m.bounds(&meshes);
+                    o.fit(lo, hi, aspect);
+                }
+                v.orbit = Some(o);
+            }
+        }
+        ui.separator();
+        ui.checkbox(&mut v.controls.components, "Components");
+        egui::ComboBox::from_label("DNP")
+            .selected_text(v.controls.dnp.title())
+            .show_ui(ui, |ui| {
+                for d in Dnp::ALL {
+                    ui.selectable_value(&mut v.controls.dnp, d, d.title());
+                }
+            });
+        ui.menu_button("Layers", |ui| {
+            for name in SKIN_LAYERS {
+                let mut on = !v.controls.layer_hidden(name);
+                if ui.checkbox(&mut on, name).changed() {
+                    v.controls.set_layer(name, on);
+                }
+            }
+        });
+        ui.add(
+            egui::Slider::new(&mut v.controls.substrate, 0.1..=1.0)
+                .text("Substrate opacity")
+                .fixed_decimals(2),
+        );
+    });
+}
+
+/// The placeholders: each part no model draws, with its reason, and its
+/// mesh's error in its tooltip.
+fn placeholders(ui: &mut egui::Ui, v: &crate::core::view3d::View3d) {
+    let Some(m) = &v.model else { return };
+    let list: Vec<_> = m
+        .parts
+        .iter()
+        .filter_map(|p| p.placeholder.as_ref().map(|h| (p, h)))
+        .collect();
+    if list.is_empty() {
+        return;
+    }
+    egui::CollapsingHeader::new(format!("Placeholders ({})", list.len()))
+        .id_salt("3d placeholders")
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .max_height(120.0)
+                .show(ui, |ui| {
+                    for (p, h) in list {
+                        let r =
+                            ui.label(format!("{}  {}", p.designator, h.reason.replace('_', " ")));
+                        let error = h
+                            .error
+                            .as_ref()
+                            .or_else(|| p.models.iter().find_map(|i| v.mesh_errors.get(&i.key)));
+                        if let Some(e) = error {
+                            r.on_hover_text(
+                                e["message"]
+                                    .as_str()
+                                    .map_or_else(|| e.to_string(), str::to_owned),
+                            );
+                        }
+                    }
+                });
+        });
+}
+
+/// The tile: the strip, the banner without a mesher, the placeholders,
+/// and the board in 3D, which a drag turns (left) or moves (right or
+/// middle), the wheel zooms at the pointer, a double click fits, and a
+/// click selects the part under it, as the Board tile does.
+pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: &mut Kept) {
+    w.show_3d();
+    let size = ui.available_size();
+    let aspect = f64::from(size.x.max(1.0)) / f64::from(size.y.max(1.0));
+    strip(ui, &mut w.view3d, aspect);
+    if w.view3d.no_mesher() {
+        ui.colored_label(
+            egui::Color32::from_rgb(230, 160, 40),
+            "Install ryucad to see the parts' models",
+        );
+    }
+    placeholders(ui, &w.view3d);
+    let size = ui.available_size();
+    let (rect, r) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Board in 3D"));
+    let px = [
+        f64::from(rect.width().max(1.0)),
+        f64::from(rect.height().max(1.0)),
+    ];
+    let aspect = px[0] / px[1];
+    let mut drawn = false;
+    if let Some(model) = w.view3d.model.as_ref() {
+        let v = &w.view3d;
+        let meshes = |k: &str| v.meshes.get(k).map(|m| &m.geom);
+        let mut orbit = v.orbit.unwrap_or_else(|| {
+            let mut o = Orbit::default();
+            let (lo, hi) = model.bounds(&meshes);
+            o.fit(lo, hi, aspect);
+            o
+        });
+        if r.double_clicked() {
+            let (lo, hi) = model.bounds(&meshes);
+            orbit.fit(lo, hi, aspect);
+        }
+        let d = r.drag_delta();
+        if r.dragged_by(egui::PointerButton::Primary) {
+            orbit.drag_orbit(f64::from(d.x), f64::from(d.y));
+        } else if r.dragged_by(egui::PointerButton::Secondary)
+            || r.dragged_by(egui::PointerButton::Middle)
+        {
+            orbit.drag_pan(f64::from(d.x), f64::from(d.y), px[1]);
+        }
+        let ndc = |q: egui::Pos2| {
+            [
+                2.0 * f64::from(q.x - rect.left()) / px[0] - 1.0,
+                1.0 - 2.0 * f64::from(q.y - rect.top()) / px[1],
+            ]
+        };
+        if r.hovered() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            if scroll != 0.0
+                && let Some(q) = r.hover_pos()
+            {
+                orbit.zoom_at(ndc(q), aspect, ryu_math::exp(-f64::from(scroll) * 0.002));
+            }
+        }
+        let keep = |p: &crate::core::view3d::Part3d| v.controls.pickable(p);
+        let under = |q: egui::Pos2| model.pick(&orbit.ray(ndc(q), aspect), &meshes, &keep);
+        let hovered = r.hover_pos().and_then(under);
+        if let Some(h) = &hovered {
+            let tip = crate::ui::view3d::tooltip(w, model, h);
+            r.clone().on_hover_ui_at_pointer(|ui| {
+                ui.label(tip);
+            });
+        }
+        let clicked = (r.clicked() && !r.double_clicked()).then(|| {
+            let add = ui.input(|i| i.modifiers.shift || i.modifiers.command);
+            (r.interact_pointer_pos().and_then(under), add)
+        });
+        if let Some(rs) = gpu {
+            let shown = v.controls.shown(model, &w.selection, hovered.as_deref());
+            let ppp = ui.ctx().pixels_per_point();
+            let size_px = [
+                (rect.width() * ppp).round().max(1.0) as u32,
+                (rect.height() * ppp).round().max(1.0) as u32,
+            ];
+            let max = rs.device.limits().max_texture_dimension_2d;
+            let long =
+                crate::core::view3d::texture_side(&orbit, model.size(), f64::from(size_px[1]), max);
+            let sides = side_frames(w, model, long);
+            let frame = Frame3d {
+                board: model,
+                orbit,
+                meshes: &v.meshes,
+                shown,
+                substrate: v.controls.substrate,
+                sides,
+                background: if ui.visuals().dark_mode {
+                    [32, 33, 36]
+                } else {
+                    [236, 238, 242]
+                },
+            };
+            let pass = kept
+                .gpu
+                .get_or_insert_with(|| Gpu3d::new(&rs.device, &rs.adapter));
+            let view = pass.render(&rs.device, &rs.queue, size_px, &frame);
+            let mut renderer = rs.renderer.write();
+            let id = match kept.texture {
+                Some(id) => {
+                    renderer.update_egui_texture_from_wgpu_texture(
+                        &rs.device,
+                        view,
+                        wgpu::FilterMode::Linear,
+                        id,
+                    );
+                    id
+                }
+                None => *kept.texture.insert(renderer.register_native_texture(
+                    &rs.device,
+                    view,
+                    wgpu::FilterMode::Linear,
+                )),
+            };
+            let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+            ui.painter_at(rect)
+                .image(id, rect, uv, egui::Color32::WHITE);
+            drawn = true;
+        }
+        w.view3d.orbit = Some(orbit);
+        if let Some((reference, add)) = clicked {
+            w.board_click(reference, add);
+        }
+    }
+    if let Some(note) = note(w, gpu.is_some()) {
+        let p = ui.painter_at(rect);
+        if drawn {
+            p.rect_filled(rect, 0.0, ui.visuals().extreme_bg_color.gamma_multiply(0.7));
+        } else {
+            p.rect_filled(rect, 0.0, ui.visuals().extreme_bg_color);
+        }
+        ui.put(rect, egui::Label::new(note));
+    }
+}
+
+/// The hover's text for part `reference`: the Board tile's (kind,
+/// reference, net) when its scene holds the part, else its designator.
+pub fn tooltip(w: &Window, model: &Board3d, reference: &str) -> String {
+    let scene = w.board.as_ref().and_then(|b| b.scene.as_ref());
+    match scene.and_then(|s| s.owners.get(reference)) {
+        Some(o) => format!(
+            "{}\n{}\nnet {}",
+            o.kind,
+            o.reference,
+            o.net.as_deref().unwrap_or("none")
+        ),
+        None => {
+            let d = model
+                .part(reference)
+                .map_or(reference, |p| p.designator.as_str());
+            format!("part\n{d}")
+        }
+    }
+}
+
+/// The faces' textures to draw: the Board tile's scene and cut, when it
+/// holds this board, fitted to the board's box at `long` pixels on its
+/// longer side; the bottom mirrored as the Board tile shows it.
+fn side_frames<'a>(w: &'a Window, model: &Board3d, long: u32) -> [Option<SideFrame<'a>>; 2] {
+    let held = w
+        .board
+        .as_ref()
+        .filter(|b| Some(&b.id) == w.view3d.board.as_ref());
+    let Some((scene, cut)) = held.and_then(|b| Some((b.scene.as_ref()?, b.cut.as_ref()?))) else {
+        return [None, None];
+    };
+    let [wm, hm] = model.size();
+    if wm <= 0.0 || hm <= 0.0 {
+        return [None, None];
+    }
+    let longer = wm.max(hm);
+    let size = [
+        ((f64::from(long) * wm / longer).round() as u32).max(1),
+        ((f64::from(long) * hm / longer).round() as u32).max(1),
+    ];
+    let screen = [f64::from(size[0]), f64::from(size[1])];
+    let mm = |nm: i64| nm as f64 / 1e6;
+    let b = model.bbox_nm;
+    let camera = ryu_app::canvas::Camera {
+        centre: [mm(b[0] + b[2]) / 2.0, mm(b[1] + b[3]) / 2.0],
+        zoom: (screen[0] / (wm * 1e3)).min(screen[1] / (hm * 1e3)),
+    };
+    let controls = &w.view3d.controls;
+    [false, true].map(|bottom| {
+        let skin = crate::core::view3d::skin(model, bottom, &|l| controls.layer_hidden(l));
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::hash::DefaultHasher::new();
+            (
+                &scene.revision,
+                &scene.token,
+                size,
+                bottom,
+                &skin.layers,
+                skin.background,
+            )
+                .hash(&mut h);
+            h.finish()
+        };
+        Some(SideFrame {
+            frame: Frame {
+                cut,
+                background: skin.background,
+                layers: skin.layers,
+                camera,
+                screen,
+                mirror: bottom,
+                marks: Vec::new(),
+                tints: Vec::new(),
+                compare: Vec::new(),
+                extra: Vec::new(),
+                only: BTreeMap::new(),
+            },
+            size,
+            key,
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::view3d::{View, tests::answer};
+    use crate::core::view3d::tests::answer;
 
     #[test]
     fn the_board_draws_in_its_colours_over_the_background() {

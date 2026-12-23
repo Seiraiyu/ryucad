@@ -763,6 +763,109 @@ pub const PLACEHOLDER_ALPHA: u8 = 90;
 /// A ghost's opacity: a DNP part shown as a ghost.
 pub const GHOST_ALPHA: f32 = 0.25;
 
+/// How DNP parts are shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Dnp {
+    Shown,
+    #[default]
+    Ghost,
+    Hidden,
+}
+
+impl Dnp {
+    pub const ALL: [Dnp; 3] = [Dnp::Shown, Dnp::Ghost, Dnp::Hidden];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Dnp::Shown => "Shown",
+            Dnp::Ghost => "Ghost",
+            Dnp::Hidden => "Hidden",
+        }
+    }
+}
+
+/// The layers a face's skin draws, which the tile can hide.
+pub const SKIN_LAYERS: [&str; 6] = [
+    "copper.top",
+    "mask.top",
+    "silk.top",
+    "copper.bottom",
+    "mask.bottom",
+    "silk.bottom",
+];
+
+/// The 3D tile's controls, the window's alone.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Controls {
+    /// Parts drawn at all.
+    pub components: bool,
+    pub dnp: Dnp,
+    /// Skin layers hidden.
+    pub hidden: std::collections::BTreeSet<String>,
+    /// The bare board's opacity, 0.1 to 1.
+    pub substrate: f32,
+}
+
+impl Default for Controls {
+    fn default() -> Controls {
+        Controls {
+            components: true,
+            dnp: Dnp::default(),
+            hidden: Default::default(),
+            substrate: 1.0,
+        }
+    }
+}
+
+/// A selected part's colour in 3D, as the Board tile marks a selection.
+pub const SELECTED: [u8; 3] = [255, 140, 0];
+/// A hovered part's.
+pub const HOVERED: [u8; 3] = [90, 170, 255];
+
+impl Controls {
+    /// The parts of `b` drawn, each with how: none without components,
+    /// DNP ones as the DNP control says, those `selected` or `hovered`
+    /// marked.
+    pub fn shown(&self, b: &Board3d, selected: &[String], hovered: Option<&str>) -> Vec<Shown3d> {
+        if !self.components {
+            return Vec::new();
+        }
+        b.parts
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| !(p.dnp && self.dnp == Dnp::Hidden))
+            .map(|(part, p)| Shown3d {
+                part,
+                ghost: p.dnp && self.dnp == Dnp::Ghost,
+                marked: if selected.contains(&p.reference) {
+                    Some(SELECTED)
+                } else if hovered == Some(p.reference.as_str()) {
+                    Some(HOVERED)
+                } else {
+                    None
+                },
+            })
+            .collect()
+    }
+
+    /// Whether part `p` can be picked: drawn and not a hidden DNP.
+    pub fn pickable(&self, p: &Part3d) -> bool {
+        self.components && !(p.dnp && self.dnp == Dnp::Hidden)
+    }
+
+    pub fn layer_hidden(&self, name: &str) -> bool {
+        self.hidden.contains(name)
+    }
+
+    pub fn set_layer(&mut self, name: &str, on: bool) {
+        if on {
+            self.hidden.remove(name);
+        } else {
+            self.hidden.insert(name.to_owned());
+        }
+    }
+}
+
 /// What the window holds for the 3D tile (ryueda 19.F): the board it
 /// shows, built from `board.model3d`, and the meshes it has, by key.
 /// The camera is the window's alone, never sent.
@@ -782,6 +885,7 @@ pub struct View3d {
     /// refused.
     pub mesh_errors: BTreeMap<String, Value>,
     pub orbit: Option<Orbit>,
+    pub controls: Controls,
 }
 
 impl View3d {
@@ -1534,5 +1638,37 @@ pub(crate) mod tests {
         assert_eq!(v[9].colour, [0, 0, 255, 128]);
         assert_eq!(hex_colour("#0a0B0c"), Some([10, 11, 12]));
         assert_eq!(hex_colour("red"), None);
+    }
+
+    #[test]
+    fn controls_hide_parts_ghost_dnp_and_mark_the_selection() {
+        let mut v = answer(false);
+        v["parts"][1]["dnp"] = json!(true);
+        let b = Board3d::build(&v).unwrap();
+        let mut c = Controls::default();
+        let s = c.shown(&b, &["b1:R1".to_owned()], Some("b1:U1"));
+        assert_eq!(s.len(), 2);
+        assert_eq!((s[0].ghost, s[0].marked), (false, Some(SELECTED)));
+        assert_eq!((s[1].ghost, s[1].marked), (true, Some(HOVERED)));
+        c.dnp = Dnp::Hidden;
+        let s = c.shown(&b, &[], None);
+        assert_eq!(s.iter().map(|x| x.part).collect::<Vec<_>>(), [0]);
+        assert!(!c.pickable(&b.parts[1]) && c.pickable(&b.parts[0]));
+        c.dnp = Dnp::Shown;
+        assert!(c.shown(&b, &[], None).iter().all(|x| !x.ghost));
+        c.components = false;
+        assert!(c.shown(&b, &[], None).is_empty() && !c.pickable(&b.parts[0]));
+    }
+
+    #[test]
+    fn controls_hide_skin_layers() {
+        let b = Board3d::build(&answer(false)).unwrap();
+        let mut c = Controls::default();
+        c.set_layer("silk.top", false);
+        let s = skin(&b, false, &|l| c.layer_hidden(l));
+        let names: Vec<&str> = s.layers.iter().map(|l| l.0.as_str()).collect();
+        assert_eq!(names, ["copper.top", "mask.top"]);
+        c.set_layer("silk.top", true);
+        assert_eq!(skin(&b, false, &|l| c.layer_hidden(l)).layers.len(), 3);
     }
 }
