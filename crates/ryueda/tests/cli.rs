@@ -27577,3 +27577,41 @@ fn every_printed_ref_resolves() {
         }
     }
 }
+
+/// ryueda 15.D (#1551): a board request without its board is the
+/// project's only board's, over the wire (a batch's ops, in process and
+/// through the daemon).
+#[test]
+fn board_requests_default_to_the_only_board_over_the_wire() {
+    let p = breakout_with_main();
+    let ops = [
+        json!({"method": "board.place", "params": {"ref": "R1", "at": ["10", "10"]}}),
+        json!({"method": "board.via.add", "params": {"net": "rail:gnd", "at": ["20", "5"], "id": "v9"}}),
+        json!({"method": "board.via.delete", "params": {"vias": ["v9"]}}),
+        json!({"method": "board.via.add", "params": {"net": "rail:gnd", "at": ["21", "5"], "id": "v10"}}),
+    ];
+    let text: String = ops.iter().map(|o| format!("{o}\n")).collect();
+    p.write("board/ops.jsonl", &text);
+    let v = p.ok(&["batch", "ops.jsonl"]);
+    assert_eq!(v["ops"].as_array().unwrap().len(), 4, "{v}");
+    let show = p.ok(&["board", "show", "main", "--vias"]);
+    let s = show.to_string();
+    assert!(s.contains("v10") && !s.contains("\"v9\""), "{show}");
+    assert!(s.contains("\"placement\":{\"at\":[10000000,10000000]"), "{show}");
+    // A second board: the request must name one.
+    p.ok(&[
+        "board", "create", "Two", "--design", "board", "--rect", "30,20", "--id", "two",
+    ]);
+    p.write(
+        "board/one.jsonl",
+        &format!(
+            "{}\n",
+            json!({"method": "board.via.delete", "params": {"vias": ["v10"]}})
+        ),
+    );
+    let e = p.fails(&["batch", "one.jsonl"], "invalid_param", 1);
+    assert!(
+        e["message"].as_str().unwrap().contains("main (Main)"),
+        "{e}"
+    );
+}

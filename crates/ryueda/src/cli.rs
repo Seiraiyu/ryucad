@@ -7942,7 +7942,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             expect,
         }) => Request::BoardEdit {
             preset: preset.clone(),
-            board: board.clone(),
+            board: board.clone().into(),
             name: name.clone(),
             outline: outline
                 .as_deref()
@@ -7963,7 +7963,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Delete { board, expect }) => Request::BoardDelete {
-            board: board.clone(),
+            board: board.clone().into(),
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Place {
@@ -7986,7 +7986,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ops,
             expect,
         }) => Request::BoardPlace {
-            board: board.clone(),
+            board: board.clone().into(),
             r#ref: r#ref.clone(),
             at: at.as_deref().map(|a| pair_arg("--at", a)).transpose()?,
             rotation: rotation.clone(),
@@ -8033,7 +8033,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ratsnest: *ratsnest,
             findings: *findings,
             comments: *comments,
-            board: board.clone(),
+            board: board.clone().into(),
             layers: layers.clone(),
             side: side.clone(),
             net: net.clone(),
@@ -8059,7 +8059,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             r#ref,
             expect,
         }) => Request::BoardUnplace {
-            board: board.clone(),
+            board: board.clone().into(),
             r#ref: r#ref.clone(),
             expected_revision: expect.expect.clone(),
         },
@@ -8075,7 +8075,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             at,
             rev,
         }) => Request::BoardShow {
-            board: board.clone(),
+            board: board.clone().into(),
             pads: *pads,
             pours: *pours,
             tracks: *tracks,
@@ -8113,7 +8113,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 }
             };
             Request::BoardRoute {
-                board: board.clone(),
+                board: board.clone().into(),
                 ask,
                 expected_revision: expect.expect.clone(),
             }
@@ -8121,7 +8121,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         Command::Board(BoardCmd::Tune {
             board, net, track, segment, target, match_, amplitude, spacing, side, pair, skew, expect,
         }) => Request::BoardTune {
-            board: board.clone(),
+            board: board.clone().into(),
             ask: serde_json::json!({
                 "net": net, "track": track, "segment": segment, "target": target,
                 "match": match_, "amplitude": amplitude, "spacing": spacing, "side": side,
@@ -8153,10 +8153,10 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 }
             };
             ask.net = Some(net.clone());
-            Request::BoardPair { board: board.clone(), ask: One(ask), expected_revision: expect.expect.clone() }
+            Request::BoardPair { board: board.clone().into(), ask: One(ask), expected_revision: expect.expect.clone() }
         }
         Command::Board(BoardCmd::Track(TrackCmd::Add { board, net, layer, width, path, id, ops, expect })) => Request::BoardTrackAdd {
-            board: board.clone(),
+            board: board.clone().into(),
             net: net.clone(),
             layer: layer.clone(),
             width: width.clone(),
@@ -8182,7 +8182,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 },
             };
             Request::BoardTrackEdit {
-                board: board.clone(),
+                board: board.clone().into(),
                 track: track.clone(),
                 net: edit.net,
                 layer: edit.layer,
@@ -8193,7 +8193,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             }
         }
         Command::Board(BoardCmd::Track(TrackCmd::Drag { board, track, segment, by, to, mode, expect })) => Request::BoardTrackDrag {
-            board: board.clone(),
+            board: board.clone().into(),
             ask: serde_json::json!({
                 "track": track,
                 "segment": segment,
@@ -8204,19 +8204,19 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Via(ViaCmd::Move { board, via, to, mode, expect })) => Request::BoardViaMove {
-            board: board.clone(),
+            board: board.clone().into(),
             ask: serde_json::json!({"via": via, "to": point_arg("--to", to)?, "mode": mode}),
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Track(TrackCmd::Delete { board, tracks, expect })) => Request::BoardTrackDelete {
-            board: board.clone(),
+            board: board.clone().into(),
             tracks: tracks.clone(),
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Via(ViaCmd::Add { board, net, at, drill, diameter, from, to, id, diameter_on, unused, ops, expect })) => Request::BoardViaAdd {
             diameter_on: diameter_on.clone(),
             unused: unused.clone(),
-            board: board.clone(),
+            board: board.clone().into(),
             net: net.clone(),
             at: at.as_deref().map(|a| point_arg("--at", a)).transpose()?,
             drill: drill.clone(),
@@ -8228,7 +8228,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Via(ViaCmd::Edit { board, via, lock, unlock, diameter_on, unused, net, expect })) => Request::BoardViaEdit {
-            board: board.clone(),
+            board: board.clone().into(),
             via: via.clone(),
             net: net.clone(),
             lock: lock_arg(*lock, *unlock),
@@ -8237,12 +8237,12 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Via(ViaCmd::Delete { board, vias, expect })) => Request::BoardViaDelete {
-            board: board.clone(),
+            board: board.clone().into(),
             vias: vias.clone(),
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Hole(HoleCmd::Add { board, at, drill, plated, pad, net, unused, id, ops, expect })) => Request::BoardHoleAdd {
-            board: board.clone(),
+            board: board.clone().into(),
             at: at.as_deref().map(|a| point_arg("--at", a)).transpose()?,
             drill: drill.clone(),
             plated: *plated,
@@ -8254,7 +8254,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Hole(HoleCmd::Delete { board, holes, expect })) => Request::BoardHoleDelete {
-            board: board.clone(),
+            board: board.clone().into(),
             holes: holes.clone(),
             expected_revision: expect.expect.clone(),
         },
@@ -8265,7 +8265,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             rev,
         }) => Request::BoardDrc {
             brief: false,
-            board: board.clone(),
+            board: board.clone().into(),
             codes: codes.clone(),
             si: *si,
             rev: rev.rev.clone(),
@@ -8298,7 +8298,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 ));
             }
             Request::BoardScene {
-                board: board.clone(),
+                board: board.clone().into(),
                 layers: layers.clone(),
                 have: have.clone(),
                 since: since.clone(),
@@ -8312,18 +8312,18 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             net,
             reference,
         }) => Request::BoardRatsnest {
-            board: board.clone(),
+            board: board.clone().into(),
             net: None,
             nets: net.clone(),
             reference: reference.clone(),
         },
         Command::Board(BoardCmd::Length { board, net, class }) => Request::BoardLength {
-            board: board.clone(),
+            board: board.clone().into(),
             net: net.clone(),
             class: class.clone(),
         },
         Command::Board(BoardCmd::Stackup { board, stackup }) => Request::BoardStackup {
-            board: board.clone(),
+            board: board.clone().into(),
             stackup: match stackup {
                 Some(t) if t.starts_with("template:") => Some(serde_json::Value::String(t.clone())),
                 Some(t) => Some(serde_json::to_value(json_typed::<ryueda::board::asks::StackupArg>("--stackup", "/stackup", t)?).expect("inputs serialize")),
@@ -8331,11 +8331,11 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             },
         },
         Command::Board(BoardCmd::Impedance { board, net, layer, calc, width, gap }) => Request::BoardImpedance {
-            board: board.clone(),
+            board: board.clone().into(),
             ask: serde_json::json!({"net": net, "layer": layer, "calc": calc, "width": width, "gap": gap}),
         },
         Command::Board(BoardCmd::Measure { board, a, b, layer }) => Request::BoardMeasure {
-            board: board.clone(),
+            board: board.clone().into(),
             a: a.clone(),
             b: b.clone(),
             layer: layer.clone(),
@@ -8347,7 +8347,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             footprint,
             expect,
         }) => Request::BoardSwap {
-            board: board.clone(),
+            board: board.clone().into(),
             reference: reference.clone(),
             of: of.clone(),
             footprint: footprint.clone(),
@@ -8363,7 +8363,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             id,
             expect,
         }) => Request::BoardFanout {
-            board: board.clone(),
+            board: board.clone().into(),
             parts: parts.clone(),
             nets: nets.clone(),
             classes: classes.clone(),
@@ -8378,7 +8378,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             nets,
             expect,
         }) => Request::BoardUnroute {
-            board: board.clone(),
+            board: board.clone().into(),
             what: what.clone(),
             nets: nets.clone(),
             expected_revision: expect.expect.clone(),
@@ -8409,19 +8409,19 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 None => serde_json::Value::Null,
             };
             Request::BoardFindSite {
-                board: board.clone(),
+                board: board.clone().into(),
                 ask: serde_json::json!({"kind": kind, "designator": designator, "part": part,
                     "net": net, "for": for_pad, "near": near, "within": within,
                     "to_layer": to_layer, "count": count}),
             }
         }
         Command::Board(BoardCmd::Describe { board, items, refs, nets }) => Request::BoardDescribe {
-            board: board.clone(),
+            board: board.clone().into(),
             refs: items.iter().chain(refs).cloned().collect(),
             nets: nets.clone(),
         },
         Command::Board(BoardCmd::Overlaps { board, kind, layer }) => Request::BoardOverlaps {
-            board: board.clone(),
+            board: board.clone().into(),
             kind: kind.clone(),
             layer: layer.clone(),
         },
@@ -8433,7 +8433,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             layers,
             nets,
         }) => Request::BoardNear {
-            board: board.clone(),
+            board: board.clone().into(),
             at: point_arg("AT", at)?,
             within: serde_json::json!(within),
             kinds: kinds.clone(),
@@ -8451,7 +8451,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             id,
             expect,
         })) => Request::BoardTextAdd {
-            board: board.clone(),
+            board: board.clone().into(),
             layer: layer.clone(),
             at: pair_arg("--at", at)?,
             text: text.clone(),
@@ -8475,7 +8475,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 op["id"] = json!(id);
             }
             Request::BoardDocumentEdit {
-                board: board.clone(),
+                board: board.clone().into(),
                 document: document.clone(),
                 ops: json!([op]),
                 expected_revision: expect.expect.clone(),
@@ -8506,7 +8506,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 op["id"] = json!(id);
             }
             Request::BoardDocumentEdit {
-                board: board.clone(),
+                board: board.clone().into(),
                 document: document.clone(),
                 ops: json!([op]),
                 expected_revision: expect.expect.clone(),
@@ -8530,7 +8530,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 op["id"] = json!(id);
             }
             Request::BoardDocumentEdit {
-                board: board.clone(),
+                board: board.clone().into(),
                 document: document.clone(),
                 ops: json!([op]),
                 expected_revision: expect.expect.clone(),
@@ -8546,7 +8546,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             id,
             expect,
         })) => Request::BoardDocumentCreate {
-            board: board.clone(),
+            board: board.clone().into(),
             kind: kind.clone(),
             name: name.clone(),
             size: size.clone(),
@@ -8556,20 +8556,20 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Document(DocumentCmd::List { board })) => {
-            Request::BoardDocumentList { board: board.clone() }
+            Request::BoardDocumentList { board: board.clone().into() }
         }
         Command::Board(BoardCmd::Document(DocumentCmd::Show {
             board,
             document,
             items,
         })) => Request::BoardDocumentShow {
-            board: board.clone(),
+            board: board.clone().into(),
             document: document.clone(),
             items: *items,
         },
         Command::Board(BoardCmd::Document(DocumentCmd::Describe { board, document })) => {
             Request::BoardDocumentDescribe {
-                board: board.clone(),
+                board: board.clone().into(),
                 document: document.clone(),
             }
         }
@@ -8578,7 +8578,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             document,
             explain,
         })) => Request::BoardDocumentLint {
-            board: board.clone(),
+            board: board.clone().into(),
             document: document.clone(),
             explain: explain.clone(),
         },
@@ -8588,7 +8588,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ops,
             expect,
         })) => Request::BoardDocumentEdit {
-            board: board.clone(),
+            board: board.clone().into(),
             document: document.clone(),
             ops: json_arg("--ops", ops)?,
             expected_revision: expect.expect.clone(),
@@ -8598,7 +8598,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             document,
             expect,
         })) => Request::BoardDocumentLayout {
-            board: board.clone(),
+            board: board.clone().into(),
             document: document.clone(),
             expected_revision: expect.expect.clone(),
         },
@@ -8610,7 +8610,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             format,
             scale,
         })) => Request::BoardDocumentRender {
-            board: board.clone(),
+            board: board.clone().into(),
             document: document.clone(),
             sheet: sheet.clone(),
             format: Some(
@@ -8629,7 +8629,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             format,
             sheet,
         })) => Request::BoardDocumentExport {
-            board: board.clone(),
+            board: board.clone().into(),
             document: document.clone(),
             format: match format {
                 Some(f) => f.clone(),
@@ -8651,7 +8651,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             documents,
             expect,
         })) => Request::BoardDocumentDelete {
-            board: board.clone(),
+            board: board.clone().into(),
             documents: documents.clone(),
             expected_revision: expect.expect.clone(),
         },
@@ -8661,14 +8661,14 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             to,
             expect,
         })) => Request::BoardDocumentRename {
-            board: board.clone(),
+            board: board.clone().into(),
             document: document.clone(),
             to: to.clone(),
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Drawing(DrawingCmd::Add { board, ops, expect })) => {
             Request::BoardDrawingAdd {
-                board: board.clone(),
+                board: board.clone().into(),
                 ops: json_typed("--ops", "/ops", ops)?,
                 expected_revision: expect.expect.clone(),
             }
@@ -8679,7 +8679,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ops,
             expect,
         })) => Request::BoardDrawingEdit {
-            board: board.clone(),
+            board: board.clone().into(),
             drawing: drawing.clone(),
             ops: json_typed("--ops", "/ops", ops)?,
             expected_revision: expect.expect.clone(),
@@ -8689,7 +8689,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             drawings,
             expect,
         })) => Request::BoardDrawingDelete {
-            board: board.clone(),
+            board: board.clone().into(),
             drawings: drawings.clone(),
             expected_revision: expect.expect.clone(),
         },
@@ -8709,7 +8709,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             id,
             expect,
         }))) => Request::BoardSiChannelAdd {
-            board: board.clone(),
+            board: board.clone().into(),
             net: net.clone(),
             pair: pair.clone(),
             from: from.clone(),
@@ -8739,7 +8739,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             limits,
             expect,
         }))) => Request::BoardSiChannelEdit {
-            board: board.clone(),
+            board: board.clone().into(),
             channel: channel.clone(),
             net: net.clone(),
             pair: pair.clone(),
@@ -8758,13 +8758,13 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             channels,
             expect,
         }))) => Request::BoardSiChannelDelete {
-            board: board.clone(),
+            board: board.clone().into(),
             channels: channels.clone(),
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Si(SiCmd::Channel(ChannelCmd::List { board, rev }))) => {
             Request::BoardSiChannelList {
-                board: board.clone(),
+                board: board.clone().into(),
                 rev: rev.rev.clone(),
             }
         }
@@ -8773,7 +8773,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             channel,
             rev,
         }))) => Request::BoardSiChannelShow {
-            board: board.clone(),
+            board: board.clone().into(),
             channel: channel.clone(),
             rev: rev.rev.clone(),
         },
@@ -8782,7 +8782,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             channel,
             out,
         })) => Request::BoardSiRun {
-            board: board.clone(),
+            board: board.clone().into(),
             channel: channel.clone(),
             files: out.is_some(),
         },
@@ -8858,7 +8858,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             },
         },
         Command::Board(BoardCmd::Pi(PiCmd::Run { board, rail, out })) => Request::BoardPiRun {
-            board: board.clone(),
+            board: board.clone().into(),
             rail: rail.clone(),
             files: out.is_some(),
         },
@@ -8882,7 +8882,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         })) => Request::BoardKeepoutAdd {
             max_height: max_height.clone(),
             side: side.clone(),
-            board: board.clone(),
+            board: board.clone().into(),
             contour: contour.as_deref().map(|c| json_typed("--contour", "/contour", c)).transpose()?,
             rect: rect.as_deref().map(|r| quad_arg("--rect", r)).transpose()?,
             layer: layers.clone(),
@@ -8904,7 +8904,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         })) => Request::BoardKeepoutEdit {
             max_height: max_height.clone(),
             side: side.clone(),
-            board: board.clone(),
+            board: board.clone().into(),
             keepout: keepout.clone(),
             contour: contour.as_deref().map(|c| json_typed("--contour", "/contour", c)).transpose()?,
             rect: rect.as_deref().map(|r| quad_arg("--rect", r)).transpose()?,
@@ -8917,7 +8917,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             keepouts,
             expect,
         })) => Request::BoardKeepoutDelete {
-            board: board.clone(),
+            board: board.clone().into(),
             keepouts: keepouts.clone(),
             expected_revision: expect.expect.clone(),
         },
@@ -8941,7 +8941,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ops,
             expect,
         })) => Request::BoardPourAdd {
-            board: board.clone(),
+            board: board.clone().into(),
             net: net.clone(),
             layer: layer.clone(),
             whole: *whole,
@@ -8980,7 +8980,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             islands,
             expect,
         })) => Request::BoardPourEdit {
-            board: board.clone(),
+            board: board.clone().into(),
             pour: pour.clone(),
             net: net.clone(),
             layer: layer.clone(),
@@ -9004,12 +9004,12 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             pours,
             expect,
         })) => Request::BoardPourDelete {
-            board: board.clone(),
+            board: board.clone().into(),
             pours: pours.clone(),
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Group(GroupCmd::List { board })) => Request::BoardGroupList {
-            board: board.clone(),
+            board: board.clone().into(),
         },
         Command::Board(BoardCmd::Group(GroupCmd::Move {
             board,
@@ -9019,7 +9019,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             about,
             expect,
         })) => Request::BoardGroupMove {
-            board: board.clone(),
+            board: board.clone().into(),
             group: group.clone(),
             by: by.as_deref().map(|a| pair_arg("--by", a)).transpose()?,
             rotate: rotate.clone(),
@@ -9031,7 +9031,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             group,
             expect,
         })) => Request::BoardGroupFlip {
-            board: board.clone(),
+            board: board.clone().into(),
             group: group.clone(),
             expected_revision: expect.expect.clone(),
         },
@@ -9042,7 +9042,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             expect,
             ..
         }) => Request::BoardWaiveImport {
-            board: board.clone(),
+            board: board.clone().into(),
             import: import.clone(),
             codes: codes.clone(),
             expected_revision: expect.expect.clone(),
@@ -9055,17 +9055,17 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             expect,
             ..
         }) => Request::BoardWaive {
-            board: board.clone(),
+            board: board.clone().into(),
             finding: finding.clone().expect("clap requires a finding without --from-import"),
             reason: reason.clone(),
             remove: *remove,
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Status { board }) => Request::BoardStatus {
-            board: board.clone(),
+            board: board.clone().into(),
         },
         Command::Board(BoardCmd::Rules(RulesCmd::Show { board })) => Request::BoardRulesShow {
-            board: board.clone(),
+            board: board.clone().into(),
         },
         Command::Board(BoardCmd::Rules(RulesCmd::Set {
             board,
@@ -9073,7 +9073,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             set,
             expect,
         })) => Request::BoardRulesSet {
-            board: board.clone(),
+            board: board.clone().into(),
             class: class.clone(),
             set: set.clone(),
             expected_revision: expect.expect.clone(),
@@ -9084,7 +9084,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             keys,
             expect,
         })) => Request::BoardRulesUnset {
-            board: board.clone(),
+            board: board.clone().into(),
             class: class.clone(),
             keys: keys.clone(),
             expected_revision: expect.expect.clone(),
@@ -9099,7 +9099,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             set,
             expect,
         })) => Request::BoardRulesAdd {
-            board: board.clone(),
+            board: board.clone().into(),
             id: id.clone(),
             scope: json_typed("--scope", "/scope", scope)?,
             scope2: scope2.as_deref().map(|q| json_typed("--scope2", "/scope2", q)).transpose()?,
@@ -9120,7 +9120,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             unset,
             expect,
         })) => Request::BoardRulesEdit {
-            board: board.clone(),
+            board: board.clone().into(),
             id: id.clone(),
             scope: scope.as_deref().map(|q| json_typed("--scope", "/scope", q)).transpose()?,
             scope2: scope2.as_deref().map(|q| json_typed("--scope2", "/scope2", q)).transpose()?,
@@ -9133,7 +9133,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         },
         Command::Board(BoardCmd::Rules(RulesCmd::Remove { board, ids, expect })) => {
             Request::BoardRulesRemove {
-                board: board.clone(),
+                board: board.clone().into(),
                 ids: ids.clone(),
                 expected_revision: expect.expect.clone(),
             }
@@ -9143,14 +9143,14 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         }
         Command::Board(BoardCmd::Rules(RulesCmd::Severity { board, set, expect })) => {
             Request::BoardRulesSeverity {
-                board: board.clone(),
+                board: board.clone().into(),
                 set: set.clone(),
                 expected_revision: expect.expect.clone(),
             }
         }
         Command::Board(BoardCmd::Rules(RulesCmd::Explain { board, refs })) => {
             Request::BoardRulesExplain {
-                board: board.clone(),
+                board: board.clone().into(),
                 refs: refs.clone(),
             }
         }
@@ -9160,21 +9160,21 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             check,
             expect,
         })) => Request::BoardEnvelopeApply {
-            board: board.clone(),
+            board: board.clone().into(),
             file: absolute(here, file),
             check: *check,
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Envelope(EnvelopeCmd::Detach { board, expect })) => {
             Request::BoardEnvelopeDetach {
-                board: board.clone(),
+                board: board.clone().into(),
                 expected_revision: expect.expect.clone(),
             }
         }
         Command::Board(BoardCmd::Mcad {
             board, vias, check, ..
         }) => Request::BoardMcad {
-            board: board.clone(),
+            board: board.clone().into(),
             vias: *vias,
             check: check.as_ref().map(|c| absolute(here, c)),
         },
@@ -9185,7 +9185,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             no_documents,
             ..
         }) => Request::BoardExport {
-            board: board.clone(),
+            board: board.clone().into(),
             formats: formats.clone(),
             time_stamp: time_stamp.clone(),
             no_documents: *no_documents,

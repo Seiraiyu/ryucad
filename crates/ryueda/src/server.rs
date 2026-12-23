@@ -341,6 +341,10 @@ pub fn answer(
             refreshing.elapsed(),
         );
     }
+    // A board request's board, the only board when it names none
+    // (ryueda 15.D).
+    let mut req = req;
+    crate::board::cmd::fill(&mut req, session.project())?;
     let before = live.as_deref().map(Live::snapshot);
     // Comments' first look, before the request (ryueda 19.A).
     if let Some(l) = live.as_deref_mut()
@@ -636,6 +640,10 @@ pub(crate) fn working(
     req: Request,
     job: &ryu_session::job::Job,
 ) -> Result<Answer> {
+    // A batch's ops come here without `answer` (ryueda 15.D): their
+    // boards filled too; filling twice changes nothing.
+    let mut req = req;
+    crate::board::cmd::fill(&mut req, session.project())?;
     match req {
         Request::FootprintRender {
             footprint,

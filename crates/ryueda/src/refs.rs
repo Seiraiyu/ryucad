@@ -354,6 +354,12 @@ pub fn any(p: &Project, text: &str, want: Want) -> Result<String> {
     Ok(found)
 }
 
+/// `ambiguous_ref` for a command line's first value that names a board
+/// and an item of the list after it (ryueda 15.D, question 2374).
+pub fn ambiguous_board(text: &str) -> Error {
+    ambiguous(text, vec![format!("board {text}"), format!("item {text}")]).with("param", "board")
+}
+
 /// Whether [`any`] reads `text` as something (ryueda 15.D): a
 /// designator, an occurrence, a block reference in another spelling.
 pub fn reads(p: &Project, text: &str) -> bool {
