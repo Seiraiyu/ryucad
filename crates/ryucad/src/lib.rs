@@ -135,6 +135,7 @@ pub mod playback;
 pub mod process;
 pub mod profile;
 pub mod proto;
+pub mod query;
 pub mod rebuild;
 pub mod redline;
 pub mod reference;
