@@ -328,6 +328,41 @@ pub struct RuleSet {
     /// part's courtyard (ryueda 16.E): a warning unless a rule says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub under_parts: Option<UnderParts>,
+    /// The vias a scope's nets may take, the first the one drawn when
+    /// none is asked (ryueda 16.F); `via` is the one-style shorthand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_styles: Option<Vec<ViaStyle>>,
+}
+
+/// One via a rule allows (ryueda 16.F): its drill, its diameter, its span
+/// (through when `from` and `to` are absent) and its mask.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ViaStyle {
+    pub id: String,
+    pub drill_nm: i64,
+    pub diameter_nm: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask: Option<ViaMask>,
+}
+
+impl ViaStyle {
+    /// Whether a via of this drill, diameter and span (by copper index, of
+    /// `n` layers) is this style.
+    pub fn holds(&self, drill_nm: i64, diameter_nm: i64, from: usize, to: usize, n: usize) -> bool {
+        let at = |l: &Option<String>, dflt: usize| match l {
+            None => Some(dflt),
+            Some(t) => super::file::CopperLayer::parse_short(t, n).and_then(|c| c.index(n)),
+        };
+        self.drill_nm == drill_nm
+            && self.diameter_nm == diameter_nm
+            && at(&self.from, 0) == Some(from)
+            && at(&self.to, n.saturating_sub(1)) == Some(to)
+    }
 }
 
 /// Copper under a part (ryueda 16.E): allowed, a warning or an error.
@@ -1515,6 +1550,54 @@ pub(crate) fn part_query_fault(q: &crate::query::Query, at: &str) -> Vec<Fault> 
     out
 }
 
+/// Via styles' IDs (ryueda 16.F): each is an `id`, once in its list, and
+/// one style wherever it is written.
+fn via_style_faults(r: &RulesFile) -> Vec<Fault> {
+    let mut out = Vec::new();
+    let mut first: BTreeMap<&str, (&ViaStyle, String)> = BTreeMap::new();
+    let sets = std::iter::once(("/defaults".to_owned(), &r.defaults))
+        .chain(
+            r.classes
+                .iter()
+                .map(|(id, s)| (format!("/classes/{id}"), s)),
+        )
+        .chain(
+            r.scoped
+                .iter()
+                .map(|(id, s)| (format!("/scoped/{id}/set"), &s.set)),
+        );
+    for (at, set) in sets {
+        let mut own = BTreeSet::new();
+        for (i, v) in set.via_styles.iter().flatten().enumerate() {
+            let ptr = format!("{at}/via_styles/{i}/id");
+            let bad =
+                |m: String| Fault::error(Code::InvalidDocument, m).with("pointer", ptr.clone());
+            if Id::parse(&v.id, "via style").is_err() {
+                out.push(bad(format!(
+                    "{} isn't an ID: a-z, 0-9, _ and -, starting with a letter or digit",
+                    v.id
+                )));
+                continue;
+            }
+            if !own.insert(v.id.as_str()) {
+                out.push(bad(format!("via style {} is listed twice", v.id)));
+                continue;
+            }
+            match first.get(v.id.as_str()) {
+                Some((w, there)) if *w != v => out.push(bad(format!(
+                    "via style {} is another style at {there}: an ID names one style",
+                    v.id
+                ))),
+                Some(_) => {}
+                None => {
+                    first.insert(v.id.as_str(), (v, ptr.clone()));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The faults of the scoped rules and the severities (ryueda 16.A).
 fn judge_scoped(
     r: &RulesFile,
@@ -1530,6 +1613,8 @@ fn judge_scoped(
     for (id, q) in &r.part_classes {
         out.extend(part_query_fault(q, &format!("/part_classes/{id}")));
     }
+    let styles = super::facts::styles(r);
+    out.extend(via_style_faults(r));
     let mut seen: BTreeMap<i64, &Id> = BTreeMap::new();
     for (id, s) in &r.scoped {
         let at = format!("/scoped/{id}");
@@ -1555,6 +1640,18 @@ fn judge_scoped(
                 }
                 if let Some(f) = part_class_fault(r, ptr, t) {
                     out.push(f);
+                }
+                if let Query::ViaStyle(v) = t
+                    && !styles.contains_key(v.as_str())
+                {
+                    out.push(
+                        Fault::error(
+                            Code::ViaStyleNotFound,
+                            format!("no rule defines via style {v}"),
+                        )
+                        .with("pointer", ptr)
+                        .with("via_style", v),
+                    );
                 }
                 match t {
                     Query::Class(c) if !classes.iter().any(|x| x.as_str() == c) => out.push(
@@ -1735,6 +1832,28 @@ pub struct Rules {
     /// The rooms each item lies in (ryueda 16.E): set by each check from
     /// its shapes ([`super::room::membership`]), never held between edits.
     pub rooms: std::sync::Arc<super::room::Membership>,
+    /// The facts 16.F's query terms ask of an item, by its reference: set
+    /// by each check from its shapes, and only when some scope asks them.
+    pub facts: std::sync::Arc<ItemFacts>,
+}
+
+/// What `in_pour` and `via_style` ask of an item (ryueda 16.F), by its
+/// reference (`<board>:track/<id>`, `<board>:via/<id>`, a pad's).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ItemFacts {
+    /// Whether the rules ask `in_pour` and `via_style` at all.
+    pub asks_in_pour: bool,
+    pub asks_via_style: bool,
+    /// The items lying wholly inside a pour of their own net.
+    pub in_pour: BTreeSet<String>,
+    /// Each via's styles, by ID.
+    pub via_styles: BTreeMap<String, Vec<String>>,
+}
+
+impl ItemFacts {
+    pub fn is_empty(&self) -> bool {
+        !self.asks_in_pour && !self.asks_via_style
+    }
 }
 
 /// What a rule's query can ask of a part (ryueda 16.A).
@@ -1855,6 +1974,7 @@ impl Rules {
             lines: Vec::new(),
             solved: BTreeMap::new(),
             rooms: Default::default(),
+            facts: Default::default(),
         }
     }
 
@@ -2463,6 +2583,13 @@ impl Rules {
     /// Sets a subject's rooms from the check's membership, by the item's
     /// reference (ryueda 16.E); none on a board with no rooms.
     pub fn in_rooms<'a>(&'a self, s: &mut crate::query::Subject<'a>, reference: &str) {
+        let f = &*self.facts;
+        if f.asks_in_pour {
+            s.in_pour = Some(f.in_pour.contains(reference));
+        }
+        if f.asks_via_style && s.kind == Some(crate::query::Kind::Via) {
+            s.via_styles = Some(f.via_styles.get(reference).map_or(&[][..], Vec::as_slice));
+        }
         if self.rooms.is_empty() {
             return;
         }
@@ -5701,5 +5828,40 @@ mod tests {
         judge_set(&set, p, "/defaults", false, &mut out);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].error.details["floor_nm"], f["clearance_nm"]);
+    }
+
+    /// ryueda 16.F: a scope's `via_style` names a style some rule of the
+    /// file defines, and a style's ID names one style wherever it is
+    /// written.
+    #[test]
+    fn a_scope_naming_a_missing_via_style_is_a_fault_at_its_pointer() {
+        let file = |v: serde_json::Value| -> RulesFile { serde_json::from_value(v).unwrap() };
+        let std = serde_json::json!({"id": "std", "drill_nm": 300000, "diameter_nm": 600000});
+        let ok = file(serde_json::json!({
+            "defaults": {"via_styles": [std]},
+            "scoped": {"s": {"priority": 1, "scope": {"via_style": "std"}, "set": {"clearance_nm": 200000}}},
+        }));
+        assert!(judge(&ok, &JLC_2L, &classes(), 2).is_empty());
+        let missing = file(serde_json::json!({
+            "scoped": {"s": {"priority": 1, "scope": {"not": {"via_style": "micro"}}, "set": {"clearance_nm": 200000}}},
+        }));
+        let f = judge(&missing, &JLC_2L, &classes(), 2);
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].error.code, Code::ViaStyleNotFound);
+        assert_eq!(f[0].error.details["pointer"], "/scoped/s/scope/not");
+        assert_eq!(f[0].error.details["via_style"], "micro");
+        // The same ID twice in a list, and as another style elsewhere.
+        let twice = file(serde_json::json!({
+            "defaults": {"via_styles": [std, std]},
+            "scoped": {"s": {"priority": 1, "scope": {"everything": true},
+                "set": {"via_styles": [{"id": "std", "drill_nm": 300000, "diameter_nm": 650000}]}}},
+        }));
+        let f = judge(&twice, &JLC_2L, &classes(), 2);
+        let at: Vec<&serde_json::Value> = f.iter().map(|f| &f.error.details["pointer"]).collect();
+        assert_eq!(
+            at,
+            ["/defaults/via_styles/1/id", "/scoped/s/set/via_styles/0/id"],
+            "{f:#?}"
+        );
     }
 }

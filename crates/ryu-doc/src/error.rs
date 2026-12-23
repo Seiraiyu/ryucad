@@ -1519,6 +1519,9 @@ pub enum Code {
     BoardRoomNotFound,
     /// A rule scope's `part_class` that the rules don't define (ryueda 16.E).
     PartClassNotFound,
+    /// A rule scope's `via_style` that no rule of the file defines
+    /// (ryueda 16.F).
+    ViaStyleNotFound,
     /// ryueda library finding (a warning): a library component with a
     /// `jumper` whose category isn't `jumper` (ryueda 16.E).
     LibcompJumperNotJumper,
@@ -2713,6 +2716,7 @@ impl Code {
         Code::BoardClassNotFound,
         Code::BoardRoomNotFound,
         Code::PartClassNotFound,
+        Code::ViaStyleNotFound,
         Code::LibcompJumperNotJumper,
         Code::BoardPresetNotFound,
         Code::PresetLayersMismatch,
@@ -3771,6 +3775,7 @@ mod tests {
             (Code::JumperStateMismatch, "jumper_state_mismatch"),
             (Code::BoardRoomNotFound, "board_room_not_found"),
             (Code::PartClassNotFound, "part_class_not_found"),
+            (Code::ViaStyleNotFound, "via_style_not_found"),
             (Code::LibcompJumperNotJumper, "libcomp_jumper_not_jumper"),
         ] {
             assert_eq!(json!(c), json!(s));

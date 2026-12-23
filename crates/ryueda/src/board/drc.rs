@@ -1042,7 +1042,7 @@ pub(crate) fn subject_of<'a>(
     }
     // Its rooms (ryueda 16.E), by its own reference: only a board with
     // rooms asks.
-    if !rules.rooms.is_empty() {
+    if !rules.rooms.is_empty() || !rules.facts.is_empty() {
         let board = c.built.board.as_str();
         let reference = match k {
             Key::Pad { occ, pad, .. } => c.built.pads.get(&(occ.clone(), pad.clone())).cloned(),
@@ -6181,6 +6181,9 @@ pub(crate) fn check_edit(
     // 16.E): never the held rules' last.
     rules.rooms = Arc::new(super::room::membership(&shapes));
     let board = b.id.to_string();
+    // What 16.F's `in_pour` and `via_style` ask, likewise from this
+    // check's shapes, and only when some scope asks.
+    rules.facts = Arc::new(super::facts::of(&rules, &shapes, &board));
     let incomplete = shapes
         .notices
         .iter()

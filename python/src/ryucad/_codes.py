@@ -520,6 +520,7 @@ class Code(str, Enum):
     BOARD_CLASS_NOT_FOUND = "board_class_not_found"
     BOARD_ROOM_NOT_FOUND = "board_room_not_found"
     PART_CLASS_NOT_FOUND = "part_class_not_found"
+    VIA_STYLE_NOT_FOUND = "via_style_not_found"
     LIBCOMP_JUMPER_NOT_JUMPER = "libcomp_jumper_not_jumper"
     BOARD_PRESET_NOT_FOUND = "board_preset_not_found"
     PRESET_LAYERS_MISMATCH = "preset_layers_mismatch"
@@ -1234,6 +1235,7 @@ EXIT: dict[Code, int] = {
     Code.BOARD_CLASS_NOT_FOUND: 1,
     Code.BOARD_ROOM_NOT_FOUND: 1,
     Code.PART_CLASS_NOT_FOUND: 1,
+    Code.VIA_STYLE_NOT_FOUND: 1,
     Code.LIBCOMP_JUMPER_NOT_JUMPER: 1,
     Code.BOARD_PRESET_NOT_FOUND: 1,
     Code.PRESET_LAYERS_MISMATCH: 1,

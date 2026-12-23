@@ -22,6 +22,7 @@ pub mod ends;
 pub mod envelope;
 pub mod export;
 pub mod fab;
+pub mod facts;
 pub mod fanoutcmd;
 pub mod file;
 pub mod graphic;

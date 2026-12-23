@@ -1046,6 +1046,9 @@ board_room_not_found exit 1 "Board room not found"
 part_class_not_found exit 1 "Part class not found"
   part_class str The part class the scope names.
 
+via_style_not_found exit 1 "Via style not found"
+  via_style str The via style the scope names (ryueda 16.F).
+
 libcomp_jumper_not_jumper exit 1 "Libcomp jumper not jumper"
   category str The library component's category.
 

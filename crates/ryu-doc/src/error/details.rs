@@ -1029,6 +1029,9 @@ details! {
     PartClassNotFound => [
         key("part_class", Str, "The part class the scope names."),
     ],
+    ViaStyleNotFound => [
+        key("via_style", Str, "The via style the scope names (ryueda 16.F)."),
+    ],
     LibcompJumperNotJumper => [
         key("category", Str, "The library component's category."),
     ],
