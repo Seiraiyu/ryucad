@@ -91,7 +91,7 @@ pub fn script() -> Vec<Vec<String>> {
             "add",
             "q7smdsgi6u",
             "--ops",
-            "[{\"net\":\"rail:gnd\",\"at\":[\"4.85\",\"2.0\"],\"id\":\"g_u2\"},{\"net\":\"rail:gnd\",\"at\":[\"9.7\",\"1.15\"],\"id\":\"g_c3\"},{\"net\":\"rail:gnd\",\"at\":[\"12.975\",\"5.6\"],\"id\":\"g_u1_5\"},{\"net\":\"rail:gnd\",\"at\":[\"13.75\",\"7.825\"],\"id\":\"g_u1_7\"},{\"net\":\"rail:gnd\",\"at\":[\"10.2\",\"8.6\"],\"id\":\"g_u1_1\"},{\"net\":\"rail:gnd\",\"at\":[\"15.46\",\"8.5\"],\"id\":\"g_c1\"}]",
+            "[{\"net\":\"rail:gnd\",\"at\":[\"4.85\",\"2.0\"],\"id\":\"g_u2\"},{\"net\":\"rail:gnd\",\"at\":[\"9.7\",\"1.15\"],\"id\":\"g_c3\"},{\"net\":\"rail:gnd\",\"at\":[\"12.975\",\"5.6\"],\"id\":\"g_u1_5\"},{\"net\":\"rail:gnd\",\"at\":[\"13.75\",\"7.825\"],\"id\":\"g_u1_7\"},{\"net\":\"rail:gnd\",\"at\":[\"10.2\",\"8.9\"],\"id\":\"g_u1_1\"},{\"net\":\"rail:gnd\",\"at\":[\"15.46\",\"8.5\"],\"id\":\"g_c1\"}]",
         ],
         &[
             "board",
@@ -217,7 +217,10 @@ pub fn script() -> Vec<Vec<String>> {
             "--path",
             "U1/1",
             "10.45,8.475",
-            "10.2,8.6",
+            // ryueda 16.E: g_u1_1 sits clear of R1's courtyard (a GND via
+            // under a part with no GND pad is drc_under_part).
+            "10.45,8.65",
+            "10.2,8.9",
         ],
         &[
             "board",

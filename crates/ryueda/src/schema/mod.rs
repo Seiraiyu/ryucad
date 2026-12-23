@@ -331,6 +331,26 @@ pub const FLAGS: &[Flag] = &[
             {"type": "line", "to": [0, 0]}]}
     ),
     flag!(
+        "board room add",
+        "contour",
+        "/contour",
+        crate::board::asks::ContourAsk,
+        {"start": ["2 mm", "2 mm"], "edges": [
+            {"type": "line", "to": ["12 mm", "2 mm"]},
+            {"type": "line", "to": ["12 mm", "10 mm"]},
+            {"type": "line", "to": ["2 mm", "2 mm"]}]}
+    ),
+    flag!(
+        "board room edit",
+        "contour",
+        "/contour",
+        crate::board::asks::ContourAsk,
+        {"start": [0, 0], "edges": [
+            {"type": "line", "to": ["8 mm", 0]},
+            {"type": "line", "to": ["8 mm", "6 mm"]},
+            {"type": "line", "to": [0, 0]}]}
+    ),
+    flag!(
         "board pour add",
         "contour",
         "/contour",
@@ -653,6 +673,9 @@ pub const COMMANDS: &[(&str, &[&str])] = &[
     ("board.document.rename", &["board", "document", "rename"]),
     ("board.keepout.edit", &["board", "keepout", "edit"]),
     ("board.keepout.delete", &["board", "keepout", "delete"]),
+    ("board.room.add", &["board", "room", "add"]),
+    ("board.room.edit", &["board", "room", "edit"]),
+    ("board.room.delete", &["board", "room", "delete"]),
     ("board.pour.add", &["board", "pour", "add"]),
     ("board.pour.edit", &["board", "pour", "edit"]),
     ("board.pour.delete", &["board", "pour", "delete"]),

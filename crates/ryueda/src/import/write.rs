@@ -875,6 +875,7 @@ fn plan_design(
                     pins,
                     tags: c.tags.clone(),
                     refdes_locked: false,
+                    jumper_state: None,
                 },
                 conn::COMPONENT_KIND,
             );

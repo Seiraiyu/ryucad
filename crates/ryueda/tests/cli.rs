@@ -1090,6 +1090,27 @@ const WRITES: &[(&str, Dry)] = &[
         Dry::Run(&["board", "keepout", "delete", "main", "k1"]),
     ),
     (
+        "board.room.add",
+        Dry::Run(&[
+            "board",
+            "room",
+            "add",
+            "main",
+            "--rect",
+            "1,1,5,5",
+            "--parts",
+            r#"{"part": "U*"}"#,
+        ]),
+    ),
+    (
+        "board.room.edit",
+        Dry::Run(&["board", "room", "edit", "main", "r1", "--strict"]),
+    ),
+    (
+        "board.room.delete",
+        Dry::Run(&["board", "room", "delete", "main", "r1"]),
+    ),
+    (
         "board.pour.add",
         Dry::Run(&[
             "board", "pour", "add", "main", "--net", "rail:gnd", "--layer", "top", "--whole",
@@ -1463,6 +1484,19 @@ fn every_write_dry_runs() {
         "tracks",
         "--id",
         "k1",
+    ]);
+    // A room over the whole board, holding every part (ryueda 16.E).
+    ok(&[
+        "board",
+        "room",
+        "add",
+        "main",
+        "--rect",
+        "0,0,30,20",
+        "--parts",
+        r#"{"part": "*"}"#,
+        "--id",
+        "r1",
     ]);
     ok(&[
         "board", "hole", "add", "main", "--at", "28,18", "--drill", "1mm", "--id", "h1",
@@ -5110,6 +5144,57 @@ fn simulation_bindings_from_the_cli() {
 }
 
 #[test]
+fn libcomp_edit_sets_a_jumper() {
+    // ryueda 16.E: --jumper sets a library component's jumper, the file
+    // goes to format 5, and null takes it off again.
+    let p = Pair::projects();
+    p.ok(&["symbol", "create", "R", "--ops", RESISTOR]);
+    p.ok(&["libcomp", "create", "SJ", "--symbol", "r", "--prefix", "JP"]);
+    let path = p.direct.join("board/library/components/sj.json");
+    let edited = p.ok(&[
+        "libcomp",
+        "edit",
+        "sj",
+        "--jumper",
+        r#"{"kind":"solder","default":"bridged"}"#,
+    ]);
+    assert_eq!(
+        edited["libcomp"]["jumper"],
+        json!({"kind": "solder", "default": "bridged"}),
+        "{edited}"
+    );
+    assert_eq!(edited["faults"], json!([]), "JP infers the jumper category");
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("\"format\": 7"), "{text}");
+    // A pin its symbol lacks is refused: the write would leave the
+    // library with an error.
+    let bad = p.fails(
+        &[
+            "libcomp",
+            "edit",
+            "sj",
+            "--jumper",
+            r#"{"kind":"solder","default":"open","groups":[["1","9"]]}"#,
+        ],
+        "invalid_document",
+        1,
+    );
+    assert_eq!(
+        bad["details"]["faults"][0]["details"]["pointer"],
+        "/jumper/groups/0/1"
+    );
+    p.fails(
+        &["libcomp", "edit", "sj", "--jumper", r#"{"kind":"glue"}"#],
+        "invalid_param",
+        1,
+    );
+    let cleared = p.ok(&["libcomp", "edit", "sj", "--jumper", "null"]);
+    assert!(cleared["libcomp"].get("jumper").is_none(), "{cleared}");
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("\"format\": 1"), "{text}");
+}
+
+#[test]
 fn footprints_and_library_components_from_the_cli() {
     let p = Pair::projects();
     p.write("passives/library/footprints/r_0402.json", &r0402(STEP));
@@ -5563,6 +5648,110 @@ fn last(v: &Value) -> String {
         .next()
         .unwrap()
         .to_owned()
+}
+
+#[test]
+fn a_component_overrides_its_jumpers_state() {
+    // ryueda 16.E: a jumper component takes its library component's
+    // default state until it gives its own; `default` clears it again.
+    let p = Pair::with_resistor();
+    p.ok(&[
+        "libcomp",
+        "create",
+        "SJ",
+        "--symbol",
+        "r",
+        "--prefix",
+        "JP",
+        "--jumper",
+        r#"{"kind":"solder","default":"open"}"#,
+    ]);
+    p.ok(&["block", "create", "Main", "--id", "main"]);
+    p.ok(&["component", "add", "main", "--of", "sj", "--id", "sj1"]);
+    p.ok(&["component", "add", "main", "--of", "r_100k", "--id", "r1"]);
+    let path = p.direct.join("board/blocks/main/components/sj1.json");
+    let file = || -> Value { serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap() };
+    let v = p.ok(&["component", "show", "main/sj1"]);
+    assert_eq!(
+        v["jumper"],
+        json!({"state": "open", "from": "libcomp"}),
+        "{v}"
+    );
+    assert!(
+        p.ok(&["component", "show", "main/r1"])
+            .get("jumper")
+            .is_none()
+    );
+    p.ok(&["component", "edit", "main/sj1", "--jumper-state", "bridged"]);
+    let f = file();
+    assert_eq!(f["format"], 3, "{f}");
+    assert_eq!(f["jumper_state"], "bridged");
+    let v = p.ok(&["component", "show", "main/sj1"]);
+    assert_eq!(
+        v["jumper"],
+        json!({"state": "bridged", "from": "component"})
+    );
+    // A component that isn't a jumper refuses it.
+    let e = p.fails(
+        &["component", "edit", "main/r1", "--jumper-state", "open"],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["param"], "jumper_state", "{e}");
+    p.ok(&["component", "edit", "main/sj1", "--jumper-state", "default"]);
+    let f = file();
+    assert!(f.get("jumper_state").is_none(), "{f}");
+    assert_ne!(f["format"], 3, "{f}");
+}
+
+#[test]
+fn the_brief_lists_each_jumper_with_its_state() {
+    // ryueda 16.E: the brief's `jumpers`, and each jumper component's
+    // `jumper` entry.
+    let p = Pair::with_resistor();
+    p.ok(&[
+        "libcomp",
+        "create",
+        "SJ",
+        "--symbol",
+        "r",
+        "--prefix",
+        "SJ",
+        "--jumper",
+        r#"{"kind":"solder","default":"open"}"#,
+    ]);
+    p.ok(&["block", "create", "Main", "--id", "main"]);
+    p.ok(&["design", "create", "Main", "--root", "main", "--id", "main"]);
+    p.ok(&["component", "add", "main", "--of", "sj", "--id", "sj1"]);
+    p.ok(&["net", "add", "main", "A", "--id", "a"]);
+    p.ok(&["net", "add", "main", "B", "--id", "b"]);
+    p.ok(&["connect", "main/sj1/1", "a"]);
+    p.ok(&["connect", "main/sj1/2", "b"]);
+    p.ok(&["component", "edit", "main/sj1", "--jumper-state", "bridged"]);
+    let v = p.ok(&["review", "brief"]);
+    assert_eq!(
+        v["jumpers"],
+        json!([{"refdes": "SJ1", "kind": "solder", "state": "bridged", "from": "component", "nets": ["A", "B"]}]),
+        "{}",
+        v["jumpers"]
+    );
+    let c = v["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["refdes"] == "SJ1")
+        .unwrap();
+    assert_eq!(
+        c["jumper"],
+        json!({"state": "bridged", "from": "component"})
+    );
+    // Open, from its library component: its pins' nets.
+    p.ok(&["component", "edit", "main/sj1", "--jumper-state", "default"]);
+    let v = p.ok(&["review", "brief"]);
+    assert_eq!(
+        v["jumpers"],
+        json!([{"refdes": "SJ1", "kind": "solder", "state": "open", "from": "libcomp", "nets": ["A", "B"]}])
+    );
 }
 
 #[test]
@@ -6506,7 +6695,9 @@ fn kicad_import_from_the_cli() {
         ])
     );
     assert_eq!(r["refused"], json!([]));
-    assert_eq!(r["notices"].as_array().unwrap().len(), 7);
+    // Six: Every_Pad's net_tie_pad_groups, the one field ignored before,
+    // is read since ryueda 16.E.
+    assert_eq!(r["notices"].as_array().unwrap().len(), 6);
     assert!(!p.daemon.join("board/library").exists());
     let listed = p.ok(&["symbol", "list", "--library", "passives"]);
     assert_eq!(listed["symbols"].as_array().unwrap().len(), 3);
@@ -12136,6 +12327,28 @@ fn the_rp2040_board_is_routed_clean_and_exports() {
         .into_iter()
         .partition(|f| f.starts_with("drc_connect_off_centre "));
     assert_eq!(off, RP2040_OFF_CENTRE, "{d}");
+    // ryueda 16.E's drc_under_part warnings, by part: tracks and vias of
+    // nets a part has no pad on, under its courtyard, which the default
+    // (`warn`) reports (the coxswain's Task 28 ruling: cause A). None is
+    // under a fine-pitch part, which would be an error.
+    let (under, routed): (Vec<String>, Vec<String>) = routed
+        .into_iter()
+        .partition(|f| f.starts_with("drc_under_part "));
+    let mut by_part: std::collections::BTreeMap<String, usize> = Default::default();
+    for f in unwaived(&d["findings"]).as_array().unwrap() {
+        if f["code"] == "drc_under_part" {
+            let part = f["details"]["part"].as_str().unwrap();
+            *by_part
+                .entry(part.rsplit(':').next().unwrap().to_owned())
+                .or_default() += 1;
+        }
+    }
+    let by_part: Vec<(&str, usize)> = by_part.iter().map(|(c, n)| (c.as_str(), *n)).collect();
+    assert_eq!(by_part, RP2040_UNDER_PART, "{d}");
+    assert_eq!(
+        under.len(),
+        RP2040_UNDER_PART.iter().map(|(_, n)| n).sum::<usize>()
+    );
     // ryueda 16.D's copper and SMT pad rules, on by default, find these
     // warnings in round 8.D's routing (the coxswain's Task 22 ruling: no
     // waiver, they stay in `board drc`). 16.F's router is to route them
@@ -12150,7 +12363,9 @@ fn the_rp2040_board_is_routed_clean_and_exports() {
     assert_eq!(by_code, RP2040_16D, "{d}");
     assert_eq!(
         s["warnings"],
-        RP2040_OFF_CENTRE.len() + RP2040_16D.iter().map(|(_, n)| n).sum::<usize>(),
+        RP2040_OFF_CENTRE.len()
+            + RP2040_16D.iter().map(|(_, n)| n).sum::<usize>()
+            + RP2040_UNDER_PART.iter().map(|(_, n)| n).sum::<usize>(),
         "{s}"
     );
     // And no waiver: the EP's nine thermal vias, waived as drc_via_in_pad
@@ -12228,8 +12443,24 @@ const RP2040_16D: &[(&str, usize)] = &[
     ("copper_acute_angle", 9),
     ("smd_entry", 39),
     ("smd_neck", 2),
-    ("smd_to_corner", 27),
+    // 29 since ryueda 16.E: the router keeps off parts' courtyards, so
+    // r40's search (C2/1 to via/v23) takes a path whose first corner is
+    // 127 µm from C2/1; and r207's (D3/2 to via/v3led) bends near D3/2
+    // now that v3led sits clear of J6.
+    ("smd_to_corner", 29),
     ("smd_to_plane", 4),
+];
+
+/// The RP2040's drc_under_part warnings under ryueda 16.E's default
+/// (`warn`), by part.
+const RP2040_UNDER_PART: &[(&str, usize)] = &[
+    ("C3", 2),
+    ("J10", 1),
+    ("R10", 1),
+    ("R5", 1),
+    ("SW1", 8),
+    ("SW2", 3),
+    ("U1", 3),
 ];
 
 /// `drc_connect_off_centre` (#1664): each by its message, sorted.
@@ -16488,6 +16719,191 @@ fn keepouts_from_the_cli() {
     p.fails(&["board", "keepout", "delete", id, "k1"], "not_found", 1);
 }
 
+/// Rooms from the CLI (ryueda 16.E): added by rectangle with the parts
+/// they hold, edited to one side and back to lenient, deleted; an unknown
+/// room is `board_room_not_found`.
+/// ryueda 16.E: a scoped `sides` rule refuses a placement on the other
+/// side, as the legaliser's own constraint does (plan 1584 Task 8's CLI
+/// test, written with Task 16's `rules set` keys).
+#[test]
+fn rules_sides_refuse_a_bottom_placement() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    p.ok(&[
+        "board",
+        "rules",
+        "add",
+        id,
+        "u1-top",
+        "--scope",
+        r#"{"part":"U1"}"#,
+        "--priority",
+        "10",
+        "sides=top",
+    ]);
+    let e = p.fails(
+        &[
+            "board", "place", id, "U1", "--side", "bottom", "--near", "R1", "--within", "5mm",
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["param"], "side", "{e}");
+    assert!(
+        e["message"].as_str().unwrap().contains("permit only"),
+        "{e}"
+    );
+}
+
+#[test]
+fn rules_show_lists_the_built_in_rule_only_with_builtin() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let r = p.ok(&["board", "rules", "show", id]);
+    assert!(r.get("builtin").is_none(), "{r}");
+    let r = p.ok(&["board", "rules", "show", id, "--builtin"]);
+    let b = &r["builtin"][0];
+    assert_eq!(b["id"], "ryueda-fine-pitch", "{r}");
+    assert_eq!(b["builtin"], true);
+    assert_eq!(b["priority"], -1);
+    assert_eq!(b["scope"], json!({"part_class": "ryueda-fine-pitch"}));
+    assert_eq!(b["set"], json!({"under_parts": "forbid"}));
+}
+
+#[test]
+fn board_rooms_are_added_edited_and_deleted() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let out = p.ok(&[
+        "board",
+        "room",
+        "add",
+        id,
+        "--id",
+        "power",
+        "--rect",
+        "0,0,20mm,10mm",
+        "--parts",
+        r#"{"part": "U*"}"#,
+        "--strict",
+    ]);
+    assert_eq!(out["room"], "power", "{out}");
+    assert_eq!(out["rooms"][0]["reference"], format!("{id}:room/power"));
+    assert!(
+        out["drc"].is_object(),
+        "a write answers its DRC delta: {out}"
+    );
+    // A room is a rule: it skips the guard, its findings in the delta.
+    let added = out["drc"]["added"].as_array().unwrap();
+    assert!(
+        added.iter().any(|f| f["code"] == "room_intruder"),
+        "the strict room finds the parts in it it doesn't hold: {out}"
+    );
+    let path = format!("board/boards/{id}/rooms/power.json");
+    // The daemon writes the same file as the in-process run.
+    let read = || -> Value {
+        let d = fs::read_to_string(p.direct.join(&path)).unwrap();
+        assert_eq!(fs::read_to_string(p.daemon.join(&path)).unwrap(), d);
+        serde_json::from_str(&d).unwrap()
+    };
+    let f = read();
+    assert_eq!(f["kind"], "ryueda.room");
+    assert_eq!(f["strict"], true);
+    assert_eq!(f["parts"], json!({"part": "U*"}));
+    assert!(
+        f.get("sides").is_none(),
+        "both sides is said by saying nothing"
+    );
+    p.ok(&[
+        "board",
+        "room",
+        "edit",
+        id,
+        "power",
+        "--sides",
+        "top",
+        "--no-strict",
+    ]);
+    let f = read();
+    assert_eq!(f["sides"], json!(["top"]));
+    assert!(f.get("strict").is_none(), "{f}");
+    p.ok(&["board", "room", "edit", id, "power", "--sides", "both"]);
+    let f = read();
+    assert!(f.get("sides").is_none(), "{f}");
+    p.fails(
+        &[
+            "board",
+            "room",
+            "add",
+            id,
+            "--rect",
+            "0,0,1,1",
+            "--parts",
+            r#"{"net": "*"}"#,
+        ],
+        "invalid_document",
+        1,
+    );
+    p.fails(
+        &["board", "room", "add", id, "--rect", "0,0,1,1"],
+        "invalid_param",
+        1,
+    );
+    p.ok(&["board", "room", "delete", id, "power"]);
+    assert!(!p.direct.join(&path).exists() && !p.daemon.join(&path).exists());
+    p.fails(
+        &["board", "room", "edit", id, "power", "--strict"],
+        "board_room_not_found",
+        1,
+    );
+    p.fails(
+        &["board", "room", "delete", id, "power"],
+        "board_room_not_found",
+        1,
+    );
+}
+
+/// A room's add with --dry-run answers its checks and writes nothing
+/// (ryueda 16.E).
+#[test]
+fn board_room_add_dry_run_writes_nothing() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let out = p.ok(&[
+        "board",
+        "room",
+        "add",
+        id,
+        "--id",
+        "power",
+        "--rect",
+        "0,0,20mm,10mm",
+        "--parts",
+        r#"{"part": "U*"}"#,
+        "--dry-run",
+    ]);
+    assert_eq!(out["dry_run"], true, "{out}");
+    assert!(out["checks"]["boards"].is_array(), "{out}");
+    let path = format!("board/boards/{id}/rooms/power.json");
+    assert!(!p.direct.join(&path).exists() && !p.daemon.join(&path).exists());
+}
+
 /// `board delete` removes the whole board: its keepouts, pours, drawings
 /// and rules too (#1411: an envelope board's keepouts were left behind,
 /// and the delete was refused for the fault they made, "has placements
@@ -20209,6 +20625,69 @@ fn a_height_keepout_judges_parts_by_their_footprints_height() {
         "invalid_param",
         1,
     );
+}
+
+/// A footprint's access keepout with a height (ryueda 16.E): J1's
+/// header gains a 0 mm keepout on its bottom (a programming clip's legs),
+/// written as footprint format 5; C1 placed on the bottom under it is
+/// drc_keepout_height, and J1 itself never is.
+#[test]
+fn a_footprints_height_keepout_is_judged_against_other_parts() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let ops = json!([{"op": "add", "keepout": "legs",
+        "polygon": [["-3", "-3"], ["3", "-3"], ["3", "3"], ["-3", "3"]],
+        "keeps": ["placements"], "layers": ["copper.bottom"], "max_height": "0mm"}])
+    .to_string();
+    p.ok(&["footprint", "edit", "pinheader_1x04", "--ops", &ops]);
+    let path = "board/library/footprints/pinheader_1x04.json";
+    let f: Value = serde_json::from_str(&fs::read_to_string(p.direct.join(path)).unwrap()).unwrap();
+    assert_eq!(f["format"], 5, "a keepout's height is format 5: {f}");
+    assert_eq!(f["keepouts"]["legs"]["max_height_nm"], 0, "{f}");
+    let over = |v: &Value| -> Vec<String> {
+        v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["code"] == "drc_keepout_height")
+            .map(|f| f["details"]["occurrence"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert!(
+        over(&p.ok(&["board", "drc", id])).is_empty(),
+        "nothing on the bottom yet"
+    );
+    // 16.E: C1 goes under the clip's legs on purpose (drc_keepout_height).
+    p.ok(&[
+        "board",
+        "place",
+        id,
+        "C1",
+        "--at",
+        "4,5.5",
+        "--side",
+        "bottom",
+        "--allow-errors",
+    ]);
+    let (_, d) = p.both_in("board", &["board", "drc", id]);
+    let drc = if d["ok"] == json!(true) {
+        d["result"].clone()
+    } else {
+        d["error"]["details"]["report"].clone()
+    };
+    assert_eq!(over(&drc), [format!("{id}:C1")], "{drc}");
+    let f = drc["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["code"] == "drc_keepout_height")
+        .unwrap();
+    assert_eq!(f["details"]["max_height_nm"], 0);
+    assert_eq!(f["details"]["keepout"], format!("{id}:J1#keepout/legs"));
 }
 
 /// The plate's envelope (ryueda 9.C, written by ryucad's golden as

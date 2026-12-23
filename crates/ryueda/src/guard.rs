@@ -30,6 +30,11 @@ pub const SKIPS: &[&str] = &[
     "board.rules.edit",
     "board.rules.remove",
     "board.rules.severity",
+    // ryueda 16.E's rooms: a room is a placement rule, its point the
+    // judgement of the parts in and around it, as Q1920's rules.
+    "board.room.add",
+    "board.room.edit",
+    "board.room.delete",
     "board.waive",
     "board.waive_import",
     "preset.create",

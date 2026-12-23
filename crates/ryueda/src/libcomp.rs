@@ -17,10 +17,49 @@ pub use ryueda_parts::record::Offer;
 
 pub const KIND: &str = "ryueda.libcomp";
 /// The newest format read: 2 holds `category` and `alternates`, 3 `sim`,
-/// 4 `si`, 5 `pin_data` and `footprint_only` (ryueda 18.E), 6
-/// `maker_datasheet` (ryueda 19.E); each written only by files that have
-/// them ([`format_of`]).
-pub const FORMAT: u64 = 6;
+/// 4 `si`, 5 `pin_data` and `footprint_only` (ryueda 18.E), 7 `jumper`
+/// (ryueda 16.E; 6 is ryueda 19.E's `maker_datasheet`); each written only
+/// by files that have them ([`format_of`]).
+pub const FORMAT: u64 = 7;
+
+/// A jumper's fabricated state (ryueda 16.E).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JumperState {
+    Open,
+    Bridged,
+}
+
+impl JumperState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            JumperState::Open => "open",
+            JumperState::Bridged => "bridged",
+        }
+    }
+}
+
+/// How a jumper is made (ryueda 16.E).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JumperKind {
+    Solder,
+    Wire,
+    Header,
+}
+
+/// A jumper library component: what it is, how it's made, and which pins a
+/// bridge joins (for three-pad jumpers, the default pair) (ryueda 16.E).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Jumper {
+    pub kind: JumperKind,
+    pub default: JumperState,
+    /// The pins a bridge joins, group by group; empty: every pin is one
+    /// group.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<Vec<String>>,
+}
 
 /// A built-in simulation model: its value is the component's (or a
 /// `params` entry: `r`, `c`, `l`, `dc`), its nodes `+ -`, a diode's `A K`.
@@ -189,6 +228,9 @@ pub struct LibComp {
     /// Its S-parameters in a channel (format 4, ryueda 12.D).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub si: Option<Si>,
+    /// What kind of jumper it is, when it is one (format 7, ryueda 16.E).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jumper: Option<Jumper>,
     /// What its pins do with voltages, by pin number or name (format 5,
     /// ryueda 18.E): the correctness rules read it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -311,14 +353,14 @@ pub struct Alternate {
     pub offers: Vec<Offer>,
 }
 
-/// The format a component's file is written at: 6 with a maker's
-/// datasheet, 5 with pin data or
-/// footprint-only, 4 with
-/// S-parameters, 3
-/// with a simulation binding, else 2 with a category or alternates, else
-/// 1, so every other file reads in older ryuedas.
+/// The format a component's file is written at: 7 with a jumper, 6 with
+/// a maker's datasheet, 5 with pin data or footprint-only, 4 with
+/// S-parameters, 3 with a simulation binding, else 2 with a category or
+/// alternates, else 1, so every other file reads in older ryuedas.
 pub fn format_of(c: &LibComp) -> u64 {
-    if !c.maker_datasheet.is_empty() {
+    if c.jumper.is_some() {
+        7
+    } else if !c.maker_datasheet.is_empty() {
         6
     } else if !c.pin_data.is_empty() || c.footprint_only {
         5
@@ -417,6 +459,59 @@ impl LibComp {
         }
         for (pointer, message) in pin_data_faults(self) {
             out.push(Fault::error(Code::ParameterInvalid, message).with("pointer", pointer));
+        }
+        out
+    }
+
+    /// What its `jumper` gets wrong (ryueda 16.E): a group naming a pin
+    /// the symbol lacks, or a pin in two groups, is an `invalid_document`
+    /// error; a jumper whose category isn't `jumper` is a
+    /// `libcomp_jumper_not_jumper` warning.
+    pub fn judge_jumper(&self, symbol: Option<&Symbol>) -> Vec<Fault> {
+        let Some(j) = &self.jumper else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        for (g, group) in j.groups.iter().enumerate() {
+            for (i, pin) in group.iter().enumerate() {
+                let pointer = format!("/jumper/groups/{g}/{i}");
+                if symbol.is_some_and(|s| !s.pins.contains_key(pin)) {
+                    out.push(
+                        Fault::error(
+                            Code::InvalidDocument,
+                            format!(
+                                "the jumper's group {g} names pin {pin}, which the symbol lacks"
+                            ),
+                        )
+                        .with("pointer", pointer)
+                        .with("pin", pin),
+                    );
+                } else if !seen.insert(pin) {
+                    out.push(
+                        Fault::error(
+                            Code::InvalidDocument,
+                            format!("pin {pin} is in two of the jumper's groups"),
+                        )
+                        .with("pointer", pointer)
+                        .with("pin", pin),
+                    );
+                }
+            }
+        }
+        let (category, _) = self.category();
+        if category != Category::Jumper {
+            out.push(
+                Fault::warning(
+                    Code::LibcompJumperNotJumper,
+                    format!(
+                        "it has a jumper, but its category is {}, not jumper",
+                        category.as_str()
+                    ),
+                )
+                .with("pointer", "/jumper")
+                .with("category", category.as_str()),
+            );
         }
         out
     }
@@ -575,6 +670,64 @@ pub(crate) mod tests {
             "footprints": [{"footprint": {"id": "r_0402_1005metric"}}]
         });
         doc::from_value(v, "library/components/r_100k.json", KIND, FORMAT).unwrap()
+    }
+
+    fn sj() -> LibComp {
+        let mut c = r_100k();
+        c.prefix = "JP".into();
+        c.category = Some(Category::Jumper);
+        c.jumper = Some(Jumper {
+            kind: JumperKind::Solder,
+            default: JumperState::Open,
+            groups: vec![vec!["1".into(), "2".into()]],
+        });
+        c
+    }
+
+    #[test]
+    fn a_jumper_libcomp_round_trips_at_format_7() {
+        let c = sj();
+        assert_eq!(format_of(&c), 7);
+        let v = doc::to_value(&c, KIND, format_of(&c));
+        assert_eq!(v["format"], 7);
+        assert_eq!(
+            v["jumper"],
+            json!({"kind": "solder", "default": "open", "groups": [["1", "2"]]})
+        );
+        let back: LibComp = doc::from_value(v, "library/components/sj.json", KIND, FORMAT).unwrap();
+        assert_eq!(back, c);
+        let mut none = c.clone();
+        none.jumper = None;
+        assert_eq!(format_of(&none), 2, "without a jumper it drops back");
+    }
+
+    #[test]
+    fn a_jumper_groups_pins_must_be_its_symbols() {
+        let s = resistor();
+        let mut c = sj();
+        assert!(
+            c.judge_jumper(Some(&s)).is_empty(),
+            "{:?}",
+            c.judge_jumper(Some(&s))
+        );
+        c.jumper.as_mut().unwrap().groups = vec![vec!["1".into(), "3".into()]];
+        let f = c.judge_jumper(Some(&s));
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].error.code, Code::InvalidDocument);
+        assert_eq!(f[0].severity, Severity::Error);
+        assert_eq!(f[0].error.details["pointer"], "/jumper/groups/0/1");
+        c.jumper.as_mut().unwrap().groups = vec![vec!["1".into()], vec!["1".into(), "2".into()]];
+        let f = c.judge_jumper(Some(&s));
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].error.details["pointer"], "/jumper/groups/1/0");
+        // A jumper that isn't categorised one is a warning.
+        let mut c = sj();
+        c.category = Some(Category::Resistor);
+        let f = c.judge_jumper(Some(&s));
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].error.code, Code::LibcompJumperNotJumper);
+        assert_eq!(f[0].severity, Severity::Warning);
+        assert_eq!(f[0].error.details["category"], "resistor");
     }
 
     #[test]

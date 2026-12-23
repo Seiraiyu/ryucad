@@ -78,7 +78,9 @@ fn footprint_id(f: &str) -> &str {
 /// occurrence's), in part then key order, each counting its populated
 /// occurrences times `build`. Properties are the component's defaults
 /// (`name` its value, `description`, `make_buy` `buy`): [`with_properties`]
-/// lays a part's PDM properties over them.
+/// lays a part's PDM properties over them. A solder jumper is copper,
+/// bought with the board, so it has no line (ryueda 16.E): [`left_out`]
+/// lists it.
 pub fn lines_of(p: &Project, occs: &[&Occurrence], build: u64) -> Vec<Line> {
     struct Acc {
         line: Line,
@@ -94,6 +96,9 @@ pub fn lines_of(p: &Project, occs: &[&Occurrence], build: u64) -> Vec<Line> {
     )>;
     let mut placed: BTreeMap<&str, Placed> = BTreeMap::new();
     for o in occs {
+        if is_solder_jumper(o) {
+            continue;
+        }
         let Some(((part, project, revision), comp)) = placed
             .entry(o.of.as_str())
             .or_insert_with(|| {
@@ -190,6 +195,33 @@ pub fn lines_of(p: &Project, occs: &[&Occurrence], build: u64) -> Vec<Line> {
             a.line
         })
         .collect()
+}
+
+/// Whether an occurrence is a solder jumper (ryueda 16.E): copper of the
+/// board's, not a part to buy or place. Wire links and header shunts are
+/// parts.
+fn is_solder_jumper(o: &Occurrence) -> bool {
+    o.jumper
+        .as_ref()
+        .is_some_and(|(_, j)| j.kind == crate::libcomp::JumperKind::Solder)
+}
+
+/// The occurrences [`lines_of`] leaves out, each with why (ryueda 16.E:
+/// `jumper`, a solder jumper), in designator order.
+pub fn left_out(occs: &[&Occurrence]) -> Vec<Value> {
+    let mut v: Vec<(String, Value)> = occs
+        .iter()
+        .filter(|o| is_solder_jumper(o))
+        .map(|o| {
+            let d = o.refdes.clone().unwrap_or_else(|| o.reference.clone());
+            (
+                d.clone(),
+                serde_json::json!({"designator": d, "why": "jumper"}),
+            )
+        })
+        .collect();
+    v.sort_by_cached_key(|(d, _)| designator_key(d));
+    v.into_iter().map(|(_, j)| j).collect()
 }
 
 /// Lays the PDM properties file `bytes` (a part's `properties/<c>.json`)
@@ -442,6 +474,10 @@ pub fn get(session: &mut crate::session::Session, ask: &Ask) -> crate::error::Re
     if ask.build {
         v["build_quantity"] = serde_json::json!(build);
     }
+    let left = left_out(&all);
+    if !left.is_empty() {
+        v["left_out"] = serde_json::json!(left);
+    }
     if let Some(c) = &commit {
         v["commit"] = serde_json::json!(c);
     }
@@ -685,6 +721,59 @@ mod tests {
             .find(|l| l.columns["dnp"].split(',').any(|d| d == "R1"))
             .unwrap_or_else(|| panic!("R1 in a dnp column: {lines:?}"));
         assert!(!line.columns["refdes"].split(',').any(|d| d == "R1"));
+    }
+
+    /// ryueda 16.E: a solder jumper has no line; `left_out` says why.
+    #[test]
+    fn solder_jumpers_are_left_out_of_the_bom_with_their_reason() {
+        use crate::libcomp::{Jumper, JumperKind, JumperState};
+        let (_d, p) = project(&[]);
+        let design = p.conn.designs.keys().next().unwrap().clone();
+        let mut n = crate::netlist::flatten(&p, &design).unwrap();
+        let before = lines_of(&p, &n.occurrences.iter().collect::<Vec<_>>(), 1);
+        let total: u64 = before.iter().map(|l| l.quantity).sum();
+        let o = n
+            .occurrences
+            .iter_mut()
+            .find(|o| o.refdes.as_deref() == Some("R1"))
+            .expect("R1");
+        o.jumper = Some((
+            JumperState::Bridged,
+            Jumper {
+                kind: JumperKind::Solder,
+                default: JumperState::Bridged,
+                groups: Vec::new(),
+            },
+        ));
+        let occs: Vec<&crate::netlist::Occurrence> = n.occurrences.iter().collect();
+        let lines = lines_of(&p, &occs, 1);
+        assert!(
+            lines
+                .iter()
+                .all(|l| !l.columns["refdes"].split(',').any(|d| d == "R1")),
+            "{lines:?}"
+        );
+        assert_eq!(lines.iter().map(|l| l.quantity).sum::<u64>(), total - 1);
+        assert_eq!(
+            left_out(&occs),
+            vec![serde_json::json!({"designator": "R1", "why": "jumper"})]
+        );
+        // A header's shunt is a part, bought.
+        let o = n
+            .occurrences
+            .iter_mut()
+            .find(|o| o.refdes.as_deref() == Some("R1"))
+            .unwrap();
+        o.jumper.as_mut().unwrap().1.kind = JumperKind::Header;
+        let occs: Vec<&crate::netlist::Occurrence> = n.occurrences.iter().collect();
+        assert!(left_out(&occs).is_empty());
+        assert_eq!(
+            lines_of(&p, &occs, 1)
+                .iter()
+                .map(|l| l.quantity)
+                .sum::<u64>(),
+            total
+        );
     }
 
     #[test]

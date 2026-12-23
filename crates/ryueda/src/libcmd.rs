@@ -1280,6 +1280,20 @@ pub struct CompFields {
     /// Placed for its copper alone, never bought (ryueda 18.E).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub footprint_only: Option<bool>,
+    /// Its jumper, `{kind, default, groups?}` (ryueda 16.E); `null` takes
+    /// it off.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub jumper: Option<Value>,
+}
+
+/// A field given, `null` included: `Some(Value::Null)`, where serde's own
+/// `Option` would read `null` as left out.
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<Value>, D::Error> {
+    <Value as serde::Deserialize>::deserialize(d).map(Some)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, serde::Deserialize, schemars::JsonSchema)]
@@ -1418,6 +1432,18 @@ fn fill(c: &mut crate::libcomp::LibComp, f: &CompFields) -> Result<()> {
     if let Some(all) = &f.alternates {
         c.alternates = all.clone();
     }
+    if let Some(j) = &f.jumper {
+        c.jumper = match j {
+            Value::Null => None,
+            v => Some(serde_json::from_value(v.clone()).map_err(|e| {
+                Error::new(
+                    Code::InvalidParam,
+                    format!("a jumper is {{kind, default, groups?}}: {e}"),
+                )
+                .with("param", "jumper")
+            })?),
+        };
+    }
     for mpn in f.remove_alternates.iter().flatten() {
         let before = c.alternates.len();
         c.alternates.retain(|a| &a.mpn != mpn);
@@ -1479,6 +1505,7 @@ fn comp_faults(p: &Project, c: &crate::libcomp::LibComp) -> Vec<Fault> {
         .collect();
     let mut out = c.check(p.symbol(SELF, &c.symbol), &footprints);
     out.extend(c.check_data());
+    out.extend(c.judge_jumper(p.symbol(SELF, &c.symbol).ok()));
     if let Ok(lib) = p.library(SELF) {
         out.extend(crate::sim::check::check(
             c,
@@ -1775,6 +1802,7 @@ pub fn libcomp_create(
         footprints: Vec::new(),
         sim: None,
         si: None,
+        jumper: None,
         pin_data: Default::default(),
         footprint_only: false,
     };
@@ -2062,6 +2090,7 @@ pub fn libcomp_create_made(
         footprints: Vec::new(),
         sim: None,
         si: None,
+        jumper: None,
         pin_data: Default::default(),
         footprint_only: false,
     };

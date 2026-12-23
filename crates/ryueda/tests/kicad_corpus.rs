@@ -41,11 +41,6 @@ const IGNORED: &[(&str, &str)] = &[
         "model.hide",
         "a model KiCad's 3D view hides; ryueda places it as given",
     ),
-    (
-        "net_tie_pad_groups",
-        "a net tie's bridged pads: stage 16.E's solder jumpers read it (design 1380); \
-         whichever of 16.E and 22.C lands second takes this line out",
-    ),
     ("pad.drill", "a drill on a surface pad, which has no hole"),
     (
         "point",

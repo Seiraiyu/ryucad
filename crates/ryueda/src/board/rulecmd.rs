@@ -18,7 +18,7 @@ use crate::write::{Writes, commit};
 use serde_json::{Value, json};
 
 /// Every key `set` and `unset` take.
-pub const KEYS: [&str; 69] = [
+pub const KEYS: [&str; 74] = [
     "clearance",
     "track_width",
     "via",
@@ -88,6 +88,12 @@ pub const KEYS: [&str; 69] = [
     "smd_entry.<sides|corners|angle>",
     "smd_to_plane_max",
     "neck",
+    // ryueda 16.E.
+    "component_spacing",
+    "orientations",
+    "polarised_same",
+    "sides",
+    "under_parts",
 ];
 
 fn invalid(msg: impl Into<String>, param: &str) -> Error {
@@ -633,6 +639,110 @@ fn apply(s: &mut RuleSet, key: &str, value: Option<&str>, unit: crate::units::Un
                 })
                 .transpose()?;
         }
+        // ryueda 16.E: placement.
+        ("component_spacing", v) => {
+            s.component_spacing = v
+                .map(|t| {
+                    let bad = || {
+                        invalid(
+                            "component_spacing is a length, or side=L,end=L,side_end=L[,vertical=L]",
+                            key,
+                        )
+                    };
+                    if !t.contains('=') {
+                        let d = len(t.trim())?;
+                        return Ok(super::rules::ComponentSpacing {
+                            side_nm: d,
+                            end_nm: d,
+                            side_end_nm: d,
+                            vertical_nm: None,
+                        });
+                    }
+                    let (mut side, mut end, mut side_end, mut vertical) = (None, None, None, None);
+                    for part in t.split(',') {
+                        match part.trim().split_once('=') {
+                            Some(("side", x)) => side = Some(len(x.trim())?),
+                            Some(("end", x)) => end = Some(len(x.trim())?),
+                            Some(("side_end", x)) => side_end = Some(len(x.trim())?),
+                            Some(("vertical", x)) => vertical = Some(len(x.trim())?),
+                            _ => return Err(bad()),
+                        }
+                    }
+                    match (side, end, side_end) {
+                        (Some(side_nm), Some(end_nm), Some(side_end_nm)) => {
+                            Ok(super::rules::ComponentSpacing {
+                                side_nm,
+                                end_nm,
+                                side_end_nm,
+                                vertical_nm: vertical,
+                            })
+                        }
+                        _ => Err(bad()),
+                    }
+                })
+                .transpose()?;
+        }
+        ("orientations", v) => {
+            s.orientations = v
+                .map(|t| {
+                    if t.trim() == "any" {
+                        return Ok(super::rules::Orientations::Any(super::rules::AnyWord::Any));
+                    }
+                    t.split(',')
+                        .map(|a| {
+                            let a = a.trim();
+                            let a = a
+                                .strip_suffix("deg")
+                                .or_else(|| a.strip_suffix('°'))
+                                .unwrap_or(a);
+                            scaled(a, 3).filter(|m| *m < 360_000).ok_or_else(|| {
+                                invalid(
+                                    "orientations is any, or angles in degrees under 360 (0,90,180,270)",
+                                    key,
+                                )
+                            })
+                        })
+                        .collect::<Result<Vec<i64>>>()
+                        .map(super::rules::Orientations::List)
+                })
+                .transpose()?;
+        }
+        ("polarised_same", v) => {
+            s.polarised_same = v
+                .map(|t| match t.trim() {
+                    "true" => Ok(true),
+                    "false" => Ok(false),
+                    _ => Err(invalid("polarised_same is true or false", key)),
+                })
+                .transpose()?;
+        }
+        ("sides", v) => {
+            s.sides = v
+                .map(|t| {
+                    let mut out = Vec::new();
+                    for w in t.split(',').map(str::trim) {
+                        let side = match w {
+                            "both" => return Ok(Vec::new()),
+                            "top" => super::file::PlacementSide::Top,
+                            "bottom" => super::file::PlacementSide::Bottom,
+                            _ => return Err(invalid("sides is top, bottom or both", key)),
+                        };
+                        if !out.contains(&side) {
+                            out.push(side);
+                        }
+                    }
+                    Ok(if out.len() == 2 { Vec::new() } else { out })
+                })
+                .transpose()?;
+        }
+        ("under_parts", v) => {
+            s.under_parts = v
+                .map(|t| {
+                    serde_json::from_value(json!(t.trim()))
+                        .map_err(|_| invalid("under_parts is allow, warn or forbid", key))
+                })
+                .transpose()?;
+        }
         (k, _) => return Err(unknown(k)),
     }
     Ok(())
@@ -732,7 +842,7 @@ fn write(session: &mut Session, id: &Id, f: &RulesFile, what: &str) -> Result<()
 }
 
 /// `board.rules.show`: the file as written and the rules resolved.
-pub fn show(p: &Project, board: &str) -> Result<Value> {
+pub fn show(p: &Project, board: &str, builtin: bool) -> Result<Value> {
     let b = find(p, board)?;
     let r = rules::of(p, b)?;
     let file = match &b.rules {
@@ -741,10 +851,12 @@ pub fn show(p: &Project, board: &str) -> Result<Value> {
             serde_json::to_value(l.item.as_ref().map_err(Clone::clone)?).expect("serialises")
         }
     };
-    Ok(
-        json!({"board": format!("board/{}", b.id), "revision": b.revision, "path": path(&b.id), "file": file, "rules": r.to_json(),
-               "floors": rules::floors(&r.preset).into_iter().map(|(k, v)| (k.to_owned(), json!(v))).collect::<serde_json::Map<String, Value>>()}),
-    )
+    let mut out = json!({"board": format!("board/{}", b.id), "revision": b.revision, "path": path(&b.id), "file": file, "rules": r.to_json(),
+           "floors": rules::floors(&r.preset).into_iter().map(|(k, v)| (k.to_owned(), json!(v))).collect::<serde_json::Map<String, Value>>()});
+    if builtin {
+        out["builtin"] = json!([rules::builtin_rule()]);
+    }
+    Ok(out)
 }
 
 /// `board.rules.set` and `board.rules.unset`: keys set (`key=value`) or
@@ -792,7 +904,7 @@ pub fn set(
     f.classes.retain(|_, s| !s.is_empty());
     let before = super::drc::before(session, &id);
     write(session, &id, &f, &format!("board {id} rules"))?;
-    let mut v = show(session.project(), id.as_str())?;
+    let mut v = show(session.project(), id.as_str(), false)?;
     v["drc"] = super::drc::delta(session, &id, before);
     Ok(v)
 }
@@ -805,7 +917,7 @@ fn query_of(v: &Value, param: &str) -> Result<crate::query::Query> {
 fn commit_rules(session: &mut Session, id: &Id, f: &RulesFile, what: &str) -> Result<Value> {
     let before = super::drc::before(session, id);
     write(session, id, f, what)?;
-    let mut v = show(session.project(), id.as_str())?;
+    let mut v = show(session.project(), id.as_str(), false)?;
     v["drc"] = super::drc::delta(session, id, before);
     Ok(v)
 }
@@ -1086,6 +1198,7 @@ fn subject_of_facts<'a>(
         sub.part = pf.refdes.as_deref();
         sub.footprint = pf.footprint.as_deref();
         sub.category = pf.category.as_deref();
+        sub.part_classes = Some(&pf.classes);
     }
     sub
 }
@@ -1097,7 +1210,7 @@ type Explained = (&'static str, fn(&RuleSet) -> bool);
 /// (`yes`, `no`, or `depends` on a fact the reference doesn't fix) and
 /// which of the explained fields each won.
 fn scoped_json(r: &rules::Rules, sub: &crate::query::Subject) -> Vec<Value> {
-    let fields: [Explained; 14] = [
+    let fields: [Explained; 19] = [
         ("clearance_nm", |s| s.clearance_nm.is_some()),
         ("track_width_nm", |s| s.track_width_nm.is_some()),
         ("edge_clearance_nm", |s| s.edge_clearance_nm.is_some()),
@@ -1113,6 +1226,12 @@ fn scoped_json(r: &rules::Rules, sub: &crate::query::Subject) -> Vec<Value> {
         ("smd_entry", |s| s.smd_entry.is_some()),
         ("smd_to_plane_max_nm", |s| s.smd_to_plane_max_nm.is_some()),
         ("neck", |s| s.neck.is_some()),
+        // ryueda 16.E.
+        ("component_spacing", |s| s.component_spacing.is_some()),
+        ("orientations", |s| s.orientations.is_some()),
+        ("polarised_same", |s| s.polarised_same.is_some()),
+        ("sides", |s| s.sides.is_some()),
+        ("under_parts", |s| s.under_parts.is_some()),
     ];
     let mut taken: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     r.order
@@ -1340,7 +1459,7 @@ pub fn waive_import(
         .with("import", iid.as_str()));
     }
     let mut v = if waived.is_empty() {
-        show(session.project(), id.as_str())?
+        show(session.project(), id.as_str(), false)?
     } else {
         let before = super::drc::before(session, &id);
         write(
@@ -1349,7 +1468,7 @@ pub fn waive_import(
             &f,
             &format!("board {id} waivers from import {iid}"),
         )?;
-        let mut v = show(session.project(), id.as_str())?;
+        let mut v = show(session.project(), id.as_str(), false)?;
         v["drc"] = super::drc::delta(session, &id, before);
         v
     };
@@ -1434,7 +1553,7 @@ pub fn waive(
     }
     let before = super::drc::before(session, &id);
     write(session, &id, &f, &format!("board {id} waiver"))?;
-    let mut v = show(session.project(), id.as_str())?;
+    let mut v = show(session.project(), id.as_str(), false)?;
     v["drc"] = super::drc::delta(session, &id, before);
     Ok(v)
 }
@@ -1603,6 +1722,72 @@ mod tests {
             "smd_entry.angle",
             "smd_to_plane_max",
             "neck",
+        ] {
+            apply(&mut s, k, None, mm).unwrap();
+        }
+        assert_eq!(s, RuleSet::default());
+    }
+
+    #[test]
+    fn placement_keys_read_their_values() {
+        use super::super::file::PlacementSide;
+        use super::super::rules::{ComponentSpacing, Orientations, UnderParts};
+        let mm = crate::units::Unit::Mm;
+        let mut s = RuleSet::default();
+        for (k, v) in [
+            (
+                "component_spacing",
+                "side=0.5,end=0.6,side_end=0.4,vertical=1",
+            ),
+            ("orientations", "0, 90deg, 180"),
+            ("polarised_same", "true"),
+            ("sides", "top"),
+            ("under_parts", "forbid"),
+        ] {
+            apply(&mut s, k, Some(v), mm).unwrap_or_else(|e| panic!("{k}: {e:?}"));
+        }
+        assert_eq!(
+            s.component_spacing,
+            Some(ComponentSpacing {
+                side_nm: 500_000,
+                end_nm: 600_000,
+                side_end_nm: 400_000,
+                vertical_nm: Some(1_000_000),
+            })
+        );
+        assert_eq!(
+            s.orientations,
+            Some(Orientations::List(vec![0, 90_000, 180_000]))
+        );
+        assert_eq!(s.polarised_same, Some(true));
+        assert_eq!(s.sides, Some(vec![PlacementSide::Top]));
+        assert_eq!(s.under_parts, Some(UnderParts::Forbid));
+        apply(&mut s, "component_spacing", Some("0.3"), mm).unwrap();
+        assert_eq!(
+            s.component_spacing
+                .map(|c| (c.side_nm, c.end_nm, c.side_end_nm)),
+            Some((300_000, 300_000, 300_000))
+        );
+        apply(&mut s, "orientations", Some("any"), mm).unwrap();
+        assert!(matches!(s.orientations, Some(Orientations::Any(_))));
+        apply(&mut s, "sides", Some("top,bottom"), mm).unwrap();
+        assert_eq!(s.sides, Some(vec![]), "both is no limit");
+        for (k, v) in [
+            ("component_spacing", "side=0.5"),
+            ("orientations", "400"),
+            ("polarised_same", "yes"),
+            ("sides", "left"),
+            ("under_parts", "never"),
+        ] {
+            let e = apply(&mut s, k, Some(v), mm).unwrap_err();
+            assert_eq!(e.code, Code::InvalidParam, "{k}={v}");
+        }
+        for k in [
+            "component_spacing",
+            "orientations",
+            "polarised_same",
+            "sides",
+            "under_parts",
         ] {
             apply(&mut s, k, None, mm).unwrap();
         }

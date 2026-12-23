@@ -39,7 +39,8 @@ one, or it is refused `reference_query_ambiguous` with the matches.
 | `solid=` | in that solid, by its founder |
 
 Lengths are in the project unit unless they say (`30mm`), and may be
-parameters (`z=t`). Terms join with spaces or commas. Comparisons are within
+parameters (`z=t`). Terms join with spaces or commas, so a unit goes
+against its number: `radius=25mm`, never `radius=25 mm` (#1987). Comparisons are within
 the kernel's resolution, so `z=10mm` matches what is at 10 mm.
 
 A query reads the part as the features before the one being written leave

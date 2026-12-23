@@ -170,6 +170,7 @@ fn rebuild_section(golden: &mut Golden) {
         uses: Default::default(),
         acts: Default::default(),
         imports: Default::default(),
+        fonts: Default::default(),
         views: Default::default(),
         appearance: None,
         manufacture: None,
@@ -2558,6 +2559,121 @@ fn sweeps_section(golden: &mut Golden) {
     let part = Id::parse("sw", "part").unwrap();
     let result = session.rebuilt(&part).unwrap().clone();
     assert_eq!(result.failed(), 0, "{:?}", result.features);
+    for (_, o) in &result.features {
+        match o.as_ref().unwrap().body() {
+            Some(b) => s.str(&b.body.dump()),
+            None => s.str(o.as_ref().unwrap().hash()),
+        }
+    }
+    s.str(&result.hash);
+    let meshes =
+        ryucad::scene::meshes(&mut session, &part, None, ryucad::mesh::Quality::Coarse).unwrap();
+    s.str(&format!("{:x}", md(&ryucad::mesh::encode(&meshes))));
+}
+
+/// A plate lettered every way (ryucad 55.B): `MERRY CHRISTMAS` embossed,
+/// a part number engraved in SemiBold, a rotated two-line label, and a
+/// word set tight enough that its glyphs overlap, each its own sketch on
+/// the plate's top.
+fn texted() -> (tempfile::TempDir, ryucad::session::Session) {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    ryucad::server::init(dir.path(), None).unwrap();
+    let mut s = ryucad::session::Session::open(dir.path()).unwrap();
+    let call = |s: &mut ryucad::session::Session, m: &str, p: serde_json::Value| {
+        ryucad::server::handle(s, ryucad::proto::Request::from_rpc(m, Some(p)).unwrap())
+            .unwrap_or_else(|e| panic!("{m}: {e}"))
+    };
+    call(&mut s, "part.create", json!({"part": "tx"}));
+    let add = |s: &mut ryucad::session::Session, f: serde_json::Value| {
+        let mut f = f;
+        f["part"] = json!("tx");
+        call(s, "feature.add", f);
+    };
+    add(
+        &mut s,
+        json!({"type": "box", "id": "plate",
+               "params": {"x": "100 mm", "y": "40 mm", "z": "5 mm"}}),
+    );
+    let top = json!({"origin": ["0 mm", "0 mm", "5 mm"], "x": [1, 0, 0], "z": [0, 0, 1]});
+    for (id, ops) in [
+        (
+            "banner",
+            json!([{"op": "add", "type": "text", "text": "MERRY CHRISTMAS",
+                    "height": "6.3 mm", "at": [50, 30], "align": "center"}]),
+        ),
+        (
+            "number",
+            json!([{"op": "add", "type": "text", "text": "PN 0042-A",
+                    "height": "2.7 mm", "at": [5, 4], "font": "Inter SemiBold"}]),
+        ),
+        (
+            "label",
+            json!([{"op": "add", "type": "text", "text": "RYU\ncad", "height": "3.1 mm",
+                    "at": [70, 12], "angle": "17.5 deg", "align": "end",
+                    "valign": "middle", "line_spacing": "4.4 mm"}]),
+        ),
+        (
+            "tight",
+            json!([{"op": "add", "type": "text", "text": "MERRY", "height": "5 mm",
+                    "at": [20, 16], "spacing": "-1.3 mm"}]),
+        ),
+    ] {
+        add(
+            &mut s,
+            json!({"type": "sketch", "id": id, "placement": top}),
+        );
+        call(
+            &mut s,
+            "sketch.edit",
+            json!({"part": "tx", "sketch": id, "ops": ops}),
+        );
+    }
+    for f in [
+        json!({"type": "extrude", "id": "raised", "sketch": "banner", "operation": "join",
+               "targets": ["plate"], "extent": {"type": "blind", "length": "0.8 mm"}}),
+        json!({"type": "extrude", "id": "engraved", "sketch": "number", "operation": "cut",
+               "targets": ["plate"], "reverse": true,
+               "extent": {"type": "blind", "length": "0.4 mm"}}),
+        json!({"type": "extrude", "id": "labelled", "sketch": "label", "operation": "join",
+               "targets": ["plate"], "extent": {"type": "blind", "length": "0.6 mm"}}),
+        json!({"type": "extrude", "id": "tightly", "sketch": "tight", "operation": "join",
+               "targets": ["plate"], "extent": {"type": "blind", "length": "0.5 mm"}}),
+    ] {
+        add(&mut s, f);
+    }
+    (dir, s)
+}
+
+/// The text sketches' files, every body bit for bit, the part's hash, and
+/// its display meshes.
+fn text_section(golden: &mut Golden) {
+    let mut s = golden.section("text");
+    let (dir, mut session) = texted();
+    for f in ["banner", "number", "label", "tight"] {
+        s.str(
+            &std::fs::read_to_string(dir.path().join(format!("parts/tx/features/{f}.json")))
+                .unwrap(),
+        );
+    }
+    let part = Id::parse("tx", "part").unwrap();
+    let result = session.rebuilt(&part).unwrap().clone();
+    assert_eq!(result.failed(), 0, "{:?}", result.features);
+    // The tight word's glyphs overlap: its five letters unite into fewer
+    // lumps, so the union's overlapping path is what this section holds.
+    let (_, tight) = result
+        .features
+        .iter()
+        .find(|(i, _)| i.as_str() == "tight")
+        .unwrap();
+    let (profile, _) = ryucad::profile::profile(
+        &part,
+        &Id::parse("tight", "feature").unwrap(),
+        tight.as_ref().unwrap().sketch().unwrap(),
+        &[],
+    )
+    .unwrap();
+    assert!(profile.lumps().len() < 5, "{}", profile.lumps().len());
     for (_, o) in &result.features {
         match o.as_ref().unwrap().body() {
             Some(b) => s.str(&b.body.dump()),
@@ -8769,6 +8885,7 @@ sections! {
     render => render_section(&mut golden),
     compare => compare_section(&mut golden),
     sweeps => sweeps_section(&mut golden),
+    text => text_section(&mut golden),
     references => references_section(&mut golden),
     solids => solids_section(&mut golden),
     blends => blends_section(&mut golden),

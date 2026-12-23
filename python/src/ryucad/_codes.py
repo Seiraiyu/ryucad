@@ -503,6 +503,13 @@ class Code(str, Enum):
     DRC_HOLE_SPACING = "drc_hole_spacing"
     DRC_EDGE_CLEARANCE = "drc_edge_clearance"
     DRC_COURTYARD_OVERLAP = "drc_courtyard_overlap"
+    DRC_COMPONENT_SPACING = "drc_component_spacing"
+    PLACEMENT_ORIENTATION = "placement_orientation"
+    PLACEMENT_SIDE = "placement_side"
+    ROOM_OUTSIDE = "room_outside"
+    ROOM_INTRUDER = "room_intruder"
+    DRC_UNDER_PART = "drc_under_part"
+    JUMPER_STATE_MISMATCH = "jumper_state_mismatch"
     DRC_COURTYARD_OPEN = "drc_courtyard_open"
     SILK_REF_OVERLAP = "silk_ref_overlap"
     BOARD_STACKUP_INVALID = "board_stackup_invalid"
@@ -511,6 +518,9 @@ class Code(str, Enum):
     DRC_CONNECT_OFF_CENTRE = "drc_connect_off_centre"
     DRC_HOLE_CLEARANCE = "drc_hole_clearance"
     BOARD_CLASS_NOT_FOUND = "board_class_not_found"
+    BOARD_ROOM_NOT_FOUND = "board_room_not_found"
+    PART_CLASS_NOT_FOUND = "part_class_not_found"
+    LIBCOMP_JUMPER_NOT_JUMPER = "libcomp_jumper_not_jumper"
     BOARD_PRESET_NOT_FOUND = "board_preset_not_found"
     PRESET_LAYERS_MISMATCH = "preset_layers_mismatch"
     BOARD_STACKUP_UNOFFERED = "board_stackup_unoffered"
@@ -711,6 +721,11 @@ class Code(str, Enum):
     MANUFACTURE_UNRELEASED = "manufacture_unreleased"
     MANUFACTURE_NO_MATERIAL = "manufacture_no_material"
     MANUFACTURE_INSERTS_DIFFER = "manufacture_inserts_differ"
+    FONT_MISSING = "font_missing"
+    FONT_MISMATCH = "font_mismatch"
+    FONT_UNSUPPORTED = "font_unsupported"
+    GLYPH_MISSING = "glyph_missing"
+    TEXT_ISLANDS = "text_islands"
 
 
 #: Each code's exit class.
@@ -1207,6 +1222,13 @@ EXIT: dict[Code, int] = {
     Code.DRC_HOLE_SPACING: 1,
     Code.DRC_EDGE_CLEARANCE: 1,
     Code.DRC_COURTYARD_OVERLAP: 1,
+    Code.DRC_COMPONENT_SPACING: 1,
+    Code.PLACEMENT_ORIENTATION: 1,
+    Code.PLACEMENT_SIDE: 1,
+    Code.ROOM_OUTSIDE: 1,
+    Code.ROOM_INTRUDER: 1,
+    Code.DRC_UNDER_PART: 1,
+    Code.JUMPER_STATE_MISMATCH: 1,
     Code.DRC_COURTYARD_OPEN: 1,
     Code.SILK_REF_OVERLAP: 1,
     Code.BOARD_STACKUP_INVALID: 1,
@@ -1215,6 +1237,9 @@ EXIT: dict[Code, int] = {
     Code.DRC_CONNECT_OFF_CENTRE: 1,
     Code.DRC_HOLE_CLEARANCE: 1,
     Code.BOARD_CLASS_NOT_FOUND: 1,
+    Code.BOARD_ROOM_NOT_FOUND: 1,
+    Code.PART_CLASS_NOT_FOUND: 1,
+    Code.LIBCOMP_JUMPER_NOT_JUMPER: 1,
     Code.BOARD_PRESET_NOT_FOUND: 1,
     Code.PRESET_LAYERS_MISMATCH: 1,
     Code.BOARD_STACKUP_UNOFFERED: 1,
@@ -1415,4 +1440,9 @@ EXIT: dict[Code, int] = {
     Code.MANUFACTURE_UNRELEASED: 1,
     Code.MANUFACTURE_NO_MATERIAL: 1,
     Code.MANUFACTURE_INSERTS_DIFFER: 1,
+    Code.FONT_MISSING: 1,
+    Code.FONT_MISMATCH: 1,
+    Code.FONT_UNSUPPORTED: 1,
+    Code.GLYPH_MISSING: 1,
+    Code.TEXT_ISLANDS: 1,
 }

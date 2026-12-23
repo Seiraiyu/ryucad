@@ -575,7 +575,7 @@ fn keepouts(
                         to: first,
                     });
                 }
-                Geometry::Point { .. } => {}
+                Geometry::Point { .. } | Geometry::Text(_) => {}
             }
         }
         let anchor = crate::profile::anchor(solved, l);
