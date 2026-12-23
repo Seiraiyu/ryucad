@@ -1025,6 +1025,32 @@ fn gussets_cap_their_trims() {
     assert!(refused.len() == GUSSET_REFUSED, "{refused:?}");
 }
 
+/// The gusset cases whose trim the general tracer certified from one
+/// order of the two fillets' surfaces only (#1711: which fillet comes
+/// first is a tie of slot order, and under the neutral key it moved): main
+/// refused the first, and the merge with ryukei 31.C the other four, each
+/// `Uncertain` at a trim. `meet` tries the other order where the first is
+/// uncertain, so every one builds, checks clean and meshes.
+#[test]
+fn gusset_trims_certify_in_either_order() {
+    use ryukei_testkit::blend_bytes::gusset_case;
+    for bytes in [
+        [0, 1, 0, 0, 0, 3, 0, 1, 0, 1],
+        [0, 0, 0, 2, 0, 2, 0, 0, 0, 1],
+        [0, 0, 0, 2, 0, 2, 0, 1, 0, 1],
+        [0, 3, 0, 0, 0, 2, 0, 1, 0, 1],
+        [0, 3, 0, 1, 0, 3, 0, 1, 0, 1],
+    ] {
+        let case = gusset_case(&bytes).expect("a body");
+        let (r, _) =
+            blend(K, &case.body, &case.blends).unwrap_or_else(|e| panic!("{bytes:?}: {e:?}"));
+        assert_eq!(check(&r), [], "{bytes:?}");
+        assert_eq!(check_intersections(&r), [], "{bytes:?}");
+        let m = tessellate(&r, &MeshParams::new(1e-3, 0.1)).unwrap();
+        assert!(m.faults.is_empty(), "{bytes:?} {:?}", m.faults);
+    }
+}
+
 /// How many of [`gussets_cap_their_trims`]'s 120 filleted loops may stay
 /// `Uncertain`: none since their trims start at their double point
 /// (#1882; bytes `[0, 1, 0, 0, 0, 3, 0, 1, 0, 1]` was the one).
