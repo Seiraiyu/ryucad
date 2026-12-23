@@ -636,8 +636,9 @@ impl Surface {
     /// base's parameters, its normal turned where one principal factor is
     /// negative ([`Offset::turned`]). STEP writes such an offset with
     /// `self_intersect` true, and reads it back here. A regular offset is
-    /// [`Surface::offset`]'s; one that folds in part still fails
-    /// `Degenerate`.
+    /// [`Surface::offset`]'s; one that folds in part is the regular part,
+    /// certified up to its folds (ryukei 31.D: a file's faces on such an
+    /// offset are a global offset's kept faces, all regular).
     pub fn offset_through(&self, d: f64) -> Option<Result<Self, Error>> {
         match self {
             Self::Nurbs(_)
@@ -648,6 +649,17 @@ impl Surface {
             | Self::Bent(_) => Some(
                 Offset::new(self.clone(), d, self.domain())
                     .or_else(|_| Offset::inverted_new(self.clone(), d, self.domain()))
+                    // Folding in part, the side the file's faces lie on
+                    // is the regular one: no face past a fold survives
+                    // into a result (ryukei 31.D).
+                    .or_else(|_| {
+                        Offset::part_new(
+                            self.clone(),
+                            d,
+                            self.domain(),
+                            super::offset::Turn::Regular,
+                        )
+                    })
                     .map(|o| Self::Offset(Arc::new(o))),
             ),
             _ => self.offset(d),

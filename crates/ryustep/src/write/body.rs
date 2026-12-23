@@ -419,9 +419,15 @@ impl Writer<'_, '_> {
                     1.0
                 };
                 let d = sign * o.distance() / self.cx.unit;
-                // Past its basis's focal surface (design 484), the offset
-                // intersects itself in STEP's sense: `.T.`.
-                let crosses = if o.passes_focal() { "T" } else { "F" };
+                // Past its basis's focal surface (design 484), or with its
+                // basis folding within its box (ryukei 31.D), the offset
+                // intersects itself in STEP's sense: `.T.`. The reader then
+                // certifies it either way, or up to its folds.
+                let crosses = if o.passes_focal() || o.has_folds() {
+                    "T"
+                } else {
+                    "F"
+                };
                 self.out
                     .add("OFFSET_SURFACE", vec![s(""), r(base), f(d), e(crosses)])
             }

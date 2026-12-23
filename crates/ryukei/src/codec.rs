@@ -34,6 +34,7 @@
 
 use crate::Error;
 use crate::check::check_topology;
+use crate::geom::offset::Turn;
 use crate::geom::{
     Bent, Circle, Circle2, Cone, Curve, Curve2, Cylinder, Ellipse, Ellipse2, Extrusion, Frame,
     Frame2, FrameLaw, KnotVector, Line, Line2, NurbsCurve, NurbsCurve2, NurbsSurface, Offset, Pipe,
@@ -410,9 +411,16 @@ impl Writer {
                 );
             }
             // An offset past its base's focal surface (only the global
-            // offset's envelope makes one) is tag 13, rebuilt as such.
+            // offset's envelope makes one) is tag 13, rebuilt as such; one
+            // whose box crosses a fold (ryukei 31.D) is tag 15 with its
+            // way, rebuilt by `part_new`.
             Surface::Offset(o) => {
-                self.u8(if o.passes_focal() { 13 } else { 10 });
+                let tag = match (o.has_folds(), o.passes_focal()) {
+                    (true, _) => 15,
+                    (false, true) => 13,
+                    (false, false) => 10,
+                };
+                self.u8(tag);
                 self.shared(
                     o,
                     |w| &mut w.offsets,
@@ -420,6 +428,13 @@ impl Writer {
                         w.f64(o.distance());
                         let [u, v] = o.domain();
                         w.floats(&[u[0], u[1], v[0], v[1]]);
+                        if o.has_folds() {
+                            w.u8(match o.turn() {
+                                Turn::Regular => 0,
+                                Turn::Inverted => 1,
+                                Turn::Turned => 2,
+                            });
+                        }
                         w.surface(o.base());
                     },
                 );
@@ -995,6 +1010,26 @@ impl<'a> Reader<'a> {
                         Offset::inverted_new(base, d, [[x[0], x[1]], [x[2], x[3]]]).map_err(bad)?;
                     if !o.passes_focal() {
                         return Err(invalid("a regular offset under tag 13"));
+                    }
+                    Ok(o)
+                },
+            )?),
+            15 => Surface::Offset(self.shared(
+                |r| &mut r.offsets,
+                |r| {
+                    let d = r.finite()?;
+                    let x = [r.f64()?, r.f64()?, r.f64()?, r.f64()?];
+                    let way = match r.u8()? {
+                        0 => Turn::Regular,
+                        1 => Turn::Inverted,
+                        2 => Turn::Turned,
+                        _ => return Err(invalid("an unknown offset way")),
+                    };
+                    let base = r.surface()?;
+                    let o = Offset::part_new(base, d, [[x[0], x[1]], [x[2], x[3]]], way)
+                        .map_err(bad)?;
+                    if !o.has_folds() {
+                        return Err(invalid("an offset with no fold under tag 15"));
                     }
                     Ok(o)
                 },
