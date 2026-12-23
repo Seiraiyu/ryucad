@@ -18,6 +18,14 @@ const MAX_DEPTH: u32 = 16;
 /// The most cells certifying an offset looks at before it gives up.
 const MAX_CELLS: usize = 1 << 14;
 
+/// The most cells [`Offset::folds_over`] reads before it calls a box
+/// one way: it asks of every face whose offset isn't one way certified,
+/// so a spline face it can't settle mustn't cost a full survey (a
+/// seeded body's took 131,072 cells and 229 s, ryukei 31.D). The faces
+/// that fold show it within a thousand: an elliptic prism's in 30, a
+/// spline ellipsoid's in 802.
+const MIXED_CELLS: usize = 1 << 12;
+
 /// Which certificate [`Offset::certify`] runs (design 1448). `Plain` is
 /// 17.A's, but for cells touching a pole. `Centred` runs only where
 /// `Plain` ran out of cells or depth, so that every offset `Plain`
@@ -53,6 +61,10 @@ enum Want<'a> {
     /// Every cell read, the ones unsettled at the last depth gathered:
     /// the seeds of [`fold::trace`].
     Survey,
+    /// Whether any two cells are certified two ways: [`Stop::Fold`] at
+    /// the first that is, read as [`Want::Survey`] up to there, at most
+    /// [`MIXED_CELLS`] cells ([`Offset::folds_over`]).
+    Mixed,
 }
 
 /// What [`Offset::certify`] found.
@@ -588,16 +600,17 @@ impl Offset {
     }
 
     /// Whether `base` offset by `distance` over `domain` folds in part:
-    /// certified two ways over its cells. As costly as a certificate:
-    /// ask only where [`Offset::inverted_new`] failed.
+    /// certified two ways over its cells, within [`MIXED_CELLS`]. Ask only
+    /// where [`Offset::inverted_new`] failed.
     pub(crate) fn folds_over(base: &Surface, distance: f64, domain: Cell) -> bool {
         let Ok(s) = Self::prepared(base.clone(), distance, domain) else {
             return false;
         };
-        // Every cell read: a cell left unsettled where the ways change
-        // would stop a one-way certificate before it saw the second way.
-        s.certify(Want::Survey, Pass::Centred, None)
-            .is_ok_and(|r| r.mixed)
+        // Cells read up to the second way: a cell left unsettled where the
+        // ways change would stop a one-way certificate before it saw it.
+        // Out of cells, the box is called one way, and its face is left
+        // whole (refused as before 31.D).
+        matches!(s.certify(Want::Mixed, Pass::Centred, None), Err(Stop::Fold))
     }
 
     pub fn base(&self) -> &Surface {
@@ -646,6 +659,7 @@ impl Offset {
     fn certify(&self, want: Want, pass: Pass, first: Option<Cell>) -> Result<Read, Stop> {
         let cap = match (want, pass) {
             (Want::One { .. }, Pass::Plain) => MAX_CELLS,
+            (Want::Mixed, _) => MIXED_CELLS,
             _ => CENTRED_CELLS,
         };
         let mut unsettled: Vec<Cell> = Vec::new();
@@ -727,6 +741,12 @@ impl Offset {
                         mixed |= way.is_some_and(|w| w != t);
                         way.is_none()
                     }
+                    Want::Mixed => {
+                        if way.is_some_and(|w| w != t) {
+                            return Err(Stop::Fold);
+                        }
+                        way.is_none()
+                    }
                 };
                 if let Some(q) = jets(by) {
                     if take {
@@ -748,6 +768,7 @@ impl Offset {
                         unsettled.push(cell);
                         true
                     }
+                    Want::Mixed => true,
                 };
                 if !fold_cell {
                     return Err(Stop::Unsettled(Some(cell)));
@@ -758,7 +779,7 @@ impl Offset {
                         let b = point_box(&q);
                         bounds = Some(bounds.map_or(b, |o| o.union(&b)));
                     }
-                    None if matches!(want, Want::Survey) => {}
+                    None if matches!(want, Want::Survey | Want::Mixed) => {}
                     None => return Err(Stop::Unsettled(Some(cell))),
                 }
                 continue;
@@ -797,7 +818,7 @@ impl Offset {
         let b = bounds.ok_or(Stop::Unsettled(None))?;
         let way = match want {
             Want::Part { way: w, .. } => w,
-            Want::Survey => way.unwrap_or(Turn::Regular),
+            Want::Survey | Want::Mixed => way.unwrap_or(Turn::Regular),
             Want::One { .. } => way.ok_or(Stop::Unsettled(None))?,
         };
         Ok(Read {
