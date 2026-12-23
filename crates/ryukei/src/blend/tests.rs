@@ -229,6 +229,7 @@ fn a_failed_flip_keeps_the_first_refusal() {
     use crate::blend::BlendError;
     use crate::work::{Meter, Work};
     let at = Name::from_u128(0x1858);
+    // unmetered: a test of the decision alone, on a meter that never stops.
     let free = Meter::free();
     for e in [
         Error::from(BlendError::Uncertain { at }),
