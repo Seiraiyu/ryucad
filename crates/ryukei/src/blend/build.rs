@@ -287,8 +287,8 @@ pub(crate) fn build(
     // face.
     let mut other: BTreeMap<usize, FaceId> = BTreeMap::new();
     for chain in chains {
-        for &(k, _) in &chain.edges {
-            let side = chain.rail_side(&specs, k);
+        for (p, &(k, _)) in chain.edges.iter().enumerate() {
+            let side = chain.rail_side_at(&specs, p);
             other.insert(k, specs[k].faces[1 - side]);
         }
     }
@@ -405,7 +405,7 @@ fn chain_build(
     let fins: Vec<[FinId; 2]> = (0..n)
         .map(|p| {
             let (k, _) = chain.edges[p];
-            let side = chain.rail_side(specs, k);
+            let side = chain.rail_side_at(specs, p);
             [specs[k].fins[side], specs[k].fins[1 - side]]
         })
         .collect();
@@ -421,7 +421,7 @@ fn chain_build(
         .iter()
         .map(|s| {
             let k = chain.edges[s.edges[0]].0;
-            near.names[&specs[k].faces[1 - chain.rail_side(specs, k)]]
+            near.names[&specs[k].faces[1 - chain.rail_side_at(specs, s.edges[0])]]
         })
         .collect();
     // Ends: split the rail face's cut where its rail crosses it. At a
