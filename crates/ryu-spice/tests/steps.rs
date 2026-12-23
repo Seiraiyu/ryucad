@@ -97,11 +97,14 @@ fn a_switchs_flip_falls_where_ngspices_does() {
 struct Past {
     level: f64,
     asked: Vec<(f64, f64)>,
+    /// Each asked point's `ahead`.
+    ahead: Vec<Option<f64>>,
 }
 
 impl ryu_spice::analysis::Until for Past {
     fn stop(&mut self, at: &ryu_spice::analysis::Partial) -> bool {
         self.asked.push((at.time, at.since));
+        self.ahead.push(at.ahead);
         let v = at.column("V(OUT)").expect("v(out) so far");
         assert_eq!(v.len(), at.x.len());
         assert_eq!(at.x.last(), Some(&at.time));
@@ -146,6 +149,7 @@ fn a_transient_stops_where_its_rule_says() {
     let mut past = Past {
         level: 0.99,
         asked: Vec::new(),
+        ahead: Vec::new(),
     };
     let (w, stopped) = s
         .tran_until(&spec(0.5e-6, 100e-6), &Work::default(), &mut past)
@@ -165,6 +169,11 @@ fn a_transient_stops_where_its_rule_says() {
     let (last, since) = *past.asked.last().unwrap();
     assert_eq!(last, at);
     assert!((since - 1.001e-6).abs() < 1e-15, "{since:e}");
+    // Before the pulse its delay is ahead; past its corners nothing is
+    // (its fall is at 1 s, past the stop).
+    assert!(past.asked[0].0 < 1e-6);
+    assert_eq!(past.ahead[0], Some(1e-6));
+    assert_eq!(past.ahead.last(), Some(&None));
 }
 
 /// A rule that never says stop runs to the stop, and answers what
@@ -175,6 +184,7 @@ fn a_rule_that_never_stops_runs_it_all() {
     let mut never = Past {
         level: f64::INFINITY,
         asked: Vec::new(),
+        ahead: Vec::new(),
     };
     let (w, stopped) = s
         .tran_until(&spec(0.5e-6, 20e-6), &Work::default(), &mut never)

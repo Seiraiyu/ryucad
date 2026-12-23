@@ -590,7 +590,8 @@ fn transient(
                 }
                 let k = sources.partition_point(|b| *b <= time);
                 let since = if k == 0 { 0.0 } else { sources[k - 1] };
-                if u.stop(&Partial::new(time, since, &xs, &rows, &e.unknowns)) {
+                let ahead = sources.get(k).copied();
+                if u.stop(&Partial::new(time, since, ahead, &xs, &rows, &e.unknowns)) {
                     return Ok((e.real("tran", "time".into(), xs, &rows), Some(time)));
                 }
             }

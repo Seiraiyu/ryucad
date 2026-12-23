@@ -88,8 +88,10 @@ pub fn key(bench: &str, built: &Built, limits: &Limits, auto: bool) -> String {
     ] {
         piece(&n.to_le_bytes());
     }
+    // The automatic stop's rule, by version: 2 waits for a delayed
+    // stimulus (PR #1965's review), so 1's early stops aren't answered.
     if auto {
-        piece(b"settle.1");
+        piece(b"settle.2");
     }
     h.finalize().to_hex().to_string()
 }

@@ -30,13 +30,16 @@ pub fn num(m: u32, e: i32) -> f64 {
 /// nearest first, as (value, its text with an SI prefix).
 pub fn ladder(from: f64, down: bool) -> Vec<(f64, String)> {
     let mut out = Vec::new();
-    for k in -3..=9 {
+    // 1 p to 9.1 G: a capacitor's picofarads to a resistor's gigaohms.
+    for k in -12..=9 {
         for m in E24 {
             let v = num(m, k - 1);
+            // Two decades exactly, by a part in a billion: `1e-6 * 100.0`
+            // rounds below 100 µ, which is the ladder's top.
             let inside = if down {
-                v < from && v >= from / 100.0
+                v < from && v >= from / 100.0 * (1.0 - 1e-9)
             } else {
-                v > from && v <= from * 100.0
+                v > from && v <= from * 100.0 * (1.0 + 1e-9)
             };
             if inside {
                 out.push((v, text(m, k - 1)));
@@ -152,6 +155,21 @@ mod tests {
         let l = ladder(47e3, true);
         assert_eq!(l.first().map(|x| x.1.as_str()), Some("43k"));
         assert_eq!(l.last().map(|x| x.1.as_str()), Some("470"));
+        assert_eq!(l.len(), 48);
+    }
+
+    /// A capacitor's values (PR #1965's review): the ladder reaches down
+    /// to picofarads, so 100 pF has its two decades below and 1 µF its
+    /// two above.
+    #[test]
+    fn capacitances_have_their_ladder() {
+        let l = ladder(100e-12, true);
+        assert_eq!(l.first().map(|x| x.1.as_str()), Some("91p"));
+        assert_eq!(l.last().map(|x| x.1.as_str()), Some("1p"));
+        assert_eq!(l.len(), 48);
+        let l = ladder(1e-6, false);
+        assert_eq!(l.first().map(|x| x.1.as_str()), Some("1.1u"));
+        assert_eq!(l.last().map(|x| x.1.as_str()), Some("100u"));
         assert_eq!(l.len(), 48);
     }
 }

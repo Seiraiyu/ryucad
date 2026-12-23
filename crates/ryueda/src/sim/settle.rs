@@ -4,7 +4,9 @@
 //! analysis has a value, and every probe has stayed, for the last
 //! quarter of the time since the last source breakpoint, within 0.1 %
 //! of its range so far, the window reaching back to the last accepted
-//! point at or before its start. It is decided on the engine's accepted
+//! point at or before its start. A probe that hasn't moved yet is never
+//! settled while a source has a breakpoint ahead, so a delayed stimulus
+//! is waited for. It is decided on the engine's accepted
 //! points alone, so the stop is the same everywhere.
 
 use super::bench::Bench;
@@ -56,6 +58,13 @@ impl Until for Settle<'_> {
                 return false;
             };
             let (lo, hi) = span(y.iter().copied());
+            // A probe that hasn't moved yet isn't settled while a source
+            // has a breakpoint ahead: it may be waiting for a delayed
+            // stimulus (PR #1965's review). One that never moves runs
+            // to `max`, and says so.
+            if hi <= lo && at.ahead.is_some() {
+                return false;
+            }
             // The window from the last accepted point at or before its
             // start: the engine's steps are sparse, and a window of one
             // point would read as settled.

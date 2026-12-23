@@ -70,6 +70,9 @@ pub struct Partial<'a> {
     /// The last breakpoint a source or device set at or before `time`;
     /// 0 when there is none.
     pub since: f64,
+    /// The next breakpoint a source or device set after `time`, before
+    /// the stop; `None` when there is none.
+    pub ahead: Option<f64>,
     pub x: &'a [f64],
     rows: &'a [Vec<f64>],
     unknowns: &'a [String],
@@ -79,6 +82,7 @@ impl<'a> Partial<'a> {
     pub(crate) fn new(
         time: f64,
         since: f64,
+        ahead: Option<f64>,
         x: &'a [f64],
         rows: &'a [Vec<f64>],
         unknowns: &'a [String],
@@ -86,6 +90,7 @@ impl<'a> Partial<'a> {
         Partial {
             time,
             since,
+            ahead,
             x,
             rows,
             unknowns,

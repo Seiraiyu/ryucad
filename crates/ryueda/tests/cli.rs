@@ -4079,6 +4079,82 @@ fn an_automatic_stop_ends_when_the_probes_settle() {
     assert_eq!(w[0]["details"]["analysis"], "tran");
 }
 
+/// `stop: "auto"` waits for a delayed stimulus (PR #1965's review): before
+/// the pulse at 10 µs every probe is flat, which isn't settled while a
+/// source's breakpoint lies ahead, so the run reaches the step, settles
+/// after it, and the windowless `max` reads the step's top, not 0 V.
+#[test]
+fn an_automatic_stop_waits_for_a_delayed_stimulus() {
+    let p = Pair::with_testbench_design();
+    let ops = json!([
+        {"op": "add", "source": "vin", "kind": "v", "at": ["rail:vin", "rail:gnd"],
+         "wave": {"pulse": ["0", "10 V", "10 us", "1 us", "1 us", "1 s", "2 s"]}},
+        {"op": "add", "analysis": "tran", "kind": "tran", "stop": "auto", "max": "1 ms", "step": "500 ns", "max_step": "500 ns"},
+        {"op": "add", "probe": "out", "net": "out"},
+        {"op": "add", "measure": "top", "of": "out", "what": "max", "analysis": "tran", "unit": "V"}
+    ])
+    .to_string();
+    p.ok(&[
+        "sim", "create", "Delayed", "--ground", "rail:gnd", "--id", "late", "--ops", &ops,
+    ]);
+    let ran = p.ok(&["sim", "run", "late"]);
+    let tran = &ran["analyses"][0];
+    assert_eq!(tran["stopped"], "settled", "{tran}");
+    let at = tran["stopped_at"].as_f64().unwrap();
+    assert!(at > 11e-6, "stopped at {at:e}, before the pulse");
+    let out = tran["probes"]["out"].as_array().unwrap();
+    let last = out.last().unwrap().as_f64().unwrap();
+    let top = ran["measures"][0]["value"].as_f64().unwrap();
+    assert!(last > 1.0, "{last}");
+    assert!((top - last).abs() < 0.01 * last, "{top} against {last}");
+}
+
+/// `--suggest` changes a capacitor when the net's one part is one (PR
+/// #1965's review): the breakout's VIN holds only C2 (1 µF; the LDO is
+/// left out, the connector's pin 1 isn't in its model), driven here
+/// through 1 kΩ, so its 0.5 V to 4.5 V rise is `ln 9 · 1 kΩ · C`: 2.2 ms
+/// at 1 µF against 500 µs, 483 µs at 220 nF, 527 µs at 240 nF.
+#[test]
+fn a_failing_rise_time_suggests_a_verified_capacitor() {
+    let p = Pair::breakout();
+    for (path, text) in breakout_sim::files() {
+        p.write(&format!("board/{path}"), &text);
+    }
+    for args in breakout_sim::bindings() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let ops = json!([
+        {"op": "add", "node": "drv"},
+        {"op": "add", "source": "vdrv", "kind": "v", "at": ["node:drv", "rail:gnd"],
+         "wave": {"pulse": ["0", "5 V", "10 us", "1 ns", "1 ns", "1 s", "2 s"]}},
+        {"op": "add", "load": "rdrv", "kind": "r", "at": ["node:drv", "rail:vin"], "value": "1k"},
+        {"op": "add", "analysis": "tran", "kind": "tran", "stop": "3 ms", "max_step": "2 us"},
+        {"op": "add", "probe": "vin", "net": "rail:vin"},
+        {"op": "add", "measure": "rise", "of": "vin", "what": "rise_time", "analysis": "tran",
+         "unit": "us", "low": "0.5 V", "high": "4.5 V", "limits": {"max": 500}}
+    ])
+    .to_string();
+    p.ok(&[
+        "sim", "create", "VIN rise", "--design", "board", "--ground", "rail:gnd", "--id", "vin",
+        "--ops", &ops,
+    ]);
+    let ran = p.ok(&["sim", "run", "vin", "--suggest"]);
+    let s = &ran["measures"][0]["suggest"];
+    assert_eq!(
+        (&s["part"], &s["param"], &s["value"]),
+        (&json!("board:c2"), &json!("value"), &json!("220n")),
+        "{ran}"
+    );
+    let want = ryu_math::ln(9.0) * 1e3 * 220e-9 * 1e6;
+    let measured = s["measured"].as_f64().unwrap();
+    assert!(
+        (measured - want).abs() < 0.01 * want,
+        "{measured} against {want}"
+    );
+    assert!(s["runs"].as_u64().unwrap() <= 8, "{s}");
+}
+
 /// `sim run --suggest` (22.E, #1537 item 5): on 47 kΩ pull-ups each
 /// failing rise time names its line's one resistor and the nearest E24
 /// value that passes (9.1 kΩ: 10 kΩ gives about 1,022 ns against 1000),
