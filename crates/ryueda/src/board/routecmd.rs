@@ -1296,7 +1296,7 @@ fn fixed(
 /// Findings a route, pair, tune, drag or via move doesn't settle by
 /// itself (design 1036: "pairs and length rules aren't legality"): they
 /// show in the answer's delta, and the agent tunes.
-pub(crate) const NOT_LEGALITY: [Code; 10] = [
+pub(crate) const NOT_LEGALITY: [Code; 9] = [
     Code::NetOpen,
     Code::CopperDangling,
     Code::DrcLength,
@@ -1306,9 +1306,10 @@ pub(crate) const NOT_LEGALITY: [Code; 10] = [
     Code::DrcImpedance,
     Code::DrcReferenceVoid,
     Code::DrcReferenceSplit,
-    // Copper under a part under `warn` (ryueda 16.E): the router crosses
-    // one only when nothing goes round, and says so.
-    Code::DrcUnderPart,
+    // Not `drc_under_part` (ryueda 16.E, #1976 review): under `warn` it
+    // is a warning, never legality, and the router crosses such a part
+    // only when nothing goes round, and says so; under `forbid` it is an
+    // error a write is refused for.
 ];
 
 /// Connectivity errors a write causes by joining copper: refused when
@@ -1817,5 +1818,28 @@ mod added_tests {
         // A short of other nets is new.
         let other = short(&["b:R1/1", "b:track/new"], &["gnd", "vbat"]);
         assert_eq!(added_errors(&before, &[other], &ours).len(), 1);
+    }
+
+    /// #1976 review: copper under a part under `forbid` is an error a
+    /// write adding it is refused for; under `warn` it is only said.
+    #[test]
+    fn a_forbidden_under_part_is_refused_and_a_warned_one_is_not() {
+        let ours: BTreeSet<String> = ["b:track/new".to_owned()].into();
+        let under = |sev| {
+            finding(
+                Code::DrcUnderPart,
+                sev,
+                "b",
+                vec!["b:track/new".into(), "b:U1".into()],
+                "under U1".into(),
+                json!({"part": "b:U1", "net": "clk", "length_nm": 1000, "rule": "board"}),
+            )
+        };
+        assert_eq!(added_errors(&[], &[under(Severity::Error)], &ours).len(), 1);
+        assert!(added_errors(&[], &[under(Severity::Warning)], &ours).is_empty());
+        assert_eq!(
+            new_errors::<crate::board::drc::Finding>(&[], &[under(Severity::Error)]).len(),
+            1
+        );
     }
 }

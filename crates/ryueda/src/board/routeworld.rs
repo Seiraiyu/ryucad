@@ -157,9 +157,21 @@ impl<'a> RouteWorld<'a> {
 
     /// [`RouteWorld::courtyards`] for a route of `net`: the courtyards of
     /// parts with a pad on it are left out, since the route starts or
-    /// ends in them (ryueda 16.E).
+    /// ends in them, and each part's `under_parts` is its level for `net`
+    /// (ryueda 16.E).
     pub fn courtyards_for(mut self, on: bool, net: &str) -> Self {
         self.routing = self.net(net);
+        // Each part's level for this net, as DRC resolves it: rules
+        // scoped by net or net class count too (#1976 review).
+        let labels = self.check.rules.labels();
+        for c in &self.check.shapes.courtyards {
+            let level = self
+                .check
+                .rules
+                .under_parts_of(&self.check.rules.subject_under(&c.owner, net, &labels))
+                .0;
+            self.under.insert(c.owner.clone(), level);
+        }
         self.courtyards(on)
     }
 
@@ -923,6 +935,26 @@ mod tests {
         assert!(!w.soft_courtyard(&RouteKey::Courtyard(c.owner.clone())));
         let routed = across(&w, c).unwrap();
         assert!(!crosses(&routed, c), "forbid is a wall in both passes");
+    }
+
+    /// #1976 review: `forbid` scoped by net holds for a route of that
+    /// net, as DRC resolves it per part and net; other nets still see a
+    /// `warn` courtyard.
+    #[test]
+    fn a_net_scoped_forbid_is_hard_for_that_nets_route() {
+        let rules = r#"{"format":3,"kind":"ryueda.board-rules","scoped":{"clk":{"priority":0,"scope":{"net":"CLK_16E"},"set":{"under_parts":"forbid"}}}}"#;
+        let (_d, p, id) = placed_with(&[("boards/b/rules.json".into(), rules.into())]);
+        let check = grown(&p, &id);
+        let c = &check.shapes.courtyards[0];
+        let key = RouteKey::Courtyard(c.owner.clone());
+        let clk = RouteWorld::new(&check).courtyards_for(false, "CLK_16E");
+        assert!(!clk.soft_courtyard(&key), "forbid for CLK_16E");
+        assert!(
+            clk.extra.iter().any(|(i, _)| i.key == key),
+            "a wall in the second pass too"
+        );
+        let other = RouteWorld::new(&check).courtyards_for(true, "OTHER_16E");
+        assert!(other.soft_courtyard(&key), "warn for any other net");
     }
 
     /// ryueda 16.E: a wall of courtyard across the whole board, so
