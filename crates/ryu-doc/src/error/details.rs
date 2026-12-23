@@ -202,6 +202,7 @@ details! {
         key("fraction", Num, "The fraction given."),
         key("face", Str, "The face at fault."),
         key("flag", Str, "The command-line flag at fault."),
+        key("rule", Str, "The rule that refused it, by its source (`rule:<id>`, `class:<id>`, `board`; `board place --side`, ryueda 16.E)."),
         key("rules", Arr, "The rule codes accepted."),
         key("codes", Arr, "The codes accepted."),
         key("classes", Arr, "The classes accepted."),

@@ -53,6 +53,7 @@ invalid_param exit 1 "Invalid param"
   fraction num The fraction given.
   face str The face at fault.
   flag str The command-line flag at fault.
+  rule str The rule that refused it, by its source (`rule:<id>`, `class:<id>`, `board`; `board place --side`, ryueda 16.E).
   rules arr The rule codes accepted.
   codes arr The codes accepted.
   classes arr The classes accepted.
