@@ -199,6 +199,7 @@ class Code(str, Enum):
     IMPORT_UNSUPPORTED = "import_unsupported"
     IMPORT_DROPPED = "import_dropped"
     IMPORT_RULE_DROPPED = "import_rule_dropped"
+    IMPORT_VIA_IN_PAD = "import_via_in_pad"
     IMPORT_SYMBOL_DIFFERS = "import_symbol_differs"
     IMPORT_SIM_MODEL_DROPPED = "import_sim_model_dropped"
     IMPORT_PART_MOVED = "import_part_moved"
@@ -895,6 +896,7 @@ EXIT: dict[Code, int] = {
     Code.IMPORT_UNSUPPORTED: 1,
     Code.IMPORT_DROPPED: 1,
     Code.IMPORT_RULE_DROPPED: 1,
+    Code.IMPORT_VIA_IN_PAD: 1,
     Code.IMPORT_SYMBOL_DIFFERS: 1,
     Code.IMPORT_SIM_MODEL_DROPPED: 1,
     Code.IMPORT_PART_MOVED: 1,
