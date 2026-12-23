@@ -442,7 +442,17 @@ fn writes_are_logged_and_undone_through_the_daemon() {
     assert!(s["result"].get("timings").is_none(), "{s}");
     // With --timings, what the daemon spent by method (#981): the undo
     // and redo above among them.
-    let (code, s) = run(&["daemon", "status", "--timings"]);
+    // `daemon status` never waits for the session (#981), so a busy one
+    // answers without timings: asked again until they're there (#1238).
+    let start = std::time::Instant::now();
+    let (code, s) = loop {
+        let (code, s) = run(&["daemon", "status", "--timings"]);
+        if code != 0 || s["result"]["timings"].is_object() {
+            break (code, s);
+        }
+        assert!(start.elapsed().as_secs() < 10, "never any timings: {s}");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
     assert_eq!(code, 0, "{s}");
     let undo = &s["result"]["timings"]["methods"]["undo"];
     assert!(undo["count"].as_u64().unwrap() >= 1, "{s}");
