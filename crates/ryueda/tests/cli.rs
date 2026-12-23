@@ -16219,7 +16219,8 @@ fn a_designator_is_placed_in_board_coordinates() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|f| f["code"] == "silk_ref_overlap")
+        // silk_ref_overlap is silk_overlap's on main (ryueda 16.B).
+        .find(|f| f["code"] == "silk_overlap" && f["details"]["moved"] == "R2")
         .unwrap_or_else(|| panic!("{v}"))
         .clone();
     let m = f["message"].as_str().unwrap();
