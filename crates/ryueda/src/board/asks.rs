@@ -752,6 +752,10 @@ pub struct PlaceAsk {
     /// The designator's place in the part's frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ref_at: Option<Point>,
+    /// The designator's place in board coordinates (#1488), turned back
+    /// into the part's frame; not with `ref_at`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ref_at_board: Option<Point>,
     /// Millidegrees as an integer (#1666), degrees as text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ref_rotation: Option<Angle>,

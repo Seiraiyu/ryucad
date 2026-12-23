@@ -2213,6 +2213,22 @@ ensure_empties_part exit 1 "Ensure empties part"
   part str The part the ensure names.
   features num How many features it holds, which the ensure would delete.
 
+note_too_long exit 1 "Note too long"
+  limit num The most characters a note holds.
+  length num The note's characters.
+  instruction str The instruction as written.
+
+title_block_property_unset exit 1 "Title block property unset"
+  field str The title-block field: `title`, `number`, `revision`, `date` or `organisation`.
+  property str The `{property}` its template names that nothing sets.
+  layer str The style that set the field: `project` or `organisation`.
+  template str The field's template as the style writes it.
+
+release_branch_missing exit 1 "Release branch missing"
+  release_branch str The release branch the PDM settings name.
+  current str The branch checked out, if any.
+  branches arr The local and remote branches the repository has.
+
 reference_query_empty exit 1 "Reference query empty"
   query str The query, after `query:`; `pointer` is the field that held it.
 
