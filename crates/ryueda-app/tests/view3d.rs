@@ -157,6 +157,17 @@ fn without_ryucad_the_banner_shows_and_every_model_is_a_placeholder() {
     assert!(h.query_by_label("Open in ryucad").is_none());
 }
 
+/// The part designated `d` in the 3D board.
+fn designated<'a>(
+    m: &'a ryueda_app::core::view3d::Board3d,
+    d: &str,
+) -> &'a ryueda_app::core::view3d::Part3d {
+    m.parts
+        .iter()
+        .find(|p| p.designator == d)
+        .unwrap_or_else(|| panic!("{d} in 3D"))
+}
+
 /// The 3D view's rect, once drawn.
 fn view_rect(h: &Harness<'static, App>) -> egui::Rect {
     h.query_all_by(|n| {
@@ -195,7 +206,7 @@ fn a_click_on_u1_in_3d_selects_it_and_a_move_moves_it_without_a_mesh_asked() {
     let at = {
         let w = h.state().opened().unwrap();
         let v = &w.view3d;
-        let u1 = v.model.as_ref().unwrap().part("buck:U1").expect("U1 in 3D");
+        let u1 = designated(v.model.as_ref().unwrap(), "U1");
         let i = &u1.models[0];
         let g = &v.meshes[&i.key].geom;
         let c = [0, 1, 2].map(|k| f64::from((g.lo[k] + g.hi[k]) / 2.0));
@@ -219,14 +230,16 @@ fn a_click_on_u1_in_3d_selects_it_and_a_move_moves_it_without_a_mesh_asked() {
         });
         h.step();
     }
+    // A part's reference is `<board id>:<designator>`.
+    let u1 = format!("{}:U1", common::buck_board::BOARD);
     frames_to(&mut h, "U1 selected", |a| {
-        a.opened().is_some_and(|w| w.selection == ["buck:U1"])
+        a.opened().is_some_and(|w| w.selection == [u1.as_str()])
     });
     // The agent moves L1: it moves in 3D, its mesh the one held.
     let (before, held) = {
         let w = h.state().opened().unwrap();
         let m = w.view3d.model.as_ref().unwrap();
-        let l1 = m.part("buck:L1").unwrap();
+        let l1 = designated(m, "L1");
         (
             l1.models[0].matrix[3][0],
             Arc::clone(&w.view3d.meshes[&l1.models[0].key]),
@@ -240,11 +253,10 @@ fn a_click_on_u1_in_3d_selects_it_and_a_move_moves_it_without_a_mesh_asked() {
     frames_to(&mut h, "L1 moved in 3D", |a| {
         a.opened()
             .and_then(|w| w.view3d.model.as_ref())
-            .and_then(|m| m.part("buck:L1"))
-            .is_some_and(|p| (p.models[0].matrix[3][0] - before).abs() > 1e-4)
+            .is_some_and(|m| (designated(m, "L1").models[0].matrix[3][0] - before).abs() > 1e-4)
     });
     let w = h.state().opened().unwrap();
-    let l1 = w.view3d.model.as_ref().unwrap().part("buck:L1").unwrap();
+    let l1 = designated(w.view3d.model.as_ref().unwrap(), "L1");
     assert!(
         Arc::ptr_eq(&held, &w.view3d.meshes[&l1.models[0].key]),
         "L1's mesh was asked again"
