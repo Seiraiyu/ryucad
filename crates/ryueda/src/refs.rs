@@ -581,6 +581,13 @@ fn read(p: &Project, text: &str, want: Want) -> Result<(String, Option<Error>)> 
     {
         return Ok((text.to_owned(), None));
     }
+    // `rail/<id>`, as output writes a pin's rail (`write::node_text`).
+    if let Some(r) = text.strip_prefix("rail/")
+        && matches!(want, Want::Rail | Want::Node | Want::Net | Want::Any)
+        && let Some(c) = rail(p, r)
+    {
+        return Ok((c, None));
+    }
     // `rail:<id or name>`.
     if let Some(r) = text.strip_prefix("rail:")
         && matches!(want, Want::Rail | Want::Node | Want::Net | Want::Any)
@@ -612,21 +619,17 @@ fn read(p: &Project, text: &str, want: Want) -> Result<(String, Option<Error>)> 
             return Err(not_found(p, text, want));
         }
         if let Some(d) = p.conn.designs.keys().find(|k| k.as_str() == prefix) {
+            // A flattened net's ID, as the netlist and ERC name it: kept.
+            if want == Want::Any
+                && crate::netlist::flattened(p, d)
+                    .is_ok_and(|nl| nl.nets.iter().any(|n| n.id == text))
+            {
+                return Ok((text.to_owned(), None));
+            }
             if matches!(want, Want::Component | Want::Pin | Want::Any) {
-                // The longest leading path naming an occurrence; what
-                // follows is its pin.
-                let parts: Vec<&str> = rest.split('/').collect();
-                for n in (1..=parts.len()).rev() {
-                    let label = parts[..n].join("/");
-                    let pin = (n < parts.len()).then(|| parts[n..].join("/"));
-                    let pin = match want {
-                        Want::Component => None,
-                        _ => pin,
-                    };
-                    let hits = by_label(p, d, &label, pin.as_deref());
-                    if !hits.is_empty() {
-                        return one(p, text, want, hits).map(|c| (c, None));
-                    }
+                let hits = by_path(p, d, rest, want);
+                if !hits.is_empty() {
+                    return one(p, text, want, hits).map(|c| (c, None));
                 }
             }
             return Err(not_found(p, text, want));
@@ -710,13 +713,40 @@ fn read(p: &Project, text: &str, want: Want) -> Result<(String, Option<Error>)> 
         }
     }
     if matches!(want, Want::Component | Want::Pin | Want::Any) {
-        let hits = match want {
+        let mut hits = match want {
             Want::Component => by_refdes(p, text.split('/').next().unwrap_or(text)),
             _ => by_refdes(p, text),
         };
+        // An occurrence's path in its design (`s1/c1`, `s1/c1/2`), as a
+        // board's occurrences print it.
+        if hits.is_empty() {
+            for d in p.conn.designs.keys() {
+                hits.extend(by_path(p, d, text, want));
+            }
+        }
         return one(p, text, want, hits).map(|c| (c, None));
     }
     Err(not_found(p, text, want))
+}
+
+/// The occurrence of design `d` the longest leading part of `rest` names
+/// (a designator or a path in the design), as block references, what
+/// follows being its pin unless `want` is a component.
+fn by_path(p: &Project, d: &Id, rest: &str, want: Want) -> Vec<String> {
+    let parts: Vec<&str> = rest.split('/').collect();
+    for n in (1..=parts.len()).rev() {
+        let label = parts[..n].join("/");
+        let pin = (n < parts.len()).then(|| parts[n..].join("/"));
+        let pin = match want {
+            Want::Component => None,
+            _ => pin,
+        };
+        let hits = by_label(p, d, &label, pin.as_deref());
+        if !hits.is_empty() {
+            return hits;
+        }
+    }
+    Vec::new()
 }
 
 #[cfg(test)]

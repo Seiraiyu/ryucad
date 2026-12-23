@@ -174,18 +174,42 @@ pub fn stand(p: &Project, anchor: &str) -> Result<Value> {
 
 /// `resolve`: each of `anchors` as [`stand`] answers it, in order;
 /// the first malformed one refuses the whole call.
+///
+/// Text that isn't an anchor but names something in a form ryueda prints
+/// (ryueda 15.D: `R1`, `pico:c17/2`, `mitayi/V_EN`, `rail/v3v3`) is
+/// answered `{ref, stands: true, canonical, kind}`, its canonical form
+/// as [`crate::refs::any`] reads it; anchors answer as they always did.
 pub fn stand_all(p: &Project, anchors: &[String]) -> Result<Value> {
+    let mut read: std::collections::BTreeMap<&str, String> = Default::default();
     for a in anchors {
-        if board_split(a)?.is_none() {
-            split(a)?;
+        if board_split(a)?.is_none()
+            && let Err(e) = split(a)
+        {
+            match crate::refs::any(p, a, crate::refs::Want::Any) {
+                Ok(c) => {
+                    read.insert(a.as_str(), c);
+                }
+                Err(_) => return Err(e),
+            }
         }
     }
     let mut seen = Boards::new();
     let refs: Vec<Value> = anchors
         .iter()
-        .map(|a| match board_split(a)? {
-            Some((board, owner)) => stand_board(p, a, board, owner, &mut seen),
-            None => stand(p, a),
+        .map(|a| {
+            if let Some(c) = read.get(a.as_str()) {
+                let kind = match crate::refs::resolve(p, c) {
+                    Ok(r) => json!(r.kind),
+                    Err(_) if c.starts_with("lib/") => json!("libcomp"),
+                    Err(_) if crate::dreview::record::on_board(p, c) => json!("board"),
+                    Err(_) => json!("net"),
+                };
+                return Ok(json!({"ref": a, "stands": true, "canonical": c, "kind": kind}));
+            }
+            match board_split(a)? {
+                Some((board, owner)) => stand_board(p, a, board, owner, &mut seen),
+                None => stand(p, a),
+            }
         })
         .collect::<Result<_>>()?;
     Ok(json!({"refs": refs}))

@@ -27489,3 +27489,91 @@ fn review_record_ref_unchanged() {
     let a: Vec<&str> = a.iter().map(String::as_str).collect();
     p.fails(&a, "ref_unresolved", 1);
 }
+
+/// Every string a command printed under a key that names an object
+/// (`refs`, `reference`, `pin`, `ref`), with where it was printed.
+fn printed_refs(v: &Value, at: &str, out: &mut Vec<(String, String)>) {
+    match v {
+        Value::Object(o) => {
+            for (k, x) in o {
+                match (k.as_str(), x) {
+                    ("refs", Value::Array(a)) => out.extend(
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .map(|s| (s.to_owned(), at.to_owned())),
+                    ),
+                    ("reference" | "pin" | "ref", Value::String(s)) => {
+                        out.push((s.clone(), at.to_owned()))
+                    }
+                    _ => printed_refs(x, at, out),
+                }
+            }
+        }
+        Value::Array(a) => a.iter().for_each(|x| printed_refs(x, at, out)),
+        _ => {}
+    }
+}
+
+/// ryueda 15.D: every reference ERC, DRC, lint, the review brief, the
+/// netlist, `board show` and `component show` print is read back by
+/// `resolve` (#1555): what an agent holds from an answer, it can give.
+#[test]
+fn every_printed_ref_resolves() {
+    let breakout = breakout_with_main();
+    breakout.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    for p in [
+        breakout,
+        Pair::fixture("buck-board"),
+        Pair::fixture("rp2040-placed"),
+    ] {
+        let mut printed = Vec::new();
+        let mut run = |args: &[&str]| {
+            let (_, v) = p.run_in(&p.direct, "board", args);
+            printed_refs(&v["result"], &args.join(" "), &mut printed);
+        };
+        for args in [&["erc"][..], &["lint"], &["review", "brief"], &["netlist"]] {
+            run(args);
+        }
+        let (_, list) = p.run_in(&p.direct, "board", &["board", "list"]);
+        for b in list["result"]["boards"].as_array().unwrap() {
+            let id = b["id"].as_str().unwrap();
+            run(&["board", "drc", id]);
+            run(&["board", "show", id, "--pads"]);
+        }
+        let (_, nl) = p.run_in(&p.direct, "board", &["netlist"]);
+        let first = nl["result"]["components"][0]["reference"]
+            .as_str()
+            .or_else(|| nl["result"]["occurrences"][0]["reference"].as_str())
+            .map(str::to_owned);
+        if let Some(c) = first {
+            run(&["component", "show", &c]);
+        }
+        // A board's own file reference (`board/<id>`) names the board,
+        // which board commands take by its ID.
+        printed.retain(|(r, _)| !r.starts_with("board/"));
+        printed.sort();
+        printed.dedup_by(|a, b| a.0 == b.0);
+        assert!(printed.len() > 10, "{printed:?}");
+        for chunk in printed.chunks(200) {
+            let mut args = vec!["resolve"];
+            args.extend(chunk.iter().map(|(r, _)| r.as_str()));
+            let (code, v) = p.run_in(&p.direct, "board", &args);
+            if code != 0 {
+                let bad = v["error"]["details"]["ref"]
+                    .as_str()
+                    .or(v["error"]["details"]["reference"].as_str())
+                    .unwrap_or_default();
+                let from = chunk.iter().find(|(r, _)| r == bad).map(|x| x.1.as_str());
+                panic!("{bad} (printed by {from:?}) doesn't resolve: {v}");
+            }
+            for (x, (r, from)) in v["result"]["refs"].as_array().unwrap().iter().zip(chunk) {
+                assert_eq!(x["ref"], r.as_str(), "{x}");
+                // A gone anchor is still read: it names what took it away.
+                assert!(
+                    x["stands"] == true || x.get("removed_in").is_some() || x["gone"] == true,
+                    "{r} (printed by {from}): {x}"
+                );
+            }
+        }
+    }
+}
