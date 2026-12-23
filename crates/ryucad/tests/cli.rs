@@ -10028,6 +10028,29 @@ fn boms_from_the_cli() {
          1,1,100,\"Bolt, M4\",bolt,working,2,each,make,,\n\
          2,2,300,,tube,working,0.6,m,make,,\n"
     );
+    // ryucad 50.D: the workbook, by its .xlsx suffix or --format xlsx,
+    // written where --out says; the same bytes in process and by a daemon.
+    let v = p.ok(&["bom", "--out", "out/bom.xlsx"]);
+    assert!(v["out"].as_str().unwrap().ends_with("bom.xlsx"), "{v}");
+    assert!(v["bytes"].as_u64().unwrap() > 0, "{v}");
+    let book = fs::read(p.direct.join("out/bom.xlsx")).unwrap();
+    assert_eq!(book, fs::read(p.daemon.join("out/bom.xlsx")).unwrap());
+    let sheets: std::collections::BTreeMap<String, Vec<u8>> =
+        ryupdm::package::zip::read(&book, 1 << 24, &[])
+            .unwrap()
+            .into_iter()
+            .collect();
+    let indented = String::from_utf8(sheets["xl/worksheets/sheet1.xml"].clone()).unwrap();
+    assert!(indented.contains("<t>Bolt, M4</t>"), "{indented}");
+    assert!(indented.contains("<v>0.6</v>"), "{indented}");
+    p.ok(&["bom", "frame", "--format", "xlsx", "--out", "out/b2.XLSX"]);
+    assert_eq!(fs::read(p.direct.join("out/b2.XLSX")).unwrap(), book);
+    p.fails(&["bom", "--format", "xlsx"], "usage", 2);
+    p.fails(
+        &["bom", "--flat", "--out", "out/flat.xlsx"],
+        "invalid_param",
+        1,
+    );
     // Item numbers: set together, refused when they would clash, compacted,
     // and each change undone whole.
     let v = p.ok(&["bom", "renumber", "frame", "bolt=5", "tube=1"]);
