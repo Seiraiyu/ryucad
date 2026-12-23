@@ -7230,6 +7230,122 @@ fn deps_projects() -> (tempfile::TempDir, tempfile::TempDir) {
 /// Every file's bytes but the record's, and the manifest with what names
 /// commits left out: a record names the build that made it, so commits
 /// differ between a development and a stamped build.
+/// ryucad 50.D: BOM workbooks' bytes: each seeded structure's Indented and
+/// Flat sheets (the boms section's seeds), then one priced workbook with
+/// a JLCMC sheet, from a cache written here (no network).
+fn bom_xlsx_section(golden: &mut Golden) {
+    use ryucad::components::cache::{Break, Model, Series, write_series};
+    use ryucad::doc::assembly::Rev;
+    use ryucad::doc::project::Project;
+    use ryupdm::bom::{self, xlsx};
+    use ryupdm::structure::{Cache, Reader};
+    use serde_json::{Value, json};
+    let mut s = golden.section("bom_xlsx");
+    let mut g = Lcg::new(0x626f_6d30);
+    for _ in 0..64 {
+        let bytes: Vec<u8> = (0..64).map(|_| g.next_u64() as u8).collect();
+        let st = ryucad_doc::doc::fixtures::structure(&bytes);
+        let project = Project::load_from(std::path::Path::new(""), &st.files).unwrap();
+        let config = ryupdm::config::Config::read(&st.files).unwrap();
+        let mut cache = Cache::new();
+        let mut r = Reader::new(&st.files, &project, None, None, &mut cache);
+        for part in project.parts.keys() {
+            let row = bom::tree(&mut r, part, &Rev::Working, None).unwrap();
+            let rows = bom::flat(&row, &config);
+            let book = xlsx::write(&[
+                xlsx::tree(&row, &config, None),
+                xlsx::flat(&rows, &config, None),
+            ])
+            .unwrap();
+            s.bytes(&book);
+        }
+    }
+    let call = |s: &mut ryucad::session::Session, m: &str, p: Value| {
+        ryucad::server::handle(s, ryucad::proto::Request::from_rpc(m, Some(p)).unwrap())
+            .unwrap_or_else(|e| panic!("{m}: {e}"))
+    };
+    let dir = tempfile::tempdir().unwrap();
+    ryucad::server::init(dir.path(), None).unwrap();
+    let m = json!({"default_unit": "mm", "format": 2, "kind": "ryucad.project",
+                   "project": ryucad::doc::id::ProjectId::from_bytes([7; 16])});
+    ryucad::doc::project::write_json(&dir.path().join("ryucad.json"), &m).unwrap();
+    ryucad::doc::project::write_json(
+        &dir.path().join("components.json"),
+        &json!({"format": 1, "kind": "ryucad.components", "series": {
+            "EDLA": {"family": "socket_head_screw", "sizes": {"M3": {
+                "head_diameter": "5.5 mm", "head_height": "3 mm",
+                "socket_across_flats": "2.5 mm", "socket_depth": "1.3 mm"}}}}}),
+    )
+    .unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let model = |mpn: &str, unit: &str| Model {
+        mpn: mpn.into(),
+        code: "EDLA-S1".into(),
+        params: Default::default(),
+        prices: vec![Break {
+            quantity: 1,
+            unit: unit.into(),
+        }],
+    };
+    write_series(
+        cache.path(),
+        &Series {
+            source: "jlcmc".into(),
+            series: "EDLA".into(),
+            title: "Socket head".into(),
+            category: "E02".into(),
+            url: "https://jlcmc.com/product/s/E02/EDLA/x".into(),
+            datasheet: String::new(),
+            currency: "USD".into(),
+            fetched_at: 0,
+            attributes: Default::default(),
+            models: vec![
+                model("EDLA-S1-M3-L8", "0.0105"),
+                model("EDLA-S1-M3-L12", "0.0120"),
+            ],
+        },
+    )
+    .unwrap();
+    let mut session = ryucad::session::Session::open(dir.path()).unwrap();
+    session.set_components_root(cache.path().to_path_buf());
+    call(
+        &mut session,
+        "part.create",
+        json!({"part": "frame", "kind": "assembly"}),
+    );
+    for (mpn, id) in [
+        ("EDLA-S1-M3-L8", "a"),
+        ("EDLA-S1-M3-L8", "b"),
+        ("EDLA-S1-M3-L12", "c"),
+    ] {
+        call(
+            &mut session,
+            "components.place",
+            json!({"source": mpn, "into": "frame", "id": id}),
+        );
+    }
+    let a = ryucad::bom::workbook_answer(
+        &mut session,
+        &ryucad::bom::Ask {
+            part: Some("frame"),
+            rev: None,
+            flat: false,
+            depth: None,
+            format: Some("xlsx"),
+            prices: true,
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        a.result["prices"]["total"],
+        json!({"USD": "0.033"}),
+        "{}",
+        a.result
+    );
+    s.bytes(&a.binary.unwrap());
+}
+
 fn packages_section(golden: &mut Golden) {
     use serde_json::{Value, json};
     let mut s = golden.section("packages");
@@ -8924,6 +9040,7 @@ sections! {
     pdm => pdm_section(&mut golden),
     pdm_teams => pdm_teams_section(&mut golden),
     boms => boms_section(&mut golden),
+    bom_xlsx => bom_xlsx_section(&mut golden),
     assemblies => assemblies_section(&mut golden),
     mates => mates_section(&mut golden),
     limits => limits_section(&mut golden),
