@@ -497,30 +497,7 @@ fn edge_ends(s: &mut Session, f: &str, solid: &str) -> Vec<(String, [f64; 3], [f
 /// under the pocket"; it is 13 mm from the underside and changes nothing
 /// there.
 fn pedestal_1786(s: &mut Session, w: f64) {
-    sketch_at(s, "o", 0.0, squircle_sketch(45.5, 200.0, 19.25, None));
-    add(
-        s,
-        json!({"type": "extrude", "id": "sleeve", "sketch": "o", "extent": {"length": 38}}),
-    );
-    let grown = 4.0 * ryukei::math::tan(5.0_f64.to_radians());
-    sketch_at(s, "k0", 35.0, squircle_sketch(41.5, 196.0, 14.26, None));
-    sketch_at(
-        s,
-        "k1",
-        39.0,
-        squircle_sketch(41.5 + grown, 196.0 + grown, 14.26 + grown, None),
-    );
-    add(
-        s,
-        json!({"type": "loft", "id": "pocket", "sections": ["k0", "k1"],
-               "operation": "cut", "targets": ["sleeve"]}),
-    );
-    sketch_at(s, "b", -1.0, squircle_sketch(38.5, 193.0, 11.26, None));
-    add(
-        s,
-        json!({"type": "extrude", "id": "bore", "sketch": "b", "extent": {"length": 36},
-               "operation": "cut", "targets": ["sleeve"]}),
-    );
+    pedestal_sleeve(s);
     add(
         s,
         json!({"type": "box", "id": "opening", "operation": "cut", "targets": ["sleeve"],
@@ -681,4 +658,135 @@ fn a_slanted_rim_is_filleted_past_half_its_curvature_or_says_how_curved_it_is() 
             "{hint}"
         );
     }
+}
+
+/// The pedestal's sleeve before its opening (part `p`, solid `sleeve`):
+/// the outer squircle (R200 sides, R19.25 corners, 91 mm across) 38 mm
+/// tall; the pocket a loft between the bore's outline offset 3 mm at the
+/// ledge (z = 35) and that outline grown at a 5° draft to z = 39, past the
+/// top; the bore (R193 sides, R11.26 corners) up through the bottom to
+/// z = 35.
+fn pedestal_sleeve(s: &mut Session) {
+    sketch_at(s, "o", 0.0, squircle_sketch(45.5, 200.0, 19.25, None));
+    add(
+        s,
+        json!({"type": "extrude", "id": "sleeve", "sketch": "o", "extent": {"length": 38}}),
+    );
+    let grown = 4.0 * ryukei::math::tan(5.0_f64.to_radians());
+    sketch_at(s, "k0", 35.0, squircle_sketch(41.5, 196.0, 14.26, None));
+    sketch_at(
+        s,
+        "k1",
+        39.0,
+        squircle_sketch(41.5 + grown, 196.0 + grown, 14.26 + grown, None),
+    );
+    add(
+        s,
+        json!({"type": "loft", "id": "pocket", "sections": ["k0", "k1"],
+               "operation": "cut", "targets": ["sleeve"]}),
+    );
+    sketch_at(s, "b", -1.0, squircle_sketch(38.5, 193.0, 11.26, None));
+    add(
+        s,
+        json!({"type": "extrude", "id": "bore", "sketch": "b", "extent": {"length": 36},
+               "operation": "cut", "targets": ["sleeve"]}),
+    );
+}
+
+/// #1844's pedestal: `pedestal_sleeve`, and the opening `w` mm wide cut
+/// through the +y wall by a sketch on a plane facing −y (its x along x,
+/// its y up z): the sides at x = ±w/2 up to the top line at z = 22 mm,
+/// sharp, and the bottom corners flared on R3 arcs out to x = ±(w/2 + 3)
+/// at the underside, as design 1531's `mk5.sh` cut it.
+fn pedestal_1844(s: &mut Session, w: f64) {
+    pedestal_sleeve(s);
+    let (h, f) = (w / 2.0, w / 2.0 + 3.0);
+    add(
+        s,
+        json!({"type": "sketch", "id": "w",
+               "placement": {"origin": [0, 60, 0], "z": [0, -1, 0], "x": [1, 0, 0]}}),
+    );
+    must(
+        s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "w", "ops": [
+            {"op": "add", "id": "p1", "type": "point", "at": [f, -1]},
+            {"op": "add", "id": "p2", "type": "point", "at": [f, 0]},
+            {"op": "add", "id": "c1", "type": "point", "at": [f, 3]},
+            {"op": "add", "id": "p3", "type": "point", "at": [h, 3]},
+            {"op": "add", "id": "p4", "type": "point", "at": [h, 22]},
+            {"op": "add", "id": "p5", "type": "point", "at": [-h, 22]},
+            {"op": "add", "id": "p6", "type": "point", "at": [-h, 3]},
+            {"op": "add", "id": "c2", "type": "point", "at": [-f, 3]},
+            {"op": "add", "id": "p7", "type": "point", "at": [-f, 0]},
+            {"op": "add", "id": "p8", "type": "point", "at": [-f, -1]},
+            {"op": "add", "id": "l1", "type": "line", "start": "p1", "end": "p2"},
+            {"op": "add", "id": "a1", "type": "arc", "center": "c1", "start": "p3", "end": "p2"},
+            {"op": "add", "id": "l2", "type": "line", "start": "p3", "end": "p4"},
+            {"op": "add", "id": "l3", "type": "line", "start": "p4", "end": "p5"},
+            {"op": "add", "id": "l4", "type": "line", "start": "p5", "end": "p6"},
+            {"op": "add", "id": "a2", "type": "arc", "center": "c2", "start": "p7", "end": "p6"},
+            {"op": "add", "id": "l5", "type": "line", "start": "p7", "end": "p8"},
+            {"op": "add", "id": "l6", "type": "line", "start": "p8", "end": "p1"}
+        ]}),
+    );
+    add(
+        s,
+        json!({"type": "extrude", "id": "opening", "sketch": "w", "extent": {"length": 30},
+               "operation": "cut", "targets": ["sleeve"]}),
+    );
+    must(s, "rebuild", json!({"part": "p"}));
+}
+
+/// #1844: the pedestal at W = 50 with its opening's top corners sharp and
+/// its bottom corners flared, and 1 mm on every convex edge, the opening's
+/// top corners included. The edges are found by where they are: the rims
+/// at z = 0 and 38, the bore's top rim at 35 (inside 39 mm of the axis),
+/// and every edge round the opening up to z = 22 except the lines along y
+/// (the top corners' concave edges and the flares' seams). The solved
+/// flare leaves two 0.01 mm edges on the left, so 44, not the issue's 42.
+/// On main the top corners' fillets were refused: a single upright's end
+/// can't be capped by the top arc's circle carried on, and the strip check
+/// took the top arc's far end for its near one.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn the_pedestals_sharp_opening_corners_take_a_uniform_pass() {
+    let (_dir, mut s) = project();
+    pedestal_1844(&mut s, 50.0);
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    let reach = |p: [f64; 3]| p[0].abs().max(p[1].abs());
+    let mut one = Vec::new();
+    for (r, p, q) in edge_ends(&mut s, "opening", "sleeve") {
+        let both = |z: f64| near(p[2], z) && near(q[2], z);
+        let along_y = near(p[0], q[0]) && near(p[2], q[2]);
+        let round_the_opening =
+            p[1] > 29.0 && q[1] > 29.0 && p[2] < 22.0 + 1e-6 && q[2] < 22.0 + 1e-6;
+        if !along_y
+            && (both(0.0)
+                || both(38.0)
+                || (both(35.0) && reach(p) < 39.0 && reach(q) < 39.0)
+                || round_the_opening)
+        {
+            one.push(r);
+        }
+    }
+    assert_eq!(one.len(), 44, "{one:?}");
+    add(
+        &mut s,
+        json!({"type": "fillet", "id": "f", "radius": 1, "edges": one}),
+    );
+    if let Err(e) = call(&mut s, "rebuild", json!({"part": "p"})) {
+        let failed = e.details["parts"][0]["features"].as_array().map(|f| {
+            f.iter()
+                .filter_map(|x| x.get("error"))
+                .cloned()
+                .collect::<Vec<_>>()
+        });
+        panic!("{failed:?}");
+    }
+    let b = solid_body(&mut s, "f", "sleeve");
+    assert_eq!(ryukei::check::check_intersections(&b), []);
 }
