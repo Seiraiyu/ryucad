@@ -928,6 +928,18 @@ const WRITES: &[(&str, Dry)] = &[
         Dry::Run(&["review", "record", "resolve", "r1", "{finding}"]),
     ),
     (
+        "review.record.edit",
+        Dry::Run(&[
+            "review",
+            "record",
+            "edit",
+            "r1",
+            "{finding}",
+            "--severity",
+            "error",
+        ]),
+    ),
+    (
         "board.create",
         Dry::Run(&[
             "board", "create", "Two", "--design", "board", "--rect", "30,20", "--id", "two",
@@ -21976,6 +21988,194 @@ fn an_adopted_finding_clears_when_its_check_stops_reporting_it() {
     assert_eq!((bytes(&p.direct), bytes(&p.daemon)), before);
     let r = p.ok(&["review", "record", "resolve", "r1", &fid]);
     assert_eq!(r["record"]["findings"][&fid]["reason"], "cleared", "{r}");
+}
+
+/// A breakout review with one finding of its own, recorded: the pair,
+/// and the finding's ID.
+fn a_review_with_a_finding() -> (Pair, String) {
+    let p = Pair::breakout();
+    p.ok(&["review", "record", "add", "--id", "r1"]);
+    let f = p.ok(&[
+        "review",
+        "record",
+        "finding",
+        "r1",
+        "--code",
+        "review_note",
+        "--ref",
+        "breakout/r1",
+        "--message",
+        "the pull-up looks weak",
+    ]);
+    (p, f["finding"].as_str().unwrap().to_owned())
+}
+
+/// `review record edit` (ryueda 22.F, #1558): a finding's severity and
+/// message changed in place, its ID kept, and undone again.
+#[test]
+fn a_recorded_finding_is_edited_in_place() {
+    let (p, fid) = a_review_with_a_finding();
+    let before = fs::read(p.daemon.join("board/review/r1.json")).unwrap();
+    let e = p.ok(&[
+        "review",
+        "record",
+        "edit",
+        "r1",
+        &fid,
+        "--severity",
+        "error",
+        "--message",
+        "the pull-up is too weak for 400 kHz",
+    ]);
+    assert_eq!(e["finding"], json!(fid), "{e}");
+    let rec = &e["record"]["findings"][&fid];
+    assert_eq!(rec["severity"], "error", "{e}");
+    assert_eq!(rec["message"], "the pull-up is too weak for 400 kHz", "{e}");
+    assert_eq!(rec["code"], "review_note", "{e}");
+    assert!(e.get("unlinked").is_none(), "{e}");
+    p.fails(
+        &["review", "record", "edit", "r1", &fid],
+        "invalid_param",
+        1,
+    );
+    let (code, u) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{u}");
+    assert_eq!(
+        fs::read(p.daemon.join("board/review/r1.json")).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn editing_refs_resolves_them() {
+    let (p, fid) = a_review_with_a_finding();
+    let before = fs::read(p.direct.join("board/review/r1.json")).unwrap();
+    p.fails(
+        &[
+            "review",
+            "record",
+            "edit",
+            "r1",
+            &fid,
+            "--add-ref",
+            "breakout/r99",
+        ],
+        "ref_unresolved",
+        1,
+    );
+    assert_eq!(
+        fs::read(p.direct.join("board/review/r1.json")).unwrap(),
+        before
+    );
+    let e = p.ok(&[
+        "review",
+        "record",
+        "edit",
+        "r1",
+        &fid,
+        "--add-ref",
+        "breakout/r2",
+    ]);
+    assert_eq!(
+        e["record"]["findings"][&fid]["refs"],
+        json!(["breakout/r1", "breakout/r2"]),
+        "{e}"
+    );
+    let e = p.ok(&[
+        "review",
+        "record",
+        "edit",
+        "r1",
+        &fid,
+        "--remove-ref",
+        "breakout/r1",
+    ]);
+    assert_eq!(
+        e["record"]["findings"][&fid]["refs"],
+        json!(["breakout/r2"]),
+        "{e}"
+    );
+    let e = p.ok(&[
+        "review",
+        "record",
+        "edit",
+        "r1",
+        &fid,
+        "--ref",
+        "breakout/r1",
+    ]);
+    assert_eq!(
+        e["record"]["findings"][&fid]["refs"],
+        json!(["breakout/r1"]),
+        "{e}"
+    );
+}
+
+#[test]
+fn editing_an_adopted_findings_code_unlinks_it() {
+    let p = Pair::breakout();
+    p.ok(&["disconnect", "breakout/r1/1"]);
+    let erc = p.ok(&["erc"]);
+    let from = erc["designs"][0]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["code"] == "pin_unconnected")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    p.ok(&["review", "record", "add", "--id", "r1"]);
+    let a = p.ok(&["review", "record", "finding", "r1", "--from", &from]);
+    let fid = a["finding"].as_str().unwrap().to_owned();
+    // A message alone keeps it adopted.
+    let e = p.ok(&[
+        "review",
+        "record",
+        "edit",
+        "r1",
+        &fid,
+        "--message",
+        "R1 floats",
+    ]);
+    assert_eq!(
+        e["record"]["findings"][&fid]["from"]["id"],
+        json!(from),
+        "{e}"
+    );
+    assert!(e.get("unlinked").is_none(), "{e}");
+    let e = p.ok(&[
+        "review",
+        "record",
+        "edit",
+        "r1",
+        &fid,
+        "--code",
+        "review_note",
+    ]);
+    assert_eq!(e["unlinked"], true, "{e}");
+    assert!(e["record"]["findings"][&fid].get("from").is_none(), "{e}");
+}
+
+#[test]
+fn edit_takes_dry_run() {
+    let (p, fid) = a_review_with_a_finding();
+    let before = fs::read(p.direct.join("board/review/r1.json")).unwrap();
+    let d = p.ok(&[
+        "review",
+        "record",
+        "edit",
+        "r1",
+        &fid,
+        "--severity",
+        "error",
+        "--dry-run",
+    ]);
+    assert_eq!(d["dry_run"], true, "{d}");
+    assert_eq!(
+        fs::read(p.direct.join("board/review/r1.json")).unwrap(),
+        before
+    );
 }
 
 #[test]

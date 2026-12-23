@@ -6126,6 +6126,33 @@ enum ReviewRecordCmd {
         #[command(flatten)]
         expect: Expect,
     },
+    /// Edit a recorded finding in place, its ID kept: --code, --severity,
+    /// --message, --ref (repeat; replaces its refs), --add-ref and
+    /// --remove-ref. Its refs must resolve as `finding`'s do. An adopted
+    /// finding (`--from`) whose code or refs change is unlinked: your
+    /// own finding from then on. --dry-run judges it without writing.
+    Edit {
+        review: String,
+        finding: String,
+        #[arg(long)]
+        code: Option<String>,
+        #[arg(long)]
+        severity: Option<String>,
+        #[arg(long)]
+        message: Option<String>,
+        #[arg(
+            long = "ref",
+            value_name = "REF",
+            conflicts_with_all = ["add_refs", "remove_refs"]
+        )]
+        refs: Vec<String>,
+        #[arg(long = "add-ref", value_name = "REF")]
+        add_refs: Vec<String>,
+        #[arg(long = "remove-ref", value_name = "REF")]
+        remove_refs: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
     /// Resolve a recorded finding (it was fixed), optionally saying how.
     Resolve {
         review: String,
@@ -9336,6 +9363,27 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 finding: finding.clone(),
                 waive: true,
                 reason: Some(reason.clone()),
+                expected_revision: expect.expect.clone(),
+            },
+            ReviewRecordCmd::Edit {
+                review,
+                finding,
+                code,
+                severity,
+                message,
+                refs,
+                add_refs,
+                remove_refs,
+                expect,
+            } => Request::ReviewRecordEdit {
+                review: review.clone(),
+                finding: finding.clone(),
+                code: code.clone(),
+                severity: severity.clone(),
+                message: message.clone(),
+                refs: (!refs.is_empty()).then(|| refs.clone()),
+                add_refs: add_refs.clone(),
+                remove_refs: remove_refs.clone(),
                 expected_revision: expect.expect.clone(),
             },
             ReviewRecordCmd::List => Request::ReviewRecordList {},

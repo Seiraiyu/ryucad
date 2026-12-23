@@ -480,33 +480,11 @@ pub fn finding(session: &mut Session, review: &str, n: &New) -> Result<Value> {
     let p = session.project();
     let code = match &found {
         Some(f) => f.code,
-        None => {
-            let text = n.code.unwrap_or_default();
-            serde_json::from_value::<Code>(json!(text))
-                .ok()
-                .filter(|c| takes(*c))
-                .ok_or_else(|| {
-                    Error::new(
-                        Code::InvalidParam,
-                        format!("{text} isn't a review finding's code: it takes {TAKES}"),
-                    )
-                    .with("param", "code")
-                })?
-        }
+        None => code_of(n.code.unwrap_or_default())?,
     };
     let severity = match (n.severity, &found) {
         (None, Some(f)) => f.severity,
-        (s, _) => match s.unwrap_or("warning") {
-            "error" => Severity::Error,
-            "warning" => Severity::Warning,
-            other => {
-                return Err(Error::new(
-                    Code::InvalidParam,
-                    format!("a finding's severity is error or warning, not {other}"),
-                )
-                .with("param", "severity"));
-            }
-        },
+        (s, _) => severity_of(s.unwrap_or("warning"))?,
     };
     let given = match &found {
         Some(f) => f.refs.clone(),
@@ -568,6 +546,130 @@ pub fn finding(session: &mut Session, review: &str, n: &New) -> Result<Value> {
     );
     let mut v = write(session, &rid, &r, &format!("finding {fid}"))?;
     v["finding"] = json!(fid);
+    Ok(v)
+}
+
+/// A recorded finding's code, as `--code` gives it.
+fn code_of(text: &str) -> Result<Code> {
+    serde_json::from_value::<Code>(json!(text))
+        .ok()
+        .filter(|c| takes(*c))
+        .ok_or_else(|| {
+            Error::new(
+                Code::InvalidParam,
+                format!("{text} isn't a review finding's code: it takes {TAKES}"),
+            )
+            .with("param", "code")
+        })
+}
+
+fn severity_of(text: &str) -> Result<Severity> {
+    match text {
+        "error" => Ok(Severity::Error),
+        "warning" => Ok(Severity::Warning),
+        other => Err(Error::new(
+            Code::InvalidParam,
+            format!("a finding's severity is error or warning, not {other}"),
+        )
+        .with("param", "severity")),
+    }
+}
+
+/// What `review.record.edit` changes of a finding (ryueda 22.F).
+pub struct Edit<'a> {
+    pub code: Option<&'a str>,
+    pub severity: Option<&'a str>,
+    pub message: Option<&'a str>,
+    /// Its refs replaced.
+    pub refs: Option<&'a [String]>,
+    pub add_refs: &'a [String],
+    pub remove_refs: &'a [String],
+}
+
+/// `review.record.edit`: a recorded finding changed in place, its ID
+/// kept. Its refs resolve as [`finding`]'s must; an adopted finding whose
+/// code or refs change loses its `from` (the answer says `unlinked`).
+pub fn edit(session: &mut Session, review: &str, finding: &str, e: &Edit) -> Result<Value> {
+    let p = session.project();
+    let (rid, before) = find(p, review)?;
+    let Some(f) = before.findings.get(finding) else {
+        return Err(not_found(review, Some(finding)));
+    };
+    if e.code.is_none()
+        && e.severity.is_none()
+        && e.message.is_none()
+        && e.refs.is_none()
+        && e.add_refs.is_empty()
+        && e.remove_refs.is_empty()
+    {
+        return Err(Error::new(
+            Code::InvalidParam,
+            "nothing to edit: give --code, --severity, --message, --ref, --add-ref or --remove-ref",
+        )
+        .with("param", "finding"));
+    }
+    let mut g = f.clone();
+    if let Some(c) = e.code {
+        g.code = code_of(c)?;
+    }
+    if let Some(s) = e.severity {
+        g.severity = severity_of(s)?;
+    }
+    if let Some(m) = e.message {
+        if m.trim().is_empty() {
+            return Err(Error::new(
+                Code::InvalidParam,
+                "a finding says what it found: give a --message",
+            )
+            .with("param", "message"));
+        }
+        g.message = m.trim().to_owned();
+    }
+    if e.refs.is_some() || !e.add_refs.is_empty() || !e.remove_refs.is_empty() {
+        let mut refs: Vec<String> = match e.refs {
+            Some(r) => normalised(p, &before.design, r)?,
+            None => g.refs.clone(),
+        };
+        for r in normalised(p, &before.design, e.add_refs)? {
+            if !refs.contains(&r) {
+                refs.push(r);
+            }
+        }
+        let gone = normalised(p, &before.design, e.remove_refs)?;
+        for (given, r) in e.remove_refs.iter().zip(&gone) {
+            if !refs.contains(r) {
+                return Err(Error::new(
+                    Code::InvalidParam,
+                    format!("finding {finding} doesn't name {given}"),
+                )
+                .with("param", "remove_ref")
+                .with("reference", given));
+            }
+        }
+        refs.retain(|r| !gone.contains(r));
+        if refs.is_empty() {
+            return Err(Error::new(
+                Code::InvalidParam,
+                "a finding names what it is about: it keeps at least one ref",
+            )
+            .with("param", "ref"));
+        }
+        if let Some(r) = unresolved(p, &before.design, &refs).first() {
+            crate::refs::resolve(p, r)?;
+        }
+        g.refs = refs;
+    }
+    let unlinked = g.from.is_some() && (g.code != f.code || g.refs != f.refs);
+    if unlinked {
+        g.from = None;
+    }
+    let mut r = before.clone();
+    r.findings.insert(finding.to_owned(), g);
+    let mut v = write(session, &rid, &r, &format!("finding {finding} edited"))?;
+    v["finding"] = json!(finding);
+    if unlinked {
+        v["unlinked"] = json!(true);
+    }
     Ok(v)
 }
 

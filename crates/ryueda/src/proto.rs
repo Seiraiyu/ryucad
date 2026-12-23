@@ -2153,6 +2153,29 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
+    /// A recorded finding edited in place, its ID kept (ryueda 22.F):
+    /// its code, severity, message, or refs (`refs` replacing them,
+    /// `add_refs` and `remove_refs` changing them). An adopted finding
+    /// whose code or refs change is the reviewer's own after that.
+    #[serde(rename = "review.record.edit")]
+    ReviewRecordEdit {
+        review: String,
+        finding: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        severity: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refs: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        add_refs: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        remove_refs: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
     /// Each recorded review and its findings' counts.
     #[serde(rename = "review.record.list")]
     ReviewRecordList {},
@@ -3768,6 +3791,7 @@ impl Request {
                 | Request::ReviewRecordAdd { .. }
                 | Request::ReviewRecordFinding { .. }
                 | Request::ReviewRecordClose { .. }
+                | Request::ReviewRecordEdit { .. }
                 | Request::CommentAdd { .. }
                 | Request::CommentReply { .. }
                 | Request::CommentClaim { .. }
@@ -3968,6 +3992,7 @@ pub const WRITES: &[&str] = &[
     "review.record.add",
     "review.record.finding",
     "review.record.close",
+    "review.record.edit",
     "comment.add",
     "comment.reply",
     "comment.claim",

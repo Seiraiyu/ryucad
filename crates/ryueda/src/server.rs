@@ -2321,6 +2321,36 @@ fn dispatch(
                 },
             )
         }
+        Request::ReviewRecordEdit {
+            review,
+            finding,
+            code,
+            severity,
+            message,
+            refs,
+            add_refs,
+            remove_refs,
+            expected_revision,
+        } => {
+            check_revision(
+                "the project",
+                &session.project().revision,
+                expected_revision.as_deref(),
+            )?;
+            crate::dreview::record::edit(
+                session,
+                &review,
+                &finding,
+                &crate::dreview::record::Edit {
+                    code: code.as_deref(),
+                    severity: severity.as_deref(),
+                    message: message.as_deref(),
+                    refs: refs.as_deref(),
+                    add_refs: &add_refs,
+                    remove_refs: &remove_refs,
+                },
+            )
+        }
         Request::ReviewRecordClose {
             review,
             finding,
