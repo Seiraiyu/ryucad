@@ -2180,6 +2180,11 @@ review_stale exit 1 "Review stale"
   finding str The finding.
   refs arr Its references that no longer resolve.
 
+review_not_ready exit 1 "Review not ready"
+  review str The review whose verdict it is.
+  summary str The verdict's summary.
+  stale bool Whether the files moved since the verdict was given.
+
 review_record_not_found exit 1 "Review record not found"
   review str The review asked for.
   finding str The finding asked for, when one was.

@@ -82,6 +82,93 @@ pub struct Verdict {
     pub revision: BTreeMap<String, String>,
 }
 
+impl VerdictValue {
+    pub fn parse(text: &str) -> Result<VerdictValue> {
+        serde_json::from_value(json!(text)).map_err(|_| {
+            Error::new(
+                Code::InvalidParam,
+                format!("a verdict is ready, ready_with_changes or not_ready, not {text}"),
+            )
+            .with("param", "verdict")
+            .with("known", ["ready", "ready_with_changes", "not_ready"])
+        })
+    }
+}
+
+/// The revisions `r` names (`project`, and `board:<id>` when it has a
+/// board) as they are now: the project's without the recorded reviews
+/// ([`Project::reviewed`]), so a verdict doesn't stale itself.
+fn revisions_now(p: &Project, r: &Review) -> BTreeMap<String, String> {
+    r.revisions
+        .keys()
+        .filter_map(|k| {
+            if k == "project" {
+                return Some((k.clone(), p.reviewed.clone()));
+            }
+            let b = Id::parse(k.strip_prefix("board:")?, "board").ok()?;
+            Some((k.clone(), p.boards.get(&b)?.revision.clone()))
+        })
+        .collect()
+}
+
+/// Whether `v`, given on `r`, was given at revisions no longer current.
+fn stale(p: &Project, r: &Review, v: &Verdict) -> bool {
+    v.revision != revisions_now(p, r)
+}
+
+/// A verdict as answered: the file's, and whether it is stale.
+fn verdict_json(p: &Project, r: &Review, v: &Verdict) -> Value {
+    let mut out = json!(v);
+    out["stale"] = json!(stale(p, r, v));
+    out
+}
+
+/// `review.record.verdict`: a review's verdict, given at the revisions
+/// it names now (a verdict given again replaces it).
+pub fn verdict(session: &mut Session, review: &str, value: &str, summary: &str) -> Result<Value> {
+    let p = session.project();
+    let (rid, before) = find(p, review)?;
+    let value = VerdictValue::parse(value)?;
+    if summary.trim().is_empty() {
+        return Err(
+            Error::new(Code::InvalidParam, "a verdict says why: give --summary")
+                .with("param", "summary"),
+        );
+    }
+    let mut r = before.clone();
+    r.verdict = Some(Verdict {
+        value,
+        summary: summary.trim().to_owned(),
+        revision: revisions_now(p, before),
+    });
+    let what = json!(value);
+    write(
+        session,
+        &rid,
+        &r,
+        &format!("verdict {}", what.as_str().unwrap_or_default()),
+    )
+}
+
+/// Each design's newest verdict (ryueda 22.F): a current one over a stale
+/// one, and between verdicts alike in that, the later review ID.
+fn newest_verdicts(p: &Project) -> BTreeMap<Id, (Id, &Review, &Verdict)> {
+    let mut out: BTreeMap<Id, (Id, &Review, &Verdict)> = BTreeMap::new();
+    for (id, l) in &p.reviews {
+        let Ok(r) = &l.item else { continue };
+        let Some(v) = &r.verdict else { continue };
+        let rank = |r: &Review, v: &Verdict| !stale(p, r, v);
+        let newer = match out.get(&r.design) {
+            None => true,
+            Some((oid, or, ov)) => (rank(r, v), id) >= (rank(or, ov), oid),
+        };
+        if newer {
+            out.insert(r.design.clone(), (id.clone(), r, v));
+        }
+    }
+    out
+}
+
 /// A review.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -817,8 +904,14 @@ pub fn list(p: &Project, reads: &Reads) -> Value {
         .reviews
         .iter()
         .map(|(id, l)| match &l.item {
-            Ok(r) => json!({"review": id, "path": path_of(id), "author": r.author,
-                            "design": r.design, "findings": counts(r, id, reads)}),
+            Ok(r) => {
+                let mut v = json!({"review": id, "path": path_of(id), "author": r.author,
+                                   "design": r.design, "findings": counts(r, id, reads)});
+                if let Some(x) = &r.verdict {
+                    v["verdict"] = verdict_json(p, r, x);
+                }
+                v
+            }
             Err(e) => json!({"review": id, "path": path_of(id), "error": e}),
         })
         .collect();
@@ -858,7 +951,7 @@ pub fn show(p: &Project, review: &str, reads: &Reads) -> Result<Value> {
     let mut out = json!({"review": id, "path": path_of(&id), "author": r.author, "design": r.design,
               "revisions": r.revisions, "findings": findings, "counts": counts(r, &id, reads)});
     if let Some(v) = &r.verdict {
-        out["verdict"] = json!(v);
+        out["verdict"] = verdict_json(p, r, v);
     }
     Ok(out)
 }
@@ -909,6 +1002,27 @@ pub fn check_faults(p: &Project, design: Option<&Id>, reads: &Reads) -> Vec<Faul
                 });
             }
         }
+    }
+    // The design's newest verdict, when it says not ready (22.F): an
+    // error until a new verdict is given.
+    for (d, (id, r, v)) in newest_verdicts(p) {
+        if v.value != VerdictValue::NotReady || design.is_some_and(|x| *x != d) {
+            continue;
+        }
+        let stale = stale(p, r, v);
+        out.push(
+            Fault::error(
+                Code::ReviewNotReady,
+                format!(
+                    "review {id} says design {d} isn't ready{}: {}; when it is, record a new verdict with `ryueda review record verdict {id} ready --summary <why>`",
+                    if stale { " (at an earlier revision)" } else { "" },
+                    v.summary
+                ),
+            )
+            .with("review", id.as_str())
+            .with("summary", &v.summary)
+            .with("stale", stale),
+        );
     }
     out
 }

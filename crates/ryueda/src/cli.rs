@@ -6153,6 +6153,20 @@ enum ReviewRecordCmd {
         #[command(flatten)]
         expect: Expect,
     },
+    /// Give a review's verdict: ready, ready_with_changes or not_ready,
+    /// with --summary why, at the files' revisions now (given again, it
+    /// replaces the last). The design's newest not_ready verdict is an
+    /// error in `check` and stops a release until a new verdict is given;
+    /// a verdict reads stale once the files move.
+    Verdict {
+        review: String,
+        #[arg(value_parser = ["ready", "ready_with_changes", "not_ready"])]
+        verdict: String,
+        #[arg(long)]
+        summary: String,
+        #[command(flatten)]
+        expect: Expect,
+    },
     /// Resolve a recorded finding (it was fixed), optionally saying how.
     Resolve {
         review: String,
@@ -9384,6 +9398,17 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 refs: (!refs.is_empty()).then(|| refs.clone()),
                 add_refs: add_refs.clone(),
                 remove_refs: remove_refs.clone(),
+                expected_revision: expect.expect.clone(),
+            },
+            ReviewRecordCmd::Verdict {
+                review,
+                verdict,
+                summary,
+                expect,
+            } => Request::ReviewRecordVerdict {
+                review: review.clone(),
+                verdict: verdict.clone(),
+                summary: summary.clone(),
                 expected_revision: expect.expect.clone(),
             },
             ReviewRecordCmd::List => Request::ReviewRecordList {},

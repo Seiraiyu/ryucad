@@ -928,6 +928,18 @@ const WRITES: &[(&str, Dry)] = &[
         Dry::Run(&["review", "record", "resolve", "r1", "{finding}"]),
     ),
     (
+        "review.record.verdict",
+        Dry::Run(&[
+            "review",
+            "record",
+            "verdict",
+            "r1",
+            "ready",
+            "--summary",
+            "looks right",
+        ]),
+    ),
+    (
         "review.record.edit",
         Dry::Run(&[
             "review",
@@ -21988,6 +22000,122 @@ fn an_adopted_finding_clears_when_its_check_stops_reporting_it() {
     assert_eq!((bytes(&p.direct), bytes(&p.daemon)), before);
     let r = p.ok(&["review", "record", "resolve", "r1", &fid]);
     assert_eq!(r["record"]["findings"][&fid]["reason"], "cleared", "{r}");
+}
+
+/// A review's verdict (ryueda 22.F, #1558): recorded at the files'
+/// revisions with its summary, the file format 2, and stale once the
+/// files move; given again it replaces the last.
+#[test]
+fn a_verdict_is_recorded_and_goes_stale() {
+    let (p, _) = a_review_with_a_finding();
+    let v = p.ok(&[
+        "review",
+        "record",
+        "verdict",
+        "r1",
+        "ready_with_changes",
+        "--summary",
+        "fix the pull-up",
+    ]);
+    assert_eq!(v["record"]["verdict"]["value"], "ready_with_changes", "{v}");
+    assert_eq!(v["record"]["verdict"]["summary"], "fix the pull-up", "{v}");
+    assert!(
+        v["record"]["verdict"]["revision"]["project"].is_string(),
+        "{v}"
+    );
+    let text = fs::read_to_string(p.direct.join("board/review/r1.json")).unwrap();
+    assert!(text.contains("\"format\": 2"), "{text}");
+    let shown = p.ok(&["review", "record", "show", "r1"]);
+    assert_eq!(shown["verdict"]["stale"], false, "{shown}");
+    p.ok(&["rail", "add", "SPARE", "--id", "spare"]);
+    let shown = p.ok(&["review", "record", "show", "r1"]);
+    assert_eq!(shown["verdict"]["stale"], true, "{shown}");
+    let l = p.ok(&["review", "record", "list"]);
+    assert_eq!(l["reviews"][0]["verdict"]["stale"], true, "{l}");
+    let v = p.ok(&[
+        "review",
+        "record",
+        "verdict",
+        "r1",
+        "ready",
+        "--summary",
+        "done",
+    ]);
+    assert_eq!(v["record"]["verdict"]["value"], "ready", "{v}");
+    let shown = p.ok(&["review", "record", "show", "r1"]);
+    assert_eq!(shown["verdict"]["stale"], false, "{shown}");
+    let (code, _) = p.both_in(
+        "board",
+        &[
+            "review",
+            "record",
+            "verdict",
+            "r1",
+            "maybe",
+            "--summary",
+            "x",
+        ],
+    );
+    assert_eq!(code, 2);
+}
+
+/// The design's newest not_ready verdict is an error in `check`, stale
+/// or not, until a new verdict is given.
+#[test]
+fn a_not_ready_verdict_fails_check() {
+    let (p, fid) = a_review_with_a_finding();
+    let not_ready = |c: &Value| -> Vec<Value> {
+        let report = if c["ok"] == true {
+            c["result"].clone()
+        } else {
+            c["error"]["details"]["report"].clone()
+        };
+        report["review"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|f| f["code"] == "review_not_ready")
+            .cloned()
+            .collect()
+    };
+    let (_, c) = p.both_in("board", &["check"]);
+    assert_eq!(not_ready(&c), Vec::<Value>::new(), "{c}");
+    p.ok(&[
+        "review",
+        "record",
+        "verdict",
+        "r1",
+        "not_ready",
+        "--summary",
+        "R1 is wrong",
+    ]);
+    let (code, c) = p.both_in("board", &["check"]);
+    assert_eq!(code, 1, "{c}");
+    let found = not_ready(&c);
+    assert_eq!(found.len(), 1, "{c}");
+    assert_eq!(found[0]["details"]["review"], "r1", "{c}");
+    assert_eq!(found[0]["details"]["summary"], "R1 is wrong", "{c}");
+    assert_eq!(found[0]["details"]["stale"], false, "{c}");
+    // Stale, it still holds.
+    p.ok(&["review", "record", "resolve", "r1", &fid]);
+    let (_, c) = p.both_in("board", &["check"]);
+    let found = not_ready(&c);
+    assert_eq!(found.len(), 1, "{c}");
+    assert_eq!(found[0]["details"]["stale"], false, "{c}");
+    p.ok(&["rail", "add", "SPARE", "--id", "spare"]);
+    let (_, c) = p.both_in("board", &["check"]);
+    assert_eq!(not_ready(&c)[0]["details"]["stale"], true, "{c}");
+    p.ok(&[
+        "review",
+        "record",
+        "verdict",
+        "r1",
+        "ready",
+        "--summary",
+        "fixed",
+    ]);
+    let (_, c) = p.both_in("board", &["check"]);
+    assert_eq!(not_ready(&c), Vec::<Value>::new(), "{c}");
 }
 
 /// A breakout review with one finding of its own, recorded: the pair,

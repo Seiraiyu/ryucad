@@ -706,6 +706,7 @@ class Code(str, Enum):
     REVIEW_CHECKLIST = "review_checklist"
     REVIEW_NOTE = "review_note"
     REVIEW_STALE = "review_stale"
+    REVIEW_NOT_READY = "review_not_ready"
     REVIEW_RECORD_NOT_FOUND = "review_record_not_found"
     COMMENT_NOT_FOUND = "comment_not_found"
     COMMENT_NOT_OPEN = "comment_not_open"
@@ -1430,6 +1431,7 @@ EXIT: dict[Code, int] = {
     Code.REVIEW_CHECKLIST: 1,
     Code.REVIEW_NOTE: 1,
     Code.REVIEW_STALE: 1,
+    Code.REVIEW_NOT_READY: 1,
     Code.REVIEW_RECORD_NOT_FOUND: 1,
     Code.COMMENT_NOT_FOUND: 1,
     Code.COMMENT_NOT_OPEN: 1,

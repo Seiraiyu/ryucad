@@ -2176,6 +2176,17 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
+    /// A review's verdict (ryueda 22.F): `ready`, `ready_with_changes`
+    /// or `not_ready`, with a summary, at the revisions it names now. The
+    /// design's newest `not_ready` verdict fails `check` and release.
+    #[serde(rename = "review.record.verdict")]
+    ReviewRecordVerdict {
+        review: String,
+        verdict: String,
+        summary: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
     /// Each recorded review and its findings' counts.
     #[serde(rename = "review.record.list")]
     ReviewRecordList {},
@@ -3792,6 +3803,7 @@ impl Request {
                 | Request::ReviewRecordFinding { .. }
                 | Request::ReviewRecordClose { .. }
                 | Request::ReviewRecordEdit { .. }
+                | Request::ReviewRecordVerdict { .. }
                 | Request::CommentAdd { .. }
                 | Request::CommentReply { .. }
                 | Request::CommentClaim { .. }
@@ -3993,6 +4005,7 @@ pub const WRITES: &[&str] = &[
     "review.record.finding",
     "review.record.close",
     "review.record.edit",
+    "review.record.verdict",
     "comment.add",
     "comment.reply",
     "comment.claim",

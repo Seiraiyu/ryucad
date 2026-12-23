@@ -2321,6 +2321,19 @@ fn dispatch(
                 },
             )
         }
+        Request::ReviewRecordVerdict {
+            review,
+            verdict,
+            summary,
+            expected_revision,
+        } => {
+            check_revision(
+                "the project",
+                &session.project().revision,
+                expected_revision.as_deref(),
+            )?;
+            crate::dreview::record::verdict(session, &review, &verdict, &summary)
+        }
         Request::ReviewRecordEdit {
             review,
             finding,

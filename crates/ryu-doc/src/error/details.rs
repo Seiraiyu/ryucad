@@ -2457,6 +2457,11 @@ details! {
         key("finding", Str, "The finding."),
         key("refs", Arr, "Its references that no longer resolve."),
     ],
+    ReviewNotReady => [
+        key("review", Str, "The review whose verdict it is."),
+        key("summary", Str, "The verdict's summary."),
+        key("stale", Bool, "Whether the files moved since the verdict was given."),
+    ],
     ReviewRecordNotFound => [
         key("review", Str, "The review asked for."),
         key("finding", Str, "The finding asked for, when one was."),
