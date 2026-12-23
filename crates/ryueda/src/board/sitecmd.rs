@@ -532,18 +532,39 @@ fn part_judged(
             .iter()
             .map(|f| json!({"code": f.code, "message": f.message, "refs": f.refs}))
             .collect();
-        let end = |v: &Value, k: &str| v[k].as_str().is_some_and(|r| r.starts_with(&pads));
-        let ratsnest_nm = super::cmd::connections(after)
-            .iter()
-            .filter(|v| end(v, "a") || end(v, "b"))
-            .filter_map(|v| v["distance_nm"].as_i64())
-            .sum();
+        let ratsnest_nm = part_ratsnest(after, &pads);
         Judged {
             errors,
             shown: Value::Array(shown),
             ratsnest_nm,
         }
     })
+}
+
+/// The open connections with an end on a pad under `pads` (`{id}:{label}/`),
+/// summed: what `board ratsnest --ref` lists, but only the nets those pads
+/// are on are measured (ryueda 23.D; every net was 3 s a part site on the
+/// buck).
+fn part_ratsnest(after: &super::drc::BoardCheck, pads: &str) -> i64 {
+    let nets: BTreeSet<&str> = after
+        .shapes
+        .pads
+        .iter()
+        .filter(|p| p.reference.starts_with(pads))
+        .filter_map(|p| p.net.as_deref())
+        .collect();
+    let c = &after.conn;
+    c.report
+        .opens
+        .iter()
+        .filter(|o| nets.contains(o.net.as_str()))
+        .flat_map(|o| super::connect::connections(c, o))
+        .filter(|x| {
+            c.built.reference(&x.a.0).starts_with(pads)
+                || c.built.reference(&x.b.0).starts_with(pads)
+        })
+        .map(|x| x.distance.nm)
+        .sum()
 }
 
 /// Part sites: the legaliser's places at each quarter turn on the part's
@@ -732,4 +753,44 @@ fn parts(
         });
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod ratsnest_tests {
+    use super::*;
+
+    /// [`part_ratsnest`] measures only the part's nets: on every part of
+    /// the buck and the RP2040, it is what the whole board's ratsnest
+    /// (`board ratsnest --ref`) sums for that part.
+    #[test]
+    fn a_parts_ratsnest_is_the_whole_ratsnests_for_its_pads() {
+        let mut some = 0;
+        for name in ["buck-board", "rp2040-placed"] {
+            let (_dir, p, _) = crate::netlist::tests::fixture(name);
+            for (id, b) in &p.boards {
+                let check = super::super::drc::check(&p, b).unwrap();
+                let all = super::super::cmd::connections(&check);
+                let parts: BTreeSet<String> = check
+                    .shapes
+                    .pads
+                    .iter()
+                    .filter_map(|pd| Some(format!("{}/", pd.reference.split_once('/')?.0)))
+                    .collect();
+                assert!(parts.len() > 3, "{name}: {parts:?}");
+                for pads in &parts {
+                    let end = |v: &Value, k: &str| {
+                        v[k].as_str().is_some_and(|r| r.starts_with(pads.as_str()))
+                    };
+                    let want: i64 = all
+                        .iter()
+                        .filter(|v| end(v, "a") || end(v, "b"))
+                        .filter_map(|v| v["distance_nm"].as_i64())
+                        .sum();
+                    assert_eq!(part_ratsnest(&check, pads), want, "{name} {id} {pads}");
+                    some += usize::from(want > 0);
+                }
+            }
+        }
+        assert!(some > 0, "no part has an open connection");
+    }
 }
