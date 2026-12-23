@@ -339,9 +339,12 @@ const KNOWN_DRC: &[(&str, &str, &str)] = &[
         "/Application Processor/JTAG_{IN}.TDO",
         "#1384",
     ),
-    // KiCad's saved fill leaves an In4 GND zone untied; ryueda's refill of
-    // it doesn't read as an open (#1399). The TMS_JTAG vias KiCad counts
-    // are ryueda's copper_dangling since #1388.
+    // KiCad 9.0.8 reports the In4 and In6 GND zones unconnected, at the
+    // zones' anchor (217, 136). ryueda's refill covers every polygon of
+    // KiCad's saved In4 fill and ties it, so KiCad's item comes from its
+    // zone connectivity, not the copper (#1399, open: KiCad's In6 ties).
+    // The TMS_JTAG vias KiCad counts are ryueda's copper_dangling since
+    // #1388.
     ("lpddr4-test-board", "GND", "#1399"),
 ];
 
