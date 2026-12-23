@@ -914,8 +914,7 @@ pub(crate) fn build(
         &in_force,
     )
     .map_err(|e| {
-        let hint = open_hint(part, x, &target.body, &specs, &in_force, &e)
-            .or_else(|| arc_end_hint(&specs, &e));
+        let hint = open_hint(part, x, &target.body, &specs, &in_force, &e);
         let err = crate::sheet_metal::refusal(&part.id, id, "form", (&x.target, target), e);
         match hint {
             Some(h) => err.with("hint", h),
@@ -935,40 +934,43 @@ pub(crate) fn build(
     let open = open_labels(&made, &specs, &labels);
     let origins = origins(id, target, &labels, &open, &made);
     let built = crate::rebuild::finish(id, "form", made, origins)?;
-    Ok(Made::new(vec![(x.target.clone(), Arc::new(built))]))
+    let warnings = at
+        .iter()
+        .zip(&specs)
+        .flat_map(|((p, _, _), s)| led_out(&part.id, id, json!(p), s, model.thickness))
+        .collect();
+    Ok(Made {
+        warnings,
+        ..Made::new(vec![(x.target.clone(), Arc::new(built))])
+    })
 }
 
-/// For a bead's `length` refusal where a square or ramp end follows an
-/// arc (ryucad 45.B, question 2034): end the path in a line. Other
-/// `length` refusals get no hint from here.
-fn arc_end_hint(specs: &[FormSpec], e: &ryukei::Error) -> Option<String> {
-    let ryukei::Error::InvalidSheetMetal(ryukei::SheetMetalError::BadFormSize {
-        what: ryukei::FormSize::Length,
-        form,
-    }) = e
-    else {
-        return None;
-    };
-    let s = specs.iter().find(|s| s.key == *form)?;
-    let FormShape::Bead { ends, .. } = s.shape else {
-        return None;
-    };
-    let arc = |g: Option<&ryukei::sweep::Segment>| {
-        g.is_some_and(|g| !matches!(g.curve, ryukei::geom::Curve2::Line2(_)))
-    };
-    let after = [arc(s.chain.first()), arc(s.chain.last())];
-    ends.iter()
-        .zip(after)
-        .any(|(e, a)| {
-            a && matches!(
-                e,
-                ryukei::sheet_metal::BeadEnd::Square | ryukei::sheet_metal::BeadEnd::Ramp { .. }
-            )
+/// The `bead_end_led_out` warnings (ryucad 52.F, #1715) of a bead placed
+/// at `place`: one for each square or ramp end after an arc, which the
+/// kernel runs straight on along the arc's tangent (a sheet's thickness
+/// `t`, and a ramp's back besides), so the bead reaches past the drawn
+/// path there. None for any other end or form. A pattern's instance's
+/// warning names its seed and instance besides.
+fn led_out(part: &Id, id: &Id, place: Value, s: &FormSpec, t: f64) -> Vec<Value> {
+    let leads = ryukei::sheet_metal::bead_lead_outs(s, t);
+    ["start", "end"]
+        .into_iter()
+        .zip(leads)
+        .filter_map(|(end, l)| {
+            let l = l?;
+            Some(json!({
+                "code": Code::BeadEndLedOut,
+                "part": part,
+                "feature": id,
+                "form": place,
+                "end": end,
+                "length_m": l,
+                "message": format!(
+                    "{id}: the bead's square or ramp end at its path's {end} follows an arc, so the path runs on straight along the arc's tangent before it; end the path in a line to keep the bead within it"
+                ),
+            }))
         })
-        .then(|| {
-            "a bead's square or ramp end follows an arc: end the path in a line (long enough for a ramp's bends)"
-                .to_owned()
-        })
+        .collect()
 }
 
 /// For a `form_off_flange` refusal of one of `specs`: the flag that opens
@@ -1432,6 +1434,14 @@ pub(crate) fn build_pattern(
                 let open = open_labels(&made, &kernel, &labels);
                 let origins = origins(id, target, &labels, &open, &made);
                 let built = crate::rebuild::finish(id, "pattern", made, origins)?;
+                for (s, label) in &specs {
+                    for mut w in led_out(&part.id, id, label["form_at"].clone(), s, model.thickness)
+                    {
+                        w["seed"] = label["seed"].clone();
+                        w["instance"] = label["instance"].clone();
+                        warnings.push(w);
+                    }
+                }
                 return Ok(Made {
                     warnings,
                     ..Made::new(vec![(target_id.clone(), Arc::new(built))])
