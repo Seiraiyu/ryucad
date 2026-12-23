@@ -245,6 +245,23 @@ fn conv(v: &Value, q: Q, unit: Unit, ptr: &str) -> Result<Value> {
             }
             let mut into = Map::new();
             fields_into(o, table, unit, ptr, &mut into)?;
+            // A drill's shape follows from what it gives (#1574): a
+            // diameter is a round drill, a size a slot.
+            if matches!(q, Q::Drill) && !into.contains_key("shape") {
+                let shape = match (into.contains_key("diameter_nm"), into.contains_key("size")) {
+                    (true, false) => "round",
+                    (false, true) => "slot",
+                    _ => {
+                        return Err(Error::new(
+                            Code::InvalidParam,
+                            "a drill needs drill.shape: round (with diameter) or slot (with size); \
+                             a diameter or a size alone says which",
+                        )
+                        .with("pointer", format!("{ptr}/shape")));
+                    }
+                };
+                into.insert("shape".into(), json!(shape));
+            }
             Value::Object(into)
         }
         Q::Shape => match v {
@@ -763,6 +780,47 @@ pub(crate) mod tests {
         );
         let p = &f.pads[&Id::parse("j", "pad").unwrap()];
         assert!(p.stack.is_none() && p.unused.is_keep());
+    }
+
+    /// #1574: a drill's shape follows from its diameter or its size, and
+    /// a drill with neither is refused at its own shape.
+    #[test]
+    fn a_drill_without_a_shape_is_round_or_a_slot() {
+        let npth = |drill: Value| {
+            json!([{"op": "add", "pad": "h1", "kind": "npth", "shape": "circle",
+            "at": [0, 0], "size": ["0.991", "0.991"], "layers": ["mask.top", "mask.bottom"],
+            "drill": drill}])
+        };
+        let mut f = empty();
+        ok(&mut f, npth(json!({"diameter": "0.991 mm"})));
+        assert_eq!(
+            f.pads.values().next().unwrap().drill,
+            Some(crate::footprint::Drill::Round {
+                diameter_nm: 991_000,
+                offset: [0, 0]
+            })
+        );
+        let mut f = empty();
+        ok(&mut f, npth(json!({"size": ["0.6", "1.2"]})));
+        assert_eq!(
+            f.pads.values().next().unwrap().drill,
+            Some(crate::footprint::Drill::Slot {
+                size: [600_000, 1_200_000],
+                offset: [0, 0]
+            })
+        );
+        assert_eq!(
+            fails(&empty(), npth(json!({"offset": [0, 0]}))),
+            (Code::InvalidParam, "/ops/0/drill/shape".into())
+        );
+        let e = apply(
+            &mut empty(),
+            npth(json!({})).as_array().unwrap(),
+            Unit::Mm,
+            &no_models,
+        )
+        .unwrap_err();
+        assert!(e.message.contains("drill.shape"), "{}", e.message);
     }
 
     #[test]

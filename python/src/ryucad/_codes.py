@@ -672,6 +672,8 @@ class Code(str, Enum):
     SIM_FAILED = "sim_failed"
     SIM_MODEL_MISSING = "sim_model_missing"
     SIM_NET_NOT_FOUND = "sim_net_not_found"
+    SIM_NET_TIED = "sim_net_tied"
+    SIM_UNSETTLED = "sim_unsettled"
     SI_TOUCHSTONE_PARSE = "si_touchstone_parse"
     SI_TOUCHSTONE_UNSUPPORTED = "si_touchstone_unsupported"
     SI_NETWORK_INVALID = "si_network_invalid"
@@ -715,6 +717,9 @@ class Code(str, Enum):
     FIELD_TOO_LARGE = "field_too_large"
     EXPORT_FIELD_UNSUPPORTED = "export_field_unsupported"
     ENSURE_EMPTIES_PART = "ensure_empties_part"
+    NOTE_TOO_LONG = "note_too_long"
+    TITLE_BLOCK_PROPERTY_UNSET = "title_block_property_unset"
+    RELEASE_BRANCH_MISSING = "release_branch_missing"
     REFERENCE_QUERY_EMPTY = "reference_query_empty"
     REFERENCE_QUERY_AMBIGUOUS = "reference_query_ambiguous"
     MANUFACTURE_NOT_SHEET = "manufacture_not_sheet"
@@ -1394,6 +1399,8 @@ EXIT: dict[Code, int] = {
     Code.SIM_FAILED: 1,
     Code.SIM_MODEL_MISSING: 1,
     Code.SIM_NET_NOT_FOUND: 1,
+    Code.SIM_NET_TIED: 1,
+    Code.SIM_UNSETTLED: 1,
     Code.SI_TOUCHSTONE_PARSE: 1,
     Code.SI_TOUCHSTONE_UNSUPPORTED: 1,
     Code.SI_NETWORK_INVALID: 1,
@@ -1437,6 +1444,9 @@ EXIT: dict[Code, int] = {
     Code.FIELD_TOO_LARGE: 1,
     Code.EXPORT_FIELD_UNSUPPORTED: 1,
     Code.ENSURE_EMPTIES_PART: 1,
+    Code.NOTE_TOO_LONG: 1,
+    Code.TITLE_BLOCK_PROPERTY_UNSET: 1,
+    Code.RELEASE_BRANCH_MISSING: 1,
     Code.REFERENCE_QUERY_EMPTY: 1,
     Code.REFERENCE_QUERY_AMBIGUOUS: 1,
     Code.MANUFACTURE_NOT_SHEET: 1,

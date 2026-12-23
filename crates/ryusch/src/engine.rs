@@ -3338,7 +3338,7 @@ fn draw(
     let mut fallbacks: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut crowded: BTreeSet<usize> = BTreeSet::new();
     // Nets asked for as wires that are drawn by labels all the same, and why.
-    let mut not_held: BTreeMap<usize, &'static str> = BTreeMap::new();
+    let mut not_held: BTreeMap<usize, (String, &'static str)> = BTreeMap::new();
     for (id, s) in &st.sheets {
         layout.sheets.insert(id.clone(), s.clone());
     }
@@ -3552,6 +3552,8 @@ fn draw(
         let bypass_long = st.size(s)[0] * BYPASS_SHARE.0 / BYPASS_SHARE.1;
         // Nets that take labels though they could be wires: too long to
         // wire from the start, and those whose wires didn't fit.
+        // Why each net's wires were given up (#1482).
+        let mut gave_up: BTreeMap<usize, GaveUp> = BTreeMap::new();
         let mut instead: BTreeSet<usize> = styles
             .iter()
             .filter(|(n, s)| **s == NetStyle::Wire && spanning(&ends_of(**n)) > long)
@@ -3568,21 +3570,14 @@ fn draw(
         // instruction or a move asks for its wires. A pin it wired to the
         // net's own (a short local wire, no label of its own) isn't
         // counted while that wire still ends on it.
-        // An ask for wires the previous layout already had (and drew by
-        // labels all the same) isn't asked anew: laid out over itself, a
-        // layout is the same (plan 3.A). A move asks anew.
-        let asked_before = |n: usize| {
-            let wire = |i: &Instruction| matches!(i, Instruction::Net { net, style: NetStyle::Wire, .. } if block.net(net) == Some(n));
-            prev.is_some_and(|l| l.instructions.values().any(wire))
-                && !block
-                    .moves
-                    .iter()
-                    .any(|m| matches!(m, Instruction::Net { net, .. } if block.net(net) == Some(n)))
-        };
+        // An ask for wires is tried every time, even one the previous
+        // layout already had and drew by labels all the same (#1482): what
+        // stopped its wires then (another net's wires, a part since moved)
+        // may be gone, and a lasting ask is what the agent wants. Laid out
+        // over itself, a layout is still the same (plan 3.A): wires that
+        // failed fail again, and those that held are kept.
         for (n, list) in &pins_of {
-            if styles[n] != NetStyle::Wire
-                || (asked.get(n) == Some(&NetStyle::Wire) && !asked_before(*n))
-            {
+            if styles[n] != NetStyle::Wire || asked.get(n) == Some(&NetStyle::Wire) {
                 continue;
             }
             let had: BTreeSet<String> = prev_labels(*n)
@@ -3829,7 +3824,7 @@ fn draw(
                     Some(run) => run,
                     None if !search => continue,
                     None => match route_net(&guard(&field), b.net, &ends, bypass_long) {
-                        Some((_, mut runs))
+                        Ok((_, mut runs))
                             if runs.len() == 1 && tried.mark(b.net, &runs[0]).is_ok() =>
                         {
                             runs.remove(0)
@@ -4016,7 +4011,7 @@ fn draw(
                     {
                         kept
                     } else {
-                        let Some((_, runs)) = route_net(&others(&field), *n, &ends, long) else {
+                        let Ok((_, runs)) = route_net(&others(&field), *n, &ends, long) else {
                             continue;
                         };
                         tried = field.clone();
@@ -4103,7 +4098,7 @@ fn draw(
                     let pin = st.shape(q).expect("placed").pins[j];
                     (pin.end, pin.side)
                 };
-                if let Some((_, runs)) =
+                if let Ok((_, runs)) =
                     route_net(&field, n, &[end((p, k)), end((f, 0))], LOCAL_REACH)
                     && let [run] = runs.as_slice()
                     && route::length(run) <= LOCAL_REACH
@@ -4163,11 +4158,14 @@ fn draw(
             let mut failed = Vec::new();
             for n in to_route {
                 match route_net(&field, n, &ends_of(n), long) {
-                    Some((f, runs)) => {
+                    Ok((f, runs)) => {
                         field = f;
                         routes.insert(n, runs);
                     }
-                    None => failed.push(n),
+                    Err(why) => {
+                        gave_up.insert(n, why);
+                        failed.push(n);
+                    }
                 }
             }
             if failed.is_empty() {
@@ -4297,17 +4295,71 @@ fn draw(
             if stacked.contains(n) && block.nets[*n].kind == NetKind::Signal {
                 not_held.insert(
                     *n,
-                    "a stacked pin's net is drawn by labels: one label names each layer's net",
+                    (
+                        "a stacked pin's net is drawn by labels: one label names each layer's net"
+                            .into(),
+                        "stacked",
+                    ),
                 );
             } else if instead.contains(n) {
-                not_held.insert(
-                    *n,
-                    if spanning(&ends_of(*n)) > long {
-                        "its pins are too far apart to wire"
-                    } else {
-                        "its wires would cross too many others or found no way round the parts"
-                    },
-                );
+                let pin_at = |at: Point| {
+                    pins_of[n]
+                        .iter()
+                        .find(|(p, k)| st.shape(*p).is_some_and(|sh| sh.pins[*k].end == at))
+                        .map(|(p, k)| {
+                            format!(
+                                "{}.{}",
+                                block.parts[*p].key, block.parts[*p].pins[*k].number
+                            )
+                        })
+                        .unwrap_or_else(|| "a pin".into())
+                };
+                let mm = |v: Nm| format!("{:.1} mm", v as f64 / 1e6);
+                let why = match gave_up.get(n) {
+                    _ if spanning(&ends_of(*n)) > long => {
+                        ("its pins are too far apart to wire".into(), "far")
+                    }
+                    Some(GaveUp::NoWay { from }) => (
+                        format!(
+                            "no way from {} to the rest of its wires round the parts, their text and the labels",
+                            pin_at(*from)
+                        ),
+                        "no_way",
+                    ),
+                    Some(GaveUp::Crowded { crossed }) => (
+                        format!(
+                            "its wires would cross {} other nets' ({}), more than {CROWDED}",
+                            crossed.len(),
+                            crossed
+                                .iter()
+                                .map(|o| block.nets[*o].name.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                        "crowded",
+                    ),
+                    Some(GaveUp::TooLong { total, long }) => (
+                        format!(
+                            "its wires would run {}, past the {} a net's wires may on this sheet",
+                            mm(*total),
+                            mm(*long)
+                        ),
+                        "too_long",
+                    ),
+                    Some(GaveUp::Clash { at }) => (
+                        format!(
+                            "its wire would touch another net's at ({}, {})",
+                            mm(at[0]),
+                            mm(at[1])
+                        ),
+                        "clash",
+                    ),
+                    None => (
+                        "the previous layout drew it by labels and its pins haven't moved".into(),
+                        "kept",
+                    ),
+                };
+                not_held.insert(*n, why);
             }
         }
         // Text.
@@ -4513,14 +4565,14 @@ fn draw(
     let mut notes = st.notes;
     notes.extend(bus_notes);
     notes.extend(label_notes);
-    for (n, why) in not_held {
+    for (n, (why, reason)) in not_held {
         notes.push(Note {
             code: "net_style_not_held".into(),
             message: format!(
                 "{} is drawn by labels, not wires: {why}",
                 block.nets[n].name
             ),
-            details: serde_json::json!({"net": block.nets[n].key, "why": why}),
+            details: serde_json::json!({"net": block.nets[n].key, "why": why, "reason": reason}),
         });
     }
     // Titles the agent gave (plan 3.A): by ID, once the regions are made.
@@ -4869,15 +4921,30 @@ fn mark_all(field: &mut Field, net: usize, runs: &[Vec<Point>]) -> bool {
     field.mark_all(net, runs)
 }
 
+/// Why a net's wires were given up (#1482): what its `net_style_not_held`
+/// note says, never one message for every case.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum GaveUp {
+    /// No path from the pin end `from` to the wires the others made, round
+    /// the parts, their text and the labels drawn.
+    NoWay { from: Point },
+    /// The path crosses more than [`CROWDED`] other nets' wires.
+    Crowded { crossed: BTreeSet<usize> },
+    /// The wires run past `long`.
+    TooLong { total: Nm, long: Nm },
+    /// The run touches another net's wire or pin at `at`.
+    Clash { at: Point },
+}
+
 /// Routes a net through its pin ends, each joining the tree the ones
-/// before it made, nearest first; `None` when one can't, or the wires
+/// before it made, nearest first; why not when one can't, or the wires
 /// run past `long`.
 fn route_net(
     field: &Field,
     net: usize,
     ends: &[(Point, Side)],
     long: Nm,
-) -> Option<(Field, Vec<Vec<Point>>)> {
+) -> Result<(Field, Vec<Vec<Point>>), GaveUp> {
     let mut f = field.clone();
     let mut runs = Vec::new();
     let mut joined = vec![ends[0].0];
@@ -4899,21 +4966,27 @@ fn route_net(
             .min_by_key(|(_, k)| *k)
             .expect("left");
         let (from, side) = left.remove(i);
-        let path = f.search(net, from, side, &tree)?;
+        let path = f
+            .search(net, from, side, &tree)
+            .ok_or(GaveUp::NoWay { from })?;
         if f.crossings(net, &path) > CROWDED {
-            return None;
+            return Err(GaveUp::Crowded {
+                crossed: f.crossed(net, &path),
+            });
         }
         let run = route::run_of(&path);
         total += route::length(&run);
         if total > long {
-            return None;
+            return Err(GaveUp::TooLong { total, long });
         }
-        f.mark(net, &run).ok()?;
+        f.mark(net, &run).map_err(|c| GaveUp::Clash {
+            at: route::point_of(c.0),
+        })?;
         tree.extend(path.iter().copied());
         joined.push(from);
         runs.push(run);
     }
-    Some((f, runs))
+    Ok((f, runs))
 }
 
 /// Gives each net in `want` that leaves its sheet one off-sheet connector
@@ -7935,6 +8008,144 @@ mod tests {
             out.layout.sheets
         );
         assert!(!out.layout.sheets.is_empty());
+    }
+
+    /// #1482's block: J1's pins 3 to 5 across to U1's PB#, ON and KILL#,
+    /// R2 pulling ON down. Every net is asked for as wires, and every one
+    /// holds: ON is a wire J1.4 to U1.1 with a tee to R2.1.
+    fn ltc2955_block() -> Block {
+        use crate::input::{NetKind, PinKind};
+        use crate::layout::{Instruction, NetStyle};
+        use crate::testing::{connector, ic, net, resistor};
+        let mut b = Block {
+            nets: vec![
+                net("rail:vin", "VIN", NetKind::Supply),
+                net("rail:gnd", "GND", NetKind::Ground),
+                net("pb", "PB#", NetKind::Signal),
+                net("on", "ON", NetKind::Signal),
+                net("kill", "KILL#", NetKind::Signal),
+            ],
+            parts: vec![
+                ic(
+                    "u1",
+                    "U1",
+                    "LTC2955",
+                    &[
+                        ("PB#", PinKind::Input, Some(2)),
+                        ("ON", PinKind::Input, Some(3)),
+                        ("KILL#", PinKind::Input, Some(4)),
+                    ],
+                    &[
+                        ("VIN", PinKind::PowerIn, Some(0)),
+                        ("GND", PinKind::PowerIn, Some(1)),
+                    ],
+                ),
+                connector(
+                    "j1",
+                    "J1",
+                    &[Some(0), None, Some(2), Some(3), Some(4), None, Some(1)],
+                ),
+                resistor("r2", "R2", "100k", [Some(3), Some(1)]),
+            ],
+            sheet: [297_000_000, 210_000_000],
+            ..Block::default()
+        };
+        for (i, n) in ["pb", "on", "kill"].iter().enumerate() {
+            b.instructions.insert(
+                format!("i{i}"),
+                Instruction::Net {
+                    net: (*n).into(),
+                    style: NetStyle::Wire,
+                    bus: None,
+                },
+            );
+        }
+        b.instructions.insert(
+            "i5".into(),
+            Instruction::Near {
+                parts: vec!["r2".into()],
+                to: "u1/2".into(),
+            },
+        );
+        b
+    }
+
+    #[test]
+    fn a_pull_down_on_a_wired_net_is_a_tee() {
+        // #1482.
+        let b = ltc2955_block();
+        let out = lay(&b);
+        let notes: Vec<&Note> = out
+            .notes
+            .iter()
+            .filter(|n| n.code == "net_style_not_held")
+            .collect();
+        for (k, pl) in &out.layout.placed {
+            eprintln!("{k}: {pl:?}");
+        }
+        for (k, r) in &out.layout.routes {
+            eprintln!("route {k}: {r:?}");
+        }
+        assert!(notes.is_empty(), "{notes:?}");
+        assert!(
+            out.layout.routes.contains_key("on"),
+            "{:?}",
+            out.layout.routes
+        );
+        assert!(
+            !out.layout.labels.contains_key("on"),
+            "{:?}",
+            out.layout.labels
+        );
+        // Laid out over itself, it holds again: no label kept from before.
+        let mut again = b.clone();
+        again.previous = Some(out.layout.clone());
+        let out2 = lay(&again);
+        assert_eq!(out2.layout, out.layout);
+    }
+
+    #[test]
+    fn a_wire_ask_that_failed_once_is_tried_again() {
+        // #1482: a layout that drew ON by labels while `net ON wire` was in
+        // force (its wires failed then) isn't kept as it is: laid out
+        // again, ON is routed, and wired it holds.
+        use crate::layout::{Instruction, NetStyle};
+        let b = ltc2955_block();
+        let mut labelled = b.clone();
+        labelled.instructions.insert(
+            "i1".into(),
+            Instruction::Net {
+                net: "on".into(),
+                style: NetStyle::Label,
+                bus: None,
+            },
+        );
+        let mut before = lay(&labelled).layout;
+        assert!(before.labels.contains_key("on"), "{:?}", before.labels);
+        // As if the ask for wires had been in force when it was laid out.
+        before.instructions.insert(
+            "i1".into(),
+            Instruction::Net {
+                net: "on".into(),
+                style: NetStyle::Wire,
+                bus: None,
+            },
+        );
+        let mut again = b.clone();
+        again.previous = Some(before);
+        let out = lay(&again);
+        let notes: Vec<&Note> = out
+            .notes
+            .iter()
+            .filter(|n| n.code == "net_style_not_held")
+            .collect();
+        assert!(notes.is_empty(), "{notes:?}");
+        assert!(
+            !out.layout.labels.contains_key("on"),
+            "{:?}",
+            out.layout.labels
+        );
+        assert!(out.layout.routes.contains_key("on"));
     }
 
     #[test]

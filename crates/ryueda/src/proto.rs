@@ -382,6 +382,10 @@ pub enum Request {
         latest: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         working: bool,
+        /// Pin the organisation style of the one alias in `components`
+        /// (#1472).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        style: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -488,6 +492,9 @@ pub enum Request {
         name: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
+        /// A footprint of any library to copy before the ops (#1574).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
         /// `smd`, `through` or `unspecified` (the default).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mount: Option<String>,
@@ -681,6 +688,16 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
     },
+    /// A design's nets as a testbench writes them (22.E).
+    #[serde(rename = "sim.nets")]
+    SimNets {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        design: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+    },
     /// A testbench of a design (`sims/<id>.json`), filled by ops.
     #[serde(rename = "sim.create")]
     SimCreate {
@@ -733,6 +750,11 @@ pub enum Request {
         /// for the CLI's `--out` to write.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         files: bool,
+        /// For each failing timing measure, the one resistor (else
+        /// capacitor) on its net and the nearest E24 value that passes,
+        /// verified by re-running (22.E).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        suggest: bool,
     },
     /// The SPICE text a testbench's run runs, its includes absolute.
     #[serde(rename = "sim.netlist")]
@@ -1295,6 +1317,10 @@ pub enum Request {
         /// The designator's place relative to the part, `[dx, dy]` lengths.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ref_at: Option<[String; 2]>,
+        /// The designator's place on the board, `[x, y]` lengths, turned
+        /// into the part's frame (#1488).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ref_at_board: Option<[String; 2]>,
         /// The designator's rotation, degrees.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ref_rotation: Option<String>,
@@ -1303,7 +1329,7 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         ref_show: bool,
         /// `[{ref, at?, rotation?, side?, near?, edge?, within?, hold_side?,
-        /// unconstrain?, group?, ungroup?, ref_at?, ref_rotation?,
+        /// unconstrain?, group?, ungroup?, ref_at?, ref_at_board?, ref_rotation?,
         /// ref_hide?, ref_show?, constraints?, fields?}]`, or one alone.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ops: Option<crate::input::Ops<crate::board::asks::PlaceAsk>>,
@@ -3681,6 +3707,7 @@ impl Request {
             | Request::SimModelCheck { rev, .. }
             | Request::SimList { rev }
             | Request::SimShow { rev, .. }
+            | Request::SimNets { rev, .. }
             | Request::SimNetlist { rev, .. }
             | Request::BoardSiChannelList { rev, .. }
             | Request::BoardSiChannelShow { rev, .. }
@@ -4552,6 +4579,7 @@ mod tests {
                 label: Some("B".into()),
                 latest: false,
                 working: false,
+                style: false,
                 expected_revision: None,
             },
             Request::LibUpdate {

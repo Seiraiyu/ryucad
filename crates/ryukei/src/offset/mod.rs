@@ -48,6 +48,7 @@
 pub(crate) mod build;
 pub(crate) mod classify;
 pub(crate) mod edges;
+mod fold;
 mod global;
 mod inverted;
 pub(crate) mod laminar;

@@ -3954,6 +3954,345 @@ impl Pair {
     }
 }
 
+/// A net only a left-out part and a capacitor touch is tied to ground by
+/// 1 GΩ (22.E, #1537 item 1): the run has a solution, the answer warns
+/// `sim_net_tied` naming the part, lists the tie in `ties`, and `sim
+/// netlist`'s text holds `rtie_iso`. A floating net no left-out part
+/// touches is still `sim_singular`.
+#[test]
+fn a_net_only_left_out_parts_hold_is_tied_to_ground() {
+    let p = Pair::with_testbench_design();
+    p.ok(&["net", "add", "top", "ISO", "--id", "iso"]);
+    p.ok(&["connect", "top/u1/1", "ISO"]);
+    let ops = json!([
+        {"op": "add", "source": "vin", "kind": "v", "at": ["rail:vin", "rail:gnd"], "dc": "10 V"},
+        {"op": "add", "load": "c_iso", "kind": "c", "at": ["iso", "rail:gnd"], "value": "1 nF"},
+        {"op": "add", "analysis": "op", "kind": "op"},
+        {"op": "add", "probe": "iso", "net": "iso"}
+    ])
+    .to_string();
+    p.ok(&[
+        "sim", "create", "Iso", "--ground", "rail:gnd", "--id", "iso", "--ops", &ops,
+    ]);
+    let ran = p.ok(&["sim", "run", "iso"]);
+    assert_eq!(ran["passed"], true, "{ran}");
+    assert_eq!(
+        ran["ties"],
+        json!([{"net": "iso", "ohms": 1e9,
+                "left_out": [{"component": "d:u1", "refdes": "U1", "how": "missing"}]}])
+    );
+    let tied: Vec<&Value> = ran["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| w["code"] == "sim_net_tied")
+        .collect();
+    assert_eq!(tied.len(), 1, "{ran}");
+    assert_eq!(tied[0]["details"]["net"], "iso");
+    let text = p.ok(&["sim", "netlist", "iso"])["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(text.contains("rtie_iso iso 0 1e9\n"), "{text}");
+    // Without the left-out part the same net is the bench's own mistake.
+    p.ok(&["connect", "top/u1/1", "OUT"]);
+    p.ok(&["sim", "edit", "iso", "--ops",
+           r#"[{"op": "remove", "probe": "iso"}, {"op": "remove", "load": "c_iso"},
+               {"op": "add", "node": "x"},
+               {"op": "add", "load": "c_x1", "kind": "c", "at": ["node:x", "rail:gnd"], "value": "1 nF"},
+               {"op": "add", "load": "c_x2", "kind": "c", "at": ["node:x", "rail:gnd"], "value": "1 nF"}]"#]);
+    let ran = p.ok(&["sim", "run", "iso"]);
+    assert_eq!(
+        ran["findings"][0]["details"]["cause"], "sim_singular",
+        "{ran}"
+    );
+}
+
+/// `sim nets` (22.E, #1537 item 2): each net as a testbench writes it,
+/// with its name, rail and voltage, ground, and the left-out parts that
+/// touch it; and `sim_net_not_found` names the closest nets.
+#[test]
+fn sim_nets_lists_nets_as_a_testbench_writes_them() {
+    let p = Pair::with_testbench_design();
+    let v = p.ok(&["sim", "nets", "d"]);
+    let nets = v["nets"].as_array().unwrap();
+    let ids: Vec<&str> = nets.iter().map(|n| n["net"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["a", "out", "rail:gnd", "rail:vin"]);
+    let vin = &nets[3];
+    assert_eq!(
+        (&vin["rail"], &vin["voltage"], &vin["ground"]),
+        (&json!(true), &json!("10 V"), &json!(false))
+    );
+    let left: Vec<&str> = vin["left_out"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["refdes"].as_str().unwrap())
+        .collect();
+    assert_eq!(left, ["H1", "R3"]);
+    assert_eq!(nets[1]["left_out"][0]["refdes"], "U1");
+    // The fixture's GND declares no voltage, so it isn't ground by the
+    // rule (a rail whose voltage reads 0 V, Q2337).
+    assert_eq!(nets[2]["ground"], false);
+    let ops = json!([{"op": "add", "probe": "o", "net": "otu"}]).to_string();
+    let e = p.fails(
+        &["sim", "create", "X", "--ground", "rail:gnd", "--ops", &ops],
+        "sim_net_not_found",
+        1,
+    );
+    assert_eq!(e["details"]["closest"][0], "out", "{e}");
+}
+
+/// `stop: "auto"` (22.E, #1537 item 4): the RC's transient stops once
+/// its rise has a value and `out` has settled, long before its 1 ms
+/// `max`, and says so; with a `max` too short it runs to `max` and warns
+/// `sim_unsettled`.
+#[test]
+fn an_automatic_stop_ends_when_the_probes_settle() {
+    let p = Pair::with_testbench_design();
+    let rc = |max: &str| {
+        json!([
+        {"op": "add", "source": "vin", "kind": "v", "at": ["rail:vin", "rail:gnd"],
+         "wave": {"pulse": ["0", "10 V", "0", "1 ns", "1 ns", "1 s", "2 s"]}},
+        {"op": "add", "analysis": "tran", "kind": "tran", "stop": "auto", "max": max, "max_step": "50 ns"},
+        {"op": "add", "probe": "out", "net": "out"},
+        {"op": "add", "measure": "rise", "of": "out", "what": "rise_time", "analysis": "tran", "unit": "us"}
+    ]).to_string()
+    };
+    p.ok(&[
+        "sim",
+        "create",
+        "RC",
+        "--ground",
+        "rail:gnd",
+        "--id",
+        "rc",
+        "--ops",
+        &rc("1 ms"),
+    ]);
+    let ran = p.ok(&["sim", "run", "rc"]);
+    let tran = &ran["analyses"][0];
+    assert_eq!(tran["stopped"], "settled", "{tran}");
+    let at = tran["stopped_at"].as_f64().unwrap();
+    // 0.1 % of the swing over the last quarter: about nine τ.
+    assert!(at > 30e-6 && at < 80e-6, "{at:e}");
+    assert!(ran["measures"][0]["value"].as_f64().is_some());
+    assert!(
+        ran["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|w| w["code"] != "sim_unsettled")
+    );
+    p.ok(&[
+        "sim",
+        "edit",
+        "rc",
+        "--ops",
+        &json!([{"op": "set", "analysis": "tran", "max": "5 us"}]).to_string(),
+    ]);
+    let ran = p.ok(&["sim", "run", "rc"]);
+    assert_eq!(ran["analyses"][0]["stopped"], "max", "{ran}");
+    let w: Vec<&Value> = ran["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| w["code"] == "sim_unsettled")
+        .collect();
+    assert_eq!(w.len(), 1, "{ran}");
+    assert_eq!(w[0]["details"]["analysis"], "tran");
+}
+
+/// `stop: "auto"` waits for a delayed stimulus (PR #1965's review): before
+/// the pulse at 10 µs every probe is flat, which isn't settled while a
+/// source's breakpoint lies ahead, so the run reaches the step, settles
+/// after it, and the windowless `max` reads the step's top, not 0 V.
+#[test]
+fn an_automatic_stop_waits_for_a_delayed_stimulus() {
+    let p = Pair::with_testbench_design();
+    let ops = json!([
+        {"op": "add", "source": "vin", "kind": "v", "at": ["rail:vin", "rail:gnd"],
+         "wave": {"pulse": ["0", "10 V", "10 us", "1 us", "1 us", "1 s", "2 s"]}},
+        {"op": "add", "analysis": "tran", "kind": "tran", "stop": "auto", "max": "1 ms", "step": "500 ns", "max_step": "500 ns"},
+        {"op": "add", "probe": "out", "net": "out"},
+        {"op": "add", "measure": "top", "of": "out", "what": "max", "analysis": "tran", "unit": "V"}
+    ])
+    .to_string();
+    p.ok(&[
+        "sim", "create", "Delayed", "--ground", "rail:gnd", "--id", "late", "--ops", &ops,
+    ]);
+    let ran = p.ok(&["sim", "run", "late"]);
+    let tran = &ran["analyses"][0];
+    assert_eq!(tran["stopped"], "settled", "{tran}");
+    let at = tran["stopped_at"].as_f64().unwrap();
+    assert!(at > 11e-6, "stopped at {at:e}, before the pulse");
+    let out = tran["probes"]["out"].as_array().unwrap();
+    let last = out.last().unwrap().as_f64().unwrap();
+    let top = ran["measures"][0]["value"].as_f64().unwrap();
+    assert!(last > 1.0, "{last}");
+    assert!((top - last).abs() < 0.01 * last, "{top} against {last}");
+}
+
+/// `--suggest` changes a capacitor when the net's one part is one (PR
+/// #1965's review): the breakout's VIN holds only C2 (1 µF; the LDO is
+/// left out, the connector's pin 1 isn't in its model), driven here
+/// through 1 kΩ, so its 0.5 V to 4.5 V rise is `ln 9 · 1 kΩ · C`: 2.2 ms
+/// at 1 µF against 500 µs, 483 µs at 220 nF, 527 µs at 240 nF.
+#[test]
+fn a_failing_rise_time_suggests_a_verified_capacitor() {
+    let p = Pair::breakout();
+    for (path, text) in breakout_sim::files() {
+        p.write(&format!("board/{path}"), &text);
+    }
+    for args in breakout_sim::bindings() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let ops = json!([
+        {"op": "add", "node": "drv"},
+        {"op": "add", "source": "vdrv", "kind": "v", "at": ["node:drv", "rail:gnd"],
+         "wave": {"pulse": ["0", "5 V", "10 us", "1 ns", "1 ns", "1 s", "2 s"]}},
+        {"op": "add", "load": "rdrv", "kind": "r", "at": ["node:drv", "rail:vin"], "value": "1k"},
+        {"op": "add", "analysis": "tran", "kind": "tran", "stop": "3 ms", "max_step": "2 us"},
+        {"op": "add", "probe": "vin", "net": "rail:vin"},
+        {"op": "add", "measure": "rise", "of": "vin", "what": "rise_time", "analysis": "tran",
+         "unit": "us", "low": "0.5 V", "high": "4.5 V", "limits": {"max": 500}}
+    ])
+    .to_string();
+    p.ok(&[
+        "sim", "create", "VIN rise", "--design", "board", "--ground", "rail:gnd", "--id", "vin",
+        "--ops", &ops,
+    ]);
+    let ran = p.ok(&["sim", "run", "vin", "--suggest"]);
+    let s = &ran["measures"][0]["suggest"];
+    assert_eq!(
+        (&s["part"], &s["param"], &s["value"]),
+        (&json!("board:c2"), &json!("value"), &json!("220n")),
+        "{ran}"
+    );
+    let want = ryu_math::ln(9.0) * 1e3 * 220e-9 * 1e6;
+    let measured = s["measured"].as_f64().unwrap();
+    assert!(
+        (measured - want).abs() < 0.01 * want,
+        "{measured} against {want}"
+    );
+    assert!(s["runs"].as_u64().unwrap() <= 8, "{s}");
+}
+
+/// `sim run --suggest` (22.E, #1537 item 5): on 47 kΩ pull-ups each
+/// failing rise time names its line's one resistor and the nearest E24
+/// value that passes (9.1 kΩ: 10 kΩ gives about 1,022 ns against 1000),
+/// found by re-running the bench, so the value is verified; without
+/// `--suggest` nothing extra runs.
+#[test]
+fn a_failing_rise_time_suggests_a_verified_pull_up() {
+    let p = Pair::breakout();
+    for (path, text) in breakout_sim::files() {
+        p.write(&format!("board/{path}"), &text);
+    }
+    for args in breakout_sim::script()
+        .into_iter()
+        .chain(breakout_sim::weak())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let plain = p.ok(&["sim", "run", "i2c"]);
+    assert!(
+        plain["measures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m.get("suggest").is_none()),
+        "{plain}"
+    );
+    let ran = p.ok(&["sim", "run", "i2c", "--suggest"]);
+    let want = breakout_sim::rise_time(9100.0) * 1e9;
+    for (id, part) in [("sda_rise", "board:r1"), ("scl_rise", "board:r2")] {
+        let m = ran["measures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == id)
+            .unwrap_or_else(|| panic!("{ran}"));
+        let s = &m["suggest"];
+        assert_eq!(
+            (&s["part"], &s["param"], &s["value"]),
+            (&json!(part), &json!("value"), &json!("9.1k")),
+            "{s}"
+        );
+        let measured = s["measured"].as_f64().unwrap();
+        assert!(
+            (measured - want).abs() < 0.01 * want,
+            "{measured} against {want}"
+        );
+        assert!(s["runs"].as_u64().unwrap() <= 8, "{s}");
+    }
+}
+
+/// A testbench's own node (22.E, #1532): a 10 V source behind 1 kΩ, its
+/// output `node:drv`, drives the divider's `out` (10 kΩ to ground
+/// through r2), so `out` is 10·10/11 V. The node is `bench_drv` in the
+/// text, its probe reads it, it merges into a refusal's names, and a
+/// design net whose SPICE name is `bench_drv` refuses the testbench.
+#[test]
+fn a_testbench_drives_a_net_through_its_own_node() {
+    let p = Pair::with_testbench_design();
+    let ops = json!([
+        {"op": "add", "node": "drv", "description": "the driver's output"},
+        {"op": "add", "source": "vdrv", "kind": "v", "at": ["node:drv", "rail:gnd"], "dc": "10 V"},
+        {"op": "add", "load": "rdrv", "kind": "r", "at": ["node:drv", "out"], "value": "1k"},
+        {"op": "add", "analysis": "op", "kind": "op"},
+        {"op": "add", "probe": "out", "net": "out"},
+        {"op": "add", "probe": "drv", "net": "node:drv"}
+    ])
+    .to_string();
+    let made = p.ok(&[
+        "sim", "create", "Driver", "--ground", "rail:gnd", "--id", "drv", "--ops", &ops,
+    ]);
+    assert_eq!(
+        made["bench"]["nodes"],
+        json!([{"id": "drv", "description": "the driver's output"}])
+    );
+    let file = fs::read_to_string(p.direct.join("board/sims/drv.json")).unwrap();
+    assert!(file.contains("\"format\": 2"), "{file}");
+    let ran = p.ok(&["sim", "run", "drv"]);
+    let op = &ran["analyses"][0];
+    let at = |probe: &str| op["probes"][probe][0].as_f64().unwrap();
+    assert!((at("out") - 100.0 / 11.0).abs() < 1e-9, "{op}");
+    assert!((at("drv") - 10.0).abs() < 1e-9, "{op}");
+    let text = p.ok(&["sim", "netlist", "drv"])["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(text.contains("* node bench_drv = node:drv\n"), "{text}");
+    assert!(text.contains("r_rdrv bench_drv out 1000\n"), "{text}");
+    // A node no second element touches is refused at its pointer.
+    let e = p.fails(
+        &[
+            "sim",
+            "edit",
+            "drv",
+            "--ops",
+            r#"[{"op": "remove", "load": "rdrv"}]"#,
+        ],
+        "invalid_document",
+        1,
+    );
+    assert_eq!(
+        (&e["details"]["pointer"], &e["details"]["reason"]),
+        (&json!("/nodes/0"), &json!("node_dangling"))
+    );
+    // A design net named as the node would be refuses the run, naming it.
+    p.ok(&["net", "add", "top", "BENCH_DRV", "--id", "bench_drv"]);
+    p.ok(&["connect", "top/u1/1", "BENCH_DRV"]);
+    let e = p.fails(&["sim", "run", "drv"], "invalid_document", 1);
+    assert_eq!(
+        (&e["details"]["reason"], &e["details"]["entity"]),
+        (&json!("node_taken"), &json!("bench_drv"))
+    );
+}
+
 /// Testbenches run (ryueda 12.C), in process and through the daemon: a
 /// divider's operating point with a pin's and a source's current, the
 /// parts inferred, excluded and left out, a placed value over a
@@ -4418,12 +4757,13 @@ fn the_breakouts_i2c_bus_rises_in_time_with_its_pull_ups_and_not_with_weak_ones(
     assert_eq!(p.ok(&["sim", "run", "i2c"])["passed"], true);
 }
 
-/// Round sim-1: the breakout with its LDO excluded and no source on VIN
-/// leaves VIN holding only C2, and the run is refused as `sim_singular`
-/// there. The refusal names U2, the part left out that touches VIN, and
-/// suggests a source on `rail:vin`.
+/// Round sim-1, then 22.E (#1537 item 1): the breakout with its LDO
+/// excluded and no source on VIN leaves VIN holding only C2. Sim-1
+/// refused that as `sim_singular`; now VIN is tied to ground by 1 GΩ,
+/// the run passes, and the warning and `ties` name U2, the part left out
+/// that touches it.
 #[test]
-fn a_singular_net_names_the_parts_left_out_on_it() {
+fn a_net_only_an_excluded_ldo_holds_is_tied_to_ground() {
     let p = Pair::breakout();
     for (path, text) in breakout_sim::files() {
         p.write(&format!("board/{path}"), &text);
@@ -4452,27 +4792,23 @@ fn a_singular_net_names_the_parts_left_out_on_it() {
         &ops,
     ]);
     let ran = p.ok(&["sim", "run", "nvin"]);
-    assert_eq!(ran["passed"], false, "{ran}");
-    let f = &ran["findings"][0];
+    assert_eq!(ran["passed"], true, "{ran}");
+    assert_eq!(ran["findings"], json!([]), "{ran}");
+    let left = json!([{"component": "board:u2", "refdes": "U2", "how": "excluded"}]);
     assert_eq!(
-        (&f["code"], &f["details"]["cause"]),
-        (&json!("sim_failed"), &json!("sim_singular")),
+        ran["ties"],
+        json!([{"net": "rail:vin", "ohms": 1e9, "left_out": left}]),
         "{ran}"
     );
-    let e = &f["details"]["error"];
-    assert_eq!(e["details"]["net"], "board:rail:vin", "{e}");
-    assert_eq!(
-        e["details"]["left_out"],
-        json!([{"component": "board:u2", "refdes": "U2", "how": "excluded"}]),
-        "{e}"
-    );
-    for m in [&e["message"], &f["message"]] {
-        let m = m.as_str().unwrap();
-        assert!(
-            m.contains("U2") && m.contains("excluded") && m.contains("a source on rail:vin"),
-            "{m}"
-        );
-    }
+    let w: Vec<&Value> = ran["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| w["code"] == "sim_net_tied")
+        .collect();
+    assert_eq!(w.len(), 1, "{ran}");
+    assert_eq!(w[0]["details"]["left_out"], left);
+    assert!(w[0]["message"].as_str().unwrap().contains("U2"), "{ran}");
 }
 
 /// The Sallen-Key low-pass (ryueda 12.C, `support/sallen_key.rs`), in
@@ -9180,6 +9516,9 @@ fn an_organisations_locks_refuse_a_projects_writes() {
             "lint": {"severity": {"sch_jog": "error"}}}"#,
     );
     p.ok(&["project", "edit", "--style-from", "passives"]);
+    // #1467: the library project's own style holds locks without a fault.
+    let (_, c) = p.both_in("passives", &["check"]);
+    assert!(!c.to_string().contains("style_invalid"), "{c}");
     let block = "top";
     let e = p.fails(
         &["style", "set", "R1", "colour=hv", "--block", block],
@@ -9503,6 +9842,10 @@ fn sim_create_and_edit_help_hold_the_op_schema() {
         for word in [
             // Members and their fields.
             "source",
+            // Testbench nodes (22.E).
+            "node: a node of the testbench's own",
+            "node:<id>",
+            "\"at\": [\"node:drv\", \"sda\"]",
             "load",
             "model",
             "analysis",
@@ -16468,6 +16811,24 @@ fn a_placed_part_keeps_its_place_where_its_constraint_holds() {
     assert!(msg.ends_with("to meet near R1/2"), "{msg}");
 }
 
+/// #1478: the MCAD commands' help names the ryucad that has their other
+/// half, and how to update it.
+#[test]
+fn board_mcad_help_names_ryucad_v0_12() {
+    for args in [
+        &["create"][..],
+        &["envelope"],
+        &["envelope", "apply"],
+        &["mcad"],
+    ] {
+        let h = board_help(args);
+        assert!(h.contains("ryucad v0.12.0 or later"), "{args:?}: {h}");
+    }
+    let m = board_help(&["mcad"]);
+    assert!(m.contains("--update"), "{m}");
+    assert!(m.contains("installer again"), "{m}");
+}
+
 /// `board place --help` says a part a constraint moves says so (#1263).
 #[test]
 fn board_place_help_says_a_moved_part_says_so() {
@@ -16511,6 +16872,73 @@ fn designators_overlapping_are_a_warning() {
     assert!(
         m["drc"]["removed"].as_array().unwrap().contains(&f["id"]),
         "{m}"
+    );
+}
+
+/// A designator given on the board (#1488): a part at 180° stores the
+/// offset in its own frame, so the designator is drawn where it was asked;
+/// the overlap's advice names both flags and the part's turn.
+#[test]
+fn a_designator_is_placed_in_board_coordinates() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    let v = p.ok(&[
+        "board",
+        "place",
+        "main",
+        "R2",
+        "--at",
+        "14,10",
+        "--rotation",
+        "180",
+        "--ref-at-board",
+        "20,15",
+    ]);
+    // 180°: (20 - 14, 15 - 10) turned back is (-6, -5) mm.
+    assert_eq!(
+        v["placed"][0]["fields"]["reference"]["at"],
+        json!([-6_000_000, -5_000_000]),
+        "{v}"
+    );
+    let ops = json!([{"ref": "R2", "ref_at_board": ["10", "11.26"]}]).to_string();
+    let v = p.ok(&["board", "place", "main", "--ops", &ops]);
+    let f = v["drc"]["added"]
+        .as_array()
+        .unwrap()
+        .iter()
+        // silk_ref_overlap is silk_overlap's on main (ryueda 16.B).
+        .find(|f| f["code"] == "silk_overlap" && f["details"]["moved"] == "R2")
+        .unwrap_or_else(|| panic!("{v}"))
+        .clone();
+    let m = f["message"].as_str().unwrap();
+    assert!(
+        m.contains("--ref-at DX,DY") && m.contains("--ref-at-board X,Y"),
+        "{f}"
+    );
+    assert!(m.contains("turned 180°"), "{f}");
+    assert_eq!(f["details"]["moved"], "R2", "{f}");
+    assert_eq!(f["details"]["part_rotation_mdeg"], 180_000, "{f}");
+    assert_eq!(
+        f["details"]["ref_at_nm"],
+        json!([4_000_000, -1_260_000]),
+        "{f}"
+    );
+    p.fails(
+        &[
+            "board",
+            "place",
+            "main",
+            "R2",
+            "--ref-at",
+            "1,1",
+            "--ref-at-board",
+            "1,1",
+        ],
+        "usage",
+        2,
     );
 }
 
@@ -17083,6 +17511,11 @@ fn board_commands_take_nets_by_name() {
     assert_eq!(r, r2);
     let d = p.ok(&["board", "describe", id, "--net", "GND"]);
     assert!(d.to_string().contains("rail:gnd"), "{d}");
+    // A rail's name in either case after `rail:`, and render --net (#1476).
+    assert_eq!(r, p.ok(&["board", "ratsnest", id, "--net", "rail:GND"]));
+    p.ok(&[
+        "board", "render", id, "--out", "gnd.png", "--size", "200", "--net", "GND",
+    ]);
     p.fails(
         &["board", "describe", id, "--net", "nope"],
         "board_net_not_found",
@@ -27765,6 +28198,43 @@ fn the_ws2812_case() {
     );
     let f = findings_of(&p, "mitayi", "sch_level_mismatch");
     assert!(f.is_empty(), "{f:?}");
+}
+
+/// `board show` and `board scene` name each net by its ID (#1587), so
+/// the app shows `GND`, not `xwgs4tvwj4`.
+#[test]
+fn board_show_and_scene_name_the_nets() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let s = p.ok(&["board", "show", id]);
+    let nets = s["nets"].as_object().expect("board show has nets");
+    assert!(!nets.is_empty(), "{s}");
+    assert!(
+        nets.values()
+            .all(|n| n.as_str().is_some_and(|n| !n.is_empty()))
+    );
+    let scene = p.ok(&["board", "scene", id]);
+    assert_eq!(scene["nets"], s["nets"]);
+    // Every net the ratsnest names is in the map.
+    for c in scene["ratsnest"].as_array().unwrap() {
+        if let Some(n) = c["net"].as_str() {
+            assert!(nets.contains_key(n), "{n} not in {nets:?}");
+        }
+    }
+    // A rail renamed moves no piece: the live daemon's scene still names
+    // it anew, as a fresh `board show` does (review of #1587).
+    p.ok(&["rail", "edit", "gnd", "--name", "0V"]);
+    let s = p.ok(&["board", "show", id]);
+    let scene = p.ok(&["board", "scene", id]);
+    assert_eq!(scene["nets"], s["nets"]);
+    assert!(
+        s["nets"].as_object().unwrap().values().any(|n| n == "0V"),
+        "{s}"
+    );
 }
 
 /// A result without the `resolved` map ryueda 15.D answers beside it.

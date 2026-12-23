@@ -864,6 +864,8 @@ pcba_format_too_new exit 1 "Pcba format too new"
 pcba_model_missing exit 1 "Pcba model missing"
   occurrence str The part whose model it is.
   file str The file the document names.
+  footprint str The footprint whose model it is, as the design names it (ryueda's `board mcad`).
+  model str The model's path in its library (ryueda's `board mcad`).
 
 pcba_model_changed exit 1 "Pcba model changed"
   occurrence str The part whose model it is.
@@ -1289,6 +1291,11 @@ silk_overlap exit 1 "Silk overlap"
   uncertain bool Whether the verdict is uncertain.
   fixes arr Up to three `board place … --ref-at … --ref-rotation …` commands that land the designator clean, in the part's frame (#1488), each with `ref_at`, `ref_rotation_mdeg` and `board_at`.
   fixes_none str Why there are no fixes: `no_room` (no site within 3 mm clears the silk rules).
+  moved str The designator the advice moves, by its reference (#1488).
+  ref_at_nm arr Its field's offset from its part, in the part's frame (`--ref-at`), in nanometres.
+  part_at_nm arr Its part's place on the board, in nanometres.
+  part_rotation_mdeg num Its part's rotation, in millidegrees: what `--ref-at` turns with.
+  bottom bool Whether its part is on the bottom, so `--ref-at` is mirrored.
 
 silk_text_small exit 1 "Silk text small"
   layer str The silk layer.
@@ -1981,6 +1988,19 @@ sim_net_not_found exit 1 "Sim net not found"
   net str The reference as written.
   sim str The testbench.
   design str The design it was looked for in.
+  closest arr Up to three of the design's nets nearest it by edit distance, as a testbench writes them (22.E).
+  forms arr For a `node:` reference, the testbench's own nodes (`node:drv`).
+
+sim_net_tied exit 1 "Sim net tied"
+  sim str The testbench.
+  net str The net tied, as a testbench writes it (`rail:vin`).
+  left_out arr The parts left out that touched it: `{component, refdes, how}`.
+  ohms num The tie's resistance to ground.
+
+sim_unsettled exit 1 "Sim unsettled"
+  sim str The testbench.
+  analysis str The transient.
+  max num Where it stopped, its `max`, in seconds.
 
 si_touchstone_parse exit 1 "Si touchstone parse"
   line num The line at fault.
@@ -2224,6 +2244,22 @@ export_field_unsupported exit 1 "Export field unsupported"
 ensure_empties_part exit 1 "Ensure empties part"
   part str The part the ensure names.
   features num How many features it holds, which the ensure would delete.
+
+note_too_long exit 1 "Note too long"
+  limit num The most characters a note holds.
+  length num The note's characters.
+  instruction str The instruction as written.
+
+title_block_property_unset exit 1 "Title block property unset"
+  field str The title-block field: `title`, `number`, `revision`, `date` or `organisation`.
+  property str The `{property}` its template names that nothing sets.
+  layer str The style that set the field: `project` or `organisation`.
+  template str The field's template as the style writes it.
+
+release_branch_missing exit 1 "Release branch missing"
+  release_branch str The release branch the PDM settings name.
+  current str The branch checked out, if any.
+  branches arr The local and remote branches the repository has.
 
 reference_query_empty exit 1 "Reference query empty"
   query str The query, after `query:`; `pointer` is the field that held it.

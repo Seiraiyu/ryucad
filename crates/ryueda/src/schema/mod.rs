@@ -549,6 +549,7 @@ pub const COMMANDS: &[(&str, &[&str])] = &[
     ("sim.model.check", &["sim", "model", "check"]),
     ("sim.list", &["sim", "list"]),
     ("sim.show", &["sim", "show"]),
+    ("sim.nets", &["sim", "nets"]),
     ("sim.create", &["sim", "create"]),
     ("sim.edit", &["sim", "edit"]),
     ("sim.delete", &["sim", "delete"]),

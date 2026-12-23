@@ -29,6 +29,7 @@ fillet_runs 75925e24f28abe7c
 fillet_trims 73840d0a1038ced4
 flat_patterns fb1d143a9bde2f49
 flat_pieces fb89b55b8c1abf48
+fold_offsets cc6dce8d26c2a43e
 folding_fills 3683e7783a6d4fe2
 forms 34bc9708a1b5aae4
 general 0e4416b7abdb509d
