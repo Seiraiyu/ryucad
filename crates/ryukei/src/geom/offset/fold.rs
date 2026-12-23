@@ -396,8 +396,13 @@ fn traced(
     let step0 = width[0].min(width[1]) * STEP_SHARE;
     let mut folds: Vec<Fold> = Vec::new();
     let mut steps = 0usize;
-    for seed in seeds {
+    // A seed is settled where it meets a fold's tube, or Newton from it
+    // lands on one: the certificate leaves a band of cells unsettled
+    // about a fold, some cells wide where its cells are small.
+    let mut settled = vec![false; seeds.len()];
+    for (i, seed) in seeds.iter().enumerate() {
         if folds.iter().any(|g| near_one(g, *seed, &f.periods)) {
+            settled[i] = true;
             continue;
         }
         let mid = Point2::new(
@@ -419,6 +424,7 @@ fn traced(
             ],
         ];
         if folds.iter().any(|g| near_one(g, at, &f.periods)) {
+            settled[i] = true;
             continue;
         }
         let t = f.tangent(start, None).ok_or(Error::Degenerate)?;
@@ -434,7 +440,9 @@ fn traced(
             chain.push(start);
             chain.extend(ahead);
         }
-        chain.dedup();
+        // A start on the domain's side is its own exit, a rounding apart.
+        let tiny = step0 * 1e-9;
+        chain.dedup_by(|b, a| (*b - *a).length() <= tiny);
         if chain.len() < 2 {
             return Err(Error::Degenerate);
         }
@@ -453,12 +461,14 @@ fn traced(
             tube,
             steps,
         });
+        settled[i] = true;
     }
     // Every seed must lie on a fold.
     if level.is_none()
         && !seeds
             .iter()
-            .all(|s| folds.iter().any(|g| near_one(g, *s, &f.periods)))
+            .zip(&settled)
+            .all(|(s, &k)| k || folds.iter().any(|g| near_one(g, *s, &f.periods)))
     {
         return Err(Error::Degenerate);
     }
@@ -524,6 +534,50 @@ fn tube(f: &Field, pc: &NurbsCurve2, pts: &[Point2]) -> [f64; 2] {
 /// Whether `cell`, grown by its own size each way, meets one of the
 /// folds' spans grown by its tube, moving by whole periods where the
 /// base has them.
+/// Whether a cell the certificate leaves unsettled lies in the band about
+/// a fold where `G` is too small for its enclosures (the fold of a
+/// surface whose curvature changes slowly across it, as an ellipsoid's
+/// at its equator): Newton's method from the cell's middle lands on one
+/// of `folds`. The fold's position is traced, not certified (plan 1669,
+/// departure 1); this reads the same field.
+pub(crate) fn settles(
+    base: &Surface,
+    distance: f64,
+    domain: Cell,
+    folds: &[Fold],
+    cell: Cell,
+) -> bool {
+    let (pu, pv) = base.periods();
+    let width = [domain[0][1] - domain[0][0], domain[1][1] - domain[1][0]];
+    let f = Field {
+        base,
+        distance,
+        domain,
+        whole: base.domain(),
+        periods: [pu, pv],
+        h: [width[0] * 1e-7, width[1] * 1e-7],
+        level: None,
+    };
+    let mid = Point2::new(
+        (cell[0][0] + cell[0][1]) / 2.0,
+        (cell[1][0] + cell[1][1]) / 2.0,
+    );
+    let Some(q) = f.newton(mid) else {
+        return false;
+    };
+    let at: Cell = [
+        [
+            q.x - (cell[0][1] - cell[0][0]),
+            q.x + (cell[0][1] - cell[0][0]),
+        ],
+        [
+            q.y - (cell[1][1] - cell[1][0]),
+            q.y + (cell[1][1] - cell[1][0]),
+        ],
+    ];
+    near(folds, at, &f.periods)
+}
+
 pub(crate) fn near(folds: &[Fold], cell: Cell, periods: &[Option<f64>; 2]) -> bool {
     folds.iter().any(|g| near_one(g, cell, periods))
 }

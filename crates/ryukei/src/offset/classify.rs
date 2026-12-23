@@ -575,6 +575,35 @@ fn part_rect(body: &Body, f: FaceId) -> Option<[[f64; 2]; 2]> {
         let grow = 1e-4 * (rect[k][1] - rect[k][0]);
         rect[k] = [rect[k][0] - grow, rect[k][1] + grow];
     }
+    // A face bounded only by holes (a closed surface's part about its
+    // poles) reaches past them: its surface's whole domain.
+    let domain = surface.domain();
+    if domain.iter().flatten().all(|x| x.is_finite()) {
+        const N: usize = 16;
+        let at = |k: usize, i: usize| {
+            domain[k][0] + (domain[k][1] - domain[k][0]) * (i as f64 + 0.5) / N as f64
+        };
+        let outside = |k: usize, x: f64| {
+            let x = match periods[k] {
+                Some(p) if x < rect[k][0] => x + p,
+                _ => x,
+            };
+            x < rect[k][0] || x > rect[k][1]
+        };
+        for i in 0..N {
+            for j in 0..N {
+                let (u, v) = (at(0, i), at(1, j));
+                if (outside(0, u) || outside(1, v))
+                    && matches!(
+                        crate::intersect::point_in_face(body, f, crate::geom::Point2::new(u, v)),
+                        Ok(crate::intersect::Place::Inside)
+                    )
+                {
+                    return Some(domain);
+                }
+            }
+        }
+    }
     Some(rect)
 }
 

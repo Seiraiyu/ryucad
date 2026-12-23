@@ -740,7 +740,10 @@ impl Offset {
             if depth == MAX_DEPTH {
                 let fold_cell = match want {
                     Want::One { .. } => false,
-                    Want::Part { folds, .. } => fold::near(folds, cell, &periods),
+                    Want::Part { folds, .. } => {
+                        fold::near(folds, cell, &periods)
+                            || fold::settles(&self.base, self.distance, self.domain, folds, cell)
+                    }
                     Want::Survey => {
                         unsettled.push(cell);
                         true

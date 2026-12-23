@@ -95,10 +95,21 @@ pub(crate) fn split(key: OpKey, body: &Body, d: f64, m: &Meter) -> Result<Option
         }
         let name = face.name;
         let uncertain = || -> Error { OffsetError::Uncertain { at: name }.into() };
-        let (folds, beside) =
-            Offset::trace_folds_beside(s.clone(), dn, rect, BESIDE).map_err(|_| uncertain())?;
+        // A face whose folds can't be traced is left whole: refused as
+        // before, `FaceCollapses` where its offset passes its focal
+        // surface in part (a spline cone's, whose fold runs into its
+        // apex).
+        let Ok((folds, beside)) = Offset::trace_folds_beside(s.clone(), dn, rect, BESIDE) else {
+            continue;
+        };
         if folds.is_empty() || beside.is_empty() {
-            return Err(uncertain());
+            continue;
+        }
+        // A fold whose offset is a point (a surface of revolution's,
+        // about its axis: a cone's apex, a torus's) is no cuspidal edge:
+        // refused as before (plan 1669, departure 2).
+        if folds.iter().any(|g| collapses(s, dn, g)) {
+            return Err(OffsetError::FaceCollapses { face: name }.into());
         }
         charge(
             m,
@@ -124,6 +135,30 @@ pub(crate) fn split(key: OpKey, body: &Body, d: f64, m: &Meter) -> Result<Option
         return Err(Error::Topology(crate::TopologyError::Inconsistent));
     }
     Ok(out)
+}
+
+/// Whether fold `g` of `base` offset by `d` maps to a point: its offset
+/// at seventeen points along it spans less than a thousandth of the
+/// fold's own span on the base.
+fn collapses(base: &Surface, d: f64, g: &Fold) -> bool {
+    let [t0, t1] = g.pcurve.domain();
+    let mut on = Vec::with_capacity(17);
+    let mut off = Vec::with_capacity(17);
+    for i in 0..=16 {
+        let q = g.pcurve.point(t0 + (t1 - t0) * f64::from(i) / 16.0);
+        let p = base.point(q.x, q.y);
+        let Some(n) = base.normal(q.x, q.y) else {
+            return false;
+        };
+        on.push(p);
+        off.push(p + n.get() * d);
+    }
+    let span = |pts: &[crate::geom::Point3]| {
+        pts.iter()
+            .flat_map(|a| pts.iter().map(move |b| a.distance(*b)))
+            .fold(0.0, f64::max)
+    };
+    span(&off) < 1e-3 * span(&on)
 }
 
 /// `units` charged to `m`, its stop as the error.
@@ -579,5 +614,25 @@ pub(crate) mod tests {
         let b = elliptic_prism(OpKey(7), 1.0);
         assert!(split(OpKey(9), &b, -0.3, &Meter::free()).unwrap().is_none());
         assert!(split(OpKey(9), &b, 0.3, &Meter::free()).unwrap().is_none());
+    }
+
+    /// A spline cone's fold, round its axis, maps to a point on it: no
+    /// cuspidal edge, so the face is refused (plan 1669, departure 2).
+    #[test]
+    fn a_cones_fold_collapses_to_a_point() {
+        let c = Surface::Cone(crate::geom::Cone::new(crate::geom::Frame::WORLD, 1.0, 0.4).unwrap());
+        let (n, _) = c.to_nurbs([[0.0, PI], [0.0, 1.0]]).unwrap();
+        let n = Surface::Nurbs(Arc::new(n));
+        let rect = [[0.0, PI], [0.0, 1.0]];
+        let (folds, _) = Offset::trace_folds_beside(n.clone(), -1.15, rect, BESIDE).unwrap();
+        assert!(!folds.is_empty());
+        assert!(folds.iter().all(|g| collapses(&n, -1.15, g)));
+        // The elliptic tube's folds are lines, which don't.
+        let t = crate::geom::offset::fold::tests::elliptic_tube();
+        let (folds, _) =
+            Offset::trace_folds_beside(t.clone(), -0.45, [[0.0, 2.0 * PI], [0.0, 1.0]], BESIDE)
+                .unwrap();
+        assert_eq!(folds.len(), 4);
+        assert!(folds.iter().all(|g| !collapses(&t, -0.45, g)));
     }
 }
