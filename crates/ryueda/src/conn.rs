@@ -188,7 +188,7 @@ fn block_needs_3(v: &serde_json::Value) -> bool {
 
 /// Which way a port carries what it carries, for the grammar to read
 /// flow by and ERC to know what drives a net.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Direction {
     In,
@@ -234,7 +234,9 @@ impl Port {
 
 /// What a port carries (plan 18.C): one net, a bus whose members match
 /// the parent's by position, or a harness whose leaves match by name.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum PortKind {
     #[default]
@@ -482,7 +484,7 @@ pub fn jumper_state_of(
     })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Polarity {
     P,

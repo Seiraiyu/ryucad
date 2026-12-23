@@ -4,7 +4,7 @@ common
   pointer str A JSON pointer to the value at fault, in the request or the file.
   path str The file or folder at fault.
   op num In a batch, the index of the op that failed.
-  method str In a batch, the method of the op that failed.
+  method str The method at fault: in a batch, the failed op's; for a param read from the wire, its request's (ryueda 15.C).
   faults arr The faults found; a write refused for the faults it would leave has them under the first one's code.
   net_name str The flattened name of the net `net` names by its ID (ryueda 18.B).
   net_names arr The flattened names of the nets `nets` names by ID, in its order (ryueda 18.B).
@@ -14,6 +14,8 @@ invalid_document exit 1 "Invalid document"
   entity str The entity at fault.
   reason str Why, as a word agents branch on (`shadows_builtin`).
   known arr The names accepted.
+  wanted any What would have been accepted, for a request's param read from the wire (ryueda 15.C).
+  expected any An older spelling of `wanted`, carried beside it.
   line num The line at fault, from 1 (a batch file's JSON lines, ryueda 15.B).
   eco str The ECO whose file is at fault.
   design str The design whose file is at fault.
@@ -296,6 +298,8 @@ dependency_failed exit 1 "Dependency failed"
   entity str The entity it reads.
   solid str The solid it reads.
   view str The view it reads.
+  role str The role that holds the reference, when a reference reads it.
+  reference str The reference, as <part>/<feature>/<name>.
 
 property_invalid exit 1 "Property invalid"
   property str The property at fault.
@@ -2180,6 +2184,7 @@ query_invalid exit 1 "Query invalid"
   at num Its byte offset in the text form, when it was text.
   keys arr The keys a query takes, when the key was unknown.
   kinds arr The kinds `kind` takes, when the kind was unknown.
+  query str ryucad: the whole query, as given (#1636).
 
 field_unbounded exit 1 "Field unbounded"
   feature str The field feature; `pointer` is the node with no bound.
@@ -2199,6 +2204,13 @@ export_field_unsupported exit 1 "Export field unsupported"
 ensure_empties_part exit 1 "Ensure empties part"
   part str The part the ensure names.
   features num How many features it holds, which the ensure would delete.
+
+reference_query_empty exit 1 "Reference query empty"
+  query str The query, after `query:`; `pointer` is the field that held it.
+
+reference_query_ambiguous exit 1 "Reference query ambiguous"
+  query str The query, after `query:`; `pointer` is the field that held it.
+  matches arr Every reference it matched, sorted.
 
 manufacture_not_sheet exit 1 "Manufacture not sheet"
   part str The part.

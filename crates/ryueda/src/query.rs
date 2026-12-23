@@ -9,7 +9,19 @@
 use serde::{Deserialize, Serialize};
 
 /// What an item is. `pad` in a query takes either pad kind.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Track,
@@ -172,7 +184,9 @@ impl Kind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Side {
     Top,
@@ -180,7 +194,7 @@ pub enum Side {
 }
 
 /// One query: exactly one key.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Query {
     /// A net by name (a pattern: `*` any run, `#` digits, ASCII case aside).
@@ -245,7 +259,7 @@ pub enum Query {
 }
 
 /// `{name, op, value}`: `op` is `=`, `>=`, `<=` or `~`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Param {
     pub name: String,
@@ -266,7 +280,7 @@ impl Param {
 
 /// `{distance_nm, of}`. `near` is what the caller resolved (never
 /// written): the references within reach.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Within {
     pub distance_nm: i64,
@@ -963,5 +977,48 @@ mod tests {
             ..Subject::default()
         };
         assert!(q(json!({"kind": "wire"})).matches(&net));
+    }
+
+    #[test]
+    fn scopes_read_typed_and_point_inside_their_terms() {
+        use crate::input::read;
+        for v in [
+            json!({"part": "R2"}),
+            json!({"class": "ghost"}),
+            json!({"all": [{"part": "U*"}, {"not": {"kind": "via"}}]}),
+            json!({"any": [{"footprint": "*0603*"}, {"side": "bottom"}]}),
+            json!({"layer": ["top", "in1"]}),
+            json!({"everything": true}),
+            json!({"within": {"distance_nm": 1000000, "of": {"part": "U1"}}}),
+            json!({"param": {"name": "resistance", "op": ">=", "value": "10k"}}),
+        ] {
+            let q: Query = read(v.clone(), "/scope").unwrap();
+            assert_eq!(serde_json::to_value(&q).unwrap(), v);
+        }
+        let e = read::<Query>(json!({"all": [{"net": "GND"}, {"kind": "viaa"}]}), "/scope")
+            .unwrap_err();
+        assert_eq!(e.details["pointer"], "/scope/all/1/kind", "{e:?}");
+        assert!(
+            e.details["known"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("via")),
+            "{e:?}"
+        );
+        let e = read::<Query>(json!({"nett": "GND"}), "/scope2").unwrap_err();
+        assert_eq!(e.details["pointer"], "/scope2", "{e:?}");
+        assert!(
+            e.details["known"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("net")),
+            "{e:?}"
+        );
+        let e = read::<Query>(
+            json!({"within": {"distance_nm": "1 mm", "of": {"part": "U1"}}}),
+            "/scope",
+        )
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/scope/within/distance_nm", "{e:?}");
     }
 }

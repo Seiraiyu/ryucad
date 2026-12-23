@@ -509,7 +509,17 @@ fn owner(reference: String, net: Option<String>, layers: BTreeMap<String, Vec<Po
 }
 
 /// How an answer carries the owners' polygons.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum Planes {
     /// As JSON, in each owner's `layers` (the CLI's and agents').

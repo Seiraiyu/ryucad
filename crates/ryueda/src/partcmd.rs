@@ -160,7 +160,9 @@ pub fn component_json(p: &Project, b: &BlockFiles, id: &Id) -> Result<Value> {
 
 /// What a request gives of a component; an edit keeps what it leaves
 /// out, and an empty text clears a field.
-#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 #[serde(deny_unknown_fields)]
 pub struct ComponentFields {
     /// `<id>` or `lib/<alias>/libcomp/<id>`.
@@ -1094,7 +1096,9 @@ pub fn instance_add(
 }
 
 /// What `instance.edit` changes; what it leaves out stays.
-#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 #[serde(deny_unknown_fields)]
 pub struct InstanceFields {
     /// By port: a node as text, or `null` to unconnect.

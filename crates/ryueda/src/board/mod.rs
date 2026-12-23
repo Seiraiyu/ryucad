@@ -3,6 +3,7 @@
 //! the `board.*` commands.
 
 pub mod angle;
+pub mod asks;
 pub mod assembly;
 pub mod clash;
 pub mod cmd;

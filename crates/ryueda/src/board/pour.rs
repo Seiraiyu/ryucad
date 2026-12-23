@@ -23,7 +23,9 @@ pub use super::file::{POUR_KIND, POURS};
 
 /// How a pour meets its net's pads and vias (ryueda 16.C: `none` too, an
 /// item left unconnected and cleared by the gap).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Connect {
     #[default]
@@ -89,7 +91,9 @@ pub(crate) fn item_subject<'a>(
 }
 
 /// What a pour does with copper its net doesn't reach.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Islands {
     #[default]

@@ -17,6 +17,9 @@ use crate::units::Unit;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
+pub mod ops;
+pub use ops::FootprintOp;
+
 /// What a batch did besides changing the footprint.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Applied {
