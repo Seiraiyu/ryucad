@@ -26,7 +26,7 @@ board.copper.drc 36749df61ad7e37bf7a3656082db60ae
 board.dfa.drc 7e9362930fd17b4ac49659bf337e67ca
 board.dfa.netlist b24dd969251e76e66ef30e93f6f134a6
 board.dfa.rooms 727d9e2e0e55b49456cc70b847da3461
-board.dfa.rules 4ff06fac7df6459236a513514fc3f7fc
+board.dfa.rules f2c238919d3554f231a6170a48929030
 board.four.drc 3dc9f4122fafad78435919f867f9e31d
 board.four.export.breakout-bom-jlc.csv 95a34369b6d5ee1764a169c8406eed50
 board.four.export.breakout-bom.csv 4945c2859f6f0d99ddb29a40404b044c
