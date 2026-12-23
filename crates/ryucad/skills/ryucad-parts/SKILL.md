@@ -56,5 +56,6 @@ Rebuild after each step. A feature written is not a feature built.
 | Find the face or edge you mean in `inspect` | `references/edges-and-faces.md` (`ryucad docs edges-and-faces`) |
 | Fillet the edges where a boss meets a plate; chamfer | `references/blends.md` (`ryucad docs blends`) |
 | Sheet-metal brackets | `references/sheet-metal.md` (`ryucad docs sheet-metal`) |
+| Raised or engraved lettering; a text placed by its bounds | `references/lettering.md` (`ryucad docs lettering`) |
 
 Pitfalls these recipes meet are in each, and all of them in `ryucad docs pitfalls`.
