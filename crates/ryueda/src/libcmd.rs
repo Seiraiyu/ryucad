@@ -2097,7 +2097,7 @@ pub(crate) mod part_data_tests {
         assert_eq!(std::fs::read(&fp).unwrap(), before);
         let made = dir.path().join("board/library/footprints/tall.json");
         s.begin_dry();
-        footprint_create(&mut s, "Tall", Some("tall"), None, None, &[], None).unwrap();
+        footprint_create(&mut s, "Tall", Some("tall"), None, None, None, &[], None).unwrap();
         s.end_dry();
         assert!(!made.exists());
         let c = dir.path().join("board/library/components/c_1u.json");

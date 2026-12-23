@@ -7951,6 +7951,7 @@ mod tests {
                 Instruction::Net {
                     net: (*n).into(),
                     style: NetStyle::Wire,
+                    bus: None,
                 },
             );
         }
@@ -8011,6 +8012,7 @@ mod tests {
             Instruction::Net {
                 net: "on".into(),
                 style: NetStyle::Label,
+                bus: None,
             },
         );
         let mut before = lay(&labelled).layout;
@@ -8021,6 +8023,7 @@ mod tests {
             Instruction::Net {
                 net: "on".into(),
                 style: NetStyle::Wire,
+                bus: None,
             },
         );
         let mut again = b.clone();

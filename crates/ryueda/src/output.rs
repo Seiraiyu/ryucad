@@ -1086,8 +1086,16 @@ mod tests {
                 .iter()
                 .all(|f| f.error.code != Code::TitleBlockPropertyUnset)
         );
-        let (_, _, pages, _) = output_pages(&p, None, Layers::All, None).unwrap();
-        assert_eq!(pages[0].title.title, "Buck");
+        let (_, _, pages, _) =
+            output_pages(&p, None, Layers::All, None, &Default::default()).unwrap();
+        assert!(
+            pages[0]
+                .under
+                .iter()
+                .any(|i| matches!(i, ryusch::paint::Item::Text { text, .. } if text == "Buck")),
+            "{:?}",
+            pages[0].under
+        );
         // The organisation's style sets it and locks it: an error, naming
         // the organisation's file.
         let (dir, _) = crate::netlist::tests::project_with_properties(&[]);

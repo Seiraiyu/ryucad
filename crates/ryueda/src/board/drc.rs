@@ -8180,7 +8180,10 @@ mod tests {
         assert!(f[0].message.contains("--ref-at-board X,Y"), "{f:?}");
         assert_eq!(f[0].details["moved"], "R2");
         assert_eq!(f[0].details["part_rotation_mdeg"], 0);
-        assert_eq!(f[0].details["ref_at_nm"], serde_json::json!([5 * MM, 5 * MM]));
+        assert_eq!(
+            f[0].details["ref_at_nm"],
+            serde_json::json!([5 * MM, 5 * MM])
+        );
     }
 
     #[test]
