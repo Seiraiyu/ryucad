@@ -177,6 +177,6 @@ mod tests {
         );
         assert!(Category::TestPoint.often_generic());
         assert!(!Category::Tvs.often_generic());
-        assert_eq!(ALL.len(), 16);
+        assert_eq!(ALL.len(), 17);
     }
 }
