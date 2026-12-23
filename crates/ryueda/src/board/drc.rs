@@ -5868,21 +5868,7 @@ pub(crate) fn check_edit(
     // held, which hashes all they are made of (ryueda 21.C).
     let (preset, rules) = match held {
         Some(h) => h,
-        None => {
-            let preset = preset::resolve(p, &file.preset)
-                .unwrap_or_else(|| Arc::new(preset::DEFAULT.clone()));
-            let rules = Rules::new(
-                preset.clone(),
-                b.rules.as_ref().and_then(|l| l.item.as_ref().ok()),
-                &netlist,
-            )
-            .with_stackup(&stackup)
-            .with_parts(
-                &occs,
-                &super::rules::part_categories(p, &file.design, &netlist),
-            );
-            (preset, rules)
-        }
+        None => rules_of(p, b, &netlist, &occs, &stackup)?,
     };
     let board = b.id.to_string();
     let incomplete = shapes
@@ -6100,9 +6086,54 @@ fn public(out: &[Arc<Finding>], given: Option<Given>) -> Vec<Finding> {
         .collect()
 }
 
+/// The preset and rules a board is checked by: [`check_edit`]'s, and
+/// [`via_in_pad_of`]'s, which must judge by the same ones.
+fn rules_of(
+    p: &Project,
+    b: &BoardFiles,
+    netlist: &crate::netlist::Netlist,
+    occs: &[Occ],
+    stackup: &super::stackup::Stackup,
+) -> Result<(Arc<Preset>, Rules)> {
+    let file = b.board.item.as_ref().map_err(Clone::clone)?;
+    let preset =
+        preset::resolve(p, &file.preset).unwrap_or_else(|| Arc::new(preset::DEFAULT.clone()));
+    let rules = Rules::new(
+        preset.clone(),
+        b.rules.as_ref().and_then(|l| l.item.as_ref().ok()),
+        netlist,
+    )
+    .with_stackup(stackup)
+    .with_parts(
+        occs,
+        &super::rules::part_categories(p, &file.design, netlist),
+    );
+    Ok((preset, rules))
+}
+
 /// A board checked from its files.
 pub fn check(p: &Project, b: &BoardFiles) -> Result<BoardCheck> {
     check_shapes(p, b, Arc::new(super::shapes::build(p, b)?))
+}
+
+/// The board's `drc_via_in_pad` findings alone, as [`check_shapes`] gives
+/// them over the same `shapes` (the same IDs, severities and waivers),
+/// without running every other rule (ryueda 23.C: an import's waivers for
+/// vias its source never judged; the whole check took 123 s of
+/// limesdr-usb's import on cox-worker-1, this rule 2 s).
+pub fn via_in_pad_of(p: &Project, b: &BoardFiles, shapes: &BoardShapes) -> Result<Vec<Finding>> {
+    let file = b.board.item.as_ref().map_err(Clone::clone)?;
+    let conn = connect::connect(b.id.as_str(), shapes);
+    let (netlist, occs) = occ::occurrences(p, &file.design)?;
+    let stackup = super::stackup::of(&p.presets, file);
+    let (_, rules) = rules_of(p, b, &netlist, &occs, &stackup)?;
+    let mut out = via_in_pad(&conn, shapes, &rules, Scope::All);
+    sort(&mut out);
+    let mut out = unique(out);
+    super::rules::apply_severity(&mut out, &rules.file.severity);
+    let _unused = super::rules::apply_waivers(&mut out, &rules.file.waivers, b.id.as_str());
+    out.retain(|f| f.code == Code::DrcViaInPad);
+    Ok(out)
 }
 
 /// The board's findings now, if it checks (its design flattens).
