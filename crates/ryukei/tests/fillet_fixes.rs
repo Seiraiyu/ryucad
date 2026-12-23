@@ -692,8 +692,8 @@ fn a_fillet_whose_rail_runs_past_its_cut_ends_across_the_run() {
 /// #1786's pedestal in the kernel: the outer squircle (45.5 mm half
 /// across, R200 sides, R19.25 corners) 38 mm tall, its bore (38.5, R193,
 /// R11.26) 35 mm deep from below, and the opening, `w` mm wide from y =
-/// 30 mm, 22 mm high: the opening's two bottom edges, each filleted `r`.
-fn pedestal_feet(w: f64, r: f64) -> (Body, Body) {
+/// 30 mm, 22 mm high, its corners sharp.
+fn pedestal_body(w: f64) -> Body {
     use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
     let outer = arc_prism(&squircle(45.5, 200.0, 19.25, None), 38.0);
     let bore = arc_prism(&squircle(38.5, 193.0, 11.26, None), 35.0);
@@ -712,9 +712,15 @@ fn pedestal_feet(w: f64, r: f64) -> (Body, Body) {
             place: Rigid::translation(Vector3::new(-w / 2.0 * MM, 30.0 * MM, -MM)),
         },
     ];
-    let b = boolean(OpKey(4), BooleanOp::Subtract, &outer, &tools)
+    boolean(OpKey(4), BooleanOp::Subtract, &outer, &tools)
         .unwrap()
-        .0;
+        .0
+}
+
+/// [`pedestal_body`], and it with the opening's two bottom edges each
+/// filleted `r`.
+fn pedestal_feet(w: f64, r: f64) -> (Body, Body) {
+    let b = pedestal_body(w);
     let feet = edges_where(&b, &Rigid::IDENTITY, |p, q| {
         let x = |s: [f64; 3]| at(s[0].abs(), w / 2.0 * MM);
         x(p) && x(q) && at(p[2], 0.0) && at(q[2], 0.0)
