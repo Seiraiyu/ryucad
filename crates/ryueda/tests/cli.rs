@@ -28758,3 +28758,44 @@ fn rules_set_layer_pair_on_the_board_defaults() {
     assert_eq!(top["value"], 300_000, "{e}");
     assert_eq!(top["source"], "class:power", "{e}");
 }
+
+/// ryueda 15.E: parts searched by part number, the library's offline
+/// and the jlc catalogue's, without regard to case.
+#[test]
+fn parts_search_by_part_number() {
+    let site = fake_jlc::start("2026-11-06T11:33:30+00:00", std::time::Duration::ZERO);
+    let p = Pair::with_resistor_in(Pair::with_env(&[
+        ("RYUEDA_JLC_URL", &site.base),
+        ("RYUEDA_NOW", "1793964810"),
+    ]));
+    for (name, mpn) in [("R 4k7", "RC0402FR-074K7L"), ("R 10k", "RC0603JR-0710KL")] {
+        p.ok(&[
+            "libcomp",
+            "create",
+            name,
+            "--symbol",
+            "r",
+            "--prefix",
+            "R",
+            "--footprint",
+            "lib/passives/footprint/r_0402",
+            "--mpn",
+            mpn,
+        ]);
+    }
+    let keys = |v: &Value| -> Vec<String> {
+        v["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["key"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let v = p.ok(&["parts", "search", "mpn^rc0402fr-074"]);
+    assert_eq!(keys(&v), ["lib/self/libcomp/r_4k7"], "{v}");
+    assert_eq!(v["query"]["conditions"], json!(["mpn^rc0402fr-074"]));
+    p.fails(&["parts", "search", "mpn>=RC"], "invalid_param", 1);
+    p.ok(&["parts", "sync", "jlc"]);
+    let v = p.ok(&["parts", "search", "mpn=cl05b104ko5nnnc", "--in", "jlc"]);
+    assert_eq!(keys(&v), ["C1525"], "{v}");
+}

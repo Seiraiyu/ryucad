@@ -258,7 +258,7 @@ pub enum Query {
     Where(String),
 }
 
-/// `{name, op, value}`: `op` is `=`, `>=`, `<=` or `~`.
+/// `{name, op, value}`: `op` is `=`, `>=`, `<=`, `~` or `^` (`mpn` only).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Param {
@@ -270,8 +270,8 @@ pub struct Param {
 impl Param {
     /// As `parts search` reads it, or why it doesn't.
     pub fn condition(&self) -> std::result::Result<ryueda_parts::query::Condition, String> {
-        if !matches!(self.op.as_str(), "=" | ">=" | "<=" | "~") {
-            return Err(format!("{} isn't an operator: =, >=, <= or ~", self.op));
+        if !matches!(self.op.as_str(), "=" | ">=" | "<=" | "~" | "^") {
+            return Err(format!("{} isn't an operator: =, >=, <=, ~ or ^", self.op));
         }
         ryueda_parts::query::Condition::parse(&format!("{}{}{}", self.name, self.op, self.value))
             .map_err(|e| e.message)

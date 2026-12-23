@@ -1874,7 +1874,9 @@ enum PropsCmd {
 #[derive(Subcommand)]
 enum PartsCmd {
     /// Parts by category and conditions: name=value, name>=value,
-    /// name<=value or name~text, each name in the part vocabulary.
+    /// name<=value or name~text, each name in the part vocabulary; and the
+    /// text fields, without regard to case: mpn=, mpn~ and mpn^ (starts
+    /// with), manufacturer= and manufacturer~, description~.
     Search {
         /// A category first if wanted (capacitor), then conditions.
         terms: Vec<String>,
@@ -7237,7 +7239,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         }) => {
             // A first word with no operator in it is the category.
             let (category, conditions) = match terms.split_first() {
-                Some((first, rest)) if !first.contains(['=', '<', '>', '~']) => {
+                Some((first, rest)) if !first.contains(['=', '<', '>', '~', '^']) => {
                     (Some(first.clone()), rest.to_vec())
                 }
                 _ => (None, terms.clone()),
