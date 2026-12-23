@@ -258,7 +258,7 @@ pub enum TypeName {
 }
 
 /// The properties ryupdm understands, which a project can't redeclare.
-pub const CORE: [&str; 7] = [
+pub const CORE: [&str; 8] = [
     "number",
     "name",
     "description",
@@ -266,7 +266,14 @@ pub const CORE: [&str; 7] = [
     "uom",
     "make_buy",
     "amount",
+    "role",
 ];
+
+/// What a part is to the product (ryucad 52.E, #1622 #1655): `product`
+/// unless written, or `reference`, geometry placed for fit, interference
+/// and renders that is no BOM line, needs no number and is held to no
+/// required property.
+pub const ROLES: [&str; 2] = ["product", "reference"];
 
 /// Units of measure a part may be counted in.
 pub const UOMS: [&str; 6] = ["each", "m", "m2", "m3", "kg", "l"];
@@ -293,6 +300,9 @@ pub fn core(name: &str) -> Option<Decl> {
         // the `uom` by `props::check`, needed to release one not counted
         // `each`.
         "amount" => decl(Type::String, false, true),
+        // Whether its assemblies' BOMs list it: their revisions say so,
+        // not its own.
+        "role" => decl(choices(&ROLES), false, false),
         _ => return None,
     })
 }
@@ -1219,6 +1229,7 @@ mod tests {
                 "uom",
                 "make_buy",
                 "amount",
+                "role",
                 "finish",
                 "mass",
                 "supplier_ref"

@@ -19,7 +19,8 @@ pub type Corner = ([f64; 3], [f32; 3]);
 #[derive(Clone, Debug, PartialEq)]
 pub struct Curve {
     pub entity: String,
-    /// `line`, `arc` or `circle`.
+    /// `line`, `arc` or `circle`; or `text`, one curve a contour of its
+    /// glyphs, in order (55.C).
     pub ty: &'static str,
     pub construction: bool,
     pub state: EntityState,
@@ -104,6 +105,18 @@ impl Drawing {
                     state,
                     points: ps.iter().filter_map(point).collect(),
                 });
+            }
+            // A text: a polyline a contour, side by side.
+            for ps in e["polylines"].as_array().into_iter().flatten() {
+                if let Some(ps) = ps.as_array() {
+                    d.curves.push(Curve {
+                        entity: id.clone(),
+                        ty: "text",
+                        construction: e["construction"] == true,
+                        state,
+                        points: ps.iter().filter_map(point).collect(),
+                    });
+                }
             }
         }
         for (id, c) in v["constraints"].as_object().into_iter().flatten() {
@@ -400,6 +413,30 @@ mod tests {
             }]
         );
         assert_eq!(d.points().count(), 6);
+    }
+
+    #[test]
+    fn a_text_from_sketch_get_is_a_curve_a_contour() {
+        let v = json!({
+            "revision": "r1",
+            "entities": {
+                "p1": {"type": "point", "m": [0, 0], "at": [0, 0, 0], "state": "well"},
+                "t1": {"type": "text", "text": "IO", "at": "p1", "state": "well",
+                       "construction": true,
+                       "polylines": [[[0, 0, 0], [0, 1, 0], [0, 0, 0]],
+                                     [[1, 0, 0], [2, 0, 0], [2, 1, 0], [1, 0, 0]],
+                                     [[1.2, 0.2, 0], [1.4, 0.2, 0], [1.2, 0.2, 0]]]}
+            }
+        });
+        let d = Drawing::from_get(&v);
+        assert_eq!(d.curves.len(), 3);
+        assert!(d.curves.iter().all(|c| c.entity == "t1"
+            && c.ty == "text"
+            && c.construction
+            && c.state == EntityState::Well));
+        assert_eq!(d.curves[1].points.len(), 4);
+        // Framed by every contour's points, and its anchor.
+        assert_eq!(d.points().count(), 3 + 4 + 3 + 1);
     }
 
     fn top() -> Projector {

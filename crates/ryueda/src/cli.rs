@@ -1280,6 +1280,30 @@ enum SymbolCmd {
         #[arg(long)]
         library: Option<String>,
     },
+    /// A symbol alone as the window draws a sheet (ryueda 19.E): its units
+    /// laid out on one sheet, their items and owners, as `scene` answers.
+    Scene {
+        symbol: String,
+        /// light (the default) or dark.
+        #[arg(long, value_parser = ["light", "dark"])]
+        theme: Option<String>,
+    },
+    /// A symbol alone as PNG or SVG (by --out's extension, or --format),
+    /// cropped to what it draws (ryueda 19.E).
+    Render {
+        symbol: String,
+        #[arg(long)]
+        out: PathBuf,
+        /// light (the default) or dark.
+        #[arg(long, value_parser = ["light", "dark"])]
+        theme: Option<String>,
+        /// PNG's pixels a millimetre (4 by default).
+        #[arg(long)]
+        scale: Option<f32>,
+        /// svg or png.
+        #[arg(long)]
+        format: Option<String>,
+    },
     /// Delete a symbol no library component places.
     Delete {
         symbol: String,
@@ -1292,6 +1316,9 @@ enum SymbolCmd {
 enum FootprintCmd {
     /// A footprint (<id>, or lib/<alias>/footprint/<id>) with its faults.
     Show { footprint: String },
+    /// A footprint alone as the window draws a board (ryueda 19.E): its
+    /// owners' polygons on every layer, as `board scene` answers.
+    Scene { footprint: String },
     /// A library's footprints (this project's by default).
     List {
         #[arg(long)]
@@ -1411,6 +1438,10 @@ struct CompArgs {
     description: Option<String>,
     #[arg(long)]
     datasheet: Option<String>,
+    /// The maker's datasheet, a URL, preferred to --datasheet (the
+    /// distributor's); "" takes it off.
+    #[arg(long, value_name = "URL")]
+    maker_datasheet: Option<String>,
     /// name=value; repeat for more.
     #[arg(long = "param", value_parser = pair)]
     params: Vec<(String, String)>,
@@ -1596,6 +1627,7 @@ impl CompArgs {
             value: self.value.clone(),
             description: self.description.clone(),
             datasheet: self.datasheet.clone(),
+            maker_datasheet: self.maker_datasheet.clone(),
             parameters: (!params.is_empty()).then_some(params),
             manufacturer: self.manufacturer.clone(),
             mpn: self.mpn.clone(),
@@ -2010,6 +2042,15 @@ enum LibcompCmd {
     List {
         #[arg(long)]
         library: Option<String>,
+    },
+    /// The datasheet to read (ryueda 19.E): the maker's, else the
+    /// distributor's, of a library component (<id>,
+    /// lib/<alias>/libcomp/<id>) or a placed one (<block>/<component>).
+    Datasheet {
+        libcomp: String,
+        /// Open it in the browser too.
+        #[arg(long)]
+        open: bool,
     },
     /// Delete a library component.
     Delete {
@@ -6458,6 +6499,28 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         Command::Symbol(SymbolCmd::List { library }) => Request::SymbolList {
             library: library.clone(),
         },
+        Command::Symbol(SymbolCmd::Scene { symbol, theme }) => Request::SymbolScene {
+            symbol: symbol.clone(),
+            theme: theme
+                .as_deref()
+                .map(|t| named("theme", t, "light, dark"))
+                .transpose()?,
+        },
+        Command::Symbol(SymbolCmd::Render {
+            symbol,
+            out,
+            theme,
+            scale,
+            format,
+        }) => Request::SymbolRender {
+            symbol: symbol.clone(),
+            theme: theme
+                .as_deref()
+                .map(|t| named("theme", t, "light, dark"))
+                .transpose()?,
+            scale: *scale,
+            format: picture_format(format.as_deref(), out)?,
+        },
         Command::Symbol(SymbolCmd::Delete { symbol, expect }) => Request::SymbolDelete {
             symbol: symbol.clone(),
             expected_revision: expect.expect.clone(),
@@ -6773,6 +6836,9 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         Command::Footprint(FootprintCmd::List { library }) => Request::FootprintList {
             library: library.clone(),
         },
+        Command::Footprint(FootprintCmd::Scene { footprint }) => Request::FootprintScene {
+            footprint: footprint.clone(),
+        },
         Command::Libcomp(LibcompCmd::Create {
             name,
             id,
@@ -6863,6 +6929,9 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         },
         Command::Libcomp(LibcompCmd::List { library }) => Request::LibcompList {
             library: library.clone(),
+        },
+        Command::Libcomp(LibcompCmd::Datasheet { libcomp, .. }) => Request::LibcompDatasheet {
+            libcomp: libcomp.clone(),
         },
         Command::Libcomp(LibcompCmd::Delete { libcomp, expect }) => Request::LibcompDelete {
             libcomp: libcomp.clone(),
@@ -10097,6 +10166,22 @@ fn progress_line(print: bool, p: &Value) {
 }
 
 /// A picture's format: as given, else from the file's extension.
+/// Opens `url` in the browser, not waiting for it (ryueda 19.E), once
+/// `ryueda::browse::checked` passes it: an http or https URL, opened
+/// without a shell (#1953 review round 1).
+fn open_url(url: &str) -> Result<()> {
+    use ryueda::browse::OpenError;
+    ryueda::browse::open(url).map_err(|e| match e {
+        OpenError::Refused(r) => Error::new(
+            Code::InvalidParam,
+            format!("the datasheet {url:?} isn't opened: {r}"),
+        )
+        .with("param", "datasheet")
+        .with("datasheet", url),
+        OpenError::Spawn(e) => Error::new(Code::Io, format!("opening {url}: {e}")).with("url", url),
+    })
+}
+
 fn picture_format(given: Option<&str>, out: &std::path::Path) -> Result<ryueda::schemcmd::Format> {
     Ok(match given {
         Some("svg") => ryueda::schemcmd::Format::Svg,
@@ -10127,6 +10212,22 @@ fn deliver(cmd: &Command, here: &std::path::Path, a: Answer) -> Result<Value> {
     // A report written as text (lib check's, #711) is read back here, in
     // a process that ends once it prints it.
     let a = a.into_json()?;
+    if let Command::Libcomp(LibcompCmd::Datasheet { open: true, .. }) = cmd {
+        let mut result = a.result;
+        let Some(url) = result["url"].as_str().map(str::to_owned) else {
+            return Err(Error::new(
+                Code::NotFound,
+                format!(
+                    "{} has no datasheet to open",
+                    result["libcomp"].as_str().unwrap_or("it")
+                ),
+            )
+            .with("reference", &result["libcomp"]));
+        };
+        open_url(&url)?;
+        result["opened"] = json!(true);
+        return Ok(result);
+    }
     if let Command::Board(BoardCmd::Mcad { out: Some(out), .. }) = cmd {
         let mut result = a.result;
         write_mcad(&here.join(out), &mut result)?;
@@ -10236,6 +10337,7 @@ fn deliver(cmd: &Command, here: &std::path::Path, a: Answer) -> Result<Value> {
     | Command::Board(BoardCmd::Document(DocumentCmd::Export { out, .. }))
     | Command::Board(BoardCmd::Scene { out: Some(out), .. })
     | Command::Footprint(FootprintCmd::Render { out, .. })
+    | Command::Symbol(SymbolCmd::Render { out, .. })
     | Command::Output { out, .. }
     | Command::Place {
         render: Some(out), ..

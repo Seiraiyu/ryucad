@@ -25,6 +25,7 @@ pub mod anchor;
 pub mod annotate;
 pub mod batch;
 pub mod board;
+pub mod browse;
 pub mod busname;
 pub mod cascade;
 pub mod checks;

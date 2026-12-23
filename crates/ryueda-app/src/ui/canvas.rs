@@ -242,136 +242,16 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, kept: &mut Kept, now: Instant) {
             .owner
             .and_then(|o| m.owners.get(o).copied().flatten())
             .map(|x| x.fill);
-        let pts: Vec<Pos2> = cut.lines[i].iter().map(|p| screen(*p)).collect();
-        let pen = |c: Color32, width: f64| {
-            Stroke::new(
-                ((width as f32) * zoom).max(1.0) + if over.is_some() { 1.5 } else { 0.0 },
-                over.unwrap_or(c),
-            )
-        };
-        match &it.shape {
-            Shape::Polyline {
-                stroke,
-                fill,
-                width,
-                dash,
-                ..
-            } => {
-                if let Some(f) = fill
-                    && pts.len() >= 3
-                {
-                    // A concave fill (a logo's letter, plan 18.A) as
-                    // triangles: egui fills convex polygons only.
-                    let colour = over.map_or(*f, |c| tint(*f, c));
-                    let mut mesh = egui::Mesh::default();
-                    for p in &pts {
-                        mesh.colored_vertex(*p, colour);
-                    }
-                    for [a, b, c] in crate::core::geom::triangulate(&cut.lines[i]) {
-                        mesh.add_triangle(a as u32, b as u32, c as u32);
-                    }
-                    painter.add(egui::Shape::mesh(mesh));
-                }
-                if *dash {
-                    painter.extend(egui::Shape::dashed_line(
-                        &pts,
-                        pen(*stroke, *width),
-                        1.0f32.max(zoom),
-                        0.5f32.max(zoom * 0.5),
-                    ));
-                } else {
-                    painter.add(egui::Shape::line(pts, pen(*stroke, *width)));
-                }
-            }
-            Shape::Bus { stroke, width, .. }
-            | Shape::Arc { stroke, width, .. }
-            | Shape::Bezier { stroke, width, .. } => {
-                painter.add(egui::Shape::line(pts, pen(*stroke, *width)));
-            }
-            Shape::Circle {
-                stroke,
-                fill,
-                width,
-                ..
-            } => {
-                if let Some(f) = fill {
-                    painter.add(egui::Shape::convex_polygon(
-                        pts.clone(),
-                        over.map_or(*f, |c| tint(*f, c)),
-                        Stroke::NONE,
-                    ));
-                }
-                if let Some(s) = stroke {
-                    painter.add(egui::Shape::line(pts, pen(*s, *width)));
-                }
-            }
-            Shape::Frame {
-                title_tab,
-                stroke,
-                paper,
-                width,
-                frame,
-                ..
-            } => {
-                if *frame {
-                    painter.extend(egui::Shape::dashed_line(
-                        &pts,
-                        pen(*stroke, *width),
-                        2.0f32.max(zoom * 2.0),
-                        1.0f32.max(zoom),
-                    ));
-                }
-                if let Some(t) = title_tab {
-                    let tab = Rect::from_two_pos(screen(t[0]), screen(t[1]));
-                    painter.rect_filled(tab, 0.0, *paper);
-                    painter.rect_stroke(tab, 0.0, pen(*stroke, *width), egui::StrokeKind::Inside);
-                }
-            }
-            Shape::Image { rect: r, png } => {
-                let key = {
-                    use std::hash::{Hash, Hasher};
-                    let mut h = std::collections::hash_map::DefaultHasher::new();
-                    png.hash(&mut h);
-                    h.finish()
-                };
-                let ctx = ui.ctx().clone();
-                let tex = kept.textures.entry(key).or_insert_with(|| {
-                    let (size, rgba) = rgba_of(png).unwrap_or(([1, 1], vec![0, 0, 0, 0]));
-                    ctx.load_texture(
-                        format!("logo-{key:x}"),
-                        egui::ColorImage::from_rgba_unmultiplied(size, &rgba),
-                        egui::TextureOptions::LINEAR,
-                    )
-                });
-                painter.image(
-                    tex.id(),
-                    Rect::from_two_pos(screen(r[0]), screen(r[1])),
-                    Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                    Color32::WHITE,
-                );
-            }
-            Shape::Text {
-                text,
-                at,
-                size,
-                anchor,
-                vertical,
-                colour,
-                width,
-                ..
-            } => {
-                text_at(
-                    &painter,
-                    text,
-                    screen(*at),
-                    (*size as f32) * zoom,
-                    (*width as f32) * zoom,
-                    *anchor,
-                    *vertical,
-                    over.unwrap_or(*colour),
-                );
-            }
-        }
+        paint_item(
+            &painter,
+            ui.ctx(),
+            it,
+            &cut.lines[i],
+            &screen,
+            zoom,
+            over,
+            &mut kept.textures,
+        );
     }
     // A highlight's participant edges its owner's box.
     for (o, mk) in sc.owners.iter().zip(&m.owners) {
@@ -684,6 +564,154 @@ fn text_at(
 }
 
 pub use crate::core::scene::code_word;
+
+/// One item of a scene painted by `painter` (the canvas's loop, and the
+/// Library tile's symbol preview, ryueda 19.E): `line` its cut outline,
+/// `screen` a point to the screen, `zoom` screen points a millimetre,
+/// `over` a mark's colour drawn over its own, `textures` logos' kept
+/// textures.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_item(
+    painter: &egui::Painter,
+    ctx: &egui::Context,
+    it: &crate::core::scene::Item,
+    line: &[P],
+    screen: &dyn Fn(P) -> Pos2,
+    zoom: f32,
+    over: Option<Color32>,
+    textures: &mut std::collections::HashMap<u64, egui::TextureHandle>,
+) {
+    let pts: Vec<Pos2> = line.iter().map(|p| screen(*p)).collect();
+    let pen = |c: Color32, width: f64| {
+        Stroke::new(
+            ((width as f32) * zoom).max(1.0) + if over.is_some() { 1.5 } else { 0.0 },
+            over.unwrap_or(c),
+        )
+    };
+    match &it.shape {
+        Shape::Polyline {
+            stroke,
+            fill,
+            width,
+            dash,
+            ..
+        } => {
+            if let Some(f) = fill
+                && pts.len() >= 3
+            {
+                // A concave fill (a logo's letter, plan 18.A) as
+                // triangles: egui fills convex polygons only.
+                let colour = over.map_or(*f, |c| tint(*f, c));
+                let mut mesh = egui::Mesh::default();
+                for p in &pts {
+                    mesh.colored_vertex(*p, colour);
+                }
+                for [a, b, c] in crate::core::geom::triangulate(line) {
+                    mesh.add_triangle(a as u32, b as u32, c as u32);
+                }
+                painter.add(egui::Shape::mesh(mesh));
+            }
+            if *dash {
+                painter.extend(egui::Shape::dashed_line(
+                    &pts,
+                    pen(*stroke, *width),
+                    1.0f32.max(zoom),
+                    0.5f32.max(zoom * 0.5),
+                ));
+            } else {
+                painter.add(egui::Shape::line(pts, pen(*stroke, *width)));
+            }
+        }
+        Shape::Bus { stroke, width, .. }
+        | Shape::Arc { stroke, width, .. }
+        | Shape::Bezier { stroke, width, .. } => {
+            painter.add(egui::Shape::line(pts, pen(*stroke, *width)));
+        }
+        Shape::Circle {
+            stroke,
+            fill,
+            width,
+            ..
+        } => {
+            if let Some(f) = fill {
+                painter.add(egui::Shape::convex_polygon(
+                    pts.clone(),
+                    over.map_or(*f, |c| tint(*f, c)),
+                    Stroke::NONE,
+                ));
+            }
+            if let Some(s) = stroke {
+                painter.add(egui::Shape::line(pts, pen(*s, *width)));
+            }
+        }
+        Shape::Frame {
+            title_tab,
+            stroke,
+            paper,
+            width,
+            frame,
+            ..
+        } => {
+            if *frame {
+                painter.extend(egui::Shape::dashed_line(
+                    &pts,
+                    pen(*stroke, *width),
+                    2.0f32.max(zoom * 2.0),
+                    1.0f32.max(zoom),
+                ));
+            }
+            if let Some(t) = title_tab {
+                let tab = Rect::from_two_pos(screen(t[0]), screen(t[1]));
+                painter.rect_filled(tab, 0.0, *paper);
+                painter.rect_stroke(tab, 0.0, pen(*stroke, *width), egui::StrokeKind::Inside);
+            }
+        }
+        Shape::Image { rect: r, png } => {
+            let key = {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                png.hash(&mut h);
+                h.finish()
+            };
+            let ctx = ctx.clone();
+            let tex = textures.entry(key).or_insert_with(|| {
+                let (size, rgba) = rgba_of(png).unwrap_or(([1, 1], vec![0, 0, 0, 0]));
+                ctx.load_texture(
+                    format!("logo-{key:x}"),
+                    egui::ColorImage::from_rgba_unmultiplied(size, &rgba),
+                    egui::TextureOptions::LINEAR,
+                )
+            });
+            painter.image(
+                tex.id(),
+                Rect::from_two_pos(screen(r[0]), screen(r[1])),
+                Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+        Shape::Text {
+            text,
+            at,
+            size,
+            anchor,
+            vertical,
+            colour,
+            width,
+            ..
+        } => {
+            text_at(
+                painter,
+                text,
+                screen(*at),
+                (*size as f32) * zoom,
+                (*width as f32) * zoom,
+                *anchor,
+                *vertical,
+                over.unwrap_or(*colour),
+            );
+        }
+    }
+}
 
 /// A body's fill under a mark: a third of the way to the mark's colour,
 /// so the text drawn over it (pin names, values), which takes the mark's

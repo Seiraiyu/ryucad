@@ -31,6 +31,10 @@ ryucad bom kit
   --screw <SERIES>` places screws, washers and nuts in them.
 - `bom` is the bill of materials. `ryucad export kit --out kit.step` writes
   the whole assembly.
+- A part placed only for fit (the stock a machine acts on, the wall it
+  mounts to) is a reference: `ryucad props set <part> role=reference`.
+  It still mates, interferes and renders, but `bom` lists it under
+  `references`, not as a line, and it needs no part number to release.
 
 | To | Read |
 |---|---|

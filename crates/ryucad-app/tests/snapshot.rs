@@ -56,6 +56,14 @@ fn the_viewport_looks_as_it_did() {
         return;
     };
     let p = Project::named("snapshot").with_part().with_top_sketch();
+    // A short text on the sketch (55.C): drawn as its contours, under-defined.
+    p.ok(&[
+        "sketch",
+        "edit",
+        "p",
+        "top",
+        r#"[{"op": "add", "type": "text", "text": "Ry", "height": "3 mm", "at": [9, 4]}]"#,
+    ]);
     let mut ws = common::open_editing(&p.root, ryucad(), "Dana", Arc::new(|| {})).unwrap();
     assert!(ws.wait_until(Duration::from_secs(30), |ws| ws.idle()
         && ws.model.meshes.len() == 2

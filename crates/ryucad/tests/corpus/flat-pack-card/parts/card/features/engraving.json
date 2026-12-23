@@ -1,0 +1,15 @@
+{
+  "extent": {
+    "length": "0.4 mm",
+    "type": "blind"
+  },
+  "format": 3,
+  "kind": "ryucad.feature",
+  "operation": "cut",
+  "reverse": true,
+  "sketch": "number",
+  "targets": [
+    "card"
+  ],
+  "type": "extrude"
+}
