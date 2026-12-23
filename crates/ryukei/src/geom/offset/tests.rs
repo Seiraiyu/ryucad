@@ -801,3 +801,30 @@ fn an_offset_through_a_fold_is_its_regular_part() {
     assert!(o.has_folds());
     assert_eq!(o.turn(), Turn::Regular);
 }
+
+/// The two long sides of an elliptic tube shrunk past its ends' curvature
+/// cross along two rulings, which end on both boxes' sides together:
+/// found on the offsets carried on along their rulings (ryukei 31.D).
+#[test]
+fn offsets_crossing_along_rulings_that_end_together_meet() {
+    use crate::geom::offset::fold::tests::elliptic_tube;
+    use crate::geom::{Box3, Point3};
+    use crate::intersect::{SurfaceHit, surface_surface};
+    let s = elliptic_tube();
+    let side = |lo: f64| {
+        let o = Offset::new(s.clone(), -0.45, [[lo, lo + 2.3], [0.0, 1.0]]).unwrap();
+        Surface::Offset(Arc::new(o))
+    };
+    let region = Box3::new(Point3::new(-2.0, -2.0, -0.1), Point3::new(2.0, 2.0, 1.1));
+    let Ok(SurfaceHit::Meet { branches, .. }) =
+        surface_surface(&side(0.42), &side(0.42 + PI), &region)
+    else {
+        panic!("the sides didn't meet");
+    };
+    assert_eq!(branches.len(), 2);
+    for b in &branches {
+        let [p, q] = b.range.map(|t| b.curve.point(t));
+        assert!(p.y.abs() < 1e-6 && q.y.abs() < 1e-6, "{p:?} {q:?}");
+        assert!((p.z - q.z).abs() > 0.99);
+    }
+}

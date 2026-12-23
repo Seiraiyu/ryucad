@@ -81,16 +81,19 @@ struct Field<'a> {
     periods: [Option<f64>; 2],
     /// Finite differences' steps.
     h: [f64; 2],
+    /// Where set, the field is the least principal factor `1 − d κ` less
+    /// this: its zero set runs beside the fold on its regular side
+    /// ([`trace_beside`]).
+    level: Option<f64>,
 }
 
 impl Field<'_> {
     /// `(u, v)` moved by whole periods into the base's domain.
     fn wrapped(&self, p: Point2) -> [f64; 2] {
         let mut x = [p.x, p.y];
-        for k in 0..2 {
-            if let Some(per) = self.periods[k] {
-                let lo = self.whole[k][0];
-                x[k] = lo + (x[k] - lo).rem_euclid(per);
+        for ((x, per), whole) in x.iter_mut().zip(self.periods).zip(self.whole) {
+            if let Some(per) = per {
+                *x = whole[0] + (*x - whole[0]).rem_euclid(per);
             }
         }
         x
@@ -124,14 +127,53 @@ impl Field<'_> {
         out.is_finite().then_some(out)
     }
 
-    /// `G` and its gradient, by central differences.
+    /// The least principal factor `1 − d κ` at a point, from the
+    /// fundamental forms; `None` without a normal there.
+    fn least_factor(&self, p: Point2) -> Option<f64> {
+        let [u, v] = self.wrapped(p);
+        let d = crate::geom::sheet::Sheet::of(self.base).jets3_at(u, v)?;
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let (su, sv) = (d[1], d[2]);
+        let w = [
+            su[1] * sv[2] - su[2] * sv[1],
+            su[2] * sv[0] - su[0] * sv[2],
+            su[0] * sv[1] - su[1] * sv[0],
+        ];
+        let a = dot(w, w);
+        if !(a > 0.0 && a.is_finite()) {
+            return None;
+        }
+        let root = math::sqrt(a);
+        let (e, f, g) = (dot(su, su), dot(su, sv), dot(sv, sv));
+        let (l, m, n) = (
+            dot(d[3], w) / root,
+            dot(d[4], w) / root,
+            dot(d[5], w) / root,
+        );
+        let mean = (e * n - 2.0 * f * m + g * l) / (2.0 * a);
+        let gauss = (l * n - m * m) / a;
+        let disc = math::sqrt((mean * mean - gauss).max(0.0));
+        let k = self.distance;
+        let out = (1.0 - k * (mean + disc)).min(1.0 - k * (mean - disc));
+        out.is_finite().then_some(out)
+    }
+
+    /// The field traced: `G`, or the least factor less the level.
+    fn value(&self, p: Point2) -> Option<f64> {
+        match self.level {
+            None => self.g(p),
+            Some(e) => Some(self.least_factor(p)? - e),
+        }
+    }
+
+    /// The field and its gradient, by central differences.
     fn grad(&self, p: Point2) -> Option<(f64, Vector2)> {
-        let g = self.g(p)?;
-        let du = (self.g(Point2::new(p.x + self.h[0], p.y))?
-            - self.g(Point2::new(p.x - self.h[0], p.y))?)
+        let g = self.value(p)?;
+        let du = (self.value(Point2::new(p.x + self.h[0], p.y))?
+            - self.value(Point2::new(p.x - self.h[0], p.y))?)
             / (2.0 * self.h[0]);
-        let dv = (self.g(Point2::new(p.x, p.y + self.h[1]))?
-            - self.g(Point2::new(p.x, p.y - self.h[1]))?)
+        let dv = (self.value(Point2::new(p.x, p.y + self.h[1]))?
+            - self.value(Point2::new(p.x, p.y - self.h[1]))?)
             / (2.0 * self.h[1]);
         let d = Vector2::new(du, dv);
         (d.x.is_finite() && d.y.is_finite()).then_some((g, d))
@@ -315,6 +357,31 @@ pub(crate) fn trace(
     domain: Cell,
     seeds: &[Cell],
 ) -> Result<Vec<Fold>, Error> {
+    traced(base, distance, domain, seeds, None)
+}
+
+/// The curves beside the folds on their regular side where the least
+/// principal factor is `level`: where a face is split, so that the
+/// regular part's offset stays clear of the cuspidal edge (whose surface
+/// no intersection can certify), and the strip between goes with the
+/// part past the fold, which is dropped. Traced from the folds' seeds.
+pub(crate) fn trace_beside(
+    base: &Surface,
+    distance: f64,
+    domain: Cell,
+    seeds: &[Cell],
+    level: f64,
+) -> Result<Vec<Fold>, Error> {
+    traced(base, distance, domain, seeds, Some(level))
+}
+
+fn traced(
+    base: &Surface,
+    distance: f64,
+    domain: Cell,
+    seeds: &[Cell],
+    level: Option<f64>,
+) -> Result<Vec<Fold>, Error> {
     let (pu, pv) = base.periods();
     let width = [domain[0][1] - domain[0][0], domain[1][1] - domain[1][0]];
     let f = Field {
@@ -324,6 +391,7 @@ pub(crate) fn trace(
         whole: base.domain(),
         periods: [pu, pv],
         h: [width[0] * 1e-7, width[1] * 1e-7],
+        level,
     };
     let step0 = width[0].min(width[1]) * STEP_SHARE;
     let mut folds: Vec<Fold> = Vec::new();
@@ -339,6 +407,20 @@ pub(crate) fn trace(
         let Some(start) = f.newton(mid) else {
             continue;
         };
+        // A level curve is found again from every seed of its fold.
+        let at: Cell = [
+            [
+                start.x - (seed[0][1] - seed[0][0]),
+                start.x + (seed[0][1] - seed[0][0]),
+            ],
+            [
+                start.y - (seed[1][1] - seed[1][0]),
+                start.y + (seed[1][1] - seed[1][0]),
+            ],
+        ];
+        if folds.iter().any(|g| near_one(g, at, &f.periods)) {
+            continue;
+        }
         let t = f.tangent(start, None).ok_or(Error::Degenerate)?;
         let (ahead, closed) = march(&f, start, t, step0, &mut steps)?;
         let mut chain = Vec::new();
@@ -373,9 +455,10 @@ pub(crate) fn trace(
         });
     }
     // Every seed must lie on a fold.
-    if !seeds
-        .iter()
-        .all(|s| folds.iter().any(|g| near_one(g, *s, &f.periods)))
+    if level.is_none()
+        && !seeds
+            .iter()
+            .all(|s| folds.iter().any(|g| near_one(g, *s, &f.periods)))
     {
         return Err(Error::Degenerate);
     }
@@ -518,6 +601,7 @@ pub(crate) mod tests {
             whole: base.domain(),
             periods: [pu, pv],
             h: [1e-7, 1e-7],
+            level: None,
         }
     }
 

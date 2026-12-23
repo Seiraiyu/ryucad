@@ -75,7 +75,33 @@ pub(crate) fn global_in(
     if d == 0.0 || spec.faces.iter().any(|&(_, x)| x != d) {
         return Ok(None);
     }
-    let plan = Plan::with_mode(body, spec, Mode::Envelope)?;
+    // Faces whose offsets fold in part split along their folds first
+    // (ryukei 31.D): each part one way, the parts past a fold kept as
+    // inverted faces are.
+    let folded = super::fold::split(key, body, d, m)?;
+    let (body, ways, mut all) = match &folded {
+        Some(st) => (&st.body, st.ways.clone(), st.journal.clone()),
+        None => (body, BTreeMap::new(), Journal::new()),
+    };
+    // The split's edges beside the folds: their offsets lie a margin short
+    // of the cuspidal edges, within `|d|` of the original, so no kept
+    // piece may reach them.
+    let folds: BTreeSet<Name> = body
+        .edges()
+        .filter(|&e| {
+            let faces: Vec<FaceId> = body
+                .edge_fins(e)
+                .map(|fin| body.loops[body.fins[fin].loop_].face)
+                .collect();
+            faces.len() == 2
+                && faces.iter().all(|f| ways.contains_key(f))
+                && faces
+                    .iter()
+                    .any(|f| ways[f] != crate::geom::offset::Turn::Regular)
+        })
+        .map(|e| body.edges[e].name)
+        .collect();
+    let plan = Plan::with_ways(body, spec, Mode::Envelope, &ways)?;
     let geo = super::edges::curves(&plan, m)?;
     let vgeo = super::vertices::vertices(&plan, &geo, m)?;
     let (envelope, built) = super::build::build(
@@ -197,7 +223,18 @@ pub(crate) fn global_in(
     if let Some((at, needed)) = past_cap(&out) {
         return Err(OffsetError::ToleranceTooLarge { at, needed }.into());
     }
-    let mut all = built;
+    // A kept piece bounded by a split's edge would keep the strip beside
+    // the cusp: it lies within `|d|` of the original, and selection
+    // should have dropped it (ryukei 31.D).
+    if let Some(e) = out.edges().find(|&e| folds.contains(&out.edges[e].name)) {
+        let fin = out.edges[e].fin;
+        let face = out.loops[out.fins[fin].loop_].face;
+        return Err(OffsetError::Uncertain {
+            at: out.faces[face].name,
+        }
+        .into());
+    }
+    all.append(built);
     all.append(journal);
     Ok(Some((out, all)))
 }

@@ -1,24 +1,27 @@
-//! Faces split along their offsets' folds (ryukei 31.D, #1720).
+//! Faces split beside their offsets' folds (ryukei 31.D, #1720).
 //!
 //! A face whose offset passes its focal surface in part folds: on one
 //! side of a curve of its base (`det M = 0`, [`crate::geom::offset::fold`])
 //! the offset is regular, past it turned. The global offset splits such a
-//! face along its folds before it plans the envelope, so each part is
-//! offset one way ([`crate::geom::Offset::part_new`]); the edge between
-//! two parts is smooth, its offset the cuspidal edge. The parts past a
-//! fold are kept as the envelope keeps faces past their focal surface
-//! whole: they close it, and are dropped untested.
+//! face before it plans the envelope, so each part is offset one way
+//! ([`crate::geom::Offset::part_new`]). The split runs beside each fold on
+//! its regular side, where the least principal factor `1 − d κ` is
+//! [`BESIDE`]: the cuspidal edge (the fold's offset) has a surface no
+//! intersection certifies, so the regular part stops short of it, and the
+//! strip between goes with the part past the fold. The parts past a fold
+//! are kept as the envelope keeps faces past their focal surface whole:
+//! they close it, and are dropped untested.
 //!
-//! Each open fold runs across the face from boundary to boundary: it is
+//! Each open curve runs across the face from boundary to boundary: it is
 //! cut there by SEMV, and its edge made by MEF (or MEKR between two
-//! loops). A closed fold inside the face becomes a closed edge on a
-//! lone vertex, the face inside it a new part. Each part's way is read
-//! by the certificate over a small box about a point inside it.
+//! loops). A closed curve inside the face becomes a closed edge on a
+//! lone vertex, the face inside it a new part. A part holding a fold is
+//! past it; every other part is regular.
 //!
 //! Names: where the face has exactly one regular part, that part keeps
 //! the face's name; every other part is `Offset(Fold)` from the face and
 //! its ordinal (parts in order of their inner points' parameters), and a
-//! fold's edge `Offset(Fold)` from the parts on either side, sorted.
+//! split's edge `Offset(Fold)` from the parts on either side, sorted.
 
 use crate::euler::{
     Corner, mef, mekr, mvr, semv, set_edge_tolerance, set_pcurve, set_vertex_tolerance,
@@ -92,16 +95,28 @@ pub(crate) fn split(key: OpKey, body: &Body, d: f64, m: &Meter) -> Result<Option
         }
         let name = face.name;
         let uncertain = || -> Error { OffsetError::Uncertain { at: name }.into() };
-        let folds = Offset::trace_folds(s.clone(), dn, rect).map_err(|_| uncertain())?;
-        charge(m, folds.iter().map(|g| g.steps as u64).max().unwrap_or(0))?;
+        let (folds, beside) =
+            Offset::trace_folds_beside(s.clone(), dn, rect, BESIDE).map_err(|_| uncertain())?;
+        if folds.is_empty() || beside.is_empty() {
+            return Err(uncertain());
+        }
+        charge(
+            m,
+            folds
+                .iter()
+                .chain(&beside)
+                .map(|g| g.steps as u64)
+                .max()
+                .unwrap_or(0),
+        )?;
         let st = out.get_or_insert_with(|| Split {
             body: body.clone(),
             ways: BTreeMap::new(),
             from: BTreeMap::new(),
             journal: Journal::new(),
         });
-        let parts = cut_face(st, key, f, &folds, m).ok_or_else(uncertain)?;
-        name_parts(st, key, name, s, dn, rect, &parts, &folds).ok_or_else(uncertain)?;
+        let parts = cut_face(st, key, f, &beside, m).ok_or_else(uncertain)?;
+        name_parts(st, key, name, rect, &parts, &folds).ok_or_else(uncertain)?;
     }
     if let Some(st) = &out
         && !crate::check::check_topology(&st.body).is_empty()
@@ -116,6 +131,12 @@ fn charge(m: &Meter, units: u64) -> Result<(), Error> {
     m.charge(units)
         .map_err(|_| m.stop_cause().unwrap_or(Error::Cancelled))
 }
+
+/// The least principal factor `1 − d κ` where a face is split beside its
+/// folds: the regular part's offset is that far from folding at its edge,
+/// so its intersections certify, and the strip between goes with the
+/// part past the fold.
+const BESIDE: f64 = 1.0 / 32.0;
 
 /// The key a face's split is made under.
 fn fold_key(key: OpKey, face: Name) -> OpKey {
@@ -361,27 +382,27 @@ fn cut_closed(
     }))
 }
 
-/// Each part's way, read by the certificate over a small box about a
-/// point inside it away from the folds, and the parts named.
-#[allow(clippy::too_many_arguments)]
+/// Each part's way, and the parts named. The face is split beside its
+/// folds, so a part holding a fold is past it ([`Turn::Turned`] standing
+/// for either way past: its offset is certified turned or inverted up to
+/// its folds), and every other part is regular.
 fn name_parts(
     st: &mut Split,
     key: OpKey,
     name: Name,
-    base: &Surface,
-    dn: f64,
     rect: [[f64; 2]; 2],
     parts: &[FaceId],
     folds: &[Fold],
 ) -> Option<()> {
-    let periods = {
-        let (pu, pv) = base.periods();
-        [pu, pv]
-    };
     let mut read: Vec<(Point2, FaceId, Turn)> = Vec::new();
     for &p in parts {
-        let (at, way) = way_of(&st.body, p, base, dn, rect, folds, &periods)?;
-        read.push((at, p, way));
+        let past = folds.iter().any(|g| {
+            let [t0, t1] = g.pcurve.domain();
+            let mid = g.pcurve.point((t0 + t1) / 2.0);
+            matches!(point_in_face(&st.body, p, mid), Ok(Place::Inside))
+        });
+        let at = inner_point(&st.body, p, rect)?;
+        read.push((at, p, if past { Turn::Turned } else { Turn::Regular }));
     }
     read.sort_by(|a, b| a.0.x.total_cmp(&b.0.x).then(a.0.y.total_cmp(&b.0.y)));
     let regular: Vec<FaceId> = read
@@ -389,6 +410,9 @@ fn name_parts(
         .filter(|r| r.2 == Turn::Regular)
         .map(|r| r.1)
         .collect();
+    if regular.is_empty() || regular.len() == read.len() {
+        return None;
+    }
     let sub = fold_key(key, name);
     for (i, &(_, p, way)) in read.iter().enumerate() {
         let n = if regular == [p] {
@@ -438,46 +462,23 @@ fn name_parts(
     Some(())
 }
 
-/// A point inside part `p` away from the folds, and the part's way there:
-/// the first point of a grid over the rect inside the part, off every
-/// fold's tube, whose small box certifies one way.
-fn way_of(
-    b: &Body,
-    p: FaceId,
-    base: &Surface,
-    dn: f64,
-    rect: [[f64; 2]; 2],
-    folds: &[Fold],
-    periods: &[Option<f64>; 2],
-) -> Option<(Point2, Turn)> {
+/// A point inside part `p`: the first of a grid over its rect, from the
+/// middle out, that lies inside it.
+fn inner_point(b: &Body, p: FaceId, rect: [[f64; 2]; 2]) -> Option<Point2> {
     let prect = face_rect(b, p)
         .filter(|r| r.iter().flatten().all(|x| x.is_finite()))
         .unwrap_or(rect);
     let w = [prect[0][1] - prect[0][0], prect[1][1] - prect[1][0]];
     const N: usize = 32;
-    for i in 0..N {
-        for j in 0..N {
-            // From the middle out, so a part's middle is tried first.
-            let at = |k: usize| {
-                let h = (k + 1) / 2;
-                let s = if k % 2 == 0 { 1.0 } else { -1.0 };
-                0.5 + s * h as f64 / (N as f64 + 2.0)
-            };
-            let uv = Point2::new(prect[0][0] + w[0] * at(i), prect[1][0] + w[1] * at(j));
-            if !matches!(point_in_face(b, p, uv), Ok(Place::Inside)) {
-                continue;
-            }
-            let r = 1e-4 * w[0].max(w[1]);
-            let cell = [[uv.x - r, uv.x + r], [uv.y - r, uv.y + r]];
-            if crate::geom::offset::fold::near(folds, cell, periods) {
-                continue;
-            }
-            if let Ok(o) = Offset::inverted_new(base.clone(), dn, cell) {
-                return Some((uv, o.turn()));
-            }
-        }
-    }
-    None
+    let at = |k: usize| {
+        let h = k.div_ceil(2);
+        let s = if k.is_multiple_of(2) { 1.0 } else { -1.0 };
+        0.5 + s * h as f64 / (N as f64 + 2.0)
+    };
+    (0..N)
+        .flat_map(|i| (0..N).map(move |j| (i, j)))
+        .map(|(i, j)| Point2::new(prect[0][0] + w[0] * at(i), prect[1][0] + w[1] * at(j)))
+        .find(|&uv| matches!(point_in_face(b, p, uv), Ok(Place::Inside)))
 }
 
 #[cfg(test)]
@@ -550,6 +551,27 @@ pub(crate) mod tests {
         // The one regular part keeps the face's name.
         let name = b.faces[b.faces().next().unwrap()].name;
         assert!(st.body.faces().any(|f| st.body.faces[f].name == name));
+    }
+
+    /// #1720: shrunk past the radius of curvature at the ends of its
+    /// major axis (0.36), the prism's side offsets through its folds and
+    /// the swallowtails' crossings become two straight edges.
+    #[test]
+    fn the_elliptic_prism_shrunk_past_its_ends_builds() {
+        let b = elliptic_prism(OpKey(7), 1.0);
+        let spec = crate::offset::OffsetSpec {
+            distance: -0.45,
+            faces: vec![],
+        };
+        let (o, _) = crate::offset::offset_body(OpKey(9), &b, &spec).unwrap();
+        assert_eq!(crate::check::check(&o), []);
+        assert_eq!(crate::check::check_intersections(&o), []);
+        assert_eq!(o.counts().faces, 4, "{}", o.dump());
+        for f in o.faces() {
+            if let Surface::Offset(x) = &o.surfaces[o.faces[f].surface] {
+                assert!(!x.passes_focal());
+            }
+        }
     }
 
     #[test]

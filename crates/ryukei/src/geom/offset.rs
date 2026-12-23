@@ -554,24 +554,30 @@ impl Offset {
     }
 
     /// The folds of `base` offset by `distance` over `domain`, as
-    /// [`Offset::part_new`] traces them: none where the box doesn't fold.
-    pub(crate) fn trace_folds(
+    /// [`Offset::part_new`] traces them (none where the box doesn't
+    /// fold), and the curves beside them on their regular side where the
+    /// least principal factor is `level` ([`fold::trace_beside`]).
+    pub(crate) fn trace_folds_beside(
         base: Surface,
         distance: f64,
         domain: Cell,
-    ) -> Result<Vec<fold::Fold>, Error> {
+        level: f64,
+    ) -> Result<(Vec<fold::Fold>, Vec<fold::Fold>), Error> {
         let s = Self::prepared(base, distance, domain)?;
         let survey = s
             .certify(Want::Survey, Pass::Centred, None)
             .map_err(|_| Error::Degenerate)?;
         if !survey.mixed && survey.unsettled.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         }
-        fold::trace(&s.base, s.distance, s.domain, &survey.unsettled)
+        let folds = fold::trace(&s.base, s.distance, s.domain, &survey.unsettled)?;
+        let beside = fold::trace_beside(&s.base, s.distance, s.domain, &survey.unsettled, level)?;
+        Ok((folds, beside))
     }
 
     /// The folds the offset's box crosses, past which its way doesn't
     /// hold (only [`Offset::part_new`] makes offsets with any).
+    #[cfg(test)]
     pub(crate) fn folds(&self) -> &[fold::Fold] {
         &self.folds
     }
