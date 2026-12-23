@@ -638,7 +638,11 @@ pub fn near(
         let [x, y] = crate::coord::point(at, unit)?;
         From::Point(ryu_board::geom::Point::new(x, y))
     } else {
-        From::Ref(at.as_str().unwrap_or_default().to_owned())
+        // Any form of a part, pad or net (ryueda 15.D).
+        let p = session.project();
+        let design = board_of(&p.boards[&id])?.design.clone();
+        let r = at.as_str().unwrap_or_default();
+        From::Ref(super::route::net_ref(p, &design, id.as_str(), r)?)
     };
     let nets = {
         let p = session.project();
@@ -703,10 +707,19 @@ pub fn describe(
     nets: &[String],
 ) -> Result<Value> {
     let id = find(session.project(), board)?.id.clone();
-    let nets = {
+    let (nets, read) = {
         let p = session.project();
-        super::route::nets_named(p, &board_of(&p.boards[&id])?.design, nets)?
+        let design = board_of(&p.boards[&id])?.design.clone();
+        // A part in any form, as the board names it (ryueda 15.D).
+        let mut read = Vec::with_capacity(refs.len());
+        for r in refs {
+            read.push(
+                crate::refs::board_part(p, &design, id.as_str(), r)?.unwrap_or_else(|| r.clone()),
+            );
+        }
+        (super::route::nets_named(p, &design, nets)?, read)
     };
+    let refs = read.as_slice();
     let nets = nets.as_slice();
     let c = session.board_check(&id)?;
     let mut parts = super::describe::parts(&c.conn, &c.shapes, refs);

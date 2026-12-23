@@ -4370,7 +4370,9 @@ fn dispatch(
                 Some(id) => vec![live.get(id)?.id.clone()],
                 None => live.humans().map(|h| h.id.clone()).collect(),
             };
-            if let Some((board, reference)) = board_reference(session.project(), &reference)? {
+            if let Some((board, reference)) =
+                crate::refs::board_reference(session.project(), &reference)?
+            {
                 return show_on_board(session, live, &board, &reference, &who, &by);
             }
             let p = session.project();
@@ -4442,21 +4444,6 @@ fn dispatch(
     }
 }
 
-/// `reference` as a board reference (`<board>:U1/1`, the board by ID or
-/// by name), with the board's ID before the colon; `None` when what is
-/// before the colon names no board (a sheet's reference). Design and
-/// board IDs share the project's ID space, so a prefix is at most one.
-fn board_reference(p: &Project, reference: &str) -> Result<Option<(Id, String)>> {
-    let Some((prefix, rest)) = reference.split_once(':') else {
-        return Ok(None);
-    };
-    match crate::board::cmd::find(p, prefix) {
-        Ok(b) => Ok(Some((b.id.clone(), format!("{}:{rest}", b.id)))),
-        Err(e) if e.code == Code::BoardNotFound => Ok(None),
-        Err(e) => Err(e),
-    }
-}
-
 /// A board scope's kept check and scene owners (ryueda 19.C's `query`),
 /// taken before the project is borrowed; `None` for a block's.
 fn kept_board(
@@ -4478,7 +4465,7 @@ fn kept_board(
 fn selectable(session: &mut Session, refs: &[String]) -> Result<Vec<String>> {
     let mut out = Vec::with_capacity(refs.len());
     for r in refs {
-        match board_reference(session.project(), r)? {
+        match crate::refs::board_reference(session.project(), r)? {
             Some((board, r)) => {
                 let owners = session.board_scene_owners(&board)?;
                 if crate::board::scene::locate(&owners, &r).is_none() {
@@ -4513,7 +4500,7 @@ struct Kept {
 
 impl Kept {
     fn names(&mut self, session: &mut Session, r: &str) -> bool {
-        match board_reference(session.project(), r) {
+        match crate::refs::board_reference(session.project(), r) {
             Ok(Some((board, r))) => self
                 .owners
                 .entry(board.to_string())

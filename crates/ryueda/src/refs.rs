@@ -299,7 +299,8 @@ pub fn begin() {
     SEEN.with(|s| *s.borrow_mut() = Default::default());
 }
 
-fn note(given: &str, canonical: &str, warning: Option<Error>) {
+/// Records that `given` was read as `canonical`, with its warning.
+pub(crate) fn note(given: &str, canonical: &str, warning: Option<Error>) {
     SEEN.with(|s| {
         let mut s = s.borrow_mut();
         if given != canonical {
@@ -348,6 +349,12 @@ pub fn any(p: &Project, text: &str, want: Want) -> Result<String> {
     let (found, warning) = read(p, text, want)?;
     note(text, &found, warning);
     Ok(found)
+}
+
+/// Whether [`any`] reads `text` as something (ryueda 15.D): a
+/// designator, an occurrence, a block reference in another spelling.
+pub fn reads(p: &Project, text: &str) -> bool {
+    read(p, text, Want::Any).is_ok()
 }
 
 /// [`any`], or `text` itself when it reads as nothing: for a command
@@ -461,6 +468,93 @@ pub fn rail_id<'a>(p: &'a Project, text: &str) -> Option<&'a Id> {
     p.conn.rail(r)
 }
 
+/// A component or pin of design `design` in a form a board doesn't read
+/// (ryueda 15.D, #1555), as board `board` names it:
+/// `<board>:<refdes>[/<pad>]`. Read: an occurrence (`pico:c17`,
+/// `pico:ch_a/u1/3`) or a block reference (`mitayi/c17/2`, by ID or
+/// designator, when the block is placed once). `None` for any other
+/// text, which the board reads as it is; `ambiguous_ref` for a block
+/// reference to a block placed more than once.
+pub fn board_part(p: &Project, design: &Id, board: &str, text: &str) -> Result<Option<String>> {
+    if text.starts_with(&format!("{board}:")) {
+        return Ok(None);
+    }
+    let Ok(nl) = crate::netlist::flattened(p, design) else {
+        return Ok(None);
+    };
+    let mut hits: Vec<(&crate::netlist::Occurrence, Option<String>)> = Vec::new();
+    if let Some(rest) = text.strip_prefix(&format!("{design}:")) {
+        let parts: Vec<&str> = rest.split('/').collect();
+        for n in (1..=parts.len()).rev() {
+            let at = format!("{design}:{}", parts[..n].join("/"));
+            if let Some(o) = nl.occurrences.iter().find(|o| o.reference == at) {
+                let pin = (n < parts.len()).then(|| parts[n..].join("/"));
+                hits.push((o, pin));
+                break;
+            }
+        }
+    } else if let Some((blk, rest)) = text.split_once('/')
+        && let Some((_, b)) = p.conn.blocks.iter().find(|(id, _)| id.as_str() == blk)
+    {
+        let (c, pin) = match rest.split_once('/') {
+            Some((c, pin)) => (c, Some(pin.to_owned())),
+            None => (rest, None),
+        };
+        if let Ok(id) = crate::write::component_in(b, c)
+            && b.components.contains_key(&id)
+        {
+            hits.extend(
+                nl.occurrences
+                    .iter()
+                    .filter(|o| o.block == b.id && o.component == id)
+                    .map(|o| (o, pin.clone())),
+            );
+        }
+    }
+    let mut out: Vec<String> = hits
+        .iter()
+        .filter_map(|(o, pin)| {
+            let label = o.refdes.as_deref()?;
+            Some(match pin {
+                None => format!("{board}:{label}"),
+                Some(pin) => {
+                    let pad = o
+                        .pins
+                        .iter()
+                        .find(|x| &x.number == pin || x.pads.iter().any(|d| d == pin))
+                        .and_then(|x| x.pads.first().cloned())
+                        .unwrap_or_else(|| pin.clone());
+                    format!("{board}:{label}/{pad}")
+                }
+            })
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    match out.len() {
+        0 => Ok(None),
+        1 => {
+            note(text, &out[0], None);
+            Ok(out.pop())
+        }
+        _ => Err(ambiguous(text, out)),
+    }
+}
+
+/// A board's reference, `<board>:<rest>`, with its board's ID; `None`
+/// for text whose prefix names no board (comments, `view.show` and
+/// selections read board references through it).
+pub fn board_reference(p: &Project, reference: &str) -> Result<Option<(Id, String)>> {
+    let Some((prefix, rest)) = reference.split_once(':') else {
+        return Ok(None);
+    };
+    match crate::board::cmd::find(p, prefix) {
+        Ok(b) => Ok(Some((b.id.clone(), format!("{}:{rest}", b.id)))),
+        Err(e) if e.code == Code::BoardNotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// A rail by ID or name, as `rail:<id>`.
 fn rail(p: &Project, text: &str) -> Option<String> {
     p.conn.rail(text).map(|id| format!("rail:{id}"))
@@ -479,8 +573,7 @@ fn read(p: &Project, text: &str, want: Want) -> Result<(String, Option<Error>)> 
         });
     }
     if want == Want::Any
-        && (text.starts_with("lib/")
-            || crate::dreview::record::on_board(p, text)
+        && (crate::dreview::record::on_board(p, text)
             || crate::erc::placed_libcomp(p, text).is_some())
     {
         return Ok((text.to_owned(), None));

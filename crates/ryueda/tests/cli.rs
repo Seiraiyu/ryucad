@@ -27372,3 +27372,120 @@ fn place_instructions_take_a_refdes() {
         "{list}"
     );
 }
+
+#[test]
+fn board_route_takes_a_net_by_any_spelling() {
+    let p = breakout_with_main();
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    p.ok(&["board", "place", "main", "R2", "--at", "14,10"]);
+    let route = |net: &str| {
+        p.ok(&[
+            "board",
+            "route",
+            "main",
+            "--net",
+            net,
+            "--from",
+            "R1/2",
+            "--to",
+            "R2/2",
+            "--layer",
+            "top",
+            "--dry-run",
+        ])
+    };
+    let want = route("rail:v3v3");
+    for given in ["rail:3V3", "3V3", "rail/v3v3", "breakout/rail:3V3"] {
+        let v = route(given);
+        assert_eq!(unresolved(v.clone()), want, "{given}: {v}");
+    }
+    // An ID in another case is read, with a warning naming its spelling.
+    let (code, v) = p.both_in(
+        "board",
+        &[
+            "board",
+            "route",
+            "main",
+            "--net",
+            "rail:V3V3",
+            "--from",
+            "R1/2",
+            "--to",
+            "R2/2",
+            "--layer",
+            "top",
+            "--dry-run",
+        ],
+    );
+    assert_eq!(code, 0, "{v}");
+    let mut r = unresolved(v["result"].clone());
+    let w = r.as_object_mut().unwrap().remove("warnings").unwrap();
+    assert_eq!(w[0]["code"], "ref_spelling", "{v}");
+    assert_eq!(w[0]["details"]["canonical"], "rail:v3v3", "{v}");
+    assert_eq!(r, want);
+    // A block's net by its block reference.
+    let sda = p.ok(&["board", "rules", "explain", "main", "net:sda"]);
+    for given in ["breakout/sda", "breakout/SDA", "SDA"] {
+        let v = p.ok(&["board", "rules", "explain", "main", given]);
+        assert_eq!(v["items"][0]["net"], sda["items"][0]["net"], "{given}: {v}");
+    }
+}
+
+#[test]
+fn board_rules_scope_takes_a_refdes_and_a_net_name() {
+    let p = breakout_with_main();
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    let want = p.ok(&["board", "rules", "explain", "main", "R1/2"]);
+    for given in ["board:r1/2", "breakout/r1/2", "breakout/R1/2"] {
+        let v = p.ok(&["board", "rules", "explain", "main", given]);
+        assert_eq!(v["resolved"][given], "main:R1/2", "{given}: {v}");
+        assert_eq!(unresolved(v), want, "{given}");
+    }
+    let v = p.ok(&["board", "rules", "explain", "main", "board:r1/2", "SDA"]);
+    assert_eq!(v["items"][0]["reference"], "main:R1/2", "{v}");
+    assert_eq!(v["items"][1]["net"], "sda", "{v}");
+    // A part by its occurrence.
+    let d = p.ok(&["board", "describe", "main", "--ref", "board:r1"]);
+    assert_eq!(d["resolved"]["board:r1"], "main:R1", "{d}");
+}
+
+#[test]
+fn review_record_ref_unchanged() {
+    let p = breakout_with_main();
+    p.ok(&["review", "record", "add", "--id", "r1"]);
+    let finding = |r: &str| {
+        vec![
+            "review".to_owned(),
+            "record".into(),
+            "finding".into(),
+            "r1".into(),
+            "--code".into(),
+            "review_divider_ratio".into(),
+            "--severity".into(),
+            "error".into(),
+            "--ref".into(),
+            r.into(),
+            "--message".into(),
+            "a second look".into(),
+            "--dry-run".into(),
+        ]
+    };
+    let run = |r: &str| {
+        let a = finding(r);
+        let a: Vec<&str> = a.iter().map(String::as_str).collect();
+        p.ok(&a)
+    };
+    // Every printed form is taken; a board's and a block's as before.
+    for given in [
+        "breakout/r1",
+        "main:R1/2",
+        "R1",
+        "board:r1/2",
+        "breakout/SDA",
+    ] {
+        run(given);
+    }
+    let a = finding("R99");
+    let a: Vec<&str> = a.iter().map(String::as_str).collect();
+    p.fails(&a, "ref_unresolved", 1);
+}
