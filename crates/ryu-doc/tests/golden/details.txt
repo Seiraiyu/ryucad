@@ -1225,6 +1225,8 @@ route_ambiguous exit 1 "Route ambiguous"
 route_no_room exit 1 "Route no room"
   blocked_by str What blocked the nearest candidate.
   searched_nm num How far from the target was searched, in nanometres.
+  rule str The routing-layers rule that leaves the end out, by its source (ryueda 16.F).
+  allowed arr The layers that rule routes the net on (ryueda 16.F).
 
 route_net_mismatch exit 1 "Route net mismatch"
   anchor str The anchor.

@@ -205,6 +205,15 @@ fn pair_by_id(
         ));
     }
     let (steps, _spans, last) = steps_of(ask, unit, &board_s, &check, n, layer)?;
+    // Each half's routing layers (ryueda 16.F).
+    for h in names {
+        super::routecmd::off_rule(&check.rules, h, n, layer, "layer")?;
+        for s in &steps {
+            if let ryu_route::route::Step::Via { layer: l, .. } = s {
+                super::routecmd::off_rule(&check.rules, h, n, *l, "to_layer")?;
+            }
+        }
+    }
     if !to_a.contains(&last) || !to_b.contains(&last) {
         return Err(invalid(
             format!(

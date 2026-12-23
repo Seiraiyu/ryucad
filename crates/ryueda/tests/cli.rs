@@ -12993,6 +12993,90 @@ fn board_route_searches_to_an_end_on_another_layer() {
     );
 }
 
+/// ryueda 16.F: the router keeps a net to the layers its
+/// `layers_allowed` rule leaves it, and an end on none of them is
+/// `route_no_room`, naming the rule.
+#[test]
+fn the_router_keeps_to_allowed_layers() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    let ask = [
+        "board",
+        "route",
+        id,
+        "--from",
+        "J2/A5",
+        "--to",
+        "R3/1",
+        "--layer",
+        "top",
+        "--candidates",
+        "3",
+    ];
+    p.ok(&["board", "rules", "set", id, "layers_allowed=top,bottom"]);
+    let v = p.ok(&ask);
+    let c = v["candidates"].as_array().unwrap();
+    assert!(!c.is_empty(), "{v}");
+    for x in c {
+        for l in x["layers"].as_array().unwrap() {
+            assert!(l == "top" || l == "bottom", "a layer off the rule: {x}");
+        }
+    }
+    p.ok(&["board", "rules", "set", id, "layers_allowed=top"]);
+    let e = p.fails(&ask, "route_no_room", 1);
+    assert_eq!(e["details"]["rule"], "board", "{e}");
+    assert_eq!(e["details"]["allowed"], json!(["top"]), "{e}");
+}
+
+/// ryueda 16.F: a route asked on a layer its net's rule leaves out is
+/// refused `invalid_param` on `layer`, with the layers it allows.
+#[test]
+fn a_route_on_a_disallowed_layer_is_refused() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    p.ok(&["board", "rules", "set", id, "layers_allowed=bottom"]);
+    let e = p.fails(
+        &[
+            "--dry-run",
+            "board",
+            "route",
+            id,
+            "--from",
+            "J2/A5",
+            "--to",
+            "R3/1",
+            "--layer",
+            "top",
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["param"], "layer", "{e}");
+    assert_eq!(e["details"]["allowed"], json!(["bottom"]), "{e}");
+    // A pair's via step to a layer either half's rule leaves out, too
+    // (the pair of a_pairs_vias_never_void_its_reference).
+    for (r, y) in [("J8", "3.8,11.6"), ("J9", "3.8,10.0")] {
+        p.ok(&[
+            "board",
+            "place",
+            id,
+            r,
+            "--at",
+            y,
+            "--side",
+            "bottom",
+            "--allow-errors",
+        ]);
+    }
+    let ops = r#"{"from":"J8/1,J9/1","to":"J6","layer":"bottom","mode":"strict","steps":[{"through":[2900000,10800000]},{"via":[2900000,16979000],"to_layer":"top"}]}"#;
+    let e = p.fails(
+        &["board", "pair", id, "usb_dp", "--ops", ops, "--dry-run"],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["param"], "to_layer", "{e}");
+}
+
 /// ryueda 17.D's round 2: a pair's vias at the default pitch (via plus
 /// gap) cut the plane under the other half, so the pair wrote with four
 /// `drc_reference_void`s its own vias made and the agent moved them by

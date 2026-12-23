@@ -569,8 +569,18 @@ fn route_by_id(
             "layer",
         ));
     }
+    // The net's routing layers (ryueda 16.F): a route, or a via step,
+    // on a layer its rule leaves out is refused, naming the layers it
+    // allows.
+    let limit = rule_layers(&check.rules, &net, n);
+    off_rule(&check.rules, &net, n, layer, "layer")?;
     // The steps.
     let (steps, spans, cur) = steps_of(ask, unit, &board_s, &check, n, layer)?;
+    for s in &steps {
+        if let Step::Via { layer: l, .. } = s {
+            off_rule(&check.rules, &net, n, *l, "to_layer")?;
+        }
+    }
     let search = search_of(ask, mode)?;
     let given_steps = !steps.is_empty();
     // An end on another layer: searched to by vias when search may run
@@ -634,7 +644,23 @@ fn route_by_id(
         mode,
         prefix: field(ask, "id").and_then(Value::as_str).map(str::to_owned),
         blind: check.preset.blind_vias,
+        rule_layers: limit.as_ref().map(|(m, _, s)| (m.clone(), s.clone())),
     };
+    // An end only on layers the rule leaves out: no route can reach it.
+    if let Some((mask, names, source)) = &limit
+        && !ctx.ends.iter().any(|&l| mask[l])
+    {
+        return Err(Error::new(
+            Code::RouteNoRoom,
+            format!(
+                "{} is on no layer {source} routes {net} on ({})",
+                to.text,
+                names.join(", ")
+            ),
+        )
+        .with("rule", source.as_str())
+        .with("allowed", names.clone()));
+    }
     let _ = spans;
     drop(check);
     if let Some(k) = candidates_of(ask)? {
@@ -716,6 +742,45 @@ pub(crate) struct Ctx {
     pub(crate) prefix: Option<String>,
     /// The preset drills blind and buried vias.
     pub(crate) blind: bool,
+    /// The layers the net's `layers_allowed` rule leaves it (ryueda
+    /// 16.F), by index, and the rule's source; `None` when none limits it.
+    pub(crate) rule_layers: Option<(Vec<bool>, String)>,
+}
+
+/// A route of `net` on layer `l` its `layers_allowed` rule leaves out
+/// (ryueda 16.F): refused on `param`, naming the layers it allows.
+pub(crate) fn off_rule(
+    rules: &super::rules::Rules,
+    net: &str,
+    n: usize,
+    l: usize,
+    param: &str,
+) -> Result<()> {
+    match rule_layers(rules, net, n) {
+        Some((mask, names, source)) if !mask[l] => Err(invalid(
+            format!(
+                "{source} routes {net} on {} only, not {}",
+                names.join(", "),
+                CopperLayer::at(l, n).short()
+            ),
+            param,
+        )
+        .with("allowed", names)
+        .with("rule", source)),
+        _ => Ok(()),
+    }
+}
+
+/// The layers `net`'s tracks may be on by its `layers_allowed` rule
+/// (ryueda 16.F): the mask, the names and the level that set them.
+pub(crate) fn rule_layers(
+    rules: &super::rules::Rules,
+    net: &str,
+    n: usize,
+) -> Option<(Vec<bool>, Vec<String>, String)> {
+    let mut s = rules.subject_net(Some(net));
+    s.kind = Some(crate::query::Kind::Track);
+    rules.layer_mask_of(&s, n)
 }
 
 /// `candidates`: how many routes to answer without writing, 1 to
@@ -943,6 +1008,7 @@ impl Ctx {
             mode: Mode::Walkaround,
             prefix: None,
             blind: check.preset.blind_vias,
+            rule_layers: rule_layers(&check.rules, net, n).map(|(m, _, s)| (m, s)),
         }
     }
 }
@@ -1021,10 +1087,16 @@ pub(crate) fn search_layers(pours: &[super::pour::PourInfo], ctx: &Ctx) -> Vec<b
             allowed[l] = false;
         }
     }
+    let rule = |l: usize| ctx.rule_layers.as_ref().is_none_or(|(m, _)| m[l]);
     if !ctx.ends.iter().any(|&l| allowed[l]) {
         for &l in &ctx.ends {
             allowed[l] = true;
         }
+    }
+    // The net's own rule (ryueda 16.F) holds over everything: a layer it
+    // leaves out is never searched, its end layers included.
+    for (l, a) in allowed.iter_mut().enumerate() {
+        *a = *a && rule(l);
     }
     allowed
 }

@@ -1458,6 +1458,8 @@ details! {
     RouteNoRoom => [
         key("blocked_by", Str, "What blocked the nearest candidate."),
         key("searched_nm", Num, "How far from the target was searched, in nanometres."),
+        key("rule", Str, "The routing-layers rule that leaves the end out, by its source (ryueda 16.F)."),
+        key("allowed", Arr, "The layers that rule routes the net on (ryueda 16.F)."),
     ],
     RouteCrosses => [
         key("by", Str, "The track the new copper crosses, by its board reference."),
