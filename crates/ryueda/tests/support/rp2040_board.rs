@@ -1498,8 +1498,20 @@ pub fn script() -> Vec<Vec<String>> {
             "--id",
             "r57",
         ],
+        // Under U3 until a later step deletes it: rule:ryueda-fine-pitch's
+        // error, which a write is refused for since #1976's review.
         &[
-            "board", "via", "add", "pico", "--net", "usb_boot", "--at", "20.6,6.6", "--id", "vboot",
+            "board",
+            "via",
+            "add",
+            "pico",
+            "--net",
+            "usb_boot",
+            "--at",
+            "20.6,6.6",
+            "--id",
+            "vboot",
+            "--allow-errors",
         ],
         &[
             "board",
@@ -4404,13 +4416,16 @@ pub fn script() -> Vec<Vec<String>> {
             "--side",
             "bottom",
         ],
+        // ryueda 16.E: v3led a 0.45 mm via at 15.65, clear of J6's courtyard
+        // (15.35) and of r239 on in2 (16.1): a via under a fine-pitch part
+        // is rule:ryueda-fine-pitch, an error.
         &[
             "board",
             "via",
             "add",
             "pico",
             "--ops",
-            "[{\"net\":\"rail:gnd\",\"at\":[\"36.2\",\"10.9\"],\"id\":\"gsw1a\"},{\"net\":\"rail:gnd\",\"at\":[\"36.2\",\"15.9\"],\"id\":\"gsw1b\"},{\"net\":\"rail:gnd\",\"at\":[\"41.8\",\"10.9\"],\"id\":\"gsw2a\"},{\"net\":\"rail:gnd\",\"at\":[\"41.8\",\"15.9\"],\"id\":\"gsw2b\"},{\"net\":\"rail:gnd\",\"at\":[\"45.15\",\"11.6\"],\"id\":\"gled\"},{\"net\":\"rail:v3v3\",\"at\":[\"46.9\",\"15.6\"],\"id\":\"v3led\"}]",
+            "[{\"net\":\"rail:gnd\",\"at\":[\"36.2\",\"10.9\"],\"id\":\"gsw1a\"},{\"net\":\"rail:gnd\",\"at\":[\"36.2\",\"15.9\"],\"id\":\"gsw1b\"},{\"net\":\"rail:gnd\",\"at\":[\"41.8\",\"10.9\"],\"id\":\"gsw2a\"},{\"net\":\"rail:gnd\",\"at\":[\"41.8\",\"15.9\"],\"id\":\"gsw2b\"},{\"net\":\"rail:gnd\",\"at\":[\"45.15\",\"11.6\"],\"id\":\"gled\"},{\"net\":\"rail:v3v3\",\"at\":[\"46.9\",\"15.65\"],\"drill\":\"0.15mm\",\"diameter\":\"0.45mm\",\"id\":\"v3led\"}]",
             // A write that adds a DRC error a later one settles, or a via in a pad (#1565).
             "--allow-errors",
         ],

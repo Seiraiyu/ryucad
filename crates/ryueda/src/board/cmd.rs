@@ -148,6 +148,9 @@ pub fn fill(req: &mut crate::proto::Request, p: &Project) -> Result<()> {
             keepouts,
             &items(p, |b| b.keepouts.keys().collect()),
         )?,
+        Request::BoardRoomDelete { board, rooms, .. } => {
+            list(p, board, rooms, &items(p, |b| b.rooms.keys().collect()))?
+        }
         Request::BoardPourDelete { board, pours, .. } => {
             list(p, board, pours, &items(p, |b| b.pours.keys().collect()))?
         }

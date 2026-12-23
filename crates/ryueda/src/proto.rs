@@ -155,6 +155,9 @@ impl Request {
     pub fn board_arg_mut(&mut self) -> Option<&mut BoardArg> {
         match self {
             Request::BoardEnvelopeApply { board, .. }
+            | Request::BoardRoomAdd { board, .. }
+            | Request::BoardRoomEdit { board, .. }
+            | Request::BoardRoomDelete { board, .. }
             | Request::BoardEnvelopeDetach { board, .. }
             | Request::BoardEdit { board, .. }
             | Request::BoardDelete { board, .. }
@@ -1663,6 +1666,9 @@ pub enum Request {
     BoardRulesShow {
         #[serde(default, skip_serializing_if = "BoardArg::is_none")]
         board: BoardArg,
+        /// The rules ryueda adds of its own, too (ryueda 16.E).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        builtin: bool,
     },
     /// `key=value` rules set on the board's defaults, or on a class.
     #[serde(rename = "board.rules.set")]
@@ -2272,6 +2278,63 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "BoardArg::is_none")]
         board: BoardArg,
         keepouts: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// A room (ryueda 16.E): an area holding the parts a query names, on
+    /// the sides it lists, and, strict, keeping every other part out.
+    #[serde(rename = "board.room.add")]
+    BoardRoomAdd {
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
+        /// `{start, edges}` as an outline is written.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        contour: Option<Value>,
+        /// `[x0, y0, x1, y1]` lengths.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rect: Option<Vec<String>>,
+        /// A query over parts: those that belong in the room.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parts: Option<Value>,
+        /// top, bottom or both; both when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sides: Vec<String>,
+        /// Keep every part the query doesn't name out.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        strict: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        /// `[{contour | rect, parts, sides?, strict?, id?}]`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ops: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// A room's contour, sides, parts or strictness replaced.
+    #[serde(rename = "board.room.edit")]
+    BoardRoomEdit {
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
+        room: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        contour: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rect: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parts: Option<Value>,
+        /// top, bottom or both.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sides: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        strict: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    #[serde(rename = "board.room.delete")]
+    BoardRoomDelete {
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
+        rooms: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -3680,6 +3743,9 @@ impl Request {
                 | Request::BoardDrawingDelete { .. }
                 | Request::BoardKeepoutEdit { .. }
                 | Request::BoardKeepoutDelete { .. }
+                | Request::BoardRoomAdd { .. }
+                | Request::BoardRoomEdit { .. }
+                | Request::BoardRoomDelete { .. }
                 | Request::BoardPourAdd { .. }
                 | Request::BoardPourEdit { .. }
                 | Request::BoardPourDelete { .. }
@@ -3877,6 +3943,9 @@ pub const WRITES: &[&str] = &[
     "board.document.rename",
     "board.keepout.edit",
     "board.keepout.delete",
+    "board.room.add",
+    "board.room.edit",
+    "board.room.delete",
     "board.pour.add",
     "board.pour.edit",
     "board.pour.delete",

@@ -547,13 +547,18 @@ pub(crate) fn delete(
             super::file::POURS => b.pours.contains_key(&rid),
             crate::si::channel::CHANNELS => b.channels.contains_key(&rid),
             crate::board::document::DOCUMENTS => b.documents.contains_key(&rid),
+            super::file::ROOMS => b.rooms.contains_key(&rid),
             _ => b.holes.contains_key(&rid),
         };
         if !held {
-            return Err(
-                Error::new(Code::NotFound, format!("board {id} has no {what} {text}"))
-                    .with(what, text.as_str()),
-            );
+            // A room has its own code (ryueda 16.E).
+            let code = if folder == super::file::ROOMS {
+                Code::BoardRoomNotFound
+            } else {
+                Code::NotFound
+            };
+            return Err(Error::new(code, format!("board {id} has no {what} {text}"))
+                .with(what, text.as_str()));
         }
         // A hole or keepout an envelope wrote is MCAD's until detached.
         let item = match folder {

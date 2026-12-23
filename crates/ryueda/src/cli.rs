@@ -1425,8 +1425,8 @@ struct CompArgs {
     #[arg(long = "offer", value_parser = pair)]
     offers: Vec<(String, String)>,
     /// resistor, capacitor, inductor, ferrite_bead, diode, led,
-    /// transistor, regulator, ic, crystal, connector, switch, fuse or
-    /// other; "" for the one the prefix gives.
+    /// transistor, regulator, ic, crystal, connector, switch, fuse,
+    /// jumper or other; "" for the one the prefix gives.
     #[arg(long)]
     category: Option<String>,
     /// Another maker's part it may be bought as: MAKER:MPN; repeat for
@@ -1449,6 +1449,11 @@ struct CompArgs {
     /// @FILE reads it from FILE, - from stdin.
     #[arg(long, value_name = "JSON", conflicts_with = "footprint")]
     footprints: Option<String>,
+    /// Its jumper as JSON (ryueda 16.E): {"kind": "solder"|"wire"|"header",
+    /// "default": "open"|"bridged", "groups": [["1", "2"]]}; null takes it
+    /// off. @FILE reads it from FILE, - from stdin.
+    #[arg(long)]
+    jumper: Option<String>,
     /// A pin's I/O data, PIN=FIELD:VALUE,… (domain, tolerant, vih, vil,
     /// voh, role); repeat for more. A field with no value takes it off.
     #[arg(long = "pin-data", value_name = "PIN=FIELD:VALUE,…")]
@@ -1536,6 +1541,17 @@ impl CompArgs {
             ),
             (None, true) => None,
         };
+        let jumper =
+            match &self.jumper {
+                None => None,
+                Some(text) => {
+                    let text = json_text(text)
+                        .map_err(|e| Error::new(Code::Usage, format!("--jumper: {e}")))?;
+                    Some(serde_json::from_str::<Value>(&text).map_err(|e| {
+                        Error::new(Code::Usage, format!("--jumper isn't JSON: {e}"))
+                    })?)
+                }
+            };
         let alternates = self
             .alternates
             .iter()
@@ -1599,6 +1615,7 @@ impl CompArgs {
                 .then(|| self.remove_alternates.clone()),
             add_alternates: (!alternates.is_empty()).then_some(alternates),
             alternate_offers: (!alternate_offers.is_empty()).then_some(alternate_offers),
+            jumper,
             pin_data: pin_data_arg(&self.pin_data, &self.unset_pin_data)?,
             footprint_only: self.footprint_only,
         })
@@ -2428,11 +2445,14 @@ enum PresetCmd {
 #[derive(Subcommand)]
 enum RulesCmd {
     /// The rules as written and as resolved, each value with where it came from.
+    /// --builtin adds the rules ryueda adds of its own (rule:ryueda-fine-pitch).
     Show {
         /// The board's ID; the project's only board when left out.
         board: Option<String>,
+        #[arg(long)]
+        builtin: bool,
     },
-    /// Set rules: KEY=VALUE (clearance, track_width, via=DRILL,DIAMETER, hole_clearance, edge_clearance, courtyard_clearance, placement_grid, pour.clearance, pour.min_width, pour.thermal_gap, pour.thermal_spoke, pair.gap, pair.width, pair.uncoupled_max, pair.skew_max, pair.via_pitch, length.min, length.max, length.match, tune.amplitude, tune.spacing, layer.<L>.track_width, layer.<L>.pair.gap, layer.<L>.pair.width, layer.<top|bottom>.fanout.<field>, pi.sources, pi.loads, pi.drop_max, pi.rise_max, pi.temperature, pi.decoupling_loop_max, fanout.direction, fanout.stub_max, fanout.pads), lengths; impedance_tolerance and pi.drop_max as 10% or ppm; pi.rise_max and pi.temperature in °C; pi.sources and pi.loads as REF/PAD lists (a load REF/PAD=CURRENT). clearance_by.<A>/<B> and same_net.<A>/<B> take two kinds (track, smd_pad, th_pad, via, pour, graphic; same_net: smd_pad/smd_pad, smd_pad/track, smd_pad/via, th_pad/via, track/via, via/via); via_in_pad=forbidden|filled|allowed. mask.expansion, paste.margin and mask_sliver_min are lengths (a negative change shrinks); mask.none and paste.none true|false; paste.ratio as -10% or ppm; via_mask=tented|untented|plugged|filled. silk_to_mask, silk_to_via, silk_to_silk, silk_to_edge, silk_text.height_min and silk_text.stroke_min are lengths; designator_orientation=two|four|any. connect.style=thermal|solid|none, connect.spokes=2|3|4, connect.angle=0|45, connect.spoke, connect.gap, plane_clearance, plane_neck_min and return_stitch_max are lengths; return_path=error|warning|off. acute_angle_min is an angle in degrees (30 or 30deg); copper_sliver_min, smd_to_corner and smd_to_plane_max are lengths; layer_pairs=FROM:TO,...; edge_clearance_by.<track|via|pad|pour|hole|silk> are lengths; smd_neck as 100% or ppm of the pad's narrower side; smd_entry.sides=any|ends|sides, smd_entry.corners=allow|forbid, smd_entry.angle=any|axis; neck=width=W,length=L (for the router). length.* and layer.* are a class's: give --class. With --class, that net class's.
+    /// Set rules: KEY=VALUE (clearance, track_width, via=DRILL,DIAMETER, hole_clearance, edge_clearance, courtyard_clearance, placement_grid, pour.clearance, pour.min_width, pour.thermal_gap, pour.thermal_spoke, pair.gap, pair.width, pair.uncoupled_max, pair.skew_max, pair.via_pitch, length.min, length.max, length.match, tune.amplitude, tune.spacing, layer.<L>.track_width, layer.<L>.pair.gap, layer.<L>.pair.width, layer.<top|bottom>.fanout.<field>, pi.sources, pi.loads, pi.drop_max, pi.rise_max, pi.temperature, pi.decoupling_loop_max, fanout.direction, fanout.stub_max, fanout.pads), lengths; impedance_tolerance and pi.drop_max as 10% or ppm; pi.rise_max and pi.temperature in °C; pi.sources and pi.loads as REF/PAD lists (a load REF/PAD=CURRENT). clearance_by.<A>/<B> and same_net.<A>/<B> take two kinds (track, smd_pad, th_pad, via, pour, graphic; same_net: smd_pad/smd_pad, smd_pad/track, smd_pad/via, th_pad/via, track/via, via/via); via_in_pad=forbidden|filled|allowed. mask.expansion, paste.margin and mask_sliver_min are lengths (a negative change shrinks); mask.none and paste.none true|false; paste.ratio as -10% or ppm; via_mask=tented|untented|plugged|filled. silk_to_mask, silk_to_via, silk_to_silk, silk_to_edge, silk_text.height_min and silk_text.stroke_min are lengths; designator_orientation=two|four|any. connect.style=thermal|solid|none, connect.spokes=2|3|4, connect.angle=0|45, connect.spoke, connect.gap, plane_clearance, plane_neck_min and return_stitch_max are lengths; return_path=error|warning|off. acute_angle_min is an angle in degrees (30 or 30deg); copper_sliver_min, smd_to_corner and smd_to_plane_max are lengths; layer_pairs=FROM:TO,...; edge_clearance_by.<track|via|pad|pour|hole|silk> are lengths; smd_neck as 100% or ppm of the pad's narrower side; smd_entry.sides=any|ends|sides, smd_entry.corners=allow|forbid, smd_entry.angle=any|axis; neck=width=W,length=L (for the router). component_spacing is a length, or side=L,end=L,side_end=L[,vertical=L]; orientations=any or angles in degrees (0,90,180,270); polarised_same=true|false; sides=top|bottom|both; under_parts=allow|warn|forbid. length.* and layer.* are a class's: give --class. With --class, that net class's.
     #[command(allow_missing_positional = true)]
     Set {
         /// The board's ID; the project's only board when left out.
@@ -3129,6 +3149,11 @@ enum BoardCmd {
     /// parts or holes out.
     #[command(subcommand)]
     Keepout(KeepoutCmd),
+    /// Rooms (ryueda 16.E): areas holding the parts a query names, on the
+    /// sides they list; a strict room keeps every other part out. A room is
+    /// also a rule scope, {"region": ID}.
+    #[command(subcommand)]
+    Room(RoomCmd),
     /// Signal integrity (ryueda 12.D): channels on the routed board, their
     /// runs (S-parameters, TDR, TDT, SI findings), and Touchstone files.
     #[command(subcommand)]
@@ -4248,6 +4273,76 @@ enum ChannelCmd {
 }
 
 #[derive(Subcommand)]
+enum RoomCmd {
+    /// A room by --rect X0,Y0,X1,Y1 or --contour JSON, holding the parts
+    /// --parts names (a query over parts, such as {"part": "U*"}).
+    Add {
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
+        /// The room's contour as JSON: {start, edges}, as an outline is
+        /// written. @FILE reads it from FILE, - from stdin.
+        #[arg(long, value_name = "JSON", conflicts_with = "rect")]
+        contour: Option<String>,
+        #[arg(long, value_name = "X0,Y0,X1,Y1", allow_hyphen_values = true)]
+        rect: Option<String>,
+        /// The parts that belong in it: a query over parts (category,
+        /// footprint, part, all, any, not, everything) as JSON.
+        #[arg(long, value_name = "QUERY")]
+        parts: Option<String>,
+        /// The sides it holds: top, bottom or both (both by default).
+        #[arg(long, value_delimiter = ',')]
+        sides: Vec<String>,
+        /// Keep every part --parts doesn't name out.
+        #[arg(long)]
+        strict: bool,
+        #[arg(long)]
+        id: Option<String>,
+        /// JSON: [{contour | rect: [x0, y0, x1, y1], parts, sides?, strict?, id?}].
+        /// @FILE reads it from FILE, - from stdin.
+        #[arg(long, value_name = "OPS", conflicts_with_all = ["contour", "rect", "parts", "sides", "strict", "id"])]
+        ops: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Replace a room's contour (--rect or --contour), sides, parts or
+    /// strictness.
+    #[command(allow_missing_positional = true)]
+    Edit {
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
+        room: String,
+        /// The room's new contour as JSON: {start, edges}, as an outline is
+        /// written. @FILE reads it from FILE, - from stdin.
+        #[arg(long, value_name = "JSON", conflicts_with = "rect")]
+        contour: Option<String>,
+        #[arg(long, value_name = "X0,Y0,X1,Y1", allow_hyphen_values = true)]
+        rect: Option<String>,
+        #[arg(long, value_name = "QUERY")]
+        parts: Option<String>,
+        /// top, bottom or both.
+        #[arg(long, value_delimiter = ',')]
+        sides: Vec<String>,
+        #[arg(long, conflicts_with = "no_strict")]
+        strict: bool,
+        /// Let other parts in again.
+        #[arg(long)]
+        no_strict: bool,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Delete rooms by ID.
+    #[command(allow_missing_positional = true)]
+    Delete {
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
+        #[arg(required = true)]
+        rooms: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+}
+
+#[derive(Subcommand)]
 enum KeepoutCmd {
     /// A keepout by --rect X0,Y0,X1,Y1 or --contour JSON, keeping --keep
     /// kinds (copper, tracks, vias, pads, pours, placements, holes; repeat)
@@ -4934,6 +5029,10 @@ struct ComponentArgs {
     /// Remove this parameter; repeat for more.
     #[arg(long = "unset-param", value_name = "NAME")]
     unset: Vec<String>,
+    /// A jumper's state: open, bridged, or default for its library
+    /// component's (ryueda 16.E).
+    #[arg(long = "jumper-state", value_parser = ["open", "bridged", "default"])]
+    jumper_state: Option<String>,
 }
 
 impl ComponentArgs {
@@ -4951,6 +5050,7 @@ impl ComponentArgs {
             footprint: self.footprint.clone(),
             value: self.value.clone(),
             parameters: (!params.is_empty()).then_some(params),
+            jumper_state: self.jumper_state.clone(),
         }
     }
 }
@@ -9188,6 +9288,56 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             keepouts: keepouts.clone(),
             expected_revision: expect.expect.clone(),
         },
+        Command::Board(BoardCmd::Room(RoomCmd::Add {
+            board,
+            contour,
+            rect,
+            parts,
+            sides,
+            strict,
+            id,
+            ops,
+            expect,
+        })) => Request::BoardRoomAdd {
+            board: board.clone().into(),
+            contour: contour.as_deref().map(|c| json_arg("--contour", c)).transpose()?,
+            rect: rect.as_deref().map(|r| quad_arg("--rect", r)).transpose()?,
+            parts: parts.as_deref().map(|q| json_arg("--parts", q)).transpose()?,
+            sides: sides.clone(),
+            strict: *strict,
+            id: id.clone(),
+            ops: ops.as_deref().map(|o| json_arg("--ops", o)).transpose()?,
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Room(RoomCmd::Edit {
+            board,
+            room,
+            contour,
+            rect,
+            parts,
+            sides,
+            strict,
+            no_strict,
+            expect,
+        })) => Request::BoardRoomEdit {
+            board: board.clone().into(),
+            room: room.clone(),
+            contour: contour.as_deref().map(|c| json_arg("--contour", c)).transpose()?,
+            rect: rect.as_deref().map(|r| quad_arg("--rect", r)).transpose()?,
+            parts: parts.as_deref().map(|q| json_arg("--parts", q)).transpose()?,
+            sides: sides.clone(),
+            strict: (*strict || *no_strict).then_some(*strict),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Room(RoomCmd::Delete {
+            board,
+            rooms,
+            expect,
+        })) => Request::BoardRoomDelete {
+            board: board.clone().into(),
+            rooms: rooms.clone(),
+            expected_revision: expect.expect.clone(),
+        },
         Command::Board(BoardCmd::Pour(PourCmd::Add {
             board,
             net,
@@ -9331,9 +9481,12 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         Command::Board(BoardCmd::Status { board }) => Request::BoardStatus {
             board: board.clone().into(),
         },
-        Command::Board(BoardCmd::Rules(RulesCmd::Show { board })) => Request::BoardRulesShow {
-            board: board.clone().into(),
-        },
+        Command::Board(BoardCmd::Rules(RulesCmd::Show { board, builtin })) => {
+            Request::BoardRulesShow {
+                board: board.clone().into(),
+                builtin: *builtin,
+            }
+        }
         Command::Board(BoardCmd::Rules(RulesCmd::Set {
             board,
             class,

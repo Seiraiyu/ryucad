@@ -172,15 +172,6 @@ pub fn stand(p: &Project, anchor: &str) -> Result<Value> {
     }
 }
 
-/// `resolve`: each of `anchors` as [`stand`] answers it, in order;
-/// the first malformed one refuses the whole call.
-///
-/// With `any` (ryueda 15.D, `resolve --any`), text that isn't an anchor
-/// but names something in a form ryueda prints (`R1`, `pico:c17/2`,
-/// `mitayi/V_EN`, `rail/v3v3`) is answered `{ref, stands: true,
-/// canonical, kind}`, its canonical form as [`crate::refs::any`] reads
-/// it; anchors answer as they always did, and without `any` such text is
-/// refused as before (the review service relies on it).
 /// Whether `c` is a flattened net's ID, `<design>:<net>`, as the
 /// netlist and ERC name it.
 fn flattened_net(p: &Project, c: &str) -> bool {
@@ -196,6 +187,15 @@ fn flattened_net(p: &Project, c: &str) -> bool {
         })
 }
 
+/// `resolve`: each of `anchors` as [`stand`] answers it, in order;
+/// the first malformed one refuses the whole call.
+///
+/// With `any` (ryueda 15.D, `resolve --any`), text that isn't an anchor
+/// but names something in a form ryueda prints (`R1`, `pico:c17/2`,
+/// `mitayi/V_EN`, `rail/v3v3`) is answered `{ref, stands: true,
+/// canonical, kind}`, its canonical form as [`crate::refs::any`] reads
+/// it; anchors answer as they always did, and without `any` such text is
+/// refused as before (the review service relies on it).
 pub fn stand_all(p: &Project, anchors: &[String], any: bool) -> Result<Value> {
     let mut read: std::collections::BTreeMap<&str, String> = Default::default();
     for a in anchors {

@@ -9,11 +9,12 @@
 
 use crate::doc::files::Feature;
 use crate::doc::id::Id;
-use crate::doc::project::Part;
+use crate::doc::project::{ImportFile, Part};
 use crate::doc::reference::Reference;
 use crate::doc::sketch::{
-    ConstraintType, ENTITY_FIELDS, Entity, Geometry, Index, OnFace, Plane, Sketch, clean,
-    constraint_fault, constraint_from_json, entity_fault, no_entity, si,
+    ConstraintType, DEFAULT_FONT, ENTITY_FIELDS, Entity, FontRef, Geometry, Index, OnFace, Plane,
+    Sketch, Text, TextAlign, TextVAlign, clean, constraint_fault, constraint_from_json,
+    entity_fault, no_entity, si,
 };
 use crate::doc::sweep::RevolveAxis;
 use crate::error::{Code, Error, Result};
@@ -150,13 +151,37 @@ pub struct Solved {
     pub frame: Rigid,
     /// BLAKE3 of the solved positions, frame and report.
     pub hash: String,
+    /// Its texts laid out at their anchors (plan 55.B), by ID: empty until
+    /// [`Solved::with_texts`] lays them out with the part's fonts.
+    pub texts: BTreeMap<Id, std::sync::Arc<crate::text::Placed>>,
+}
+
+impl Solved {
+    /// The solved sketch with every text laid out at its anchor in
+    /// `fonts` (the part's), and hashed with them. A font or glyph fault
+    /// fails the sketch, naming it.
+    pub fn with_texts(
+        mut self,
+        part: &Id,
+        sketch: &Id,
+        fonts: &BTreeMap<String, crate::doc::project::ImportFile>,
+    ) -> Result<Solved> {
+        if !self.sketch.has_text() {
+            return Ok(self);
+        }
+        self.texts = crate::text::place_all(part, sketch, &self.sketch, fonts)?;
+        self.hash = hash(&self.sketch, &self.frame, &self.report, &self.texts);
+        Ok(self)
+    }
 }
 
 /// A sketch file as the solver takes it, and the solver's positions taken
 /// back. This is ryucad's half of a sketch. ryucad-doc leaves it out, so
 /// readers of projects build without the solver (ryucad 48).
 pub trait Bridge {
-    /// The sketch as the solver takes it, with the IDs it uses.
+    /// The sketch as the solver takes it, with the IDs it uses. Texts
+    /// aren't solver geometry: the bridge checks them as the file does
+    /// ([`Sketch::on_text`], [`Sketch::check_texts`]) and leaves them out.
     fn solver(&self) -> Result<(ryusketch::Sketch, Index)>;
 
     /// [`Bridge::solver`], with the points and circles in `fixed` held
@@ -202,6 +227,11 @@ impl Bridge for Sketch {
                     fixed: fixed.contains(id),
                     construction,
                 },
+                Geometry::Text(t) => {
+                    // Not solver geometry: only its anchor is (ryucad 55.B).
+                    find(&t.at, at("at"))?;
+                    continue;
+                }
             };
             out.entities.insert(i as u32, solver);
         }
@@ -210,7 +240,11 @@ impl Bridge for Sketch {
                 .entities
                 .iter()
                 .zip(ENTITY_FIELDS)
-                .map(|(e, f)| find(e, format!("/constraints/{id}/{f}")))
+                .map(|(e, f)| {
+                    let i = find(e, format!("/constraints/{id}/{f}"))?;
+                    self.on_text(id, e, f)?;
+                    Ok(i)
+                })
                 .collect::<Result<_>>()?;
             let v = c.value.as_ref().map_or(0.0, si);
             use ConstraintType as T;
@@ -239,13 +273,18 @@ impl Bridge for Sketch {
             out.constraints.insert(i as u32, solver);
         }
         out.validate().map_err(|e| solver_fault(&index, e))?;
+        // What the solver never sees, in the file check's place: last.
+        self.check_texts()?;
         Ok((out, index))
     }
 
     fn take_positions(&mut self, solved: &ryusketch::Sketch, index: &Index) {
         for (i, id) in index.entities.iter().enumerate() {
             let e = self.entities.get_mut(id).expect("indexed");
-            match (&mut e.geometry, &solved.entities[&(i as u32)]) {
+            let Some(solved_e) = solved.entities.get(&(i as u32)) else {
+                continue; // a text: no solver entity
+            };
+            match (&mut e.geometry, solved_e) {
                 (Geometry::Point { m }, ryusketch::Entity::Point { at, .. }) => {
                     *m = at.map(clean);
                 }
@@ -327,6 +366,53 @@ fn unsolved(id: &Id, report: &Report) -> Error {
     )
     .with("feature", id)
     .with("report", report.to_json())
+}
+
+/// A sketch whose constraints are redundant or in conflict (#1665): the
+/// message names the first redundant set (else the first conflicting
+/// one) and the constraint to drop, the one of the set this edit added
+/// last (`added`, in order), else the set's last; `hint` says the same.
+fn overconstrained(id: &Id, report: &Report, added: &[Id]) -> Error {
+    let (set, says) = match (report.redundant.first(), report.conflicting.first()) {
+        (Some(s), _) => (s, "say the same thing"),
+        (None, Some(s)) => (s, "can't all hold"),
+        (None, None) => {
+            return Error::new(
+                Code::SketchOverconstrained,
+                format!("sketch {id}: some constraints are redundant or in conflict"),
+            )
+            .with("feature", id)
+            .with("report", report.to_json());
+        }
+    };
+    let drop = added
+        .iter()
+        .rev()
+        .find(|a| set.contains(a))
+        .or_else(|| set.last())
+        .expect("a set has members");
+    let names: Vec<&str> = set.iter().map(Id::as_str).collect();
+    let why = if added.contains(drop) {
+        "the last of them this edit adds"
+    } else {
+        "the last of them"
+    };
+    Error::new(
+        Code::SketchOverconstrained,
+        format!(
+            "sketch {id}: constraints {} {says}; remove {drop}, {why}",
+            names.join(", ")
+        ),
+    )
+    .with("feature", id)
+    .with("report", report.to_json())
+    .with(
+        "hint",
+        format!(
+            "leave out {drop} (on a written sketch, {{\"op\": \"remove\", \"id\": \"{drop}\"}}): \
+             the rest of the set already holds what it says"
+        ),
+    )
 }
 
 /// What a sketch reads from outside itself: the frame of its plane, and
@@ -512,6 +598,7 @@ impl Projection<'_> {
             Geometry::Line { .. } => "a straight edge",
             Geometry::Arc { .. } => "an arc of a circle",
             Geometry::Circle { .. } => "a whole circle",
+            Geometry::Text(_) => unreachable!("validated: a text isn't projected"),
         };
         let vertex = |v| body.vertex(v).expect("a live vertex").point;
         match (&e.geometry, found) {
@@ -701,8 +788,9 @@ pub fn solve_in(id: &Id, s: &Sketch, ctx: &Context) -> Result<Solved> {
         return Err(unsolved(id, &report));
     }
     let frame = ctx.frame;
-    let hash = hash(&sketch, &frame, &report);
+    let hash = hash(&sketch, &frame, &report, &BTreeMap::new());
     Ok(Solved {
+        texts: BTreeMap::new(),
         stale: sketch != *s,
         sketch,
         report,
@@ -711,7 +799,12 @@ pub fn solve_in(id: &Id, s: &Sketch, ctx: &Context) -> Result<Solved> {
     })
 }
 
-fn hash(s: &Sketch, frame: &Rigid, report: &Report) -> String {
+fn hash(
+    s: &Sketch,
+    frame: &Rigid,
+    report: &Report,
+    texts: &BTreeMap<Id, std::sync::Arc<crate::text::Placed>>,
+) -> String {
     let mut h = blake3::Hasher::new();
     h.update(crate::doc::canonical::to_string(&s.fields()).as_bytes());
     for x in frame.rotation_matrix().iter().flatten() {
@@ -722,7 +815,59 @@ fn hash(s: &Sketch, frame: &Rigid, report: &Report) -> String {
         h.update(&x.to_bits().to_le_bytes());
     }
     h.update(report.to_json().to_string().as_bytes());
+    // Each text's face and its glyphs' control points: a height that
+    // reads a parameter moves no field. Nothing for a sketch without
+    // text, which hashes as before.
+    for (id, t) in texts {
+        h.update(b"ryucad.text\0");
+        h.update(id.as_str().as_bytes());
+        h.update(&[0]);
+        h.update(t.face.id().as_bytes());
+        h.update(&[u8::from(t.construction)]);
+        for g in &t.layout.glyphs {
+            h.update(&(g.char_index as u64).to_le_bytes());
+            for c in &g.contours {
+                for run in &c.runs {
+                    for piece in run.pieces() {
+                        for p in piece.points() {
+                            h.update(&p[0].to_bits().to_le_bytes());
+                            h.update(&p[1].to_bits().to_le_bytes());
+                        }
+                    }
+                }
+            }
+        }
+    }
     h.finalize().to_hex()[..32].to_owned()
+}
+
+/// What `sketch.get` and `sketch.solve` say of a laid-out text: its ink
+/// bounds in the sketch's frame and the model's (each box's two corners),
+/// the widest line's advance, the cap height, its lines and its outlined
+/// glyphs. Its polyline is drawn in 55.C.
+fn text_report(p: &crate::text::Placed, at: &dyn Fn([f64; 2]) -> [f64; 3]) -> Value {
+    let l = &p.layout;
+    let mut v = json!({"advance": l.advance(), "height": l.height, "lines": l.lines,
+                       "glyphs": l.glyphs.len()});
+    if let Some((lo, hi)) = l.ink_bounds() {
+        v["bounds"] = json!({"sketch": [lo, hi], "model": [at(lo), at(hi)]});
+    }
+    v
+}
+
+/// Each report's fields onto its text's entity in `entities`.
+fn report_texts(
+    entities: &mut Value,
+    texts: &BTreeMap<Id, std::sync::Arc<crate::text::Placed>>,
+    at: &dyn Fn([f64; 2]) -> [f64; 3],
+) {
+    for (id, p) in texts {
+        if let Value::Object(r) = text_report(p, at) {
+            for (k, x) in r {
+                entities[id.as_str()][k] = x;
+            }
+        }
+    }
 }
 
 /// The warning for a sketch rebuilt from positions solved in memory.
@@ -737,13 +882,14 @@ pub fn stale_warning(id: &Id) -> Value {
     })
 }
 
-/// An entity type's prefix for generated IDs: `p3`, `l2`, `a1`, `ci4`.
+/// An entity type's prefix for generated IDs: `p3`, `l2`, `a1`, `ci4`, `t1`.
 fn prefix(ty: &str) -> &'static str {
     match ty {
         "point" => "p",
         "line" => "l",
         "arc" => "a",
         "circle" => "ci",
+        "text" => "t",
         t if ConstraintType::parse(t).is_ok_and(|t| t.value().is_some()) => "d",
         _ => "c",
     }
@@ -837,8 +983,17 @@ pub struct Applied {
     pub moved: Vec<Id>,
 }
 
-/// Applies a batch of edits to a sketch of `part`, in order.
-pub fn apply(s: &mut Sketch, part: &Id, ops: &[Value], unit: Unit, env: &Env) -> Result<Applied> {
+/// Applies a batch of edits to a sketch of `part`, in order. `fonts` are
+/// the project's `fonts/` files, by path: a text naming one records its
+/// BLAKE3.
+pub fn apply(
+    s: &mut Sketch,
+    part: &Id,
+    ops: &[Value],
+    unit: Unit,
+    env: &Env,
+    fonts: &BTreeMap<String, ImportFile>,
+) -> Result<Applied> {
     let mut added = Vec::new();
     let mut moved = Vec::new();
     // Every entity the sketch has held during the batch, and the op that
@@ -854,7 +1009,7 @@ pub fn apply(s: &mut Sketch, part: &Id, ops: &[Value], unit: Unit, env: &Env) ->
             )
         })?;
         match o.get("op").and_then(Value::as_str) {
-            Some("add") => add(s, o, i, part, unit, env, &mut added)?,
+            Some("add") => add(s, o, i, part, unit, env, fonts, &mut added)?,
             Some("remove") => {
                 only(o, i, &["op", "id"])?;
                 let id = named(s, o, i)?;
@@ -863,9 +1018,27 @@ pub fn apply(s: &mut Sketch, part: &Id, ops: &[Value], unit: Unit, env: &Env) ->
                 s.constraints.retain(|_, c| !c.entities.contains(&id));
             }
             Some("set") => {
-                only(o, i, &["op", "id", "value", "construction"])?;
+                only(
+                    o,
+                    i,
+                    &[
+                        "op",
+                        "id",
+                        "value",
+                        "construction",
+                        "text",
+                        "font",
+                        "height",
+                        "width",
+                        "align",
+                        "valign",
+                        "angle",
+                        "spacing",
+                        "line_spacing",
+                    ],
+                )?;
                 let id = named(s, o, i)?;
-                set(s, &id, o, i, unit, env)?;
+                set(s, &id, o, i, unit, env, fonts)?;
             }
             Some("move") => {
                 only(o, i, &["op", "id", "at", "r"])?;
@@ -882,11 +1055,26 @@ pub fn apply(s: &mut Sketch, part: &Id, ops: &[Value], unit: Unit, env: &Env) ->
                             .map_err(|e| e.with("pointer", format!("/ops/{i}/r")))?
                             .meters()
                     }
+                    (Some(Geometry::Text(t)), Some(at), None) => {
+                        // A text moves with its anchor, held there.
+                        let anchor = t.at.clone();
+                        let m = rough(at, i, unit, env)?;
+                        if let Some(Entity {
+                            geometry: Geometry::Point { m: p },
+                            ..
+                        }) = s.entities.get_mut(&anchor)
+                        {
+                            *p = m;
+                        }
+                        moved.push(anchor);
+                    }
                     _ => {
                         return Err(op_error(
                             i,
                             "",
-                            format!("move a point with at, or a circle with r; {id} is neither"),
+                            format!(
+                                "move a point or a text with at, or a circle with r; {id} is none of these"
+                            ),
                         ));
                     }
                 }
@@ -969,9 +1157,10 @@ fn point_of(
 }
 
 /// The entity types `add` takes.
-const ENTITIES: [&str; 4] = ["point", "line", "arc", "circle"];
+const ENTITIES: [&str; 5] = ["point", "line", "arc", "circle", "text"];
 
 /// Adds an entity or a constraint, and records what it added.
+#[allow(clippy::too_many_arguments)]
 fn add(
     s: &mut Sketch,
     o: &Map<String, Value>,
@@ -979,6 +1168,7 @@ fn add(
     part: &Id,
     unit: Unit,
     env: &Env,
+    fonts: &BTreeMap<String, ImportFile>,
     added: &mut Vec<Id>,
 ) -> Result<()> {
     let ty = o
@@ -1031,6 +1221,13 @@ fn add(
         }
     };
     let auto = projected.is_some();
+    if ty == "text" && auto {
+        return Err(op_error(
+            i,
+            "projected",
+            "a text isn't projected; project its anchor point".into(),
+        ));
+    }
     let mut point = |s: &mut Sketch, f: &str| point_of(s, o, (i, ty, f), auto, added);
     let geometry = match ty {
         "point" => {
@@ -1110,6 +1307,69 @@ fn add(
                 r_m,
             })
         }
+        "text" => {
+            only(
+                o,
+                i,
+                &[
+                    "op",
+                    "id",
+                    "type",
+                    "text",
+                    "font",
+                    "height",
+                    "width",
+                    "at",
+                    "align",
+                    "valign",
+                    "angle",
+                    "spacing",
+                    "line_spacing",
+                    "construction",
+                ],
+            )?;
+            let at = match o.get("at") {
+                Some(Value::String(p)) => {
+                    Id::parse(p, "entity").map_err(|e| e.with("pointer", format!("/ops/{i}/at")))?
+                }
+                Some(v) => {
+                    // A position: a new point there, before the text.
+                    let m = rough(v, i, unit, env)?;
+                    let p = fresh(s, "p");
+                    s.entities.insert(
+                        p.clone(),
+                        Entity {
+                            geometry: Geometry::Point { m },
+                            construction: false,
+                            projected: None,
+                        },
+                    );
+                    added.push(p.clone());
+                    p
+                }
+                None => {
+                    return Err(op_error(
+                        i,
+                        "at",
+                        "a text needs at: a point's ID, or [x, y] for a new point".into(),
+                    ));
+                }
+            };
+            let mut t = Text {
+                text: String::new(),
+                font: FontRef::Bundled(DEFAULT_FONT.to_owned()),
+                height: None,
+                at,
+                align: TextAlign::Start,
+                valign: TextVAlign::Baseline,
+                angle: None,
+                spacing: None,
+                line_spacing: None,
+                width: None,
+            };
+            text_from_op(&mut t, o, i, unit, env, fonts)?;
+            Some(Geometry::Text(Box::new(t)))
+        }
         _ => None,
     };
     match geometry {
@@ -1158,6 +1418,115 @@ fn add(
     Ok(())
 }
 
+/// The text fields an op sets, onto `t`: a field given as null goes back
+/// to its default (an optional quantity left out, start, baseline, the
+/// default font).
+fn text_from_op(
+    t: &mut Text,
+    o: &Map<String, Value>,
+    i: usize,
+    unit: Unit,
+    env: &Env,
+    fonts: &BTreeMap<String, ImportFile>,
+) -> Result<()> {
+    if let Some(v) = o.get("text") {
+        t.text = v
+            .as_str()
+            .ok_or_else(|| op_error(i, "text", "text is a string; \\n breaks a line".into()))?
+            .to_owned();
+    }
+    if let Some(v) = o.get("font") {
+        t.font = match v {
+            Value::Null => FontRef::Bundled(DEFAULT_FONT.to_owned()),
+            v => font_ref(v, i, fonts)?,
+        };
+    }
+    let length = Field::Length(unit);
+    for (k, field, slot) in [
+        ("height", length, &mut t.height),
+        ("width", length, &mut t.width),
+        ("spacing", length, &mut t.spacing),
+        ("line_spacing", length, &mut t.line_spacing),
+        ("angle", Field::Angle, &mut t.angle),
+    ] {
+        if let Some(v) = o.get(k) {
+            *slot = quantity_field(v, field, i, k, env)?;
+        }
+    }
+    if let Some(v) = o.get("align") {
+        t.align = match v.as_str() {
+            None if v.is_null() => TextAlign::Start,
+            Some("start") => TextAlign::Start,
+            Some("center") => TextAlign::Center,
+            Some("end") => TextAlign::End,
+            _ => return Err(op_error(i, "align", "align is start, center or end".into())),
+        };
+    }
+    if let Some(v) = o.get("valign") {
+        t.valign = match v.as_str() {
+            None if v.is_null() => TextVAlign::Baseline,
+            Some("baseline") => TextVAlign::Baseline,
+            Some("middle") => TextVAlign::Middle,
+            Some("top") => TextVAlign::Top,
+            Some("bottom") => TextVAlign::Bottom,
+            _ => {
+                return Err(op_error(
+                    i,
+                    "valign",
+                    "valign is baseline, middle, top or bottom".into(),
+                ));
+            }
+        };
+    }
+    Ok(())
+}
+
+/// An optional quantity of a text, evaluated now (as a dimension's is):
+/// null leaves it out.
+fn quantity_field(
+    v: &Value,
+    field: Field,
+    i: usize,
+    k: &str,
+    env: &Env,
+) -> Result<Option<Quantity>> {
+    if v.is_null() {
+        return Ok(None);
+    }
+    Quantity::from_json_as(v, field, &|n| env.get(n))
+        .map(Some)
+        .map_err(|e| e.with("pointer", format!("/ops/{i}/{k}")))
+}
+
+/// A text's font as an op names it: a project font file `fonts/<name>`,
+/// whose BLAKE3 it records, or a bundled face by ID or name (any case),
+/// written by its ID. A font that can't be found is Task 9's
+/// `font_missing`, so the write and the rebuild say the same thing.
+fn font_ref(v: &Value, i: usize, fonts: &BTreeMap<String, ImportFile>) -> Result<FontRef> {
+    let name = v.as_str().ok_or_else(|| {
+        op_error(
+            i,
+            "font",
+            "font is a bundled face's name or ID, or fonts/<file>".into(),
+        )
+    })?;
+    let named = if name.starts_with("fonts/") {
+        FontRef::File {
+            path: name.to_owned(),
+            blake3: fonts
+                .get(name)
+                .map_or_else(String::new, |f| f.blake3.clone()),
+        }
+    } else {
+        FontRef::Bundled(name.to_owned())
+    };
+    match crate::text::resolve(&named, fonts) {
+        Ok(crate::text::Face::Bundled(b)) => Ok(FontRef::Bundled(b.id().to_owned())),
+        Ok(_) => Ok(named),
+        Err(e) => Err(e.with("pointer", format!("/ops/{i}/font"))),
+    }
+}
+
 fn set(
     s: &mut Sketch,
     id: &Id,
@@ -1165,6 +1534,7 @@ fn set(
     i: usize,
     unit: Unit,
     env: &Env,
+    fonts: &BTreeMap<String, ImportFile>,
 ) -> Result<()> {
     if let Some(v) = o.get("value") {
         let c = s
@@ -1190,18 +1560,43 @@ fn set(
                 op_error(
                     i,
                     "construction",
-                    format!("{id} is not a line, arc or circle"),
+                    format!("{id} is not a line, arc, circle or text"),
                 )
             })?;
         e.construction = v
             .as_bool()
             .ok_or_else(|| op_error(i, "construction", "construction is true or false".into()))?;
     }
-    if o.get("value").is_none() && o.get("construction").is_none() {
+    const TEXT: [&str; 9] = [
+        "text",
+        "font",
+        "height",
+        "width",
+        "align",
+        "valign",
+        "angle",
+        "spacing",
+        "line_spacing",
+    ];
+    if let Some(k) = TEXT.iter().find(|k| o.contains_key(**k)) {
+        let Some(Entity {
+            geometry: Geometry::Text(t),
+            ..
+        }) = s.entities.get_mut(id)
+        else {
+            return Err(op_error(i, k, format!("{id} is not a text")));
+        };
+        text_from_op(t, o, i, unit, env, fonts)?;
+    }
+    if o.get("value").is_none()
+        && o.get("construction").is_none()
+        && !TEXT.iter().any(|k| o.contains_key(*k))
+    {
         return Err(op_error(
             i,
             "",
-            "set a dimension's value or a curve's construction".into(),
+            "set a dimension's value, a curve's or a text's construction, or a text's fields"
+                .into(),
         ));
     }
     Ok(())
@@ -1239,7 +1634,8 @@ pub fn edit(
     let list = crate::part::order(p)?;
     let env = p.env.clone();
     let mut s = sketch_of(session, &pid, &fid)?;
-    let applied = apply(&mut s, &pid, ops, unit, &env)?;
+    let fonts = session.project().fonts.clone();
+    let applied = apply(&mut s, &pid, ops, unit, &env, &fonts)?;
     // What sweeps and holes name must stay.
     for f in crate::part::sweeps_of(p, &fid) {
         let names = match p.features[&f].as_ref().expect("a loaded sweep") {
@@ -1291,13 +1687,11 @@ pub fn edit(
         return Err(unsolved(&fid, &report));
     }
     if report.state == State::Over {
-        return Err(Error::new(
-            Code::SketchOverconstrained,
-            format!("sketch {fid}: some constraints are redundant or in conflict"),
-        )
-        .with("feature", &fid)
-        .with("report", report.to_json()));
+        return Err(overconstrained(&fid, &report, &applied.added));
     }
+    // Each text laid out as the rebuild will, so its font's and layout's
+    // faults come back from this write.
+    crate::text::place_all(&pid, &fid, &solved, &fonts)?;
     // Whether the solve moved anything.
     let changed = solved != s;
     let f = Feature::Sketch(solved);
@@ -1333,12 +1727,21 @@ pub fn solve_request(
     let unit = session.project().manifest.default_unit;
     let env = session.project().part(&pid)?.env.clone();
     let mut s = sketch_of(session, &pid, &fid)?;
-    let applied = apply(&mut s, &pid, ops, unit, &env)?;
+    let fonts = session.project().fonts.clone();
+    let applied = apply(&mut s, &pid, ops, unit, &env, &fonts)?;
     let ctx = context_now(session, &pid, &fid, &s)?;
     let (solved, report) = solve_edited(&fid, &s, &applied.moved, &ctx)?;
+    let placed = crate::text::place_all(&pid, &fid, &solved, &fonts)?;
+    let frame = ctx.frame;
+    let at3 = |m: [f64; 2]| {
+        let p = frame.apply_point(ryukei::geom::Point3::new(m[0], m[1], 0.0));
+        [p.x, p.y, p.z]
+    };
+    let mut entities = solved.fields()["entities"].clone();
+    report_texts(&mut entities, &placed, &at3);
     Ok(
         json!({"feature": fid, "added": applied.added, "changed": solved != s,
-              "report": report.to_json(), "entities": solved.fields()["entities"]}),
+              "report": report.to_json(), "entities": entities}),
     )
 }
 
@@ -1389,7 +1792,27 @@ pub fn get(
         let v = frame.apply_vector(ryukei::geom::Vector3::new(x, y, z));
         [v.x, v.y, v.z]
     };
+    let fonts = session.project().fonts.clone();
+    let mut texts = BTreeMap::new();
+    let mut faults = BTreeMap::new();
+    for (id, e) in &solved.entities {
+        let Geometry::Text(t) = &e.geometry else {
+            continue;
+        };
+        let Some(Geometry::Point { m }) = solved.entities.get(&t.at).map(|p| &p.geometry) else {
+            continue;
+        };
+        match crate::text::place(&pid, &fid, id, t, e.construction, *m, &fonts) {
+            Ok(p) => {
+                texts.insert(id.clone(), std::sync::Arc::new(p));
+            }
+            Err(e) => {
+                faults.insert(id.clone(), e);
+            }
+        }
+    }
     let view = Solved {
+        texts,
         stale: solved != stored,
         hash: String::new(),
         sketch: solved,
@@ -1419,6 +1842,10 @@ pub fn get(
     }
     for c in &drawing.curves {
         entities[c.entity.as_str()]["polyline"] = json!(c.points);
+    }
+    report_texts(&mut entities, &view.texts, &at);
+    for (id, e) in &faults {
+        entities[id.as_str()]["error"] = json!({"code": e.code, "message": e.message});
     }
     let mut constraints = serde_json::Map::new();
     for (id, c) in &solved.constraints {
@@ -1594,11 +2021,21 @@ pub(crate) mod tests {
     /// on any IDs with any value. Between them the refusals give every
     /// reason a file can meet, so no rule goes untested.
     #[test]
+    fn a_texts_generated_id_is_t() {
+        assert_eq!(prefix("text"), "t");
+        let mut s = rectangle();
+        let t = |n: &str| Id::parse(n, "entity").unwrap();
+        assert_eq!(super::fresh(&s, prefix("text")), t("t1"));
+        s.entities.insert(t("t4"), s.entities[&t("p1")].clone());
+        assert_eq!(super::fresh(&s, prefix("text")), t("t5"));
+    }
+
+    #[test]
     fn the_files_checks_and_the_solvers_agree() {
         use crate::doc::sketch::Entity as DocEntity;
         use ryukei_testkit::Lcg;
         let ids = [
-            "l1", "l2", "l3", "l4", "l5", "p1", "p2", "p3", "p4", "k1", "c1", "p9",
+            "l1", "l2", "l3", "l4", "l5", "p1", "p2", "p3", "p4", "k1", "c1", "p9", "t1",
         ];
         let numbers = [
             0.0,
@@ -1616,14 +2053,16 @@ pub(crate) mod tests {
         ];
         let id = |s: &str| Id::parse(s, "entity").unwrap();
         let mut g = Lcg::new(48);
-        let mut pick = move |n: usize| (g.next_u64() % n as u64) as usize;
+        // The high bits: an LCG's low bits repeat with a short period, so
+        // an even `n` would tie one draw's parity to the next's.
+        let mut pick = move |n: usize| ((g.next_u64() >> 33) % n as u64) as usize;
         let env = Env::new(&BTreeMap::new());
         let (mut accepted, mut refused) = (0, 0);
         let mut reasons = BTreeSet::new();
         for _ in 0..4000 {
             let mut s = rectangle();
             for _ in 0..1 + pick(3) {
-                match pick(5) {
+                match pick(6) {
                     0 => {
                         let p = id(["p1", "p2", "p3", "p4"][pick(4)]);
                         let m = [numbers[pick(numbers.len())], numbers[pick(numbers.len())]];
@@ -1665,6 +2104,44 @@ pub(crate) mod tests {
                             projected: None,
                         };
                         s.entities.insert(id("k1"), e);
+                    }
+                    4 => {
+                        use crate::doc::sketch::{
+                            DEFAULT_FONT, FontRef, Text, TextAlign, TextVAlign,
+                        };
+                        let texts = ["MERRY", "", "  ", "A\u{7}B", "two\nlines"];
+                        let lengths = ["7 mm", "0 mm", "-1 mm", "2000 m"];
+                        let q = |s: &str| crate::units::Quantity::parse(s, Unit::Mm).unwrap();
+                        let text = texts[pick(texts.len())].to_owned();
+                        let height = if pick(3) == 0 {
+                            None
+                        } else {
+                            Some(q(lengths[pick(lengths.len())]))
+                        };
+                        let width = if pick(3) == 0 {
+                            Some(q(lengths[pick(lengths.len())]))
+                        } else {
+                            None
+                        };
+                        let at = id(ids[pick(ids.len())]);
+                        let t = Text {
+                            text,
+                            font: FontRef::Bundled(DEFAULT_FONT.to_owned()),
+                            height,
+                            at,
+                            align: TextAlign::Start,
+                            valign: TextVAlign::Baseline,
+                            angle: None,
+                            spacing: None,
+                            line_spacing: None,
+                            width,
+                        };
+                        let e = DocEntity {
+                            geometry: Geometry::Text(Box::new(t)),
+                            construction: false,
+                            projected: None,
+                        };
+                        s.entities.insert(id("t1"), e);
                     }
                     _ => {
                         let ty = ConstraintType::ALL[pick(ConstraintType::ALL.len())];
@@ -1709,6 +2186,11 @@ pub(crate) mod tests {
             "refers to entities of the wrong kind, or missing ones",
             "a distance, length or radius can't be negative",
             "value is longer than the size box allows (1000 m)",
+            "text is empty or only spaces",
+            "text holds a control character other than a line break",
+            "text needs a height or a width",
+            "height must be positive and within the size box (1000 m)",
+            "names a text; constrain its anchor point instead",
         ] {
             assert!(
                 reasons.contains(why),
@@ -1744,7 +2226,7 @@ pub(crate) mod tests {
             let o = e.as_object_mut().unwrap();
             o.remove("op");
             let id = o.remove("id").unwrap();
-            if let Some(at) = o.remove("at") {
+            if let Some(at) = o.remove("at").filter(|a| a.is_array()) {
                 let at: Vec<f64> = at
                     .as_array()
                     .unwrap()
@@ -1752,6 +2234,10 @@ pub(crate) mod tests {
                     .map(|x| x.as_f64().unwrap() / 1000.0)
                     .collect();
                 o.insert("m".into(), json!(at));
+            }
+            // A text's anchor stays a point's ID.
+            if let Some(Value::String(p)) = op.get("at") {
+                o.insert("at".into(), json!(p));
             }
             entities.insert(id.as_str().unwrap().to_owned(), e);
         }
@@ -1787,25 +2273,57 @@ pub(crate) mod tests {
     fn a_curve_on_a_point_never_there_is_not_found() {
         let env = Env::new(&BTreeMap::new());
         let line = json!({"op": "add", "type": "line", "id": "l9", "start": "p1", "end": "p99"});
-        let e = apply(&mut rectangle(), &id("p"), &[line], Unit::Mm, &env).unwrap_err();
+        let e = apply(
+            &mut rectangle(),
+            &id("p"),
+            &[line],
+            Unit::Mm,
+            &env,
+            &BTreeMap::new(),
+        )
+        .unwrap_err();
         assert_eq!(e.code, Code::NotFound, "{e:?}");
         assert_eq!(e.details["pointer"], "/ops/0/end");
         assert_eq!(e.details["entity"], "p99");
         let circle = json!({"op": "add", "type": "circle", "center": "p9", "r": "3 mm"});
-        let e = apply(&mut rectangle(), &id("p"), &[circle], Unit::Mm, &env).unwrap_err();
+        let e = apply(
+            &mut rectangle(),
+            &id("p"),
+            &[circle],
+            Unit::Mm,
+            &env,
+            &BTreeMap::new(),
+        )
+        .unwrap_err();
         assert_eq!(e.code, Code::NotFound, "{e:?}");
         assert_eq!(e.details["pointer"], "/ops/0/center");
         // A point that was there and is removed is still has_dependents,
         // and so is one an earlier op added and a later one removed.
         let remove = json!({"op": "remove", "id": "p1"});
-        let e = apply(&mut rectangle(), &id("p"), &[remove], Unit::Mm, &env).unwrap_err();
+        let e = apply(
+            &mut rectangle(),
+            &id("p"),
+            &[remove],
+            Unit::Mm,
+            &env,
+            &BTreeMap::new(),
+        )
+        .unwrap_err();
         assert_eq!(e.code, Code::HasDependents, "{e:?}");
         let ops = [
             json!({"op": "add", "type": "point", "id": "p50", "at": [0, 0]}),
             json!({"op": "add", "type": "line", "id": "l50", "start": "p50", "end": "p1"}),
             json!({"op": "remove", "id": "p50"}),
         ];
-        let e = apply(&mut rectangle(), &id("p"), &ops, Unit::Mm, &env).unwrap_err();
+        let e = apply(
+            &mut rectangle(),
+            &id("p"),
+            &ops,
+            Unit::Mm,
+            &env,
+            &BTreeMap::new(),
+        )
+        .unwrap_err();
         assert_eq!(e.code, Code::HasDependents, "{e:?}");
     }
 
@@ -1968,6 +2486,245 @@ pub(crate) mod tests {
         near(&show, "p4", [0.0, 0.025]);
     }
 
+    /// A text added in one op: at a position (a new point), with every
+    /// field, written with its defaults left out, and laid out by the
+    /// write, so the font's and the layout's faults come back from it.
+    #[test]
+    fn a_text_is_added_in_one_op() {
+        let (dir, mut s) = with_sketch();
+        let file = |dir: &tempfile::TempDir| -> Value {
+            serde_json::from_str(
+                &std::fs::read_to_string(dir.path().join("parts/p/features/s.json")).unwrap(),
+            )
+            .unwrap()
+        };
+        let r = edit(
+            &mut s,
+            json!([{"op": "add", "type": "text", "text": "MERRY", "height": "7 mm",
+                    "at": [10, 5], "align": "center", "valign": "middle",
+                    "angle": "15 deg", "spacing": "0.5 mm"}]),
+        )
+        .unwrap();
+        // The anchor is made first, then the text: t1, at p1.
+        assert_eq!(r["added"], json!(["p1", "t1"]), "{r}");
+        assert_eq!(
+            file(&dir)["entities"]["t1"],
+            json!({"type": "text", "text": "MERRY", "height": "7 mm", "at": "p1",
+                   "align": "center", "valign": "middle", "angle": "15 deg",
+                   "spacing": "0.5 mm"}),
+            "the default font, start/baseline and zero angle are left out"
+        );
+        assert_eq!(file(&dir)["entities"]["p1"]["m"], json!([0.01, 0.005]));
+        // At an existing point; a bundled face by name is written by its ID.
+        let r = edit(
+            &mut s,
+            json!([{"op": "add", "type": "text", "id": "t9", "text": "R", "font": "Inter SemiBold",
+                    "width": "5 mm", "at": "p1", "construction": true}]),
+        )
+        .unwrap();
+        assert_eq!(r["added"], json!(["t9"]));
+        assert_eq!(
+            file(&dir)["entities"]["t9"]["font"],
+            json!({"bundled": "inter-4.1-semibold"})
+        );
+        assert_eq!(file(&dir)["entities"]["t9"]["construction"], true);
+        // Refused, each by its code, before anything is written.
+        let before = std::fs::read(dir.path().join("parts/p/features/s.json")).unwrap();
+        for (op, code) in [
+            (
+                json!({"op": "add", "type": "text", "text": "A", "at": "p1"}),
+                Code::InvalidParam,
+            ),
+            (
+                json!({"op": "add", "type": "text", "text": "A", "height": 3, "at": "p1",
+                    "r": 2}),
+                Code::InvalidParam,
+            ),
+            (
+                json!({"op": "add", "type": "text", "text": "A", "height": 3}),
+                Code::InvalidParam,
+            ),
+            (
+                json!({"op": "add", "type": "text", "text": "A", "height": 3, "at": "p1",
+                    "font": "Comic Sans"}),
+                Code::FontMissing,
+            ),
+            (
+                json!({"op": "add", "type": "text", "text": "A", "height": 3, "at": "p1",
+                    "font": "fonts/absent.ttf"}),
+                Code::FontMissing,
+            ),
+            (
+                json!({"op": "add", "type": "text", "text": "A\u{F0000}", "height": 3,
+                    "at": "p1"}),
+                Code::GlyphMissing,
+            ),
+            (
+                json!({"op": "add", "type": "text", "text": "A", "height": "3 deg",
+                    "at": "p1"}),
+                Code::UnitMismatch,
+            ),
+            (
+                json!({"op": "add", "type": "text", "text": "A", "height": 3, "at": "p1",
+                    "align": "left"}),
+                Code::InvalidParam,
+            ),
+            (
+                json!({"op": "add", "type": "text", "text": "A", "height": 3,
+                    "at": "p1", "projected": "p/b/f1"}),
+                Code::InvalidParam,
+            ),
+        ] {
+            let e = edit(&mut s, json!([op.clone()])).unwrap_err();
+            assert_eq!(e.code, code, "{op}: {e}");
+        }
+        let e = edit(
+            &mut s,
+            json!([{"op": "add", "type": "text", "text": "A\u{F0000}", "height": 3, "at": "p1"}]),
+        )
+        .unwrap_err();
+        assert_eq!(e.details["chars"], json!(["\u{F0000}"]), "{e:?}");
+        assert_eq!(e.details["entity"], "t10");
+        assert_eq!(
+            std::fs::read(dir.path().join("parts/p/features/s.json")).unwrap(),
+            before
+        );
+    }
+
+    /// A text's fields are set by `set`, null putting one back to its
+    /// default; `move` moves its anchor; `remove` leaves the anchor, and
+    /// removing the anchor first is has_dependents.
+    #[test]
+    fn a_texts_fields_are_set_and_its_anchor_moved() {
+        let (dir, mut s) = with_sketch();
+        let file = |dir: &tempfile::TempDir| -> Value {
+            serde_json::from_str(
+                &std::fs::read_to_string(dir.path().join("parts/p/features/s.json")).unwrap(),
+            )
+            .unwrap()
+        };
+        edit(
+            &mut s,
+            json!([{"op": "add", "type": "text", "text": "AB", "height": 5, "at": [0, 0],
+                    "width": 20}]),
+        )
+        .unwrap();
+        edit(
+            &mut s,
+            json!([{"op": "set", "id": "t1", "text": "ABC", "height": "6 mm",
+                    "width": null, "align": "end", "angle": "30 deg", "spacing": "-0.2 mm",
+                    "line_spacing": "8 mm", "font": "inter-4.1-semibold"}]),
+        )
+        .unwrap();
+        assert_eq!(
+            file(&dir)["entities"]["t1"],
+            json!({"type": "text", "text": "ABC", "height": "6 mm", "at": "p1",
+                   "align": "end", "angle": "30 deg", "spacing": "-0.2 mm",
+                   "line_spacing": "8 mm", "font": {"bundled": "inter-4.1-semibold"}})
+        );
+        edit(
+            &mut s,
+            json!([{"op": "set", "id": "t1", "font": null, "align": null}]),
+        )
+        .unwrap();
+        let t = &file(&dir)["entities"]["t1"];
+        assert!(t.get("font").is_none() && t.get("align").is_none(), "{t}");
+        // A set that leaves the text with no size is refused.
+        let e = edit(&mut s, json!([{"op": "set", "id": "t1", "height": null}])).unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam, "{e}");
+        // Text fields on a curve, and a radius on a text, are refused.
+        edit(
+            &mut s,
+            json!([{"op": "add", "type": "point", "at": [9, 9]},
+                   {"op": "add", "type": "circle", "center": "p2", "r": 1}]),
+        )
+        .unwrap();
+        let e = edit(&mut s, json!([{"op": "set", "id": "ci1", "height": 3}])).unwrap_err();
+        assert_eq!(e.details["pointer"], "/ops/0/height", "{e}");
+        let e = edit(&mut s, json!([{"op": "move", "id": "t1", "r": 3}])).unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam, "{e}");
+        // Moving the text moves its anchor, held there for the solve.
+        edit(&mut s, json!([{"op": "move", "id": "t1", "at": [12, 3]}])).unwrap();
+        assert_eq!(file(&dir)["entities"]["p1"]["m"], json!([0.012, 0.003]));
+        // The anchor can't go while the text needs it.
+        let e = edit(&mut s, json!([{"op": "remove", "id": "p1"}])).unwrap_err();
+        assert_eq!(e.code, Code::HasDependents, "{e}");
+        // Removing the text leaves its anchor.
+        edit(&mut s, json!([{"op": "remove", "id": "t1"}])).unwrap();
+        let f = file(&dir);
+        assert!(f["entities"].get("t1").is_none());
+        assert_eq!(f["entities"]["p1"]["type"], "point");
+    }
+
+    /// sketch.get reports a text's ink bounds (sketch and model frames),
+    /// advance, cap height, lines and outlined glyphs; sketch.solve the
+    /// same for a proposal. An `H` at the start of its baseline: its ink
+    /// is its outline's extremes times height / cap, from the anchor.
+    #[test]
+    fn a_texts_bounds_are_reported() {
+        use ryu_draw::font::outline::{Bundled, Font};
+        let (_dir, mut s) = with_sketch();
+        edit(
+            &mut s,
+            json!([{"op": "add", "type": "text", "text": "H", "height": "10 mm",
+                    "at": [3, 4]}]),
+        )
+        .unwrap();
+        let font = Font::from_bytes(Bundled::InterRegular.bytes()).unwrap();
+        let h = font.glyph('H').unwrap();
+        let k = 0.01 / font.cap_height();
+        let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        for c in font.contours(h) {
+            for r in &c.runs {
+                for p in r.pieces() {
+                    for q in p.points() {
+                        for a in 0..2 {
+                            lo[a] = lo[a].min(q[a]);
+                            hi[a] = hi[a].max(q[a]);
+                        }
+                    }
+                }
+            }
+        }
+        let want = [
+            [0.003 + k * lo[0], 0.004 + k * lo[1]],
+            [0.003 + k * hi[0], 0.004 + k * hi[1]],
+        ];
+        let g = call(&mut s, "sketch.get", json!({"part": "p", "sketch": "s"})).unwrap();
+        let t = &g["entities"]["t1"];
+        for c in 0..2 {
+            for a in 0..2 {
+                let got = t["bounds"]["sketch"][c][a].as_f64().unwrap();
+                assert!((got - want[c][a]).abs() <= 1e-15, "{t}");
+            }
+        }
+        // The sketch is on xy at the origin: the model frame adds z = 0.
+        assert_eq!(t["bounds"]["model"][0][2], 0.0);
+        assert_eq!(t["bounds"]["model"][1][0], t["bounds"]["sketch"][1][0]);
+        let adv = t["advance"].as_f64().unwrap();
+        assert!((adv - k * font.advance(h)).abs() <= 1e-15, "{t}");
+        assert_eq!(t["height"], 0.01);
+        assert_eq!(
+            (t["lines"].clone(), t["glyphs"].clone()),
+            (json!(1), json!(1))
+        );
+        assert!(t.get("polyline").is_none(), "drawn in 55.C");
+        // A proposal: twice the height, the same box twice as big about
+        // the anchor.
+        let dry = call(
+            &mut s,
+            "sketch.solve",
+            json!({"part": "p", "sketch": "s",
+                   "ops": [{"op": "set", "id": "t1", "height": "20 mm"}]}),
+        )
+        .unwrap();
+        let x1 = dry["entities"]["t1"]["bounds"]["sketch"][1][0]
+            .as_f64()
+            .unwrap();
+        assert!((x1 - (0.003 + 2.0 * k * hi[0])).abs() <= 1e-15, "{dry}");
+        assert_eq!(dry["entities"]["t1"]["height"], 0.02);
+    }
+
     #[test]
     fn refused_batches_write_nothing() {
         let (dir, mut s) = with_sketch();
@@ -2073,6 +2830,20 @@ pub(crate) mod tests {
         assert_eq!(
             e.details["report"]["redundant"][0],
             json!(["c1", "c2", "c6"])
+        );
+        // It names the set and the one to drop (#1665): c6, which this
+        // edit adds.
+        assert!(
+            e.message
+                .contains("constraints c1, c2, c6 say the same thing; remove c6"),
+            "{e}"
+        );
+        assert!(
+            e.details["hint"]
+                .as_str()
+                .unwrap()
+                .starts_with("leave out c6"),
+            "{e}"
         );
         let e = call(
             &mut s,

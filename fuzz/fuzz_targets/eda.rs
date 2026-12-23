@@ -50,6 +50,14 @@ fn put_at(files: &mut BTreeMap<String, Vec<u8>>, path: &str, kind: &str, mut v: 
     files.insert(path.to_owned(), ryueda::canonical::to_string(&v).into_bytes());
 }
 
+/// As `put`, at the format `conn::format_of` gives (ryueda 16.E's
+/// `jumper_state` needs format 3).
+fn put_new(files: &mut BTreeMap<String, Vec<u8>>, path: &str, kind: &str, mut v: Value) {
+    v["format"] = json!(ryueda::conn::format_of(kind, &v));
+    v["kind"] = json!(kind);
+    files.insert(path.to_owned(), ryueda::canonical::to_string(&v).into_bytes());
+}
+
 /// What a pin or an instance's port connects to in a block of `nets`
 /// nets and `ports` ports, by a byte: nothing, a net, a rail, a port,
 /// `nc`, or something that isn't there.
@@ -153,7 +161,23 @@ fn project(b: &mut Bytes) -> BTreeMap<String, Vec<u8>> {
         let decoupling = ["1x100nF", "2x100nF+1x4.7uF", "lots", "0x1uF"][b.next() % 4];
         lc["parameters"] = json!({"decoupling": decoupling, "voltage_rating": "6.3 V", "max_input_voltage": "3.6 V"});
     }
-    put_at(&mut f, "library/components/c.json", "ryueda.libcomp", lc, 5);
+    // ryueda 16.E: now and then a jumper, of any kind and default, its
+    // groups none (every pin one group), drawn, or naming a pin it lacks.
+    let jumper = b.next() % 3 == 0;
+    if jumper {
+        lc["category"] = json!("jumper");
+        let mut j = json!({"kind": (["solder", "wire", "header"][b.next() % 3]), "default": (["open", "bridged"][b.next() % 2])});
+        match b.next() % 4 {
+            0 => {}
+            1 => j["groups"] = json!([["1", "2"], ["3", "4"]]),
+            2 => j["groups"] = json!([["1", "2", "3"]]),
+            _ => j["groups"] = json!([["1", "99"], ["1"]]),
+        }
+        lc["jumper"] = j;
+    }
+    // A jumper needs format 7, pin data and footprint-only 5
+    // (libcomp::format_of).
+    put_at(&mut f, "library/components/c.json", "ryueda.libcomp", lc, if jumper { 7 } else { 5 });
     for r in 0..2 {
         let mut v = json!({"name": format!("R{r}")});
         if let Some(volts) = VOLTAGES[b.next() % VOLTAGES.len()] {
@@ -198,7 +222,11 @@ fn project(b: &mut Bytes) -> BTreeMap<String, Vec<u8>> {
             if b.next() % 5 != 0 {
                 v["refdes"] = json!(format!("U{}", b.next() % 4));
             }
-            put(&mut f, &format!("{dir}/components/u{c}.json"), "ryueda.component", v);
+            if b.next() % 4 == 0 {
+                // Its own jumper state (ryueda 16.E), a jumper's or not.
+                v["jumper_state"] = json!(["open", "bridged"][b.next() % 2]);
+            }
+            put_new(&mut f, &format!("{dir}/components/u{c}.json"), "ryueda.component", v);
         }
         for i in 0..insts {
             let child = b.next() % blocks;

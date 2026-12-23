@@ -1,0 +1,27 @@
+{
+  "constraints": {},
+  "entities": {
+    "p1": {
+      "m": [
+        0.004,
+        0.004
+      ],
+      "type": "point"
+    },
+    "t1": {
+      "align": "center",
+      "angle": "30 deg",
+      "at": "p1",
+      "height": "4 mm",
+      "line_spacing": "3 mm",
+      "spacing": "-1 mm",
+      "text": "AW8\n&Q",
+      "type": "text",
+      "valign": "middle"
+    }
+  },
+  "format": 39,
+  "kind": "ryucad.feature",
+  "plane": "xy",
+  "type": "sketch"
+}

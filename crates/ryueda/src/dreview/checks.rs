@@ -117,24 +117,39 @@ pub(crate) fn is(c: &Model, i: usize, cat: Category) -> bool {
 }
 
 /// Two-terminal parts that conduct at DC (a resistor, a 0 Ω jumper, an
-/// inductor, a bead, a fuse): what can hold a net at a rail.
+/// inductor, a bead, a fuse): what can hold a net at a rail. A jumper
+/// conducts unless its state is open (ryueda 16.E): one whose library
+/// component gives no `jumper` reads as before, when `JP` was `other`.
 fn conducts(m: &Model, c: usize) -> bool {
-    matches!(
-        m.comps[c].category,
+    let jumper_open = || {
+        matches!(
+            m.nl.occurrences[c].jumper,
+            Some((crate::libcomp::JumperState::Open, _))
+        )
+    };
+    let by_category = match m.comps[c].category {
         Some(
             Category::Resistor
-                | Category::Inductor
-                | Category::FerriteBead
-                | Category::Fuse
-                | Category::Other
-        )
-    ) && !m.comps[c].dnp
+            | Category::Inductor
+            | Category::FerriteBead
+            | Category::Fuse
+            | Category::Other,
+        ) => true,
+        Some(Category::Jumper) => !jumper_open(),
+        _ => false,
+    };
+    by_category && !m.comps[c].dnp
 }
 
 /// Whether net `n` has a defined state: a rail, a pin that drives (not a
 /// connector's: what comes in from off the board isn't known), or a part
-/// that conducts at DC to a rail or ground.
+/// that conducts at DC to a rail or ground. A bridged jumper's nets are
+/// one (ryueda 16.E): any of them defines them all.
 fn defined(m: &Model, n: usize) -> bool {
+    m.group(n).any(|g| defined_one(m, g))
+}
+
+fn defined_one(m: &Model, n: usize) -> bool {
     use crate::symbol::PinType;
     m.nets[n].rail
         || m.on[n].iter().any(|(c, i)| {
@@ -578,6 +593,12 @@ mod tests {
 
     /// The built-in checks' findings of `parts`: each code and its details.
     fn found(parts: &[Part]) -> Vec<(String, Value)> {
+        found_tied(parts, &[])
+    }
+
+    /// As [`found`], with each pair of nets in `ties` tied by a bridged
+    /// jumper (ryueda 16.E).
+    fn found_tied(parts: &[Part], ties: &[(&str, &str)]) -> Vec<(String, Value)> {
         let mut names: Vec<&str> = Vec::new();
         for p in parts {
             for (_, _, n) in &p.pins {
@@ -620,6 +641,8 @@ mod tests {
                     libcomp_faults: Vec::new(),
                     footprint_unlisted: false,
                     file: String::new(),
+                    jumper: None,
+                    jumper_from: None,
                 })
                 .collect(),
             nets: names
@@ -638,6 +661,7 @@ mod tests {
                     level: None,
                 })
                 .collect(),
+            ties: Vec::new(),
         };
         let mut on = vec![Vec::new(); names.len()];
         for (k, o) in nl.occurrences.iter().enumerate() {
@@ -676,6 +700,22 @@ mod tests {
                     }
                 })
                 .collect(),
+            tie_of: {
+                let at = |x: &str| names.iter().position(|n| *n == x).unwrap();
+                let mut t: Vec<usize> = (0..names.len()).collect();
+                for (a, b) in ties {
+                    let (a, b) = (t[at(a)], t[at(b)]);
+                    let (lo, hi) = (a.min(b), a.max(b));
+                    for x in t.iter_mut() {
+                        if *x == hi {
+                            *x = lo;
+                        }
+                    }
+                }
+                t
+            },
+            groups: Default::default(),
+            index: (0..names.len()).collect(),
             on,
         };
         run(&nl.design, &m)
@@ -714,6 +754,36 @@ mod tests {
         assert_eq!(f[0].0, "review_reset_floating");
         assert_eq!(f[0].1["pin"], "U1/1");
         assert!(found(&[mcu, r("R1", "10k", "RUN", "3V3")]).is_empty());
+    }
+
+    #[test]
+    fn a_reset_pulled_up_through_a_bridged_jumper_isnt_floating() {
+        // ryueda 16.E: RUN reaches its pull-up's net X only through JP1.
+        let mcu = part("U1", Category::Ic, &[], &[("RUN", Input, "RUN")]);
+        let jp = part(
+            "JP1",
+            Category::Jumper,
+            &[],
+            &[("1", Passive, "RUN"), ("2", Passive, "X")],
+        );
+        let parts = [mcu, jp, r("R1", "10k", "X", "3V3")];
+        assert!(found_tied(&parts, &[("RUN", "X")]).is_empty());
+        let f = found(&parts);
+        assert_eq!(f[0].0, "review_reset_floating", "{f:?}");
+    }
+
+    #[test]
+    fn a_jumper_without_a_state_conducts_as_other_did() {
+        // ryueda 16.E: JP now infers the jumper category; a jumper with no
+        // state read still holds a net at a rail, as `other` did.
+        let mcu = part("U1", Category::Ic, &[], &[("EN", Input, "EN")]);
+        let jp = part(
+            "JP1",
+            Category::Jumper,
+            &[],
+            &[("1", Passive, "EN"), ("2", Passive, "3V3")],
+        );
+        assert!(found(&[mcu, jp]).is_empty());
     }
 
     #[test]

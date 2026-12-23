@@ -1125,33 +1125,40 @@ pub(crate) fn build_over(
     let b = &p.boards[id];
     let via = ctx.via;
     let world_stage = crate::profile::stage("route.world");
-    let base = RouteWorld::new(&check).shoving(ctx.mode == Mode::Shove);
-    let world = ryu_route::world::Overlay { base: &base, added };
+    // The first pass goes round the courtyards of parts under `warn`
+    // too (ryueda 16.E); only when one of them blocks it does a second
+    // pass, without them, cross a part, and the answer says so.
+    let world_of = |soft: bool| {
+        RouteWorld::new(&check)
+            .shoving(ctx.mode == Mode::Shove)
+            .courtyards_for(soft, net)
+    };
+    let base = world_of(true);
     drop(world_stage);
     let route_stage = crate::profile::stage("route.route");
     let rnet = base.net_or_new(net);
-    let routed = ryu_route::route::route(
-        &Ask {
-            net: rnet,
-            from: ctx.from,
-            to: ctx.to,
-            layer: ctx.layer,
-            steps,
-            corners: ctx.corners,
-            posture: ctx.posture,
-            radius: ctx.radius,
-            width: ctx.widths.clone(),
-            via_diameter: via.diameter_nm,
-            grid: ROUTING_GRID_NM,
-            via_search: VIA_SEARCH_NM,
-            detour_factor: DETOUR_FACTOR,
-            mode: ctx.mode,
-            caps: Caps::DEFAULT,
-        },
-        &world,
-        &base,
-    )
-    .map_err(|r| refusal(&base, r))?;
+    let ask = Ask {
+        net: rnet,
+        from: ctx.from,
+        to: ctx.to,
+        layer: ctx.layer,
+        steps,
+        corners: ctx.corners,
+        posture: ctx.posture,
+        radius: ctx.radius,
+        width: ctx.widths.clone(),
+        via_diameter: via.diameter_nm,
+        grid: ROUTING_GRID_NM,
+        via_search: VIA_SEARCH_NM,
+        detour_factor: DETOUR_FACTOR,
+        mode: ctx.mode,
+        caps: Caps::DEFAULT,
+    };
+    let go = |w: &RouteWorld| {
+        ryu_route::route::route(&ask, &ryu_route::world::Overlay { base: w, added }, w)
+            .map_err(Box::new)
+    };
+    let (base, routed, crossed) = two_pass(base, || world_of(false), go, rnet)?;
     drop(route_stage);
     // The files.
     let taken_t: BTreeSet<String> = b.tracks.keys().map(ToString::to_string).collect();
@@ -1224,6 +1231,9 @@ pub(crate) fn build_over(
     if !shoved.is_empty() {
         made["shoved"] = json!(shoved);
     }
+    if crossed {
+        made["crossed_parts"] = json!(true);
+    }
     Ok(Built {
         w,
         ours,
@@ -1235,6 +1245,35 @@ pub(crate) fn build_over(
             vias: made_v,
         },
     })
+}
+
+/// A route in `first`, the world with every courtyard it keeps out;
+/// when that refuses it and the board has a part under `warn`, again in
+/// `second`, without those parts' courtyards (ryueda 16.E). Answers the
+/// world it was made in and whether it crosses a part under `warn`, or
+/// the first refusal.
+pub(crate) fn two_pass<'a>(
+    first: RouteWorld<'a>,
+    second: impl FnOnce() -> RouteWorld<'a>,
+    go: impl Fn(
+        &RouteWorld<'a>,
+    ) -> std::result::Result<ryu_route::route::Routed<RouteKey>, Box<Refusal<RouteKey>>>,
+    net: u32,
+) -> Result<(RouteWorld<'a>, ryu_route::route::Routed<RouteKey>, bool)> {
+    match go(&first) {
+        Ok(r) => Ok((first, r, false)),
+        Err(r) if first.has_soft_courtyards() => {
+            let hard = second();
+            match go(&hard) {
+                Ok(routed) => {
+                    let crossed = hard.crosses_soft(&routed, net);
+                    Ok((hard, routed, crossed))
+                }
+                Err(_) => Err(refusal(&first, *r)),
+            }
+        }
+        Err(r) => Err(refusal(&first, *r)),
+    }
 }
 
 /// A fixed obstacle of the router's: copper another try wrote.
@@ -1267,6 +1306,10 @@ pub(crate) const NOT_LEGALITY: [Code; 9] = [
     Code::DrcImpedance,
     Code::DrcReferenceVoid,
     Code::DrcReferenceSplit,
+    // Not `drc_under_part` (ryueda 16.E, #1976 review): under `warn` it
+    // is a warning, never legality, and the router crosses such a part
+    // only when nothing goes round, and says so; under `forbid` it is an
+    // error a write is refused for.
 ];
 
 /// Connectivity errors a write causes by joining copper: refused when
@@ -1775,5 +1818,28 @@ mod added_tests {
         // A short of other nets is new.
         let other = short(&["b:R1/1", "b:track/new"], &["gnd", "vbat"]);
         assert_eq!(added_errors(&before, &[other], &ours).len(), 1);
+    }
+
+    /// #1976 review: copper under a part under `forbid` is an error a
+    /// write adding it is refused for; under `warn` it is only said.
+    #[test]
+    fn a_forbidden_under_part_is_refused_and_a_warned_one_is_not() {
+        let ours: BTreeSet<String> = ["b:track/new".to_owned()].into();
+        let under = |sev| {
+            finding(
+                Code::DrcUnderPart,
+                sev,
+                "b",
+                vec!["b:track/new".into(), "b:U1".into()],
+                "under U1".into(),
+                json!({"part": "b:U1", "net": "clk", "length_nm": 1000, "rule": "board"}),
+            )
+        };
+        assert_eq!(added_errors(&[], &[under(Severity::Error)], &ours).len(), 1);
+        assert!(added_errors(&[], &[under(Severity::Warning)], &ours).is_empty());
+        assert_eq!(
+            new_errors::<crate::board::drc::Finding>(&[], &[under(Severity::Error)]).len(),
+            1
+        );
     }
 }

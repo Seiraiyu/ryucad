@@ -349,6 +349,16 @@ enum Command {
         /// Only this entity: its name, or a full reference <part>/<feature>/<name>.
         #[arg(long)]
         entity: Option<String>,
+        /// Only the edges this query matches, with their references: terms
+        /// type, radius, length, axis, parallel, x, y, z (a value, min or
+        /// max), feature, solid ('type=circle radius=30mm z=max'). The same
+        /// query, as query:<query>, is taken wherever a reference is.
+        #[arg(long, value_name = "QUERY", conflicts_with_all = ["faces", "entity", "feature"])]
+        edges: Option<String>,
+        /// Only the faces this query matches: terms type, radius, normal,
+        /// axis, parallel, x, y, z, feature, solid ('type=plane normal=+z z=max').
+        #[arg(long, value_name = "QUERY", conflicts_with_all = ["entity", "feature"])]
+        faces: Option<String>,
         #[command(flatten)]
         rev: RevArg,
     },
@@ -3375,12 +3385,15 @@ enum SketchCmd {
     ///
     /// Ops:
     ///   {"op": "add", "type": T, ...}        add an entity or constraint (fields below); "id"
-    ///                                        is optional (p3, l2, a1, ci4, c7, d4 if left out)
+    ///                                        is optional (p3, l2, a1, ci4, t5, c7, d4 if left out)
     ///   {"op": "remove", "id": ID}           remove it, and every constraint naming it
     ///   {"op": "set", "id": ID, "value": Q}  change a dimension's value
     ///   {"op": "set", "id": ID, "construction": true|false}
+    ///   {"op": "set", "id": ID, "text": S, "height": Q, ...}
+    ///                                        change a text's fields (null puts one back)
     ///   {"op": "move", "id": ID, "at": [X, Y]}
-    ///                                        move a point (held there for the solve)
+    ///                                        move a point, or a text's anchor (held there
+    ///                                        for the solve)
     ///   {"op": "move", "id": ID, "r": Q}     resize a circle
     ///
     /// Entities ("construction": true and "projected": "<part>/<feature>/<name>" optional,
@@ -3389,6 +3402,12 @@ enum SketchCmd {
     ///   line    "start": P, "end": P
     ///   arc     "center": P, "start": P, "end": P   (counterclockwise from start to end)
     ///   circle  "center": P, "r": Q    (the file and `sketch get` say r_m: meters, solved)
+    ///   text    "text": S, "at": P or [X, Y] (a new point), "height": Q (cap height) and/or
+    ///           "width": Q (the widest line, fitted); optional "font" (a bundled face:
+    ///           "Inter" or "Inter SemiBold", the default inter-4.1-regular; or a file
+    ///           "fonts/<name>.ttf|.otf"), "align": start|center|end, "valign":
+    ///           baseline|middle|top|bottom, "angle": Q, "spacing": Q (after each glyph),
+    ///           "line_spacing": Q ("\n" breaks a line). Constrain its anchor, not the text.
     ///
     /// Constraints name entities in "a", then "b", then "about":
     ///   one     horizontal, vertical, fix
@@ -6934,11 +6953,15 @@ fn request(cmd: &Command) -> Option<Request> {
             part,
             feature,
             entity,
+            edges,
+            faces,
             rev,
         } => Request::Inspect {
             part: part.clone(),
             feature: feature.clone(),
             entity: entity.clone(),
+            edges: edges.clone(),
+            faces: faces.clone(),
             rev: rev.rev.clone(),
         },
         Command::CheckFormat => Request::CheckFormat {},

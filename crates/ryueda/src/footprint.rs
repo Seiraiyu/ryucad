@@ -23,8 +23,15 @@ pub const FORMAT: u64 = 5;
 /// 22.B), 2 when a model is a ryucad part (ryueda 9.B), else 1, so an
 /// older ryueda reads every footprint written without them.
 pub fn format_of(f: &Footprint) -> u64 {
-    // A pad's paste use (ryueda 16.B).
-    if f.pads.values().any(|p| p.paste.is_some()) {
+    // A pad's paste use (ryueda 16.B), or a standoff (ryueda 16.E,
+    // question 2258).
+    // A keepout's height too (16.E).
+    // A declared net tie (ryueda 16.E) too.
+    if f.pads.values().any(|p| p.paste.is_some())
+        || f.standoff_nm.is_some()
+        || !f.net_ties.is_empty()
+        || f.keepouts.values().any(|k| k.max_height_nm.is_some())
+    {
         return 5;
     }
     if !f.jumpers.is_empty() {
@@ -74,12 +81,21 @@ pub struct Footprint {
     /// what height keepouts judge; ryucad's PCBA import measures it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height_nm: Option<i64>,
+    /// How far its body's underside stands off the board (ryueda 16.E):
+    /// a part's height span is `[standoff_nm, height_nm]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standoff_nm: Option<i64>,
     /// Pads joined inside the part (KiCad's jumper pad groups; ryueda
     /// 22.C): each group by pad number, a group of one number every pad
     /// of that number. Connectivity takes a group's pads as joined, so
     /// the board needs no copper between them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub jumpers: Vec<Vec<String>>,
+    /// Pads a declared net tie joins (KiCad's `net_tie_pad_groups`; ryueda
+    /// 16.E): the board judges copper between them as the tie, not a
+    /// short, when the part's jumper is bridged. Format 5.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub net_ties: Vec<Vec<String>>,
 }
 
 /// How the footprint is mounted, as a placement file reads it.
@@ -489,6 +505,11 @@ pub struct Keepout {
     pub polygon: Vec<Point>,
     pub keeps: Vec<Keep>,
     pub layers: Vec<String>,
+    /// An access keepout's height (ryueda 16.E, format 5): other parts
+    /// taller than this, on its side, may not reach under it; 0 keeps
+    /// every part out (a programming clip's legs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_height_nm: Option<i64>,
 }
 
 /// What a keepout keeps out.
@@ -977,6 +998,20 @@ impl Footprint {
                             format!("jumper group {g} names pad {n:?}, which the footprint hasn't"),
                         )
                         .with("pointer", format!("/jumpers/{g}/{i}"))
+                        .with("reason", "jumper_pad_unknown"),
+                    );
+                }
+            }
+        }
+        for (g, group) in self.net_ties.iter().enumerate() {
+            for (i, n) in group.iter().enumerate() {
+                if !self.pads.values().any(|p| p.number.as_deref() == Some(n)) {
+                    out.push(
+                        Fault::error(
+                            Code::InvalidDocument,
+                            format!("net tie {g} names pad {n:?}, which the footprint hasn't"),
+                        )
+                        .with("pointer", format!("/net_ties/{g}/{i}"))
                         .with("reason", "jumper_pad_unknown"),
                     );
                 }

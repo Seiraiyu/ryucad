@@ -1466,6 +1466,28 @@ pub enum Code {
     DrcEdgeClearance,
     /// ryueda DRC finding (an error): two placements' courtyards touching.
     DrcCourtyardOverlap,
+    /// ryueda DRC finding (an error, waivable on `distance_nm`): two parts'
+    /// bodies nearer than their component spacing (ryueda 16.E).
+    DrcComponentSpacing,
+    /// ryueda DRC finding (a warning): a part turned to an angle its rules
+    /// don't list, or off its class's one rotation (ryueda 16.E).
+    PlacementOrientation,
+    /// ryueda DRC finding (an error): a part on a side its rules don't
+    /// permit (ryueda 16.E).
+    PlacementSide,
+    /// ryueda DRC finding (an error): a room's part not wholly inside it
+    /// (ryueda 16.E).
+    RoomOutside,
+    /// ryueda DRC finding (an error): a foreign part in a strict room
+    /// (ryueda 16.E).
+    RoomIntruder,
+    /// ryueda DRC finding (a warning or an error by `under_parts`): a track
+    /// or via of a net with no pad on a part, across that part's courtyard
+    /// (ryueda 16.E).
+    DrcUnderPart,
+    /// ryueda DRC finding (an error): an open jumper whose own copper joins
+    /// its pads (ryueda 16.E).
+    JumperStateMismatch,
     /// ryueda DRC finding (a warning): a courtyard whose graphics don't
     /// close, judged by its box.
     DrcCourtyardOpen,
@@ -1493,6 +1515,13 @@ pub enum Code {
     DrcHoleClearance,
     /// A board's rules name a net class the design doesn't have.
     BoardClassNotFound,
+    /// A board room ID that names no room (ryueda 16.E).
+    BoardRoomNotFound,
+    /// A rule scope's `part_class` that the rules don't define (ryueda 16.E).
+    PartClassNotFound,
+    /// ryueda library finding (a warning): a library component with a
+    /// `jumper` whose category isn't `jumper` (ryueda 16.E).
+    LibcompJumperNotJumper,
     /// A board names a preset that is neither built in nor the project's.
     BoardPresetNotFound,
     /// ryueda board edit warning: a board's copper layers aren't its
@@ -2142,6 +2171,14 @@ pub enum Code {
     /// some, which would delete them all (#1639); `empty: true` says it is
     /// meant.
     EnsureEmptiesPart,
+    /// ryucad: a `query:` reference that matches no face or edge of the
+    /// part as the features before it leave it (#1636): `query`,
+    /// `pointer`.
+    ReferenceQueryEmpty,
+    /// ryucad: a `query:` reference that matches more than one face or
+    /// edge where the field takes one (#1636): `query`, `pointer`, and
+    /// `matches`, every reference it matched. Never guessed.
+    ReferenceQueryAmbiguous,
     /// ryucad `manufacture package` refusal (ryucad 50.C): a sheet metal
     /// process asked of a part the sheet recognizer doesn't read as one;
     /// `reason` is `sheet.get`'s.
@@ -2159,6 +2196,27 @@ pub enum Code {
     /// ryucad `manufacture package` warning: occurrences of the part in
     /// `--in` carry different inserts; the summary takes the first's.
     ManufactureInsertsDiffer,
+    /// ryucad: a text's font that isn't there: a bundled name or ID ryucad
+    /// doesn't know, or a project font file that doesn't exist. The IDs
+    /// that exist are in the details, and the hint says to copy the file
+    /// into the project's `fonts/` and name its path (ryucad 55.B).
+    FontMissing,
+    /// ryucad: a project font file whose BLAKE3 differs from the one its
+    /// text recorded (`details.recorded`, `details.found`): it changed
+    /// behind the text. `sketch edit` `set font` or `doctor --repair`
+    /// records it again (ryucad 55.B).
+    FontMismatch,
+    /// ryucad: a font ryucad can't lay out: a collection, CFF2, bitmap
+    /// only, unreadable, or with no cap height (`details.reason`, ryucad
+    /// 55.B).
+    FontUnsupported,
+    /// ryucad: characters of a text its font has no glyph for, every one
+    /// in order of first use (`details.chars`, ryucad 55.B).
+    GlyphMissing,
+    /// ryucad: a cut whose profile holds text left more lumps of a target
+    /// than it had: the letters' counters are islands. A warning, never an
+    /// error: the cut builds as asked (ryucad 55.B, Q2331).
+    TextIslands,
     /// ryueda: a reference that names more than one object (ryueda 15.D,
     /// design 1366); `details.given`, and `details.candidates`, each in
     /// the form the command reads.
@@ -2667,6 +2725,13 @@ impl Code {
         Code::DrcHoleSpacing,
         Code::DrcEdgeClearance,
         Code::DrcCourtyardOverlap,
+        Code::DrcComponentSpacing,
+        Code::PlacementOrientation,
+        Code::PlacementSide,
+        Code::RoomOutside,
+        Code::RoomIntruder,
+        Code::DrcUnderPart,
+        Code::JumperStateMismatch,
         Code::DrcCourtyardOpen,
         Code::SilkRefOverlap,
         Code::BoardStackupInvalid,
@@ -2675,6 +2740,9 @@ impl Code {
         Code::DrcConnectOffCentre,
         Code::DrcHoleClearance,
         Code::BoardClassNotFound,
+        Code::BoardRoomNotFound,
+        Code::PartClassNotFound,
+        Code::LibcompJumperNotJumper,
         Code::BoardPresetNotFound,
         Code::PresetLayersMismatch,
         Code::BoardStackupUnoffered,
@@ -2868,11 +2936,18 @@ impl Code {
         Code::FieldTooLarge,
         Code::ExportFieldUnsupported,
         Code::EnsureEmptiesPart,
+        Code::ReferenceQueryEmpty,
+        Code::ReferenceQueryAmbiguous,
         Code::ManufactureNotSheet,
         Code::ManufactureNeedsDrawing,
         Code::ManufactureUnreleased,
         Code::ManufactureNoMaterial,
         Code::ManufactureInsertsDiffer,
+        Code::FontMissing,
+        Code::FontMismatch,
+        Code::FontUnsupported,
+        Code::GlyphMissing,
+        Code::TextIslands,
         Code::AmbiguousRef,
         Code::RefSpelling,
     ];
@@ -2973,6 +3048,18 @@ mod tests {
     }
 
     #[test]
+    fn a_reference_query_that_fails_exits_one() {
+        for (c, name) in [
+            (Code::ReferenceQueryEmpty, "reference_query_empty"),
+            (Code::ReferenceQueryAmbiguous, "reference_query_ambiguous"),
+        ] {
+            assert_eq!(json!(c), json!(name));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c));
+        }
+    }
+
+    #[test]
     fn a_pcbas_mismatch_is_a_code() {
         // ryuplm 10.A (#1659).
         let c: Code = serde_json::from_value(serde_json::json!("item_pcba_mismatch")).unwrap();
@@ -2990,6 +3077,22 @@ mod tests {
             assert_eq!(json!(c), json!(name));
             assert_eq!(c.exit_code(), 1);
             assert!(Code::ALL.contains(&c));
+        }
+    }
+
+    #[test]
+    fn font_codes_are_declared() {
+        for (c, name) in [
+            (Code::FontMissing, "font_missing"),
+            (Code::FontMismatch, "font_mismatch"),
+            (Code::FontUnsupported, "font_unsupported"),
+            (Code::GlyphMissing, "glyph_missing"),
+            (Code::TextIslands, "text_islands"),
+        ] {
+            assert_eq!(json!(c), json!(name));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c));
+            assert!(c.keys().is_some(), "{name} declares its details");
         }
     }
 
@@ -3711,6 +3814,16 @@ mod tests {
             (Code::PlacementNoRoom, "placement_no_room"),
             (Code::DrcKeepout, "drc_keepout"),
             (Code::BoardContourInvalid, "board_contour_invalid"),
+            (Code::DrcComponentSpacing, "drc_component_spacing"),
+            (Code::PlacementOrientation, "placement_orientation"),
+            (Code::PlacementSide, "placement_side"),
+            (Code::RoomOutside, "room_outside"),
+            (Code::RoomIntruder, "room_intruder"),
+            (Code::DrcUnderPart, "drc_under_part"),
+            (Code::JumperStateMismatch, "jumper_state_mismatch"),
+            (Code::BoardRoomNotFound, "board_room_not_found"),
+            (Code::PartClassNotFound, "part_class_not_found"),
+            (Code::LibcompJumperNotJumper, "libcomp_jumper_not_jumper"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);
