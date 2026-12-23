@@ -121,8 +121,9 @@ fn kicads_files_import_exactly() {
     assert_eq!(
         notices,
         [
+            // No import_ignored: Every_Pad's net_tie_pad_groups was the
+            // one field ignored, and ryueda 16.E reads it.
             "import_demorgan_dropped",
-            "import_ignored",
             "import_layer_unmapped",
             "import_power_skipped",
             "import_rounded",
@@ -206,6 +207,8 @@ fn kicads_files_import_exactly() {
     );
     assert_eq!(r0402.fields.reference.as_ref().unwrap().at, [0, 1_170_000]);
     let every = fp("ryu_test_every_pad");
+    // Its `(net_tie_pad_groups "1,2")` (ryueda 16.E).
+    assert_eq!(every.net_ties, [["1", "2"]]);
     assert_eq!(pad(&every, "p1").at, [-1_500_000, -500_000]);
     assert_eq!(pad(&every, "p2").kind, PadKind::Through);
     assert_eq!(

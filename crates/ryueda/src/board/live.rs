@@ -305,7 +305,13 @@ impl Live {
                 dirty.pieces = (!flashing(&s)).then(|| pieces.clone());
                 // An edit that dirties most of the board is judged whole:
                 // no slower, and the edit path stays for small edits.
-                let most = 2 * dirty.objs.len() > pieces.by.len().max(1);
+                // A room's edit moves which items its rule scopes take
+                // (ryueda 16.E): judged whole too.
+                let most = 2 * dirty.objs.len() > pieces.by.len().max(1)
+                    || dirty
+                        .objs
+                        .iter()
+                        .any(|o| matches!(o, super::shapes::Obj::Room(_)));
                 let prev = (!most).then_some((raw, &dirty));
                 drop(stage);
                 let _stage = crate::profile::stage("live.check");
@@ -399,7 +405,7 @@ fn dirty_of(
                     );
                     d.refs.extend(x.holes.iter().filter(|x| matches!(&x.of, super::shapes::HoleOf::Pad { occ, .. } if occ == r)).map(|x| x.owner.clone()));
                 }
-                Obj::Track(_) | Obj::Via(_) | Obj::Hole(_) | Obj::Drawing(_) => {}
+                Obj::Track(_) | Obj::Via(_) | Obj::Hole(_) | Obj::Drawing(_) | Obj::Room(_) => {}
                 Obj::Keepout(id) => {
                     let end = format!(":keepout/{id}");
                     for (_, x) in ps.by.values() {
@@ -440,6 +446,7 @@ fn dirty_of(
             Obj::Hole(id) => d.refs.insert(format!("{board}:hole/{id}")),
             Obj::Drawing(id) => d.refs.insert(format!("{board}:drawing/{id}")),
             Obj::Keepout(id) => d.refs.insert(format!("{board}:keepout/{id}")),
+            Obj::Room(id) => d.refs.insert(format!("{board}:room/{id}")),
             Obj::Placement(_) => false,
         };
     }
@@ -492,9 +499,20 @@ fn rules_key(p: &Project, b: &BoardFiles) -> [u8; 32] {
         // What `Rules::with_parts` reads (ryueda 16.A's part and footprint
         // terms).
         if let Ok((n, occs)) = super::occ::occurrences(p, &f.design) {
+            // With each footprint's pitch, which puts a part in
+            // `rule:ryueda-fine-pitch`'s class (ryueda 16.E, #1976 review):
+            // once per footprint, since a pitch is quadratic in its pads.
+            let mut pitches = std::collections::BTreeMap::new();
             for o in &occs {
+                let pitch = *pitches
+                    .entry(o.footprint_ref.clone())
+                    .or_insert_with(|| o.footprint.and_then(super::under::footprint_pitch));
                 h.update(
-                    format!("{}={:?}/{:?};", o.reference, o.refdes, o.footprint_ref).as_bytes(),
+                    format!(
+                        "{}={:?}/{:?}/{:?};",
+                        o.reference, o.refdes, o.footprint_ref, pitch
+                    )
+                    .as_bytes(),
                 );
             }
             // And their categories (ryueda 16.D).
@@ -600,6 +618,35 @@ mod tests {
         let (how, old) = live.update_keeping(&p3, &p3.boards[&id]).unwrap();
         assert_eq!(how, Update::Edited);
         assert!(old.is_none());
+    }
+
+    /// #1976 review: a footprint's pads closing in (its pitch, which
+    /// puts a part in `rule:ryueda-fine-pitch`'s class) rebuilds the
+    /// rules, as a fresh check reads it, though its reference is the same.
+    #[test]
+    fn a_footprints_pitch_change_rebuilds_the_rules() {
+        let (_d, p, id) = placed();
+        let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+        let (_d2, mut p2, _) = placed();
+        let mut moved = false;
+        for lib in Arc::make_mut(&mut p2.libraries).values_mut().flatten() {
+            for f in lib.footprints.values_mut() {
+                if let Ok(f) = f.item.as_mut() {
+                    for pad in f.pads.values_mut() {
+                        pad.at = [pad.at[0] / 10, pad.at[1] / 10];
+                        moved = true;
+                    }
+                }
+            }
+        }
+        assert!(moved);
+        assert_ne!(
+            rules_key(&p, &p.boards[&id]),
+            rules_key(&p2, &p2.boards[&id])
+        );
+        assert_eq!(live.update(&p2, &p2.boards[&id]).unwrap(), Update::Rebuilt);
+        let fresh = crate::board::drc::check(&p2, &p2.boards[&id]).unwrap();
+        assert_eq!(said(live.check()), said(&fresh));
     }
 
     #[test]

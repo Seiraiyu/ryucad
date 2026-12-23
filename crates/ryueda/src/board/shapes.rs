@@ -21,6 +21,31 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+/// One group of a part's pads that its jumper or declared net tie joins
+/// (ryueda 16.E): copper of the part's own joining these pads is the tie,
+/// not a short, while the jumper is bridged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TieInfo {
+    /// The placement's occurrence (`s1/u1`).
+    pub occurrence: String,
+    /// `<board>:<label>`.
+    pub owner: String,
+    pub state: crate::libcomp::JumperState,
+    /// Each pad of the group: its name in the footprint, its number and
+    /// its net.
+    pub pads: Vec<(String, Option<String>, Option<String>)>,
+}
+
+impl TieInfo {
+    /// The group's pad numbers, sorted, each once.
+    pub fn numbers(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.pads.iter().filter_map(|p| p.1.clone()).collect();
+        v.sort();
+        v.dedup();
+        v
+    }
+}
+
 /// One pad as an agent routes by it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PadInfo {
@@ -102,6 +127,12 @@ pub struct CourtyardInfo {
     pub open: bool,
     /// The part is on the bottom.
     pub bottom: bool,
+    /// Its box in the footprint's own frame, its corners placed on the
+    /// board (ryueda 16.E): the frame a part's facing is judged in.
+    pub frame: Vec<Point>,
+    /// The heights its body spans above its side, `[standoff, height]`,
+    /// when its footprint states a height (ryueda 16.E).
+    pub span: Option<(i64, i64)>,
 }
 
 /// A designator as drawn (#1095): whose, on which layer, its strokes.
@@ -145,6 +176,19 @@ pub fn reading(field_mdeg: i64, part_mdeg: i64, bottom: bool) -> i64 {
         field_mdeg + part_mdeg
     };
     t.rem_euclid(360_000)
+}
+
+/// A room as drawn (ryueda 16.E).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoomInfo {
+    /// `<board>:room/<id>`.
+    pub reference: String,
+    pub id: String,
+    pub shape: Shape,
+    /// The sides it holds; empty is both.
+    pub sides: Vec<super::file::PlacementSide>,
+    pub strict: bool,
+    pub parts: crate::query::Query,
 }
 
 /// A keepout as placed: the board's own, or a part's.
@@ -451,8 +495,12 @@ pub struct BoardShapes {
     pub designators: Vec<DesignatorInfo>,
     /// The board's keepouts and its parts' (ryueda 7.C).
     pub keepouts: Vec<KeepoutInfo>,
+    /// The board's rooms (ryueda 16.E).
+    pub rooms: Vec<RoomInfo>,
     /// Its parts' graphics on copper (#1381).
     pub copper_graphics: Vec<CopperGraphicInfo>,
+    /// Its jumpers' and net ties' pad groups (ryueda 16.E).
+    pub ties: Vec<TieInfo>,
     /// The board's pours as filled (ryueda 7.D).
     pub pours: Vec<super::pour::PourInfo>,
     /// The outline less its cutouts.
@@ -754,6 +802,8 @@ pub enum Obj {
     Hole(crate::id::Id),
     Keepout(crate::id::Id),
     Drawing(crate::id::Id),
+    /// Ryueda 16.E.
+    Room(crate::id::Id),
 }
 
 /// What one object adds, in the order [`build`] adds it.
@@ -768,8 +818,11 @@ pub struct ObjShapes {
     /// Its designators as drawn, shown ones only (#1095).
     pub designators: Vec<DesignatorInfo>,
     pub keepouts: Vec<KeepoutInfo>,
+    pub rooms: Vec<RoomInfo>,
     /// Its footprint's graphics on copper, placed (#1381).
     pub copper_graphics: Vec<CopperGraphicInfo>,
+    /// Its jumper's or net tie's pad groups (ryueda 16.E).
+    pub ties: Vec<TieInfo>,
     /// Its footprint's closed `edge` loops, placed (ryueda 9.A), each with
     /// its owner (`<board>:<label>`).
     pub cuts: Vec<(String, Region)>,
@@ -1124,12 +1177,28 @@ fn one(
         .filter(|g| g.layer == "courtyard.top")
         .collect();
     if let Some((shape, open)) = super::courtyard::of_graphics(&court) {
+        let frame = shape
+            .bounds()
+            .map(|r| {
+                [
+                    r.min,
+                    Point::new(r.max.x, r.min.y),
+                    r.max,
+                    Point::new(r.min.x, r.max.y),
+                ]
+                .into_iter()
+                .map(|p| place.point(p))
+                .collect()
+            })
+            .unwrap_or_default();
         out.courtyards.push(CourtyardInfo {
             owner: owner.clone(),
             occurrence: o.reference.clone(),
             shape: shape.placed(&place, Polarity::Positive),
             open,
             bottom: flipped,
+            frame,
+            span: f.height_nm.map(|h| (f.standoff_nm.unwrap_or(0), h)),
         });
     }
     for (kid, k) in &f.keepouts {
@@ -1138,15 +1207,56 @@ fn one(
             out.keepouts.push(KeepoutInfo {
                 reference: format!("{owner}#keepout/{kid}"),
                 part: Some(o.reference.clone()),
-                layers,
                 keeps: k.keeps.clone(),
                 shape,
-                max_height_nm: None,
-                side: None,
+                // An access keepout's height (16.E), judged on the side
+                // its one outer layer is, placed.
+                max_height_nm: k.max_height_nm,
+                side: match layers.as_slice() {
+                    [0] => Some(super::keepout::Side::Top),
+                    [l] if *l + 1 == n => Some(super::keepout::Side::Bottom),
+                    _ => None,
+                },
+                layers,
             });
         }
     }
+    out.ties = ties_of(o, f, &owner, &out.pads);
     out
+}
+
+/// A placement's tie groups (ryueda 16.E): the footprint's declared net
+/// ties, else its library component's jumper groups. A declared net tie
+/// with no jumper state is bridged: joining its nets is its purpose.
+fn ties_of(o: &Occ, f: &Footprint, owner: &str, pads: &[PadInfo]) -> Vec<TieInfo> {
+    let state = o.jumper.as_ref().map(|j| j.0);
+    let (groups, state) = if !f.net_ties.is_empty() {
+        (
+            f.net_ties.clone(),
+            state.unwrap_or(crate::libcomp::JumperState::Bridged),
+        )
+    } else {
+        match &o.jumper {
+            Some((s, g)) => (g.clone(), *s),
+            None => return Vec::new(),
+        }
+    };
+    groups
+        .iter()
+        .filter_map(|g| {
+            let pads: Vec<_> = pads
+                .iter()
+                .filter(|p| p.number.as_ref().is_some_and(|n| g.contains(n)))
+                .map(|p| (p.pad.clone(), p.number.clone(), p.net.clone()))
+                .collect();
+            (pads.len() >= 2).then(|| TieInfo {
+                occurrence: o.reference.clone(),
+                owner: owner.to_owned(),
+                state,
+                pads,
+            })
+        })
+        .collect()
 }
 
 /// What one part would draw at `place`: its pads and its courtyard (the
@@ -1178,6 +1288,8 @@ pub fn footprint_alone(f: &Footprint) -> BoardShapes {
             footprint_error: None,
             nets: BTreeMap::new(),
             dnp: false,
+            jumper: None,
+            jumper_kind: None,
         },
         Some(f),
     );
@@ -1209,6 +1321,7 @@ pub fn footprint_alone(f: &Footprint) -> BoardShapes {
     out.courtyards = one.courtyards;
     out.keepouts = one.keepouts;
     out.copper_graphics = one.copper_graphics;
+    out.ties = one.ties;
     out.notices = one.notices;
     out
 }
@@ -1303,6 +1416,7 @@ fn obj_of(rel: &str) -> Option<Obj> {
         super::file::HOLES => Obj::Hole(id("hole")?),
         super::file::KEEPOUTS => Obj::Keepout(id("keepout")?),
         super::file::DRAWINGS => Obj::Drawing(id("drawing")?),
+        super::file::ROOMS => Obj::Room(id("room")?),
         _ => return None,
     })
 }
@@ -1359,7 +1473,11 @@ fn placement_hash(
         file,
         fp,
         o.reference.as_bytes(),
-        format!("{:?}{:?}{:?}{}", o.refdes, o.value, o.nets, o.dnp).as_bytes(),
+        format!(
+            "{:?}{:?}{:?}{}{:?}",
+            o.refdes, o.value, o.nets, o.dnp, o.jumper
+        )
+        .as_bytes(),
         o.footprint_ref.as_deref().unwrap_or_default().as_bytes(),
         nets.as_bytes(),
     ])
@@ -1615,6 +1733,34 @@ fn file_entry(
                 },
             )
         }
+        Obj::Room(rid) => {
+            let r = b.rooms.get(rid)?;
+            let (Ok(room), true) = (&r.item, fine(&r.faults)) else {
+                return None;
+            };
+            let c = super::outline::contour(&room.contour).ok()?;
+            let h = hash(b"room", &r.faults);
+            if let Some(piece) = kept(&h) {
+                return Some((h, piece));
+            }
+            made(
+                h,
+                ObjShapes {
+                    rooms: vec![RoomInfo {
+                        reference: format!("{board}:room/{rid}"),
+                        id: rid.to_string(),
+                        shape: Shape::regions(
+                            Polarity::Positive,
+                            [Region::solid(super::outline::ccw(c))],
+                        ),
+                        sides: room.sides.clone(),
+                        strict: room.strict,
+                        parts: room.parts.clone(),
+                    }],
+                    ..ObjShapes::default()
+                },
+            )
+        }
         Obj::Drawing(did) => {
             let d = b.drawings.get(did)?;
             let (Ok(g), true) = (&d.item, fine(&d.faults)) else {
@@ -1749,12 +1895,20 @@ pub fn pieces(p: &Project, b: &BoardFiles, prev: Option<&Pieces>) -> Result<Piec
             b.drawings
                 .keys()
                 .map(|i| (Obj::Drawing(i.clone()), super::file::DRAWINGS)),
+        )
+        .chain(
+            b.rooms
+                .keys()
+                .map(|i| (Obj::Room(i.clone()), super::file::ROOMS)),
         );
     for (k, folder) in files {
         let stem = match &k {
-            Obj::Track(i) | Obj::Via(i) | Obj::Hole(i) | Obj::Keepout(i) | Obj::Drawing(i) => {
-                i.as_str()
-            }
+            Obj::Track(i)
+            | Obj::Via(i)
+            | Obj::Hole(i)
+            | Obj::Keepout(i)
+            | Obj::Drawing(i)
+            | Obj::Room(i) => i.as_str(),
             Obj::Placement(_) => unreachable!("files only"),
         };
         let at = file_of(b, &mut key, folder, stem);
@@ -1999,8 +2153,10 @@ pub fn assemble(
         out.courtyards.extend(piece.courtyards.iter().cloned());
         out.designators.extend(piece.designators.iter().cloned());
         out.keepouts.extend(piece.keepouts.iter().cloned());
+        out.rooms.extend(piece.rooms.iter().cloned());
         out.copper_graphics
             .extend(piece.copper_graphics.iter().cloned());
+        out.ties.extend(piece.ties.iter().cloned());
         notices.extend(piece.notices.iter().cloned());
     }
     drop(concat);
@@ -2043,7 +2199,9 @@ struct Counts {
     courtyards: usize,
     designators: usize,
     keepouts: usize,
+    rooms: usize,
     copper_graphics: usize,
+    ties: usize,
     notices: usize,
     /// By layer name, in name order.
     layers: Vec<(String, usize)>,
@@ -2061,7 +2219,9 @@ impl Counts {
             c.courtyards += x.courtyards.len();
             c.designators += x.designators.len();
             c.keepouts += x.keepouts.len();
+            c.rooms += x.rooms.len();
             c.copper_graphics += x.copper_graphics.len();
+            c.ties += x.ties.len();
             c.notices += x.notices.len();
             for (l, _, _) in &x.layers {
                 *layers.entry(l.as_str()).or_default() += 1;
@@ -2352,7 +2512,9 @@ pub fn assemble_edit(
         courtyards: edit!(courtyards),
         designators: edit!(designators),
         keepouts: edit!(keepouts),
+        rooms: edit!(rooms),
         copper_graphics: edit!(copper_graphics),
+        ties: edit!(ties),
         copper_layers: n,
         name: file.name.clone(),
         id: b.id.to_string(),
@@ -3624,6 +3786,33 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_boards_rooms_are_in_its_shapes_and_a_bad_one_is_left_out() {
+        let r = r#"{"contour":{"edges":[{"to":[2000000,0],"type":"line"},{"to":[2000000,2000000],"type":"line"},{"to":[0,2000000],"type":"line"},{"to":[0,0],"type":"line"}],"start":[0,0]},"format":1,"kind":"ryueda.room","parts":{"part":"U*"},"sides":["top"],"strict":true}"#;
+        let bad = r#"{"contour":{"edges":[],"start":[0,0]},"format":1,"kind":"ryueda.room","parts":{"net":"GND"}}"#;
+        let (_d, p, id) = placed_with(&[
+            ("boards/b/rooms/r1.json".into(), r.into()),
+            ("boards/b/rooms/r2.json".into(), bad.into()),
+        ]);
+        let b = &p.boards[&id];
+        assert!(
+            b.rooms[&crate::id::Id::parse("r2", "room").unwrap()]
+                .faults
+                .len()
+                >= 2
+        );
+        let s = build(&p, b).unwrap();
+        assert_eq!(s.rooms.len(), 1, "{:?}", s.rooms);
+        let room = &s.rooms[0];
+        assert_eq!(
+            (room.reference.as_str(), room.id.as_str()),
+            ("b:room/r1", "r1")
+        );
+        assert!(room.strict);
+        assert_eq!(room.sides, [crate::board::file::PlacementSide::Top]);
+        assert_eq!(room.shape.bounds().unwrap().max.x, 2_000_000);
+    }
+
+    #[test]
     fn a_boards_drawings_join_their_layers() {
         let d = r#"{"end":[3000000,1000000],"format":1,"kind":"ryueda.board-drawing","layer":"silk.top","start":[1000000,1000000],"type":"line","width_nm":150000}"#;
         let (_d, p, id) = placed_with(&[("boards/b/drawings/d1.json".into(), d.into())]);
@@ -4074,6 +4263,8 @@ pub(crate) mod tests {
                     footprint_error: None,
                     nets: BTreeMap::new(),
                     dnp: false,
+                    jumper: None,
+                    jumper_kind: None,
                 },
                 Some(&f),
             );

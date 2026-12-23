@@ -614,6 +614,7 @@ pub(crate) const INSPECT_LENGTHS: &[&str] = &[
     "point",
     "min",
     "max",
+    "centre",
 ];
 
 /// `inspect`, every length in the project's unit too (#1637).
@@ -974,13 +975,70 @@ pub(crate) fn inspect_request(
     part: String,
     feature: Option<String>,
     entity: Option<String>,
+    edges: Option<String>,
+    faces: Option<String>,
     rev: Option<String>,
 ) -> Result<Value> {
     let (commit, s) = session.at(rev.as_deref())?;
-    versioned(noted(
-        inspect(s, &part, feature.as_deref(), entity.as_deref()),
-        commit,
-    ))
+    let asked = match (edges, faces) {
+        (Some(_), Some(_)) => {
+            return Err(Error::new(
+                Code::Usage,
+                "inspect takes --edges or --faces, not both: a query is of one kind",
+            ));
+        }
+        (Some(q), None) => Some((crate::query::Kind::Edge, q)),
+        (None, Some(q)) => Some((crate::query::Kind::Face, q)),
+        (None, None) => None,
+    };
+    let answer = match asked {
+        Some(_) if feature.is_some() || entity.is_some() => Err(Error::new(
+            Code::Usage,
+            "a query looks at the whole part: leave out the feature and --entity (say solid=<founder> to narrow it)",
+        )),
+        Some((kind, q)) => inspect_query(s, &part, kind, &q),
+        None => inspect(s, &part, feature.as_deref(), entity.as_deref()),
+    };
+    versioned(noted(answer, commit))
+}
+
+/// `inspect --edges/--faces <query>` (#1636): what the query matches in
+/// the part as it stands, sorted by reference, each entity as `inspect`
+/// lists it with its `centre` and its `reference`, in the project's unit
+/// too.
+fn inspect_query(
+    session: &mut Session,
+    part: &str,
+    kind: crate::query::Kind,
+    text: &str,
+) -> Result<Value> {
+    if is_assembly(session, part) {
+        return Err(Error::new(
+            Code::Usage,
+            format!("{part} is an assembly: a query picks a part's faces and edges"),
+        )
+        .with("part", part));
+    }
+    let pid = part_id(part)?;
+    let unit = session.project().manifest.default_unit;
+    let p = session.project().part(&pid)?.clone();
+    let q = crate::query::Query::parse(text, Some(kind), unit, &p.env)?;
+    let list = crate::part::order(&p)?;
+    let results = session.rebuilt(&pid)?;
+    let found = crate::query::find(&q, &p, &list, results);
+    let matches: Vec<Value> = found
+        .into_iter()
+        .map(|m| {
+            let mut e = m.entity;
+            e["reference"] = json!(m.reference);
+            e["solid"] = json!(m.solid);
+            e
+        })
+        .collect();
+    let mut v = json!({"part": pid, "kind": kind.as_str(), "query": text,
+                       "count": matches.len(), "matches": matches});
+    crate::measure::with_units(&mut v, unit, INSPECT_LENGTHS);
+    Ok(v)
 }
 
 /// `selection.get`.

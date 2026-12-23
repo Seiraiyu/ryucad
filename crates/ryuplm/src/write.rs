@@ -13,17 +13,7 @@ use std::sync::Arc;
 /// Files to write (`Some` text) or delete (`None`), by path.
 pub struct Writes(pub Vec<(String, Option<String>)>);
 
-/// The faults' identity: code, item, pointer and path.
-fn key(f: &Fault) -> (String, String, String, String) {
-    let d = &f.error.details;
-    let s = |k: &str| d[k].as_str().unwrap_or("").to_owned();
-    (
-        format!("{:?}", f.error.code),
-        s("item"),
-        s("pointer"),
-        s("path"),
-    )
-}
+use crate::judged::key;
 
 /// The error faults in `after` that `before` hasn't.
 pub fn added_errors(before: &[Fault], after: &[Fault]) -> Vec<Fault> {
@@ -78,23 +68,49 @@ pub fn proposed_with(session: &Session, writes: &Writes, bytes: &Bytes) -> Files
     f
 }
 
-/// Judges the catalogue's own files only: numbers elsewhere are warnings
-/// and never refuse, so a write never reads other folders.
-fn faults(files: &Files, cat: &Catalogue) -> Vec<Fault> {
-    judge::all(files, cat, &Context::default())
+/// What writing would leave: the errors it adds and, when it writes item
+/// files only, the findings' update, the session's catalogue written in
+/// memory until it is undone or kept.
+struct Planned {
+    added: Vec<Fault>,
+    update: Option<(crate::judged::Update, crate::load::Undo)>,
+}
+
+/// Judges `writes` against the session's findings: item files alone by
+/// what they reach (#1310), anything else by reading and judging the
+/// whole catalogue they make. Numbers elsewhere are warnings and never
+/// refuse, so a write never reads other folders.
+fn plan(session: &mut Session, writes: &Writes, bytes: &Bytes) -> Result<Planned> {
+    if bytes.is_empty()
+        && let Some((update, added, undo)) = session.judge_write(&writes.0)
+    {
+        return Ok(Planned {
+            added,
+            update: Some((update, undo)),
+        });
+    }
+    let after_files = proposed_with(session, writes, bytes);
+    let after = Catalogue::load(&after_files)?;
+    let whole = judge::all(&after_files, &after, &Context::default());
+    let added = session.judged().added_errors_of(&whole);
+    Ok(Planned {
+        added,
+        update: None,
+    })
 }
 
 /// The error faults `writes` would add: what `commit` refuses.
-pub fn would_add(session: &Session, writes: &Writes) -> Result<Vec<Fault>> {
+pub fn would_add(session: &mut Session, writes: &Writes) -> Result<Vec<Fault>> {
     would_add_with(session, writes, &Vec::new())
 }
 
 /// [`would_add`], with binary files written too.
-pub fn would_add_with(session: &Session, writes: &Writes, bytes: &Bytes) -> Result<Vec<Fault>> {
-    let after_files = proposed_with(session, writes, bytes);
-    let after = Catalogue::load(&after_files)?;
-    let before = faults(&session.snapshot(), session.catalogue());
-    Ok(added_errors(&before, &faults(&after_files, &after)))
+pub fn would_add_with(session: &mut Session, writes: &Writes, bytes: &Bytes) -> Result<Vec<Fault>> {
+    let planned = plan(session, writes, bytes)?;
+    if let Some((_, undo)) = planned.update {
+        session.undo_write(undo);
+    }
+    Ok(planned.added)
 }
 
 pub fn commit(session: &mut Session, what: &str, writes: Writes) -> Result<()> {
@@ -103,12 +119,33 @@ pub fn commit(session: &mut Session, what: &str, writes: Writes) -> Result<()> {
 
 /// [`commit`], with binary files written too.
 pub fn commit_with(session: &mut Session, what: &str, writes: Writes, bytes: Bytes) -> Result<()> {
-    let added = would_add_with(session, &writes, &bytes)?;
-    if !added.is_empty() {
-        return Err(refused(what, &added));
+    let planned = plan(session, &writes, &bytes)?;
+    if !planned.added.is_empty() {
+        if let Some((_, undo)) = planned.update {
+            session.undo_write(undo);
+        }
+        return Err(refused(what, &planned.added));
     }
-    write_all(session.root(), &writes, &bytes)?;
-    session.reload()
+    if let Err(e) = write_all(session.root(), &writes, &bytes) {
+        // Some files may be written: the catalogue as the disk has it.
+        if let Some((_, undo)) = planned.update {
+            session.undo_write(undo);
+        }
+        session.reload()?;
+        return Err(e);
+    }
+    let written: Vec<String> = writes
+        .0
+        .iter()
+        .map(|(p, _)| p.clone())
+        .chain(bytes.iter().map(|(p, _)| p.clone()))
+        .collect();
+    session.wrote(
+        &written,
+        planned
+            .update
+            .map(|(u, undo)| (u, undo.items.keys().cloned().collect())),
+    )
 }
 
 /// Writes at or above this many files go out on threads, synced once.

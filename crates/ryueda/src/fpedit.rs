@@ -17,6 +17,9 @@ use crate::units::Unit;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
+pub mod ops;
+pub use ops::FootprintOp;
+
 /// What a batch did besides changing the footprint.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Applied {
@@ -118,6 +121,8 @@ const KEEPOUT: &[F] = &[
     F("polygon", "polygon", Q::Points),
     F("keeps", "keeps", Q::Plain),
     F("layers", "layers", Q::Plain),
+    // An access keepout's height (ryueda 16.E): parts taller are kept out.
+    F("max_height", "max_height_nm", Q::Len),
 ];
 
 const FIELD: &[F] = &[

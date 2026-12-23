@@ -610,6 +610,28 @@ pub fn answer_live(
                 formats,
             },
         ),
+        Request::ManufacturePackage {
+            part,
+            service,
+            process,
+            quantity,
+            rev,
+            within,
+            out,
+            into,
+        } => crate::manufacture::package(
+            session,
+            crate::manufacture::Ask {
+                part,
+                service,
+                process,
+                quantity,
+                rev,
+                within,
+                out,
+                into,
+            },
+        ),
         Request::Rebuild { part, rev } => session.at(rev.as_deref()).and_then(|(commit, s)| {
             rebuild(s, part.as_deref(), commit.as_deref())
                 .map_err(|e| noted(Err(e), commit).expect_err("an error"))

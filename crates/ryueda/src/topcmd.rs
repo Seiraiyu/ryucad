@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 
 /// A net's or a rail's intent, as a request gives it: quantities as
 /// text, a class by ID or name. An empty text clears a field.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IntentArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -484,7 +484,7 @@ pub fn design_list(p: &Project) -> Value {
 }
 
 /// A port op of `block.edit`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PortOp {
     /// A port; `kind: bus` makes a bus port, its name in bus notation
@@ -519,7 +519,7 @@ pub enum PortOp {
 }
 
 /// A bus op of `block.edit`: nets by ID or name.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum BusOp {
     /// A bus of `nets`; with `expand`, `name` is bus notation
@@ -547,7 +547,7 @@ pub enum BusOp {
 }
 
 /// An op on a block's harnesses (plan 18.C).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HarnessOp {
     /// A harness of type `ty` (`<id>` or `<alias>/<id>`): each leaf in

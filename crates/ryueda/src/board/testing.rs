@@ -492,13 +492,50 @@ impl BoardShapes {
         size: (i64, i64),
         open: bool,
     ) -> &mut Self {
+        let shape = rect(Point::new(at.0, at.1), size.0, size.1);
+        let r = shape.bounds().expect("a box");
         self.courtyards.push(super::shapes::CourtyardInfo {
             owner: format!("b:{occ}"),
             occurrence: occ.into(),
-            shape: rect(Point::new(at.0, at.1), size.0, size.1),
+            shape,
             open,
             bottom: false,
+            frame: vec![
+                r.min,
+                Point::new(r.max.x, r.min.y),
+                r.max,
+                Point::new(r.min.x, r.max.y),
+            ],
+            span: None,
         });
+        self
+    }
+
+    /// A rectangular room from `(x0, y0)` to `(x1, y1)` holding the parts
+    /// `parts` names, on both sides (ryueda 16.E).
+    pub fn room(
+        &mut self,
+        id: &str,
+        (x0, y0, x1, y1): (i64, i64, i64, i64),
+        parts: serde_json::Value,
+        strict: bool,
+    ) -> &mut Self {
+        let shape = rect(Point::new((x0 + x1) / 2, (y0 + y1) / 2), x1 - x0, y1 - y0);
+        self.rooms.push(super::shapes::RoomInfo {
+            reference: format!("b:room/{id}"),
+            id: id.into(),
+            shape,
+            sides: Vec::new(),
+            strict,
+            parts: serde_json::from_value(parts).expect("a query"),
+        });
+        self
+    }
+
+    /// The last courtyard's part spans `[from, to]` above the board
+    /// (ryueda 16.E).
+    pub fn span(&mut self, from: i64, to: i64) -> &mut Self {
+        self.courtyards.last_mut().expect("a courtyard").span = Some((from, to));
         self
     }
 

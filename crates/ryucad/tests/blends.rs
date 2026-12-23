@@ -301,13 +301,25 @@ fn a_rim_rounded_past_half_its_arcs_and_at_their_radius() {
 /// across the flats) as sketch ops, its points rounded to `digits`
 /// decimals of a mm as a sketch written by hand leaves them.
 fn squircle_ops(digits: i32) -> Value {
-    let (half, big, small) = (9.1_f64, 40.0_f64, 3.85_f64);
+    squircle_sketch(9.1, 40.0, 3.85, Some(digits))
+}
+
+/// A squircle in mm as sketch ops (#1786): a square of half-width `half`
+/// whose sides bulge into arcs of radius `big` and whose corners are
+/// rounded `small`, tangent throughout, its points rounded to `digits`
+/// decimals of a mm, or at full precision with `None`.
+fn squircle_sketch(half: f64, big: f64, small: f64, digits: Option<i32>) -> Value {
     let a = half - big;
     let d = big - small;
     let c = (2.0 * a + (4.0 * a * a - 8.0 * (a * a - d * d)).sqrt()) / 4.0;
     let (tx, ty) = (big * c / d, a + big * (c - a) / d);
-    let k = (0..digits).fold(1.0, |k, _| k * 10.0);
-    let rd = |v: f64| (v * k).round() / k;
+    let rd = |v: f64| match digits {
+        Some(n) => {
+            let k = (0..n).fold(1.0, |k, _| k * 10.0);
+            (v * k).round() / k
+        }
+        None => v,
+    };
     let pts = [
         ("t0", tx, ty),
         ("t1", ty, tx),
@@ -413,6 +425,259 @@ fn a_rim_written_short_is_filleted_or_says_how_far_off_tangent_it_is() {
         let hint = f["details"]["hint"].as_str().expect("a hint");
         assert!(
             hint.contains("off tangent, more than a 1 mm blend takes"),
+            "{hint}"
+        );
+    }
+}
+
+/// Sketch `id` on the plane `z` mm above xy, with `ops`.
+fn sketch_at(s: &mut Session, id: &str, z: f64, ops: Value) {
+    add(
+        s,
+        json!({"type": "sketch", "id": id, "placement": {"origin": [0, 0, z]}}),
+    );
+    must(
+        s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": id, "ops": ops}),
+    );
+}
+
+/// Solid `solid`'s body as feature `f` left it, checked.
+fn solid_body(s: &mut Session, f: &str, solid: &str) -> ryukei::topo::Body {
+    let part = Id::parse("p", "part").unwrap();
+    let r = s.rebuilt(&part).unwrap();
+    let (_, out) = r
+        .features
+        .iter()
+        .find(|(i, _)| i.as_str() == f)
+        .expect("listed");
+    let out = out.as_ref().unwrap_or_else(|e| panic!("{f}: {e}"));
+    let b = out
+        .solid(&Id::parse(solid, "feature").unwrap())
+        .expect("the solid")
+        .body
+        .clone();
+    assert!(ryukei::check::check(&b).is_empty(), "{f}");
+    b
+}
+
+/// The edges of `solid` as feature `f` left it: each one's reference and
+/// its two ends in mm.
+fn edge_ends(s: &mut Session, f: &str, solid: &str) -> Vec<(String, [f64; 3], [f64; 3])> {
+    let b = body(s, f);
+    let pt: std::collections::BTreeMap<&str, [f64; 3]> = b["vertices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| {
+            let p = [0, 1, 2].map(|k| v["point"][k].as_f64().unwrap() * 1e3);
+            (v["name"].as_str().unwrap(), p)
+        })
+        .collect();
+    b["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            let [p, q] = [&e["start"], &e["end"]].map(|v| pt[v.as_str().unwrap()]);
+            (format!("p/{solid}/{}", e["name"].as_str().unwrap()), p, q)
+        })
+        .collect()
+}
+
+/// #1786's pedestal (part `p`, solid `sleeve`), rebuilt from the issue: the
+/// outer squircle (R200 sides, R19.25 corners, 91 mm across) 38 mm tall;
+/// the pocket a loft between the bore's outline offset 3 mm at the ledge
+/// (z = 35) and that outline grown at a 5° draft to z = 39, past the top;
+/// the bore (R193 sides, R11.26 corners) up through the bottom to z = 35;
+/// the opening a box `w` mm wide from y = 30 mm and z = -1 to 22 mm; and
+/// R8 on the opening's two top corners (feature `r8`). The issue's batch
+/// files weren't kept, so the pocket's depth is read from "a 3 mm ledge
+/// under the pocket"; it is 13 mm from the underside and changes nothing
+/// there.
+fn pedestal_1786(s: &mut Session, w: f64) {
+    sketch_at(s, "o", 0.0, squircle_sketch(45.5, 200.0, 19.25, None));
+    add(
+        s,
+        json!({"type": "extrude", "id": "sleeve", "sketch": "o", "extent": {"length": 38}}),
+    );
+    let grown = 4.0 * ryukei::math::tan(5.0_f64.to_radians());
+    sketch_at(s, "k0", 35.0, squircle_sketch(41.5, 196.0, 14.26, None));
+    sketch_at(
+        s,
+        "k1",
+        39.0,
+        squircle_sketch(41.5 + grown, 196.0 + grown, 14.26 + grown, None),
+    );
+    add(
+        s,
+        json!({"type": "loft", "id": "pocket", "sections": ["k0", "k1"],
+               "operation": "cut", "targets": ["sleeve"]}),
+    );
+    sketch_at(s, "b", -1.0, squircle_sketch(38.5, 193.0, 11.26, None));
+    add(
+        s,
+        json!({"type": "extrude", "id": "bore", "sketch": "b", "extent": {"length": 36},
+               "operation": "cut", "targets": ["sleeve"]}),
+    );
+    add(
+        s,
+        json!({"type": "box", "id": "opening", "operation": "cut", "targets": ["sleeve"],
+               "params": {"x": w, "y": 30, "z": 23},
+               "placement": {"origin": [-w / 2.0, 30, -1]}}),
+    );
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    let side = |p: [f64; 3]| near(p[0].abs(), w / 2.0);
+    let r8: Vec<String> = edge_ends(s, "opening", "sleeve")
+        .into_iter()
+        .filter(|(_, p, q)| {
+            side(*p) && side(*q) && near(p[2], 22.0) && near(q[2], 22.0) && near(p[0], q[0])
+        })
+        .map(|(r, ..)| r)
+        .collect();
+    assert_eq!(r8.len(), 2, "{r8:?}");
+    add(
+        s,
+        json!({"type": "fillet", "id": "r8", "radius": 8, "edges": r8}),
+    );
+    must(s, "rebuild", json!({"part": "p"}));
+}
+
+/// The issue's pass on the pedestal (`w` mm wide): `feet` mm on the
+/// opening's two bottom edges and 1 mm on every other convex edge, as
+/// fillet groups. The edges are found by where they are: the rims at
+/// z = 0 and 38, the bore's top rim at 35 (inside 39 mm of the axis; the
+/// pocket's floor edge is concave), and every edge round the opening up
+/// to z = 22 except the lines along y (the R8s' tangent seams).
+fn pedestal_pass(s: &mut Session, w: f64, feet: f64) -> Value {
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    let side = |p: [f64; 3]| near(p[0].abs(), w / 2.0);
+    let reach = |p: [f64; 3]| p[0].abs().max(p[1].abs());
+    let (mut big, mut one) = (Vec::new(), Vec::new());
+    for (r, p, q) in edge_ends(s, "r8", "sleeve") {
+        let both = |z: f64| near(p[2], z) && near(q[2], z);
+        if both(0.0) && side(p) && side(q) {
+            big.push(r);
+            continue;
+        }
+        let round_the_opening = p[1] > 29.0
+            && q[1] > 29.0
+            && p[2] < 22.0 + 1e-6
+            && q[2] < 22.0 + 1e-6
+            && !(near(p[0], q[0]) && near(p[2], q[2]))
+            && !both(0.0);
+        if both(0.0)
+            || both(38.0)
+            || (both(35.0) && reach(p) < 39.0 && reach(q) < 39.0)
+            || round_the_opening
+        {
+            one.push(r);
+        }
+    }
+    assert_eq!((big.len(), one.len()), (2, 52));
+    json!([{"radius": 1, "edges": one}, {"radius": feet, "edges": big}])
+}
+
+/// #1835 (#1786 item 3): the pedestal at W = 46, its feet at 1.5, 2 and 3
+/// mm with 1 mm on every other convex edge. The bore rim's 1 mm rolls
+/// along each foot's end curve on the R193 wall, whose curvature radius is
+/// about the foot's, so past half of it the fillet's tube folds and its
+/// face is a pipe banded between its feet (ryukei 34.A). The kernel's
+/// `fillet_fixes` holds the same pass, on this builder's body, to the
+/// feet's exact volume.
+#[test]
+fn the_pedestals_feet_past_half_the_bore_corners_build() {
+    for feet in [1.5, 2.0, 3.0] {
+        let (_dir, mut s) = project();
+        pedestal_1786(&mut s, 46.0);
+        let groups = pedestal_pass(&mut s, 46.0, feet);
+        add(
+            &mut s,
+            json!({"type": "fillet", "id": "f", "groups": groups}),
+        );
+        if let Err(e) = call(&mut s, "rebuild", json!({"part": "p"})) {
+            let failed = e.details["parts"][0]["features"].as_array().map(|f| {
+                f.iter()
+                    .filter_map(|x| x.get("error"))
+                    .cloned()
+                    .collect::<Vec<_>>()
+            });
+            panic!("{feet} mm: {failed:?}");
+        }
+        solid_body(&mut s, "f", "sleeve");
+    }
+}
+
+/// The pedestal before its pass, as `pedestal_1786` builds it at W = 46,
+/// is ryukei's `tests/data/pedestal_1835.body` byte for byte, so the
+/// kernel's test of #1835 holds the part this builder makes, on every
+/// platform. `UPDATE_FIXTURES=1` writes the file again.
+#[test]
+fn the_kernels_pedestal_is_this_builders() {
+    let (_dir, mut s) = project();
+    pedestal_1786(&mut s, 46.0);
+    let bytes = ryukei::codec::encode_body(&solid_body(&mut s, "r8", "sleeve"));
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../ryukei/tests/data/pedestal_1835.body");
+    if std::env::var_os("UPDATE_FIXTURES").is_some() {
+        std::fs::write(&path, &bytes).unwrap();
+    }
+    let committed = std::fs::read(&path).expect("the committed fixture");
+    assert!(
+        committed == bytes,
+        "{} differs from the builder's body: rerun with UPDATE_FIXTURES=1 and review why",
+        path.display()
+    );
+}
+
+/// #1835 through the protocol: a cylinder of radius 10 mm cut by a plane
+/// tilted 0.3 rad through z = 15 mm, so its rim is an ellipse whose least
+/// curvature radius is 10 cos 0.3 = 9.553 mm. At 5 mm, past half of it,
+/// the fillet is a pipe banded between its feet and builds. At 9 mm the
+/// section leans past the rim's centres of curvature and is refused
+/// `radius_too_large`, its hint giving the rim's least curvature radius.
+#[test]
+fn a_slanted_rim_is_filleted_past_half_its_curvature_or_says_how_curved_it_is() {
+    let t: f64 = 0.3;
+    for r in [5.0, 9.0] {
+        let (_dir, mut s) = project();
+        add(
+            &mut s,
+            json!({"type": "cylinder", "id": "c", "params": {"radius": 10, "height": 20}}),
+        );
+        add(
+            &mut s,
+            json!({"type": "box", "id": "cut", "operation": "cut", "targets": ["c"],
+                   "params": {"x": 60, "y": 60, "z": 30},
+                   "placement": {"origin": [-30, -30.0 * ryukei::math::cos(t), 15.0 - 30.0 * ryukei::math::sin(t)],
+                                 "z": [0, -ryukei::math::sin(t), ryukei::math::cos(t)], "x": [1, 0, 0]}}),
+        );
+        let rim: Vec<String> = edge_ends(&mut s, "cut", "c")
+            .into_iter()
+            .filter(|(_, p, q)| p[2] > 10.0 && q[2] > 10.0)
+            .map(|(e, ..)| e)
+            .collect();
+        assert_eq!(rim.len(), 1);
+        add(
+            &mut s,
+            json!({"type": "fillet", "id": "f", "radius": r, "edges": rim}),
+        );
+        if r == 5.0 {
+            must(&mut s, "rebuild", json!({"part": "p"}));
+            solid_body(&mut s, "f", "c");
+            continue;
+        }
+        let e = call(&mut s, "rebuild", json!({"part": "p"})).unwrap_err();
+        let f = &e.details["parts"][0]["features"][2]["error"];
+        assert_eq!(
+            (f["code"].as_str(), f["details"]["reason"].as_str()),
+            (Some("blend_failed"), Some("radius_too_large")),
+            "{f}"
+        );
+        let hint = f["details"]["hint"].as_str().expect("a hint");
+        assert!(
+            hint.contains("past half this edge's least curvature radius (about 9.5"),
             "{hint}"
         );
     }

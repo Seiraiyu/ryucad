@@ -174,6 +174,78 @@ pub fn band_case(data: &[u8]) -> Option<BlendCase> {
     Some(BlendCase { body, blends })
 }
 
+/// An upright elliptic prism (ryukei 34.A, #1835): semi-axes `a` along x
+/// and `b` along y (`a >= b`), from z = 0 to `h`, extruded from one
+/// ellipse segment and placed by `place`. Its rims' least curvature
+/// radius is b²/a, at the ends of the major axis. `None` where the sizes
+/// give no profile.
+pub fn elliptic_prism(a: f64, b: f64, h: f64, place: &ryukei::geom::Rigid) -> Option<Body> {
+    use ryukei::geom::{Curve2, Ellipse2, Frame, Frame2, Point2, Point3, Vector2, Vector3};
+    use ryukei::sweep::{Loop, LoopKey, Profile, Segment, SegmentKey, ValidProfile, extrude};
+    let f = Frame2::new(Point2::new(0.0, 0.0), Vector2::new(1.0, 0.0), true).ok()?;
+    let curve = Curve2::Ellipse2(Ellipse2::new(f, a, b).ok()?);
+    let z = Vector3::new(0.0, 0.0, 1.0);
+    let frame = Frame::new(Point3::ORIGIN, z, Vector3::new(1.0, 0.0, 0.0)).ok()?;
+    let profile = ValidProfile::new(Profile {
+        frame,
+        loops: vec![Loop {
+            key: LoopKey(1),
+            segments: vec![Segment {
+                key: SegmentKey(10),
+                curve,
+                t0: 0.0,
+                t1: core::f64::consts::TAU,
+            }],
+        }],
+    })
+    .ok()?;
+    extrude(OpKey(2), &profile, z, 0.0, h)
+        .ok()?
+        .0
+        .transformed(place)
+        .ok()
+}
+
+/// A fillet past half a non-circular edge's curvature (ryukei 34.A,
+/// #1835): an upright elliptic prism's top rim or both rims, filleted at
+/// 0.5 to 0.95 of their least curvature radius b²/a, each a pipe banded
+/// between its feet, past about 0.93 a typed refusal. `None` where the
+/// bytes give no body.
+pub fn pipe_band_case(data: &[u8]) -> Option<BlendCase> {
+    use ryukei::geom::{Curve, Rigid};
+    let mut b = Bytes::new(data);
+    let a = [1.0, 1.5, 2.0][b.pick(3)];
+    let minor = a * [0.4, 0.5, 0.65, 0.8][b.pick(4)];
+    let h = a * [0.5, 1.0][b.pick(2)];
+    let body = elliptic_prism(a, minor, h, &Rigid::IDENTITY)?;
+    let rims: Vec<EdgeId> = body
+        .edges()
+        .filter(|&e| {
+            matches!(
+                body.curve(body.edge(e).unwrap().curve),
+                Some(Curve::Ellipse(_))
+            )
+        })
+        .collect();
+    if rims.is_empty() {
+        return None;
+    }
+    let picked = if b.pick(2) == 0 {
+        rims
+    } else {
+        vec![*rims.get(b.pick(rims.len()))?]
+    };
+    let radius = minor * minor / a * [0.5, 0.6, 0.75, 0.9, 0.95][b.pick(5)];
+    let blends = picked
+        .iter()
+        .map(|&e| EdgeBlend {
+            edge: body.edge(e).expect("a live edge").name,
+            kind: BlendKind::Fillet { radius },
+        })
+        .collect();
+    Some(BlendCase { body, blends })
+}
+
 /// Edges kinked within a blend's reach (ryukei 32.B, #1786): a 2 × 1
 /// prism whose long side bends by a small angle halfway along it (from
 /// 1e-9 to 1e-4 rad, what a sketch's points written short leave), its top

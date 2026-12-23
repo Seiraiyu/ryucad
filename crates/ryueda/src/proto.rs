@@ -72,7 +72,7 @@ impl VersionInfo {
 
 /// One op of a `batch` (ryueda 15.B): a request by its JSON-RPC method
 /// and params, as a line of `session --stdio` would send it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BatchOp {
     pub method: String,
@@ -81,7 +81,7 @@ pub struct BatchOp {
 }
 
 /// One conflict settled by `merge.resolve`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Resolution {
     /// The conflict's ID, as `merge.status` gives it.
@@ -95,8 +95,13 @@ pub struct Resolution {
 }
 
 /// Every request a session answers, by JSON-RPC method name.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "method", content = "params", deny_unknown_fields)]
+// Each method's schema is its own function, a `$ref` from the `oneOf`
+// (`schema::PARAMS` follows it): derived inline, the hundreds of arms
+// made one function so large that LLVM overflowed rustc's stack
+// building the lib tests on Windows (#1947's review).
+#[schemars(_unstable_ref_variants)]
 pub enum Request {
     /// The project, its libraries and their revisions.
     #[serde(rename = "project.info")]
@@ -268,8 +273,9 @@ pub enum Request {
         id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         units: Option<u32>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        ops: Vec<Value>,
+        /// The batch's ops (`edit::SymbolOp`): a list, or one op.
+        #[serde(default, skip_serializing_if = "crate::input::Ops::is_empty")]
+        ops: crate::input::Ops<crate::edit::SymbolOp>,
         /// The symbol's class (`resistor`, `ic`, …); on an edit `none`
         /// takes it off.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -296,8 +302,9 @@ pub enum Request {
         name: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         units: Option<u32>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        ops: Vec<Value>,
+        /// The batch's ops (`edit::SymbolOp`): a list, or one op.
+        #[serde(default, skip_serializing_if = "crate::input::Ops::is_empty")]
+        ops: crate::input::Ops<crate::edit::SymbolOp>,
         /// The symbol's class (`resistor`, `ic`, …); on an edit `none`
         /// takes it off.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -347,8 +354,9 @@ pub enum Request {
         /// Its height above the board, a length (ryueda 9.C).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         height: Option<String>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        ops: Vec<Value>,
+        /// The batch's ops (`fpedit::FootprintOp`): a list, or one op.
+        #[serde(default, skip_serializing_if = "crate::input::Ops::is_empty")]
+        ops: crate::input::Ops<crate::fpedit::FootprintOp>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -372,8 +380,9 @@ pub enum Request {
         /// Its height above the board, a length, or `none` (ryueda 9.C).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         height: Option<String>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        ops: Vec<Value>,
+        /// The batch's ops (`fpedit::FootprintOp`): a list, or one op.
+        #[serde(default, skip_serializing_if = "crate::input::Ops::is_empty")]
+        ops: crate::input::Ops<crate::fpedit::FootprintOp>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -514,8 +523,9 @@ pub enum Request {
         scope: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        ops: Vec<Value>,
+        /// The testbench's ops (`sim::ops::SimOp`): a list, or one op.
+        #[serde(default, skip_serializing_if = "crate::input::Ops::is_empty")]
+        ops: crate::input::Ops<crate::sim::ops::SimOp>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -526,8 +536,9 @@ pub enum Request {
         sim: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        ops: Vec<Value>,
+        /// The testbench's ops (`sim::ops::SimOp`): a list, or one op.
+        #[serde(default, skip_serializing_if = "crate::input::Ops::is_empty")]
+        ops: crate::input::Ops<crate::sim::ops::SimOp>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -625,8 +636,9 @@ pub enum Request {
         release_branch: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pattern: Option<String>,
-        #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
-        properties: serde_json::Map<String, Value>,
+        /// Declarations by name; `null` removes one (ryueda 15.C: typed).
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        properties: std::collections::BTreeMap<String, Option<ryupdm::config::Declaration>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         approvals: Option<Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -997,9 +1009,9 @@ pub enum Request {
         /// A rectangle `[w, h]` at the origin, lengths.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rect: Option<[String; 2]>,
-        /// An outline as `board::file::Contour`, its coordinates lengths.
+        /// An outline: `{start, edges}`, its coordinates lengths.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        outline: Option<Value>,
+        outline: Option<crate::board::asks::ContourAsk>,
         /// An envelope's file: the board's shape from MCAD (ryueda 9.C).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         envelope: Option<String>,
@@ -1042,16 +1054,17 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        outline: Option<Value>,
+        outline: Option<crate::board::asks::ContourAsk>,
         /// A list of contours; `[]` clears them.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        cutouts: Option<Value>,
+        cutouts: Option<Vec<crate::board::asks::ContourAsk>>,
         /// Copper layers: 2 drops the stackup, more writes an even one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         layers: Option<u32>,
-        /// A stackup as `board::stackup::Stackup`, its thicknesses lengths.
+        /// A stackup as `board::stackup::Stackup`, its thicknesses lengths,
+        /// or `template:<name>` (ryueda 19.D).
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        stackup: Option<Value>,
+        stackup: Option<crate::board::asks::StackupArg>,
         /// A preset's name: the board's rules re-judged under it (#1487).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         preset: Option<String>,
@@ -1119,9 +1132,9 @@ pub enum Request {
         ref_show: bool,
         /// `[{ref, at?, rotation?, side?, near?, edge?, within?, hold_side?,
         /// unconstrain?, group?, ungroup?, ref_at?, ref_at_board?, ref_rotation?,
-        /// ref_hide?, ref_show?, constraints?, fields?}]`.
+        /// ref_hide?, ref_show?, constraints?, fields?}]`, or one alone.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        ops: Option<Value>,
+        ops: Option<crate::input::Ops<crate::board::asks::PlaceAsk>>,
         /// The board's revision.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
@@ -1235,21 +1248,22 @@ pub enum Request {
     /// (lengths) or a pad's or via's reference.
     /// Route a connection by intent (ryueda 8.A): `ask` is `{net, from, to
     /// | connection, layer?, steps?, width?, corners?, radius?, posture?,
-    /// mode?, id?}`.
+    /// mode?, id?, search?, candidates?}`, or a list of exactly one.
     #[serde(rename = "board.route")]
     BoardRoute {
         board: String,
-        ask: Value,
+        ask: crate::input::One<crate::board::asks::RouteAsk>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
     /// A differential pair routed as one coupled path (ryueda 8.C): `ask`
     /// is `{net, from, to, layer?, steps?, corners?, radius?, posture?,
-    /// mode?, id?}`; `from` and `to` are parts (or pads of them).
+    /// mode?, id?}`, or a list of exactly one; `from` and `to` are parts
+    /// (or pads of them).
     #[serde(rename = "board.pair")]
     BoardPair {
         board: String,
-        ask: Value,
+        ask: crate::input::One<crate::board::asks::PairAsk>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -1294,8 +1308,9 @@ pub enum Request {
         path: Vec<Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
+        /// `[{net, layer, width?, path, id?}]`, or one alone.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        ops: Option<Value>,
+        ops: Option<crate::input::Ops<crate::board::asks::TrackAsk>>,
         /// The board's revision.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
@@ -1310,8 +1325,10 @@ pub enum Request {
         layer: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         width: Option<String>,
+        /// Points (`[x, y]` or a pad's or via's reference), or a
+        /// `{start, edges}` contour.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        path: Option<Value>,
+        path: Option<crate::board::asks::Path>,
         /// Lock (true) or unlock (false) it against shoves (ryueda 8.A).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         lock: Option<bool>,
@@ -1400,8 +1417,9 @@ pub enum Request {
         /// `remove` or `remove_keep_ends` (ryueda 22.B).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         unused: Option<String>,
+        /// `[{net, at, drill?, diameter?, from?, to?, id?, diameter_on?, unused?}]`, or one alone.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        ops: Option<Value>,
+        ops: Option<crate::input::Ops<crate::board::asks::ViaAsk>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -1452,8 +1470,9 @@ pub enum Request {
         unused: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
+        /// `[{at, drill, plated?, pad?, net?, unused?, id?}]`, or one alone.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        ops: Option<Value>,
+        ops: Option<crate::input::Ops<crate::board::asks::HoleAsk>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -1482,7 +1501,12 @@ pub enum Request {
         rev: Option<String>,
     },
     #[serde(rename = "board.rules.show")]
-    BoardRulesShow { board: String },
+    BoardRulesShow {
+        board: String,
+        /// The rules ryueda adds of its own, too (ryueda 16.E).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        builtin: bool,
+    },
     /// `key=value` rules set on the board's defaults, or on a class.
     #[serde(rename = "board.rules.set")]
     BoardRulesSet {
@@ -1515,9 +1539,11 @@ pub enum Request {
     BoardRulesAdd {
         board: String,
         id: String,
-        scope: serde_json::Value,
+        /// Where it applies: a query (`{"net": "GND"}`, `{"all": [...]}`).
+        scope: crate::query::Query,
+        /// For a pair rule, the other item's query.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        scope2: Option<serde_json::Value>,
+        scope2: Option<crate::query::Query>,
         priority: i64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
@@ -1530,9 +1556,9 @@ pub enum Request {
         board: String,
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        scope: Option<serde_json::Value>,
+        scope: Option<crate::query::Query>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        scope2: Option<serde_json::Value>,
+        scope2: Option<crate::query::Query>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         no_scope2: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1580,20 +1606,22 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
-    /// Drawings: `ops` is a list of `{layer, type, …}` as a footprint's graphics.
+    /// Drawings: `ops` is a list of `{layer, type, …}` as a footprint's
+    /// graphics; one alone is a list of one.
     #[serde(rename = "board.drawing.add")]
     BoardDrawingAdd {
         board: String,
-        ops: Value,
+        ops: crate::input::Ops<crate::board::asks::DrawingAsk>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
-    /// A drawing's keys changed: `ops` an object of them.
+    /// A drawing's keys changed: `ops` one object of them (or a list of
+    /// one; design 1366).
     #[serde(rename = "board.drawing.edit")]
     BoardDrawingEdit {
         board: String,
         drawing: String,
-        ops: Value,
+        ops: crate::input::One<crate::board::asks::DrawingEditAsk>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -1740,12 +1768,12 @@ pub enum Request {
         from_termination: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         to_termination: Option<String>,
-        /// `{to, points}`.
+        /// `{to, points}`, or `"none"`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        band: Option<Value>,
-        /// `{impedance_tolerance_ppm, return_loss, insertion_loss}`.
+        band: Option<crate::input::OrNone<crate::si::channel::Band>>,
+        /// `{impedance_tolerance_ppm, return_loss, insertion_loss}`, or `"none"`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        limits: Option<Value>,
+        limits: Option<crate::input::OrNone<crate::si::cmd::LimitsAsk>>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         all_controlled: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1777,10 +1805,10 @@ pub enum Request {
         to_termination: Option<String>,
         /// `{to, points}`, or `"none"` to take it off.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        band: Option<Value>,
+        band: Option<crate::input::OrNone<crate::si::channel::Band>>,
         /// The whole limits object, or `"none"` to take them off.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        limits: Option<Value>,
+        limits: Option<crate::input::OrNone<crate::si::cmd::LimitsAsk>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -1893,7 +1921,7 @@ pub enum Request {
         view: Option<Value>,
         /// A request's suggested write: `{method, params}`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        suggest: Option<Value>,
+        suggest: Option<crate::comment::Suggested>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
     },
@@ -1997,7 +2025,7 @@ pub enum Request {
         board: String,
         /// `{start, edges}` as an outline is written.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        contour: Option<Value>,
+        contour: Option<crate::board::asks::ContourAsk>,
         /// `[x0, y0, x1, y1]` lengths.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rect: Option<Vec<String>>,
@@ -2015,9 +2043,9 @@ pub enum Request {
         side: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
-        /// `[{contour | rect, layer?, keep, id?}]`.
+        /// `[{contour | rect, layer?, keep, id?}]`; one alone is a list of one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        ops: Option<Value>,
+        ops: Option<crate::input::Ops<crate::board::asks::KeepoutAsk>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -2027,7 +2055,7 @@ pub enum Request {
         board: String,
         keepout: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        contour: Option<Value>,
+        contour: Option<crate::board::asks::ContourAsk>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rect: Option<Vec<String>>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2050,6 +2078,60 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
+    /// A room (ryueda 16.E): an area holding the parts a query names, on
+    /// the sides it lists, and, strict, keeping every other part out.
+    #[serde(rename = "board.room.add")]
+    BoardRoomAdd {
+        board: String,
+        /// `{start, edges}` as an outline is written.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        contour: Option<Value>,
+        /// `[x0, y0, x1, y1]` lengths.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rect: Option<Vec<String>>,
+        /// A query over parts: those that belong in the room.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parts: Option<Value>,
+        /// top, bottom or both; both when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sides: Vec<String>,
+        /// Keep every part the query doesn't name out.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        strict: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        /// `[{contour | rect, parts, sides?, strict?, id?}]`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ops: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// A room's contour, sides, parts or strictness replaced.
+    #[serde(rename = "board.room.edit")]
+    BoardRoomEdit {
+        board: String,
+        room: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        contour: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rect: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parts: Option<Value>,
+        /// top, bottom or both.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sides: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        strict: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    #[serde(rename = "board.room.delete")]
+    BoardRoomDelete {
+        board: String,
+        rooms: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
     /// A pour (ryueda 7.D): copper of one net over a contour, a rectangle
     /// or the whole board on one layer; or, with `ops`, several.
     #[serde(rename = "board.pour.add")]
@@ -2064,7 +2146,7 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rect: Option<Vec<String>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        contour: Option<Value>,
+        contour: Option<crate::board::asks::ContourAsk>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         priority: Option<i64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2085,8 +2167,9 @@ pub enum Request {
         islands: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
+        /// `[{net, layer, whole | rect | contour, …}]`; one alone is a list of one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        ops: Option<Value>,
+        ops: Option<crate::input::Ops<crate::board::asks::PourAsk>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -2105,9 +2188,10 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rect: Option<Vec<String>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        contour: Option<Value>,
+        contour: Option<crate::board::asks::ContourAsk>,
+        /// A list of contours; `[]` clears them.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        cutouts: Option<Value>,
+        cutouts: Option<Vec<crate::board::asks::ContourAsk>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         priority: Option<i64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2629,7 +2713,8 @@ pub enum Request {
     #[serde(rename = "title_block.put")]
     TitleBlockPut {
         id: String,
-        template: serde_json::Value,
+        /// The template, as `title_block::Template` reads it (ryueda 15.C).
+        template: crate::title_block::Template,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         logos: Vec<crate::title_cmd::Logo>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2778,7 +2863,8 @@ pub enum Request {
     /// (`library/standards.json`): `null` puts a field back.
     #[serde(rename = "standards.set")]
     StandardsSet {
-        patch: Value,
+        /// A JSON merge patch of the standards (ryueda 15.C: typed).
+        patch: crate::standards::Patch,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -2864,6 +2950,7 @@ pub enum Request {
         comments: bool,
         /// light (the default) or dark (plan 2.E).
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Option<crate::schema::foreign::Theme>")]
         theme: Option<ryusch::style::Theme>,
         /// Draw the working sheet marked against this Git revision: new
         /// and changed items in the diff colours, gone ones ghosted, moved
@@ -2947,6 +3034,7 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         layer: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Option<crate::schema::foreign::Theme>")]
         theme: Option<ryusch::style::Theme>,
         /// The working sheet marked against this Git revision (plan
         /// 13.A): each owner's `mark`, the revision's `ghosts`, moved
@@ -3266,14 +3354,14 @@ impl Request {
     /// Reads a request from its method and params.
     pub fn from_rpc(method: &str, params: Option<Value>) -> Result<Request> {
         let params = params.unwrap_or_else(|| json!({}));
-        serde_json::from_value(json!({"method": method, "params": params})).map_err(|e| {
-            let msg = e.to_string();
-            let code = if msg.starts_with("unknown variant") {
-                Code::Usage
-            } else {
-                Code::InvalidDocument
-            };
-            Error::new(code, format!("{method}: {msg}")).with("method", method)
+        crate::input::read_request(json!({"method": method, "params": params})).map_err(|e| {
+            // An unknown method is a usage fault, as it was.
+            if let Some(msg) = e.message.strip_prefix("/method: ") {
+                return Error::new(Code::Usage, format!("{method}: {msg}")).with("method", method);
+            }
+            let mut e = e.with("method", method);
+            e.message = format!("{method}: {}", e.message);
+            e
         })
     }
 
@@ -3413,6 +3501,9 @@ impl Request {
                 | Request::BoardDrawingDelete { .. }
                 | Request::BoardKeepoutEdit { .. }
                 | Request::BoardKeepoutDelete { .. }
+                | Request::BoardRoomAdd { .. }
+                | Request::BoardRoomEdit { .. }
+                | Request::BoardRoomDelete { .. }
                 | Request::BoardPourAdd { .. }
                 | Request::BoardPourEdit { .. }
                 | Request::BoardPourDelete { .. }
@@ -3610,6 +3701,9 @@ pub const WRITES: &[&str] = &[
     "board.document.rename",
     "board.keepout.edit",
     "board.keepout.delete",
+    "board.room.add",
+    "board.room.edit",
+    "board.room.delete",
     "board.pour.add",
     "board.pour.edit",
     "board.pour.delete",
@@ -3928,6 +4022,35 @@ mod tests {
 
     use super::*;
 
+    /// ryueda 15.C: a symbol batch's ops are typed on the wire, the JSON
+    /// the walker reads unchanged.
+    #[test]
+    fn symbol_ops_are_typed_on_the_wire() {
+        let op = serde_json::json!({"op": "set", "pin": "1", "unit": null});
+        let r = Request::from_rpc(
+            "symbol.edit",
+            Some(serde_json::json!({"symbol": "r", "ops": op})),
+        )
+        .unwrap();
+        let Request::SymbolEdit { ops, .. } = &r else {
+            panic!("a symbol edit");
+        };
+        assert_eq!(crate::input::values(&ops.0), [op]);
+        let empty =
+            Request::from_rpc("symbol.edit", Some(serde_json::json!({"symbol": "r"}))).unwrap();
+        assert_eq!(
+            serde_json::to_value(&empty).unwrap()["params"].get("ops"),
+            None
+        );
+        let e = Request::from_rpc(
+            "symbol.create",
+            Some(serde_json::json!({"name": "R", "ops": [{"op": "set", "pin": "1", "side": "upward"}]})),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::InvalidDocument, "{e:?}");
+        assert_eq!(e.details["pointer"], "/ops/0/side", "{e:?}");
+    }
+
     /// ryueda 15.A: `OWN_DRY` names exactly the requests with a `dry_run`
     /// field of their own, so a write main adds one to isn't missed.
     #[test]
@@ -4167,7 +4290,7 @@ mod tests {
                 revisions: Some("numeric".into()),
                 release_branch: None,
                 pattern: Some("".into()),
-                properties: [("finish".to_owned(), Value::Null)].into_iter().collect(),
+                properties: [("finish".to_owned(), None)].into_iter().collect(),
                 approvals: Some(Value::Bool(false)),
                 bump: None,
                 force: true,
@@ -4259,5 +4382,145 @@ mod tests {
         let ryucad = json!({"ryucad": me.ryueda, "ryukei": "0.0.0", "commit": me.commit, "target": me.target, "protocol": 2});
         assert!(!me.same_build(&ryucad));
         assert!(json!(me).get("ryucad").is_none());
+    }
+
+    /// ryueda 15.C: every request's params have a schema, one `oneOf` arm a
+    /// method, each naming its method as a constant.
+    #[test]
+    fn every_method_has_a_params_schema() {
+        let root = schemars::generate::SchemaSettings::draft2020_12()
+            .into_generator()
+            .into_root_schema_for::<Request>()
+            .to_value();
+        let arms = root["oneOf"].as_array().expect("one arm a method");
+        // Each arm is a `$ref` to its own definition (ref variants).
+        let methods: Vec<&str> = arms
+            .iter()
+            .map(|a| {
+                let name = a["$ref"]
+                    .as_str()
+                    .and_then(|r| r.strip_prefix("#/$defs/"))
+                    .expect("an arm refers to its definition");
+                root["$defs"][name]["properties"]["method"]["const"]
+                    .as_str()
+                    .expect("a method's name")
+            })
+            .collect();
+        assert!(methods.contains(&"board.route"), "{methods:?}");
+        assert!(methods.contains(&"symbol.edit"), "{methods:?}");
+        assert_eq!(methods.len(), arms.len());
+    }
+
+    /// ryueda 15.C: a request's param at fault is pointed at below the
+    /// params, with what was wanted or the names known; an unknown method
+    /// stays a usage fault.
+    #[test]
+    fn a_wire_fault_points_below_the_params() {
+        use crate::error::Code;
+        let e = Request::from_rpc("project.edit", Some(json!({"sheet_size": "a9"}))).unwrap_err();
+        assert_eq!(e.code, Code::InvalidDocument, "{e:?}");
+        assert_eq!(e.details["pointer"], "/sheet_size", "{e:?}");
+        // The message names the place the details do (the review of #1947).
+        assert!(
+            e.message.starts_with("project.edit: /sheet_size: "),
+            "{e:?}"
+        );
+        assert!(!e.message.contains("/params"), "{e:?}");
+        assert_eq!(e.details["method"], "project.edit");
+        assert!(
+            e.details["known"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|k| k == "a4"),
+            "{e:?}"
+        );
+        let e = Request::from_rpc("project.edit", Some(json!({"sheet_sise": "a4"}))).unwrap_err();
+        assert_eq!(e.details["pointer"], "/sheet_sise", "{e:?}");
+        assert!(
+            e.details["known"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|k| k == "sheet_size"),
+            "{e:?}"
+        );
+        let e = Request::from_rpc("project.edit", Some(json!({"fit": 3}))).unwrap_err();
+        assert_eq!(e.details["pointer"], "/fit", "{e:?}");
+        assert_eq!(e.details["wanted"], "a boolean", "{e:?}");
+        let e = Request::from_rpc("project.edits", None).unwrap_err();
+        assert_eq!(e.code, Code::Usage, "{e:?}");
+        assert!(
+            e.message.starts_with("project.edits: unknown variant"),
+            "{}",
+            e.message
+        );
+    }
+
+    #[test]
+    fn board_outlines_and_cutouts_are_typed_on_the_wire() {
+        use crate::error::Code;
+        let outline = json!({"start": ["0", "0"], "edges": [{"type": "line", "to": ["16.5", "0"]}, {"type": "arc", "mid": [1, 2], "to": [0, 0]}]});
+        let r = Request::from_rpc(
+            "board.create",
+            Some(json!({"name": "B", "design": "d", "outline": outline})),
+        )
+        .unwrap();
+        assert_eq!(r.params()["outline"], outline);
+        let e = Request::from_rpc(
+            "board.create",
+            Some(json!({"name": "B", "design": "d", "outline": {"start": [0, 0], "edges": [{"type": "line", "too": [1, 0]}]}})),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::InvalidDocument, "{e:?}");
+        assert_eq!(e.details["pointer"], "/outline/edges/0/too", "{e:?}");
+        assert_eq!(e.details["known"], json!(["to"]), "{e:?}");
+        let e = Request::from_rpc(
+            "board.edit",
+            Some(json!({"board": "b", "cutouts": [{"start": [0, 0], "edges": []}, {"start": [0], "edges": []}]})),
+        )
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/cutouts/1/start", "{e:?}");
+    }
+
+    #[test]
+    fn pour_edits_cutouts_and_contour_are_typed_on_the_wire() {
+        let cut = json!([{"start":["26mm","7mm"],"edges":[{"type":"line","to":["31.8mm","7mm"]},{"type":"line","to":["26mm","7mm"]}]}]);
+        let r = Request::from_rpc(
+            "board.pour.edit",
+            Some(json!({"board": "b", "pour": "p", "cutouts": cut})),
+        )
+        .unwrap();
+        assert_eq!(r.params()["cutouts"], cut);
+        let e = Request::from_rpc(
+            "board.pour.edit",
+            Some(json!({"board": "b", "pour": "p", "contour": {"start": [0, 0], "edges": [{"type": "arc", "to": [1, 1]}]}})),
+        )
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/contour/edges/0/mid", "{e:?}");
+    }
+
+    #[test]
+    fn rule_scopes_are_typed_on_the_wire() {
+        use serde_json::json;
+        let r = Request::from_rpc(
+            "board.rules.add",
+            Some(json!({"board": "b", "id": "r", "scope": {"part": "R1"}, "scope2": {"net": "GND"}, "priority": 1, "set": ["clearance=0.2mm"]})),
+        )
+        .unwrap();
+        assert_eq!(r.params()["scope2"], json!({"net": "GND"}));
+        let e = Request::from_rpc(
+            "board.rules.edit",
+            Some(json!({"board": "b", "id": "r", "scope": {"any": [{"prt": "R1"}]}})),
+        )
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/scope/any/0", "{e:?}");
+        assert!(
+            e.details["known"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("part")),
+            "{e:?}"
+        );
     }
 }

@@ -14,6 +14,8 @@ ryueda is electronics CAD you drive from the command line. A project is a folder
 
 On an error, read `error.code`, then `error.details.hint` when there is one. `ryueda errors <code>` explains any code. The common ones and their fixes are in [answers and errors](references/answers-and-errors.md). Read `warnings` too: they say what a write did that you may not expect.
 
+Unsure of a flag's JSON? `ryueda schema <command>` gives its schema and an example; a fault's `pointer` names the field. A JSON flag also takes `@FILE` (relative to `-C`) or `-` (stdin), and `<command> --help --json` lists a command's flags.
+
 ## The loop
 
 Repeat after every few writes:

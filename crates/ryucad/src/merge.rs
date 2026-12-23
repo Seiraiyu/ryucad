@@ -94,6 +94,7 @@ pub fn newest(kind: &str) -> Option<u64> {
         crate::doc::components::KIND => Some(crate::doc::components::FORMAT),
         crate::doc::views::KIND => Some(crate::doc::views::FORMAT),
         crate::doc::appearance::KIND => Some(crate::doc::appearance::FORMAT),
+        crate::doc::manufacture::KIND => Some(crate::doc::manufacture::FORMAT),
         crate::doc::lock::KIND => Some(crate::doc::lock::FORMAT),
         crate::doc::explode::KIND => Some(crate::doc::explode::FORMAT),
         crate::doc::motion::KIND => Some(crate::doc::motion::FORMAT),
@@ -3446,6 +3447,38 @@ mod tests {
         top["views"]["v1"]["orient"] = json!("top");
         let m = merge(Some(&base), &normal, &top);
         assert_eq!(m.conflicts.keys().collect::<Vec<_>>(), ["/views/v1/orient"]);
+    }
+
+    #[test]
+    fn manufacture_merges_field_by_field() {
+        let file = |m: Value| {
+            let mut v = json!({"format": 1, "kind": "ryucad.manufacture"});
+            for (k, x) in m.as_object().unwrap() {
+                v[k] = x.clone();
+            }
+            v
+        };
+        let base = file(json!({"process": "cnc"}));
+        let ours = file(json!({"process": "cnc", "finish": "anodized"}));
+        let theirs = file(json!({"process": "cnc", "material": "Aluminum 6061-T6"}));
+        let (out, o) = bytes(&canonical(&base), &canonical(&ours), &canonical(&theirs));
+        assert_eq!(o, Outcome::Clean);
+        assert_eq!(
+            out,
+            canonical(&file(json!({"process": "cnc", "finish": "anodized",
+                                   "material": "Aluminum 6061-T6"})))
+        );
+        // One field set two ways is one conflict.
+        let a = file(json!({"process": "print"}));
+        let b = file(json!({"process": "sheet_metal"}));
+        let (_, o) = bytes(&canonical(&base), &canonical(&a), &canonical(&b));
+        assert_eq!(o, Outcome::Conflicts(1));
+        // A newer format than this build reads is merged as text.
+        let newer = json!({"format": 2, "kind": "ryucad.manufacture"});
+        assert!(matches!(
+            bytes(&canonical(&base), &canonical(&newer), &canonical(&theirs)).1,
+            Outcome::Text(_)
+        ));
     }
 
     #[test]

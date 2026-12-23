@@ -48,14 +48,15 @@ pub const FORMAT: u64 = 1;
 /// The newest format of blocks, instances, components, nets and rails.
 pub const FORMAT_2: u64 = 2;
 /// Blocks with a bus or harness port, a harness, or a rail in a bus
-/// (plan 18.C): format 2 already means a block's properties.
+/// (plan 18.C): format 2 already means a block's properties. Components
+/// with a `jumper_state` (ryueda 16.E).
 pub const FORMAT_3: u64 = 3;
 
 /// The newest format of a file of `kind` this build reads.
 pub fn newest(kind: &str) -> u64 {
     match kind {
-        BLOCK_KIND => FORMAT_3,
-        INSTANCE_KIND | COMPONENT_KIND | NET_KIND | RAIL_KIND => FORMAT_2,
+        BLOCK_KIND | COMPONENT_KIND => FORMAT_3,
+        INSTANCE_KIND | NET_KIND | RAIL_KIND => FORMAT_2,
         _ => FORMAT,
     }
 }
@@ -66,6 +67,9 @@ pub fn newest(kind: &str) -> u64 {
 /// readable by it.
 pub fn format_of(kind: &str, v: &serde_json::Value) -> u64 {
     if kind == BLOCK_KIND && block_needs_3(v) {
+        return FORMAT_3;
+    }
+    if kind == COMPONENT_KIND && v.get("jumper_state").is_some() {
         return FORMAT_3;
     }
     let newer = match kind {
@@ -184,7 +188,7 @@ fn block_needs_3(v: &serde_json::Value) -> bool {
 
 /// Which way a port carries what it carries, for the grammar to read
 /// flow by and ERC to know what drives a net.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Direction {
     In,
@@ -230,7 +234,9 @@ impl Port {
 
 /// What a port carries (plan 18.C): one net, a bus whose members match
 /// the parent's by position, or a harness whose leaves match by name.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum PortKind {
     #[default]
@@ -435,9 +441,50 @@ pub struct Component {
     /// Never renumbered by `annotate` (plan 2.F): format 2.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub refdes_locked: bool,
+    /// A jumper's state over its library component's default (ryueda
+    /// 16.E): format 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jumper_state: Option<crate::libcomp::JumperState>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Where a jumper's state comes from (ryueda 16.E).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JumperFrom {
+    /// The component's own `jumper_state`.
+    Component,
+    /// The library component's `jumper.default`.
+    Libcomp,
+}
+
+impl JumperFrom {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            JumperFrom::Component => "component",
+            JumperFrom::Libcomp => "libcomp",
+        }
+    }
+}
+
+/// A jumper component's state, where it comes from and its library
+/// component's `Jumper` (ryueda 16.E); `None` for a component that isn't
+/// a jumper, or whose library component doesn't resolve.
+pub fn jumper_state_of(
+    p: &crate::project::Project,
+    c: &Component,
+) -> Option<(
+    crate::libcomp::JumperState,
+    JumperFrom,
+    crate::libcomp::Jumper,
+)> {
+    let lc = p.libcomp(crate::project::SELF, &c.of).ok()?;
+    let j = lc.jumper.clone()?;
+    Some(match c.jumper_state {
+        Some(s) => (s, JumperFrom::Component, j),
+        None => (j.default, JumperFrom::Libcomp, j),
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Polarity {
     P,
@@ -1117,6 +1164,7 @@ pub(crate) mod tests {
             pins: BTreeMap::new(),
             tags: BTreeSet::new(),
             refdes_locked: false,
+            jumper_state: None,
         };
         assert_eq!(c.check().len(), 1);
         c.refdes = Some("R5_A".into());
@@ -1197,7 +1245,12 @@ pub(crate) mod tests {
             format_of(NET_KIND, &serde_json::to_value(&plain).unwrap()),
             FORMAT
         );
-        assert_eq!(newest(COMPONENT_KIND), FORMAT_2);
+        // ryueda 16.E: a component's jumper_state is format 3.
+        assert_eq!(newest(COMPONENT_KIND), FORMAT_3);
+        assert_eq!(
+            format_of(COMPONENT_KIND, &serde_json::json!({"jumper_state": "open"})),
+            FORMAT_3
+        );
         assert_eq!(newest(RAIL_KIND), FORMAT_2);
         let bad: Net =
             serde_json::from_value(json!({"name": "SDA", "tags": ["High Voltage"]})).unwrap();

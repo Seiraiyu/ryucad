@@ -3,6 +3,7 @@
 //! the `board.*` commands.
 
 pub mod angle;
+pub mod asks;
 pub mod assembly;
 pub mod clash;
 pub mod cmd;
@@ -11,6 +12,7 @@ pub mod controlled;
 pub mod courtyard;
 pub mod cut;
 pub mod describe;
+pub mod dfa;
 pub mod diff;
 pub mod document;
 pub mod drawcmd;
@@ -55,6 +57,8 @@ pub mod presetcmd;
 pub mod redundant;
 pub mod refsite;
 pub mod render;
+pub mod room;
+pub mod roomcmd;
 pub mod route;
 pub mod routecmd;
 pub mod routeworld;
@@ -72,6 +76,7 @@ pub mod stackupcmd;
 pub(crate) mod testing;
 pub mod text;
 pub mod tunecmd;
+pub mod under;
 pub mod unroute;
 pub mod zcmd;
 

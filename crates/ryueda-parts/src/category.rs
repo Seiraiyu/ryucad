@@ -1,6 +1,6 @@
 //! What kind of part a library component is: a fixed list, written as
 //! `category` or inferred from its prefix. Later stages add categories;
-//! these never change.
+//! these never change. 16.E added `jumper`.
 
 use serde::{Deserialize, Serialize};
 
@@ -26,10 +26,12 @@ pub enum Category {
     TestPoint,
     Switch,
     Fuse,
+    /// A solder, wire or header jumper (ryueda 16.E).
+    Jumper,
     Other,
 }
 
-pub const ALL: [Category; 16] = [
+pub const ALL: [Category; 17] = [
     Category::Resistor,
     Category::Capacitor,
     Category::Inductor,
@@ -45,6 +47,7 @@ pub const ALL: [Category; 16] = [
     Category::TestPoint,
     Category::Switch,
     Category::Fuse,
+    Category::Jumper,
     Category::Other,
 ];
 
@@ -66,6 +69,7 @@ impl Category {
             Category::TestPoint => "test_point",
             Category::Switch => "switch",
             Category::Fuse => "fuse",
+            Category::Jumper => "jumper",
             Category::Other => "other",
         }
     }
@@ -80,10 +84,11 @@ impl Category {
     }
 
     /// The category a reference designator's letters imply (design 347):
-    /// `R`, `C`, `L`, `FB`, `D`, `Q`, `Y`, `J`, `F`, `SW`, `TP`, `U`; anything
-    /// else is `other`.
+    /// `R`, `C`, `L`, `FB`, `D`, `Q`, `Y`, `J`, `F`, `SW`, `TP`, `U`, and `JP`
+    /// and `SJ` for jumpers (ryueda 16.E); anything else is `other`.
     pub fn from_prefix(prefix: &str) -> Category {
         match prefix.to_ascii_uppercase().as_str() {
+            "JP" | "SJ" => Category::Jumper,
             "R" => Category::Resistor,
             "C" => Category::Capacitor,
             "L" => Category::Inductor,
@@ -100,12 +105,14 @@ impl Category {
         }
     }
 
-    /// Categories often generic (a header, a test point): ERC asks them for
-    /// a maker part number only when `erc.json` sets `part_unidentified`.
+    /// Categories often generic (a header, a test point, a solder jumper):
+    /// ERC asks them for a maker part number only when `erc.json` sets
+    /// `part_unidentified`. Jumpers are, as `JP` was `other` before
+    /// ryueda 16.E.
     pub fn often_generic(self) -> bool {
         matches!(
             self,
-            Category::Connector | Category::TestPoint | Category::Other
+            Category::Connector | Category::TestPoint | Category::Other | Category::Jumper
         )
     }
 }
@@ -113,6 +120,23 @@ impl Category {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jumpers_are_inferred_from_jp_and_sj() {
+        assert_eq!(Category::from_prefix("JP"), Category::Jumper);
+        assert_eq!(Category::from_prefix("SJ"), Category::Jumper);
+        assert_eq!(
+            Category::from_prefix("J"),
+            Category::Connector,
+            "J stays a connector"
+        );
+        assert_eq!(Category::parse("jumper"), Some(Category::Jumper));
+        assert_eq!(Category::Jumper.as_str(), "jumper");
+        assert!(
+            Category::Jumper.often_generic(),
+            "a solder jumper has no maker part"
+        );
+    }
 
     #[test]
     fn categories_by_name_and_from_prefixes() {
@@ -153,6 +177,6 @@ mod tests {
         );
         assert!(Category::TestPoint.often_generic());
         assert!(!Category::Tvs.often_generic());
-        assert_eq!(ALL.len(), 16);
+        assert_eq!(ALL.len(), 17);
     }
 }

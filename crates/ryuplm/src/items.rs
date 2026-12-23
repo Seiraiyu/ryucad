@@ -353,6 +353,8 @@ pub fn list(session: &mut Session, ask: &ListAsk) -> Result<Value> {
         _ => listing.order(sort.unwrap_or(Sort::Id)),
     };
     let needle = ask.text.as_deref().map(str::to_lowercase);
+    // The text filter's rows, found in one scan whatever the sort (#1178).
+    let matches = needle.as_deref().map(|t| listing.matching(t));
     let (offset, limit) = (ask.offset.unwrap_or(0), ask.limit.unwrap_or(usize::MAX));
     let mut total = 0usize;
     let mut rows = Vec::new();
@@ -370,7 +372,9 @@ pub fn list(session: &mut Session, ask: &ListAsk) -> Result<Value> {
                 .is_none_or(|m| r.make_buy.as_ref() == Some(m))
             && faults.is_none_or(|errors| if errors { r.errors > 0 } else { r.warnings > 0 })
             && ask.source.as_ref().is_none_or(|s| r.sources.contains(s))
-            && needle.as_ref().is_none_or(|t| r.hay.contains(t.as_str()))
+            && matches
+                .as_ref()
+                .is_none_or(|m| crate::listing::matched(m, k))
             && complying.is_none_or(|(at, st)| match st {
                 Some(s) => r.compliance.get(at) == Some(&s),
                 None => r
@@ -469,7 +473,7 @@ pub(crate) fn current(session: &Session, item: &str, expected: Option<&str>) -> 
     let id = session.catalogue().find(item)?;
     let rev = session.item_revision(&id).unwrap_or_default();
     check_expected(&format!("item {id}"), &rev, expected)?;
-    Ok((id.clone(), session.catalogue().items[&id].clone()))
+    Ok((id.clone(), Item::clone(&session.catalogue().items[&id])))
 }
 
 pub fn edit(

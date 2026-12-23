@@ -143,7 +143,7 @@ pub fn component_json(p: &Project, b: &BlockFiles, id: &Id) -> Result<Value> {
         .iter()
         .map(|(pin, n)| (pin.clone(), json!(write::node_name(p, &b.id, n))))
         .collect();
-    Ok(json!({
+    let mut v = json!({
         "reference": at,
         "path": part_path(&b.id, Part::Component, id),
         "component": c,
@@ -151,12 +151,18 @@ pub fn component_json(p: &Project, b: &BlockFiles, id: &Id) -> Result<Value> {
         "connection_names": names,
         "faults": fault::list(&l.faults),
         "revision": b.revision,
-    }))
+    });
+    if let Some((state, from, _)) = conn::jumper_state_of(p, c) {
+        v["jumper"] = json!({"state": state.as_str(), "from": from.as_str()});
+    }
+    Ok(v)
 }
 
 /// What a request gives of a component; an edit keeps what it leaves
 /// out, and an empty text clears a field.
-#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 #[serde(deny_unknown_fields)]
 pub struct ComponentFields {
     /// `<id>` or `lib/<alias>/libcomp/<id>`.
@@ -172,6 +178,10 @@ pub struct ComponentFields {
     /// Merged into the parameters; `null` removes one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parameters: Option<Map<String, Value>>,
+    /// A jumper's state: `open`, `bridged`, or `default` for its library
+    /// component's (ryueda 16.E).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jumper_state: Option<String>,
 }
 
 /// Writes `f` over `c`, as placed in the project.
@@ -207,6 +217,26 @@ pub(crate) fn fill(p: &Project, c: &mut Component, f: &ComponentFields) -> Resul
     if let Some(params) = &f.parameters {
         merge_params(&mut c.parameters, params)?;
     }
+    if let Some(state) = &f.jumper_state {
+        let bad = |m: String| Error::new(Code::InvalidParam, m).with("param", "jumper_state");
+        let lc = p.libcomp(SELF, &c.of)?;
+        if lc.jumper.is_none() {
+            return Err(bad(format!(
+                "{} isn't a jumper: its library component has no jumper",
+                c.refdes.as_deref().unwrap_or("the component")
+            )));
+        }
+        c.jumper_state = match state.as_str() {
+            "default" => None,
+            "open" => Some(crate::libcomp::JumperState::Open),
+            "bridged" => Some(crate::libcomp::JumperState::Bridged),
+            s => {
+                return Err(bad(format!(
+                    "a jumper's state is open, bridged or default, not {s}"
+                )));
+            }
+        };
+    }
     Ok(())
 }
 
@@ -241,6 +271,7 @@ pub fn component_add(
         pins: BTreeMap::new(),
         tags: Default::default(),
         refdes_locked: false,
+        jumper_state: None,
     };
     fill(
         p,
@@ -1065,7 +1096,9 @@ pub fn instance_add(
 }
 
 /// What `instance.edit` changes; what it leaves out stays.
-#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 #[serde(deny_unknown_fields)]
 pub struct InstanceFields {
     /// By port: a node as text, or `null` to unconnect.
