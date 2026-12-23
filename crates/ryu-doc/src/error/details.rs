@@ -121,6 +121,11 @@ pub const COMMON: &[Key] = &[
         Arr,
         "The faults found; a write refused for the faults it would leave has them under the first one's code.",
     ),
+    key(
+        "design",
+        Kind::Str,
+        "The design the request read: a design's refusal, whatever its code, names it.",
+    ),
 ];
 
 use Kind::{Any, Arr, Bool, Num, Obj, Str};
@@ -284,7 +289,6 @@ details! {
         key("before", Str, "The feature to insert before."),
         key("finding", Str, "The finding asked for."),
         key("mpn", Str, "The manufacturer part number asked for."),
-        key("design", Str, "The design asked for."),
         key("index", Num, "The index asked for."),
         key("property", Str, "The property asked for."),
         key("folder", Str, "The folder asked for."),
@@ -1127,7 +1131,6 @@ details! {
     NetAmbiguous => [
         key("reference", Str, "The net as written."),
         key("nets", Arr, "Each net it names: `{id, name}`, by ID."),
-        key("design", Str, "The design whose nets were searched, for a design's net."),
         key("block", Str, "The block whose nets were searched, for a block's net."),
     ],
     // ryueda-release 3p2.C.

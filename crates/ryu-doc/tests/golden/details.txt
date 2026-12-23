@@ -6,6 +6,7 @@ common
   op num In a batch, the index of the op that failed.
   method str In a batch, the method of the op that failed.
   faults arr The faults found; a write refused for the faults it would leave has them under the first one's code.
+  design str The design the request read: a design's refusal, whatever its code, names it.
 
 invalid_document exit 1 "Invalid document"
   entity str The entity at fault.
@@ -158,7 +159,6 @@ not_found exit 1 "Not found"
   before str The feature to insert before.
   finding str The finding asked for.
   mpn str The manufacturer part number asked for.
-  design str The design asked for.
   index num The index asked for.
   property str The property asked for.
   folder str The folder asked for.
@@ -320,7 +320,6 @@ label_not_found exit 1 "Label not found"
 net_ambiguous exit 1 "Net ambiguous"
   reference str The net as written.
   nets arr Each net it names: `{id, name}`, by ID.
-  design str The design whose nets were searched, for a design's net.
   block str The block whose nets were searched, for a block's net.
 
 import_exists exit 1 "Import exists"
