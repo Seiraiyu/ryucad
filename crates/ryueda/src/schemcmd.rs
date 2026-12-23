@@ -944,7 +944,9 @@ fn block_description(
 }
 
 /// How `render` answers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Format {
     Svg,
@@ -952,7 +954,7 @@ pub enum Format {
 }
 
 /// A picture asked of a dry run (`place --dry-run --render FILE`).
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 pub struct RenderAsk {
     pub format: Format,
     #[serde(default, skip_serializing_if = "Option::is_none")]

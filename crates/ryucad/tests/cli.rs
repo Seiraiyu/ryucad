@@ -916,6 +916,113 @@ fn sketches_from_the_cli() {
     assert_eq!(p.ok(&["doctor"])["healthy"], true);
 }
 
+/// Picking by geometry from the CLI (#1636): `inspect --edges` and
+/// `--faces`, and `query:` where a reference is taken, written as names.
+#[test]
+fn queries_pick_edges_and_faces_from_the_cli() {
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    p.ok(&["part", "create", "housing"]);
+    p.ok(&[
+        "feature",
+        "add",
+        "housing",
+        "box",
+        "--id",
+        "flange",
+        "--param",
+        "x=80",
+        "--param",
+        "y=80",
+        "--param",
+        "z=10",
+        "--origin=-40,-40,0",
+    ]);
+    p.ok(&[
+        "feature",
+        "add",
+        "housing",
+        "cylinder",
+        "--id",
+        "boss",
+        "--radius",
+        "25",
+        "--param",
+        "height=30",
+        "--origin",
+        "0,0,10",
+        "--operation",
+        "join",
+        "--target",
+        "flange",
+    ]);
+    let v = p.ok(&[
+        "inspect",
+        "housing",
+        "--edges",
+        "type=circle radius=25mm z=10mm",
+    ]);
+    assert_eq!(v["count"], 1, "{v}");
+    let root = v["matches"][0]["reference"].as_str().unwrap().to_owned();
+    assert_eq!(v["matches"][0]["centre_value"], "(0 mm, 0 mm, 10 mm)");
+    let v = p.ok(&[
+        "inspect",
+        "housing",
+        "--faces",
+        "type=plane normal=+z z=max",
+    ]);
+    assert_eq!(v["count"], 1, "{v}");
+    let f = p.ok(&[
+        "feature",
+        "add",
+        "housing",
+        "fillet",
+        "--id",
+        "root",
+        "--radius",
+        "3",
+        "--edge",
+        "query:type=circle radius=25mm z=10mm",
+    ]);
+    assert_eq!(
+        f["feature"]["groups"][0]["edges"],
+        serde_json::json!([root])
+    );
+    // One face where two match: refused with both, never guessed.
+    let e = p.fails(
+        &[
+            "feature",
+            "add",
+            "housing",
+            "sketch",
+            "--face",
+            "query:type=plane normal=+z",
+        ],
+        "reference_query_ambiguous",
+        1,
+    );
+    assert_eq!(e["details"]["matches"].as_array().unwrap().len(), 2);
+    p.fails(
+        &["inspect", "housing", "--edges", "colour=red"],
+        "query_invalid",
+        1,
+    );
+    // Edited to a query: written as the names it matches.
+    let e = p.ok(&[
+        "feature",
+        "edit",
+        "housing",
+        "root",
+        "--edge",
+        "query:type=circle radius=25mm z=max",
+    ]);
+    assert_eq!(
+        e["feature"]["groups"][0]["edges"].as_array().unwrap().len(),
+        1,
+        "{e}"
+    );
+}
+
 #[test]
 fn sketches_are_drawn_from_the_cli() {
     let p = Pair::new();
@@ -12441,6 +12548,78 @@ fn print_request_is_the_op_a_batch_takes() {
         e["message"].as_str().unwrap().contains("sends no request"),
         "{e}"
     );
+}
+
+/// #1196: ryucad's JSON flags read `@FILE` relative to `-C`'s folder
+/// and `-` from stdin, sending what the inline JSON sends; a text value
+/// from a file or stdin loses its line ending; stdin is read once.
+#[test]
+fn json_flags_read_files_and_stdin() {
+    let dir = tempfile::tempdir().unwrap();
+    let sub = dir.path().join("sub");
+    fs::create_dir(&sub).unwrap();
+    let drives = r#"[{"mate": "hinge", "angle": {"from": "-6 deg", "to": "6 deg"}}]"#;
+    fs::write(sub.join("drives.json"), drives).unwrap();
+    let print = |args: &[&str], stdin: &str| -> Value {
+        let out = Command::cargo_bin("ryucad")
+            .unwrap()
+            .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+            .env("RYUCAD_NO_DAEMON", "1")
+            .env("RYUCAD_RUNTIME_DIR", dir.path().join("run"))
+            .env("RYUCAD_CONFIG_DIR", dir.path().join("config"))
+            .current_dir(dir.path())
+            .args(args)
+            .write_stdin(stdin)
+            .output()
+            .unwrap();
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let save = [
+        "--print-request",
+        "motion",
+        "save",
+        "arm",
+        "swing",
+        "--drives",
+    ];
+    let inline = print(&[&save[..], &[drives]].concat(), "");
+    assert_eq!(inline["result"]["method"], "motion.save", "{inline}");
+    let file = print(&[&["-C", "sub"][..], &save, &["@drives.json"]].concat(), "");
+    assert_eq!(file, inline);
+    let piped = print(&[&save[..], &["-"]].concat(), drives);
+    assert_eq!(piped, inline);
+    // Relative to -C's folder, not the process's: not found without it.
+    let e = print(&[&save[..], &["@drives.json"]].concat(), "");
+    assert_eq!(e["error"]["code"], "io", "{e}");
+    // A value that isn't JSON is its text, line ending dropped; JSON is JSON.
+    let id = "parts/p/features/b.json#/params/x";
+    let resolve = ["--print-request", "merge", "resolve", id, "--value", "-"];
+    let v = print(&resolve, "13 mm\n");
+    assert_eq!(
+        v["result"]["params"]["resolutions"][0]["value"], "13 mm",
+        "{v}"
+    );
+    let v = print(&resolve, "{\"a\": 1}\n");
+    assert_eq!(
+        v["result"]["params"]["resolutions"][0]["value"],
+        json!({"a": 1}),
+        "{v}"
+    );
+    // Stdin once a command.
+    let e = print(
+        &[
+            "--print-request",
+            "assembly",
+            "solve",
+            "arm",
+            "--mate",
+            "-",
+            "--mate",
+            "-",
+        ],
+        r#"{"form": "revolute"}"#,
+    );
+    assert_eq!(e["error"]["code"], "invalid_param", "{e}");
 }
 
 #[test]

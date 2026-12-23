@@ -114,7 +114,7 @@ pub const COMMON: &[Key] = &[
     key(
         "method",
         Kind::Str,
-        "In a batch, the method of the op that failed.",
+        "The method at fault: in a batch, the failed op's; for a param read from the wire, its request's (ryueda 15.C).",
     ),
     key(
         "faults",
@@ -367,6 +367,8 @@ details! {
         key("entity", Str, "The entity at fault."),
         key("reason", Str, "Why, as a word agents branch on (`shadows_builtin`)."),
         key("known", Arr, "The names accepted."),
+        key("wanted", Any, "What would have been accepted, for a request's param read from the wire (ryueda 15.C)."),
+        alias("expected", "wanted"),
         key("line", Num, "The line at fault, from 1 (a batch file's JSON lines, ryueda 15.B)."),
         key("eco", Str, "The ECO whose file is at fault."),
         key("design", Str, "The design whose file is at fault."),
@@ -424,6 +426,8 @@ details! {
         key("entity", Str, "The entity it reads."),
         key("solid", Str, "The solid it reads."),
         key("view", Str, "The view it reads."),
+        key("role", Str, "The role that holds the reference, when a reference reads it."),
+        key("reference", Str, "The reference, as <part>/<feature>/<name>."),
     ],
     RebuildFailed => [
         key("feature", Str, "The feature that failed."),
@@ -2392,6 +2396,7 @@ details! {
         key("at", Num, "Its byte offset in the text form, when it was text."),
         key("keys", Arr, "The keys a query takes, when the key was unknown."),
         key("kinds", Arr, "The kinds `kind` takes, when the kind was unknown."),
+        key("query", Str, "ryucad: the whole query, as given (#1636)."),
     ],
     FieldUnbounded => [
         key("feature", Str, "The field feature; `pointer` is the node with no bound."),
@@ -2411,6 +2416,13 @@ details! {
     EnsureEmptiesPart => [
         key("part", Str, "The part the ensure names."),
         key("features", Num, "How many features it holds, which the ensure would delete."),
+    ],
+    ReferenceQueryEmpty => [
+        key("query", Str, "The query, after `query:`; `pointer` is the field that held it."),
+    ],
+    ReferenceQueryAmbiguous => [
+        key("query", Str, "The query, after `query:`; `pointer` is the field that held it."),
+        key("matches", Arr, "Every reference it matched, sorted."),
     ],
 }
 
@@ -2744,6 +2756,22 @@ pub fn golden() -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_wire_fault_declares_what_it_wanted() {
+        assert_eq!(alias_of(Code::InvalidDocument, "expected"), Some("wanted"));
+        let keys: Vec<&str> = keys(Code::InvalidDocument)
+            .unwrap()
+            .iter()
+            .map(|k| k.name)
+            .collect();
+        assert!(
+            keys.contains(&"wanted") && keys.contains(&"known"),
+            "{keys:?}"
+        );
+        // `method` is common: a batch's op and a wire request's params alike.
+        assert!(find(Code::InvalidDocument, "method").is_some());
+    }
 
     #[test]
     fn each_kind_admits_its_values() {
