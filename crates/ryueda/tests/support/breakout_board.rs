@@ -3,7 +3,9 @@
 //! `scripts/board-round/fixture.py` took them from its call log (undone
 //! writes left out, every ID the round was answered pinned with `--id`).
 //! Replayed after `breakout::script()`, the board is DRC clean and
-//! exports. Change it by running a round again, not by hand.
+//! exports. Change it by running a round again, not by hand. The last
+//! two writes (#1292) aren't the round's: they move C1's designator and
+//! hide J1's, which crossed the outline.
 
 #![allow(dead_code)]
 
@@ -112,6 +114,20 @@ pub fn script() -> Vec<Vec<String>> {
             "--outline",
             "{\"start\":[\"0\",\"0\"],\"edges\":[{\"type\":\"line\",\"to\":[\"16.3\",\"0\"]},{\"type\":\"line\",\"to\":[\"16.3\",\"10.7\"]},{\"type\":\"line\",\"to\":[\"0\",\"10.7\"]},{\"type\":\"line\",\"to\":[\"0\",\"0\"]}]}",
         ],
+        // Not the round's (#1292): C1's and J1's designators crossed the
+        // outline (silk_off_board). C1's goes where main's 16.B put it,
+        // turned; J1's is hidden, as there (no room within 3 mm).
+        &[
+            "board",
+            "place",
+            "q7smdsgi6u",
+            "C1",
+            "--ref-at",
+            "0,-2.2975",
+            "--ref-rotation",
+            "90",
+        ],
+        &["board", "place", "q7smdsgi6u", "J1", "--ref-hide"],
     ];
     commands
         .iter()
