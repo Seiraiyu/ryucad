@@ -28943,3 +28943,43 @@ fn place_align_pin_to_pin() {
         "{s:?}"
     );
 }
+
+/// ryueda 15.E (#1481 item 5): releasing instructions re-places only the
+/// parts they named; every other part keeps its place to the nanometre.
+#[test]
+fn releasing_instructions_moves_only_their_parts() {
+    let p = Pair::breakout();
+    let placed = || -> Value {
+        let l: Value = serde_json::from_slice(
+            &fs::read(p.direct.join("board/blocks/breakout/layout.json")).unwrap(),
+        )
+        .unwrap();
+        l["placed"].clone()
+    };
+    p.ok(&["layout"]);
+    let v = p.ok(&[
+        "place",
+        "breakout",
+        "beside R1 J1 right",
+        "near C2 U2",
+        "net SDA label",
+        "align J1 U2 row",
+    ]);
+    assert_eq!(v["added"], json!(["i1", "i2", "i3", "i4"]), "{v}");
+    let before = placed();
+    p.ok(&["place", "breakout", "release i1", "release i4"]);
+    let after = placed();
+    // i1 and i4 name J1, R1 and U2; nothing else moves. U2 is also what
+    // the lasting i2 (near C2 U2) is near: it keeps its place too, where
+    // it was thrown back 210 mm to where it stood before i4, and i2 broke.
+    for (k, was) in before.as_object().unwrap() {
+        if ["j1", "r1"].contains(&k.as_str()) {
+            continue;
+        }
+        assert_eq!(&after[k], was, "{k} moved");
+    }
+    let list = p.ok(&["place", "breakout", "--list"]);
+    for i in list["instructions"].as_array().unwrap() {
+        assert_eq!(i["state"], "held", "{list}");
+    }
+}
