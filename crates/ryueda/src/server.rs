@@ -635,6 +635,18 @@ pub(crate) fn working(
     job: &ryu_session::job::Job,
 ) -> Result<Answer> {
     match req {
+        Request::SymbolRender {
+            symbol,
+            theme,
+            scale,
+            format,
+        } => libcmd::symbol_render(
+            session.project(),
+            &symbol,
+            theme.unwrap_or_default(),
+            format,
+            scale,
+        ),
         Request::FootprintRender {
             footprint,
             layers,
@@ -2043,6 +2055,15 @@ fn dispatch(
         }
         Request::FootprintShow { footprint } => {
             libcmd::footprint_show(session.project(), &footprint)
+        }
+        Request::FootprintScene { footprint } => {
+            libcmd::footprint_scene(session.project(), &footprint)
+        }
+        Request::SymbolScene { symbol, theme } => {
+            libcmd::symbol_scene(session.project(), &symbol, theme.unwrap_or_default())
+        }
+        Request::LibcompDatasheet { libcomp } => {
+            libcmd::libcomp_datasheet(session.project(), &libcomp)
         }
         Request::FootprintList { library } => {
             libcmd::footprint_list(session.project(), library.as_deref())
@@ -4145,6 +4166,7 @@ fn dispatch(
         | Request::BoardExport { .. }
         | Request::BoardScene { .. }
         | Request::FootprintRender { .. }
+        | Request::SymbolRender { .. }
         | Request::CommentAdd { .. }
         | Request::CommentApply { .. }
         | Request::Assuming { .. }

@@ -258,6 +258,7 @@ pub(crate) fn component(
         value: String::new(),
         description: String::new(),
         datasheet: String::new(),
+        maker_datasheet: String::new(),
         parameters: BTreeMap::new(),
         manufacturer: String::new(),
         mpn: String::new(),

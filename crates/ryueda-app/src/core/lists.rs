@@ -92,6 +92,9 @@ pub struct Properties {
     pub naming: Vec<String>,
     /// A harness's members (plan 18.C), each a reference to highlight.
     pub members: Vec<(String, String)>,
+    /// A component's datasheet links, title and URL, the maker's first
+    /// (ryueda 19.E).
+    pub links: Vec<(String, String)>,
 }
 
 impl Properties {
@@ -135,6 +138,10 @@ impl Properties {
     /// `libcomp.show` of the component's library part.
     pub fn libcomp(&mut self, v: &Value) {
         let l = &v["libcomp"];
+        self.links = crate::core::library::datasheets(v)
+            .into_iter()
+            .map(|(t, u)| (t.to_owned(), u))
+            .collect();
         self.row("Manufacturer", &l["manufacturer"]);
         self.row("MPN", &l["mpn"]);
         let offers: Vec<String> = l["offers"]
