@@ -1782,6 +1782,12 @@ details! {
         key("points", Arr, "The path's points, [[x, y], …] nm."),
         key("rule", Str, "Where that came from."),
     ],
+    PinUnconnected => [
+        key("pin", Str, "The schematic pin's number."),
+        key("pad", Str, "On a board: the footprint pad that pin lands on (ryueda 16.F)."),
+        key("part", Str, "On a board: its part, by designator (ryueda 16.F)."),
+        key("board", Str, "On a board: the board's ID (ryueda 16.F)."),
+    ],
     RouteViaCount => [
         key("net", Str, "The net."),
         key("count", Num, "How many vias it holds."),

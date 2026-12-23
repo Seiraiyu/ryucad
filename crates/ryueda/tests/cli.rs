@@ -4917,6 +4917,58 @@ fn check_report(p: &Pair, args: &[&str]) -> Value {
     }
 }
 
+/// ryueda 16.F (Q2382): a placed part's pin on no net is said once by
+/// `check`, on the board, where its pad is; ERC alone still says it, and
+/// a waiver of ERC's finding quiets the board's too.
+#[test]
+fn check_says_an_unconnected_pin_once() {
+    let p = Pair::buck_board();
+    p.ok(&["disconnect", "buck/r9/2", "--allow-errors"]);
+    let erc = p.ok(&["erc"]);
+    let on_erc: Vec<Value> = erc["designs"][0]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["code"] == "pin_unconnected")
+        .cloned()
+        .collect();
+    assert_eq!(on_erc.len(), 1, "{erc}");
+    let pin_ref = on_erc[0]["refs"][0].clone();
+    let pins = |r: &Value| -> (Vec<Value>, Vec<Value>) {
+        let of = |list: &Value| -> Vec<Value> {
+            list.as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|d| d["findings"].as_array().unwrap().clone())
+                .filter(|f| f["code"] == "pin_unconnected")
+                .collect()
+        };
+        (of(&r["erc"]["designs"]), of(&r["boards"]))
+    };
+    let report = check_report(&p, &["check"]);
+    let (erc_side, board_side) = pins(&report);
+    assert!(erc_side.is_empty(), "{report}");
+    assert_eq!(board_side.len(), 1, "{report}");
+    let f = &board_side[0];
+    assert_eq!(
+        (
+            &f["details"]["pin"],
+            &f["details"]["pad"],
+            &f["details"]["part"]
+        ),
+        (&json!("2"), &json!("2"), &json!("R9")),
+        "{f}"
+    );
+    assert!(f["refs"].as_array().unwrap().contains(&pin_ref), "{f}");
+    // Waived in ERC, gone from both.
+    let id = on_erc[0]["id"].as_str().unwrap().to_owned();
+    p.ok(&["erc", "waive", &id, "--reason", "a spare pin"]);
+    let report = check_report(&p, &["check"]);
+    let (erc_side, board_side) = pins(&report);
+    assert!(board_side.is_empty(), "{report}");
+    assert!(erc_side.iter().all(|f| !f["waived"].is_null()), "{report}");
+}
+
 /// `check --sims` (ryueda 12.C), in process and through the daemon: every
 /// testbench run, a `sims` section with each one's verdict and findings,
 /// its unwaived errors counted; `erc configure --check-sims true` asks

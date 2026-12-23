@@ -759,6 +759,7 @@ mod tests {
                 dnp: false,
                 jumper: None,
                 jumper_kind: None,
+                unconnected: Default::default(),
             },
             Some(fp),
         )

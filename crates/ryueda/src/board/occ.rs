@@ -34,6 +34,10 @@ pub struct OccData {
     /// How its jumper is made: a solder jumper is copper, not a part to
     /// place or buy (ryueda 16.E).
     pub jumper_kind: Option<crate::libcomp::JumperKind>,
+    /// Each pad of a pin in its symbol that is on no net and not marked
+    /// not connected: the pin's number and its ERC reference, by which
+    /// `check` keeps one finding (ryueda 16.F).
+    pub unconnected: BTreeMap<String, (String, String)>,
 }
 
 /// One occurrence of the board's design: its data, shared with the
@@ -138,12 +142,20 @@ impl Held {
         let mut at: BTreeMap<(LibRef, LibRef), usize> = BTreeMap::new();
         let mut errors: Vec<Option<Error>> = Vec::new();
         let mut occs = Vec::with_capacity(n.occurrences.len());
-        for o in &n.occurrences {
+        for (c, o) in n.occurrences.iter().enumerate() {
             let mut nets = BTreeMap::new();
-            for pin in &o.pins {
-                if let Some(i) = pin.net {
+            let mut unconnected = BTreeMap::new();
+            for (i, pin) in o.pins.iter().enumerate() {
+                if let Some(net) = pin.net {
                     for pad in &pin.pads {
-                        nets.insert(pad.clone(), local(design, &n.nets[i].id));
+                        nets.insert(pad.clone(), local(design, &n.nets[net].id));
+                    }
+                } else if pin.in_symbol
+                    && !pin.nc
+                    && pin.ty != Some(crate::symbol::PinType::NoConnect)
+                {
+                    for pad in &pin.pads {
+                        unconnected.insert(pad.clone(), (pin.number.clone(), n.pin_ref(c, i)));
                     }
                 }
             }
@@ -187,6 +199,7 @@ impl Held {
                     (*state, groups)
                 }),
                 jumper_kind: o.jumper.as_ref().map(|(_, j)| j.kind),
+                unconnected,
             };
             occs.push((Arc::new(data), fp));
         }

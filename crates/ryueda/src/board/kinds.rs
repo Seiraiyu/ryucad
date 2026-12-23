@@ -1098,7 +1098,13 @@ pub const ALTIUM: &[(&str, &str, Status)] = &[
         "Electrical",
         Status::NotApplicable("net_open is always judged; it isn't a rule"),
     ),
-    ("Un-Connected Pin", "Electrical", Status::Planned("16.F")),
+    (
+        "Un-Connected Pin",
+        "Electrical",
+        Status::NotApplicable(
+            "pin_unconnected is always judged on the board (16.F); it isn't a rule",
+        ),
+    ),
     (
         "Modified Polygon",
         "Electrical",

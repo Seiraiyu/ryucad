@@ -1150,6 +1150,53 @@ pub fn report(design: &Id, findings: &[Finding]) -> Value {
     })
 }
 
+/// `check`'s ERC report without each `pin_unconnected` a board gives too,
+/// by the pin's reference among the board finding's: the board's is
+/// kept, since it locates the pad (ryueda 16.F, Q2382). The counts drop
+/// with the findings.
+pub fn without_board_pins(erc: &mut Value, boards: &[Value]) {
+    let on_board: BTreeSet<&str> = boards
+        .iter()
+        .flat_map(|b| b["findings"].as_array().into_iter().flatten())
+        .filter(|f| f["code"] == "pin_unconnected")
+        .flat_map(|f| f["refs"].as_array().into_iter().flatten())
+        .filter_map(Value::as_str)
+        .collect();
+    if on_board.is_empty() {
+        return;
+    }
+    let (mut errors, mut warnings) = (0u64, 0u64);
+    for d in erc["designs"].as_array_mut().into_iter().flatten() {
+        let (mut e, mut w, mut waived) = (0u64, 0u64, 0u64);
+        if let Some(list) = d["findings"].as_array_mut() {
+            list.retain(|f| {
+                let gone = f["code"] == "pin_unconnected"
+                    && f["refs"][0].as_str().is_some_and(|r| on_board.contains(r));
+                if gone {
+                    match (f["waived"].is_null(), f["severity"].as_str()) {
+                        (false, _) => waived += 1,
+                        (true, Some("error")) => e += 1,
+                        (true, _) => w += 1,
+                    }
+                }
+                !gone
+            });
+        }
+        for (key, n) in [("errors", e), ("warnings", w), ("waived", waived)] {
+            if n > 0 {
+                d[key] = json!(d[key].as_u64().unwrap_or(0).saturating_sub(n));
+            }
+        }
+        errors += e;
+        warnings += w;
+    }
+    for (key, n) in [("errors", errors), ("warnings", warnings)] {
+        if n > 0 {
+            erc[key] = json!(erc[key].as_u64().unwrap_or(0).saturating_sub(n));
+        }
+    }
+}
+
 /// `erc`: every design's findings (or the one named), each design whose
 /// netlist is refused with its error.
 pub fn erc(p: &Project, design: Option<&str>) -> Result<Value> {
@@ -1487,7 +1534,7 @@ pub fn check_project(
     let linted = documents;
     let documents = documents.unwrap_or_default();
     let faults = p.faults();
-    let erc = erc(p, None)?;
+    let mut erc = erc(p, None)?;
     let schematic = schematic_warnings(p);
     let symbols = crate::symlint::faults(p, &crate::lint::prefs(p));
     let mut style = crate::stylelint::faults(p, &crate::lint::prefs(p));
@@ -1498,6 +1545,7 @@ pub fn check_project(
     let deps_errors = deps.iter().filter(|f| f["severity"] == "error").count() as u64;
     let bom_errors = bom.iter().filter(|f| f["severity"] == "error").count() as u64;
     let boards = crate::board::drc::section(p);
+    without_board_pins(&mut erc, &boards);
     let board_errors: u64 = boards
         .iter()
         .map(|b| b["errors"].as_u64().unwrap_or(0))

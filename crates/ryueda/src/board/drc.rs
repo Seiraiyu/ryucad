@@ -5955,6 +5955,60 @@ fn via_counts(find: &Find, board: &str, rules: &Rules) -> Vec<Finding> {
 /// cut-outs (`ryu_copper::measure::creepage`); shorter than the rule is a
 /// finding with the path. Inner layers are under dielectric: not judged.
 /// Layers run under rayon; findings in layer order.
+/// ryueda 16.F (Q2382): a placed part's pad whose schematic pin is on no
+/// net and not marked not connected, on a part some of whose pins are
+/// netted: ERC's `pin_unconnected`, located on the board, at the severity
+/// `erc.json` sets and gone where it waives ERC's. Its references hold
+/// the pin's ERC reference, by which `check` keeps this one.
+pub(crate) fn pins_unconnected(
+    board: &str,
+    design: &crate::id::Id,
+    occs: &[Occ],
+    s: &BoardShapes,
+    erc: &crate::erc::Config,
+) -> Vec<Finding> {
+    let severity = match erc.severity.get("pin_unconnected") {
+        Some(crate::erc::Level::Off) => return Vec::new(),
+        Some(crate::erc::Level::Error) => Severity::Error,
+        _ => Severity::Warning,
+    };
+    let by: BTreeMap<&str, &Occ> = occs
+        .iter()
+        .filter(|o| !o.nets.is_empty() && !o.unconnected.is_empty())
+        .map(|o| (o.reference.as_str(), o))
+        .collect();
+    let mut out = Vec::new();
+    if by.is_empty() {
+        return out;
+    }
+    for p in &s.pads {
+        let Some(o) = by.get(p.occurrence.as_str()) else {
+            continue;
+        };
+        let Some((pin, erc_ref)) = p.number.as_deref().and_then(|n| o.unconnected.get(n)) else {
+            continue;
+        };
+        let id =
+            crate::erc::finding_id(Code::PinUnconnected, design, std::slice::from_ref(erc_ref));
+        if erc.waivers.contains_key(&id) {
+            continue;
+        }
+        out.push(finding(
+            Code::PinUnconnected,
+            severity,
+            board,
+            vec![p.reference.clone(), erc_ref.clone()],
+            format!(
+                "pad {} of {} is pin {pin}, on no net and not marked not connected",
+                p.pad,
+                o.label()
+            ),
+            json!({"pin": pin, "pad": p.pad, "part": o.label(), "board": board}),
+        ));
+    }
+    out
+}
+
 pub(crate) fn creepage(
     conn: &Connectivity,
     s: &BoardShapes,
@@ -6308,6 +6362,10 @@ struct Ctx<'a> {
     /// The pour gaps clearance and hole clearance read and make (plan
     /// 1478 addendum 7).
     pours: PourCache,
+    /// The board's design, and `erc.json`: `pin_unconnected` on the board
+    /// keeps ERC's severity and waivers (ryueda 16.F).
+    design: &'a crate::id::Id,
+    erc: crate::erc::Config,
 }
 
 type Rule = fn(&Ctx) -> Vec<Finding>;
@@ -6324,7 +6382,7 @@ thread_local! {
 #[cfg(test)]
 pub(crate) const RULES_LEN: usize = RULES.len();
 
-const RULES: [Rule; 49] = [
+const RULES: [Rule; 50] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance_by(c.conn, c.rules, c.scope, Some(&c.pours)),
@@ -6461,6 +6519,7 @@ const RULES: [Rule; 49] = [
         via_stubs(c.shapes, &c.stackup, &pours, c.board, c.rules)
     },
     |c| creepage(c.conn, c.shapes, c.board, c.rules),
+    |c| pins_unconnected(c.board, c.design, c.occs, c.shapes, &c.erc),
 ];
 
 /// Every code DRC's rules give (ryueda 23.A, #1746): the codes a board's
@@ -6516,6 +6575,7 @@ pub const RAISES: &[Code] = &[
     Code::DrcDelay,
     Code::DrcPairPhase,
     Code::DrcCreepage,
+    Code::PinUnconnected,
     Code::DrcMaskClearance,
     Code::DrcMaskOnPad,
     Code::DrcMaskSliver,
@@ -6795,6 +6855,8 @@ pub(crate) fn check_edit(
             measured: dirty_set.and_then(PourCache::measured),
             made: Default::default(),
         },
+        design: &file.design,
+        erc: crate::erc::config(p),
     };
     drop(ctxs);
     // Each rule's profile stage, in `RULES`' order.
@@ -6850,6 +6912,7 @@ pub(crate) fn check_edit(
         "rule.parallel",
         "rule.via_stubs",
         "rule.creepage",
+        "rule.pins_unconnected",
     ];
     let ran = std::sync::atomic::AtomicUsize::new(0);
     let mut raw: Vec<Finding> = RULES
@@ -11429,6 +11492,69 @@ mod tests {
 
     /// ryueda 16.F: two pads of nets a creepage rule holds, 2 mm apart,
     /// on a 20 x 10 mm board with `cuts`.
+    fn occ_of(reference: &str, nets: &[&str], open: &[&str]) -> crate::board::occ::OccData {
+        crate::board::occ::OccData {
+            reference: reference.into(),
+            refdes: Some(reference.to_uppercase()),
+            value: None,
+            footprint_ref: None,
+            footprint_error: None,
+            nets: nets
+                .iter()
+                .map(|p| (p.to_string(), "a".to_owned()))
+                .collect(),
+            dnp: false,
+            jumper: None,
+            jumper_kind: None,
+            unconnected: open
+                .iter()
+                .map(|p| (p.to_string(), (p.to_string(), format!("d:{reference}/{p}"))))
+                .collect(),
+        }
+    }
+
+    /// ryueda 16.F (Q2382): a pad whose pin is on no net is
+    /// `pin_unconnected` on the board, naming its pad, pin and part; a pin
+    /// marked not connected (never in `unconnected`) and a part with no
+    /// netted pin are clean, and `erc.json` turns it off or waives it.
+    #[test]
+    fn a_pad_whose_pin_is_on_no_net_is_pin_unconnected() {
+        let mut s = crate::board::testing::board(10 * MM, 10 * MM);
+        s.smd("u1", "1", (2 * MM, 5 * MM), (MM, MM), Some("a"))
+            .smd("u1", "2", (3 * MM, 5 * MM), (MM, MM), None)
+            .smd("u2", "1", (5 * MM, 5 * MM), (MM, MM), None)
+            .smd("u3", "1", (7 * MM, 5 * MM), (MM, MM), Some("a"))
+            .smd("u3", "2", (8 * MM, 5 * MM), (MM, MM), None);
+        let occs = [
+            Occ::new(occ_of("u1", &["1"], &["2"]), None),
+            Occ::new(occ_of("u2", &[], &["1"]), None),
+            Occ::new(occ_of("u3", &["1"], &[]), None),
+        ];
+        let d = crate::id::Id::parse("d", "design").unwrap();
+        let mut erc = crate::erc::Config::default();
+        let f = pins_unconnected("b", &d, &occs, &s, &erc);
+        assert_eq!(codes(&f), [Code::PinUnconnected], "{f:?}");
+        assert_eq!(f[0].severity, Severity::Warning);
+        assert_eq!(f[0].refs, ["b:u1/2", "d:u1/2"]);
+        assert_eq!(
+            f[0].details,
+            json!({"pin": "2", "pad": "2", "part": "U1", "board": "b"})
+        );
+        let id = crate::erc::finding_id(Code::PinUnconnected, &d, &["d:u1/2".into()]);
+        erc.waivers.insert(
+            id,
+            serde_json::from_value(json!({"reason": "spare", "by": "agent"})).unwrap(),
+        );
+        assert!(
+            pins_unconnected("b", &d, &occs, &s, &erc).is_empty(),
+            "waived"
+        );
+        erc.waivers.clear();
+        erc.severity
+            .insert("pin_unconnected".into(), crate::erc::Level::Off);
+        assert!(pins_unconnected("b", &d, &occs, &s, &erc).is_empty(), "off");
+    }
+
     fn hv(cuts: &[(i64, i64, i64, i64)], layers: usize) -> BoardShapes {
         let mut s = crate::board::testing::cut_board(20 * MM, 10 * MM, cuts);
         s.layers(layers);

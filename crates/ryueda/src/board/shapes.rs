@@ -1352,6 +1352,7 @@ pub fn footprint_alone(f: &Footprint) -> BoardShapes {
             dnp: false,
             jumper: None,
             jumper_kind: None,
+            unconnected: Default::default(),
         },
         Some(f),
     );
@@ -4376,6 +4377,7 @@ pub(crate) mod tests {
                     dnp: false,
                     jumper: None,
                     jumper_kind: None,
+                    unconnected: Default::default(),
                 },
                 Some(&f),
             );
