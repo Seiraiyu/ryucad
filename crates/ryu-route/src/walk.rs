@@ -167,6 +167,9 @@ fn box_body(r: Rect) -> Body {
     }
 }
 
+/// What a ring was gathered from: each item with its need.
+type Members<K> = Vec<(Item<K>, Nm)>;
+
 /// The hull round `items` (each grown by its need, half the width and a
 /// nanometre), gathering every other item whose hull meets it, unless that
 /// item's hull holds `a` or `b`.
@@ -180,7 +183,7 @@ fn gathered<K: Clone + Ord>(
     w: Nm,
     obstacles: &impl Obstacles<K>,
     clearances: &impl Clearances<K>,
-) -> (Vec<Point>, K, Vec<(Item<K>, Nm)>) {
+) -> (Vec<Point>, K, Members<K>) {
     let grow = |need: Nm| need + w / 2 + w % 2 + 1;
     let by = first.0.key.clone();
     let mut keys = vec![first.0.key.clone()];

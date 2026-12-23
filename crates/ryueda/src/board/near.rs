@@ -90,6 +90,9 @@ pub struct Near {
     pub bound_nm: Nm,
     /// The nearest point on the query's side, then on the item.
     pub at: [Point; 2],
+    /// What else the item says of itself: a hole's and a keepout's
+    /// clearance (ryueda 23.D, #1705).
+    pub extra: serde_json::Map<String, Value>,
 }
 
 impl Near {
@@ -108,8 +111,91 @@ impl Near {
         if let Some(n) = &self.net {
             v["net"] = json!(n);
         }
+        for (k, x) in &self.extra {
+            v[k] = x.clone();
+        }
         v
     }
+}
+
+/// A hole's kind and net, as DRC judges its clearance (ryueda 23.D).
+pub(crate) fn hole_kind_net(
+    s: &BoardShapes,
+    h: &super::shapes::HoleInfo,
+) -> (super::preset::HoleKind, Option<String>) {
+    use super::preset::HoleKind;
+    use super::shapes::HoleOf;
+    match &h.of {
+        HoleOf::Via(v) => (
+            HoleKind::Via,
+            s.vias.iter().find(|x| &x.id == v).map(|x| x.net.clone()),
+        ),
+        HoleOf::Pad { occ, pad } => (
+            if h.plated {
+                HoleKind::Pth
+            } else {
+                HoleKind::Npth
+            },
+            s.pads
+                .iter()
+                .find(|x| &x.occurrence == occ && &x.pad == pad)
+                .and_then(|x| x.net.clone()),
+        ),
+        HoleOf::Hole(_) => (HoleKind::Npth, None),
+    }
+}
+
+/// A hole's clearance as `board near` and `rules explain` give it: the
+/// outer layers', and the inner layers' when it differs.
+pub(crate) fn hole_clearance_json(
+    s: &BoardShapes,
+    rules: &super::rules::Rules,
+    h: &super::shapes::HoleInfo,
+) -> Value {
+    let (kind, net) = hole_kind_net(s, h);
+    let nets: Vec<&str> = net.iter().map(String::as_str).collect();
+    let outer = super::drc::hole_need(rules, kind, false, &nets);
+    let inner = super::drc::hole_need(rules, kind, true, &nets);
+    let mut c = super::drc::clearance_json(&outer);
+    if inner.value != outer.value && s.n() > 2 {
+        c["inner"] = super::drc::clearance_json(&inner);
+    }
+    c
+}
+
+/// A keepout's clearance as `board near` gives it (ryueda 23.D): 0, as
+/// DRC judges keepouts, what it keeps, where it comes from, and how far
+/// a track's and a via's centre must stay off it.
+fn keepout_extra(
+    k: &super::shapes::KeepoutInfo,
+    rules: &super::rules::Rules,
+) -> serde_json::Map<String, Value> {
+    let mut e = serde_json::Map::new();
+    e.insert(
+        "clearance".into(),
+        json!({"value_nm": 0, "source": "ryueda"}),
+    );
+    e.insert("keeps".into(), json!(k.keeps));
+    let from = match &k.part {
+        Some(_) => {
+            let after = k
+                .reference
+                .split_once(':')
+                .map_or(k.reference.as_str(), |x| x.1);
+            let label = after.split_once('#').map_or(after, |x| x.0);
+            json!({"source": "footprint", "id": label})
+        }
+        None => json!({"source": "board"}),
+    };
+    e.insert("from".into(), from);
+    e.insert(
+        "reach".into(),
+        json!({
+            "track_nm": rules.track_width_default(None).value / 2,
+            "via_nm": rules.via_default(None).0.diameter_nm / 2,
+        }),
+    );
+    e
 }
 
 /// The query's own bodies by copper layer, every body it has, and what
@@ -196,6 +282,7 @@ fn keep(out: &mut Found, n: Near) {
 pub fn within(
     c: &Connectivity,
     s: &BoardShapes,
+    rules: Option<&super::rules::Rules>,
     from: &From,
     d: Nm,
     f: &Filter,
@@ -219,7 +306,7 @@ pub fn within(
     let src = source(c, s, from)?;
     let mut out = Found::new();
     copper_near(c, &src, d, f, &mut out);
-    plane_near(s, &src, d, f, &mut out);
+    plane_near(s, rules, &src, d, f, &mut out);
     let mut v: Vec<Near> = out.into_values().collect();
     v.sort_by(|a, b| {
         (a.distance_nm, &a.reference, &a.layer).cmp(&(b.distance_nm, &b.reference, &b.layer))
@@ -263,6 +350,7 @@ fn copper_near(c: &Connectivity, src: &Source, d: Nm, f: &Filter, out: &mut Foun
                         exact: x.exact,
                         bound_nm: x.bound,
                         at: [x.a, x.b],
+                        extra: Default::default(),
                     },
                 );
             }
@@ -298,10 +386,24 @@ fn nearest(src: &[Body], b: &Body, d: Nm) -> Option<measure::Distance> {
 }
 
 /// A shape off copper that a query may meet: its kind, reference, layer,
-/// net and body.
-type Cand = (&'static str, String, Option<String>, Option<String>, Body);
+/// net, body and what else it says of itself.
+type Cand = (
+    &'static str,
+    String,
+    Option<String>,
+    Option<String>,
+    Body,
+    serde_json::Map<String, Value>,
+);
 
-fn plane_near(s: &BoardShapes, src: &Source, d: Nm, f: &Filter, out: &mut Found) {
+fn plane_near(
+    s: &BoardShapes,
+    rules: Option<&super::rules::Rules>,
+    src: &Source,
+    d: Nm,
+    f: &Filter,
+    out: &mut Found,
+) {
     let Some(q) = bounds_of(&src.all) else {
         return;
     };
@@ -313,7 +415,11 @@ fn plane_near(s: &BoardShapes, src: &Source, d: Nm, f: &Filter, out: &mut Found)
                 super::shapes::HoleOf::Pad { .. } => format!("{}#hole", h.owner),
                 _ => h.owner.clone(),
             };
-            cands.push(("hole", reference, None, None, h.shape.body()));
+            let mut extra = serde_json::Map::new();
+            if let Some(r) = rules {
+                extra.insert("clearance".into(), hole_clearance_json(s, r, h));
+            }
+            cands.push(("hole", reference, None, None, h.shape.body(), extra));
         }
     }
     if f.kind("courtyard") {
@@ -329,6 +435,7 @@ fn plane_near(s: &BoardShapes, src: &Source, d: Nm, f: &Filter, out: &mut Found)
                 Some(layer.into()),
                 None,
                 Body::of_shape(&ct.shape, &opts),
+                Default::default(),
             ));
         }
     }
@@ -340,6 +447,7 @@ fn plane_near(s: &BoardShapes, src: &Source, d: Nm, f: &Filter, out: &mut Found)
                 Some(di.layer.clone()),
                 None,
                 Body::of_shape(&di.shape, &opts),
+                Default::default(),
             ));
         }
     }
@@ -352,6 +460,7 @@ fn plane_near(s: &BoardShapes, src: &Source, d: Nm, f: &Filter, out: &mut Found)
                     Some(layer.into()),
                     None,
                     Body::of_shape(shape, &opts),
+                    Default::default(),
                 ));
             }
         }
@@ -364,6 +473,7 @@ fn plane_near(s: &BoardShapes, src: &Source, d: Nm, f: &Filter, out: &mut Found)
                 Some("keepout".into()),
                 None,
                 Body::of_shape(&k.shape, &opts),
+                rules.map(|r| keepout_extra(k, r)).unwrap_or_default(),
             ));
         }
     }
@@ -377,12 +487,13 @@ fn plane_near(s: &BoardShapes, src: &Source, d: Nm, f: &Filter, out: &mut Found)
                         Some(side.into()),
                         p.net.clone(),
                         Body::of_shape(m, &opts),
+                        Default::default(),
                     ));
                 }
             }
         }
     }
-    for (kind, reference, layer, net, body) in cands {
+    for (kind, reference, layer, net, body, extra) in cands {
         if src.own_refs.contains(&reference)
             || !f.layer(layer.as_deref())
             || !f.net(net.as_deref())
@@ -402,6 +513,7 @@ fn plane_near(s: &BoardShapes, src: &Source, d: Nm, f: &Filter, out: &mut Found)
                     exact: x.exact,
                     bound_nm: x.bound,
                     at: [x.a, x.b],
+                    extra,
                 },
             );
         }
@@ -657,7 +769,7 @@ mod tests {
         );
         let (c, s) = checked(s);
         let at = From::Point(Point::new(10 * MM, 3 * MM));
-        let got = within(&c, &s, &at, MM, &Filter::default()).unwrap();
+        let got = within(&c, &s, None, &at, MM, &Filter::default()).unwrap();
         let refs: Vec<(&str, i64)> = got
             .iter()
             .map(|n| (n.reference.as_str(), n.distance_nm))
@@ -678,13 +790,13 @@ mod tests {
             layers: ["top".to_owned()].into(),
             ..Filter::default()
         };
-        assert_eq!(within(&c, &s, &at, MM, &top).unwrap().len(), 2);
+        assert_eq!(within(&c, &s, None, &at, MM, &top).unwrap().len(), 2);
         // A net asked keeps its copper only.
         let a = Filter {
             nets: ["a".to_owned()].into(),
             ..Filter::default()
         };
-        assert_eq!(within(&c, &s, &at, MM, &a).unwrap().len(), 1);
+        assert_eq!(within(&c, &s, None, &at, MM, &a).unwrap().len(), 1);
     }
 
     #[test]
@@ -715,6 +827,7 @@ mod tests {
         let got = within(
             &c,
             &s,
+            None,
             &From::Ref("track/t1".into()),
             MM,
             &Filter::default(),
@@ -732,11 +845,13 @@ mod tests {
         let (c, s) = checked(board(20 * MM, 10 * MM));
         let p = From::Point(Point::new(MM, MM));
         assert_eq!(
-            within(&c, &s, &p, -1, &Filter::default()).unwrap_err().code,
+            within(&c, &s, None, &p, -1, &Filter::default())
+                .unwrap_err()
+                .code,
             Code::InvalidParam
         );
         assert_eq!(
-            within(&c, &s, &p, NEAR_MAX_NM + 1, &Filter::default())
+            within(&c, &s, None, &p, NEAR_MAX_NM + 1, &Filter::default())
                 .unwrap_err()
                 .code,
             Code::InvalidParam
@@ -752,7 +867,7 @@ mod tests {
             .hole("h1", (14 * MM, 10 * MM), MM);
         let (c, s) = checked(s);
         let at = From::Point(Point::new(12 * MM, 10 * MM));
-        let got = within(&c, &s, &at, 2 * MM, &Filter::default()).unwrap();
+        let got = within(&c, &s, None, &at, 2 * MM, &Filter::default()).unwrap();
         let kinds: Vec<(&str, &str)> = got.iter().map(|n| (n.kind, n.reference.as_str())).collect();
         assert!(kinds.contains(&("courtyard", "b:u1")), "{kinds:?}");
         assert!(kinds.contains(&("hole", "b:hole/h1")), "{kinds:?}");
@@ -769,8 +884,8 @@ mod tests {
             kinds: ["designator".to_owned()].into(),
             ..Filter::default()
         };
-        assert!(within(&c, &s, &at, 2 * MM, &des).unwrap().is_empty());
-        let des = within(&c, &s, &at, 4 * MM, &des).unwrap();
+        assert!(within(&c, &s, None, &at, 2 * MM, &des).unwrap().is_empty());
+        let des = within(&c, &s, None, &at, 4 * MM, &des).unwrap();
         assert_eq!(des[0].reference, "b:U1#designator");
         // A net filter keeps no hole or courtyard: they have no net.
         let a = Filter {
@@ -778,7 +893,7 @@ mod tests {
             ..Filter::default()
         };
         assert!(
-            within(&c, &s, &at, 2 * MM, &a)
+            within(&c, &s, None, &at, 2 * MM, &a)
                 .unwrap()
                 .iter()
                 .all(|n| n.net.as_deref() == Some("a"))

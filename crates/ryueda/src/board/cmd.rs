@@ -650,7 +650,7 @@ pub fn near(
         layers: layers.iter().cloned().collect(),
         nets: nets.into_iter().collect(),
     };
-    let got = super::near::within(&c.conn, &c.shapes, &from, d, &f)?;
+    let got = super::near::within(&c.conn, &c.shapes, Some(&c.rules), &from, d, &f)?;
     let total = got.len();
     let items: Vec<Value> = got
         .iter()
