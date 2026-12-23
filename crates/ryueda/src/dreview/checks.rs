@@ -714,6 +714,8 @@ mod tests {
                 }
                 t
             },
+            groups: Default::default(),
+            index: (0..names.len()).collect(),
             on,
         };
         run(&nl.design, &m)

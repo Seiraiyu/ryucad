@@ -1086,6 +1086,21 @@ impl Netlist {
         (0..up.len()).map(|i| root(&mut up, i)).collect()
     }
 
+    /// The groups of two nets or more that bridged jumpers tie, each by
+    /// its representative ([`Netlist::tied`]), its members ascending:
+    /// one pass, so a check can ask a net's group without scanning every
+    /// net (#1976 review: ERC had been O(nets²)).
+    pub fn tie_groups(tied: &[usize]) -> BTreeMap<usize, Vec<usize>> {
+        let mut out: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        // A representative is its group's least index, so it comes first.
+        for (i, r) in tied.iter().enumerate() {
+            if *r != i {
+                out.entry(*r).or_insert_with(|| vec![*r]).push(i);
+            }
+        }
+        out
+    }
+
     /// A pin's reference.
     pub fn pin_ref(&self, c: usize, i: usize) -> String {
         format!(
@@ -1397,7 +1412,7 @@ pub(crate) mod tests {
                 ),
                 (
                     "library/components/sj.json",
-                    json!({"kind": "ryueda.libcomp", "format": 5, "symbol": {"id": "sj"}, "prefix": "JP",
+                    json!({"kind": "ryueda.libcomp", "format": 6, "symbol": {"id": "sj"}, "prefix": "JP",
                            "category": "jumper", "jumper": {"kind": "solder", "default": "bridged"}}),
                 ),
                 ("blocks/top/components/sj1.json", c),
@@ -1415,6 +1430,15 @@ pub(crate) mod tests {
         let ib = n.nets.iter().position(|x| x.name == "B").unwrap();
         assert_eq!(tied[ia], tied[ib]);
         assert_eq!(tied[ia], ia.min(ib));
+        assert_eq!(
+            Netlist::tie_groups(&tied),
+            BTreeMap::from([(ia.min(ib), vec![ia.min(ib), ia.max(ib)])])
+        );
+        assert_eq!(
+            Netlist::tie_groups(&[0, 0, 2, 3, 0, 2]),
+            BTreeMap::from([(0, vec![0, 1, 4]), (2, vec![2, 5])]),
+            "untied nets are no group"
+        );
         assert_eq!(n.to_json()["ties"][0]["nets"], json!(["A", "B"]));
         // An override to open unties them, and the netlist says nothing.
         let (_d, p) = project(&files(Some("open")));

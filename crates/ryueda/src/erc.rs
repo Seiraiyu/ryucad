@@ -308,15 +308,15 @@ pub fn check_netlist(p: &Project, n: &Netlist) -> Vec<Finding> {
     // first net, holding every member's pins, ports and voltages; its
     // findings name the nets in `tied`.
     let tied = n.tied();
+    let groups = Netlist::tie_groups(&tied);
     for (i, net) in n.nets.iter().enumerate() {
-        let group: Vec<usize> = (0..n.nets.len()).filter(|g| tied[*g] == tied[i]).collect();
-        if group.len() == 1 {
-            net_checks(&mut f, n, net);
-            continue;
-        }
         if tied[i] != i {
             continue;
         }
+        let Some(group) = groups.get(&i) else {
+            net_checks(&mut f, n, net);
+            continue;
+        };
         let mut one = net.clone();
         for &g in &group[1..] {
             let o = &n.nets[g];
