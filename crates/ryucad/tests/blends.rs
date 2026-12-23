@@ -682,3 +682,65 @@ fn a_slanted_rim_is_filleted_past_half_its_curvature_or_says_how_curved_it_is() 
         );
     }
 }
+
+/// ZZ34B probe
+fn pedestal_1844(s: &mut Session, w: f64) {
+    sketch_at(s, "o", 0.0, squircle_sketch(45.5, 200.0, 19.25, None));
+    add(s, json!({"type": "extrude", "id": "sleeve", "sketch": "o", "extent": {"length": 38}}));
+    let grown = 4.0 * ryukei::math::tan(5.0_f64.to_radians());
+    sketch_at(s, "k0", 35.0, squircle_sketch(41.5, 196.0, 14.26, None));
+    sketch_at(s, "k1", 39.0, squircle_sketch(41.5 + grown, 196.0 + grown, 14.26 + grown, None));
+    add(s, json!({"type": "loft", "id": "pocket", "sections": ["k0", "k1"], "operation": "cut", "targets": ["sleeve"]}));
+    sketch_at(s, "b", -1.0, squircle_sketch(38.5, 193.0, 11.26, None));
+    add(s, json!({"type": "extrude", "id": "bore", "sketch": "b", "extent": {"length": 36}, "operation": "cut", "targets": ["sleeve"]}));
+    let (h, f) = (w / 2.0, w / 2.0 + 3.0);
+    add(s, json!({"type": "sketch", "id": "w", "placement": {"origin": [0, 60, 0], "z": [0, -1, 0], "x": [1, 0, 0]}}));
+    must(s, "sketch.edit", json!({"part": "p", "sketch": "w", "ops": [
+        {"op": "add", "id": "p1", "type": "point", "at": [f, -1]},
+        {"op": "add", "id": "p2", "type": "point", "at": [f, 0]},
+        {"op": "add", "id": "c1", "type": "point", "at": [f, 3]},
+        {"op": "add", "id": "p3", "type": "point", "at": [h, 3]},
+        {"op": "add", "id": "p4", "type": "point", "at": [h, 22]},
+        {"op": "add", "id": "p5", "type": "point", "at": [-h, 22]},
+        {"op": "add", "id": "p6", "type": "point", "at": [-h, 3]},
+        {"op": "add", "id": "c2", "type": "point", "at": [-f, 3]},
+        {"op": "add", "id": "p7", "type": "point", "at": [-f, 0]},
+        {"op": "add", "id": "p8", "type": "point", "at": [-f, -1]},
+        {"op": "add", "id": "l1", "type": "line", "start": "p1", "end": "p2"},
+        {"op": "add", "id": "a1", "type": "arc", "center": "c1", "start": "p3", "end": "p2"},
+        {"op": "add", "id": "l2", "type": "line", "start": "p3", "end": "p4"},
+        {"op": "add", "id": "l3", "type": "line", "start": "p4", "end": "p5"},
+        {"op": "add", "id": "l4", "type": "line", "start": "p5", "end": "p6"},
+        {"op": "add", "id": "a2", "type": "arc", "center": "c2", "start": "p7", "end": "p6"},
+        {"op": "add", "id": "l5", "type": "line", "start": "p7", "end": "p8"},
+        {"op": "add", "id": "l6", "type": "line", "start": "p8", "end": "p1"}
+    ]}));
+    add(s, json!({"type": "extrude", "id": "opening", "sketch": "w", "extent": {"length": 30}, "operation": "cut", "targets": ["sleeve"]}));
+    must(s, "rebuild", json!({"part": "p"}));
+}
+
+#[test]
+fn zz_1844_full() {
+    let (_dir, mut s) = project();
+    pedestal_1844(&mut s, 50.0);
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    let reach = |p: [f64; 3]| p[0].abs().max(p[1].abs());
+    let mut one = Vec::new();
+    let all = edge_ends(&mut s, "opening", "sleeve");
+    eprintln!("Z edges {}", all.len());
+    for (r, p, q) in all {
+        let both = |z: f64| near(p[2], z) && near(q[2], z);
+        let along_y = near(p[0], q[0]) && near(p[2], q[2]);
+        let round = p[1] > 29.0 && q[1] > 29.0 && p[2] < 22.0 + 1e-6 && q[2] < 22.0 + 1e-6;
+        if !along_y && (both(0.0) || both(38.0) || (both(35.0) && reach(p) < 39.0 && reach(q) < 39.0) || round) {
+            eprintln!("Z pick {r} {p:.2?} {q:.2?}");
+            one.push(r);
+        }
+    }
+    eprintln!("Z picked {}", one.len());
+    add(&mut s, json!({"type": "fillet", "id": "f", "radius": 1, "edges": one}));
+    match call(&mut s, "rebuild", json!({"part": "p"})) {
+        Ok(_) => { let b = solid_body(&mut s, "f", "sleeve"); eprintln!("Z OK faces {} ci {}", b.faces().count(), ryukei::check::check_intersections(&b).len()); }
+        Err(e) => eprintln!("Z ERR {}", e.details["parts"][0]["features"]),
+    }
+}
