@@ -1334,8 +1334,18 @@ pub(crate) fn build_over(
         mode: ctx.mode,
         caps: Caps::DEFAULT,
     };
+    // ryueda 16.F: the net's neck rule, which the router may neck by
+    // where its full width is refused.
+    let neck = {
+        let mut s = check.rules.subject_net(Some(net));
+        s.kind = Some(crate::query::Kind::Track);
+        check.rules.neck_of(&s).map(|(r, _)| ryu_route::neck::Neck {
+            width: r.width_min_nm,
+            length_max: r.length_max_nm,
+        })
+    };
     let go = |w: &RouteWorld| {
-        ryu_route::route::route(&ask, &ryu_route::world::Overlay { base: w, added }, w)
+        ryu_route::neck::route_necked(&ask, neck, &ryu_route::world::Overlay { base: w, added }, w)
             .map_err(Box::new)
     };
     let (base, routed, crossed) = two_pass(base, || world_of(false), go, rnet)?;

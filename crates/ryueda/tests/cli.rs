@@ -13077,6 +13077,46 @@ fn a_route_on_a_disallowed_layer_is_refused() {
     assert_eq!(e["details"]["param"], "to_layer", "{e}");
 }
 
+/// ryueda 16.F: where the net's width can't leave a fine-pitch pad, the
+/// router necks to the neck rule's width there and only there, the
+/// narrow stretch within its length; without the rule, or with one too
+/// short, it is refused as before.
+#[test]
+fn a_route_necks_between_pins_by_the_rule() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    let ask = [
+        "--dry-run",
+        "board",
+        "route",
+        id,
+        "--from",
+        "U3/25",
+        "--to",
+        "J5/3",
+        "--layer",
+        "top",
+        "--width",
+        "0.4",
+        "--search",
+        "off",
+    ];
+    p.fails(&ask, "route_blocked", 1);
+    p.ok(&["board", "rules", "set", id, "neck=width=0.15,length=3"]);
+    let v = p.ok(&ask);
+    let t = v["tracks"].as_array().unwrap();
+    let widths: Vec<i64> = t
+        .iter()
+        .map(|x| x["track"]["width_nm"].as_i64().unwrap())
+        .collect();
+    assert_eq!(widths, [400_000, 150_000, 400_000], "{v}");
+    let narrow = t[1]["length_nm"].as_i64().unwrap();
+    assert!(narrow > 0 && narrow <= 3_000_000, "{v}");
+    // A neck shorter than the stretch the full width can't pass: refused.
+    p.ok(&["board", "rules", "set", id, "neck=width=0.15,length=0.5"]);
+    p.fails(&ask, "route_blocked", 1);
+}
+
 /// ryueda 16.F: with no --corners the router takes the net's corners
 /// rule's style: 90 lays axis-parallel legs only.
 #[test]
