@@ -474,7 +474,11 @@ fn name_parts(
         })
         .map(|fin| st.body.fins[fin].edge)
         .collect();
+    // Edges by the pair of parts they part: a face split along two
+    // curves into two parts (a periodic side cut twice) has two between
+    // the same pair, told apart by their middles' coordinates.
     let mut seen = std::collections::BTreeSet::new();
+    let mut pairs: BTreeMap<[Name; 2], Vec<([f64; 3], EdgeId)>> = BTreeMap::new();
     for e in edges {
         if !seen.insert(e) {
             continue;
@@ -489,10 +493,34 @@ fn name_parts(
         }
         let mut ps = [st.body.faces[fa].name, st.body.faces[fb].name];
         ps.sort();
-        st.body.rename(
-            EntityId::Edge(e),
-            Name::derive(sub, Role::Offset(OffsetRole::Fold), &ps),
-        );
+        let edge = &st.body.edges[e];
+        let [t0, t1] = edge.interval;
+        let mid = st.body.curves[edge.curve].point((t0 + t1) / 2.0);
+        pairs
+            .entry(ps)
+            .or_default()
+            .push(([mid.x, mid.y, mid.z], e));
+    }
+    for (ps, mut es) in pairs {
+        es.sort_by(|a, b| {
+            a.0[0]
+                .total_cmp(&b.0[0])
+                .then(a.0[1].total_cmp(&b.0[1]))
+                .then(a.0[2].total_cmp(&b.0[2]))
+        });
+        let many = es.len() > 1;
+        for (i, (_, e)) in es.into_iter().enumerate() {
+            let n = if many {
+                Name::derive(
+                    sub,
+                    Role::Offset(OffsetRole::Fold),
+                    &[ps[0], ps[1], Name::from_u128(i as u128)],
+                )
+            } else {
+                Name::derive(sub, Role::Offset(OffsetRole::Fold), &ps)
+            };
+            st.body.rename(EntityId::Edge(e), n);
+        }
     }
     Some(())
 }

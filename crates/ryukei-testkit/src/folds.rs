@@ -5,7 +5,8 @@
 //! ellipse's inner parallel set, exact for a convex region as the
 //! intersection of its supporting half-planes moved in; the shrunk
 //! ellipsoid is counted on a grid by the distance to the ellipsoid
-//! (Eberly's bisection).
+//! (Eberly's bisection). Seeded star prisms ([`fold_prism`]) for the
+//! fold property, with their sections' erosions on a grid.
 
 use core::f64::consts::PI;
 use rayon::prelude::*;
@@ -225,6 +226,160 @@ pub fn shrunk_ellipsoid_volume(axes: [f64; 3], d: f64, n: usize) -> (f64, f64) {
         })
         .reduce(|| (0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
     (inside as f64 * cell, near as f64 * cell)
+}
+
+/// A seeded star prism for the fold property: a periodic cubic
+/// B-spline through 8 to 12 radii in `[0.6, 1.0]` at even angles,
+/// extruded `h`, with its section as a fine polygon, its least radius of
+/// convex curvature (where its side first folds shrunk) and its section's
+/// inradius on a grid (where it vanishes).
+pub struct FoldPrism {
+    pub body: Body,
+    pub h: f64,
+    pub polygon: Vec<Point2>,
+    pub min_radius: f64,
+    pub inradius: f64,
+    field: Field2,
+}
+
+/// A distance field over a section's box: each cell's centre's distance
+/// to the polygon, where the centre lies inside it.
+struct Field2 {
+    step: f64,
+    inside: Vec<f64>,
+}
+
+/// The distance from `q` to the closed polygon `poly`.
+fn polygon_distance(poly: &[Point2], q: Point2) -> f64 {
+    let mut best = f64::INFINITY;
+    for k in 0..poly.len() {
+        let (a, b) = (poly[k], poly[(k + 1) % poly.len()]);
+        let ab = b - a;
+        let t = ((q - a).dot(ab) / ab.dot(ab)).clamp(0.0, 1.0);
+        best = best.min((a + ab * t).distance(q));
+    }
+    best
+}
+
+fn polygon_contains(poly: &[Point2], q: Point2) -> bool {
+    let mut inside = false;
+    for k in 0..poly.len() {
+        let (a, b) = (poly[k], poly[(k + 1) % poly.len()]);
+        if (a.y > q.y) != (b.y > q.y) && q.x < a.x + (q.y - a.y) / (b.y - a.y) * (b.x - a.x) {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
+/// The star prism of `seed` alone, `h` tall: its body, its section as a
+/// polygon and its least radius of convex curvature, without
+/// [`fold_prism`]'s grid (for the fuzz target).
+pub fn star_prism(key: OpKey, seed: u64, h: f64) -> Option<(Body, Vec<Point2>, f64)> {
+    let mut g = crate::Lcg::new(seed);
+    let n = 8 + (g.next_u64() % 5) as usize;
+    let step = 2.0 * PI / n as f64;
+    let points: Vec<Point2> = (0..n)
+        .map(|i| {
+            let r = g.next_f64(0.6, 1.0);
+            let (s, c) = math::sin_cos(step * i as f64);
+            Point2::new(r * c, r * s)
+        })
+        .collect();
+    let knots: Vec<f64> = (0..=n).map(|i| i as f64).collect();
+    let kv = ryukei::geom::KnotVector::periodic(3, &knots, &vec![1; n + 1]).ok()?;
+    let curve = ryukei::geom::NurbsCurve2::new(kv, points, None).ok()?;
+    let [t0, t1] = curve.domain();
+    // The polygon, and the least radius of convex curvature (the loop
+    // runs anticlockwise).
+    const SAMPLES: usize = 2048;
+    let mut polygon = Vec::with_capacity(SAMPLES);
+    let mut most = 0.0f64;
+    for i in 0..SAMPLES {
+        let e = curve.eval(t0 + (t1 - t0) * i as f64 / SAMPLES as f64);
+        polygon.push(e.point);
+        let speed = e.d1.length();
+        let k = (e.d1.x * e.d2.y - e.d1.y * e.d2.x) / (speed * speed * speed);
+        most = most.max(k);
+    }
+    let profile = ValidProfile::new(Profile {
+        frame: Frame::WORLD,
+        loops: vec![Loop {
+            key: LoopKey(1),
+            segments: vec![Segment {
+                key: SegmentKey(1),
+                curve: Curve2::Nurbs2(Arc::new(curve)),
+                t0,
+                t1,
+            }],
+        }],
+    })
+    .ok()?;
+    let body = extrude(key, &profile, Vector3::new(0.0, 0.0, 1.0), 0.0, h)
+        .ok()?
+        .0;
+    let min_radius = if most > 0.0 {
+        1.0 / most
+    } else {
+        f64::INFINITY
+    };
+    Some((body, polygon, min_radius))
+}
+
+/// The star prism of `seed` (see [`FoldPrism`]), `h` tall.
+pub fn fold_prism(key: OpKey, seed: u64, h: f64) -> Option<FoldPrism> {
+    let (body, polygon, min_radius) = star_prism(key, seed, h)?;
+    // The distance field on a 400² grid over the unit box.
+    const N: usize = 400;
+    let lo = Point2::new(-1.0, -1.0);
+    let cell = 2.0 / N as f64;
+    let inside: Vec<f64> = (0..N * N)
+        .into_par_iter()
+        .map(|k| {
+            let q = Point2::new(
+                lo.x + ((k % N) as f64 + 0.5) * cell,
+                lo.y + ((k / N) as f64 + 0.5) * cell,
+            );
+            if polygon_contains(&polygon, q) {
+                polygon_distance(&polygon, q)
+            } else {
+                -1.0
+            }
+        })
+        .collect();
+    let inradius = inside.iter().copied().fold(0.0, f64::max);
+    Some(FoldPrism {
+        body,
+        h,
+        polygon,
+        min_radius,
+        inradius,
+        field: Field2 { step: cell, inside },
+    })
+}
+
+impl FoldPrism {
+    /// The section's erosion by `d` on the grid: its area, and the bound
+    /// on its error (the cells whose centre's distance lies within a
+    /// half-diagonal of `d`, the distance being 1-Lipschitz).
+    pub fn eroded_area(&self, d: f64) -> (f64, f64) {
+        let cell = self.field.step * self.field.step;
+        let half = self.field.step * core::f64::consts::SQRT_2 / 2.0;
+        let mut area = 0.0;
+        let mut bound = 0.0;
+        for &x in &self.field.inside {
+            if x < 0.0 {
+                continue;
+            }
+            if x >= d {
+                area += cell;
+            }
+            if (x - d).abs() <= half {
+                bound += cell;
+            }
+        }
+        (area, bound)
+    }
 }
 
 #[cfg(test)]
