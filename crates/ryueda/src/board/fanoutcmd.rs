@@ -25,7 +25,7 @@ use super::cmd::board_of;
 use super::file::{CopperLayer, VIA_KIND, VIAS, Via, route_path};
 use super::layout::Key;
 use super::route::{Before, answer, field, named_layer, nets, start};
-use super::routecmd::{Ctx, ROUTING_GRID_NM, Taken, build_over, certify};
+use super::routecmd::{Ctx, ROUTING_GRID_NM, Taken, build_over};
 use super::routeworld::{RouteKey, RouteWorld};
 use super::rules::{FanoutDirection, FanoutPads};
 use super::sitecmd::{SITE_TRIES, ViaSiteRule};
@@ -821,8 +821,14 @@ fn certify_set(
         }
         // ryueda 23.D (#1710): a void the fanout's own vias make is
         // refused as the certificate refuses an error, its pads left.
-        let judged = super::routecmd::refuse_self_voids(session, id, &w, &ours, before)
-            .and_then(|()| certify(session, id, &format!("board {id} fanout"), w, &ours, before));
+        let judged = super::routecmd::certify_refusing_voids(
+            session,
+            id,
+            &format!("board {id} fanout"),
+            w,
+            &ours,
+            before,
+        );
         match judged {
             Ok(()) => break,
             Err(e) if e.code == Code::RouteBlocked => {

@@ -1202,28 +1202,19 @@ pub(crate) fn attempt(
     before: &Before,
 ) -> Result<Value> {
     let (w, ours, made, what) = build(session, ctx, steps)?;
-    refuse_self_voids(session, &ctx.id, &w, &ours, before)?;
-    certify(session, &ctx.id, &what, w, &ours, before)?;
+    certify_refusing_voids(session, &ctx.id, &what, w, &ours, before)?;
     Ok(made)
 }
 
 /// A write's own reference voids refused (ryueda 23.D, #1710): route and
-/// fanout call it before the certificate, as `board pair` does. Only a
-/// write with a via of its own can make one.
-pub(crate) fn refuse_self_voids(
-    session: &mut Session,
-    id: &Id,
-    w: &Writes,
+/// fanout refuse them in the certificate ([`certify_refusing_voids`]),
+/// judged on the check it builds anyway, as `board pair` does. `voided`
+/// is [`self_voids`]' answer; none, no refusal.
+pub(crate) fn void_refusal(
+    voided: &[super::drc::Finding],
     ours: &BTreeSet<String>,
-    before: &Before,
-) -> Result<()> {
-    if !ours.iter().any(|r| r.contains(":via/")) {
-        return Ok(());
-    }
-    let voided = self_voids(session, id, w.clone(), ours, before)?;
-    let Some(first) = voided.first() else {
-        return Ok(());
-    };
+) -> Option<Error> {
+    let first = voided.first()?;
     let mut vias: Vec<String> = voided
         .iter()
         .flat_map(caused_by)
@@ -1232,17 +1223,19 @@ pub(crate) fn refuse_self_voids(
     vias.sort();
     vias.dedup();
     let by = vias.first().cloned().unwrap_or_default();
-    Err(Error::new(
-        Code::RouteBlocked,
-        format!("the write's via {by} voids another net's reference: {}", first.message),
+    Some(
+        Error::new(
+            Code::RouteBlocked,
+            format!("the write's via {by} voids another net's reference: {}", first.message),
+        )
+        .with("by", by.as_str())
+        .with("vias", &vias)
+        .with("findings", voided)
+        .with(
+            "fix",
+            "move the via off the reference under that track (--via elsewhere, or a waypoint that keeps the route on its side), or change layer where no controlled track runs above",
+        ),
     )
-    .with("by", by.as_str())
-    .with("vias", &vias)
-    .with("findings", &voided)
-    .with(
-        "fix",
-        "move the via off the reference under that track (--via elsewhere, or a waypoint that keeps the route on its side), or change layer where no controlled track runs above",
-    ))
 }
 
 /// A try's files, its references and its answer's part, without writing.
@@ -1516,19 +1509,28 @@ pub(crate) fn self_voids(
     ours: &BTreeSet<String>,
     before: &Before,
 ) -> Result<Vec<super::drc::Finding>> {
-    let old: BTreeSet<String> = before.iter().flatten().map(|f| f.id.clone()).collect();
     as_if(session, id, w, |after| {
-        after
-            .findings
-            .iter()
-            .filter(|f| {
-                f.code == Code::DrcReferenceVoid
-                    && !old.contains(&f.id)
-                    && caused_by(f).iter().any(|r| ours.contains(r))
-            })
-            .cloned()
-            .collect()
+        voids_of(&after.findings, ours, before)
     })
+}
+
+/// The new `drc_reference_void`s among `after` whose `details.by` names
+/// one of `ours`: [`self_voids`]' rule on a check already built.
+pub(crate) fn voids_of(
+    after: &[super::drc::Finding],
+    ours: &BTreeSet<String>,
+    before: &Before,
+) -> Vec<super::drc::Finding> {
+    let old: BTreeSet<&str> = before.iter().flatten().map(|f| f.id.as_str()).collect();
+    after
+        .iter()
+        .filter(|f| {
+            f.code == Code::DrcReferenceVoid
+                && !old.contains(f.id.as_str())
+                && caused_by(f).iter().any(|r| ours.contains(r))
+        })
+        .cloned()
+        .collect()
 }
 
 /// What a finding says made it besides its references (ryueda 17.D's
@@ -1572,6 +1574,33 @@ pub(crate) fn certify(
     ours: &BTreeSet<String>,
     before: &Before,
 ) -> Result<()> {
+    certified(session, id, what, w, ours, before, false)
+}
+
+/// [`certify`], refusing first the reference voids the write's own vias
+/// make (ryueda 23.D, #1710: `route` and `fanout`), judged on the same
+/// check: one board check a try, not two.
+pub(crate) fn certify_refusing_voids(
+    session: &mut Session,
+    id: &Id,
+    what: &str,
+    w: Writes,
+    ours: &BTreeSet<String>,
+    before: &Before,
+) -> Result<()> {
+    let voids = ours.iter().any(|r| r.contains(":via/"));
+    certified(session, id, what, w, ours, before, voids)
+}
+
+fn certified(
+    session: &mut Session,
+    id: &Id,
+    what: &str,
+    w: Writes,
+    ours: &BTreeSet<String>,
+    before: &Before,
+    voids: bool,
+) -> Result<()> {
     // The certificate: the would-be write judged by DRC itself.
     // Within a request staged dry (every write is, ryueda 15.A), the
     // certificate is a dry run of its own inside it, so a refused write
@@ -1586,19 +1615,27 @@ pub(crate) fn certify(
     let certify = crate::profile::stage("route.certify");
     let judged = commit(session, what, w).and_then(|()| session.board_check(id));
     drop(certify);
-    let violations: Vec<super::drc::Finding> = match &judged {
-        Ok(after) => added_errors(before.as_deref().unwrap_or(&[]), &after.findings, ours),
-        Err(_) => Vec::new(),
+    let (voided, violations): (Option<Error>, Vec<super::drc::Finding>) = match &judged {
+        Ok(after) => (
+            voids
+                .then(|| void_refusal(&voids_of(&after.findings, ours, before), ours))
+                .flatten(),
+            added_errors(before.as_deref().unwrap_or(&[]), &after.findings, ours),
+        ),
+        Err(_) => (None, Vec::new()),
     };
     // Refused: the session as it was. Certified: the dry run is the write
     // (below), its checked state kept rather than built again.
-    let refused = judged.is_err() || !violations.is_empty();
+    let refused = judged.is_err() || voided.is_some() || !violations.is_empty();
     match outer {
         Some(o) => session.unnest_dry(o, !refused),
         None if refused => session.end_dry(),
         None => {}
     }
     judged?;
+    if let Some(e) = voided {
+        return Err(e);
+    }
     if let Some(first) = violations.first() {
         let by = first
             .refs
