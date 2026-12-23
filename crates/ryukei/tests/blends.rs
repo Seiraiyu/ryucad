@@ -1400,11 +1400,10 @@ fn a_gussets_loop_keeps_each_sharp_edge_once_and_takes_larger_tips() {
 /// Seeded gussets (#1816): legs `40 cos α` and `40 sin α` mm for a tip
 /// angle α from 20° to 70°, the long edges at 0.5 to 2 mm and the tips at
 /// 0.25 to 2.5 mm. Every closed loop builds, checks clean and encloses
-/// [`loop_volume`], or is refused `Uncertain` where the two fillets'
-/// intersection, which touches the face they share where their rails
-/// cross, can't be certified: v0.12.3's trims refuse those alike (5 of
-/// the first 96 seeds, the rest `Overflow` there; #1882), and they
-/// stay rare.
+/// [`loop_volume`]. None is refused: v0.12.3 refused 5 of these 96 seeds
+/// `Uncertain` where the two fillets' intersection has a double point
+/// where both touch the face they share (#1882), and the trims now start
+/// there.
 #[test]
 #[cfg_attr(
     debug_assertions,
@@ -1414,7 +1413,7 @@ fn seeded_gussets_close_their_loops() {
     use ryukei::{BlendError, Error};
     let mut rng = ryukei_testkit::Lcg::new(0x6775_7373_6574);
     let mut uncertain = 0;
-    for case in 0..24 {
+    for case in 0..96 {
         let alpha = rng.next_f64(20.0, 70.0) * PI / 180.0;
         let (a, b) = (
             40.0 * ryukei::math::cos(alpha),
@@ -1453,7 +1452,7 @@ fn seeded_gussets_close_their_loops() {
             Err(e) => panic!("{what}: {e:?}"),
         }
     }
-    assert!(uncertain <= 2, "{uncertain} of 24 uncertain");
+    assert_eq!(uncertain, 0, "{uncertain} of 96 uncertain");
 }
 
 /// A capped trim's carried-on stretch crosses nothing: a 1 × 0.6 ×
