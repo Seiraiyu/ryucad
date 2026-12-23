@@ -156,6 +156,17 @@ pub fn commit_own(session: &mut Session, what: &str, writes: Writes) -> Result<(
     commit_judged(session, what, writes, Vec::new(), false).map(drop)
 }
 
+/// [`commit_own`] with `blobs` (files of bytes, as [`commit_with`]'s): a
+/// library import, judged by its own gate (#1807).
+pub fn commit_own_with(
+    session: &mut Session,
+    what: &str,
+    writes: Writes,
+    blobs: Vec<(String, Arc<[u8]>)>,
+) -> Result<()> {
+    commit_judged(session, what, writes, blobs, false).map(drop)
+}
+
 /// [`commit`], answering the blocks it laid out again in the same change
 /// (their drawings changed: ryueda 18.D's rule writes), by ID.
 pub fn commit_laying(session: &mut Session, what: &str, writes: Writes) -> Result<Vec<String>> {

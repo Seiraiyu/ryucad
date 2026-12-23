@@ -266,9 +266,12 @@ pub fn finish(session: &mut Session, plan: Plan, dry_run: bool, gate: &Gate) -> 
 
     let written: Vec<&str> = writes.iter().map(|(p, _)| p.as_str()).collect();
     if !dry_run {
-        // Through the one write path (ryueda 15.A): judged, logged, and
-        // dry when the request is.
-        crate::write::commit_with(
+        // Through the one write path (ryueda 15.A): logged, and dry when
+        // the request is. Judged above by the import's own gate, never
+        // again by the write path: a library's errors are reported by its
+        // checks, not refused (ryueda 7.F), and 15.A refusing them here
+        // stopped KiCad's own libraries importing (#1807).
+        crate::write::commit_own_with(
             session,
             &format!("import into {alias}"),
             crate::write::Writes::default(),
