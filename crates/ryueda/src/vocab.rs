@@ -674,6 +674,38 @@ pub enum Released {
     Net(String),
 }
 
+/// A `shift` step: 1.27 mm, half the 2.54 mm pin pitch.
+pub const SHIFT_STEP_NM: i64 = ryusch::geom::GRID;
+
+/// `shift`'s amount: whole steps (`4`), or a length of whole steps
+/// (`10.16mm` is 8; ryueda 15.E, #1481). A length between steps is
+/// refused naming the nearest two; `None` for text that is neither.
+fn shift_steps(t: &str) -> Result<Option<u16>> {
+    if let Ok(n) = t.parse::<u16>() {
+        return Ok(Some(n));
+    }
+    if !t.bytes().any(|b| b.is_ascii_alphabetic()) {
+        return Ok(None);
+    }
+    let Ok(nm) = crate::coord::nm(&serde_json::Value::from(t), crate::units::Unit::Mm) else {
+        return Ok(None);
+    };
+    if nm % SHIFT_STEP_NM != 0 {
+        let below = nm.div_euclid(SHIFT_STEP_NM) * SHIFT_STEP_NM;
+        let mm = |v: i64| crate::textconv::mm(v).replace(' ', "");
+        return Err(Error::new(
+            Code::InvalidParam,
+            format!(
+                "{t} isn't a whole number of shift steps (1.27 mm, half the 2.54 mm pin pitch): give {} or {}",
+                mm(below),
+                mm(below + SHIFT_STEP_NM)
+            ),
+        )
+        .with("param", "steps"));
+    }
+    Ok(u16::try_from(nm / SHIFT_STEP_NM).ok())
+}
+
 fn usage(text: &str, form: &str) -> Error {
     Error::new(
         Code::InvalidParam,
@@ -700,7 +732,7 @@ pub const FORMS: &[&str] = &[
     "note REGION|SHEET TEXT (one line, up to 120 characters; {property} filled)",
     "idiom X... KIND|none",
     "flow X... reversed",
-    "shift X... up|down|left|right STEPS (a move only)",
+    "shift X... up|down|left|right STEPS (a move only; a step is 1.27 mm, half the 2.54 mm pin pitch, or give a length of whole steps: 10.16mm)",
     "release X...|ID|net:N",
     "region TITLE X... | region none X... | region REGION title TITLE (region rename REGION TITLE reads so) (X may be a region)",
     "paper SHEET SIZE [landscape|portrait]",
@@ -1076,9 +1108,8 @@ impl Names<'_> {
             }
             "shift" => {
                 let (x, t) = last(2)?;
-                let steps: u16 = t[1]
-                    .parse()
-                    .ok()
+                let steps: u16 = shift_steps(&t[1])
+                    .map_err(|e| e.with("instruction", text))?
                     .filter(|n| (1..=40).contains(n))
                     .ok_or_else(|| usage(text, &format!("{form}, STEPS 1 to 40")))?;
                 Instruction::Shift {
@@ -1120,6 +1151,27 @@ pub fn of_text(of: &Of) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shift_takes_whole_steps_as_a_length() {
+        assert_eq!(shift_steps("4").unwrap(), Some(4));
+        assert_eq!(shift_steps("10.16mm").unwrap(), Some(8));
+        assert_eq!(shift_steps("1.27 mm").unwrap(), Some(1));
+        assert_eq!(shift_steps("100mil").unwrap(), Some(2));
+        assert_eq!(shift_steps("four").unwrap(), None);
+    }
+
+    #[test]
+    fn shift_refuses_a_part_step_naming_the_nearest_two() {
+        let e = shift_steps("11mm").unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam);
+        assert!(
+            e.message.contains("10.16mm") && e.message.contains("11.43mm"),
+            "{}",
+            e.message
+        );
+        assert!(e.message.contains("1.27 mm"), "{}", e.message);
+    }
 
     #[test]
     fn words_keep_quoted_spaces() {

@@ -484,8 +484,9 @@ enum Command {
     /// "label N in REGION|SHEET" (any number a net), "note REGION|SHEET
     /// TEXT", "idiom X...
     /// KIND|none", "flow X... reversed", "shift X... up|down|left|right
-    /// STEPS" (a move only), "release X...|ID|net:N", "region TITLE X...",
-    /// "region none X...", "region REGION title TITLE" ("region rename
+    /// STEPS" (a move only; a step is 1.27 mm, half the 2.54 mm pin
+    /// pitch, or a length of whole steps: 10.16mm), "release
+    /// X...|ID|net:N", "region TITLE X...", "region none X...", "region REGION title TITLE" ("region rename
     /// REGION TITLE" reads so), "paper SHEET SIZE [landscape|portrait]".
     /// X is a part by designator (U3), unit (U1:2), instance
     /// (instance:<id>), port (port:SDA) or region (region:r2 or its
