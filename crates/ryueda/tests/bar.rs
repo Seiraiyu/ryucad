@@ -5016,6 +5016,12 @@ fn a_thousand_op_batch_and_a_thousand_request_session_are_within_their_bars() {
     if let Some(line) = session_judged(session, strict(), cfg!(target_os = "linux")) {
         println!("{line}");
     }
+    // Where a write's freshness check spends (#1750, ryucad 52.G): the
+    // watch's barrier and the stat sweep, apart. Printed, never asserted.
+    println!(
+        "  {}",
+        refresh_split(&ryueda(&["daemon", "status", "--timings"]))
+    );
     ryueda(&["daemon", "stop"]);
 }
 
@@ -5027,6 +5033,44 @@ const BATCH_BAR: Duration = Duration::from_millis(1_000);
 /// on Linux alone, at the 10 s target (the coxswain's ruling in plan
 /// 1486's addendum); cox-worker-5, quiet, measured 1.26 to 1.31 s.
 const SESSION_BAR: Duration = Duration::from_millis(10_000);
+
+/// The freshness checks' split from `daemon status --timings` (#1750):
+/// the watch's barrier (`session.watch`), the checks of each kind, and the
+/// `refresh.scan` phase and `refresh.reads` count, one line.
+fn refresh_split(status: &serde_json::Value) -> String {
+    let w = &status["session"]["watch"];
+    let m = &status["timings"]["methods"];
+    let n = |v: &serde_json::Value| v.as_f64().unwrap_or(0.0);
+    let scans = n(&m["refresh.scan"]["count"]);
+    let scan_ms = n(&m["refresh.scan"]["held_ms"]);
+    format!(
+        "refresh split: barrier {:.1} ms (longest {:.2} ms, {} barriers); checks: {} full, {} narrowed, {} writing; \
+         refresh.scan {scans} x, {scan_ms:.1} ms ({:.3} ms each); refresh.reads {}",
+        n(&w["barrier_ms"]),
+        n(&w["barrier_max_ms"]),
+        w["barriers"],
+        w["full_checks"],
+        w["narrowed_checks"],
+        w["write_checks"],
+        if scans > 0.0 { scan_ms / scans } else { 0.0 },
+        m["refresh.reads"]["count"],
+    )
+}
+
+#[test]
+fn the_refresh_split_reads_the_status_and_its_timings() {
+    let line = refresh_split(&serde_json::json!({
+        "session": {"watch": {"barrier_ms": 23.5, "barrier_max_ms": 1.25, "barriers": 2,
+                              "full_checks": 1, "narrowed_checks": 2, "write_checks": 3}},
+        "timings": {"methods": {"refresh.scan": {"count": 4, "held_ms": 8.0},
+                                "refresh.reads": {"count": 5}}},
+    }));
+    assert_eq!(
+        line,
+        "refresh split: barrier 23.5 ms (longest 1.25 ms, 2 barriers); checks: 1 full, 2 narrowed, 3 writing; \
+         refresh.scan 4 x, 8.0 ms (2.000 ms each); refresh.reads 5"
+    );
+}
 
 /// The session bar: asserted on Linux (strict with `RYUEDA_BARS=1`, else
 /// ten times over), printed elsewhere as indicative. On macOS each write's
