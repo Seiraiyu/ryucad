@@ -23,7 +23,9 @@ name: CI
 #
 # A push to main cancels main's older run still in progress, so a burst
 # of merges runs the newest commit, not a queue of macOS jobs one a
-# commit; the merge queue has already tested each group before it lands.
+# commit. Each pull request's own run tested it before it merged, and a
+# cancelled main run's commits are covered by the newer run, which
+# includes them.
 on:
   push:
     branches: [main]
