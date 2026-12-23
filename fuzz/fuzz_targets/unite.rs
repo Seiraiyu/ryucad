@@ -4,7 +4,13 @@
 //! segments all name a source. Any panic is a bug. Each case unites once:
 //! a second union to check the bits doubled ASan's churn (its RSS passed
 //! 2 GB with a 35 MB live heap), and determinism is the `text` golden's
-//! and `sweep::unite`'s unit tests' to check.
+//! and `sweep::unite`'s unit tests' to check. Each union runs on one
+//! thread, in a pool kept for the session (ryucad 55.B): 55.B's union
+//! spreads its pairs and groups over rayon's workers, and under ASan the
+//! session's RSS then climbed about 1.6 MB a run with a 40 MB live heap,
+//! past 6,144 MB in eight minutes (run 51206320107, #1943). That a union
+//! is the same on one thread as on many is
+//! `unite_glyphs::a_union_is_the_same_on_one_thread_as_on_many`'s.
 
 #![no_main]
 
@@ -14,7 +20,18 @@ use ryukei::name::OpKey;
 use ryukei::sweep::{Loop, LoopKey, Segment, SegmentKey, unite_loops_with};
 use ryukei::work::Work;
 use ryukei_testkit::Lcg;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+
+/// The one-thread pool every case unites in.
+fn pool() -> &'static rayon::ThreadPool {
+    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
+    POOL.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap()
+    })
+}
 
 fn shape(k: u128, b: &[u8], g: &mut Lcg) -> Option<(Loop, f64)> {
     let at = |i: usize| b.get(i).map(|&v| f64::from(v) / 64.0);
@@ -101,7 +118,8 @@ fuzz_target!(|data: &[u8]| {
         return;
     }
     let work = Work::unlimited().with_budget(ryukei_testkit::FUZZ_BUDGET);
-    let Ok(u) = unite_loops_with(OpKey(0x55), Frame::WORLD, loops, &work) else {
+    let united = pool().install(|| unite_loops_with(OpKey(0x55), Frame::WORLD, loops, &work));
+    let Ok(u) = united else {
         return;
     };
     let area: f64 = u
