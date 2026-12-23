@@ -1391,6 +1391,7 @@ pub(crate) fn build_over(
         made_v.insert(vid.to_string());
         let through = (*lo, *hi) == (0, n - 1);
         let v = Via {
+            backdrill: None,
             layers: Default::default(),
             unused: Default::default(),
             net: net.clone(),

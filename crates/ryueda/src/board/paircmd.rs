@@ -344,6 +344,7 @@ fn pair_by_id(
                 made_v.insert(vid.to_string());
                 let through = (*lo, *hi) == (0, n - 1);
                 let v = Via {
+                    backdrill: None,
                     layers: Default::default(),
                     unused: Default::default(),
                     net: halves[h].clone(),

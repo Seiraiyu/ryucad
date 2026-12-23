@@ -1409,7 +1409,13 @@ pub enum Request {
         /// One of its net's via styles (ryueda 16.F).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         via_style: Option<String>,
-        /// `[{net, at, drill?, diameter?, from?, to?, id?, diameter_on?, unused?, via_style?}]`, or one alone.
+        /// The layer its barrel still reaches, back-drilled from the far
+        /// surface (ryueda 16.F).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        backdrill: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        backdrill_drill: Option<String>,
+        /// `[{net, at, drill?, diameter?, from?, to?, id?, diameter_on?, unused?, via_style?, backdrill?, backdrill_drill?}]`, or one alone.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ops: Option<crate::input::Ops<crate::board::asks::ViaAsk>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1431,6 +1437,14 @@ pub enum Request {
         diameter_on: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         unused: Option<String>,
+        /// Back-drilled to this layer (ryueda 16.F).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        backdrill: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        backdrill_drill: Option<String>,
+        /// Its back-drill taken out.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_backdrill: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },

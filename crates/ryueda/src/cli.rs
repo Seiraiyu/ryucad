@@ -3587,10 +3587,17 @@ enum ViaCmd {
         /// first style's sizes by default).
         #[arg(long = "via-style", value_name = "ID")]
         via_style: Option<String>,
-        /// JSON: [{net, at, drill?, diameter?, from?, to?, id?, diameter_on?: {layer: size}, unused?, via_style?}];
+        /// Back-drilled from the far surface down to LAYER, the layer its
+        /// barrel still reaches (ryueda 16.F).
+        #[arg(long, value_name = "LAYER")]
+        backdrill: Option<String>,
+        /// The back-drill's diameter (the drill and 0.2 mm by default).
+        #[arg(long = "backdrill-drill", value_name = "SIZE", requires = "backdrill")]
+        backdrill_drill: Option<String>,
+        /// JSON: [{net, at, drill?, diameter?, from?, to?, id?, diameter_on?: {layer: size}, unused?, via_style?, backdrill?, backdrill_drill?}];
         /// integers are nanometres, strings lengths.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "JSON", conflicts_with_all = ["net", "at", "drill", "diameter", "from", "to", "id", "diameter_on", "unused", "via_style"])]
+        #[arg(long, value_name = "JSON", conflicts_with_all = ["net", "at", "drill", "diameter", "from", "to", "id", "diameter_on", "unused", "via_style", "backdrill", "backdrill_drill"])]
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
@@ -3636,6 +3643,17 @@ enum ViaCmd {
         /// path's net), judged by DRC.
         #[arg(long)]
         net: Option<String>,
+        /// Back-drill it from the far surface down to LAYER, the layer its
+        /// barrel still reaches (ryueda 16.F); refused where its net
+        /// meets it on a layer drilled out.
+        #[arg(long, value_name = "LAYER", conflicts_with = "no_backdrill")]
+        backdrill: Option<String>,
+        /// The back-drill's diameter (the drill and 0.2 mm by default).
+        #[arg(long = "backdrill-drill", value_name = "SIZE", requires = "backdrill")]
+        backdrill_drill: Option<String>,
+        /// Take its back-drill out.
+        #[arg(long = "no-backdrill")]
+        no_backdrill: bool,
         #[command(flatten)]
         expect: Expect,
     },
@@ -8325,9 +8343,11 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             tracks: tracks.clone(),
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Via(ViaCmd::Add { board, net, at, drill, diameter, from, to, id, diameter_on, unused, via_style, ops, expect })) => Request::BoardViaAdd {
+        Command::Board(BoardCmd::Via(ViaCmd::Add { board, net, at, drill, diameter, from, to, id, diameter_on, unused, via_style, backdrill, backdrill_drill, ops, expect })) => Request::BoardViaAdd {
             diameter_on: diameter_on.clone(),
             via_style: via_style.clone(),
+            backdrill: backdrill.clone(),
+            backdrill_drill: backdrill_drill.clone(),
             unused: unused.clone(),
             board: board.clone(),
             net: net.clone(),
@@ -8340,7 +8360,10 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ops: ops.as_deref().map(|o| json_typed("--ops", "/ops", o)).transpose()?,
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Via(ViaCmd::Edit { board, via, lock, unlock, diameter_on, unused, net, expect })) => Request::BoardViaEdit {
+        Command::Board(BoardCmd::Via(ViaCmd::Edit { board, via, lock, unlock, diameter_on, unused, net, backdrill, backdrill_drill, no_backdrill, expect })) => Request::BoardViaEdit {
+            backdrill: backdrill.clone(),
+            backdrill_drill: backdrill_drill.clone(),
+            no_backdrill: *no_backdrill,
             board: board.clone(),
             via: via.clone(),
             net: net.clone(),

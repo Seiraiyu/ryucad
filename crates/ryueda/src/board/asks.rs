@@ -174,6 +174,13 @@ pub struct ViaAsk {
     /// and span where not given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via_style: Option<String>,
+    /// The layer its barrel still reaches when back-drilled from the
+    /// far surface (ryueda 16.F).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backdrill: Option<String>,
+    /// The back-drill's diameter (the drill and 0.2 mm when absent).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backdrill_drill: Option<Length>,
 }
 
 /// A closed contour, or a track's path with arcs: from `start`, each

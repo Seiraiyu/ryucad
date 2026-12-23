@@ -13156,6 +13156,144 @@ fn the_router_takes_the_rules_corner_style() {
 
 /// ryueda 16.F: `board route` and `board via add` take `--via-style`,
 /// one of the net's styles: the via written has its drill and diameter.
+/// ryueda 16.F: `board via edit --backdrill` drills a via from the far
+/// surface to a layer, its drill 0.2 mm over the via's by default;
+/// refused where its net meets it on a layer drilled out, or when it
+/// removes nothing; `--no-backdrill` takes it out. `via add` takes one
+/// too.
+#[test]
+fn via_edit_backdrills_and_refuses_a_connected_layer() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    p.ok(&[
+        "board",
+        "via",
+        "add",
+        id,
+        "--net",
+        "n_j2_a5",
+        "--at",
+        "40,40",
+        "--id",
+        "bd",
+        "--allow-errors",
+    ]);
+    // A track of its net on in2 leaving it.
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        id,
+        "--net",
+        "n_j2_a5",
+        "--layer",
+        "in2",
+        "--path",
+        "40,40",
+        "42,40",
+        "--id",
+        "bd_in2",
+        "--allow-errors",
+    ]);
+    // in1 is nearer the top: drilled from the bottom up, through in2.
+    let e = p.fails(
+        &[
+            "board",
+            "via",
+            "edit",
+            id,
+            "bd",
+            "--backdrill",
+            "in1",
+            "--allow-errors",
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["param"], "backdrill", "{e}");
+    assert_eq!(e["details"]["layer"], "copper.in2", "{e}");
+    // in2 is nearer the bottom: drilled from the top, which is free.
+    let r = p.ok(&[
+        "board",
+        "via",
+        "edit",
+        id,
+        "bd",
+        "--backdrill",
+        "in2",
+        "--allow-errors",
+    ]);
+    let via = &r["vias"][0]["via"];
+    assert_eq!(via["backdrill"], json!({"from": "in2"}), "{r}");
+    let file: Value = serde_json::from_str(
+        &fs::read_to_string(p.direct.join(format!("board/boards/{id}/vias/bd.json"))).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(file["format"], 4, "{file}");
+    // To the top: in2 is drilled out again.
+    p.fails(
+        &[
+            "board",
+            "via",
+            "edit",
+            id,
+            "bd",
+            "--backdrill",
+            "top",
+            "--allow-errors",
+        ],
+        "invalid_param",
+        1,
+    );
+    // A layer the board doesn't have.
+    p.fails(
+        &[
+            "board",
+            "via",
+            "edit",
+            id,
+            "bd",
+            "--backdrill",
+            "in7",
+            "--allow-errors",
+        ],
+        "board_layer_not_found",
+        1,
+    );
+    let r = p.ok(&[
+        "board",
+        "via",
+        "edit",
+        id,
+        "bd",
+        "--no-backdrill",
+        "--allow-errors",
+    ]);
+    assert!(r["vias"][0]["via"].get("backdrill").is_none(), "{r}");
+    // On add, with its own drill.
+    let r = p.ok(&[
+        "--dry-run",
+        "board",
+        "via",
+        "add",
+        id,
+        "--net",
+        "n_j2_a5",
+        "--at",
+        "44,44",
+        "--backdrill",
+        "in1",
+        "--backdrill-drill",
+        "0.5",
+        "--allow-errors",
+    ]);
+    assert_eq!(
+        r["vias"][0]["via"]["backdrill"],
+        json!({"from": "in1", "drill_nm": 500_000}),
+        "{r}"
+    );
+}
+
 #[test]
 fn route_and_via_add_take_a_via_style() {
     let p = searched_round_start();

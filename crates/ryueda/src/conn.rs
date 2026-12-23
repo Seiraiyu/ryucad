@@ -150,6 +150,7 @@ pub fn format_of(kind: &str, v: &serde_json::Value) -> u64 {
                 || v.get("path").is_some()
                 || v.get("locked").is_some()
         }
+        crate::board::VIA_KIND if v.get("backdrill").is_some() => return 4,
         crate::board::VIA_KIND if v.get("layers").is_some() || v.get("unused").is_some() => {
             return 3;
         }

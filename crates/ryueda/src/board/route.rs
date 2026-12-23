@@ -581,9 +581,14 @@ pub fn via_edit(
     lock: Option<bool>,
     diameter_on: &[String],
     unused: Option<&str>,
+    backdrill: Backdrilling,
     expected: Option<&str>,
 ) -> Result<Value> {
     let (id, before) = begin(session, board, expected)?;
+    let shapes = match backdrill {
+        Backdrilling::To { .. } => Some(session.board_shapes(&id)?),
+        _ => None,
+    };
     let p = session.project();
     let unit = p.manifest.default_unit;
     let b = &p.boards[&id];
@@ -598,9 +603,14 @@ pub fn via_edit(
         .item
         .clone()?;
     let unused = unused_of(unused)?;
-    if net.is_none() && lock.is_none() && diameter_on.is_empty() && unused.is_none() {
+    if net.is_none()
+        && lock.is_none()
+        && diameter_on.is_empty()
+        && unused.is_none()
+        && backdrill == Backdrilling::Keep
+    {
         return Err(invalid(
-            "give --net, --lock, --unlock, --diameter-on or --unused",
+            "give --net, --lock, --unlock, --diameter-on, --unused, --backdrill or --no-backdrill",
             "lock",
         ));
     }
@@ -616,11 +626,104 @@ pub fn via_edit(
         v.unused = u;
     }
     stack_on_span(&v, n)?;
+    set_backdrill(&mut v, backdrill, shapes.as_deref(), b, unit, n, &vid)?;
     let mut w = Writes::default();
     w.put(route_path(&id, VIAS, &vid), &v, VIA_KIND);
     commit(session, &format!("board {id} via {vid}"), w)?;
     let made = json!({"vias": [{"id": vid, "reference": format!("{id}:via/{vid}"), "via": super::file::value(&v, VIA_KIND)}]});
     Ok(answer(session, &id, made, before))
+}
+
+/// What a via edit or add does to its back-drill (ryueda 16.F).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Backdrilling {
+    /// Leaves it as it is (none on a new via).
+    #[default]
+    Keep,
+    /// Takes it out.
+    Remove,
+    /// Drills to `layer` (the layer the barrel still reaches), `drill`
+    /// its diameter when given.
+    To { layer: String, drill: Option<Value> },
+}
+
+impl Backdrilling {
+    pub fn of(layer: Option<&str>, drill: Option<&Value>, none: bool) -> Result<Backdrilling> {
+        match (layer, none) {
+            (Some(_), true) => Err(invalid(
+                "give --backdrill or --no-backdrill, not both",
+                "backdrill",
+            )),
+            (Some(l), false) => Ok(Backdrilling::To {
+                layer: l.to_owned(),
+                drill: drill.cloned(),
+            }),
+            (None, _) if drill.is_some() => Err(invalid(
+                "--backdrill-drill needs --backdrill",
+                "backdrill_drill",
+            )),
+            (None, true) => Ok(Backdrilling::Remove),
+            (None, false) => Ok(Backdrilling::Keep),
+        }
+    }
+}
+
+/// `v`'s back-drill as `how` asks (ryueda 16.F): refused when it would
+/// remove nothing of its span, or a layer its net meets it on (the net
+/// would open there).
+fn set_backdrill(
+    v: &mut Via,
+    how: Backdrilling,
+    shapes: Option<&super::shapes::BoardShapes>,
+    b: &BoardFiles,
+    unit: crate::units::Unit,
+    n: usize,
+    vid: &Id,
+) -> Result<()> {
+    let (layer, drill) = match how {
+        Backdrilling::Keep => return Ok(()),
+        Backdrilling::Remove => {
+            v.backdrill = None;
+            return Ok(());
+        }
+        Backdrilling::To { layer, drill } => (layer, drill),
+    };
+    let from = named_layer(&layer, n, "backdrill")?;
+    let drill_nm = drill
+        .map(|d| positive(&d, unit, "backdrill_drill"))
+        .transpose()?;
+    v.backdrill = Some(super::file::Backdrill { from, drill_nm });
+    let Some((a, z)) = v.backdrilled(n) else {
+        return Err(invalid(
+            format!("a back-drill to {layer} removes nothing of via {vid}'s span"),
+            "backdrill",
+        ));
+    };
+    if let Some(d) = drill_nm
+        && d <= v.drill_nm
+    {
+        return Err(invalid(
+            "--backdrill-drill is larger than the via's drill",
+            "backdrill_drill",
+        ));
+    }
+    let names = super::stackup::names(n);
+    let at = ryu_board::geom::Point::new(v.at[0], v.at[1]);
+    if let Some(s) = shapes {
+        for (l, name) in names.iter().enumerate().take(z + 1).skip(a) {
+            if super::shapes::net_meets(s, b, &v.net, at, v.diameter_on(l, n), l) {
+                return Err(invalid(
+                    format!(
+                        "a back-drill to {layer} removes {name}, where {} meets via {vid}",
+                        v.net
+                    ),
+                    "backdrill",
+                )
+                .with("layer", name.as_str()));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn via_delete(
@@ -652,11 +755,13 @@ pub fn via_add(
     if asks.is_empty() {
         return Err(invalid("give --net and --at, or --ops", "ops"));
     }
-    let shapes = if by_reference(&asks, "at") {
-        Some(session.board_shapes(&id)?)
-    } else {
-        None
-    };
+    // ryueda 16.F: a back-drill is checked against the copper too.
+    let shapes =
+        if by_reference(&asks, "at") || asks.iter().any(|a| field(a, "backdrill").is_some()) {
+            Some(session.board_shapes(&id)?)
+        } else {
+            None
+        };
     let p = session.project();
     let unit = p.manifest.default_unit;
     let b = &p.boards[&id];
@@ -710,6 +815,7 @@ pub fn via_add(
                 .transpose()
         };
         let mut v = Via {
+            backdrill: None,
             layers: Default::default(),
             unused: Default::default(),
             net,
@@ -743,6 +849,12 @@ pub fn via_add(
             v.unused = u;
         }
         stack_on_span(&v, n)?;
+        let bd = Backdrilling::of(
+            field(a, "backdrill").and_then(Value::as_str),
+            field(a, "backdrill_drill").filter(|x| !x.is_null()),
+            false,
+        )?;
+        set_backdrill(&mut v, bd, shapes.as_deref(), b, unit, n, &vid)?;
         w.put(route_path(&id, VIAS, &vid), &v, VIA_KIND);
         made.push(json!({"id": vid, "reference": format!("{id}:via/{vid}"), "via": super::file::value(&v, VIA_KIND)}));
     }
