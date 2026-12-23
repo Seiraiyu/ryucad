@@ -479,18 +479,30 @@ fn designators(
     Ok(found)
 }
 
+/// A part's site judged (ryueda 17.D, 23.D): the errors it would have,
+/// as findings and as an answer shows them (`[{code, message, refs}]`),
+/// and its ratsnest as `board ratsnest --ref` would read it there.
+struct Judged {
+    errors: Vec<super::drc::Finding>,
+    shown: Value,
+    ratsnest_nm: i64,
+}
+
 /// The errors a part's site would have (ryueda 17.D): judged as if the
 /// part stood there and nowhere else. The findings the board has now that
 /// name the part (its present place may be bad) excuse nothing, and an
 /// error naming one of its pads or holes (`J11/@p2#hole`) is its own.
-/// Designators' findings are left out: a designator moves apart.
-fn part_errors(
+/// Designators' findings are left out: a designator moves apart. Its
+/// ratsnest (ryueda 23.D, #1684) is the sum of the open connections with
+/// an end on the part, after the dry run's pours are refilled: a net a
+/// pour already joins adds nothing.
+fn part_judged(
     session: &mut Session,
     id: &Id,
     w: Writes,
     label: &str,
     before: &Before,
-) -> Result<Vec<super::drc::Finding>> {
+) -> Result<Judged> {
     let me = format!("{id}:{label}");
     let mine = |r: &str| {
         r == me
@@ -503,6 +515,7 @@ fn part_errors(
         .into_iter()
         .filter(|f| !f.refs.iter().any(|r| mine(r)))
         .collect();
+    let pads = format!("{me}/");
     as_if(session, id, w, |after| {
         let ours: BTreeSet<String> = after
             .findings
@@ -513,16 +526,33 @@ fn part_errors(
             .collect();
         // A designator is placed apart (`--ref-at`, its own find-site):
         // where it lands decides no part's site (ryueda 16.B).
-        let mut e = added_errors(&base, &after.findings, &ours);
-        e.retain(|f| !super::drc::about_a_designator(f));
-        e
+        let mut errors = added_errors(&base, &after.findings, &ours);
+        errors.retain(|f| !super::drc::about_a_designator(f));
+        let shown = errors
+            .iter()
+            .map(|f| json!({"code": f.code, "message": f.message, "refs": f.refs}))
+            .collect();
+        let end = |v: &Value, k: &str| v[k].as_str().is_some_and(|r| r.starts_with(&pads));
+        let ratsnest_nm = super::cmd::connections(after)
+            .iter()
+            .filter(|v| end(v, "a") || end(v, "b"))
+            .filter_map(|v| v["distance_nm"].as_i64())
+            .sum();
+        Judged {
+            errors,
+            shown: Value::Array(shown),
+            ratsnest_nm,
+        }
     })
 }
 
 /// Part sites: the legaliser's places at each quarter turn on the part's
-/// side, near `--near`, ranked by the sum of each pad's distance to the
-/// nearest pad of its net elsewhere (shortest routing first), then the
-/// turn, then the legaliser's order; each judged by DRC.
+/// side, near `--near`, tried in order of the sum of each pad's distance
+/// to the nearest pad of its net elsewhere, then the turn, then the
+/// legaliser's order; each judged by DRC. The part's current place is
+/// answered too, marked `current` and judged the same, legal or not
+/// (ryueda 23.D, #1684). Answered legal first, then by the ratsnest each
+/// would leave, the pours counted (23.D).
 fn parts(
     session: &mut Session,
     id: &Id,
@@ -591,6 +621,29 @@ fn parts(
         .filter(|pd| pd.occurrence != o.reference)
         .filter_map(|pd| Some((pd.net.clone()?, pd.at)))
         .collect();
+    let score_at = |at: Point, rot: i64| -> i64 {
+        let place = Place {
+            at,
+            rot: Mdeg::new(rot),
+            mirror: side == PlacementSide::Bottom,
+            scale: None,
+        };
+        let (pads, _) =
+            super::shapes::part(&board_s, o, f, place, &check.preset, n, &Default::default());
+        pads.iter()
+            .filter_map(|pd| {
+                let net = pd.net.as_ref()?;
+                others
+                    .iter()
+                    .filter(|(m, _)| m == net)
+                    .map(|(_, q)| {
+                        let (dx, dy) = ((q.x - pd.at.x) as f64, (q.y - pd.at.y) as f64);
+                        ryu_math::sqrt(dx * dx + dy * dy).round() as i64
+                    })
+                    .min()
+            })
+            .sum()
+    };
     let mut cands: Vec<(i64, i64, usize, Point)> = Vec::new();
     let mut last_err = None;
     for rot in [0i64, 90_000, 180_000, 270_000] {
@@ -611,36 +664,7 @@ fn parts(
         ) {
             Ok((sites, _)) => {
                 for (at, tried) in sites {
-                    let place = Place {
-                        at,
-                        rot: Mdeg::new(rot),
-                        mirror: side == PlacementSide::Bottom,
-                        scale: None,
-                    };
-                    let (pads, _) = super::shapes::part(
-                        &board_s,
-                        o,
-                        f,
-                        place,
-                        &check.preset,
-                        n,
-                        &Default::default(),
-                    );
-                    let score: i64 = pads
-                        .iter()
-                        .filter_map(|pd| {
-                            let net = pd.net.as_ref()?;
-                            others
-                                .iter()
-                                .filter(|(m, _)| m == net)
-                                .map(|(_, q)| {
-                                    let (dx, dy) = ((q.x - pd.at.x) as f64, (q.y - pd.at.y) as f64);
-                                    ryu_math::sqrt(dx * dx + dy * dy).round() as i64
-                                })
-                                .min()
-                        })
-                        .sum();
-                    cands.push((score, rot, tried, at));
+                    cands.push((score_at(at, rot), rot, tried, at));
                 }
             }
             Err(e) => last_err = Some(e),
@@ -650,7 +674,7 @@ fn parts(
     drop(check);
     cands.sort();
     let mut out = Vec::new();
-    for (score, rot, _, at) in &cands {
+    for (_, rot, _, at) in &cands {
         if out.len() >= count {
             break;
         }
@@ -660,18 +684,47 @@ fn parts(
         pl.side = side;
         let mut w = Writes::default();
         w.put(placement_path(id, &reference), &pl, PLACEMENT_KIND);
-        if !part_errors(session, id, w, &label, before)?.is_empty() {
+        let j = part_judged(session, id, w, &label, before)?;
+        if !j.errors.is_empty() {
             continue;
         }
         out.push(json!({
             "at": [at.x, at.y],
             "rotation_mdeg": rot,
             "side": if side == PlacementSide::Bottom { "bottom" } else { "top" },
-            "ratsnest_nm": score,
+            "ratsnest_nm": j.ratsnest_nm,
+            "legal": true,
             "command": "board place",
             "ops": [{"ref": label, "at": [at.x, at.y], "rotation": format!("{} deg", crate::coord::degrees(*rot))}],
         }));
     }
+    // ryueda 23.D (#1684): where the part is now, judged as the others.
+    if let Some(pl0) = now.as_ref() {
+        let mut found = false;
+        for s in &mut out {
+            if s["at"] == json!(pl0.at) && s["rotation_mdeg"] == json!(pl0.rotation_mdeg) {
+                s["current"] = json!(true);
+                found = true;
+            }
+        }
+        if !found {
+            let mut w = Writes::default();
+            w.put(placement_path(id, &reference), pl0, PLACEMENT_KIND);
+            let j = part_judged(session, id, w, &label, before)?;
+            out.push(json!({
+                "at": pl0.at,
+                "rotation_mdeg": pl0.rotation_mdeg,
+                "side": if pl0.side == PlacementSide::Bottom { "bottom" } else { "top" },
+                "ratsnest_nm": j.ratsnest_nm,
+                "current": true,
+                "legal": j.errors.is_empty(),
+                "findings": j.shown,
+                "command": "board place",
+                "ops": [{"ref": label, "at": pl0.at, "rotation": format!("{} deg", crate::coord::degrees(pl0.rotation_mdeg))}],
+            }));
+        }
+    }
+    out.sort_by_key(|v| (v["legal"] == false, v["ratsnest_nm"].as_i64()));
     if out.is_empty() {
         return Err(match last_err {
             Some(e) if cands.is_empty() => e,

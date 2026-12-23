@@ -13078,6 +13078,64 @@ fn a_refused_certificate_leaves_every_answer_and_file_as_before() {
 /// placed from J11 unplaced, adds no error but its own open nets; a site
 /// isn't excused by the part's present faults, nor by naming only its
 /// pads or holes.
+/// ryueda 23.D (#1684): a site's ratsnest counts the connections the
+/// pours already make as closed: a capacitor whose both nets are planes
+/// (the RP2040's decoupling, +3V3 on in2 and GND on in1) scores the
+/// stubs to its plane vias, not the way to the next capacitor. Its
+/// current place reads as `board ratsnest --ref` reads it.
+#[test]
+fn find_site_parts_ratsnest_counts_pour_connections_closed() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    p.ok(&["board", "fanout", id, "U3"]);
+    let v = p.ok(&["board", "find-site", id, "--part", "C8", "--near", "U3"]);
+    let r = p.ok(&["board", "ratsnest", id, "--ref", "C8"]);
+    let want: i64 = r["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["distance_nm"].as_i64().unwrap())
+        .sum();
+    let cur = v["sites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["current"] == true)
+        .unwrap();
+    assert_eq!(cur["ratsnest_nm"], want, "{v} {r}");
+}
+
+/// ryueda 23.D (#1684): find-site --part answers where the part is now,
+/// marked current, judged as the others are; legal or not, an illegal
+/// one last with its findings.
+#[test]
+fn find_site_part_answers_the_current_place() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    let v = p.ok(&["board", "find-site", id, "--part", "C4", "--near", "U1"]);
+    let sites = v["sites"].as_array().unwrap();
+    let cur: Vec<&Value> = sites.iter().filter(|s| s["current"] == true).collect();
+    assert_eq!(cur.len(), 1, "{v}");
+    let show = p.ok(&["board", "show", id]);
+    let c4 = show["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["refdes"] == "C4")
+        .unwrap();
+    assert_eq!(cur[0]["at"], c4["placement"]["at"], "{v} {c4}");
+    assert_eq!(
+        cur[0]["rotation_mdeg"], c4["placement"]["rotation_mdeg"],
+        "{v} {c4}"
+    );
+    assert!(cur[0]["legal"].is_boolean(), "{v}");
+    assert!(sites.iter().all(|s| s["legal"].is_boolean()), "{v}");
+    if cur[0]["legal"] == false {
+        assert!(!cur[0]["findings"].as_array().unwrap().is_empty(), "{v}");
+        assert_eq!(sites.last().unwrap()["current"], true, "{v}");
+    }
+}
+
 #[test]
 fn find_site_part_answers_only_sites_clean_on_their_own() {
     let p = Pair::fixture("rp2040-tc-placed");
@@ -13114,7 +13172,14 @@ fn find_site_part_answers_only_sites_clean_on_their_own() {
         assert_eq!(sites["error"]["code"], "site_none", "{sites}");
         return;
     }
-    for s in sites["result"]["sites"].as_array().unwrap() {
+    // ryueda 23.D: the current place is answered too, legal or not;
+    // find_site_part_answers_the_current_place covers it.
+    for s in sites["result"]["sites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["current"] != true)
+    {
         let at = format!(
             "{},{}",
             s["at"][0].as_i64().unwrap() as f64 / 1e6,
@@ -22492,7 +22557,9 @@ fn board_find_site_answers_vias_designators_and_parts() {
         "{part}"
     );
     assert!(!ps.is_empty(), "{part}");
-    let rn = |x: &Value| x["ratsnest_nm"].as_i64().unwrap();
+    // Legal first (the current place may not be, ryueda 23.D), then by
+    // the ratsnest each would leave.
+    let rn = |x: &Value| (x["legal"] == false, x["ratsnest_nm"].as_i64().unwrap());
     assert!(ps.windows(2).all(|w| rn(&w[0]) <= rn(&w[1])), "{part}");
     // Nothing written.
     assert_eq!(p.ok(&["board", "show", id])["revision"], before);
