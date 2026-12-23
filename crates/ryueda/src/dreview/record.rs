@@ -20,7 +20,11 @@ use std::collections::BTreeMap;
 /// The folder reviews (and, below it, checklists) live in.
 pub const REVIEW: &str = "review";
 pub const KIND: &str = "ryueda.review";
-pub const FORMAT: u64 = 1;
+/// The newest format read. A review is written at 2 only when a finding
+/// was adopted from a check (`from`) or the review has a `verdict`
+/// (ryueda 22.F); otherwise at 1, so its bytes don't change
+/// (`conn::format_of`).
+pub const FORMAT: u64 = 2;
 
 /// A finding's state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,6 +47,39 @@ pub struct Recorded {
     /// Why it was resolved or waived.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// The check finding it was adopted from (ryueda 22.F): it clears
+    /// when that check stops reporting it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<Adopted>,
+}
+
+/// A check's finding a recorded one was adopted from: the check
+/// (`erc`, `checks`, `checklist`, `drc`, `si`, `pi`, `sim`) and the
+/// finding's ID there.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Adopted {
+    pub check: String,
+    pub id: String,
+}
+
+/// A review's verdict.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VerdictValue {
+    Ready,
+    ReadyWithChanges,
+    NotReady,
+}
+
+/// A review's verdict (ryueda 22.F): its value, a summary, and the
+/// revisions it was given at (`project`, `board:<id>`, as `revisions`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Verdict {
+    pub value: VerdictValue,
+    pub summary: String,
+    pub revision: BTreeMap<String, String>,
 }
 
 /// A review.
@@ -57,6 +94,17 @@ pub struct Review {
     pub revisions: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub findings: BTreeMap<String, Recorded>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<Verdict>,
+}
+
+/// Whether a review's JSON needs format 2: an adopted finding or a
+/// verdict.
+pub fn needs_2(v: &Value) -> bool {
+    v.get("verdict").is_some()
+        || v["findings"]
+            .as_object()
+            .is_some_and(|f| f.values().any(|x| x.get("from").is_some()))
 }
 
 /// The codes a recorded finding may carry: a checklist's, or a note.
@@ -316,6 +364,7 @@ pub fn add(
         design,
         revisions,
         findings: BTreeMap::new(),
+        verdict: None,
     };
     write(session, &id, &r, "opened")
 }
@@ -408,6 +457,7 @@ pub fn finding(session: &mut Session, review: &str, n: &New) -> Result<Value> {
             message: n.message.trim().to_owned(),
             status: Status::Open,
             reason: None,
+            from: None,
         },
     );
     let mut v = write(session, &rid, &r, &format!("finding {fid}"))?;
@@ -569,5 +619,64 @@ mod tests {
         );
         assert_eq!(CODES.len(), 11);
         assert_eq!(CODES[10], Code::ReviewNote);
+    }
+
+    fn review() -> Review {
+        serde_json::from_str(
+            r#"{"author": "agent", "design": "d", "revisions": {"project": "r1"}, "findings": {
+                "f1": {"code": "review_note", "severity": "warning", "refs": ["b/r1"],
+                       "message": "m", "status": "open"}}}"#,
+        )
+        .unwrap()
+    }
+
+    fn bytes(r: &Review) -> String {
+        let mut w = Writes::default();
+        w.put(path_of(&Id::parse("x", "review").unwrap()), r, KIND);
+        let (_, text) = w.0.pop().unwrap();
+        text.unwrap()
+    }
+
+    #[test]
+    fn a_review_without_from_or_verdict_keeps_format_1_bytes() {
+        let text = bytes(&review());
+        assert!(text.contains("\"format\": 1"), "{text}");
+        assert!(
+            !text.contains("from") && !text.contains("verdict"),
+            "{text}"
+        );
+        let back: Review =
+            crate::doc::read(text.as_bytes(), "review/x.json", KIND, FORMAT).unwrap();
+        assert_eq!(back, review());
+    }
+
+    #[test]
+    fn from_or_verdict_writes_format_2_and_reads_back() {
+        let mut adopted = review();
+        adopted.findings.get_mut("f1").unwrap().from = Some(Adopted {
+            check: "erc".into(),
+            id: "0123456789abcdef".into(),
+        });
+        let mut judged = review();
+        judged.verdict = Some(Verdict {
+            value: VerdictValue::NotReady,
+            summary: "not ready to order".into(),
+            revision: BTreeMap::from([("project".into(), "r1".into())]),
+        });
+        for r in [adopted, judged] {
+            let text = bytes(&r);
+            assert!(text.contains("\"format\": 2"), "{text}");
+            let back: Review =
+                crate::doc::read(text.as_bytes(), "review/x.json", KIND, FORMAT).unwrap();
+            assert_eq!(back, r);
+            // A build that reads only format 1 refuses it rather than
+            // dropping what it can't read.
+            assert_eq!(
+                crate::doc::read::<Review>(text.as_bytes(), "review/x.json", KIND, 1)
+                    .unwrap_err()
+                    .code,
+                Code::FormatTooNew
+            );
+        }
     }
 }
