@@ -374,6 +374,9 @@ jobs:
         run: |
           RYU_SESSION_RACE_N=30000 RYU_SESSION_RACE_LOAD_US=0 RYU_SESSION_RACE_SHAPES=01234567 RYU_SESSION_RACE_MARK=create cargo test -p ryu-session --release --lib fresh::race::the_race_at_length -- --ignored --nocapture
           RYU_SESSION_RACE_N=30000 RYU_SESSION_RACE_LOAD_US=0 RYU_SESSION_RACE_SHAPES=01234567 RYU_SESSION_RACE_MARK=both cargo test -p ryu-session --release --lib fresh::race::the_race_at_length -- --ignored --nocapture
+          # ryucad 52.G (#1750): a writing check, with no barrier, names every
+          # outside write made just before it; a miss fails.
+          RYU_SESSION_RACE_N=30000 RYU_SESSION_RACE_LOAD_US=0 cargo test -p ryu-session --release --lib fresh::race::the_writing_race_at_length -- --ignored --nocapture
       - if: matrix.part != 1
         run: cargo test -p ryusch --release --test layout_props
       # Plan 2.G: the schematic fuzz case over 400 seeded inputs (#664, #665).
