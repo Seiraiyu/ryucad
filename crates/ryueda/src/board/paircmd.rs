@@ -204,7 +204,7 @@ fn pair_by_id(
             "layer",
         ));
     }
-    let (steps, _spans, last) = steps_of(ask, unit, &board_s, &check, n, layer)?;
+    let (steps, spans, last) = steps_of(ask, unit, &board_s, &check, n, layer)?;
     // Each half's routing layers (ryueda 16.F).
     for h in names {
         super::routecmd::off_rule(&check.rules, h, n, layer, "layer")?;
@@ -236,7 +236,20 @@ fn pair_by_id(
     let per: Vec<super::rules::PairResolved> = (0..n).map(|l| rules.pair_on(&net, l)).collect();
     let width: Vec<i64> = per.iter().map(|r| r.width.value).collect();
     let gap: Vec<i64> = per.iter().map(|r| r.gap.value).collect();
-    let (via, _) = rules.via_default(Some(net.as_str()));
+    // ryueda 16.F: the style asked for, which each half must have.
+    let asked = field(ask, "via_style").and_then(Value::as_str);
+    let mut via = rules.via_default(Some(net.as_str())).0;
+    for h in names {
+        if let Some(s) = super::routecmd::via_style_of(rules, h, asked)?
+            && h == net.as_str()
+        {
+            via = super::rules::ViaRule {
+                drill_nm: s.drill_nm,
+                diameter_nm: s.diameter_nm,
+            };
+        }
+        super::routecmd::spans_in_styles(rules, h, &spans, n)?;
+    }
     let pitch = width[layer] + gap[layer];
     let radius = match field(ask, "radius") {
         Some(v) => positive(v, unit, "radius")?,

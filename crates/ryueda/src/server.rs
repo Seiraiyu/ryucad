@@ -3070,10 +3070,11 @@ fn dispatch(
             id,
             diameter_on,
             unused,
+            via_style,
             ops,
             expected_revision,
         } => {
-            let one = json!({"net": net, "at": at, "drill": drill, "diameter": diameter, "from": from, "to": to, "id": id, "diameter_on": (!diameter_on.is_empty()).then_some(diameter_on), "unused": unused});
+            let one = json!({"net": net, "at": at, "drill": drill, "diameter": diameter, "from": from, "to": to, "id": id, "diameter_on": (!diameter_on.is_empty()).then_some(diameter_on), "unused": unused, "via_style": via_style});
             crate::board::route::via_add(
                 session,
                 &board,

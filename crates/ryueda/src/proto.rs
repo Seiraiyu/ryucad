@@ -1237,7 +1237,7 @@ pub enum Request {
     /// (lengths) or a pad's or via's reference.
     /// Route a connection by intent (ryueda 8.A): `ask` is `{net, from, to
     /// | connection, layer?, steps?, width?, corners?, radius?, posture?,
-    /// mode?, id?, search?, candidates?}`, or a list of exactly one.
+    /// mode?, id?, search?, candidates?, via_style?}`, or a list of exactly one.
     #[serde(rename = "board.route")]
     BoardRoute {
         board: String,
@@ -1406,7 +1406,10 @@ pub enum Request {
         /// `remove` or `remove_keep_ends` (ryueda 22.B).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         unused: Option<String>,
-        /// `[{net, at, drill?, diameter?, from?, to?, id?, diameter_on?, unused?}]`, or one alone.
+        /// One of its net's via styles (ryueda 16.F).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        via_style: Option<String>,
+        /// `[{net, at, drill?, diameter?, from?, to?, id?, diameter_on?, unused?, via_style?}]`, or one alone.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ops: Option<crate::input::Ops<crate::board::asks::ViaAsk>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

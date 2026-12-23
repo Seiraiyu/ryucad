@@ -2940,11 +2940,15 @@ enum BoardCmd {
         /// writes it.
         #[arg(long, value_name = "K")]
         candidates: Option<u64>,
+        /// The via style its vias take, one of its net's `via_styles`
+        /// (the first by default).
+        #[arg(long = "via-style", value_name = "ID")]
+        via_style: Option<String>,
         /// JSON: one ask {net, from, to | connection, layer?, steps?, width?, corners?,
-        /// radius?, posture?, mode?, id?, search?, candidates?}; integers are nanometres, strings lengths.
+        /// radius?, posture?, mode?, id?, search?, candidates?, via_style?}; integers are nanometres, strings lengths.
         /// A list of exactly one is taken too; a second is refused (`ryueda batch` runs several).
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "JSON", conflicts_with_all = ["net", "from", "to", "connection", "layer", "through", "via", "to_layer", "width", "corners", "radius", "posture", "mode", "id", "search", "candidates"])]
+        #[arg(long, value_name = "JSON", conflicts_with_all = ["net", "from", "to", "connection", "layer", "through", "via", "to_layer", "width", "corners", "radius", "posture", "mode", "id", "search", "candidates", "via_style"])]
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
@@ -3014,11 +3018,15 @@ enum BoardCmd {
         /// Tracks are <ID>-p0, <ID>-n0 …, vias <ID>-pv0, <ID>-nv0 …, numbered in the answer's order.
         #[arg(long)]
         id: Option<String>,
-        /// JSON: one ask {from, to, layer?, steps?, corners?, radius?, posture?, mode?, id?};
+        /// The via style its vias take, one of its nets' `via_styles` (the
+        /// first by default).
+        #[arg(long = "via-style", value_name = "ID")]
+        via_style: Option<String>,
+        /// JSON: one ask {from, to, layer?, steps?, corners?, radius?, posture?, mode?, id?, via_style?};
         /// integers are nanometres, strings lengths. NET is the pair's net.
         /// A list of exactly one is taken too; a second is refused (`ryueda batch` runs several).
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "JSON", conflicts_with_all = ["from", "to", "layer", "through", "via", "to_layer", "corners", "radius", "posture", "mode", "id"])]
+        #[arg(long, value_name = "JSON", conflicts_with_all = ["from", "to", "layer", "through", "via", "to_layer", "corners", "radius", "posture", "mode", "id", "via_style"])]
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
@@ -3574,10 +3582,15 @@ enum ViaCmd {
         /// Its copper where nothing of its net connects: keep (default), remove, remove_keep_ends.
         #[arg(long)]
         unused: Option<String>,
-        /// JSON: [{net, at, drill?, diameter?, from?, to?, id?, diameter_on?: {layer: size}, unused?}];
+        /// One of its net's `via_styles`: its drill, diameter and span
+        /// where --drill, --diameter, --from and --to aren't given (the
+        /// first style's sizes by default).
+        #[arg(long = "via-style", value_name = "ID")]
+        via_style: Option<String>,
+        /// JSON: [{net, at, drill?, diameter?, from?, to?, id?, diameter_on?: {layer: size}, unused?, via_style?}];
         /// integers are nanometres, strings lengths.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "JSON", conflicts_with_all = ["net", "at", "drill", "diameter", "from", "to", "id", "diameter_on", "unused"])]
+        #[arg(long, value_name = "JSON", conflicts_with_all = ["net", "at", "drill", "diameter", "from", "to", "id", "diameter_on", "unused", "via_style"])]
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
@@ -8181,7 +8194,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             rev: rev.rev.clone(),
         },
         Command::Board(BoardCmd::Route {
-            board, net, from, to, connection, layer, through, via, to_layer, width, corners, radius, posture, mode, id, search, candidates, ops, expect, order,
+            board, net, from, to, connection, layer, through, via, to_layer, width, corners, radius, posture, mode, id, search, candidates, via_style, ops, expect, order,
         }) => {
             use ryueda::board::asks;
             use ryueda::input::{Length, One};
@@ -8206,6 +8219,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                         id: id.clone(),
                         search: search.as_deref().map(|s| word_arg("--search", s)).transpose()?,
                         candidates: *candidates,
+                        via_style: via_style.clone(),
                     })
                 }
             };
@@ -8227,7 +8241,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Pair {
-            board, net, from, to, layer, through, via, to_layer, corners, radius, posture, mode, id, ops, expect, order,
+            board, net, from, to, layer, through, via, to_layer, corners, radius, posture, mode, id, via_style, ops, expect, order,
         }) => {
             use ryueda::board::asks;
             use ryueda::input::{Length, One};
@@ -8246,6 +8260,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                         posture: posture.as_deref().map(|p| word_arg("--posture", p)).transpose()?,
                         mode: mode.as_deref().map(|m| word_arg("--mode", m)).transpose()?,
                         id: id.clone(),
+                        via_style: via_style.clone(),
                     })
                 }
             };
@@ -8310,8 +8325,9 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             tracks: tracks.clone(),
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Via(ViaCmd::Add { board, net, at, drill, diameter, from, to, id, diameter_on, unused, ops, expect })) => Request::BoardViaAdd {
+        Command::Board(BoardCmd::Via(ViaCmd::Add { board, net, at, drill, diameter, from, to, id, diameter_on, unused, via_style, ops, expect })) => Request::BoardViaAdd {
             diameter_on: diameter_on.clone(),
+            via_style: via_style.clone(),
             unused: unused.clone(),
             board: board.clone(),
             net: net.clone(),

@@ -617,7 +617,16 @@ fn route_by_id(
         .map(|l| given.unwrap_or_else(|| rules.track_width_on(Some(net.as_str()), l).value))
         .collect();
     let width = widths[layer];
-    let (via, _) = rules.via_default(Some(net.as_str()));
+    // ryueda 16.F: the style asked for, else the net's default.
+    let style = via_style_of(rules, &net, field(ask, "via_style").and_then(Value::as_str))?;
+    let via = style.map_or_else(
+        || rules.via_default(Some(net.as_str())).0,
+        |s| super::rules::ViaRule {
+            drill_nm: s.drill_nm,
+            diameter_nm: s.diameter_nm,
+        },
+    );
+    spans_in_styles(rules, &net, &spans, n)?;
     let corners = corners_of(ask)?;
     let posture = posture_of(ask)?;
     let radius = match field(ask, "radius") {
@@ -661,7 +670,6 @@ fn route_by_id(
         .with("rule", source.as_str())
         .with("allowed", names.clone()));
     }
-    let _ = spans;
     drop(check);
     if let Some(k) = candidates_of(ask)? {
         return candidates(
@@ -769,6 +777,90 @@ pub(crate) fn off_rule(
         .with("rule", source)),
         _ => Ok(()),
     }
+}
+
+/// The via style `net`'s vias take (ryueda 16.F): the one `asked` for,
+/// which its resolved `via_styles` must hold (refused `invalid_param`
+/// naming the ones it has), else its first; `None` with no styles.
+pub(crate) fn via_style_of(
+    rules: &super::rules::Rules,
+    net: &str,
+    asked: Option<&str>,
+) -> Result<Option<super::rules::ViaStyle>> {
+    let mut s = rules.subject_net(Some(net));
+    s.kind = Some(crate::query::Kind::Via);
+    let styles = rules.via_styles_of(&s).map(|(v, _)| v).unwrap_or_default();
+    match asked {
+        None => Ok(styles.into_iter().next()),
+        Some(id) => match styles.iter().find(|v| v.id == id) {
+            Some(v) => Ok(Some(v.clone())),
+            None => Err(invalid(
+                format!(
+                    "{net} has no via style {id}{}",
+                    if styles.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            ": its styles are {}",
+                            styles
+                                .iter()
+                                .map(|v| v.id.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    }
+                ),
+                "via_style",
+            )
+            .with(
+                "known",
+                styles.iter().map(|v| v.id.clone()).collect::<Vec<_>>(),
+            )),
+        },
+    }
+}
+
+/// Via steps whose span (by index, of `n`) no style of `net`'s holds
+/// (ryueda 16.F): refused before any search, naming the styles' spans.
+pub(crate) fn spans_in_styles(
+    rules: &super::rules::Rules,
+    net: &str,
+    spans: &[(usize, usize)],
+    n: usize,
+) -> Result<()> {
+    let mut s = rules.subject_net(Some(net));
+    s.kind = Some(crate::query::Kind::Via);
+    let Some((styles, source)) = rules.via_styles_of(&s) else {
+        return Ok(());
+    };
+    let span_of = |v: &super::rules::ViaStyle| {
+        let at = |l: &Option<String>, d: usize| {
+            l.as_ref()
+                .and_then(|t| CopperLayer::parse_short(t, n))
+                .and_then(|c| c.index(n))
+                .unwrap_or(d)
+        };
+        (at(&v.from, 0), at(&v.to, n - 1))
+    };
+    for (i, sp) in spans.iter().enumerate() {
+        if !styles.iter().any(|v| span_of(v) == *sp) {
+            let (a, b) = (
+                CopperLayer::at(sp.0, n).short(),
+                CopperLayer::at(sp.1, n).short(),
+            );
+            return Err(invalid(
+                format!(
+                    "via step {i} spans {a} to {b}, which no via style of {net}'s ({source}) does"
+                ),
+                "steps",
+            )
+            .with(
+                "known",
+                styles.iter().map(|v| v.id.clone()).collect::<Vec<_>>(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The layers `net`'s tracks may be on by its `layers_allowed` rule

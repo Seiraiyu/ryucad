@@ -13077,6 +13077,115 @@ fn a_route_on_a_disallowed_layer_is_refused() {
     assert_eq!(e["details"]["param"], "to_layer", "{e}");
 }
 
+/// ryueda 16.F: `board route` and `board via add` take `--via-style`,
+/// one of the net's styles: the via written has its drill and diameter.
+#[test]
+fn route_and_via_add_take_a_via_style() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    p.ok(&[
+        "board",
+        "rules",
+        "set",
+        id,
+        "via_styles=std,0.3,0.6;big,0.4,0.8",
+    ]);
+    let r = p.ok(&[
+        "--dry-run",
+        "board",
+        "route",
+        id,
+        "--from",
+        "J2/A5",
+        "--to",
+        "R3/1",
+        "--layer",
+        "top",
+        "--via-style",
+        "big",
+    ]);
+    let via = &r["vias"][0]["via"];
+    assert_eq!(
+        (via["drill_nm"].as_i64(), via["diameter_nm"].as_i64()),
+        (Some(400_000), Some(800_000)),
+        "{r}"
+    );
+    let add = |style: Option<&str>| {
+        let mut a = vec![
+            "--dry-run",
+            "board",
+            "via",
+            "add",
+            id,
+            "--net",
+            "n_j2_a5",
+            "--at",
+            "40,40",
+            "--allow-errors",
+        ];
+        if let Some(s) = style {
+            a.extend(["--via-style", s]);
+        }
+        let v = p.ok(&a);
+        let via = v["vias"][0]["via"].clone();
+        (
+            via["drill_nm"].as_i64().unwrap(),
+            via["diameter_nm"].as_i64().unwrap(),
+        )
+    };
+    assert_eq!(add(Some("big")), (400_000, 800_000));
+    // The first style without one.
+    assert_eq!(add(None), (300_000, 600_000));
+}
+
+/// ryueda 16.F: a via style the net hasn't is refused `invalid_param`,
+/// naming the ones it has.
+#[test]
+fn a_via_style_the_net_lacks_is_refused() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    p.ok(&[
+        "board",
+        "rules",
+        "set",
+        id,
+        "via_styles=std,0.3,0.6;big,0.4,0.8",
+    ]);
+    for args in [
+        vec![
+            "--dry-run",
+            "board",
+            "via",
+            "add",
+            id,
+            "--net",
+            "n_j2_a5",
+            "--at",
+            "40,40",
+            "--via-style",
+            "micro",
+        ],
+        vec![
+            "--dry-run",
+            "board",
+            "route",
+            id,
+            "--from",
+            "J2/A5",
+            "--to",
+            "R3/1",
+            "--layer",
+            "top",
+            "--via-style",
+            "micro",
+        ],
+    ] {
+        let e = p.fails(&args, "invalid_param", 1);
+        assert_eq!(e["details"]["param"], "via_style", "{e}");
+        assert_eq!(e["details"]["known"], json!(["std", "big"]), "{e}");
+    }
+}
+
 /// ryueda 17.D's round 2: a pair's vias at the default pitch (via plus
 /// gap) cut the plane under the other half, so the pair wrote with four
 /// `drc_reference_void`s its own vias made and the agent moved them by

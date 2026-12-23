@@ -678,14 +678,22 @@ pub fn via_add(
             shapes.as_deref(),
             b,
         )?;
+        // ryueda 16.F: a style's sizes and span where none is given.
+        let style = super::routecmd::via_style_of(
+            &rules,
+            &net,
+            field(a, "via_style").and_then(Value::as_str),
+        )?;
+        let (dflt, _) = rules.via_default(Some(net.as_str()));
         let drill = match field(a, "drill") {
-            None => rules.via_default(Some(net.as_str())).0.drill_nm,
+            None => style.as_ref().map_or(dflt.drill_nm, |s| s.drill_nm),
             Some(v) => positive(v, unit, "drill")?,
         };
         let diameter = match field(a, "diameter") {
-            None => rules.via_default(Some(net.as_str())).0.diameter_nm,
+            None => style.as_ref().map_or(dflt.diameter_nm, |s| s.diameter_nm),
             Some(v) => positive(v, unit, "diameter")?,
         };
+        let asked = field(a, "via_style").is_some();
         let vid = new_id(field(a, "id").and_then(Value::as_str), "via", |s| {
             taken.contains(s)
         })?;
@@ -712,6 +720,20 @@ pub fn via_add(
             to: end("to")?,
             locked: false,
         };
+        // An asked style's span where --from and --to aren't given.
+        if let Some(s) = style.as_ref().filter(|_| asked) {
+            let named = |l: &Option<String>| {
+                l.as_deref()
+                    .map(|t| named_layer(t, n, "via_style"))
+                    .transpose()
+            };
+            if v.from.is_none() {
+                v.from = named(&s.from)?;
+            }
+            if v.to.is_none() {
+                v.to = named(&s.to)?;
+            }
+        }
         if v.span(n).is_none() {
             return Err(invalid("--from lies above --to", "from"));
         }
