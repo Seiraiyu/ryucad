@@ -41,10 +41,42 @@ pub struct Session {
     /// skipped rollup from a new one.
     rollups: u64,
     listings: u64,
+    /// The catalogue's findings by pass, for this generation: judged once,
+    /// then kept up to date by the session's own writes (#1310).
+    judged: Option<crate::judged::Judged>,
+    /// What the last write changed, when the session took it in without
+    /// reading every file: the generation it moved from, the items it
+    /// wrote, and the items whose findings moved. The listing updates
+    /// those rows rather than building again.
+    last_write: Option<Written>,
+    /// Changes the last write's check found that it didn't make (where
+    /// events come late, macOS): the daemon records them as external.
+    outside: Vec<(String, &'static str)>,
     /// [`Session::revisions`] as last computed, by generation: a
     /// subscribed window has it asked after every request and every poll,
     /// and at 100,000 items it hashes every file (about 80 ms).
-    revisions: std::sync::Mutex<Option<(u64, Revisions)>>,
+    revisions: std::sync::Mutex<Held>,
+}
+
+/// What [`Session::revision`] and [`Session::revisions`] last computed, for
+/// generation `generation`: each file's BLAKE3 and the revisions. A write
+/// the session takes in updates them for the files it wrote (#1310).
+#[derive(Default)]
+struct Held {
+    generation: u64,
+    digests: Option<Digests>,
+    revisions: Option<Revisions>,
+}
+
+/// What a write the session took in changed ([`Session::wrote`]).
+#[derive(Clone, Debug)]
+pub struct Written {
+    /// The generation before the write.
+    pub from: u64,
+    /// The items whose files it wrote (created, changed or deleted).
+    pub items: std::collections::BTreeSet<crate::id::Id>,
+    /// The items (`details.item`) whose findings moved.
+    pub judged: std::collections::BTreeSet<String>,
 }
 
 /// Every item's and document's revision, and `catalogue`'s.
@@ -335,7 +367,10 @@ impl Session {
             rollup: None,
             rollups: 0,
             listings: 0,
-            revisions: std::sync::Mutex::new(None),
+            judged: None,
+            last_write: None,
+            outside: Vec::new(),
+            revisions: std::sync::Mutex::new(Held::default()),
         })
     }
 
@@ -388,8 +423,111 @@ impl Session {
         if !changes.is_empty() {
             self.catalogue = load(&self.root, self.fresh.stamps())?;
             self.generation += 1;
+            self.judged = None;
+            self.last_write = None;
         }
         Ok(changes)
+    }
+
+    /// The catalogue's findings by pass, judged now if this generation
+    /// hasn't been: what a write compares with and the list counts.
+    pub fn judged(&mut self) -> &crate::judged::Judged {
+        if self.judged.is_none() {
+            let files = self.files();
+            self.judged = Some(crate::judged::Judged::of(
+                &*files,
+                &self.catalogue,
+                &Default::default(),
+            ));
+        }
+        self.judged.as_ref().expect("judged just now")
+    }
+
+    /// Writes of item files applied to the catalogue in memory, and
+    /// judged by what they reach (#1310): the findings' update, the
+    /// errors it adds, and what puts the catalogue back. `None`, changing
+    /// nothing, when a write reaches anything but an item file.
+    pub fn judge_write(
+        &mut self,
+        writes: &[(String, Option<String>)],
+    ) -> Option<(
+        crate::judged::Update,
+        Vec<crate::fault::Fault>,
+        crate::load::Undo,
+    )> {
+        self.judged();
+        let undo = self.catalogue.apply_writes(writes)?;
+        let files = self.files();
+        let j = self.judged.as_ref().expect("judged just now");
+        let u = j.after(&*files, &undo.items, &self.catalogue);
+        let added = j.added_errors(&u);
+        Some((u, added, undo))
+    }
+
+    /// Puts the catalogue back as it was before [`Session::judge_write`].
+    pub fn undo_write(&mut self, undo: crate::load::Undo) {
+        self.catalogue.undo(undo);
+    }
+
+    /// The findings, when this generation has been judged.
+    pub fn judged_now(&self) -> Option<&crate::judged::Judged> {
+        self.judged.as_ref()
+    }
+
+    /// The changes from outside the last write's check took in, once.
+    pub fn take_outside(&mut self) -> Vec<(String, &'static str)> {
+        std::mem::take(&mut self.outside)
+    }
+
+    /// What the last write changed, when the session took it in without
+    /// reading every file ([`Written`]).
+    pub fn last_write(&self) -> Option<&Written> {
+        self.last_write.as_ref()
+    }
+
+    /// Takes in the files at `written` that the session just wrote. When
+    /// `update` is given (the item files' findings, the catalogue already
+    /// written in memory by [`Session::judge_write`]) and nothing else
+    /// changed, the session keeps them rather than reading every file
+    /// again (#1310); anything else, it reads the catalogue again as
+    /// [`Session::reload`] does.
+    pub fn wrote(
+        &mut self,
+        written: &[String],
+        update: Option<(
+            crate::judged::Update,
+            std::collections::BTreeSet<crate::id::Id>,
+        )>,
+    ) -> Result<()> {
+        let changes = self.fresh.adopt::<crate::Plm>(written, false)?;
+        self.outside = changes
+            .iter()
+            .filter(|(p, _)| !written.contains(p))
+            .cloned()
+            .collect();
+        let ours = self.outside.is_empty();
+        match update {
+            Some((update, items)) if ours && self.judged.is_some() => {
+                let from = self.generation;
+                let judged = self.judged.as_mut().expect("checked above").apply(update);
+                self.generation += 1;
+                self.revisions_after(from, written);
+                self.last_write = Some(Written {
+                    from,
+                    items,
+                    judged,
+                });
+                Ok(())
+            }
+            None if changes.is_empty() => Ok(()),
+            _ => {
+                self.catalogue = load(&self.root, self.fresh.stamps())?;
+                self.generation += 1;
+                self.judged = None;
+                self.last_write = None;
+                Ok(())
+            }
+        }
     }
 
     /// How many times the catalogue has been read again since opening.
@@ -449,36 +587,34 @@ impl Session {
         self.fresh.stamps().snapshot()
     }
 
-    /// The catalogue's revision: BLAKE3 over every tracked file's path and
-    /// bytes, 32 hex digits. What `--expect` guards on catalogue-wide
-    /// writes. A document's bytes go in as their own BLAKE3
-    /// ([`crate::digest`], design 937): hashed once per allocation on
-    /// threads, so a revision asked again, or after judging, doesn't read
-    /// hundreds of megabytes again.
+    /// The catalogue's revision, 32 hex digits: BLAKE3 over each folder's
+    /// path and hash, each folder's over its files' paths and BLAKE3s
+    /// (`ryuplm.catalogue.2`, #1310). What `--expect` guards on
+    /// catalogue-wide writes. Kept per generation and moved on by the
+    /// session's own writes, which hash only their folders again. A
+    /// document's bytes are hashed once per allocation on threads
+    /// ([`crate::digest`], design 937).
     pub fn revision(&self) -> String {
-        let files = self.files();
-        let bulky: Vec<std::sync::Arc<[u8]>> = files
-            .iter()
-            .filter(|(p, _)| crate::ids::bytes_of(p).is_some())
-            .map(|(_, b)| b.clone())
-            .collect();
-        let mut digests = crate::digest::all(&bulky).into_iter();
-        let mut h = blake3::Hasher::new();
-        h.update(b"ryuplm.catalogue.1");
-        for (p, b) in files.iter() {
-            let digest;
-            let body: &[u8] = if crate::ids::bytes_of(p).is_some() {
-                digest = digests.next().expect("one digest per bytes file");
-                digest.as_bytes()
-            } else {
-                b
+        let mut held = self.held();
+        self.digests(&mut held).revision()
+    }
+
+    /// What was computed for this generation; anything older is dropped.
+    fn held(&self) -> std::sync::MutexGuard<'_, Held> {
+        let mut held = self.revisions.lock().unwrap_or_else(|e| e.into_inner());
+        if held.generation != self.generation {
+            *held = Held {
+                generation: self.generation,
+                ..Held::default()
             };
-            for piece in [p.as_bytes(), body] {
-                h.update(&(piece.len() as u64).to_le_bytes());
-                h.update(piece);
-            }
         }
-        h.finalize().to_hex()[..32].to_owned()
+        held
+    }
+
+    /// Every file's BLAKE3, computed now if this generation has none.
+    fn digests<'a>(&self, held: &'a mut Held) -> &'a mut Digests {
+        held.digests
+            .get_or_insert_with(|| Digests::of(&self.files()))
     }
 
     /// Item `id`'s revision: BLAKE3 over its file's bytes, 32 hex digits.
@@ -512,15 +648,68 @@ impl Session {
     /// Every item's revision, and `catalogue`'s: what `project.changed`
     /// tells subscribers.
     pub fn revisions(&self) -> Revisions {
-        let mut held = self.revisions.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((g, r)) = held.as_ref()
-            && *g == self.generation
-        {
+        let mut held = self.held();
+        if let Some(r) = &held.revisions {
             return std::sync::Arc::clone(r);
         }
-        let r = std::sync::Arc::new(self.compute_revisions());
-        *held = Some((self.generation, std::sync::Arc::clone(&r)));
+        let mut r = self.compute_revisions();
+        r.insert(
+            "catalogue".into(),
+            self.digests(&mut held).revision().into(),
+        );
+        let r = std::sync::Arc::new(r);
+        held.revisions = Some(std::sync::Arc::clone(&r));
         r
+    }
+
+    /// What generation `from` computed, moved on to this one by the files
+    /// at `written` alone: their digests, their items', documents' and
+    /// ECOs' revisions, and the catalogue's.
+    fn revisions_after(&self, from: u64, written: &[String]) {
+        let mut held = self.revisions.lock().unwrap_or_else(|e| e.into_inner());
+        if held.generation != from {
+            return;
+        }
+        held.generation = self.generation;
+        let Some(digests) = held.digests.as_mut() else {
+            held.revisions = None;
+            return;
+        };
+        let files = self.files();
+        for p in written {
+            digests.set(p, files.get(p).map(|b| file_digest(p, b)));
+        }
+        let catalogue = digests.revision();
+        let Some(r) = held.revisions.take() else {
+            return;
+        };
+        let mut r = std::sync::Arc::try_unwrap(r).unwrap_or_else(|r| (*r).clone());
+        for p in written {
+            // As `compute_revisions`: what the catalogue holds, so a file
+            // that doesn't read has no revision.
+            let c = &self.catalogue;
+            let (key, rev) = if let Some(id) = crate::ids::item_of(p) {
+                let r = c.items.contains_key(&id).then(|| self.item_revision(&id));
+                (format!("item/{id}"), r.flatten())
+            } else if let Some(id) = crate::ids::document_of(p) {
+                let r = c
+                    .documents
+                    .contains_key(&id)
+                    .then(|| self.document_revision(&id));
+                (format!("document/{id}"), r.flatten())
+            } else if let Some(id) = crate::ids::eco_of(p) {
+                let r = c.ecos.contains_key(&id).then(|| self.eco_revision(&id));
+                (format!("eco/{id}"), r.flatten())
+            } else {
+                continue;
+            };
+            match rev {
+                Some(v) => r.insert(key, v.into()),
+                None => r.remove(&key),
+            };
+        }
+        r.insert("catalogue".into(), catalogue.into());
+        held.revisions = Some(std::sync::Arc::new(r));
     }
 
     fn compute_revisions(&self) -> std::collections::BTreeMap<String, serde_json::Value> {
@@ -541,8 +730,114 @@ impl Session {
                 .keys()
                 .filter_map(|id| Some((format!("eco/{id}"), self.eco_revision(id)?.into()))),
         );
-        out.insert("catalogue".into(), self.revision().into());
         out
+    }
+}
+
+/// A file's BLAKE3: a document's bytes through [`crate::digest`], which
+/// hashes each allocation once.
+fn file_digest(path: &str, b: &std::sync::Arc<[u8]>) -> blake3::Hash {
+    if crate::ids::bytes_of(path).is_some() {
+        blake3::Hash::from_hex(crate::digest::of(b)).expect("a digest is BLAKE3 hex")
+    } else {
+        blake3::hash(b)
+    }
+}
+
+/// Every file's BLAKE3 by folder, each folder's hashed over its files':
+/// what the catalogue's revision is taken over, so a write moves it on by
+/// hashing its own folders again, not every file (#1310).
+#[derive(Default)]
+struct Digests {
+    folders: std::collections::BTreeMap<String, Folder>,
+}
+
+#[derive(Default)]
+struct Folder {
+    hash: Option<blake3::Hash>,
+    files: std::collections::BTreeMap<String, blake3::Hash>,
+}
+
+/// The folder a file is in, `""` at the top.
+fn folder_of(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(d, _)| d)
+}
+
+/// BLAKE3 over each entry's length-prefixed key and its 32-byte value.
+fn hash_over<'a>(
+    tag: &[u8],
+    entries: impl Iterator<Item = (&'a String, blake3::Hash)>,
+) -> blake3::Hash {
+    let mut h = blake3::Hasher::new();
+    h.update(tag);
+    for (k, d) in entries {
+        h.update(&(k.len() as u64).to_le_bytes());
+        h.update(k.as_bytes());
+        h.update(d.as_bytes());
+    }
+    h.finalize()
+}
+
+impl Folder {
+    fn hashed(&mut self) -> blake3::Hash {
+        *self.hash.get_or_insert_with(|| {
+            hash_over(b"ryuplm.folder.1", self.files.iter().map(|(p, d)| (p, *d)))
+        })
+    }
+}
+
+impl Digests {
+    fn of(files: &Files) -> Digests {
+        // Documents' bytes hashed on threads first, as `crate::digest`
+        // keeps them: each `file_digest` below then finds its own.
+        let bulky: Vec<std::sync::Arc<[u8]>> = files
+            .iter()
+            .filter(|(p, _)| crate::ids::bytes_of(p).is_some())
+            .map(|(_, b)| b.clone())
+            .collect();
+        crate::digest::all(&bulky);
+        let mut d = Digests::default();
+        for (p, b) in files.iter() {
+            d.set(p, Some(file_digest(p, b)));
+        }
+        d
+    }
+
+    /// File `path`'s digest now, `None` when it's gone.
+    fn set(&mut self, path: &str, digest: Option<blake3::Hash>) {
+        let folder = folder_of(path);
+        match digest {
+            Some(h) => {
+                let f = self.folders.entry(folder.to_owned()).or_default();
+                f.files.insert(path.to_owned(), h);
+                f.hash = None;
+            }
+            None => {
+                if let Some(f) = self.folders.get_mut(folder) {
+                    f.files.remove(path);
+                    f.hash = None;
+                    if f.files.is_empty() {
+                        self.folders.remove(folder);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The catalogue's revision: BLAKE3 over each folder's path and hash,
+    /// in path order, 32 hex digits.
+    fn revision(&mut self) -> String {
+        for f in self.folders.values_mut() {
+            f.hashed();
+        }
+        hash_over(
+            b"ryuplm.catalogue.2",
+            self.folders
+                .iter()
+                .map(|(p, f)| (p, f.hash.expect("hashed above"))),
+        )
+        .to_hex()[..32]
+            .to_owned()
     }
 }
 
@@ -575,6 +870,129 @@ pub fn current(root: &Path) -> Result<Files> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1310: what a write's own check finds that the write didn't make
+    /// is said once, as from outside, and the catalogue read again.
+    #[test]
+    fn a_writes_check_tells_what_came_from_outside() {
+        let (_d, root) = crate::server::tests::catalogue();
+        let a = crate::server::tests::create(&root, "100-0001");
+        let b = crate::server::tests::create(&root, "100-0002");
+        let path = |v: &serde_json::Value| {
+            crate::ids::item_path(
+                &crate::id::Id::parse(v["item"]["id"].as_str().unwrap(), "item").unwrap(),
+            )
+        };
+        let (pa, pb) = (path(&a), path(&b));
+        let mut s = Session::open(&root).unwrap();
+        let generation = s.generation();
+        let mut ia = crate::item::Item::new("100-0001");
+        ia.name = Some("Mine".into());
+        crate::source::write_atomic(&root.join(&pa), ia.to_text()).unwrap();
+        let mut ib = crate::item::Item::new("100-0002");
+        ib.name = Some("Someone else's".into());
+        crate::source::write_atomic(&root.join(&pb), ib.to_text()).unwrap();
+        s.wrote(std::slice::from_ref(&pa), None).unwrap();
+        assert_eq!(s.take_outside(), [(pb.clone(), "modified")]);
+        assert!(s.take_outside().is_empty(), "said once");
+        assert_eq!(s.generation(), generation + 1);
+        let id = crate::id::Id::parse(b["item"]["id"].as_str().unwrap(), "item").unwrap();
+        assert_eq!(
+            s.catalogue().items[&id].name.as_deref(),
+            Some("Someone else's")
+        );
+    }
+
+    /// #1310: each write the session takes in leaves the catalogue and
+    /// the findings a session opened afresh reads and judges, refused
+    /// writes changing nothing.
+    #[test]
+    fn writes_taken_in_leave_what_a_reload_reads() {
+        let (_d, root) = crate::server::tests::catalogue();
+        let (files, _) = crate::testing::structure("taken", 120);
+        for (p, b) in files {
+            if p == crate::catalogue::MANIFEST {
+                continue;
+            }
+            let at = root.join(&p);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, b).unwrap();
+        }
+        let mut s = Session::open(&root).unwrap();
+        s.judged();
+        let json = |v: Vec<crate::fault::Fault>| -> Vec<serde_json::Value> {
+            v.iter().map(crate::fault::Fault::to_json).collect()
+        };
+        let mut seed = 0xbb67_ae85_84ca_a73bu64;
+        let (mut taken, mut refused) = (0, 0);
+        for step in 0..60 {
+            let cat = s.catalogue().clone();
+            let writes = crate::judged::tests::write(&mut seed, &cat);
+            let generation = s.generation();
+            match crate::write::commit(&mut s, "testing", crate::write::Writes(writes)) {
+                Ok(()) if s.last_write().is_some_and(|w| w.from == generation) => taken += 1,
+                Ok(()) => {}
+                Err(_) => {
+                    refused += 1;
+                    assert_eq!(s.generation(), generation, "step {step}: refused");
+                }
+            }
+            let mut fresh = Session::open(&root).unwrap();
+            assert_eq!(
+                format!("{:?}", s.catalogue()),
+                format!("{:?}", fresh.catalogue()),
+                "step {step}: the catalogue"
+            );
+            assert_eq!(
+                json(s.judged().faults()),
+                json(fresh.judged().faults()),
+                "step {step}: the findings"
+            );
+        }
+        assert!(
+            taken > 15 && refused > 5,
+            "{taken} taken in, {refused} refused"
+        );
+    }
+
+    /// #1310: revisions moved on by each write the session takes in are
+    /// the ones a session opened afresh computes.
+    #[test]
+    fn revisions_kept_through_writes_are_the_ones_computed() {
+        let (_d, root) = crate::server::tests::catalogue();
+        let (files, _) = crate::testing::structure("revisions", 120);
+        for (p, b) in files {
+            if p == crate::catalogue::MANIFEST {
+                continue;
+            }
+            let at = root.join(&p);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, b).unwrap();
+        }
+        let mut s = Session::open(&root).unwrap();
+        s.revisions();
+        let mut seed = 0x6a09_e667_f3bc_c908u64;
+        let mut kept = 0;
+        for step in 0..60 {
+            let cat = s.catalogue().clone();
+            let writes = crate::judged::tests::write(&mut seed, &cat);
+            let generation = s.generation();
+            let _ = crate::write::commit(&mut s, "testing", crate::write::Writes(writes));
+            // A write the session took in moves the revisions on.
+            if s.last_write().is_some_and(|w| w.from == generation) {
+                let held = s.revisions.lock().unwrap();
+                assert!(
+                    held.generation == s.generation() && held.revisions.is_some(),
+                    "step {step}: computed again"
+                );
+                kept += 1;
+            }
+            let fresh = Session::open(&root).unwrap();
+            assert_eq!(*s.revisions(), *fresh.revisions(), "step {step}");
+            assert_eq!(s.revision(), fresh.revision(), "step {step}");
+        }
+        assert!(kept > 10, "kept through {kept} of 60 writes");
+    }
 
     #[test]
     fn ecos_are_tracked() {

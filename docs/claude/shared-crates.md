@@ -19,6 +19,11 @@ The design is document 157 in the Coxswain planning project `ryucad-ryukei`; thi
 
 - **`ryu_doc::skills`.** What every product's skills share, std only, so ryu-doc gains no dependency (the hash is each product's `build.rs`'s): `Shipped`, template variables, frontmatter and `stamp`, `topics` and `topic`, `check`, `install` and `installed` with the `.<product>-skill` marker, `default_dir`, and `testing`'s block and command extractors for the drift tests. ryueda's use of it is in `ryueda-agents.md`, and ryucad's in its own guide.
 
+## One reader for JSON flags (decided in ryueda 15.C, #1196)
+
+- **`ryu_doc::arg::json_text(flag, given, here, stdin)`.** A JSON-valued flag's text, for every product's CLI: `@FILE` reads FILE relative to `here`, the folder the command runs as (`-C`'s, else the current one); `-` reads stdin, once a command (`stdin` is whether a flag already has; a second is `invalid_param` with `flag`, refused before stdin is read); anything else is the text itself. A missing file is `io`; undecodable bytes are `invalid_json` with `flag`. ryueda's reader and ryuplm's copy (#1193) became this one; ryucad's flags read through it too (ryucad-scripting.md).
+- **`decode`.** A file's or stdin's bytes: UTF-8 (a byte order mark dropped), UTF-16 with its byte order mark (Windows PowerShell 5.1's `>` and `Out-File` write UTF-16LE), else Windows-1252 as the last fallback, as ryuplm's import reader reads a file it isn't told the encoding of. It is std only, so ryu-doc gains no dependency.
+
 ## The racy window sized to the timestamp (decided in release 10.A, #1050)
 
 - **Why.** `fresh::Stamps::scan` trusts a file whose time and length match its stamp only when the time is a window older than the last scan; otherwise it reads the file again (racy-git). The window was 2 s for every file. ryueda's bar generates its design and talks to its daemon within 2 s, so every request re-read every file: on windows-latest 12,168 reads in 24 refreshes (all ~507 files each time), `session.refresh` 17.4 ms a request against a 2.2 ms walk (bars.yml run 45352005367), since each read of a just-written file can wait on Defender. Linux paid it too, cheaply. An agent that writes and reads within 2 s pays the same.

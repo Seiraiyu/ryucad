@@ -23,14 +23,6 @@ pub struct Context {
     pub here: Option<PathBuf>,
 }
 
-fn err(e: Error) -> Fault {
-    Fault::of(Severity::Error, e)
-}
-
-fn warn(e: Error) -> Fault {
-    Fault::of(Severity::Warning, e)
-}
-
 /// Items judged at or above this many go out on threads, as
 /// `load::parse_all` parses them.
 const PARALLEL_FROM: usize = 256;
@@ -42,7 +34,7 @@ pub(crate) fn per_item<T: Send>(
     cat: &Catalogue,
     f: impl Fn(&Id, &Item) -> Vec<T> + Sync,
 ) -> Vec<T> {
-    let items: Vec<(&Id, &Item)> = cat.items.iter().collect();
+    let items: Vec<(&Id, &Item)> = cat.items.iter().map(|(i, x)| (i, &**x)).collect();
     if items.len() < PARALLEL_FROM {
         return items.into_iter().flat_map(|(id, i)| f(id, i)).collect();
     }
@@ -76,45 +68,29 @@ pub fn config(src: &dyn Source) -> Result<Config, Fault> {
 }
 
 pub fn all(src: &dyn Source, cat: &Catalogue, cx: &Context) -> Vec<Fault> {
-    let mut out: Vec<Fault> = cat.faults.iter().cloned().map(err).collect();
-    let config = match config(src) {
-        Ok(c) => Some(c),
-        Err(f) => {
-            out.push(f);
-            None
-        }
-    };
-    out.extend(
-        crate::import::judge(src, cat, config.as_ref())
-            .into_iter()
-            .map(err),
-    );
-    out.extend(per_item(cat, |id, item| {
-        let mut v: Vec<Fault> = crate::aml::judge(id, &item.aml)
-            .into_iter()
-            .map(err)
-            .collect();
-        v.extend(class(cat, id).into_iter().map(err));
-        v.extend(crate::compliance::judge_item(cat, id).into_iter().map(err));
-        v.extend(crate::cost::judge_item(cat, id).into_iter().map(err));
-        v.extend(amount(cat, id).into_iter().map(warn));
-        v
-    }));
-    out.extend(crate::links::judge(cat).into_iter().map(err));
-    out.extend(crate::bom::judge(cat).into_iter().map(err));
-    out.extend(crate::documents::judge(src, cat));
-    out.extend(crate::ecos::judge(src, cat));
-    if let Some(c) = &config {
-        out.extend(properties(src, cat, c).into_iter().map(err));
-        out.extend(numbers(src, cat, c, cx));
-        out.extend(crate::numbers::eco_unschemed(cat, c).into_iter().map(warn));
-        out.extend(
-            crate::import::history::foreign(src, cat, c)
-                .into_iter()
-                .map(warn),
-        );
-    }
-    out
+    crate::judged::Judged::all(src, cat, cx)
+}
+
+/// The per-item findings [`all`] gives `id` first: its AML, class,
+/// declarations and cost (errors), and a missing amount (a warning).
+pub(crate) fn item_faults(cat: &Catalogue, id: &Id, item: &Item) -> Vec<Fault> {
+    let mut v: Vec<Fault> = crate::aml::judge(id, &item.aml)
+        .into_iter()
+        .map(err)
+        .collect();
+    v.extend(class(cat, id).into_iter().map(err));
+    v.extend(crate::compliance::judge_item(cat, id).into_iter().map(err));
+    v.extend(crate::cost::judge_item(cat, id).into_iter().map(err));
+    v.extend(amount(cat, id).into_iter().map(warn));
+    v
+}
+
+pub(crate) fn err(e: Error) -> Fault {
+    Fault::of(Severity::Error, e)
+}
+
+pub(crate) fn warn(e: Error) -> Fault {
+    Fault::of(Severity::Warning, e)
 }
 
 /// `item_class_unknown` for an item whose class the manifest doesn't
@@ -152,68 +128,55 @@ fn amount(cat: &Catalogue, id: &Id) -> Option<Error> {
 
 /// ryupdm's property faults (unknown, invalid, off format 1's pattern),
 /// then each declared property an item's class doesn't list, every one
-/// naming its item. Duplicate numbers are [`numbers`]'.
-fn properties(src: &dyn Source, cat: &Catalogue, config: &Config) -> Vec<Error> {
+/// naming its item. Duplicate numbers are the duplicates pass's.
+pub(crate) fn item_properties(
+    cat: &Catalogue,
+    config: &Config,
+    id: &Id,
+    item: &Item,
+) -> Vec<Error> {
     let unit = cat.manifest.default_unit;
-    let out = per_item(cat, |id, item| {
-        let mut out = Vec::new();
-        let props = crate::pdm::properties(item);
-        for mut e in ryupdm::props::check(config, unit, id, &props) {
-            // ryupdm names the property by its pointer in a properties
-            // file; an item keeps declared ones under /properties.
-            if let Some(name) = e.details["property"].as_str().map(str::to_owned)
-                && ryupdm::config::core(&name).is_none()
-            {
-                e = e.with("pointer", format!("/properties/{name}"));
-            }
-            out.push(e.with("item", id));
+    let mut out = Vec::new();
+    let props = crate::pdm::properties(item);
+    for mut e in ryupdm::props::check(config, unit, id, &props) {
+        // ryupdm names the property by its pointer in a properties
+        // file; an item keeps declared ones under /properties.
+        if let Some(name) = e.details["property"].as_str().map(str::to_owned)
+            && ryupdm::config::core(&name).is_none()
+        {
+            e = e.with("pointer", format!("/properties/{name}"));
         }
-        let allowed = item
-            .class
-            .as_ref()
-            .and_then(|c| cat.manifest.classes.get(c))
-            .and_then(|c| c.properties.as_ref());
-        if let Some(allowed) = allowed {
-            for name in item.properties.keys() {
-                if config.properties.contains_key(name) && !allowed.contains(name) {
-                    out.push(
-                        Error::new(
-                            Code::PropertyUnknown,
-                            format!(
-                                "item {id}: class {} doesn't take {name}",
-                                item.class.as_deref().unwrap_or("")
-                            ),
-                        )
-                        .with("item", id)
-                        .with("property", name)
-                        .with("pointer", format!("/properties/{name}")),
-                    );
-                }
+        out.push(e.with("item", id));
+    }
+    let allowed = item
+        .class
+        .as_ref()
+        .and_then(|c| cat.manifest.classes.get(c))
+        .and_then(|c| c.properties.as_ref());
+    if let Some(allowed) = allowed {
+        for name in item.properties.keys() {
+            if config.properties.contains_key(name) && !allowed.contains(name) {
+                out.push(
+                    Error::new(
+                        Code::PropertyUnknown,
+                        format!(
+                            "item {id}: class {} doesn't take {name}",
+                            item.class.as_deref().unwrap_or("")
+                        ),
+                    )
+                    .with("item", id)
+                    .with("property", name)
+                    .with("pointer", format!("/properties/{name}")),
+                );
             }
         }
-        out
-    });
-    let _ = src;
+    }
     out
 }
 
-/// Numbers: duplicates, schemes and other catalogues.
-fn numbers(src: &dyn Source, cat: &Catalogue, config: &Config, cx: &Context) -> Vec<Fault> {
-    let mut out: Vec<Fault> = crate::numbers::duplicates(src, cat)
-        .into_iter()
-        .map(err)
-        .collect();
-    out.extend(crate::numbers::unschemed(cat, config).into_iter().map(warn));
-    out.extend(
-        crate::numbers::document_duplicates(src, cat)
-            .into_iter()
-            .map(err),
-    );
-    out.extend(
-        crate::numbers::document_unschemed(cat, config)
-            .into_iter()
-            .map(warn),
-    );
+/// Numbers other catalogues hold too (warnings): the work tree's
+/// catalogues besides `cx.here`, and those under `cx.elsewhere`.
+pub(crate) fn elsewhere(cat: &Catalogue, cx: &Context) -> Vec<Fault> {
     let others = match &cx.here {
         Some(h) => crate::numbers::others(h, &cx.elsewhere),
         None => cx
@@ -225,12 +188,10 @@ fn numbers(src: &dyn Source, cat: &Catalogue, config: &Config, cx: &Context) -> 
             })
             .collect(),
     };
-    out.extend(
-        crate::numbers::elsewhere(cat, &others)
-            .into_iter()
-            .map(warn),
-    );
-    out
+    crate::numbers::elsewhere(cat, &others)
+        .into_iter()
+        .map(warn)
+        .collect()
 }
 
 /// The declared properties a release of `id` needs that it lacks: those

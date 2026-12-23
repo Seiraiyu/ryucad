@@ -5,6 +5,7 @@
 //! product's binary ships (`skills`). Product neutral: ryucad's file kinds are in `ryucad-doc`,
 //! which re-exports these under the paths ryucad has always used.
 
+pub mod arg;
 pub mod canonical;
 pub mod error;
 pub mod expr;

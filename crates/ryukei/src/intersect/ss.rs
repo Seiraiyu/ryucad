@@ -1097,7 +1097,9 @@ pub(crate) fn from_double_point(
         match double_step(a, b, q, ray, region, parts, m) {
             Ok(Some(b)) => return Ok(Some(b)),
             Ok(None) | Err(Failure::Uncertain) => {
-                if m.halted() {
+                // A stopped meter, or a spent cap (the trim's,
+                // `DOUBLE_START_CAP`), ends the ladder.
+                if m.halted() || m.exhausted() {
                     return Err(Failure::Uncertain);
                 }
             }

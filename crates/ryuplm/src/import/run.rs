@@ -685,7 +685,9 @@ pub fn plan_with(
                 t.unchanged += 1;
                 continue;
             }
-            let mut item = work.remove(&id).unwrap_or_else(|| cat.items[&id].clone());
+            let mut item = work
+                .remove(&id)
+                .unwrap_or_else(|| Item::clone(&cat.items[&id]));
             let (stored, changed) = three_way(
                 &id,
                 &mut item,
@@ -706,7 +708,7 @@ pub fn plan_with(
             p.digest = digest_of(&p.values, &r.extra, r.history.as_ref());
             set_extra(&mut item, name, &r.extra);
             item.source.insert(name.to_owned(), p.to_json());
-            if item != cat.items[&id] {
+            if item != *cat.items[&id] {
                 let mut v = row_json(&id, &item, r);
                 v["fields"] = json!(changed);
                 t.updated.push(v);
@@ -731,7 +733,7 @@ pub fn plan_with(
                 if one_history(&id, r, &mut refused).is_some() {
                     continue;
                 }
-                let mut item = cat.items[&id].clone();
+                let mut item = Item::clone(&cat.items[&id]);
                 let (stored, _) = three_way(
                     &id,
                     &mut item,
@@ -858,7 +860,7 @@ pub fn plan_with(
         report["aml_incomplete"] = json!({"count": incomplete.len(), "first": cap(&incomplete)});
     }
     // Only what changed is written.
-    work.retain(|id, item| cat.items.get(id) != Some(item));
+    work.retain(|id, item| cat.items.get(id).map(|i| &**i) != Some(item));
     let assign: Vec<Value> = seqs
         .iter()
         .map(|(scheme, (t, _, floor, used))| {
@@ -974,7 +976,7 @@ fn lines(
         t.placed.insert(place, placed_as);
         let mut item = work
             .remove(&parent)
-            .unwrap_or_else(|| cat.items[&parent].clone());
+            .unwrap_or_else(|| Item::clone(&cat.items[&parent]));
         let p = prov.entry(parent.clone()).or_insert_with(|| Provenance {
             key: String::new(),
             ..Default::default()
@@ -1568,7 +1570,7 @@ pub(crate) mod tests {
         assert_eq!(s.cost.as_ref().unwrap().amount, "2.50");
         // The catalogue adds notes and a source the mapping doesn't map, to
         // the item's declaration, its AML entry's, and its cost.
-        let mut s = s.clone();
+        let mut s = crate::item::Item::clone(s);
         s.compliance.get_mut("rohs").unwrap().notes = Some("checked by QA".into());
         s.aml[0]["compliance"]["rohs"]["notes"] = json!("supplier CoC on file");
         s.cost.as_mut().unwrap().source = Some("Quote Q-1".into());
@@ -1613,7 +1615,7 @@ pub(crate) mod tests {
         apply(&mut f, &first);
         let cat = Catalogue::load(&f).unwrap();
         let (sid, s) = cat.items.iter().next().unwrap();
-        let mut s = s.clone();
+        let mut s = crate::item::Item::clone(s);
         s.compliance.get_mut("rohs").unwrap().notes = Some("checked by QA".into());
         f.insert(crate::ids::item_path(sid), s.to_text().into_bytes());
         let gone =
@@ -1662,7 +1664,7 @@ pub(crate) mod tests {
             .iter()
             .find(|(_, i)| i.number == "100-0002")
             .unwrap();
-        let mut s = cat.items[sid].clone();
+        let mut s = crate::item::Item::clone(&cat.items[sid]);
         s.description = Some("Screw, zinc".into());
         f.insert(crate::ids::item_path(sid), s.to_text().into_bytes());
         // The source changes the screw's thread (only the source: taken),
@@ -1762,7 +1764,7 @@ pub(crate) mod tests {
         // The catalogue edits one line, the source the other: both kept.
         let cat = Catalogue::load(&f).unwrap();
         let rid = Id::parse("0000000000001", "item").unwrap();
-        let mut r = cat.items[&rid].clone();
+        let mut r = crate::item::Item::clone(&cat.items[&rid]);
         r.bom[1].quantity = "4".into();
         f.insert(crate::ids::item_path(&rid), r.to_text().into_bytes());
         let csv2 = "MPN,Desc,Qty,Ref\nR-10K,Resistor,5,\"R1,R2,R3,R4,R5\"\n";
@@ -1805,7 +1807,7 @@ pub(crate) mod tests {
         apply(&mut f, &out);
         let cat = Catalogue::load(&f).unwrap();
         let (kid, k) = cat.items.iter().find(|(_, i)| i.number == "KIT-1").unwrap();
-        let mut k = k.clone();
+        let mut k = crate::item::Item::clone(k);
         k.bom[0].quantity = "3".into();
         f.insert(crate::ids::item_path(kid), k.to_text().into_bytes());
         let (_, out) = planned(&f, &m, &csv.replace("BOX-1,1,10", "BOX-1,2,10"), None);
@@ -2193,12 +2195,13 @@ pub(crate) mod tests {
         );
         apply(&mut f, &out);
         // Someone edits 100-0002's AML in the catalogue.
-        let (id2, mut two) = Catalogue::load(&f)
+        let (id2, two) = Catalogue::load(&f)
             .unwrap()
             .items
             .into_iter()
             .find(|(_, i)| i.number == "100-0002")
             .unwrap();
+        let mut two = std::sync::Arc::unwrap_or_clone(two);
         two.aml[0]["status"] = json!("active");
         f.insert(crate::ids::item_path(&id2), two.to_text().into_bytes());
         // The source stops completing both groups.

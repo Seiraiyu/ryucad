@@ -299,7 +299,7 @@ pub(crate) mod tests {
         let mut f = crate::testing::catalogue("cost", 3);
         let cat = crate::load::Catalogue::load(&f).unwrap();
         let (id, item) = cat.items.iter().next().unwrap();
-        let mut item = item.clone();
+        let mut item = crate::item::Item::clone(item);
         item.cost = Some(Box::new(Cost::new("2")));
         f.insert(crate::ids::item_path(id), item.to_text().into_bytes());
         let cat = crate::load::Catalogue::load(&f).unwrap();
