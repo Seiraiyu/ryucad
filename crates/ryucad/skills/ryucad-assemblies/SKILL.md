@@ -29,8 +29,10 @@ ryucad bom kit
   between two.
 - `fasteners check` finds holes with no screw; `fasteners place --all
   --screw <SERIES>` places screws, washers and nuts in them.
-- `bom` is the bill of materials. `ryucad export kit --out kit.step` writes
-  the whole assembly.
+- `bom` is the bill of materials. `bom kit --prices --out kit.xlsx` writes
+  it as a workbook: the indented and the flat BOM, and a JLCMC sheet ready
+  for JLCMC's Upload BOM. `ryucad export kit --out kit.step` writes the
+  whole assembly.
 
 | To | Read |
 |---|---|
