@@ -70,6 +70,7 @@ pub mod libimport;
 pub mod library;
 pub mod lint;
 pub mod merge;
+pub mod mesher;
 pub mod name;
 pub mod net;
 pub mod netlist;

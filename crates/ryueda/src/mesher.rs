@@ -1,0 +1,323 @@
+//! Footprint models meshed for the 3D board (ryueda 19.F, design 1361).
+//! ryueda never depends on the kernel, so it runs `ryucad` as a process:
+//! `ryucad mesh --step FILE --out F` for a STEP model, and `ryucad -C
+//! PROJECT mesh PART --rev REV --out F` with `ryucad -C PROJECT
+//! appearance PART --rev REV` for a ryucad one. The meshes come back as
+//! `ryucad.mesh.1` bytes ([`ryu_mcad::mesh`]); their colours as `looks`,
+//! `appearance.get`'s `solids`.
+//!
+//! `ryucad` is found as `ryueda open` finds the app: `RYUCAD_EXE` if it
+//! names a file, else beside this executable, else on `PATH`.
+
+use crate::error::{Code, Error, Result};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// Names the ryucad to run, before any other.
+pub const EXE_VAR: &str = "RYUCAD_EXE";
+
+/// How long one model may take before its mesher is killed.
+pub const CAP: Duration = Duration::from_secs(60);
+
+/// The ryucad to mesh with: `RYUCAD_EXE` when it names a file (and
+/// none when it names nothing there, so a test can turn meshing off),
+/// else beside this executable, else on `PATH`.
+pub fn find() -> Option<PathBuf> {
+    match std::env::var_os(EXE_VAR) {
+        Some(p) if !p.is_empty() => {
+            let p = PathBuf::from(p);
+            p.is_file().then_some(p)
+        }
+        _ => ryu_session::client::find_program("ryucad"),
+    }
+}
+
+/// What a model is meshed from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// A STEP file, named by its BLAKE3.
+    Step { path: PathBuf, blake3: String },
+    /// A part of a ryucad project at a revision (`None`: as it stands).
+    Ryucad {
+        project: PathBuf,
+        part: String,
+        rev: Option<String>,
+    },
+}
+
+impl Source {
+    /// How the model is named in a refusal: its BLAKE3, or
+    /// `<project>/<part>@<rev>`.
+    pub fn label(&self) -> String {
+        match self {
+            Source::Step { blake3, .. } => blake3.clone(),
+            Source::Ryucad { project, part, rev } => format!(
+                "{}/{part}@{}",
+                project.display(),
+                rev.as_deref().unwrap_or("")
+            ),
+        }
+    }
+
+    /// The runs that mesh it into `out`: the mesh, then for a ryucad
+    /// part its colours (a STEP mesh answers its own).
+    fn runs(&self, out: &Path) -> Vec<Vec<String>> {
+        let out = out.to_string_lossy().into_owned();
+        match self {
+            Source::Step { path, .. } => vec![vec![
+                "mesh".into(),
+                "--step".into(),
+                path.to_string_lossy().into_owned(),
+                "--out".into(),
+                out,
+            ]],
+            Source::Ryucad { project, part, rev } => {
+                let at = |mut v: Vec<String>| {
+                    let mut a = vec!["-C".to_owned(), project.to_string_lossy().into_owned()];
+                    a.append(&mut v);
+                    if let Some(r) = rev {
+                        a.extend(["--rev".to_owned(), r.clone()]);
+                    }
+                    a
+                };
+                vec![
+                    at(vec!["mesh".into(), part.clone(), "--out".into(), out]),
+                    at(vec!["appearance".into(), part.clone()]),
+                ]
+            }
+        }
+    }
+}
+
+/// A model meshed: `ryucad.mesh.1` bytes and the colours of its bodies.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Meshed {
+    pub bytes: Vec<u8>,
+    pub looks: Value,
+}
+
+/// `source` meshed by `exe`, each run held to `cap`. The mesh is written
+/// to a file in `scratch` (a folder of the caller's) and read back.
+pub fn mesh(exe: &Path, source: &Source, scratch: &Path, cap: Duration) -> Result<Meshed> {
+    let out = scratch.join(format!("mesh-{}-{}.bin", std::process::id(), nonce()));
+    let runs = source.runs(&out);
+    let mut looks = Value::Null;
+    let mut answers = Vec::new();
+    for args in &runs {
+        answers.push(run(exe, args, source, cap)?);
+    }
+    let bytes = std::fs::read(&out).map_err(|_| failed(source, None, "output"));
+    let _ = std::fs::remove_file(&out);
+    let bytes = bytes?;
+    if let Some(a) = answers.first()
+        && let Some(l) = a.get("looks")
+    {
+        looks = l.clone();
+    }
+    if let Some(a) = answers.get(1) {
+        looks = a["solids"].clone();
+    }
+    ryu_mcad::mesh::decode(&bytes).map_err(|_| failed(source, None, "output"))?;
+    Ok(Meshed { bytes, looks })
+}
+
+/// A number unlikely to repeat between calls, for scratch file names.
+fn nonce() -> u128 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    u128::from(N.fetch_add(1, Ordering::Relaxed))
+        ^ std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+}
+
+/// `mesher_failed` for `source`: ryucad's own `error`, else `reason`.
+fn failed(source: &Source, error: Option<Value>, reason: &str) -> Error {
+    let e = Error::new(
+        Code::MesherFailed,
+        format!("ryucad couldn't mesh the model {}", source.label()),
+    )
+    .with("model", source.label());
+    match error {
+        Some(v) => e.with("error", v),
+        None => e.with("reason", reason),
+    }
+}
+
+/// Runs `exe args`, killed past `cap`; its answer's `result`, or
+/// `mesher_failed` with its `error`.
+fn run(exe: &Path, args: &[String], source: &Source, cap: Duration) -> Result<Value> {
+    let mut child = Command::new(exe)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        // A ryucad part is meshed in process: no daemon left behind.
+        .env("RYUCAD_NO_DAEMON", "1")
+        .spawn()
+        .map_err(|_| failed(source, None, "spawn"))?;
+    let mut stdout = child.stdout.take().expect("piped");
+    let reader = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = std::io::Read::read_to_string(&mut stdout, &mut s);
+        s
+    });
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if start.elapsed() < cap => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(failed(source, None, "timeout"));
+            }
+        }
+    }
+    let text = reader.join().unwrap_or_default();
+    let v: Value = serde_json::from_str(text.trim()).map_err(|_| failed(source, None, "output"))?;
+    if v["ok"] == true {
+        Ok(v["result"].clone())
+    } else if v["error"].is_object() {
+        Err(failed(source, Some(v["error"].clone()), ""))
+    } else {
+        Err(failed(source, None, "output"))
+    }
+}
+
+/// `mesher_not_installed` for the model `label`.
+pub fn not_installed(label: &str) -> Error {
+    Error::new(
+        Code::MesherNotInstalled,
+        "Install ryucad to see the parts' models: none at RYUCAD_EXE, beside ryueda or on PATH",
+    )
+    .with("model", label)
+}
+
+/// What a ryucad model's mesh is kept under: BLAKE3 over `ryucad`, the
+/// project's commit for the revision asked (or the working tree's
+/// state, which the caller names), and the part.
+pub fn ryucad_key(commit: &str, part: &str) -> String {
+    let mut h = blake3::Hasher::new();
+    for s in ["ryucad", commit, part] {
+        h.update(s.as_bytes());
+        h.update(&[0]);
+    }
+    h.finalize().to_hex().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn step() -> Source {
+        Source::Step {
+            path: "/m/a.step".into(),
+            blake3: "ab".repeat(32),
+        }
+    }
+
+    #[test]
+    fn a_step_model_is_one_run_and_a_ryucad_part_two() {
+        let out = Path::new("/t/o.bin");
+        assert_eq!(
+            step().runs(out),
+            [["mesh", "--step", "/m/a.step", "--out", "/t/o.bin"]]
+        );
+        let r = Source::Ryucad {
+            project: "/p".into(),
+            part: "bracket".into(),
+            rev: Some("v1".into()),
+        };
+        assert_eq!(
+            r.runs(out),
+            [
+                vec![
+                    "-C", "/p", "mesh", "bracket", "--out", "/t/o.bin", "--rev", "v1"
+                ],
+                vec!["-C", "/p", "appearance", "bracket", "--rev", "v1"],
+            ]
+        );
+        assert_eq!(r.label(), "/p/bracket@v1");
+    }
+
+    #[test]
+    fn a_ryucad_models_key_moves_with_its_commit_and_part() {
+        let k = ryucad_key("c1", "p");
+        assert_eq!(k.len(), 64);
+        assert_ne!(k, ryucad_key("c2", "p"));
+        assert_ne!(k, ryucad_key("c1", "q"));
+        assert_ne!(ryucad_key("c1p", ""), ryucad_key("c1", "p"));
+    }
+
+    #[test]
+    fn a_missing_exe_is_not_installed_and_cant_be_run() {
+        let e = not_installed("x");
+        assert_eq!(e.code, Code::MesherNotInstalled);
+        let dir = std::env::temp_dir();
+        let e = mesh(Path::new("/no/such/ryucad"), &step(), &dir, CAP).unwrap_err();
+        assert_eq!(
+            (e.code, &e.details["reason"]),
+            (Code::MesherFailed, &json!("spawn"))
+        );
+    }
+
+    /// A fake ryucad: a shell script in a folder of its own.
+    #[cfg(unix)]
+    fn fake(dir: &Path, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let p = dir.join("ryucad");
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ryucads_own_error_and_a_hang_are_refusals() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = fake(
+            dir.path(),
+            r#"echo '{"ok":false,"error":{"code":"step_unreadable","message":"no"}}'; exit 1"#,
+        );
+        let e = mesh(&exe, &step(), dir.path(), CAP).unwrap_err();
+        assert_eq!(e.code, Code::MesherFailed);
+        assert_eq!(e.details["error"]["code"], "step_unreadable");
+        assert_eq!(e.details["model"], "ab".repeat(32));
+        let exe = fake(dir.path(), "sleep 30");
+        let t = Instant::now();
+        let e = mesh(&exe, &step(), dir.path(), Duration::from_millis(300)).unwrap_err();
+        assert_eq!(e.details["reason"], "timeout");
+        assert!(t.elapsed() < Duration::from_secs(10));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_mesh_written_is_read_back_with_its_looks() {
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = ryu_mcad::mesh::encode(&[], false);
+        let mesh_file = dir.path().join("fixture.mesh");
+        std::fs::write(&mesh_file, &bytes).unwrap();
+        // Copies the fixture to the path after --out.
+        let exe = fake(
+            dir.path(),
+            &format!(
+                r##"while [ "$1" != "--out" ]; do shift; done; cp {} "$2"; echo '{{"ok":true,"result":{{"looks":[{{"colour":"#ff0000"}}]}}}}'"##,
+                mesh_file.display()
+            ),
+        );
+        let m = mesh(&exe, &step(), dir.path(), CAP).unwrap();
+        assert_eq!(m.bytes, bytes);
+        assert_eq!(m.looks, json!([{"colour": "#ff0000"}]));
+        // The scratch file is gone.
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            2,
+            "only the fake and its fixture remain"
+        );
+    }
+}

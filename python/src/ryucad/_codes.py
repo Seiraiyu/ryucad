@@ -465,6 +465,8 @@ class Code(str, Enum):
     BOARD_EDGE_CUT_OUTSIDE = "board_edge_cut_outside"
     MCAD_STALE = "mcad_stale"
     MODEL_PROJECT_MISSING = "model_project_missing"
+    MESHER_NOT_INSTALLED = "mesher_not_installed"
+    MESHER_FAILED = "mesher_failed"
     PCBA_UNREADABLE = "pcba_unreadable"
     PCBA_FORMAT_TOO_NEW = "pcba_format_too_new"
     PCBA_MODEL_MISSING = "pcba_model_missing"
@@ -1184,6 +1186,8 @@ EXIT: dict[Code, int] = {
     Code.BOARD_EDGE_CUT_OUTSIDE: 1,
     Code.MCAD_STALE: 1,
     Code.MODEL_PROJECT_MISSING: 1,
+    Code.MESHER_NOT_INSTALLED: 4,
+    Code.MESHER_FAILED: 1,
     Code.PCBA_UNREADABLE: 1,
     Code.PCBA_FORMAT_TOO_NEW: 1,
     Code.PCBA_MODEL_MISSING: 1,

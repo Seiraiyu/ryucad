@@ -1375,6 +1375,12 @@ pub enum Code {
     McadStale,
     /// A footprint's ryucad model names a project folder that isn't a relative path inside the repository, or isn't there (ryueda 9.B).
     ModelProjectMissing,
+    /// No ryucad to mesh a footprint's models for the 3D board: none at
+    /// `RYUCAD_EXE`, beside ryueda, or on `PATH` (ryueda 19.F).
+    MesherNotInstalled,
+    /// ryucad couldn't mesh a footprint's model for the 3D board: its own
+    /// `error`, or `reason` `timeout` or `spawn` (ryueda 19.F).
+    MesherFailed,
     /// A PCBA document that doesn't read: not JSON, not `ryu.pcba`, or a rule refuses it, at its `pointer` (ryueda 9.B).
     PcbaUnreadable,
     /// A PCBA document newer than this build reads (ryueda 9.B).
@@ -2679,6 +2685,8 @@ impl Code {
         Code::BoardEdgeCutOutside,
         Code::McadStale,
         Code::ModelProjectMissing,
+        Code::MesherNotInstalled,
+        Code::MesherFailed,
         Code::PcbaUnreadable,
         Code::PcbaFormatTooNew,
         Code::PcbaModelMissing,
@@ -2952,6 +2960,7 @@ impl Code {
             | Code::Daemon
             | Code::Internal
             | Code::AppNotInstalled
+            | Code::MesherNotInstalled
             | Code::ReviewUnreachable
             | Code::ReviewGithubUnreachable
             | Code::ReviewFailed
@@ -3200,6 +3209,7 @@ mod tests {
             (Code::BoardEdgeCutOutside, "board_edge_cut_outside"),
             (Code::McadStale, "mcad_stale"),
             (Code::ModelProjectMissing, "model_project_missing"),
+            (Code::MesherFailed, "mesher_failed"),
             (Code::PcbaUnreadable, "pcba_unreadable"),
             (Code::PcbaFormatTooNew, "pcba_format_too_new"),
             (Code::PcbaModelMissing, "pcba_model_missing"),
@@ -3227,6 +3237,12 @@ mod tests {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);
         }
+        // No ryucad to mesh with is this machine's, not the agent's.
+        assert_eq!(
+            json!(Code::MesherNotInstalled),
+            json!("mesher_not_installed")
+        );
+        assert_eq!(Code::MesherNotInstalled.exit_code(), 4);
     }
 
     #[test]
