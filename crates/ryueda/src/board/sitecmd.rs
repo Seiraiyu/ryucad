@@ -250,13 +250,26 @@ fn vias(
     let by = by.map(|k| world.reference(&k));
     drop(world);
     let tried = cands.len();
+    // ryueda 23.D (#1764): sites clear of silk first, those under silk
+    // after, each group in the grid's order.
+    let (lo, hi) = (span[0], *span.last().expect("a span"));
+    let guard = super::silkguard::SilkGuard::new(&check.shapes, &check.rules, &net);
+    let mut cands: Vec<(Option<super::silkguard::Hit>, Point)> = cands
+        .into_iter()
+        .map(|q| (guard.under(q, d, (lo, hi)), q))
+        .collect();
+    cands.sort_by_key(|(h, _)| h.is_some());
+    drop(guard);
     drop(check);
+    let silk_json = |h: &Option<super::silkguard::Hit>| {
+        h.as_ref()
+            .map(|h| json!({"owner": h.owner, "designator": h.designator}))
+    };
     let mut out: Vec<(i64, Value)> = Vec::new();
-    for at in cands {
+    for (hit, at) in cands {
         if out.len() >= count {
             break;
         }
-        let (lo, hi) = (span[0], *span.last().expect("a span"));
         let layers = json!([
             CopperLayer::at(lo, n).short(),
             CopperLayer::at(hi, n).short()
@@ -281,21 +294,22 @@ fn vias(
                 let stub: i64 = made["length_nm"]
                     .as_object()
                     .map_or(0, |m| m.values().filter_map(Value::as_i64).sum());
-                out.push((
-                    stub,
-                    json!({
-                        "at": [at.x, at.y],
-                        "stub_length_nm": stub,
-                        "layers": layers,
-                        "command": "board route",
-                        "ops": {
-                            "net": net, "from": r, "to": [at.x, at.y],
-                            "layer": CopperLayer::at(*layer, n).short(),
-                            "steps": steps_json(&steps, n),
-                            "mode": "walkaround", "search": "off",
-                        },
-                    }),
-                ));
+                let mut site = json!({
+                    "at": [at.x, at.y],
+                    "stub_length_nm": stub,
+                    "layers": layers,
+                    "command": "board route",
+                    "ops": {
+                        "net": net, "from": r, "to": [at.x, at.y],
+                        "layer": CopperLayer::at(*layer, n).short(),
+                        "steps": steps_json(&steps, n),
+                        "mode": "walkaround", "search": "off",
+                    },
+                });
+                if let Some(h) = silk_json(&hit) {
+                    site["silk"] = h;
+                }
+                out.push((stub, site));
             }
             None => {
                 let p = session.project();
@@ -322,16 +336,17 @@ fn vias(
                 let dx = (at.x - target.x) as f64;
                 let dy = (at.y - target.y) as f64;
                 let dist = ryu_math::sqrt(dx * dx + dy * dy).round() as i64;
-                out.push((
-                    dist,
-                    json!({
-                        "at": [at.x, at.y],
-                        "distance_nm": dist,
-                        "layers": layers,
-                        "command": "board via add",
-                        "ops": [{"net": net, "at": [at.x, at.y]}],
-                    }),
-                ));
+                let mut site = json!({
+                    "at": [at.x, at.y],
+                    "distance_nm": dist,
+                    "layers": layers,
+                    "command": "board via add",
+                    "ops": [{"net": net, "at": [at.x, at.y]}],
+                });
+                if let Some(h) = silk_json(&hit) {
+                    site["silk"] = h;
+                }
+                out.push((dist, site));
             }
         }
     }
@@ -343,8 +358,9 @@ fn vias(
             by.into_iter().collect(),
         ));
     }
-    // By the stub's length (or distance), then the grid's order.
-    out.sort_by_key(|(k, _)| *k);
+    // Clear of silk first (ryueda 23.D), then by the stub's length (or
+    // distance), then the grid's order.
+    out.sort_by_key(|(k, v)| (v.get("silk").is_some(), *k));
     Ok(out.into_iter().map(|(_, v)| v).collect())
 }
 

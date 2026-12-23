@@ -22395,6 +22395,37 @@ fn board_route_candidates_never_search_where_route_would_not() {
 /// ryueda 17.B (#1590): legal places for a via with its stub, a
 /// designator and a part, each judged by DRC and answered with ops that
 /// write it; nothing written.
+/// ryueda 23.D (#1764): find-site --via offers sites clear of silk
+/// before any under it, and says which is which. C8's designator sits
+/// beside it on the RP2040, so its GND pad's nearest sites lie under it.
+#[test]
+fn find_site_via_offers_silk_clear_sites_first() {
+    let p = Pair::fixture("rp2040-placed");
+    let id = rp2040_board::BOARD;
+    let v = p.ok(&[
+        "board",
+        "find-site",
+        id,
+        "--via",
+        "--net",
+        "rail:gnd",
+        "--for",
+        "C8/2",
+        "--count",
+        "8",
+    ]);
+    let sites = v["sites"].as_array().unwrap();
+    let under: Vec<bool> = sites.iter().map(|s| s.get("silk").is_some()).collect();
+    assert!(
+        under.windows(2).all(|w| !(w[0] && !w[1])),
+        "a silk site before a clear one: {v}"
+    );
+    assert!(!under.is_empty() && !under[0], "{v}");
+    for s in sites.iter().filter(|s| s.get("silk").is_some()) {
+        assert!(s["silk"]["owner"].is_string(), "{s}");
+    }
+}
+
 #[test]
 fn board_find_site_answers_vias_designators_and_parts() {
     let p = Pair::buck_board();
@@ -22412,7 +22443,13 @@ fn board_find_site_answers_vias_designators_and_parts() {
     ]);
     let s = v["sites"].as_array().unwrap();
     assert!(!s.is_empty() && s.len() <= 3, "{v}");
-    let stub = |x: &Value| x["stub_length_nm"].as_i64().unwrap();
+    // ryueda 23.D (#1764): sites clear of silk first, then by stub.
+    let stub = |x: &Value| {
+        (
+            x.get("silk").is_some(),
+            x["stub_length_nm"].as_i64().unwrap(),
+        )
+    };
     assert!(s.windows(2).all(|w| stub(&w[0]) <= stub(&w[1])), "{v}");
     let ops = s[0]["ops"].to_string();
     let r = p.ok(&["--dry-run", "board", "route", id, "--ops", &ops]);
