@@ -1133,6 +1133,12 @@ details! {
         key("nets", Arr, "Each net it names: `{id, name}`, by ID."),
         key("block", Str, "The block whose nets were searched, for a block's net."),
     ],
+    // ryueda-release 3p2.D.
+    ImportFootprintKept => [
+        key("footprint", Str, "The library's footprint, kept as it was."),
+        key("kept_as", Str, "The imported footprint, under its free ID."),
+        key("components", Arr, "The library components that use the kept one."),
+    ],
     // ryueda-release 3p2.C.
     NoteTooLong => [
         key("limit", Num, "The most characters a note holds."),
@@ -1776,6 +1782,7 @@ mod tests {
             Code::NoteTooLong,
             Code::TitleBlockPropertyUnset,
             Code::ReleaseBranchMissing,
+            Code::ImportFootprintKept,
         ] {
             assert!(keys(c).is_some(), "{c:?}");
         }

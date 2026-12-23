@@ -322,6 +322,11 @@ net_ambiguous exit 1 "Net ambiguous"
   nets arr Each net it names: `{id, name}`, by ID.
   block str The block whose nets were searched, for a block's net.
 
+import_footprint_kept exit 1 "Import footprint kept"
+  footprint str The library's footprint, kept as it was.
+  kept_as str The imported footprint, under its free ID.
+  components arr The library components that use the kept one.
+
 import_exists exit 1 "Import exists"
   name str The import's name, as `imports/<name>.json` records it.
 
