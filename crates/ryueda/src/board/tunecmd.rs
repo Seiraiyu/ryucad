@@ -395,7 +395,7 @@ fn tune_segment(session: &mut Session, id: &Id, before: Before, job: Job) -> Res
         legal,
     )
     .map_err(|u| match u {
-        Unfit::NoRoom { at, available } => Error::new(
+        Unfit::NoRoom { at, available, .. } => Error::new(
             Code::TuneNoRoom,
             format!("meander {at} of track {tid} isn't legal where it would go; the ones before it add {available} nm"),
         )

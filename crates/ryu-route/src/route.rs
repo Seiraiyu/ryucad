@@ -279,20 +279,35 @@ pub fn edges_clear<K: Clone>(
     obstacles: &impl Obstacles<K>,
     clearances: &impl Clearances<K>,
 ) -> bool {
-    edges.iter().all(|e| {
+    edges_blocker(edges, layer, net, w, obstacles, clearances).is_none()
+}
+
+/// The first item another net's that an edge comes too close to, edges
+/// in order and each edge's items as `obstacles` lists them; `None` when
+/// every edge clears (ryueda 15.E, #1265: what blocks a meander).
+pub fn edges_blocker<K: Clone>(
+    edges: &[Edge],
+    layer: usize,
+    net: u32,
+    w: Nm,
+    obstacles: &impl Obstacles<K>,
+    clearances: &impl Clearances<K>,
+) -> Option<K> {
+    edges.iter().find_map(|e| {
         let body = crate::world::stroke_body(&[*e], w);
         obstacles
             .near(layer, &body, clearances.reach())
             .into_iter()
             .filter(|i| i.net != Some(net))
             .filter(|i| i.blocks.stops(crate::world::Placing::Track))
-            .all(|i| {
+            .find(|i| {
                 measure::closer(
                     &body,
                     &i.body,
-                    clearances.need_placing(net, crate::world::Placing::Track, &i, layer),
-                ) == Verdict::No
+                    clearances.need_placing(net, crate::world::Placing::Track, i, layer),
+                ) != Verdict::No
             })
+            .map(|i| i.key)
     })
 }
 
@@ -324,6 +339,28 @@ mod tests {
             },
             caps: Caps::DEFAULT,
         }
+    }
+
+    #[test]
+    fn edges_blocker_is_the_first_item_too_close() {
+        // Two edges along y = 0; pad 3 sits on the first, pad 7 on the
+        // second: the first edge's is named, whatever the list's order.
+        let e = [
+            Edge::line(P::new(0, 0), P::new(4_000_000, 0)),
+            Edge::line(P::new(4_000_000, 0), P::new(10_000_000, 0)),
+        ];
+        let w = Pads(vec![pad(7, 8_000_000, 0), pad(3, 2_000_000, 0)]);
+        assert_eq!(
+            edges_blocker(&e, 0, 1, 200_000, &w, &Flat(150_000)),
+            Some(3)
+        );
+        assert!(!edges_clear(&e, 0, 1, 200_000, &w, &Flat(150_000)));
+        // Its own net's copper never blocks, nor does a far pad.
+        let own = Pads(vec![pad(3, 2_000_000, 0)]);
+        assert_eq!(edges_blocker(&e, 0, 9, 200_000, &own, &Flat(150_000)), None);
+        let far = Pads(vec![pad(3, 2_000_000, 5_000_000)]);
+        assert_eq!(edges_blocker(&e, 0, 1, 200_000, &far, &Flat(150_000)), None);
+        assert!(edges_clear(&e, 0, 1, 200_000, &far, &Flat(150_000)));
     }
 
     #[test]
