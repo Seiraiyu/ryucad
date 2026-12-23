@@ -220,3 +220,38 @@ fn two_pipes_meet_through_the_general_tracer() {
     };
     assert!(!branches.is_empty());
 }
+
+/// A flip whose chain can't be partialled keeps the chain's first
+/// refusal: only the meter's own stop answers for itself (#1858 item 2).
+#[test]
+fn a_failed_flip_keeps_the_first_refusal() {
+    use crate::Error;
+    use crate::blend::BlendError;
+    use crate::work::{Meter, Work};
+    let at = Name::from_u128(0x1858);
+    let free = Meter::free();
+    for e in [
+        Error::from(BlendError::Uncertain { at }),
+        Error::from(BlendError::Unsupported { at }),
+        Error::from(BlendError::Overflow { edge: at, face: at }),
+    ] {
+        assert_eq!(super::flip_failed(e, &free), None);
+    }
+    for e in [
+        Error::Cancelled,
+        Error::BudgetExceeded {
+            spent: 2,
+            budget: 1,
+        },
+    ] {
+        assert_eq!(super::flip_failed(e.clone(), &free), Some(e));
+    }
+    // A meter past its budget: whatever the flip answered, the stop is
+    // the meter's.
+    let w = Work::unlimited().with_budget(0);
+    let m = Meter::new(&w);
+    let _ = m.charge(1);
+    assert!(m.halted());
+    let e = Error::from(BlendError::Uncertain { at });
+    assert_eq!(super::flip_failed(e.clone(), &m), Some(e));
+}
