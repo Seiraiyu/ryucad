@@ -28193,6 +28193,16 @@ fn without_ryucad_every_model_is_a_placeholder() {
             .any(|x| x["placeholder"]["reason"] == "no_mesher"),
         "{a}"
     );
+    // The bare board: its outline, and its vias' holes, plated.
+    assert!(!a["outline"]["edges"].as_array().unwrap().is_empty(), "{a}");
+    assert!(
+        a["holes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h["kind"] == "via" && h["plated"] == true),
+        "{a}"
+    );
     // Their models are still listed, posed, beside the placeholders.
     assert!(
         parts

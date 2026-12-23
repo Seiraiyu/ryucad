@@ -1,0 +1,672 @@
+//! The 3D board (ryueda 19.F, design 1361) without a window: what
+//! `board.model3d` answers, built into what the 3D tile draws.
+//!
+//! Positions are f32 metres relative to the centre of the board's box,
+//! the top face at z = 0 and the bottom at minus the thickness, as the
+//! answer's heights are. The bare board is its outline's, cutouts' and
+//! holes' walls (arcs flattened here), a quad over the box for each face
+//! (textured by the Board pass, transparent outside the outline), and
+//! the stackup's bands along the edge. A part is its models' instances,
+//! each a mesh key and a matrix, or a placeholder: its courtyard raised
+//! to its height, drawn translucent.
+
+use serde_json::Value;
+
+/// A point in metres.
+pub type V3 = [f32; 3];
+
+/// The bare board's substrate, its walls' colour.
+pub const SUBSTRATE: [u8; 3] = [150, 140, 95];
+/// Copper: plated holes' walls and copper's band at the edge.
+pub const COPPER: [u8; 3] = [184, 115, 51];
+/// A core's band at the edge.
+pub const CORE: [u8; 3] = [160, 150, 100];
+/// A prepreg's band at the edge.
+pub const PREPREG: [u8; 3] = [135, 128, 82];
+
+/// How far the stackup's bands stand out of the edge's walls, so they
+/// never fight them for depth: 2 µm.
+pub const BAND_LIFT: f32 = 2e-6;
+
+/// Segments in a whole circle: an arc gets its share, a hole all of them.
+pub const CIRCLE: usize = 32;
+
+/// A flat quad: its corners in order round it, its normal and colour.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Quad {
+    pub corners: [V3; 4],
+    pub normal: V3,
+    pub colour: [u8; 3],
+}
+
+/// What a wall belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wall {
+    Outline,
+    Cutout,
+    /// A hole's, plated or not.
+    Hole {
+        plated: bool,
+    },
+}
+
+/// A face of the board: a quad over the board's box at its height, with
+/// UVs into that side's texture (rows top first; the bottom's texture is
+/// drawn mirrored, as the Board tile shows the bottom).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Face {
+    pub corners: [V3; 4],
+    pub uv: [[f32; 2]; 4],
+    pub normal: V3,
+}
+
+/// One of a part's models: the mesh it draws and where.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Instance {
+    pub key: String,
+    /// Column-major, as wgpu takes it: the mesh's metres to the scene's.
+    pub matrix: [[f32; 4]; 4],
+}
+
+/// A part no model draws: its courtyard raised to its height.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Placeholder {
+    pub reason: String,
+    /// A mesh's error, when meshing failed.
+    pub error: Option<Value>,
+    /// The courtyard, in the scene's metres.
+    pub ring: Vec<[f32; 2]>,
+    /// From the board's face out: `[low, high]`.
+    pub z: [f32; 2],
+}
+
+impl Placeholder {
+    /// Its walls and caps as triangles, the caps fanned from the first
+    /// corner (a courtyard's frame is convex).
+    pub fn triangles(&self) -> Vec<[V3; 3]> {
+        let [lo, hi] = self.z;
+        let n = self.ring.len();
+        let mut out = Vec::with_capacity(4 * n);
+        for i in 0..n {
+            let [ax, ay] = self.ring[i];
+            let [bx, by] = self.ring[(i + 1) % n];
+            out.push([[ax, ay, lo], [bx, by, lo], [bx, by, hi]]);
+            out.push([[ax, ay, lo], [bx, by, hi], [ax, ay, hi]]);
+        }
+        for i in 1..n.saturating_sub(1) {
+            let (a, b, c) = (self.ring[0], self.ring[i], self.ring[i + 1]);
+            out.push([[a[0], a[1], hi], [b[0], b[1], hi], [c[0], c[1], hi]]);
+            out.push([[a[0], a[1], lo], [c[0], c[1], lo], [b[0], b[1], lo]]);
+        }
+        out
+    }
+}
+
+/// A placed part as the 3D tile holds it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Part3d {
+    /// `<board>:<designator>`, the reference the window selects.
+    pub reference: String,
+    pub designator: String,
+    pub bottom: bool,
+    pub dnp: bool,
+    pub models: Vec<Instance>,
+    pub placeholder: Option<Placeholder>,
+}
+
+/// The board in 3D.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Board3d {
+    /// `board/<id>`, as the answer names it.
+    pub board: String,
+    pub token: Option<String>,
+    /// The scene's origin on the board, nm.
+    pub centre_nm: [i64; 2],
+    /// The board's box, nm: what the faces' textures cover.
+    pub bbox_nm: [i64; 4],
+    pub thickness: f32,
+    pub walls: Vec<(Wall, Quad)>,
+    pub bands: Vec<Quad>,
+    pub top: Option<Face>,
+    pub bottom: Option<Face>,
+    pub parts: Vec<Part3d>,
+    /// Each mesh's key and its state's word (`cached`, `pending`,
+    /// `failed`, `no_mesher`).
+    pub meshes: Vec<(String, String)>,
+    pub finish: Option<String>,
+    pub mask_colour: Option<String>,
+    pub silk_colour: Option<String>,
+}
+
+impl Board3d {
+    /// The board `board.model3d` answered whole.
+    pub fn build(v: &Value) -> Result<Board3d, String> {
+        let outline = contour(&v["outline"]).ok_or("an answer without its outline")?;
+        let cutouts: Vec<Vec<[i64; 2]>> = v["cutouts"]
+            .as_array()
+            .map(|a| a.iter().filter_map(contour).collect())
+            .unwrap_or_default();
+        let bbox_nm = bounds(&outline);
+        let centre_nm = [
+            bbox_nm[0] / 2 + bbox_nm[2] / 2,
+            bbox_nm[1] / 2 + bbox_nm[3] / 2,
+        ];
+        let thickness = v["thickness_nm"]
+            .as_i64()
+            .ok_or("an answer without thickness_nm")? as f32
+            * 1e-9;
+        let at = |p: [i64; 2]| -> [f32; 2] {
+            [
+                (p[0] - centre_nm[0]) as f32 * 1e-9,
+                (p[1] - centre_nm[1]) as f32 * 1e-9,
+            ]
+        };
+        let mut walls = Vec::new();
+        let mut bands = Vec::new();
+        let stack = stack_bands(&v["stackup"]);
+        let mut edge = |ring: &[[i64; 2]], wall: Wall, out: &mut Vec<(Wall, Quad)>| {
+            // Walls face away from the material: out of the outline,
+            // into a cutout or a hole.
+            let outward = signed_area(ring) > 0.0;
+            let away = if wall == Wall::Outline {
+                outward
+            } else {
+                !outward
+            };
+            let colour = match wall {
+                Wall::Hole { plated: true } => COPPER,
+                _ => SUBSTRATE,
+            };
+            for i in 0..ring.len() {
+                let a = at(ring[i]);
+                let b = at(ring[(i + 1) % ring.len()]);
+                if a == b {
+                    continue;
+                }
+                let n = normal(a, b, away);
+                out.push((
+                    wall,
+                    Quad {
+                        corners: [
+                            [a[0], a[1], 0.0],
+                            [b[0], b[1], 0.0],
+                            [b[0], b[1], -thickness],
+                            [a[0], a[1], -thickness],
+                        ],
+                        normal: n,
+                        colour,
+                    },
+                ));
+                if !matches!(wall, Wall::Hole { .. }) {
+                    let lift = |p: [f32; 2]| [p[0] + n[0] * BAND_LIFT, p[1] + n[1] * BAND_LIFT];
+                    let (la, lb) = (lift(a), lift(b));
+                    for &(top, bottom, colour) in &stack {
+                        bands.push(Quad {
+                            corners: [
+                                [la[0], la[1], top],
+                                [lb[0], lb[1], top],
+                                [lb[0], lb[1], bottom],
+                                [la[0], la[1], bottom],
+                            ],
+                            normal: n,
+                            colour,
+                        });
+                    }
+                }
+            }
+        };
+        edge(&outline, Wall::Outline, &mut walls);
+        for c in &cutouts {
+            edge(c, Wall::Cutout, &mut walls);
+        }
+        for h in v["holes"].as_array().into_iter().flatten() {
+            let ring = hole_ring(h).ok_or_else(|| format!("a hole that isn't one: {h}"))?;
+            let plated = h["plated"].as_bool().unwrap_or(false);
+            edge(&ring, Wall::Hole { plated }, &mut walls);
+        }
+        let [x0, y0] = at([bbox_nm[0], bbox_nm[1]]);
+        let [x1, y1] = at([bbox_nm[2], bbox_nm[3]]);
+        let top = Face {
+            corners: [[x0, y0, 0.0], [x1, y0, 0.0], [x1, y1, 0.0], [x0, y1, 0.0]],
+            uv: [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+            normal: [0.0, 0.0, 1.0],
+        };
+        let z = -thickness;
+        let bottom = Face {
+            corners: [[x0, y0, z], [x0, y1, z], [x1, y1, z], [x1, y0, z]],
+            uv: [[1.0, 1.0], [1.0, 0.0], [0.0, 0.0], [0.0, 1.0]],
+            normal: [0.0, 0.0, -1.0],
+        };
+        let shift = [centre_nm[0] as f64 * 1e-9, centre_nm[1] as f64 * 1e-9];
+        let mut parts = Vec::new();
+        for p in v["parts"].as_array().into_iter().flatten() {
+            parts.push(part(p, &at, shift, thickness)?);
+        }
+        let text = |k: &str| v[k].as_str().map(str::to_owned);
+        Ok(Board3d {
+            board: text("board").unwrap_or_default(),
+            token: text("token"),
+            centre_nm,
+            bbox_nm,
+            thickness,
+            walls,
+            bands,
+            top: Some(top),
+            bottom: Some(bottom),
+            parts,
+            meshes: meshes(v),
+            finish: text("finish"),
+            mask_colour: text("mask_colour"),
+            silk_colour: text("silk_colour"),
+        })
+    }
+
+    /// This board with a `since` answer's mesh states: the board hasn't
+    /// moved.
+    pub fn with_meshes(&mut self, v: &Value) {
+        self.meshes = meshes(v);
+    }
+
+    /// The part `reference`.
+    pub fn part(&self, reference: &str) -> Option<&Part3d> {
+        self.parts.iter().find(|p| p.reference == reference)
+    }
+}
+
+/// `meshes[]`: each key and its state.
+fn meshes(v: &Value) -> Vec<(String, String)> {
+    v["meshes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            Some((
+                m["key"].as_str()?.to_owned(),
+                m["state"].as_str()?.to_owned(),
+            ))
+        })
+        .collect()
+}
+
+/// The stackup's bands from the top: each layer's top and bottom, in
+/// metres, and its colour.
+fn stack_bands(v: &Value) -> Vec<(f32, f32, [u8; 3])> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|l| {
+            let top = l["z_top_nm"].as_i64()? as f32 * 1e-9;
+            let bottom = l["z_bottom_nm"].as_i64()? as f32 * 1e-9;
+            let colour = match (l["kind"].as_str()?, l["form"].as_str()) {
+                ("copper", _) => COPPER,
+                (_, Some("prepreg")) => PREPREG,
+                _ => CORE,
+            };
+            Some((top, bottom, colour))
+        })
+        .collect()
+}
+
+/// One part of the answer, moved to the scene's origin.
+fn part(
+    p: &Value,
+    at: &dyn Fn([i64; 2]) -> [f32; 2],
+    shift: [f64; 2],
+    thickness: f32,
+) -> Result<Part3d, String> {
+    let reference = p["ref"].as_str().ok_or("a part without ref")?.to_owned();
+    let bottom = p["side"] == "bottom";
+    let mut models = Vec::new();
+    for m in p["models"].as_array().into_iter().flatten() {
+        let key = m["key"]
+            .as_str()
+            .ok_or_else(|| format!("{reference}: a model without key"))?;
+        let r = &m["pose"]["r"];
+        let t = &m["pose"]["t"];
+        let num = |x: &Value| {
+            x.as_f64()
+                .ok_or_else(|| format!("{reference}: a pose that isn't numbers"))
+        };
+        let mut matrix = [[0.0f32; 4]; 4];
+        for (col, out) in matrix.iter_mut().take(3).enumerate() {
+            for (row, o) in out.iter_mut().take(3).enumerate() {
+                *o = num(&r[row][col])? as f32;
+            }
+        }
+        matrix[3] = [
+            (num(&t[0])? - shift[0]) as f32,
+            (num(&t[1])? - shift[1]) as f32,
+            num(&t[2])? as f32,
+            1.0,
+        ];
+        models.push(Instance {
+            key: key.to_owned(),
+            matrix,
+        });
+    }
+    let placeholder = match p.get("placeholder") {
+        None => None,
+        Some(h) => {
+            let mut ring: Vec<[f32; 2]> = h["outline"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|q| Some(at([q[0].as_i64()?, q[1].as_i64()?])))
+                .collect();
+            if ring.len() < 3 {
+                // No courtyard: a millimetre square where the part is.
+                let c = [
+                    p["at"][0].as_i64().unwrap_or(0),
+                    p["at"][1].as_i64().unwrap_or(0),
+                ];
+                let h = 500_000;
+                ring = [[-h, -h], [h, -h], [h, h], [-h, h]]
+                    .iter()
+                    .map(|d| at([c[0] + d[0], c[1] + d[1]]))
+                    .collect();
+            }
+            let height = h["height_nm"].as_i64().unwrap_or(1_000_000) as f32 * 1e-9;
+            let z = if bottom {
+                [-thickness - height, -thickness]
+            } else {
+                [0.0, height]
+            };
+            Some(Placeholder {
+                reason: h["reason"].as_str().unwrap_or("no_model").to_owned(),
+                error: h.get("error").cloned(),
+                ring,
+                z,
+            })
+        }
+    };
+    Ok(Part3d {
+        reference,
+        designator: p["designator"].as_str().unwrap_or_default().to_owned(),
+        bottom,
+        dnp: p["dnp"].as_bool().unwrap_or(false),
+        models,
+        placeholder,
+    })
+}
+
+/// A contour of lines and three-point arcs, its arcs flattened: its
+/// points, the closing one left off.
+pub fn contour(v: &Value) -> Option<Vec<[i64; 2]>> {
+    let pt = |p: &Value| Some([p[0].as_i64()?, p[1].as_i64()?]);
+    let start = pt(&v["start"])?;
+    let mut out = vec![start];
+    let mut from = start;
+    for e in v["edges"].as_array()? {
+        let to = pt(&e["to"])?;
+        if e["type"] == "arc" {
+            let mid = pt(&e["mid"])?;
+            out.extend(arc(from, mid, to));
+        } else {
+            out.push(to);
+        }
+        from = to;
+    }
+    if out.len() > 1 && out.last() == out.first() {
+        out.pop();
+    }
+    (out.len() >= 3).then_some(out)
+}
+
+/// The points after `a` along the arc through `a`, `m` and `b`, ending
+/// at `b`; a straight line when the three are in line.
+fn arc(a: [i64; 2], m: [i64; 2], b: [i64; 2]) -> Vec<[i64; 2]> {
+    let f = |p: [i64; 2]| [p[0] as f64, p[1] as f64];
+    let (pa, pm, pb) = (f(a), f(m), f(b));
+    let d = 2.0 * (pa[0] * (pm[1] - pb[1]) + pm[0] * (pb[1] - pa[1]) + pb[0] * (pa[1] - pm[1]));
+    if d.abs() < 1.0 {
+        return vec![m, b];
+    }
+    let sq = |p: [f64; 2]| p[0] * p[0] + p[1] * p[1];
+    let cx = (sq(pa) * (pm[1] - pb[1]) + sq(pm) * (pb[1] - pa[1]) + sq(pb) * (pa[1] - pm[1])) / d;
+    let cy = (sq(pa) * (pb[0] - pm[0]) + sq(pm) * (pa[0] - pb[0]) + sq(pb) * (pm[0] - pa[0])) / d;
+    let r = ryu_math::hypot(pa[0] - cx, pa[1] - cy);
+    let ang = |p: [f64; 2]| ryu_math::atan2(p[1] - cy, p[0] - cx);
+    let tau = 2.0 * std::f64::consts::PI;
+    let (t0, t1) = (ang(pa), ang(pb));
+    // Counter-clockwise when the mid point lies on the way from a to b
+    // turning left.
+    let ccw = d > 0.0;
+    let norm = |x: f64| x.rem_euclid(tau);
+    let sweep = if ccw { norm(t1 - t0) } else { -norm(t0 - t1) };
+    let sweep = if sweep == 0.0 {
+        if ccw { tau } else { -tau }
+    } else {
+        sweep
+    };
+    let n = ((sweep.abs() / tau * CIRCLE as f64).ceil() as usize).max(2);
+    let mut out = Vec::with_capacity(n);
+    for i in 1..n {
+        let t = t0 + sweep * i as f64 / n as f64;
+        let (s, c) = ryu_math::sin_cos(t);
+        out.push([(cx + r * c).round() as i64, (cy + r * s).round() as i64]);
+    }
+    out.push(b);
+    out
+}
+
+/// A hole's ring: a circle, or a slot's two half circles.
+fn hole_ring(h: &Value) -> Option<Vec<[i64; 2]>> {
+    let a = [h["at"][0].as_i64()?, h["at"][1].as_i64()?];
+    let r = h["drill_nm"].as_i64()? as f64 / 2.0;
+    let b = match h.get("to") {
+        Some(t) if !t.is_null() => [t[0].as_i64()?, t[1].as_i64()?],
+        _ => a,
+    };
+    let (dx, dy) = ((b[0] - a[0]) as f64, (b[1] - a[1]) as f64);
+    let base = ryu_math::atan2(dy, dx);
+    let pi = std::f64::consts::PI;
+    let at = |c: [i64; 2], t: f64| {
+        let (s, k) = ryu_math::sin_cos(t);
+        [
+            (c[0] as f64 + r * k).round() as i64,
+            (c[1] as f64 + r * s).round() as i64,
+        ]
+    };
+    if a == b {
+        return Some(
+            (0..CIRCLE)
+                .map(|i| at(a, 2.0 * pi * i as f64 / CIRCLE as f64))
+                .collect(),
+        );
+    }
+    // From b's side round its end, then back round a's.
+    let half = CIRCLE / 2;
+    let mut out = Vec::with_capacity(CIRCLE + 2);
+    for i in 0..=half {
+        out.push(at(b, base - pi / 2.0 + pi * i as f64 / half as f64));
+    }
+    for i in 0..=half {
+        out.push(at(a, base + pi / 2.0 + pi * i as f64 / half as f64));
+    }
+    Some(out)
+}
+
+/// The box of a ring, nm.
+fn bounds(ring: &[[i64; 2]]) -> [i64; 4] {
+    ring.iter()
+        .fold([i64::MAX, i64::MAX, i64::MIN, i64::MIN], |b, p| {
+            [
+                b[0].min(p[0]),
+                b[1].min(p[1]),
+                b[2].max(p[0]),
+                b[3].max(p[1]),
+            ]
+        })
+}
+
+/// Twice a ring's signed area: positive when it runs counter-clockwise.
+fn signed_area(ring: &[[i64; 2]]) -> f64 {
+    let n = ring.len();
+    (0..n)
+        .map(|i| {
+            let (a, b) = (ring[i], ring[(i + 1) % n]);
+            a[0] as f64 * b[1] as f64 - b[0] as f64 * a[1] as f64
+        })
+        .sum()
+}
+
+/// The unit normal of edge `a` to `b`, in the plane: to its right when
+/// `right` (out of a counter-clockwise ring), else to its left.
+fn normal(a: [f32; 2], b: [f32; 2], right: bool) -> V3 {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let len = (dx * dx + dy * dy).sqrt();
+    let (nx, ny) = (dy / len, -dx / len);
+    if right {
+        [nx, ny, 0.0]
+    } else {
+        [-nx, -ny, 0.0]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A 20 × 10 mm board 1.6 mm thick with one round hole, two copper
+    /// layers and a core, and two parts: one modelled, one not.
+    pub(crate) fn answer(plated: bool) -> Value {
+        json!({
+            "board": "board/b1",
+            "token": "t1",
+            "thickness_nm": 1_600_000,
+            "outline": {"start": [0, 0], "edges": [
+                {"type": "line", "to": [20_000_000, 0]},
+                {"type": "line", "to": [20_000_000, 10_000_000]},
+                {"type": "line", "to": [0, 10_000_000]},
+                {"type": "line", "to": [0, 0]}
+            ]},
+            "holes": [{"key": "hole/h1", "at": [5_000_000, 5_000_000], "drill_nm": 1_000_000,
+                       "plated": plated, "kind": "hole"}],
+            "stackup": [
+                {"kind": "copper", "name": "copper.top", "z_top_nm": 0, "z_bottom_nm": -35_000},
+                {"kind": "dielectric", "form": "core", "z_top_nm": -35_000, "z_bottom_nm": -1_565_000},
+                {"kind": "copper", "name": "copper.bottom", "z_top_nm": -1_565_000, "z_bottom_nm": -1_600_000}
+            ],
+            "parts": [
+                {"ref": "b1:R1", "designator": "R1", "side": "top", "at": [15_000_000, 5_000_000],
+                 "rotation_mdeg": 0,
+                 "models": [{"key": "k1", "pose": {"r": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+                                                    "t": [0.015, 0.005, 0.0]}}]},
+                {"ref": "b1:U1", "designator": "U1", "side": "bottom", "at": [4_000_000, 4_000_000],
+                 "rotation_mdeg": 0, "models": [],
+                 "placeholder": {"reason": "no_model", "height_nm": 2_000_000,
+                                 "outline": [[3_000_000, 3_000_000], [5_000_000, 3_000_000],
+                                             [5_000_000, 5_000_000], [3_000_000, 5_000_000]]}}
+            ],
+            "meshes": [{"key": "k1", "state": "cached"}]
+        })
+    }
+
+    #[test]
+    fn a_rectangle_with_a_hole_has_a_wall_for_each_edge() {
+        let b = Board3d::build(&answer(false)).unwrap();
+        let outline = b.walls.iter().filter(|(w, _)| *w == Wall::Outline).count();
+        let hole = b
+            .walls
+            .iter()
+            .filter(|(w, _)| matches!(w, Wall::Hole { .. }))
+            .count();
+        assert_eq!(outline, 4);
+        assert_eq!(hole, CIRCLE);
+        assert_eq!(b.walls.len(), 4 + CIRCLE);
+        // Three stackup bands along each of the outline's four edges.
+        assert_eq!(b.bands.len(), 12);
+    }
+
+    #[test]
+    fn the_faces_lie_at_zero_and_minus_the_thickness() {
+        let b = Board3d::build(&answer(false)).unwrap();
+        let t = 1.6e-3f32;
+        assert!(b.top.as_ref().unwrap().corners.iter().all(|c| c[2] == 0.0));
+        assert!(
+            b.bottom
+                .as_ref()
+                .unwrap()
+                .corners
+                .iter()
+                .all(|c| c[2] == -t)
+        );
+        for (_, q) in &b.walls {
+            let z: Vec<f32> = q.corners.iter().map(|c| c[2]).collect();
+            assert_eq!(z, [0.0, 0.0, -t, -t]);
+        }
+        // Centred: the box runs ±10 mm by ±5 mm.
+        let c = b.top.unwrap().corners;
+        assert!((c[0][0] + 0.01).abs() < 1e-7 && (c[2][1] - 0.005).abs() < 1e-7);
+    }
+
+    #[test]
+    fn a_plated_holes_wall_is_copper_and_an_unplated_ones_substrate() {
+        let colour = |plated| {
+            Board3d::build(&answer(plated))
+                .unwrap()
+                .walls
+                .iter()
+                .find(|(w, _)| matches!(w, Wall::Hole { .. }))
+                .unwrap()
+                .1
+                .colour
+        };
+        assert_eq!(colour(true), COPPER);
+        assert_eq!(colour(false), SUBSTRATE);
+    }
+
+    #[test]
+    fn walls_face_away_from_the_material() {
+        let b = Board3d::build(&answer(false)).unwrap();
+        for (w, q) in &b.walls {
+            let mid = [
+                (q.corners[0][0] + q.corners[1][0]) / 2.0,
+                (q.corners[0][1] + q.corners[1][1]) / 2.0,
+            ];
+            let out = mid[0] * q.normal[0] + mid[1] * q.normal[1];
+            match w {
+                // Out of the board's centre.
+                Wall::Outline => assert!(out > 0.0, "{q:?}"),
+                // Into the hole: toward its centre, at (-5, 0) mm.
+                _ => {
+                    let to = [-0.005 - mid[0], -mid[1]];
+                    assert!(to[0] * q.normal[0] + to[1] * q.normal[1] > 0.0, "{q:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_model_is_moved_to_the_centre_and_a_placeholder_stands_below_a_bottom_part() {
+        let b = Board3d::build(&answer(false)).unwrap();
+        let r1 = b.part("b1:R1").unwrap();
+        let m = r1.models[0].matrix;
+        assert!(
+            (m[3][0] - 0.005).abs() < 1e-7 && m[3][1].abs() < 1e-7,
+            "{m:?}"
+        );
+        let u1 = b.part("b1:U1").unwrap();
+        let ph = u1.placeholder.as_ref().unwrap();
+        assert!(u1.bottom);
+        assert_eq!(ph.z, [-1.6e-3 - 2e-3, -1.6e-3]);
+        assert_eq!(ph.triangles().len(), 2 * 4 + 2 * 2);
+        assert_eq!(b.meshes, vec![("k1".to_owned(), "cached".to_owned())]);
+    }
+
+    #[test]
+    fn an_arc_is_flattened_through_its_mid_point() {
+        // A half disc: a line along the bottom, an arc over the top.
+        let c = contour(&json!({"start": [-1_000_000, 0], "edges": [
+            {"type": "line", "to": [1_000_000, 0]},
+            {"type": "arc", "mid": [0, 1_000_000], "to": [-1_000_000, 0]}
+        ]}))
+        .unwrap();
+        assert_eq!(c.len(), 1 + CIRCLE / 2);
+        for p in &c[1..] {
+            let r = ryu_math::hypot(p[0] as f64, p[1] as f64);
+            assert!((r - 1e6).abs() < 2.0 && p[1] >= 0, "{p:?}");
+        }
+    }
+}

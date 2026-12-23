@@ -5,6 +5,10 @@
 //! for a part no model draws: its courtyard's box raised to its height.
 //! Built on `board mcad`'s document, so both say the same of a part.
 //!
+//! The bare board is `board mcad`'s: its outline and cutouts as
+//! contours of lines and three-point arcs, and every hole, the vias'
+//! too, with whether it is plated.
+//!
 //! Heights are nanometres with the board's top face at 0, and its bottom
 //! at minus its thickness; poses are metres, as `model_pose` gives them.
 
@@ -123,7 +127,8 @@ pub fn answer(
 ) -> Result<(Value, Vec<Wanted>)> {
     let file = super::cmd::board_of(b)?;
     let stackup = super::stackup::of(&p.presets, file);
-    let (doc, files) = super::mcad::document(p, b, shapes, occs, false, "")?;
+    // With the vias' holes: the 3D board draws every hole's wall.
+    let (doc, files) = super::mcad::document(p, b, shapes, occs, true, "")?;
     let thickness = doc.board.thickness_nm;
     let courtyards: BTreeMap<&str, &super::shapes::CourtyardInfo> = shapes
         .courtyards
@@ -196,6 +201,9 @@ pub fn answer(
         "board": format!("board/{}", b.id),
         "token": b.revision,
         "thickness_nm": thickness,
+        "outline": doc.board.outline,
+        "cutouts": doc.board.cutouts,
+        "holes": doc.board.holes,
         "stackup": heights(&stackup),
         "parts": parts,
         "meshes": meshes.iter().map(|(k, (_, s))| json!({"key": k, "state": s.word()})).collect::<Vec<_>>(),
@@ -404,5 +412,14 @@ mod tests {
         for w in layers.windows(2) {
             assert_eq!(w[0]["z_bottom_nm"], w[1]["z_top_nm"]);
         }
+    }
+
+    #[test]
+    fn the_bare_board_has_its_outline_and_its_holes() {
+        // The fixture's pads are surface ones: its holes are none. The
+        // buck's plated vias are checked in tests/cli.rs.
+        let (v, _) = buck(&|_| MeshState::Cached, false);
+        assert!(!v["outline"]["edges"].as_array().unwrap().is_empty());
+        assert_eq!(v["holes"], json!([]));
     }
 }

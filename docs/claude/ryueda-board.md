@@ -1120,6 +1120,7 @@ Design 1361 phases 11 and 12, #1581.
 - **`board model3d <board> [--out DIR] [--since TOKEN]`** (`board.model3d`) is built on `board mcad`'s document, so the two say the same of a part. It answers:
   - `token` (the board's revision);
   - `thickness_nm`;
+  - `outline`, `cutouts` and `holes`: `board mcad`'s bare board (contours of lines and three-point arcs; every hole, the vias' too, with `plated`), which the window extrudes;
   - `stackup`: each layer's `z_top_nm` and `z_bottom_nm`, from 0 at the top face down to minus the thickness, with copper names and roles;
   - `finish`, `mask_colour` and `silk_colour` when set;
   - `meshes`: each key's `state` (`cached`, with its `path`; `pending`; `failed`; `no_mesher`);
