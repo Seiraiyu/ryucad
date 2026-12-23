@@ -6134,7 +6134,7 @@ thread_local! {
 #[cfg(test)]
 pub(crate) const RULES_LEN: usize = RULES.len();
 
-const RULES: [Rule; 46] = [
+const RULES: [Rule; 47] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance_by(c.conn, c.rules, c.scope, Some(&c.pours)),
@@ -6261,6 +6261,7 @@ const RULES: [Rule; 46] = [
     },
     |c| super::topology::findings(c.shapes, &c.stackup, c.board, c.rules),
     |c| exposed(c.shapes, c.board, c.rules),
+    |c| super::pairs::parallel(c.shapes, c.board, c.rules),
 ];
 
 /// Every code DRC's rules give (ryueda 23.A, #1746): the codes a board's
@@ -6273,6 +6274,7 @@ pub const RAISES: &[Code] = &[
     Code::RouteTopology,
     Code::RouteStub,
     Code::RouteExposed,
+    Code::RouteParallel,
     Code::RouteCorner,
     Code::RouteViaCount,
     Code::DrcViaStyle,
@@ -6642,6 +6644,7 @@ pub(crate) fn check_edit(
         "rule.corners",
         "rule.topology",
         "rule.exposed",
+        "rule.parallel",
     ];
     let ran = std::sync::atomic::AtomicUsize::new(0);
     let mut raw: Vec<Finding> = RULES

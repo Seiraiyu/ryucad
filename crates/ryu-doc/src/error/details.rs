@@ -1734,6 +1734,15 @@ details! {
         key("rule", Str, "Where that came from: `rule:<id>`, `class:<id>` or `board`."),
         key("rule_kind", Str, "`exposed_max_nm`."),
     ],
+    RouteParallel => [
+        key("nets", Arr, "The two nets."),
+        key("layer", Str, "The longest stretch's layer, or `a+b` across adjacent layers."),
+        key("gap_nm", Num, "The failing entry's gap, in nanometres."),
+        key("length_nm", Num, "Their stretches within it, summed, in nanometres."),
+        key("max_nm", Num, "The most the entry allows."),
+        key("rule", Str, "Where that came from: `rule:<id>`, `class:<id>` or `board`."),
+        key("rule_kind", Str, "`parallel`."),
+    ],
     RouteViaCount => [
         key("net", Str, "The net."),
         key("count", Num, "How many vias it holds."),
@@ -2606,6 +2615,7 @@ const TITLES: &[(Code, &str)] = &[
     (Code::RouteTopology, "Net off its topology"),
     (Code::RouteStub, "Stub off its chain too long"),
     (Code::RouteExposed, "Net too long on the outer layers"),
+    (Code::RouteParallel, "Nets side by side too long"),
     (Code::SmdToCorner, "Pad exit shorter than its straight run"),
     (Code::SmdNeck, "Track wider than its pad allows"),
     (Code::SmdEntry, "Track entering a pad where it shouldn't"),

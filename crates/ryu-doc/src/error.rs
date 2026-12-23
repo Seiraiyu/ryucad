@@ -1607,6 +1607,9 @@ pub enum Code {
     /// ryueda DRC finding (a warning): a net running longer on the outer copper
     /// layers than its `exposed_max_nm` (ryueda 16.F).
     RouteExposed,
+    /// ryueda DRC finding (a warning): two nets' tracks running side by side,
+    /// within a parallel rule's gap, longer than it allows (ryueda 16.F).
+    RouteParallel,
     /// ryueda DRC finding (a warning): a track leaving an SMD pad that
     /// bends before its straight run is long enough (ryueda 16.D).
     SmdToCorner,
@@ -2767,6 +2770,7 @@ impl Code {
         Code::RouteTopology,
         Code::RouteStub,
         Code::RouteExposed,
+        Code::RouteParallel,
         Code::SmdToCorner,
         Code::SmdNeck,
         Code::SmdEntry,
@@ -3524,6 +3528,7 @@ mod tests {
             (Code::RouteTopology, "route_topology"),
             (Code::RouteStub, "route_stub"),
             (Code::RouteExposed, "route_exposed"),
+            (Code::RouteParallel, "route_parallel"),
             (Code::SmdToCorner, "smd_to_corner"),
             (Code::SmdNeck, "smd_neck"),
             (Code::SmdEntry, "smd_entry"),

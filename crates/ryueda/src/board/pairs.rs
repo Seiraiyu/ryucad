@@ -99,6 +99,32 @@ fn arcs(a: &Arc, b: &Arc, half: f64) -> Option<(f64, f64)> {
     Some(((ra - rb).abs() - half, over * (ra + rb) / 2.0))
 }
 
+/// Each stretch where two tracks' edges run side by side (segments
+/// exactly parallel, arcs concentric) at most `within` apart, edge to
+/// edge as seen from above, whatever their layers: its gap and length
+/// (ryueda 16.F: a pair's halves' coupling and any two nets' parallel
+/// runs alike).
+pub fn stretches(x: &TrackInfo, y: &TrackInfo, within: f64) -> Vec<(f64, f64)> {
+    let half = (x.width_nm + y.width_nm) as f64 / 2.0;
+    let mut out = Vec::new();
+    let ys = edges(y);
+    for e in edges(x) {
+        for f in &ys {
+            let got = match (&e, f) {
+                (Edge::Segment(s), Edge::Segment(t)) => segments(s.a, s.b, t.a, t.b, half),
+                (Edge::Arc(s), Edge::Arc(t)) => arcs(s, t, half),
+                _ => None,
+            };
+            if let Some((g, len)) = got
+                && g <= within
+            {
+                out.push((g, len));
+            }
+        }
+    }
+    out
+}
+
 /// Every coupled run between `a`'s and `b`'s tracks on one layer, where
 /// their edges are at most `2·gap` apart.
 pub fn coupled(a: &[&TrackInfo], b: &[&TrackInfo], gap: i64, n: usize) -> Vec<Run> {
@@ -106,25 +132,13 @@ pub fn coupled(a: &[&TrackInfo], b: &[&TrackInfo], gap: i64, n: usize) -> Vec<Ru
     for x in a {
         let l = x.layer.index(n).unwrap_or(0);
         for y in b.iter().filter(|y| y.layer == x.layer) {
-            let half = (x.width_nm + y.width_nm) as f64 / 2.0;
             let mut length = 0.0;
             let mut worst: Option<f64> = None;
-            for e in edges(x) {
-                for f in edges(y) {
-                    let got = match (&e, &f) {
-                        (Edge::Segment(s), Edge::Segment(t)) => segments(s.a, s.b, t.a, t.b, half),
-                        (Edge::Arc(s), Edge::Arc(t)) => arcs(s, t, half),
-                        _ => None,
-                    };
-                    if let Some((g, len)) = got
-                        && g <= 2.0 * gap as f64
-                    {
-                        length += len;
-                        let off = (g - gap as f64).abs();
-                        if worst.is_none_or(|w| off > (w - gap as f64).abs()) {
-                            worst = Some(g);
-                        }
-                    }
+            for (g, len) in stretches(x, y, 2.0 * gap as f64) {
+                length += len;
+                let off = (g - gap as f64).abs();
+                if worst.is_none_or(|w| off > (w - gap as f64).abs()) {
+                    worst = Some(g);
                 }
             }
             if let Some(g) = worst {
@@ -137,6 +151,160 @@ pub fn coupled(a: &[&TrackInfo], b: &[&TrackInfo], gap: i64, n: usize) -> Vec<Ru
                 });
             }
         }
+    }
+    out
+}
+
+/// A box: min x, min y, max x, max y, nanometres.
+type Box4 = (i64, i64, i64, i64);
+
+/// A track's box, nanometres: its edges' ends and its arcs' circles,
+/// grown by half its width.
+fn bbox(t: &TrackInfo) -> Box4 {
+    let mut b = (i64::MAX, i64::MAX, i64::MIN, i64::MIN);
+    let mut add = |p: Point, r: i64| {
+        b = (
+            b.0.min(p.x - r),
+            b.1.min(p.y - r),
+            b.2.max(p.x + r),
+            b.3.max(p.y + r),
+        );
+    };
+    for e in edges(t) {
+        match e {
+            Edge::Segment(s) => {
+                add(s.a, 0);
+                add(s.b, 0);
+            }
+            Edge::Arc(a) => add(a.centre, a.radius().ceil() as i64),
+        }
+    }
+    let h = t.width_nm / 2 + 1;
+    (b.0 - h, b.1 - h, b.2 + h, b.3 + h)
+}
+
+/// One stretch of two nets' tracks side by side.
+struct Side {
+    gap: f64,
+    len: f64,
+    adjacent: bool,
+    refs: (String, String),
+    layer: String,
+}
+
+/// `route_parallel` (ryueda 16.F): two nets' tracks running side by side
+/// longer than a parallel rule allows. Each pair of tracks of different
+/// nets on one copper layer (or adjacent ones) whose boxes come within
+/// the widest gap any rule judges gives its stretches; each net pair's
+/// entries are judged on them, and the failing entry with the least
+/// `length_max_nm` (then the least gap) is the one finding, at the
+/// longest stretch. A pair's own halves are never judged against each
+/// other. A whole-board rule; nothing without a parallel rule.
+pub fn parallel(s: &BoardShapes, board: &str, rules: &Rules) -> Vec<Finding> {
+    let Some(widest) = rules.widest_parallel_gap() else {
+        return Vec::new();
+    };
+    let _stage = crate::profile::stage("drc.parallel");
+    let n = s.n();
+    let mut ts: Vec<(&TrackInfo, usize, Box4)> = s
+        .tracks
+        .iter()
+        .filter_map(|t| t.layer.index(n).map(|l| (t, l, bbox(t))))
+        .collect();
+    ts.sort_by(|a, b| (a.2.0, a.0.id.as_str()).cmp(&(b.2.0, b.0.id.as_str())));
+    let mut by_pair: std::collections::BTreeMap<(&str, &str), Vec<Side>> = Default::default();
+    for i in 0..ts.len() {
+        let (x, lx, bx) = ts[i];
+        for &(y, ly, by) in &ts[i + 1..] {
+            if by.0 > bx.2 + widest {
+                break;
+            }
+            if x.net == y.net
+                || lx.abs_diff(ly) > 1
+                || by.1 > bx.3 + widest
+                || bx.1 > by.3 + widest
+                || rules.pair_of.get(&x.net).is_some_and(|(q, _)| *q == y.net)
+            {
+                continue;
+            }
+            let (x, y, lx, ly) = if x.net < y.net {
+                (x, y, lx, ly)
+            } else {
+                (y, x, ly, lx)
+            };
+            let name = |l: usize| super::file::CopperLayer::at(l, n).short();
+            let layer = if lx == ly {
+                name(lx)
+            } else {
+                format!("{}+{}", name(lx.min(ly)), name(lx.max(ly)))
+            };
+            for (gap, len) in stretches(x, y, widest as f64) {
+                by_pair
+                    .entry((x.net.as_str(), y.net.as_str()))
+                    .or_default()
+                    .push(Side {
+                        gap,
+                        len,
+                        adjacent: lx != ly,
+                        refs: (
+                            format!("{board}:track/{}", x.id),
+                            format!("{board}:track/{}", y.id),
+                        ),
+                        layer: layer.clone(),
+                    });
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for ((a, b), sides) in by_pair {
+        let Some((entries, source)) = rules.parallel_of(a, b) else {
+            continue;
+        };
+        let mut failing: Vec<(&super::rules::ParallelRule, f64, &Side)> = Vec::new();
+        for e in &entries {
+            let within: Vec<&Side> = sides
+                .iter()
+                .filter(|x| x.gap <= e.gap_nm as f64 && (!x.adjacent || e.layer_adjacent))
+                .collect();
+            let total: f64 = within.iter().map(|x| x.len).sum();
+            if total > e.length_max_nm as f64
+                && let Some(longest) = within
+                    .iter()
+                    .copied()
+                    .max_by(|p, q| p.len.total_cmp(&q.len).then(q.refs.cmp(&p.refs)))
+            {
+                failing.push((e, total, longest));
+            }
+        }
+        let Some(&(e, total, at)) = failing
+            .iter()
+            .min_by_key(|(e, _, _)| (e.length_max_nm, e.gap_nm))
+        else {
+            continue;
+        };
+        let mut refs = vec![at.refs.0.clone(), at.refs.1.clone()];
+        refs.sort();
+        out.push(finding(
+            Code::RouteParallel,
+            Severity::Warning,
+            board,
+            refs,
+            format!(
+                "{a} and {b} run {:.3} mm side by side within {:.3} mm; {source} allows {:.3} mm",
+                total / 1e6,
+                e.gap_nm as f64 / 1e6,
+                e.length_max_nm as f64 / 1e6
+            ),
+            json!({
+                "nets": [a, b],
+                "layer": at.layer,
+                "gap_nm": e.gap_nm,
+                "length_nm": total.round() as i64,
+                "max_nm": e.length_max_nm,
+                "rule": source,
+                "rule_kind": "parallel",
+            }),
+        ));
     }
     out
 }
@@ -298,6 +466,120 @@ pub(crate) mod tests {
             ..Default::default()
         };
         judge(&s, "b", &rules)
+    }
+
+    fn parallel_rules(set: serde_json::Value) -> Rules {
+        let mut r = paired(serde_json::from_value(set).unwrap());
+        r.pair_of.clear();
+        r
+    }
+
+    /// ryueda 16.F: any two nets' runs are measured as a pair's halves
+    /// are: the stretches `coupled` sums are `parallel`'s.
+    #[test]
+    fn coupled_runs_of_two_nets_equal_a_pairs() {
+        let a = track("a", "x", 0, &[[0, 175_000], [5_000_000, 175_000]], 200_000);
+        let b = track(
+            "b",
+            "y",
+            0,
+            &[[1_000_000, -175_000], [6_000_000, -175_000]],
+            200_000,
+        );
+        let runs = coupled(&[&a], &[&b], 150_000, 4);
+        let st = stretches(&a, &b, 300_000.0);
+        assert_eq!(st.len(), 1);
+        assert_eq!(st[0].1.round() as i64, runs[0].length_nm);
+        assert_eq!(st[0].0.round() as i64, runs[0].gap_nm);
+    }
+
+    /// ryueda 16.F: two nets 4 mm side by side 150 µm apart are
+    /// route_parallel over 3 mm and clean at 4 mm; the tightest failing
+    /// entry is the finding.
+    #[test]
+    fn two_nets_parallel_too_long_are_route_parallel() {
+        let tracks = vec![
+            track("a", "x", 0, &[[0, 175_000], [5_000_000, 175_000]], 200_000),
+            track(
+                "b",
+                "y",
+                0,
+                &[[1_000_000, -175_000], [6_000_000, -175_000]],
+                200_000,
+            ),
+        ];
+        let s = BoardShapes {
+            tracks,
+            copper_layers: 4,
+            ..Default::default()
+        };
+        let set = |max: i64| {
+            parallel_rules(json!({"parallel": [
+                {"gap_nm": 200_000, "length_max_nm": 10_000_000},
+                {"gap_nm": 150_000, "length_max_nm": max},
+            ]}))
+        };
+        let f = parallel(&s, "b", &set(3_000_000));
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].code, Code::RouteParallel);
+        assert_eq!(f[0].details["nets"], json!(["x", "y"]));
+        assert_eq!(f[0].details["length_nm"], 4_000_000);
+        assert_eq!(f[0].details["max_nm"], 3_000_000);
+        assert_eq!(f[0].refs, ["b:track/a", "b:track/b"]);
+        assert!(parallel(&s, "b", &set(4_000_000)).is_empty());
+        // A gap under the stretch's 150 µm judges nothing.
+        let r = parallel_rules(json!({"parallel": [{"gap_nm": 149_999, "length_max_nm": 0}]}));
+        assert!(parallel(&s, "b", &r).is_empty());
+        assert!(parallel(&s, "b", &parallel_rules(json!({}))).is_empty());
+    }
+
+    /// ryueda 16.F: runs on adjacent layers count only with
+    /// `layer_adjacent`, by their projections; two layers apart, never.
+    #[test]
+    fn adjacent_layers_count_only_with_layer_adjacent() {
+        let on = |l: usize| BoardShapes {
+            tracks: vec![
+                track("a", "x", 0, &[[0, 0], [5_000_000, 0]], 200_000),
+                track("b", "y", l, &[[0, 300_000], [5_000_000, 300_000]], 200_000),
+            ],
+            copper_layers: 4,
+            ..Default::default()
+        };
+        let rule = |adj: bool| {
+            parallel_rules(json!({"parallel": [
+                {"gap_nm": 200_000, "length_max_nm": 1_000_000, "layer_adjacent": adj},
+            ]}))
+        };
+        assert!(parallel(&on(1), "b", &rule(false)).is_empty());
+        let f = parallel(&on(1), "b", &rule(true));
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].details["layer"], "top+in1");
+        assert!(parallel(&on(2), "b", &rule(true)).is_empty());
+    }
+
+    /// ryueda 16.F: a pair's own halves are never parallel to each other.
+    #[test]
+    fn a_pairs_own_halves_are_not_parallel() {
+        let tracks = vec![
+            track("a", "dp", 0, &[[0, 175_000], [5_000_000, 175_000]], 200_000),
+            track(
+                "b",
+                "dn",
+                0,
+                &[[0, -175_000], [5_000_000, -175_000]],
+                200_000,
+            ),
+        ];
+        let s = BoardShapes {
+            tracks,
+            copper_layers: 4,
+            ..Default::default()
+        };
+        let r = paired(
+            serde_json::from_value(json!({"parallel": [{"gap_nm": 200_000, "length_max_nm": 0}]}))
+                .unwrap(),
+        );
+        assert!(parallel(&s, "b", &r).is_empty());
     }
 
     #[test]

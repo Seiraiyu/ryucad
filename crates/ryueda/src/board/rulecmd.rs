@@ -18,7 +18,7 @@ use crate::write::{Writes, commit};
 use serde_json::{Value, json};
 
 /// Every key `set` and `unset` take.
-pub const KEYS: [&str; 81] = [
+pub const KEYS: [&str; 82] = [
     "clearance",
     "track_width",
     "via",
@@ -102,6 +102,7 @@ pub const KEYS: [&str; 81] = [
     "topology",
     "stub_max",
     "exposed_max",
+    "parallel",
 ];
 
 fn invalid(msg: impl Into<String>, param: &str) -> Error {
@@ -525,6 +526,34 @@ fn apply(s: &mut RuleSet, key: &str, value: Option<&str>, unit: crate::units::Un
         ("return_stitch_max", v) => s.return_stitch_max_nm = v.map(len).transpose()?,
         ("stub_max", v) => s.stub_max_nm = v.map(len).transpose()?,
         ("exposed_max", v) => s.exposed_max_nm = v.map(len).transpose()?,
+        // ryueda 16.F: GAP,LENGTH[,adjacent] by semicolons.
+        ("parallel", v) => {
+            let bad = || {
+                invalid(
+                    "parallel is GAP,LENGTH[,adjacent] by semicolons (0.2,10;0.4,25,adjacent)",
+                    key,
+                )
+            };
+            s.parallel = v
+                .map(|t| {
+                    t.split(';')
+                        .map(|e| {
+                            let parts: Vec<&str> = e.split(',').map(str::trim).collect();
+                            let (gap, length, adj) = match parts.as_slice() {
+                                [g, l] => (g, l, false),
+                                [g, l, "adjacent"] => (g, l, true),
+                                _ => return Err(bad()),
+                            };
+                            Ok(super::rules::ParallelRule {
+                                gap_nm: len(gap).map_err(|_| bad())?,
+                                length_max_nm: len(length).map_err(|_| bad())?,
+                                layer_adjacent: adj,
+                            })
+                        })
+                        .collect::<Result<Vec<_>>>()
+                })
+                .transpose()?;
+        }
         ("return_path", v) => {
             s.return_path = v
                 .map(|t| {
@@ -1333,7 +1362,7 @@ type Explained = (&'static str, fn(&RuleSet) -> bool);
 /// (`yes`, `no`, or `depends` on a fact the reference doesn't fix) and
 /// which of the explained fields each won.
 fn scoped_json(r: &rules::Rules, sub: &crate::query::Subject) -> Vec<Value> {
-    let fields: [Explained; 26] = [
+    let fields: [Explained; 27] = [
         ("clearance_nm", |s| s.clearance_nm.is_some()),
         ("track_width_nm", |s| s.track_width_nm.is_some()),
         ("edge_clearance_nm", |s| s.edge_clearance_nm.is_some()),
@@ -1363,6 +1392,7 @@ fn scoped_json(r: &rules::Rules, sub: &crate::query::Subject) -> Vec<Value> {
         ("topology", |s| s.topology.is_some()),
         ("stub_max", |s| s.stub_max_nm.is_some()),
         ("exposed_max", |s| s.exposed_max_nm.is_some()),
+        ("parallel", |s| s.parallel.is_some()),
     ];
     let mut taken: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     r.order
@@ -2297,6 +2327,25 @@ mod tests {
         assert!(apply(&mut s, "topology", Some("ring"), mm).is_err());
         apply(&mut s, "topology", None, mm).unwrap();
         assert_eq!(s.topology, None);
+    }
+
+    /// ryueda 16.F: `parallel` takes entries by semicolons, and clears.
+    #[test]
+    fn parallel_applies() {
+        let mm = crate::units::Unit::Mm;
+        let mut s = RuleSet::default();
+        apply(&mut s, "parallel", Some("0.2,10; 0.4,25,adjacent"), mm).unwrap();
+        let p = s.parallel.clone().unwrap();
+        assert_eq!(p.len(), 2);
+        assert_eq!(
+            (p[0].gap_nm, p[0].length_max_nm, p[0].layer_adjacent),
+            (200_000, 10_000_000, false)
+        );
+        assert!(p[1].layer_adjacent);
+        assert!(apply(&mut s, "parallel", Some("0.2"), mm).is_err());
+        assert!(apply(&mut s, "parallel", Some("0.2,1,sideways"), mm).is_err());
+        apply(&mut s, "parallel", None, mm).unwrap();
+        assert_eq!(s.parallel, None);
     }
 
     /// ryueda 16.F: `stub_max` takes a length, and clears.

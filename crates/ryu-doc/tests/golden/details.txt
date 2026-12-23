@@ -1222,6 +1222,15 @@ route_exposed exit 1 "Net too long on the outer layers"
   rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
   rule_kind str `exposed_max_nm`.
 
+route_parallel exit 1 "Nets side by side too long"
+  nets arr The two nets.
+  layer str The longest stretch's layer, or `a+b` across adjacent layers.
+  gap_nm num The failing entry's gap, in nanometres.
+  length_nm num Their stretches within it, summed, in nanometres.
+  max_nm num The most the entry allows.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `parallel`.
+
 smd_to_corner exit 1 "Pad exit shorter than its straight run"
   net str The net.
   layer str The copper layer.

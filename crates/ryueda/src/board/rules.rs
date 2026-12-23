@@ -355,6 +355,25 @@ pub struct RuleSet {
     /// longer is `route_exposed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exposed_max_nm: Option<i64>,
+    /// How far two nets' tracks may run side by side (ryueda 16.F):
+    /// each entry's gap and the longest total within it. A pair rule
+    /// (`scope2`) names the two nets; set on a level, it holds a net
+    /// against every other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parallel: Option<Vec<ParallelRule>>,
+}
+
+/// One entry of a parallel rule (ryueda 16.F): two nets' runs whose
+/// edges are within `gap_nm` of each other, summed, may total at most
+/// `length_max_nm`; with `layer_adjacent`, runs on adjacent copper
+/// layers count too, by their projections.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ParallelRule {
+    pub gap_nm: i64,
+    pub length_max_nm: i64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub layer_adjacent: bool,
 }
 
 /// A corner style (ryueda 16.F).
@@ -1296,6 +1315,16 @@ fn judge_planes(s: &RuleSet, at: &str, out: &mut Vec<Fault>) {
         ("stub_max_nm".to_owned(), s.stub_max_nm),
         ("exposed_max_nm".to_owned(), s.exposed_max_nm),
     ];
+    for (k, p) in s.parallel.iter().flatten().enumerate() {
+        lengths.push((format!("parallel/{k}/gap_nm"), Some(p.gap_nm)));
+        lengths.push((format!("parallel/{k}/length_max_nm"), Some(p.length_max_nm)));
+    }
+    if s.parallel.as_ref().is_some_and(Vec::is_empty) {
+        fault(
+            format!("{at}/parallel"),
+            "parallel holds one entry or more; leave it out for none".to_owned(),
+        );
+    }
     if let Some(c) = s.connect {
         if let Some(n) = c.spokes
             && !(2..=4).contains(&n)
@@ -1548,7 +1577,8 @@ fn unscopable(s: &RuleSet) -> (Vec<&'static str>, RuleSet) {
 
 /// What a pair rule (`scope2`) may hold: clearances, and a connection
 /// and a plane's clearance, judged item against pour (ryueda 16.C).
-const PAIRWISE: [&str; 6] = [
+const PAIRWISE: [&str; 7] = [
+    "parallel",
     "component_spacing",
     "clearance_nm",
     "clearance_by",
@@ -3367,6 +3397,26 @@ impl Rules {
     /// level's source.
     pub fn stub_max_of(&self, s: &crate::query::Subject) -> Option<(i64, String)> {
         self.level_of(s, |x| x.stub_max_nm)
+    }
+
+    /// The parallel rule two nets are held to (ryueda 16.F): a pair
+    /// rule naming both first, else either net's level (the first's
+    /// first), and its source.
+    pub fn parallel_of(&self, a: &str, b: &str) -> Option<(Vec<ParallelRule>, String)> {
+        let (sa, sb) = (self.subject_net(Some(a)), self.subject_net(Some(b)));
+        let get = |x: &RuleSet| x.parallel.clone();
+        self.scoped_pair(&sa, &sb, &get)
+            .or_else(|| self.level_of(&sa, get))
+            .or_else(|| self.level_of(&sb, get))
+    }
+
+    /// The widest gap any parallel rule judges (ryueda 16.F).
+    pub fn widest_parallel_gap(&self) -> Option<i64> {
+        std::iter::once(&self.file.defaults)
+            .chain(self.file.classes.values())
+            .chain(self.order.iter().map(|(_, r)| &r.set))
+            .flat_map(|s| s.parallel.iter().flatten().map(|p| p.gap_nm))
+            .max()
     }
 
     /// The most `s`'s net may run on the outer layers (ryueda 16.F),

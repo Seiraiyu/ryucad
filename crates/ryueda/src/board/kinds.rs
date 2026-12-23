@@ -973,6 +973,17 @@ pub const CATALOGUE: &[Kind] = &[
         &["Exposed length"],
         &[],
     ),
+    k(
+        "parallel",
+        "Two nets side by side",
+        "gap, length, adjacent layers",
+        Single,
+        &["route_parallel"],
+        Pairwise,
+        &["Parallel Segment"],
+        &["Parallelism / crosstalk"],
+        &[],
+    ),
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -1156,7 +1167,11 @@ pub const ALTIUM: &[(&str, &str, Status)] = &[
         "Manufacturing",
         Status::Covered(&["edge_clearance"]),
     ),
-    ("Parallel Segment", "High Speed", Status::Planned("16.F")),
+    (
+        "Parallel Segment",
+        "High Speed",
+        Status::Covered(&["parallel"]),
+    ),
     (
         "Length",
         "High Speed",
@@ -1338,7 +1353,7 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
     (
         "Parallelism / crosstalk",
         "Electrical",
-        Status::Planned("16.F"),
+        Status::Covered(&["parallel"]),
     ),
     (
         "Return path / reference plane",
