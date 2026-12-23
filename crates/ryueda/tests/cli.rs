@@ -27740,6 +27740,45 @@ fn board_commands_default_to_the_only_board() {
         &["board", "describe", "main", "R1"],
         &["board", "describe", "R1"],
     );
+    // A flag between the board and the list: clap reads `main` as the
+    // list's first item, and the ID rule takes it as the board.
+    p.ok(&["class", "add", "Power", "--id", "power"]);
+    same(
+        &[
+            "board",
+            "rules",
+            "set",
+            "main",
+            "--class",
+            "power",
+            "clearance=0.3mm",
+            "--dry-run",
+        ],
+        &[
+            "board",
+            "rules",
+            "set",
+            "--class",
+            "power",
+            "clearance=0.3mm",
+            "--dry-run",
+        ],
+    );
+    // A lone word is the finding to waive, as it is the part to place.
+    let (_, drc) = p.run_in(&p.direct, "board", &["board", "drc"]);
+    let report = if drc["ok"] == json!(true) {
+        &drc["result"]
+    } else {
+        &drc["error"]["details"]["report"]
+    };
+    let f = report["findings"][0]["id"]
+        .as_str()
+        .expect("a finding")
+        .to_owned();
+    same(
+        &["board", "waive", "main", &f, "--reason", "r", "--dry-run"],
+        &["board", "waive", &f, "--reason", "r", "--dry-run"],
+    );
     // A wrong count is a usage error naming the form.
     let e = p.fails(&["board", "measure", "a", "b", "c", "d"], "usage", 2);
     assert!(
