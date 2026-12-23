@@ -1163,6 +1163,12 @@ drc_layer_pair exit 1 "Via span outside the layer pairs"
   rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
   rule_kind str `layer_pairs`.
 
+route_layer exit 1 "Track off its routing layers"
+  layer str The track's layer.
+  allowed arr The layers its net may be routed on.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `layers_allowed`.
+
 smd_to_corner exit 1 "Pad exit shorter than its straight run"
   net str The net.
   layer str The copper layer.

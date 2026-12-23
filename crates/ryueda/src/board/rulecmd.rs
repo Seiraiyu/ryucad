@@ -18,7 +18,7 @@ use crate::write::{Writes, commit};
 use serde_json::{Value, json};
 
 /// Every key `set` and `unset` take.
-pub const KEYS: [&str; 74] = [
+pub const KEYS: [&str; 75] = [
     "clearance",
     "track_width",
     "via",
@@ -94,6 +94,8 @@ pub const KEYS: [&str; 74] = [
     "polarised_same",
     "sides",
     "under_parts",
+    // ryueda 16.F.
+    "layers_allowed",
 ];
 
 fn invalid(msg: impl Into<String>, param: &str) -> Error {
@@ -558,6 +560,14 @@ fn apply(s: &mut RuleSet, key: &str, value: Option<&str>, unit: crate::units::Un
                     })
                 })
                 .transpose()?;
+        }
+        ("layers_allowed", v) => {
+            s.layers_allowed = v.map(|t| {
+                t.split(',')
+                    .map(|l| l.trim().to_owned())
+                    .filter(|l| !l.is_empty())
+                    .collect()
+            });
         }
         ("layer_pairs", v) => {
             s.layer_pairs = v
@@ -1210,7 +1220,7 @@ type Explained = (&'static str, fn(&RuleSet) -> bool);
 /// (`yes`, `no`, or `depends` on a fact the reference doesn't fix) and
 /// which of the explained fields each won.
 fn scoped_json(r: &rules::Rules, sub: &crate::query::Subject) -> Vec<Value> {
-    let fields: [Explained; 19] = [
+    let fields: [Explained; 20] = [
         ("clearance_nm", |s| s.clearance_nm.is_some()),
         ("track_width_nm", |s| s.track_width_nm.is_some()),
         ("edge_clearance_nm", |s| s.edge_clearance_nm.is_some()),
@@ -1232,6 +1242,8 @@ fn scoped_json(r: &rules::Rules, sub: &crate::query::Subject) -> Vec<Value> {
         ("polarised_same", |s| s.polarised_same.is_some()),
         ("sides", |s| s.sides.is_some()),
         ("under_parts", |s| s.under_parts.is_some()),
+        // ryueda 16.F.
+        ("layers_allowed", |s| s.layers_allowed.is_some()),
     ];
     let mut taken: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     r.order
@@ -2116,5 +2128,19 @@ mod tests {
             apply(&mut s, k, None, mm).unwrap();
         }
         assert_eq!(s.pi, None);
+    }
+
+    /// ryueda 16.F: `layers_allowed` takes layers by commas, and clears.
+    #[test]
+    fn layers_allowed_applies() {
+        let mm = crate::units::Unit::Mm;
+        let mut s = RuleSet::default();
+        apply(&mut s, "layers_allowed", Some("top, in2"), mm).unwrap();
+        assert_eq!(
+            s.layers_allowed,
+            Some(vec!["top".to_owned(), "in2".to_owned()])
+        );
+        apply(&mut s, "layers_allowed", None, mm).unwrap();
+        assert_eq!(s.layers_allowed, None);
     }
 }

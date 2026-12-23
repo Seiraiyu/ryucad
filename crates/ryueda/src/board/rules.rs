@@ -332,6 +332,10 @@ pub struct RuleSet {
     /// none is asked (ryueda 16.F); `via` is the one-style shorthand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via_styles: Option<Vec<ViaStyle>>,
+    /// The copper layers a scope's tracks may run on, by position name
+    /// (ryueda 16.F): none set, any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layers_allowed: Option<Vec<String>>,
 }
 
 /// One via a rule allows (ryueda 16.F): its drill, its diameter, its span
@@ -1310,6 +1314,22 @@ fn judge_copper(s: &RuleSet, at: &str, copper: usize, out: &mut Vec<Fault>) {
             && v < 0
         {
             fault(format!("{at}/{k}"), format!("{v} nm is negative"));
+        }
+    }
+    if let Some(ls) = &s.layers_allowed {
+        if ls.is_empty() {
+            fault(
+                format!("{at}/layers_allowed"),
+                "name at least one layer, or leave layers_allowed out".into(),
+            );
+        }
+        for (i, l) in ls.iter().enumerate() {
+            if super::file::CopperLayer::parse_short(l, copper).is_none() {
+                fault(
+                    format!("{at}/layers_allowed/{i}"),
+                    format!("the board has no copper layer {l}"),
+                );
+            }
         }
     }
     for (i, [a, b]) in s.layer_pairs.iter().flatten().enumerate() {
@@ -3195,10 +3215,43 @@ impl Rules {
         self.level_of(s, |x| x.layer_pairs.clone())
     }
 
+    /// The layers a subject's tracks may run on (ryueda 16.F): the
+    /// level's; `None` is any.
+    pub fn layers_allowed_of(&self, s: &crate::query::Subject) -> Option<(Vec<String>, String)> {
+        self.level_of(s, |x| x.layers_allowed.clone())
+    }
+
+    /// The copper layers (of `n`) `s` may be routed on, by index, with
+    /// the level's names and its source; `None` when no level limits it.
+    pub fn layer_mask_of(
+        &self,
+        s: &crate::query::Subject,
+        n: usize,
+    ) -> Option<(Vec<bool>, Vec<String>, String)> {
+        let (names, source) = self.layers_allowed_of(s)?;
+        let mut mask = vec![false; n];
+        for l in &names {
+            if let Some(i) = super::file::CopperLayer::parse_short(l, n).and_then(|c| c.index(n)) {
+                mask[i] = true;
+            }
+        }
+        Some((mask, names, source))
+    }
+
     /// How narrow a track may neck down (ryueda 16.D): the level's only,
     /// for the router (16.F).
     pub fn neck_of(&self, s: &crate::query::Subject) -> Option<(NeckRule, String)> {
         self.level_of(s, |x| x.neck)
+    }
+
+    /// Whether any level (the board's, a class's or a scoped rule's)
+    /// sets what `f` asks (ryueda 16.F): a rule kind off until set returns
+    /// at once when none does.
+    pub fn sets(&self, f: impl Fn(&RuleSet) -> bool) -> bool {
+        std::iter::once(&self.file.defaults)
+            .chain(self.file.classes.values())
+            .chain(self.order.iter().map(|(_, r)| &r.set))
+            .any(f)
     }
 
     /// Whether any level sets a least neck (ryueda 16.C).
@@ -5861,6 +5914,29 @@ mod tests {
         assert_eq!(
             at,
             ["/defaults/via_styles/1/id", "/scoped/s/set/via_styles/0/id"],
+            "{f:#?}"
+        );
+    }
+
+    /// ryueda 16.F: `layers_allowed` names the board's copper layers, at
+    /// least one.
+    #[test]
+    fn layers_allowed_names_only_stackup_layers() {
+        let file = |v: serde_json::Value| -> RulesFile { serde_json::from_value(v).unwrap() };
+        let ok = file(serde_json::json!({"defaults": {"layers_allowed": ["top", "bottom"]}}));
+        assert!(judge(&ok, &JLC_2L, &classes(), 2).is_empty());
+        let bad = file(
+            serde_json::json!({"defaults": {"layers_allowed": ["top", "in3"]},
+            "classes": {"power": {"layers_allowed": []}}}),
+        );
+        let f = judge(&bad, &JLC_2L, &classes(), 2);
+        let at: Vec<&serde_json::Value> = f.iter().map(|f| &f.error.details["pointer"]).collect();
+        assert_eq!(
+            at,
+            [
+                "/defaults/layers_allowed/1",
+                "/classes/power/layers_allowed"
+            ],
             "{f:#?}"
         );
     }

@@ -4591,6 +4591,7 @@ pub(crate) type Given = (Vec<Arc<Finding>>, Vec<Finding>);
 /// findings of these codes that name nothing dirty, and judges the rest
 /// again. Every other code is the whole-board rules', made again whole.
 const SCOPED: &[Code] = &[
+    Code::RouteLayer,
     Code::RoomOutside,
     Code::RoomIntruder,
     Code::DrcUnderPart,
@@ -5743,6 +5744,60 @@ fn layer_pairs_in(
     out
 }
 
+/// Tracks on a layer their net's routing layers don't allow (ryueda
+/// 16.F): an error, one per track. Vias aren't judged: a via passes
+/// through layers it isn't routed on.
+fn route_layers_in(
+    find: &Find,
+    n: usize,
+    board: &str,
+    rules: &Rules,
+    scope: Scope,
+) -> Vec<Finding> {
+    if !rules.sets(|s| s.layers_allowed.is_some()) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for t in find.tracks() {
+        let r = format!("{board}:track/{}", t.id);
+        if !scope.reference(&r) {
+            continue;
+        }
+        scope.judging();
+        let Some(l) = t.layer.index(n) else { continue };
+        let name = super::file::CopperLayer::at(l, n).short();
+        let mut subject = rules.subject_net(Some(&t.net));
+        subject.kind = Some(crate::query::Kind::Track);
+        subject.layer = Some(&name);
+        rules.in_rooms(&mut subject, &r);
+        let Some((mask, allowed, source)) = rules.layer_mask_of(&subject, n) else {
+            continue;
+        };
+        if mask[l] {
+            continue;
+        }
+        out.push(finding(
+            Code::RouteLayer,
+            Severity::Error,
+            board,
+            vec![r],
+            format!(
+                "track {} of {} is on {name}; {source} routes it on {} only",
+                t.id,
+                t.net,
+                allowed.join(", ")
+            ),
+            json!({
+                "layer": name,
+                "allowed": allowed,
+                "rule": source,
+                "rule_kind": "layers_allowed",
+            }),
+        ));
+    }
+    out
+}
+
 /// What every rule reads.
 struct Ctx<'a> {
     board: &'a str,
@@ -5778,7 +5833,7 @@ thread_local! {
 #[cfg(test)]
 pub(crate) const RULES_LEN: usize = RULES.len();
 
-const RULES: [Rule; 40] = [
+const RULES: [Rule; 41] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance_by(c.conn, c.rules, c.scope, Some(&c.pours)),
@@ -5887,6 +5942,10 @@ const RULES: [Rule; 40] = [
     |c| connect_off_centre(c.conn, c.shapes, c.board, c.scope),
     |c| super::room::findings(c.shapes, c.rules, c.board, c.scope),
     |c| super::under::findings(c.shapes, c.rules, c.board, c.scope),
+    |c| {
+        let f = Find::new(&c.conn.built, c.shapes, c.scope);
+        route_layers_in(&f, c.shapes.n(), c.board, c.rules, c.scope)
+    },
 ];
 
 /// Every code DRC's rules give (ryueda 23.A, #1746): the codes a board's
@@ -5895,6 +5954,7 @@ const RULES: [Rule; 40] = [
 /// are held to this list. `silk_ref_overlap` is `silk_overlap`'s old name,
 /// which severities still take (16.B).
 pub const RAISES: &[Code] = &[
+    Code::RouteLayer,
     Code::BoardEdgeCutOutside,
     Code::BoardFootprintUnsupported,
     Code::BoardLayerEmpty,
@@ -6251,6 +6311,7 @@ pub(crate) fn check_edit(
         "rule.off_centre",
         "rule.rooms",
         "rule.under",
+        "rule.route_layers",
     ];
     let ran = std::sync::atomic::AtomicUsize::new(0);
     let mut raw: Vec<Finding> = RULES
@@ -10826,5 +10887,63 @@ mod tests {
                 &[(2 * MM, 5 * MM), (10 * MM, 5 * MM)],
             );
         assert!(copper(&connect::connect("b", &s), false).is_empty());
+    }
+
+    /// ryueda 16.F: rules from JSON over JLC's two-layer preset.
+    fn rules_16f(file: serde_json::Value) -> Rules {
+        Rules::from_parts(
+            Arc::new(preset::JLC_4L.clone()),
+            Some(serde_json::from_value(file).unwrap()),
+            Default::default(),
+        )
+    }
+
+    /// ryueda 16.F: a track on a layer its net's routing layers don't
+    /// allow is route_layer, per track; a scoped rule judges only its
+    /// scope; with no rule, nothing is judged.
+    #[test]
+    fn a_track_off_its_allowed_layers_is_route_layer() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.layers(4)
+            .track(
+                "t1",
+                "sig",
+                CopperLayer::Top,
+                200 * UM,
+                &[(MM, MM), (5 * MM, MM)],
+            )
+            .track(
+                "t2",
+                "sig",
+                CopperLayer::Inner(1),
+                200 * UM,
+                &[(MM, 3 * MM), (5 * MM, 3 * MM)],
+            )
+            .track(
+                "t3",
+                "pwr",
+                CopperLayer::Inner(1),
+                200 * UM,
+                &[(MM, 5 * MM), (5 * MM, 5 * MM)],
+            );
+        let run = |r: &Rules| route_layers_in(&Find::whole(&s), 4, "b", r, Scope::All);
+        assert!(run(&rules_16f(json!({}))).is_empty(), "off until set");
+        let r = rules_16f(json!({"defaults": {"layers_allowed": ["top", "bottom"]}}));
+        let f = run(&r);
+        let refs: Vec<&str> = f.iter().map(|f| f.refs[0].as_str()).collect();
+        assert_eq!(refs, ["b:track/t2", "b:track/t3"], "{f:#?}");
+        assert_eq!(f[0].code, Code::RouteLayer);
+        assert_eq!(f[0].details["layer"], "in1");
+        assert_eq!(f[0].details["allowed"], json!(["top", "bottom"]));
+        assert_eq!(f[0].details["rule"], "board");
+        // Scoped: only sig is held to it.
+        let r = rules_16f(
+            json!({"scoped": {"sig": {"priority": 1, "scope": {"net": "sig"},
+            "set": {"layers_allowed": ["top", "in2"]}}}}),
+        );
+        let f = run(&r);
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].refs, ["b:track/t2"]);
+        assert_eq!(f[0].details["rule"], "rule:sig");
     }
 }

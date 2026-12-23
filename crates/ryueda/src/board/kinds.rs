@@ -895,6 +895,18 @@ pub const CATALOGUE: &[Kind] = &[
         &["Component height"],
         &[],
     ),
+    // ryueda 16.F: off until set.
+    k(
+        "layers_allowed",
+        "Routing layers",
+        "layers",
+        Single,
+        &["route_layer"],
+        PerObject,
+        &["Routing Layers"],
+        &["Min/max routing layer", "Allow etch on subclass"],
+        &[],
+    ),
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -935,7 +947,11 @@ pub const ALTIUM: &[(&str, &str, Status)] = &[
     ),
     ("Routing Topology", "Routing", Status::Planned("16.F")),
     ("Routing Priority", "Routing", Status::Planned("16.F")),
-    ("Routing Layers", "Routing", Status::Planned("16.F")),
+    (
+        "Routing Layers",
+        "Routing",
+        Status::Covered(&["layers_allowed"]),
+    ),
     ("Routing Corners", "Routing", Status::Planned("16.F")),
     ("Routing Via Style", "Routing", Status::Planned("16.F")),
     // Its "Under Pads" style is where fanout vias go, a preference: never
@@ -1155,11 +1171,15 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
         "Physical",
         Status::Planned("16.F"),
     ),
-    ("Min/max routing layer", "Physical", Status::Planned("16.F")),
+    (
+        "Min/max routing layer",
+        "Physical",
+        Status::Covered(&["layers_allowed"]),
+    ),
     (
         "Allow etch on subclass",
         "Physical",
-        Status::Planned("16.F"),
+        Status::Covered(&["layers_allowed"]),
     ),
     (
         "Allow pad-pad connect",

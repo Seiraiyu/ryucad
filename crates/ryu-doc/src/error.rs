@@ -1586,6 +1586,9 @@ pub enum Code {
     /// ryueda DRC finding (an error): a via spanning two layers that the
     /// board's layer pairs don't list (ryueda 16.D).
     DrcLayerPair,
+    /// ryueda DRC finding (an error): a track on a copper layer its net's
+    /// routing layers don't allow (ryueda 16.F).
+    RouteLayer,
     /// ryueda DRC finding (a warning): a track leaving an SMD pad that
     /// bends before its straight run is long enough (ryueda 16.D).
     SmdToCorner,
@@ -2739,6 +2742,7 @@ impl Code {
         Code::CopperAcuteAngle,
         Code::CopperSliver,
         Code::DrcLayerPair,
+        Code::RouteLayer,
         Code::SmdToCorner,
         Code::SmdNeck,
         Code::SmdEntry,
@@ -3489,6 +3493,7 @@ mod tests {
             (Code::CopperAcuteAngle, "copper_acute_angle"),
             (Code::CopperSliver, "copper_sliver"),
             (Code::DrcLayerPair, "drc_layer_pair"),
+            (Code::RouteLayer, "route_layer"),
             (Code::SmdToCorner, "smd_to_corner"),
             (Code::SmdNeck, "smd_neck"),
             (Code::SmdEntry, "smd_entry"),

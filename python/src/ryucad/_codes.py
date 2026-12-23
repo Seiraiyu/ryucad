@@ -543,6 +543,7 @@ class Code(str, Enum):
     COPPER_ACUTE_ANGLE = "copper_acute_angle"
     COPPER_SLIVER = "copper_sliver"
     DRC_LAYER_PAIR = "drc_layer_pair"
+    ROUTE_LAYER = "route_layer"
     SMD_TO_CORNER = "smd_to_corner"
     SMD_NECK = "smd_neck"
     SMD_ENTRY = "smd_entry"
@@ -1258,6 +1259,7 @@ EXIT: dict[Code, int] = {
     Code.COPPER_ACUTE_ANGLE: 1,
     Code.COPPER_SLIVER: 1,
     Code.DRC_LAYER_PAIR: 1,
+    Code.ROUTE_LAYER: 1,
     Code.SMD_TO_CORNER: 1,
     Code.SMD_NECK: 1,
     Code.SMD_ENTRY: 1,

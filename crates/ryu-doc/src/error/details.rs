@@ -1694,6 +1694,12 @@ details! {
             "How far from `at` the finding looks, in nanometres: an edit nearer judges it again.",
         ),
     ],
+    RouteLayer => [
+        key("layer", Str, "The track's layer."),
+        key("allowed", Arr, "The layers its net may be routed on."),
+        key("rule", Str, "Where that came from: `rule:<id>`, `class:<id>` or `board`."),
+        key("rule_kind", Str, "`layers_allowed`."),
+    ],
     DrcLayerPair => [
         key("from", Str, "The via's first layer."),
         key("to", Str, "Its last layer."),
@@ -2538,6 +2544,7 @@ const TITLES: &[(Code, &str)] = &[
     (Code::CopperAcuteAngle, "Acute copper angle"),
     (Code::CopperSliver, "Copper sliver"),
     (Code::DrcLayerPair, "Via span outside the layer pairs"),
+    (Code::RouteLayer, "Track off its routing layers"),
     (Code::SmdToCorner, "Pad exit shorter than its straight run"),
     (Code::SmdNeck, "Track wider than its pad allows"),
     (Code::SmdEntry, "Track entering a pad where it shouldn't"),
