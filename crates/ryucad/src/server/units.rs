@@ -133,6 +133,8 @@ pub(crate) const COVERED: &[(&str, &str)] = &[
     ("release.package.verify", "src/client.rs"),
     ("release.sync", "src/release.rs"),
     ("release.obsolete", "src/package.rs"),
+    ("manufacture.set", "tests/manufacture.rs"),
+    ("manufacture.package", "tests/manufacture.rs"),
     ("sketch.edit", "src/sweep_view/tests.rs"),
     ("sketch.solve", "src/sketch.rs"),
     ("path.get", "src/path/tests.rs"),
