@@ -57,9 +57,13 @@ const REACH: f64 = 100.0 * LINEAR_RESOLUTION;
 const ATTEMPTS: usize = 4;
 
 /// `body` offset by `spec` globally, or `None` where the global offset
-/// doesn't apply (a face with a distance of its own). Refusals:
-/// `FaceCollapses` (a face whose offset reaches its axis or centre, or
-/// that `Offset::new` can't certify), `Uncertain` (a pair the envelope's
+/// doesn't apply (a face with a distance of its own). A face whose offset
+/// folds in part is split beside its folds first ([`super::fold`], ryukei
+/// 31.D): each part offset one way, the parts past a fold dropped.
+/// Refusals: `FaceCollapses` (a face whose offset reaches its axis or
+/// centre, one whose fold's offset is a point or whose folds can't be
+/// traced, or one `Offset::new` can't certify), `Uncertain` (a split that
+/// can't be cut or named, a kept piece bounded by a split's edge, a pair the envelope's
 /// check can't check, a group no inner point settles, or a crossing the
 /// table can't settle), `Empty` (nothing kept), `ToleranceTooLarge`, and
 /// the local build's own refusals of the envelope's parts (`Unsupported`
