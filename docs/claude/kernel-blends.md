@@ -100,25 +100,38 @@ The design is document 94 in the Coxswain planning project `ryucad-ryukei`; this
 - **Testing and limits.** `tests/fillet_fixes.rs` (release only) covers:
   - a notched R5 prism's fillets and chamfers on both rail faces against an exact integral;
   - the pedestal's feet against the walls' exact thickness;
-  - the fuzz target's run cases (`blend_bytes::run_case`, a first byte of 8 modulo 16) over two notch keys. The self-intersection check runs under 2^21 units. Only #1840's class (a fillet ending across a corner cylinder, 10.8M units to certify clear) may go unchecked, and one of that class per corner is checked in full.
+  - the fuzz target's run cases (`blend_bytes::run_case`, a first byte of 8 modulo 16) over two notch keys. The self-intersection check runs under 2^21 units, and every case checks clean under it (#1840; `kernel-general-intersections.md`).
 
   The `fillet_ends` golden section covers the new paths. Still refused:
   - a rail that runs past more than one vertex;
   - runs on both sides of one end;
   - `resize_blend` and `delete_blend` of the pedestal's feet where a foot runs past the outer wall's tangent vertex onto its corner arc (W 50 at 2.2 mm and more), `HealAmbiguous` in the local re-trim (#1948). Feet on the side arc alone delete and resize (#1836, `kernel-direct-editing.md`).
 
-  Open cost: #1840, `crossing_beside` on a fillet ending across a cylinder.
-
 ## Capped trims (decided in ryukei 32.D, #1816)
 
 - **Why.** A triangular gusset's closed loop of six concave fillets was refused `Overflow`, though each edge built alone (31.B's capped ends). At each tip a long fillet and the tip fillet trim each other. The trim branch reaches the tip fillet's rail on the sloped face first, but past the gusset's side, the sharp edge: on the sloped face carried on. The overflow check let a rail touch the sharp edge only at its end. And each side is one sharp edge from tip to tip, so two trims share it.
 - **The rule.** `trim` flags a trim `capped` where the narrow blend's exit lies past its rail's crossing of the sharp edge (`end::crossing`). Past means away from the edge's far end, by more than ten times the branch's tolerance. The exit and the wide blend's end curve, from the exit to where the wide blend's rail crosses the sharp edge, then lie on the narrow blend's other face carried on, which cuts the wide blend off. The topology is any trim's with an end curve. As for capped ends, only a sharp edge on a line carries on, and only onto an analytic face. Where those don't hold or the crossing isn't found, the trim is as before, so nothing that built changes. The overflow check lets a capped trim's narrow rail cross its sharp edge (`Item::through`). The build follows a sharp edge split by an earlier trim to the piece it left, under its old name.
 - **Volumes.** A gusset's loop is each fillet capped alone (31.B), less the long fillets' overlap in each inside corner, `r³ (5/3 − π/2)`, plus, at each tip, what lies in both fillets' sections past the slope beside the gusset: the tip section's width times the long section's, integrated over height (`tests/blends.rs`, `tip_overlap`).
-- **Testing and limits.** `tests/blends.rs` (release only) has #1816's gusset at 2 mm, with 0.5 mm tips and with tips larger than the long fillets (0.5/2, 1/2, 1/1.5 and 2/2.5 mm), each side's sharp-edge name on one edge after both trims (#1885), against the closed form, and 24 seeded gussets (tip angle 20° to 70°). `tests/fillet_fixes.rs` has the fuzz target's gusset cases (`blend_bytes::gusset_case`, a first byte of 16 modulo 32), all 480, chamfers included: 479 build and check clean, and one filleted loop is `Uncertain`. The `fillet_trims` golden section has the loop at both tip sizes. Still refused:
-  - `Uncertain` in a few seeded loops, where the two fillet cylinders' intersection (a double point where both touch the plate) can't be certified. v0.12.3 refuses the same cases alike; see #1882.
+- **Testing and limits.** `tests/blends.rs` (release only) has #1816's gusset at 2 mm, with 0.5 mm tips and with tips larger than the long fillets (0.5/2, 1/2, 1/1.5 and 2/2.5 mm), each side's sharp-edge name on one edge after both trims (#1885), against the closed form, and 96 seeded gussets, none refused (tip angle 20° to 70°). `tests/fillet_fixes.rs` has the fuzz target's gusset cases (`blend_bytes::gusset_case`, a first byte of 16 modulo 32), all 480, chamfers included: all 480 build and check clean. The `fillet_trims` golden section has the loop at both tip sizes. Still refused:
   - A sharp edge on a curve, or a carried-on face that isn't analytic.
 
   A loop of the shared face under the carried-on stretch lies in the wide blend's strip there, and the strip check refuses it (`a_block_under_a_capped_trim_is_refused`). No golden moved.
+
+## Trims from their double point (decided in ryukei 33.B, #1882)
+
+- **Why.** Two concave fillets that both roll on the face they share both touch that face where their rails cross, q, so where they trim each other their intersection has a double point at q. No trace certifies its way through it, and three paths refused #1882's gussets (5 of 96 seeded, and one of the fuzz target's 120 loops):
+  - the implicit trace;
+  - the rulings' closed form (`ss_exact::ruled`), whose discriminant has a double root there;
+  - the general four-parameter trace, at `FACE_DEPTH` beside q, where F vanishes to second order.
+- **The rule.** Where `meet` is `Uncertain`, `trim::double_start` takes the four rays out of q (`intersect::double_rays`).
+  - **The rays.** They are the null directions of `II_A - II_B` on the plane both surfaces are tangent to, from each surface's own second derivatives at q (`Surface::eval`). So they work for any two surfaces: cylinders, tori, cones or splines. The form must be a saddle by a clear margin, or there are no rays.
+  - **The trim's ray.** It is the ray nearest the vertex, ahead of the next by more than 10⁻³ in cosine.
+  - **The branch.** `intersect::from_double_point` cuts the region short of q across the ray's largest axis, a step along the ray (`DOUBLE_STEPS`, the region's diagonal over 16 to 512, longest first). `surface_surface_in` settles the cut region. The branch ending within half the step of the ray's crossing of the cut is the ray's, and its points are fitted again from q as one branch.
+  - **What it certifies.** Every verdict the trace gives in the cut region is certified like any other's. Where no step settles, the trim is `Uncertain` as before. Nothing that built changes, since the path runs only after `meet` refused.
+- **Testing.**
+  - `ss`'s unit tests: a torus and a cylinder tangent at a point (#1844's wall, the rays against `z = ±y √0.995`), and two cylinders resting on a plane (the branch from the origin on both, along `y = ±x/√2`).
+  - `tests/blends.rs`' 96 seeded gussets and `tests/fillet_fixes.rs`' 480 gusset cases, none refused.
+  - No golden moved.
 
 ## Tangency within the resolution (decided in release 0.8.1)
 
