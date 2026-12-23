@@ -107,7 +107,9 @@ pub fn needs_2(v: &Value) -> bool {
             .is_some_and(|f| f.values().any(|x| x.get("from").is_some()))
 }
 
-/// The codes a recorded finding may carry: a checklist's, or a note.
+/// The design review's own codes: the built-in checks' (the first nine),
+/// a checklist's, and a note. A recorded finding takes these and every
+/// code a check reports ([`takes`]).
 pub const CODES: [Code; 11] = [
     Code::ReviewBusPullup,
     Code::ReviewResetFloating,
@@ -122,6 +124,28 @@ pub const CODES: [Code; 11] = [
     Code::ReviewNote,
 ];
 
+/// Whether a recorded finding may carry `code` (ryueda 22.F): the review's
+/// own codes, and every code a check reports: ERC's and the parts' (with
+/// supply), the built-in correctness rules' (`sch_*`), DRC's (every code
+/// its rules give), SI's (`si_*`), PI's, and a testbench measure's. Read
+/// from the checks' own lists, so a check's new code is taken with it.
+pub fn takes(code: Code) -> bool {
+    let name = json!(code);
+    let name = name.as_str().unwrap_or_default();
+    CODES.contains(&code)
+        || crate::erc::CODES.iter().any(|(c, _)| *c == code)
+        || crate::sourcing::SUPPLY_CODES.contains(&code)
+        || crate::board::drc::RAISES.contains(&code)
+        || crate::board::picmd::FINDINGS.contains(&code)
+        || code == Code::SimMeasure
+        || ["sch_", "si_", "review_"]
+            .iter()
+            .any(|p| name.starts_with(p))
+}
+
+/// What a code no review takes is told.
+const TAKES: &str = "a check's code (ERC's, the built-in checks', DRC's, SI's, PI's, sim_measure), a checklist's, or review_note";
+
 pub fn path_of(id: &Id) -> String {
     join(REVIEW, &format!("{id}.json"))
 }
@@ -130,12 +154,12 @@ pub fn path_of(id: &Id) -> String {
 pub fn judge(r: &Review) -> Vec<Fault> {
     r.findings
         .iter()
-        .filter(|(_, f)| !CODES.contains(&f.code))
+        .filter(|(_, f)| !takes(f.code))
         .map(|(id, f)| {
             Fault::error(
                 Code::InvalidDocument,
                 format!(
-                    "finding {id} has code {}: a review's findings take a checklist's code or review_note",
+                    "finding {id} has code {}: a review's findings take {TAKES}",
                     json!(f.code).as_str().unwrap_or_default()
                 ),
             )
@@ -384,22 +408,13 @@ pub struct New<'a> {
 pub fn finding(session: &mut Session, review: &str, n: &New) -> Result<Value> {
     let p = session.project();
     let (rid, before) = find(p, review)?;
-    let code = CODES
-        .iter()
-        .copied()
-        .find(|c| json!(c).as_str() == Some(n.code))
+    let code = serde_json::from_value::<Code>(json!(n.code))
+        .ok()
+        .filter(|c| takes(*c))
         .ok_or_else(|| {
             Error::new(
                 Code::InvalidParam,
-                format!(
-                    "{} isn't a review finding's code: {}",
-                    n.code,
-                    CODES
-                        .iter()
-                        .map(|c| json!(c).as_str().unwrap_or_default().to_owned())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
+                format!("{} isn't a review finding's code: it takes {TAKES}", n.code),
             )
             .with("param", "code")
         })?;
@@ -603,7 +618,7 @@ mod tests {
             r#"{"author": "agent", "design": "d", "findings": {
                 "f1": {"code": "review_note", "severity": "warning", "refs": ["b/r1"],
                        "message": "m", "status": "open"},
-                "f2": {"code": "drc_clearance", "severity": "error", "refs": ["b/r1"],
+                "f2": {"code": "invalid_param", "severity": "error", "refs": ["b/r1"],
                        "message": "m", "status": "waived", "reason": "r"}}}"#,
         )
         .unwrap();
@@ -619,6 +634,27 @@ mod tests {
         );
         assert_eq!(CODES.len(), 11);
         assert_eq!(CODES[10], Code::ReviewNote);
+    }
+
+    #[test]
+    fn check_codes_are_taken_and_others_refused() {
+        for c in [
+            Code::NetShort,
+            Code::PartUnidentified,
+            Code::PinUnconnected,
+            Code::PiDecouplingFar,
+            Code::DrcClearance,
+            Code::SiImpedance,
+            Code::SchDecouplingMissing,
+            Code::SimMeasure,
+            Code::ReviewNote,
+            Code::ReviewBusPullup,
+        ] {
+            assert!(takes(c), "{c:?}");
+        }
+        for c in [Code::InvalidParam, Code::CheckFailed, Code::Usage] {
+            assert!(!takes(c), "{c:?}");
+        }
     }
 
     fn review() -> Review {

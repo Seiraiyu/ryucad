@@ -21844,6 +21844,49 @@ fn the_bucks_rails_are_solved_and_their_faults_found() {
     );
 }
 
+/// A recorded finding takes the code of any check (ryueda 22.F): ERC's,
+/// a part's, DRC's, PI's, a built-in rule's, a testbench measure's; a
+/// code no check reports is refused.
+#[test]
+fn a_finding_records_under_a_checks_code() {
+    let p = Pair::buck();
+    p.ok(&["review", "record", "add", "--id", "r1"]);
+    let finding = |code: &str| {
+        [
+            "review",
+            "record",
+            "finding",
+            "r1",
+            "--code",
+            code,
+            "--ref",
+            "buck/r9",
+            "--message",
+            "seen in review",
+            "--dry-run",
+        ]
+        .map(str::to_owned)
+    };
+    for code in [
+        "net_short",
+        "part_unidentified",
+        "pin_unconnected",
+        "drc_clearance",
+        "pi_decoupling_far",
+        "sch_decoupling_missing",
+        "sim_measure",
+    ] {
+        let args = finding(code);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let d = p.ok(&args);
+        assert_eq!(d["dry_run"], true, "{code}: {d}");
+    }
+    let args = finding("check_failed");
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let e = p.fails(&args, "invalid_param", 1);
+    assert_eq!(e["details"]["param"], "code", "{e}");
+}
+
 /// Design review on the buck (ryueda 12.F): the built-in checks judge
 /// what the parts' data lets them (nothing before the regulator is one),
 /// a checklist file's checks hold or don't, a recorded review's open
@@ -21967,7 +22010,7 @@ fn the_bucks_review_checks_records_and_brief() {
     let fid = f["finding"].as_str().unwrap().to_owned();
     p.fails(&finding, "duplicate_id", 1);
     let mut bad = finding;
-    bad[5] = "drc_clearance";
+    bad[5] = "invalid_param";
     p.fails(&bad, "invalid_param", 1);
     let mut bad = finding;
     bad[11] = "buck/r99";

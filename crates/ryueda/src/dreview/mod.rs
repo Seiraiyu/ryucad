@@ -12,7 +12,7 @@ pub mod model;
 pub mod record;
 
 use crate::erc::Finding;
-use crate::error::Result;
+use crate::error::{Code, Result};
 use crate::id::Id;
 use crate::project::Project;
 use crate::session::Session;
@@ -91,7 +91,11 @@ pub fn checklist_run(session: &mut Session, design: Option<&str>) -> Result<Valu
 /// `review.checklist.list`: the built-in checks' codes, and each
 /// checklist file with its checks and faults.
 pub fn checklist_list(p: &Project) -> Value {
-    let builtin: Vec<Value> = record::CODES[..9].iter().map(|c| json!(c)).collect();
+    let builtin: Vec<Value> = record::CODES
+        .iter()
+        .filter(|c| !matches!(c, Code::ReviewChecklist | Code::ReviewNote))
+        .map(|c| json!(c))
+        .collect();
     let files: Vec<Value> = p
         .checklists
         .iter()

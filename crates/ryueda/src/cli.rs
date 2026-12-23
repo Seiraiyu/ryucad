@@ -6087,8 +6087,9 @@ enum ReviewRecordCmd {
         #[command(flatten)]
         expect: Expect,
     },
-    /// Record a finding in a review, open: --code a checklist's
-    /// (review_bus_pullup, …, review_checklist) or review_note,
+    /// Record a finding in a review, open: --code any check's (ERC's,
+    /// the built-in checks', DRC's, SI's, PI's, sim_measure), a
+    /// checklist's (review_bus_pullup, …, review_checklist) or review_note,
     /// --severity error or warning (warning by default), --ref what it is
     /// about (repeat; each must resolve: <block>/<component>,
     /// <block>/<component>/<pin>, <block>/<net>, a check finding's
