@@ -800,11 +800,32 @@ pub fn method_of(words: &[&str]) -> Option<&'static str> {
 /// `params` with the `$defs` it refers to.
 static PARAMS: LazyLock<std::collections::BTreeMap<String, Value>> = LazyLock::new(|| {
     let root = schema_of::<crate::proto::Request>().to_value();
-    let defs = root.get("$defs").cloned().unwrap_or(Value::Null);
-    root["oneOf"]
+    let mut defs = root.get("$defs").cloned().unwrap_or(Value::Null);
+    // Each arm is a `$ref` to its method's definition (`Request` derives
+    // with ref variants); those definitions are the arms, not types a
+    // method's params refer to, so they leave `$defs`.
+    let arms: Vec<Value> = root["oneOf"]
         .as_array()
         .into_iter()
         .flatten()
+        .map(|arm| {
+            match arm["$ref"]
+                .as_str()
+                .and_then(|r| r.strip_prefix("#/$defs/"))
+            {
+                Some(name) => defs[name].clone(),
+                None => arm.clone(),
+            }
+        })
+        .collect();
+    if let Some(d) = defs.as_object_mut() {
+        for arm in &arms {
+            if let Some(m) = arm["properties"]["method"]["const"].as_str() {
+                d.remove(m);
+            }
+        }
+    }
+    arms.iter()
         .filter_map(|arm| {
             let method = arm["properties"]["method"]["const"].as_str()?.to_owned();
             let mut params = arm["properties"]["params"].clone();

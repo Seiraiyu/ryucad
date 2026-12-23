@@ -29,6 +29,15 @@ pub struct Theme;
 /// Every theme, in the order the schema names them.
 const THEMES: [ryusch::style::Theme; 2] = [ryusch::style::Theme::Light, ryusch::style::Theme::Dark];
 
+/// Fails to build when ryusch adds a theme, so [`THEMES`] can't fall
+/// short of it.
+#[allow(dead_code)]
+fn every_theme_is_listed(t: ryusch::style::Theme) {
+    match t {
+        ryusch::style::Theme::Light | ryusch::style::Theme::Dark => {}
+    }
+}
+
 impl JsonSchema for Theme {
     fn schema_name() -> Cow<'static, str> {
         "Theme".into()

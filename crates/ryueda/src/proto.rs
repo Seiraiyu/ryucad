@@ -97,6 +97,11 @@ pub struct Resolution {
 /// Every request a session answers, by JSON-RPC method name.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "method", content = "params", deny_unknown_fields)]
+// Each method's schema is its own function, a `$ref` from the `oneOf`
+// (`schema::PARAMS` follows it): derived inline, the hundreds of arms
+// made one function so large that LLVM overflowed rustc's stack
+// building the lib tests on Windows (#1947's review).
+#[schemars(_unstable_ref_variants)]
 pub enum Request {
     /// The project, its libraries and their revisions.
     #[serde(rename = "project.info")]
@@ -4311,10 +4316,15 @@ mod tests {
             .into_root_schema_for::<Request>()
             .to_value();
         let arms = root["oneOf"].as_array().expect("one arm a method");
+        // Each arm is a `$ref` to its own definition (ref variants).
         let methods: Vec<&str> = arms
             .iter()
             .map(|a| {
-                a["properties"]["method"]["const"]
+                let name = a["$ref"]
+                    .as_str()
+                    .and_then(|r| r.strip_prefix("#/$defs/"))
+                    .expect("an arm refers to its definition");
+                root["$defs"][name]["properties"]["method"]["const"]
                     .as_str()
                     .expect("a method's name")
             })
