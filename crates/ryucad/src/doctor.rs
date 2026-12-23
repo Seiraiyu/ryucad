@@ -1477,8 +1477,15 @@ fn diagnose_part(
                 || (n == crate::doc::motion::MOTIONS && d)
                 || (n == crate::doc::drawing::DRAWINGS && d)
                 || (n == crate::doc::appearance::APPEARANCE && !d)
+                || (n == crate::doc::manufacture::MANUFACTURE && !d)
         },
-        &["part", "parameters", "properties", "appearance"],
+        &[
+            "part",
+            "parameters",
+            "properties",
+            "appearance",
+            "manufacture",
+        ],
         issues,
     );
     diagnose_views(root, &dir, issues);

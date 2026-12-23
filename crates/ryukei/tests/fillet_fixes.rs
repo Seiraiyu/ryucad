@@ -879,65 +879,58 @@ fn the_pedestals_feet_are_deleted_and_resized() {
 /// and size over two notch keys: a rounded prism notched just past its
 /// corner arcs' tangent vertices, its notch's foot blended across them or
 /// not. Every blend that stays on the notch's side (below its 0.6 height)
-/// and inside the corner arc builds, checks clean and meshes.
-///
-/// A fillet whose rail runs onto the corner arc (larger than δ), ending
-/// across its cylinder, can cost about 10.8M units (9.6 s) in
-/// `crossing_beside` to certify clear, against under 2M for every other
-/// case (#1840). Here those cases are built and meshed but not checked,
-/// and counted; one per corner is checked in full.
-/// [`notched_prisms_checked_under_a_budget`] checks them all.
+/// and inside the corner arc builds, checks clean under
+/// [`RUN_CHECK_BUDGET`] and meshes. A fillet whose rail runs onto the
+/// corner arc, ending across its cylinder, cost up to 20 s in
+/// `crossing_beside` until two analytic faces' shared trace got its own
+/// cap (#1840); all 222 check in about 18 s in release.
 #[test]
 #[cfg_attr(
     debug_assertions,
     ignore = "slow in a debug build: full.yml runs it in release"
 )]
 fn notched_prisms_end_across_their_runs() {
-    let (built, checked, unchecked) = run_cases(false);
-    eprintln!(
-        "run cases: {built} built, {checked} checked, {} of #1840's class left unchecked",
-        unchecked.len()
-    );
-    assert_eq!(unchecked.len(), RUN_SLOW_CLASS, "{unchecked:?}");
+    let (built, checked) = run_cases();
+    eprintln!("run cases: {built} built, {checked} checked");
+    assert_eq!(checked, built);
     assert!(checked > 0);
-    // #1840's class checked in full, one per corner: the 2δ fillet at
-    // δ 0.02 (10.8M units at big 0.3).
-    for g in 0..3u8 {
-        let slow = [0, g, 0, 0, 0, 3, 0, 1, 0, 1];
-        let case = ryukei_testkit::blend_bytes::run_case(&slow).expect("a body");
+}
+
+/// #1840: a fillet ending across a corner arc's cylinder, sharing its end
+/// curve with it, checks clean under [`RUN_CHECK_BUDGET`]. The issue's
+/// case and the costliest of the 22 its class left past the budget (32.C:
+/// 9.6 and 20 s, 10.8M and 19M units, nearly all of it the certificate's
+/// after a capped trace that needs 8% more).
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn a_fillet_ending_across_a_corner_cylinder_checks_under_a_budget() {
+    for bytes in [
+        [0, 0, 0, 0, 0, 3, 0, 7, 0, 1],
+        [0, 0, 0, 2, 0, 3, 0, 0, 0, 1],
+    ] {
+        let case = ryukei_testkit::blend_bytes::run_case(&bytes).expect("a body");
         let (r, _) = blend(K, &case.body, &case.blends).unwrap();
-        assert_eq!(check_intersections(&r), [], "{slow:?}");
+        let work = ryukei::work::Work::unlimited().with_budget(RUN_CHECK_BUDGET);
+        assert_eq!(
+            ryukei::check::check_intersections_with(&r, &work).map_err(|e| format!("{e:?}")),
+            Ok(vec![]),
+            "{bytes:?}"
+        );
     }
 }
 
-/// [`notched_prisms_end_across_their_runs`]'s cases with #1840's class
-/// checked too, each under [`RUN_CHECK_BUDGET`]: only that class may pass
-/// it, at most [`RUN_UNCHECKED`] cases. About 15 minutes (893 s on an
-/// Apple M4): the budget is noticed only after `crossing_beside` returns.
-#[test]
-#[ignore = "15 minutes: #1840's checks, run by hand (ryukei 32.C Task 9)"]
-fn notched_prisms_checked_under_a_budget() {
-    let (built, checked, unchecked) = run_cases(true);
-    eprintln!(
-        "run cases: {built} built, {checked} checked, {} unchecked past the budget (#1840): \
-         {unchecked:?}",
-        unchecked.len()
-    );
-    assert!(unchecked.len() <= RUN_UNCHECKED, "{unchecked:?}");
-    assert!(checked > 0);
-}
-
-/// The run cases, over two notch keys: how many built, how many were
-/// checked clean, and those of #1840's class (a fillet larger than δ)
-/// left unchecked, every case if `all`, under [`RUN_CHECK_BUDGET`] (and
-/// past it), or else without a check.
+/// The run cases, over two notch keys: how many built, and how many were
+/// checked clean under [`RUN_CHECK_BUDGET`].
 #[allow(clippy::needless_range_loop)] // the indices are the case's bytes
-fn run_cases(all: bool) -> (usize, usize, Vec<[u8; 10]>) {
+fn run_cases() -> (usize, usize) {
     use ryukei_testkit::blend_bytes::run_case;
     let bigs = [0.3, 0.5, 0.8];
     let deltas = [0.02, 0.05, 0.1, 0.2];
     let times = [0.5, 0.9, 1.1, 2.0, 5.0];
-    let (mut built, mut checked, mut unchecked) = (0, 0, Vec::new());
+    let (mut built, mut checked) = (0, 0);
     for g in 0..bigs.len() {
         for d in 0..deltas.len() {
             for t in 0..times.len() {
@@ -947,26 +940,17 @@ fn run_cases(all: bool) -> (usize, usize, Vec<[u8; 10]>) {
                         let case = run_case(&bytes).expect("a body");
                         let size = deltas[d] * times[t];
                         let inside = size < 0.5 && size < bigs[g];
-                        let slow = kind == 1 && size > deltas[d];
                         match blend(K, &case.body, &case.blends) {
                             Ok((r, _)) => {
                                 assert_eq!(check(&r), [], "{bytes:?}");
-                                if slow && !all {
-                                    unchecked.push(bytes);
-                                } else {
-                                    let work = ryukei::work::Work::unlimited()
-                                        .with_budget(RUN_CHECK_BUDGET);
-                                    match ryukei::check::check_intersections_with(&r, &work) {
-                                        Ok(faults) => {
-                                            assert_eq!(faults, [], "{bytes:?}");
-                                            checked += 1;
-                                        }
-                                        Err(Error::BudgetExceeded { .. }) => {
-                                            assert!(slow, "{bytes:?} past the budget, not #1840's");
-                                            unchecked.push(bytes);
-                                        }
-                                        Err(e) => panic!("{bytes:?}: {e:?}"),
+                                let work =
+                                    ryukei::work::Work::unlimited().with_budget(RUN_CHECK_BUDGET);
+                                match ryukei::check::check_intersections_with(&r, &work) {
+                                    Ok(faults) => {
+                                        assert_eq!(faults, [], "{bytes:?}");
+                                        checked += 1;
                                     }
+                                    Err(e) => panic!("{bytes:?}: {e:?}"),
                                 }
                                 let m = tessellate(&r, &MeshParams::new(1e-3, 0.1)).unwrap();
                                 assert!(m.faults.is_empty(), "{bytes:?} {:?}", m.faults);
@@ -982,19 +966,13 @@ fn run_cases(all: bool) -> (usize, usize, Vec<[u8; 10]>) {
             }
         }
     }
-    (built, checked, unchecked)
+    (built, checked)
 }
 
 /// The run cases' budget for a self-intersection check: above the most a
-/// case outside #1840's class spends (1.8M units).
+/// case outside #1840's class spends (1.8M units), which every case now
+/// meets, #1840's settling in their shared trace.
 const RUN_CHECK_BUDGET: u64 = 1 << 21;
-
-/// How many run cases may pass that budget: #1840's, 44 when counted.
-const RUN_UNCHECKED: usize = 44;
-
-/// How many run cases are #1840's class (a fillet larger than δ) and
-/// build: 64 when counted.
-const RUN_SLOW_CLASS: usize = 64;
 
 /// The fuzz target's gussets (`blend_bytes::gusset_case`, #1816): every
 /// tip angle, long and tip size, the closed loop or one long edge and
@@ -1044,9 +1022,36 @@ fn gussets_cap_their_trims() {
         }
     }
     eprintln!("gusset cases: {built} built, filleted loops refused: {refused:?}");
-    assert!(refused.len() <= GUSSET_REFUSED, "{refused:?}");
+    assert!(refused.len() == GUSSET_REFUSED, "{refused:?}");
+}
+
+/// The gusset cases whose trim the general tracer certified from one
+/// order of the two fillets' surfaces only (#1711: which fillet comes
+/// first is a tie of slot order, and under the neutral key it moved): main
+/// refused the first, and the merge with ryukei 31.C the other four, each
+/// `Uncertain` at a trim. `meet` tries the other order where the first is
+/// uncertain, so every one builds, checks clean and meshes.
+#[test]
+fn gusset_trims_certify_in_either_order() {
+    use ryukei_testkit::blend_bytes::gusset_case;
+    for bytes in [
+        [0, 1, 0, 0, 0, 3, 0, 1, 0, 1],
+        [0, 0, 0, 2, 0, 2, 0, 0, 0, 1],
+        [0, 0, 0, 2, 0, 2, 0, 1, 0, 1],
+        [0, 3, 0, 0, 0, 2, 0, 1, 0, 1],
+        [0, 3, 0, 1, 0, 3, 0, 1, 0, 1],
+    ] {
+        let case = gusset_case(&bytes).expect("a body");
+        let (r, _) =
+            blend(K, &case.body, &case.blends).unwrap_or_else(|e| panic!("{bytes:?}: {e:?}"));
+        assert_eq!(check(&r), [], "{bytes:?}");
+        assert_eq!(check_intersections(&r), [], "{bytes:?}");
+        let m = tessellate(&r, &MeshParams::new(1e-3, 0.1)).unwrap();
+        assert!(m.faults.is_empty(), "{bytes:?} {:?}", m.faults);
+    }
 }
 
 /// How many of [`gussets_cap_their_trims`]'s 120 filleted loops may stay
-/// `Uncertain`.
-const GUSSET_REFUSED: usize = 2;
+/// `Uncertain`: none since their trims start at their double point
+/// (#1882; bytes `[0, 1, 0, 0, 0, 3, 0, 1, 0, 1]` was the one).
+const GUSSET_REFUSED: usize = 0;

@@ -150,6 +150,77 @@ fn boolean_scoped_in(
     pair: Option<crate::work::Scope>,
     m: &Meter,
 ) -> Result<(Body, Journal), Error> {
+    // Under the neutral key, every operand on names that depend on its
+    // arrays alone, named as `key` names it (ryukei 31.C, #1711).
+    use crate::name::neutral;
+    let rename = |b: &Body, op: u32| -> Result<(Body, BTreeMap<Name, Name>), Error> {
+        let to = neutral::index_names_of(b, op);
+        let nb = b
+            .renamed(|n| to.get(&n).copied().unwrap_or(n))
+            .ok_or(Error::Topology(TopologyError::Inconsistent))?;
+        Ok((nb, to))
+    };
+    let mut from: BTreeMap<Name, Name> = BTreeMap::new();
+    let (nt, to) = rename(target, 0)?;
+    from.extend(to.iter().map(|(o, n)| (*n, *o)));
+    let mut bodies = Vec::with_capacity(tools.len());
+    for (i, t) in tools.iter().enumerate() {
+        let (nb, to) = rename(t.body, i as u32 + 1)?;
+        from.extend(to.iter().map(|(o, n)| (*n, *o)));
+        bodies.push(nb);
+    }
+    let ntools: Vec<Tool> = tools
+        .iter()
+        .zip(&bodies)
+        .map(|(t, b)| Tool {
+            key: t.key,
+            body: b,
+            place: t.place,
+        })
+        .collect();
+    let nk = neutral::boolean_key();
+    let inputs: Vec<&Body> = std::iter::once(&nt).chain(&bodies).collect();
+    neutral::wrapped_with_recipes(
+        key,
+        nk,
+        &from,
+        &inputs,
+        || boolean_neutral_in(nk, op, &nt, &ntools, pair, m).map(|(b, j)| (b, j, ())),
+        |(), _| (),
+    )
+    .map(|(b, j, ())| (b, splits_in_name_order(&j)))
+}
+
+/// `journal` with each split's children in name order, as the boolean
+/// makes them: under its neutral key it makes them in neutral names'
+/// order, which renaming back keeps (ryukei 31.C).
+fn splits_in_name_order(journal: &Journal) -> Journal {
+    let mut out = Journal::new();
+    for e in journal.events() {
+        out.push(match e {
+            crate::name::Event::Split { parent, children } => {
+                let mut children = children.clone();
+                children.sort();
+                crate::name::Event::Split {
+                    parent: *parent,
+                    children,
+                }
+            }
+            e => e.clone(),
+        });
+    }
+    out
+}
+
+/// [`boolean_scoped_in`]'s work, on neutral names under the neutral key.
+fn boolean_neutral_in(
+    key: OpKey,
+    op: BooleanOp,
+    target: &Body,
+    tools: &[Tool],
+    pair: Option<crate::work::Scope>,
+    m: &Meter,
+) -> Result<(Body, Journal), Error> {
     // A sheet is trimmed by solids (plan 12.D); a sheet as a tool divides
     // ([`divide`]), and a sheet united with a solid would be a general
     // body.
@@ -480,4 +551,39 @@ pub(crate) fn face_tolerance(body: &Body, f: FaceId) -> f64 {
         }
     }
     t
+}
+
+#[cfg(test)]
+mod wrap_tests {
+    use super::*;
+    use crate::codec::{encode_body, encode_journal};
+    use crate::geom::Vector3;
+
+    /// A boolean under its neutral key gives the caller's run bit for
+    /// bit, recipes and journal included (ryukei 31.C): a block less a
+    /// cylinder, through the wrap and straight through under the caller's
+    /// key.
+    #[test]
+    fn a_wrapped_boolean_is_the_direct_run() {
+        let (a, _) = crate::primitive::block(OpKey(1), 1.0, 1.0, 1.0, &Rigid::IDENTITY).unwrap();
+        let (c, _) = crate::primitive::cylinder(
+            OpKey(2),
+            0.3,
+            2.0,
+            &Rigid::translation(Vector3::new(0.5, 0.5, -0.5)),
+        )
+        .unwrap();
+        let tools = [Tool {
+            key: ToolKey(1),
+            body: &c,
+            place: Rigid::IDENTITY,
+        }];
+        let (wb, wj) = boolean(OpKey(3), BooleanOp::Subtract, &a, &tools).unwrap();
+        let (db, dj) = crate::work::run(&Work::unlimited(), |m| {
+            boolean_neutral_in(OpKey(3), BooleanOp::Subtract, &a, &tools, None, m)
+        })
+        .unwrap();
+        assert_eq!(encode_journal(&wj), encode_journal(&dj));
+        assert_eq!(encode_body(&wb), encode_body(&db));
+    }
 }

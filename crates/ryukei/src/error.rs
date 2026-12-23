@@ -1887,14 +1887,64 @@ mod tweak_error_tests {
 }
 
 impl Error {
-    /// This error with every name a heal's or a re-trim's refusal holds
-    /// renamed by `f` (plan 25.C: a refusal made under neutral names
-    /// answers in the caller's), a pair of faces sorted again. Every
-    /// other error is as it is.
+    /// This error with every name a heal's, a re-trim's, a blend's or a
+    /// boolean's refusal holds renamed by `f` (plans 25.C and 31.C: a
+    /// refusal made under neutral names answers in the caller's), a pair
+    /// of faces a heal or a tweak sorted sorted again. Every other error
+    /// is as it is.
     pub(crate) fn renamed(self, f: &dyn Fn(Name) -> Name) -> Error {
         match self {
             Error::InvalidTweak(t) => Error::InvalidTweak(t.renamed(f)),
             Error::InvalidHeal(h) => Error::InvalidHeal(h.renamed(f)),
+            Error::InvalidBlend(b) => Error::InvalidBlend(b.renamed(f)),
+            Error::InvalidBoolean(b) => Error::InvalidBoolean(b.renamed(f)),
+            e => e,
+        }
+    }
+}
+
+impl BlendError {
+    fn renamed(self, f: &dyn Fn(Name) -> Name) -> BlendError {
+        use BlendError as B;
+        match self {
+            B::NoSuchEdge { edge } => B::NoSuchEdge { edge: f(edge) },
+            B::DuplicateEdge { edge } => B::DuplicateEdge { edge: f(edge) },
+            B::BadSize { edge } => B::BadSize { edge: f(edge) },
+            B::NotAFace { edge, face } => B::NotAFace {
+                edge: f(edge),
+                face: f(face),
+            },
+            B::SmoothEdge { edge } => B::SmoothEdge { edge: f(edge) },
+            B::ConvexityChanges { edge } => B::ConvexityChanges { edge: f(edge) },
+            B::OpenTangentChain { blended, open } => B::OpenTangentChain {
+                blended: f(blended),
+                open: f(open),
+            },
+            B::SizeChangeAlongChain { a, b } => B::SizeChangeAlongChain { a: f(a), b: f(b) },
+            B::Overflow { edge, face } => B::Overflow {
+                edge: f(edge),
+                face: f(face),
+            },
+            B::RadiusTooLarge { edge } => B::RadiusTooLarge { edge: f(edge) },
+            B::Unsupported { at } => B::Unsupported { at: f(at) },
+            B::Uncertain { at } => B::Uncertain { at: f(at) },
+            B::NonManifold { at } => B::NonManifold { at: f(at) },
+        }
+    }
+}
+
+impl BooleanError {
+    fn renamed(self, f: &dyn Fn(Name) -> Name) -> BooleanError {
+        use BooleanError as B;
+        match self {
+            B::Unsupported { a, b } => B::Unsupported { a: f(a), b: f(b) },
+            B::NonManifold { at, faces } => B::NonManifold {
+                at,
+                faces: faces.into_iter().map(f).collect(),
+            },
+            B::Uncertain { a, b } => B::Uncertain { a: f(a), b: f(b) },
+            B::ToleranceTooLarge { at, needed } => B::ToleranceTooLarge { at: f(at), needed },
+            B::ToolDoesNotDivide { face } => B::ToolDoesNotDivide { face: f(face) },
             e => e,
         }
     }
@@ -2029,5 +2079,56 @@ mod renamed_tests {
             })
         );
         assert_eq!(Error::Cancelled.renamed(&f), Error::Cancelled);
+    }
+
+    /// ryukei 31.C: a blend's and a boolean's refusals answer in the
+    /// caller's names too, a pair in its own order.
+    #[test]
+    fn blend_and_boolean_refusals_are_renamed() {
+        let (a, b) = (Name::from_u128(1), Name::from_u128(2));
+        let f = |n: Name| Name::from_u128(n.to_u128() * 10);
+        let (fa, fb) = (Name::from_u128(10), Name::from_u128(20));
+        assert_eq!(
+            Error::InvalidBlend(BlendError::Overflow { edge: a, face: b }).renamed(&f),
+            Error::InvalidBlend(BlendError::Overflow { edge: fa, face: fb })
+        );
+        assert_eq!(
+            Error::InvalidBlend(BlendError::OpenTangentChain {
+                blended: b,
+                open: a
+            })
+            .renamed(&f),
+            Error::InvalidBlend(BlendError::OpenTangentChain {
+                blended: fb,
+                open: fa
+            })
+        );
+        assert_eq!(
+            Error::InvalidBoolean(BooleanError::ToleranceTooLarge {
+                at: a,
+                needed: 1e-3
+            })
+            .renamed(&f),
+            Error::InvalidBoolean(BooleanError::ToleranceTooLarge {
+                at: fa,
+                needed: 1e-3
+            })
+        );
+        assert_eq!(
+            Error::InvalidBoolean(BooleanError::Uncertain { a: b, b: a }).renamed(&f),
+            Error::InvalidBoolean(BooleanError::Uncertain { a: fb, b: fa })
+        );
+        let at = crate::geom::Point3::new(0.0, 0.0, 0.0);
+        assert_eq!(
+            Error::InvalidBoolean(BooleanError::NonManifold {
+                at,
+                faces: vec![a, b]
+            })
+            .renamed(&f),
+            Error::InvalidBoolean(BooleanError::NonManifold {
+                at,
+                faces: vec![fa, fb]
+            })
+        );
     }
 }

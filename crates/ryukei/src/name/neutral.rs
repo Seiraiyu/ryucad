@@ -12,7 +12,7 @@ use super::{Journal, Name, OpKey};
 use crate::topo::{Body, EntityId};
 use crate::{Error, TopologyError};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// The key every heal runs under.
 pub(crate) fn heal_key() -> OpKey {
@@ -24,11 +24,29 @@ pub(crate) fn retrim_key() -> OpKey {
     OpKey::from_bytes(b"ryukei.retrim.neutral.1")
 }
 
+/// The key every boolean runs under (ryukei 31.C, #1711).
+pub(crate) fn boolean_key() -> OpKey {
+    OpKey::from_bytes(b"ryukei.boolean.neutral.1")
+}
+
+/// The key every blend runs under (ryukei 31.C, #1711).
+pub(crate) fn blend_key() -> OpKey {
+    OpKey::from_bytes(b"ryukei.blend.neutral.1")
+}
+
 /// Each name `body` holds to a neutral one made from its entity's kind
 /// and slot: distinct, and depending on nothing but the body's arrays.
 pub(crate) fn index_names(body: &Body) -> BTreeMap<Name, Name> {
-    let at =
-        |kind: u128, i: usize| Name::from_u128((0x6e65_7574_u128 << 96) | (kind << 64) | i as u128);
+    index_names_of(body, 0)
+}
+
+/// [`index_names`] for operand `op` of several (a boolean's target and
+/// tools): distinct across the operands too. Operand 0's are
+/// [`index_names`]' own.
+pub(crate) fn index_names_of(body: &Body, op: u32) -> BTreeMap<Name, Name> {
+    let at = |kind: u128, i: usize| {
+        Name::from_u128((0x6e65_7574_u128 << 96) | ((op as u128) << 72) | (kind << 64) | i as u128)
+    };
     body.names
         .iter()
         .map(|(&n, &e)| {
@@ -57,18 +75,26 @@ pub(crate) struct Back<'a> {
 }
 
 impl<'a> Back<'a> {
-    pub(crate) fn new(
+    /// The way back: `from` maps each neutral name to the caller's name it
+    /// stood for.
+    pub(crate) fn from(
         seen: &'a Derivations,
         neutral: OpKey,
         key: OpKey,
-        to: &BTreeMap<Name, Name>,
+        from: &BTreeMap<Name, Name>,
     ) -> Self {
         Back {
             seen,
             neutral,
             key,
-            memo: RefCell::new(to.iter().map(|(old, new)| (*new, *old)).collect()),
+            memo: RefCell::new(from.clone()),
         }
+    }
+
+    /// A key of the run as the caller's run would have made it.
+    pub(crate) fn key(&self, k: OpKey) -> OpKey {
+        self.seen
+            .rekey_key(self.neutral, self.key, k, &mut self.memo.borrow_mut())
     }
 
     pub(crate) fn name(&self, n: Name) -> Name {
@@ -89,17 +115,61 @@ pub(crate) fn wrapped<T>(
     op: impl FnOnce() -> Result<(Body, Journal, T), Error>,
     rename: impl FnOnce(T, &dyn Fn(Name) -> Name) -> T,
 ) -> Result<(Body, Journal, T), Error> {
+    let from: BTreeMap<Name, Name> = to.iter().map(|(old, new)| (*new, *old)).collect();
+    wrapped_from(key, neutral, &from, op, rename)
+}
+
+/// [`wrapped`], given the way back: each neutral name to the input name
+/// it stood for (several operands may share an input name, each under a
+/// neutral name of its own).
+pub(crate) fn wrapped_from<T>(
+    key: OpKey,
+    neutral: OpKey,
+    from: &BTreeMap<Name, Name>,
+    op: impl FnOnce() -> Result<(Body, Journal, T), Error>,
+    rename: impl FnOnce(T, &dyn Fn(Name) -> Name) -> T,
+) -> Result<(Body, Journal, T), Error> {
+    wrap(key, neutral, from, None, op, rename)
+}
+
+/// [`wrapped_from`], the result's recipes written again as `key`'s run
+/// would have written them (ryukei 31.C): a recipe the run derived names
+/// its key and parents as the caller's, a parent's recipe inlined by the
+/// same rule, taken from the run or from `inputs` (the operands in
+/// neutral names). Blends and booleans ask for it; heals and re-trims
+/// don't yet (#1824).
+pub(crate) fn wrapped_with_recipes<T>(
+    key: OpKey,
+    neutral: OpKey,
+    from: &BTreeMap<Name, Name>,
+    inputs: &[&Body],
+    op: impl FnOnce() -> Result<(Body, Journal, T), Error>,
+    rename: impl FnOnce(T, &dyn Fn(Name) -> Name) -> T,
+) -> Result<(Body, Journal, T), Error> {
+    wrap(key, neutral, from, Some(inputs), op, rename)
+}
+
+fn wrap<T>(
+    key: OpKey,
+    neutral: OpKey,
+    from: &BTreeMap<Name, Name>,
+    inputs: Option<&[&Body]>,
+    op: impl FnOnce() -> Result<(Body, Journal, T), Error>,
+    rename: impl FnOnce(T, &dyn Fn(Name) -> Name) -> T,
+) -> Result<(Body, Journal, T), Error> {
     let (out, seen) = recording(op);
-    let back = Back::new(&seen, neutral, key, to);
+    let back = Back::from(&seen, neutral, key, from);
     let f = |n: Name| back.name(n);
-    let (body, journal, extra) = out.map_err(|e| e.renamed(&f))?;
-    let kept: BTreeSet<Name> = to.values().copied().collect();
+    let (mut body, journal, extra) = out.map_err(|e| e.renamed(&f))?;
     if body
         .names
         .keys()
-        .any(|n| !kept.contains(n) && !seen.has(*n))
+        .any(|n| !from.contains_key(n) && !seen.has(*n))
     {
         return Err(Error::Topology(TopologyError::Inconsistent));
+    }
+    if let Some(inputs) = inputs {
+        recipes_back(&mut body, &seen, &back, inputs);
     }
     let body = body
         .renamed(f)
@@ -109,6 +179,76 @@ pub(crate) fn wrapped<T>(
     Ok((body, journal, extra))
 }
 
+/// `body`'s recipes (still keyed by neutral names) written again as the
+/// caller's run would have written them: each recipe the run derived from
+/// its recorded kind, role, key and parents mapped back, its sorted
+/// stretch sorted again by the caller's names, each parent's recipe
+/// inlined while at most [`crate::euler::RECIPE_INLINE`] bytes, else the
+/// parent's name. Any other recipe (an input's) is as it is.
+fn recipes_back(body: &mut Body, seen: &Derivations, back: &Back, inputs: &[&Body]) {
+    let Some(recipes) = body.recipes.take() else {
+        return;
+    };
+    let mut memo: BTreeMap<Name, Option<String>> = BTreeMap::new();
+    let out = recipes
+        .into_iter()
+        .map(|(n, r)| {
+            let again = caller_recipe(n, seen, back, inputs, &mut memo);
+            (n, again.unwrap_or(r))
+        })
+        .collect();
+    body.recipes = Some(out);
+}
+
+/// The recipe `key`'s run gives neutral name `n`, when the run derived it
+/// with a recipe.
+fn caller_recipe(
+    n: Name,
+    seen: &Derivations,
+    back: &Back,
+    inputs: &[&Body],
+    memo: &mut BTreeMap<Name, Option<String>>,
+) -> Option<String> {
+    if let Some(r) = memo.get(&n) {
+        return r.clone();
+    }
+    let out = match (seen.names.get(&n), seen.recipes.get(&n)) {
+        (Some(d), Some(w)) => {
+            let key = back.key(d.key);
+            let mut parents: Vec<(Name, Name, bool)> = d
+                .parents
+                .iter()
+                .zip(&w.held)
+                .map(|(&p, &held)| (back.name(p), p, held))
+                .collect();
+            if let Some(r) = &d.sorted {
+                parents[r.clone()].sort_by_key(|x| x.0);
+            }
+            let parts: Vec<String> = parents
+                .iter()
+                .map(|&(c, p, held)| {
+                    let r = held
+                        .then(|| {
+                            caller_recipe(p, seen, back, inputs, memo).or_else(|| {
+                                inputs.iter().find_map(|b| b.recipe(p)).map(String::from)
+                            })
+                        })
+                        .flatten();
+                    match r {
+                        Some(r) if r.len() <= crate::euler::RECIPE_INLINE => r,
+                        _ => c.to_string(),
+                    }
+                })
+                .collect();
+            let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+            Some(super::recipe(&w.kind, key, d.role, &parts))
+        }
+        _ => None,
+    };
+    memo.insert(n, out.clone());
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -116,6 +256,7 @@ mod tests {
     use crate::name::Derive;
     use crate::name::Role;
     use crate::primitive;
+    use std::collections::BTreeSet;
 
     fn block(k: u128) -> Body {
         primitive::block(OpKey(k), 1.0, 0.6, 0.4, &Rigid::IDENTITY)
@@ -201,5 +342,30 @@ mod tests {
             r.err(),
             Some(crate::TweakError::HealAmbiguous { face: kept }.into())
         );
+    }
+
+    /// Two operands holding the same names get distinct neutral ones, and
+    /// a run over both comes back in the caller's names (ryukei 31.C).
+    #[test]
+    fn several_operands_have_distinct_neutral_names() {
+        let (a, b) = (block(1), block(1));
+        let (ta, tb) = (index_names_of(&a, 0), index_names_of(&b, 1));
+        let both: BTreeSet<Name> = ta.values().chain(tb.values()).copied().collect();
+        assert_eq!(both.len(), ta.len() + tb.len());
+        assert_eq!(index_names_of(&a, 0), index_names(&a));
+        let mut from: BTreeMap<Name, Name> = BTreeMap::new();
+        from.extend(ta.iter().map(|(o, n)| (*n, *o)));
+        from.extend(tb.iter().map(|(o, n)| (*n, *o)));
+        let nb = b.renamed(|n| tb[&n]).unwrap();
+        let (out, _, ()) = wrapped_from(
+            OpKey(5),
+            boolean_key(),
+            &from,
+            || Ok((nb.clone(), Journal::new(), ())),
+            |(), _| (),
+        )
+        .unwrap();
+        assert_eq!(out.dump(), b.dump());
+        assert_ne!(blend_key(), boolean_key());
     }
 }
