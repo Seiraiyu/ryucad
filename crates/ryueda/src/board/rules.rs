@@ -54,6 +54,23 @@ pub struct PairRule {
     /// diameter plus the gap).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via_pitch_nm: Option<i64>,
+    /// How narrow its gap may run, and for how long in all (ryueda 16.F).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub neck: Option<PairNeck>,
+    /// The most its halves' delays from the start may differ where both
+    /// turn, picoseconds (ryueda 16.F: the dynamic phase; the static one
+    /// is `skew_max_nm`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase_max_ps: Option<i64>,
+}
+
+/// A pair's neck (ryueda 16.F): its gap there, and the longest it may run
+/// at that gap in all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PairNeck {
+    pub gap_nm: i64,
+    pub length_max_nm: i64,
 }
 
 /// A class's length rules (design 1036): per class only.
@@ -2111,6 +2128,9 @@ pub struct PairResolved {
     pub uncoupled_max: Option<Resolved>,
     pub skew_max: Option<Resolved>,
     pub via_pitch: Resolved,
+    /// Its neck and the neck's source (ryueda 16.F).
+    pub neck: Option<(PairNeck, String)>,
+    pub phase_max: Option<Resolved>,
 }
 
 /// A board's rules resolved against its preset and its design's classes.
@@ -2516,6 +2536,21 @@ impl Rules {
             uncoupled_max: self.set_by_rule(Some(net), |s| s.pair.and_then(|p| p.uncoupled_max_nm)),
             skew_max: self.set_by_rule(Some(net), |s| s.pair.and_then(|p| p.skew_max_nm)),
             via_pitch,
+            neck: self
+                .set_by_rule(Some(net), |s| s.pair.and_then(|p| p.neck.map(|x| x.gap_nm)))
+                .and_then(|g| {
+                    let l = self.set_by_rule(Some(net), |s| {
+                        s.pair.and_then(|p| p.neck.map(|x| x.length_max_nm))
+                    })?;
+                    Some((
+                        PairNeck {
+                            gap_nm: g.value,
+                            length_max_nm: l.value,
+                        },
+                        g.source,
+                    ))
+                }),
+            phase_max: self.set_by_rule(Some(net), |s| s.pair.and_then(|p| p.phase_max_ps)),
         }
     }
 

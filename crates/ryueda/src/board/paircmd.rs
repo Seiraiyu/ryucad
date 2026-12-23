@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 
 use ryu_board::geom::Point;
-use ryu_route::pair::{PairAsk, route_pair};
+use ryu_route::pair::PairAsk;
 use ryu_route::shove::Caps;
 use serde_json::{Value, json};
 
@@ -235,6 +235,15 @@ fn pair_by_id(
     let per: Vec<super::rules::PairResolved> = (0..n).map(|l| rules.pair_on(&net, l)).collect();
     let width: Vec<i64> = per.iter().map(|r| r.width.value).collect();
     let gap: Vec<i64> = per.iter().map(|r| r.gap.value).collect();
+    // ryueda 16.F: the pair's neck, which the router may neck by where its
+    // full gap is refused.
+    let neck = per
+        .first()
+        .and_then(|r| r.neck.as_ref())
+        .map(|(nk, _)| ryu_route::neck::PairNeck {
+            gap: nk.gap_nm,
+            length_max: nk.length_max_nm,
+        });
     // ryueda 16.F: the style asked for, which each half must have.
     let asked = field(ask, "via_style").and_then(Value::as_str);
     let mut via = rules.via_default(Some(net.as_str())).0;
@@ -278,7 +287,7 @@ fn pair_by_id(
         drop(world_stage);
         let rnets = [world.net_or_new(&halves[0]), world.net_or_new(&halves[1])];
         let route_stage = crate::profile::stage("pair.route");
-        let routed = route_pair(
+        let routed = ryu_route::neck::route_pair_necked(
             &PairAsk {
                 nets: rnets,
                 from,
@@ -296,6 +305,7 @@ fn pair_by_id(
                 mode,
                 caps: Caps::DEFAULT,
             },
+            neck,
             &world,
             &world,
         )

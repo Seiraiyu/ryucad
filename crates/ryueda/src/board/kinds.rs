@@ -525,6 +525,28 @@ pub const CATALOGUE: &[Kind] = &[
         &["skew"],
     ),
     k(
+        "pair.neck",
+        "Pair neck gap and length",
+        "gap, length",
+        Single,
+        &["drc_pair_gap"],
+        Whole,
+        &[],
+        &["Differential pair neck gap"],
+        &[],
+    ),
+    k(
+        "pair.phase_max",
+        "Pair dynamic phase",
+        "time",
+        Single,
+        &["drc_pair_phase"],
+        Whole,
+        &[],
+        &["Dynamic phase"],
+        &[],
+    ),
+    k(
         "pair.via_pitch",
         "Pair via pitch",
         "length",
@@ -824,7 +846,7 @@ pub const CATALOGUE: &[Kind] = &[
     ),
     k(
         "neck",
-        "Track neck-down (used by the router, 16.F)",
+        "Track neck-down (used by the router, and excusing a pad's neck from drc_impedance, 16.F)",
         "width, length",
         Single,
         &[],
@@ -1346,7 +1368,7 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
     (
         "Differential pair primary/neck gap",
         "Physical",
-        Status::Planned("16.F"),
+        Status::Covered(&["pair.gap", "pair.neck"]),
     ),
     (
         "Spacing object matrix",
@@ -1398,7 +1420,7 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
     (
         "Differential pair static/dynamic phase",
         "Electrical",
-        Status::Planned("16.F"),
+        Status::Covered(&["pair.skew_max", "pair.phase_max"]),
     ),
     (
         "Uncoupled length",

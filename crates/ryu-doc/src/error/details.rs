@@ -1532,6 +1532,7 @@ details! {
         key("rule_nm", Num, "The gap the rules ask."),
         key("wide", Bool, "Whether the gap is wider than the rule (else narrower)."),
         key("rule", Str, "The rule's source."),
+        key("neck_nm", Num, "With a pair neck rule: how far the pair runs at its neck gap in all (ryueda 16.F)."),
     ],
     DrcPairUncoupled => [
         key("nets", Arr, "The pair's two nets."),
@@ -1563,6 +1564,7 @@ details! {
         key("tolerance_ppm", Num, "The tolerance, millionths."),
         key("high", Bool, "Whether it is over the target (else under)."),
         key("model", Str, "The line model."),
+        key("necks_excused", Arr, "The track's segments not judged: necks into its own pads within the neck rule (#1997), which judges them instead."),
     ],
     DrcReferenceVoid => [
         key("net", Str, "The net."),
@@ -1763,6 +1765,14 @@ details! {
         key("at", Str, "Where, when uncertain: the copper layer or the pair of layers a barrel joins."),
         key("rule", Str, "The rule's source: `class:<id>`, or `group:<id>` for a match group."),
         key("group", Str, "The match group, when one judged it."),
+    ],
+    DrcPairPhase => [
+        key("pair", Str, "The pair, P/N."),
+        key("nets", Arr, "The pair's two nets."),
+        key("phase_ps", Num, "The worst difference of the halves' delays from the start, picoseconds (to the femtosecond)."),
+        key("max_ps", Num, "The most its rule allows."),
+        key("at", Arr, "Where, on the P half, [x, y] nm."),
+        key("rule", Str, "The rule's source."),
     ],
     RouteViaCount => [
         key("net", Str, "The net."),
@@ -2639,6 +2649,7 @@ const TITLES: &[(Code, &str)] = &[
     (Code::RouteParallel, "Nets side by side too long"),
     (Code::ViaStub, "Via stub too long"),
     (Code::DrcDelay, "Net delay out of its bounds"),
+    (Code::DrcPairPhase, "Pair out of phase"),
     (Code::SmdToCorner, "Pad exit shorter than its straight run"),
     (Code::SmdNeck, "Track wider than its pad allows"),
     (Code::SmdEntry, "Track entering a pad where it shouldn't"),

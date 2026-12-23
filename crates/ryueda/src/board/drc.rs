@@ -6410,6 +6410,7 @@ pub const RAISES: &[Code] = &[
     Code::DrcLayerPair,
     Code::DrcLength,
     Code::DrcDelay,
+    Code::DrcPairPhase,
     Code::DrcMaskClearance,
     Code::DrcMaskOnPad,
     Code::DrcMaskSliver,

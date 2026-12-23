@@ -87,6 +87,9 @@ pub struct NetGraph {
     pub g: Graph,
     pub links: BTreeMap<(usize, usize), (Link, f64)>,
     pub pads: Vec<(usize, usize)>,
+    /// Each node's point and layer; `None` for a pad's own node (ryueda
+    /// 16.F's phase).
+    pub at: Vec<Option<(Point, usize)>>,
     per_layer: BTreeMap<String, i64>,
     vias_nm: f64,
 }
@@ -149,8 +152,32 @@ pub fn delay_of_net(
     mask: Option<super::preset::SolderMask>,
     net: &str,
 ) -> Delay {
-    let NetGraph { g, links, pads, .. } = graph_of(s, stackup, net, false);
-    let n = s.n();
+    let ng = graph_of(s, stackup, net, false);
+    let t = match timed(s.n(), stackup, mask, &ng) {
+        Ok(t) => t,
+        Err(at) => return Delay::Uncertain(at),
+    };
+    let nodes: Vec<usize> = ng.pads.iter().map(|x| x.0).collect();
+    if nodes.len() < 2 {
+        return Delay::Unrouted;
+    }
+    let pairs = t.pad_pairs(&nodes);
+    if pairs.iter().any(|(_, d)| d.is_none()) {
+        return Delay::Unrouted;
+    }
+    Delay::Known(pairs.iter().filter_map(|x| x.1).max().unwrap_or(0))
+}
+
+/// A net's graph weighted by time, femtoseconds (ryueda 16.F): each
+/// track's link over its layer's phase velocity at its width, each
+/// barrel's over the εr it crosses; the layer or pair of layers with no
+/// line when one has none.
+pub(crate) fn timed(
+    n: usize,
+    stackup: &Stackup,
+    mask: Option<super::preset::SolderMask>,
+    ng: &NetGraph,
+) -> Result<Graph, String> {
     let names = super::stackup::names(n);
     // The εr between copper layers l and l+1: the thickness-weighted mean
     // of the dielectrics there (stackup::line's approximation), None when
@@ -182,21 +209,21 @@ pub fn delay_of_net(
             }
         }
     }
-    let mut t = Graph::new(g.len());
-    for (&(a, b), (link, len)) in &links {
+    let mut t = Graph::new(ng.g.len());
+    for (&(a, b), (link, len)) in &ng.links {
         let w = match link {
             Link::Track {
                 layer, width_nm, ..
             } => {
                 let Ok(geo) = super::stackup::line(stackup, *layer, mask) else {
-                    return Delay::Uncertain(names[*layer].clone());
+                    return Err(names[*layer].clone());
                 };
                 let (_, line) = geo.single_line(*width_nm as f64);
                 len * fs_per_nm(line.eeff)
             }
             Link::Barrel { from, to, .. } => {
                 let Some(Some(er)) = ers.get((*from).min(*to)) else {
-                    return Delay::Uncertain(format!("{}-{}", names[*from], names[*to]));
+                    return Err(format!("{}-{}", names[*from], names[*to]));
                 };
                 len * fs_per_nm(*er)
             }
@@ -204,15 +231,100 @@ pub fn delay_of_net(
         };
         t.edge(a, b, w);
     }
-    let nodes: Vec<usize> = pads.iter().map(|x| x.0).collect();
-    if nodes.len() < 2 {
-        return Delay::Unrouted;
+    Ok(t)
+}
+
+/// `drc_pair_phase` (ryueda 16.F), a warning: each pair with
+/// `phase_max_ps` timed from its start (P's first pad, and N's pad
+/// nearest it), and at each node of P's copper the other half's nearest
+/// node on its layer within two pitches, where both halves turn; the
+/// worst difference of their delays from the start, over the maximum, is
+/// one finding there. The static phase is the end-to-end skew
+/// (`skew_max_nm`); this is the dynamic one. A pair whose delays are
+/// uncertain is `drc_delay`'s to say, not judged here.
+fn phases(s: &BoardShapes, stackup: &Stackup, board: &str, rules: &Rules) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let mask = rules.preset.solder_mask;
+    let d2 = |a: Point, b: Point| {
+        let (dx, dy) = ((a.x - b.x) as i128, (a.y - b.y) as i128);
+        dx * dx + dy * dy
+    };
+    for (p, (q, pol)) in &rules.pair_of {
+        if *pol != crate::conn::Polarity::P {
+            continue;
+        }
+        let r = rules.pair_on(p, 0);
+        let Some(max) = r.phase_max else {
+            continue;
+        };
+        let reach = 2 * (r.gap.value + r.width.value) as i128;
+        let (gp, gq) = (
+            graph_of(s, stackup, p, false),
+            graph_of(s, stackup, q, false),
+        );
+        let (Ok(tp), Ok(tq)) = (
+            timed(s.n(), stackup, mask, &gp),
+            timed(s.n(), stackup, mask, &gq),
+        ) else {
+            continue;
+        };
+        let Some(&(sp, pi)) = gp.pads.first() else {
+            continue;
+        };
+        let start = s.pads[pi].at;
+        let Some(&(sq, _)) = gq
+            .pads
+            .iter()
+            .min_by_key(|(node, i)| (d2(s.pads[*i].at, start), *node))
+        else {
+            continue;
+        };
+        let (dp, dq) = (tp.from(sp), tq.from(sq));
+        let mut worst: Option<(i64, Point)> = None;
+        for (u, at) in gp.at.iter().enumerate() {
+            let (Some((pt, l)), Some(t1)) = (at, dp[u]) else {
+                continue;
+            };
+            let near = gq
+                .at
+                .iter()
+                .enumerate()
+                .filter_map(|(v, x)| {
+                    let (qp, ql) = x.as_ref()?;
+                    let t2 = dq[v]?;
+                    let d = d2(*qp, *pt);
+                    (ql == l && d <= reach * reach).then_some((d, v, t2))
+                })
+                .min_by_key(|x| (x.0, x.1));
+            let Some((_, _, t2)) = near else {
+                continue;
+            };
+            let fs = (t1 - t2).abs().round() as i64;
+            if worst.is_none_or(|w| fs > w.0) {
+                worst = Some((fs, *pt));
+            }
+        }
+        if let Some((fs, at)) = worst
+            && fs > max.value * 1000
+        {
+            out.push(finding(
+                Code::DrcPairPhase,
+                Severity::Warning,
+                board,
+                vec![format!("{board}:net:{p}"), format!("{board}:net:{q}")],
+                format!(
+                    "pair {p}/{q} is {:.3} ps out of phase at ({}, {}) mm, over its {} ps",
+                    fs as f64 / 1000.0,
+                    at.x as f64 / 1e6,
+                    at.y as f64 / 1e6,
+                    max.value
+                ),
+                json!({"pair": format!("{p}/{q}"), "nets": [p, q], "phase_ps": fs as f64 / 1000.0,
+                       "max_ps": max.value, "at": [at.x, at.y], "rule": max.source}),
+            ));
+        }
     }
-    let pairs = t.pad_pairs(&nodes);
-    if pairs.iter().any(|(_, d)| d.is_none()) {
-        return Delay::Unrouted;
-    }
-    Delay::Known(pairs.iter().filter_map(|x| x.1).max().unwrap_or(0))
+    out
 }
 
 pub fn of_net(s: &BoardShapes, stackup: &Stackup, net: &str) -> NetLength {
@@ -444,10 +556,15 @@ pub fn graph_of(s: &BoardShapes, stackup: &Stackup, net: &str, vias_on_segments:
             j.link(me, i, 0.0, Link::Joint);
         }
     }
+    let mut at = vec![None; j.g.len()];
+    for (&(x, y, l), &i) in &j.at {
+        at[i] = Some((Point::new(x, y), l));
+    }
     NetGraph {
         g: j.g,
         links: j.links,
         pads: pad_nodes,
+        at,
         per_layer,
         vias_nm,
     }
@@ -463,7 +580,11 @@ pub fn judge(s: &BoardShapes, stackup: &Stackup, board: &str, rules: &Rules) -> 
         .filter(|(_, (_, pol))| *pol == crate::conn::Polarity::P)
         .filter_map(|(p, (q, _))| rules.pair_on(p, 0).skew_max.map(|r| (p, q, r)))
         .collect();
-    if !rules.has_length_rules() && skews.is_empty() && rules.file.match_groups.is_empty() {
+    if !rules.has_length_rules()
+        && skews.is_empty()
+        && rules.file.match_groups.is_empty()
+        && !rules.sets(|x| x.pair.is_some_and(|p| p.phase_max_ps.is_some()))
+    {
         return Vec::new();
     }
     let _stage = crate::profile::stage("drc.length");
@@ -525,6 +646,7 @@ pub fn judge(s: &BoardShapes, stackup: &Stackup, board: &str, rules: &Rules) -> 
     }
     out.extend(delays(s, stackup, board, rules));
     out.extend(groups(s, stackup, board, rules, &mut got));
+    out.extend(phases(s, stackup, board, rules));
     for (p, q, r) in skews {
         if let (Some(a), Some(b)) = (got(p).reached_nm, got(q).reached_nm)
             && (a - b).abs() > r.value
@@ -1189,6 +1311,76 @@ pub(crate) mod tests {
         let (m, f) = crate::board::rules::members(&alone, &nets, &pair_of, "/g");
         assert!(f.is_empty());
         assert_eq!(m, [Member::Pair("dp".into(), "dn".into())]);
+    }
+
+    /// ryueda 16.F: a pair turning left then right, each half on the
+    /// inside of one turn, is matched at its ends but 0.3 mm apart in
+    /// length at each turn: out of phase there.
+    #[test]
+    fn a_pair_out_of_phase_mid_route_but_matched_at_its_ends_is_drc_pair_phase() {
+        let s = shapes(
+            vec![
+                pad("b:j1/1", "dp", [0, 300_000]),
+                pad("b:j2/1", "dp", [10_000_000, 5_300_000]),
+                pad("b:j1/2", "dn", [0, 0]),
+                pad("b:j2/2", "dn", [10_000_000, 5_000_000]),
+            ],
+            vec![
+                track(
+                    "p",
+                    "dp",
+                    0,
+                    &[
+                        [0, 300_000],
+                        [4_700_000, 300_000],
+                        [4_700_000, 5_300_000],
+                        [10_000_000, 5_300_000],
+                    ],
+                    100_000,
+                ),
+                track(
+                    "n",
+                    "dn",
+                    0,
+                    &[
+                        [0, 0],
+                        [5_000_000, 0],
+                        [5_000_000, 5_000_000],
+                        [10_000_000, 5_000_000],
+                    ],
+                    100_000,
+                ),
+            ],
+            vec![],
+        );
+        let rules = |phase_max_ps| {
+            let mut r = crate::board::pairs::tests::paired(crate::board::rules::RuleSet {
+                pair: Some(crate::board::rules::PairRule {
+                    gap_nm: Some(200_000),
+                    width_nm: Some(100_000),
+                    phase_max_ps: Some(phase_max_ps),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+            r.target_of.clear();
+            r
+        };
+        // Both 15 mm: no skew, but 0.3 mm (about 1.8 ps) apart at a turn.
+        assert_eq!(of_net(&s, &st(), "dp").length_nm, Some(15_000_000));
+        assert_eq!(of_net(&s, &st(), "dn").length_nm, Some(15_000_000));
+        let f = judge(&s, &st(), "b", &rules(1));
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].code, Code::DrcPairPhase);
+        assert_eq!(f[0].severity, Severity::Warning);
+        let ps = f[0].details["phase_ps"].as_f64().unwrap();
+        assert!((1.5..2.2).contains(&ps), "{ps}");
+        let at = &f[0].details["at"];
+        assert!(
+            at == &json!([4_700_000, 300_000]) || at == &json!([4_700_000, 5_300_000]),
+            "{at}"
+        );
+        assert!(judge(&s, &st(), "b", &rules(2)).is_empty());
     }
 
     /// A dielectric without εr leaves the delay uncertain: a finding

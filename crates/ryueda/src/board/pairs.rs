@@ -309,6 +309,67 @@ pub fn parallel(s: &BoardShapes, board: &str, rules: &Rules) -> Vec<Finding> {
     out
 }
 
+/// A pair with a neck's gaps (ryueda 16.F): each layer's worst stretch
+/// off its rule by more than the grid (`(layer, run, neck_nm)`), a
+/// stretch at the neck's gap excused while the neck's stretches come to
+/// at most its length; and the pair's coupled length. Measured stretch by
+/// stretch, as a run's single worst gap would count a whole track at its
+/// neck.
+fn necked(
+    a: &[&TrackInfo],
+    b: &[&TrackInfo],
+    rules: &Rules,
+    p: &str,
+    n: usize,
+    nk: &super::rules::PairNeck,
+    grid: i64,
+) -> (Vec<(usize, Run, i64)>, i64) {
+    // (layer, x, y, gap, length) for every stretch.
+    let mut all: Vec<(usize, &TrackInfo, &TrackInfo, i64, f64)> = Vec::new();
+    for l in 0..n {
+        let gap = rules.pair_on(p, l).gap.value;
+        for x in a.iter().filter(|t| t.layer.index(n) == Some(l)) {
+            for y in b.iter().filter(|t| t.layer == x.layer) {
+                for (g, len) in stretches(x, y, 2.0 * gap.max(nk.gap_nm) as f64) {
+                    all.push((l, x, y, (g + 0.5) as i64, len));
+                }
+            }
+        }
+    }
+    let at_neck = |g: i64| (g - nk.gap_nm).abs() <= grid;
+    let neck_len: f64 = all.iter().filter(|x| at_neck(x.3)).map(|x| x.4).sum();
+    let neck_nm = (neck_len + 0.5) as i64;
+    let excused = neck_nm <= nk.length_max_nm;
+    let coupled_len = (all.iter().map(|x| x.4).sum::<f64>() + 0.5) as i64;
+    let mut out = Vec::new();
+    for l in 0..n {
+        let r = rules.pair_on(p, l);
+        if !r.judged_gap {
+            continue;
+        }
+        let rule = r.gap.value;
+        if let Some((_, x, y, g, len)) = all
+            .iter()
+            .filter(|s| s.0 == l && (s.3 - rule).abs() > grid)
+            .filter(|s| !(excused && at_neck(s.3)))
+            .max_by_key(|s| ((s.3 - rule).abs(), s.1.id.clone(), s.2.id.clone()))
+        {
+            out.push((
+                l,
+                Run {
+                    a: x.id.clone(),
+                    b: y.id.clone(),
+                    layer: l,
+                    gap_nm: *g,
+                    length_nm: (len + 0.5) as i64,
+                },
+                neck_nm,
+            ));
+        }
+    }
+    (out, coupled_len)
+}
+
 /// The pair findings of a board: `drc_pair_gap` and `drc_pair_uncoupled`
 /// (skew is `length::judge`'s: it needs routed lengths).
 pub fn judge<'a>(s: &'a BoardShapes, board: &str, rules: &Rules) -> Vec<Finding> {
@@ -331,7 +392,33 @@ pub fn judge<'a>(s: &'a BoardShapes, board: &str, rules: &Rules) -> Vec<Finding>
         }
         let nets = json!([p, q]);
         let mut coupled_len = 0i64;
-        for l in 0..n {
+        // ryueda 16.F: with a neck, its stretches (at its gap, to within
+        // the grid) are allowed for its length in all, over every layer.
+        let neck = rules.pair_on(p, 0).neck;
+        if let Some((nk, _)) = &neck {
+            let (gaps, length) = necked(&a, &b, rules, p, n, nk, grid);
+            coupled_len = length;
+            out.extend(gaps.into_iter().map(|(l, w, neck_nm)| {
+                let r = rules.pair_on(p, l);
+                let lname = super::file::CopperLayer::at(l, n).short();
+                finding(
+                    Code::DrcPairGap,
+                    Severity::Error,
+                    board,
+                    vec![
+                        format!("{board}:track/{}", w.a),
+                        format!("{board}:track/{}", w.b),
+                    ],
+                    format!(
+                        "pair {p}/{q} runs {} nm apart on {lname} where its rule asks {} nm (its neck {} nm for {} nm in all; it necks {neck_nm} nm)",
+                        w.gap_nm, r.gap.value, nk.gap_nm, nk.length_max_nm
+                    ),
+                    json!({"nets": nets, "layer": lname, "gap_nm": w.gap_nm, "rule_nm": r.gap.value,
+                           "wide": w.gap_nm > r.gap.value, "rule": r.gap.source, "neck_nm": neck_nm}),
+                )
+            }));
+        }
+        for l in (0..n).filter(|_| neck.is_none()) {
             let r = rules.pair_on(p, l);
             let on = |ts: &Vec<&'a TrackInfo>| -> Vec<&'a TrackInfo> {
                 ts.iter()
@@ -633,6 +720,80 @@ pub(crate) mod tests {
             ],
         );
         assert!(f.is_empty(), "{f:?}");
+    }
+
+    /// ryueda 16.F: a pair's neck gap within its length is clean, and
+    /// past it is `drc_pair_gap` saying how far it necks.
+    #[test]
+    fn a_neck_gap_within_its_length_is_clean_and_past_it_is_drc_pair_gap() {
+        let necked = |length_max_nm| {
+            paired(RuleSet {
+                pair: Some(PairRule {
+                    gap_nm: Some(150_000),
+                    neck: Some(crate::board::rules::PairNeck {
+                        gap_nm: 50_000,
+                        length_max_nm,
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+        };
+        // 4 mm at 150 µm, then 1 mm at 50 µm (off the rule by more than
+        // the grid): separate tracks.
+        let tracks = || {
+            vec![
+                track("a", "dp", 0, &[[0, 175_000], [4_000_000, 175_000]], 200_000),
+                track(
+                    "b",
+                    "dn",
+                    0,
+                    &[[0, -175_000], [4_000_000, -175_000]],
+                    200_000,
+                ),
+                track(
+                    "c",
+                    "dp",
+                    0,
+                    &[[4_000_000, 125_000], [5_000_000, 125_000]],
+                    200_000,
+                ),
+                track(
+                    "d",
+                    "dn",
+                    0,
+                    &[[4_000_000, -125_000], [5_000_000, -125_000]],
+                    200_000,
+                ),
+            ]
+        };
+        let f = check_tracks(necked(1_000_000), tracks());
+        assert!(f.is_empty(), "{f:?}");
+        let f = check_tracks(necked(999_999), tracks());
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].code, Code::DrcPairGap);
+        assert_eq!(f[0].details["gap_nm"], 50_000);
+        assert_eq!(f[0].details["neck_nm"], 1_000_000);
+        // Without a neck, the narrow stretch is judged as it always was.
+        let f = check_tracks(gap_rules(150_000, None), tracks());
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert!(f[0].details.get("neck_nm").is_none());
+        // A gap off both the rule and the neck is judged whatever the neck.
+        let f = check_tracks(
+            necked(10_000_000),
+            vec![
+                track("a", "dp", 0, &[[0, 225_000], [5_000_000, 225_000]], 200_000),
+                track(
+                    "b",
+                    "dn",
+                    0,
+                    &[[0, -225_000], [5_000_000, -225_000]],
+                    200_000,
+                ),
+            ],
+        );
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].details["gap_nm"], 250_000);
     }
 
     #[test]

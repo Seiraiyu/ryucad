@@ -18,7 +18,7 @@ use crate::write::{Writes, commit};
 use serde_json::{Value, json};
 
 /// Every key `set` and `unset` take.
-pub const KEYS: [&str; 87] = [
+pub const KEYS: [&str; 89] = [
     "clearance",
     "track_width",
     "via",
@@ -35,6 +35,8 @@ pub const KEYS: [&str; 87] = [
     "pair.uncoupled_max",
     "pair.skew_max",
     "pair.via_pitch",
+    "pair.neck",
+    "pair.phase_max",
     "length.min",
     "length.max",
     "length.match",
@@ -250,6 +252,50 @@ fn apply(s: &mut RuleSet, key: &str, value: Option<&str>, unit: crate::units::Un
                 }
             }
             s.pour = (p != PourRule::default()).then_some(p);
+        }
+        // ryueda 16.F: the pair's neck, GAP=…,length=…, and its phase in
+        // whole picoseconds.
+        ("pair.neck", v) => {
+            let mut r = s.pair.unwrap_or_default();
+            r.neck = v
+                .map(|t| {
+                    let bad = || invalid("pair.neck is gap=G,length=L", key);
+                    let (mut g, mut l) = (None, None);
+                    for part in t.split(',') {
+                        match part.trim().split_once('=') {
+                            Some(("gap", x)) => g = Some(len(x.trim())?),
+                            Some(("length", x)) => l = Some(len(x.trim())?),
+                            _ => return Err(bad()),
+                        }
+                    }
+                    match (g, l) {
+                        (Some(gap_nm), Some(length_max_nm)) => Ok(super::rules::PairNeck {
+                            gap_nm,
+                            length_max_nm,
+                        }),
+                        _ => Err(bad()),
+                    }
+                })
+                .transpose()?;
+            s.pair = (r != PairRule::default()).then_some(r);
+        }
+        ("pair.phase_max", v) => {
+            let mut r = s.pair.unwrap_or_default();
+            r.phase_max_ps = v
+                .map(|t| {
+                    let t = t.trim();
+                    t.strip_suffix("ps")
+                        .unwrap_or(t)
+                        .trim()
+                        .parse::<i64>()
+                        .ok()
+                        .filter(|x| *x >= 0)
+                        .ok_or_else(|| {
+                            invalid("pair.phase_max is whole picoseconds (2 or 2ps)", key)
+                        })
+                })
+                .transpose()?;
+            s.pair = (r != PairRule::default()).then_some(r);
         }
         (k, v) if k.starts_with("pair.") => {
             let mut r = s.pair.unwrap_or_default();
@@ -2436,6 +2482,28 @@ mod tests {
         assert!(group(&mut f, None, "ddr_dq", Some(r#"{"nets":1}"#)).is_err());
         group(&mut f, None, "ddr_dq", None).unwrap();
         assert!(f.match_groups.is_empty());
+    }
+
+    /// ryueda 16.F: a pair's neck and phase set and clear.
+    #[test]
+    fn pair_neck_and_phase_apply() {
+        let mm = crate::units::Unit::Mm;
+        let mut s = RuleSet::default();
+        apply(&mut s, "pair.neck", Some("gap=0.1,length=2"), mm).unwrap();
+        apply(&mut s, "pair.phase_max", Some("2ps"), mm).unwrap();
+        let p = s.pair.unwrap();
+        assert_eq!(
+            p.neck,
+            Some(crate::board::rules::PairNeck {
+                gap_nm: 100_000,
+                length_max_nm: 2_000_000
+            })
+        );
+        assert_eq!(p.phase_max_ps, Some(2));
+        assert!(apply(&mut s, "pair.neck", Some("gap=0.1"), mm).is_err());
+        apply(&mut s, "pair.neck", None, mm).unwrap();
+        apply(&mut s, "pair.phase_max", None, mm).unwrap();
+        assert_eq!(s.pair, None);
     }
 
     /// ryueda 16.F: a class's delays take whole picoseconds, and clear.

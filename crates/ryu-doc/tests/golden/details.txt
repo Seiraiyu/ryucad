@@ -1251,6 +1251,14 @@ drc_delay exit 1 "Net delay out of its bounds"
   rule str The rule's source: `class:<id>`, or `group:<id>` for a match group.
   group str The match group, when one judged it.
 
+drc_pair_phase exit 1 "Pair out of phase"
+  pair str The pair, P/N.
+  nets arr The pair's two nets.
+  phase_ps num The worst difference of the halves' delays from the start, picoseconds (to the femtosecond).
+  max_ps num The most its rule allows.
+  at arr Where, on the P half, [x, y] nm.
+  rule str The rule's source.
+
 smd_to_corner exit 1 "Pad exit shorter than its straight run"
   net str The net.
   layer str The copper layer.
@@ -1419,6 +1427,7 @@ drc_pair_gap exit 1 "DRC pair gap"
   rule_nm num The gap the rules ask.
   wide bool Whether the gap is wider than the rule (else narrower).
   rule str The rule's source.
+  neck_nm num With a pair neck rule: how far the pair runs at its neck gap in all (ryueda 16.F).
 
 drc_pair_uncoupled exit 1 "DRC pair uncoupled"
   nets arr The pair's two nets.
@@ -1450,6 +1459,7 @@ drc_impedance exit 1 "DRC impedance"
   tolerance_ppm num The tolerance, millionths.
   high bool Whether it is over the target (else under).
   model str The line model.
+  necks_excused arr The track's segments not judged: necks into its own pads within the neck rule (#1997), which judges them instead.
 
 drc_reference_void exit 1 "DRC reference void"
   net str The net.

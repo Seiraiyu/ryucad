@@ -1617,6 +1617,9 @@ pub enum Code {
     /// its delay slower, quicker or further from the class's slowest than the
     /// rule allows, or whose delay is uncertain (a dielectric with no εr; ryueda 16.F).
     DrcDelay,
+    /// ryueda DRC finding (a warning): a pair whose halves' delays from the start
+    /// differ, where both turn, by more than its phase_max_ps (ryueda 16.F).
+    DrcPairPhase,
     /// ryueda DRC finding (a warning): a track leaving an SMD pad that
     /// bends before its straight run is long enough (ryueda 16.D).
     SmdToCorner,
@@ -2780,6 +2783,7 @@ impl Code {
         Code::RouteParallel,
         Code::ViaStub,
         Code::DrcDelay,
+        Code::DrcPairPhase,
         Code::SmdToCorner,
         Code::SmdNeck,
         Code::SmdEntry,
@@ -3540,6 +3544,7 @@ mod tests {
             (Code::RouteParallel, "route_parallel"),
             (Code::ViaStub, "via_stub"),
             (Code::DrcDelay, "drc_delay"),
+            (Code::DrcPairPhase, "drc_pair_phase"),
             (Code::SmdToCorner, "smd_to_corner"),
             (Code::SmdNeck, "smd_neck"),
             (Code::SmdEntry, "smd_entry"),
