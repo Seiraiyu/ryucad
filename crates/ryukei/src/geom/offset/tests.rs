@@ -788,3 +788,16 @@ fn a_part_where_nothing_folds_is_the_offset() {
         }
     }
 }
+
+/// STEP reads an offset marked as crossing itself through
+/// `offset_through`: one folding in part is its regular part (ryukei
+/// 31.D).
+#[test]
+fn an_offset_through_a_fold_is_its_regular_part() {
+    let base = fold::tests::ellipsoid();
+    let Surface::Offset(o) = base.offset_through(-0.4).unwrap().unwrap() else {
+        panic!("an offset");
+    };
+    assert!(o.has_folds());
+    assert_eq!(o.turn(), Turn::Regular);
+}
