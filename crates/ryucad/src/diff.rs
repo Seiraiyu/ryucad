@@ -2204,6 +2204,15 @@ pub fn structural(from: &Files, to: &Files, opts: &Options, releases: &Releases)
             changes("", aa.as_ref(), ab.as_ref(), &mut list);
             v["appearance"] = json!({ "changes": list });
         }
+        // How it is made (ryucad 50.C), by pointer, when either side has
+        // one: no result changes, so never under `--model`.
+        let at = format!("parts/{part}/{}", crate::doc::manufacture::MANUFACTURE);
+        let (ma, mb) = (json_at(from, &at), json_at(to, &at));
+        if ma.is_some() || mb.is_some() {
+            let mut list = Vec::new();
+            changes("", ma.as_ref(), mb.as_ref(), &mut list);
+            v["manufacture"] = json!({ "changes": list });
+        }
         if let Some(p) = pdm {
             v["pdm"] = p;
         }
@@ -4903,6 +4912,41 @@ mod tests {
     }
 
     #[test]
+    fn manufacture_textconvs_one_line_a_field_and_diffs_per_part() {
+        assert_eq!(
+            text(
+                json!({"format": 1, "kind": "ryucad.manufacture", "material": "Aluminum 6061-T6",
+                        "note": "break sharp edges", "process": "cnc"})
+            ),
+            "ryucad.manufacture (format 1)\n\
+             material = Aluminum 6061-T6\n\
+             note = break sharp edges\n\
+             process = cnc\n"
+        );
+        let manifest = (
+            "ryucad.json",
+            json!({"default_unit": "mm", "format": 1, "kind": "ryucad.project"}),
+        );
+        let part = (
+            "parts/p/part.json",
+            json!({"features": [], "format": 1, "kind": "ryucad.part"}),
+        );
+        let made = |p: &str| {
+            (
+                "parts/p/manufacture.json",
+                json!({"format": 1, "kind": "ryucad.manufacture", "process": p}),
+            )
+        };
+        let from = files(&[manifest.clone(), part.clone(), made("cnc")]);
+        let to = files(&[manifest, part, made("print")]);
+        let d = structural(&from, &to, &Options::default(), &Releases::default());
+        assert_eq!(
+            d["parts"]["p"]["manufacture"],
+            json!({"changes": [{"at": "/process", "from": "cnc", "to": "print"}]})
+        );
+    }
+
+    #[test]
     fn appearance_textconvs_one_line_an_entry_and_diffs_per_part() {
         let name = "0123456789abcdef0123456789abcdef";
         let file = |colour: &str| {
@@ -5909,6 +5953,7 @@ mod tests {
         use crate::units::{Quantity, Unit};
         let id = |s: &str| crate::doc::id::Id::parse(s, "feature").unwrap();
         let f = Feature::Primitive(Primitive {
+            align: None,
             ty: PrimitiveType::Sphere,
             params: [("radius".to_owned(), Quantity::parse("1", Unit::Mm).unwrap())].into(),
             placement: Placement::identity(Unit::Mm),

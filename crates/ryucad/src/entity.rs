@@ -75,6 +75,39 @@ impl Target {
     }
 }
 
+/// A part's reference read against the solid keys its model shows
+/// (#1700): `<part>/<key>` is that inserted solid whole, and
+/// `<part>/<key>/<name>` one of its faces, edges or vertices. The longest
+/// key wins. `None` when no inserted solid's key fits: a founder's key
+/// reads as [`EntityRef::parse`] always read it.
+pub fn solid_in_part<'a>(
+    reference: &str,
+    keys: impl IntoIterator<Item = &'a Id>,
+) -> Option<(Id, Option<String>)> {
+    let (_, rest) = reference.split_once('/')?;
+    let mut best: Option<(Id, Option<String>)> = None;
+    for k in keys.into_iter().filter(|k| k.is_path()) {
+        let name = if rest == k.as_str() {
+            None
+        } else {
+            match rest
+                .strip_prefix(k.as_str())
+                .and_then(|t| t.strip_prefix('/'))
+            {
+                Some(n) if is_name(n) => Some(n.to_owned()),
+                _ => continue,
+            }
+        };
+        if best
+            .as_ref()
+            .is_none_or(|(b, _)| b.as_str().len() < k.as_str().len())
+        {
+            best = Some((k.clone(), name));
+        }
+    }
+    best
+}
+
 /// Whether `s` is a stable name as references write it: 32 lowercase hex
 /// digits.
 fn is_name(s: &str) -> bool {
@@ -281,6 +314,24 @@ impl EntityRef {
         // in the solid as the model shows it.
         let shown = built.shown(&solids);
         let Some(shown) = shown.iter().find(|s| *s.solid == self.feature) else {
+            // An insert's own ID names no solid: its solids are keyed
+            // `<insert>/<source key>` (#1700).
+            let inserted: Vec<&str> = shown
+                .iter()
+                .map(|s| s.solid)
+                .filter(|k| k.is_path() && k.founder_str() == self.feature.as_str())
+                .map(|k| k.as_str())
+                .collect();
+            if !inserted.is_empty() {
+                return Err(missing(&format!(
+                    "{} inserts solids {}; name one as <part>/<key>, its entity as <part>/<key>/<name>",
+                    self.feature,
+                    inserted.join(", ")
+                ))
+                .with("part", &self.part)
+                .with("feature", &self.feature)
+                .with("solids", inserted));
+            }
             let what = match solids.consumer(&self.feature) {
                 Some(by) => format!("{by} consumed its solid"),
                 None => "the feature founds no solid; name a solid by the feature that founded it"
@@ -436,6 +487,27 @@ mod tests {
     use super::*;
     use crate::testing::{call, fresh};
     use serde_json::json;
+
+    #[test]
+    fn inserted_solid_keys_read_whole_or_with_a_name() {
+        let keys: Vec<Id> = ["blade", "b/blade", "brkt/b/blade", "brkt/b/blade2"]
+            .iter()
+            .map(|k| Id::solid_key(k, "solid").unwrap())
+            .collect();
+        let name = "0123456789abcdef0123456789abcdef";
+        let got = |r: &str| solid_in_part(r, &keys).map(|(k, n)| (k.to_string(), n));
+        assert_eq!(got("r/b/blade"), Some(("b/blade".into(), None)));
+        assert_eq!(got("s/brkt/b/blade"), Some(("brkt/b/blade".into(), None)));
+        assert_eq!(
+            got(&format!("s/brkt/b/blade/{name}")),
+            Some(("brkt/b/blade".into(), Some(name.into())))
+        );
+        assert_eq!(got("s/brkt/b/blade2"), Some(("brkt/b/blade2".into(), None)));
+        // A founder's key reads as it always has; a prefix alone is no key.
+        assert_eq!(got("q/blade"), None);
+        assert_eq!(got("r/b"), None);
+        assert_eq!(got("s/brkt/b/blade/notaname"), None);
+    }
 
     const NAME: &str = "0123456789abcdef0123456789abcdef";
 

@@ -5,13 +5,16 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::OnceLock;
 
+pub mod layout;
+pub mod outline;
+
 /// Inter Regular, static: what SVG names, PNGs are rasterized with and
 /// PDFs embed a subset of.
-pub const INTER: &[u8] = include_bytes!("../fonts/Inter-Regular.ttf");
+pub const INTER: &[u8] = include_bytes!("../../fonts/Inter-Regular.ttf");
 
 /// Inter SemiBold, static: ryueda's designators, titles and emphasis
 /// (plan 2.E).
-pub const INTER_SEMIBOLD: &[u8] = include_bytes!("../fonts/Inter-SemiBold.ttf");
+pub const INTER_SEMIBOLD: &[u8] = include_bytes!("../../fonts/Inter-SemiBold.ttf");
 
 /// One of the bundled faces.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]

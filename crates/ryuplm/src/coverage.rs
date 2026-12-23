@@ -556,11 +556,11 @@ pub(crate) mod tests {
         let (a, b, c) = (ids[0].clone(), ids[1].clone(), ids[2].clone());
         let mut now_files = base_files.clone();
         // a: an own line's quantity changed.
-        let mut ia = base.items[&a].clone();
+        let mut ia = crate::item::Item::clone(&base.items[&a]);
         ia.bom[0].quantity = "9".into();
         now_files.insert(crate::ids::item_path(&a), ia.to_text().into_bytes());
         // b: renamed (its content changes).
-        let mut ib = base.items[&b].clone();
+        let mut ib = crate::item::Item::clone(&base.items[&b]);
         ib.name = Some("Renamed".into());
         now_files.insert(crate::ids::item_path(&b), ib.to_text().into_bytes());
         // c: deleted.
@@ -617,7 +617,7 @@ pub(crate) mod tests {
         let (a, b, c) = (ids[0].clone(), ids[1].clone(), ids[2].clone());
         let mut now_files = base_files.clone();
         for p in [&a, &b] {
-            let mut i = base.items[p].clone();
+            let mut i = crate::item::Item::clone(&base.items[p]);
             i.name = Some("Changed".into());
             now_files.insert(crate::ids::item_path(p), i.to_text().into_bytes());
         }

@@ -30,7 +30,7 @@ pub const KIND: &str = "ryueda.comment";
 pub const FORMAT: u64 = 1;
 
 /// What a comment is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Type {
     /// A remark pinned to the design, for whoever reads it.
@@ -77,7 +77,7 @@ pub struct By {
 }
 
 /// An area of a board or a sheet, in its scene's frame (nanometres).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Area {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -122,7 +122,7 @@ pub struct Reply {
 }
 
 /// An assumption's verdict once settled.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Verdict {
     /// It was right: the evidence says so.
@@ -163,6 +163,19 @@ pub struct State {
     pub claimed_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolution: Option<Resolution>,
+}
+
+/// What `comment.add`'s `suggest` takes (ryueda 15.C): one write as a
+/// request names it. Its params are checked as that method's own when
+/// the suggestion is judged; other keys (a pasted JSON-RPC envelope's
+/// `jsonrpc` and `id`) are let through unread, as before.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Suggested {
+    /// The write's method: `board.rules.set`, `net.add`, …
+    pub method: String,
+    /// Its params, as the method takes them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params: Option<Value>,
 }
 
 /// A write a request suggests: its method and params, checked as a dry
@@ -639,7 +652,7 @@ pub fn pin_now(p: &Project, owners: &Owners, asked: &Asked) -> Result<Pin> {
 }
 
 /// A pin as a request asks for it.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Asked {
     #[serde(rename = "ref", default, skip_serializing_if = "Option::is_none")]
@@ -1397,5 +1410,37 @@ mod tests {
         assert_eq!(moved["project"]["now"], json!(p.revision));
         let now = BTreeMap::from([("project".to_owned(), p.revision.clone())]);
         assert!(moved_revisions(&p, &now).is_empty());
+    }
+
+    /// ryueda 15.C: a suggested write read typed: its method and params as
+    /// given, a JSON-RPC envelope's other keys let through unread, a fault
+    /// pointing at the field.
+    #[test]
+    fn a_suggestion_reads_typed() {
+        use serde_json::json;
+        let _ = schemars::schema_for!(Suggested);
+        for v in [
+            json!({"method": "net.add", "params": {"block": "breakout", "name": "SUGGESTED"}}),
+            json!({"method": "board.rules.set", "params": {"board": "buck", "set": ["clearance=0.15mm"]}}),
+            json!({"method": "undo"}),
+        ] {
+            let s: Suggested = crate::input::read(v.clone(), "/suggest").unwrap();
+            assert_eq!(serde_json::to_value(&s).unwrap(), v);
+        }
+        let s: Suggested = crate::input::read(
+            json!({"jsonrpc": "2.0", "id": 1, "method": "net.add", "params": {"block": "b", "name": "N"}}),
+            "/suggest",
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(&s).unwrap(),
+            json!({"method": "net.add", "params": {"block": "b", "name": "N"}})
+        );
+        let e = crate::input::read::<Suggested>(json!({"params": {}}), "/suggest").unwrap_err();
+        assert_eq!(e.details["pointer"], "/suggest/method");
+        assert_eq!(e.details["wanted"], "the field");
+        let e = crate::input::read::<Suggested>(json!({"method": 7}), "/suggest").unwrap_err();
+        assert_eq!(e.details["pointer"], "/suggest/method");
+        assert_eq!(e.details["wanted"], "a string");
     }
 }

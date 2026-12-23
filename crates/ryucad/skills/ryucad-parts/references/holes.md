@@ -21,6 +21,12 @@ ryucad rebuild housing
   onto the face, so the point's `at` is in part coordinates.
 - A tapped hole: `--spec "M6x1.0-6H THRU"` instead of the sizes;
   `ryucad hole derive --spec "M6x1.0-6H THRU"` shows what it derives.
+- On a side face, the sketch's x and y run the face's way (on a face
+  facing `-x`, x may run `+y` and y `-z`): `feature add`'s answer for the
+  sketch gives its `frame`, as `ryucad sketch get` (or `sketch show`) does.
+  A point that misses the part only warns `feature_no_effect`, with a
+  `hint` naming the frame and the point's `at`, and the hole cuts nothing
+  (#1944).
 
 ## Coaxial with a boss: a bore
 
@@ -78,4 +84,5 @@ ryucad check housing
 ryucad holes housing
 ```
 
-Diameters and positions there are in metres (#1637).
+Diameters and positions there are in metres, each beside its text in the
+project's unit (`depth.drill_value`, `thread.pitch_value`).

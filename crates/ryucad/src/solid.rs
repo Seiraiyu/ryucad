@@ -352,6 +352,7 @@ pub(crate) mod tests {
         let mut placement = Placement::identity(Unit::Mm);
         placement.origin[0] = q(x);
         Feature::Primitive(Primitive {
+            align: None,
             ty: PrimitiveType::Box,
             params: [("x", "1"), ("y", "1"), ("z", "1")]
                 .into_iter()
@@ -384,6 +385,7 @@ pub(crate) mod tests {
             imports: BTreeMap::new(),
             views: BTreeMap::new(),
             appearance: None,
+            manufacture: None,
             explodes: Default::default(),
             explode_uses: Default::default(),
             motions: Default::default(),

@@ -695,6 +695,77 @@ fn sweep_profile(loops: &[&[f64]], circle: &[bool]) -> ValidProfile {
     ValidProfile::new(Profile { frame, loops }).unwrap()
 }
 
+/// A rectangle, counterclockwise, for `text_section` (as `unite_props.rs`'s `rect`).
+fn unite_rect(key: u128, x: f64, y: f64, w: f64, h: f64) -> Loop {
+    let pts = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)];
+    Loop {
+        key: LoopKey(key),
+        segments: (0..4)
+            .map(|i| {
+                let (a, b) = (pts[i], pts[(i + 1) % 4]);
+                let (p, q) = (Point2::new(a.0, a.1), Point2::new(b.0, b.1));
+                Segment {
+                    key: SegmentKey(key * 10 + i as u128),
+                    curve: Curve2::Line2(Line2::through(p, q).unwrap()),
+                    t0: 0.0,
+                    t1: p.distance(q),
+                }
+            })
+            .collect(),
+    }
+}
+
+/// A disc's circle, counterclockwise, for `text_section`.
+fn unite_disc(key: u128, x: f64, y: f64, r: f64) -> Loop {
+    let f = Frame2::new(Point2::new(x, y), Vector2::new(1.0, 0.0), true).unwrap();
+    Loop {
+        key: LoopKey(key),
+        segments: vec![Segment {
+            key: SegmentKey(key * 10),
+            curve: Curve2::Circle2(Circle2::new(f, r).unwrap()),
+            t0: 0.0,
+            t1: core::f64::consts::TAU,
+        }],
+    }
+}
+
+/// Unions of overlapping loops (ryucad 55.A): crossing squares, a shared
+/// edge, and a bar through a disc.
+fn text_section(golden: &mut Golden) {
+    use ryukei::sweep::unite_loops;
+    let mut s = golden.section("text");
+    let key = OpKey(0x7465_7874);
+    let cases: Vec<Vec<Loop>> = vec![
+        vec![
+            unite_rect(1, 0.0, 0.0, 2.0, 2.0),
+            unite_rect(2, 1.0, 1.0, 2.0, 2.0),
+        ],
+        vec![
+            unite_rect(1, 0.0, 0.0, 1.0, 1.0),
+            unite_rect(2, 1.0, 0.0, 1.0, 1.0),
+        ],
+        vec![
+            unite_disc(1, 0.0, 0.0, 2.0),
+            unite_rect(2, -2.5, -0.25, 5.0, 0.5),
+        ],
+    ];
+    for loops in cases {
+        let u = unite_loops(key, Frame::WORLD, loops).unwrap();
+        for lump in u.profile.lumps() {
+            for l in std::iter::once(&lump.outer).chain(&lump.holes) {
+                s.u64(l.key.0 as u64);
+                s.u64((l.key.0 >> 64) as u64);
+                s.f64(l.area);
+                for seg in &l.segments {
+                    s.u64(seg.key.0 as u64);
+                    s.f64(seg.t0);
+                    s.f64(seg.t1);
+                }
+            }
+        }
+    }
+}
+
 fn sweeps_section(golden: &mut Golden) {
     let mut s = golden.section("sweeps");
     let key = OpKey(0x7377_6570);
@@ -1697,6 +1768,45 @@ fn fillet_trims_section(golden: &mut Golden) {
             .chain(tips.iter().map(|&e| fillet(e, tip)))
             .collect();
         record(&mut s, blend(key, &gusset, &blends));
+    }
+}
+
+/// ryukei 34.A's fillet pipes past half their curvature (#1835): an
+/// elliptic prism's top rim (semi-axes 2 and 1, least curvature radius
+/// 0.5) filleted at 0.4, a pipe banded between its feet, and at 0.2, a
+/// whole turn, at the origin and placed off it, turned about z. Both
+/// build; the body, its journal's length and its mesh.
+fn fillet_pipe_bands_section(golden: &mut Golden) {
+    use ryukei::blend::{BlendKind, EdgeBlend, blend};
+    let mut s = golden.section("fillet_pipe_bands");
+    let z = Vector3::new(0.0, 0.0, 1.0).normalize().unwrap();
+    let off =
+        Rigid::translation(Vector3::new(1.25, -0.325, 0.5)).then_after(&Rigid::rotation(z, 2.5));
+    let key = OpKey(0x3441);
+    for place in [Rigid::IDENTITY, off] {
+        let b = ryukei_testkit::blend_bytes::elliptic_prism(2.0, 1.0, 1.0, &place).unwrap();
+        let back = place.inverse();
+        let rim = b
+            .edges()
+            .find(|&e| {
+                let x = b.edge(e).unwrap();
+                let up = back.apply_point(b.vertex(x.start).unwrap().point);
+                matches!(b.curve(x.curve), Some(Curve::Ellipse(_))) && up.z > 0.5
+            })
+            .unwrap();
+        for radius in [0.4, 0.2] {
+            let blends = [EdgeBlend {
+                edge: b.edge(rim).unwrap().name,
+                kind: BlendKind::Fillet { radius },
+            }];
+            let (r, journal) = blend(key, &b, &blends).expect("both sizes build");
+            s.str(&r.dump());
+            s.u64(journal.events().len() as u64);
+            hash_mesh(
+                &mut s,
+                &tessellate(&r, &MeshParams::new(2e-2, 0.5)).unwrap(),
+            );
+        }
     }
 }
 
@@ -4475,6 +4585,7 @@ sections! {
     euler => euler_section,
     meshes => meshes_section,
     sweeps => sweeps_section,
+    text => text_section,
     sweeps_along => sweeps_along_section,
     lofts => lofts_section,
     intersections => intersections_section,
@@ -4486,6 +4597,7 @@ sections! {
     fillet_runs => fillet_runs_section,
     fillet_ends => fillet_ends_section,
     fillet_trims => fillet_trims_section,
+    fillet_pipe_bands => fillet_pipe_bands_section,
     corners => corners_section,
     blend_booleans => blend_booleans_section,
     heal => heal_section,

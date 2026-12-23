@@ -30,7 +30,14 @@ fn sketch_report(part: &Id, s: &Sketch) -> Value {
 }
 
 /// The fields a sketch takes.
-pub(crate) const SKETCH: [&str; 5] = ["plane", "placement", "face", "face_origin", "face_x"];
+pub(crate) const SKETCH: [&str; 6] = [
+    "plane",
+    "placement",
+    "face",
+    "face_origin",
+    "face_x",
+    "offset",
+];
 
 /// A sketch's plane after an edit: an origin plane, its placement with
 /// what was given applied, or a face with its origin and `x`. `current`
@@ -64,11 +71,38 @@ pub(crate) fn sketch_plane(
         }
     };
     let (origin, x) = (reference(&f.face_origin)?, reference(&f.face_x)?);
+    if f.offset.is_some()
+        && f.plane
+            .as_deref()
+            .is_none_or(|p| OriginPlane::parse(p).is_err())
+    {
+        return Err(Error::new(
+            Code::Usage,
+            "a sketch's offset goes with an origin plane: --plane xy|yz|zx --offset QUANTITY",
+        )
+        .with("pointer", "/offset"));
+    }
     let plane = match (&f.plane, &given.placement, &f.face) {
         // An origin plane; a datum plane or another sketch; a face.
         (Some(p), _, _) => {
             match GeomRef::parse(p, part).map_err(|e| e.with("pointer", "/plane"))? {
-                GeomRef::Plane(o) => Plane::Origin(o),
+                GeomRef::Plane(o) => match &f.offset {
+                    // A plane at an offset is the placement it makes, so
+                    // the file's format doesn't change (#1641).
+                    Some(off) => {
+                        let q = crate::units::Quantity::from_json_in(off, unit, &|n| env.get(n))
+                            .map_err(|e| e.with("pointer", "/offset"))?;
+                        let mut at = Plane::Origin(o).placement(unit).expect("an origin plane's");
+                        let k = match o {
+                            OriginPlane::Xy => 2,
+                            OriginPlane::Yz => 0,
+                            OriginPlane::Zx => 1,
+                        };
+                        at.origin[k] = q;
+                        Plane::Placement(at)
+                    }
+                    None => Plane::Origin(o),
+                },
                 g @ GeomRef::Feature(_) => Plane::Datum(g),
                 GeomRef::Entity(r) => Plane::Face(OnFace {
                     face: r,

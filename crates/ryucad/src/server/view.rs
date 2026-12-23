@@ -601,7 +601,36 @@ fn inspect_assembly(
     Ok(json!({"part": pid, "occurrences": occurrences}))
 }
 
+/// The keys of `inspect` that hold metres under a plain name (#1637):
+/// surfaces' and curves' radii, frames' and lines' origins, vertices'
+/// points, bounds.
+pub(crate) const INSPECT_LENGTHS: &[&str] = &[
+    "radius",
+    "major_radius",
+    "minor_radius",
+    "major",
+    "minor",
+    "origin",
+    "point",
+    "min",
+    "max",
+    "centre",
+];
+
+/// `inspect`, every length in the project's unit too (#1637).
 pub(crate) fn inspect(
+    session: &mut Session,
+    part: &str,
+    only: Option<&str>,
+    entity: Option<&str>,
+) -> Result<Value> {
+    let unit = session.project().manifest.default_unit;
+    let mut v = inspect_raw(session, part, only, entity)?;
+    crate::measure::with_units(&mut v, unit, INSPECT_LENGTHS);
+    Ok(v)
+}
+
+fn inspect_raw(
     session: &mut Session,
     part: &str,
     only: Option<&str>,
@@ -713,8 +742,11 @@ pub(crate) fn inspect(
         (Vec::new(), Vec::new())
     };
     let mut bodies = Vec::new();
-    let mut put = |id: &Id, solid: &Id, b: &crate::rebuild::Built| {
-        let mut v = crate::inspect::body(of(id), b);
+    let mut put = |id: &Id, solid: &Id, b: &crate::rebuild::Built, brief: bool| {
+        let mut v = match brief {
+            true => crate::inspect::brief(of(id), b),
+            false => crate::inspect::body(of(id), b),
+        };
         v["feature"] = json!(id);
         v["solid"] = json!(solid);
         bodies.push(v);
@@ -724,23 +756,20 @@ pub(crate) fn inspect(
         Some(f) => {
             if let Some(out) = result.output(f) {
                 for (solid, b) in out.solids() {
-                    put(f, solid, b);
+                    put(f, solid, b, false);
                 }
             }
         }
         // The model: each solid as it shows. An inserted solid nothing
-        // acted on is counted under its insert instead (`inserts`), so a
-        // board of hundreds is one line; asked for an entity, every
-        // solid counts.
+        // acted on is listed briefly by its key (#1700, Q2215), and
+        // counted under its insert (`inserts`), so a board of hundreds
+        // stays small; asked for an entity, every solid counts whole.
         None => {
             for shown in result.shown(&solids) {
                 let untouched =
                     shown.solid.is_path() && shown.tip.as_str() == shown.solid.founder_str();
-                if untouched && entity.is_none() {
-                    continue;
-                }
                 if let Some((f, b)) = shown.state {
-                    put(f, shown.solid, b);
+                    put(f, shown.solid, b, untouched && entity.is_none());
                 }
             }
         }
@@ -749,7 +778,8 @@ pub(crate) fn inspect(
         // A bare name, or a full reference as `selection` and Copy
         // reference give it: then only its own part and feature count.
         let (name, in_feature) = if given.contains('/') {
-            let r = crate::entity::EntityRef::parse(given)?;
+            // An inserted solid's key reads as its solid (#1700).
+            let r = crate::entity::EntityRef::parse(given)?.in_part();
             if r.part != pid {
                 return Err(Error::new(
                     Code::NotFound,
@@ -945,13 +975,70 @@ pub(crate) fn inspect_request(
     part: String,
     feature: Option<String>,
     entity: Option<String>,
+    edges: Option<String>,
+    faces: Option<String>,
     rev: Option<String>,
 ) -> Result<Value> {
     let (commit, s) = session.at(rev.as_deref())?;
-    versioned(noted(
-        inspect(s, &part, feature.as_deref(), entity.as_deref()),
-        commit,
-    ))
+    let asked = match (edges, faces) {
+        (Some(_), Some(_)) => {
+            return Err(Error::new(
+                Code::Usage,
+                "inspect takes --edges or --faces, not both: a query is of one kind",
+            ));
+        }
+        (Some(q), None) => Some((crate::query::Kind::Edge, q)),
+        (None, Some(q)) => Some((crate::query::Kind::Face, q)),
+        (None, None) => None,
+    };
+    let answer = match asked {
+        Some(_) if feature.is_some() || entity.is_some() => Err(Error::new(
+            Code::Usage,
+            "a query looks at the whole part: leave out the feature and --entity (say solid=<founder> to narrow it)",
+        )),
+        Some((kind, q)) => inspect_query(s, &part, kind, &q),
+        None => inspect(s, &part, feature.as_deref(), entity.as_deref()),
+    };
+    versioned(noted(answer, commit))
+}
+
+/// `inspect --edges/--faces <query>` (#1636): what the query matches in
+/// the part as it stands, sorted by reference, each entity as `inspect`
+/// lists it with its `centre` and its `reference`, in the project's unit
+/// too.
+fn inspect_query(
+    session: &mut Session,
+    part: &str,
+    kind: crate::query::Kind,
+    text: &str,
+) -> Result<Value> {
+    if is_assembly(session, part) {
+        return Err(Error::new(
+            Code::Usage,
+            format!("{part} is an assembly: a query picks a part's faces and edges"),
+        )
+        .with("part", part));
+    }
+    let pid = part_id(part)?;
+    let unit = session.project().manifest.default_unit;
+    let p = session.project().part(&pid)?.clone();
+    let q = crate::query::Query::parse(text, Some(kind), unit, &p.env)?;
+    let list = crate::part::order(&p)?;
+    let results = session.rebuilt(&pid)?;
+    let found = crate::query::find(&q, &p, &list, results);
+    let matches: Vec<Value> = found
+        .into_iter()
+        .map(|m| {
+            let mut e = m.entity;
+            e["reference"] = json!(m.reference);
+            e["solid"] = json!(m.solid);
+            e
+        })
+        .collect();
+    let mut v = json!({"part": pid, "kind": kind.as_str(), "query": text,
+                       "count": matches.len(), "matches": matches});
+    crate::measure::with_units(&mut v, unit, INSPECT_LENGTHS);
+    Ok(v)
 }
 
 /// `selection.get`.

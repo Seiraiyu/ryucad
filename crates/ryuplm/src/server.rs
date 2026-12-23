@@ -162,28 +162,23 @@ pub fn answer(
     let (method, params) = (req.method(), req.params());
     let writes = req.mutates();
     let logs_itself = matches!(req, Request::Undo { .. } | Request::Redo { .. });
-    let files_before = match (&live, req.mutates() && !logs_itself) {
-        (Some(_), true) => {
-            // What the disk holds as the request writes, kept (#1373).
-            ryu_session::activity::keep_found_under(session.root());
-            Some(session.files())
-        }
-        _ => None,
-    };
+    // What the disk holds as each file the request writes is first
+    // touched, kept (#1373): the record's before. No snapshot is held
+    // across the request, so a write taken in copies no file map (#1310).
+    let logged = live.is_some() && writes && !logs_itself;
+    if logged {
+        ryu_session::activity::keep_found_under(session.root());
+    }
     let result = dispatch(session, live.as_deref_mut(), me, req);
-    let found = files_before
-        .as_ref()
-        .map(|_| ryu_session::activity::take_found(session.root()));
-    if let (Some(l), Some(files_before), true) = (live.as_deref_mut(), files_before, result.is_ok())
-    {
-        let after = session.files();
-        let files_before = ryu_session::activity::as_found(
-            files_before,
-            &after,
-            session.root(),
-            found.unwrap_or_default(),
-        );
-        let files = ryu_session::activity::diff(&files_before, &after);
+    let found = logged.then(|| ryu_session::activity::take_found(session.root()));
+    // What the write's own check found that it didn't make is a change
+    // from outside, as a check before the request would have said.
+    let outside = session.take_outside();
+    if let (Some(l), false) = (live.as_deref_mut(), outside.is_empty()) {
+        ryu_session::activity::record_external(l, outside);
+    }
+    if let (Some(l), Some(found), true) = (live.as_deref_mut(), found, result.is_ok()) {
+        let files = found_changes(session.root(), found, &session.files());
         if !files.is_empty() {
             let who = l.caller(me);
             ryu_session::activity::record(l, EntryKind::Change, &who, &method, params, None, files);
@@ -985,9 +980,46 @@ fn dispatch(
     Ok(Answer::json(v))
 }
 
+/// What a request changed: each catalogue file it wrote or removed, as
+/// the disk held it when first touched and as the session holds it now,
+/// where those differ, in path order.
+fn found_changes(
+    root: &Path,
+    found: ryu_doc::source::Found,
+    after: &ryu_session::fresh::Files,
+) -> Vec<ryu_session::activity::FileChange> {
+    let mut out: Vec<ryu_session::activity::FileChange> = found
+        .into_iter()
+        .filter_map(|(path, before)| {
+            let rel = ryu_doc::source::relative(root, &path);
+            if !crate::session::tracks(&rel) {
+                return None;
+            }
+            let now = after.get(&rel).cloned();
+            (before != now).then_some(ryu_session::activity::FileChange {
+                path: rel,
+                before,
+                after: now,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
+}
+
 /// Tells subscribers what moved since they were last told: the catalogue's
-/// revision and its items'.
+/// revision and its items'. With nobody subscribed nothing is kept, so a
+/// write's revisions are neither computed nor copied for nobody (#1310);
+/// [`settle`] keeps them before a subscription.
 pub fn publish(live: &mut Live<Plm>, session: &Session) {
+    told(live, session, false)
+}
+
+fn told(live: &mut Live<Plm>, session: &Session, keep: bool) {
+    if !keep && !live.hub.is_watched() {
+        live.seen.revisions = None;
+        return;
+    }
     let now = session.revisions();
     if live.hub.is_watched()
         && let Some(seen) = &live.seen.revisions
@@ -1022,7 +1054,7 @@ pub fn settle(slot: &mut Option<Session>, live: &mut Live<Plm>, root: &Path) {
             live.prune(|t| crate::refs::stands(s, t));
         }
         live.announce(&before);
-        publish(live, s);
+        told(live, s, true);
         Ok(())
     });
 }
@@ -1287,6 +1319,58 @@ pub(crate) mod tests {
         ] {
             assert_eq!(ask(&root, r).unwrap_err().code, Code::NoLiveSession);
         }
+    }
+
+    /// #1310: a daemon's write is logged from what it wrote alone: each
+    /// catalogue file as the disk held it when first touched and as the
+    /// session holds it now, untracked files and a file made and removed
+    /// left out; and nothing is kept for a subscriber nobody is.
+    #[test]
+    fn a_daemons_write_is_logged_from_the_files_it_wrote() {
+        use ryu_doc::source::{keep_found_under, remove_file, take_found, write_atomic};
+        let (_d, root) = catalogue();
+        let first = create(&root, "100-0001");
+        let id = first["item"]["id"].as_str().unwrap().to_owned();
+        let path = crate::ids::item_path(&crate::id::Id::parse(&id, "item").unwrap());
+        let disk_before = std::fs::read(root.join(&path)).unwrap();
+        keep_found_under(&root);
+        write_atomic(&root.join(&path), "{\"mine\": 1}").unwrap();
+        write_atomic(&root.join(&path), "{\"mine\": 2}").unwrap();
+        write_atomic(&root.join("cache.bin"), "untracked").unwrap();
+        write_atomic(&root.join("items/zz/brief.json"), "made").unwrap();
+        remove_file(&root.join("items/zz/brief.json")).unwrap();
+        let after: ryu_session::fresh::Files = [(
+            path.clone(),
+            std::sync::Arc::<[u8]>::from(&b"{\"mine\": 2}"[..]),
+        )]
+        .into_iter()
+        .collect();
+        let got = found_changes(&root, take_found(&root), &after);
+        assert_eq!(
+            got.len(),
+            1,
+            "{:?}",
+            got.iter().map(|c| &c.path).collect::<Vec<_>>()
+        );
+        assert_eq!(got[0].path, path);
+        assert_eq!(got[0].before.as_deref(), Some(&disk_before[..]));
+        assert_eq!(got[0].after.as_deref(), Some(&b"{\"mine\": 2}"[..]));
+        // Through the daemon's path: the edit's entry holds its one file.
+        std::fs::write(root.join(&path), &disk_before).unwrap();
+        let mut slot = Some(Session::open(&root).unwrap());
+        let mut live = Live::<Plm>::new();
+        let edit =
+            Request::from_rpc("item.edit", Some(json!({"item": id, "name": "Edited"}))).unwrap();
+        handle_safely(&mut slot, Some(&mut live), None, &root, edit).unwrap();
+        let e = live.log.entries().last().expect("the edit is logged");
+        assert_eq!(e.method, "item.edit");
+        let paths: Vec<&str> = e.files.iter().map(|c| c.path.as_str()).collect();
+        assert_eq!(paths, [path.as_str()]);
+        assert_eq!(e.files[0].before.as_deref(), Some(&disk_before[..]));
+        assert!(
+            live.seen.revisions.is_none(),
+            "nobody watches: nothing kept"
+        );
     }
 
     #[test]

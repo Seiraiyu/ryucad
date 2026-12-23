@@ -49,7 +49,7 @@ use crate::topo::{
 use crate::{Error, TopologyError};
 
 /// The longest parent recipe inlined into a child's recipe.
-const RECIPE_INLINE: usize = 96;
+pub(crate) const RECIPE_INLINE: usize = 96;
 
 /// Where a new edge attaches inside a loop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -162,6 +162,9 @@ impl Body {
                 })
                 .collect();
             let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+            crate::name::record::recipe(name, kind, || {
+                parents.iter().map(|p| recipes.contains_key(p)).collect()
+            });
             recipes.insert(name, crate::name::recipe(kind, key, role, &parts));
         }
         name

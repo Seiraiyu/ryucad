@@ -5,8 +5,8 @@ description: "Use when building or editing a solid part's features with ryucad: 
 
 # Building a part
 
-The loop is `ryucad docs start`'s: write, rebuild, check, render with
-`--no-sketches`. For more than a few features, write the part as one
+The loop is `ryucad docs start`'s: write, rebuild, check, render (which
+leaves out the sketches features consume). For more than a few features, write the part as one
 `part.ensure` in Python (`ryucad docs python`). The fields are the same as
 here.
 
@@ -14,13 +14,24 @@ here.
 
 | Type | Makes | Flags that matter |
 |---|---|---|
-| `box`, `cylinder`, `cone`, `sphere`, `torus` | a primitive, placed by its corner or base | `--param`, `--radius`, `--origin`, `--z`, `--x`, `--operation join\|cut`, `--target` |
+| `box`, `cylinder`, `cone`, `sphere`, `torus` | a primitive, placed by its corner or base, or by `--align` | `--param`, `--radius`, `--origin`, `--align`, `--z`, `--x`, `--operation join\|cut`, `--target` |
 | `sketch` | points, lines, arcs, circles on a plane or a face | `--plane`, `--face`, `--face-origin ""`, then `ryucad sketch edit` |
 | `extrude`, `revolve` | a solid from a sketch's loops | `--sketch`, `--length`, `--extent`, `--operation` |
 | `hole` | holes at sketch points, places or coaxial with an edge | `--sketch`, `--coaxial`, `--diameter`, `--depth`, `--form`, `--spec` |
 | `pattern` | copies of holes, cuts and joins | `--seed`, `--form linear\|circular\|mirror`, `--count`, `--axis`, `--angle` |
-| `fillet`, `chamfer` | rounds and bevels on edges | `--radius`/`--d`, `--edge` (repeat), `--groups` |
+| `fillet`, `chamfer` | rounds and bevels on edges | `--radius`/`--d`, `--edge` (repeat, or `query:type=line parallel=z`), `--groups` |
 | `shell` | a hollowed solid | `--target`, `--thickness`, `--open` |
+
+`--align center,center,min` places a box by its centre on x and y and its
+base on z; per axis `min`, `center` or `max` of its extent sits at
+`--origin`. A box defaults to its corner, a cylinder or cone to its axis and
+base, a sphere or torus to its centre.
+
+An `insert` (`--of <part>`) brings another part's solids in, each keyed
+`<insert>/<source key>` at any depth: `ryucad mass s/brkt/b/blade` weighs
+one, `<part>/<key>/<name>` names its face for `measure` or `appearance set`,
+and `ryucad inspect <part> <insert>` lists its faces and edges (the part's
+own `inspect` lists it briefly).
 
 `ryucad feature types` lists every type's fields. `ryucad feature add --help`
 explains every flag.

@@ -15,13 +15,17 @@ A feature's fields are the CLI's flags, but not always by the same name:
 `--reverse` go in `places`. Run the CLI command with `--print-request` to see
 where each flag lands.
 
+An empty `features` over a part that has features is refused
+`ensure_empties_part`; add `"empty": true` to clear the part on purpose.
+
 ## A coaxial hole: a bearing seat
 
 A stepped bore down a boss: a counterbore hole on the boss's top edge,
-drilled into the material from its top face. The names come from `inspect`.
+drilled into the material from its top face, both picked by geometry
+(`ryucad docs edges-and-faces`).
 
 ```json op=part.ensure
-{"part": "housing", "features": [{"id": "flange", "type": "box", "params": {"x": "80 mm", "y": "80 mm", "z": "10 mm"}, "placement": {"origin": ["-40 mm", "-40 mm", "0 mm"]}}, {"id": "boss", "type": "cylinder", "operation": "join", "targets": ["flange"], "params": {"radius": "25 mm", "height": "30 mm"}, "placement": {"origin": ["0 mm", "0 mm", "10 mm"]}}, {"id": "seat", "type": "hole", "form": "counterbore", "diameter": "30 mm", "counterbore": {"diameter": "40 mm", "depth": "12 mm"}, "depth": "through_all", "places": {"a": {"coaxial": "housing/flange/9567bf784a42365748cb14eb3559d858", "face": "housing/flange/aeed5960bdcb66207a671e26e1eded92"}}}]}
+{"part": "housing", "features": [{"id": "flange", "type": "box", "params": {"x": "80 mm", "y": "80 mm", "z": "10 mm"}, "placement": {"origin": ["-40 mm", "-40 mm", "0 mm"]}}, {"id": "boss", "type": "cylinder", "operation": "join", "targets": ["flange"], "params": {"radius": "25 mm", "height": "30 mm"}, "placement": {"origin": ["0 mm", "0 mm", "10 mm"]}}, {"id": "seat", "type": "hole", "form": "counterbore", "diameter": "30 mm", "counterbore": {"diameter": "40 mm", "depth": "12 mm"}, "depth": "through_all", "places": {"a": {"coaxial": "query:type=circle radius=25mm z=max", "face": "query:type=plane normal=+z z=max"}}}]}
 ```
 
 ## feature.add and feature.edit

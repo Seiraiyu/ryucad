@@ -27,7 +27,9 @@ pub fn format_of(v: &Value) -> u64 {
 pub const FILE: &str = "standards.json";
 
 /// Which standard resistors (the shapes that differ) are drawn to.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Shapes {
     /// IEEE 315: the zigzag resistor.
@@ -47,7 +49,9 @@ impl Shapes {
 }
 
 /// How a library writes an active-low pin's name (plan 18.A, #1471).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum ActiveLow {
     /// `~{RESET}`: drawn with a bar over it (KiCad's markup).
@@ -112,7 +116,9 @@ fn is_overline(a: &ActiveLow) -> bool {
 }
 
 /// A class of part: what the standards' rules and templates are per.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Class {
     Resistor,
@@ -204,8 +210,32 @@ impl Class {
     }
 }
 
+/// Read as a string, not an enum, so that as a patch's `classes` key a
+/// fault below it keeps the key in its pointer (`serde_path_to_error`
+/// captures a map key only when it is read as a string; ryueda 15.C).
+impl<'de> Deserialize<'de> for Class {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        const NAMES: &[&str] = &[
+            "resistor",
+            "capacitor",
+            "inductor",
+            "diode",
+            "led",
+            "transistor",
+            "opamp",
+            "connector",
+            "regulator",
+            "ic",
+        ];
+        let s = String::deserialize(d)?;
+        Class::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, NAMES))
+    }
+}
+
 /// What a pin does, as the side rules read it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
     PowerIn,
@@ -213,6 +243,23 @@ pub enum Role {
     Ground,
     Input,
     Output,
+}
+
+/// Read as a string, as [`Class`] is, for the same reason: a patch's
+/// `sides` key stays in a fault's pointer (ryueda 15.C).
+impl<'de> Deserialize<'de> for Role {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        const NAMES: &[&str] = &["power_in", "power_out", "ground", "input", "output"];
+        let s = String::deserialize(d)?;
+        match s.as_str() {
+            "power_in" => Ok(Role::PowerIn),
+            "power_out" => Ok(Role::PowerOut),
+            "ground" => Ok(Role::Ground),
+            "input" => Ok(Role::Input),
+            "output" => Ok(Role::Output),
+            other => Err(serde::de::Error::unknown_variant(other, NAMES)),
+        }
+    }
 }
 
 impl Role {
@@ -609,6 +656,167 @@ pub fn merge(base: &mut Value, patch: &Value) {
     }
 }
 
+/// `standards.set`'s JSON merge patch (ryueda 15.C): each field of the
+/// standards file absent (kept), `null` (put back) or a value, maps
+/// patched key by key the same way. It serializes to the JSON it read,
+/// which [`merge`] applies as before; [`set`] still reads the merged
+/// standards and checks them.
+///
+/// Read only from an object (a derived struct would also read an array
+/// of its fields in order), so the derive is `remote = "Self"` and the
+/// traits below call it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(remote = "Self", deny_unknown_fields)]
+pub struct Patch {
+    #[serde(
+        default,
+        deserialize_with = "crate::input::nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub shapes: Option<Option<Shapes>>,
+    #[serde(
+        default,
+        deserialize_with = "crate::input::nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub active_low: Option<Option<ActiveLow>>,
+    #[serde(
+        default,
+        deserialize_with = "crate::input::nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub grid_nm: Option<Option<i64>>,
+    #[serde(
+        default,
+        deserialize_with = "crate::input::nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub pin_length_nm: Option<Option<i64>>,
+    #[serde(
+        default,
+        deserialize_with = "crate::input::nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub body_margin_nm: Option<Option<i64>>,
+    #[serde(
+        default,
+        deserialize_with = "crate::input::nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub pin_name_size_nm: Option<Option<i64>>,
+    #[serde(
+        default,
+        deserialize_with = "crate::input::nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub pin_number_size_nm: Option<Option<i64>>,
+    /// Replaced whole.
+    #[serde(
+        default,
+        deserialize_with = "crate::input::nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub ground: Option<Option<Vec<String>>>,
+    /// By group name; `null` removes a group.
+    #[serde(
+        default,
+        deserialize_with = "crate::input::nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub groups: Option<Option<BTreeMap<String, Option<Vec<String>>>>>,
+    /// By class; `null` puts a class's rule back.
+    #[serde(
+        default,
+        deserialize_with = "crate::input::nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub classes: Option<Option<BTreeMap<Class, Option<ClassPatch>>>>,
+    /// How rails and designators are named (ryueda 18.E); `null` puts
+    /// the built-in naming back.
+    #[serde(
+        default,
+        deserialize_with = "crate::input::nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub naming: Option<Option<NamingPatch>>,
+}
+
+/// [`Naming`] in a [`Patch`]: a field left out keeps its value, `null`
+/// puts it back.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NamingPatch {
+    #[serde(
+        default,
+        deserialize_with = "crate::input::nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub rail: Option<Option<String>>,
+    /// By category (`resistor`, `capacitor`, …); `null` puts one back.
+    #[serde(
+        default,
+        deserialize_with = "crate::input::nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub prefixes: Option<Option<BTreeMap<String, Option<String>>>>,
+}
+
+impl Serialize for Patch {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        Patch::serialize(self, s)
+    }
+}
+
+impl<'de> Deserialize<'de> for Patch {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        struct Fields;
+        impl<'de> serde::de::Visitor<'de> for Fields {
+            type Value = Patch;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a JSON object of the fields to change (null puts one back)")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> std::result::Result<Patch, A::Error> {
+                Patch::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+            }
+        }
+        d.deserialize_map(Fields)
+    }
+}
+
+/// One class's rule in a [`Patch`]: its fields as [`ClassRule`]'s.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClassPatch {
+    /// By role; `null` lets a role stand anywhere.
+    #[serde(
+        default,
+        deserialize_with = "crate::input::nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub sides: Option<Option<BTreeMap<Role, Option<Side>>>>,
+    #[serde(
+        default,
+        deserialize_with = "crate::input::nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub groups: Option<Option<bool>>,
+    #[serde(
+        default,
+        deserialize_with = "crate::input::nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub pin_length: Option<Option<bool>>,
+    #[serde(
+        default,
+        deserialize_with = "crate::input::nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub max_pins_per_unit: Option<Option<u32>>,
+}
+
 /// `standards.get`: the standards that judge `library`'s symbols (this
 /// project's own by default), whole, with where they come from.
 pub fn get(p: &crate::project::Project, library: Option<&str>) -> crate::error::Result<Value> {
@@ -685,6 +893,75 @@ mod tests {
     use super::*;
     use crate::doc;
     use serde_json::json;
+
+    /// Whole standards, every field written (`naming` among them), read
+    /// back as a patch unchanged: a field a later change adds to the file
+    /// fails here until the patch takes it (the review of #1947).
+    #[test]
+    fn whole_standards_read_as_a_patch() {
+        let mut whole = Standards {
+            active_low: ActiveLow::SuffixN,
+            ..Default::default()
+        };
+        whole.groups.insert("power".into(), vec!["VDD*".into()]);
+        let v = serde_json::to_value(&whole).unwrap();
+        for k in ["shapes", "active_low", "naming", "classes", "groups"] {
+            assert!(v.get(k).is_some(), "{k} isn't written: {v}");
+        }
+        let p: Patch =
+            crate::input::read(v.clone(), "/patch").unwrap_or_else(|e| panic!("{}", e.message));
+        assert_eq!(serde_json::to_value(&p).unwrap(), v);
+        let p: Patch = crate::input::read(
+            json!({"naming": {"rail": "^V.*$", "prefixes": {"resistor": null}}}),
+            "/patch",
+        )
+        .unwrap();
+        assert_eq!(p.naming.unwrap().unwrap().rail, Some(Some("^V.*$".into())));
+    }
+
+    /// ryueda 15.C: `standards set`'s patch read typed: every shape the merge
+    /// takes reads and writes back as given (so the merge sees the same
+    /// JSON), and a fault points into it naming what is known.
+    #[test]
+    fn a_patch_reads_typed_and_writes_back_as_given() {
+        let schema = schemars::schema_for!(Patch).to_value();
+        assert_eq!(schema["type"], "object", "{schema}");
+        assert_eq!(schema["additionalProperties"], false, "{schema}");
+        assert!(schema["properties"]["classes"].is_object(), "{schema}");
+        for v in [
+            json!({}),
+            json!({"shapes": "iec"}),
+            json!({"shapes": "iec", "classes": {"ic": {"max_pins_per_unit": 100}}}),
+            json!({"shapes": null, "classes": null}),
+            json!({"grid_nm": 0}),
+            json!({"active_low": "suffix_n", "pin_length_nm": 2540000, "body_margin_nm": null}),
+            json!({"pin_name_size_nm": 1270000, "pin_number_size_nm": null}),
+            json!({"ground": ["GND*", "VSS"], "groups": {"power": ["VCC*"], "io": null}}),
+            json!({"classes": {"ic": {"sides": {"power_in": null, "ground": "down"}, "groups": false,
+                                      "pin_length": null, "max_pins_per_unit": null}, "led": null}}),
+        ] {
+            let p: Patch = crate::input::read(v.clone(), "/patch").unwrap();
+            assert_eq!(serde_json::to_value(&p).unwrap(), v);
+        }
+        let e = crate::input::read::<Patch>(json!({"colour": "red"}), "/patch").unwrap_err();
+        assert_eq!(e.details["pointer"], "/patch/colour");
+        assert!(
+            e.details["known"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("shapes")),
+            "{e:?}"
+        );
+        let e = crate::input::read::<Patch>(
+            json!({"classes": {"ic": {"sides": {"power_in": "upward"}}}}),
+            "/patch",
+        )
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/patch/classes/ic/sides/power_in");
+        assert_eq!(e.details["known"], json!(["left", "right", "up", "down"]));
+        let e = crate::input::read::<Patch>(json!(["shapes"]), "/patch").unwrap_err();
+        assert_eq!(e.details["pointer"], "/patch");
+    }
 
     #[test]
     fn classes_come_from_prefixes_and_words() {

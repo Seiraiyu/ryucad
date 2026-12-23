@@ -712,7 +712,7 @@ pub fn remove(
     }
     let mut writes = Vec::new();
     for iid in &naming {
-        let mut item = session.catalogue().items[iid].clone();
+        let mut item = crate::item::Item::clone(&session.catalogue().items[iid]);
         item.documents
             .retain(|r| !(r.is_in(&own) && r.document == id));
         writes.push((item_path(iid), Some(crate::items::text_of(iid, &item)?)));
@@ -850,7 +850,7 @@ pub fn attach(
     let mut writes = Vec::new();
     let mut changed = Vec::new();
     for iid in &ids {
-        let mut item = session.catalogue().items[iid].clone();
+        let mut item = crate::item::Item::clone(&session.catalogue().items[iid]);
         let had = item.documents.contains(&r);
         if on && !had {
             item.documents.push(r.clone());

@@ -279,10 +279,20 @@ impl From<&str> for Keep {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FeatureFields {
+    /// A primitive's align, per local axis: `["center","center","min"]`
+    /// (`min`, `center` or `max` of its extent at the origin), or the
+    /// CLI's `"center,center,min"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub align: Option<Value>,
     /// A sketch's origin plane: `xy`, `yz` or `zx`; a mirror pattern's,
     /// or a planar face as `<part>/<feature>/<name>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plane: Option<String>,
+    /// A sketch on an origin plane: how far along the plane's normal it
+    /// lies, a quantity or expression (written as the placement it makes,
+    /// #1641).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<Value>,
     /// The body a split cuts with, by its founder: a sheet divides, a
     /// solid's inside is behind. Replaces its plane or faces.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1045,7 +1055,8 @@ pub enum Request {
     /// whole parameters file (left out: left alone), its whole ordered
     /// feature list (each with its `id`; a sketch's `sketch.edit` ops as
     /// `ops`; one left out is deleted) and, given, its properties, writing
-    /// only what differs. Usually one op of a `batch`.
+    /// only what differs. Usually one op of a `batch`. An empty `features`
+    /// for a part that has some is refused unless `empty` is true.
     #[serde(rename = "part.ensure")]
     PartEnsure {
         part: String,
@@ -1054,6 +1065,11 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         params: Option<Map<String, Value>>,
         features: Vec<Value>,
+        /// With an empty `features`, that the part is meant to lose every
+        /// feature it has (#1639); without it such an ensure is refused
+        /// `ensure_empties_part`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        empty: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         props: Option<Map<String, Value>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1253,6 +1269,24 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
+    /// Sets how a part is made (ryucad 50.C): `manufacture.json`'s fields,
+    /// each `""` to clear it; the file goes when none is left.
+    #[serde(rename = "manufacture.set")]
+    ManufactureSet {
+        part: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        process: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        material: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        finish: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        colour: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
     /// Writes the record of a part's next revision, as a proposal.
     #[serde(rename = "release.propose")]
     ReleasePropose {
@@ -1369,6 +1403,27 @@ pub enum Request {
         file: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         rebuild: bool,
+    },
+    /// Builds a part's manufacturing package for a shop (ryucad 50.C):
+    /// to `out` (a zip, or a folder), into `into` as
+    /// `<number>-<rev>-<service>.zip`, or as the bytes after the answer.
+    #[serde(rename = "manufacture.package")]
+    ManufacturePackage {
+        part: String,
+        #[serde(rename = "for")]
+        service: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        process: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        quantity: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+        #[serde(rename = "in", default, skip_serializing_if = "Option::is_none")]
+        within: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        out: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        into: Option<String>,
     },
     /// Creates the local tag of every official release that has none, and
     /// moves those that point elsewhere. Logged, not undoable.
@@ -2305,6 +2360,12 @@ pub enum Request {
         feature: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         entity: Option<String>,
+        /// Only the edges a query matches (#1636): `type=circle radius=30mm`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edges: Option<String>,
+        /// Only the faces a query matches (#1636): `type=plane normal=+z z=max`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<String>,
         /// A Git revision to inspect instead of the working files.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
@@ -3185,7 +3246,8 @@ pub enum Request {
         /// false).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         labels: Option<bool>,
-        /// Draw sketches (default true).
+        /// Which sketches to draw: unset, the ones no feature consumes
+        /// (#1641); true, every one; false, none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sketches: Option<bool>,
         /// Draw the shown part's datums (default true).
@@ -3368,6 +3430,7 @@ impl Request {
                 | Request::PdmNewId { .. }
                 | Request::PdmConfigure { .. }
                 | Request::PropsSet { .. }
+                | Request::ManufactureSet { .. }
                 | Request::ComponentsPlace { dry_run: false, .. }
                 | Request::FastenersPlace { dry_run: false, .. }
                 | Request::ComponentsUpdate { dry_run: false, .. }
@@ -3695,6 +3758,7 @@ mod tests {
             features,
             props,
             expected_revision,
+            ..
         } = &r
         else {
             panic!("{r:?}")
@@ -3839,9 +3903,28 @@ mod tests {
                 file: "/tmp/out/100-B.zip".into(),
                 rebuild: true,
             },
+            Request::ManufacturePackage {
+                part: "p".into(),
+                service: "jlccnc".into(),
+                process: Some("cnc".into()),
+                quantity: Some(10),
+                rev: Some("A".into()),
+                within: Some("asm".into()),
+                out: None,
+                into: Some("/tmp/out".into()),
+            },
             Request::PropsSet {
                 part: "p".into(),
                 properties: [("number".to_owned(), json!("100"))].into_iter().collect(),
+                expected_revision: Some("r".into()),
+            },
+            Request::ManufactureSet {
+                part: "p".into(),
+                process: Some("cnc".into()),
+                material: Some(String::new()),
+                finish: None,
+                colour: None,
+                note: Some("deburr".into()),
                 expected_revision: Some("r".into()),
             },
             Request::BomRenumber {

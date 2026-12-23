@@ -4,7 +4,7 @@ common
   pointer str A JSON pointer to the value at fault, in the request or the file.
   path str The file or folder at fault.
   op num In a batch, the index of the op that failed.
-  method str In a batch, the method of the op that failed.
+  method str The method at fault: in a batch, the failed op's; for a param read from the wire, its request's (ryueda 15.C).
   faults arr The faults found; a write refused for the faults it would leave has them under the first one's code.
   net_name str The flattened name of the net `net` names by its ID (ryueda 18.B).
   net_names arr The flattened names of the nets `nets` names by ID, in its order (ryueda 18.B).
@@ -13,6 +13,8 @@ invalid_document exit 1 "Invalid document"
   entity str The entity at fault.
   reason str Why, as a word agents branch on (`shadows_builtin`).
   known arr The names accepted.
+  wanted any What would have been accepted, for a request's param read from the wire (ryueda 15.C).
+  expected any An older spelling of `wanted`, carried beside it.
   line num The line at fault, from 1 (a batch file's JSON lines, ryueda 15.B).
   eco str The ECO whose file is at fault.
   design str The design whose file is at fault.
@@ -295,6 +297,8 @@ dependency_failed exit 1 "Dependency failed"
   entity str The entity it reads.
   solid str The solid it reads.
   view str The view it reads.
+  role str The role that holds the reference, when a reference reads it.
+  reference str The reference, as <part>/<feature>/<name>.
 
 property_invalid exit 1 "Property invalid"
   property str The property at fault.
@@ -433,6 +437,15 @@ import_rule_dropped exit 1 "Import rule dropped"
   item str The rule's name.
   condition str Its condition as written, when that is what ryueda can't say.
   constraint str Its constraint, when that is what ryueda can't say.
+
+import_via_in_pad exit 1 "Import via in pad"
+  source str The source file, as the import names it.
+  item str `via_in_pad`.
+  board str The board's ID.
+  rule str The rule carried (`forbidden`, `filled`, `allowed`), when the source said one.
+  from str What in the source said it: a rule's name, or the vias' protection.
+  why str Why the source never judged vias in pads, when it didn't.
+  waived num How many vias already in pads were waived, when the source never judged them.
 
 import_symbol_differs exit 1 "Import symbol differs"
   source str The source file, as the import names it.
@@ -2119,6 +2132,7 @@ query_invalid exit 1 "Query invalid"
   at num Its byte offset in the text form, when it was text.
   keys arr The keys a query takes, when the key was unknown.
   kinds arr The kinds `kind` takes, when the kind was unknown.
+  query str ryucad: the whole query, as given (#1636).
 
 field_unbounded exit 1 "Field unbounded"
   feature str The field feature; `pointer` is the node with no bound.
@@ -2134,3 +2148,36 @@ export_field_unsupported exit 1 "Export field unsupported"
   part str The part exported.
   format str The format asked for.
   fields arr Each field body, with its part and feature.
+
+ensure_empties_part exit 1 "Ensure empties part"
+  part str The part the ensure names.
+  features num How many features it holds, which the ensure would delete.
+
+reference_query_empty exit 1 "Reference query empty"
+  query str The query, after `query:`; `pointer` is the field that held it.
+
+reference_query_ambiguous exit 1 "Reference query ambiguous"
+  query str The query, after `query:`; `pointer` is the field that held it.
+  matches arr Every reference it matched, sorted.
+
+manufacture_not_sheet exit 1 "Manufacture not sheet"
+  part str The part.
+  process str The process asked: `sheet_metal`.
+  reason str Why `sheet.get` reads no sheet (`not_sheet` and the rest).
+
+manufacture_needs_drawing exit 1 "Manufacture needs drawing"
+  part str The part.
+  threads num Its tapped holes.
+  fits num Its holes with a fit.
+
+manufacture_unreleased exit 1 "Manufacture unreleased"
+  part str The part.
+  state str Its release state (`in_work`, `released`, `modified`, `obsolete`).
+
+manufacture_no_material exit 1 "Manufacture no material"
+  part str The part.
+
+manufacture_inserts_differ exit 1 "Manufacture inserts differ"
+  part str The part.
+  assembly str The assembly `--in` named.
+  occurrences arr Each occurrence (`<asm>/<path>`) and its inserts, `{occurrence, inserts: [{mpn, part, count}]}`.

@@ -14,6 +14,7 @@ fn id(s: &str) -> Id {
 
 fn feature(ty: PrimitiveType, params: &[(&str, &str)]) -> Feature {
     Feature::Primitive(Primitive {
+        align: None,
         ty,
         params: params
             .iter()
@@ -37,6 +38,7 @@ fn part(features: Vec<(&str, Feature)>) -> Part {
         imports: Default::default(),
         views: Default::default(),
         appearance: None,
+        manufacture: None,
         explodes: Default::default(),
         explode_uses: Default::default(),
         motions: Default::default(),

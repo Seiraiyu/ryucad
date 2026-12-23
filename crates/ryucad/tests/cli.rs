@@ -284,6 +284,88 @@ fn an_agent_session() {
     assert_eq!(p.ok(&["part", "list"])["parts"][0]["features"], 1);
 }
 
+#[test]
+fn a_centred_box_takes_one_command() {
+    // #1641: a primitive placed by its centre, not only its corner.
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    p.ok(&["part", "create", "p"]);
+    p.ok(&[
+        "feature",
+        "add",
+        "p",
+        "box",
+        "--id",
+        "b",
+        "--param",
+        "x=10",
+        "--param",
+        "y=20",
+        "--param",
+        "z=4",
+        "--align",
+        "center,center,min",
+    ]);
+    let v = p.ok(&["inspect", "p", "b"]);
+    assert_eq!(
+        v["bodies"][0]["bounds"]["min_value"], "(-5 mm, -10 mm, 0 mm)",
+        "{v}"
+    );
+    let file = || fs::read_to_string(p.direct.join("parts/p/features/b.json")).unwrap();
+    assert!(file().contains("\"align\""), "{}", file());
+    let shown = p.ok(&["feature", "show", "p", "b"]);
+    assert_eq!(
+        shown["align"],
+        json!(["center", "center", "min"]),
+        "{shown}"
+    );
+    // Edited back to the box's own corner: the field goes.
+    p.ok(&["feature", "edit", "p", "b", "--align", "min,min,min"]);
+    assert!(!file().contains("\"align\""), "{}", file());
+    let v = p.ok(&["inspect", "p", "b"]);
+    assert_eq!(
+        v["bodies"][0]["bounds"]["min_value"], "(0 mm, 0 mm, 0 mm)",
+        "{v}"
+    );
+    // A bad word names the field; a sketch takes no align.
+    let e = p.fails(
+        &[
+            "feature",
+            "add",
+            "p",
+            "box",
+            "--id",
+            "c",
+            "--param",
+            "x=1",
+            "--param",
+            "y=1",
+            "--param",
+            "z=1",
+            "--align",
+            "centre,min,min",
+        ],
+        "invalid_document",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/align", "{e}");
+    let e = p.fails(
+        &[
+            "feature",
+            "add",
+            "p",
+            "sketch",
+            "--id",
+            "s",
+            "--align",
+            "min,min,min",
+        ],
+        "invalid_param",
+        1,
+    );
+    assert!(e["message"].as_str().unwrap().contains("align"), "{e}");
+}
+
 /// Relative paths mean the folder the command runs as: `-C`'s, as
 /// worktree revisions already did (#447), whichever process writes
 /// the file (design 603, 31.A).
@@ -834,6 +916,113 @@ fn sketches_from_the_cli() {
     assert_eq!(p.ok(&["doctor"])["healthy"], true);
 }
 
+/// Picking by geometry from the CLI (#1636): `inspect --edges` and
+/// `--faces`, and `query:` where a reference is taken, written as names.
+#[test]
+fn queries_pick_edges_and_faces_from_the_cli() {
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    p.ok(&["part", "create", "housing"]);
+    p.ok(&[
+        "feature",
+        "add",
+        "housing",
+        "box",
+        "--id",
+        "flange",
+        "--param",
+        "x=80",
+        "--param",
+        "y=80",
+        "--param",
+        "z=10",
+        "--origin=-40,-40,0",
+    ]);
+    p.ok(&[
+        "feature",
+        "add",
+        "housing",
+        "cylinder",
+        "--id",
+        "boss",
+        "--radius",
+        "25",
+        "--param",
+        "height=30",
+        "--origin",
+        "0,0,10",
+        "--operation",
+        "join",
+        "--target",
+        "flange",
+    ]);
+    let v = p.ok(&[
+        "inspect",
+        "housing",
+        "--edges",
+        "type=circle radius=25mm z=10mm",
+    ]);
+    assert_eq!(v["count"], 1, "{v}");
+    let root = v["matches"][0]["reference"].as_str().unwrap().to_owned();
+    assert_eq!(v["matches"][0]["centre_value"], "(0 mm, 0 mm, 10 mm)");
+    let v = p.ok(&[
+        "inspect",
+        "housing",
+        "--faces",
+        "type=plane normal=+z z=max",
+    ]);
+    assert_eq!(v["count"], 1, "{v}");
+    let f = p.ok(&[
+        "feature",
+        "add",
+        "housing",
+        "fillet",
+        "--id",
+        "root",
+        "--radius",
+        "3",
+        "--edge",
+        "query:type=circle radius=25mm z=10mm",
+    ]);
+    assert_eq!(
+        f["feature"]["groups"][0]["edges"],
+        serde_json::json!([root])
+    );
+    // One face where two match: refused with both, never guessed.
+    let e = p.fails(
+        &[
+            "feature",
+            "add",
+            "housing",
+            "sketch",
+            "--face",
+            "query:type=plane normal=+z",
+        ],
+        "reference_query_ambiguous",
+        1,
+    );
+    assert_eq!(e["details"]["matches"].as_array().unwrap().len(), 2);
+    p.fails(
+        &["inspect", "housing", "--edges", "colour=red"],
+        "query_invalid",
+        1,
+    );
+    // Edited to a query: written as the names it matches.
+    let e = p.ok(&[
+        "feature",
+        "edit",
+        "housing",
+        "root",
+        "--edge",
+        "query:type=circle radius=25mm z=max",
+    ]);
+    assert_eq!(
+        e["feature"]["groups"][0]["edges"].as_array().unwrap().len(),
+        1,
+        "{e}"
+    );
+}
+
 #[test]
 fn sketches_are_drawn_from_the_cli() {
     let p = Pair::new();
@@ -860,6 +1049,19 @@ fn sketches_are_drawn_from_the_cli() {
     let g = p.ok(&["sketch", "get", "p", "s"]);
     assert_eq!(g["entities"]["l1"]["polyline"].as_array().unwrap().len(), 2);
     assert_eq!(g["constraints"]["d1"]["label"]["text"], "20 mm");
+    // `sketch show` is `sketch get` (#1945), flags and all, and its help
+    // says so.
+    assert_eq!(p.ok(&["sketch", "show", "p", "s"]), g);
+    assert_eq!(
+        p.ok(&["sketch", "show", "p", "s", "--quality", "fine"]),
+        p.ok(&["sketch", "get", "p", "s", "--quality", "fine"])
+    );
+    let help = std::process::Command::new(env!("CARGO_BIN_EXE_ryucad"))
+        .args(["sketch", "--help"])
+        .output()
+        .unwrap();
+    let help = String::from_utf8(help.stdout).unwrap();
+    assert!(help.contains("[alias: show]"), "{help}");
     p.fails(
         &["sketch", "get", "p", "s", "--quality", "best"],
         "invalid_param",
@@ -1622,6 +1824,8 @@ fn every_protocol_method_has_a_command() {
         ("release.sync", &["release", "sync"]),
         ("release.package", &["release", "package"]),
         ("release.package.verify", &["release", "package", "verify"]),
+        ("manufacture.set", &["manufacture", "set"]),
+        ("manufacture.package", &["manufacture", "package"]),
         ("release.propose", &["release", "propose"]),
         ("release.obsolete", &["release", "obsolete"]),
         ("sketch.edit", &["sketch", "edit"]),
@@ -1852,7 +2056,7 @@ fn feature_types_lists_what_each_type_takes() {
     let types = all["types"].as_array().unwrap();
     assert_eq!(
         types[0],
-        json!({"type": "box", "fields": ["params", "placement", "operation", "targets"],
+        json!({"type": "box", "fields": ["params", "placement", "operation", "targets", "align"],
                "body": null, "founds": "when_new"})
     );
     let names: Vec<&str> = types.iter().map(|t| t["type"].as_str().unwrap()).collect();
@@ -3022,6 +3226,146 @@ fn merges_through_the_cli() {
     assert_eq!(code, 0, "{v}");
     let (_, v) = p.run_in(&p.daemon, "", &["merge", "status"]);
     assert_eq!(v["result"]["conflicts"][0]["id"], id);
+}
+
+#[test]
+fn manufacture_set_from_the_cli_and_undone() {
+    let p = Pair::new();
+    p.ok(&["init"]);
+    p.ok(&["part", "create", "p"]);
+    let v = p.ok(&[
+        "manufacture",
+        "set",
+        "p",
+        "--process",
+        "cnc",
+        "--material",
+        "Aluminum 6061-T6",
+        "--finish",
+        "anodized",
+    ]);
+    assert_eq!(
+        v["manufacture"],
+        json!({"finish": "anodized", "material": "Aluminum 6061-T6", "process": "cnc"})
+    );
+    p.fails(
+        &["manufacture", "set", "p", "--process", "laser"],
+        "invalid_param",
+        1,
+    );
+    let v = p.ok(&["manufacture", "set", "p", "--finish", ""]);
+    assert_eq!(v["manufacture"]["finish"], Value::Null);
+    // The daemon logged it: one undo takes the last write back.
+    let (code, u) = p.run_in(&p.daemon, "", &["undo"]);
+    assert_eq!(code, 0, "{u}");
+    let text = fs::read_to_string(p.daemon.join("parts/p/manufacture.json")).unwrap();
+    assert!(text.contains("\"finish\": \"anodized\""), "{text}");
+}
+
+#[test]
+fn manufacture_package_from_the_cli_is_the_same_bytes_both_ways() {
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    // One project ID both ways, so revisions and the summaries agree.
+    p.write(
+        "ryucad.json",
+        "{\n  \"default_unit\": \"mm\",\n  \"format\": 2,\n  \"kind\": \"ryucad.project\",\n  \"project\": \"0123456789abcdef0123456789abcdef\"\n}\n",
+    );
+    p.ok(&["part", "create", "housing"]);
+    p.ok(&[
+        "feature", "add", "housing", "box", "--id", "b", "--param", "x=30", "--param", "y=30",
+        "--param", "z=20",
+    ]);
+    p.ok(&["props", "set", "housing", "number=300-0001"]);
+    p.ok(&[
+        "manufacture",
+        "set",
+        "housing",
+        "--material",
+        "PLA",
+        "--colour",
+        "white",
+    ]);
+    let v = p.ok(&[
+        "manufacture",
+        "package",
+        "housing",
+        "--for",
+        "jlc3dp",
+        "--quantity",
+        "5",
+    ]);
+    assert_eq!(v["file_name"], "300-0001-working-jlc3dp.zip");
+    assert_eq!(v["warnings"][0]["code"], "manufacture_unreleased");
+    let zip = fs::read(p.direct.join("300-0001-working-jlc3dp.zip")).unwrap();
+    assert_eq!(
+        zip,
+        fs::read(p.daemon.join("300-0001-working-jlc3dp.zip")).unwrap()
+    );
+    // --out, again the same bytes.
+    p.ok(&[
+        "manufacture",
+        "package",
+        "housing",
+        "--for",
+        "jlc3dp",
+        "--quantity",
+        "5",
+        "--out",
+        "h.zip",
+    ]);
+    assert_eq!(fs::read(p.daemon.join("h.zip")).unwrap(), zip);
+    p.fails(
+        &[
+            "manufacture",
+            "package",
+            "housing",
+            "--for",
+            "jlc3dp",
+            "--process",
+            "cnc",
+        ],
+        "invalid_param",
+        1,
+    );
+    // A plate with a boss is no sheet at all; the housing, a flat sheet to
+    // the recognizer, would be taken as one (Task 11's narrowed D10).
+    p.ok(&["part", "create", "bossed"]);
+    p.ok(&[
+        "feature", "add", "bossed", "box", "--id", "blk", "--param", "x=40", "--param", "y=30",
+        "--param", "z=2",
+    ]);
+    p.ok(&[
+        "feature",
+        "add",
+        "bossed",
+        "cylinder",
+        "--id",
+        "boss",
+        "--param",
+        "radius=3",
+        "--param",
+        "height=10",
+        "--origin",
+        "20,15,0",
+        "--operation",
+        "join",
+        "--target",
+        "blk",
+    ]);
+    p.fails(
+        &[
+            "manufacture",
+            "package",
+            "bossed",
+            "--for",
+            "jlccnc",
+            "--process",
+            "sheet_metal",
+        ],
+        "manufacture_not_sheet",
+        1,
+    );
 }
 
 #[test]
@@ -7567,6 +7911,7 @@ fn sections_from_the_cli() {
     };
     assert_eq!(
         cut(&["section", "xy", "--offset", "5", "--flip"]),
+        // A plane keeps no unit sibling (#1637): it is read back strictly.
         json!([{"origin_m": [0.0, 0.0, 0.005], "normal": [0.0, 0.0, -1.0]}])
     );
     assert_eq!(
@@ -12203,6 +12548,78 @@ fn print_request_is_the_op_a_batch_takes() {
         e["message"].as_str().unwrap().contains("sends no request"),
         "{e}"
     );
+}
+
+/// #1196: ryucad's JSON flags read `@FILE` relative to `-C`'s folder
+/// and `-` from stdin, sending what the inline JSON sends; a text value
+/// from a file or stdin loses its line ending; stdin is read once.
+#[test]
+fn json_flags_read_files_and_stdin() {
+    let dir = tempfile::tempdir().unwrap();
+    let sub = dir.path().join("sub");
+    fs::create_dir(&sub).unwrap();
+    let drives = r#"[{"mate": "hinge", "angle": {"from": "-6 deg", "to": "6 deg"}}]"#;
+    fs::write(sub.join("drives.json"), drives).unwrap();
+    let print = |args: &[&str], stdin: &str| -> Value {
+        let out = Command::cargo_bin("ryucad")
+            .unwrap()
+            .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+            .env("RYUCAD_NO_DAEMON", "1")
+            .env("RYUCAD_RUNTIME_DIR", dir.path().join("run"))
+            .env("RYUCAD_CONFIG_DIR", dir.path().join("config"))
+            .current_dir(dir.path())
+            .args(args)
+            .write_stdin(stdin)
+            .output()
+            .unwrap();
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let save = [
+        "--print-request",
+        "motion",
+        "save",
+        "arm",
+        "swing",
+        "--drives",
+    ];
+    let inline = print(&[&save[..], &[drives]].concat(), "");
+    assert_eq!(inline["result"]["method"], "motion.save", "{inline}");
+    let file = print(&[&["-C", "sub"][..], &save, &["@drives.json"]].concat(), "");
+    assert_eq!(file, inline);
+    let piped = print(&[&save[..], &["-"]].concat(), drives);
+    assert_eq!(piped, inline);
+    // Relative to -C's folder, not the process's: not found without it.
+    let e = print(&[&save[..], &["@drives.json"]].concat(), "");
+    assert_eq!(e["error"]["code"], "io", "{e}");
+    // A value that isn't JSON is its text, line ending dropped; JSON is JSON.
+    let id = "parts/p/features/b.json#/params/x";
+    let resolve = ["--print-request", "merge", "resolve", id, "--value", "-"];
+    let v = print(&resolve, "13 mm\n");
+    assert_eq!(
+        v["result"]["params"]["resolutions"][0]["value"], "13 mm",
+        "{v}"
+    );
+    let v = print(&resolve, "{\"a\": 1}\n");
+    assert_eq!(
+        v["result"]["params"]["resolutions"][0]["value"],
+        json!({"a": 1}),
+        "{v}"
+    );
+    // Stdin once a command.
+    let e = print(
+        &[
+            "--print-request",
+            "assembly",
+            "solve",
+            "arm",
+            "--mate",
+            "-",
+            "--mate",
+            "-",
+        ],
+        r#"{"form": "revolute"}"#,
+    );
+    assert_eq!(e["error"]["code"], "invalid_param", "{e}");
 }
 
 #[test]

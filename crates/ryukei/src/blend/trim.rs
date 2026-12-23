@@ -115,6 +115,64 @@ fn surface_of(
     Ok(s)
 }
 
+/// The trim curve's branch where no trace certifies its way through the
+/// double point `q` (#1882): of the four ways out of `q` the surfaces'
+/// second fundamental forms give ([`intersect::double_rays`]), the one
+/// heading most nearly towards the vertex `vp`, ahead of the next by a
+/// clear margin, and its branch from `q`
+/// ([`intersect::from_double_point`]). `Ok(None)` where either can't be
+/// had; the intersector's own failures pass through, for the trim to
+/// refuse at its vertex ([`refusal`]).
+fn double_start(
+    surfaces: &[Surface; 2],
+    q: Point3,
+    vp: Point3,
+    region: &Box3,
+    meter: &crate::work::Meter,
+) -> Result<Option<intersect::Branch>, Failure> {
+    let Some(toward) = (vp - q).normalize() else {
+        return Ok(None);
+    };
+    let toward = toward.get();
+    let e = surfaces[0].project(q).param;
+    let ev = surfaces[0].eval(e.0, e.1);
+    let Some(rays) = intersect::double_rays(&surfaces[0], &surfaces[1], q, ev.du.cross(ev.dv))
+    else {
+        return Ok(None);
+    };
+    let mut cos: Vec<(f64, usize)> = rays
+        .iter()
+        .enumerate()
+        .map(|(i, r)| (r.dot(toward), i))
+        .collect();
+    cos.sort_by(|x, y| y.0.total_cmp(&x.0));
+    // The choice is the topology's: refused unless clearly first.
+    if (cos[0].0 - cos[1].0).partial_cmp(&1e-3) != Some(core::cmp::Ordering::Greater) {
+        return Ok(None);
+    }
+    let ray = rays[cos[0].1];
+    meter.capped_by(DOUBLE_START_CAP, || {
+        intersect::from_double_point(&surfaces[0], &surfaces[1], q, ray, region, meter)
+    })
+}
+
+/// The most a trim's start from its double point may spend
+/// ([`double_start`]): it runs only where the meet was `Uncertain`, which
+/// refuses without it, so past the cap the trim refuses as it did. A
+/// squircle's rim written to two decimals, its joints kinked 1e-3 rad,
+/// met uncertain at every trim and spent up to 10.65M units in one
+/// start that found nothing (42.9M units and 41 s to
+/// refuse, where 4 s refused before 33.B).
+const DOUBLE_START_CAP: u64 = 1 << 20;
+
+/// A trim's refusal at its vertex `at`, for an intersector's failure.
+fn refusal(f: Failure, at: crate::name::Name) -> Error {
+    match f {
+        Failure::Unsupported => BlendError::Unsupported { at }.into(),
+        Failure::Uncertain => BlendError::Uncertain { at }.into(),
+    }
+}
+
 /// The trim at `v`, between the chain ends there.
 fn trim(
     body: &Body,
@@ -180,7 +238,11 @@ fn trim(
         Ok(SurfaceHit::Coincident { .. }) | Err(Failure::Unsupported) => {
             return Err(unsupported());
         }
-        Err(Failure::Uncertain) => return Err(uncertain()),
+        Err(Failure::Uncertain) => match double_start(&surfaces, q, vp, &region, meter) {
+            Ok(Some(b)) => vec![b],
+            Ok(None) => return Err(uncertain()),
+            Err(f) => return Err(refusal(f, at)),
+        },
     };
     // Both surfaces touch the shared face where their rails cross, so two
     // branches cross there (or one passes twice): the trim curve leaves
@@ -435,4 +497,25 @@ pub(crate) fn rails_cross(
         }
     }
     best.map(|b| b.1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A trim refused from its double point names its own vertex, never a
+    /// placeholder (#1955's review: `double_start` named `from_u128(0)`).
+    #[test]
+    fn a_double_point_refusal_names_the_trim_vertex() {
+        let at = crate::name::Name::from_u128(0x1882);
+        for (f, want) in [
+            (Failure::Unsupported, BlendError::Unsupported { at }),
+            (Failure::Uncertain, BlendError::Uncertain { at }),
+        ] {
+            assert_eq!(
+                format!("{:?}", refusal(f, at)),
+                format!("{:?}", Error::from(want))
+            );
+        }
+    }
 }
