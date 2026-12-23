@@ -1543,6 +1543,7 @@ fn live_equals_a_rebuild_after_every_edit() {
         "drc_component_spacing",
         "placement_orientation",
         "placement_side",
+        "drc_under_part",
         "jumper_state_mismatch",
     ] {
         assert!(
