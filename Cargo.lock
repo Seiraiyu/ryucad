@@ -5243,6 +5243,7 @@ dependencies = [
 name = "ryueda-app"
 version = "0.0.0"
 dependencies = [
+ "blake3",
  "bytemuck",
  "eframe",
  "egui_kittest",

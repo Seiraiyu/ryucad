@@ -1451,6 +1451,15 @@ impl Window {
         std::mem::take(&mut self.open_library)
     }
 
+    /// View > 3D (ryueda 19.F): the 3D tile opened on the board shown.
+    pub fn open_3d(&mut self) {
+        self.view3d.asked_open = true;
+    }
+
+    pub fn take_open_3d(&mut self) -> bool {
+        std::mem::take(&mut self.view3d.asked_open)
+    }
+
     /// The Library tile's filter moved: its conditions searched again
     /// when they changed, the rows narrowed to what the search finds.
     pub fn library_search(&mut self) {

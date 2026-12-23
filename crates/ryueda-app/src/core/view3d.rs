@@ -886,6 +886,8 @@ pub struct View3d {
     pub mesh_errors: BTreeMap<String, Value>,
     pub orbit: Option<Orbit>,
     pub controls: Controls,
+    /// The tile was asked for ([`crate::core::window::Window::open_3d`]).
+    pub asked_open: bool,
 }
 
 impl View3d {
@@ -1117,6 +1119,19 @@ impl Orbit {
             }
         }
         m
+    }
+
+    /// Where `p` shows in a view `aspect` wide, in normalised device
+    /// coordinates (x right, y up); `None` behind the eye.
+    pub fn project(&self, p: [f64; 3], aspect: f64) -> Option<[f64; 2]> {
+        let (r, u, f) = self.basis();
+        let d = sub(p, self.eye());
+        let z = dot(d, f);
+        if z <= 0.0 {
+            return None;
+        }
+        let t = ryu_math::tan(FOV / 2.0);
+        Some([dot(d, r) / (z * t * aspect), dot(d, u) / (z * t)])
     }
 
     /// The ray through `ndc` (x right, y up, each -1 to 1) in a view
@@ -1540,6 +1555,13 @@ pub(crate) mod tests {
             "{before:?} {after:?}"
         );
         assert!((o.distance - 0.05).abs() < 1e-12);
+        // A point projected and cast back lies on its ray.
+        let p = [0.003, -0.002, 0.0];
+        let q = o.project(p, 1.5).unwrap();
+        let r = o.ray(q, 1.5);
+        let t = -r.origin[2] / r.dir[2];
+        let at = add(r.origin, mul(r.dir, t));
+        assert!((0..3).all(|k| (at[k] - p[k]).abs() < 1e-9), "{at:?}");
     }
 
     #[test]

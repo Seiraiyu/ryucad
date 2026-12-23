@@ -35,6 +35,9 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 winit = { version = "0.30", default-features = false, features = ["wayland-csd-adwaita"] }
 
 [dev-dependencies]
+# Only for the buck's modelled footprints shared with ryueda's tests
+# (`tests/support/buck_models.rs` hashes its models); ryueda has it.
+blake3 = { version = "1", features = ["pure"] }
 # Only for the breakout fixture shared with ryueda's tests
 # (`tests/support/draw.rs` measures pin names with the engine's font).
 ryusch = { path = "../ryusch" }
