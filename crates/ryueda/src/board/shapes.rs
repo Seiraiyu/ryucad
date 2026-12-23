@@ -106,8 +106,9 @@ pub struct HoleInfo {
     /// The copper layers it passes through, by index: the whole board
     /// but for a blind or buried via's.
     pub span: (usize, usize),
-    /// The layers a back-drill strips its plating from (ryueda 16.F).
-    pub backdrilled: Option<(usize, usize)>,
+    /// The layers a back-drill strips its plating from, and the
+    /// back-drill's diameter (ryueda 16.F).
+    pub backdrilled: Option<((usize, usize), i64)>,
 }
 
 /// What a drill belongs to.
@@ -1715,7 +1716,7 @@ fn file_entry(
                 plated: true,
                 of: HoleOf::Via(vid.clone()),
                 span: (from, to),
-                backdrilled: via.backdrilled(n),
+                backdrilled: via.backdrilled(n).zip(via.backdrill_drill_nm()),
             });
             piece.vias.push(ViaInfo {
                 id: vid.clone(),
@@ -4462,7 +4463,7 @@ pub(crate) mod tests {
             .iter_mut()
             .find(|h| h.of == HoleOf::Via(crate::id::Id::parse("v", "via").unwrap()))
             .unwrap();
-        v.backdrilled = Some((2, 3));
+        v.backdrilled = Some(((2, 3), 500 * UM));
         assert_eq!(opens(&s), 1, "in2 no longer joins v's barrel");
     }
 }

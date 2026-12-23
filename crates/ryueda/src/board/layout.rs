@@ -371,7 +371,7 @@ pub fn put_holes(n: usize, holes: &[HoleInfo], out: &mut BTreeMap<Key, Hole>) {
                 shape: h.shape,
                 span: (h.span.0, h.span.1.min(n - 1)),
                 plated: h.plated,
-                backdrilled: h.backdrilled.into_iter().collect(),
+                backdrilled: h.backdrilled.map(|(s, _)| s).into_iter().collect(),
             },
         );
     }
