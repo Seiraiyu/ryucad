@@ -4041,10 +4041,6 @@ fn dispatch(
                     v["against"] = d;
                     Ok(v)
                 }
-                (Err(mut e), Some(d)) if e.code == Code::CheckFailed => {
-                    e.details["report"]["against"] = d;
-                    Err(e)
-                }
                 (r, _) => r,
             }
         }

@@ -11186,7 +11186,15 @@ pub fn main() -> ExitCode {
     }
     let mut warnings = Vec::new();
     let outcome = run(&cli, &mut warnings);
-    finish(outcome, warnings, cli.pretty)
+    // `check` answers its report passing or not (ryueda 22.F); a report
+    // that doesn't pass still exits 1, for scripts and hooks.
+    let failed = matches!(cli.command, Command::Check { .. })
+        && outcome.as_ref().is_ok_and(|v| v["passed"] == false);
+    let code = finish(outcome, warnings, cli.pretty);
+    if failed {
+        return ExitCode::from(1);
+    }
+    code
 }
 
 /// `ryueda git merge-driver`: merges, writes over `ours`, and exits 0 when

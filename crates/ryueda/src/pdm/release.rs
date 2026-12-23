@@ -1482,11 +1482,8 @@ mod tests {
             None,
             &Default::default(),
         )
-        .unwrap_err();
-        assert!(
-            e.details["report"]["release"]
-                .as_array()
-                .is_some_and(|l| !l.is_empty())
-        );
+        .unwrap();
+        assert_eq!(e["passed"], false, "{e}");
+        assert!(e["release"].as_array().is_some_and(|l| !l.is_empty()));
     }
 }

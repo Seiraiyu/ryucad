@@ -300,7 +300,7 @@ fn the_rp2040s_review_round_finds_every_seeded_fault() {
     }
     ryueda(&rp, &["board", "via", "delete", id, "stubv"]);
     let c = envelope(&rp, &["check"]);
-    let review = &c["error"]["details"]["report"]["review"];
+    let review = &c["result"]["review"];
     assert!(
         review
             .as_array()

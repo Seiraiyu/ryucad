@@ -3624,11 +3624,7 @@ fn netlists_and_erc_are_bit_exact() {
     .unwrap();
     let report = |threads| {
         let v = ryueda_out(&lib, threads, &["check"], &env);
-        if v["ok"] == true {
-            v["result"]["supply"].clone()
-        } else {
-            v["error"]["details"]["report"]["supply"].clone()
-        }
+        v["result"]["supply"].clone()
     };
     let supply = report(1);
     assert_eq!(report(8), supply);

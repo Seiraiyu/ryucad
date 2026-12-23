@@ -192,6 +192,15 @@ impl Pair {
         self.ok_in("board", args)
     }
 
+    /// `check` (or `args` of it) that doesn't pass (ryueda 22.F): its
+    /// report, answered as a result both ways, the CLI exiting 1.
+    fn check_fails(&self, args: &[&str]) -> Value {
+        let (c, v) = self.both_in("board", args);
+        assert_eq!((c, &v["ok"]), (1, &json!(true)), "{args:?}: {v}");
+        assert_eq!(v["result"]["passed"], false, "{args:?}: {v}");
+        v["result"].clone()
+    }
+
     fn fails(&self, args: &[&str], code: &str, exit: i32) -> Value {
         let (c, v) = self.both_in("board", args);
         assert_eq!(
@@ -5265,16 +5274,13 @@ fn testbench_findings_are_waived_by_their_ids() {
     assert_eq!(unused(&p), ["sim:div"]);
 }
 
-/// `check`'s report, whether it passed or failed.
+/// `check`'s report, whether it passed or failed (its result either
+/// way since ryueda 22.F, the CLI exiting 1 when it fails).
 fn check_report(p: &Pair, args: &[&str]) -> Value {
     let (code, v) = p.both_in("board", args);
-    match code {
-        0 => v["result"].clone(),
-        _ => {
-            assert_eq!(v["error"]["code"], "check_failed", "{v}");
-            v["error"]["details"]["report"].clone()
-        }
-    }
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(code == 0, v["result"]["passed"] == true, "{v}");
+    v["result"].clone()
 }
 
 /// `check --sims` (ryueda 12.C), in process and through the daemon: every
@@ -6626,8 +6632,8 @@ fn netlists_from_the_cli() {
         "--refdes",
         "R9",
     ]);
-    let e = p.fails(&["check"], "check_failed", 1);
-    let erc = &e["details"]["report"]["erc"]["designs"][0]["findings"];
+    let e = p.check_fails(&["check"]);
+    let erc = &e["erc"]["designs"][0]["findings"];
     assert!(
         erc.as_array()
             .unwrap()
@@ -6636,11 +6642,8 @@ fn netlists_from_the_cli() {
         "{e}"
     );
     p.write("board/rails/x.json", "{");
-    let e = p.fails(&["check"], "check_failed", 1);
-    assert_eq!(
-        e["details"]["report"]["faults"][0]["details"]["path"],
-        "rails/x.json"
-    );
+    let e = p.check_fails(&["check"]);
+    assert_eq!(e["faults"][0]["details"]["path"], "rails/x.json");
     // A broken file refuses the design, naming it.
     p.write("board/blocks/pu/components/r.json", "{");
     let e = p.fails(&["netlist"], "invalid_json", 1);
@@ -7828,9 +7831,9 @@ fn check_judges_the_symbols_a_project_draws() {
     assert!(sym.iter().all(|f| f["severity"] == "warning"));
     assert!(report["warnings"].as_u64().unwrap() >= sym.len() as u64);
     p.ok(&["lint", "configure", "--severity", "sym_shape=error"]);
-    let e = p.fails(&["check"], "check_failed", 1);
+    let e = p.check_fails(&["check"]);
     assert!(
-        e["details"]["report"]["symbols"]
+        e["symbols"]
             .as_array()
             .unwrap()
             .iter()
@@ -7915,7 +7918,7 @@ fn lint_preferences_from_the_cli() {
     );
     // A rule made an error fails the check.
     p.ok(&["lint", "configure", "--severity", "sch_out_of_line=error"]);
-    p.fails(&["check"], "check_failed", 1);
+    p.check_fails(&["check"]);
     // Every preference back to its default: the file goes, the check passes.
     p.ok(&[
         "lint",
@@ -8995,11 +8998,7 @@ fn the_jlc_catalogue_from_the_cli() {
         "100",
     ]);
     let (_, v) = p.both_in("board", &["check"]);
-    let report = if v["ok"] == true {
-        &v["result"]
-    } else {
-        &v["error"]["details"]["report"]
-    };
+    let report = &v["result"];
     let codes: Vec<&str> = report["supply"]
         .as_array()
         .unwrap()
@@ -9644,7 +9643,7 @@ fn the_look_is_linted() {
     let c = p.ok(&["check"]);
     assert!(!c["style"].as_array().unwrap().is_empty(), "{c}");
     p.ok(&["lint", "configure", "--severity", "sch_contrast=error"]);
-    p.fails(&["check"], "check_failed", 1);
+    p.check_fails(&["check"]);
     assert!(
         p.ok(&["lint"])["rules"]
             .as_array()
@@ -11712,24 +11711,14 @@ fn every_board_write_answers_what_it_did_to_drc() {
 #[test]
 fn check_has_a_boards_section_only_with_boards() {
     let p = Pair::breakout();
-    let report = |v: (i32, Value)| -> Value {
-        if v.1["ok"] == true {
-            v.1["result"].clone()
-        } else {
-            v.1["error"]["details"]["report"].clone()
-        }
-    };
+    let report = |v: (i32, Value)| -> Value { v.1["result"].clone() };
     let before = report(p.both_in("board", &["check"]));
     assert!(before.get("boards").is_none(), "{before}");
     p.ok(&[
         "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
     ]);
     let (code, v) = p.both_in("board", &["check"]);
-    assert_eq!(
-        (code, &v["error"]["code"]),
-        (1, &json!("check_failed")),
-        "{v}"
-    );
+    assert_eq!((code, &v["result"]["passed"]), (1, &json!(false)), "{v}");
     let r = report((code, v));
     let main = &r["boards"][0];
     assert_eq!(main["board"], "board/main");
@@ -12378,11 +12367,7 @@ fn the_breakout_board_is_clean_and_exports() {
     assert_breakout_silk_only(&d["findings"]);
     assert_eq!(d["incomplete"], false, "{d}");
     let (_, v) = p.both_in("board", &["check"]);
-    let report = if v["ok"] == true {
-        &v["result"]
-    } else {
-        &v["error"]["details"]["report"]
-    };
+    let report = &v["result"];
     let ours = report["boards"]
         .as_array()
         .unwrap()
@@ -15433,9 +15418,7 @@ fn a_hand_edited_route_with_a_bad_net_is_a_fault_that_check_reports() {
     );
     let (code, v) = p.both_in("board", &["check"]);
     assert_eq!(code, 1, "{v}");
-    let faults = v["error"]["details"]["report"]["faults"]
-        .as_array()
-        .unwrap();
+    let faults = v["result"]["faults"].as_array().unwrap();
     assert!(
         faults.iter().any(|f| f["code"] == "board_net_not_found"
             && f["details"]["path"] == "boards/main/tracks/t9.json"),
@@ -16147,11 +16130,7 @@ fn findings_waived_from_the_cli() {
         "{s}"
     );
     let (_, v) = p.both_in("board", &["check"]);
-    let creport = if v["ok"] == true {
-        &v["result"]
-    } else {
-        &v["error"]["details"]["report"]
-    };
+    let creport = &v["result"];
     let ours = creport["boards"]
         .as_array()
         .unwrap()
@@ -17887,7 +17866,7 @@ fn the_bucks_fabrication_document_from_the_cli() {
     assert_eq!(docs["warnings"], 2, "{report}");
     assert_eq!(docs["findings"][0]["details"]["field"], "lot", "{report}");
     p.ok(&["lint", "configure", "--severity", "dwg_field_missing=error"]);
-    p.fails(&["check"], "check_failed", 1);
+    p.check_fails(&["check"]);
     p.ok(&[
         "lint",
         "configure",
@@ -21980,7 +21959,7 @@ fn an_adopted_finding_clears_when_its_check_stops_reporting_it() {
     let shown = p.ok(&["review", "record", "show", "r1"]);
     assert_eq!(shown["findings"][0]["cleared"], false, "{shown}");
     let (_, c) = p.both_in("board", &["check"]);
-    let report = c["error"]["details"]["report"].clone();
+    let report = c["result"].clone();
     assert_eq!(review(&report).len(), 1, "{c}");
     // The pin connected again: its check no longer reports it.
     p.ok(&["connect", "breakout/r1/1", "SDA"]);
@@ -21991,11 +21970,7 @@ fn an_adopted_finding_clears_when_its_check_stops_reporting_it() {
     let shown = p.ok(&["review", "record", "show", "r1"]);
     assert_eq!(shown["findings"][0]["cleared"], true, "{shown}");
     let (_, c) = p.both_in("board", &["check"]);
-    let report = if c["ok"] == true {
-        c["result"].clone()
-    } else {
-        c["error"]["details"]["report"].clone()
-    };
+    let report = c["result"].clone();
     assert_eq!(review(&report), Vec::<Value>::new(), "{c}");
     assert_eq!((bytes(&p.direct), bytes(&p.daemon)), before);
     let r = p.ok(&["review", "record", "resolve", "r1", &fid]);
@@ -22398,6 +22373,31 @@ fn a_board_finding_is_adopted_with_board() {
     assert_eq!(rec["from"], json!({"check": "drc", "id": from}), "{a}");
 }
 
+/// `check` answers its report as a result (ryueda 22.F, #1559's
+/// neighbour): failing, the CLI prints it with `passed: false` and exits
+/// 1, and the daemon's answer is not an error.
+#[test]
+fn check_answers_a_failing_report_and_exits_1() {
+    let p = Pair::breakout();
+    p.write("board/rails/x.json", "{");
+    for top in [&p.direct, &p.daemon] {
+        let (code, v) = p.run_in(top, "board", &["check"]);
+        assert_eq!(code, 1, "{v}");
+        assert_eq!(v["ok"], true, "{v}");
+        assert_eq!(v["result"]["passed"], false, "{v}");
+        assert!(v["result"]["errors"].as_u64().unwrap() > 0, "{v}");
+        assert_eq!(v["result"]["schema"], 3, "{v}");
+    }
+}
+
+#[test]
+fn check_passes_with_passed_true() {
+    let p = Pair::breakout();
+    let c = p.ok(&["check"]);
+    assert_eq!(c["passed"], true, "{c}");
+    assert_eq!(c["errors"], 0, "{c}");
+}
+
 /// A recorded finding takes the code of any check (ryueda 22.F): ERC's,
 /// a part's, DRC's, PI's, a built-in rule's, a testbench measure's; a
 /// code no check reports is refused.
@@ -22522,7 +22522,7 @@ fn the_bucks_review_checks_records_and_brief() {
             {"id": "x", "message": "m", "select": {"category": "resistor"},
              "require": {"pulled_to": {"rail": "+5V"}}}]}"#,
     );
-    let e = p.fails(&["check"], "check_failed", 1);
+    let e = p.check_fails(&["check"]);
     assert!(
         e.to_string().contains("pulled_to needs pins or nets"),
         "{e}"
@@ -22570,8 +22570,8 @@ fn the_bucks_review_checks_records_and_brief() {
     bad[11] = "buck/r99";
     p.fails(&bad, "ref_unresolved", 1);
     // `check` lists the open error until it is waived.
-    let e = p.fails(&["check"], "check_failed", 1);
-    let review = &e["details"]["report"]["review"];
+    let e = p.check_fails(&["check"]);
+    let review = &e["review"];
     assert_eq!(review[0]["code"], "review_divider_ratio", "{e}");
     assert_eq!(review[0]["details"]["finding"], json!(fid));
     p.fails(
@@ -23033,8 +23033,8 @@ fn comments_requests_and_assumptions_on_the_buck() {
     ]);
     p.ok(&["board", "unplace", "buck", "R22"]);
     // (R22 unplaced is the board's error; the comment is a warning.)
-    let e = p.fails(&["check"], "check_failed", 1);
-    let c = &e["details"]["report"];
+    let e = p.check_fails(&["check"]);
+    let c = &e;
     assert_eq!(c["comments"][0]["code"], "comment_outdated", "{c}");
     let s = p.ok(&["comment", "show", "c3"]);
     assert_eq!(s["outdated"][0]["why"], "gone", "{s}");
@@ -24900,11 +24900,12 @@ fn demo_carried(rec: &Value) -> Vec<(&str, &str)> {
     v
 }
 
-/// A command's report: its result, or the report a `check_failed` carries.
+/// A command's report: its result (`check`'s, passing or not, since
+/// ryueda 22.F), or the report a `check_failed` carries.
 fn report_of(p: &Pair, args: &[&str]) -> Value {
     let (code, v) = p.both_in("board", args);
     match code {
-        0 => v["result"].clone(),
+        _ if v["ok"] == true => v["result"].clone(),
         _ => {
             assert_eq!(v["error"]["code"], "check_failed", "{args:?}: {v}");
             v["error"]["details"]["report"].clone()
@@ -27600,8 +27601,8 @@ fn check_carries_rule_findings_as_lint_rule_and_never_personal_ones() {
         r#"{"kind":"ryueda.rule","format":1,"id":"caps","what":"Nets are named NOPE",
         "severity":"error","select":{"kind":"net"},"require":{"name":"NOPE"}}"#,
     );
-    let e = p.fails(&["check"], "check_failed", 1);
-    let schematic = e["details"]["report"]["schematic"].as_array().unwrap();
+    let e = p.check_fails(&["check"]);
+    let schematic = e["schematic"].as_array().unwrap();
     let f = schematic.iter().find(|f| f["code"] == "lint_rule").unwrap();
     assert_eq!(f["severity"], "error");
     assert_eq!(f["details"]["rule"], "project:caps");
@@ -27615,8 +27616,8 @@ fn check_carries_rule_findings_as_lint_rule_and_never_personal_ones() {
         r#"{"kind":"ryueda.rule","format":1,"id":"bad","what":"w",
         "select":{"kind":"track"},"require":{"name":"*"}}"#,
     );
-    let e = p.fails(&["check"], "check_failed", 1);
-    let schematic = e["details"]["report"]["schematic"].as_array().unwrap();
+    let e = p.check_fails(&["check"]);
+    let schematic = e["schematic"].as_array().unwrap();
     let f = schematic
         .iter()
         .find(|f| f["code"] == "rule_invalid")
@@ -27892,8 +27893,8 @@ fn a_floating_input_is_found() {
         refs.contains(&"u90/6".to_owned()),
         "C, a capacitor alone: {f:?}"
     );
-    let e = p.fails(&["check"], "check_failed", 1);
-    let in_check: Vec<&Value> = e["details"]["report"]["schematic"]
+    let e = p.check_fails(&["check"]);
+    let in_check: Vec<&Value> = e["schematic"]
         .as_array()
         .unwrap()
         .iter()

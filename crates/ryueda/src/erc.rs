@@ -1606,13 +1606,9 @@ pub fn check_project(
     if !comments.is_empty() {
         report["comments"] = json!(fault::list(&comments));
     }
-    if errors > 0 {
-        return Err(crate::error::Error::new(
-            Code::CheckFailed,
-            format!("check found {errors} error(s) and {warnings} warning(s)"),
-        )
-        .with("report", report));
-    }
+    // The report is the answer, passing or not (ryueda 22.F): the CLI
+    // exits 1 when it doesn't pass.
+    report["passed"] = json!(errors == 0);
     Ok(report)
 }
 
