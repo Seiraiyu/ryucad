@@ -156,6 +156,7 @@ pub mod skills;
 pub mod solid;
 pub mod standards;
 pub mod stdio;
+pub mod step_mesh;
 pub mod surface;
 pub mod sweep_view;
 #[cfg(test)]
