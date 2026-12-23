@@ -797,7 +797,7 @@ fn hash(
 /// What `sketch.get` and `sketch.solve` say of a laid-out text: its ink
 /// bounds in the sketch's frame and the model's (each box's two corners),
 /// the widest line's advance, the cap height, its lines and its outlined
-/// glyphs. Its polyline is drawn in 55.C.
+/// glyphs. Its `polylines` come from the drawing (`sketch_view`).
 fn text_report(p: &crate::text::Placed, at: &dyn Fn([f64; 2]) -> [f64; 3]) -> Value {
     let l = &p.layout;
     let mut v = json!({"advance": l.advance(), "height": l.height, "lines": l.lines,
@@ -1799,7 +1799,21 @@ pub fn get(
         }
     }
     for c in &drawing.curves {
-        entities[c.entity.as_str()]["polyline"] = json!(c.points);
+        let v = &mut entities[c.entity.as_str()];
+        if matches!(
+            solved.entities.get(&c.entity).map(|e| &e.geometry),
+            Some(Geometry::Text(_))
+        ) {
+            // A text is a polyline a contour, in glyph order.
+            if !v["polylines"].is_array() {
+                v["polylines"] = json!([]);
+            }
+            if let Some(a) = v["polylines"].as_array_mut() {
+                a.push(json!(c.points));
+            }
+        } else {
+            v["polyline"] = json!(c.points);
+        }
     }
     report_texts(&mut entities, &view.texts, &at);
     for (id, e) in &faults {
