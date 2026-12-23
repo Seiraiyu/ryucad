@@ -10651,13 +10651,17 @@ mod tests {
             for a in c.get_arguments() {
                 let id = a.get_id().as_str();
                 // `import kicad --footprints` is a folder, `libcomp sim set
-                // --pins` a comma list of pin numbers and `libcomp create
-                // --pins` a pin table's file (#1593), not JSON.
+                // --pins` a comma list of pin numbers, `libcomp create
+                // --pins` a pin table's file (#1593) and `sim create`, `sim
+                // edit` and `sim nets --scope` a block's instance path, not
+                // JSON.
                 let json = (a.get_long().is_some_and(|l| LONGS.contains(&l))
                     && !path.ends_with(" import kicad")
                     && !path.ends_with(" libcomp sim set")
                     && !path.ends_with(" libcomp create")
-                    && !(path.ends_with(" sim create") || path.ends_with(" sim edit")))
+                    && !(path.ends_with(" sim create")
+                        || path.ends_with(" sim edit")
+                        || path.ends_with(" sim nets")))
                     || (path.ends_with(" pdm configure") && id == "properties")
                     || (path.ends_with(" standards set") && id == "patch")
                     || (path.ends_with(" merge resolve") && id == "value");
