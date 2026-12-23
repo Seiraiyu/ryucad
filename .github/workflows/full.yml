@@ -393,7 +393,10 @@ jobs:
         run: cargo test -p ryu-copper --release --test poly_props
       - if: matrix.part != 1
         run: cargo test -p ryu-copper --release --test connect_props
-      - if: matrix.part != 2
+      # Not on macOS: its job ran past 330 minutes with every test passed,
+      # cancelled here (release 13); ubuntu's, arm's and windows' compile
+      # the benches.
+      - if: matrix.part != 2 && matrix.os != 'macos-latest'
         run: cargo bench --workspace --no-run
 
   release-only:
