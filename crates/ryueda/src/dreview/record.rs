@@ -580,12 +580,21 @@ pub fn close(
     status: Status,
     reason: Option<&str>,
 ) -> Result<Value> {
-    let p = session.project();
-    let (rid, before) = find(p, review)?;
+    let (rid, before) = find(session.project(), review).map(|(i, r)| (i, r.clone()))?;
     let Some(f) = before.findings.get(finding) else {
         return Err(not_found(review, Some(finding)));
     };
-    let reason = reason.map(str::trim).filter(|r| !r.is_empty());
+    let mut reason = reason.map(str::trim).filter(|r| !r.is_empty());
+    // A cleared adopted finding resolved without saying how: its check
+    // stopped reporting it (ryueda 22.F).
+    if status == Status::Resolved
+        && reason.is_none()
+        && f.status == Status::Open
+        && f.from.is_some()
+        && reads(session, Some(&before.design)).cleared(&rid, finding)
+    {
+        reason = Some("cleared");
+    }
     if status == Status::Waived && reason.is_none() {
         return Err(
             Error::new(Code::InvalidParam, "a waiver says why: give --reason")
@@ -609,19 +618,105 @@ pub fn close(
     write(session, &rid, &r, &format!("finding {finding} {what}"))
 }
 
-fn counts(r: &Review) -> Value {
+/// What an adopted finding reads now (ryueda 22.F): its check reports
+/// it still, no longer (`cleared`), or the testbench it came from wasn't
+/// run in this read (`sims_not_run`, which counts as before).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Read {
+    Reported,
+    Cleared,
+    SimsNotRun,
+}
+
+/// What each review's open adopted findings read now, by review and
+/// finding; a finding not here (not adopted, closed, or its checks
+/// couldn't say) reads as it always did. Computed once per read, from
+/// the session; nothing is written.
+#[derive(Clone, Debug, Default)]
+pub struct Reads(pub BTreeMap<(Id, String), Read>);
+
+impl Reads {
+    pub fn get(&self, review: &Id, finding: &str) -> Option<Read> {
+        self.0.get(&(review.clone(), finding.to_owned())).copied()
+    }
+
+    fn cleared(&self, review: &Id, finding: &str) -> bool {
+        self.get(review, finding) == Some(Read::Cleared)
+    }
+}
+
+/// [`Reads`] for every review (of `design`, or each), its checks read
+/// through the session's caches: the testbenches only as far as a cache
+/// holds their runs (`check --sims` and the brief run them first).
+pub fn reads(session: &mut Session, design: Option<&Id>) -> Reads {
+    let mut wanted: Vec<(Id, Review)> = session
+        .project()
+        .reviews
+        .iter()
+        .filter_map(|(id, l)| Some((id.clone(), l.item.as_ref().ok()?.clone())))
+        .filter(|(_, r)| design.is_none_or(|d| *d == r.design))
+        .filter(|(_, r)| {
+            r.findings
+                .values()
+                .any(|f| f.status == Status::Open && f.from.is_some())
+        })
+        .collect();
+    wanted.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut out = Reads::default();
+    let mut memo: BTreeMap<(Id, Option<Id>), Option<super::adopt::Reported>> = BTreeMap::new();
+    for (rid, r) in wanted {
+        let Ok(board) = review_board(session.project(), &r, None) else {
+            continue;
+        };
+        let key = (r.design.clone(), board.clone());
+        if !memo.contains_key(&key) {
+            let got = super::adopt::reported(session, &r.design, board.as_ref(), false).ok();
+            memo.insert(key.clone(), got);
+        }
+        let Some(Some(now)) = memo.get(&key) else {
+            continue;
+        };
+        for (fid, f) in &r.findings {
+            let (Status::Open, Some(from)) = (f.status, &f.from) else {
+                continue;
+            };
+            out.0.insert((rid.clone(), fid.clone()), read_of(now, from));
+        }
+    }
+    out
+}
+
+/// What a finding adopted `from` reads against the findings reported
+/// `now`: a testbench's, when the testbenches weren't all read, can't
+/// say (question 2414).
+fn read_of(now: &super::adopt::Reported, from: &Adopted) -> Read {
+    if now.get(&from.id).is_some() {
+        Read::Reported
+    } else if from.check == "sim" && !now.sims_read {
+        Read::SimsNotRun
+    } else {
+        Read::Cleared
+    }
+}
+
+fn counts(r: &Review, id: &Id, reads: &Reads) -> Value {
     let n = |s: Status| r.findings.values().filter(|f| f.status == s).count();
-    json!({"open": n(Status::Open), "resolved": n(Status::Resolved), "waived": n(Status::Waived)})
+    let mut v = json!({"open": n(Status::Open), "resolved": n(Status::Resolved), "waived": n(Status::Waived)});
+    let cleared = r.findings.keys().filter(|f| reads.cleared(id, f)).count();
+    if cleared > 0 {
+        v["cleared"] = json!(cleared);
+    }
+    v
 }
 
 /// `review.record.list`: each review, its author, design and counts.
-pub fn list(p: &Project) -> Value {
+pub fn list(p: &Project, reads: &Reads) -> Value {
     let reviews: Vec<Value> = p
         .reviews
         .iter()
         .map(|(id, l)| match &l.item {
             Ok(r) => json!({"review": id, "path": path_of(id), "author": r.author,
-                            "design": r.design, "findings": counts(r)}),
+                            "design": r.design, "findings": counts(r, id, reads)}),
             Err(e) => json!({"review": id, "path": path_of(id), "error": e}),
         })
         .collect();
@@ -630,7 +725,7 @@ pub fn list(p: &Project) -> Value {
 
 /// `review.record.show`: a review whole, each finding with whether its
 /// references still resolve.
-pub fn show(p: &Project, review: &str) -> Result<Value> {
+pub fn show(p: &Project, review: &str, reads: &Reads) -> Result<Value> {
     let (id, r) = find(p, review)?;
     let findings: Vec<Value> = r
         .findings
@@ -642,6 +737,16 @@ pub fn show(p: &Project, review: &str) -> Result<Value> {
             if let Some(from) = &f.from {
                 v["from"] = json!(from);
             }
+            // An open adopted finding: whether its check still reports it.
+            match reads.get(&id, fid) {
+                Some(Read::Reported) => v["cleared"] = json!(false),
+                Some(Read::Cleared) => v["cleared"] = json!(true),
+                Some(Read::SimsNotRun) => {
+                    v["cleared"] = Value::Null;
+                    v["why"] = json!("sims_not_run");
+                }
+                None => {}
+            }
             if !stale.is_empty() {
                 v["stale"] = json!(stale);
             }
@@ -649,7 +754,7 @@ pub fn show(p: &Project, review: &str) -> Result<Value> {
         })
         .collect();
     let mut out = json!({"review": id, "path": path_of(&id), "author": r.author, "design": r.design,
-              "revisions": r.revisions, "findings": findings, "counts": counts(r)});
+              "revisions": r.revisions, "findings": findings, "counts": counts(r, &id, reads)});
     if let Some(v) = &r.verdict {
         out["verdict"] = json!(v);
     }
@@ -660,7 +765,7 @@ pub fn show(p: &Project, review: &str) -> Result<Value> {
 /// each open finding of severity error, as the error it is; and each open
 /// finding whose references no longer resolve, as `review_stale`, a
 /// warning.
-pub fn check_faults(p: &Project, design: Option<&Id>) -> Vec<Fault> {
+pub fn check_faults(p: &Project, design: Option<&Id>, reads: &Reads) -> Vec<Fault> {
     let mut out = Vec::new();
     for (id, l) in &p.reviews {
         let Ok(r) = &l.item else { continue };
@@ -668,7 +773,9 @@ pub fn check_faults(p: &Project, design: Option<&Id>) -> Vec<Fault> {
             continue;
         }
         for (fid, f) in &r.findings {
-            if f.status != Status::Open {
+            // A finding whose check no longer reports it isn't counted
+            // (ryueda 22.F): it reads cleared until it is resolved.
+            if f.status != Status::Open || reads.cleared(id, fid) {
                 continue;
             }
             let stale = unresolved(p, &r.design, &f.refs);
@@ -730,6 +837,47 @@ mod tests {
         );
         assert_eq!(CODES.len(), 11);
         assert_eq!(CODES[10], Code::ReviewNote);
+    }
+
+    #[test]
+    fn a_sim_finding_reads_sims_not_run_until_its_benches_are_read() {
+        use super::super::adopt::{Found, Reported};
+        let sim = Adopted {
+            check: "sim".into(),
+            id: "sim:i2c:rise".into(),
+        };
+        let erc = Adopted {
+            check: "erc".into(),
+            id: "0123456789abcdef".into(),
+        };
+        let unread = Reported {
+            found: Vec::new(),
+            sims_read: false,
+        };
+        assert_eq!(read_of(&unread, &sim), Read::SimsNotRun);
+        assert_eq!(read_of(&unread, &erc), Read::Cleared);
+        let read = Reported {
+            found: Vec::new(),
+            sims_read: true,
+        };
+        assert_eq!(read_of(&read, &sim), Read::Cleared);
+        let still = Reported {
+            found: vec![Found {
+                check: "sim",
+                id: "sim:i2c:rise".into(),
+                code: Code::SimMeasure,
+                severity: Severity::Error,
+                refs: Vec::new(),
+                message: String::new(),
+            }],
+            sims_read: false,
+        };
+        assert_eq!(read_of(&still, &sim), Read::Reported);
+        // Not cleared, it counts as before.
+        let mut reads = Reads::default();
+        let rid = Id::parse("r1", "review").unwrap();
+        reads.0.insert((rid.clone(), "f".into()), Read::SimsNotRun);
+        assert!(!reads.cleared(&rid, "f"));
     }
 
     #[test]

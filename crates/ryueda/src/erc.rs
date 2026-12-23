@@ -1432,6 +1432,7 @@ pub fn schematic_warnings(p: &Project) -> Vec<Fault> {
 /// With the working files, doctor's issues too (those the loader doesn't
 /// already report: `unknown_file` is one of its faults), and `release`,
 /// the release findings (`crate::pdm::release::findings`).
+#[allow(clippy::too_many_arguments)]
 pub fn check(
     root: &std::path::Path,
     cats: &crate::parts::Catalogues,
@@ -1440,6 +1441,7 @@ pub fn check(
     bom: &[Value],
     documents: &[Fault],
     sims: Option<&[Value]>,
+    reads: &crate::dreview::record::Reads,
 ) -> Result<Value> {
     let p = Project::load(root)?;
     let doctor: Vec<Fault> = crate::doctor::diagnose(root, &p)
@@ -1455,7 +1457,17 @@ pub fn check(
         })
         .map(crate::doctor::Issue::fault)
         .collect();
-    check_project(&p, cats, &doctor, release, deps, bom, Some(documents), sims)
+    check_project(
+        &p,
+        cats,
+        &doctor,
+        release,
+        deps,
+        bom,
+        Some(documents),
+        sims,
+        reads,
+    )
 }
 
 /// `check` of a loaded project, with doctor's issues `doctor`: the working
@@ -1472,7 +1484,9 @@ pub fn check(
 /// `documents`, the board documents' build and lint findings
 /// (`board::document::lint::faults`, 20.E), are a `documents` section
 /// when some board has a document; `None`, when they weren't linted (a
-/// revision's check), leaves the section out.
+/// revision's check), leaves the section out. `reads`, what reviews'
+/// adopted findings read now (`dreview::record::reads`, 22.F), leaves
+/// out those cleared; empty, every open finding counts as before.
 #[allow(clippy::too_many_arguments)]
 pub fn check_project(
     p: &Project,
@@ -1483,6 +1497,7 @@ pub fn check_project(
     bom: &[Value],
     documents: Option<&[Fault]>,
     sims: Option<&[Value]>,
+    reads: &crate::dreview::record::Reads,
 ) -> Result<Value> {
     let linted = documents;
     let documents = documents.unwrap_or_default();
@@ -1518,7 +1533,7 @@ pub fn check_project(
         .sum();
     // Recorded reviews (ryueda 12.F): open findings of severity error,
     // and findings whose references no longer resolve.
-    let review = crate::dreview::record::check_faults(p, None);
+    let review = crate::dreview::record::check_faults(p, None, reads);
     // Comments (ryueda 19.A): open assumptions and outdated comments,
     // warnings both.
     let comments = crate::comment::check_faults(p);

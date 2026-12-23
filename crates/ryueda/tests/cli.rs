@@ -21913,6 +21913,71 @@ fn a_check_finding_is_adopted_with_its_code_and_refs() {
     );
 }
 
+/// An adopted finding clears on read once its check stops reporting it
+/// (ryueda 22.F, #1558): `review record list` and `show` say so, `check`
+/// stops counting it, it resolves without a reason (`cleared`), and
+/// nothing under `review/` changes until it is resolved.
+#[test]
+fn an_adopted_finding_clears_when_its_check_stops_reporting_it() {
+    let p = Pair::breakout();
+    p.ok(&["disconnect", "breakout/r1/1"]);
+    let erc = p.ok(&["erc"]);
+    let from = erc["designs"][0]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["code"] == "pin_unconnected")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    p.ok(&["review", "record", "add", "--id", "r1"]);
+    let a = p.ok(&[
+        "review",
+        "record",
+        "finding",
+        "r1",
+        "--from",
+        &from,
+        "--severity",
+        "error",
+    ]);
+    let fid = a["finding"].as_str().unwrap().to_owned();
+    let review = |c: &Value| -> Vec<Value> {
+        c["review"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|f| f["details"]["finding"] == fid.as_str())
+            .cloned()
+            .collect()
+    };
+    // Reported still: not cleared, and check counts it.
+    let shown = p.ok(&["review", "record", "show", "r1"]);
+    assert_eq!(shown["findings"][0]["cleared"], false, "{shown}");
+    let (_, c) = p.both_in("board", &["check"]);
+    let report = c["error"]["details"]["report"].clone();
+    assert_eq!(review(&report).len(), 1, "{c}");
+    // The pin connected again: its check no longer reports it.
+    p.ok(&["connect", "breakout/r1/1", "SDA"]);
+    let bytes = |top: &Path| fs::read(top.join("board/review/r1.json")).unwrap();
+    let before = (bytes(&p.direct), bytes(&p.daemon));
+    let l = p.ok(&["review", "record", "list"]);
+    assert_eq!(l["reviews"][0]["findings"]["cleared"], 1, "{l}");
+    let shown = p.ok(&["review", "record", "show", "r1"]);
+    assert_eq!(shown["findings"][0]["cleared"], true, "{shown}");
+    let (_, c) = p.both_in("board", &["check"]);
+    let report = if c["ok"] == true {
+        c["result"].clone()
+    } else {
+        c["error"]["details"]["report"].clone()
+    };
+    assert_eq!(review(&report), Vec::<Value>::new(), "{c}");
+    assert_eq!((bytes(&p.direct), bytes(&p.daemon)), before);
+    let r = p.ok(&["review", "record", "resolve", "r1", &fid]);
+    assert_eq!(r["record"]["findings"][&fid]["reason"], "cleared", "{r}");
+}
+
 #[test]
 fn an_adopted_finding_takes_a_severity_override() {
     let p = Pair::breakout();

@@ -245,6 +245,7 @@ fn design_problems(session: &mut Session, part: &Id, r: &mut Readiness) -> Resul
     use crate::fault::Fault;
     let cats = session.catalogues()?;
     let root = session.root().to_path_buf();
+    let reads = crate::dreview::record::reads(session, Some(part));
     let p = session.project();
     let errors = |list: Vec<Fault>| -> Vec<Value> {
         list.iter()
@@ -255,7 +256,11 @@ fn design_problems(session: &mut Session, part: &Id, r: &mut Readiness) -> Resul
     r.problems.extend(errors(p.faults()));
     // Its recorded reviews' open errors (ryueda 12.F).
     r.problems
-        .extend(errors(crate::dreview::record::check_faults(p, Some(part))));
+        .extend(errors(crate::dreview::record::check_faults(
+            p,
+            Some(part),
+            &reads,
+        )));
     r.problems.extend(errors(
         crate::doctor::diagnose(&root, p)
             .iter()
@@ -1437,8 +1442,18 @@ mod tests {
         // ryueda check reports nothing of releases while none is wrong.
         let cats = s.catalogues().unwrap();
         let f = findings(&mut s, false).unwrap();
-        let v =
-            crate::erc::check_project(s.project(), &cats, &[], &f, &[], &[], None, None).unwrap();
+        let v = crate::erc::check_project(
+            s.project(),
+            &cats,
+            &[],
+            &f,
+            &[],
+            &[],
+            None,
+            None,
+            &Default::default(),
+        )
+        .unwrap();
         assert!(v.get("release").is_none(), "{v}");
         let at = s.root().join("library/components/r_100k.json");
         let mut v: Value = serde_json::from_slice(&std::fs::read(&at).unwrap()).unwrap();
@@ -1456,8 +1471,18 @@ mod tests {
         assert!(codes.contains(&"release_stale"), "{codes:?}");
         // `ryueda check` reports them as its `release` section.
         let f = findings(&mut s, false).unwrap();
-        let e = crate::erc::check_project(s.project(), &cats, &[], &f, &[], &[], None, None)
-            .unwrap_err();
+        let e = crate::erc::check_project(
+            s.project(),
+            &cats,
+            &[],
+            &f,
+            &[],
+            &[],
+            None,
+            None,
+            &Default::default(),
+        )
+        .unwrap_err();
         assert!(
             e.details["report"]["release"]
                 .as_array()

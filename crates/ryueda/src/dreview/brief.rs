@@ -137,12 +137,6 @@ pub fn brief(
         .collect();
     let erc = crate::erc::erc(p, Some(d.as_str()))?;
     let (findings, coverage) = super::checklists(p, &d, &nl);
-    let reviews: Vec<Value> = p
-        .reviews
-        .iter()
-        .filter(|(_, l)| l.item.as_ref().is_ok_and(|r| r.design == d))
-        .filter_map(|(id, _)| super::record::show(p, id.as_str()).ok())
-        .collect();
     let mut out = json!({
         "design": d,
         "name": dfile.map(|x| x.name.as_str()),
@@ -152,7 +146,7 @@ pub fn brief(
         "nets": nets,
         "erc": erc,
         "checklists": {"findings": findings, "coverage": coverage},
-        "reviews": reviews,
+        "reviews": [],
     });
     // Its jumpers, when it has any (ryueda 16.E).
     if !jumpers.is_empty() {
@@ -165,6 +159,17 @@ pub fn brief(
         .map(|(_, f)| f)
         .collect();
     out["sims"] = json!(sims);
+    // The reviews already recorded, each adopted finding read against
+    // what its check reports now (ryueda 22.F), the testbenches just run.
+    let reads = super::record::reads(session, Some(&d));
+    let p = session.project();
+    let reviews: Vec<Value> = p
+        .reviews
+        .iter()
+        .filter(|(_, l)| l.item.as_ref().is_ok_and(|r| r.design == d))
+        .filter_map(|(id, _)| super::record::show(p, id.as_str(), &reads).ok())
+        .collect();
+    out["reviews"] = json!(reviews);
     // Open comments, requests and assumptions (ryueda 19.A), when there
     // are any: what people asked and what nobody has confirmed.
     let open = crate::comment::list(
