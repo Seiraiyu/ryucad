@@ -355,11 +355,11 @@ fn trim(
         let r = range(pw, xs[w]);
         let surface = &body.surfaces[body.faces[other[n]].surface];
         crossing(body, &pw.rails[xs[w]], r, surface, sharp, vp, meter).map_err(|e| match e {
-            EndFail::Overflow => BlendError::Overflow {
+            EndFail::Overflow => { eprintln!("OVF trim"); BlendError::Overflow {
                 edge: specs[ks[w]].name,
                 face: body.faces[other[w]].name,
             }
-            .into(),
+            .into() }
             EndFail::Unsupported => unsupported(),
             EndFail::Uncertain => uncertain(),
         })?

@@ -91,7 +91,7 @@ pub(crate) fn crossing(
             });
         }
     }
-    found.ok_or(EndFail::Overflow)
+    { if found.is_none() { eprintln!("OVF end.rs line 94"); } found.ok_or(EndFail::Overflow) }
 }
 
 /// Where `rail` meets the end face's `surface` past the end of `cut` at
@@ -112,7 +112,7 @@ pub(crate) fn capped_crossing(
 ) -> Result<Crossing, EndFail> {
     let e = &body.edges[cut];
     let Curve::Line(_) = &body.curves[e.curve] else {
-        return Err(EndFail::Overflow);
+        { eprintln!("OVF end.rs line 115"); return Err(EndFail::Overflow); }
     };
     if !matches!(
         surface,
@@ -122,7 +122,7 @@ pub(crate) fn capped_crossing(
             | Surface::Sphere(_)
             | Surface::Torus(_)
     ) {
-        return Err(EndFail::Overflow);
+        { eprintln!("OVF end.rs line 125"); return Err(EndFail::Overflow); }
     }
     let curve = &body.curves[e.curve];
     let [t0, t1] = e.interval;
@@ -155,7 +155,7 @@ pub(crate) fn capped_crossing(
             });
         }
     }
-    found.ok_or(EndFail::Overflow)
+    { if found.is_none() { eprintln!("OVF end.rs line 158"); } found.ok_or(EndFail::Overflow) }
 }
 
 /// The parameter on `curve` over `interval` of its point nearest `p`,

@@ -608,6 +608,7 @@ pub(crate) fn finish(
                     best = Some((d, t, point));
                 }
             }
+            if best.is_none() { eprintln!("OVF plan inner-hit"); }
             let (_, t, point) = best.ok_or(BlendError::Overflow {
                 edge: specs[chain.edges[seg.edges[0]].0].name,
                 face: body.faces[faces[0]].name,
@@ -743,6 +744,7 @@ fn segment(body: &Body, specs: &[Spec], chain: &Chain, part: &Partial) -> Result
             return Err(uncertain());
         };
         if b <= a {
+            eprintln!("OVF plan segment side {side} a {a} b {b}");
             return Err(BlendError::Overflow {
                 edge: name,
                 face: body.faces[part.faces[side]].name,
@@ -889,6 +891,7 @@ fn fillet_joint(
     let point = foot(ta, s);
     let reach = le.tolerance.get() + 10.0 * crate::tol::LINEAR_RESOLUTION;
     let Some(param) = on_edge(lc, le.interval, point, reach) else {
+        eprintln!("OVF plan on_edge");
         return Err(BlendError::Overflow {
             edge: body.edges[smooth].name,
             face: body.faces[a.faces[s]].name,
@@ -997,7 +1000,7 @@ pub(crate) fn open_plane(body: &Body, v: VertexId, cuts: [EdgeId; 2]) -> Option<
 /// The error for a failed end.
 pub(crate) fn end_error(e: EndFail, edge: Name, face: Name, end: Name) -> Error {
     match e {
-        EndFail::Overflow => BlendError::Overflow { edge, face },
+        EndFail::Overflow => { eprintln!("OVF plan end_error"); BlendError::Overflow { edge, face } }
         EndFail::Unsupported => BlendError::Unsupported { at: end },
         EndFail::Uncertain => BlendError::Uncertain { at: edge },
     }

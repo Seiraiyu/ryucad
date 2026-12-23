@@ -310,6 +310,7 @@ pub(crate) fn check(
     }
     for (&face, list) in &by_face {
         let overflow = |it: &Item| -> Error {
+            eprintln!("OVF overflow.rs by_face");
             BlendError::Overflow {
                 edge: it.edge,
                 face: body.faces[face].name,
@@ -362,6 +363,7 @@ pub(crate) fn check(
                 {
                     let at_end = it.ends().iter().any(|q| q.distance(p) <= wedge);
                     if !(at_end && it.allowed.contains(&g)) && !it.through.contains(&g) {
+                        eprintln!("OVF check edge-cross item edge {} face {} crosses edge {} at {:?} at_end {at_end} allowed {}", it.edge, body.faces[face].name, body.edges[g].name, p, it.allowed.contains(&g));
                         return Err(overflow(it));
                     }
                 }
@@ -385,6 +387,7 @@ pub(crate) fn check(
                     let end_of = |it: &Item| it.ends().iter().any(|q| q.distance(p) <= reach);
                     let corner = feet.iter().any(|q| q.distance(p) <= reach);
                     if !((a.chain == b.chain || corner) && end_of(a) && end_of(b)) {
+                        eprintln!("OVF check item-item {} x {} at {:?} chains {} {} corner {corner} ends {} {}", a.edge, b.edge, p, a.chain, b.chain, end_of(a), end_of(b));
                         return Err(overflow(a));
                     }
                 }
@@ -419,6 +422,10 @@ pub(crate) fn check(
                 }
             }
             if points.iter().any(|&q| in_strip(body, it, q)) {
+                eprintln!("OVF check strip {} face {}", it.edge, body.faces[face].name);
+                for &q in &points { if in_strip(body, it, q) { eprintln!("OVF   in strip: {:?} (mm {:.3} {:.3} {:.3})", q, q.x*1e3, q.y*1e3, q.z*1e3); } }
+                for &j in list { if items[j].chain != it.chain { let [a, b] = items[j].interval; let m = items[j].curve.point((a + b) / 2.0); eprintln!("OVF   other chain item edge {} chain {} mid mm {:.3} {:.3} {:.3} strip-rail? {}", items[j].edge, items[j].chain, m.x*1e3, m.y*1e3, m.z*1e3, !items[j].strip.is_empty()); } }
+                let [a, b] = it.interval; let (p0, p1) = (it.curve.point(a), it.curve.point(b)); eprintln!("OVF   this rail from mm {:.3} {:.3} {:.3} to {:.3} {:.3} {:.3}", p0.x*1e3, p0.y*1e3, p0.z*1e3, p1.x*1e3, p1.y*1e3, p1.z*1e3);
                 return Err(overflow(it));
             }
         }
