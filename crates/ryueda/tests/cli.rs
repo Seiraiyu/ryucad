@@ -22,6 +22,8 @@ mod buck_parts;
 mod draw;
 #[path = "support/enclosure_board.rs"]
 mod enclosure_board;
+#[path = "support/kicad_gen.rs"]
+mod kicad_gen;
 #[path = "support/notch_board.rs"]
 mod notch_board;
 #[path = "support/rp2040.rs"]
@@ -4309,6 +4311,67 @@ fn a_sync_is_cancelled_by_its_token_and_keeps_the_old_catalogue() {
     );
     // In process there is nothing to cancel.
     let (_, v) = p.run_in(&p.direct, "board", &["cancel", "sync1"]);
+    assert_eq!(v["error"]["code"], "no_live_session");
+}
+
+/// `import design` holds the session for its whole run, so a cancel from
+/// another process must not wait for it: it is answered without a hello,
+/// finds the import by its token and stops it (#1536).
+#[test]
+fn an_import_is_cancelled_by_its_token_from_another_process() {
+    let p = Pair::projects_in(Pair::new());
+    let pro = kicad_gen::write(&p.daemon.join("src"), 20, 500);
+    #[allow(deprecated)]
+    let mut running = std::process::Command::new(assert_cmd::cargo::cargo_bin("ryueda"));
+    running.env("GIT_CEILING_DIRECTORIES", std::env::temp_dir());
+    running
+        .current_dir(p.daemon.join("board"))
+        .args(["import", "design", pro.to_str().unwrap(), "--token", "imp1"])
+        .env("RYUEDA_RUNTIME_DIR", &p.run)
+        .env("RYUEDA_IDLE_TIMEOUT", "60")
+        .env("RYUEDA_CONFIG_DIR", p.run.with_file_name("config"))
+        .env("RYUEDA_CACHE_DIR", p.run.with_file_name("cache"))
+        .env("RYUEDA_ID_SEED", "cli")
+        .env_remove("RYUEDA_NO_DAEMON")
+        .env_remove("RYUEDA_PARTICIPANT");
+    let running = running
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Asked until the daemon has the request; each ask must be answered
+    // at once, not after the import.
+    let start = std::time::Instant::now();
+    let v = loop {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let asked = std::time::Instant::now();
+        let (code, v) = p.run_in(&p.daemon, "board", &["cancel", "imp1"]);
+        assert!(
+            asked.elapsed() < std::time::Duration::from_secs(5),
+            "a cancel waited {:?} for the import: {v}",
+            asked.elapsed()
+        );
+        if code == 0 && v["result"]["cancelled"] == true {
+            break v;
+        }
+        assert!(start.elapsed().as_secs() < 60, "never cancelled: {v}");
+    };
+    assert_eq!(v["result"]["token"], "imp1");
+    let out = running.wait_with_output().unwrap();
+    let (code, v) = parse(out, &p.daemon);
+    assert_eq!(
+        (code, v["error"]["code"].as_str()),
+        (4, Some("cancelled")),
+        "{v}"
+    );
+    // Nothing of it written: no import record.
+    let imports = p.daemon.join("board/imports");
+    assert!(
+        !imports.exists() || fs::read_dir(&imports).unwrap().next().is_none(),
+        "a cancelled import wrote its record"
+    );
+    // In process there is nothing to cancel.
+    let (_, v) = p.run_in(&p.direct, "board", &["cancel", "imp1"]);
     assert_eq!(v["error"]["code"], "no_live_session");
 }
 
